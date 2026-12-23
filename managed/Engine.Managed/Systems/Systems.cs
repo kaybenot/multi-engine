@@ -128,8 +128,9 @@ public abstract class GlobalSystem : GameSystem
 
     /// <summary>
     /// A player asks to pause or resume the server (<see cref="Session.RequestPause"/>). Return true to do it,
-    /// false to refuse, null to leave it to the next global system and finally to the engine's rule: yes in a local
-    /// game (<see cref="GlobalNet.IsLocal"/>), no on a dedicated server. Runs even while the server is paused.
+    /// false to refuse, null to leave it to the next global system and finally to the engine's rule: yes for
+    /// the host of a local game (<see cref="GlobalNet.IsHost"/>), no for friends in it and on a dedicated server.
+    /// Runs even while the server is paused.
     /// </summary>
     /// <param name="player">Who asks.</param>
     /// <param name="pause">True: pause; false: resume.</param>
@@ -137,7 +138,7 @@ public abstract class GlobalSystem : GameSystem
     /// <example>
     /// <code>
     /// public override bool? OnPauseRequested(Player player, bool pause) =&gt;
-    ///     Net.IsLocal || Net.Players.Length == 1;   // co-op: whoever plays alone may pause
+    ///     Net.IsLocal || Net.Players.Length == 1;   // friends may pause too; on a server whoever plays alone
     /// </code>
     /// </example>
     public virtual bool? OnPauseRequested(Player player, bool pause) => null;

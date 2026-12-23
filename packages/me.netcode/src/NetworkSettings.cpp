@@ -273,14 +273,22 @@ ClientSettings clientSettings(const ProjectSettings& settings, bool local) {
 // ---------------------------------------------------------------- client.json / server.json
 
 void parseHostPort(const std::string& text, std::string& host, uint16_t& port) {
-    const auto colon = text.rfind(':');
-    if (colon == std::string::npos || text.find(':') != colon) {  // no port (or an IPv6 address without one)
-        if (!text.empty()) host = text;
-        return;
+    std::string name = text, number;
+    if (const auto close = text.find(']'); text.starts_with("[") && close != std::string::npos) {  // [IPv6] or [IPv6]:port
+        name = text.substr(1, close - 1);
+        if (text.size() > close + 1 && text[close + 1] == ':') number = text.substr(close + 2);
+    } else if (const auto colon = text.rfind(':'); colon != std::string::npos && text.find(':') == colon) {  // two colons: an IPv6 address alone
+        name = text.substr(0, colon);
+        number = text.substr(colon + 1);
     }
-    if (colon > 0) host = text.substr(0, colon);
-    const int p = std::atoi(text.c_str() + colon + 1);
+    if (!name.empty()) host = name;
+    const int p = std::atoi(number.c_str());
     if (p > 0 && p < 65536) port = static_cast<uint16_t>(p);
+}
+
+std::string formatHostPort(const std::string& host, uint16_t port) {
+    const bool v6 = host.find(':') != std::string::npos;
+    return (v6 ? "[" + host + "]" : host) + ":" + std::to_string(port);
 }
 
 std::string takeServerKey(std::string& address) {
@@ -328,13 +336,13 @@ bool readServerListenFile(const std::filesystem::path& file, ServerListenFile& i
         if (p > 0 && p < 65536) s.port = static_cast<uint16_t>(p);
     }
     if (j.contains("bind") && j["bind"].is_string()) s.bind = j["bind"].get<std::string>();
-    if (s.bind == "0.0.0.0" || s.bind == "*") s.bind.clear();
+    if (s.bind == "0.0.0.0" || s.bind == "::" || s.bind == "*") s.bind.clear();
     inOut = s;
     return true;
 }
 
 json clientConnectionJson(const ClientConnectionFile& c) {
-    json j{{"server", c.host + ":" + std::to_string(c.port)}};
+    json j{{"server", formatHostPort(c.host, c.port)}};
     if (!c.serverKey.empty()) j["serverKey"] = c.serverKey;
     return j;
 }

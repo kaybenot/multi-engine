@@ -26,15 +26,15 @@ inline constexpr uint16_t kDefaultPort = 7790;
 // bytes would be peer id 0xFFF (only a connection request has it) with session bits and the compressed flag, which
 // a connection request never has. So the protocol shares the game's socket with ENet.
 inline constexpr std::array<uint8_t, 4> kMagic = {0xFF, 0xFF, 'M', 'R'};
-inline constexpr uint8_t kVersion = 1;
+inline constexpr uint8_t kVersion = 2;  // 2: IPv6 addresses; the service and the games must have the same
 
 enum class Type : uint8_t {
-    Register = 1,  // host -> service (every few seconds: also keeps the router's mapping): token (zeros at first), key, local address
+    Register = 1,  // host -> service (every few seconds: also keeps the router's mapping): the host's own token, code (once known), key, mapped and local addresses
     Registered,    // service -> host: code, token, the host's public address
-    Unregister,    // host -> service: code, token (the game was closed)
-    Join,          // guest -> service: code, nonce, local address
-    JoinInfo,      // service -> guest: nonce, the host's public and local address, its key, relay flag
-    Introduce,     // service -> host: nonce, the guest's public and local address
+    Unregister,    // host -> service: token (the game was closed)
+    Join,          // guest -> service: code, nonce, local addresses (repeated until a path is found)
+    JoinInfo,      // service -> guest: nonce, the host's addresses, its key, relay flag
+    Introduce,     // service -> host: nonce, the guest's addresses
     Punch,         // host <-> guest, directly: nonce
     PunchAck,      // the answer to a Punch: nonce (a path in both directions works)
     RelayRequest,  // guest -> service: code, nonce
@@ -58,17 +58,34 @@ const char* errorText(Error error);
 inline constexpr uint8_t kFlagRelay = 1;  // Register: guests may come through the relay; JoinInfo: the relay is available
 inline constexpr uint8_t kFlagHost = 2;   // RelayBind / RelayBound: the host's side (else the guest's)
 
+// An IPv4 or IPv6 address and a port.
 struct Endpoint {
-    uint32_t ip = 0;  // IPv4, host byte order (0: none)
+    std::array<uint8_t, 16> ip{};  // network byte order; IPv4 as ::ffff:a.b.c.d (what a dual-stack socket reports); zeros: none
     uint16_t port = 0;
-    bool valid() const { return ip != 0 && port != 0; }
+    static Endpoint v4(uint32_t address, uint16_t port);  // host byte order
+    bool isV4() const;
+    bool valid() const;  // has an address and a port
     bool operator==(const Endpoint&) const = default;
 };
-std::string toString(const Endpoint& e);  // "203.0.113.5:7777"
+std::string toString(const Endpoint& e);  // "203.0.113.5:7777", "[2001:db8::5]:7777"
+
+// What one player's address limits count by: an IPv4 address, or the /64 network of an IPv6 address (a home gets at
+// least a whole /64, so single IPv6 addresses cost an attacker nothing).
+std::array<uint8_t, 16> addressGroup(const Endpoint& e);
+
+// Every address a host or a guest may be reached at. The other side tries all of them and takes the first that answers.
+struct Addresses {
+    Endpoint public4, public6;  // what the service saw (behind the router's NAT for IPv4)
+    Endpoint mapped;            // the port the host's router forwards (PortMapping.h)
+    Endpoint local4, local6;    // the machine's own: the same LAN; IPv6 usually has no NAT, so local6 works from anywhere
+    void setPublic(const Endpoint& seen) { (seen.isV4() ? public4 : public6) = seen; }
+    std::vector<Endpoint> candidates() const;  // the valid ones, each once
+    bool operator==(const Addresses&) const = default;
+};
 
 using Token = std::array<uint8_t, 16>;
 
-// Every message has the same fixed layout (86 bytes): an answer is never bigger than the request, so the service
+// Every message has the same fixed layout (164 bytes): an answer is never bigger than the request, so the service
 // cannot be used to amplify a flood.
 struct Message {
     Type type = Type::Register;
@@ -77,11 +94,11 @@ struct Message {
     std::string code;  // up to 8 characters
     Token token{};
     uint64_t nonce = 0;  // one join attempt of a guest
-    Endpoint publicAddress, localAddress;
+    Addresses addresses;
     std::array<uint8_t, 32> identity{};  // the host's public identity key (SecureChannel.h; zeros: not encrypted)
     uint16_t relayPort = 0;
 };
-inline constexpr size_t kMessageSize = 86;
+inline constexpr size_t kMessageSize = 164;
 
 std::vector<uint8_t> encode(const Message& m);
 bool decode(std::span<const uint8_t> packet, Message& out);  // false: not a message of this protocol (or another version)
@@ -95,13 +112,13 @@ std::string normalizeCode(std::string_view typed);
 
 struct ServerOptions {
     uint16_t port = kDefaultPort;
-    std::string bindAddress;  // empty: every interface
+    std::string bindAddress;  // empty: every interface, IPv4 and IPv6
     bool relay = true;        // forward packets for guests who cannot reach a host directly
     // The relay's ports, one per guest (open them in the firewall); 0, 0: any free port.
     uint16_t relayPortFirst = 0, relayPortLast = 0;
     // Limits against abuse, all up to whoever runs the service (MultiEngineRendezvous has an option for each). 0: none.
     uint32_t maxGames = 4096;
-    uint32_t maxGamesPerAddress = 8;   // hosts behind one public IP address
+    uint32_t maxGamesPerAddress = 8;   // hosts behind one public IP address (IPv6: one /64 network)
     uint32_t maxRelays = 1024;
     uint32_t maxRelaysPerGame = 32;    // friends of one host who need the relay
     uint32_t relayBytesPerSecond = 512 * 1024;  // each direction of one relay; more is dropped

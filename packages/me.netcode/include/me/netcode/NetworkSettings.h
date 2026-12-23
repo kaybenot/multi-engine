@@ -136,7 +136,8 @@ PositionEncoding positionEncoding(const ProjectSettings& settings);
 
 // Files next to a built game for players and server admins to edit by hand (the build writes them):
 //   client.json  {"server": "127.0.0.1:7777"}        the server the client joins (--connect wins)
-//   server.json  {"port": 7777, "bind": "0.0.0.0"}   where the dedicated server listens (--port, --bind win)
+//   server.json  {"port": 7777, "bind": "0.0.0.0"}   where the dedicated server listens (--port, --bind win;
+//                                                   0.0.0.0: every interface, IPv4 and IPv6)
 inline constexpr const char* kClientConnectionFile = "client.json";
 inline constexpr const char* kServerListenFile = "server.json";
 // The dedicated server's identity key (secret: the seed in hex), created on its first start; server.pub next to it
@@ -152,8 +153,10 @@ struct ServerListenFile {
     uint16_t port = 7777;
     std::string bind;  // empty: every network interface
 };
-// "host", "host:port" (port 0 or missing: keeps `port`).
+// "host", "host:port", an IPv6 address as "::1", "[::1]" or "[::1]:port" (port 0 or missing: keeps `port`).
 void parseHostPort(const std::string& text, std::string& host, uint16_t& port);
+// The other way: "host:port", "[::1]:port".
+std::string formatHostPort(const std::string& host, uint16_t port);
 // A server address may end with "#<the server's public key in hex>": removes it from `address` and returns it ("": none).
 std::string takeServerKey(std::string& address);
 // false: no file (nothing changes) or a malformed one (error set, nothing changes).

@@ -22,19 +22,44 @@ public sealed unsafe class ServerNet
     /// True when this server runs inside a game client: a local game (Project Settings &gt; Player &gt; Game type
     /// singleplayer or both, <see cref="Session.StartLocal"/>). False on a dedicated server. In the editor's play
     /// mode it follows the game type: true for singleplayer, false for multiplayer (play mode stands in for the
-    /// dedicated server), for both as the last <see cref="Session"/> request of a test client.
+    /// dedicated server), for both as the last <see cref="Session"/> request of a test client (true while one of them
+    /// plays a local game).
     /// </summary>
+    /// <remarks>
+    /// It is about the server, not about a player: while the game is open to friends (<see cref="Session.OpenToNetwork"/>)
+    /// it is true whoever sent a message. What only the player at this computer may do (cheats, saving, pausing) asks
+    /// <see cref="IsHost"/>.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// if (!Net.IsLocal) SaveToDatabase(player);   // a dedicated server; a local game is saved into its slot
+    /// </code>
+    /// </example>
+    public bool IsLocal => Native.Api->ProcessIsLocal(Native.Api->ServerProcess(_server)) != 0;
+
+    /// <summary>
+    /// True for the host: the player at the computer this local game runs on. False for friends who joined it over the
+    /// network (<see cref="Session.OpenToNetwork"/>) and for everyone on a dedicated server, so it needs no
+    /// <see cref="IsLocal"/> check next to it.
+    /// </summary>
+    /// <remarks>
+    /// It follows from how the player is connected, not from their account, so a client cannot fake it. It still answers
+    /// for a player in <see cref="ServerSystem.OnPlayerDisconnected"/>. In the editor's play mode the host is the first
+    /// test client that starts a local game; the others stand in for friends.
+    /// </remarks>
+    /// <param name="player">Who to ask about, e.g. the sender of a message.</param>
+    /// <returns>True for the host of a local game.</returns>
     /// <example>
     /// <code>
     /// [Handler]
     /// void OnCheat(Player from, GiveGoldRequest msg)
     /// {
-    ///     if (!Net.IsLocal) return;                // cheats only in a local game, never on a shared server
+    ///     if (!Net.IsHost(from)) return;           // cheats only for the host, not for friends in their game
     ///     World.Get&lt;Wallet&gt;(Net.CharacterOf(from)).Gold += msg.Amount;
     /// }
     /// </code>
     /// </example>
-    public bool IsLocal => Native.Api->ProcessIsLocal(Native.Api->ServerProcess(_server)) != 0;
+    public bool IsHost(Player player) => Native.Api->ProcessIsHost(Native.Api->ServerProcess(_server), player.Id) != 0;
 
     /// <summary>Sends a [ClientRpc] message to one player.</summary>
     /// <param name="to">The receiving player.</param>
@@ -156,10 +181,21 @@ public sealed unsafe class GlobalNet
     /// <summary>True when this server runs inside a game client: a local game (see <see cref="ServerNet.IsLocal"/>).</summary>
     /// <example>
     /// <code>
-    /// if (!Net.IsLocal) RateLimit(from);   // anti-spam only where other players are
+    /// if (!Net.IsLocal) LoadSeason();   // only a dedicated server runs seasons
     /// </code>
     /// </example>
     public bool IsLocal => Native.Api->ProcessIsLocal(_process) != 0;
+
+    /// <summary>True for the host of a local game, false for friends who joined it and for everyone on a dedicated
+    /// server (see <see cref="ServerNet.IsHost"/>).</summary>
+    /// <param name="player">Who to ask about, e.g. the sender of a message.</param>
+    /// <returns>True for the host of a local game.</returns>
+    /// <example>
+    /// <code>
+    /// if (!Net.IsHost(from)) RateLimit(from);   // anti-spam for everyone but the host
+    /// </code>
+    /// </example>
+    public bool IsHost(Player player) => Native.Api->ProcessIsHost(_process, player.Id) != 0;
 
     /// <summary>Every player in the game (any map, or on the way to one), by id.</summary>
     public Player[] Players

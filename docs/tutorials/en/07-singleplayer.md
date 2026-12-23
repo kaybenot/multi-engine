@@ -87,7 +87,7 @@ The menu is in the Console. Press **F5**, click into the **Game** window and pre
 
 `Session.RequestPause(true)` asks the server to pause. In a local game the server agrees: server systems, physics and animations stand still, and [Net.ServerPaused](api:ClientNet.ServerPaused) is `true`. The client keeps drawing and running its code, so a pause menu works, while the interpolation and the player's character stop together with the server. Press **P** during the game, and again to resume.
 
-On a dedicated server a player cannot stop the world for the others: the request is refused by default unless the game's code allows it ([GlobalSystem.OnPauseRequested](api:GlobalSystem.OnPauseRequested)).
+On a dedicated server, or as a friend in someone's local game, a player cannot stop the world for the others: the request is refused by default unless the game's code allows it ([GlobalSystem.OnPauseRequested](api:GlobalSystem.OnPauseRequested)).
 
 ## Saving the game
 
@@ -117,8 +117,8 @@ public sealed class SaveSystem : ServerSystem
     [Handler]
     async void OnSave(Player from, SaveRequest msg)
     {
-        // Only in a local game: on a shared server one player does not save everybody's world.
-        bool ok = Net.IsLocal && await SaveGames.SaveAsync((string)msg.Slot, new SaveOptions { Title = "Coins" });
+        // Only the host of a local game: a friend in it or a player of a shared server does not save everybody's world.
+        bool ok = Net.IsHost(from) && await SaveGames.SaveAsync((string)msg.Slot, new SaveOptions { Title = "Coins" });
         Net.Send(from, new SaveResult(ok));
     }
 }
@@ -169,7 +169,7 @@ Typical mistakes that break a game only in networked mode (worth avoiding in a s
 
 Set **Game type** to *Multiplayer* or *Both*. The code stays the same:
 
-- **Multiplayer**: the build is again a dedicated server and a client without the server's code. With start mode *Auto* the client connects to the server by itself; with *Menu* the **J** key in `MainMenu` calls `Session.Connect`. `Net.IsLocal` on the server is `false`, so `SaveSystem` refuses to save and there is no pause. Lasting data stays in the database of part 5.
+- **Multiplayer**: the build is again a dedicated server and a client without the server's code. With start mode *Auto* the client connects to the server by itself; with *Menu* the **J** key in `MainMenu` calls `Session.Connect`. Nobody is the host there (`Net.IsHost` is `false` for everyone), so `SaveSystem` refuses to save and there is no pause. Lasting data stays in the database of part 5.
 - **Both**: the client has both a local server and the connection. In the menu **N**, **C** and **J** work: a local game with saving, or a server on the network.
 
 Play mode in the editor stands in for the built game: for a multiplayer game the play server stands in for the dedicated server (`Net.IsLocal` is `false`), for a single-player game it is the local server.

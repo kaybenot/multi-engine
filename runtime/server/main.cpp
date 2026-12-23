@@ -155,7 +155,10 @@ int main(int argc, char** argv) {
         }
         if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) net.port = static_cast<uint16_t>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--websocket-port") == 0 && i + 1 < argc) webSocketPort = std::atoi(argv[++i]);
-        else if (std::strcmp(argv[i], "--bind") == 0 && i + 1 < argc) net.bindAddress = argv[++i];
+        else if (std::strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
+            net.bindAddress = argv[++i];
+            if (net.bindAddress == "0.0.0.0" || net.bindAddress == "::" || net.bindAddress == "*") net.bindAddress.clear();  // every interface
+        }
         else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) sceneOverride = argv[++i];
         else if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) mapOverride = argv[++i];
         else if (std::strcmp(argv[i], "--verbose") == 0) setLogLevel(LogLevel::Debug);

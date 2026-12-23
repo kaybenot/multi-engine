@@ -36,7 +36,7 @@ public:
     // Every RPC from a player (the player's instance gets it too).
     virtual void onRpc(ClientId /*from*/, RpcId, std::span<const uint8_t> /*payload*/) {}
     // A player asks to pause (or resume) the server (C#: Session.RequestPause): 1 = yes, 0 = no,
-    // -1 = no opinion (the default rule: yes in a local game, no on a dedicated server).
+    // -1 = no opinion (the default rule: yes for the host of a local game, no for everyone else).
     virtual int onPauseRequest(ClientId /*from*/, bool /*pause*/) { return -1; }
 };
 
@@ -128,9 +128,15 @@ public:
     uint32_t tickThreads() const { return tickThreads_; }
 
     // A local game: the server runs inside a game client (LocalServer). Game code asks with
-    // Net.IsLocal (pausing allowed, no anti-spam limits, ...).
+    // Net.IsLocal; which player is the one at this computer: isHost.
     void setLocal(bool local) { local_ = local; }
     bool isLocal() const override { return local_; }
+    // Which connections are the host of a local game (LocalServer: the ones in memory, not friends over ENet). Asked once,
+    // when a connection opens; without it nobody is the host. Set before clients connect.
+    using HostConnection = std::function<bool(ConnectionId connection)>;
+    void setHostConnection(HostConnection host) { hostConnection_ = std::move(host); }
+    // Still answers for a player who is leaving, while game code hears about it.
+    bool isHost(ClientId client) const override;
 
     // The snapshot budget of a player by its transport connection (fallback: ServerSettings::snapshotBudgetBytes).
     // A local game opened to friends (LocalServer::openToNetwork): no limit in memory, a limit over ENet.
@@ -224,6 +230,7 @@ private:
         float statsInterval = 0;  // sendServerStats: seconds between two, 0 = none
         double statsNext = 0;
         bool trusted = false;     // ServerSettings::limits do not apply (setTrustedConnections)
+        bool host = false;        // the player of the local game (setHostConnection)
         TokenBucket rpcBudget, byteBudget;
         StrikeCounter strikes;
         AbuseStats abuse;
@@ -255,6 +262,7 @@ private:
     // Adds strike points; at ServerSettings::limits.maxStrikes the client is removed. True: it was.
     bool strike(Connection& c, float points, const char* why);
     TrustedConnection trusted_;
+    HostConnection hostConnection_;
     static double limitClock();  // seconds (steady clock) for the limits' budgets
     void handleHello(Connection& c, BitReader& r);
     void welcome(Connection& c, AuthDecision decision);  // the handshake succeeded: Welcome, then the start map
@@ -264,6 +272,7 @@ private:
     std::mutex authMutex_;
     std::vector<std::pair<ClientId, AuthDecision>> authDecisions_;
     std::unordered_map<ClientId, PlayerAccount> leaving_;  // while game code hears a player left
+    ClientId leavingHost_ = kNoClient;                     // the same, when it is the host
     void dropClient(ConnectionId connection);
     Connection* connectionOf(ClientId id);
 

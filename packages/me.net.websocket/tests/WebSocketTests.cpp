@@ -85,6 +85,7 @@ void testProtocol() {
     CHECK(std::string(buffer.begin(), buffer.end()) == "rest");
     // addresses
     CHECK(webSocketUrl("game.example.com:7777", 7778, true) == "wss://game.example.com:7778/");
+    CHECK(webSocketUrl("[2001:db8::5]:7777", 7778, true) == "wss://[2001:db8::5]:7778/");
     CHECK(webSocketUrl("127.0.0.1", 9000, false) == "ws://127.0.0.1:9000/");
     CHECK(webSocketUrl("wss://example.com/play", 7778, false) == "wss://example.com/play");
 }

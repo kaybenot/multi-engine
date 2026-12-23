@@ -132,7 +132,8 @@ void fillAiGuide(std::string& text, const std::string& projectName, GameType gam
         start =
             "- Player > Game type: **both**. The client can start a local game (`Session.StartLocal(new LocalGame { Save = \"slot\" })`)\n"
             "  or join a server (`Session.Connect(address)`); with Start mode `menu` a client system decides. Server code tells\n"
-            "  them apart with `Net.IsLocal` (e.g. pausing and saving only in a local game).\n"
+            "  them apart with `Net.IsLocal`; what only the host of a local game may do (cheats, saving), not friends who joined it,\n"
+            "  checks `Net.IsHost(player)`.\n"
             "- Local games save into slots (`SaveGames`, `[Transient]`, `SaveGames.Loaded`); online data goes into the database\n"
             "  (package me.database).\n"
             "- The client contains the server's code (for local games): keep secrets in the dedicated server's configuration, not in code.";

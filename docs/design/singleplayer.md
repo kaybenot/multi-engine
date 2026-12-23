@@ -181,11 +181,11 @@ A player opens their local game to friends (`Session.OpenToNetwork(port)`, `Clos
 
 ### Open questions (guessed in the first version)
 
-Questions 1, 2 and 6 are answered by stage 8 (section 9).
+Questions 1, 2 and 6 are answered by stage 8 (section 9), question 3 by section 10.
 
 1. ~~**A stable account for a friend.**~~ Done: a guest id kept by the friend's client (9.1).
 2. ~~**Game type.**~~ Done: Player > Host co-op for `singleplayer` games (9.2).
-3. **`Net.IsLocal` while open** stays `true`: any player's pause request is granted and "local only" cheats are available to friends too. Maybe `Net.IsRemotePlayer(client)` or `Net.IsOpenToNetwork` for server code is needed.
+3. ~~**`Net.IsLocal` while open** stays `true`: any player's pause request is granted and "local only" cheats are available to friends too.~~ Done: `Net.IsHost(player)` (section 10).
 4. **Connection limit** (64) and a 60 Hz tick over the network: no measurements, rough values.
 5. **NAT.** The host asks its router to forward the port (NAT-PMP, UPnP), and with a rendezvous service friends join with a
    code: hole punching, or the service's relay (`docs/design/network-security.md`, sections 6.1 and 6.2).
@@ -259,3 +259,20 @@ tick right after the player's commands.
   the input stream rely on. Extrapolating instead of no interpolation: wrong positions after every change of direction.
 - Play mode of a `singleplayer` game ticks after the commands too (`PlaySettings::ticksAfterCommands`), so the game feels the same
   under F5; with `thread` it ticks in the frame (its clients share one thread, and the editor's tools expect the order).
+
+## 10. Telling the host from friends
+
+- **Decision.** `Net.IsHost(player)` (`ServerNet`, `GlobalNet`; C++ `IInstanceHost::isHost`): true for the player at the
+  computer the local game runs on, false for friends and for everyone on a dedicated server. `Net.IsLocal` keeps its meaning: it
+  is about the server.
+- **How.** `ServerHost::setHostConnection` is asked once, when a connection opens. `LocalServer` answers by the transport (in
+  memory: the host), so neither an account nor anything a client sends can claim it, with or without me.auth. The answer still
+  holds while game code hears that the player left.
+- **Pause.** Without an answer from `GlobalSystem.OnPauseRequested` only the host's request is granted (pausing and resuming).
+  A game that wants the old rule returns `Net.IsLocal` there; no project setting, because the hook already allows any rule.
+- **Play mode.** Every test client is in memory, so the host is the first one that starts a local game (all of them do with
+  start mode `auto` in a single-player game; the rest stand in for friends). In a `both` game a `Connect` while a local game
+  runs joins it and no longer turns `Net.IsLocal` off, so host co-op rules can be tried with two test clients.
+- **Considered.** `Net.IsRemotePlayer(player)`: rights are given to the host, so the check would always be negated, and on a
+  dedicated server it needs an `IsLocal` check next to it. Making `IsLocal` false while friends are in: the server would change
+  its kind in the middle of a game, and the host would lose their own rights.

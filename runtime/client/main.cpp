@@ -237,16 +237,6 @@ void applyDisplay(render::AppWindow& app) {
     logInfo("display: {}, {}x{}, V-Sync {}", render::windowModeName(mode), w, h, app.vsync() ? "on" : "off");
 }
 
-void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
-    auto colon = text.rfind(':');
-    if (colon == std::string::npos) {
-        host = text;
-        return;
-    }
-    host = text.substr(0, colon);
-    port = static_cast<uint16_t>(std::atoi(text.c_str() + colon + 1));
-}
-
 }  // namespace
 
 // The client from the start to the end. A coroutine: one resumption is one frame (co_await NextFrame{}), so the same
@@ -387,7 +377,7 @@ ClientRun runClient(int argc, char** argv) {
             std::string address = argv[++i];
             if (std::string key = takeServerKey(address); !key.empty()) connection.serverKey = key;  // host:port#key
             if (address.starts_with("ws://") || address.starts_with("wss://")) serverUrl = address;  // WebSocket (me.net.websocket)
-            else parseAddress(address, serverHost, serverPort);
+            else parseHostPort(address, serverHost, serverPort);
             connectArg = true;
         }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
@@ -559,7 +549,7 @@ ClientRun runClient(int argc, char** argv) {
         }
         std::string host = rest;
         uint16_t port = defaultPort;
-        parseAddress(rest, host, port);
+        parseHostPort(rest, host, port);
         EnetClientSettings settings;
         settings.encrypt = encrypt;
         if (!key.empty()) settings.serverKey = serverKey;
@@ -608,7 +598,7 @@ ClientRun runClient(int argc, char** argv) {
     GameSession session(std::move(setup));
     setSessionControl(&session);
     // client.json's server key goes with the address (Session.Connect takes "host:port#key" too)
-    const std::string address = (serverUrl.empty() ? std::format("{}:{}", serverHost, serverPort) : serverUrl) +
+    const std::string address = (serverUrl.empty() ? formatHostPort(serverHost, serverPort) : serverUrl) +
                                 (connection.serverKey.empty() ? "" : "#" + connection.serverKey);
     if (connectArg && session.canConnect()) {
         session.connect(address);

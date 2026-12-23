@@ -9,7 +9,7 @@ namespace Samples.MainMenu;
 //   C    continue: the newest saved game
 //   J    join the server at 127.0.0.1 (multiplayer / both; in play mode the play server stands in)
 //   K    save now (the server saves; only in a local game)
-//   P    pause / resume (a local game pauses at once; a dedicated server asks the game's code)
+//   P    pause / resume (the host of a local game; for friends and on a dedicated server the game's code decides)
 //   O    open / close the local game to friends (host co-op, Game type both): they press J with your address
 //        (in play mode test clients join the play server anyway, so it only says so)
 //   Q    leave the game and go back to this menu: a local game is saved into its slot first

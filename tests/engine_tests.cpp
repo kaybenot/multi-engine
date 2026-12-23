@@ -2042,43 +2042,56 @@ static void testEnetEncryption() {
 // Host co-op over the internet (docs/design/network-security.md, section 6): a host registers with a rendezvous service and
 // gets a code; one guest joins by the code over a punched direct path, another through the service's relay. On one
 // machine every path is direct, so the relay is forced (punch = false); the packets still go through the relay port.
-static void testRendezvous() {
+static void testRendezvousMessages() {
     namespace rv = me::rendezvous;
     // The protocol
     rv::Message m;
     m.type = rv::Type::JoinInfo;
     m.code = "K7QM2X";
     m.nonce = 0x0102030405060708ull;
-    m.publicAddress = {0xCB007105, 7777};
-    m.localAddress = {0xC0A80102, 7777};
+    m.addresses.public4 = rv::Endpoint::v4(0xCB007105, 7777);
+    m.addresses.local4 = rv::Endpoint::v4(0xC0A80102, 7777);
+    m.addresses.local6.ip = {0x20, 0x01, 0x0D, 0xB8, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 5};
+    m.addresses.local6.port = 7777;
+    m.addresses.public6 = m.addresses.local6;  // no NAT: the service sees the machine's own address
     m.identity[0] = 9;
     m.relayPort = 40001;
     m.flags = rv::kFlagRelay;
     const std::vector<uint8_t> bytes = rv::encode(m);
     rv::Message back;
     CHECK(bytes.size() == rv::kMessageSize && rv::decode(bytes, back));
-    CHECK(back.type == m.type && back.code == m.code && back.nonce == m.nonce && back.publicAddress == m.publicAddress &&
-          back.localAddress == m.localAddress && back.identity == m.identity && back.relayPort == 40001 && back.flags == rv::kFlagRelay);
-    CHECK(rv::toString(m.publicAddress) == "203.0.113.5:7777");
+    CHECK(back.type == m.type && back.code == m.code && back.nonce == m.nonce && back.addresses == m.addresses && back.identity == m.identity && back.relayPort == 40001 && back.flags == rv::kFlagRelay);
+    CHECK(rv::toString(m.addresses.public4) == "203.0.113.5:7777" && rv::toString(m.addresses.local6) == "[2001:db8:1:2::5]:7777");
+    CHECK(m.addresses.public4.isV4() && !m.addresses.local6.isV4() && !rv::Endpoint{}.valid() && !rv::Endpoint::v4(0, 7777).valid());
+    CHECK(m.addresses.candidates() == (std::vector{m.addresses.public4, m.addresses.public6, m.addresses.local4}));  // each once
+    rv::Endpoint neighbour = m.addresses.local6, stranger = m.addresses.local6;
+    neighbour.ip[15] = 9;
+    stranger.ip[7] = 3;
+    CHECK(rv::addressGroup(neighbour) == rv::addressGroup(m.addresses.local6) && rv::addressGroup(stranger) != rv::addressGroup(neighbour));  // a /64
     std::vector<uint8_t> other = bytes;
     other[4] = rv::kVersion + 1;
     CHECK(!rv::decode(other, back));  // another version
     CHECK(!rv::decode(std::span(bytes).first(40), back));
     CHECK(rv::normalizeCode("k7qm-2x") == "K7QM2X" && rv::normalizeCode("K7QM2") == "" && rv::normalizeCode("K7QM2O") == "");
 
+}
+
+// ip: this machine as the service's, the host's and the guests' address.
+static void testRendezvousOn(const std::string& ip) {
+    namespace rv = me::rendezvous;
     rv::Server service;
     std::string error;
     rv::ServerOptions options;
     options.port = 0;
-    options.bindAddress = "127.0.0.1";
+    options.bindAddress = ip;
     CHECK(service.start(options, &error));
     if (!service.port()) {
         std::printf("  %s\n", error.c_str());
         return;
     }
-    const std::string serviceAddress = "127.0.0.1:" + std::to_string(service.port());
+    const std::string serviceAddress = formatHostPort(ip, service.port());
 
-    EnetServerSettings net{.port = 47396, .maxClients = 8, .bindAddress = "127.0.0.1"};
+    EnetServerSettings net{.port = 47396, .maxClients = 8, .bindAddress = ip};
     net.rendezvous = serviceAddress;
     PublicKey hostKey{};
     auto host = listenEnet(net, &error, &hostKey);
@@ -2124,10 +2137,14 @@ static void testRendezvous() {
         }
     };
 
-    // The host registers and gets a code.
+    // The host registers and gets a code. The service is slow at first, so the host asks more than once: still one game.
+    for (int i = 0; i < 110; ++i) {
+        host->update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     TransportReach reach;
     pump({}, [&] { return host->reach(reach) && !reach.joinCode.empty(); });
-    CHECK(reach.joinCode.size() == rv::kCodeLength && reach.publicAddress == "127.0.0.1:47396");
+    CHECK(reach.joinCode.size() == rv::kCodeLength && reach.publicAddress == formatHostPort(ip, 47396));
     CHECK(service.stats().games == 1);
 
     // A guest joins by the code over a direct path (the host's key comes from the service and is checked).
@@ -2179,6 +2196,74 @@ static void testRendezvous() {
         service.update();
     }
     CHECK(service.stats().games == 0 && service.stats().relays == 0);
+}
+
+// The same over IPv4 and, where the system has it, IPv6.
+static bool hasIpv6() {
+    std::string error;
+    return listenEnet({.port = 47396, .maxClients = 1, .bindAddress = "::1"}, &error) != nullptr;
+}
+
+static void testRendezvous() {
+    testRendezvousMessages();
+    testRendezvousOn("127.0.0.1");
+    if (hasIpv6()) testRendezvousOn("::1");
+    else std::printf("  no IPv6 on this machine: only IPv4 is tested\n");
+}
+
+// A server on every interface takes IPv4 and IPv6 clients on one port; the limit of connections per address.
+static void testEnetAddresses() {
+    std::string error;
+    EnetServerSettings net{.port = 47394, .maxClients = 16, .maxConnectionsPerAddress = 3};
+    auto server = listenEnet(net, &error);
+    CHECK(server != nullptr);
+    if (!server) return;
+    std::vector<std::unique_ptr<ITransport>> clients;
+    const auto connects = [&](const std::string& host) {
+        clients.push_back(connectEnet(host, net.port, &error));
+        if (!clients.back()) return false;
+        bool connected = false, closed = false;
+        for (int i = 0; i < 200 && !connected && !closed; ++i) {
+            NetEvent ev;
+            server->update();
+            while (server->poll(ev)) {}
+            server->flush();
+            for (auto& client : clients) {
+                client->update();
+                while (client->poll(ev)) {
+                    if (client != clients.back()) continue;
+                    connected |= ev.type == NetEvent::Type::Connected;
+                    closed |= ev.type == NetEvent::Type::Disconnected;
+                }
+                client->flush();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return connected;
+    };
+    const bool v6 = hasIpv6();
+    CHECK(connects("127.0.0.1"));
+    CHECK(connects("localhost"));  // may be ::1 first, 127.0.0.1 or both
+    if (v6) CHECK(connects("::1"));
+    clients.clear();
+    for (int i = 0; i < 20; ++i) {  // the server sees them leave
+        NetEvent ev;
+        server->update();
+        while (server->poll(ev)) {}
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    for (int i = 0; i < 3; ++i) CHECK(connects("127.0.0.1"));
+    CHECK(!connects("127.0.0.1"));    // the fourth from one address (ports do not count)
+    if (v6) CHECK(connects("::1"));   // another address
+    // A name with several addresses of which only one answers (localhost: ::1 and 127.0.0.1, where the system has both).
+    clients.clear();
+    net.port = 47392;
+    net.bindAddress = "127.0.0.1";
+    server = listenEnet(net, &error);
+    CHECK(server != nullptr);
+    if (server) CHECK(connects("localhost"));
+    server.reset();
+    CHECK(listenEnet({.port = 47392, .bindAddress = "not an address"}, &error) == nullptr && error.find("bind address") != std::string::npos);
 }
 
 static void testPortMapping() {
@@ -2302,6 +2387,16 @@ static void testConnectionFiles() {
     std::ofstream(dir / kServerListenFile) << "{\"port\": 99999, \"bind\": \"127.0.0.1\"}";
     CHECK(readServerListenFile(dir / kServerListenFile, s) && s.port == 7900 && s.bind == "127.0.0.1");  // a bad port is ignored
     CHECK(clientConnectionJson({"10.0.0.5", 7777})["server"] == "10.0.0.5:7777");
+    // IPv6 addresses
+    CHECK(clientConnectionJson({"2001:db8::5", 7777})["server"] == "[2001:db8::5]:7777");
+    const auto parsed = [](const char* text) {
+        std::string host = "before";
+        uint16_t port = 1;
+        parseHostPort(text, host, port);
+        return host + " " + std::to_string(port);
+    };
+    CHECK(parsed("[2001:db8::5]:7800") == "2001:db8::5 7800" && parsed("[::1]") == "::1 1" && parsed("2001:db8::5") == "2001:db8::5 1");
+    CHECK(parsed("play.example.com:7800") == "play.example.com 7800" && parsed("play.example.com") == "play.example.com 1" && parsed(":7800") == "before 7800");
     fs::remove_all(dir, ec);
 }
 
@@ -2633,6 +2728,45 @@ static void testHostCoop() {
     CHECK(JoinedTransport::isRemote(server.connectionOfClient(guest->id())));
     CHECK(!JoinedTransport::isRemote(server.connectionOfClient(host->id())));
     CHECK(server.snapshotBudget(guest->id(), 0) == 200 && server.snapshotBudget(host->id(), 0) == 0);
+    // C#: Net.IsLocal is about the server, Net.IsHost about the player
+    CHECK(server.isLocal() && server.isHost(host->id()) && !server.isHost(guest->id()));
+    CHECK(!server.isHost(kNoClient) && !server.isHost(999));
+    // Session.RequestPause without an answer from the game's code: only the host pauses and resumes
+    guest->requestPause(true);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(!server.paused() && !guest->serverPaused());
+    host->requestPause(true);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused() && host->serverPaused() && guest->serverPaused());
+    guest->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused());
+    host->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(!server.paused() && !guest->serverPaused());
+    // GlobalSystem.OnPauseRequested: the game's own rule wins, for friends and against the host
+    struct PauseRule final : IProcessListener {
+        ServerHost& server;
+        int verdict = 1;
+        std::vector<std::pair<ClientId, bool>> left;  // who left, and whether they were still known as the host
+        explicit PauseRule(ServerHost& s) : server(s) {}
+        int onPauseRequest(ClientId, bool) override { return verdict; }
+        void onClientDisconnected(ClientId c) override { left.emplace_back(c, server.isHost(c)); }
+    };
+    auto rule = std::make_unique<PauseRule>(server);
+    PauseRule& game = *rule;
+    server.setProcessListener(std::move(rule));
+    guest->requestPause(true);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused());
+    game.verdict = 0;
+    host->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused());
+    game.verdict = -1;
+    host->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(!server.paused());
     size_t known = 0;
     instance.world().forEachEntity([&](EntityId e) { known += instance.knows(guest->id(), e) && guest->world().alive(e) ? 1 : 0; });
     std::printf("  host co-op: the guest knows %zu entities\n", known);
@@ -2646,6 +2780,7 @@ static void testHostCoop() {
     for (int i = 0; i < 30; ++i) frame();
     CHECK(server.clients().size() == 1 && host->connected());
     CHECK(guest->closed() || !guest->connected());
+    CHECK(game.left.size() == 1 && !game.left[0].second);
 
     // Open again. A friend whose client keeps a guest id (the game client: guest-id.txt next to the prefs) gets
     // the same account every time they join, so a saved game or a rejoin finds their character again.
@@ -2918,8 +3053,18 @@ static void testPlayModeSession() {
     CHECK(sessionControl()->connect(session.client(1), "203.0.113.5:7777", &error));
     for (int i = 0; i < 30; ++i) session.update(dt);
     CHECK(session.client(1).connected() && session.clientMode(1) == SessionMode::Remote);
-    CHECK(!session.server().isLocal());  // both: as the last request
+    CHECK(session.server().isLocal());  // it joined the local game of client 0, as a friend does (host co-op)
     CHECK(session.server().clients().size() == 2);
+    CHECK(session.server().isHost(session.client(0).id()) && !session.server().isHost(session.client(1).id()));
+    struct Leaving final : IProcessListener {
+        ServerHost& server;
+        int hostsLeft = 0;
+        explicit Leaving(ServerHost& s) : server(s) {}
+        void onClientDisconnected(ClientId c) override { hostsLeft += server.isHost(c) ? 1 : 0; }
+    };
+    auto listener = std::make_unique<Leaving>(session.server());
+    Leaving& leaving = *listener;
+    session.server().setProcessListener(std::move(listener));
 
     // Leave: that test client starts again offline, the play server keeps running
     sessionControl()->leave(session.client(0));
@@ -2928,6 +3073,8 @@ static void testPlayModeSession() {
     CHECK(session.clientCount() == 2);
     CHECK(session.client(0).phase() == ClientHost::Phase::Offline && session.clientMode(0) == SessionMode::None);
     CHECK(session.server().clients().size() == 1);
+    CHECK(leaving.hostsLeft == 1);  // still the host while game code heard it left (Net.IsHost in OnPlayerDisconnected)
+    CHECK(!session.server().isHost(session.client(1).id()));  // the friend does not inherit the game
     CHECK(session.client(1).connected());
     setSessionControl(nullptr);
 }
@@ -6874,6 +7021,9 @@ static void testSdkPackage(const std::filesystem::path& project) {
 int main(int argc, char** argv) {
     me::navtest::installCrashReport();  // a crash prints its stack
     std::filesystem::path sdkProject;
+    std::string_view only;  // --only TEXT: the tests whose name contains it
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::string_view(argv[i]) == "--only") only = argv[i + 1];
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string_view(argv[i]) == "--sdk-project") sdkProject = argv[i + 1];
     struct Test {
@@ -6901,6 +7051,7 @@ int main(int argc, char** argv) {
         {"encrypted connections over ENet", testEnetEncryption},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
         {"rendezvous, hole punching and relay for host co-op", testRendezvous},
+        {"IPv4 and IPv6 on one port, connections per address (ENet)", testEnetAddresses},
 #endif
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
@@ -6976,6 +7127,7 @@ int main(int argc, char** argv) {
                                             "C++ sampling", "job system (jobs, parallelFor, worker pool)", "profiler details", "performance"};
 #endif
     for (auto& t : tests) {
+        if (std::string_view(t.name).find(only) == std::string_view::npos) continue;
         int before = g_failures;
 #ifdef __EMSCRIPTEN__
         if (std::find(std::begin(needThreads), std::end(needThreads), std::string_view(t.name)) != std::end(needThreads)) {
