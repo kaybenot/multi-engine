@@ -1,6 +1,8 @@
 # Multi Engine
 
 ![Multi Engine: a client-server game engine, from single-player to MMO](branding/banner.svg)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/RyXw2FUbUJ)
+[![CI](https://github.com/kaybenot/multi-engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kaybenot/multi-engine/actions/workflows/ci.yml?query=branch%3Amain)
 
 A client-server game engine for multiplayer games, all the way up to MMOs, and for single-player games. The server is authoritative, the core is C++20, and gameplay is written in C# (.NET 8) on both sides. A single-player game is a client that runs the server inside its own process, so the game code is the same either way.
 
