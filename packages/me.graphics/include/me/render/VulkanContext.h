@@ -58,9 +58,10 @@ public:
 
     // Returns false when there is nothing to draw into (minimized, swapchain being recreated).
     bool beginFrame(Frame& out);
-    // Translates the frame's commands, puts the swapchain image in the layout for presenting,
-    // submits and presents. The swapchain image is a color attachment while the commands run.
-    void endFrame(const Frame& frame);
+    // Translates the frame's commands, then drawTarget records what goes on the swapchain image (a color attachment
+    // meanwhile); submits both and presents. Only the second part waits for the image: the display may still show it,
+    // and the frame's own commands neither stand still for that nor count it in their GPU times.
+    void endFrame(const Frame& frame, const std::function<void(VkCommandBuffer)>& drawTarget);
 
     void requestSwapchainRebuild() { swapchainDirty_ = true; }
     // Vertical sync for the next swapchain (made again before the next frame).
@@ -172,7 +173,8 @@ public:
 private:
     struct FrameData {
         VkCommandPool pool = VK_NULL_HANDLE;
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;        // the frame's commands
+        VkCommandBuffer targetCmd = VK_NULL_HANDLE;  // the pass on the swapchain image
         VkFence inFlight = VK_NULL_HANDLE;
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         std::vector<std::function<void()>> deletions;

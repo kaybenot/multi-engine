@@ -76,18 +76,12 @@ public:
     }
     void endFrame(ImDrawData* ui) override {
         // the UI on the swapchain image (imgui_impl_vulkan records into the native command buffer)
-        uiData_ = ui;
-        frame_.commands->native(
-            [](void* native, void* user) {
-                VulkanWindow& self = *static_cast<VulkanWindow*>(user);
-                VkCommandBuffer vkCmd = static_cast<VkCommandBuffer>(native);
-                const float clear[4] = {0.06f, 0.06f, 0.07f, 1.0f};
-                self.context_.beginSwapchainPass(vkCmd, clear);
-                if (self.uiData_) ImGui_ImplVulkan_RenderDrawData(self.uiData_, vkCmd);
-                self.context_.endSwapchainPass(vkCmd);
-            },
-            this);
-        context_.endFrame(frame_);
+        context_.endFrame(frame_, [&](VkCommandBuffer cmd) {
+            const float clear[4] = {0.06f, 0.06f, 0.07f, 1.0f};
+            context_.beginSwapchainPass(cmd, clear);
+            if (ui) ImGui_ImplVulkan_RenderDrawData(ui, cmd);
+            context_.endSwapchainPass(cmd);
+        });
     }
 
     bool setOffscreen(bool on, uint32_t width, uint32_t height) override {
@@ -103,7 +97,6 @@ public:
 private:
     VulkanContext::Frame frame_;
     VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;
-    ImDrawData* uiData_ = nullptr;
     bool ui_ = false;
 };
 

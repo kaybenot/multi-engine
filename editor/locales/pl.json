@@ -364,6 +364,8 @@
     "Cut": "Wytnij",
     "Cylinder": "Walec",
     "Debug HUD in builds": "Nakładka debug w buildach",
+    "Name and FPS in builds": "Nazwa i FPS w buildach",
+    "A line in the top-left corner of a game build: the game's name, where it plays and the frames per second. Off: only while the debug overlay is open (F3 in the game).": "Linia w lewym górnym rogu buildu gry: nazwa gry, gdzie się toczy i liczba klatek na sekundę. Wyłączone: widać ją tylko przy otwartej nakładce debug (F3 w grze).",
     "Dedicated server": "Serwer dedykowany",
     "Dedicated server only": "Tylko serwer dedykowany",
     "Default Lit": "Default Lit",

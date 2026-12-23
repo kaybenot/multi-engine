@@ -2604,6 +2604,11 @@ static void testGameTypeSettings() {
     coopRead.fromJson(coop.toJson());
     CHECK(coopRead.player.hostCoop && coopRead.player.allowsHostCoop() && coopRead.player.connectsOverNetwork());
     CHECK(coop.toJson()["Network"]["local"]["serverLoop"] == "afterCommands");
+    // the client's info line (name, FPS) is off in game builds unless the project turns it on
+    CHECK(!coopRead.player.infoLineInBuilds);
+    coop.player.infoLineInBuilds = true;
+    coopRead.fromJson(coop.toJson());
+    CHECK(coopRead.player.infoLineInBuilds);
     CHECK(coopRead.get<NetworkSettings>().local.serverLoop == LocalServerLoop::AfterCommands);
     // right after the commands: the player draws the newest tick (no interpolation); over the network nothing changes
     CHECK(clientSettings(coopRead, true).interpolationDelay == 0.0f && serverSettings(coopRead, true).lagCompensation.interpolationDelay == 0.0f);
