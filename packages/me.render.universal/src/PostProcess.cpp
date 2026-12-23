@@ -274,7 +274,8 @@ void PostProcess::prewarm(AntiAliasing aa, rhi::Format output, rhi::Format hdr) 
     graphicsPipeline("post.psUber", output);
     graphicsPipeline("post.psUber", hdr);  // into an intermediate image before FXAA / SMAA
     graphicsPipeline("post.psEncode", output);
-    if (aa == AntiAliasing::FXAA) graphicsPipeline("post.psFxaa", output);
+    // (with TAA and MSAA too: cameras that leave them out use FXAA, cameraQuality)
+    if (aa != AntiAliasing::None && aa != AntiAliasing::SMAA) graphicsPipeline("post.psFxaa", output);
     if (aa == AntiAliasing::SMAA) {
         graphicsPipeline("post.psSmaaEdges", rhi::Format::RG8Unorm);
         graphicsPipeline("post.psSmaaWeights", rhi::Format::RGBA8Unorm);

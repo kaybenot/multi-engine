@@ -95,6 +95,7 @@ public:
 private:
     bool shared() const { return players_.size() > 1; }
     void share(LocalPlayer& player);
+    int32_t slotFor(const LocalPlayer& player, int32_t slot) const;
 
     std::vector<std::unique_ptr<LocalPlayer>> players_;  // by number, player 0 first
     SplitScreenLayout layout_ = SplitScreenLayout::SideBySide;

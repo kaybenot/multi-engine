@@ -11,7 +11,7 @@ What the world looks like, as plain data that every process shares. This package
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
 | [Volume](api:Volume) | post-processing, sky, fog and clouds for a place or everywhere, from a `.volume` profile. See [Volumes](volumes.md) |
 | [LocalFogVolume](api:LocalFogVolume) | a box of volumetric fog |
-| [Camera](api:Camera) | the player's view: perspective or orthographic, field of view, range, priority, background, the part of the screen it draws (split screen) or a render texture it draws into (mirrors, monitors, minimaps). Clients only (a `ClientOnly` entity or created by client code), nothing is replicated; the camera with the highest priority draws. See [Input and cameras](input-and-cameras.md) |
+| [Camera](api:Camera) | the player's view: perspective or orthographic, field of view, range, priority, background, the part of the screen it draws (split screen) or a render texture it draws into (mirrors, monitors, minimaps), and what it leaves out to be cheaper. Clients only (a `ClientOnly` entity or created by client code), nothing is replicated; the camera with the highest priority draws. See [Input and cameras](input-and-cameras.md) |
 
 Light units are physical (lux, lumens, EV100): see [Volumes](volumes.md#units).
 

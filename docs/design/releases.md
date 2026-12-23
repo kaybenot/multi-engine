@@ -65,7 +65,7 @@ it does not know. `schema` changes only when a change would break existing hubs.
   "commit": "<sha>",
   "date": "2027-01-10T12:00:00Z",
   "packageAbi": 14,
-  "requirements": { "dotnet": "8.0", "vulkan": "1.3" },
+  "requirements": { "dotnet": "11.0", "vulkan": "1.3" },
   "assets": [
     { "platform": "windows-x64", "file": "MultiEngine-0.5.0-windows-x64.zip",
       "root": "MultiEngine-0.5.0-windows-x64", "size": 123, "sha256": "<hex>", "editor": "bin/editor.exe" },
@@ -75,8 +75,9 @@ it does not know. `schema` changes only when a change would break existing hubs.
 }
 ```
 
-- `requirements.dotnet`: the oldest .NET SDK the release works with. The release workflow builds with that SDK (a
-  `global.json` made in the job) and checks it: `Engine.Tools` targets the .NET of the SDK that built it.
+- `requirements.dotnet`: the oldest .NET SDK the release works with. The repository's
+  `global.json` makes every build (local, CI, release) use it, and the release workflow checks the result:
+  `Engine.Tools` targets the .NET of the SDK that built it.
 - `root`: the single top folder inside the archive; `editor`: the editor's path inside it.
 - `sha256`: the hub checks the download before it unpacks it.
 - The hub finds the release list at `GET https://api.github.com/repos/kaybenot/multi-engine/releases` (public,

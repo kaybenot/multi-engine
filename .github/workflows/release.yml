@@ -63,14 +63,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 8.0.x
-      # The runner has newer SDKs too and dotnet takes the newest one. Engine.Tools (the C# language server) runs on the
-      # .NET of the SDK that built it, so a release must be built with the oldest SDK the engine supports.
-      - name: Build with the .NET 8 SDK
-        shell: bash
-        run: |
-          echo '{ "sdk": { "version": "8.0.100", "rollForward": "latestFeature" } }' > global.json
-          dotnet --version
+          dotnet-version: 11.0.x  # global.json makes dotnet use it, also next to newer ones
       - uses: actions/cache@v5
         with:
           path: build/Release/_deps
@@ -90,8 +83,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $src = Get-ChildItem dist -Directory -Filter 'MultiEngine-*-windows-x64' | Select-Object -First 1
           if (-not $src) { Write-Host '::error::deploy.bat made no dist\MultiEngine-*-windows-x64 folder'; exit 1 }
-          if (-not (Select-String -Quiet -SimpleMatch '"tfm": "net8.0"' "$($src.FullName)\bin\tools\Engine.Tools.runtimeconfig.json")) {
-            Write-Host '::error::Engine.Tools is not built for .NET 8'; exit 1
+          if (-not (Select-String -Quiet -SimpleMatch '"tfm": "net11.0"' "$($src.FullName)\bin\tools\Engine.Tools.runtimeconfig.json")) {
+            Write-Host '::error::Engine.Tools is not built for .NET 11'; exit 1
           }
           $name = "MultiEngine-${{ needs.plan.outputs.version }}-windows-x64"
           New-Item -ItemType Directory -Force release | Out-Null
@@ -126,14 +119,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 8.0.x
-      # The runner has newer SDKs too and dotnet takes the newest one. Engine.Tools (the C# language server) runs on the
-      # .NET of the SDK that built it, so a release must be built with the oldest SDK the engine supports.
-      - name: Build with the .NET 8 SDK
-        shell: bash
-        run: |
-          echo '{ "sdk": { "version": "8.0.100", "rollForward": "latestFeature" } }' > global.json
-          dotnet --version
+          dotnet-version: 11.0.x  # global.json makes dotnet use it, also next to newer ones
       - name: Tools and libraries
         run: |
           sudo apt-get update
@@ -160,8 +146,8 @@ jobs:
           for f in bin/editor bin/GameServer bin/GameClient bin/managed/Engine.Managed.dll templates/project; do
             [ -e "dist/$name/$f" ] || { echo "::error::the package lacks $f"; exit 1; }
           done
-          grep -q '"tfm": "net8.0"' "dist/$name/bin/tools/Engine.Tools.runtimeconfig.json" ||
-            { echo "::error::Engine.Tools is not built for .NET 8"; exit 1; }
+          grep -q '"tfm": "net11.0"' "dist/$name/bin/tools/Engine.Tools.runtimeconfig.json" ||
+            { echo "::error::Engine.Tools is not built for .NET 11"; exit 1; }
           printf 'Multi Engine %s\nCommit: %s\n' "${{ needs.plan.outputs.version }}" "$GITHUB_SHA" > "dist/$name/VERSION.txt"
           mkdir -p release
           tar -C dist -czf "release/$name.tar.gz" "$name"
@@ -194,14 +180,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 8.0.x
-      # The runner has newer SDKs too and dotnet takes the newest one. Engine.Tools (the C# language server) runs on the
-      # .NET of the SDK that built it, so a release must be built with the oldest SDK the engine supports.
-      - name: Build with the .NET 8 SDK
-        shell: bash
-        run: |
-          echo '{ "sdk": { "version": "8.0.100", "rollForward": "latestFeature" } }' > global.json
-          dotnet --version
+          dotnet-version: 11.0.x  # global.json makes dotnet use it, also next to newer ones
       - name: Tools
         run: brew install ninja ccache
       - uses: actions/cache@v5
@@ -226,8 +205,8 @@ jobs:
           for f in bin/editor bin/GameServer bin/GameClient bin/libMoltenVK.dylib bin/managed/Engine.Managed.dll templates/project; do
             [ -e "dist/$name/$f" ] || { echo "::error::the package lacks $f"; exit 1; }
           done
-          grep -q '"tfm": "net8.0"' "dist/$name/bin/tools/Engine.Tools.runtimeconfig.json" ||
-            { echo "::error::Engine.Tools is not built for .NET 8"; exit 1; }
+          grep -q '"tfm": "net11.0"' "dist/$name/bin/tools/Engine.Tools.runtimeconfig.json" ||
+            { echo "::error::Engine.Tools is not built for .NET 11"; exit 1; }
           printf 'Multi Engine %s\nCommit: %s\n' "${{ needs.plan.outputs.version }}" "$GITHUB_SHA" > "dist/$name/VERSION.txt"
           mkdir -p release
           tar -C dist -czf "release/$name.tar.gz" "$name"

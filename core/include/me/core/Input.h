@@ -7,6 +7,10 @@
 // Gamepads: `gamepads` has a slot per connected gamepad (up to kMaxGamepads), kept while it stays connected, so slot i
 // is the gamepad of local player i in a split screen game (C#: Input.Player(i)). The single gamepad fields
 // (gamepadButtons, gamepadAxes, ...) are every connected gamepad together, for games with one player.
+//
+// Two things go the other way, from the game to the window: cursorMode / textInput, and Gamepad::rumble (the motors of
+// each gamepad, asked for every frame they should run; InputCollector::applyRumble).
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -74,6 +78,28 @@ enum InputTouchPhase : uint32_t {
     kTouchBegan = 1u << 1,    // it touched the screen this frame
     kTouchEnded = 1u << 2,    // it left the screen this frame (or the system canceled it); gone next frame
     kTouchMoved = 1u << 3,    // it moved this frame
+};
+
+// Values of InputState::lastDevice: what the player used last (C#: InputDeviceKind).
+enum InputDeviceKind : int32_t {
+    kDeviceKeyboardMouse = 0,
+    kDeviceGamepad = 1,   // InputState::lastGamepad: which slot
+    kDeviceTouch = 2,
+};
+
+// Indices of InputState::Gamepad::rumble.
+enum InputRumbleMotor : uint32_t {
+    kRumbleLow = 0,        // the heavy motor (left grip): a deep shake
+    kRumbleHigh,           // the light motor (right grip): a fine buzz
+    kRumbleLeftTrigger,    // in the triggers (Xbox One and later)
+    kRumbleRightTrigger,
+    kRumbleMotorCount,
+};
+
+// Bits of InputState::Gamepad::features.
+enum InputGamepadFeature : uint32_t {
+    kGamepadHasRumble = 1u << 0,         // the motors in the grips
+    kGamepadHasTriggerRumble = 1u << 1,  // the motors in the triggers
 };
 
 // Values of InputState::cursorMode (C#: CursorMode).
@@ -144,6 +170,10 @@ struct InputState {
         int32_t connected;               // 1 while a gamepad is in this slot
         int32_t type;                    // InputGamepadType
         uint32_t id;                     // the device's id while connected (SDL joystick instance id), 0 = none
+        uint32_t features;               // InputGamepadFeature bits
+        // Written by game code: how strong each motor (InputRumbleMotor) runs this frame, 0..1. Back to zero after every
+        // frame, so a motor stops as soon as nobody asks for it (the game ended, a client left).
+        float rumble[kRumbleMotorCount];
     };
     Gamepad gamepads[kMaxGamepads];
 
@@ -160,6 +190,23 @@ struct InputState {
     };
     Touch touches[kMaxTouches];
     uint32_t touchCount;
+
+    // ---- controls on the screen
+    // Input actions held by controls of the game's UI (package me.ui: a Joystick or a Button with an action), written
+    // every frame before the game code. Only the ones in use are here: at most one per finger.
+    struct OnScreenControl {
+        uint32_t action;                 // inputActionHash of "Map/Action" or "Action"
+        int32_t player;                  // the local player it plays (UiDocument::player), -1: whoever has the touch screen
+        float x;                         // buttons 1, axes x, Vector2 x / y (+ right / up)
+        float y;
+    };
+    static constexpr int kMaxOnScreen = kMaxTouches + 1;  // (the mouse is one more finger)
+    OnScreenControl onScreen[kMaxOnScreen];
+    uint32_t onScreenCount;
+
+    // ---- what the player used last (button prompts, which gamepad rumbles, controls shown only for touch)
+    int32_t lastDevice;                  // InputDeviceKind
+    int32_t lastGamepad;                 // the slot of the gamepad used last (kept while another device is used)
 
     void clear() { std::memset(this, 0, sizeof(*this)); }
     // A mouse button went down or up (the window's events). Up always gives a release edge, also when the
@@ -185,8 +232,20 @@ struct InputState {
         text[0] = 0;
         textLength = 0;
         repeatedCount = 0;
-        for (Gamepad& g : gamepads) g.pressed = g.released = 0;
+        for (Gamepad& g : gamepads) {
+            g.pressed = g.released = 0;
+            for (float& r : g.rumble) r = 0.0f;
+        }
+        onScreenCount = 0;
         endTouchFrame();
+    }
+    // An on-screen control holds an action this frame.
+    void holdOnScreen(uint32_t action, int32_t player, float x, float y) {
+        if (onScreenCount < static_cast<uint32_t>(kMaxOnScreen)) onScreen[onScreenCount++] = {action, player, x, y};
+    }
+    void usedDevice(InputDeviceKind device, int32_t gamepad = -1) {
+        lastDevice = device;
+        if (device == kDeviceGamepad && gamepad >= 0) lastGamepad = gamepad;
     }
     // Touches: edges and movement back to zero, the ones that ended are dropped.
     void endTouchFrame() {
@@ -257,8 +316,16 @@ struct InputState {
             if (!(touches[i].phase & kTouchEnded)) touches[i].phase = (touches[i].phase & ~kTouchDown) | kTouchEnded;
     }
 };
-static_assert(sizeof(InputState::Gamepad) == 48, "InputState::Gamepad is mirrored in C# (NativeGamepad)");
+// How on-screen controls name an action: FNV-1a (32 bits) of the UTF-8 name, the same in C# (InputAction).
+constexpr uint32_t inputActionHash(const char* text, size_t length) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < length; ++i) h = (h ^ static_cast<uint8_t>(text[i])) * 16777619u;
+    return h;
+}
+
+static_assert(sizeof(InputState::Gamepad) == 68, "InputState::Gamepad is mirrored in C# (NativeGamepad)");
 static_assert(sizeof(InputState::Touch) == 28, "InputState::Touch is mirrored in C# (NativeTouch)");
-static_assert(sizeof(InputState) == 2240 + 16 * 48 + 32 * 28 + 4, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
+static_assert(sizeof(InputState::OnScreenControl) == 16, "InputState::OnScreenControl is mirrored in C# (NativeOnScreenControl)");
+static_assert(sizeof(InputState) == 2240 + 16 * 68 + 32 * 28 + 4 + 33 * 16 + 12, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
 
 }  // namespace me

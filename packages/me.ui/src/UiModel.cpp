@@ -108,6 +108,9 @@ constexpr EnumName<VerticalAlign> kVerticalAligns[] = {{VerticalAlign::Top, "top
 constexpr EnumName<MaskShape> kMaskShapes[] = {{MaskShape::None, "none"}, {MaskShape::Rounded, "rounded"}, {MaskShape::Ellipse, "ellipse"},
                                                {MaskShape::Polygon, "polygon"}, {MaskShape::Image, "image"}};
 
+constexpr EnumName<JoystickMode> kJoystickModes[] = {{JoystickMode::Fixed, "fixed"}, {JoystickMode::Floating, "floating"},
+                                                     {JoystickMode::Following, "following"}};
+
 template <class E, size_t N>
 const char* enumName(const EnumName<E> (&table)[N], E value) {
     for (const auto& e : table)
@@ -802,7 +805,7 @@ Color lerp(const Color& a, const Color& b, float t) {
 
 namespace {
 constexpr const char* kTypeNames[] = {"Panel",      "Text",       "Image",    "Button",   "Toggle", "Slider",
-                                      "ProgressBar", "InputField", "ScrollView", "Dropdown", "Template", "Spacer", "Chart", "ListView"};
+                                      "ProgressBar", "InputField", "ScrollView", "Dropdown", "Template", "Spacer", "Chart", "ListView", "Joystick"};
 static_assert(std::size(kTypeNames) == static_cast<size_t>(ElementType::Count));
 constexpr const char* kActionNames[] = {"emit",  "show",    "hide",   "toggle", "addClass", "removeClass", "toggleClass",
                                         "flash", "setText", "setVar", "focus",  "close",    "play",        "stop"};
@@ -826,6 +829,16 @@ bool parseElementType(std::string_view name, ElementType& out) {
 const char* actionKindName(ActionKind kind) {
     const auto i = static_cast<size_t>(kind);
     return i < std::size(kActionNames) ? kActionNames[i] : "emit";
+}
+
+const char* joystickModeName(JoystickMode mode) { return enumName(kJoystickModes, mode); }
+bool parseJoystickMode(std::string_view name, JoystickMode& out) {
+    for (const auto& e : kJoystickModes)
+        if (name == e.name) {
+            out = e.value;
+            return true;
+        }
+    return false;
 }
 
 const char* maskShapeName(MaskShape shape) { return enumName(kMaskShapes, shape); }
@@ -1129,6 +1142,15 @@ StyleRule makeBuiltin(ElementType t) {
             break;
         case ElementType::ScrollView:
         case ElementType::ListView: n.handleColor = c("#ffffff55"); break;
+        case ElementType::Joystick:  // the base and the handle, see-through: the game is under them
+            n.background = c("#00000059");
+            n.borderColor = c("#ffffff40");
+            n.borderWidth = 2.0f;
+            n.handleColor = c("#ffffff8c");
+            n.transition = 0.08f;
+            r.pressed.handleColor = c("#ffffffd9");
+            r.disabled.opacity = 0.45f;
+            break;
         case ElementType::Chart:  // the plot's background, the grid (borderColor), labels (color), the first series (fillColor)
             n.background = c("#10131acc");
             n.borderColor = c("#ffffff22");
@@ -1227,6 +1249,7 @@ ElementDesc ElementDesc::make(ElementType type, std::string name) {
             e.children.push_back(std::move(row));
             break;
         }
+        case ElementType::Joystick: l.size = {240, 240}; break;
         case ElementType::Spacer:
             l.size = {16, 16};
             l.grow = 1.0f;
@@ -1298,6 +1321,16 @@ ojson toJson(const ElementDesc& e) {
     if (e.itemSize != d.itemSize) o["itemSize"] = e.itemSize;
     if (e.columns != d.columns) o["columns"] = e.columns;
     if (e.templateDocument) o["template"] = assetToString(e.templateDocument);
+    if (!e.action.empty()) o["action"] = e.action;
+    if (e.actionValue != d.actionValue) o["actionValue"] = vec2(e.actionValue);
+    if (e.joystick != d.joystick) {
+        ojson s = ojson::object();
+        if (e.joystick.mode != d.joystick.mode) s["mode"] = joystickModeName(e.joystick.mode);
+        if (e.joystick.size != d.joystick.size) s["size"] = e.joystick.size;
+        if (e.joystick.handleSize != d.joystick.handleSize) s["handleSize"] = e.joystick.handleSize;
+        if (e.joystick.deadZone != d.joystick.deadZone) s["deadZone"] = e.joystick.deadZone;
+        o["joystick"] = std::move(s);
+    }
     if (e.type == ElementType::Chart) o["chart"] = chartToJson(e.chart);
     if (!e.visible) o["visible"] = false;
     if (!e.interactable) o["interactable"] = false;
@@ -1402,6 +1435,18 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
     e.itemSize = std::max(1.0f, e.itemSize);
     e.columns = std::clamp(e.columns, 1, 64);
     if (auto it = j.find("template"); it != j.end()) e.templateDocument = assetFromJson(*it);
+    r.get(j, "action", e.action);
+    if (auto it = j.find("actionValue"); it != j.end() && !readVec2(*it, e.actionValue)) r.warn("bad value for \"actionValue\" ([x, y])");
+    if (auto it = j.find("joystick"); it != j.end() && it->is_object()) {
+        if (auto m = it->find("mode"); m != it->end() && !readEnum(kJoystickModes, *m, e.joystick.mode))
+            r.warn("bad value for \"mode\" of the joystick (fixed, floating or following)");
+        r.get(*it, "size", e.joystick.size);
+        r.get(*it, "handleSize", e.joystick.handleSize);
+        r.get(*it, "deadZone", e.joystick.deadZone);
+        e.joystick.size = std::max(0.0f, e.joystick.size);
+        e.joystick.handleSize = std::max(0.0f, e.joystick.handleSize);
+        e.joystick.deadZone = std::clamp(e.joystick.deadZone, 0.0f, 0.99f);
+    }
     if (auto it = j.find("chart"); it != j.end()) chartFromJson(*it, e.chart, r);
     r.get(j, "visible", e.visible);
     r.get(j, "interactable", e.interactable);

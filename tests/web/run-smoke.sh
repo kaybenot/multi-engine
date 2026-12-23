@@ -11,7 +11,7 @@
 # (./build.sh release server: build/linux-release/bin) also as multiplayer: the dedicated server with WebSocket on, the
 # page joining it over WebSocket (package me.net.websocket), encrypted, with the server's key pinned in client.json.
 #
-# Needs: emsdk 6.0.2 active (source emsdk_env.sh), the .NET 10 SDK with the wasm-tools workload, python3, and Node.js
+# Needs: emsdk 6.0.2 active (source emsdk_env.sh), the .NET 11 SDK with the wasm-tools workload, python3, and Node.js
 # with Playwright and its Chromium (npm i playwright && npx playwright install chromium) for the browser part.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -53,7 +53,7 @@ fi
 echo "=== multiplayer: the dedicated server (UDP 7777, WebSocket 7778) ==="
 make_game server multiplayer "$GAME/Build/server"
 SERVER_LOG="$GAME/Build/server.log"
-# (the engine's C# asks for .NET 8; a machine with only a newer runtime rolls forward)
+# (the engine's C# asks for .NET 11; a machine with only a newer runtime rolls forward)
 ( cd "$GAME/Build/server" && exec env DOTNET_ROLL_FORWARD=Major ./GameServer --port 7777 --bind 127.0.0.1 --websocket-port 7778 > "$SERVER_LOG" 2>&1 ) &
 SERVER_PID=$!
 trap 'kill $SERVER_PID 2>/dev/null || true' EXIT

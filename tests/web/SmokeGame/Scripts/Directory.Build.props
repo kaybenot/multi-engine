@@ -2,7 +2,7 @@
   <!-- The web smoke test's game (tests/web/run-smoke.sh): built against this engine checkout. -->
   <PropertyGroup>
     <MultiEngineDir>$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory), '..', '..', '..', '..'))</MultiEngineDir>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

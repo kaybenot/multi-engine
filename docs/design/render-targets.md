@@ -126,7 +126,7 @@ camera goes, its world changes or the renderer changes. A camera that appeared t
 ## 5. Open questions
 
 - **Cost control.** Done in part: `Camera::renderInterval` / `renderRequest` (every Nth frame, or only when asked; see
-  [local-players-and-touch.md](local-players-and-touch.md)). Still open: a cheaper quality level for texture cameras,
+  [local-players-and-touch.md](local-players-and-touch.md)), and a cheaper quality per camera (§6). Still open:
   culling a camera whose texture no visible material or UI image uses.
 - **The game's UI per part of the screen.** Done: `UiDocument::camera` and `player` (see
   [local-players-and-touch.md](local-players-and-touch.md)).
@@ -134,3 +134,33 @@ camera goes, its world changes or the renderer changes. A camera that appeared t
   screen with split screen), not the sum of the views.
 - **Render textures in other formats** (HDR for reflections that go through the scene's lighting, depth for effects)
   and mipmaps (a far-away monitor shimmers): not needed by the first users.
+
+## 6. A cheaper quality per camera
+
+A texture camera ran every pass of the game's quality level. Two fields of `Camera` make it cheaper:
+
+- `effects` (`CameraEffectBits`, C# `CameraEffects`): what the camera draws of what the level allows. All bits by default, so
+  existing scenes look the same and effects added later are on. Ready-made levels: `Medium` (sun shadows, volumetric
+  clouds, post-processing) and `Low` (none). The inspector shows them as a **Quality** list with a box per effect.
+- `renderScale`: times the level's render scale.
+
+`cameraQuality(game, camera)` (GameFrame.h) turns them into the `QualityLevel` the renderer has while that camera draws;
+`applyCameraShadows` takes the shadows off the lights of that camera's view. `ClientFrame` puts the game's level back after
+each camera.
+
+Decisions:
+
+1. **A mask over the game's level, not a second list of levels.** Considered: named camera levels in Project Settings >
+   Rendering, chosen by index. Rejected: a player on Low would get monitors dearer than the screen unless every camera
+   level had a variant per quality level, and an index breaks when the list is reordered. A mask can only take away.
+2. **Only what belongs to one view changes.** Water, visual effects, the sky's update rate, the size of the grading LUT and
+   the shadow maps' sizes stay the level's. They are resources all views share, and two cameras that disagree about them
+   would make them again several times a frame.
+3. **Shadows are left out through the lights**, not through `ShadowSettings`: turning those off frees the shadow maps. The
+   planner keeps what the other cameras drew when a view has no shadows, so the screen's camera keeps its staggered
+   cascades and cached tiles. With a second camera that has sun shadows, both draw all cascades every frame.
+4. **FXAA takes the place of TAA and MSAA**, not nothing: it costs one pass and no history. A texture camera that skips
+   frames has no history to blend, so it gets FXAA in place of TAA whatever its effects say.
+
+Tests: `render_tests` (CPU: `testCameraQuality`, the shadow planner; GPU: `testCameraEffects`, which also prints the passes
+and GPU time of each level).

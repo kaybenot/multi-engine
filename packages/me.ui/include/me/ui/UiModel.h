@@ -80,6 +80,7 @@ enum class ElementType : uint8_t {
     Chart,        // values over time: lines, areas, bars, stacked bars, a histogram, a sparkline (`chart`)
     ListView,     // a long list that scrolls: rows made from its first child (or `template`) only for what is in view,
                   // each showing one item that game code gives (item.X in bindings); `value` is the selected item
+    Joystick,     // a stick for a thumb on a touch screen: plays `action` with where it is pushed (`joystick`)
     Count
 };
 const char* elementTypeName(ElementType type);  // "Button"
@@ -323,6 +324,24 @@ struct MaskDesc {
     bool operator==(const MaskDesc&) const = default;
 };
 
+// A Joystick: where its base is while a finger holds it.
+enum class JoystickMode : uint8_t {
+    Fixed,      // in the middle of the element
+    Floating,   // where the finger came down in the element, which is then a large area (the left half of the screen)
+    Following,  // like Floating, and it moves along when the finger goes past its edge
+    Count
+};
+const char* joystickModeName(JoystickMode mode);  // "floating"
+bool parseJoystickMode(std::string_view name, JoystickMode& out);
+
+struct JoystickDesc {
+    JoystickMode mode = JoystickMode::Fixed;
+    float size = 0.0f;        // the base's diameter, document units; 0 = the element's shorter side
+    float handleSize = 0.45f; // the handle's diameter, a part of the base's
+    float deadZone = 0.1f;    // 0..1 of the way to the edge that reads as nothing
+    bool operator==(const JoystickDesc&) const = default;
+};
+
 struct ElementDesc {
     ElementType type = ElementType::Panel;
     std::string name;  // unique in the document: how code and actions find it
@@ -345,6 +364,11 @@ struct ElementDesc {
     float itemSize = 48.0f;   // ListView: the height of a row (document units); layout.gap is the space between rows
     int columns = 1;          // ListView: items per row (a grid of slots)
     AssetId templateDocument = 0;     // Template: a .meui
+    // Joystick, Button: the input action they play ("Player/Jump" or "Jump", Project Settings > Input) while held, by
+    // any number of fingers at once. A button gives actionValue (x; a Vector2 action also y, + up: a d-pad of buttons).
+    std::string action;
+    Vec2 actionValue{1.0f, 0.0f};
+    JoystickDesc joystick;            // Joystick
     ChartDesc chart;                  // Chart
     bool visible = true;
     bool interactable = true;

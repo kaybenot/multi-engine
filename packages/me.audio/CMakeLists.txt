@@ -67,6 +67,7 @@ endif()
 me_add_package(
     TARGET me_audio
     SOURCES
+        src/AcousticTiles.cpp
         src/AudioComponents.cpp
         src/AudioEvent.cpp
         src/SoundBanks.cpp

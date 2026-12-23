@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 29;
+    public const uint CurrentVersion = 30;  // v30: InputState with rumble, on-screen controls and the device used last
 
     public uint StructSize;
     public uint Version;

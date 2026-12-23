@@ -28,6 +28,7 @@
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiSplitScreen.h"
 #include "me/ui/UiSurface.h"
+#include "me/ui/UiTouch.h"
 #include "me/world/EventBus.h"
 
 namespace me {
@@ -170,6 +171,12 @@ private:
     friend class DocHost;
     void load(Doc& doc, const UiDocument& component);
     void subscribeReactions();
+    // The view's point (view units) in a document's units. False: the pointer's ray meets no mesh that shows it.
+    static bool toDocument(const Doc& doc, float px, float py, Vec2& local);
+    static bool inDocument(const Doc& doc, float px, float py, Vec2& local);  // ...and on the document
+    // Documents in render textures: the one whose surface is in front there (whatever their order), and the point on it.
+    const Doc* frontSurface(float px, float py, Vec2& local) const;
+    friend class DocTouches;
     void onEvent(int32_t type, const void* data);
     void emitSignal(Doc& doc, SignalKind kind, int node);
     void emitPointer(Doc& doc, const UiPointerEvent& event);
@@ -198,6 +205,10 @@ private:
     uint64_t frame_ = 0;
     float viewWidth_ = 0.0f, viewHeight_ = 0.0f, inputScale_ = 1.0f;
     UiNavigation navigation_;  // menu navigation per local player (split screen)
+    UiTouches touches_;          // whose finger is whose
+    std::vector<std::pair<uint32_t, EntityId>> controlFingers_;  // the document whose control a finger holds
+    std::vector<UiInstance::ControlValue> controlValues_;        // (scratch)
+    bool touchUsed_ = false;     // the player used the touch screen last (kUiTouchOnly)
     UiPointerHold pointerHold_;  // the left button while the UI keeps it from the game
     std::deque<SignalRecord> signalLog_;
     uint64_t signalSeq_ = 0;

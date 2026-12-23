@@ -156,6 +156,7 @@ private:
         size_t target = 0;            // into cameraTargets_
         uint64_t texture = 0;         // the render texture it draws into (0: a part of the screen)
         CameraViewport viewport;      // its part of the screen
+        Camera settings;              // the camera as it was then: what it leaves out (cameraQuality)
         SceneView view;
     };
     // One of GameViewInput::others: a frame of its own and the target its picture is drawn into.
@@ -179,6 +180,7 @@ private:
     ViewCuts cuts_;
     std::vector<DrawItem> items_;
     bool hasCamera_ = false;
+    Camera screenSettings_;    // the screen's camera: what it leaves out (cameraQuality)
     bool drawScreen_ = false;  // a camera fills the screen (view_ is drawn into the caller's target)
     bool collected_ = false;
     // the other cameras

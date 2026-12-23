@@ -49,6 +49,11 @@ std::string mergeAiGuideSection(const std::string& text, const std::string& sect
 // when the text changed; returns true when it did.
 bool updateAiGuide(const std::filesystem::path& projectRoot, const AiGuideFacts& facts, std::string* error = nullptr);
 
+// Moves a project made with an older engine to the .NET the engine's assemblies need: <TargetFramework>netN.0 in
+// Scripts/Directory.Build.props, when N is older than `major`. Nothing else in the file changes, and a newer or a
+// hand-made target is left alone. True when it was written; `from` gets the old target.
+bool updateScriptsFramework(const std::filesystem::path& propsFile, int major, std::string* from = nullptr, std::string* error = nullptr);
+
 // The command line of Engine.Tools (bin/tools of the engine: Engine.Tools.exe, else dotnet Engine.Tools.dll) with
 // these arguments, quoted. The editor's AI tools run its api / api-overview / docs commands (BuiltinToolsProject.cpp).
 std::string engineToolsCommand(const std::filesystem::path& engineDir, const std::vector<std::string>& args);

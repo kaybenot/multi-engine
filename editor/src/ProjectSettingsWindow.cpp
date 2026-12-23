@@ -697,7 +697,8 @@ void EditorApp::drawProjectSettings() {
             reloadPackages();
         }
         help(tr("Project packages whose files are not signed by their publisher (signature.json) load no native libraries. A package with "
-                "an invalid signature, or installed signed from the registry and changed since, never loads them."));
+                "an invalid signature, signed with a key the registry revoked, or installed signed from the registry and changed since, never "
+                "loads them."));
     } else if (managedPage) {
         changed |= drawManagedSettingsPage(settingsPage_, s);
         for (const ManagedSettingsPage& p : managedSettingsPages_)

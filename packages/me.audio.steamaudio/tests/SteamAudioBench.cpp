@@ -1,7 +1,7 @@
 // How long the audio thread takes to mix a block with many 3D sounds in a room (Steam Audio: HRTF, occlusion,
 // reverb). Run it in Release:
 //
-//   steamaudio_bench [voices = 64] [maxSpatialVoices = the project's default]
+//   steamaudio_bench [voices = 64] [maxSpatialVoices = the project's default] [sounds with reflections of their own = 0]
 //
 // It makes a temporary project (one mono sound, one looping 3D event), a closed concrete room around the
 // listener, plays the event `voices` times around the listener and mixes 600 blocks of the engine's block size
@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -63,6 +64,7 @@ void writeTone(const fs::path& file) {
 int main(int argc, char** argv) {
     const int voices = argc > 1 ? std::max(1, std::atoi(argv[1])) : 64;
     const int maxSpatial = argc > 2 ? std::atoi(argv[2]) : -1;
+    const int own = argc > 3 ? std::max(0, std::atoi(argv[3])) : 0;
     setLogLevel(LogLevel::Warn);
     const fs::path root = fs::temp_directory_path() / "me_steamaudio_bench";
     std::error_code ec;
@@ -71,6 +73,7 @@ int main(int argc, char** argv) {
     writeTone(root / "Audio" / "Sources" / "tone.wav");
     nlohmann::json project = AudioProjectSettings{}.toJson();
     project["maxVoices"] = 512;
+    if (own > 0) project["spatializer"] = {{"reflectionsMaxSounds", own}};
     if (maxSpatial >= 0) project["maxSpatialVoices"] = maxSpatial;
     writeJsonFile(root / "Audio" / "audio.project.json", project);
     AssetDatabase assets;
@@ -82,6 +85,7 @@ int main(int argc, char** argv) {
     d.simpleInstrument().sounds = {{tone->id, 1.0f}};
     d.simpleInstrument().loop = true;
     d.rolloff = Rolloff::None;
+    d.reflections = own > 0 ? 1.0f : 0.0f;
     writeAudioEvent(root / "Audio" / "Events" / "Tone.audioevent", d);
     assets.refresh();
     const AssetInfo* ev = assets.findByPath(root / "Audio" / "Events" / "Tone.audioevent");
@@ -161,6 +165,19 @@ int main(int argc, char** argv) {
     std::printf("  mixing a block of %u samples (%.2f ms of sound): average %.3f ms, 99%% %.3f ms, worst %.3f ms = %.1f%% of real time\n", block,
                 blockMs, average(mixMs), percentile(mixMs, 0.99), percentile(mixMs, 1.0), 100.0 * average(mixMs) / blockMs);
     std::printf("  update() per frame (positions, occlusion): average %.3f ms, worst %.3f ms\n", average(updateMs), percentile(updateMs, 1.0));
+#ifndef _WIN32  // (std::clock is wall time there)
+    // everything together (mixing, occlusion, tracing the reverb and the reflections) as a game runs it, 60 frames a second
+    const auto began = clock::now();
+    const std::clock_t cpu = std::clock();
+    size_t mixed = 0;
+    for (int frame = 1; frame <= 180; ++frame) {
+        std::this_thread::sleep_until(began + std::chrono::microseconds(frame * 16667));
+        engine.update();
+        for (; mixed < static_cast<size_t>(frame) * 800; mixed += block) engine.readFrames(buffer.data(), block);
+    }
+    const double wall = std::chrono::duration<double>(clock::now() - began).count();
+    std::printf("  in real time: %.0f%% of a core for all of it\n", 100.0 * static_cast<double>(std::clock() - cpu) / CLOCKS_PER_SEC / wall);
+#endif
     engine.removeWorld(&world);
     engine.shutdown();
     package.reset();

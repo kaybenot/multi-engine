@@ -57,6 +57,9 @@ public:
     // Follows InputState::textInput (set by a focused text field, package me.ui): turns the
     // window's text input (and IME) on or off, so typed text arrives in InputState::text.
     void applyTextInput(SDL_Window* window, const InputState& s);
+    // Runs the gamepads' motors as the game asked this frame (InputState::Gamepad::rumble); without focus they rest.
+    // Call after the game code and before InputState::endFrame.
+    void applyRumble(const InputState& s);
     // The control pressed this frame, as a binding path ("Keyboard/Space", "Mouse/Left",
     // "Gamepad/South"), or "" (the editor's "Listen" when assigning bindings).
     static const char* pressedControl(const SDL_Event& e);
@@ -65,6 +68,9 @@ private:
     struct Pad {
         SDL_Gamepad* pad = nullptr;
         uint32_t id = 0;
+        uint32_t features = 0;                   // InputGamepadFeature bits
+        uint16_t rumble[kRumbleMotorCount] = {};  // what the motors run at
+        uint64_t rumbleSent[2] = {0, 0};         // when SDL was told (SDL_GetTicks)
     };
     struct Finger {
         uint64_t finger = 0;      // SDL_FingerID
@@ -85,6 +91,7 @@ private:
     int cursorMode_ = kCursorFree;      // what applyCursor set last
     int confined_[4] = {0, 0, 0, 0};    // the rectangle the cursor is confined to (x, y, w, h); w = 0: none
     bool textInput_ = false;
+    bool started_ = false;              // the first update() told which device a phone's player has
 };
 
 }  // namespace me::render

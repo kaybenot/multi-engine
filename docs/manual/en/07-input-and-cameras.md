@@ -123,12 +123,33 @@ Each player's actions keep their own state (holds, taps) and their own enabled m
 
 ### Touch screens
 
-`Input.Touches` lists the fingers on a touch screen in the order they touched it: `Id` (the same while the finger stays down), `Phase` (`Began`, `Moved`, `Stationary`, `Ended` for one frame after it left), `Position` and `Delta` in pixels like the mouse, and `Pressure`. The first finger is the **primary touch**, which bindings read as `Touch/Press` (a button: tap, hold and multi-tap work), `Touch/Position` and `Touch/Delta` (+Y up, like `Mouse/Delta`). The primary touch also moves and clicks the mouse, so the game's UI and mouse bindings work on a touch screen without changes. A laptop's touchpad is not a touch screen: it moves the mouse.
+`Input.Touches` lists the fingers on a touch screen in the order they touched it: `Id` (the same while the finger stays down), `Phase` (`Began`, `Moved`, `Stationary`, `Ended` for one frame after it left), `Position` and `Delta` in pixels like the mouse, and `Pressure`. The first finger is the **primary touch**, which bindings read as `Touch/Press` (a button: tap, hold and multi-tap work), `Touch/Position` and `Touch/Delta` (+Y up, like `Mouse/Delta`). The primary touch also moves and clicks the mouse, so the game's UI and mouse bindings work on a touch screen without changes. Fingers on the game's UI are not in the list: the first finger beside it is the primary touch. A laptop's touchpad is not a touch screen: it moves the mouse.
 
 ```csharp
 foreach (var touch in Input.Touches)
     if (touch.Phase == TouchPhase.Began) Ping(touch.Position);
 ```
+
+**Sticks and buttons on the screen** are elements of the game's UI: a `Joystick`, or a `Button` with an *Input action*, plays an action of the project, so game code stays the same ([Touch controls](package:me.ui)). To look around with the other thumb, bind `Touch/Delta` to `Look`.
+
+`Input.LastDevice` is what the player used last (keyboard and mouse, a gamepad, the touch screen), for button prompts; `Input.LastGamepad` is the slot of the gamepad used last.
+
+### Rumble
+
+`Input.Rumble(low, high, seconds)` shakes the player's gamepad: `low` is the heavy motor (a deep shake), `high` the light one (a fine buzz), both 0..1.
+
+```csharp
+if (hit) Input.Rumble(0.8f, 0.3f, 0.25f);
+if (driving) Input.Rumble(0.1f + 0.3f * speed, 0, 0.1f);   // every frame: a rumble that changes
+```
+
+| | rumbles |
+|---|---|
+| `Input.Rumble` | the gamepad used last; nothing while the player plays with the keyboard, mouse or touch screen |
+| `Input.Player(i).Rumble` | local player `i`'s gamepad |
+| `Input.Gamepad(slot).Rumble` | that gamepad |
+
+Rumbles run at the same time and each motor takes the strongest. `RumbleTriggers(left, right, seconds)` uses the motors in the triggers of Xbox gamepads (One and later); `HasRumble` and `HasTriggerRumble` of `Input.Gamepad(slot)` tell what a gamepad has. `float.PositiveInfinity` seconds runs until `StopRumble()`. `Input.RumbleScale` (1; 0 = off) is for the options menu: keep the player's choice in `Prefs`. The motors stop when the window loses focus and when the game ends.
 
 ### The cursor
 
@@ -164,6 +185,7 @@ A camera is an entity with a [Camera](api:Camera) and a [Transform](api:Transfor
 | `ClearColor` | the background |
 | `ViewportX`, `ViewportY`, `ViewportWidth`, `ViewportHeight` | the part of the screen it draws, 0..1 from the top-left corner (0, 0, 1, 1: the whole screen); see [split screen](#split-screen-and-picture-in-picture) |
 | `TargetTexture` | a render texture it draws into instead of the screen; see [render textures](#render-textures-mirrors-monitors-minimaps) |
+| `Effects`, `RenderScale` | what it draws of what the game's quality level allows, and at which resolution; see [cheaper cameras](#cheaper-cameras) |
 
 ### The camera is client-side
 
@@ -216,7 +238,7 @@ A camera can draw into a texture instead of the screen. **Create → Render Text
 - in a **material** (a texture slot of a `.mat` or a shader graph property): a monitor showing a security camera, a mirror, a portal;
 - in a **UI image** (UI Builder → Image): a minimap from an orthographic camera above the player.
 
-Such a camera draws before the screen, so the screen shows this frame's picture. A material that the same camera sees (a mirror that sees itself) shows the picture of the frame before. It never takes the screen: it is never `Camera.FindActive`, the audio listener or the centre of map streaming, whatever its priority. Each one costs a whole extra view (shadows, post-processing), so keep render textures small and their number low.
+Such a camera draws before the screen, so the screen shows this frame's picture. A material that the same camera sees (a mirror that sees itself) shows the picture of the frame before. It never takes the screen: it is never `Camera.FindActive`, the audio listener or the centre of map streaming, whatever its priority. Each one costs a whole extra view (shadows, post-processing), so keep render textures small, their number low, and their cameras [cheap](#cheaper-cameras).
 
 **How often it draws** is the camera's **Render Interval** (`RenderInterval`): 1 (the default) every frame, 3 every third frame (a security monitor at 20 fps costs a third), 0 only when game code calls `RequestRender()` (a minimap redrawn when something on it changed). The texture keeps its last picture in between. Cameras with the same interval take turns, so four monitors at interval 4 draw one a frame.
 
@@ -225,6 +247,26 @@ ref var minimap = ref World.Get<Camera>(minimapCamera);
 minimap.RenderInterval = 0;     // only on request
 minimap.RequestRender();        // draws in the next frame
 ```
+
+#### Cheaper cameras
+
+Every camera draws with the game's quality level (Project Settings → Rendering → Quality, `GraphicsSettings.QualityLevel`). A mirror or a monitor rarely needs all of it, so a camera can leave parts out. The camera's inspector has a **Quality** list with ready-made levels, and **Effects** below it to choose one by one:
+
+| Quality | In code | What it draws |
+|---|---|---|
+| Full (the default) | `CameraEffects.All` | everything the game's quality level has |
+| Medium | `CameraEffects.Medium` | objects, lights, sky, the sun's shadows, volumetric clouds, post-processing |
+| Low | `CameraEffects.Low` | objects, lights without shadows, sky |
+
+Medium and Low smooth edges with FXAA in place of the level's TAA or MSAA. **Render Scale** (`RenderScale`) multiplies the level's render scale: 0.5 draws half the pixels in each direction and scales the picture up. A camera never turns on what the player's quality level has off, so on a weak machine the player's settings still hold for every camera.
+
+```csharp
+ref var monitor = ref World.Get<Camera>(monitorCamera);
+monitor.Effects = CameraEffects.Low | CameraEffects.PostProcessing;   // a level plus what this picture needs
+monitor.RenderScale = 0.5f;
+```
+
+The sun's shadows usually save the most. All cameras share one set of shadow maps, so a second camera with sun shadows also makes the player's camera redraw all of its own every frame. This works for every camera, also for parts of a split screen. A texture that does not draw every frame (`RenderInterval` other than 1) uses FXAA in place of TAA by itself: TAA needs the frame before.
 
 ```csharp
 // Scripts/Client/MinimapSystem.cs: an orthographic camera that follows the player from above

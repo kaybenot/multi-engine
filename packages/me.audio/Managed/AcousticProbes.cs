@@ -21,7 +21,8 @@ public enum AcousticProbeFlags : uint
 /// the inspector) into <see cref="Data"/>, a .acoustics file in Audio/Acoustics/. Where the listener is inside the
 /// volume, the room's reverb comes from the probes and, with <see cref="AcousticProbeFlags.Pathing"/>, sounds behind
 /// walls are heard around corners and through doors. Needs Steam Audio (package me.audio.steamaudio). Bake again
-/// after the level changed. C++: me::AcousticProbes, same name and layout.
+/// after the level changed. Volumes larger than <see cref="TileSize"/> are baked in tiles that load around the listener,
+/// so one volume can cover a streaming map. C++: me::AcousticProbes, same name and layout.
 /// </summary>
 [Component("MultiEngine.AcousticProbes")]
 public partial struct AcousticProbes : IComponent
@@ -40,6 +41,14 @@ public partial struct AcousticProbes : IComponent
     [Sync(SyncMode.Reliable)] public float PathRange;
     /// <summary>The baked .acoustics file (none: not baked yet).</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Data;
+    /// <summary>A larger volume is baked in tiles of at most this many meters, which load around the listener (0: in one
+    /// piece).</summary>
+    [Sync(SyncMode.Reliable)] public float TileSize;
+    /// <summary>How far a tile reaches into its neighbours, in meters: a sound that far beyond a tile's border is still
+    /// heard around corners from inside it.</summary>
+    [Sync(SyncMode.Reliable)] public float TileOverlap;
+    /// <summary>Tiles nearer to the listener than this many meters are kept in memory (0: all of them, always).</summary>
+    [Sync(SyncMode.Reliable)] public float LoadDistance;
 
     /// <summary>A 20 x 4 x 20 m volume standing on the entity, probes 2 m apart and 1.5 m above the floor, with reverb
     /// and pathing.</summary>
@@ -52,5 +61,8 @@ public partial struct AcousticProbes : IComponent
         Flags = (uint)(AcousticProbeFlags.Reverb | AcousticProbeFlags.Pathing);
         PathRange = 100;
         Data = default;
+        TileSize = 64;
+        TileOverlap = 16;
+        LoadDistance = 64;
     }
 }

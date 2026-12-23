@@ -450,6 +450,7 @@ json AudioEventDesc::toJson() const {
         {"airAbsorption", airAbsorption},
         {"occlusion", occlusion},
         {"reverb", reverb},
+        {"reflections", reflections},
         {"maxInstances", maxInstances},
         {"stealing", stealing == Stealing::None ? "none" : "oldest"},
         {"cooldown", cooldown},
@@ -664,6 +665,8 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     jsonRead(j, "airAbsorption", d.airAbsorption);
     jsonRead(j, "occlusion", d.occlusion);
     jsonRead(j, "reverb", d.reverb);
+    jsonRead(j, "reflections", d.reflections);
+    d.reflections = std::isfinite(d.reflections) ? std::max(0.0f, d.reflections) : 0.0f;
     jsonRead(j, "maxInstances", d.maxInstances);
     d.stealing = readValue<std::string>(j, "stealing", "oldest") == "none" ? Stealing::None : Stealing::Oldest;
     jsonRead(j, "cooldown", d.cooldown);

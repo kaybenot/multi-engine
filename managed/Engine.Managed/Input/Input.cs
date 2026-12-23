@@ -58,6 +58,8 @@ public sealed unsafe class Input
     private readonly NativeInput* _playerState;
     private Input?[]? _players;
     private readonly List<Touch> _touches = new();
+    private readonly Input? _parent;  // a local player's: the client's input
+    private readonly List<RumbleEffect> _rumbles = new();  // the client's input: the ones that run, of every player
 
     /// <summary>How many local players <see cref="Player(int)"/> takes: one per gamepad slot.</summary>
     public const int MaxPlayers = NativeInput.MaxGamepads;
@@ -68,19 +70,23 @@ public sealed unsafe class Input
         _context = context;
     }
 
-    private Input(WorldContext? context, int player)
+    private Input(WorldContext? context, int player, Input parent)
     {
         _context = context;
+        _parent = parent;
         _player = player;
         _playerState = (NativeInput*)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)sizeof(NativeInput));
         GamepadSlot = player;
         KeyboardAndMouse = player == 0;
     }
 
+    // tests: the client's input on devices filled by hand
+    internal Input(NativeInput* devices) => _playerState = devices;
+
     /// <summary>Frees a local player's copy of the devices.</summary>
     ~Input()
     {
-        if (_playerState != null) System.Runtime.InteropServices.NativeMemory.Free(_playerState);
+        if (_player >= 0 && _playerState != null) System.Runtime.InteropServices.NativeMemory.Free(_playerState);
     }
 
     private NativeInput* State => _playerState != null ? _playerState : (NativeInput*)Native.Api->ClientInput(_client);
@@ -108,7 +114,7 @@ public sealed unsafe class Input
         if (_player >= 0) throw new InvalidOperationException("Input.Player is asked of the client's input (Input.Player(i)), not of a player's");
         if ((uint)index >= MaxPlayers) throw new ArgumentOutOfRangeException(nameof(index), $"a local player is 0..{MaxPlayers - 1}");
         _players ??= new Input?[MaxPlayers];
-        return _players[index] ??= new Input(_context, index);
+        return _players[index] ??= new Input(_context, index, this);
     }
 
     /// <summary>Which local player this input is (<see cref="Player(int)"/>), or -1 for the client's input of every device.</summary>
@@ -134,7 +140,7 @@ public sealed unsafe class Input
     public GamepadState Gamepad(int slot)
     {
         var s = State;
-        return new GamepadState(NativeInput.Gamepad(s, slot), s->Focused != 0);
+        return new GamepadState(NativeInput.Gamepad(s, slot), s->Focused != 0, _parent ?? this, slot);
     }
 
     /// <summary>How many gamepads are connected (each has a slot of <see cref="Gamepad(int)"/>).</summary>
@@ -147,6 +153,123 @@ public sealed unsafe class Input
             for (int i = 0; i < NativeInput.MaxGamepads; i++)
                 if (NativeInput.Gamepad(s, i)->Connected != 0) count++;
             return count;
+        }
+    }
+
+    /// <summary>
+    /// What the player used last: the keyboard or mouse, a gamepad (<see cref="LastGamepad"/>) or the touch screen. For button
+    /// prompts, and to show on-screen controls only on a touch screen. Moving the mouse alone does not count.
+    /// </summary>
+    public InputDeviceKind LastDevice => (InputDeviceKind)State->LastDevice;
+
+    /// <summary>The slot of the gamepad used last (<see cref="Gamepad(int)"/>), also while another device is used.</summary>
+    public int LastGamepad => State->LastGamepad;
+
+    // ------------------------------------------------------------------ rumble
+
+    /// <summary>How long a rumble lasts when the call does not say, in seconds.</summary>
+    public const float DefaultRumbleSeconds = 0.2f;
+
+    /// <summary>
+    /// How strong this player's rumbles are, 0 (off) and up, 1 as asked: a setting in the options menu. It also
+    /// applies to rumbles that already run.
+    /// </summary>
+    public float RumbleScale { get; set; } = 1;
+
+    /// <summary>
+    /// Rumbles the player's gamepad: a hit, an explosion, an engine. A local player's input (<see cref="Player(int)"/>)
+    /// rumbles that player's gamepad (<see cref="GamepadSlot"/>); the client's input the gamepad used last, and none while the
+    /// player plays with the keyboard, mouse or touch screen (<see cref="LastDevice"/>). Rumbles run at the same time: each
+    /// motor takes the strongest. For one that changes (an engine), call it every frame with a short time. The motors stop
+    /// while the game has no focus.
+    /// </summary>
+    /// <param name="low">The heavy motor, a deep shake: 0..1.</param>
+    /// <param name="high">The light motor, a fine buzz: 0..1.</param>
+    /// <param name="seconds">How long; <see cref="float.PositiveInfinity"/>: until <see cref="StopRumble"/>.</param>
+    /// <example>
+    /// <code>
+    /// Input.Rumble(0.8f, 0.3f, 0.25f);              // a hit
+    /// Input.Player(1).Rumble(0, 0.4f);              // the second player's gamepad
+    /// Input.Gamepad(2).RumbleTriggers(0.5f, 0.5f);  // a certain gamepad, its triggers
+    /// </code>
+    /// </example>
+    public void Rumble(float low, float high, float seconds = DefaultRumbleSeconds) => (_parent ?? this).AddRumble(this, RumbleSlotNow, low, high, 0, 0, seconds);
+
+    /// <summary>Rumbles in the triggers of the player's gamepad, which Xbox gamepads (One and later) have; others ignore it.</summary>
+    /// <param name="left">The left trigger's motor, 0..1.</param>
+    /// <param name="right">The right trigger's motor, 0..1.</param>
+    /// <param name="seconds">How long.</param>
+    public void RumbleTriggers(float left, float right, float seconds = DefaultRumbleSeconds) =>
+        (_parent ?? this).AddRumble(this, RumbleSlotNow, 0, 0, left, right, seconds);
+
+    /// <summary>Stops this player's rumbles; the client's input stops every gamepad's.</summary>
+    public void StopRumble()
+    {
+        if (_parent is null) _rumbles.Clear();
+        else _parent._rumbles.RemoveAll(r => r.Owner == this || r.Slot == GamepadSlot);
+        (_parent ?? this).WriteRumble();
+    }
+
+    // The gamepad Rumble goes to, -1: none.
+    private int RumbleSlotNow => _parent != null ? GamepadSlot : LastDevice == InputDeviceKind.Gamepad ? LastGamepad : -1;
+
+    private struct RumbleEffect
+    {
+        public Input Owner;  // whose RumbleScale counts
+        public int Slot;
+        public Vector4 Motors;  // low, high, left trigger, right trigger
+        public float Left;      // seconds
+    }
+
+    internal void RumbleSlot(int slot, float low, float high, float left, float right, float seconds) => AddRumble(this, slot, low, high, left, right, seconds);
+
+    internal void StopRumbleSlot(int slot)
+    {
+        _rumbles.RemoveAll(r => r.Slot == slot);
+        WriteRumble();
+    }
+
+    private void AddRumble(Input owner, int slot, float low, float high, float left, float right, float seconds)
+    {
+        if ((uint)slot >= NativeInput.MaxGamepads || !(seconds > 0)) return;
+        static float Strength(float v) => v > 0 ? MathF.Min(v, 1) : 0;
+        var motors = new Vector4(Strength(low), Strength(high), Strength(left), Strength(right));
+        if (motors == Vector4.Zero) return;
+        // the ones this one covers would not be felt any more: a rumble asked for every frame stays one or two entries
+        for (int i = _rumbles.Count - 1; i >= 0; i--)
+        {
+            var r = _rumbles[i];
+            if (r.Owner == owner && r.Slot == slot && r.Left <= seconds && Vector4.Max(r.Motors, motors) == motors) _rumbles.RemoveAt(i);
+        }
+        _rumbles.Add(new RumbleEffect { Owner = owner, Slot = slot, Motors = motors, Left = seconds });
+        WriteRumble();  // from this frame on
+    }
+
+    // Once per frame: the ones that ended go, the others ask for their motors again.
+    internal void UpdateRumble(float dt)
+    {
+        for (int i = _rumbles.Count - 1; i >= 0; i--)
+        {
+            var r = _rumbles[i];
+            r.Left -= dt;
+            if (r.Left <= 0) _rumbles.RemoveAt(i);
+            else _rumbles[i] = r;
+        }
+        WriteRumble();
+    }
+
+    // The motors of every gamepad this frame: the strongest of what runs.
+    private void WriteRumble()
+    {
+        var s = State;
+        for (int slot = 0; slot < NativeInput.MaxGamepads; slot++)
+        {
+            var motors = Vector4.Zero;
+            foreach (var r in _rumbles)
+                if (r.Slot == slot) motors = Vector4.Max(motors, r.Motors * MathF.Max(r.Owner.RumbleScale, 0));
+            motors = Vector4.Min(motors, Vector4.One);
+            float* to = NativeInput.Gamepad(s, slot)->Rumble;
+            for (int m = 0; m < NativeGamepad.Motors; m++) to[m] = motors[m];
         }
     }
 
@@ -328,6 +451,7 @@ public sealed unsafe class Input
         Evaluate(s, dt, focused);
         if (_hasNetworkActions) StreamNetworkActions();
         EvaluatePlayers(s, dt, focused);
+        UpdateRumble(dt);
     }
 
     /// <summary>The local players' inputs (<see cref="Player(int)"/>) from the client's devices.</summary>
@@ -352,7 +476,7 @@ public sealed unsafe class Input
     /// </summary>
     internal static void CopyForPlayer(NativeInput* from, NativeInput* to, int player, int gamepadSlot, bool keyboardAndMouse)
     {
-        int cursorMode = to->CursorMode;
+        int cursorMode = to->CursorMode, lastDevice = to->LastDevice;
         *to = *from;
         to->CursorMode = cursorMode;  // (a player's own; the client's window follows the client's input)
         NativeGamepad* pad = NativeInput.Gamepad(from, gamepadSlot);
@@ -374,6 +498,19 @@ public sealed unsafe class Input
             to->TouchCount = 0;
             to->SimulatedDevices = 0;
         }
+        // controls on the screen: the player's own, and those of nobody in particular for whoever has the touch screen
+        uint count = Math.Min(from->OnScreenCount, (uint)NativeInput.MaxOnScreen), kept = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var c = *NativeInput.OnScreen(from, i);
+            if (c.Player == player || (c.Player < 0 && keyboardAndMouse)) *NativeInput.OnScreen(to, (int)kept++) = c;
+        }
+        to->OnScreenCount = kept;
+        // what the player used last: somebody else's gamepad does not count
+        bool ownPad = gamepadSlot >= 0 && from->LastGamepad == gamepadSlot;
+        bool counts = from->LastDevice == (int)InputDeviceKind.Gamepad ? ownPad : keyboardAndMouse;
+        to->LastDevice = counts ? from->LastDevice : keyboardAndMouse ? lastDevice : (int)InputDeviceKind.Gamepad;
+        to->LastGamepad = gamepadSlot >= 0 ? gamepadSlot : 0;
         if (player != 0) to->SimulatedCount = 0;
     }
 
