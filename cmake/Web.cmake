@@ -41,15 +41,24 @@ set(ME_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
 set(USE_WASM_SIMD ON CACHE BOOL "" FORCE)
 
 # The same code generation as the .NET runtime (Microsoft.NETCore.App.Runtime.Mono.browser-wasm: emcc-default.rsp):
-# WebAssembly exceptions and setjmp / longjmp, SIMD.
-set(ME_WEB_FLAGS -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -msimd128)
+# WebAssembly exceptions (the standard instructions, as .NET 11: a browser refuses a module that mixes them with the
+# older ones, Emscripten's default) and setjmp / longjmp, SIMD.
+set(ME_WEB_FLAGS -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sSUPPORT_LONGJMP=wasm -msimd128)
 add_compile_options(${ME_WEB_FLAGS})
 add_link_options(${ME_WEB_FLAGS})
 # Executables: a growing memory. GROWABLE_ARRAYBUFFERS=0: Emscripten 6's growable views break TextDecoder in
 # Chromium ("The provided ArrayBuffer value must not be resizable": every UTF8ToString).
 add_link_options(-sALLOW_MEMORY_GROWTH=1 -sGROWABLE_ARRAYBUFFERS=0 -sSTACK_SIZE=1048576)
 
-# Tests and tools of the web build run in Node.js (ctest, or node <test>.js) with the real file system (NODERAWFS):
+# The tests' Node.js (tests/CMakeLists.txt). Version 24 (emsdk's) has the standard exception instructions behind a flag;
+# a newer one may not know the flag any more
+set(ME_WEB_NODE node)
+execute_process(COMMAND node --experimental-wasm-exnref --version RESULT_VARIABLE _me_node_exnref OUTPUT_QUIET ERROR_QUIET)
+if(_me_node_exnref EQUAL 0)
+    list(APPEND ME_WEB_NODE --experimental-wasm-exnref)
+endif()
+
+# Tests and tools of the web build run in Node.js (ctest, or node --experimental-wasm-exnref <test>.js) with the real file system (NODERAWFS):
 # they read the engine's packages/ and write temporary folders like on the desktop.
 function(me_web_node_executable target)
     target_link_options(${target} PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1 -sEXCEPTION_STACK_TRACES=1 --profiling-funcs)

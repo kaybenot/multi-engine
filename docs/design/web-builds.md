@@ -35,7 +35,7 @@ how it works and what is still open. The renderer part started as the browser pr
 
 ### 3.1. The engine for the browser (`build.bat web`, `./build.sh web`)
 
-- `cmake/Web.cmake`: Emscripten 6.0.2, `-fwasm-exceptions -sSUPPORT_LONGJMP=wasm -msimd128` (they must match how
+- `cmake/Web.cmake`: Emscripten 6.0.2, `-fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sSUPPORT_LONGJMP=wasm -msimd128` (they must match how
   .NET's runtime was compiled), `-sGROWABLE_ARRAYBUFFERS=0` (an Emscripten 6.0.2 bug with `TextDecoder`), no threads.
   Dependencies: SDL3 from source (Emscripten's port is not used), emdawnwebgpu from the same Dawn release as the
   desktop backend, Slang compiling shaders to WGSL only.
@@ -166,7 +166,7 @@ Without shared memory the engine cannot mix on the browser's audio thread. The o
   multiplayer: the dedicated server with C# and the page joining over encrypted WebSocket with the server's key pinned.
 - `websocket_tests` (package me.net.websocket): RFC examples, plaintext and encrypted connections, a pinned key,
   refusals, limits.
-- CI runs the smoke test (singleplayer) in its `web` job, which installs emsdk and `wasm-tools`.
+- CI runs the smoke test (singleplayer) and the tests in Node.js in its `web` job, which installs emsdk and `wasm-tools`.
 
 ## 7. Limits and open issues
 
@@ -192,5 +192,8 @@ Without shared memory the engine cannot mix on the browser's audio thread. The o
 - The probe's Asyncify was removed (it broke Mono and cost size); the backend changes were smaller than expected.
 - .NET 11 was not needed at first: .NET 10 linked with the engine's Emscripten and four small patches to the runtime's
   glue for Emscripten 4+. With the engine's move to .NET 11 the patches were removed.
+- .NET 11 uses the standard WebAssembly exception instructions, so the engine does too: a module with both the standard
+  and the older ones (Emscripten's default) does not load. The page needs a browser
+  that has them (Chrome and Edge 137, Firefox 131, Safari 18.4), not only WebGPU.
 - `SecureChannel` moved to `me.netcode` so that both transports share it.
 - The client's loop became a coroutine instead of a per-frame callback, so the desktop and the browser share all of it.

@@ -4,7 +4,7 @@
 #   linux:   ./build.sh test (the engine, the editor and the tests, Debug) with the editor's self-tests on Xvfb and
 #            Mesa's CPU Vulkan driver, without the GPU tests; and the dedicated server alone, without the graphics
 #            libraries (./build.sh release server: what a server machine builds).
-#   web:     ./build.sh web and tests/web/run-smoke.sh: a C# game in headless Chromium (docs/design/web-builds.md).
+#   web:     ./build.sh web test and tests/web/run-smoke.sh: a C# game in headless Chromium (docs/design/web-builds.md).
 #   macos:   ./build.sh test on Apple Silicon (Vulkan through MoltenVK), without the GPU and desktop parts.
 name: CI
 
@@ -266,10 +266,10 @@ jobs:
           path: .ccache
           key: ccache-web-${{ github.run_id }}
           restore-keys: ccache-web-
-      - name: Build the engine for the browser
+      - name: Build the engine for the browser, its tests in Node.js
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          bash ./build.sh web
+          bash ./build.sh web test
       - uses: actions/cache/save@v5
         if: always()
         with:

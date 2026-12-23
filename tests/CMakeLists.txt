@@ -22,9 +22,9 @@ if(ME_PLATFORM_WEB)
         me_link_packages(${t})
         me_web_node_executable(${t})
         me_warnings(${t})
-        add_test(NAME ${t} COMMAND node ${ME_BIN_DIR}/${t}.js)
+        add_test(NAME ${t} COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/${t}.js)
     endforeach()
-    add_test(NAME audio_tests COMMAND node ${ME_BIN_DIR}/audio_tests.js)  # package me.audio
+    add_test(NAME audio_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/audio_tests.js)  # package me.audio
     return()
 endif()
 
