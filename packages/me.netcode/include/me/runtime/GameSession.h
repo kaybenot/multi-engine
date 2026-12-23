@@ -2,6 +2,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "me/maps/Maps.h"
 #include "me/netcode/NetworkSettings.h"
@@ -17,8 +18,8 @@ class PackageSet;
 
 namespace me {
 
-// The session of a game client: its one ClientHost and, in a local game, the server it runs in
-// its own process (LocalServer). The game client's main loop calls update() every frame; the game's
+// The session of a game client: its ClientHost (one per person on this screen, see below) and, in a local
+// game, the server it runs in its own process (LocalServer). The game client's main loop calls update() every frame; the game's
 // code asks for a local game, a connection or leaving (ISessionControl, C#: Session), and the
 // request is carried out at the start of the next update.
 //
@@ -31,6 +32,11 @@ namespace me {
 // The client stays offline until it has somewhere to go (its credential source is gated), so a
 // menu works with and without package me.auth. A closed connection (kicked, the server went away)
 // is tried again after reconnectDelay, as a new client (fresh game code, offline first).
+//
+// Several people on one screen (LocalPlayers.h, C#: LocalPlayers): each has a client of their own, so each has a
+// connection, an account and a world, online as in a local game. client() is the first player's; the session goes
+// where that one goes: in a menu only the first player has a client, the others get theirs when a game starts and
+// lose them when it ends. A player whose connection closes is tried again without the others.
 class GameSession final : public ISessionControl {
 public:
     struct Setup {
@@ -48,6 +54,8 @@ public:
         // Host co-op without package me.auth: the id this player is known by in friends' games (loadOrCreateGuestId),
         // sent when joining one. Empty: a new guest account in every game.
         std::string guestId;
+        // The same for the other people on this screen (number 1, 2, ...). Null: a new guest account in every game.
+        std::function<std::string(int32_t number)> guestIdOf;
         ServerSettings localServer;   // serverSettings(project, true)
         ClientSettings localClient;   // clientSettings(project, true)
         ClientSettings remoteClient;  // clientSettings(project)
@@ -59,7 +67,9 @@ public:
         // Players who join a local game over the network: unreliable bytes per tick each (Network >
         // snapshotBudgetBytes; the local player keeps localServer.snapshotBudgetBytes).
         uint32_t remoteSnapshotBudgetBytes = 1200;
-        // Prepares a new client before its game code starts: map loader, input, package hooks.
+        // The window's devices, shared out between the players on this screen (null: prepareClient sets the input).
+        InputState* input = nullptr;
+        // Prepares a new client before its game code starts: map loader, package hooks.
         std::function<void(ClientHost&)> prepareClient;
         // Before a client goes away (packages' hooks).
         std::function<void(ClientHost&)> destroyClient;
@@ -80,7 +90,8 @@ public:
     // Ends everything (the program quits): the client, then the local server.
     void end();
 
-    // ISessionControl (the client argument is ignored: a game client has one client)
+    // ISessionControl. The people on this screen go together: whoever's code starts, joins or opens a game does it for
+    // all of them. Leaving is the exception: a player other than the first leaves alone (removeLocalPlayer).
     SessionMode mode(const ClientHost& client) const override { return mode_; }
     bool canStartLocal() const override { return setup_.gameType != GameType::Multiplayer; }
     bool canConnect() const override {
@@ -98,6 +109,11 @@ public:
     void closeToNetwork(ClientHost& client) override;
     bool openToNetworkActive(const ClientHost& client) const override;
     bool networkReach(const ClientHost& client, TransportReach& out) const override;
+    LocalPlayers* localPlayers(const ClientHost&) override { return &players_; }
+    int32_t localPlayerNumber(const ClientHost& client) const override;
+    ClientHost* localPlayerClient(const ClientHost&, int32_t number) override { return client(number); }
+    int32_t addLocalPlayer(ClientHost& client, int32_t gamepad, bool keyboardAndMouse, std::string* error) override;
+    bool removeLocalPlayer(ClientHost& client, int32_t number) override;
     bool quitRequested() const { return quitRequested_; }  // the game's code asked to close (Session.Quit)
 
     // The same requests without a client (the game client's command line, tests).
@@ -110,7 +126,12 @@ public:
     bool networkReach(TransportReach& out) const { return local_ && local_->networkReach(out); }
 
     SessionMode mode() const { return mode_; }
-    ClientHost* client() { return client_.get(); }
+    ClientHost* client() { return first().client.get(); }
+    // The people on this screen, and the client of one (null: none now).
+    LocalPlayers& localPlayers() { return players_; }
+    ClientHost* client(int32_t number);
+    int32_t addLocalPlayer(int32_t gamepad = LocalPlayer::kEveryGamepad, bool keyboardAndMouse = false);
+    bool removeLocalPlayer(int32_t number) { return players_.remove(number); }
     LocalServer* localServer() { return local_.get(); }
     const std::string& address() const { return address_; }  // Remote: where to
     const LocalGame& localGame() const { return game_; }     // Local: what was started
@@ -120,9 +141,21 @@ public:
 private:
     bool quitRequested_ = false;
     enum class Request : uint8_t { None, Local, Remote, Leave };
+    // The client of one player on this screen.
+    struct Seat {
+        int32_t number = 0;
+        std::unique_ptr<ClientHost> client;
+        double retryAt = -1.0;  // >= 0: a new client then
+        std::string lastClose;
+    };
+    Seat& first() { return *seats_.front(); }
+    const Seat& first() const { return *seats_.front(); }
     void apply();
-    void createClient();
-    void destroyClient();
+    void removeLeaving();
+    void createClient(Seat& seat);
+    void destroyClient(Seat& seat);
+    void destroyClients();
+    std::unique_ptr<ICredentialSource> seatCredentials(const Seat& seat);
     void stopLocal();
     void saveLocalGame();  // a local game with a slot (LocalGame::save): written there
     bool startLocalServer(std::string* error);
@@ -131,7 +164,8 @@ private:
     Setup setup_;
     std::string defaultMap_;  // the game's default map (a local game may start in another)
     std::unique_ptr<LocalServer> local_;
-    std::unique_ptr<ClientHost> client_;
+    LocalPlayers players_;
+    std::vector<std::unique_ptr<Seat>> seats_;  // the first player's always, the others' as they come
     SessionMode mode_ = SessionMode::None;
     std::string address_;
     LocalGame game_;
@@ -139,8 +173,6 @@ private:
     LocalGame requestedGame_;
     std::string requestedAddress_;
     double time_ = 0.0;
-    double retryAt_ = -1.0;  // >= 0: a new client then
-    std::string lastClose_;
 };
 
 }  // namespace me

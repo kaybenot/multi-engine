@@ -31,6 +31,22 @@ private:
     std::function<bool()> open_;
     std::unique_ptr<ICredentialSource> inner_;
 };
+
+// Who a player other than the first is without package me.auth: in a local game the server knows them by their number
+// (its players on this computer come through memory), in a friend's game by a guest id of their own.
+class SeatCredentials final : public ICredentialSource {
+public:
+    SeatCredentials(std::function<SessionMode()> mode, int32_t number, std::unique_ptr<ICredentialSource> guest)
+        : mode_(std::move(mode)), local_(localPlayerCredentials(number)), guest_(std::move(guest)) {}
+    State poll(std::string& provider, std::vector<uint8_t>& credential) override {
+        if (mode_() == SessionMode::Local) return local_->poll(provider, credential);
+        return guest_ ? guest_->poll(provider, credential) : State::None;
+    }
+
+private:
+    std::function<SessionMode()> mode_;
+    std::unique_ptr<ICredentialSource> local_, guest_;
+};
 }  // namespace
 
 std::unique_ptr<ICredentialSource> gatedCredentials(std::function<bool()> open, std::unique_ptr<ICredentialSource> inner) {
@@ -49,6 +65,8 @@ void setSessionControl(ISessionControl* control) { g_sessionControl = control; }
 ISessionControl* sessionControl() { return g_sessionControl; }
 
 GameSession::GameSession(Setup setup) : setup_(std::move(setup)) {
+    seats_.push_back(std::make_unique<Seat>());
+    players_.setDevices(setup_.input);
     if (setup_.gameType != GameType::Multiplayer && setup_.components) setSaveGameSchema(setup_.components->schemaHash());
     if (const MapDefinition* start = setup_.maps.defaultMap()) defaultMap_ = start->name;
 }
@@ -58,13 +76,55 @@ GameSession::~GameSession() { end(); }
 void GameSession::begin(StartMode mode, const std::string& address) {
     if (mode == StartMode::Auto && setup_.gameType == GameType::Singleplayer) startLocal(LocalGame{});
     else if (mode == StartMode::Auto && canConnect()) connect(address);
-    else createClient();  // the game's menu decides
+    else createClient(first());  // the game's menu decides
     apply();
 }
 
 bool GameSession::startLocal(ClientHost&, const LocalGame& game, std::string* error) { return startLocal(game, error); }
 bool GameSession::connect(ClientHost&, const std::string& address, std::string* error) { return connect(address, error); }
-void GameSession::leave(ClientHost&) { leave(); }
+void GameSession::leave(ClientHost& client) {
+    if (const int32_t number = localPlayerNumber(client); number > 0) removeLocalPlayer(number);
+    else leave();
+}
+
+int32_t GameSession::localPlayerNumber(const ClientHost& client) const {
+    for (const auto& seat : seats_)
+        if (seat->client.get() == &client) return seat->number;
+    return 0;
+}
+
+ClientHost* GameSession::client(int32_t number) {
+    for (const auto& seat : seats_)
+        if (seat->number == number) return seat->client.get();
+    return nullptr;
+}
+
+int32_t GameSession::addLocalPlayer(ClientHost&, int32_t gamepad, bool keyboardAndMouse, std::string*) {
+    return addLocalPlayer(gamepad, keyboardAndMouse);
+}
+bool GameSession::removeLocalPlayer(ClientHost&, int32_t number) { return removeLocalPlayer(number); }
+
+int32_t GameSession::addLocalPlayer(int32_t gamepad, bool keyboardAndMouse) {
+    auto seat = std::make_unique<Seat>();
+    seat->number = players_.add(gamepad, keyboardAndMouse).number;
+    seat->retryAt = 0.0;  // in a game: a client at the next update
+    logInfo("local player {} joined this screen", seat->number + 1);
+    seats_.push_back(std::move(seat));
+    return seats_.back()->number;
+}
+
+void GameSession::removeLeaving() {
+    for (size_t i = 1; i < seats_.size();) {
+        if (players_.find(seats_[i]->number)) {
+            ++i;
+            continue;
+        }
+        logInfo("local player {} left this screen", seats_[i]->number + 1);
+        destroyClient(*seats_[i]);
+        players_.erase(seats_[i]->number);
+        seats_.erase(seats_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
 
 bool GameSession::startLocal(const LocalGame& game, std::string* error) {
     if (!canStartLocal()) {
@@ -137,11 +197,13 @@ void GameSession::apply() {
     if (request == Request::None) return;
     // A client that has started connecting cannot go elsewhere: a new one (fresh game code). An
     // offline one (the menu) just goes, its game code keeps running.
-    const bool reuse = client_ && client_->phase() == ClientHost::Phase::Offline && mode_ == SessionMode::None;
+    const bool reuse = first().client && first().client->phase() == ClientHost::Phase::Offline && mode_ == SessionMode::None;
     saveLocalGame();  // leaving a local game: into its slot first, while the player is still in it
-    if (!reuse) destroyClient();
+    for (size_t i = 0; i < seats_.size(); ++i) {
+        if (i > 0 || !reuse) destroyClient(*seats_[i]);
+        seats_[i]->retryAt = -1.0;
+    }
     stopLocal();
-    retryAt_ = -1.0;
     switch (request) {
         case Request::Local: {
             game_ = requestedGame_;
@@ -163,8 +225,11 @@ void GameSession::apply() {
             break;
         default: mode_ = SessionMode::None; break;
     }
-    if (!client_) createClient();
-    client_->setSettings(mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
+    if (!first().client) createClient(first());
+    first().client->setSettings(mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
+    // the others on this screen come along; back in the menu only the first player has a client
+    if (mode_ != SessionMode::None)
+        for (size_t i = 1; i < seats_.size(); ++i) createClient(*seats_[i]);
 }
 
 bool GameSession::startLocalServer(std::string* error) {
@@ -222,56 +287,86 @@ std::unique_ptr<ITransport> GameSession::openTransport(std::string* error) {
     return nullptr;
 }
 
-void GameSession::createClient() {
-    if (client_) return;
-    auto factory = [this](std::string* error) { return openTransport(error); };
-    client_ = std::make_unique<ClientHost>(ClientHost::TransportFactory(factory), *setup_.components, *setup_.rpcs,
-                                           mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
-    notifyClientCreated(setup_.packages, *client_);
-    if (setup_.prepareClient) setup_.prepareClient(*client_);
-    // Before the game code starts: the start map's camera is there in OnStart (also behind a menu).
-    const MapDefinition* start = !game_.map.empty() && mode_ == SessionMode::Local ? setup_.maps.find(game_.map) : setup_.maps.defaultMap();
-    if (start) client_->preloadMap(start->name);
-    // Without package me.auth a game with host co-op sends this player's guest id: a friend's game knows them again.
-    std::unique_ptr<ICredentialSource> credentials = setup_.module->createCredentialSource(*client_, 0);
-    if (!credentials && !setup_.guestId.empty() && canOpenToNetwork()) credentials = guestCredentials(setup_.guestId);
-    client_->setCredentialSource(gatedCredentials([this] { return mode_ != SessionMode::None; }, std::move(credentials)));
-    client_->setListener(setup_.module->createClientListener(*client_, 0));
+std::unique_ptr<ICredentialSource> GameSession::seatCredentials(const Seat& seat) {
+    if (auto credentials = setup_.module->createCredentialSource(*seat.client, seat.number)) return credentials;  // package me.auth
+    // Without it a game with host co-op sends this player's guest id: a friend's game knows them again.
+    std::string guestId = seat.number == 0 ? setup_.guestId : std::string();
+    if (seat.number != 0 && canOpenToNetwork()) guestId = setup_.guestIdOf ? setup_.guestIdOf(seat.number) : newGuestId();
+    std::unique_ptr<ICredentialSource> guest = guestId.empty() || !canOpenToNetwork() ? nullptr : guestCredentials(guestId);
+    if (seat.number == 0) return guest;
+    return std::make_unique<SeatCredentials>([this] { return mode_; }, seat.number, std::move(guest));
 }
 
-void GameSession::destroyClient() {
-    if (!client_) return;
-    if (setup_.destroyClient) setup_.destroyClient(*client_);
-    notifyClientDestroyed(setup_.packages, *client_);
-    client_.reset();
+void GameSession::createClient(Seat& seat) {
+    if (seat.client) return;
+    seat.retryAt = -1.0;
+    auto factory = [this](std::string* error) { return openTransport(error); };
+    seat.client = std::make_unique<ClientHost>(ClientHost::TransportFactory(factory), *setup_.components, *setup_.rpcs,
+                                               mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
+    ClientHost& client = *seat.client;
+    if (LocalPlayer* player = players_.find(seat.number)) {  // what the last client asked of the window ended with it
+        player->input.cursorMode = kCursorFree;
+        player->input.textInput = 0;
+        if (setup_.input) client.setInput(players_.inputOf(*player));
+    }
+    notifyClientCreated(setup_.packages, client);
+    if (setup_.prepareClient) setup_.prepareClient(client);
+    // Before the game code starts: the start map's camera is there in OnStart (also behind a menu).
+    const MapDefinition* start = !game_.map.empty() && mode_ == SessionMode::Local ? setup_.maps.find(game_.map) : setup_.maps.defaultMap();
+    if (start) client.preloadMap(start->name);
+    client.setCredentialSource(gatedCredentials([this] { return mode_ != SessionMode::None; }, seatCredentials(seat)));
+    client.setListener(setup_.module->createClientListener(client, seat.number));
+}
+
+void GameSession::destroyClient(Seat& seat) {
+    if (!seat.client) return;
+    if (setup_.destroyClient) setup_.destroyClient(*seat.client);
+    notifyClientDestroyed(setup_.packages, *seat.client);
+    seat.client.reset();
+}
+
+void GameSession::destroyClients() {
+    for (size_t i = 0; i < seats_.size(); ++i) destroyClient(*seats_[i]);
 }
 
 void GameSession::update(float dt) {
     time_ += dt;
+    removeLeaving();
     apply();
-    if (retryAt_ >= 0.0 && time_ >= retryAt_) {
-        retryAt_ = -1.0;
-        createClient();
+    for (size_t i = 0; i < seats_.size(); ++i) {  // (game code that starts here may add players)
+        Seat& seat = *seats_[i];
+        if (!seat.client && seat.retryAt >= 0.0 && time_ >= seat.retryAt && (seat.number == 0 || mode_ != SessionMode::None)) createClient(seat);
     }
-    const bool afterCommands = setup_.serverLoop == LocalServerLoop::AfterCommands && local_ && client_;
-    if (local_ && !afterCommands) local_->update(dt);  // the server first: the client sees this frame's ticks (no-op on its thread)
-    if (client_) {
-        client_->update(dt);
-        // AfterCommands: the commands this update sent are ticked at once, and the frame shows their result
-        if (afterCommands && local_->update(dt) > 0 && !client_->closed()) client_->receive();
-        if (client_->closed() && request_ == Request::None) {
-            // Kicked, refused, or the server went away: a new client (offline first) a bit later.
-            // A refused sign-in does not loop: me.auth keeps the new client offline (its login screen).
-            lastClose_ = client_->closeReason();
-            destroyClient();
-            retryAt_ = time_ + setup_.reconnectDelay;
-        }
+    players_.beginFrame();
+    if (setup_.input)
+        for (auto& seat : seats_)
+            if (LocalPlayer* player = players_.find(seat->number); player && seat->client) seat->client->setInput(players_.inputOf(*player));
+    const bool afterCommands = setup_.serverLoop == LocalServerLoop::AfterCommands && local_ && first().client;
+    if (local_ && !afterCommands) local_->update(dt);  // the server first: the clients see this frame's ticks (no-op on its thread)
+    // (their code may add players to this screen: they get a client in the next update)
+    const size_t seats = seats_.size();
+    for (size_t i = 0; i < seats; ++i)
+        if (ClientHost* client = seats_[i]->client.get()) client->update(dt);
+    // AfterCommands: the commands these updates sent are ticked at once, and the frame shows their result
+    if (afterCommands && local_->update(dt) > 0)
+        for (size_t i = 0; i < seats; ++i)
+            if (ClientHost* client = seats_[i]->client.get(); client && !client->closed()) client->receive();
+    players_.endFrame();
+    if (request_ != Request::None) return;
+    for (size_t i = 0; i < seats; ++i) {
+        Seat& seat = *seats_[i];
+        if (!seat.client || !seat.client->closed()) continue;
+        // Kicked, refused, or the server went away: a new client (offline first) a bit later.
+        // A refused sign-in does not loop: me.auth keeps the new client offline (its login screen).
+        seat.lastClose = seat.client->closeReason();
+        destroyClient(seat);
+        seat.retryAt = time_ + setup_.reconnectDelay;
     }
 }
 
 void GameSession::end() {
     saveLocalGame();  // quitting a local game keeps it, like leaving it
-    destroyClient();
+    destroyClients();
     stopLocal();
     mode_ = SessionMode::None;
     request_ = Request::None;
@@ -279,20 +374,21 @@ void GameSession::end() {
 
 std::string GameSession::status() const {
     const std::string where = mode_ == SessionMode::Local ? std::string("local game") : address_;
-    if (!client_) {
+    const ClientHost* client = first().client.get();
+    if (!client) {
         if (mode_ == SessionMode::None) return "offline";
-        return (lastClose_.empty() ? std::string("disconnected") : lastClose_) + " - reconnecting...";
+        return (first().lastClose.empty() ? std::string("disconnected") : first().lastClose) + " - reconnecting...";
     }
     if (mode_ == SessionMode::None) return "menu";
-    if (client_->connected()) {
-        const PlayerAccount& account = client_->account();
+    if (client->connected()) {
+        const PlayerAccount& account = client->account();
         if (mode_ == SessionMode::Local) {
             if (!local_ || !local_->openToNetworkActive()) return where;
             return std::format("{}, open to the network ({} connected)", where, local_->remoteConnections());
         }
-        return account.displayName.empty() ? std::format("{}  player {}", where, client_->id()) : std::format("{}  {}", where, account.displayName);
+        return account.displayName.empty() ? std::format("{}  player {}", where, client->id()) : std::format("{}  {}", where, account.displayName);
     }
-    if (client_->phase() == ClientHost::Phase::Offline) return "signing in...";
+    if (client->phase() == ClientHost::Phase::Offline) return "signing in...";
     return mode_ == SessionMode::Local ? std::string("starting the local game...") : "connecting to " + where + "...";
 }
 

@@ -417,7 +417,7 @@ TextureHandle GpuResources::createRenderTexture(uint64_t assetId, uint32_t width
     tex.asset = assetId;
     tex.renderTexture = true;
     // sRGB: the cameras' pictures are sRGB-encoded RGBA8 (the copy keeps the bytes), materials read linear colors
-    if (!createImage(tex.image, "Render Texture", rhi::Format::RGBA8Srgb, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color,
+    if (!createImage(tex.image, "Render Texture", rhi::Format::RGBA8Srgb, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst | rhi::texture_usage::TransferSrc, rhi::aspect::Color,
                      width, height)) {
         logError("render texture {}: cannot create a {}x{} image", AssetDatabase::idToString(assetId), width, height);
         destroyImageLater(tex.image);

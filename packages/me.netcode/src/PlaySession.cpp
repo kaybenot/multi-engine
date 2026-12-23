@@ -1,5 +1,6 @@
 #include "me/runtime/PlaySession.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <utility>
 
@@ -78,8 +79,10 @@ bool PlaySession::start() {
 
     // Every test client is in memory: the host is the one that started the local game.
     local_->server().setHostConnection([this](ConnectionId link) {
-        auto it = clientOfLink_.find(link);
-        return it != clientOfLink_.end() && it->second == hostIndex_;
+        const auto it = clientOfLink_.find(link);
+        if (it == clientOfLink_.end()) return false;
+        const TestClient* state = stateOfIndex(it->second);
+        return state && state->screen == hostIndex_;  // everyone on the host's screen
     });
 
     for (int i = 0; i < settings_.clientCount; ++i) addClient();
@@ -95,6 +98,7 @@ PlayMap PlayMap::fromScene(std::string name, std::string sceneJson) {
 }
 
 std::string PlaySession::startOf(int clientIndex) const {
+    if (const int at = positionOfIndex(clientIndex); at >= 0) clientIndex = states_[static_cast<size_t>(at)].screen;  // with their screen
     if (clientIndex >= 0 && clientIndex < static_cast<int>(settings_.clientStartMaps.size()) && !settings_.clientStartMaps[clientIndex].empty())
         return settings_.clientStartMaps[clientIndex];
     return maps_.defaultMap() ? maps_.defaultMap()->name : std::string();
@@ -121,7 +125,8 @@ MapInstance* PlaySession::placeTestClient(ClientId client, ConnectionId link) {
 
 int PlaySession::addClient() {
     const int index = nextClientIndex_++;
-    states_.push_back({index, initialMode()});
+    states_.push_back({index, initialMode(), {}, index, 0});
+    screens_[index] = std::make_unique<Screen>();
     if (hostIndex_ < 0 && states_.back().mode == SessionMode::Local) hostIndex_ = index;
     clients_.push_back(makeClient(index));
     return static_cast<int>(clients_.size()) - 1;
@@ -144,12 +149,17 @@ std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
     };
     auto client = std::make_unique<ClientHost>(ClientHost::TransportFactory(connect), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
+    auto credentials = module_.createCredentialSource(*client, index);
+    // without package me.auth the others on a screen have accounts of their own, as in a local game
+    if (const TestClient* state = stateOfIndex(index); !credentials && state && state->player > 0)
+        credentials = localPlayerCredentials(state->player);
     client->setCredentialSource(gatedCredentials(
         [this, index] {
             const TestClient* state = stateOfIndex(index);
-            return state && state->mode != SessionMode::None;
+            const TestClient* screen = state ? stateOfIndex(state->screen) : nullptr;
+            return screen && screen->mode != SessionMode::None;
         },
-        module_.createCredentialSource(*client, index)));
+        std::move(credentials)));
     // The client part of a map (ClientOnly and Static entities): the start map now, before game
     // code starts (cameras are there for OnStart), others when the server moves the client.
     client->setMaps(&maps_);  // packages find a map's files through it (its navigation mesh)
@@ -177,10 +187,128 @@ std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
 
 void PlaySession::removeClient(int index) {
     if (index < 0 || index >= clientCount()) return;
-    notifyClientDestroyed(modules_, *clients_[index]);
-    if (states_[index].index == hostIndex_) hostIndex_ = -1;
-    clients_.erase(clients_.begin() + index);  // destroying the endpoint disconnects it
-    states_.erase(states_.begin() + index);
+    const TestClient state = states_[static_cast<size_t>(index)];
+    if (state.player > 0) {  // one of several on a screen: only that player goes
+        if (Screen* screen = screens_[state.screen].get()) screen->players.erase(state.player);
+        dropClient(index);
+        return;
+    }
+    if (state.index == hostIndex_) hostIndex_ = -1;
+    for (int i = clientCount() - 1; i >= 0; --i)
+        if (states_[static_cast<size_t>(i)].screen == state.index) dropClient(i);
+    screens_.erase(state.index);
+}
+
+void PlaySession::dropClient(int position) {
+    notifyClientDestroyed(modules_, *clients_[static_cast<size_t>(position)]);
+    clients_.erase(clients_.begin() + position);  // destroying the endpoint disconnects it
+    states_.erase(states_.begin() + position);
+}
+
+// ---- several people on a test client's screen
+
+int PlaySession::positionOfIndex(int index) const {
+    for (size_t i = 0; i < states_.size(); ++i)
+        if (states_[i].index == index) return static_cast<int>(i);
+    return -1;
+}
+
+int PlaySession::screenOf(int index) const {
+    if (index < 0 || index >= clientCount()) return index;
+    const int at = positionOfIndex(states_[static_cast<size_t>(index)].screen);
+    return at < 0 ? index : at;
+}
+
+std::vector<int> PlaySession::screenClients(int index) const {
+    std::vector<int> out;
+    if (index < 0 || index >= clientCount()) return out;
+    const int screen = states_[static_cast<size_t>(index)].screen;
+    for (int i = 0; i < clientCount(); ++i)
+        if (states_[static_cast<size_t>(i)].screen == screen) out.push_back(i);
+    std::sort(out.begin(), out.end(), [this](int a, int b) { return states_[static_cast<size_t>(a)].player < states_[static_cast<size_t>(b)].player; });
+    return out;
+}
+
+LocalPlayers& PlaySession::screenPlayers(int index) { return screens_.at(states_.at(static_cast<size_t>(index)).screen)->players; }
+
+void PlaySession::setScreenInput(int index, InputState* input) {
+    if (index < 0 || index >= clientCount()) return;
+    screenPlayers(index).setDevices(input);
+    if (input) return;
+    for (int i : screenClients(index)) clients_[static_cast<size_t>(i)]->setInput(nullptr);
+}
+
+LocalPlayers* PlaySession::localPlayers(const ClientHost& client) {
+    const int at = positionOf(client);
+    return at < 0 ? nullptr : &screenPlayers(at);
+}
+
+int32_t PlaySession::localPlayerNumber(const ClientHost& client) const {
+    const int at = positionOf(client);
+    return at < 0 ? 0 : states_[static_cast<size_t>(at)].player;
+}
+
+int32_t PlaySession::firstPlayerIndex(const ClientHost& client) const {
+    const int at = positionOf(client);
+    return at < 0 ? 0 : states_[static_cast<size_t>(at)].screen;
+}
+
+ClientHost* PlaySession::localPlayerClient(const ClientHost& client, int32_t number) {
+    for (int i : screenClients(positionOf(client)))
+        if (states_[static_cast<size_t>(i)].player == number) return clients_[static_cast<size_t>(i)].get();
+    return nullptr;
+}
+
+int32_t PlaySession::addLocalPlayer(ClientHost& client, int32_t gamepad, bool keyboardAndMouse, std::string* error) {
+    LocalPlayers* players = localPlayers(client);
+    if (!players) {
+        if (error) *error = "not a client of this play session";
+        return -1;
+    }
+    return players->add(gamepad, keyboardAndMouse).number;  // the client: updateScreens
+}
+
+bool PlaySession::removeLocalPlayer(ClientHost& client, int32_t number) {
+    LocalPlayers* players = localPlayers(client);
+    return players && players->remove(number);
+}
+
+void PlaySession::updateScreens() {
+    for (auto& [owner, screen] : screens_) {
+        const int first = positionOfIndex(owner);
+        if (first < 0) continue;
+        const bool inGame = states_[static_cast<size_t>(first)].mode != SessionMode::None;
+        // who left, or the game they were in did
+        for (int i = clientCount() - 1; i >= 0; --i) {
+            const TestClient& state = states_[static_cast<size_t>(i)];
+            if (state.screen == owner && state.player > 0 && (!inGame || !screen->players.find(state.player))) dropClient(i);
+        }
+        std::vector<int32_t> gone;
+        for (const auto& player : screen->players.all())
+            if (player->leaving) gone.push_back(player->number);
+        for (int32_t number : gone) screen->players.erase(number);
+        // who joined (their code starts here and may add players: they are next frame's)
+        std::vector<int32_t> numbers;
+        for (const auto& player : screen->players.all())
+            if (player->number != 0 && inGame) numbers.push_back(player->number);
+        for (const int32_t number : numbers) {
+            auto [known, added] = screen->clientOf.try_emplace(number, nextClientIndex_);
+            if (added) ++nextClientIndex_;
+            const int index = known->second;
+            if (positionOfIndex(index) >= 0) continue;
+            LocalPlayer* player = screen->players.find(number);
+            player->input.cursorMode = kCursorFree;
+            player->input.textInput = 0;
+            states_.push_back({index, SessionMode::None, {}, owner, number});
+            clients_.push_back(makeClient(index));
+            logInfo("play: player {} joined the screen of client {} (client {})", number + 1, owner, index);
+        }
+        screen->players.beginFrame();
+        if (!screen->players.devices()) continue;
+        for (size_t i = 0; i < states_.size(); ++i)
+            if (states_[i].screen == owner)
+                if (LocalPlayer* player = screen->players.find(states_[i].player)) clients_[i]->setInput(screen->players.inputOf(*player));
+    }
 }
 
 // ---- Session (C#) of the test clients
@@ -199,11 +327,13 @@ PlaySession::TestClient* PlaySession::stateOfIndex(int index) {
 
 SessionMode PlaySession::mode(const ClientHost& client) const {
     const int at = positionOf(client);
-    return at < 0 ? SessionMode::None : states_[at].mode;
+    if (at < 0) return SessionMode::None;
+    const int screen = positionOfIndex(states_[at].screen);  // the people on a screen go together
+    return screen < 0 ? SessionMode::None : states_[screen].mode;
 }
 
 bool PlaySession::startLocal(ClientHost& client, const LocalGame& game, std::string* error) {
-    const int at = positionOf(client);
+    const int at = screenOf(positionOf(client));
     if (at < 0) return false;
     if (!canStartLocal()) {
         if (error) *error = "this game has no local server (Project Settings > Player > Game type: multiplayer)";
@@ -233,7 +363,7 @@ bool PlaySession::startLocal(ClientHost& client, const LocalGame& game, std::str
 }
 
 bool PlaySession::connect(ClientHost& client, const std::string& address, std::string* error) {
-    const int at = positionOf(client);
+    const int at = screenOf(positionOf(client));
     if (at < 0) return false;
     if (!canConnect()) {
         if (error)
@@ -255,7 +385,9 @@ void PlaySession::quit() { logInfo("Session.Quit: a built game closes here; play
 
 void PlaySession::leave(ClientHost& client) {
     const int at = positionOf(client);
-    if (at >= 0) leaving_.push_back(states_[at].index);  // between frames: its code is running now
+    if (at < 0) return;
+    if (const int32_t player = states_[at].player; player > 0) screenPlayers(at).remove(player);  // only this one
+    else leaving_.push_back(states_[at].index);  // between frames: its code is running now
 }
 
 void PlaySession::restartLeaving() {
@@ -290,6 +422,7 @@ void PlaySession::stop() {
     if (local_ && local_->running()) local_->server().closeAllInstances();
     clients_.clear();
     states_.clear();
+    screens_.clear();
     leaving_.clear();
     hostIndex_ = -1;
     local_.reset();
@@ -299,6 +432,7 @@ void PlaySession::stop() {
 void PlaySession::update(float dt) {
     if (!running_) return;
     restartLeaving();
+    updateScreens();
     if (!pendingLoad_.empty()) {  // StartLocal with a saved game: into the play server, between frames
         const std::string slot = std::exchange(pendingLoad_, {});
         nlohmann::json header, state;
@@ -319,6 +453,7 @@ void PlaySession::update(float dt) {
     // afterCommands: the commands the clients just sent are ticked at once, and the frame shows the result
     if (afterCommands && local_->update(dt) > 0)
         for (auto& client : clients_) client->receive();
+    for (auto& [owner, screen] : screens_) screen->players.endFrame();
 }
 
 ConnectionId PlaySession::linkOfIndex(int clientIndex) const {

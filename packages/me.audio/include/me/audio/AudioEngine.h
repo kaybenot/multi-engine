@@ -348,8 +348,16 @@ public:
     // Forgets a world: its sounds stop at once, and its listener, geometry, playlists and cooldowns go.
     void removeWorld(Owner owner);
     // Only this world's sounds are heard (the editor: the client in the Game view). Null: all.
+    //
+    // Several worlds heard at once are the clients of the people on one screen (me/runtime/LocalPlayers.h): each hears
+    // with the listener of their own world, and what is the same sound in several of them (one event, at one place, at
+    // one time or a loop) is heard once, from the listener that hears it best. The spatializer works for the first of
+    // the worlds; the sounds of the others go through the panner.
     void setFocus(Owner owner);
-    Owner focus() const;
+    void setFocus(std::vector<Owner> owners);  // these worlds (the people on one screen). Empty: all
+    Owner focus() const;                       // the first of them
+    // True when another heard world plays the same sound better (see setFocus): this one is silent for now.
+    bool echo(InstanceId id) const;
 
     // Silences the whole output (the device keeps running, sounds keep their timing): the editor in the
     // background (docs/design/agent-mode.md). Kept across start() / shutdown().

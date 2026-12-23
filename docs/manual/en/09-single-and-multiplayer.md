@@ -122,6 +122,42 @@ Session.ConnectWithCode(codeField.Text);   // the same as Session.Connect("code:
 - When it does not (symmetric NAT, carrier-grade NAT on both sides, one player with only IPv4 and the other with only IPv6), the friend plays through the service's **relay** (Relay when there is no direct path, on by default): the service forwards the game's packets. They stay encrypted end to end; the relay costs the service's bandwidth (at most 512 KiB/s per friend by default).
 - The service keeps nothing on disk and needs no game files, so one can serve all of a studio's games. Running it, its options and its limits, and a connection test for two players without a game: [UDP transport](package:me.net.enet).
 
+## Several people on one screen
+
+Two friends on one couch can play together, alone or with others online, each on their own account. [LocalPlayers](api:LocalPlayers) puts another person on this screen: they get a **client of their own** (a connection to the server, an account, a world and a copy of the game's client systems) and a part of the screen. The game's code stays what it is for one player: in each copy `Input`, `Net.Self`, the camera, the UI and `Prefs` are that player's.
+
+```csharp
+// Scripts/Client/JoinSystem.cs: "press Start to join"
+public sealed class JoinSystem : ClientSystem
+{
+    public override void OnTick(float dt)
+    {
+        if (!LocalPlayers.Me.IsFirst)
+        {
+            if (Input.IsDown(GamepadButton.Back)) LocalPlayers.Me.Remove();   // the others may leave on their own
+            return;
+        }
+        for (int slot = 0; slot < Input.MaxPlayers; slot++)
+        {
+            bool taken = LocalPlayers.All.Any(p => !p.IsFirst && p.Gamepad == slot);
+            if (!taken && Input.Gamepad(slot).WasPressed(GamepadButton.Start)) LocalPlayers.Add(slot);
+        }
+    }
+}
+```
+
+- **Who goes where.** The first player (`Number` 0) has a client from the start: their copy of the code runs the menu. The others may join in the menu or in the middle of a game. They get their clients when a game starts (`Session.StartLocal`, `Session.Connect`) and lose them when it ends. `Session.Leave()` in the first player's code ends the game for the whole screen; in another player's code it takes only that player out. A player whose connection is lost is tried again without the others.
+- **Devices.** `LocalPlayers.Add()` picks a free gamepad; `Add(slot)` names one, and `Add(LocalPlayer.NoGamepad, keyboardAndMouse: true)` puts two people at one keyboard (one on WASD, one on the arrows). `Gamepad` and `KeyboardAndMouse` can change at any time. The first player has every gamepad nobody else took, the keyboard, the mouse and the touch screen. Each player's code reads their gamepad as the only one, and the pointer and `Input.ViewSize` are those of their part of the screen.
+- **The screen.** `LocalPlayers.Layout` divides it: `SideBySide` (the default) or `Stacked`, a grid with more than two. A player's `View` places them by hand, `ResetView()` gives them back to the layout, and `ScreenPart.None` draws nothing of them, for games where one camera shows everybody.
+- **Accounts.** With package me.auth every player signs in on their own; when that needs a login screen, it shows in their part of the screen. The game remembers each player number's sign-in, so "player 2" is signed in again the next time; `Auth.LogoutAsync` lets another person sign in there. Steam has one signed-in user, so only the first player can use it. Without me.auth the players of a local game are `local`, `local:2`, `local:3`, ..., the same every time, so a saved game knows them again; in a friend's game each has a guest account of their own.
+- **On the server** every one of them is a player like any other. A local game's `Net.IsHost` is `true` for everybody on the host's screen.
+- **Prefs** are each player's own (`prefs-player2.json`, ...). What a player never set reads as the first player's value, so the volume and the key bindings do not start over.
+- **Sound** is heard from every player's listener. What happens in one place in the worlds of several of them plays once, from the listener that hears it best.
+- **How many.** There is no limit in the engine: a gamepad each for up to 16, more on keyboards. Each player's world is received, simulated and drawn on its own, so two players cost about what two game clients do, without loading the assets twice. A server that limits connections per address (Project Settings → Network → Security, 16 by default) counts each of them, and **Max friends** of a host counts each friend on a shared screen.
+- **In the editor's play mode** the people who join a test client's screen show in its Game view, and the Hierarchy and the Clients list show each of them as one more client.
+
+`Input.Player(i)` with several cameras ([Split screen](input-and-cameras.md#split-screen-and-picture-in-picture)) is the lighter alternative: one client, one connection, one account and one world for everybody at the screen, and the game's code tells the players apart.
+
 ## Pause and time scale
 
 ```csharp

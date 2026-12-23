@@ -325,8 +325,8 @@ void SceneRenderer::recordCulling(rhi::CommandList& cmd) {
                                    rhi::access::IndirectCommandRead | rhi::access::VertexAttributeRead});
 }
 
-void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, rhi::Format colorFormat, rhi::Format depthFormat, uint32_t samples,
-                               rhi::ResourceSet set0, size_t frameOffset) {
+void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, size_t begin, size_t end, std::span<const rhi::Format> colorFormats,
+                               rhi::Format depthFormat, uint32_t samples, rhi::ResourceSet set0, size_t frameOffset) {
     if (view >= cullViewCount_ || cullBatches_.empty()) return;
     const uint64_t instances = build_.culledOffset + uint64_t{view} * build_.opaqueCount * sizeof(SceneInstance);
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&build_.drivenBuffer, 1), std::span<const uint64_t>(&instances, 1));
@@ -334,8 +334,14 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
     const bool shadow = pass == CulledPass::Shadow;
     rhi::Pipeline boundPipeline = {};
     MaterialHandle boundMaterial = UINT32_MAX;
-    const size_t count = cullBatches_.size();
-    size_t b = 0;
+    // the batches of the items [begin, end): sorted by their first item
+    auto batchAt = [&](size_t item) {
+        return static_cast<size_t>(std::partition_point(cullBatches_.begin(), cullBatches_.end(), [&](const CullBatch& x) { return x.first < item; }) -
+                                   cullBatches_.begin());
+    };
+    const rhi::Format colorFormat = colorFormats.empty() ? rhi::Format::Undefined : colorFormats[0];
+    const size_t count = batchAt(end);
+    size_t b = batchAt(begin);
     while (b < count) {
         const CullBatch& batch = cullBatches_[b];
         if (shadow && !batch.casters) {
@@ -354,6 +360,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
         if (material.textures) {
             switch (pass) {
                 case CulledPass::Camera: pipeline = pipelineFor(mat, colorFormat, depthFormat, -1, -1, -1, samples); break;
+                case CulledPass::GBuffer: pipeline = gbufferPipelineFor(material.shader, colorFormats, backgroundFor(mat)); break;
                 case CulledPass::Prepass: pipeline = prepassPipelineFor(material.shader, samples, backgroundFor(mat)); break;
                 case CulledPass::Shadow: pipeline = shadowPipelineFor(material.shader, backgroundFor(mat)); break;
             }
@@ -386,7 +393,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
             if (shadow) {
                 ++stats_.shadowDrawCalls;
                 stats_.shadowTriangles += triangles;
-            } else if (pass == CulledPass::Camera) {
+            } else if (pass == CulledPass::Camera || pass == CulledPass::GBuffer) {
                 ++stats_.drawCalls;
                 stats_.instances += submitted;
                 stats_.triangles += triangles;

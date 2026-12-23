@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MultiEngine.Interop;
 using MultiEngine.Runtime;
 
 namespace MultiEngine;
@@ -21,6 +22,8 @@ namespace MultiEngine;
 /// <item>dedicated server: <c>Saved/prefs.json</c> next to the executable.</item>
 /// <item>play mode in the editor: <c>Saved/Prefs/Server.json</c>, <c>Saved/Prefs/Client0.json</c>, ... in the
 /// project, one file per client, so the clients do not share settings. Window → Analysis → Prefs shows and edits them.</item>
+/// <item>the other people on a game client's screen (<see cref="LocalPlayers"/>): <c>prefs-player2.json</c>, <c>prefs-player3.json</c>, ...
+/// next to the first player's. What they never set reads as the first player's value.</item>
 /// </list>
 /// <para>Changes are written automatically about a second after the last change and when the game
 /// stops; <see cref="Save"/> writes them at once. Files are replaced atomically and the previous
@@ -53,10 +56,12 @@ public sealed class Prefs
     private long _lastCheck;
     private DateTime _fileTime;
     private bool _reportedError;
+    private readonly Prefs? _fallback;  // the first player's of the screen: values this player never set
 
-    internal Prefs(string file)
+    internal Prefs(string file, Prefs? fallback = null)
     {
         FilePath = file;
+        _fallback = fallback;
         Reload();
     }
 
@@ -76,14 +81,11 @@ public sealed class Prefs
     public bool TryGet<T>(string key, [MaybeNullWhen(false)] out T value)
     {
         JsonNode? node;
-        lock (_lock)
+        lock (_lock) node = Stored(key)?.DeepClone();
+        if (node is null)
         {
-            if (!_values.TryGetPropertyValue(key, out node) || node is null)
-            {
-                value = default;
-                return false;
-            }
-            node = node.DeepClone();
+            value = default;
+            return false;
         }
         try
         {
@@ -122,7 +124,7 @@ public sealed class Prefs
     /// <param name="key">The key.</param>
     public bool Has(string key)
     {
-        lock (_lock) return _values.ContainsKey(key) || _sections.ContainsKey(key);
+        lock (_lock) return _values.ContainsKey(key) || _sections.ContainsKey(key) || _fallback?.Has(key) == true;
     }
 
     /// <summary>Removes one value (or section). Returns false if it was not set.</summary>
@@ -154,7 +156,7 @@ public sealed class Prefs
     {
         get
         {
-            lock (_lock) return _values.Select(p => p.Key).Union(_sections.Keys).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            lock (_lock) return _values.Select(p => p.Key).Union(_sections.Keys).Union(_fallback?.Keys ?? []).OrderBy(k => k, StringComparer.Ordinal).ToArray();
         }
     }
 
@@ -219,6 +221,7 @@ public sealed class Prefs
             {
                 _lastCheck = now;
                 SyncSections();
+                _fallback?.Update();
                 if (!_dirty && File.Exists(FilePath) && File.GetLastWriteTimeUtc(FilePath) != _fileTime) Reload();
             }
             save = _dirty && now - _changedAt >= AutoSaveDelayMs;
@@ -249,6 +252,14 @@ public sealed class Prefs
         _changedAt = Environment.TickCount64;
     }
 
+    // The value of this player, else the first player's of the screen.
+    private JsonNode? Stored(string key)
+    {
+        if (_values.TryGetPropertyValue(key, out var own)) return own;
+        if (_fallback is null) return null;
+        lock (_fallback._lock) return _fallback.Stored(key);
+    }
+
     private void SyncSections()
     {
         foreach (var (key, section) in _sections) StoreSection(key, section);
@@ -263,7 +274,7 @@ public sealed class Prefs
             Log.Warn($"prefs: section '{key}' cannot be saved: {ex.Message}");
             return;
         }
-        if (_values.TryGetPropertyValue(key, out var old) && JsonNode.DeepEquals(old, node)) return;
+        if (JsonNode.DeepEquals(Stored(key), node)) return;  // (also: still the first player's, nothing of their own)
         _values[key] = node;
         MarkDirty();
     }
@@ -295,20 +306,31 @@ public sealed class Prefs
 /// <summary>Where each world keeps its prefs (see <see cref="Prefs"/>).</summary>
 internal static class PrefsLocation
 {
-    public static string For(WorldContext world)
+    /// <summary>The prefs of a world; for another player of a screen with the first player's behind them.</summary>
+    public static unsafe Prefs Open(WorldContext world)
+    {
+        if (world is not ClientContext client || Native.Api->LocalPlayerNumber((void*)client.NativeHost) == 0) return new Prefs(For(world));
+        return new Prefs(For(world), new Prefs(ForClient(Native.Api->LocalPlayerFirstIndex((void*)client.NativeHost))));
+    }
+
+    public static string For(WorldContext world) =>
+        world is ClientContext client ? ForClient(client.Index) : InFolder("server-prefs.json", "Server.json");
+
+    /// <summary>A client's file: in a game client the first player has <c>prefs.json</c>, the others on the screen <c>prefs-player2.json</c>, ...</summary>
+    internal static string ForClient(int index) => InFolder(index > 0 ? $"prefs-player{index + 1}.json" : "prefs.json", $"Client{index}.json");
+
+    private static string InFolder(string file, string editorFile)
     {
         string? userData = EngineEnvironment.Arg("userData");
         switch (EngineEnvironment.Role)
         {
             case EngineRole.Editor:
-                return Path.Combine(EngineEnvironment.SavedDir, "Prefs",
-                                    world is ClientContext client ? $"Client{client.Index}.json" : "Server.json");
+                return Path.Combine(EngineEnvironment.SavedDir, "Prefs", editorFile);
             case EngineRole.Server:
                 return Path.Combine(userData ?? EngineEnvironment.SavedDir, "prefs.json");
             default:
                 // A game client running the server of a local game (gameType singleplayer / both): the
                 // server's worlds keep theirs apart from the player's.
-                string file = world is ClientContext ? "prefs.json" : "server-prefs.json";
                 if (userData != null) return Path.Combine(userData, file);
                 if (EngineEnvironment.Bool(EngineEnvironment.Section("Player")?["prefsInGameFolder"]) == true)
                     return Path.Combine(EngineEnvironment.SavedDir, file);
