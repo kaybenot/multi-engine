@@ -29,10 +29,22 @@ struct UiDocument {
                             // the screen's camera, or with split screen every part)
     int32_t player = -1;    // the local player whose gamepad navigates it (-1 = any gamepad and the keyboard)
     // AssetId of a .rendertexture the document draws into instead of the screen (0: the screen). The document gets
-    // the texture's size in pixels; a pointer reaches it where it hits the entity's Plane mesh (a monitor, a
-    // terminal): see docs/design/game-ui-stage3.md.
+    // the texture's size in pixels; a pointer reaches it on every mesh whose material shows the texture (a monitor, a
+    // curved panel): see docs/design/game-ui-stage4.md.
     uint64_t targetTexture = 0;
+    uint32_t renderInterval = 1;  // with a targetTexture: draws every Nth frame (1: every frame; 0: only when asked)
+    uint32_t renderRequest = 0;   // with a targetTexture: a change draws it in the next frame (C#: UiDocument.RequestRender)
 };
+static_assert(sizeof(UiDocument) == 64);
+
+// Whether a document draws into its targetTexture in `frame` (as cameraRenderDue for cameras): by its interval, documents
+// with the same one taking turns, when its renderRequest is not the one drawn last, or when the texture has no picture
+// of it yet (`fresh`).
+inline bool uiDocumentRenderDue(const UiDocument& d, uint32_t entity, uint64_t frame, uint32_t seenRequest, bool fresh) {
+    if (fresh || d.renderRequest != seenRequest) return true;
+    if (d.renderInterval <= 1) return d.renderInterval == 1;
+    return (frame + entity) % d.renderInterval == 0;
+}
 
 enum UiDocumentFlags : uint32_t {
     kUiHidden = 1u << 0,         // not drawn, takes no input (Ui.Show / Ui.Hide)

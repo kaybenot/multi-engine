@@ -106,7 +106,7 @@ constexpr EnumName<VerticalAlign> kVerticalAligns[] = {{VerticalAlign::Top, "top
                                                        {VerticalAlign::Bottom, "bottom"}};
 
 constexpr EnumName<MaskShape> kMaskShapes[] = {{MaskShape::None, "none"}, {MaskShape::Rounded, "rounded"}, {MaskShape::Ellipse, "ellipse"},
-                                               {MaskShape::Polygon, "polygon"}};
+                                               {MaskShape::Polygon, "polygon"}, {MaskShape::Image, "image"}};
 
 constexpr EnumName<JoystickMode> kJoystickModes[] = {{JoystickMode::Fixed, "fixed"}, {JoystickMode::Floating, "floating"},
                                                      {JoystickMode::Following, "following"}};
@@ -1343,6 +1343,14 @@ ojson toJson(const ElementDesc& e) {
             for (const Vec2& p : e.mask.points) points.push_back(vec2(p));
             m["points"] = std::move(points);
         }
+        if (e.mask.shape == MaskShape::Image) {
+            m["image"] = assetToString(e.mask.image);
+            if (e.mask.imageMode != ImageMode::Stretch) m["imageMode"] = enumName(kImageModes, e.mask.imageMode);
+            if (e.mask.luminance) m["luminance"] = true;
+            if (e.mask.invert) m["invert"] = true;
+        } else if (e.mask.feather > 0.0f) {
+            m["feather"] = e.mask.feather;
+        }
         o["mask"] = std::move(m);
     }
     if (!e.bind.empty()) {
@@ -1447,7 +1455,7 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
         // "mask": "ellipse", or {"shape": "polygon", "points": [[0.5, 0], [1, 1], [0, 1]]}
         const ojson* shape = it->is_object() ? (it->contains("shape") ? &(*it)["shape"] : nullptr) : &*it;
         if (!shape || !shape->is_string() || !parseMaskShape(shape->get<std::string>(), e.mask.shape)) {
-            r.warn("bad value for \"mask\" (none, rounded, ellipse or polygon)");
+            r.warn("bad value for \"mask\" (none, rounded, ellipse, polygon or image)");
             e.mask = {};
         } else if (it->is_object()) {
             if (auto p = it->find("points"); p != it->end() && p->is_array()) {
@@ -1457,8 +1465,21 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
                     else r.warn("bad point of the mask");
                 }
             }
+            r.get(*it, "feather", e.mask.feather);
+            if (!(e.mask.feather >= 0.0f) || !std::isfinite(e.mask.feather)) {
+                r.warn("the mask's feather must be 0 or more");
+                e.mask.feather = 0.0f;
+            }
+            if (auto image = it->find("image"); image != it->end()) e.mask.image = assetFromJson(*image);
+            if (auto mode = it->find("imageMode"); mode != it->end() && (!readEnum(kImageModes, *mode, e.mask.imageMode) || e.mask.imageMode == ImageMode::Sliced)) {
+                r.warn("bad value for the mask's \"imageMode\" (stretch, fit or fill)");
+                e.mask.imageMode = ImageMode::Stretch;
+            }
+            r.get(*it, "luminance", e.mask.luminance);
+            r.get(*it, "invert", e.mask.invert);
         }
         if (e.mask.shape == MaskShape::Polygon && e.mask.points.size() < 3) r.warn("a polygon mask needs at least 3 points (shown without a mask)");
+        if (e.mask.shape == MaskShape::Image && !e.mask.image) r.warn("an image mask needs an image (shown without a mask)");
     }
     if (auto it = j.find("bind"); it != j.end() && it->is_object()) {
         r.get(*it, "text", e.bind.text);

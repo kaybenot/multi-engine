@@ -104,8 +104,15 @@ An element's **mask** shows it and its children only inside a shape (*Layout* â†
 - *Rounded corners*: the element's own rectangle with its style's corner radius (round portraits with a radius of half the size).
 - *Ellipse*: the ellipse inside the element (minimaps, round buttons).
 - *Polygon*: points in 0..1 of the element from its top-left corner, convex or not, but its edges must not cross. *Preset...* starts from a triangle, diamond, pentagon, hexagon, octagon, star or arrow; the canvas outlines the selected element's mask.
+- *Image*: a texture (or render texture). The element shows as much as the picture is opaque there: brush strokes, torn paper, a vignette. *Use brightness* takes black and white instead, for pictures without transparency, *Invert* shows the element where the picture is not, and *Image mode* stretches, fits or fills.
 
-In a `.meui`: `"mask": "ellipse"` or `"mask": {"shape": "polygon", "points": [[0.5, 0], [1, 1], [0, 1]]}`. Clicks outside the shape go to what is below it. Masks have hard edges and work inside other masks, scroll views and animations.
+**Soft edge** (`feather`) fades a shape out over that many document units, inwards from its outline; 0 is a sharp edge.
+
+In a `.meui`: `"mask": "ellipse"` or `"mask": {"shape": "polygon", "points": [[0.5, 0], [1, 1], [0, 1]]}`, with a soft edge `{"shape": "ellipse", "feather": 24}`, and `{"shape": "image", "image": "<texture id>", "imageMode": "fit", "luminance": true, "invert": true}`.
+
+Clicks outside the shape go to what is below it: a soft edge takes clicks up to its outline, an image mask in the element's whole rectangle. Masks work inside other masks, scroll views and animations.
+
+Sharp shapes cost only the CPU time to cut triangles. A soft or image mask is drawn as a picture of its own first, so its cost grows with its size on the screen: fine for dozens of portraits, worth a thought for many full-screen ones.
 
 ## Long lists (ListView)
 
@@ -277,9 +284,23 @@ It is always there in the editor. In a game build only with **Project Settings â
 
 ## Documents in render textures
 
-A `UiDocument` with a **Target Texture** (a `.rendertexture`) draws into that texture instead of the screen: monitors, terminals, control panels and signs in the world. The document is laid out at the texture's size in pixels (its scaling applies as on a screen of that size), drawn every frame before the cameras, and any material can show the texture.
+A `UiDocument` with a **Target Texture** (a `.rendertexture`) draws into that texture instead of the screen: monitors, terminals, control panels and signs in the world. The document is laid out at the texture's size in pixels (its scaling applies as on a screen of that size), drawn before the cameras, and any material can show the texture.
 
-The mouse reaches it on the entity's **Plane**: put the `UiDocument` on an entity with the built-in Plane mesh (scaled to the screen's size) and a material that shows the texture; where the pointer's ray hits the plane's front is the point of the document, so buttons, sliders and text fields work like on the screen. Other meshes show the texture but take no pointer. *Mouse passes through* and *Modal* apply as on the screen.
+The mouse reaches it on **every mesh whose material shows the texture**: a plane, a curved monitor, one part of an imported model, a tablet in a character's hands (skinned meshes in their current pose). Where the pointer's ray hits the mesh, its UV is the point of the document, so buttons, sliders and text fields work like on the screen. Nothing needs to be set up, the `UiDocument` can be on any entity, and several meshes may show the same document. With split screen the pointer works in every player's part. *Mouse passes through* and *Modal* apply as on the screen.
+
+- The pointer follows the mesh's UVs. A material that moves, scales or otherwise changes them (tiling, scrolling, a triplanar projection) shows the document somewhere else than the pointer finds it. A texture that repeats is the document in every copy.
+- When screens overlap, the nearest one takes the pointer. Walls and other objects in front do not block it: check the distance or the line of sight in game code and switch the document's root panel off (`Ui.SetEnabled(doc, root, false)`) while the player should not reach it.
+- A material shows a texture when one of its texture properties has it. If no `Model` does (a decal, a texture set by an effect), the pointer uses the rectangle the built-in Plane would cover on the document's entity.
+
+**Drawing less often.** *Render Interval* (`UiDocument.RenderInterval`) says how often the document draws into its texture: 1, the default, is every frame, 4 every fourth, 0 only when game code asks. The texture keeps its last picture in between, and documents with the same interval take turns.
+
+```csharp
+ref var sign = ref World.Get<UiDocument>(board);
+sign.RenderInterval = 0;      // a departure board: drawn once...
+sign.RequestRender();         // ...and again when its text changed
+```
+
+While the pointer or the keyboard is on a document it draws every frame, so hovering, dragging and typing stay smooth. It also draws at once when it is first shown, reloaded, or its texture's size changes. Bindings, animations and events run every frame either way; only the drawing waits.
 
 ## Split screen
 
@@ -297,11 +318,11 @@ Ui.ForPlayer(Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.SourcePlayer | UiFlag
 - **Toolbar**: save (Ctrl+S; a saved file reloads everywhere at once, also in a running play mode), undo / redo (Ctrl+Z / Ctrl+Y), resolution (presets, custom), *Fit* / *100%*, **Try it** (the preview takes clicks, typing and the wheel like the game does, without events), element outlines, *Add to scene* (an entity with `UiDocument` and `ClientOnly`), *Document* (settings of the whole document), the language `@key` texts show in (when the project has string tables).
 - **Hierarchy**: add (the *Add* button or right-click), drag to reorder and reparent, right-click: duplicate (Ctrl+D), wrap in a group, move, copy / paste as JSON, delete (Delete).
 - **Canvas**: click selects, dragging moves (Ctrl: steps of 8, arrows: 1, Shift: 10), handles resize (margins when stretched), yellow triangles show the anchors; the wheel zooms, the middle button pans, the frame's corner changes the resolution.
-- **Inspector**: *Content*, *Layout* (anchor presets, clipping, masks), *Style* (state tabs; checked properties are the element's own, the others show the inherited value), *Bindings* (syntax errors shown), *Events*, *Reactions*, *Navigation*. The document's settings: scaling, style sheets, tokens, animations, rich text icons, classes, variables, navigation and cancel actions.
+- **Inspector**: *Content*, *Layout* (anchor presets, clipping, masks with soft edges and pictures), *Style* (state tabs; checked properties are the element's own, the others show the inherited value), *Bindings* (syntax errors shown), *Events*, *Reactions*, *Navigation*. The document's settings: scaling, style sheets, tokens, animations, rich text icons, classes, variables, navigation and cancel actions.
 - **Animations** (Document â†’ *Animations*): a timeline with one lane per animated property. Drag key diamonds in time, drag in the ruler to scrub, play / pause / stop on the selected element; *+ key* adds a key at the playhead with what the animation shows there, *+ property* adds a lane, double-click a lane adds a key, right-click a key duplicates or deletes it or removes one property from it. The selected key's values are edited under the timeline; *Delete* removes it.
 - A `.meuss` opens in the same window: tokens and classes, previewed on sample controls.
 
-The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Only for touch*, *Modal*) and *Open in UI Builder*; *Target Texture* picks a render texture to draw into; Entity â†’ UI creates a screen or a world-space plate.
+The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Only for touch*, *Modal*) and *Open in UI Builder*; *Target Texture* picks a render texture to draw into, *Render Interval* how often; Entity â†’ UI creates a screen or a world-space plate.
 
 ## AI assistants
 
@@ -309,7 +330,7 @@ MCP tools: `ui_document` (read / write a whole `.meui` / `.meuss`, with the form
 
 ## Drawing
 
-UI is drawn with Dear ImGui's draw lists over the scene image: rounded boxes, borders, soft shadows, images, and text in any font. ImGui 1.92+ bakes glyphs at the size needed, so text is sharp at every scale. The same path runs in the game client, the editor's Game view and the UI Builder, so the preview looks like the game.
+UI is drawn with Dear ImGui's draw lists over the scene image: rounded boxes, borders, soft shadows, images, and text in any font. ImGui 1.92+ bakes glyphs at the size needed, so text is sharp at every scale. The same path runs in the game client, the editor's Game view and the UI Builder, so the preview looks like the game. Soft and image masks are drawn by the renderer into a picture that the draw list shows.
 
 ## Samples
 

@@ -236,7 +236,7 @@ static_assert(std::size(kActionNames) == static_cast<size_t>(ActionKind::Count))
 const char* const kEasingNames[] = {TR_NOOP("Linear"),   TR_NOOP("Slow start"), TR_NOOP("Slow end"),    TR_NOOP("Slow start and end"),
                                     TR_NOOP("Pull back"), TR_NOOP("Overshoot"),  TR_NOOP("Bounce"),      TR_NOOP("Spring")};
 static_assert(std::size(kEasingNames) == static_cast<size_t>(Easing::Count));
-const char* const kMaskNames[] = {TR_NOOP("None"), TR_NOOP("Rounded corners"), TR_NOOP("Ellipse"), TR_NOOP("Polygon")};
+const char* const kMaskNames[] = {TR_NOOP("None"), TR_NOOP("Rounded corners"), TR_NOOP("Ellipse"), TR_NOOP("Polygon"), TR_NOOP("Image")};
 static_assert(std::size(kMaskNames) == static_cast<size_t>(MaskShape::Count));
 
 const char* const kJoystickNames[] = {TR_NOOP("Fixed"), TR_NOOP("Where the finger lands"), TR_NOOP("Follows the finger")};
@@ -796,7 +796,8 @@ struct BuilderPanels {
         return c;
     }
 
-    // The mask (UiMask.h): a shape that cuts the element and its children; polygons as a list of points with presets.
+    // The mask (UiMask.h): a shape or a picture that cuts the element and its children; polygons as a list of points with
+    // presets.
     bool maskEditor(MaskDesc& m) {
         bool c = enumCombo(tr("Mask"), m.shape, kMaskNames, static_cast<int>(MaskShape::Count),
                            tr("Shows the element and its children only inside a shape; clicks outside it go through"));
@@ -804,6 +805,24 @@ struct BuilderPanels {
             editor::ui::propertyRow("");
             ImGui::TextDisabled("%s", tr("the radius of its style"));
         }
+        if (m.shape == MaskShape::Image) {
+            editor::ui::propertyRow(tr("Mask image"), tr("A texture: the element shows as much as the picture is opaque there"));
+            c |= uib::assetField(b.context_, "##maskImage", m.image, AssetType::Texture);
+            static const char* const names[] = {TR_NOOP("Stretch"), TR_NOOP("Fit"), TR_NOOP("Fill")};
+            constexpr ImageMode modes[] = {ImageMode::Stretch, ImageMode::Fit, ImageMode::Fill};
+            int mode = 0;
+            for (int i = 0; i < 3; ++i)
+                if (modes[i] == m.imageMode) mode = i;
+            if (enumCombo(tr("Image mode"), mode, names, 3)) {
+                m.imageMode = modes[mode];
+                c = true;
+            }
+            c |= checkbox(tr("Use brightness"), m.luminance, tr("Black hides and white shows, for pictures without transparency"));
+            c |= checkbox(tr("Invert"), m.invert, tr("Shows the element where the picture is not"));
+            return c;
+        }
+        if (m.shape != MaskShape::None)
+            c |= dragFloat(tr("Soft edge"), m.feather, 0.5f, 0.0f, 1e6f, "%.1f", tr("How far the edge fades out, inwards from the shape, in document units (0: a sharp edge)"));
         if (m.shape != MaskShape::Polygon) return c;
         if (m.points.size() < 3 && c) {
             m.points = regularPolygon(6);

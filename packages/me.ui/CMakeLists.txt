@@ -1,15 +1,15 @@
 # Package me.ui: game UI documents (.meui), their layout, styles, input, bindings and events, drawn
 # over the game client's window and the editor's Game view; the UI Builder in the editor. Only the
 # game client and the editor have it (UI is client-side, like cameras).
-set(_ui_core src/UiModel.cpp src/UiExpression.cpp src/UiInstance.cpp src/UiChart.cpp src/UiLocalization.cpp src/UiRichText.cpp src/UiSplitScreen.cpp src/UiMask.cpp src/UiTouch.cpp)
+set(_ui_core src/UiModel.cpp src/UiExpression.cpp src/UiInstance.cpp src/UiChart.cpp src/UiLocalization.cpp src/UiRichText.cpp src/UiSplitScreen.cpp src/UiMask.cpp src/UiSurface.cpp src/UiTouch.cpp)
 
 # The document model, layout and input without ImGui or a world: the tests build it on its own.
 if(ME_BUILD_TESTS)
     add_library(me_ui_core_tests STATIC ${_ui_core})
-    target_include_directories(me_ui_core_tests PUBLIC include)
+    target_include_directories(me_ui_core_tests PUBLIC include ../me.rendering/include)  # (its mesh format: header only)
     target_link_libraries(me_ui_core_tests PUBLIC me_core)
     me_warnings(me_ui_core_tests)
-    add_executable(ui_tests tests/UiTests.cpp tests/UiTextTests.cpp tests/UiAnimationTests.cpp tests/UiListTests.cpp tests/UiSplitScreenTests.cpp tests/UiMaskTests.cpp tests/UiTouchTests.cpp)
+    add_executable(ui_tests tests/UiTests.cpp tests/UiTextTests.cpp tests/UiAnimationTests.cpp tests/UiListTests.cpp tests/UiSplitScreenTests.cpp tests/UiMaskTests.cpp tests/UiSurfaceTests.cpp tests/UiTouchTests.cpp)
     target_link_libraries(ui_tests PRIVATE me_ui_core_tests)
     target_compile_definitions(ui_tests PRIVATE ME_UI_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
     me_warnings(ui_tests)

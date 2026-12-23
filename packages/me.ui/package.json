@@ -9,7 +9,8 @@
   "license": "MIT",
   "dependencies": {
     "me.netcode": "^0.4.0",
-    "me.render.universal": "^0.4.0"
+    "me.render.universal": "^0.4.0",
+    "me.rendering": "^0.4.0"
   },
   "contexts": [
     "client",

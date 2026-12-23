@@ -33,6 +33,9 @@ struct Collider {
     // An entity this one never collides with, whose queries skip it too (their `ignore`): the character a ragdoll's
     // part, a shield or a held weapon belongs to. kInvalidEntity: none.
     EntityId ignore = kInvalidEntity;
+    // 1 (with `ignore`): collides only with the colliders that ignore the same entity, and no query or zone finds it. The
+    // animated body that a limp arm lies against.
+    uint32_t internal = 0;
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };
@@ -90,6 +93,7 @@ enum class JointKind : uint32_t {
     SixDof = 6,    // six degrees of freedom: each move along / turn around the frame's axes locked, limited or free
     Gear = 7,      // couples the turning of two hinged bodies (gears, belts): needs a Hinge on each body
     Pulley = 8,    // a rope over two fixed points: one side gets longer as the other gets shorter (lifts, counterweights)
+    RackAndPinion = 9,  // couples the turning of a hinged body (the pinion) with the sliding of another (the rack): steering, gates, lifts
 };
 enum class JointMotor : uint32_t {
     Off = 0,
@@ -116,7 +120,7 @@ struct Joint {
     float motorStrength = 1000.0f;      // max torque (N·m: Hinge, Cone) / force (N: Slider, SixDof's moves); 0 = the motor does nothing
     float friction = 0.0f;              // torque (N·m) / force (N) that resists movement while the motor is off
     float breakForce = 0.0f;            // N: the joint breaks above it; 0 = never
-    float breakTorque = 0.0f;           // N·m: the same for turning (Fixed, Hinge, Slider); 0 = never
+    float breakTorque = 0.0f;           // N·m: the same for turning (not Point, Distance, Pulley); 0 = never
     uint32_t collideConnected = 0;      // 1 = the two bodies still collide with each other
     uint32_t broken = 0;                // 1 = broke (written by the server); set back to 0 to join again where they are
     float position = 0.0f;              // written by the server: Hinge angle (rad), Slider position (m), Distance / Pulley length (m)
@@ -126,7 +130,8 @@ struct Joint {
     Vec3 normal;                        // a direction across `axis` (0 = any): Cone: what coneAngle swings towards; SixDof: the Y axis
     float coneAngle = 0.5f;             // Cone: how far `axis` may swing towards `normal` (rad, 0 .. pi)
     float coneAngle2 = 0.5f;            // Cone: the same towards axis x normal; twist: limitMin .. limitMax when limits = 1
-    float ratio = 1.0f;                 // Gear: the connected body turns -ratio times as far; Pulley: see `pulleyPoint`
+    float ratio = 1.0f;                 // Gear: the connected body turns -ratio times as far; Pulley: see `pulleyPoint`;
+                                        // RackAndPinion: meters the slider moves per radian of the hinge (the pinion's radius)
     Vec3 pulleyPoint;                   // Pulley: the world point the rope from `anchor` runs over; the rope's length is
     Vec3 connectedPulleyPoint;          //   |anchor - pulleyPoint| + ratio * |connectedAnchor - connectedPulleyPoint|
     Vec3 linearMin, linearMax;          // SixDof: meters along axis, normal, axis x normal (min = max: locked)

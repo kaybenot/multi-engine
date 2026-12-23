@@ -275,6 +275,12 @@ public:
             out.readOnly = true;
             return true;
         }
+        if (component.name == kRagdollLimbName) {
+            if (field.name == "owner") out.tooltip = TR_NOOP("The character this limb belongs to. Nothing: this entity.");
+            else if (field.name == "bone") out.tooltip = TR_NOOP("Hash of the name of the bone the limb begins with. Usually set by game code (Animation.StartRagdollLimb).");
+            else out.tooltip = TR_NOOP("Of the limb's motors. 0: hangs limp, 1: holds the animated pose with a person's strength.");
+            return true;
+        }
         if (component.name == kRagdollName) {
             static const std::unordered_map<std::string_view, const char*> tooltips{
                 {"active", TR_NOOP("The model is a ragdoll: physics moves its bones. Usually switched on by game code (Animation.StartRagdoll).")},
@@ -291,12 +297,18 @@ public:
                 {"minSize", TR_NOOP("Bones smaller than this part of the model get no body.")},
                 {"fade", TR_NOOP("Seconds back to the animation when it is switched off.")},
                 {"layer", TR_NOOP("Collision layer (number) of the bodies. One that ignores itself: limbs do not collide with each other.")},
-                {"flags", TR_NOOP("1: the entity follows its fallen body. 2: a humanoid gets a body for every bone that is large enough.")},
+                {"flags", TR_NOOP("1: the entity follows its fallen body. 2: a humanoid gets a body for every bone that is large enough. 4: a humanoid that stands catches a push with steps.")},
                 {"inertia", TR_NOOP("The bodies are at least this many times as hard to turn as across their length. Keeps strong motors from shaking.")},
                 {"iterations", TR_NOOP("How many times per step the solver works on the joints. 0: as on others. Strong motors need about 20.")},
+                {"stepLength", TR_NOOP("Meters from under the hips that a foot reaches with a step. 0: 0.65 of a leg.")},
+                {"stepTime", TR_NOOP("Seconds of one step. Quicker steps catch harder pushes.")},
+                {"stepHeight", TR_NOOP("Meters a foot rises with a step. 0: a tenth of a leg.")},
+                {"fallStrength", TR_NOOP("Times the strength once steps could not keep it up. 0: falls limp, 1: as stiff as it stood.")},
+                {"state", TR_NOOP("How it is doing with steps: 0 held, 1 stepping, 2 fallen. Written by the server.")},
             };
             if (const auto it = tooltips.find(field.name); it != tooltips.end()) out.tooltip = it->second;
             if (field.name == "active") out.kind = FieldWidget::Kind::Checkbox;
+            if (field.name == "state") out.readOnly = true;
             if (field.name == "swing" || field.name == "twist") out.kind = FieldWidget::Kind::Degrees;
             return true;
         }
@@ -324,6 +336,7 @@ public:
         else animation_->stopPreview();  // closed: the scene shows its own values
     }
     void drawSceneOverlay(const SceneOverlay& view) override { animation_->sceneOverlay(view); }
+    void registerPaletteTools(ScenePalette& palette) override { animation_->registerPaletteTools(palette); }
     void sceneTool(SceneToolInput& view) override { animation_->sceneTool(view); }
     void onPlayStarted() override { animation_->onPlayStarted(); }
     void onPlayStopped() override { animation_->onPlayStopped(); }

@@ -171,8 +171,15 @@ public:
         } else if (f.name == "targetTexture") {
             out.label = "Target Texture";
             out.tooltip = "Draws the document into this render texture instead of the screen (in-game screens): show the texture with a "
-                          "material on this entity's Plane and the mouse reaches the document where it points at the plane";
+                          "material on any mesh and the mouse reaches the document where it points at that mesh";
             out.assetTypes = 1u << static_cast<uint32_t>(AssetType::RenderTexture);
+        } else if (f.name == "renderInterval") {
+            out.kind = doc && doc->targetTexture ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
+            out.label = "Render Interval";
+            out.tooltip = "Draws into the texture every Nth frame: 1 = every frame, 0 = only when game code asks (UiDocument.RequestRender). "
+                          "While the pointer is on it, it draws every frame";
+        } else if (f.name == "renderRequest") {
+            out.kind = FieldWidget::Kind::Hidden;  // a counter of RequestRender()
         } else if (f.name == "camera") {
             out.label = "Screen Part Of";
             out.tooltip = "Split screen: the camera whose part of the screen this document is in (a player's HUD). None: the whole screen";
@@ -310,7 +317,8 @@ public:
                 "(ListView: rows from its first child, bindings read item.X / item.index / item.selected, code fills items), visible, showAnimation, "
                 "hideAnimation, action (Joystick, Button: the input action it plays while held, 'Player/Jump'), actionValue: [x, y] (Button), "
                 "joystick: {mode: fixed | floating | following, size (0 = the element's shorter side), handleSize: 0..1, deadZone: 0..1}, "
-                "interactable, ignorePointer, bind: {text: 'HP {Health.current} / {Health.max}', value: 'Health.current / Health.max', visible, enabled, "
+                "interactable, ignorePointer, mask: {shape: rounded | ellipse | polygon | image, points: [[x, y]...] (polygon, 0..1), feather: soft edge "
+                "width, image: texture id, imageMode, luminance, invert}, bind: {text: 'HP {Health.current} / {Health.max}', value: 'Health.current / Health.max', visible, enabled, "
                 "checked, classIf: {class: expression}}, on: {click | change | submit: [actions]}, react: [{event: 'Game.DamageTaken', where: {Entity: "
                 "'$source'}, do: [actions]}], nav: {up, down, left, right}, children: [...]}. Actions: {do: emit, event, args: {field: value | $value | "
                 "$tag | $document | $source | '=expression'}}, {do: show | hide | toggle | focus, target}, {do: addClass | removeClass | toggleClass | "
@@ -414,9 +422,11 @@ private:
     // The middle of a node (or a point inside it, fx / fy 0..1) in the pointer's units (Game view pixels).
     static void pointOf(const Found& f, int node, float fx, float fy, float& x, float& y) {
         const mui::Rect r = f.doc->ui->node(node).rect;
-        const float scale = f.world->inputScale();
-        x = (f.doc->origin.x + (r.x + r.w * fx) * f.doc->scale) * scale;
-        y = (f.doc->origin.y + (r.y + r.h * fy) * f.doc->scale) * scale;
+        pointAt(f, {r.x + r.w * fx, r.y + r.h * fy}, x, y);
+    }
+    static void pointAt(const Found& f, mui::Vec2 point, float& x, float& y) {
+        if (!f.world->pointerAt(*f.doc, point, x, y))
+            throw ToolError("No camera sees that point of the UI document: it is drawn into a render texture and no visible mesh shows it there.");
     }
 
     static void clickAt(ClientHost& host, float x, float y) {
@@ -496,9 +506,8 @@ private:
                 }
                 const mui::Rect r = ui.dropdownRect();
                 const float item = ui.dropdownItemHeight();
-                const float scale = f.world->inputScale();
-                const float x = (f.doc->origin.x + (r.x + r.w * 0.5f) * f.doc->scale) * scale;
-                const float y = (f.doc->origin.y + (r.y + item * (static_cast<float>(index) + 0.5f)) * f.doc->scale) * scale;
+                float x = 0, y = 0;
+                pointAt(f, {r.x + r.w * 0.5f, r.y + item * (static_cast<float>(index) + 0.5f)}, x, y);
                 clickAt(*host, x, y);
                 it.notes.push_back("chose '" + options[static_cast<size_t>(index)] + "'");
                 it.phase = 3;

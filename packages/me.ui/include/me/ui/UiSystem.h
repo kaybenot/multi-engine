@@ -97,6 +97,15 @@ public:
         float scale = 1.0f;
         Vec2 drawnSize;                  // document units
         UiSurface surface;               // drawn into a render texture: where the pointer reaches it (UiSurface.h)
+        struct TexturePicture {          // what its render texture shows (UiDocument::renderInterval)
+            AssetId texture = 0;         // 0: nothing of this document yet
+            Vec2 size;                   // the texture's pixels
+            uint64_t stamp = 0;          // the document's version
+            uint32_t request = 0;        // UiDocument::renderRequest
+            uint64_t passes = 0;         // SceneRenderer::uiTexturesDrawn() when it was queued
+            bool complete = false;       // every picture in it was loaded
+        } picture;
+        float used = 0.0f;               // seconds it still draws every frame: the pointer or the keyboard is on it
         bool closing = false;            // hidden, but its root's hide animation still plays
         bool visible() const { return ((flags & kUiHidden) == 0 || closing) && ui && ui->loaded(); }
     };
@@ -133,6 +142,10 @@ public:
         viewHeight_ = height;
         inputScale_ = inputScale > 0 ? inputScale : 1.0f;
     }
+    // Where a point of a document shows in the view, in the pointer's units (InputState's mouse), for tools that click an
+    // element: over the screen, or on a mesh that shows its render texture. False: no camera sees that point.
+    bool pointerAt(const Doc& doc, Vec2 point, float& x, float& y) const;
+    uint64_t nextFrame() { return ++frame_; }  // frames drawn (UiDocument::renderInterval counts them)
     float viewWidth() const { return viewWidth_; }
     float inputScale() const { return inputScale_; }
     float viewHeight() const { return viewHeight_; }
@@ -158,9 +171,11 @@ private:
     friend class DocHost;
     void load(Doc& doc, const UiDocument& component);
     void subscribeReactions();
-    // The view's point (view units) in a document's units. False: the pointer's ray misses the document's plane.
+    // The view's point (view units) in a document's units. False: the pointer's ray meets no mesh that shows it.
     static bool toDocument(const Doc& doc, float px, float py, Vec2& local);
     static bool inDocument(const Doc& doc, float px, float py, Vec2& local);  // ...and on the document
+    // Documents in render textures: the one whose surface is in front there (whatever their order), and the point on it.
+    const Doc* frontSurface(float px, float py, Vec2& local) const;
     friend class DocTouches;
     void onEvent(int32_t type, const void* data);
     void emitSignal(Doc& doc, SignalKind kind, int node);
@@ -187,6 +202,7 @@ private:
     uint64_t referencesSchema_ = 0;
     std::vector<std::string> warned_;
     bool pointerOverUi_ = false;
+    uint64_t frame_ = 0;
     float viewWidth_ = 0.0f, viewHeight_ = 0.0f, inputScale_ = 1.0f;
     UiNavigation navigation_;  // menu navigation per local player (split screen)
     UiTouches touches_;          // whose finger is whose

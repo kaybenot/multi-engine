@@ -15,6 +15,7 @@
 #include "me/animation/ClipTools.h"
 #include "me/animation/PoseTools.h"
 #include "me/editor/AssetDocument.h"
+#include "me/editor/CurveEditor.h"
 #include "me/editor/Timeline.h"
 #include "me/editor/EditorPackage.h"
 
@@ -33,7 +34,9 @@ public:
     const std::filesystem::path& file() const { return path_; }
     void reloadIfShowing(const std::filesystem::path& file);
     void sceneOverlay(const SceneOverlay& view);
-    void sceneTool(SceneToolInput& view);
+    // Posing bones in the Scene view: the "Pose bones" tool of the palette.
+    void registerPaletteTools(ScenePalette& palette);
+    void sceneTool(SceneToolInput& view);  // a click on a joint picks the tool
     void onPlayStarted();
     void onPlayStopped();
     void onSceneSaved();
@@ -60,11 +63,8 @@ public:
 
 private:
     // ---- what a key of the selection is
-    struct KeyRef {
-        int track = -1, curve = -1, key = -1;
-        bool operator==(const KeyRef& o) const { return track == o.track && curve == o.curve && key == o.key; }
-    };
-    enum class Drag { None, Scrub, MoveKeys, ScaleKeys, Box, Event, Marker, CurveKey, TangentIn, TangentOut, Pan, LoopStart, LoopEnd };
+    using KeyRef = ui::CurveKeyRef;
+    enum class Drag { None, Scrub, MoveKeys, ScaleKeys, Box, Event, Marker, Pan, LoopStart, LoopEnd };
     enum class View { Dopesheet, Curves };
     struct Row {
         int track = -1;
@@ -113,6 +113,11 @@ private:
     void saveCopy();
     // posing (AnimationWindowPose.cpp)
     void drawPosePanel();
+    void drawPoseSettings();  // the bone, IK, pins: in the panel and in the tool's options
+    bool bonesInScene() const;  // the skeleton is shown in the Scene view and its bones can be posed
+    int jointAt(const SceneToolInput& view) const;  // the bone whose joint is under the mouse (-1: none)
+    void boneTool(SceneToolInput& view);
+    void drawBoneToolOptions();
     // Keys of `bones` at the cursor so the clip shows `pose` there (a bone whose value is as shown and that
     // has no track gets none; a correction layer gets offsets from its base).
     void keyBones(const std::vector<anim::BoneTransform>& pose, const std::vector<int>& bones);
@@ -132,8 +137,6 @@ private:
     // ---- coordinates
     float timeToX(float t) const { return axis_.x(t); }
     float xToTime(float x) const { return static_cast<float>(axis_.time(x)); }
-    float valueToY(float v) const;
-    float yToValue(float y) const;
 
     // ---- the target
     EntityId target() const;
@@ -181,10 +184,7 @@ private:
     TimelineView axis_;
     bool fitTime_ = true;  // show the whole clip at the next frame
     float timelineX_ = 0.0f, timelineWidth_ = 1.0f;
-    float curveMin_ = -1.0f, curveMax_ = 1.0f;  // the curve view's value range
-    ImVec2 curveOrigin_{}, curveSize_{};
-    bool normalize_ = false;
-    bool fitCurves_ = true;
+    ui::CurveView curves_;  // the curves of the selected tracks (me/editor/CurveEditor.h)
     std::string search_;
     std::vector<std::string> expanded_;  // groups and tracks shown open
     std::vector<Row> rows_;
@@ -199,7 +199,6 @@ private:
     ImVec2 dragStart_{};
     float dragTime_ = 0.0f;
     std::vector<anim::CurveKey> dragOriginal_;  // the selection's keys when the drag began
-    KeyRef dragKey_;
     struct Clip {  // copied keys: relative to the earliest
         std::string track;
         int curve = 0;
@@ -207,6 +206,7 @@ private:
     };
     std::vector<Clip> clipboard_;
     int selectedBone_ = -1;
+    int boneOperation_ = 1;  // the bone's gizmo: 0 move, 1 rotate, 2 scale
     bool gizmoActive_ = false;
     Mat4 gizmoMatrix_ = Mat4::identity();
     bool addPropertyOpen_ = false;

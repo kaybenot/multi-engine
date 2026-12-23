@@ -828,7 +828,7 @@ constexpr int kKeyA = 4, kKeyC = 6, kKeyV = 25, kKeyX = 27, kKeyReturn = 40, kKe
 }  // namespace
 
 bool UiWorld::toDocument(const Doc& doc, float px, float py, Vec2& local) {
-    if (doc.surface.valid) {  // in a render texture: where the pointer's ray hits the entity's plane
+    if (doc.surface.valid) {  // in a render texture: where the pointer's ray hits a mesh that shows it
         local = {-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
         return surfacePoint(doc.surface, px, py, local);
     }
@@ -841,16 +841,32 @@ bool UiWorld::inDocument(const Doc& doc, float px, float py, Vec2& local) {
            (doc.surface.valid || (local.x >= 0 && local.y >= 0 && local.x < doc.drawnSize.x && local.y < doc.drawnSize.y));
 }
 
+const UiWorld::Doc* UiWorld::frontSurface(float px, float py, Vec2& local) const {
+    const Doc* front = nullptr;
+    float nearest = 0.0f;
+    for (const Doc& d : docs_) {
+        Vec2 point;
+        float distance = 0.0f;
+        if (!d.visible() || !d.drawn || !surfacePoint(d.surface, px, py, point, &distance)) continue;
+        if (front && distance >= nearest) continue;
+        front = &d;
+        local = point;
+        nearest = distance;
+    }
+    return front;
+}
+
 // Fingers on a world's documents.
 class DocTouches final : public UiTouchTarget {
 public:
     explicit DocTouches(UiWorld& world) : world_(world) {}
 
     UiTouchOwner land(uint32_t finger, Vec2 p) override {
+        Vec2 local;
+        const UiWorld::Doc* front = world_.frontSurface(p.x / world_.inputScale_, p.y / world_.inputScale_, local);
         for (auto it = world_.docs_.rbegin(); it != world_.docs_.rend(); ++it) {  // top first
             UiWorld::Doc& d = *it;
-            if (!d.visible()) continue;
-            Vec2 local;
+            if (!d.visible() || (d.surface.valid && &d != front)) continue;
             if (UiWorld::inDocument(d, p.x / world_.inputScale_, p.y / world_.inputScale_, local)) {
                 if (const int control = d.ui->controlAt(local); control >= 0) {
                     d.ui->holdControl(control, finger, local);
@@ -960,12 +976,20 @@ void UiWorld::processInput(InputState& in, float dt) {
 
     bool overUi = false, captured = false, keyboard = false, wantsText = false, modal = false;
 
+    Vec2 frontPoint;
+    const Doc* front = pointerFree ? frontSurface(px, py, frontPoint) : nullptr;
+
     // top first: the last document is drawn on top
     for (auto it = docs_.rbegin(); it != docs_.rend(); ++it) {
         Doc& d = *it;
         if (!d.visible()) continue;
         UiInputFrame f = base;
-        f.hasPointer = inDocument(d, px, py, f.pointer) && pointerFree;
+        if (d.surface.valid) {
+            f.hasPointer = front == &d;
+            f.pointer = front == &d ? frontPoint : Vec2{-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
+        } else {
+            f.hasPointer = inDocument(d, px, py, f.pointer) && pointerFree;
+        }
         if (keyboard) {  // one text field types
             f.typed = {};
             f.backspace = f.del = f.left = f.right = f.home = f.end = f.enter = f.escape = f.tab = false;
@@ -1001,6 +1025,10 @@ void UiWorld::processInput(InputState& in, float dt) {
         keyboard |= r.keyboardCaptured;
         if (r.navigationUsed) navigation_.used(d.player);
         wantsText |= r.wantsText;
+        // in use: its texture is drawn every frame, and a moment longer for the transitions back
+        constexpr float kUsedSeconds = 0.5f;
+        if (!passThrough && (f.hasPointer || r.pointerCaptured || r.keyboardCaptured || r.wantsText || r.navigationUsed || !controlValues_.empty())) d.used = kUsedSeconds;
+        else d.used = std::max(d.used - dt, 0.0f);
         if (d.flags & kUiModal) modal = true;
     }
     pointerOverUi_ = overUi || captured;
@@ -1042,6 +1070,18 @@ void UiWorld::processInput(InputState& in, float dt) {
     in.text[0] = 0;
     in.textLength = 0;
     in.textInput = wantsText ? 1 : 0;
+}
+
+bool UiWorld::pointerAt(const Doc& doc, Vec2 point, float& x, float& y) const {
+    if (doc.surface.valid) {
+        if (!surfaceToView(doc.surface, point, x, y)) return false;
+    } else {
+        x = doc.origin.x + point.x * doc.scale;
+        y = doc.origin.y + point.y * doc.scale;
+    }
+    x *= inputScale_;
+    y *= inputScale_;
+    return true;
 }
 
 void UiWorld::update(float dt) {

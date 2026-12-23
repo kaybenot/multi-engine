@@ -38,9 +38,9 @@ drawing), and the user had no single place to see and pick a tool.
   operation); **Q** returns to it unless the tool captures the keyboard. A second click on the active tool does the
   same, and so does the palette when the active tool stops being available (play mode, the road was deselected).
 - The entity gizmo is drawn only while a transform tool is active.
-- `EditorPackage::sceneTool` stays: it runs for every package after the active tool, for handles that are not
-  tools (a NavLink's ends, bones of the Animation window) and for keys that pick one of the package's tools
-  (the modeler's B / C / T / N / U / G / Tab).
+- `EditorPackage::sceneTool` stays: it runs for every package after the active tool, for what picks one of the
+  package's tools: keys (the modeler's B / C / T / N / U / G / Tab) and a click on a handle shown while a transform
+  tool is active (a NavLink's end, a joint of the clip being edited; `SceneToolInput::transformToolActive`).
 - Callbacks run inside the editor's guard: a failing tool switches its package off and its tools are removed. A
   switch asked for from inside a callback waits until the callback returned.
 - Packages keep their own state (the terrain's `mode_`, the modeler's `tool_` and edit mode) and keep the palette
@@ -56,6 +56,14 @@ drawing), and the user had no single place to see and pick a tool.
 | Terrain | Sculpt, Paint, Holes (available when the scene has a terrain), Points (a road or river selected) | the Terrain inspector's mode toolbar (Settings stays in the inspector as a section); the always-on point handles of a selected road / river |
 | Modeler | Draw shape (one tool, the shape in its options), Cut opening, Measure, Paint, Edit mesh (Vertex / Edge / Face and the edit-mode tools in its options) | the modeler's mode toggles in the Scene toolbar, its tool strip over the view and the Tool section of the Modeler window |
 
+| Navigation | Link ends (an entity with a NavLink selected) | the handles that took the mouse whenever a NavLink was selected |
+| Animation | Pose bones (the Animation window shows a clip of a skeleton) | clicking joints with any tool; the bone's gizmo followed the entity's Move / Rotate / Scale |
+
+Link ends and Pose bones came later. Their handles were useful without picking anything first, so a click on one with
+a transform tool still works: it picks the tool and starts there. With any other tool (a terrain brush) the handles
+leave the mouse alone. Pose bones owns the mouse: a click beside the joints no longer selects another entity, which
+used to close the clip's preview and drop its pins. W / E / R choose the bone's gizmo while it is active.
+
 ## What changed during implementation
 
 - Brush tools no longer need the terrain to be selected: they worked on every terrain under the brush anyway. The
@@ -67,5 +75,3 @@ drawing), and the user had no single place to see and pick a tool.
 ## Open
 
 - The palette's state (the folded options panel, the last transform tool) is not saved between sessions.
-- Navigation's NavLink handles and the Animation window's bones still use `sceneTool` (not palette tools); they
-  grab the mouse only over their handles.

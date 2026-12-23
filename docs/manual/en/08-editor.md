@@ -115,6 +115,10 @@ Their tools are toolbars at the top of the view: world or local axes, snapping (
 | **Transform** | Move, Rotate, Scale: select entities and change them with the gizmo | W, E, R |
 | **Terrain** (package Terrain) | Sculpt, Paint, Holes (when the scene has a terrain), Points (when a road or a river is selected) | `[` `]` brush size |
 | **Modeler** (package Modeler) | Draw shape, Cut opening, Measure, Paint, Edit mesh | B, C, T, N (shapes), U, G, Tab |
+| **Navigation** (package Navigation) | Link ends (when an entity with a NavLink is selected): drag its start and end | Shift: up and down |
+| **Animation** (package Animation) | Pose bones (when the Animation window shows a clip of a skeleton) | W, E, R: move, rotate, scale the bone |
+
+The ends of a selected link and the joints of the clip's skeleton are also visible with a transform tool, and a click on one picks its tool.
 
 **Esc** or **Q** returns to the transform tool used last (Esc first cancels what the tool is doing, e.g. a shape half drawn), and so does a second click on the active tool. A tool that cannot be used now is greyed out (its tooltip says why), and a group with no usable tool shrinks to one button. The entity gizmo is only there with a transform tool: the other tools own the mouse.
 
