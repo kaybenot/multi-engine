@@ -247,6 +247,12 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         if (settings.errorDialogs) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), text.c_str(), nullptr);
         return false;
     }
+    if (!settings.icon.empty()) {
+        SDL_Surface* icon = SDL_LoadPNG_IO(SDL_IOFromConstMem(settings.icon.data(), settings.icon.size()), true);
+        // not every system has window icons (Wayland without xdg-toplevel-icon): the window works without one
+        if (!icon || !SDL_SetWindowIcon(window_, icon)) logDebug("window: no icon ({})", SDL_GetError());
+        SDL_DestroySurface(icon);
+    }
     if (settings.maximized) SDL_MaximizeWindow(window_);
     vsync_ = context.vsync;
     if (settings.windowMode == WindowMode::Fullscreen) {
