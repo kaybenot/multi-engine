@@ -114,7 +114,8 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     const fs::path lib = shaderLibraryDir();
     // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way), lit opaque ones psGBuffer.
     // Every stage three times: for the Full tier, for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1)
-    // and for WebGPU (WGSL, ME_TIER_COMPAT=1 ME_BACKEND_WEBGPU=1); the slangc runs go in parallel.
+    // and for WebGPU (WGSL, ME_TIER_COMPAT=1 ME_BACKEND_WEBGPU=1); the slangc runs go in parallel. Graphs with textures a
+    // fourth time: the Full tier's stages with the textures from the renderer's table (not the graph editor's previews).
     const bool shadowStage = result.shader.state.alphaClip && !result.shader.state.transparent && options.previewNode == kNoNode;
     // lit opaque mesh graphs also get psGBuffer: their surface into the G-buffer of a deferred lighting path
     // (shaders/lib/me_gbuffer.slang, package me.render.deferred)
@@ -130,13 +131,15 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     };
     std::vector<std::future<Run>> jobs;
     std::vector<std::pair<fs::path, std::vector<uint32_t>*>> outputs;
-    for (int variant = 0; variant < 3; ++variant)
+    const bool table = !options.liveConstants && options.previewNode == kNoNode && result.shader.find(std::string(kTextureIndicesReference) + "0");
+    for (int variant = 0; variant < (table ? 4 : 3); ++variant)
         for (int stage : stages) {
             const std::string entry = stage == 0 ? "vsMain" : stage == 1 ? "psMain" : stage == 2 ? "psShadow" : "psGBuffer";
-            const char* suffix = variant == 2 ? ".wgsl" : variant == 1 ? ".compat.spv" : ".spv";
+            const char* suffix = variant == 3 ? ".table.spv" : variant == 2 ? ".wgsl" : variant == 1 ? ".compat.spv" : ".spv";
             const fs::path spv = workDir / (baseName + "." + entry + suffix);
             fs::remove(spv, ec);
-            const char* target = variant == 2   ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
+            const char* target = variant == 3   ? " -target spirv -D ME_TEXTURE_TABLE=1"
+                                 : variant == 2 ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
                                  : variant == 1 ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
                                                 : " -target spirv";
             std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) + target +
@@ -146,7 +149,8 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
             std::vector<uint32_t>* const full[4] = {&s.vertexSpirv, &s.fragmentSpirv, &s.shadowSpirv, &s.gbufferSpirv};
             std::vector<uint32_t>* const compat[4] = {&s.compatVertexSpirv, &s.compatFragmentSpirv, &s.compatShadowSpirv, &s.compatGBufferSpirv};
             std::vector<uint32_t>* const wgsl[4] = {&s.wgslVertex, &s.wgslFragment, &s.wgslShadow, &s.wgslGBuffer};
-            outputs.push_back({spv, variant == 2 ? wgsl[stage] : variant == 1 ? compat[stage] : full[stage]});
+            std::vector<uint32_t>* const tables[4] = {&s.tableVertexSpirv, &s.tableFragmentSpirv, &s.tableShadowSpirv, &s.tableGBufferSpirv};
+            outputs.push_back({spv, variant == 3 ? tables[stage] : variant == 2 ? wgsl[stage] : variant == 1 ? compat[stage] : full[stage]});
             jobs.push_back(std::async(std::launch::async, [command] {
                 Run r;
                 r.code = editor::runCaptured(command, [&](std::string_view l) {

@@ -223,7 +223,7 @@ void SceneRenderer::recordSkinning(rhi::CommandList& cmd) {
 bool SceneRenderer::sameDraw(size_t a, size_t b) const {
     const DrawItem& x = sorted_[a];
     const DrawItem& y = sorted_[b];
-    return !skinnedItem(a) && !skinnedItem(b) && x.mesh == y.mesh && x.material == y.material && x.firstIndex == y.firstIndex &&
+    return !skinnedItem(a) && !skinnedItem(b) && x.mesh == y.mesh && batchMaterial_[x.material] == batchMaterial_[y.material] && x.firstIndex == y.firstIndex &&
            x.indexCount == y.indexCount;
 }
 
@@ -253,8 +253,7 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
     const uint64_t instanceOffset = build_.instanceOffset;
-    rhi::Pipeline boundPipeline = {};
-    MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMaterial bound;
     BoundMesh boundMesh;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
     size_t first = begin;
@@ -276,17 +275,7 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
             const rhi::Pipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
             // SkipUntilReady: not drawn while its pipeline compiles (one atomic load, only for such materials)
             if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
-                if (pipeline != boundPipeline) {
-                    cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
-                    boundPipeline = pipeline;
-                    boundMaterial = UINT32_MAX;
-                }
-                if (mat != boundMaterial) {
-                    const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
-                    rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
-                    cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
-                    boundMaterial = mat;
-                }
+                bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);
                 bindMesh(cmd, first, mesh, boundMesh);
                 if (cmd.capturing()) tagDraw(cmd, h, mat, first, last);
                 cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
@@ -346,8 +335,7 @@ void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
     }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
     const uint64_t instanceOffset = build_.instanceOffset;
-    rhi::Pipeline boundPipeline = {};
-    MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMaterial bound;
     BoundMesh boundMesh;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
     size_t first = 0;
@@ -367,17 +355,7 @@ void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
             materials_[mat].textures ? gbufferPipelineFor(materials_[mat].shader, formats, backgroundFor(mat)) : rhi::Pipeline{};
         // SkipUntilReady: not drawn while its pipeline compiles, like the forward pass
         if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
-            if (pipeline != boundPipeline) {
-                cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
-                boundPipeline = pipeline;
-                boundMaterial = UINT32_MAX;
-            }
-            if (mat != boundMaterial) {
-                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
-                rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
-                cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
-                boundMaterial = mat;
-            }
+            bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);
             bindMesh(cmd, first, mesh, boundMesh);
             if (cmd.capturing()) tagDraw(cmd, h, mat, first, last);
             cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
@@ -512,8 +490,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
     const uint64_t instanceOffset = build_.instanceOffset;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
-    rhi::Pipeline boundPipeline = {};
-    MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMaterial bound;
     BoundMesh boundMesh;
     auto passes = [&](const DrawItem& d) { return (d.layers & settings.layerMask) != 0; };
     size_t first = begin;
@@ -526,7 +503,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
         size_t last = first + 1;
         while (!skinnedItem(first) && last < end && !skinnedItem(last) && passes(sorted_[last]) && sorted_[last].mesh == sorted_[first].mesh &&
                sorted_[last].firstIndex == sorted_[first].firstIndex && sorted_[last].indexCount == sorted_[first].indexCount &&
-               (overridden || sorted_[last].material == sorted_[first].material))
+               (overridden || batchMaterial_[sorted_[last].material] == batchMaterial_[sorted_[first].material]))
             ++last;
         const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
         const GpuMesh& mesh = meshes_[h];
@@ -534,17 +511,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
                                         ? pipelineFor(mat, colorFormat, c.depthFormat, settings.depthTest, settings.depthWrite, settings.cull, c.samples)
                                         : rhi::Pipeline{};
         if (pipeline) {
-            if (pipeline != boundPipeline) {
-                cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
-                boundPipeline = pipeline;
-                boundMaterial = UINT32_MAX;
-            }
-            if (mat != boundMaterial) {
-                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
-                rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
-                cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
-                boundMaterial = mat;
-            }
+            bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound, overridden);
             const DrawItem& head = sorted_[first];
             const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
             const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;

@@ -350,8 +350,7 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t
     }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
     const uint64_t instanceOffset = build_.instanceOffset;
-    rhi::Pipeline boundPipeline = {};
-    MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMaterial bound;
     BoundMesh boundMesh;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
     size_t first = begin;
@@ -369,17 +368,7 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t
         const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
         const rhi::Pipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
         if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
-            if (pipeline != boundPipeline) {
-                cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
-                boundPipeline = pipeline;
-                boundMaterial = UINT32_MAX;
-            }
-            if (mat != boundMaterial) {
-                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
-                rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
-                cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
-                boundMaterial = mat;
-            }
+            bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);
             bindMesh(cmd, first, mesh, boundMesh);
             cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
         }

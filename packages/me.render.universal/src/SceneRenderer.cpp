@@ -54,6 +54,46 @@ void SceneRenderer::useMaterial(MaterialHandle m) {
     build_.used.push_back(m);
 }
 
+void SceneRenderer::planMaterialBatches() {
+    batchMaterial_.resize(materials_.size());
+    for (MaterialHandle m = 0; m < batchMaterial_.size(); ++m) batchMaterial_[m] = kUnplanned;
+    std::unordered_map<uint64_t, MaterialHandle> first;
+    std::vector<std::pair<MaterialHandle, uint64_t>> shared;
+    for (const DrawItem& item : sorted_) {
+        const MaterialHandle m = item.material;
+        if (batchMaterial_[m] != kUnplanned) continue;
+        batchMaterial_[m] = m;
+        prepareMaterial(materials_[m]);  // (its textures decide what it can be drawn with)
+        const uint64_t key = batchMaterials_ ? batchKey(m) : 0;
+        if (!key) continue;
+        const auto [it, fresh] = first.try_emplace(key, m);
+        if (!fresh) it->second = std::min(it->second, m);
+        shared.push_back({m, key});
+    }
+    for (const auto& [m, key] : shared) batchMaterial_[m] = first.at(key);
+}
+
+void SceneRenderer::bindMaterial(rhi::CommandList& cmd, rhi::Pipeline pipeline, MaterialHandle material, rhi::ResourceSet frameSet, size_t frameOffset,
+                                 BoundMaterial& bound, bool ownBlock) const {
+    if (pipeline != bound.pipeline) cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+    bound.pipeline = pipeline;
+    const GpuMaterial& m = materials_[material];
+    const CompiledShader& shader = *shaders_[m.shader].meta;
+    const size_t block = ownBlock || !shader.state.instancedMaterials ? materialOffsets_[material] : build_.sharedMaterialOffset;
+    if (block != bound.block || m.textures != bound.textures) {
+        const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(frameOffset), static_cast<uint32_t>(block)};
+        const rhi::ResourceSet sets[2] = {frameSet, m.textures};
+        cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, sets, dynamicOffsets);
+        bound.block = block;
+        bound.textures = m.textures;
+    }
+    if (shader.textureTable && !bound.table) {
+        const rhi::ResourceSet table = textureTable_->set();
+        cmd.bindSets(rhi::BindPoint::Graphics, layout_, 3, std::span<const rhi::ResourceSet>(&table, 1));
+        bound.table = true;
+    }
+}
+
 rhi::PipelineLayout SceneRenderer::particlePipelineLayout() const {
     for (const ExtensionSlot& s : extensions_)
         if (const rhi::PipelineLayout layout = s.extension->particlePipelineLayout()) return layout;
@@ -251,7 +291,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         cmd.writeTimestamp(rhi::stage::TopOfPipe, timestamps_, q);
     }
 
-    // --- sort: opaque by (queue, shader, material, mesh) for instancing, then transparent back to front
+    // --- sort: opaque by (queue, shader, materials that share draws, mesh) for instancing, then transparent back to front
     auto validMaterial = [&](MaterialHandle m) {
         if (m >= materials_.size() || !materials_[m].alive) return MaterialHandle{0};
         const GpuShader& sh = shaders_[materials_[m].shader];
@@ -260,6 +300,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     };
     sorted_.assign(items.begin(), items.end());
     for (DrawItem& item : sorted_) item.material = validMaterial(item.material);
+    planMaterialBatches();
     auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
     auto transparent = [&](const DrawItem& i) { return shaderOf(i).meta->state.transparent; };
     auto arenaPageOf = [&](const DrawItem& i) { return i.mesh < meshes_.size() ? meshes_[i.mesh].arenaPage : kNoArenaPage; };
@@ -269,7 +310,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (qa != qb) return qa < qb;
         const ShaderHandle sa = materials_[a.material].shader, sb = materials_[b.material].shader;
         if (sa != sb) return sa < sb;
-        if (a.material != b.material) return a.material < b.material;
+        const MaterialHandle ma = batchMaterial_[a.material], mb = batchMaterial_[b.material];
+        if (ma != mb) return ma < mb;
         // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
         if (a.mesh != b.mesh) {
             const uint32_t pa = arenaPageOf(a), pb = arenaPageOf(b);
@@ -1112,19 +1154,28 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // --- this call's data in the frame ring: frame (camera + one per shadow view), material
     // blocks, lights, clusters, indices, shadow views, instances (camera, then shadow casters)
     for (MaterialHandle m : build_.used) prepareMaterial(materials_[m]);  // may add textures: before writing uniforms
-    // Per-entity material values (MaterialValues): a copy of the material's block per item that has some, which
-    // its instance points to (SceneInstance::pad[0] = first float4 + 1). The first block stays zero: shaders read
-    // it, unused, for instances without values (me_graph_main.slang, generated meProperty).
-    valueData_.assign(kMaxMaterialBytes / sizeof(float), 0.0f);
-    for (DrawItem& item : sorted_) {
-        item.instance.pad[0] = 0.0f;
-        if (!item.values) continue;
-        const size_t first = valueData_.size() / 4;
-        if (appendValueBlock(item.material, *item.values, valueData_)) item.instance.pad[0] = static_cast<float>(first + 1);
-    }
-    const size_t valueBytes = valueData_.size() * sizeof(float);
+    // Every instance points to the values it is drawn with (SceneInstance::pad[0] = first float4 + 1 in the buffer of frame
+    // set binding 25, 0: the block bound for the draw): its material's block, so one draw covers several materials, or a
+    // copy with the entity's own values (MaterialValues). The buffer: the materials' blocks, the block bound for draws of
+    // several materials (an id below 0: me_graph_main.slang, generated meSelectMaterialOverride), then those copies.
     const size_t frameBytes = alignUp(sizeof(FrameData), alignment_);
     const size_t blockStride = alignUp(kMaxMaterialBytes, alignment_);
+    const size_t firstValue = (build_.used.size() + 1) * blockStride / 16;
+    valueData_.clear();
+    {
+        std::vector<float> blockOf(materials_.size(), 0.0f);
+        for (size_t k = 0; k < build_.used.size(); ++k)
+            if (shaders_[materials_[build_.used[k]].shader].meta->state.instancedMaterials)
+                blockOf[build_.used[k]] = static_cast<float>(k * blockStride / 16 + 1);
+        for (DrawItem& item : sorted_) {
+            item.instance.pad[0] = blockOf[item.material];
+            if (!item.values) continue;
+            const size_t first = firstValue + valueData_.size() / 4;
+            if (appendValueBlock(item.material, *item.values, valueData_)) item.instance.pad[0] = static_cast<float>(first + 1);
+        }
+    }
+    const size_t valueBytes = valueData_.size() * sizeof(float);
+    const size_t materialBytes = (build_.used.size() + 1) * blockStride + valueBytes;
     const size_t lightBytes = std::max<size_t>(cl.lights().size() * sizeof(GpuLight), sizeof(GpuLight));
     const size_t clusterBytes = clustered && !build_.gpuLights ? cl.clusters().size() * sizeof(uint32_t) : 16;
     const size_t indexBytes = std::max<size_t>(cl.indices().size() * sizeof(uint32_t), 16);
@@ -1132,7 +1183,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t instanceBytes = (sorted_.size() + shadowCasters_.size()) * sizeof(SceneInstance);
     const size_t oCasterFrames = frameBytes;
     const size_t oMaterials = oCasterFrames + shadowDraws_.size() * frameBytes;
-    const size_t oLights = oMaterials + build_.used.size() * blockStride;
+    const size_t oLights = alignUp(oMaterials + materialBytes, alignment_);
     const size_t oClusters = alignUp(oLights + lightBytes, alignment_);
     const size_t oIndices = alignUp(oClusters + clusterBytes, alignment_);
     const size_t oShadowViews = alignUp(oIndices + indexBytes, alignment_);
@@ -1140,8 +1191,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t oPalettes = alignUp(oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), alignment_);
     const size_t oPrevInstances = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
     const size_t prevInstanceBytes = std::max<size_t>(prevInstances.size(), 1) * sizeof(SceneInstance);
-    const size_t oValues = alignUp(oPrevInstances + prevInstanceBytes, alignment_);
-    const size_t oDriven = alignUp(oValues + valueBytes, alignment_);  // inputs of the GPU-driven passes
+    const size_t oDriven = alignUp(oPrevInstances + prevInstanceBytes, alignment_);  // inputs of the GPU-driven passes
     const size_t drivenBytes = gpuDrivenUploadBytes();
     size_t base = 0;
     uint8_t* data = reserve(frameIndex, oDriven + drivenBytes, base);
@@ -1341,6 +1391,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             materialOffsets_[m] = base + offset;
             offset += blockStride;
         }
+        std::fill_n(reinterpret_cast<float*>(data + offset), kMaxMaterialBytes / sizeof(float), -1.0f);
+        build_.sharedMaterialOffset = base + offset;
+        if (valueBytes) std::memcpy(data + oMaterials + firstValue * 16, valueData_.data(), valueBytes);
         std::memset(data + oLights, 0, lightBytes);
         if (!cl.lights().empty()) std::memcpy(data + oLights, cl.lights().data(), cl.lights().size() * sizeof(GpuLight));
         std::memset(data + oClusters, 0, clusterBytes);
@@ -1371,7 +1424,6 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
         }
         if (!prevInstances.empty()) std::memcpy(data + oPrevInstances, prevInstances.data(), prevInstances.size() * sizeof(SceneInstance));
-        std::memcpy(data + oValues, valueData_.data(), valueBytes);
         build_.ringBuffer = ring.buffer.buffer;
         build_.instanceOffset = base + oInstances;
         if ((build_.gpuLights || build_.gpuCulling) && !writeGpuDriven(frameIndex, data + oDriven, base + oDriven)) {
@@ -1417,7 +1469,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(22, ResourceType::SampledTexture, ssgi_->chromaView(current_)),
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
-                rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oValues, valueBytes),  // per-entity material values
+                rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
                 // lights of extensions (placeholders without them: the shaders do not read them then)
                 extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
                                        : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1557,6 +1609,8 @@ void SceneRenderer::shutdown() {
     skinPipeline_ = {};
     skinLayout_ = {};
     skinFrameLayout_ = skinMeshLayout_ = {};
+    textureTable_.reset();
+    textureSets_.clear();
     for (GpuTexture& t : textures_) destroyTexture(t);
     for (GpuShader& s : shaders_) {
         if (s.pipeline) device.destroyPipeline(s.pipeline);
@@ -1591,6 +1645,8 @@ void SceneRenderer::shutdown() {
     if (frameSetLayout_) device.destroySetLayout(frameSetLayout_);
     if (textureSetLayout_) device.destroySetLayout(textureSetLayout_);
     if (inputSetLayout_) device.destroySetLayout(inputSetLayout_);
+    if (textureTableLayout_) device.destroySetLayout(textureTableLayout_);
+    textureTableLayout_ = {};
     inputSetLayout_ = {};
     if (layout_) device.destroyPipelineLayout(layout_);
     if (shadowCompareSampler_) device.destroySampler(shadowCompareSampler_);

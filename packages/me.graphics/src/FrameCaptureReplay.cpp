@@ -72,6 +72,7 @@ void FrameCapture::releaseObjects(int slot) {
     for (rhi::Buffer b : o.buffers) device_.destroyBuffer(b);
     if (o.probe) device_.destroyBuffer(o.probe);
     if (o.pool) device_.destroySetPool(o.pool);
+    for (rhi::ResourceSet t : o.tables) device_.destroyTable(t);
     o = {};
 }
 
@@ -140,7 +141,8 @@ bool FrameCapture::prepareCopies(int slot, uint32_t gi, uint32_t pi, CaptureRepl
                 addUnique(usedLayouts, c.layout);
                 for (uint32_t k = 0; k < c.setCount; ++k) {
                     const auto set = rhi::readCmd<rhi::ResourceSet>(d + sizeof(rhi::cmd::BindSets) + k * sizeof(rhi::ResourceSet));
-                    addUnique(usedSets, set);
+                    if (std::find(usedSets.begin(), usedSets.end(), set) != usedSets.end()) continue;
+                    usedSets.push_back(set);
                     if (auto it = sets.find(set.value); it != sets.end())
                         for (const rhi::ResourceWrite& w : it->second.writes) {
                             addBuffer(w.buffer, kUseData);
@@ -377,6 +379,7 @@ bool FrameCapture::prepareCopies(int slot, uint32_t gi, uint32_t pi, CaptureRepl
         if (si == sets.end()) return fail("the contents of a resource set of the pass were not recorded");
         auto li = setLayouts.find(si->second.layout.value);
         if (li == setLayouts.end()) return fail("a resource set layout of the pass was not recorded");
+        if (si->second.tableSize) continue;  // (made by createTable)
         for (const rhi::ResourceBinding& b : li->second.bindings) addSize(b.type, std::max(b.count, 1u));
         ++count;
     }
@@ -401,9 +404,11 @@ bool FrameCapture::prepareCopies(int slot, uint32_t gi, uint32_t pi, CaptureRepl
                     return fail("a texture of a resource set was destroyed since the capture");
             }
         }
-        const rhi::ResourceSet ns = device_.allocateSet(obj.pool, info.layout);
+        const rhi::ResourceSet ns = info.tableSize ? device_.createTable(info.layout, info.tableSize) : device_.allocateSet(obj.pool, info.layout);
         if (!ns) return fail("cannot make a resource set for the replay");
+        if (info.tableSize) obj.tables.push_back(ns);
         std::vector<rhi::ResourceWrite> writes = info.writes;
+        if (info.tableSize) std::erase_if(writes, [](const rhi::ResourceWrite& w) { return !w.view; });  // elements never written
         for (rhi::ResourceWrite& w : writes) {
             if (w.buffer)
                 if (auto it = obj.bufMap.find(w.buffer.value); it != obj.bufMap.end()) w.buffer = it->second;

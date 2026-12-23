@@ -71,6 +71,7 @@
 // renderer's materials use pipelineLayout() and its descriptor sets:
 //   set 2, binding 0  Blit Source (full-screen passes: what they read, sampler linear clamp)
 //   set 2, binding 1  Scene Depth (the camera depth, sampler point clamp)
+//   set 3, binding 0  the textures of all materials (MaterialSystem::textureTable(); only where the device has tables)
 #include "me/render/LightingPath.h"
 #include "me/render/VisibilitySystem.h"
 #include "me/render/SceneTypes.h"
@@ -130,6 +131,9 @@ public:
     /// Objects hidden behind others are not drawn (Project Settings > Rendering): needs culling on the GPU. The picture
     /// is the same. Auto: from kOcclusionFrom opaque items; On: whenever the GPU culls.
     void setOcclusionCulling(GpuWork mode) { occlusionCulling_ = mode; }
+    /// Materials of one shader graph share draws (docs/design/draw-call-batching.md; Project Settings > Rendering): on by
+    /// default. Off: every material is drawn by itself (the picture is the same).
+    void setMaterialBatching(bool on) { batchMaterials_ = on; }
     static constexpr uint32_t kGpuLightsFrom = 128;
     static constexpr uint32_t kGpuCullingFrom = 256;
     static constexpr uint32_t kOcclusionFrom = 1024;
@@ -346,6 +350,7 @@ private:
         size_t gbufferCount = 0;       // the first opaque items: drawn by the lighting path (LightingPath.h)
         bool shadowMapsBound = false;
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
+        size_t sharedMaterialOffset = 0;   // the block bound for draws whose instances say which material they have
         rhi::ResourceSet skinFrameSet = {};  // palettes + output
         rhi::Buffer skinnedBuffer = {};
         // GPU-driven work of this render() (src/GpuDriven.cpp): lights -> clusters, culling
@@ -499,7 +504,23 @@ private:
     std::vector<float> valueData_;     // this render()'s per-entity material values (MaterialValues), float4s
     bool reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount);  // the device regions of this render()
     void planBatches(size_t opaqueCount);
-    // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).
+    // Which materials share draws (docs/design/draw-call-batching.md): of those with one batchKey() the first stands for all.
+    void planMaterialBatches();
+    static constexpr MaterialHandle kUnplanned = UINT32_MAX;
+    std::vector<MaterialHandle> batchMaterial_;  // per material of sorted_: the one that stands for its batch (itself: alone)
+    bool batchMaterials_ = true;
+    // What the draws of one pass bound last.
+    struct BoundMaterial {
+        rhi::Pipeline pipeline = {};
+        size_t block = SIZE_MAX;
+        rhi::ResourceSet textures = {};
+        bool table = false;
+    };
+    // The pipeline and sets of a draw. ownBlock: every instance is drawn with this material's values, whatever it has (an
+    // override material); else shaders that can take the values each instance points to.
+    void bindMaterial(rhi::CommandList& cmd, rhi::Pipeline pipeline, MaterialHandle material, rhi::ResourceSet frameSet, size_t frameOffset,
+                      BoundMaterial& bound, bool ownBlock = false) const;
+    // Two sorted items that one instanced draw can cover (same mesh part, materials of one batch, not skinned).
     bool sameDraw(size_t a, size_t b) const;
     // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.
     void planSkinning(uint32_t frameIndex);

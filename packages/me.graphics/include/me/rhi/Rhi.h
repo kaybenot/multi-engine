@@ -332,6 +332,10 @@ struct ResourceBinding {
     uint32_t count = 1;
     ShaderStages stages = shader_stage::All;
     Sampler immutableSampler;  // CombinedTextureSampler / Sampler: fixed sampler (count 1)
+    // A resource table (Caps::resourceTables): an array the shader indexes freely (bindless), the only binding of its
+    // layout, `count` the most elements a table of this layout can have. Its sets come from Device::createTable;
+    // elements nothing reads may be unset, and written while the GPU still reads others.
+    bool table = false;
 };
 
 struct PushConstantRange {
@@ -642,6 +646,9 @@ struct Caps {
     // drawIndirectCount of Vulkan 1.2; WebGPU: no.
     bool drawIndirectCount = false;
     uint32_t maxIndirectDraws = 1;     // the most records of one drawIndexedIndirectCount
+    // Tables of textures that shaders index per pixel (ResourceBinding::table): the most elements one can have, 0 = none.
+    // Vulkan: descriptor indexing of Vulkan 1.2, Full tier only; WebGPU: no.
+    uint32_t resourceTables = 0;
     bool bufferDeviceAddress = false;  // Full only
     bool timestamps = false;           // GPU timing of passes
     float timestampPeriodNs = 1.0f;
@@ -778,6 +785,10 @@ public:
     ResourceSet allocateSet(ResourceSetPool pool, ResourceSetLayout layout);
     void freeSet(ResourceSetPool pool, ResourceSet set);
     void updateSet(ResourceSet set, std::span<const ResourceWrite> writes);
+    /// A set of a layout with a resource table (ResourceBinding::table), with room for `size` elements (none without
+    /// Caps::resourceTables). updateSet fills it; an element a submitted frame may read must not be written.
+    ResourceSet createTable(ResourceSetLayout layout, uint32_t size);
+    void destroyTable(ResourceSet table);  // deferred
 
     // ---- GPU timing
     virtual QueryPool createTimestampPool(uint32_t count) = 0;
@@ -872,6 +883,12 @@ protected:
     virtual ResourceSet allocateSetImpl(ResourceSetPool pool, ResourceSetLayout layout) = 0;
     virtual void freeSetImpl(ResourceSetPool pool, ResourceSet set) = 0;
     virtual void updateSetImpl(ResourceSet set, std::span<const ResourceWrite> writes) = 0;
+    virtual ResourceSet createTableImpl(ResourceSetLayout layout, uint32_t size) {
+        (void)layout;
+        (void)size;
+        return {};
+    }
+    virtual void destroyTableImpl(ResourceSet table) { (void)table; }
     // Background compilation (Caps::backgroundPipelines): a record in the Pending state whose
     // compile job the backend gives to runPipelineJob(). Backends without it never get these calls.
     virtual Pipeline createGraphicsPipelineAsyncImpl(const GraphicsPipelineDesc& desc) { return createGraphicsPipelineImpl(desc); }

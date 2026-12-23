@@ -170,7 +170,7 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
     }
 }
 
-// Which batches one indirect call covers. The camera's are runs of batches: the same material, buffers in common (parts of
+// Which batches one indirect call covers. The camera's are runs of batches: materials that share draws, buffers in common (parts of
 // one mesh, or different meshes in one page of the mesh arena). So are the shadows' without compaction; with it their draws
 // can be put together in any order, and as a shadow map only holds depth, every material whose vertices stay where the mesh
 // has them and that clips nothing is drawn with the same pipeline: one call per arena page covers them all.
@@ -208,7 +208,7 @@ void SceneRenderer::planBuckets() {
                 MeshHandle lastMesh = batch.mesh;
                 for (uint32_t k = b + 1; k < count && k - b < most; ++k) {
                     const CullBatch& next = cullBatches_[k];
-                    if (next.skinned || next.material != batch.material) break;
+                    if (next.skinned || batchMaterial_[next.material] != batchMaterial_[batch.material]) break;
                     if (next.mesh != batch.mesh && (batch.arenaPage == kNoArenaPage || next.arenaPage != batch.arenaPage)) break;
                     if (shadow && !next.casters) continue;  // goes along: the GPU counts no instances into it
                     if (next.mesh != lastMesh) ++bucket.meshes;
@@ -237,7 +237,7 @@ void SceneRenderer::planBuckets() {
     constexpr uint64_t kPlain = uint64_t{1} << 32;
     std::unordered_map<MaterialHandle, uint64_t> looks;
     auto lookOf = [&](MaterialHandle mat) {
-        auto [it, fresh] = looks.try_emplace(mat, uint64_t{mat});
+        auto [it, fresh] = looks.try_emplace(mat, uint64_t{batchMaterial_[mat]});
         if (fresh) {
             const GpuMaterial& material = materials_[mat];
             const ShaderRenderState& state = shaders_[material.shader].meta->state;
@@ -703,8 +703,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
                      c.z - std::clamp(c.z, b.boundsMin.z, b.boundsMax.z)};
         return dot(d, d) <= bounds.reachRadius * bounds.reachRadius;
     };
-    rhi::Pipeline boundPipeline = {};
-    MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMaterial bound;
     BoundMesh boundMesh;
     const rhi::Format colorFormat = colorFormats.empty() ? rhi::Format::Undefined : colorFormats[0];
     const std::vector<CullBucket>& buckets = shadow ? shadowBuckets_ : cameraBuckets_;
@@ -725,17 +724,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
             }
         }
         if (!pipeline || (skipsMissing(mat) && !rhi::pipelineReady(pipeline))) continue;
-        if (pipeline != boundPipeline) {
-            cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
-            boundPipeline = pipeline;
-            boundMaterial = UINT32_MAX;
-        }
-        if (mat != boundMaterial) {
-            const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
-            const rhi::ResourceSet sets[2] = {set0, material.textures};
-            cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
-            boundMaterial = mat;
-        }
+        bindMaterial(cmd, pipeline, mat, set0, frameOffset, bound);
         bindMesh(cmd, batch.first, meshes_[batch.mesh], boundMesh);
         if (cmd.capturing()) {
             std::vector<uint32_t> items;
