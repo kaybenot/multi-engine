@@ -141,6 +141,9 @@ public:
         viewHeight_ = height;
         inputScale_ = inputScale > 0 ? inputScale : 1.0f;
     }
+    // Where a point of a document shows in the view, in the pointer's units (InputState's mouse), for tools that click an
+    // element: over the screen, or on a mesh that shows its render texture. False: no camera sees that point.
+    bool pointerAt(const Doc& doc, Vec2 point, float& x, float& y) const;
     uint64_t nextFrame() { return ++frame_; }  // frames drawn (UiDocument::renderInterval counts them)
     float viewWidth() const { return viewWidth_; }
     float inputScale() const { return inputScale_; }

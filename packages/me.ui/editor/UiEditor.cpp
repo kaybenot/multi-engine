@@ -420,9 +420,11 @@ private:
     // The middle of a node (or a point inside it, fx / fy 0..1) in the pointer's units (Game view pixels).
     static void pointOf(const Found& f, int node, float fx, float fy, float& x, float& y) {
         const mui::Rect r = f.doc->ui->node(node).rect;
-        const float scale = f.world->inputScale();
-        x = (f.doc->origin.x + (r.x + r.w * fx) * f.doc->scale) * scale;
-        y = (f.doc->origin.y + (r.y + r.h * fy) * f.doc->scale) * scale;
+        pointAt(f, {r.x + r.w * fx, r.y + r.h * fy}, x, y);
+    }
+    static void pointAt(const Found& f, mui::Vec2 point, float& x, float& y) {
+        if (!f.world->pointerAt(*f.doc, point, x, y))
+            throw ToolError("No camera sees that point of the UI document: it is drawn into a render texture and no visible mesh shows it there.");
     }
 
     static void clickAt(ClientHost& host, float x, float y) {
@@ -502,9 +504,8 @@ private:
                 }
                 const mui::Rect r = ui.dropdownRect();
                 const float item = ui.dropdownItemHeight();
-                const float scale = f.world->inputScale();
-                const float x = (f.doc->origin.x + (r.x + r.w * 0.5f) * f.doc->scale) * scale;
-                const float y = (f.doc->origin.y + (r.y + item * (static_cast<float>(index) + 0.5f)) * f.doc->scale) * scale;
+                float x = 0, y = 0;
+                pointAt(f, {r.x + r.w * 0.5f, r.y + item * (static_cast<float>(index) + 0.5f)}, x, y);
                 clickAt(*host, x, y);
                 it.notes.push_back("chose '" + options[static_cast<size_t>(index)] + "'");
                 it.phase = 3;

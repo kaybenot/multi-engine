@@ -29,15 +29,7 @@ UiWorld& uiOf(ClientHost* client) {
 
 // a point of a rect of the document in the pointer's units (pixels of the view)
 void pointOf(const UiWorld& world, const UiWorld::Doc& doc, const Rect& r, float fx, float fy, float& x, float& y) {
-    if (doc.surface.valid) {  // in a render texture: where that point shows on a mesh
-        if (!surfaceToView(doc.surface, {r.x + r.w * fx, r.y + r.h * fy}, x, y))
-            throw std::runtime_error("no camera sees that point of the UI document's surface");
-        x *= world.inputScale();
-        y *= world.inputScale();
-        return;
-    }
-    x = (doc.origin.x + (r.x + r.w * fx) * doc.scale) * world.inputScale();
-    y = (doc.origin.y + (r.y + r.h * fy) * doc.scale) * world.inputScale();
+    if (!world.pointerAt(doc, {r.x + r.w * fx, r.y + r.h * fy}, x, y)) throw std::runtime_error("no camera sees that point of the UI document's surface");
 }
 void pointOf(const UiWorld& world, const UiWorld::Doc& doc, int node, float fx, float fy, float& x, float& y) {
     pointOf(world, doc, doc.ui->node(node).rect, fx, fy, x, y);
@@ -66,17 +58,9 @@ void key(ClientHost& host, int scancode) {
 json describe(UiWorld& world, const UiWorld::Doc& doc, int node) {
     const auto& n = doc.ui->node(node);
     json e{{"type", elementTypeName(n.desc.type)}};
-    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    bool seen = true;
-    if (doc.surface.valid) {  // on a mesh: a corner may face away from the camera, then there is no rect to give
-        const Rect r = n.rect;
-        seen = surfaceToView(doc.surface, {r.x, r.y}, x0, y0) && surfaceToView(doc.surface, {r.x + r.w, r.y + r.h}, x1, y1);
-    }
-    if (seen) {
-        pointOf(world, doc, node, 0, 0, x0, y0);
-        pointOf(world, doc, node, 1, 1, x1, y1);
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // (on a mesh a corner may face away from the camera: no rect then)
+    if (world.pointerAt(doc, {n.rect.x, n.rect.y}, x0, y0) && world.pointerAt(doc, {n.rect.x + n.rect.w, n.rect.y + n.rect.h}, x1, y1))
         e["rect"] = {std::round(x0), std::round(y0), std::round(x1 - x0), std::round(y1 - y0)};
-    }
     if (!n.desc.name.empty()) e["name"] = n.desc.name;
     if (!doc.ui->isShown(node)) e["visible"] = false;
     if (!n.enabled) e["enabled"] = false;

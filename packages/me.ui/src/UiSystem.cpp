@@ -984,6 +984,18 @@ void UiWorld::processInput(InputState& in, float dt) {
     in.textInput = wantsText ? 1 : 0;
 }
 
+bool UiWorld::pointerAt(const Doc& doc, Vec2 point, float& x, float& y) const {
+    if (doc.surface.valid) {
+        if (!surfaceToView(doc.surface, point, x, y)) return false;
+    } else {
+        x = doc.origin.x + point.x * doc.scale;
+        y = doc.origin.y + point.y * doc.scale;
+    }
+    x *= inputScale_;
+    y *= inputScale_;
+    return true;
+}
+
 void UiWorld::update(float dt) {
     sync();
     subscribeReactions();
