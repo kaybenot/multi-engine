@@ -289,8 +289,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
         }
         if (d.count == 0) return;
         cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&buffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
-        rhi::Pipeline bound = {};
-        MaterialHandle boundMaterial = UINT32_MAX;
+        BoundMaterial bound;
         BoundMesh boundMesh;
         uint32_t k = d.first;
         const uint32_t end = d.first + d.count;
@@ -302,24 +301,14 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
             const GpuMaterial& material = materials_[mat];
             const rhi::Pipeline pipeline = material.textures ? shadowPipelineFor(material.shader, backgroundFor(mat)) : rhi::Pipeline{};
             if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
-                if (pipeline != bound) {
-                    cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
-                    bound = pipeline;
-                    boundMaterial = UINT32_MAX;
-                }
-                if (mat != boundMaterial) {
-                    const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(d.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
-                    rhi::ResourceSet sets[2] = {casterSet, material.textures};
-                    cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
-                    boundMaterial = mat;
-                }
+                bindMaterial(cmd, pipeline, mat, casterSet, d.frameOffset, bound);
                 const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
                 const GpuMesh& mesh = meshes_[h];
                 const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
                 const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
-                bindMesh(cmd, shadowCasters_[k], mesh, boundMesh);
+                const int32_t firstVertex = bindMesh(cmd, shadowCasters_[k], mesh, mat, boundMesh);
                 if (cmd.capturing()) tagDraw(cmd, h, mat, k, last, shadowCasters_.data());
-                cmd.drawIndexed(indexCount, last - k, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), k);
+                cmd.drawIndexed(indexCount, last - k, mesh.firstIndex + firstIndex, firstVertex, k);
                 ++stats_.shadowDrawCalls;
                 stats_.shadowTriangles += uint64_t{indexCount / 3} * (last - k);
             }

@@ -307,6 +307,7 @@ private:
         std::vector<rhi::TextureView> views;
         std::vector<rhi::Buffer> buffers;
         rhi::ResourceSetPool pool;
+        std::vector<rhi::ResourceSet> tables;  // resource tables have pools of their own
         rhi::Buffer probe;  // Readback: one texel (pixel history)
         // original -> copy
         std::unordered_map<uint64_t, rhi::Texture> texMap;

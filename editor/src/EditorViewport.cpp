@@ -826,6 +826,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     scene_->setGpuCulling(project_.settings.get<RenderingSettings>().gpuCulling);
     scene_->setOcclusionCulling(project_.settings.get<RenderingSettings>().occlusionCulling);
     scene_->setMeshArena(project_.settings.get<RenderingSettings>().meshArenaMB);
+    scene_->setMaterialBatching(project_.settings.get<RenderingSettings>().materialBatching);
     scene_->setShadowSettings(project_.settings.get<RenderingSettings>().shadows);
     scene_->setFeatures(project_.settings.get<RenderingSettings>().features);  // Renderer Features
     {

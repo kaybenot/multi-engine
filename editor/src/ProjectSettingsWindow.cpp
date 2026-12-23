@@ -659,6 +659,10 @@ void EditorApp::drawProjectSettings() {
             help(tr("Static meshes share vertex and index buffers, so GPU culling draws different meshes of one material with one "
                     "call. How big a shared buffer gets before another one is added (vertices and indices each); a bigger mesh gets "
                     "a buffer of its size. 0: every mesh has its own buffers."));
+            changed |= ImGui::Checkbox(tr("Material batching"), &r.materialBatching);
+            help(tr("Objects whose materials use the same shader graph are drawn with one call; each keeps the values and textures of its "
+                    "own material. Without texture tables (WebGPU, older GPUs) only materials with the same textures share a call. "
+                    "The picture stays the same."));
         }
         changed |= drawShadowSettings(r.shadows);
         ImGui::Spacing();

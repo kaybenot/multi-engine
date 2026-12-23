@@ -261,6 +261,22 @@ void FrameDebuggerView::drawPipelineTab() {
                 clip += std::format("  {}: {}\n", set, tr("(contents not recorded)"));
                 continue;
             }
+            if (si->second.tableSize) {  // the textures of every material: which ones a draw reads is up to its pixels
+                const auto used = std::count_if(si->second.writes.begin(), si->second.writes.end(), [](const auto& w) { return static_cast<bool>(w.view); });
+                const std::string text = trf("{} textures (table)", used);
+                const rhi::ReflectedBinding* rb = reflected(set, 0);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::Text("%u.0", set);
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(rb ? rb->name.c_str() : "");
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(tr(resourceTypeName(rhi::ResourceType::CombinedTextureSampler)));
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(text.c_str());
+                clip += std::format("  {}.0 {}\n", set, text);
+                continue;
+            }
             uint32_t dynamicIndex = 0;
             std::vector<rhi::ResourceWrite> writes = si->second.writes;
             std::sort(writes.begin(), writes.end(), [](const auto& a, const auto& b) { return a.binding != b.binding ? a.binding < b.binding : a.arrayElement < b.arrayElement; });
