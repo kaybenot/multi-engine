@@ -4,7 +4,8 @@
 // (a simple event's sounds and the macros: volume and pitch with randomization, bus, 3D, voices)
 // with previews, previews of sound files, the Audio Mixer window (buses and snapshots of Mixer.json,
 // the engine's state), Project Settings > Audio (output, global parameters, Steam Audio), distance
-// circles of the selected emitter in the scene view, and the audio_event / audio_status tools.
+// circles of the selected emitter in the scene view, the Sound Graph window (sounds made from nodes), and the tools for AI
+// assistants (audio_event, audio_sound_graph, audio_render, ...).
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -564,17 +565,21 @@ public:
                 "continuous | discrete | labeled, labels}]; tracks [{id ('t1'), name, volumeDb, mute, clips: [{id, name, start, length "
                 "(0 = the sound's), offset (s into the sound), reverse, sounds: [{source: path or id, weight}], playlist, loop, volumeDb, "
                 "volumeRandomDb, pitchSemitones, pitchRandomSemitones, fadeIn, fadeOut, fadeInCurve / fadeOutCurve (linear | equalPower | "
-                "exponential | sCurve), probability, stretch, sourceTempo, pattern (a note clip), condition: {parameter, min, max}}], "
+                "exponential | sCurve), probability, stretch, sourceTempo, pattern (a note clip, played by the track's instrument; clips of "
+                "notes and of sounds may share a track), chain (effects of this clip alone), condition: {parameter, min, max}}], "
                 "chain: [{id, plugin (see audio_plugins), params: {id: value}, bypass, sidechain}], instrument: {id 'inst', plugin "
                 "'me.synth' | 'me.sampler' | ..., params, state} (an instrument track), sends: [{bus, levelDb}], layer: {parameter, min, max "
                 "| label, fade}, automation: [{target: volume | pitch, parameter, points: [[x, y], ...]}]}]; chain (the event's effects); "
-                "modulations [{target ('t1.volume', 't1.eq.frequency', 'comp.threshold', 'event.pitch'), source: parameter | time | lfo | "
+                "a chain runs its elements one after another; as a graph every element has in: ['in' | element id | {from, gainDb}, ...] and "
+                "an element {id: 'out', plugin: 'me.out', in: [...]} is what comes out (parallel paths, a wet/dry mix); "
+                "modulations [{target ('t1.volume', 't1.eq.frequency', 'c1.filter.cutoff', 'comp.threshold', 'event.pitch'), source: parameter | time | lfo | "
                 "envelope | random | follower, parameter, points, shape, depth, rate, sync, ...}]; tempo, meterBeats, meterNote, markers "
                 "[{name, time, tempo, meterBeats}], sections [{name, start, end, loop}], transitions [{from, to, quantize: now | beat | "
                 "bar | sectionEnd | marker, kind: cut | crossfade | ring, fade, parameter, min, max, label}], patterns [{id, name, "
                 "length (beats), notes: [[key, start, length, velocity], ...]}]; loopRegion {start, end} (null = none). Game code: "
                 "AudioInstance.SetParameter, TransitionTo, Audio.PlayStinger. Returns the event with its asset id and which tracks a "
-                "build bakes (and why the others stay live). Listen to the result with audio_render.",
+                "build bakes (and why the others stay live). Listen to the result with audio_render. No sound file for it? Make one with "
+                "audio_sound_graph.",
             .input = ToolSchema()
                          .string("path", "The .audioevent, e.g. 'Audio/Events/Footsteps.audioevent' (created if missing)", true)
                          .stringArray("sounds", "Sound files, e.g. ['Audio/Sources/step1.wav', 'Audio/Sources/step2.wav']")
@@ -614,6 +619,51 @@ public:
                          .stringArray("tracks", "Only these tracks (names or ids)")
                          .string("file", "Also write it: a .wav (24-bit) or .ogg inside the project"),
             .handler = [this](const ToolArgs& args, ToolCall&) { return runRenderTool(args); },
+        });
+        tools.add({
+            .name = "audio_sound_graph",
+            .title = "Make a sound",
+            .description =
+                "Makes a sound without any sound file: a .soundgraph under Audio/Sources, a graph of nodes (oscillators, noise, strings, struck "
+                "bodies, envelopes, filters, formulas) that audio events play as they play a .wav, and that instrument tracks play on "
+                "keys (plugin 'me.soundgraph', state {graph: '<asset id>'}). Start from a preset near what you want, listen to the "
+                "numbers it returns, change nodes, listen again. graph: top-level keys replace the file's: length (s; 0 = until "
+                "silent), channels, seed (another = another take), hold (s until envelopes release), loop + loopFade (seamless), "
+                "normalize, peakDb, rootKey, macros [{name, min, max, value}], nodes [{id, type, params: {id: value}, in: {input or "
+                "param id: node id | [{from, gain}]}, formula, effect, macro, sound (asset id or path), points: [[s, value]]}]; the "
+                "node of type 'output' is what is heard. set changes single values: {'osc1.freq': 220, 'length': 0.4}. Without "
+                "graph, set and preset it only reads. Returns the graph, its problems by node, and the measured sound (see "
+                "audio_analyze). Node types and presets: audio_sound_nodes.",
+            .input = ToolSchema()
+                         .string("path", "The .soundgraph, e.g. 'Audio/Sources/Laser.soundgraph' (created if missing)", true)
+                         .string("preset", "Start from this ready-made graph (its name in audio_sound_nodes); replaces the file's")
+                         .object("graph", "Keys of the graph to replace (see the description)")
+                         .object("set", "Single values: '<node id>.<param>', or a key of the graph")
+                         .string("file", "Also write the sound: a .wav inside the project, e.g. 'Exports/laser.wav'")
+                         .boolean("preview", "Play it once in the editor"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runSoundGraphTool(args); },
+        });
+        tools.add({
+            .name = "audio_sound_nodes",
+            .title = "Nodes of sound graphs",
+            .description = "What a .soundgraph can be made of: the node types with their inputs, parameters (ranges, units, choices) and what "
+                           "they do, what formulas know, and the ready-made graphs by category. type: only that node; preset: that "
+                           "ready-made graph as JSON (a good way to see how a sound is built).",
+            .input = ToolSchema().string("type", "One node type, e.g. 'osc'").string("preset", "One ready-made graph, e.g. 'Laser'"),
+            .readOnly = true,
+            .handler = [](const ToolArgs& args, ToolCall&) { return runSoundNodesTool(args); },
+        });
+        tools.add({
+            .name = "audio_analyze",
+            .title = "Measure a sound",
+            .description = "What a sound file or a .soundgraph sounds like in numbers: seconds, peakDb, rmsDb, loudnessLufs, attackSeconds (to its "
+                           "loudest moment), decay20dBSeconds (until 20 dB quieter), brightnessHz (the middle of its spectrum), pitchHz (0 = "
+                           "noise), noisiness (0 a tone .. 1 noise), stereoWidth, loopSeam (the step where a loop comes round), level and "
+                           "brightness over time (16 equal parts), the levels of the octaves. "
+                           "Measure a sound you like and one you make, and bring the numbers together.",
+            .input = ToolSchema().string("path", "A sound of the project (wav, ogg, flac, mp3, soundgraph)", true),
+            .readOnly = true,
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runAnalyzeTool(args); },
         });
         tools.add({
             .name = "audio_mixer",
@@ -1254,6 +1304,120 @@ private:
         }
         if (!id.empty() && list.empty()) throw ToolError("No plugin '" + id + "' is registered (its package may be off).");
         return ToolResult::json({{"plugins", list}, {"note", id.empty() ? "Give id for one plugin's parameters (ranges, units, choices)." : ""}});
+    }
+
+    // ---- audio_sound_graph, audio_sound_nodes, audio_analyze: sounds made from nodes
+    ToolResult runSoundGraphTool(const ToolArgs& args) {
+        const fs::path path = resolvePath(args.string("path"));
+        if (path.extension() != kSoundGraphExtension) throw ToolError("path must end in .soundgraph.");
+        if (!isUnder(path, context_->project().audioDir())) throw ToolError("Sound graphs live under Audio/ (Audio/Sources).");
+        AssetDatabase& assets = context_->assets();
+        SoundGraphDesc graph = SoundGraphDesc::starter();
+        std::string error;
+        std::error_code ec;
+        const bool exists = fs::exists(path, ec);
+        if (exists && !readSoundGraph(path, graph, &error)) throw ToolError(error);
+        const bool edits = args.has("preset") || args.has("graph") || args.has("set");
+        if (!exists && !edits) throw ToolError("There is no " + pathToUtf8(path.filename()) + ": give a preset or a graph to make it.");
+        if (args.has("preset")) graph = SoundGraphDesc::fromJson(presetGraph(args.string("preset")));
+        if (args.has("graph")) {
+            const nlohmann::json changes = args.get("graph");
+            if (!changes.is_object()) throw ToolError("graph must be an object.");
+            nlohmann::json j = graph.toJson();
+            for (auto it = changes.begin(); it != changes.end(); ++it) j[it.key()] = it.value();
+            if (auto nodes = j.find("nodes"); nodes != j.end() && nodes->is_array())
+                for (nlohmann::json& n : *nodes)  // a sound given as a path
+                    if (n.is_object() && n.contains("sound") && n["sound"].is_string()) {
+                        const std::string ref = n["sound"].get<std::string>();
+                        const AssetId id = AssetDatabase::idFromString(ref);
+                        const AssetInfo* info = id ? assets.find(id) : assets.findByPath(resolvePath(ref));
+                        if (!info || info->type != AssetType::Audio) throw ToolError("'" + ref + "' is not a sound of the project.");
+                        n["sound"] = AssetDatabase::idToString(info->id);
+                    }
+            graph = SoundGraphDesc::fromJson(j);
+        }
+        if (args.has("set")) {
+            const nlohmann::json values = args.get("set");
+            if (!values.is_object()) throw ToolError("set must be an object.");
+            nlohmann::json j = graph.toJson();
+            for (auto it = values.begin(); it != values.end(); ++it) {
+                const size_t dot = it.key().find('.');
+                if (dot == std::string::npos) {
+                    j[it.key()] = it.value();
+                    continue;
+                }
+                const std::string id = it.key().substr(0, dot), param = it.key().substr(dot + 1);
+                const SoundNode* node = graph.find(id);
+                if (!node) throw ToolError("No node '" + id + "' in the graph.");
+                const std::vector<ParamInfo> params = node->paramInfos();
+                if (std::none_of(params.begin(), params.end(), [&](const ParamInfo& p) { return param == p.id; })) throw ToolError("Node '" + id + "' has no parameter '" + param + "'.");
+                for (nlohmann::json& n : j["nodes"])
+                    if (n["id"] == id) n["params"][param] = it.value();
+            }
+            graph = SoundGraphDesc::fromJson(j);
+        }
+        if (edits) {
+            graph.layout();
+            if (!writeSoundGraph(path, graph, &error)) throw ToolError(error);
+            context_->refreshAssets();
+            AudioEngine::instance().reloadProject();
+            soundGraph_.filesChanged();
+            designer_.filesChanged();
+        }
+        shareSoundPaths(assets);
+        std::vector<SoundGraphIssue> issues;
+        const auto sound = renderSoundGraph(graph, 48000, sharedSoundLoader(), &issues);
+        const AssetInfo* info = assets.findByPath(path);
+        nlohmann::json out{{"graph", graph.toJson()}};
+        if (info) out["assetId"] = AssetDatabase::idToString(info->id);
+        nlohmann::json problems = nlohmann::json::array();
+        for (const SoundGraphIssue& i : issues) problems.push_back({{"node", i.node}, {"problem", i.text}});
+        if (!problems.empty()) out["problems"] = problems;
+        if (sound) out["sounds"] = analyzeSound(*sound).toJson();
+        else out["warning"] = "nothing reaches the output: the sound is empty";
+        if (sound && args.has("file")) {
+            const fs::path file = resolvePath(args.string("file"));
+            if (!isUnder(file, context_->project().root) || file.extension() != ".wav") throw ToolError("file must be a .wav inside the project.");
+            fs::create_directories(file.parent_path(), ec);
+            if (!writeWavFile(file, sound->samples.data(), sound->frames, sound->channels, sound->sampleRate, 24, &error)) throw ToolError(error);
+            out["file"] = pathToUtf8(file);
+            context_->refreshAssets();
+        }
+        if (args.boolean("preview", false))
+            if (const AssetInfo* made = assets.findByPath(path)) playPreview(*made);
+        return ToolResult::json(out);
+    }
+
+    static nlohmann::json presetGraph(const std::string& name) {
+        for (const SoundGraphPreset& p : soundGraphPresets())
+            if (name == p.name) return nlohmann::json::parse(p.json);
+        std::string known;
+        for (const SoundGraphPreset& p : soundGraphPresets()) known += (known.empty() ? "" : ", ") + std::string(p.name);
+        throw ToolError("No preset '" + name + "'. There are: " + known);
+    }
+
+    static ToolResult runSoundNodesTool(const ToolArgs& args) {
+        if (args.has("preset")) return ToolResult::json({{"preset", args.string("preset")}, {"graph", presetGraph(args.string("preset"))}});
+        nlohmann::json nodes;
+        describeSoundNodes(nodes);
+        if (args.has("type")) {
+            const std::string type = args.string("type");
+            for (const nlohmann::json& n : nodes)
+                if (n["type"] == type) return ToolResult::json({{"nodes", nlohmann::json::array({n})}});
+            throw ToolError("No node type '" + type + "'.");
+        }
+        nlohmann::json formula = nlohmann::json::array(), presets = nlohmann::json::object();
+        for (const auto& [name, help] : formulaHelp()) formula.push_back(help.empty() ? name : name + ": " + help);
+        for (const SoundGraphPreset& p : soundGraphPresets()) presets[p.category].push_back(p.name);
+        return ToolResult::json({{"nodes", nodes}, {"formula", formula}, {"presets", presets}});
+    }
+
+    ToolResult runAnalyzeTool(const ToolArgs& args) {
+        const fs::path path = resolvePath(args.string("path"));
+        shareSoundPaths(context_->assets());
+        const auto sound = decodeSoundFile(path, 0);
+        if (!sound) throw ToolError("Cannot read " + pathToUtf8(path) + " as a sound.");
+        return ToolResult::json(analyzeSound(*sound).toJson());
     }
 
     // ---- audio_render: listen to an event without speakers

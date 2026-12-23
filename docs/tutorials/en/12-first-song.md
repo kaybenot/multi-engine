@@ -29,35 +29,34 @@ it. Nothing here is written by hand in a file.
 
 ## Drums: the sampler and the step sequencer
 
-1. *Add track* → **Instrument track**. The *Effects* tab under the arrangement shows its instrument first: choose
-   **Sampler** in its list and tick **Drum kit**.
+1. Double-click the empty space under the ruler → **Notes with another instrument** → **Sampler**. A track with a **note
+   clip** of one bar appears, and its window opens. Tick **Drum kit** in the instrument's panel on the right.
 2. *Map a folder*: pick `Audio/Sources` (or the folder with your three sounds). Each sound becomes a zone on its own
    key from C2 up; in a drum kit every key plays its sound to its end.
-3. Double-click the track's lane at bar 1: a **note clip** of a new pattern, one bar long. Drag its right edge to
-   bar 17 (16 bars): the pattern repeats over the clip.
-4. The **Notes** tab: switch to **Steps**. A row per key (your three sounds), a cell per grid step. Click the kick
+3. In the arrangement drag the clip to bar 1 and its right edge to bar 17 (16 bars): the pattern repeats over the clip.
+4. In the notes window switch to **Steps**. A row per key (your three sounds), a cell per grid step. Click the kick
    on 1 and 3, the snare on 2 and 4, the hat on every eighth. Press **Space**: the playhead runs from where it is.
 
 ## Bass: the synthesizer and the piano roll
 
-1. *Add track* → **Instrument track**, instrument **Synthesizer**, preset **Bass** (the device's preset menu).
-2. Double-click its lane at bar 1, drag the clip to bar 17, and in the **Notes** tab (piano roll) draw four notes a
-   bar: click to add a note, drag to set its length, Ctrl + click to select several, Delete removes. The bars under
+1. Double-click under the drums at bar 1 → **Notes (a synthesizer)**, and choose the preset **Bass** in the instrument's
+   panel. Try it on the keyboard at the bottom of the window: `Z` is a C, `X` a D, and so on.
+2. Drag the clip's end to bar 17 and draw four notes a bar in the piano roll (or press **Record** and play them): click to add a note, drag to set its length, Ctrl + click to select several, Delete removes. The bars under
    the notes are their velocities: drag one up or down.
 3. Set the grid to **1/8** and add a few short notes between the beats: the bass starts to move.
 
 ## A pad, effects and a layer
 
-1. A third instrument track, **Synthesizer** with the preset **Pad**: one clip over the 16 bars, chords of four notes
+1. A third track of notes, **Synthesizer** with the preset **Pad**: one clip over the 16 bars, chords of four notes
    held for a bar each.
-2. In the pad track's *Effects* tab add **Room reverb** (*+ Effect* → Space). On the drums add an **EQ** (a little
+2. **FX** in the pad track's header opens its graph of effects: *Add effect* → Space → **Room reverb**. On the drums add an **EQ** (a little
    more at 70 Hz) and a **Compressor** (preset *Drums*).
 3. A fourth track: the **Lead**, a synthesizer with the preset **Lead** and a short melody; add a **Delay** with
    *Sync* on 1/8.
 4. **Parameters** (the bar above the arrangement): *+ Parameter* → `Intensity`, 0..1.
 5. Select the lead track; in the inspector, **Layer**: `Intensity` in 0.6..1. The lead now plays only while
    Intensity is above 0.6, coming in and going out on a bar line.
-6. The **Modulation** tab: *+ Modulation* on the pad's *Synthesizer → Cutoff*, source **Parameter** `Intensity`; drag
+6. **Modulation** (toolbar): *+ Modulation* on the pad's *Synthesizer → Cutoff*, source **Parameter** `Intensity`; drag
    the curve's right end up by two octaves. Move the Intensity slider while it plays: the pad opens, the lead comes in.
 
 Two parts that use the CPU while you work on the rest can be **frozen**: the **F** in a track's header plays it from

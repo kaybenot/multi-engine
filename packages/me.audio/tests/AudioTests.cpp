@@ -974,6 +974,21 @@ int testSamplePackage(const fs::path& project) {
 
 // The English UI texts of every registered plugin (names, categories, descriptions, parameters, groups, choices,
 // presets), one per line: what the editor's locales must translate.
+// The nodes of sound graphs as Markdown (the end of Documentation~/en/sound-graphs.md).
+int printNodeReference() {
+    std::string category;
+    for (const SoundNodeInfo& n : soundNodeTypes()) {
+        if (category != n.category) {
+            category = n.category;
+            std::printf("\n### %s\n\n| Node | `type` | What it does | Knobs |\n|---|---|---|---|\n", n.category);
+        }
+        std::string knobs;
+        for (int i = 0; i < n.paramCount; ++i) knobs += (i ? ", " : "") + std::string("`") + n.params[i].id + "`";
+        std::printf("| %s | `%s` | %s | %s |\n", n.name, n.type, n.description, knobs.c_str());
+    }
+    return 0;
+}
+
 // The built-in plugins as Markdown (Documentation~/en/effects.md is written with it: audio_tests --plugin-reference).
 static int printPluginReference() {
     const char* kinds[] = {"effect", "instrument", "modulator"};
@@ -1057,6 +1072,7 @@ static int printPluginStrings() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--plugin-strings") == 0) return printPluginStrings();
     if (argc > 1 && std::strcmp(argv[1], "--plugin-reference") == 0) return printPluginReference();
+    if (argc > 1 && std::strcmp(argv[1], "--node-reference") == 0) return printNodeReference();
     if (argc > 2 && std::strcmp(argv[1], "--sample-package") == 0) return testSamplePackage(argv[2]);
     // audio_tests --write-legacy-render: renders tests/data/legacy-render.bin again (see LegacyRender.inl)
     if (argc > 1 && std::strcmp(argv[1], "--write-legacy-render") == 0) {

@@ -254,6 +254,42 @@ bool loudnessPanel(EffectElement& e, const PluginInfo&, const ChainContext& ctx,
     return false;
 }
 
+// A sound graph as an instrument: which graph, how many voices, and the way to its editor.
+bool soundGraphPanel(EffectElement& e, const PluginInfo&, const ChainContext& ctx, bool& full) {
+    full = true;
+    bool changed = false;
+    const std::string current = e.state.is_object() ? e.state.value("graph", std::string()) : std::string();
+    std::string shown;
+    for (const auto& [id, path] : ctx.sounds)
+        if (id == current) shown = path;
+    if (ImGui::BeginCombo("##graph", shown.empty() ? tr("(choose a sound graph)") : shown.c_str(), ImGuiComboFlags_HeightLarge)) {
+        bool any = false;
+        for (const auto& [id, path] : ctx.sounds) {
+            if (!path.ends_with(".soundgraph")) continue;
+            any = true;
+            if (!ImGui::Selectable(path.c_str(), id == current)) continue;
+            if (!e.state.is_object()) e.state = nlohmann::json::object();
+            e.state["graph"] = id;
+            e.state.erase("desc");
+            changed = true;
+        }
+        if (!any) ImGui::TextDisabled("%s", tr("None yet: Create > Sound Graph in the Project window."));
+        ImGui::EndCombo();
+    }
+    if (!shown.empty() && ctx.openSound) {
+        ImGui::SameLine();
+        if (ui::button(tr("Edit"), ui::Icon::Tool, tr("Opens the graph that makes the sound"))) ctx.openSound(current);
+    }
+    int voices = e.state.is_object() ? e.state.value("voices", 8) : 8;
+    if (ImGui::InputInt(tr("Voices"), &voices)) {
+        if (!e.state.is_object()) e.state = nlohmann::json::object();
+        e.state["voices"] = std::max(1, voices);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Notes that can sound at once; each costs as much as the graph."));
+    return changed;
+}
+
 // The convolution reverb: which sound is its impulse response (the element's state).
 bool convolutionPanel(EffectElement& e, const PluginInfo&, const ChainContext& ctx, bool& full) {
     full = true;
@@ -286,6 +322,7 @@ void registerBuiltinPanels() {
     panels()["me.analyzer"] = &analyzerPanel;
     panels()["me.loudness"] = &loudnessPanel;
     panels()["me.convolution"] = &convolutionPanel;
+    panels()["me.soundgraph"] = &soundGraphPanel;
 }
 
 // An element's panel and controls, the same in the rack and the mixer's popup.

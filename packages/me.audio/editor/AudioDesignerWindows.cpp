@@ -40,6 +40,9 @@ EffectElement instrumentOf(const std::string& plugin) {
     if (const PluginFactory* f = findPlugin(plugin)) e = audioui::newElement({}, *f->info);
     else e.plugin = plugin;  // the package is off: kept, shown as missing
     e.id = "inst";
+    if (plugin == kGraphInstrument)  // something that can be heard until a graph of the project is chosen
+        for (const SoundGraphPreset& p : soundGraphPresets())
+            if (std::string_view(p.name) == "Electric piano") e.state = {{"desc", nlohmann::json::parse(p.json)}, {"voices", 8}};
     return e;
 }
 

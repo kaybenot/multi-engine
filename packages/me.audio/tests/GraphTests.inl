@@ -208,6 +208,32 @@ void testGraphs() {
         for (size_t i = 24 * 1024; i < 59 * 1024; i += 2) jump = std::max(jump, std::fabs(out[i] - out[i - 2]));
         CHECK(jump < 0.2f);
     }
+    // ---- keys pressed by hand (the editor's keyboard): they sound over an empty pattern, stay down over an edit, and let go
+    {
+        auto d = std::make_shared<AudioEventDesc>();
+        d->spatial = false;
+        AudioTrack t;
+        t.id = "t1";
+        t.instrument = element("inst", "test.level");
+        AudioClip c;
+        c.id = "keys";
+        c.pattern = "p1";
+        c.length = 3600.0f;
+        t.clips = {c};
+        d->tracks = {t};
+        d->patterns = {AudioPattern{"p1", "", 4.0f, {}}};
+        const std::vector<float> out = renderStereo(d, 48000, nullptr, [&](uint32_t block, InstanceId id) {
+            if (block == 10) engine.note(id, 0, 60, 100);
+            else if (block == 20) {
+                auto next = std::make_shared<AudioEventDesc>(*d);  // a chain on the clip: another strip, the same clip
+                next->tracks[0].volumeDb = -6.0206f;
+                engine.updateEvent(id, next);
+            } else if (block == 30) engine.note(id, 0, 60, 0);
+        });
+        const size_t half = 1024;  // (samples of 512 stereo frames)
+        CHECK(std::fabs(out[8 * half]) < 1e-6f && near(out[16 * half], 0.060f, 1e-3f));
+        CHECK(near(out[27 * half], 0.030f, 1e-3f) && std::fabs(out[36 * half]) < 1e-6f);
+    }
     // ---- a clip's effects are rendered into the bake, and moving a node on the canvas does not render it again
     {
         AudioEventDesc d = *toneEvent();
