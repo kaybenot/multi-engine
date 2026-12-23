@@ -147,19 +147,46 @@ bool AssetDatabase::open(const fs::path& projectRoot, std::string* error) {
 void AssetDatabase::close() {
     if (g_active == this && !root_.empty()) AssetManager::instance().invalidateAll();  // another project may open in it
     root_.clear();
+    ++revision_;
     byId_.clear();
     byPath_.clear();
 }
 
 void AssetDatabase::refresh() {
+    if (root_.empty()) {
+        apply({});
+        return;
+    }
+    apply(scan(root_, readOnly_));
+}
+
+AssetDatabase::Scan AssetDatabase::scan(const fs::path& root, bool readOnly) {
+    Scan out;
+    scanDirectory(root, root / "Assets", readOnly, out);
+    if (vfs::isDirectory(root / "Audio")) scanDirectory(root, root / "Audio", readOnly, out);
+    return out;
+}
+
+void AssetDatabase::apply(Scan scan) {
+    ++revision_;
     byId_.clear();
     byPath_.clear();
     if (root_.empty()) return;
-    scanDirectory(assetsDir());
-    if (vfs::isDirectory(audioDir())) scanDirectory(audioDir());
+    std::error_code ec;
+    for (Scan::Entry& entry : scan.entries) {
+        const AssetId id = entry.info.id;
+        if (!readOnly_ && (id == 0 || byId_.count(id)) && !fs::exists(entry.file, ec)) continue;  // gone since the scan: no .meta file for it
+        add(std::move(entry));
+    }
+    if (readOnly_) return;
+    for (const fs::path& meta : scan.orphans) {
+        fs::path asset = meta;
+        asset.replace_extension();
+        if (!fs::exists(asset, ec)) fs::remove(meta, ec);  // (asked again: the file may be back since the scan)
+    }
 }
 
-void AssetDatabase::scanDirectory(const fs::path& dir) {
+void AssetDatabase::scanDirectory(const fs::path& root, const fs::path& dir, bool readOnly, Scan& out) {
     // vfs: loose files, or a game build's content package (me/core/VirtualFiles.h)
     const std::vector<vfs::Entry> entries = vfs::list(dir);
     for (const vfs::Entry& entry : entries) {
@@ -170,72 +197,74 @@ void AssetDatabase::scanDirectory(const fs::path& dir) {
         if (entry.directory) {
             // the cells of a streaming map and its navigation meshes (package me.navigation): its data, not assets
             if (p.extension() == ".cells" || p.extension() == ".navmesh") continue;
-            readOrCreateMeta(p, AssetType::Folder);
-            scanDirectory(p);
+            out.entries.push_back(scanFile(root, p, AssetType::Folder, readOnly));
+            scanDirectory(root, p, readOnly, out);
         } else {
-            readOrCreateMeta(p, typeFromExtension(p));
+            out.entries.push_back(scanFile(root, p, typeFromExtension(p), readOnly));
         }
     }
-    // Remove orphaned .meta files (their asset was deleted outside the editor).
-    if (readOnly_) return;
+    // Orphaned .meta files (their asset was deleted outside the editor).
+    if (readOnly) return;
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         const fs::path& p = entry.path();
         if (p.extension() != ".meta") continue;
         fs::path asset = p;
         asset.replace_extension();
-        if (!fs::exists(asset, ec)) fs::remove(p, ec);
+        std::error_code existsError;
+        if (!fs::exists(asset, existsError)) out.orphans.push_back(p);
     }
 }
 
-AssetId AssetDatabase::readOrCreateMeta(const fs::path& file, AssetType type) {
-    fs::path meta = metaPath(file);
-    AssetId id = 0;
-    {
-        std::string text;
-        if (vfs::read(meta, text)) {
-            try {
-                nlohmann::json j = nlohmann::json::parse(text);
-                id = idFromString(j.value("guid", ""));
-            } catch (const std::exception&) {
-                logWarn("assets: broken meta file {}{}", meta.string(), readOnly_ ? "" : ", creating a new id");
-            }
+AssetDatabase::Scan::Entry AssetDatabase::scanFile(const fs::path& root, const fs::path& file, AssetType type, bool readOnly) {
+    Scan::Entry entry;
+    const fs::path meta = metaPath(file);
+    std::string text;
+    if (vfs::read(meta, text)) {
+        try {
+            nlohmann::json j = nlohmann::json::parse(text);
+            entry.info.id = idFromString(j.value("guid", ""));
+        } catch (const std::exception&) {
+            logWarn("assets: broken meta file {}{}", meta.string(), readOnly ? "" : ", creating a new id");
         }
     }
-    if (readOnly_ && (id == 0 || byId_.count(id))) {
-        // a packed build cannot write a .meta file: an id from the path, the same every run (nothing saved refers
-        // to it, so a file someone references by id was missing its .meta in the project)
-        if (type != AssetType::Folder) logWarn("assets: {} has no valid .meta file in the content package", file.string());
-        std::error_code ec;
-        id = fnv1a64(fs::relative(file, root_, ec).generic_string(), 0x6d652e70616b2e31ull);
-        while (id == 0 || byId_.count(id)) ++id;
-        index(id, type, file);
-        return id;
-    }
-    if (id == 0 || byId_.count(id)) {  // duplicated ids happen when a file is copied with its .meta
-        id = newId();
-        nlohmann::json j{{"guid", idToString(id)}, {"type", typeName(type)}};
-        std::ofstream out(meta);
-        out << j.dump(2) << "\n";
-    }
-    index(id, type, file);
-    return id;
+    std::error_code ec;
+    entry.file = file;
+    entry.info.type = type;
+    entry.info.path = fs::weakly_canonical(file, ec);
+    entry.info.relative = fs::relative(entry.info.path, root, ec).generic_string();
+    entry.pathKey = key(entry.info.path);
+    return entry;
 }
 
-void AssetDatabase::index(AssetId id, AssetType type, const fs::path& path) {
-    std::error_code ec;
-    AssetInfo info;
-    info.id = id;
-    info.type = type;
-    info.path = fs::weakly_canonical(path, ec);
-    info.relative = fs::relative(info.path, root_, ec).generic_string();
-    byPath_[key(info.path)] = id;
-    byId_[id] = std::move(info);
+AssetId AssetDatabase::add(Scan::Entry entry) {
+    AssetId& id = entry.info.id;
+    if (id == 0 || byId_.count(id)) {  // duplicated ids happen when a file is copied with its .meta
+        if (readOnly_) {
+            // a packed build cannot write a .meta file: an id from the path, the same every run (nothing saved refers
+            // to it, so a file someone references by id was missing its .meta in the project)
+            if (entry.info.type != AssetType::Folder)
+                logWarn("assets: {} has no valid .meta file in the content package", entry.file.string());
+            std::error_code ec;
+            id = fnv1a64(fs::relative(entry.file, root_, ec).generic_string(), 0x6d652e70616b2e31ull);
+            while (id == 0 || byId_.count(id)) ++id;
+        } else {
+            id = newId();
+            nlohmann::json j{{"guid", idToString(id)}, {"type", typeName(entry.info.type)}};
+            std::ofstream out(metaPath(entry.file));
+            out << j.dump(2) << "\n";
+        }
+    }
+    const AssetId added = id;
+    byPath_[std::move(entry.pathKey)] = added;
+    byId_[added] = std::move(entry.info);
+    return added;
 }
 
 AssetId AssetDatabase::ensure(const fs::path& absolutePath) {
     if (const AssetInfo* existing = findByPath(absolutePath)) return existing->id;
-    return readOrCreateMeta(absolutePath, vfs::isDirectory(absolutePath) ? AssetType::Folder : typeFromExtension(absolutePath));
+    ++revision_;
+    return add(scanFile(root_, absolutePath, vfs::isDirectory(absolutePath) ? AssetType::Folder : typeFromExtension(absolutePath), readOnly_));
 }
 
 const AssetInfo* AssetDatabase::find(AssetId id) const {
