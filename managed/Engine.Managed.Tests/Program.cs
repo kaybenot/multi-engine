@@ -78,6 +78,8 @@ internal static partial class Program
         Test("prefs: values", () => PrefsValues(root));
         Test("prefs: sections, autosave, reload", () => PrefsSections(root));
         Test("display settings: stored choice, resolutions", () => DisplayPrefs(root));
+        Test("prefs: another player of the screen", () => PrefsOfOthers(root));
+        Test("local players: layout of NativeLocalPlayer, screen parts", LocalPlayerTypes);
         Test("prefs: damaged file falls back to the backup", () => PrefsBackup(root));
         Test("await: continues on the world's thread, not after Close", AwaitContinuations);
         Test("query translation", () => Translation());
@@ -270,6 +272,36 @@ internal static partial class Program
         Thread.Sleep(2100);
         again.Update();
         Equal(7, again.Get("x", 0), "reloaded after an external edit");
+    }
+
+    // The second player of a screen: what they never set is the first player's, what they set is theirs alone.
+    private static void PrefsOfOthers(string root)
+    {
+        string mine = Path.Combine(root, "others", "prefs.json"), theirs = Path.Combine(root, "others", "prefs-player2.json");
+        var first = new Prefs(mine);
+        first.Set("volume", 0.5f);
+        first.Set("name", "Ann");
+        first.Save();
+        var second = new Prefs(theirs, new Prefs(mine));
+        Equal(0.5f, second.Get("volume", 1.0f), "the first player's value");
+        Check(second.Has("volume") && second.Keys.Contains("name"), "listed too");
+        second.Save();
+        Check(!File.Exists(theirs), "nothing of their own yet: no file");
+        second.Set("volume", 0.25f);
+        second.Save();
+        Equal(0.25f, second.Get("volume", 1.0f), "their own value");
+        Equal(0.5f, new Prefs(mine).Get("volume", 1.0f), "the first player's stays");
+        Equal("Ann", new Prefs(theirs, new Prefs(mine)).Get("name", ""), "read back, with the first player's behind");
+        Check(!File.ReadAllText(theirs).Contains("Ann"), "only their own values are in the file");
+        second.Delete("volume");
+        Equal(0.5f, second.Get("volume", 1.0f), "deleted: the first player's again");
+    }
+
+    private static unsafe void LocalPlayerTypes()
+    {
+        Equal(40, sizeof(MultiEngine.Interop.NativeLocalPlayer), "as LocalPlayerInfo in NativeApi.h");
+        Check(ScreenPart.Full == new ScreenPart(0, 0, 1, 1) && ScreenPart.None.Width == 0, "parts");
+        Check(LocalPlayer.AnyGamepad == -1 && LocalPlayer.NoGamepad == -2, "as LocalPlayer in LocalPlayers.h");
     }
 
     private static void PrefsBackup(string root)

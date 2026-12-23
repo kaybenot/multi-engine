@@ -31,7 +31,8 @@ texture cameras that do not draw every frame. The camera half (render textures, 
    binding (`<Gamepad1>/South`): rejected, it doubles the bindings a game has to make and the editor has to show.
 3. **Network.** All local players share the client's connection; only the client's own `Input` streams `Network`
    actions. A game with two characters per client sends each player's moves itself (RPCs or its input stream). One
-   connection per local player would need a second `ClientHost` in the same window and is left for later.
+   connection per local player needs a second `ClientHost` in the same window: that came later, as `LocalPlayers`
+   ([split-screen-online.md](split-screen-online.md)), next to this way and not instead of it.
 4. **Touch as a device with a primary touch.** `InputState::touches[10]` in touch order with phase bits (down, began,
    ended, moved); an ended touch stays one frame. Bindings get `Touch/Press`, `Touch/Position` and `Touch/Delta` for
    the primary touch (the first finger), which is what action-based games need (tap, drag to look); multi-finger
@@ -72,7 +73,8 @@ Game view maps touches through `InputCollector::setTouchArea`.
 
 ## 5. Open questions
 
-- One network connection per local player (online split screen with separate accounts).
+- ~~One network connection per local player (online split screen with separate accounts).~~ Done:
+  [split-screen-online.md](split-screen-online.md).
 - Mouse look on a touch screen: SDL's synthesized mouse moves the mouse delta with the primary touch, so a game that
   binds `Mouse/Delta` to looking also looks while a finger drags. Games that support touch bind `Touch/Delta` and can
   ignore mouse bindings while `Input.Touches` is not empty; an engine switch (`SDL_HINT_TOUCH_MOUSE_EVENTS`) may follow.

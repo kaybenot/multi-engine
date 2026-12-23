@@ -25,8 +25,15 @@
 // cameraRenderDue), each into a render target of its own that is then copied into its texture; then the screen's camera into the caller's target; then cameras with a part of the screen (split screen),
 // each into a target of its own copied into its part of the caller's target. The caller sees one picture in its
 // target, as with one camera: the editor's Game view, a built client and screenshots need nothing else.
+//
+// Several people on one screen (me/runtime/LocalPlayers.h, docs/design/split-screen-online.md) each have a client and so a
+// world of their own: GameViewInput::part and `others` say whose picture goes where. Each of them is drawn like a game of
+// its own (every camera, render textures, UI) into a target of its own, then copied into its part.
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <vector>
 
 #include "me/render/GameFrame.h"
@@ -51,8 +58,10 @@ public:
         // screen instead).
         bool editor = false;
     };
+    ClientFrame();
+    ~ClientFrame();
     void configure(const Config& config) {
-        if (config.renderer != config_.renderer) cameraTargets_.clear();  // the targets were the other renderer's
+        if (config.renderer != config_.renderer) forgetTargets();  // the targets were the other renderer's
         config_ = config;
     }
     const Config& config() const { return config_; }
@@ -70,6 +79,12 @@ public:
     void endUpdate(float dt);
 
     // ---- the game's view
+    // Another person on this screen: their client's world in their part of the picture.
+    struct OtherView {
+        const World* world = nullptr;
+        ClientHost* client = nullptr;
+        CameraViewport part;  // empty: they are not drawn
+    };
     struct GameViewInput {
         const World* world = nullptr;        // what is shown (null: nothing, a black picture)
         ClientHost* client = nullptr;        // the client it is the view of (null: a world nobody plays: the edited scene)
@@ -79,11 +94,14 @@ public:
         GameWarmup* warmup = nullptr;        // the shader warm-up of the client's maps (null: none)
         double time = -1.0;                  // seconds, for animated materials (negative: the frame's clock, time())
         float deltaTime = 0.0f;
+        CameraViewport part;                 // where in the picture `world` goes (empty: not drawn), 0..1
+        std::vector<OtherView> others;       // the other people on this screen
     };
     // While the UI is built: what the world's cameras see this frame (camera, lighting, environment), the cut after
-    // a map change, and a step of the warm-up. True when a camera draws on the screen.
+    // a map change, and a step of the warm-up. True when a camera draws on the screen (anybody's).
     bool prepareGameView(const GameViewInput& input);
-    bool hasCamera() const { return hasCamera_; }
+    bool hasCamera() const;
+    bool hasCamera(const ClientHost* client) const;  // one person's client of those prepareGameView got
     // The view of the active camera (findActiveCamera: the screen's camera, or with split screen only the one with the
     // highest priority): what overlays and the game's UI are drawn for.
     const SceneView& gameView() const { return view_; }
@@ -101,13 +119,17 @@ public:
     // Draws the view: the game's quality level, the warm-up frame of a map, the picture. Without a camera or a
     // world: black.
     void renderGameView(rhi::CommandList& cmd, uint32_t frameIndex);
+    // Several people's pictures, or one that does not fill the screen: every part is drawn on its own.
+    bool splitsScreen() const { return split_; }
     // True while a warm-up the game waits for runs and this is not its warm-up frame: a built client then draws
     // its loading screen and not the scene.
     bool sceneHeldByWarmup() const;
-    // Whether the view prepared last is of this world, client and warm-up. The editor asks before it draws: the
+    // Whether the view prepared last is of this world, client and warm-up (and of the others on the screen). The editor asks before it draws: the
     // game may have stopped since the view was prepared (the Stop button is part of the same UI frame).
-    bool gameViewIs(const World* world, const ClientHost* client, const GameWarmup* warmup) const {
-        return input_.world == world && input_.client == client && input_.warmup == warmup;
+    bool gameViewIs(const World* world, const ClientHost* client, const GameWarmup* warmup, std::span<const OtherView> others = {}) const {
+        return input_.world == world && input_.client == client && input_.warmup == warmup &&
+               std::equal(others.begin(), others.end(), input_.others.begin(), input_.others.end(),
+                          [](const OtherView& a, const OtherView& b) { return a.client == b.client; });
     }
     // Forgets the prepared view: renderGameView() then draws black.
     void dropGameView();
@@ -136,6 +158,13 @@ private:
         CameraViewport viewport;      // its part of the screen
         SceneView view;
     };
+    // One of GameViewInput::others: a frame of its own and the target its picture is drawn into.
+    struct Other;
+    bool prepareView();
+    void drawViewOverlay(ViewOverlay overlay);
+    void renderView(rhi::CommandList& cmd, uint32_t frameIndex);
+    void renderPart(rhi::CommandList& cmd, uint32_t frameIndex, ClientFrame& frame, uint32_t& target, const CameraViewport& part, uint32_t output);
+    void forgetTargets();
     size_t cameraTarget(EntityId camera);
     void releaseUnusedTargets();
     bool prepareCameraView(EntityId camera, size_t target, float aspect, const SceneLighting& lighting, CameraView& out);
@@ -158,6 +187,9 @@ private:
     std::vector<CameraTarget> cameraTargets_;
     std::vector<ViewOverlayCamera> overlayCameras_;  // what drawGameOverlays passes on
     const World* targetsWorld_ = nullptr;  // whose cameras cameraTargets_ are
+    std::vector<std::unique_ptr<Other>> others_;  // as GameViewInput::others
+    bool split_ = false;
+    uint32_t partTarget_ = 0;  // this view's target while it is one part of several
     uint64_t frame_ = 0;  // game views prepared (render texture cameras that draw every Nth frame)
 };
 

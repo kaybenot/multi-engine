@@ -292,7 +292,7 @@ void EditorApp::drawPlaySettings() {
         ImGui::BeginDisabled(play_.session()->clientCount() == 0);
         if (ui::button(tr("- remove last"))) {
             inputClient_ = nullptr;  // re-assigned next frame
-            for (int i = 0; i < play_.session()->clientCount(); ++i) play_.session()->client(i).setInput(nullptr);
+            for (int i = 0; i < play_.session()->clientCount(); ++i) play_.session()->setScreenInput(i, nullptr);
             play_.session()->removeClient(play_.session()->clientCount() - 1);
             play_.view(std::min(play_.viewed(), play_.session()->clientCount()));
         }

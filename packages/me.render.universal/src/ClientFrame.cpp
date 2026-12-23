@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <string>
 
+#include <imgui.h>
+
 #include "me/assets/AssetManager.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
@@ -12,6 +14,20 @@
 #include "me/runtime/FrameHooks.h"
 
 namespace me::render {
+
+struct ClientFrame::Other {
+    ClientFrame frame;
+    const ClientHost* client = nullptr;
+    CameraViewport part;
+    uint32_t target = 0;  // SceneRenderer::TargetHandle
+};
+
+namespace {
+bool drawn(const CameraViewport& part) { return part.width > 0.0f && part.height > 0.0f; }
+}  // namespace
+
+ClientFrame::ClientFrame() = default;
+ClientFrame::~ClientFrame() = default;
 
 float ClientFrame::begin() {
     perf::frame();  // performance statistics: the frame that ended goes into the ring
@@ -33,6 +49,64 @@ void ClientFrame::endUpdate(float dt) {
 
 bool ClientFrame::prepareGameView(const GameViewInput& input) {
     input_ = input;
+    // the pictures of the others on this screen: each keeps its frame (history, camera targets) while they are there
+    std::vector<std::unique_ptr<Other>> kept;
+    for (const OtherView& view : input.others) {
+        auto at = std::find_if(others_.begin(), others_.end(), [&](const auto& o) { return o && o->client == view.client; });
+        std::unique_ptr<Other> other = at != others_.end() ? std::move(*at) : std::make_unique<Other>();
+        Config config = config_;
+        config.editor = false;  // (the quality and the pipeline phase are set once, around all of them)
+        other->frame.configure(config);
+        other->client = view.client;
+        other->part = view.part;
+        kept.push_back(std::move(other));
+    }
+    kept.swap(others_);
+    for (auto& gone : kept) {
+        if (!gone) continue;
+        gone->frame.dropGameView();
+        if (config_.renderer && gone->target != 0) config_.renderer->destroyTarget(gone->target);
+    }
+
+    const bool split = !input.others.empty() || input.part != CameraViewport{};
+    if (split != split_) {
+        cuts_ = {};  // it goes into another target: no history there
+        split_ = split;
+        if (!split && partTarget_ != 0) {
+            if (config_.renderer) config_.renderer->destroyTarget(partTarget_);
+            partTarget_ = 0;
+        }
+    }
+    auto shape = [&](const CameraViewport& part) { return drawn(part) ? input.aspect * part.width / part.height : input.aspect; };
+    for (size_t i = 0; i < others_.size(); ++i) {
+        GameViewInput own = input;
+        own.others.clear();
+        own.part = {};
+        own.world = drawn(others_[i]->part) ? input.others[i].world : nullptr;
+        own.client = input.others[i].client;
+        own.warmup = nullptr;  // the first player's: the maps' materials are the same
+        own.time = input.time >= 0.0 ? input.time : time_;
+        own.aspect = shape(others_[i]->part);
+        others_[i]->frame.prepareGameView(own);
+    }
+    input_.aspect = shape(input.part);
+    prepareView();
+    return hasCamera();
+}
+
+bool ClientFrame::hasCamera() const {
+    if (hasCamera_ && drawn(input_.part)) return true;
+    return std::any_of(others_.begin(), others_.end(), [](const auto& o) { return o->frame.hasCamera_; });
+}
+
+bool ClientFrame::hasCamera(const ClientHost* client) const {
+    if (client == input_.client) return hasCamera_;
+    return std::any_of(others_.begin(), others_.end(), [&](const auto& o) { return o->client == client && o->frame.hasCamera_; });
+}
+
+// What input_'s own world and client show.
+bool ClientFrame::prepareView() {
+    const GameViewInput& input = input_;
     ++frame_;
     collected_ = false;
     items_.clear();
@@ -152,6 +226,30 @@ void ClientFrame::releaseUnusedTargets() {
 }
 
 void ClientFrame::drawGameOverlays(ViewOverlay overlay) {
+    if (!split_) {
+        drawViewOverlay(overlay);
+        return;
+    }
+    // each person's UI in their part, on the pixels their picture is copied to
+    const float scale = overlay.inputScale > 0.0f ? overlay.inputScale : 1.0f;
+    auto part = [&](ClientFrame& frame, const CameraViewport& viewport) {
+        const PixelRect rect = viewportPixels(viewport, static_cast<uint32_t>(std::max(overlay.width * scale, 0.0f)),
+                                              static_cast<uint32_t>(std::max(overlay.height * scale, 0.0f)));
+        if (rect.width == 0 || rect.height == 0) return;
+        ViewOverlay own = overlay;
+        own.x = overlay.x + static_cast<float>(rect.x) / scale;
+        own.y = overlay.y + static_cast<float>(rect.y) / scale;
+        own.width = static_cast<float>(rect.width) / scale;
+        own.height = static_cast<float>(rect.height) / scale;
+        if (own.draw) own.draw->PushClipRect(ImVec2(own.x, own.y), ImVec2(own.x + own.width, own.y + own.height), true);
+        frame.drawViewOverlay(own);
+        if (own.draw) own.draw->PopClipRect();
+    };
+    part(*this, input_.part);
+    for (auto& other : others_) part(other->frame, other->part);
+}
+
+void ClientFrame::drawViewOverlay(ViewOverlay overlay) {
     if (!config_.packages || !input_.world) return;
     overlay.world = const_cast<World*>(input_.world);
     overlay.client = input_.client;
@@ -170,15 +268,27 @@ void ClientFrame::drawGameOverlays(ViewOverlay overlay) {
 }
 
 void ClientFrame::collectGameItems() {
+    for (auto& other : others_) other->frame.collectGameItems();
     if (collected_) return;
     collected_ = true;
     items_.clear();
     if (!input_.world || !config_.renderer) return;
-    if (!hasCamera_ && textureViews_.empty()) return;
+    if ((!hasCamera_ || !drawn(input_.part)) && textureViews_.empty()) return;
     collectDrawItems(*input_.world, *config_.renderer, input_.client && input_.interpolate ? input_.client : nullptr, items_);
 }
 
+void ClientFrame::forgetTargets() {
+    cameraTargets_.clear();
+    others_.clear();
+    partTarget_ = 0;
+}
+
 void ClientFrame::dropGameView() {
+    for (auto& other : others_) {  // their clients went with the game
+        other->frame.dropGameView();
+        if (config_.renderer && other->target != 0) config_.renderer->destroyTarget(other->target);
+    }
+    others_.clear();
     input_ = GameViewInput{};
     hasCamera_ = false;
     drawScreen_ = false;
@@ -206,50 +316,81 @@ void ClientFrame::renderGameView(rhi::CommandList& cmd, uint32_t frameIndex) {
     if (config_.editor) device.setPipelinePhase(input_.warmup ? input_.warmup->phase() : rhi::PipelinePhase::Editing);
     const bool warmupFrame = input_.warmup && input_.warmup->wantsWarmupFrame();
     if (!sceneHeldByWarmup()) {
-        const SceneRenderer::TargetHandle output = renderer.target();  // the caller's: where the screen's picture goes
-        const std::string label = renderer.graph().label();
-        // game UI drawn into render textures (UiDocument.targetTexture), before the cameras that look at them
-        renderer.drawUiTextures(cmd, frameIndex);
-        // render textures first: the screen (and cameras later in the list) show this frame's pictures
-        for (const CameraView& v : textureViews_) {
-            uint32_t width = 0, height = 0;
-            if (!renderer.renderTextureSize(v.texture, width, height)) continue;
-            renderCameraView(cmd, frameIndex, v, width, height, warmupFrame);
-            renderer.copyToRenderTexture(cmd, v.texture);
-        }
-        renderer.setTarget(output);
-        renderer.setLabel(label);
-        if (drawScreen_ && input_.world) {
-            render::renderGameView(renderer, cmd, frameIndex, view_, items_, warmupFrame);
-        } else if (!overlayViews_.empty()) {  // split screen: the parts go onto black
+        if (!split_) {
+            renderView(cmd, frameIndex);
+        } else {
+            const SceneRenderer::TargetHandle output = renderer.target();
+            const std::string label = renderer.graph().label();
             const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
             renderer.clearPicture(cmd, black);
-        } else {  // nothing to look through: black
-            SceneView black;
-            black.drawGrid = false;
-            black.clearColor[0] = black.clearColor[1] = black.clearColor[2] = 0.0f;
-            black.time = view_.time;
-            black.deltaTime = view_.deltaTime;
-            black.cut = view_.cut;
-            items_.clear();
-            render::renderGameView(renderer, cmd, frameIndex, black, items_, warmupFrame);
+            renderPart(cmd, frameIndex, *this, partTarget_, input_.part, output);
+            for (auto& other : others_) renderPart(cmd, frameIndex, other->frame, other->target, other->part, output);
+            renderer.setTarget(output);
+            renderer.setLabel(label);
         }
-        // parts of the screen, lower priority first: each drawn in its own size, then copied into its place
-        const uint32_t screenWidth = renderer.width(), screenHeight = renderer.height();
-        for (const CameraView& v : overlayViews_) {
-            const PixelRect rect = viewportPixels(v.viewport, screenWidth, screenHeight);
-            if (rect.width == 0 || rect.height == 0) continue;
-            renderCameraView(cmd, frameIndex, v, rect.width, rect.height, warmupFrame);
-            renderer.copyToTarget(cmd, output, rect.x, rect.y);
-        }
-        renderer.setTarget(output);
-        renderer.setLabel(label);
     }
     if (warmupFrame) input_.warmup->warmupFrameDone();
     if (config_.editor) {
         device.setPipelinePhase(rhi::PipelinePhase::Editing);
         if (gameQuality) applyProjectQuality(renderer, *input_.rendering);
     }
+}
+
+// One person's picture of several: into a target of its own, in its own size, then into its place.
+void ClientFrame::renderPart(rhi::CommandList& cmd, uint32_t frameIndex, ClientFrame& frame, uint32_t& target, const CameraViewport& part, uint32_t output) {
+    SceneRenderer& renderer = *config_.renderer;
+    renderer.setTarget(output);
+    const PixelRect rect = viewportPixels(part, renderer.width(), renderer.height());
+    if (rect.width == 0 || rect.height == 0) return;
+    if (target == 0) target = renderer.createTarget();
+    renderer.setTarget(target);
+    renderer.ensureTarget(rect.width, rect.height);
+    frame.renderView(cmd, frameIndex);
+    renderer.copyToTarget(cmd, output, rect.x, rect.y);
+}
+
+// This frame's own world into the current target.
+void ClientFrame::renderView(rhi::CommandList& cmd, uint32_t frameIndex) {
+    SceneRenderer& renderer = *config_.renderer;
+    const bool warmupFrame = input_.warmup && input_.warmup->wantsWarmupFrame();
+    const SceneRenderer::TargetHandle output = renderer.target();  // the caller's: where the screen's picture goes
+    const std::string label = renderer.graph().label();
+    // game UI drawn into render textures (UiDocument.targetTexture), before the cameras that look at them
+    renderer.drawUiTextures(cmd, frameIndex);
+    // render textures first: the screen (and cameras later in the list) show this frame's pictures
+    for (const CameraView& v : textureViews_) {
+        uint32_t width = 0, height = 0;
+        if (!renderer.renderTextureSize(v.texture, width, height)) continue;
+        renderCameraView(cmd, frameIndex, v, width, height, warmupFrame);
+        renderer.copyToRenderTexture(cmd, v.texture);
+    }
+    renderer.setTarget(output);
+    renderer.setLabel(label);
+    if (drawScreen_ && input_.world) {
+        render::renderGameView(renderer, cmd, frameIndex, view_, items_, warmupFrame);
+    } else if (!overlayViews_.empty()) {  // split screen: the parts go onto black
+        const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        renderer.clearPicture(cmd, black);
+    } else {  // nothing to look through: black
+        SceneView black;
+        black.drawGrid = false;
+        black.clearColor[0] = black.clearColor[1] = black.clearColor[2] = 0.0f;
+        black.time = view_.time;
+        black.deltaTime = view_.deltaTime;
+        black.cut = view_.cut;
+        items_.clear();
+        render::renderGameView(renderer, cmd, frameIndex, black, items_, warmupFrame);
+    }
+    // parts of the screen, lower priority first: each drawn in its own size, then copied into its place
+    const uint32_t screenWidth = renderer.width(), screenHeight = renderer.height();
+    for (const CameraView& v : overlayViews_) {
+        const PixelRect rect = viewportPixels(v.viewport, screenWidth, screenHeight);
+        if (rect.width == 0 || rect.height == 0) continue;
+        renderCameraView(cmd, frameIndex, v, rect.width, rect.height, warmupFrame);
+        renderer.copyToTarget(cmd, output, rect.x, rect.y);
+    }
+    renderer.setTarget(output);
+    renderer.setLabel(label);
 }
 
 void ClientFrame::renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, const CameraView& v, uint32_t width, uint32_t height, bool warmupFrame) {

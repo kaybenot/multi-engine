@@ -509,6 +509,64 @@ void testCameraTargets(AppWindow& app, SceneRenderer& scene, const std::string& 
     scene.destroyTarget(output);
 }
 
+// Several people on one screen (docs/design/split-screen-online.md): a client, and so a world, per person. Their pictures
+// land in their parts, each in the shape of its part, and nothing of one shows in another.
+void testLocalPlayerViews(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("local players' views\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    const uint32_t colors[3] = {0xFF0000FFu, 0xFFFF0000u, 0xFF00FF00u};  // red, blue, green (0xAABBGGRR)
+    std::vector<std::unique_ptr<World>> worlds;
+    for (const uint32_t color : colors) {
+        World& world = *worlds.emplace_back(std::make_unique<World>(reg));
+        const EntityId e = world.create();
+        world.add<Transform>(e)->position = {0, 1000, 0};
+        world.add<Camera>(e)->clearColor = color;
+    }
+    const uint32_t W = 320, H = 180;
+    const SceneRenderer::TargetHandle output = scene.createTarget();
+    scene.setTarget(output);
+    scene.ensureTarget(W, H);
+    ClientFrame frame;
+    frame.configure({&scene, nullptr, "render_tests", false});
+    auto dominant = [](std::array<float, 3> c) { return c[0] > c[1] && c[0] > c[2] ? 0 : c[1] > c[2] ? 1 : 2; };
+    auto draw = [&](const CameraViewport& first, std::vector<ClientFrame::OtherView> others) {
+        Image screen;
+        for (int f = 0; f < 3; ++f) {
+            frame.begin();
+            ClientFrame::GameViewInput in;
+            in.world = worlds[0].get();
+            in.aspect = static_cast<float>(W) / static_cast<float>(H);
+            in.part = first;
+            in.others = others;
+            in.interpolate = false;
+            frame.prepareGameView(in);
+            app.device().immediate([&](rhi::CommandList& cmd) { frame.renderGameView(cmd, 0); });
+            CHECK(scene.target() == output && scene.width() == W && scene.height() == H);
+            screen = readback(app.device(), scene.colorImage(), W, H);
+        }
+        return screen;
+    };
+    // the first on the left, the second top right, the third below them
+    Image screen = draw({0.0f, 0.0f, 0.5f, 1.0f}, {{worlds[1].get(), nullptr, {0.5f, 0.0f, 0.5f, 0.5f}}, {worlds[2].get(), nullptr, {0.5f, 0.5f, 0.5f, 0.5f}}});
+    screen.writePpm(outPrefix + "_local_players.ppm");
+    CHECK(frame.splitsScreen() && frame.hasCamera());
+    CHECK(dominant(screen.color(W / 4, H / 2)) == 0 && dominant(screen.color(W * 3 / 4, H / 4)) == 2 && dominant(screen.color(W * 3 / 4, H * 3 / 4)) == 1);
+    // someone without a picture, someone who left: their places are black
+    screen = draw({0.0f, 0.0f, 0.5f, 1.0f}, {{worlds[1].get(), nullptr, {0.0f, 0.0f, 0.0f, 0.0f}}});
+    const std::array<float, 3> empty = screen.color(W * 3 / 4, H / 2);
+    CHECK(dominant(screen.color(W / 4, H / 2)) == 0 && empty[0] < 0.05f && empty[1] < 0.05f && empty[2] < 0.05f);
+    // alone again: the whole screen, straight into the caller's target
+    screen = draw({}, {});
+    CHECK(!frame.splitsScreen() && dominant(screen.color(W / 4, H / 2)) == 0 && dominant(screen.color(W * 3 / 4, H / 2)) == 0);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(output);
+}
+
 // UI drawn into a render texture (UiDocument::targetTexture, docs/design/game-ui-stage3.md): triangles with a clip rect,
 // the white texture, a CPU image (an alpha-only atlas) and the clear color, then copied into the texture.
 void testUiTextures(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
@@ -1898,6 +1956,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
 
     testCameraTargets(app, scene, outPrefix);
+    testLocalPlayerViews(app, scene, outPrefix);
     testUiTextures(app, scene, outPrefix);
     {
         // on a renderer of their own: they compare pictures pixel by pixel, which state left by the tests above

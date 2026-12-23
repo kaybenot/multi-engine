@@ -10,6 +10,7 @@
 
 #include "me/net/Transport.h"
 #include "me/replication/Auth.h"
+#include "me/runtime/LocalPlayers.h"
 
 namespace me {
 
@@ -62,6 +63,44 @@ public:
     virtual bool networkReach(const ClientHost& client, TransportReach& out) const {
         (void)client;
         (void)out;
+        return false;
+    }
+    // ---- several people on this screen (me/runtime/LocalPlayers.h, docs/design/split-screen-online.md): each has a
+    // client of their own. Every client of the screen may ask; null: this program has none.
+    virtual LocalPlayers* localPlayers(const ClientHost& client) {
+        (void)client;
+        return nullptr;
+    }
+    // Which of them this client is (0: the first player).
+    virtual int32_t localPlayerNumber(const ClientHost& client) const {
+        (void)client;
+        return 0;
+    }
+    // The client index of the first player of that screen (IGameModule::createClientListener): their prefs are what the
+    // others start with.
+    virtual int32_t firstPlayerIndex(const ClientHost& client) const {
+        (void)client;
+        return 0;
+    }
+    // The client of a local player; null while they have none (offline, between two attempts to connect).
+    virtual ClientHost* localPlayerClient(const ClientHost& client, int32_t number) {
+        (void)client;
+        (void)number;
+        return nullptr;
+    }
+    // Another player joins the screen: in a game their client connects at the next frame, in a menu once the first
+    // player starts or joins a game. Returns their number, -1 with the reason in `error`.
+    virtual int32_t addLocalPlayer(ClientHost& client, int32_t gamepad, bool keyboardAndMouse, std::string* error) {
+        (void)client;
+        (void)gamepad;
+        (void)keyboardAndMouse;
+        if (error) *error = "this program has one player";
+        return -1;
+    }
+    // A player other than the first leaves the screen (and the game) before the next frame. False: no such player.
+    virtual bool removeLocalPlayer(ClientHost& client, int32_t number) {
+        (void)client;
+        (void)number;
         return false;
     }
     // The player closes the game (a menu's Quit). The game client ends after this frame; the editor's

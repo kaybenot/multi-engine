@@ -324,6 +324,65 @@ const abi::NativeApi& nativeApi() {
             const ISessionControl* session = sessionControl();
             return session && session->openToNetworkActive(*static_cast<ClientHost*>(c)) ? 1 : 0;
         };
+        a.localPlayers = [](void* c, abi::LocalPlayerInfo* out, int32_t capacity) -> int32_t {
+            ISessionControl* session = sessionControl();
+            auto& client = *static_cast<ClientHost*>(c);
+            const LocalPlayers* players = session ? session->localPlayers(client) : nullptr;
+            if (!players) return 0;
+            int32_t count = 0;
+            for (const auto& p : players->all()) {
+                if (p->leaving) continue;
+                if (count < capacity) {
+                    abi::LocalPlayerInfo& info = out[count];
+                    const ScreenPart view = players->view(p->number);
+                    const ClientHost* host = session->localPlayerClient(client, p->number);
+                    const auto phase = host ? host->phase() : ClientHost::Phase::Closed;
+                    info = {p->number, p->gamepad, p->keyboardAndMouse ? 1 : 0, p->customView ? 1 : 0, {view.x, view.y, view.width, view.height}, 0, 0};
+                    if (phase == ClientHost::Phase::Offline) info.state = 1;
+                    else if (phase == ClientHost::Phase::Connected) info.state = 3, info.client = host->id();
+                    else if (phase != ClientHost::Phase::Closed) info.state = 2;
+                }
+                ++count;
+            }
+            return count;
+        };
+        a.localPlayerNumber = [](void* c) -> int32_t {
+            const ISessionControl* session = sessionControl();
+            return session ? session->localPlayerNumber(*static_cast<ClientHost*>(c)) : 0;
+        };
+        a.localPlayerFirstIndex = [](void* c) -> int32_t {
+            const ISessionControl* session = sessionControl();
+            return session ? session->firstPlayerIndex(*static_cast<ClientHost*>(c)) : 0;
+        };
+        a.localPlayerAdd = [](void* c, int32_t gamepad, int32_t keyboardAndMouse, char* error, uint32_t capacity) -> int32_t {
+            std::string why = "no game session in this process";
+            ISessionControl* session = sessionControl();
+            const int32_t number = session ? session->addLocalPlayer(*static_cast<ClientHost*>(c), gamepad, keyboardAndMouse != 0, &why) : -1;
+            if (number < 0 && error && capacity) std::snprintf(error, capacity, "%s", why.c_str());
+            return number;
+        };
+        a.localPlayerRemove = [](void* c, int32_t number) -> int32_t {
+            ISessionControl* session = sessionControl();
+            return session && session->removeLocalPlayer(*static_cast<ClientHost*>(c), number) ? 1 : 0;
+        };
+        a.localPlayerSet = [](void* c, const abi::LocalPlayerInfo* info) -> int32_t {
+            ISessionControl* session = sessionControl();
+            LocalPlayers* players = session ? session->localPlayers(*static_cast<ClientHost*>(c)) : nullptr;
+            LocalPlayer* player = players ? players->find(info->number) : nullptr;
+            if (!player) return 0;
+            player->gamepad = info->gamepad;
+            player->keyboardAndMouse = info->keyboardAndMouse != 0;
+            player->customView = info->customView != 0;
+            if (player->customView) player->view = {info->view[0], info->view[1], info->view[2], info->view[3]};
+            return 1;
+        };
+        a.localPlayerLayout = [](void* c, int32_t layout) -> int32_t {
+            ISessionControl* session = sessionControl();
+            LocalPlayers* players = session ? session->localPlayers(*static_cast<ClientHost*>(c)) : nullptr;
+            if (!players) return 0;
+            if (layout == 0 || layout == 1) players->setLayout(static_cast<SplitScreenLayout>(layout));
+            return static_cast<int32_t>(players->layout());
+        };
         a.sessionNetworkReach = [](void* c, int32_t what, char* buffer, uint32_t capacity) -> uint32_t {
             const ISessionControl* session = sessionControl();
             TransportReach reach;

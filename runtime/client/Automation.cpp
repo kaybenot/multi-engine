@@ -15,6 +15,7 @@
 #include "me/render/AppWindow.h"
 #include "me/replication/ClientAutomation.h"
 #include "me/replication/ClientHost.h"
+#include "me/runtime/GameSession.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -164,7 +165,7 @@ void ClientAutomation::handle(const HttpRequest& req, HttpConnection& conn) {
     conn.respond(res);
 }
 
-void ClientAutomation::pump(ClientHost* client, float viewWidth, float viewHeight, double fps) {
+void ClientAutomation::pump(GameSession& session, float viewWidth, float viewHeight, double fps) {
     std::deque<std::shared_ptr<Request>> requests;
     {
         std::lock_guard lock(mutex_);
@@ -174,7 +175,7 @@ void ClientAutomation::pump(ClientHost* client, float viewWidth, float viewHeigh
     for (auto& r : requests) {
         bool later = false;
         try {
-            r->answer = run(r->body, client, viewWidth, viewHeight, fps, later);
+            r->answer = run(r->body, session, viewWidth, viewHeight, fps, later);
         } catch (const std::exception& e) {
             r->status = 400;
             r->answer = {{"error", e.what()}};
@@ -212,10 +213,20 @@ void ClientAutomation::afterFrame(render::AppWindow& app) {
     cv_.notify_all();
 }
 
-json ClientAutomation::run(const json& body, ClientHost* client, float viewWidth, float viewHeight, double fps, bool& later) {
+json ClientAutomation::run(const json& body, GameSession& session, float viewWidth, float viewHeight, double fps, bool& later) {
     const std::string op = body.value("op", std::string());
+    const int32_t player = body.value("player", 0);
+    ClientHost* client = session.client(player);
+    if (!client && player != 0) throw std::runtime_error("no player " + std::to_string(player) + " on this screen now (status lists them)");
+    if (const ScreenPart part = session.localPlayers().view(player); !part.empty()) {  // the pointer is in the player's part
+        viewWidth *= part.width;
+        viewHeight *= part.height;
+    }
     if (op == "status") {
-        json s{{"background", background_}, {"fps", fps}, {"view", {viewWidth, viewHeight}}, {"ops", clientAutomationOps()}};
+        json players = json::array();
+        for (const auto& p : session.localPlayers().all())
+            if (session.client(p->number)) players.push_back(p->number);
+        json s{{"player", player}, {"players", std::move(players)}, {"background", background_}, {"fps", fps}, {"view", {viewWidth, viewHeight}}, {"ops", clientAutomationOps()}};
         if (client) {
             s["connected"] = client->connected();
             s["map"] = client->map();
