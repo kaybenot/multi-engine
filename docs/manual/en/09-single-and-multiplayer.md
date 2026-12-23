@@ -70,9 +70,9 @@ public sealed class MainMenuSystem : ClientSystem
 - For a debug overlay: `Net.RoundTripMs` (the round trip to the server, measured on the own character's commands), `Simulation.AwakeCells` and `Simulation.TickMs` (server: the map instance), `GraphicsSettings.LastFrame` (GPU time, draw calls, triangles of the last frame).
 - Requests are carried out between frames, never while game code runs. Going from the menu into a game keeps the client and its systems, and [SessionChanged](api:SessionChanged) tells them about the change.
 
-On the server, [Net.IsLocal](api:ServerNet.IsLocal) says the server runs inside the client (a local game), e.g. to allow pausing, cheats or saving only there.
+On the server, [Net.IsLocal](api:ServerNet.IsLocal) says the server runs inside the client (a local game). It says nothing about who asks: with friends in the game it is `true` for their messages too. [Net.IsHost](api:ServerNet.IsHost)`(player)` is `true` only for the player at that computer, e.g. to allow cheats or saving only to them.
 
-**In the editor's play mode** the session stands in for the built game: with start mode `auto` the test clients are in the game at once (`Local` for a single-player game, `Remote` otherwise), with `menu` they stay offline. `Connect` joins the test client to the play server (the address is ignored), `Leave` starts that client again offline while the play server keeps running (Stop ends play mode). `Net.IsLocal` of the play server: `true` for a single-player game, `false` for a multiplayer one (the play server stands in for the dedicated server), for both it follows the last request of a test client.
+**In the editor's play mode** the session stands in for the built game: with start mode `auto` the test clients are in the game at once (`Local` for a single-player game, `Remote` otherwise), with `menu` they stay offline. `Connect` joins the test client to the play server (the address is ignored), `Leave` starts that client again offline while the play server keeps running (Stop ends play mode). `Net.IsLocal` of the play server: `true` for a single-player game, `false` for a multiplayer one (the play server stands in for the dedicated server), for both it follows the last request of a test client (`Connect` while another test client plays a local game joins that game, so it stays `true`). `Net.IsHost` is `true` for the first test client that starts a local game; the others stand in for friends, so two test clients are enough to try who may do what.
 
 ## Co-op with a host
 
@@ -89,7 +89,18 @@ if (Input.WasPressed(Key.O) && Session.IsLocal)
 - `Session.CloseToNetwork()` disconnects the friends; the host's game goes on. The host leaving the game (`Leave`, quitting) disconnects them too.
 - Without package me.auth the host has the account `local` and friends are guests with **stable accounts**: a game that allows host co-op keeps a random guest id for the player (`guest-id.txt` next to their Prefs; `--user-data` gives a second copy on one PC its own) and sends it when joining a friend's game. The friend's account is `guest:<hash of the id>`, the same every time, so a server keyed by [Account.AccountId](api:Account.AccountId) knows them again after a reconnect, and a saved game the host loads later gives them their character back ([OnPlayerArrived](api:ServerSystem.OnPlayerArrived)). A second connection with the same id while the first is in the game is refused. Nothing proves an id belongs to that friend, as with the `guest` provider of me.auth. A client too old to send an id gets `guest-<n>`, new for every connection. With me.auth authentication decides as usual.
 - Players in memory have no snapshot limit; friends get the `snapshotBudgetBytes` limit of the Network section. The server keeps its local tick rate (60 Hz by default), and the friends' clients interpolate as over the network.
-- `Net.IsLocal` stays `true`, so a pause asked by any player is granted (unless `GlobalSystem.OnPauseRequested` decides otherwise). Cheats and other things allowed "only locally" are then available to friends too.
+- **Host or friend.** `Net.IsLocal` stays `true` while friends are in the game. What only the host may do (cheats, saving, kicking) asks [Net.IsHost](api:ServerNet.IsHost)`(player)`, which is `false` for friends and for everyone on a dedicated server:
+
+  ```csharp
+  [Handler]
+  void OnCheat(Player from, GiveGoldRequest msg)
+  {
+      if (!Net.IsHost(from)) return;
+      World.Get<Wallet>(Net.CharacterOf(from)).Gold += msg.Amount;
+  }
+  ```
+
+- **Pause** listens only to the host by default. To let friends pause too, or to decide any other way, answer in a global system: `public override bool? OnPauseRequested(Player player, bool pause) => Net.IsLocal;` (see [Pause and time scale](#pause-and-time-scale)).
 - The port must be reachable by friends. On a LAN it is; for friends on the internet the game asks the host's router to forward the port (NAT-PMP, then UPnP; Project Settings → Network → Local game → **Forward the port on the router**, on by default). [Session.PublicAddress](api:Session.PublicAddress) then holds the address to give them (`198.51.100.4:7777`), and the log says it too, or why it failed. Routers with both turned off and carrier-grade NAT (some mobile and fiber providers) need a join code (below), port forwarding by hand or a VPN.
 - Friends' connections are encrypted, with a new host key every time (see [UDP transport](package:me.net.enet)). Friends who join with a code check the host's key, which they get from the rendezvous service.
 - In the editor's play mode `OpenToNetwork` returns `false`: test clients join the play server anyway.
@@ -122,7 +133,7 @@ Simulation.TimeScale = 0.25f;
 
 - [Simulation.Paused](api:Simulation.Paused): the server does not tick. Server and global systems, physics and animations stand still, and `Net.Tick` does not change. Message handlers keep working and what they send reaches the clients. Code after `await` goes on too, so saving works while paused.
 - Clients keep drawing and running their code (a pause menu). Their interpolation and the prediction of the own character stop together with the server: [ClientNet.ServerPaused](api:ClientNet.ServerPaused).
-- `Session.RequestPause(bool)`: in a local game the server agrees. On a dedicated server [GlobalSystem.OnPauseRequested](api:GlobalSystem.OnPauseRequested) decides, and without an answer it refuses, because other players keep playing.
+- `Session.RequestPause(bool)`: [GlobalSystem.OnPauseRequested](api:GlobalSystem.OnPauseRequested) decides (return `true`, `false`, or `null` for the default). By default the server agrees for the host of a local game and refuses friends in it and players of a dedicated server, because the others keep playing. The same goes for resuming.
 - [Simulation.TimeScale](api:Simulation.TimeScale): scales the `dt` of server systems, package systems (animation) and physics. The tick rate does not change, so clients interpolate as usual. Players' characters keep their speed because their movement is predicted on the client.
 
 ## Saved games in slots
@@ -134,7 +145,7 @@ Simulation.TimeScale = 0.25f;
 [Handler]
 async void OnSave(Player from, SaveRequest msg)
 {
-    if (!Net.IsLocal) return;                       // not on a shared server
+    if (!Net.IsHost(from)) return;                  // not a friend in the game, not on a shared server
     bool ok = await SaveGames.SaveAsync((string)msg.Slot, new SaveOptions { Title = CurrentWorld.Instance.Map });
     Net.Send(from, new SaveResult(ok));
 }

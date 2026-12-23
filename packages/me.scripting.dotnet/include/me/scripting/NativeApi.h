@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 26;
+inline constexpr uint32_t kApiVersion = 27;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -236,6 +236,8 @@ struct NativeApi {
     // v26: how friends reach a game opened to the network (ISessionControl::networkReach). what: 0 the public address,
     // 1 the join code. Returns the text's length (copied up to capacity with a terminating zero); 0: not known.
     uint32_t (*sessionNetworkReach)(void* client, int32_t what, char* buffer, uint32_t capacity);
+    // v27: the player is the host of a local game, not a friend who joined it (IInstanceHost::isHost).
+    int32_t (*processIsHost)(void* process, uint32_t client);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

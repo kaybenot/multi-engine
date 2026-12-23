@@ -166,6 +166,8 @@ bool LocalServer::start() {
     server_->setLocal(settings_.local);
     // The player of this game is in memory: no limits; friends over ENet get the server's limits.
     server_->setTrustedConnections([](ConnectionId connection) { return !JoinedTransport::isRemote(connection); });
+    // The same player is the host (Net.IsHost). Play mode, where everyone is in memory, picks one test client instead.
+    server_->setHostConnection([](ConnectionId connection) { return !JoinedTransport::isRemote(connection); });
     // In memory no limit (server.snapshotBudgetBytes, usually 0); over the network the network's budget.
     server_->setConnectionBudget([remote = settings_.remoteSnapshotBudgetBytes](ConnectionId connection, uint32_t fallback) {
         return JoinedTransport::isRemote(connection) ? remote : fallback;

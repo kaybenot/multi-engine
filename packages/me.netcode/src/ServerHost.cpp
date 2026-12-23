@@ -341,6 +341,13 @@ ConnectionId ServerHost::connectionOfClient(ClientId client) const {
     return it == clientConnections_.end() ? 0 : it->second;
 }
 
+bool ServerHost::isHost(ClientId client) const {
+    if (!local_ || client == kNoClient) return false;
+    if (client == leavingHost_) return true;
+    auto c = connections_.find(connectionOfClient(client));
+    return c != connections_.end() && c->second.host;
+}
+
 uint32_t ServerHost::epochOf(ClientId client) const {
     auto it = clientConnections_.find(client);
     if (it == clientConnections_.end()) return 0;
@@ -525,6 +532,7 @@ void ServerHost::handleEvent(NetEvent& ev) {
             c.connection = ev.connection;
             c.since = tick_;
             c.trusted = trusted_ && trusted_(ev.connection);
+            c.host = hostConnection_ && hostConnection_(ev.connection);
             c.rpcBudget.reset(settings_.limits.rpcsPerSecond, settings_.limits.rpcBurst);
             c.byteBudget.reset(settings_.limits.bytesPerSecond, settings_.limits.bytesBurst);
             c.strikes.limit = settings_.limits.maxStrikes;
@@ -577,6 +585,7 @@ void ServerHost::dropClient(ConnectionId connection) {
     const bool verifying = it->second.stage == AuthStage::Verifying && !it->second.rejected;
     // Game code still sees who left while it hears about it (saving the player's data by account).
     if (it->second.hasAccount) leaving_.emplace(id, std::move(it->second.account));
+    const bool host = it->second.host;
     connections_.erase(it);
     clientConnections_.erase(id);
     if (!welcomed) {  // left during the handshake: the game never heard of it
@@ -584,9 +593,11 @@ void ServerHost::dropClient(ConnectionId connection) {
         leaving_.erase(id);
         return;
     }
+    if (host) leavingHost_ = id;
     if (MapInstance* i = inTransit ? nullptr : instance(where)) i->removeMember(id);
     if (process_) process_->onClientDisconnected(id);
     leaving_.erase(id);
+    leavingHost_ = kNoClient;
     if (authenticator_) authenticator_->ended(id);
 }
 
@@ -874,10 +885,10 @@ void ServerHost::broadcastSimulationState() {
 }
 
 void ServerHost::handlePauseRequest(Connection& c, bool pause) {
-    // The game's code decides (global game code: C# GlobalSystem.OnPauseRequested); without an opinion a
-    // local game says yes (its one player), a dedicated server no (other players play on).
+    // The game's code decides (global game code: C# GlobalSystem.OnPauseRequested); without an opinion only the
+    // host of a local game may: a friend in it, or a player of a dedicated server, would stop the others' game.
     int verdict = process_ ? process_->onPauseRequest(c.id, pause) : -1;
-    if (verdict < 0) verdict = isLocal() ? 1 : 0;
+    if (verdict < 0) verdict = isHost(c.id) ? 1 : 0;
     if (verdict == 0) {
         logInfo("client {} asked to {} the server: refused", c.id, pause ? "pause" : "resume");
         if (connectionOf(c.id)) sendSimulationState(c.connection);  // the client sees nothing changed

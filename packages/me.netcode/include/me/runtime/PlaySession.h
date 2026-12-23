@@ -72,7 +72,10 @@ struct PlaySettings {
 //    (multiplayer, both: the built client would connect); Menu: they stay offline (None) until their
 //    code calls StartLocal (Local) or Connect (Remote: the address is ignored, the play server stands
 //    in for the dedicated server).
-//  - Net.IsLocal of the play server: singleplayer true, multiplayer false, both: as the last request.
+//  - Net.IsLocal of the play server: singleplayer true, multiplayer false, both: as the last request, but a client
+//    that connects while another one plays a local game joins that game (host co-op), so it stays true.
+//  - Net.IsHost: the first test client that starts a local game; the others stand in for friends who joined it. When it
+//    leaves, the next one to start a local game is the host.
 //  - Leave: that test client starts again offline (fresh game code, Mode None), like a game client
 //    going back to its menu; the play server keeps running (Stop ends play mode).
 //  - StartLocal with a saved game (LocalGame::save) loads it into the play server (every test client
@@ -138,6 +141,7 @@ private:
     TestClient* stateOfIndex(int index);
     void restartLeaving();
     std::vector<TestClient> states_;  // parallel to clients_
+    int hostIndex_ = -1;              // the test client that is the host of the local game (-1: none)
     std::vector<int> leaving_;        // test client numbers to start again offline (Leave)
     std::string pendingLoad_;         // a saved game StartLocal asked for, loaded before the next tick
     IGameModule& module_;
