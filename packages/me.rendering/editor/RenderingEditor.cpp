@@ -209,13 +209,72 @@ public:
                               "0 = only when game code asks (Camera.RequestRender). The texture keeps its last picture in between.";
             } else if (f.name == "renderRequest") {
                 out.kind = FieldWidget::Kind::Hidden;  // game code's (Camera.RequestRender)
+            } else if (f.name == "effects") {
+                out.kind = FieldWidget::Kind::Hidden;  // drawCameraQuality
+                out.tooltip = "Bits: what the camera draws of what the quality level allows (1 sun shadows, 2 local shadows, 4 ambient occlusion, "
+                              "8 global illumination, 16 reflections, 32 volumetric fog, 64 volumetric clouds, 128 post-processing, 256 depth of field, "
+                              "512 motion blur, 1024 anti-aliasing). 4294967295 = everything, 193 = medium, 0 = low.";
+            } else if (f.name == "renderScale") {
+                out.tooltip = "Times the quality level's render scale: 0.5 draws half the pixels in each direction and scales the picture up, "
+                              "2 draws twice as many.";
             } else return false;
             return true;
         }
         return false;
     }
 
+    // Camera::effects: a ready-made level, or its own choice of effects.
+    bool drawCameraQuality(Camera& camera) {
+        static constexpr struct {
+            const char* label;
+            uint32_t bit;
+        } kEffects[] = {{"Sun shadows", kCameraSunShadows},
+                        {"Local light shadows", kCameraLocalShadows},
+                        {"Ambient occlusion", kCameraAmbientOcclusion},
+                        {"Screen space GI", kCameraGlobalIllumination},
+                        {"Screen space reflections", kCameraReflections},
+                        {"Volumetric fog", kCameraVolumetricFog},
+                        {"Volumetric clouds", kCameraVolumetricClouds},
+                        {"Post-processing", kCameraPostProcessing},
+                        {"Depth of field", kCameraDepthOfField},
+                        {"Motion blur", kCameraMotionBlur},
+                        {"TAA / MSAA (off: FXAA)", kCameraAntiAliasing}};
+        static constexpr uint32_t kLevels[] = {kCameraEffectsAll, kCameraEffectsMedium, kCameraEffectsLow};
+        uint32_t known = 0;
+        for (const auto& effect : kEffects) known |= effect.bit;
+        // (levels are compared by the bits there are: all boxes ticked by hand is Full)
+        int level = 3;
+        for (int i = 2; i >= 0; --i)
+            if ((camera.effects & known) == (kLevels[i] & known)) level = i;
+        bool changed = false;
+        if (ui::beginProperties("##cameraQuality")) {
+            const char* names[] = {tr("Full"), tr("Medium"), tr("Low"), tr("Custom")};
+            ui::propertyRow(tr("Quality"), tr("What this camera draws of what the game's quality level allows. Medium and Low make mirrors, monitors and minimaps cheaper."));
+            if (ImGui::Combo("##quality", &level, names, level == 3 ? 4 : 3) && level < 3) {
+                camera.effects = kLevels[level];
+                changed = true;
+            }
+            ui::endProperties();
+        }
+        if (ImGui::TreeNode("##cameraEffects", "%s", tr("Effects"))) {
+            for (const auto& effect : kEffects) {
+                bool on = (camera.effects & effect.bit) != 0;
+                if (ImGui::Checkbox(tr(effect.label), &on)) {
+                    camera.effects = on ? camera.effects | effect.bit : camera.effects & ~effect.bit;
+                    if ((camera.effects & known) == known) camera.effects = kCameraEffectsAll;  // everything: later effects too
+                    changed = true;
+                }
+            }
+            ImGui::TreePop();
+        }
+        return changed;
+    }
+
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
+        if (c.name == kCameraName) {
+            auto* camera = static_cast<Camera*>(world.get(c.id, e));
+            return camera && drawCameraQuality(*camera);
+        }
         if (c.name != kVolumeName) return false;
         auto* v = static_cast<Volume*>(world.get(c.id, e));
         if (!v) return false;
