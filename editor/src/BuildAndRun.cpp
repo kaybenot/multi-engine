@@ -160,7 +160,7 @@ void EditorApp::onGameBuildFinished(bool ok) {
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
     logInfo("{}", trf("Game built: {}", pathToUtf8(out.folder)));
     if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows)
-        logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 8 runtime must be installed there)."));
+        logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 11 runtime must be installed there)."));
     if (platform == GamePlatform::Web)
         logInfo("{}", tr("Web: put the folder on a web server (or try it with: python -m http.server -d <folder>) and open index.html in a browser with WebGPU."));
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::GameBuilt); });

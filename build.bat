@@ -29,7 +29,7 @@ rem    build.bat force            runs every step anyway (also: build.bat releas
 rem
 rem  Games (projects) are not part of the engine: the editor builds their scripts and game builds.
 rem
-rem  Needs: .NET 8+ SDK, CMake 3.20+, the MSVC compiler (Visual Studio 2026, or the free "Build Tools for
+rem  Needs: .NET 11+ SDK, CMake 3.20+, the MSVC compiler (Visual Studio 2026, or the free "Build Tools for
 rem  Visual Studio 2026" with the C++ component; Visual Studio 2022 works too, without the WebGPU backend).
 rem  Ninja is used when available (the VS Build Tools include it).
 setlocal EnableDelayedExpansion
@@ -81,7 +81,7 @@ if /i "%ACTION%"=="web" goto msvc
 rem ---------------------------------------------------------------- C#
 echo.
 echo === [1/3] Engine C# (dotnet build, %CONFIG%) ===
-where dotnet >nul 2>nul || ( echo ERROR: dotnet not found in PATH. Install the .NET 8 SDK. & exit /b 1 )
+where dotnet >nul 2>nul || ( echo ERROR: dotnet not found in PATH. Install the .NET 11 SDK. & exit /b 1 )
 if not exist bin\.stamps mkdir bin\.stamps
 rem What the C# build reads (bin\ and obj\ folders are skipped) and what it must have produced.
 set "CS_INPUTS=managed;packages\*\Managed;packages\Directory.Build.props"

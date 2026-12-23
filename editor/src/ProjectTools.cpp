@@ -1,9 +1,11 @@
 #include "ProjectTools.h"
 
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
@@ -211,6 +213,22 @@ bool updateAiGuide(const fs::path& projectRoot, const AiGuideFacts& facts, std::
         if (error) *error = "cannot write " + file.string();
         return false;
     }
+    return true;
+}
+
+bool updateScriptsFramework(const fs::path& propsFile, int major, std::string* from, std::string* error) {
+    std::string text;
+    if (!readText(propsFile, text)) return false;
+    static const std::regex pattern("<TargetFramework>\\s*(net(\\d+)\\.0)\\s*</TargetFramework>");
+    std::smatch match;
+    if (!std::regex_search(text, match, pattern) || std::atoi(match[2].str().c_str()) >= major) return false;
+    const std::string old = match[1];
+    text.replace(static_cast<size_t>(match.position(1)), old.size(), "net" + std::to_string(major) + ".0");
+    if (!writeText(propsFile, text)) {
+        if (error) *error = "cannot write " + propsFile.string();
+        return false;
+    }
+    if (from) *from = old;
     return true;
 }
 
