@@ -75,6 +75,8 @@ it does not know. `schema` changes only when a change would break existing hubs.
 }
 ```
 
+- `requirements.dotnet`: the oldest .NET SDK the release works with. The release workflow builds with that SDK (a
+  `global.json` made in the job) and checks it: `Engine.Tools` targets the .NET of the SDK that built it.
 - `root`: the single top folder inside the archive; `editor`: the editor's path inside it.
 - `sha256`: the hub checks the download before it unpacks it.
 - The hub finds the release list at `GET https://api.github.com/repos/kaybenot/multi-engine/releases` (public,

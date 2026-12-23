@@ -40,6 +40,7 @@ void CodeEditor::openProject(const fs::path& projectRoot, const fs::path& engine
     language_ = language.empty() ? "en" : language;
     watched_.clear();
     watchFiles(true);
+    restarts_ = 0;
     if (serverEnabled_) startServer();
 }
 
@@ -73,6 +74,7 @@ void CodeEditor::applySettings(const Json& s) {
 void CodeEditor::setServerEnabled(bool enabled) {
     if (enabled == serverEnabled_) return;
     serverEnabled_ = enabled;
+    restarts_ = 0;
     if (enabled && !projectRoot_.empty()) startServer();
     if (!enabled) stopServer();
 }
@@ -435,9 +437,18 @@ void CodeEditor::update(float dt) {
     time_ += dt;
     if (lsp_) {
         if (lsp_->crashed()) {
-            logWarn("{}", tr("The C# language server stopped; restarting it."));
+            lsp_->stop();  // joins the readers: the error output is complete
+            const std::string output = lsp_->errorOutput();
             lsp_.reset();
-            serverState_ = "restarting";
+            if (restarts_ < kRestartsBeforeError) {
+                logWarn("{}", tr("The C# language server stopped; restarting it."));
+                serverState_ = "restarting";
+            } else {
+                // it does not start at all (e.g. its .NET runtime is not installed): say why, keep trying quietly
+                serverMessage_ = trf("The C# language server keeps stopping:\n{}", output);
+                if (serverState_ != "failed") logError("{}", serverMessage_);
+                serverState_ = "failed";
+            }
             restartAt_ = time_ + std::min(30.0, 2.0 * (1 << std::min(restarts_, 4)));
             ++restarts_;
             for (OpenDoc& d : docs_) d.sentOpen = false;
@@ -447,11 +458,22 @@ void CodeEditor::update(float dt) {
                 if (legend.is_array())
                     for (const Json& t : legend) semanticLegend_.push_back(t.get<std::string>());
             }
-            if (lsp_->ready() && serverState_ == "starting") serverState_ = "loading";
+            if (lsp_->ready() && (serverState_ == "starting" || serverState_ == "failed")) {
+                serverState_ = "loading";
+                serverMessage_.clear();
+            }
             lsp_->poll([this](const std::string& method, const Json& params) { onNotification(method, params); });
         }
-    } else if (serverState_ == "restarting" && time_ >= restartAt_ && serverEnabled_ && !projectRoot_.empty()) {
+    } else if ((serverState_ == "restarting" || (serverState_ == "failed" && restarts_ > 0)) && time_ >= restartAt_ &&
+               serverEnabled_ && !projectRoot_.empty()) {
+        restartAt_ = time_ + 30.0;  // the next try if the process cannot even be started
+        const bool failing = restarts_ > kRestartsBeforeError;
+        const std::string message = serverMessage_;
         startServer();
+        if (failing && serverState_ == "starting") {  // the error stays on screen until the server answers
+            serverState_ = "failed";
+            serverMessage_ = message;
+        }
     }
 
     syncDocuments();
@@ -470,7 +492,7 @@ void CodeEditor::onNotification(const std::string& method, const Json& params) {
     if (method == "multiEngine/status") {
         serverState_ = params.value("state", serverState_);
         serverMessage_ = params.value("message", "");
-        if (serverState_ == "ready") restarts_ = 0;
+        if (serverState_ == "ready" || serverState_ == "warning") restarts_ = 0;
         if (serverState_ == "ready" || serverState_ == "warning")
             for (OpenDoc& d : docs_) d.semanticDue = time_;  // colors again, now with the whole project
         return;

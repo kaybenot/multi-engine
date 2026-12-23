@@ -1143,6 +1143,7 @@
     "Textures": "Tekstury",
     "The .map file stays in Assets": "Plik .map zostaje w Assets",
     "The authoritative server and replication. Used in play mode and by game builds.": "Autorytatywny serwer i replikacja. Używane w trybie gry i w buildach gry.",
+    "The C# language server keeps stopping:\n{}": "Serwer języka C# ciągle się zatrzymuje:\n{}",
     "The C# language server stopped; restarting it.": "Serwer językowy C# się zatrzymał; uruchamiam go ponownie.",
     "The C# type {} does not exist (renamed, deleted or not compiled). Its data is kept: build the scripts or remove the component.": "Typ C# {} nie istnieje (zmieniona nazwa, usunięty albo nieskompilowany). Dane są zachowane: skompiluj skrypty albo usuń komponent.",
     "The cascades cover only the depth range the camera really sees (measured on the GPU): much sharper shadows indoors, in forests and streets; outdoors with a far horizon the same as without.": "Kaskady obejmują tylko zakres głębi, który kamera naprawdę widzi (mierzony na GPU): dużo ostrzejsze cienie we wnętrzach, w lesie i na ulicach; na otwartym terenie z dalekim horyzontem tak samo jak bez tego.",
