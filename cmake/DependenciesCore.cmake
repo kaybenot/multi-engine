@@ -99,6 +99,19 @@ if(NOT _gear_fixed STREQUAL _gear_code)  # (once: written again, everything that
     file(WRITE "${_gear}" "${_gear_fixed}")
 endif()
 
+# With asserts on, Jolt's mutexes remember which thread holds them, and try_lock reads that without holding the mutex: a data
+# race (scripts/sanitize.sh thread: animation_tests, bodies of several islands falling asleep). Atomic, it is none.
+set(_mutex "${jolt_SOURCE_DIR}/Jolt/Core/Mutex.h")
+file(READ "${_mutex}" _mutex_code)
+string(REPLACE "ASSERTS(thread::id mLockedThreadID;)" "ASSERTS(std::atomic<thread::id> mLockedThreadID;)" _mutex_fixed "${_mutex_code}")
+string(REPLACE "STD_BEGIN\n#include <mutex>" "STD_BEGIN\n#include <atomic>\n#include <mutex>" _mutex_fixed "${_mutex_fixed}")
+if(NOT _mutex_fixed MATCHES "std::atomic<thread::id> mLockedThreadID" OR NOT _mutex_fixed MATCHES "#include <atomic>")
+    message(FATAL_ERROR "Jolt's Mutex.h changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
+endif()
+if(NOT _mutex_fixed STREQUAL _mutex_code)
+    file(WRITE "${_mutex}" "${_mutex_fixed}")
+endif()
+
 # --- Recast & Detour: navigation meshes (package me.navigation; server, client and editor) -------
 # zlib license. Recast builds the meshes (the editor's bake, tile rebuilds of dynamic obstacles),
 # Detour holds them and answers queries (paths, nearest points, rays), DetourTileCache rebuilds tiles
