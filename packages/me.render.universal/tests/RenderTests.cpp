@@ -391,6 +391,7 @@ int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
+bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -645,6 +646,8 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
     }
     return off;
 }
+
+#include "occlusion_test.inl"
 
 // The GPU-driven paths (docs/design/gpu-culling.md) draw the same picture as the CPU ones: lights assigned to clusters
 // by a compute pass, and the camera and the shadow cascades culled on the GPU and drawn with (multi-)draw indirect.
@@ -1016,11 +1019,15 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_occlusionOnly) {
         if (g_drivenOnly) {
             testGpuDriven(app, scene, outPrefix);
             testMeshArena(app, scene, outPrefix);
             testMaterialValues(app, scene, outPrefix);
+        }
+        if (g_occlusionOnly) {
+            testOcclusionCulling(app, scene, outPrefix);
+            testLocalLightShadows(app, scene, outPrefix);
         }
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         app.device().waitIdle();
@@ -2132,6 +2139,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testMeshArena(app, fresh, outPrefix);
             testMaterialValues(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
+            testOcclusionCulling(app, fresh, outPrefix);
+            testLocalLightShadows(app, fresh, outPrefix);
             app.device().waitIdle();
             fresh.shutdown();
         } else {
@@ -2593,6 +2602,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
+        else if (std::strcmp(argv[i], "--occlusion-only") == 0) g_occlusionOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());

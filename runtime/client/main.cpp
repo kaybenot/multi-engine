@@ -428,6 +428,7 @@ ClientRun runClient(int argc, char** argv) {
     renderer.setMaxLights(rendering.maxLights);
     renderer.setLightAssignment(rendering.lightAssignment);
     renderer.setGpuCulling(rendering.gpuCulling);
+    renderer.setOcclusionCulling(rendering.occlusionCulling);
     renderer.setMeshArena(rendering.meshArenaMB);
     renderer.setShadowSettings(rendering.shadows);
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features

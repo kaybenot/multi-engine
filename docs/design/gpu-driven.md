@@ -40,8 +40,7 @@ are counted in place. Draws then use `drawIndexedIndirect` with several records 
   meshes are merged too since the [mesh arena](mesh-arena.md).
 - Items whose material moves vertices (a connected Vertex position: wind, waves) or skinned items with posed bounds
   are never culled on the GPU (flag 2): their bounds are not known there.
-- Local light shadow tiles are still chosen on the CPU: their caching (redraw only when something in range moved)
-  lives there.
+- Local light shadow tiles that have to be drawn again are culled the same way, see [section 6](#6-shadows-of-local-lights).
 - Stats count submitted instances (the CPU does not read back how many survived).
 - Needs `drawIndirectFirstInstance` (instance data is found through `firstInstance`) and `multiDrawIndirect` (else one
   call per record). New caps `indirectFirstInstance` / `multiDrawIndirect`; WebGPU has no first-instance in indirect
@@ -94,7 +93,69 @@ values, and GPU culling copies the whole instance, so it keeps working too.
 Considered: a material per distinct set of values (Unity's material instances). Rejected: every entity with its own
 color would be its own batch and its own descriptor set.
 
-## 5. Tests
+## 5. Occlusion culling
+
+**Goal.** Indoors and in cities most of what is in the camera's frustum is behind a wall. Those objects should cost neither
+vertices nor draws, and the picture must stay exactly what it was.
+
+**Decision.** Two steps inside the frame, with a pyramid of the farthest depth (`shaders/occlusion.slang`):
+
+1. "GPU Culling" (`csCull`) tests what is in the camera's frustum against the pyramid of the *last* frame, with the last
+   frame's matrix. What it hides is put aside (a flag per item), the rest is drawn.
+2. After the first pass that writes the camera's depth, the pyramid is built again from that depth, and "Occlusion Culling"
+   (`csCullLate`) tests what was put aside against it. What shows after all is drawn right away by a second, short pass
+   ("... (Disoccluded)"), and added to the camera's draws for the passes that come later.
+
+So the last frame only decides what is drawn *first*. An object that comes out from behind a corner, a wall that opens, a camera
+that jumps: all are found in the same frame, and nothing pops in a frame late. The first pass is the depth prepass if there is
+one, else the lighting path's G-buffer pass (`LightingPath::splitsGBuffer`), else the opaque pass; terrain is drawn in the
+first of the two halves, so hills hide things too, and effects in the last one.
+
+- **The pyramid** is an R32F texture with power-of-two sizes. A texel of mip k covers exactly 2^(k+1) x 2^(k+1) pixels, so no
+  texel ever misses a pixel (halving 1080 rows would drop some). With MSAA it takes the farthest sample. It is kept per
+  render target; a camera cut or a new size skips the first test for a frame.
+- **The test** projects the 8 corners of the item's axis-aligned box, takes the finest mip where the rectangle is at most
+  4 x 4 texels and compares the box's nearest depth with the farthest depth there. Boxes that reach the camera's plane count as
+  visible. So do materials that move vertices, as in section 2.
+- **Empty draws.** With most objects hidden, most indirect draws have no instances, and a GPU still walks through them.
+  `shaders/cullcompact.slang` gathers the ones that kept an instance and counts them, and the new
+  `CommandList::drawIndexedIndirectCount` draws only those (`Caps::drawIndirectCount`: Vulkan 1.2). Without it (Compat) the whole
+  runs are drawn as before.
+- `RenderingSettings::occlusionCulling` (Auto / Off / On; Project Settings > Rendering > Occlusion culling). Auto: from
+  `kOcclusionFrom = 1024` opaque items, as the pyramid and the second test cost the same however little they hide.
+- `RenderStats::occluded` ("Occluded instances" among the performance statistics) says how many objects stayed hidden, read
+  back a few frames later.
+
+Considered:
+
+- *Only the last frame's depth*, as many engines do: cheaper by one short pass, but objects appear a frame late. In a
+  shooter that is an enemy who is not there for a frame.
+- *A coarse depth of chosen occluders* drawn on the CPU or the GPU: needs occluder meshes from the artists.
+- *Hardware occlusion queries*: a draw per object, and results a frame late.
+
+## 6. Shadows of local lights
+
+**Before.** For every tile of the atlas (one per spot light, six per point light) the CPU went through every object of the scene,
+every frame: tested it against the tile, and hashed those inside to find out whether the kept tile was still right. Cheap for a few
+lamps, lights x objects for a town of them.
+
+**Decision.** Two changes, the first of which helps the CPU path as well:
+
+- **What changed, once.** `VisibilitySystem::findCasterChanges` hashes every caster once per frame (mesh, material, shader,
+  transform) and compares with the frame before. Casters that came, went or changed leave their old and new bounds; a tile is
+  drawn again when one of those is in it, or when the tile itself is drawn differently (its place, matrix, bias). In a scene
+  where nothing moves, a lamp costs a comparison with an empty list. Order does not matter, so sorting the scene differently
+  redraws nothing.
+- **Tiles culled on the GPU.** The tiles to draw again are views of `csCull` like the cascades, with the light's range as an
+  extra test. Results of a tile are as large as those of a cascade, so tiles go in chunks that share 16 MB
+  (`kTileChunkBytes`): cull some, draw them, cull the next. There is no limit on their number, and a scene with one moving character
+  under a lamp uses one chunk.
+
+**One draw per tile.** A shadow map holds only depth, so every material that neither moves nor clips anything is drawn with the same
+pipeline. With compaction their draws are put together whatever the material: one call per mesh arena page (and per culling
+mode of the materials) covers a tile or a cascade.
+
+## 7. Tests
 
 - `render_tests --gpu`: `testGpuDriven` (480 x 270, 600+ boxes, two parts of one mesh per box, 300 point lights,
   cascades every frame) compares CPU, GPU lights, GPU culling and both: 0 pixels differ on lavapipe, 1 draw call
@@ -107,10 +168,19 @@ color would be its own batch and its own descriptor set.
   subgraph node, errors for a subgraph inside itself and a missing one), every node compiled with the per-entity
   value reads (SPIR-V, SPIR-V 1.3, WGSL).
 
-## 6. Follow-ups
+- `occlusion_test.inl` (`--occlusion-only` runs only these): a walk past house walls with 1200 boxes behind them, a turn, a
+  wall that disappears and a jump without a camera cut, 12 frames in each of 7 setups (forward and deferred, with and without the
+  prepass, TAA, MSAA): every frame has the same pixels as without occlusion culling. Lamps over 16,000 boxes: tiles culled on
+  the GPU have the same pixels as those culled on the CPU (in several chunks), and kept tiles are drawn again exactly when a
+  box in them moves, goes or comes back. On the Full and the Compat tier, with Vulkan validation.
+- Instances of one draw are appended in no fixed order. Two surfaces at exactly the same depth may therefore swap a pixel
+  (`testGpuDriven` on Compat with a software renderer: 4 edge pixels in some runs, none with one thread).
+
+## 8. Follow-ups
 
 - (Done) A shared mesh arena, so that multi-draw covers different meshes: [mesh-arena.md](mesh-arena.md).
-- Local light shadow tiles culled on the GPU (with their cache).
-- Occlusion culling (a depth pyramid from the prepass).
+- (Done) Local light shadow tiles culled on the GPU, occlusion culling.
+- Occlusion culling of shadow casters: what no visible surface could be shadowed by.
+- Occlusion culling of terrain tiles, skinned meshes before they are skinned, and effects.
 - WebGPU: culling via per-batch indirect draws without first-instance (instance data through a storage buffer).
 - Textures in `MaterialValues` (bindless or per-entity descriptor sets).
