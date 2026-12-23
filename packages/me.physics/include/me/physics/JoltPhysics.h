@@ -14,7 +14,7 @@ namespace me {
 
 class SoftBodies;
 
-// Collider, RigidBody, CharacterController, Joint (and their replication rules).
+// Collider, RigidBody, PhysicsSurface, CharacterController, Joint (and their replication rules).
 void registerPhysicsComponents(ComponentRegistry& registry);
 
 class JoltPhysicsWorld final : public PhysicsWorld {
@@ -40,7 +40,17 @@ public:
                       uint32_t layerMask = ~0u) const override;
     bool sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                     uint32_t layerMask = ~0u) const override;
+    size_t raycastAll(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                      uint32_t layerMask = ~0u) const override;
+    size_t castCollider(const Collider& shape, Vec3 position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity,
+                        EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) const override;
+    size_t overlapCollider(const Collider& shape, Vec3 position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                           uint32_t layerMask = ~0u) const override;
     void addImpulse(EntityId e, Vec3 impulse) override;
+    void push(EntityId e, BodyPush kind, Vec3 value, const Vec3* point = nullptr) override;
+    void explode(Vec3 center, float radius, float impulse, float lift = 0.0f, EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) override;
+    void setSleeping(EntityId e, bool sleeping) override;
+    bool bodyState(EntityId e, BodyState& out) const override;
     size_t bodyCount() const override;
     size_t characterCount() const override;
     // Cloth, ropes, jelly (me/physics/SoftBodies.h), made at the first call: package me.softbody drives them.

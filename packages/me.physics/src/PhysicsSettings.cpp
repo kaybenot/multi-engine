@@ -23,6 +23,15 @@ json PhysicsSettings::write() const {
             {"simulationRate", simulationRate},
             {"maxBodies", maxBodies},
             {"characterPushStrength", characterPushStrength},
+            {"maxBodyPairs", maxBodyPairs},
+            {"maxContacts", maxContacts},
+            {"solverIterations", solverIterations},
+            {"positionIterations", positionIterations},
+            {"sleepTime", sleepTime},
+            {"sleepSpeed", sleepSpeed},
+            {"bounceSpeed", bounceSpeed},
+            {"defaultFriction", defaultFriction},
+            {"defaultRestitution", defaultRestitution},
             {"layers", std::move(names)},
             {"ignoredLayerPairs", std::move(ignored)}};
 }
@@ -32,7 +41,18 @@ void PhysicsSettings::read(const json& j) {
     jsonRead(j, "simulationRate", simulationRate);
     jsonRead(j, "maxBodies", maxBodies);
     jsonRead(j, "characterPushStrength", characterPushStrength);
+    jsonRead(j, "maxBodyPairs", maxBodyPairs);
+    jsonRead(j, "maxContacts", maxContacts);
+    jsonRead(j, "solverIterations", solverIterations);
+    jsonRead(j, "positionIterations", positionIterations);
+    jsonRead(j, "sleepTime", sleepTime);
+    jsonRead(j, "sleepSpeed", sleepSpeed);
+    jsonRead(j, "bounceSpeed", bounceSpeed);
+    jsonRead(j, "defaultFriction", defaultFriction);
+    jsonRead(j, "defaultRestitution", defaultRestitution);
     simulationRate = std::max(simulationRate, 1.0f);
+    solverIterations = std::max(solverIterations, 2u);  // (Jolt's friction works from the pass before)
+    for (float* v : {&sleepTime, &sleepSpeed, &bounceSpeed, &defaultFriction, &defaultRestitution}) *v = std::max(0.0f, *v);
     maxBodies = std::clamp<uint32_t>(maxBodies, 256, 1u << 23);  // Jolt's body ids have 23 bits
     characterPushStrength = std::max(0.0f, characterPushStrength);
 

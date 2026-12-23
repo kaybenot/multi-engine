@@ -48,7 +48,7 @@ public sealed class FlagSystem : ServerSystem
 
 Characters push soft bodies and are never stopped by them. Things for looks touch every collider the client knows, its own character too.
 
-Game code pushes them with [SoftBodies.AddImpulse](api:SoftBodies.AddImpulse) and [SoftBodies.Push](api:SoftBodies.Push) (a blast). Both act on the world whose code is running: send an RPC to push the flags and curtains on clients.
+Game code pushes them with [SoftBodies.AddImpulse](api:SoftBodies.AddImpulse) and [SoftBodies.Push](api:SoftBodies.Push) (a blast). Those the server simulates also feel `Physics.AddImpulse`, `Physics.AddForce` and `Physics.Explode`. Both `SoftBodies` calls act on the world whose code is running: send an RPC to push the flags and curtains on clients.
 
 ## What holds it
 
@@ -91,6 +91,7 @@ The Profiler shows the clients' simulation as *Physics: soft bodies*.
 ## Good to know
 
 - Soft bodies do not touch each other or themselves.
+- Belts and one-way surfaces (`PhysicsSurface`) do not move or let through soft bodies, and collision events do not report them. Zones do.
 - Only their points collide, not the squares between them: something thin can pass through a coarse cloth. More `Columns` and `Rows` or a larger `Thickness` help.
 - A cloth lies at its place at rest when it appears and falls into its folds in the first second.
 - Hair: a mesh or cards with bones, held at the roots and free at the tips, works like a cape.

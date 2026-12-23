@@ -20,6 +20,16 @@ struct PhysicsSettings {
     uint32_t maxBodies = 65536;            // server limit (clients use a quarter)
     float characterPushStrength = 200.0f;  // N: how hard characters push dynamic bodies
 
+    uint32_t maxBodyPairs = 0;             // pairs of bodies near each other at once, server; 0 = as many as maxBodies
+    uint32_t maxContacts = 0;              // pairs of bodies that touch at once, server; 0 = half of maxBodies
+    uint32_t solverIterations = 10;        // passes over the speeds of touching and joined bodies (RigidBody::iterations: of one)
+    uint32_t positionIterations = 2;       // passes that push apart bodies that sank into each other
+    float sleepTime = 0.5f;                // s without moving before a body falls asleep; 0 = bodies never sleep
+    float sleepSpeed = 0.03f;              // m/s: slower than this is not moving
+    float bounceSpeed = 1.0f;              // m/s: slower impacts do not bounce (things come to rest)
+    float defaultFriction = 0.2f;          // of colliders with neither a RigidBody nor a PhysicsSurface
+    float defaultRestitution = 0.0f;
+
     // Collision layers: names by number (empty = unused; layer 0 is "Default" unless renamed) and
     // which layers collide with which (row `a`, bit `b`; always symmetric). Everything collides
     // with everything by default. Saved as names: "layers" and the pairs that do NOT collide.

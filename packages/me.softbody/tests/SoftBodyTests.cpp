@@ -413,6 +413,20 @@ void testServer() {
     const Transform moved = *h.world.get<Transform>(jelly);
     std::printf("  pushed with 15 Ns: %.2f m\n", moved.position.x - t.position.x);
     CHECK(moved.position.x > t.position.x + 0.3f);
+    // the pushes and queries of any body work on it
+    const auto middleOf = [&] { const Bounds b = boundsOf(h.particles(jelly)); return (b.min + b.max) * 0.5f; };
+    EntityId found[4] = {};
+    CHECK(h.physics.overlapSphere(middleOf(), 1.0f, found, 4) >= 1 && std::find(found, found + 4, jelly) != found + 4);
+    h.run(1.0f);
+    float before = middleOf().z;
+    for (int i = 0; i < 20; ++i) h.physics.push(jelly, BodyPush::Force, {0, 0, 150}), h.tick();
+    CHECK(middleOf().z > before + 0.1f);
+    h.run(1.5f);
+    before = middleOf().y;
+    const Bounds lying = boundsOf(h.particles(jelly));
+    h.physics.explode({middleOf().x, lying.min.y - 0.2f, middleOf().z}, 3.0f, 30.0f);
+    h.run(0.2f);
+    CHECK(middleOf().y > before + 0.3f);
     // a zone notices it
     std::vector<EntityId> entered, exited;
     const EntityId zone = h.entity({-8, 3, 0});
