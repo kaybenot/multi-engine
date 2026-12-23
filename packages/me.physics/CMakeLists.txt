@@ -6,5 +6,5 @@ me_add_package(
     PRIVATE_LINK Jolt
     RUNTIME_FACTORY createPhysicsPackage
     EDITOR_TARGET me_physics_editor
-    EDITOR_SOURCES editor/PhysicsEditor.cpp
+    EDITOR_SOURCES editor/PhysicsEditor.cpp editor/ColliderEditor.cpp
     EDITOR_FACTORY createPhysicsEditor)

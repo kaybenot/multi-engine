@@ -25,7 +25,9 @@
 #include "me/core/Math.h"
 #include "me/navigation/NavMesh.h"
 #include "me/navigation/NavigationComponents.h"
+#include "me/physics/ColliderParts.h"
 #include "me/physics/CollisionMesh.h"
+#include "me/physics/ConvexHull.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -92,6 +94,38 @@ void appendCapsule(MeshSource& m, Vec3 center, float radius, float halfCylinder,
         addTriangle(m, a, b, c);
         addTriangle(m, a, c, d);
     }
+}
+
+// A cylinder with its own radius at each end (0: a cone).
+void appendCylinder(MeshSource& m, Vec3 center, float radius, float topRadius, float halfHeight, const Quat& rotation) {
+    m.solid = m.triangles.empty();  // one closed convex shape
+    const int segments = 16;
+    auto point = [&](int s, float r, float y) {
+        const float t = 6.2831853f * static_cast<float>(s % segments) / segments;
+        return center + rotate(rotation, Vec3{r * std::cos(t), y, r * std::sin(t)});
+    };
+    const Vec3 top = center + rotate(rotation, Vec3{0.0f, halfHeight, 0.0f}), bottom = center - rotate(rotation, Vec3{0.0f, halfHeight, 0.0f});
+    for (int s = 0; s < segments; ++s) {
+        const Vec3 a = point(s, radius, -halfHeight), b = point(s + 1, radius, -halfHeight);
+        addTriangle(m, bottom, a, b);
+        if (topRadius <= 0.0f) {
+            addTriangle(m, a, top, b);
+            continue;
+        }
+        const Vec3 c = point(s + 1, topRadius, halfHeight), d = point(s, topRadius, halfHeight);
+        addTriangle(m, top, c, d);
+        addTriangle(m, a, d, c);
+        addTriangle(m, a, c, b);
+    }
+}
+
+// The convex hull of points already in the world; false when they have none (flat).
+bool appendHull(MeshSource& m, const std::vector<Vec3>& points) {
+    const std::vector<uint32_t> hull = convexHull(points);
+    if (hull.empty()) return false;
+    m.solid = m.triangles.empty();
+    for (size_t i = 0; i + 2 < hull.size(); i += 3) addTriangle(m, points[hull[i]], points[hull[i + 1]], points[hull[i + 2]]);
+    return true;
 }
 
 // ---------------------------------------------------------------- reading the world
@@ -173,35 +207,54 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
     if (colliderId != kInvalidComponent) {
         std::vector<EntityId> entities(world.entitiesWith(colliderId).begin(), world.entitiesWith(colliderId).end());
         std::sort(entities.begin(), entities.end());  // the same order every time (hashes, notes)
+        const ColliderComponents parts(reg);
+        const auto has = [&](ComponentId id, EntityId e) { return id != kInvalidComponent && world.has(id, e); };
+        std::unordered_map<EntityId, uint32_t> firstPartLayer;  // of a body without a collider of its own, as in physics
         for (EntityId e : entities) {
             const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
-            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-            if (!c || !t || c->trigger) continue;
-            if (characterId != kInvalidComponent && world.has(characterId, e)) continue;
-            if (obstacleId != kInvalidComponent && world.has(obstacleId, e)) continue;  // dynamic obstacles are not baked
-            if (const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world.get(bodyId, e)) : nullptr;
+            // a shape of another entity's body (Collider.body) is part of the level when that body is
+            const EntityId body = colliderBody(world, parts, e);
+            if (body == kInvalidEntity || !world.alive(body)) continue;
+            const auto* own = static_cast<const Collider*>(world.get(colliderId, body));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, body));
+            if (!t || c->trigger || (own && own->trigger)) continue;
+            if (has(characterId, e) || has(characterId, body)) continue;
+            if (has(obstacleId, e) || has(obstacleId, body)) continue;  // dynamic obstacles are not baked
+            if (const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world.get(bodyId, body)) : nullptr;
                 rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static))
                 continue;
-            if (c->layer < 32 && !(settings.bake.physicsLayers >> c->layer & 1u)) continue;
-            if (staticId != kInvalidComponent && !world.has(staticId, e)) {
+            const uint32_t layer = own ? own->layer : firstPartLayer.try_emplace(body, c->layer).first->second;
+            if (layer < 32 && !(settings.bake.physicsLayers >> layer & 1u)) continue;
+            if (staticId != kInvalidComponent && !world.has(staticId, body)) {
                 ++in.skippedNotStatic;
                 continue;
             }
-            const Quat rot = normalize(t->rotation);
-            const Vec3 s = t->scale;
+            const ColliderPlace place = colliderPlace(world, parts, e);
+            const Quat bodyRotation = normalize(t->rotation), entityRotation = normalize(bodyRotation * place.rotation);
+            const Vec3 position = t->position + rotate(bodyRotation, place.position);
+            const auto* sized = static_cast<const Transform*>(world.get(transformId, e));
+            const Vec3 s = sized ? sized->scale : Vec3{1.0f, 1.0f, 1.0f};
+            const ColliderMeasures size = measureCollider(*c, s);
+            const Quat rot = normalize(entityRotation * size.rotation);
+            const Vec3 center = position + rotate(entityRotation, size.center);
             MeshSource m;
             switch (static_cast<ColliderShape>(c->shape)) {
+                case ColliderShape::ConvexHull:
                 case ColliderShape::Mesh: {
                     uint64_t asset = c->mesh;
                     if (!asset) asset = readField<uint64_t>(world.get(modelId, e), modelMesh, 0);
                     std::shared_ptr<CollisionMesh> mesh = asset ? files.get(asset, in.notes) : nullptr;
                     if (!mesh) {  // like physics: a 1 m box until the model has a collision file
-                        appendBox(m, t->position + rotate(rot, Vec3{0.0f, 0.5f * s.y, 0.0f}), Vec3{0.5f * std::abs(s.x), 0.5f * std::abs(s.y), 0.5f * std::abs(s.z)}, rot);
+                        appendBox(m, position + rotate(entityRotation, Vec3{0.0f, 0.5f * s.y, 0.0f}), Vec3{0.5f * std::abs(s.x), 0.5f * std::abs(s.y), 0.5f * std::abs(s.z)},
+                                  entityRotation);
                         break;
                     }
-                    m.vertices.reserve(mesh->vertices.size() * 3);
-                    for (const Vec3& v : mesh->vertices) {
-                        const Vec3 w = t->position + rotate(rot, Vec3{v.x * s.x, v.y * s.y, v.z * s.z});
+                    std::vector<Vec3> points;
+                    points.reserve(mesh->vertices.size());
+                    for (const Vec3& v : mesh->vertices) points.push_back(position + rotate(entityRotation, Vec3{v.x * s.x, v.y * s.y, v.z * s.z}));
+                    if (static_cast<ColliderShape>(c->shape) == ColliderShape::ConvexHull && appendHull(m, points)) break;
+                    m.vertices.reserve(points.size() * 3);
+                    for (const Vec3& w : points) {
                         m.vertices.push_back(w.x);
                         m.vertices.push_back(w.y);
                         m.vertices.push_back(w.z);
@@ -210,23 +263,26 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
                     for (uint32_t i : mesh->indices) m.triangles.push_back(static_cast<int32_t>(i));
                     break;
                 }
-                case ColliderShape::Sphere: {
-                    const float r = std::max(0.01f, c->radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}));
-                    appendCapsule(m, t->position + rotate(rot, Vec3{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z}), r, 0.0f, rot);
+                case ColliderShape::Sphere: appendCapsule(m, center, size.radius, 0.0f, rot); break;
+                case ColliderShape::Capsule: appendCapsule(m, center, size.radius, 0.5f * size.height - size.radius, rot); break;
+                case ColliderShape::Cylinder: appendCylinder(m, center, size.radius, size.radius, 0.5f * size.height, rot); break;
+                case ColliderShape::TaperedCylinder: appendCylinder(m, center, size.radius, size.topRadius, 0.5f * size.height, rot); break;
+                case ColliderShape::TaperedCapsule: {  // the hull of its two ends
+                    MeshSource ends;
+                    appendCapsule(ends, center - rotate(rot, Vec3{0.0f, 0.5f * size.height - size.radius, 0.0f}), size.radius, 0.0f, rot);
+                    appendCapsule(ends, center + rotate(rot, Vec3{0.0f, 0.5f * size.height - size.topRadius, 0.0f}), size.topRadius, 0.0f, rot);
+                    std::vector<Vec3> points;
+                    for (size_t i = 0; i + 2 < ends.vertices.size(); i += 3) points.push_back({ends.vertices[i], ends.vertices[i + 1], ends.vertices[i + 2]});
+                    if (!appendHull(m, points)) m = std::move(ends);
                     break;
                 }
-                case ColliderShape::Capsule: {
-                    const float r = std::max(0.01f, c->radius * std::max(std::abs(s.x), std::abs(s.z)));
-                    const float h = std::max(2.0f * r, c->height * std::abs(s.y));
-                    appendCapsule(m, t->position + rotate(rot, Vec3{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z}), r, 0.5f * h - r, rot);
+                case ColliderShape::Plane: {
+                    const Vec3 x = rotate(rot, Vec3{size.half.x, 0.0f, 0.0f}), z = rotate(rot, Vec3{0.0f, 0.0f, size.half.z});
+                    addTriangle(m, center - x - z, center - x + z, center + x + z);
+                    addTriangle(m, center - x - z, center + x + z, center + x - z);
                     break;
                 }
-                default: {
-                    const Vec3 half{std::max(0.005f, 0.5f * std::abs(c->size.x * s.x)), std::max(0.005f, 0.5f * std::abs(c->size.y * s.y)),
-                                    std::max(0.005f, 0.5f * std::abs(c->size.z * s.z))};
-                    appendBox(m, t->position + rotate(rot, Vec3{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z}), half, rot);
-                    break;
-                }
+                default: appendBox(m, center, size.half, rot); break;
             }
             if (m.triangles.empty()) continue;
             finishSource(m);
@@ -406,25 +462,41 @@ uint64_t bakeInputStamp(const World& world, const NavigationSettings& settings, 
     // colliders (gatherBakeInput decides from these which ones count and what their triangles are)
     if (colliderId != kInvalidComponent) {
         uint64_t sum = 0;
+        const ColliderComponents parts(reg);
         for (EntityId e : world.entitiesWith(colliderId)) {
             const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
             const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-            if (!c || !t) continue;
+            if (!c || (!t && (c->body == kInvalidEntity || c->body == e))) continue;
             uint64_t h = hashValue(e, 0x11ull);
-            h = hashValue(*t, h);
+            h = hashValue(t ? *t : Transform{}, h);
             h = hashValue(c->shape, h);
             h = hashValue(c->size, h);
             h = hashValue(c->radius, h);
+            h = hashValue(c->topRadius, h);
             h = hashValue(c->height, h);
             h = hashValue(c->center, h);
+            h = hashValue(c->rotation, h);
             h = hashValue(c->trigger, h);
             h = hashValue(c->layer, h);
-            const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world.get(bodyId, e)) : nullptr;
-            const uint32_t motion = rb ? rb->motion : 0xFFFFFFFFu;
-            h = hashValue(motion, h);
-            const uint32_t flags = (has(staticId, e) ? 1u : 0u) | (has(characterId, e) ? 2u : 0u) | (has(obstacleId, e) ? 4u : 0u);
-            h = hashValue(flags, h);
-            if (static_cast<ColliderShape>(c->shape) == ColliderShape::Mesh) {
+            const auto add = [&](EntityId of) {
+                const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world.get(bodyId, of)) : nullptr;
+                const uint32_t motion = rb ? rb->motion : 0xFFFFFFFFu;
+                h = hashValue(motion, h);
+                const uint32_t flags = (has(staticId, of) ? 1u : 0u) | (has(characterId, of) ? 2u : 0u) | (has(obstacleId, of) ? 4u : 0u);
+                h = hashValue(flags, h);
+            };
+            add(e);
+            if (c->body != kInvalidEntity && c->body != e) {  // a shape of another entity's body
+                const EntityId body = colliderBody(world, parts, e);
+                h = hashValue(body, h);
+                if (body == kInvalidEntity || !world.alive(body)) continue;  // not baked
+                if (const Transform* at = world.get(parts.transform, body)) h = hashValue(*at, h);
+                const ColliderPlace place = colliderPlace(world, parts, e);
+                h = hashValue(place.position, h);
+                h = hashValue(place.rotation, h);
+                add(body);  // (its own collider is hashed as itself)
+            }
+            if (usesModel(*c)) {
                 uint64_t asset = c->mesh;
                 if (!asset && modelId != kInvalidComponent) asset = readField<uint64_t>(world.get(modelId, e), modelMesh, 0);
                 h = hashValue(asset, h);

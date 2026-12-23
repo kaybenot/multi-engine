@@ -84,9 +84,11 @@ inline constexpr float kMinColliderSize = 0.01f;
 struct ColliderMeasures {
     Vec3 center;     // scaled, in the entity's space
     Quat rotation;
-    Vec3 half;       // Box; Plane: x and z
+    Vec3 half;       // Box; Plane: x and z, a square
     float radius = 0.0f, topRadius = 0.0f;
     float height = 0.0f;
+    Vec3 stretch{1.0f, 1.0f, 1.0f};  // how much the scale stretches it along its own axes; `round`: its radii
+    float round = 1.0f;
 };
 inline ColliderMeasures measureCollider(const Collider& c, Vec3 scale) {
     ColliderMeasures m;
@@ -101,7 +103,9 @@ inline ColliderMeasures measureCollider(const Collider& c, Vec3 scale) {
     const auto atLeast = [](float v) { return std::fmax(kMinColliderSize, std::fabs(v)); };  // (NaN: the minimum)
     m.half = {atLeast(0.5f * c.size.x * s.x), atLeast(0.5f * c.size.y * s.y), atLeast(0.5f * c.size.z * s.z)};
     const auto shape = static_cast<ColliderShape>(c.shape);
-    const float round = shape == ColliderShape::Sphere ? std::fmax(s.x, std::fmax(s.y, s.z)) : std::fmax(s.x, s.z);
+    if (shape == ColliderShape::Plane) m.half.x = m.half.z = std::fmax(m.half.x, m.half.z);  // (as Jolt's: as far both ways)
+    m.stretch = s;
+    const float round = m.round = shape == ColliderShape::Sphere ? std::fmax(s.x, std::fmax(s.y, s.z)) : std::fmax(s.x, s.z);
     m.radius = atLeast(c.radius * round);
     m.topRadius = std::fmax(0.0f, std::fabs(c.topRadius * round));
     m.height = atLeast(c.height * s.y);

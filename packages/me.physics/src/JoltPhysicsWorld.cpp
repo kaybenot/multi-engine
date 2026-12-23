@@ -259,7 +259,6 @@ bool nearlyEqual(Vec3 a, Vec3 b, float eps = 1e-5f) {
     return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
 }
 
-float maxAbs(float a, float b) { return std::max(std::abs(a), std::abs(b)); }
 
 // The components a physics world reads when it follows the game's world (me/world/ComponentRegistry.h:
 // resolved once per registry). Model and Terrain belong to packages physics does not link: by name.
