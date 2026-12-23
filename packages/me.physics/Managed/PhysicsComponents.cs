@@ -326,7 +326,7 @@ public partial struct CollisionStarted : IEvent
     public float Impulse;
 }
 
-/// <summary>Two bodies no longer touch (see <see cref="CollisionStarted"/>), or one of them was removed.</summary>
+/// <summary>Two bodies no longer touch (see <see cref="CollisionStarted"/>), or the other one was removed. A reporting body that is destroyed itself gets none.</summary>
 [Event("MultiEngine.CollisionEnded")]
 public partial struct CollisionEnded : IEvent
 {

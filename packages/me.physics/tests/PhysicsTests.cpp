@@ -498,11 +498,11 @@ void testOneWay() {
     CHECK_NEAR(s.position(crate).y, 3.45, 0.05);
     CHECK_NEAR(s.position(slow).y, 0.3, 0.05);
     // a heavy load presses it down, it still holds
-    const EntityId heavy = s.box({1.2f, 4.5f, 0}, {1, 1, 1});
+    const EntityId heavy = s.box({-1.2f, 4.5f, -0.9f}, {1, 1, 1});
     s.body(heavy, 500);
     s.run(4);
     CHECK_NEAR(s.position(crate).y, 3.45, 0.08);
-    CHECK(s.position(heavy).y > 3.9f);
+    CHECK_NEAR(s.position(heavy).y, 3.65, 0.05);
     // fast, from above: a step moves it far into the platform
     const EntityId fast = s.box({0, 30, 1.2f}, {0.6f, 0.6f, 0.6f});
     s.body(fast, 5).velocity = {0, -5, 0};

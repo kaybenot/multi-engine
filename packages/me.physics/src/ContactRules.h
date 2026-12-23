@@ -45,6 +45,7 @@ public:
     template <class Alive>
     void takeEvents(std::vector<CollisionStarted>& started, std::vector<CollisionEnded>& ended, Alive&& alive) {
         collect(started, ended);
+        std::erase_if(ended, [&](const CollisionEnded& e) { return !alive(e.entity); });  // nobody is left to tell
         for (CollisionEnded& e : ended) e.gone = !alive(e.other);
     }
 

@@ -25,7 +25,7 @@ going past it: a co-op game with cheap logic may want a hundred friends on one h
 | Rendezvous service | 256 relays, 16 per game, fixed rates | options of the program, 0 = no limit |
 | Rendering | render scale up to 1, fog slices up to 128, 64 fog volumes, 4096 skinned meshes, 65536 lights, 256 shadowed lights, 32 contact shadow steps | supersampling, slices up to 2048 (a 3D texture), the rest without a ceiling |
 | Effects | 16 systems per effect, 4096 particle lights, sorting up to 65536 particles, 64 trail points | any number of systems, Particle lights per quality level, 2 million, 4096 |
-| Physics | up to 1000 Hz, 4 million bodies | any rate, 8 million (Jolt's body ids) |
+| Physics | up to 1000 Hz, 4 million bodies, 64 steps a tick, 500 m/s and 47 rad/s, 10 solver iterations, a 16 MB step buffer | any rate, 8 million (Jolt's body ids), any number of steps, speed limits per body (0: none), iterations per project and per body (up to 255, Jolt's counter), the buffer grows |
 | Navigation | 16 agent types, 256 searches at once, agents up to 50 m, tiles up to 256 m | 32 (a bit mask), no ceiling, tiles of up to 8000 cells (Recast) |
 | Audio | 4096 voices, 1024 spatialized, nesting 8 deep | no ceiling; only an event that nests itself is refused |
 | Terrain | 4097 samples a side | 8193 |
