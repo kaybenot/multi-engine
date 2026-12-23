@@ -299,6 +299,8 @@ private:
         // A ragdoll's bodies as this client shows them, in the model's space: they place the bones instead of IK and
         // foot placement (gatherRagdoll() reads them on the main thread).
         std::vector<RagdollBonePose> ragdoll;
+        bool ragdollLimbs = false;  // only limbs of it: the rest is animated, with IK and feet on the ground
+        uint32_t ragdollBones = 0;  // which bones, as a sum: changes are blended
         float ragdollFade = 0.3f;  // back to the animation once it is gone
         // Pose update LOD: frames until the next pose, and the time step piled up since the last one.
         uint32_t lodWait = 0;
@@ -363,6 +365,7 @@ private:
     AnimationSettings settings_;
     struct ShownPart {
         uint32_t bone = 0, axis = 0;
+        bool limb = false;
         Transform at;
     };
     std::unordered_map<EntityId, std::vector<ShownPart>> ragdolls_;  // this frame's

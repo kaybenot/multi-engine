@@ -33,6 +33,7 @@
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/PulleyConstraint.h>
+#include <Jolt/Physics/Constraints/RackAndPinionConstraint.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
@@ -130,12 +131,31 @@ private:
     uint32_t mask_;
 };
 
-// Which entity an entity never collides with (Collider.ignore; only the ones that name one). Read by the
-// simulation's threads; changed only between steps.
-using IgnoredEntities = std::unordered_map<EntityId, EntityId>;
-bool ignoresEntity(const IgnoredEntities& ignored, EntityId e, EntityId other) {
+// Which entity an entity never collides with (Collider.ignore; only the ones that name one), and whether it is there only
+// for the others that name the same one (Collider.internal). Read by the simulation's threads; changed only between steps.
+struct Ignored {
+    EntityId entity = kInvalidEntity;
+    bool internal = false;
+};
+using IgnoredEntities = std::unordered_map<EntityId, Ignored>;
+const Ignored* ignoredBy(const IgnoredEntities& ignored, EntityId e) {
     const auto it = ignored.find(e);
-    return it != ignored.end() && it->second == other;
+    return it != ignored.end() ? &it->second : nullptr;
+}
+bool ignoresEntity(const IgnoredEntities& ignored, EntityId e, EntityId other) {
+    const Ignored* i = ignoredBy(ignored, e);
+    return i && i->entity == other;
+}
+bool isInternal(const IgnoredEntities& ignored, EntityId e) {
+    const Ignored* i = ignoredBy(ignored, e);
+    return i && i->internal;
+}
+// Colliders that pass through each other: one ignores the other, or one is internal to something the other is no part of.
+bool passThrough(const IgnoredEntities& ignored, EntityId a, EntityId b) {
+    const Ignored* ia = ignoredBy(ignored, a);
+    const Ignored* ib = ignoredBy(ignored, b);
+    if ((ia && ia->entity == b) || (ib && ib->entity == a)) return true;
+    return ((ia && ia->internal) || (ib && ib->internal)) && !(ia && ib && ia->entity == ib->entity);
 }
 
 // Ignores bodies that belong to one entity, and those of entities that ignore it (raycast "ignore", a character
@@ -147,7 +167,8 @@ public:
     bool ShouldCollideLocked(const JPH::Body& body) const override {
         const auto other = static_cast<EntityId>(body.GetUserData());
         if (other == entity_) return false;
-        return ignored_.empty() || (!ignoresEntity(ignored_, other, entity_) && !(both_ && ignoresEntity(ignored_, entity_, other)));
+        if (ignored_.empty()) return true;
+        return !isInternal(ignored_, other) && !ignoresEntity(ignored_, other, entity_) && !(both_ && ignoresEntity(ignored_, entity_, other));
     }
 
 private:
@@ -187,7 +208,7 @@ public:
         if (!pairs.empty() && pairs.count(key(a.GetID(), b.GetID()))) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
         if (!ignored.empty()) {
             const auto ea = static_cast<EntityId>(a.GetUserData()), eb = static_cast<EntityId>(b.GetUserData());
-            if (ignoresEntity(ignored, ea, eb) || ignoresEntity(ignored, eb, ea)) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+            if (passThrough(ignored, ea, eb)) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
         }
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
     }
@@ -544,7 +565,10 @@ struct JoltPhysicsWorld::Impl {
         Vec3 pointB, axisB, normalB;  // in the connected entity's space (world space for the world)
         float length = 0.0f;          // Distance, Pulley: when first joined
         JointKind type = JointKind::Hinge;
-        JPH::Ref<JPH::TwoBodyConstraint> gear1, gear2;  // Gear: the hinges of the connected body and of its own
+        // Gear: the hinges of the connected body and of its own; RackAndPinion: the pinion's hinge and the rack's slider
+        JPH::Ref<JPH::TwoBodyConstraint> gear1, gear2;
+        bool ownRack = false;   // RackAndPinion: its own body is the rack (else the pinion)
+        float gearSign = 1.0f;  // Gear: -1 when one of its axes was turned around (jointAxisIn), so that the ratio means the same
         bool collide = false;
         bool seen = false;
     };
@@ -640,7 +664,7 @@ struct JoltPhysicsWorld::Impl {
                     s.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
                     s.mMassPropertiesOverride.mMass = rb->mass;
                 }
-                s.mLinearVelocity = toJ(rb->velocity);
+                if (motion == JPH::EMotionType::Dynamic) s.mLinearVelocity = toJ(rb->velocity);  // (kinematic: moved by its Transform)
             }
             JPH::Body* body = bi().CreateBody(s);
             if (!body) {
@@ -679,6 +703,15 @@ struct JoltPhysicsWorld::Impl {
             }
             rec.position = t.position;
             rec.rotation = t.rotation;
+        } else if (motion == JPH::EMotionType::Kinematic && role == Role::Server) {
+            // moved in the last tick and not in this one: without this it would drift on with the speed that took it there,
+            // away from its Transform
+            JPH::Vec3 linear, angular;
+            bi().GetLinearAndAngularVelocity(rec.id, linear, angular);
+            if (linear != JPH::Vec3::sZero() || angular != JPH::Vec3::sZero()) {
+                bi().SetLinearAndAngularVelocity(rec.id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+                bi().SetPositionAndRotation(rec.id, toJR(t.position), rotation, JPH::EActivation::DontActivate);
+            }
         }
         if (rb && motion == JPH::EMotionType::Dynamic && !nearlyEqual(rb->velocity, rec.velocity)) {
             bi().SetLinearVelocity(rec.id, toJ(rb->velocity));  // game code pushed it
@@ -787,23 +820,31 @@ struct JoltPhysicsWorld::Impl {
     void dropConstraint(JointRec& j) {
         if (!j.constraint) return;
         system.RemoveConstraint(j.constraint);
-        if (j.type == JointKind::Hinge)  // gears turning with this hinge go with it (they read it every step)
+        if (j.type == JointKind::Hinge || j.type == JointKind::Slider)  // gears and racks moving with this joint go with it (they read it every step)
             for (auto& [e, gear] : joints)
                 if (gear.constraint && (gear.gear1 == j.constraint || gear.gear2 == j.constraint)) dropConstraint(gear);
         j.constraint = nullptr;
         j.gear1 = j.gear2 = nullptr;
         jointPairsDirty = true;
     }
-    static JointKind kindOf(uint32_t type) { return static_cast<JointKind>(std::min<uint32_t>(type, static_cast<uint32_t>(JointKind::Pulley))); }
+    static JointKind kindOf(uint32_t type) { return static_cast<JointKind>(std::min<uint32_t>(type, static_cast<uint32_t>(JointKind::RackAndPinion))); }
+    // Joints that couple two other joints: made after them, and gone with them.
+    static bool couples(JointKind kind) { return kind == JointKind::Gear || kind == JointKind::RackAndPinion; }
 
-    // A Gear's hinge on a body: the first Hinge joint that moves it or holds it (`except`: one taken already).
-    const JointRec* hingeOf(JPH::BodyID id, const JointRec* except) const {
-        for (const auto& [e, h] : joints)
-            if (&h != except && h.type == JointKind::Hinge && h.constraint && (h.a == id || h.b == id)) return &h;
-        return nullptr;
+    // What a Gear or a RackAndPinion turns or slides with: the first joint of a kind that moves a body, else the first that
+    // holds it (`except`: one taken already).
+    const JointRec* jointOf(JointKind kind, JPH::BodyID id, const JointRec* except = nullptr) const {
+        const JointRec* holds = nullptr;
+        for (const auto& [e, h] : joints) {
+            if (&h == except || h.type != kind || !h.constraint) continue;
+            if (h.a == id) return &h;
+            if (h.b == id && !holds) holds = &h;
+        }
+        return holds;
     }
-    // That hinge's axis in the body's own space.
-    static Vec3 hingeAxisIn(const JointRec& h, JPH::BodyID id) { return h.a == id ? h.axisA : h.axisB; }
+    // That joint's axis in the body's own space, pointing so that the body turns or slides along it as Joint.position
+    // grows: a joint measures its own body, so the one that it holds goes the other way.
+    static Vec3 jointAxisIn(const JointRec& h, JPH::BodyID id) { return h.a == id ? h.axisA : h.axisB * -1.0f; }
     void dropJointsOf(JPH::BodyID id) {
         for (auto& [e, j] : joints)
             if (j.constraint && (j.a == id || j.b == id)) dropConstraint(j);
@@ -866,6 +907,11 @@ struct JoltPhysicsWorld::Impl {
         if (j.type == JointKind::Pulley)
             j.length = std::sqrt(distanceSq(point, joint.pulleyPoint)) + pulleyRatio(joint) * std::sqrt(distanceSq(pointB, joint.connectedPulleyPoint));
         j.framed = true;
+    }
+    // Meters the rack moves per radian of the pinion (never 0: the pinion could not turn).
+    static float rackRadius(const Joint& joint) {
+        const float r = std::isfinite(joint.ratio) ? joint.ratio : 1.0f;
+        return std::abs(r) < 1.0e-4f ? std::copysign(1.0e-4f, r) : r;
     }
     static float pulleyRatio(const Joint& joint) { return std::isfinite(joint.ratio) ? std::clamp(joint.ratio, 0.01f, 100.0f) : 1.0f; }
 
@@ -946,8 +992,15 @@ struct JoltPhysicsWorld::Impl {
                 JPH::GearConstraintSettings s;  // the axes are the two hinges' (see syncJoint)
                 s.mHingeAxis1 = f1.axis;
                 s.mHingeAxis2 = f2.axis;
-                s.mRatio = std::isfinite(joint.ratio) ? joint.ratio : 1.0f;
+                s.mRatio = j.gearSign * (std::isfinite(joint.ratio) ? joint.ratio : 1.0f);
                 return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::RackAndPinion: {
+                JPH::RackAndPinionConstraintSettings s;  // Jolt's body 1 is the pinion; the axes are the two joints' (see syncJoint)
+                s.mHingeAxis = j.ownRack ? f1.axis : f2.axis;
+                s.mSliderAxis = j.ownRack ? f2.axis : f1.axis;
+                s.mRatio = 1.0f / rackRadius(joint);  // (radians per meter)
+                return static_cast<JPH::TwoBodyConstraint*>(j.ownRack ? s.Create(b, a) : s.Create(a, b));
             }
             case JointKind::Pulley: {
                 // body 1 is this one here: the length is |anchor - pulleyPoint| + ratio * |connectedAnchor - connectedPulleyPoint|
@@ -1117,7 +1170,7 @@ struct JoltPhysicsWorld::Impl {
         const auto* ta = static_cast<const Transform*>(world.get(transformId, own));
         const auto* tb = toWorld ? nullptr : static_cast<const Transform*>(world.get(transformId, joint.connected));
         if (joint.broken || ia == bodies.end() || !ta || joint.connected == own || (!toWorld && (ib == bodies.end() || !tb)) ||
-            (kind == JointKind::Gear && toWorld)) {
+            (couples(kind) && toWorld)) {
             dropConstraint(j);  // waits for both bodies (or for game code to join it again)
             if (joint.broken) j.framed = false;  // joined again: from where the bodies are then
             return;
@@ -1131,26 +1184,41 @@ struct JoltPhysicsWorld::Impl {
         const JPH::BodyID a = ia->second.id;
         const JPH::BodyID b = toWorld ? JPH::BodyID() : ib->second.id;
         if (j.constraint && (j.a != a || j.b != b)) dropConstraint(j);  // a body was made again
-        // a gear turns with a hinge on each body: it waits for both, and is made again with them
-        const JointRec* hingeA = nullptr;
-        const JointRec* hingeB = nullptr;
-        if (kind == JointKind::Gear) {
-            hingeA = hingeOf(a, nullptr);
-            hingeB = hingeA ? hingeOf(b, hingeA) : nullptr;
-            if (!hingeA || !hingeB) {
+        // a gear turns with a hinge on each body, a rack and pinion with a hinge on one and a slider on the other: it waits
+        // for both, and is made again with them
+        const JointRec* ownJoint = nullptr;
+        const JointRec* otherJoint = nullptr;
+        bool ownRack = false;
+        if (couples(kind)) {
+            ownJoint = jointOf(JointKind::Hinge, a);
+            if (kind == JointKind::Gear) {
+                otherJoint = ownJoint ? jointOf(JointKind::Hinge, b, ownJoint) : nullptr;
+            } else {
+                otherJoint = jointOf(JointKind::Slider, b);
+                if (!ownJoint || !otherJoint) {  // the other way round: this one is the rack
+                    ownRack = true;
+                    ownJoint = jointOf(JointKind::Slider, a);
+                    otherJoint = jointOf(JointKind::Hinge, b);
+                }
+            }
+            if (!ownJoint || !otherJoint) {
                 dropConstraint(j);
                 return;
             }
-            if (j.constraint && (j.gear1 != hingeB->constraint || j.gear2 != hingeA->constraint)) dropConstraint(j);
+            const bool firstOwn = kind == JointKind::RackAndPinion && !ownRack;
+            if (j.constraint && (j.gear1 != (firstOwn ? ownJoint : otherJoint)->constraint || j.gear2 != (firstOwn ? otherJoint : ownJoint)->constraint))
+                dropConstraint(j);
         }
         bool tune = j.tuning != tuningKey(joint);
         if (!j.constraint) {
             j.type = kind;
             j.collide = joint.collideConnected != 0;
-            if (kind == JointKind::Gear) {  // the frames are the hinges' axes, as they are now
+            if (couples(kind)) {  // the frames are the axes of the two joints, as they are now
                 j.pointA = j.pointB = {};
-                j.axisA = hingeAxisIn(*hingeA, a);
-                j.axisB = hingeAxisIn(*hingeB, b);
+                j.axisA = jointAxisIn(*ownJoint, a);
+                j.axisB = jointAxisIn(*otherJoint, b);
+                j.ownRack = ownRack;
+                j.gearSign = (ownJoint->a == a) == (otherJoint->a == b) ? 1.0f : -1.0f;
                 j.normalA = perpendicular(j.axisA);
                 j.normalB = perpendicular(j.axisB);
                 j.framed = false;
@@ -1170,9 +1238,13 @@ struct JoltPhysicsWorld::Impl {
             j.constraint = makeConstraint(j, joint, lockA.GetBody(), *bodyB, *ta, tb);
             if (!j.constraint) return;
             if (kind == JointKind::Gear) {  // gear 1 is the connected body's (Jolt's body 1), gear 2 this one's
-                static_cast<JPH::GearConstraint&>(*j.constraint).SetConstraints(hingeB->constraint, hingeA->constraint);
-                j.gear1 = hingeB->constraint;
-                j.gear2 = hingeA->constraint;
+                j.gear1 = otherJoint->constraint;
+                j.gear2 = ownJoint->constraint;
+                static_cast<JPH::GearConstraint&>(*j.constraint).SetConstraints(j.gear1, j.gear2);
+            } else if (kind == JointKind::RackAndPinion) {
+                j.gear1 = (ownRack ? otherJoint : ownJoint)->constraint;
+                j.gear2 = (ownRack ? ownJoint : otherJoint)->constraint;
+                static_cast<JPH::RackAndPinionConstraint&>(*j.constraint).SetConstraints(j.gear1, j.gear2);
             }
             j.a = a;
             j.b = b;
@@ -1201,10 +1273,10 @@ struct JoltPhysicsWorld::Impl {
     void syncJoints(World& world, ComponentId transformId, ComponentId jointId) {
         for (auto& [e, j] : joints) j.seen = false;
         if (jointId != kInvalidComponent && role == Role::Server)  // clients simulate nothing: no joints there
-            for (int pass = 0; pass < 2; ++pass)  // gears after the hinges they turn with
+            for (int pass = 0; pass < 2; ++pass)  // gears and racks after the joints they move with
                 for (EntityId e : world.entitiesWith(jointId)) {
                     const auto* joint = static_cast<const Joint*>(world.get(jointId, e));
-                    if (!joint || (kindOf(joint->type) == JointKind::Gear) != (pass == 1)) continue;
+                    if (!joint || couples(kindOf(joint->type)) != (pass == 1)) continue;
                     JointRec& j = joints[e];
                     j.seen = true;
                     syncJoint(world, transformId, e, *joint, j);
@@ -1271,6 +1343,11 @@ struct JoltPhysicsWorld::Impl {
                 }
                 case JointKind::Gear: {
                     torque = std::abs(static_cast<const JPH::GearConstraint&>(*j.constraint).GetTotalLambda());
+                    break;
+                }
+                case JointKind::RackAndPinion: {  // the same tooth force on both, at the pinion's radius
+                    torque = std::abs(static_cast<const JPH::RackAndPinionConstraint&>(*j.constraint).GetTotalLambda());
+                    force = torque / std::abs(rackRadius(*joint));
                     break;
                 }
                 case JointKind::Pulley: {
@@ -1375,7 +1452,7 @@ struct JoltPhysicsWorld::Impl {
                 JPH::BodyLockRead lock(locks, id);
                 if (!lock.Succeeded()) continue;
                 const auto entity = static_cast<EntityId>(lock.GetBody().GetUserData());
-                if (entity != trigger && entity != kInvalidEntity) now.push_back(entity);
+                if (entity != trigger && entity != kInvalidEntity && !isInternal(jointContacts.ignored, entity)) now.push_back(entity);
             }
             if (own && pairs.collides(rec.layer, ownLayer)) {  // not a body on clients: shape against shape
                 JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
@@ -1454,7 +1531,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
 
     im.jointContacts.ignored.clear();
     for (EntityId e : world.entitiesWith(colliderId)) {
-        if (const EntityId ignore = static_cast<const Collider*>(world.get(colliderId, e))->ignore; ignore != kInvalidEntity) im.jointContacts.ignored[e] = ignore;
+        if (const auto* c = static_cast<const Collider*>(world.get(colliderId, e)); c->ignore != kInvalidEntity) im.jointContacts.ignored[e] = {c->ignore, c->internal != 0};
         if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
         if (!t) continue;
@@ -1701,9 +1778,8 @@ bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, R
     JPH::RRayCast ray{toJR(origin), dir * maxDistance};
     JPH::RayCastResult result;
     const IgnoreEntityFilter filter(ignore, impl_->jointContacts.ignored);
-    const JPH::BodyFilter defaultFilter;
     const LayerMaskFilter layers(layerMask);
-    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, layers, ignore != kInvalidEntity ? filter : defaultFilter)) return false;
+    if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, layers, filter)) return false;
     JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), result.mBodyID);
     if (!lock.Succeeded()) return false;
@@ -1730,9 +1806,7 @@ size_t overlapShape(const JPH::PhysicsSystem& system, const IgnoredEntities& ign
     settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
     const LayerMaskFilter layers(layerMask);
     const IgnoreEntityFilter filter(ignore, ignored);
-    const JPH::BodyFilter all;
-    system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), com, settings, JPH::RVec3::sZero(), hits, {}, layers,
-                                              ignore != kInvalidEntity ? static_cast<const JPH::BodyFilter&>(filter) : all);
+    system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), com, settings, JPH::RVec3::sZero(), hits, {}, layers, filter);
     for (const JPH::BodyID& id : hits.bodies) {
         JPH::BodyLockRead lock(system.GetBodyLockInterface(), id);
         if (lock.Succeeded()) found.push_back(static_cast<EntityId>(lock.GetBody().GetUserData()));
@@ -1775,9 +1849,8 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
     JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> closest;
     const LayerMaskFilter layers(layerMask);
     const IgnoreEntityFilter filter(ignore, impl_->jointContacts.ignored);
-    const JPH::BodyFilter all;
     impl_->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), closest, {}, layers,
-                                                  ignore != kInvalidEntity ? static_cast<const JPH::BodyFilter&>(filter) : all);
+                                                  filter);
     if (!closest.HadHit()) return false;
     const JPH::ShapeCastResult& r = closest.mHit;
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), r.mBodyID2);
