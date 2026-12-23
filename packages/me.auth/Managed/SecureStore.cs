@@ -17,7 +17,7 @@ namespace MultiEngine.Authentication;
 /// sharing the folder, other users of the machine), not against programs running as the same user;
 /// the system keyring (libsecret, Keychain) is the stronger option to add when needed.</para>
 /// <para><b>Where:</b> game builds: the user's folder of the game (<c>%APPDATA%\Company\Game\Auth</c>,
-/// <c>~/.config/Company/Game/Auth</c>; <c>--user-data</c> moves it); play mode: the project's
+/// <c>~/.config/Company/Game/Auth</c>; <c>--user-data</c> moves it; other players of the screen: <c>Player2</c>, ... in it); play mode: the project's
 /// <c>Saved/Auth/Client&lt;n&gt;</c>, one per test client.</para>
 /// </remarks>
 public sealed class SecureStore
@@ -104,6 +104,8 @@ public sealed class SecureStore
         string folder = EngineEnvironment.Role == EngineRole.Editor
             ? Path.Combine(EngineEnvironment.SavedDir, "Auth", $"Client{clientIndex}")
             : Path.Combine(userData ?? PrefsLocation.UserFolder(), "Auth");
+        // the others on a game client's screen (LocalPlayers) stay signed in as themselves
+        if (EngineEnvironment.Role != EngineRole.Editor && clientIndex > 0) folder = Path.Combine(folder, $"Player{clientIndex + 1}");
         return new SecureStore(folder);
     }
 

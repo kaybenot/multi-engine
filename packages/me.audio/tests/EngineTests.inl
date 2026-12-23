@@ -501,6 +501,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
 
 // The game does not call update() for half a second at a time: the loop keeps its rhythm, to the sample.
 void testTiming(AssetId toneId) {
+    if (!kThreads) return;  // the web build has no control thread
     AudioEngine& engine = AudioEngine::instance();
     StartOptions options;
     options.noDevice = true;

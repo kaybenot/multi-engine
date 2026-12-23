@@ -25,6 +25,9 @@
 // Threads: the engine's state is guarded by one recursive lock. The control thread ticks every kTick seconds
 // (it only tries the lock: a caller that holds it for long delays a tick, never blocks the thread); the audio
 // thread (miniaudio's device callback) never takes it. The engine's clock is the frames mixed so far.
+//
+// The web build has neither thread: feedWeb() ticks and mixes ahead for the page's output (WebOutput.h), from the
+// game's frames and from a timer between them.
 #include "me/assets/AssetManager.h"
 #include "me/audio/AudioEngine.h"
 
@@ -53,6 +56,9 @@
 #include "EventNode.h"
 #include "Stretch.h"
 #include "SoundCache.h"
+#ifdef __EMSCRIPTEN__
+#include "WebOutput.h"
+#endif
 #include "me/audio/Plugin.h"
 #include "me/audio/SoundBanks.h"
 #include "me/audio/Spatializer.h"
@@ -87,26 +93,33 @@ std::atomic<double> g_costsAsked{0.0};  // when costs() was last called (now())
 std::atomic<bool> g_deviceStopped{false};
 std::atomic<bool> g_expectStop{false};
 
-void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint32 frameCount) {
+// Mixes a block for the speakers and measures it.
+void mixBlock(ma_engine* engine, float* output, ma_uint32 frameCount, ma_uint32 sampleRate) {
     static float windowPeak = 0.0f;  // audio thread only
     static uint32_t windowFrames = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    readEngine(static_cast<ma_engine*>(device->pUserData), static_cast<float*>(output), frameCount, nullptr);
+    readEngine(engine, output, frameCount, nullptr);
     const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
     g_mixMs.store(ms, std::memory_order_relaxed);
-    if (ms * static_cast<float>(device->sampleRate) > 1000.0f * static_cast<float>(frameCount)) g_lateBlocks.fetch_add(1, std::memory_order_relaxed);
+    if (ms * static_cast<float>(sampleRate) > 1000.0f * static_cast<float>(frameCount)) g_lateBlocks.fetch_add(1, std::memory_order_relaxed);
     windowPeak = std::max(windowPeak, ms);
     windowFrames += frameCount;
-    if (windowFrames >= device->sampleRate) {  // the worst block of the last second
+    if (windowFrames >= sampleRate) {  // the worst block of the last second
         g_mixPeakMs.store(windowPeak, std::memory_order_relaxed);
         windowPeak = 0.0f;
         windowFrames = 0;
     }
 }
 
+#ifndef __EMSCRIPTEN__
+void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint32 frameCount) {
+    mixBlock(static_cast<ma_engine*>(device->pUserData), static_cast<float*>(output), frameCount, device->sampleRate);
+}
+
 void deviceNotification(const ma_device_notification* n) {
     if (n->type == ma_device_notification_type_stopped && !g_expectStop.load()) g_deviceStopped.store(true);
 }
+#endif
 
 // A miniaudio node around a BusStrip: input 0 is the bus, the others are its compressors' sidechains.
 struct StripNode {
@@ -256,7 +269,10 @@ struct Instance {
     double startedAt = 0.0;
     bool stopping = false;
     Frame stopAt = 0;    // the frame the fade-out ends
-    bool muted = false;  // not the focused owner
+    bool muted = false;  // not a focused owner
+    bool echo = false;   // the same sound is heard through another world of this screen
+    bool nested = false;  // a child of another instance: it follows that one
+    bool silent() const { return muted || echo; }
     bool pending = true;  // the timeline has more to start
     // pause
     bool userPaused = false;
@@ -425,7 +441,8 @@ struct AudioEngine::Impl {
     std::map<std::tuple<AssetId, Owner, int, int>, PlaylistState> playlists;
     std::map<std::pair<AssetId, Owner>, double> lastPlayed;
     std::unordered_map<Owner, Listener> listeners;
-    std::set<Owner> worlds;
+    std::vector<Owner> worlds;  // in the order they came
+    bool playsNested = false;   // the next play() is for a parent (startNested)
     std::set<Owner> pausedOwners;
     // acoustic geometry per world (AudioSystem), the spatializer gets the one of the world heard
     struct Geometry {
@@ -465,11 +482,15 @@ struct AudioEngine::Impl {
         }
         return *banks;
     }
-    Owner focus = nullptr;
+    std::vector<Owner> focus;  // empty: every world is heard
     Spatializer* startedSpatializer = nullptr;  // the one start() succeeded with
     std::mt19937 rng{std::random_device{}()};
     std::string device;
     SoundCache cache;
+    double lastDecode = 0.0;  // decodeSome()
+#ifdef __EMSCRIPTEN__
+    WebOutput web;
+#endif
     double lastTick = 0.0;
     double lastSpatial = -1.0;
     double pumpFrom = 0.0;      // silent: wall time the pumping started at
@@ -533,8 +554,10 @@ struct AudioEngine::Impl {
                     if (!found) logWarn("audio: no output device '{}': using the default one", deviceName);
                 }
             }
+#ifndef __EMSCRIPTEN__
             config.dataCallback = deviceData;
             config.notificationCallback = deviceNotification;
+#endif
         }
         g_expectStop.store(false);
         const ma_result r = ma_engine_init(&config, &engine);
@@ -555,6 +578,20 @@ struct AudioEngine::Impl {
     bool openOutput(std::string* error) {
         silent = false;
         if (noDevice) return initEngine(false, {}, error);
+#ifdef __EMSCRIPTEN__
+        const float maxAhead = 0.001f * static_cast<float>(settings.webMaxAheadMs);
+        const uint32_t webRate = web.open(settings.sampleRate, settings.frameSize, maxAhead, [](void* impl) { static_cast<Impl*>(impl)->webTimer(); }, this);
+        if (webRate) settings.sampleRate = webRate;
+        silent = !webRate;
+        pumpFrom = now();
+        pumped = 0;
+        if (!initEngine(false, {}, error)) {
+            web.close();
+            return false;
+        }
+        device = silent ? "-" : "Web Audio";
+        return true;
+#else
         const std::string name = !options.device.empty() ? options.device : settings.device;
         std::string why;
         if (initEngine(true, name, &why)) return true;
@@ -565,9 +602,13 @@ struct AudioEngine::Impl {
         pumped = 0;
         lastDeviceTry = pumpFrom;
         return true;
+#endif
     }
 
     void closeOutput() {
+#ifdef __EMSCRIPTEN__
+        web.close();
+#endif
         g_expectStop.store(true);
         ma_engine_uninit(&engine);
     }
@@ -1654,7 +1695,7 @@ struct AudioEngine::Impl {
 
     void applyInstance(Instance& inst) {
         if (!inst.node) return;
-        const float gain = inst.muted ? 0.0f : inst.baseGain * inst.userGain;
+        const float gain = inst.silent() ? 0.0f : inst.baseGain * inst.userGain;
         if (gain != inst.appliedGain) {
             inst.node->setGain(gain);
             inst.appliedGain = gain;
@@ -1668,8 +1709,15 @@ struct AudioEngine::Impl {
 
     // How loud an instance is heard (linear), and its rank against the others.
     void rate_(Instance& inst) {
+        inst.audibility = loudness(inst);
+        if (inst.silent()) inst.audibility = 0.0f;
+        inst.key = inst.audibility * std::pow(10.0f, static_cast<float>(inst.desc->priority - 50) / 25.0f);
+    }
+
+    // The same, whether it is silent or not.
+    float loudness(Instance& inst) const {
         const AudioEventDesc& d = *inst.desc;
-        float a = inst.muted ? 0.0f : inst.baseGain * inst.userGain;
+        float a = inst.baseGain * inst.userGain;
         inst.distance = 0.0f;
         if (inst.positioned) {
             const Listener l = listenerOf(inst.owner);
@@ -1677,8 +1725,61 @@ struct AudioEngine::Impl {
             // what is not spatialized of it (spatialBlend < 1) is heard at any distance
             a *= d.spatialBlend * d.gainAt(inst.distance) + (1.0f - d.spatialBlend);
         }
-        inst.audibility = a;
-        inst.key = a * std::pow(10.0f, static_cast<float>(d.priority - 50) / 25.0f);
+        return a;
+    }
+
+    // ---- several worlds heard at once: the people on one screen (AudioEngine::setFocus)
+    bool hears(Owner world) const { return focus.empty() || std::find(focus.begin(), focus.end(), world) != focus.end(); }
+    // Muted by the focus (only worlds are: previews are always heard).
+    bool outOfFocus(Owner owner) const { return !hears(owner) && isWorld(owner); }
+    bool isWorld(Owner owner) const { return std::find(worlds.begin(), worlds.end(), owner) != worlds.end(); }
+    // The world whose surroundings the spatializer simulates.
+    Owner leadWorld() const { return !focus.empty() ? focus.front() : worlds.empty() ? nullptr : worlds.front(); }
+    // A sound of another heard world: the spatializer has one listener, the lead's, so the panner places it.
+    bool forSpatializer(const Instance& inst) const { return inst.positioned && (inst.owner == leadWorld() || !isWorld(inst.owner)); }
+    bool sharesScreen() const { return worlds.size() > 1 && focus.size() != 1; }
+
+    // Two worlds' copies of one sound: clients of the same map instance each play what happens there.
+    bool sameSound(const Instance& a, const Instance& b) const {
+        constexpr float kPlace = 1.0f;     // m: clients interpolate at slightly different times
+        constexpr double kTogether = 0.25;  // s between the starts of a one-shot
+        if (a.event != b.event || a.owner == b.owner || a.positioned != b.positioned) return false;
+        if (a.positioned && distanceSq(a.position, b.position) > kPlace * kPlace) return false;
+        return a.desc->loops() || std::fabs(a.startedAt - b.startedAt) < kTogether;
+    }
+    bool mayEcho(const Instance& inst) const { return !inst.muted && !inst.nested && !inst.stopping && !inst.paused && isWorld(inst.owner); }
+
+    void setEcho(Instance& inst, bool echo) {
+        if (inst.echo == echo) return;
+        inst.echo = echo;
+        applyInstance(inst);
+    }
+
+    // Of every sound several heard worlds play, the copy heard best stays. The one heard now keeps its place unless
+    // another is clearly louder, so a sound halfway between two players does not jump from one to the other.
+    void findEchoes() {
+        if (!sharesScreen()) {
+            for (auto& [id, inst] : instances) setEcho(*inst, false);
+            return;
+        }
+        constexpr float kClearly = 1.25f;
+        std::unordered_map<AssetId, std::vector<Instance*>> byEvent;
+        for (auto& [id, inst] : instances) {
+            if (mayEcho(*inst)) byEvent[inst->event].push_back(inst.get());
+            else if (!inst->stopping) setEcho(*inst, false);  // (a sound that fades out stays as it is)
+        }
+        for (auto& [event, all] : byEvent) {
+            auto rank = [&](Instance* i) { return loudness(*i) * (i->echo ? 1.0f : kClearly); };
+            std::vector<std::pair<float, Instance*>> order;
+            for (Instance* i : all) order.emplace_back(rank(i), i);
+            std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second->id < b.second->id; });
+            std::vector<Instance*> heard;
+            for (auto& [r, i] : order) {
+                const bool echo = std::any_of(heard.begin(), heard.end(), [&](Instance* h) { return sameSound(*h, *i); });
+                if (!echo) heard.push_back(i);
+                setEcho(*i, echo);
+            }
+        }
     }
 
     float threshold() const { return dbToGain(settings.virtualBelowDb); }
@@ -2162,7 +2263,7 @@ struct AudioEngine::Impl {
             }
             for (auto& [name, p] : child.params)
                 if (auto it = inst.params.find(name); it != inst.params.end()) p.target = p.constrain(it->second.current);
-            child.userGain = (inst.muted ? 0.0f : inst.baseGain * inst.userGain) * trackGain(inst, c.track) * c.gain;
+            child.userGain = (inst.silent() ? 0.0f : inst.baseGain * inst.userGain) * trackGain(inst, c.track) * c.gain;
             child.userPitch = std::max(0.01f, inst.basePitch * inst.userPitch * c.pitch);
             if (inst.released && !child.released) self->release(c.id);
             if (inst.stopping && !inst.childrenStopped && !child.stopping && !child.stopFrame) {  // with its parent's fade
@@ -2221,13 +2322,15 @@ struct AudioEngine::Impl {
         p.positioned = parent.positioned;
         p.position = parent.position;
         p.forward = parent.forward;
-        p.volume = (parent.muted ? 0.0f : parent.baseGain * parent.userGain) * trackGain(parent, s.track) * child.gain;
+        p.volume = (parent.silent() ? 0.0f : parent.baseGain * parent.userGain) * trackGain(parent, s.track) * child.gain;
         p.pitch = parent.basePitch * parent.userPitch * child.pitch;
         p.startTime = clip.offset + static_cast<float>(std::max<Frame>(0, now - s.frame)) / static_cast<float>(rate);
         if (s.frame > now) p.atFrame = s.frame;
         if (clip.fadeIn > 0.0f) p.fadeIn = clip.fadeIn;
         for (const auto& [name, value] : parent.params) p.parameters.emplace_back(name, value.current);
+        playsNested = true;
         const InstanceId id = self->play(clip.event, std::move(desc), p);
+        playsNested = false;
         const auto cit = instances.find(id);
         if (!id || cit == instances.end()) return;
         Instance& c = *cit->second;
@@ -2290,7 +2393,7 @@ struct AudioEngine::Impl {
         int spatial = 0;
         for (size_t i = 0; i < firstOut; ++i) {
             Instance& inst = *ranks[i].inst;
-            const bool wants = startedSpatializer && inst.positioned && spatial < settings.maxSpatialVoices;
+            const bool wants = startedSpatializer && forSpatializer(inst) && spatial < settings.maxSpatialVoices;
             if (wants) ++spatial;
             if (inst.real && inst.positioned && inst.wantSpatial != wants && !inst.stopping) {
                 inst.wantSpatial = wants;
@@ -2302,18 +2405,61 @@ struct AudioEngine::Impl {
             if (!ranks[i].inst->real) realize(*ranks[i].inst, nowFrame);
     }
 
+    // Frames to mix into nothing now, so that the engine's time passes when nobody hears it.
+    uint64_t silentFramesDue(double t) {
+        const uint64_t due = static_cast<uint64_t>(std::max(0.0, t - pumpFrom) * rate);
+        const uint64_t todo = due > pumped ? due - pumped : 0;
+        if (todo <= rate) return todo;
+        pumpFrom = t;  // a long stall: do not mix a second at once
+        pumped = 0;
+        return settings.frameSize;
+    }
+
+    // Without threads sounds are decoded here, a few milliseconds at a time (however often a frame it is called).
+    void decodeSome() {
+        if (kThreads || now() - lastDecode < 0.002) return;
+        cache.work(0.004);
+        lastDecode = now();
+    }
+
+#ifdef __EMSCRIPTEN__
+    // Mixes what the page's output wants, in blocks with a tick before each (so timelines run as on the desktop, where
+    // the control thread ticks). `frame`: from the game's frame, which ticks even if there is nothing to mix.
+    void feedWeb(bool frame) {
+        if (!running) return;
+        decodeSome();
+        const double t = now();
+        uint64_t todo = 0;
+        const WebOutput::State state = enginePaused ? WebOutput::State::Stopped : web.state();
+        if (state == WebOutput::State::Playing) todo = web.wanted(t);
+        else if (state == WebOutput::State::Locked) todo = silentFramesDue(t);
+        if (state != WebOutput::State::Locked) {
+            pumpFrom = t;
+            pumped = 0;
+        }
+        const uint32_t block = settings.frameSize;
+        if (frame || todo >= block) tick();
+        scratch.resize(static_cast<size_t>(block) * 2);
+        for (bool first = true; todo >= block; todo -= block, first = false) {
+            if (!first) tick();
+            mixBlock(&engine, scratch.data(), block, rate);
+            if (state == WebOutput::State::Playing) web.write(scratch.data(), block);
+            else pumped += block;
+        }
+    }
+
+    void webTimer() {
+        std::lock_guard lock(mutex);
+        feedWeb(false);
+    }
+#endif
+
     void tick() {
         if (!running) return;
-        if (!noDevice && !enginePaused) {
+        if (threaded && !noDevice && !enginePaused) {
             if (silent) {  // no device: mix into nothing in real time, and look for a device now and then
                 const double t = now();
-                const uint64_t due = static_cast<uint64_t>(std::max(0.0, t - pumpFrom) * rate);
-                uint64_t todo = due > pumped ? due - pumped : 0;
-                if (todo > rate) {  // a long stall: do not mix a second at once
-                    pumpFrom = t;
-                    pumped = 0;
-                    todo = settings.frameSize;
-                }
+                uint64_t todo = silentFramesDue(t);
                 scratch.resize(static_cast<size_t>(settings.frameSize) * 2);
                 while (todo >= settings.frameSize) {
                     readEngine(&engine, scratch.data(), settings.frameSize, nullptr);
@@ -2340,6 +2486,7 @@ struct AudioEngine::Impl {
         const float dt = static_cast<float>(std::clamp(t - lastTick, 0.0, 0.25));
         lastTick = t;
         ++tickCount;
+        decodeSome();
         cache.ready();
         for (auto& [name, g] : globals) g.step(dt);
         // snapshots fade in / out
@@ -2379,6 +2526,7 @@ struct AudioEngine::Impl {
             instances.erase(it);
         }
         startNested();
+        findEchoes();
         selectVoices(nowFrame);
         for (auto& b : buses)
             if (b->strip)
@@ -2392,7 +2540,7 @@ struct AudioEngine::Impl {
         for (auto& [id, inst] : instances)
             if (inst->real && inst->positioned && !inst->stopping) pushParams(*inst, true);
         if (Spatializer* sp = startedSpatializer) {
-            const Owner heard = focus ? focus : (worlds.empty() ? nullptr : *worlds.begin());
+            const Owner heard = leadWorld();
             const auto g = geometry.find(heard);
             const uint64_t hash = g != geometry.end() ? g->second.hash : 0;
             if (heard != appliedGeometryOwner || hash != appliedGeometryHash) {
@@ -2534,7 +2682,7 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         else logWarn("audio: {}", readError);
     }
     m.noDevice = options.noDevice || m.offline;
-    // without threads (the web build) update() ticks once a frame, like a silent engine without the control thread
+    // without threads (the web build) feedWeb() ticks, or update() for an engine without a device
     m.threaded = kThreads && (!m.noDevice || options.controlThread);
     m.enginePaused = false;
     std::string why;
@@ -2627,6 +2775,7 @@ bool ensureRunning(AudioEngine& engine) {
 
 std::vector<std::string> AudioEngine::devices() const {
     std::vector<std::string> out;
+    if constexpr (!kThreads) return out;  // a page plays on the browser's default device
     ma_context context;
     if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return out;
     ma_device_info* infos = nullptr;
@@ -2642,7 +2791,7 @@ bool AudioEngine::setDevice(std::string_view name) {
     std::lock_guard lock(m.mutex);
     m.options.device = std::string(name);
     m.settings.device = std::string(name);
-    if (!m.running || m.noDevice) return m.running;
+    if (!m.running || m.noDevice || !kThreads) return m.running;  // (a page plays on the browser's default device)
     return m.reopenOutput() && !m.silent;
 }
 
@@ -2783,14 +2932,19 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     inst->baseGain = dbToGain(d.volumeDb - m.random01() * d.volumeRandomDb);
     inst->basePitch = semitonesToPitch(d.pitchSemitones + (m.random01() * 2.0f - 1.0f) * d.pitchRandomSemitones);
     inst->startedAt = t;
-    inst->muted = m.focus && params.owner != m.focus && m.worlds.count(params.owner);
+    inst->muted = m.outOfFocus(params.owner);
+    inst->nested = std::exchange(m.playsNested, false);
+    // on a screen several people share: the copy another world plays already is the one heard (the next tick compares them)
+    if (m.sharesScreen() && m.mayEcho(*inst))
+        inst->echo = std::any_of(m.instances.begin(), m.instances.end(),
+                                 [&](const auto& other) { return !other.second->echo && m.mayEcho(*other.second) && m.sameSound(*other.second, *inst); });
     inst->userPaused = params.paused;
     m.rate_(*inst);
     const bool wantPaused = inst->userPaused || m.pausedOwners.count(inst->owner) || m.busPaused(d.bus);
     const bool loops = d.loops();
     // a one-shot nobody would hear does not start: out of range, or less audible than everything that plays
     // when the voice budget is full
-    if (!loops && !wantPaused && !inst->muted) {
+    if (!loops && !wantPaused && !inst->silent()) {
         if (inst->audibility < m.threshold()) return 0;
         if (m.realVoices >= m.settings.maxVoices && !m.makeRoom(nullptr, inst->key)) return 0;
     }
@@ -2828,7 +2982,7 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
         inst->pausedAt = nowFrame;
     } else {
         // real at once when it is heard and there is room; else the next tick decides
-        inst->wantSpatial = m.startedSpatializer && inst->positioned;
+        inst->wantSpatial = m.startedSpatializer && m.forSpatializer(*inst);
         if (inst->wantSpatial) {
             int spatial = 0;
             for (auto& [id, other] : m.instances) spatial += other->real && other->spatialized ? 1 : 0;
@@ -3026,6 +3180,9 @@ void AudioEngine::setPaused(bool paused) {
     if (m.enginePaused == paused) return;
     m.enginePaused = paused;
     if (!m.running) return;
+#ifdef __EMSCRIPTEN__
+    m.web.pause(paused);
+#else
     if (!m.noDevice && !m.silent) {
         if (paused) {
             g_expectStop.store(true);
@@ -3035,7 +3192,10 @@ void AudioEngine::setPaused(bool paused) {
             g_expectStop.store(false);
             g_deviceStopped.store(false);
         }
-    } else if (!paused) {
+        return;
+    }
+#endif
+    if (!paused) {
         m.pumpFrom = now();
         m.pumped = 0;
     }
@@ -3233,6 +3393,9 @@ double AudioEngine::outputLatency() const {
     std::lock_guard lock(impl_->mutex);
     Impl& m = *impl_;
     if (!m.running) return 0.0;
+#ifdef __EMSCRIPTEN__
+    if (m.web.isOpen()) return m.web.latency();
+#endif
     if (ma_device* d = ma_engine_get_device(&m.engine))
         return static_cast<double>(d->playback.internalPeriodSizeInFrames) * std::max<ma_uint32>(1, d->playback.internalPeriods) / std::max<ma_uint32>(1, d->playback.internalSampleRate);
     return 0.0;
@@ -3407,20 +3570,29 @@ void AudioEngine::setListener(Owner owner, const Listener& listener) {
     impl_->listeners[owner] = listener;
 }
 
-void AudioEngine::setFocus(Owner owner) {
+void AudioEngine::setFocus(Owner owner) { setFocus(owner ? std::vector<Owner>{owner} : std::vector<Owner>()); }
+
+void AudioEngine::setFocus(std::vector<Owner> owners) {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
-    if (m.focus == owner) return;
-    m.focus = owner;
+    if (m.focus == owners) return;
+    m.focus = std::move(owners);
     for (auto& [id, inst] : m.instances) {
-        inst->muted = m.focus && inst->owner != m.focus && m.worlds.count(inst->owner);
+        inst->muted = m.outOfFocus(inst->owner);
         m.applyInstance(*inst);
     }
+    m.findEchoes();
+}
+
+bool AudioEngine::echo(InstanceId id) const {
+    std::lock_guard lock(impl_->mutex);
+    const auto it = impl_->instances.find(id);
+    return it != impl_->instances.end() && it->second->echo;
 }
 
 void AudioEngine::addWorld(Owner owner) {
     std::lock_guard lock(impl_->mutex);
-    impl_->worlds.insert(owner);
+    if (!impl_->isWorld(owner)) impl_->worlds.push_back(owner);
 }
 
 void AudioEngine::removeWorld(Owner owner) {
@@ -3428,7 +3600,7 @@ void AudioEngine::removeWorld(Owner owner) {
     std::lock_guard lock(m.mutex);
     // everything the world had: a new world at the same address starts clean
     stopOwner(owner, true);
-    m.worlds.erase(owner);
+    std::erase(m.worlds, owner);
     m.geometry.erase(owner);
     m.probes.erase(owner);
     m.listeners.erase(owner);
@@ -3440,7 +3612,7 @@ void AudioEngine::removeWorld(Owner owner) {
 
 Owner AudioEngine::focus() const {
     std::lock_guard lock(impl_->mutex);
-    return impl_->focus;
+    return impl_->focus.empty() ? nullptr : impl_->focus.front();
 }
 
 void AudioEngine::setBusVolume(std::string_view name, float volume) {
@@ -3530,7 +3702,12 @@ void AudioEngine::update() {
     std::lock_guard lock(m.mutex);
     if (!m.running) return;
     if (g_audioCosts.load(std::memory_order_relaxed) && now() - g_costsAsked.load(std::memory_order_relaxed) > 3.0) g_audioCosts.store(false, std::memory_order_relaxed);
+#ifdef __EMSCRIPTEN__
+    if (!m.noDevice) m.feedWeb(true);
+    else m.tick();
+#else
     if (!m.threaded) m.tick();
+#endif
     // several callers a frame (every client world, the editor): the acoustics run once
     const double t = now();
     if (m.threaded && t - m.lastSpatial < 0.002) return;
@@ -3687,6 +3864,9 @@ AudioStats AudioEngine::stats() const {
     if (m.running && !m.noDevice && !m.silent) {
         s.mixMs = g_mixMs.load(std::memory_order_relaxed);
         s.lateBlocks = g_lateBlocks.load(std::memory_order_relaxed);
+#ifdef __EMSCRIPTEN__
+        s.lateBlocks = m.web.missedBlocks();
+#endif
         s.mixPeakMs = g_mixPeakMs.load(std::memory_order_relaxed);
     }
     s.blockMs = m.rate ? 1000.0f * static_cast<float>(m.settings.frameSize) / static_cast<float>(m.rate) : 0.0f;

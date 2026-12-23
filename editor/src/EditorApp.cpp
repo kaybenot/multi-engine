@@ -1,6 +1,7 @@
 // EditorApp: project / scene / script / asset management, play mode, menus and dialogs.
 // Panels are in EditorPanels.cpp, EditorViewport.cpp and ContentBrowser.cpp.
 #include "EditorApp.h"
+#include "DotNetSdk.h"
 #include "EditorHelpers.h"
 #include "ProjectLayout.h"
 #include "me/editor/EditorUi.h"
@@ -557,7 +558,12 @@ void EditorApp::onScriptBuildFinished(bool ok) {
     } runWaiters{this, ok};
     build_.scripts.lastFailed = !ok;
     if (!ok) {
-        logError("{}", trf("Script build failed ({} errors). Double-click an error to open it.", build_.scripts.errors.load()));
+        if (!build_.scripts.sdkMissing) {
+            logError("{}", trf("Script build failed ({} errors). Double-click an error to open it.", build_.scripts.errors.load()));
+        } else if (!dotNetSdkShown_ && !background()) {
+            dotNetSdkShown_ = true;
+            openModal(Modal::DotNetSdk);
+        }
         build_.scripts.playAfter = false;
         if (build_.game.afterScripts) {
             logError("{}", tr("Game build cancelled: fix the script errors first."));
@@ -1458,8 +1464,8 @@ void EditorApp::drawUi() {
 void EditorApp::drawModals() {
     static const char* ids[] = {"",          "###mNewProject", "###mCreate",     "###mDelete", "###mSaveAs",
                                 "###mUnsaved", "###mClone",      "###mAddPackage", "###mAbout",  "###mRecovery",
-                                "###mBuildTools"};
-    if (requestedModal_ != Modal::None) {
+                                "###mBuildTools", "###mDotNetSdk"};
+    if (requestedModal_ != Modal::None && !loadTask_) {  // the loading screen would close it
         ImGui::OpenPopup(ids[static_cast<int>(requestedModal_)]);
         requestedModal_ = Modal::None;
     }
@@ -1741,6 +1747,17 @@ void EditorApp::drawModals() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("Build Tools")) + " " + ids[10]).c_str(), nullptr, flags)) {
         drawBuildTools();
+        if (ui::button(tr("Close"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    // ---- no .NET SDK for the scripts
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal((std::string(tr(".NET SDK needed")) + " " + ids[11]).c_str(), nullptr, flags)) {
+        for (const std::string& line : build_.scripts.messages()) ImGui::TextUnformatted(line.c_str());
+        ImGui::TextUnformatted(tr("Install the SDK (not only the runtime), then build the scripts again (Ctrl+R)."));
+        if (ui::button(tr("Download"), ui::Icon::None, nullptr, false, 160)) openUrl(dotNetSdkUrl());
+        ImGui::SameLine();
         if (ui::button(tr("Close"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }

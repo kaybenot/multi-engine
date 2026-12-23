@@ -435,6 +435,9 @@ struct AudioProjectSettings {
     float virtualBelowDb = -60.0f;  // a sound heard quieter than this is virtual
     int cacheMb = 256;  // memory for decoded sounds; the least recently played ones are dropped beyond it
     std::string device;  // the output device by name ("" = the system's default)
+    // Web builds: the most milliseconds of sound mixed ahead. The engine mixes on the page's thread, a little more than
+    // one frame of the game ahead; a frame longer than this breaks the sound off.
+    int webMaxAheadMs = 250;
     bool compressInBuilds = true;  // game builds write sounds as ADPCM at `sampleRate` (me/audio/SoundFile.h)
     // game builds bake the events that ask for it (AudioEventDesc::bake, me/audio/Bake.h) into Ogg Vorbis sounds of
     // this quality (-0.1 .. 1; 0.5 is about 160 kbit/s for stereo)

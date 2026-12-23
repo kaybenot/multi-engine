@@ -639,9 +639,9 @@ void EditorApp::registerProjectTools() {
                     return ToolResult::json({{"registry", registryLoadedFrom_}, {"engine", kEngineVersion}, {"packages", std::move(list)}});
                 };
                 if (registryState_ == 0 || (registryState_ == 2 && registryLoadedFrom_ != registryUrl())) fetchRegistry();
-                if (registryState_ != 1) return answer(args.string("search"));
+                if (registryState_ != 1) return answer(args.string("search", ""));
                 ToolReply reply = call.defer();  // answered on the main thread when the index is loaded (updateRegistryInstall)
-                registryWaiters_.push_back([reply, answer, search = args.string("search")] { reply.finish(answer(search)); });
+                registryWaiters_.push_back([reply, answer, search = args.string("search", "")] { reply.finish(answer(search)); });
                 return ToolResult{};
             },
     });
@@ -659,7 +659,7 @@ void EditorApp::registerProjectTools() {
             [this](const ToolArgs& args, ToolCall& call) {
                 requireProject();
                 std::string error;
-                if (!installFromRegistry(args.string("id"), args.string("version"), &error)) throw ToolError(error);
+                if (!installFromRegistry(args.string("id"), args.string("version", ""), &error)) throw ToolError(error);
                 if (registryInstall_.state == 0) return ToolResult::text("Installing " + args.string("id") + " from git (console_read shows how it went).");
                 ToolReply reply = call.defer();
                 registryInstall_.waiters.push_back([reply](bool ok, const std::string& status) {

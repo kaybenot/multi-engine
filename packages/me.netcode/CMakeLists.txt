@@ -19,6 +19,7 @@ me_add_package(
         src/ClientAutomation.cpp
         src/ClientPrediction.cpp
         src/LocalServer.cpp
+        src/LocalPlayers.cpp
         src/GameSession.cpp
         src/SaveGames.cpp
         src/PlaySession.cpp

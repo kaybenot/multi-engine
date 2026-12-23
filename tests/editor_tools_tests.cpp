@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "ComponentTree.h"
+#include "DotNetSdk.h"
 #include "EditScene.h"
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
@@ -1276,6 +1277,24 @@ static void testScenePalette() {
     CHECK(!palette.activate("bad.tool"));
 }
 
+// `dotnet --list-sdks`: the newest SDK decides, errors of dotnet are no SDK
+void testDotNetSdks() {
+    DotNetSdks none;
+    addSdkLine(none, "'dotnet' is not recognized as an internal or external command,");
+    addSdkLine(none, "");
+    addSdkLine(none, "42");
+    CHECK(none.newest.empty() && !none.enough());
+
+    DotNetSdks old;
+    for (const char* line : {"3.1.426 [C:\\Program Files\\dotnet\\sdk]", "7.0.120 [C:\\Program Files\\dotnet\\sdk]"}) addSdkLine(old, line);
+    CHECK(old.newest == "7.0.120" && old.newestMajor == 7 && !old.enough());
+    CHECK(dotNetSdkProblem(old).find("7.0.120") != std::string::npos);
+
+    DotNetSdks enough = old;
+    for (const char* line : {"9.0.100 [/usr/share/dotnet/sdk]", "9.0.321 [/usr/share/dotnet/sdk]", "10.0.100-rc.1 [/usr/share/dotnet/sdk]"}) addSdkLine(enough, line);
+    CHECK(enough.newest == "10.0.100-rc.1" && enough.enough());
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -1300,7 +1319,8 @@ int main() {
                           {"game build content packages", testGamePackaging},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
-                          {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout}};
+                          {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},
+                          {".NET SDKs on this computer", testDotNetSdks}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

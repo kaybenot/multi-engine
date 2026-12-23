@@ -1,0 +1,64 @@
+# Measurements: deferred rendering
+
+The deferred path ([deferred-rendering.md](deferred-rendering.md), package `me.render.deferred`) against clustered forward on a graphics card: the picture and the time.
+
+## Method
+
+- Hardware: NVIDIA GeForce RTX 3070, driver 616.92, Vulkan 1.3 (Full tier), Windows 11 Pro. The clocks are not locked and the desktop was in use, so the variants run alternately; the numbers of a scene repeat within a few percent, except `many`, whose runs spread by up to 15%.
+- Program: `render_bench` (Release, 1920×1080, 120 warm-up frames, then 300 measured). The value is the p10 of the frame's GPU time in milliseconds, the best of 2 runs (`many`: of 5).
+- Scenes as in [ssgi-benchmark.md](ssgi-benchmark.md), and `layers`: 24 full-screen walls drawn back to front under 256 point lights without a depth prepass, the most overdraw a frame can have. It is run by name only.
+
+```bat
+render_bench --scene all --frames 300 --warmup 120 --no-images [--render-path deferred] [--gpu-culling off] [--no-prepass]
+```
+
+## Picture
+
+`render_bench` images of both paths after 60 warm-up and 60 measured frames, per channel in 8-bit steps:
+
+| scene | mean difference | largest | pixels that differ by more than 4 |
+|---|---|---|---|
+| simple | 0.003 | 8 | 0.001% |
+| many | 0.128 | 21 | 0.009% |
+| outdoor | 0.008 | 7 | 0.001% |
+| interior | 0.085 | 30 | 0.046% |
+| forest | 0.097 | 18 | 0.004% |
+| crowd | 0.103 | 15 | 0.025% |
+
+Two forward runs of `interior` differ in more pixels (0.10%) than forward and deferred do. `render_tests --gpu` (`deferred_test.inl`) keeps this as a test: seven setups (plain, screen-space effects, SSGI, TAA with fog, GPU culling, orthographic, MSAA) with both paths, on the Full tier, the Compat tier and WebGPU (D3D12).
+
+## Time
+
+| scene | forward | deferred | difference |
+|---|---|---|---|
+| simple | 0.741 | 0.862 | +16% |
+| many | 4.888 | 4.690 | −4% (within the noise) |
+| outdoor | 3.019 | 3.083 | +2% |
+| interior | 1.238 | 1.412 | +14% |
+| forest | 1.498 | 1.674 | +12% |
+| crowd | 2.291 | 2.353 | +3% |
+| **layers** | 10.226 | 2.511 | **−75%** |
+
+The CPU time of recording the frame shows no consistent difference between the paths.
+
+Without the depth prepass (`--no-prepass`: the features that need it, such as SSAO, are off too):
+
+| scene | forward | deferred | difference |
+|---|---|---|---|
+| many | 4.312 | 3.628 | −16% |
+| forest | 1.186 | 1.280 | +8% |
+
+What this says:
+
+- With a depth prepass forward already lights each pixel about once, so deferred only adds work. G-Buffer and Deferred Lighting together against forward's Opaque pass: `simple` 0.29 and 0.17 ms, `interior` 0.45 and 0.31 ms, `forest` 0.44 and 0.28 ms.
+- Deferred wins when many surfaces are lit on top of each other and there is no prepass. Clustered forward stays the default.
+
+## GPU culling
+
+| scene | forward, CPU | forward, GPU | deferred, CPU | deferred, GPU |
+|---|---|---|---|---|
+| forest | 2.205 | 1.498 | 2.383 | 1.674 |
+
+(CPU: `--gpu-culling off`. GPU: Auto, on from 256 objects.) The picture is the same to the byte with both.
+
+The first measurements found that the G-buffer pass did not use the GPU's culling: it drew the whole CPU list. In `forest` the pass took 0.551 ms; drawn from the culled list it takes 0.195 ms.

@@ -204,6 +204,49 @@ struct FootPlacement {
 };
 static_assert(sizeof(FootPlacement) == 36, "C# MultiEngine.FootPlacement has this layout");
 
+// A ragdoll of the entity's skinned Model (me/animation/Ragdoll.h, docs/design/ragdolls.md). Switched on, the server makes
+// a body per bone that matters from the skeleton, joined with the limits of the model's rig, in the pose the entity has
+// at that moment and moving as it moved; every client puts the model's bones where the bodies are. `strength` > 0: motors
+// in the joints hold the pose the animation goes on playing (a hit character that staggers and stands), `balance` > 0: so
+// does the root body, which then does not fall. Both may change at any time. Switched off, the bodies go and the model
+// blends back to its animation over `fade`. Every value is a default to change; the bodies are ordinary entities
+// (RagdollPart), so their Collider, RigidBody and Joint can be changed too. Needs package me.physics.
+// C#: MultiEngine.Ragdoll.
+enum RagdollFlags : uint32_t {
+    kRagdollFollow = 1u << 0,    // the entity's position follows its fallen body (only while balance is 0)
+    kRagdollAllBones = 1u << 1,  // a humanoid too: a body for every bone that is large enough, not only for the named ones
+};
+struct Ragdoll {
+    uint32_t active = 0;       // 1: a ragdoll now
+    float strength = 0.0f;     // of the joints' motors: 0 limp, 1 a person's strength; more is stiffer
+    float balance = 0.0f;      // of what holds the root body where the animation has it: 0 nothing; below about 0.3 it sinks
+    float mass = 75.0f;        // kg, all bodies together (shared out by their volume)
+    float torque = 0.0f;       // N·m of a joint's motor at strength 1; 0: from the mass and the model's size
+    float force = 0.0f;        // N that hold the root body at balance 1; 0: four times the weight
+    float frequency = 8.0f;    // Hz: how stiffly motors go to the pose
+    float damping = 1.0f;      // of that: 1 no overshoot, less keeps swinging
+    float friction = 1.0f;     // N·m that resist a limp joint's turning
+    float swing = 0.7853982f;  // joints of bones without a limit in the rig: how far they swing (rad)
+    float twist = 0.5235988f;  // ... and twist, each way (rad)
+    float minSize = 0.05f;     // bones smaller than this part of the model get no body (humanoids: with kRagdollAllBones)
+    float fade = 0.3f;         // s back to the animation when switched off
+    uint32_t layer = 0;        // collision layer of the bodies
+    uint32_t flags = kRagdollFollow;
+    // What keeps strong motors from shaking: the bodies are at least this many times as hard to turn as across their
+    // length (a thin limb spins about its own line with almost no resistance), and the physics solver works on the joints
+    // this many times per step (0: as on others).
+    float inertia = 2.0f;
+    uint32_t iterations = 20;
+};
+static_assert(sizeof(Ragdoll) == 68, "C# MultiEngine.Ragdoll has this layout");
+
+// A body of an entity's ragdoll, made and removed by the server with it. `bone` 0: a helper (a joint without a body).
+struct RagdollPart {
+    EntityId owner = kInvalidEntity;  // the entity with the Ragdoll
+    uint32_t bone = 0;                // nameHash of the bone it moves
+    uint32_t axis = 0;                // the bone's axis the body's +Y runs along: 0 x, 1 y, 2 z
+};
+
 inline constexpr const char* kAnimatorName = "MultiEngine.Animator";
 inline constexpr const char* kAnimationEventName = "MultiEngine.AnimationEvent";
 inline constexpr const char* kAnimationPlayerName = "MultiEngine.AnimationPlayer";
@@ -213,6 +256,8 @@ inline constexpr const char* kAnimationTargetName = "MultiEngine.AnimationTarget
 inline constexpr const char* kAnimationIkName = "MultiEngine.AnimationIk";
 inline constexpr const char* kAnimationAimName = "MultiEngine.AnimationAim";
 inline constexpr const char* kFootPlacementName = "MultiEngine.FootPlacement";
+inline constexpr const char* kRagdollName = "MultiEngine.Ragdoll";
+inline constexpr const char* kRagdollPartName = "MultiEngine.RagdollPart";
 
 void registerAnimationComponents(ComponentRegistry& registry);
 

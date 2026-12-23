@@ -3,6 +3,7 @@
 #include <chrono>
 #include <atomic>
 #include <cmath>
+#include <csignal>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -2303,6 +2304,26 @@ static void testEnetSendsEverything() {
     if (there != sent || back != sent) std::printf("  sent %d, arrived %d, came back %d\n", sent, there, back);
 }
 
+#ifndef _WIN32
+// A program the editor starts and leaves behind (MSBuild's reused nodes) must not keep the editor's port.
+static void testHttpServerChildProcess() {
+    const auto handler = [](const HttpRequest&, HttpConnection& conn) { conn.respond({}); };
+    std::string error;
+    HttpServer first;
+    CHECK(first.start(0, handler, &error));
+    const uint16_t port = first.port();
+    FILE* child = popen("exec sleep 30 & echo $!", "r");
+    int pid = 0;
+    CHECK(child && std::fscanf(child, "%d", &pid) == 1 && pid > 0);
+    first.stop();
+    HttpServer second;
+    CHECK(second.start(port, handler, &error));
+    second.stop();
+    if (pid > 0) ::kill(pid, SIGKILL);
+    if (child) pclose(child);
+}
+#endif
+
 static void testPortMapping() {
     // NAT-PMP packets
     const std::vector<uint8_t> request = PortMapping::natPmpMapRequest(7777, 7777, 7200);
@@ -2988,6 +3009,7 @@ static void testLocalServerLoops() {
         CHECK(play.client(0).connected() && same > 0);
     }
 
+    if (!kThreads) return;  // the web build ticks in the frame instead
     // Thread: the server ticks by the clock, not by update(); the session's calls take its lock.
     demo::NativeDemoModule module({.npcCount = 40, .areaSize = 120.0f});
     ComponentRegistry components;
@@ -3114,6 +3136,313 @@ static void testPlayModeSession() {
     CHECK(!session.server().isHost(session.client(1).id()));  // the friend does not inherit the game
     CHECK(session.client(1).connected());
     setSessionControl(nullptr);
+}
+
+// Who plays on one screen (me/runtime/LocalPlayers.h): parts of the screen, numbers, devices.
+static void testLocalPlayers() {
+    // the parts of any number of players cover the screen without overlap
+    for (const SplitScreenLayout layout : {SplitScreenLayout::SideBySide, SplitScreenLayout::Stacked})
+        for (size_t count = 1; count <= 23; ++count) {
+            float area = 0.0f;
+            bool inside = true, apart = true;
+            std::vector<ScreenPart> parts;
+            for (size_t i = 0; i < count; ++i) {
+                const ScreenPart p = splitScreenPart(layout, i, count);
+                area += p.width * p.height;
+                inside = inside && !p.empty() && p.x >= 0 && p.y >= 0 && p.x + p.width < 1.0001f && p.y + p.height < 1.0001f;
+                for (const ScreenPart& q : parts)
+                    apart = apart && (p.x + 1e-4f > q.x + q.width || q.x + 1e-4f > p.x + p.width || p.y + 1e-4f > q.y + q.height || q.y + 1e-4f > p.y + p.height);
+                parts.push_back(p);
+            }
+            CHECK(inside && apart && std::fabs(area - 1.0f) < 1e-3f);
+        }
+    CHECK(splitScreenPart(SplitScreenLayout::SideBySide, 0, 1).full());
+    CHECK((splitScreenPart(SplitScreenLayout::SideBySide, 1, 2) == ScreenPart{0.5f, 0.0f, 0.5f, 1.0f}));
+    CHECK((splitScreenPart(SplitScreenLayout::Stacked, 1, 2) == ScreenPart{0.0f, 0.5f, 1.0f, 0.5f}));
+    CHECK((splitScreenPart(SplitScreenLayout::SideBySide, 2, 3) == ScreenPart{0.0f, 0.5f, 1.0f, 0.5f}));  // the third: a row of its own
+
+    InputState devices;
+    devices.clear();
+    devices.viewWidth = 1000.0f;
+    devices.viewHeight = 500.0f;
+    devices.gamepads[0].connected = 1;
+    devices.gamepads[1].connected = 1;
+    devices.gamepads[1].axes[0] = 0.75f;
+    LocalPlayers players;
+    players.setDevices(&devices);
+    players.beginFrame();
+    CHECK(players.count() == 1 && players.inputOf(*players.find(0)) == &devices);  // alone: the devices themselves
+    CHECK(players.view(0).full());
+
+    // the second player gets the second gamepad; the first keeps the rest, with the keyboard and mouse
+    LocalPlayer& second = players.add(LocalPlayer::kEveryGamepad, false);
+    CHECK(second.number == 1 && second.gamepad == 1);
+    devices.mouseX = 600.0f;
+    devices.mouseY = 100.0f;
+    devices.keys[10] = devices.pressed[10] = 1;
+    devices.mouseButtons = devices.mousePressed = 1;
+    players.beginFrame();
+    InputState& a = *players.inputOf(*players.find(0));
+    InputState& b = *players.inputOf(second);
+    CHECK(&a != &devices && a.viewWidth == 500.0f && b.viewWidth == 500.0f && a.viewHeight == 500.0f);
+    CHECK(a.gamepads[0].connected && !a.gamepads[1].connected && b.gamepads[0].connected && b.gamepads[0].axes[0] == 0.75f);
+    CHECK(a.keys[10] && a.mouseButtons == 1 && a.mouseX == 600.0f);
+    CHECK(!b.keys[10] && !b.pressed[10] && b.mouseButtons == 0 && b.mouseX < 0.0f);
+
+    // the game's UI takes the held key and button: they stay gone until they go up, as with one player
+    a.keys[10] = 0;
+    a.mouseButtons = 0;
+    a.cursorMode = kCursorLocked;
+    b.cursorMode = kCursorConfined;  // no mouse of theirs: not their choice
+    players.endFrame();
+    CHECK(devices.cursorMode == kCursorLocked);
+    devices.endFrame();
+    players.beginFrame();
+    CHECK(!a.keys[10] && a.mouseButtons == 0);
+    players.endFrame();
+    devices.keys[10] = 0;
+    devices.mouseButtons = 0;
+    players.beginFrame();
+    players.endFrame();
+    devices.keys[10] = devices.pressed[10] = 1;
+    devices.mouseButtons = devices.mousePressed = 1;
+    players.beginFrame();
+    CHECK(a.keys[10] && a.mouseButtons == 1);
+    players.endFrame();
+
+    // a second person at the keyboard and mouse: the pointer is in their part
+    second.keyboardAndMouse = true;
+    players.beginFrame();
+    CHECK(b.keys[10] && b.mouseX == 100.0f && b.mouseY == 100.0f);
+    players.endFrame();
+
+    // more players than gamepads, numbers that stay, a view of one's own, one who is not drawn
+    LocalPlayer& third = players.add(LocalPlayer::kEveryGamepad, false);
+    CHECK(third.number == 2 && third.gamepad == 0);  // the only free one
+    CHECK(players.add(LocalPlayer::kEveryGamepad, false).gamepad == LocalPlayer::kNoGamepad);
+    CHECK(players.count() == 4 && (players.view(3) == ScreenPart{0.5f, 0.5f, 0.5f, 0.5f}));
+    CHECK(!players.remove(0) && players.remove(1) && !players.remove(1) && players.find(1) == nullptr && players.count() == 3);
+    CHECK(players.view(1).empty());
+    CHECK(players.add(LocalPlayer::kNoGamepad, false).number == 4);  // 1 is still leaving
+    players.erase(1);
+    CHECK(players.add(LocalPlayer::kNoGamepad, false).number == 1);
+    for (int32_t n : {1, 3, 4}) {
+        players.remove(n);
+        players.erase(n);
+    }
+    players.find(2)->customView = true;
+    players.find(2)->view = {0.75f, 0.75f, 0.25f, 0.25f};
+    CHECK(players.view(0).full() && players.view(2).x == 0.75f);  // picture in picture
+    players.find(2)->view = {};
+    players.find(2)->view.width = 0.0f;
+    CHECK(players.view(2).empty());
+
+    // alone again: the devices directly, with what the first player's code asked for
+    players.remove(2);
+    players.erase(2);
+    a.cursorMode = kCursorConfined;
+    players.beginFrame();
+    CHECK(players.inputOf(*players.find(0)) == &devices && devices.cursorMode == kCursorConfined);
+}
+
+// Several people on one screen (C#: LocalPlayers): each has a connection, an account and a world, in a local game and online.
+static void testSplitScreenSession() {
+    demo::NativeDemoModule module({.npcCount = 20, .areaSize = 80.0f});
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+    ProjectSettings project;
+    project.player.gameType = GameType::Both;
+    project.player.hostCoop = true;
+
+    // the friend's game this session joins later: a server of its own, whose guests are known by their id
+    auto online = std::make_unique<LoopbackNetwork>(11);
+    std::unique_ptr<GameSession> friendGame;
+    struct Forward final : ITransport {
+        ITransport& to;
+        explicit Forward(ITransport& t) : to(t) {}
+        void send(ConnectionId c, Channel ch, std::span<const uint8_t> d) override { to.send(c, ch, d); }
+        bool poll(NetEvent& out) override { return to.poll(out); }
+        void disconnect(ConnectionId c) override { to.disconnect(c); }
+        void update() override { to.update(); }
+        void flush() override { to.flush(); }
+    };
+    demo::NativeDemoModule friendModule({.npcCount = 20, .areaSize = 80.0f});
+    ComponentRegistry friendComponents;
+    RpcRegistry friendRpcs;
+    registerBuiltins(friendComponents);
+    CHECK(friendModule.registerTypes(friendComponents, friendRpcs));
+    friendComponents.finalize();
+    auto setupOf = [&](IGameModule& m, ComponentRegistry& c, RpcRegistry& r) {
+        GameSession::Setup setup;
+        setup.module = &m;
+        setup.components = &c;
+        setup.rpcs = &r;
+        setup.gameType = GameType::Both;
+        setup.localServer = serverSettings(project, true);
+        setup.localClient = clientSettings(project, true);
+        setup.remoteClient = clientSettings(project);
+        setup.listenRemote = [&](uint16_t, std::string*) -> std::unique_ptr<ITransport> { return std::make_unique<Forward>(online->server()); };
+        return setup;
+    };
+    friendGame = std::make_unique<GameSession>(setupOf(friendModule, friendComponents, friendRpcs));
+
+    InputState devices;
+    devices.clear();
+    devices.viewWidth = 800.0f;
+    devices.viewHeight = 600.0f;
+    GameSession::Setup setup = setupOf(module, components, rpcs);
+    setup.input = &devices;
+    setup.reconnectDelay = 0.5f;
+    setup.guestId = "0123456789abcdef0123456789abcdef";
+    setup.guestIdOf = [](int32_t number) { return "fedcba9876543210fedcba987654321" + std::to_string(number); };
+    int connections = 0;
+    setup.connectRemote = [&](const std::string&, std::string*) {
+        ++connections;
+        return online->connect();
+    };
+    GameSession session(std::move(setup));
+    const float dt = 1.0f / 60.0f;
+    double time = 0.0;
+    auto run = [&](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            time += dt;
+            online->setTime(time);
+            if (friendGame) friendGame->update(dt);
+            session.update(dt);
+        }
+    };
+
+    // in the menu only the first player has a client; the others wait for a game
+    session.begin(StartMode::Menu, {});
+    run(5);
+    CHECK(session.addLocalPlayer() == 1);
+    run(5);
+    CHECK(session.localPlayers().count() == 2 && session.client(0) && !session.client(1));
+    std::string error;
+    CHECK(session.startLocal(LocalGame{}, &error));
+    run(120);
+    ClientHost* first = session.client(0);
+    ClientHost* second = session.client(1);
+    CHECK(first && second && first->connected() && second->connected());
+    if (!first || !second || !second->connected()) return;
+    CHECK(first->account().accountId == "local" && second->account().accountId == "local:2");
+    CHECK(second->account().displayName == "Player 2" && first->id() != second->id());
+    CHECK(&first->world() != &second->world() && second->world().entityCount() > 5);
+    ServerHost& server = session.localServer()->server();
+    CHECK(server.clients().size() == 2 && server.isHost(first->id()) && server.isHost(second->id()));  // both sit at the host
+    CHECK(module.clientStats().size() >= 2 && module.clientStats()[1].self != kInvalidEntity && second->owns(module.clientStats()[1].self));
+    CHECK(module.clientStats()[0].self != module.clientStats()[1].self);
+    CHECK(session.localPlayerNumber(*second) == 1 && session.localPlayers(*second) == &session.localPlayers());
+    CHECK(session.mode(*second) == SessionMode::Local);
+
+    // a third joins during the game, the second leaves: the others play on, and the number is free for the next one
+    CHECK(session.addLocalPlayer(*second, LocalPlayer::kNoGamepad, true, &error) == 2);
+    run(60);
+    CHECK(server.clients().size() == 3 && session.client(2) && session.client(2)->account().accountId == "local:3");
+    session.leave(*second);  // C#: Session.Leave by a player other than the first
+    CHECK(session.client(1) == second);  // between frames: their code is running now
+    run(30);
+    CHECK(session.mode() == SessionMode::Local && !session.client(1) && session.localPlayers().count() == 2 && server.clients().size() == 2);
+    CHECK(first == session.client(0) && first->connected() && session.client(2)->connected());
+    CHECK(!session.removeLocalPlayer(0));
+    CHECK(session.addLocalPlayer() == 1);
+    run(60);
+    CHECK(session.client(1) && session.client(1)->account().accountId == "local:2");  // the same account again
+
+    // Leave by the first: the game ends for all, who stay on the screen for the next game
+    session.leave(*session.client(0));
+    run(30);
+    CHECK(session.mode() == SessionMode::None && session.client(0) && !session.client(1) && !session.client(2) && session.localPlayers().count() == 3);
+    session.removeLocalPlayer(2);
+    run(2);
+
+    // online: a connection each, a guest account each, the same ones as last time
+    friendGame->begin(StartMode::Menu, {});
+    CHECK(friendGame->startLocal(LocalGame{}, &error));
+    run(30);
+    CHECK(friendGame->openToNetwork(0, &error));
+    CHECK(session.connect("friend.example:7777", &error));
+    run(180);
+    CHECK(connections == 2);
+    first = session.client(0);
+    second = session.client(1);
+    CHECK(first && second && first->connected() && second->connected());
+    if (!first || !second || !second->connected()) return;
+    CHECK(session.mode() == SessionMode::Remote && !session.localServer());
+    ServerHost& host = friendGame->localServer()->server();
+    CHECK(host.clients().size() == 3 && !host.isHost(first->id()) && !host.isHost(second->id()));
+    CHECK(first->account().accountId == guestPlayerAccount(0, "0123456789abcdef0123456789abcdef").accountId);
+    CHECK(second->account().accountId == guestPlayerAccount(0, "fedcba9876543210fedcba9876543211").accountId);
+
+    // the server drops one of them: that one comes back without the other
+    host.kick(second->id(), "test");
+    run(10);
+    CHECK(session.client(0) == first && first->connected() && !session.client(1));
+    run(120);
+    CHECK(session.client(0) == first && session.client(1) && session.client(1)->connected() && connections == 3 && host.clients().size() == 3);
+
+    session.end();
+    CHECK(!session.client(0) && !session.client(1));
+    friendGame->end();
+}
+
+// The same in the editor's play mode: the people on a test client's screen are clients of the session next to it.
+static void testSplitScreenPlayMode() {
+    demo::NativeDemoModule module({.npcCount = 10, .areaSize = 80.0f});
+    const float dt = 1.0f / 60.0f;
+    PlaySettings ps;
+    ps.clientCount = 2;
+    ps.gameType = GameType::Both;
+    ps.startMode = StartMode::Menu;
+    ps.localAccount = true;
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    InputState devices;
+    devices.clear();
+    devices.viewWidth = 800.0f;
+    devices.viewHeight = 600.0f;
+    session.setScreenInput(0, &devices);
+    std::string error;
+    CHECK(session.addLocalPlayer(session.client(0), LocalPlayer::kNoGamepad, false, &error) == 1);
+    for (int i = 0; i < 10; ++i) session.update(dt);
+    CHECK(session.clientCount() == 2);  // in the menu: not yet
+    CHECK(session.startLocal(session.client(0), LocalGame{}, &error));
+    for (int i = 0; i < 60; ++i) session.update(dt);
+    CHECK(session.clientCount() == 3 && session.screenOf(2) == 0 && session.screenOf(1) == 1);
+    if (session.clientCount() != 3) return;
+    CHECK((session.screenClients(2) == std::vector<int>{0, 2}) && (session.screenClients(1) == std::vector<int>{1}));
+    ClientHost& second = session.client(2);
+    CHECK(second.connected() && second.account().accountId == "local:2" && session.localPlayerNumber(second) == 1);
+    CHECK(session.firstPlayerIndex(second) == 0 && session.localPlayerClient(session.client(0), 1) == &second);
+    CHECK(session.server().isHost(second.id()) && session.clientMode(2) == SessionMode::Local);
+    CHECK(session.screenPlayers(0).view(1).x == 0.5f && session.screenPlayers(1).count() == 1);
+
+    // the other test client joins as a friend with someone on its screen
+    CHECK(session.connect(session.client(1), "203.0.113.5:7777", &error));
+    CHECK(session.addLocalPlayer(session.client(1), LocalPlayer::kNoGamepad, false, &error) == 1);
+    for (int i = 0; i < 60; ++i) session.update(dt);
+    CHECK(session.clientCount() == 4 && session.screenOf(3) == 1 && session.client(3).connected() && !session.server().isHost(session.client(3).id()));
+
+    // one player leaves, then the first takes everyone on that screen back to the menu
+    session.leave(session.client(3));
+    for (int i = 0; i < 10; ++i) session.update(dt);
+    CHECK(session.clientCount() == 3 && session.client(1).connected());
+    session.leave(session.client(0));
+    for (int i = 0; i < 10; ++i) session.update(dt);
+    CHECK(session.clientCount() == 2 && session.clientMode(0) == SessionMode::None && session.client(1).connected());
+    CHECK(session.screenPlayers(0).count() == 2);  // still there for the next game
+
+    // "remove client": its screen goes with it
+    CHECK(session.startLocal(session.client(0), LocalGame{}, &error));
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(session.clientCount() == 3);
+    session.removeClient(0);
+    CHECK(session.clientCount() == 1 && session.client(0).connected());
+    for (int i = 0; i < 10; ++i) session.update(dt);
+    CHECK(session.clientCount() == 1);
 }
 
 // Pause and time scale (Simulation.Paused / TimeScale, Session.RequestPause): a paused server does not
@@ -4095,6 +4424,147 @@ static void testPhysicsJointsMore() {
     for (int i = 0; i < 5; ++i) target.create();
     const std::vector<EntityId> created = scene::loadPrefabEntities(target, prefab);
     CHECK(created.size() == 2 && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->body == created[1]);
+}
+
+// Motors of cones and six degrees of freedom: a limb raised against gravity and back after a push, a weak motor that
+// gives way, turning at a velocity, a body held in the air by a six-degrees-of-freedom motor, the start pose given by a
+// reference, and Collider.ignore (bodies, a character and queries).
+static void testPhysicsJointMotors() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float dt = 1.0f / 30;
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    auto run = [&](int ticks) {
+        for (int i = 0; i < ticks; ++i) {
+            physics.sync(world, dt);
+            physics.step(world, dt);
+            world.events().endFrame();
+        }
+    };
+    auto angle = [](Quat a, Quat b) { return 2.0f * std::acos(std::min(1.0f, std::fabs(dot(normalize(a), normalize(b))))); };
+    auto rotationOf = [&](EntityId e) { return world.get<Transform>(e)->rotation; };
+    addBox(world, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
+
+    // a 1 m, 2 kg bone hanging from the world; its motor holds it 1 rad to the side about its own Z and 0.4 rad of twist
+    auto limb = [&](float x, float strength) {
+        const EntityId e = addBox(world, {x, 4, 0}, {0.2f, 1, 0.2f}, BodyMotion::Dynamic, true);
+        world.get<RigidBody>(e)->mass = 2;
+        Joint cone;
+        cone.type = static_cast<uint32_t>(JointKind::Cone);
+        cone.anchor = {0, 1, 0};
+        cone.axis = {0, -1, 0};
+        cone.normal = {1, 0, 0};
+        cone.coneAngle = cone.coneAngle2 = 1.5f;
+        cone.motor = static_cast<uint32_t>(JointMotor::Position);
+        cone.motorRotation = axisAngle({0, 0, 1}, 1.0f) * axisAngle({0, 1, 0}, 0.4f);
+        cone.motorStrength = strength;
+        cone.motorFrequency = 10;  // stiff enough that its weight bends it by a degree at most
+        *world.add<Joint>(e) = cone;
+        return e;
+    };
+    const EntityId strong = limb(0, 200), weak = limb(4, 1);
+    const Quat target = world.get<Joint>(strong)->motorRotation;
+    run(60);
+    CHECK(angle(rotationOf(strong), target) < 0.03f);
+    CHECK(angle(rotationOf(weak), target) > 0.6f);  // 1 N·m does not lift 2 kg half a meter out
+    physics.addImpulse(strong, {0, -16, 12});
+    run(1);
+    CHECK(angle(rotationOf(strong), target) > 0.05f);  // staggers...
+    run(60);
+    CHECK(angle(rotationOf(strong), target) < 0.03f);  // ...and holds the pose again
+    // the target changes in place; beyond the limits it is brought to them; the motor off: it falls
+    world.get<Joint>(strong)->motorRotation = axisAngle({0, 0, 1}, -0.5f);
+    run(60);
+    CHECK(angle(rotationOf(strong), axisAngle({0, 0, 1}, -0.5f)) < 0.03f);
+    world.get<Joint>(strong)->motorRotation = axisAngle({0, 0, 1}, 2.5f);
+    run(60);
+    CHECK(std::fabs(angle(rotationOf(strong), Quat{}) - 1.5f) < 0.06f);
+    world.get<Joint>(strong)->motor = 0;
+    world.get<RigidBody>(strong)->angularDamping = 0;
+    run(10);
+    CHECK(angle(rotationOf(strong), Quat{}) < 1.4f);
+    // Velocity: 2 rad/s of twist about the bone (the axis points down: against its own +Y)
+    Joint* spin = world.get<Joint>(weak);
+    spin->motor = static_cast<uint32_t>(JointMotor::Velocity);
+    spin->motorAngularVelocity = {2, 0, 0};
+    spin->motorStrength = 500;
+    run(30);
+    const Quat before = rotationOf(weak);
+    run(15);
+    CHECK(std::fabs(angle(before, rotationOf(weak)) - 1.0f) < 0.1f);
+
+    // a crate free in all six axes, carried by a motor to 2 m up and 1 m along X, turned 90 degrees about Y
+    const EntityId crate = addBox(world, {10, 3, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    world.get<RigidBody>(crate)->mass = 10;
+    Joint hold;
+    hold.type = static_cast<uint32_t>(JointKind::SixDof);
+    hold.axis = {1, 0, 0};
+    hold.normal = {0, 1, 0};
+    hold.freeAxes = 0x3F;
+    hold.motor = static_cast<uint32_t>(JointMotor::Position);
+    hold.motorPosition = {1, 2, 0};
+    hold.motorRotation = axisAngle({0, 1, 0}, 1.5707963f);
+    hold.motorFrequency = 5;
+    *world.add<Joint>(crate) = hold;
+    run(60);
+    CHECK(std::sqrt(distanceSq(world.get<Transform>(crate)->position, {11, 5, 0})) < 0.03f && angle(rotationOf(crate), hold.motorRotation) < 0.03f);
+    world.get<Joint>(crate)->motorStrength = 50;  // half its weight: it sinks, still turned
+    run(60);
+    CHECK(world.get<Transform>(crate)->position.y < 1.0f);
+    world.get<Joint>(crate)->motorStrength = 1000;
+    world.get<Joint>(crate)->motorAxes = 0x38;  // turns only: lies on the ground
+    run(60);
+    CHECK(world.get<Transform>(crate)->position.y < 0.1f && angle(rotationOf(crate), hold.motorRotation) < 0.05f);
+
+    // a reference: the body starts turned 0.8 rad away from the joint's zero; limits of +-0.3 around that zero pull it in,
+    // and the motor's target is measured from it too
+    const EntityId turned = addBox(world, {20, 4, 0}, {0.2f, 1, 0.2f}, BodyMotion::Dynamic, true);
+    world.get<Transform>(turned)->rotation = axisAngle({0, 0, 1}, 0.8f);
+    Joint hinge;
+    hinge.type = static_cast<uint32_t>(JointKind::Hinge);
+    hinge.axis = {0, 0, 1};
+    hinge.hasReference = 1;
+    hinge.limits = 1;
+    hinge.limitMin = -0.3f;
+    hinge.limitMax = 0.3f;
+    hinge.motor = static_cast<uint32_t>(JointMotor::Position);
+    hinge.motorTarget = -0.2f;
+    hinge.motorFrequency = 10;  // it stands on its end: a softer motor lets it tip over
+    *world.add<Joint>(turned) = hinge;
+    run(60);
+    CHECK(std::fabs(world.get<Joint>(turned)->position + 0.2f) < 0.03f && angle(rotationOf(turned), axisAngle({0, 0, 1}, -0.2f)) < 0.03f);
+
+    // ignore: of two crates over a third, the one that ignores it falls through; a query ignoring the third skips both
+    const EntityId base = addBox(world, {30, 0, 0}, {1, 1, 1}, BodyMotion::Static, false);
+    const EntityId through = addBox(world, {30, 3, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    world.get<Collider>(through)->ignore = base;
+    const EntityId other = addBox(world, {34, 0, 0}, {1, 1, 1}, BodyMotion::Static, false);
+    const EntityId lands = addBox(world, {34, 3, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    run(60);
+    CHECK(std::fabs(world.get<Transform>(through)->position.y) < 0.05f && std::fabs(world.get<Transform>(lands)->position.y - 1) < 0.05f);
+    RaycastHit hit;
+    CHECK(physics.raycast({30, 5, 0}, {0, -1, 0}, 20, hit, base) && hit.entity != through && hit.entity != base);
+    CHECK(physics.raycast({34, 5, 0}, {0, -1, 0}, 20, hit, other) && hit.entity == lands);
+    // a character walks through a wall that ignores it, and not through another
+    for (const bool ignores : {true, false}) {
+        const float z = ignores ? 40.0f : 50.0f;
+        const EntityId walker = world.create();
+        world.add<Transform>(walker)->position = {0, 0, z};
+        *world.add<CharacterController>(walker) = CharacterController{};
+        const EntityId wall = addBox(world, {2, 0, z}, {0.5f, 3, 3}, BodyMotion::Static, false);
+        if (ignores) world.get<Collider>(wall)->ignore = walker;
+        for (int i = 0; i < 30; ++i) {
+            physics.sync(world, dt);
+            MoveIntent intent;
+            intent.x = 1;
+            physics.writeCharacter(world, walker, physics.moveCharacter(walker, *world.get<CharacterController>(walker), intent, dt), {});
+            physics.step(world, dt);
+        }
+        CHECK((world.get<Transform>(walker)->position.x > 3.0f) == ignores);
+    }
 }
 
 // Root motion of an action moving a character (MoveDrive): a dash faster than MoveSpeed covers exactly its curve,
@@ -7088,6 +7558,9 @@ int main(int argc, char** argv) {
         {"encrypted connections over ENet", testEnetEncryption},
         {"unreliable messages are all sent (ENet)", testEnetSendsEverything},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
+#ifndef _WIN32
+        {"HTTP server: a child process does not keep the port", testHttpServerChildProcess},
+#endif
         {"rendezvous, hole punching and relay for host co-op", testRendezvous},
         {"IPv4 and IPv6 on one port, connections per address (ENet)", testEnetAddresses},
 #endif
@@ -7098,6 +7571,9 @@ int main(int argc, char** argv) {
         {"local game: host co-op (a second transport, guests)", testHostCoop},
         {"local game: server loops (frame, after commands, own thread)", testLocalServerLoops},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
+        {"split screen: parts, numbers and devices of the players (LocalPlayers)", testLocalPlayers},
+        {"split screen: a connection and an account per player (GameSession)", testSplitScreenSession},
+        {"split screen: play mode (PlaySession)", testSplitScreenPlayMode},
         {"pause and time scale", testPauseAndTimeScale},
         {"saved games (slots, Transient, load, .bak, other versions)", testSaveGames},
         {"native demo gameplay", testNativeDemoGameplay},
@@ -7112,6 +7588,7 @@ int main(int argc, char** argv) {
         {"physics queries (overlaps, sphere cast)", testPhysicsQueries},
         {"physics joints (hinge, slider, distance, breaking welds)", testPhysicsJoints},
         {"physics joints (cone, six degrees of freedom, gears, pulleys, several on one body)", testPhysicsJointsMore},
+        {"physics joint motors (cone, six degrees of freedom), reference pose, ignored entities", testPhysicsJointMotors},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},

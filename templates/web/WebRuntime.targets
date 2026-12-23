@@ -7,7 +7,9 @@
        with the emsdk that is active (EMSDK, EMSDK_NODE from emsdk_env).
     2. The runtime's JavaScript glue (dotnet.es6.lib.js of the runtime pack) was written for the workload's Emscripten
        3.1.56: a patched copy adapts it to Emscripten 4 and newer (four small changes, below).
-    3. The game: its assembly names for Program.cs, its files next to the page (game/ + game/files.json).
+    3. The packages' native functions: C# calls them with [DllImport("me.audio")] and the like, and every such library is
+       in MultiEngineWeb.o (MultiEngineWeb.packages lists them).
+    4. The game: its assembly names for Program.cs, its files next to the page (game/ + game/files.json).
   -->
 
   <PropertyGroup>
@@ -18,6 +20,7 @@
   <Target Name="MeCheckInputs" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(MeGame)' == '' or !Exists('$(MeGame)/game.json')" Text="MeGame='$(MeGame)': not a game's client folder (game.json). Pass -p:MeGame=..." />
     <Error Condition="'$(MeEngineWeb)' == '' or !Exists('$(MeEngineWeb)/MultiEngineWeb.o')" Text="MeEngineWeb='$(MeEngineWeb)': MultiEngineWeb.o not found. Build the engine for the web (build.bat web / ./build.sh web) and pass -p:MeEngineWeb=ENGINE/build/web/bin (ENGINE: the engine folder)" />
+    <Error Condition="!Exists('$(MeEngineWeb)/MultiEngineWeb.packages')" Text="$(MeEngineWeb)/MultiEngineWeb.packages not found: this engine build is from an older version. Build the engine for the web again (build.bat web / ./build.sh web)" />
     <Error Condition="'$(MeEmsdk)' == '' or !Exists('$(MeEmsdk)/upstream/emscripten/emcc.py')" Text="Emscripten not found (EMSDK='$(MeEmsdk)'): install Emscripten 6.0.2 with emsdk and run emsdk_env first" />
     <Error Condition="'$(MeEmsdkNode)' == '' or !Exists('$(MeEmsdkNode)')" Text="emsdk's Node.js not found (EMSDK_NODE): run emsdk_env first" />
   </Target>
@@ -72,7 +75,14 @@
     </PropertyGroup>
   </Target>
 
-  <!-- 3. the game's assembly names (Program.cs: GeneratedGame.Assemblies) -->
+  <!-- 3. the libraries that [DllImport] finds in the module -->
+  <Target Name="MePackageLibraries" BeforeTargets="_GenerateManagedToNative">
+    <ReadLinesFromFile File="$(MeEngineWeb)/MultiEngineWeb.packages">
+      <Output TaskParameter="Lines" ItemName="_WasmPInvokeModules" />
+    </ReadLinesFromFile>
+  </Target>
+
+  <!-- 4. the game's assembly names (Program.cs: GeneratedGame.Assemblies) -->
   <Target Name="MeGameAssemblies" BeforeTargets="CoreCompile">
     <ItemGroup>
       <_MeGameAssembly Include="$(MeGame)/Managed/Game.*.dll" />

@@ -30,6 +30,9 @@ struct Collider {
     // when dynamic or kinematic bodies and characters come in and go out (clients too, for what they see).
     uint32_t trigger = 0;
     uint32_t layer = 0;  // collision layer 0..31 (Project Settings > Physics > Layers: names, who collides with whom)
+    // An entity this one never collides with, whose queries skip it too (their `ignore`): the character a ragdoll's
+    // part, a shield or a held weapon belongs to. kInvalidEntity: none.
+    EntityId ignore = kInvalidEntity;
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };
@@ -44,6 +47,9 @@ struct RigidBody {
     float gravityScale = 1.0f;
     uint32_t lockRotation = 0;    // 1 = stays upright (only turns around Y)
     Vec3 velocity;                // m/s; the server keeps it up to date, write it to push the body
+    // kg·m²; > 0: at least as hard to turn about every axis. Thin bodies in a chain (a rope's links, a ragdoll's limbs) spin
+    // about their own line with almost no resistance, which makes stiff joints shake; this calms them.
+    float minInertia = 0.0f;
 };
 
 // A walking character: slopes, steps, gravity, jumping. The owning client predicts its own
@@ -89,6 +95,8 @@ enum class JointMotor : uint32_t {
     Off = 0,
     Velocity = 1,  // Hinge: rad/s, Slider: m/s
     Position = 2,  // Hinge: rad, Slider: m (from the start pose; within the limits)
+    // Cone, SixDof: Velocity turns (and moves) at motorAngularVelocity / motorVelocity, Position goes to motorRotation /
+    // motorPosition and holds it there.
 };
 
 struct Joint {
@@ -103,9 +111,9 @@ struct Joint {
     float limitMax = 0.0f;              // Hinge, Cone (twist): rad (0 .. pi), Slider: m (>= 0), Distance, Pulley: m
     float spring = 0.0f;                // Hz: 0 = hard limits; > 0 = the limits (Distance: the length) are a spring
     float damping = 0.5f;               // of the spring: 0 = keeps bouncing, 1 = no overshoot
-    uint32_t motor = 0;                 // JointMotor (Hinge, Slider)
-    float motorTarget = 0.0f;           // velocity or position, see JointMotor
-    float motorStrength = 1000.0f;      // max torque (N·m, Hinge) / force (N, Slider); 0 = the motor does nothing
+    uint32_t motor = 0;                 // JointMotor (Hinge, Slider, Cone, SixDof)
+    float motorTarget = 0.0f;           // Hinge, Slider: velocity or position, see JointMotor
+    float motorStrength = 1000.0f;      // max torque (N·m: Hinge, Cone) / force (N: Slider, SixDof's moves); 0 = the motor does nothing
     float friction = 0.0f;              // torque (N·m) / force (N) that resists movement while the motor is off
     float breakForce = 0.0f;            // N: the joint breaks above it; 0 = never
     float breakTorque = 0.0f;           // N·m: the same for turning (Fixed, Hinge, Slider); 0 = never
@@ -124,6 +132,23 @@ struct Joint {
     Vec3 linearMin, linearMax;          // SixDof: meters along axis, normal, axis x normal (min = max: locked)
     Vec3 angularMin, angularMax;        // SixDof: radians around them (x: -pi .. pi; y, z: -pi .. pi)
     uint32_t freeAxes = 0;              // SixDof: bits 0..2 move freely along x, y, z; bits 3..5 turn freely around them
+    // ---- motors of a cone and of six degrees of freedom (a ragdoll that holds a pose, a hand carrying something)
+    Quat motorRotation;                 // Position: the turn from the start pose to hold, about this entity's own axes
+    Vec3 motorAngularVelocity;          // rad/s around the frame's axes (Cone: axis, normal, axis x normal). Position: how fast the target turns
+    Vec3 motorPosition;                 // SixDof, Position: meters along the frame's axes from the start pose
+    Vec3 motorVelocity;                 // SixDof: m/s along them. Position: how fast the target moves
+    float motorTorque = 1000.0f;        // SixDof: max torque (N·m) of its turns (motorStrength is the force of its moves)
+    uint32_t motorAxes = 0x3F;          // SixDof: the axes the motor drives, bits as in freeAxes
+    float motorFrequency = 2.0f;        // Hz, Position (every motor): how stiffly it goes to its target
+    float motorDamping = 1.0f;          // of that: 0 = keeps swinging around the target, 1 = no overshoot
+    // The start pose given instead of taken from where the bodies stand when the joint is made: 1 = angles are 0 where
+    // this entity's rotation is the connected body's * `reference` (the world: `reference`). Limits of a ragdoll are
+    // measured from the model's rest pose whatever pose it starts in.
+    uint32_t hasReference = 0;
+    Quat reference;
+    // How many times per step the solver works on this joint; 0 = as on every other. Long chains of joints with strong motors
+    // need more (20 for a ragdoll) or they shake.
+    uint32_t iterations = 0;
 };
 
 // A joint broke (Joint.breakForce / breakTorque exceeded), on the server's EventBus after the physics step.

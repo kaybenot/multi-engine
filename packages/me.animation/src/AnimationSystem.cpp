@@ -549,6 +549,8 @@ AnimationSystem::AnimationSystem(World& world, ClientHost* client) : world_(worl
     aimId_ = reg.idOf(kAnimationAimName);
     footId_ = reg.idOf(kFootPlacementName);
     cameraId_ = reg.idOf(kCameraName);
+    ragdollId_ = reg.idOf(kRagdollName);
+    ragdollPartId_ = reg.idOf(kRagdollPartName);
     // parts of Transform a clip drives here are taken from the component, not interpolated
     if (client_)
         driven_ = [client = client_, transform = transformId_](EntityId e, ComponentId c, uint64_t mask) {
@@ -913,6 +915,18 @@ void AnimationSystem::poseInstance(Instance& inst) {
             }
         }
     }
+    if (!inst.ragdoll.empty()) {  // physics has the bones: no IK, no foot placement
+        const Skeleton& skeleton = *inst.skeleton;
+        localToModel(skeleton, inst.local, inst.model);
+        applyRagdollPose(skeleton, inst.ragdoll, inst.model);
+        for (size_t b = 0; b < inst.local.size(); ++b) {
+            const int parent = skeleton.bones[b].parent;
+            inst.local[b] = decompose(parent < 0 ? inst.model[b] : inverse(inst.model[static_cast<size_t>(parent)]) * inst.model[b]);
+        }
+        inertialize(inst);
+        finishPose(inst);
+        return;
+    }
     inertialize(inst);
     if (inst.foot.weight > 0.0f) applyFootPlacement(*inst.skeleton, inst.local, inst.ikScratch, inst.model, inst.foot);
     solveIk(inst);
@@ -1000,6 +1014,41 @@ void AnimationSystem::gatherIk(World& world, Instance& inst, float dt) {
         float& w = inst.ikWeight[i];
         w = w < want ? std::min(want, w + step) : std::max(want, w - step);
         g.weight = smooth(w);
+    }
+}
+
+void AnimationSystem::findRagdolls(World& world) {
+    ragdolls_.clear();
+    if (ragdollPartId_ == kInvalidComponent) return;
+    for (EntityId e : world.entitiesWith(ragdollPartId_)) {
+        const auto* part = static_cast<const RagdollPart*>(world.get(ragdollPartId_, e));
+        ShownPart shown{part->bone, part->axis, {}};
+        if (part->bone && placement(world, e, shown.at)) ragdolls_[part->owner].push_back(shown);
+    }
+}
+
+// An instance whose entity is a ragdoll now: posed from the bodies, also when nothing plays. A short blend into it (the
+// bodies start where the server had the bones), `Ragdoll::fade` back to the animation.
+void AnimationSystem::gatherRagdoll(World& world, Instance& inst, float dt) {
+    const bool was = !inst.ragdoll.empty();
+    inst.ragdoll.clear();
+    const auto it = ragdolls_.empty() ? ragdolls_.end() : ragdolls_.find(inst.entity);
+    Transform at;
+    if (it != ragdolls_.end() && inst.skeleton && placement(world, inst.entity, at)) {
+        for (const ShownPart& part : it->second)
+            if (const int bone = inst.skeleton->findHash(part.bone); bone >= 0) inst.ragdoll.push_back(ragdollBonePose(bone, part.axis, part.at, at));
+        if (const auto* settings = ragdollId_ != kInvalidComponent ? static_cast<const Ragdoll*>(world.get(ragdollId_, inst.entity)) : nullptr)
+            inst.ragdollFade = std::max(settings->fade, 0.0f);
+    }
+    const bool now = !inst.ragdoll.empty();
+    if (now) {
+        if (inst.pose == Instance::Pose::None) inst.pose = Instance::Pose::Player, inst.poseWeight = 1.0f;
+        inst.poseDt = dt;  // (a paused clip does not stop the bodies)
+    }
+    if (now != was && inst.pose != Instance::Pose::None) {
+        inst.inertialStart = true;
+        inst.inertialDuration = now ? 0.1f : inst.ragdollFade;
+        inst.entryStart = false;
     }
 }
 
@@ -1123,6 +1172,8 @@ void AnimationSystem::update(World& world, float dt) {
             if (placement(world, c, t)) cameras_.push_back(t.position);
         }
 
+    findRagdolls(world);
+
     if (playerId_ != kInvalidComponent) {
         const std::vector<EntityId>& players = world.entitiesWith(playerId_);
         playerSlots_.resize(players.size(), kNoSlot);
@@ -1139,6 +1190,7 @@ void AnimationSystem::update(World& world, float dt) {
             }
             inst.pose = Instance::Pose::None;
             updatePlayer(world, inst, *player, dt);
+            gatherRagdoll(world, inst, dt);
             if (inst.pose != Instance::Pose::None) {
                 const float stepped = dt + inst.lodDt;
                 if (!lodDue(world, inst, dt)) continue;
@@ -1161,6 +1213,7 @@ void AnimationSystem::update(World& world, float dt) {
             inst.posed = updateAnimator(world, inst, *animator, dt);
             if (inst.posed && inst.skeleton) {
                 inst.pose = Instance::Pose::Animator;
+                gatherRagdoll(world, inst, dt);
                 const float stepped = dt + inst.lodDt;
                 if (!lodDue(world, inst, dt)) continue;
                 gatherIk(world, inst, stepped);
@@ -1539,6 +1592,9 @@ AnimationServerSystem::AnimationServerSystem(World& world, MapInstance* instance
     transformId_ = reg.idOf(kTransformName);
     // fields both sides compute are not sent while a clip drives them
     if (instance_) driven_ = [instance = instance_](EntityId e, ComponentId c, uint64_t mask) { instance->setDrivenFields(e, c, mask); };
+    ragdolls_ = std::make_unique<RagdollSimulation>(world, instance, [this](EntityId e, NetTime time, std::vector<Mat34>& model, Transform& at) {
+        return animatedPose(e, time, model, at);
+    });
 }
 
 AnimationServerSystem::~AnimationServerSystem() = default;
@@ -1590,6 +1646,7 @@ void AnimationServerSystem::update(World& world, float dt) {
     }
     for (size_t i = entries_.size(); i-- > 0;)
         if (entries_[i].seen != frame_) removeEntry(world, i);
+    ragdolls_->update(dt);  // the bodies' motors go to the pose of this tick
 }
 
 void AnimationServerSystem::removeEntry(World& world, size_t index) {
@@ -1901,6 +1958,12 @@ void AnimationServerSystem::sampleAt(Entry& entry, const Motion& m, double time,
 }
 
 bool AnimationServerSystem::bonePose(EntityId entity, NetTime time, std::vector<Mat34>& model, Transform& placement) {
+    if (!animatedPose(entity, time, model, placement)) return false;
+    ragdolls_->pose(entity, time, placement, model);
+    return true;
+}
+
+bool AnimationServerSystem::animatedPose(EntityId entity, NetTime time, std::vector<Mat34>& model, Transform& placement) {
     const BoneShape* shape = shapeOf(entity);
     if (!shape) return false;
     const Skeleton& skeleton = *shape->skeleton;

@@ -21,6 +21,12 @@ if(MSVC)
 else()
     target_compile_options(me_miniaudio PRIVATE -w)
 endif()
+if(ME_PLATFORM_WEB)
+    # The page's sound output is src/WebOutput.cpp: miniaudio only decodes and mixes. (Its own Web Audio backend mixes in
+    # a ScriptProcessorNode on the page's thread, with a gap at every long frame.) Streamed sounds are read in short
+    # pieces, since that happens on the page's thread too.
+    target_compile_definitions(me_miniaudio PUBLIC MA_NO_WEBAUDIO MA_RESOURCE_MANAGER_PAGE_SIZE_IN_MILLISECONDS=250)
+endif()
 if(UNIX AND NOT APPLE)
     target_link_libraries(me_miniaudio PUBLIC ${CMAKE_DL_LIBS} pthread m)
 endif()
@@ -101,6 +107,9 @@ me_add_package(
         editor/AudioProfilerWindow.cpp
         editor/Waveforms.cpp
     EDITOR_FACTORY createAudioEditor)
+if(ME_PLATFORM_WEB)
+    target_sources(me_audio PRIVATE src/WebOutput.cpp)
+endif()
 if(ME_AUDIO_BAKE)
     # baking and the encoder: a library of their own, so that the tests use them without the editor
     add_library(me_audio_bake STATIC editor/AudioBake.cpp)
@@ -126,7 +135,11 @@ if(ME_BUILD_TESTS)
     # the reference render of events in the 0.4 formats (tests/LegacyRender.inl)
     target_compile_definitions(audio_tests PRIVATE ME_AUDIO_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     me_warnings(audio_tests)
-    add_test(NAME audio_tests COMMAND audio_tests)
+    if(ME_PLATFORM_WEB)
+        me_web_node_executable(audio_tests)  # in Node.js, without a device (its add_test: tests/CMakeLists.txt)
+    else()
+        add_test(NAME audio_tests COMMAND audio_tests)
+    endif()
     # the audio thread's and the control thread's time in the workstation's scenes (run it in Release;
     # docs/design/audio-workstation-benchmark.md)
     add_executable(audio_bench tests/AudioBench.cpp)

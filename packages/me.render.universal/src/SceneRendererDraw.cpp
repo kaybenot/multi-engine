@@ -240,8 +240,9 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     if (begin >= end) return;
     rhi::CommandList& cmd = c.cmd;
     const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
-    if (build_.gpuCulling && !transparentPass && begin == 0 && end == build_.opaqueCount) {  // culled on the GPU: indirect draws
-        drawCulled(cmd, 0, CulledPass::Camera, colorFormat, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
+    // culled on the GPU: indirect draws (all opaque items, or those a lighting path left to the forward pass)
+    if (build_.gpuCulling && !transparentPass && (begin == 0 || begin == build_.gbufferCount) && end == build_.opaqueCount) {
+        drawCulled(cmd, 0, CulledPass::Camera, begin, end, std::span<const rhi::Format>(&colorFormat, 1), c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
         return;
     }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
@@ -333,6 +334,10 @@ void SceneRenderer::drawGBuffer(RGContext& c) {
     if (end == 0 || !lightingPath_) return;
     rhi::CommandList& cmd = c.cmd;
     const std::span<const rhi::Format> formats(c.colorFormats, c.colorCount);
+    if (build_.gpuCulling) {  // the camera's culled draws, like the forward pass and the prepass
+        drawCulled(cmd, 0, CulledPass::GBuffer, 0, end, formats, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
+        return;
+    }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
     const uint64_t instanceOffset = build_.instanceOffset;
     rhi::Pipeline boundPipeline = {};

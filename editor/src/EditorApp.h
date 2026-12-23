@@ -359,7 +359,7 @@ private:
     std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
     std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
 
-    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools };
+    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools, DotNetSdk };
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
     static constexpr int kDialogKinds = 5;
@@ -809,6 +809,8 @@ private:
     // ---- play mode: the Game view's input goes to the client it shows
     void updateGameInput();
     ClientHost* gameClient();  // the client the Game view shows (play mode), or null
+    // The people on that client's screen (me/runtime/LocalPlayers.h): the others' views; returns the first one's part.
+    CameraViewport gameViewPlayers(std::vector<render::ClientFrame::OtherView>& others);
     World* gameWorld();        // its world; in edit mode the edited scene
     render::SceneView currentSceneView();  // camera + lighting of the scene view right now
     bool overlayProject(Vec3 world, ImVec2& screen) const;  // false when behind or far off screen
@@ -1084,6 +1086,7 @@ private:
 
     // modals
     Modal requestedModal_ = Modal::None;
+    bool dotNetSdkShown_ = false;  // the dialog about a missing .NET SDK opens once, not at every automatic build
     CreateKind createKind_ = CreateKind::Folder;
     ScriptKind createScriptKind_ = ScriptKind::Component;
     std::filesystem::path createFolder_;

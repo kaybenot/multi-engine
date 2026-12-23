@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -21,6 +21,7 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
+#include "DeferredLighting.h"
 #include "Shadows.h"
 #include "Sky.h"
 #include "TerrainRendering.h"
@@ -366,6 +367,7 @@ int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
+bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
 
 void countingSink(LogLevel level, std::string_view message) {
     if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))
@@ -435,6 +437,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 }
 
 #include "ssgi_test.inl"
+#include "deferred_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
 // and the editor's Game view do): each picture lands where it belongs. The cameras look at nothing, so each shows
@@ -504,6 +507,64 @@ void testCameraTargets(AppWindow& app, SceneRenderer& scene, const std::string& 
     app.device().immediate([&](rhi::CommandList& cmd) { frame.renderGameView(cmd, 0); });
     const std::array<float, 3> black = readback(app.device(), scene.colorImage(), W, H).color(W / 4, H / 2);
     CHECK(black[0] < 0.05f && black[1] < 0.05f && black[2] < 0.05f);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(output);
+}
+
+// Several people on one screen (docs/design/split-screen-online.md): a client, and so a world, per person. Their pictures
+// land in their parts, each in the shape of its part, and nothing of one shows in another.
+void testLocalPlayerViews(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("local players' views\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    const uint32_t colors[3] = {0xFF0000FFu, 0xFFFF0000u, 0xFF00FF00u};  // red, blue, green (0xAABBGGRR)
+    std::vector<std::unique_ptr<World>> worlds;
+    for (const uint32_t color : colors) {
+        World& world = *worlds.emplace_back(std::make_unique<World>(reg));
+        const EntityId e = world.create();
+        world.add<Transform>(e)->position = {0, 1000, 0};
+        world.add<Camera>(e)->clearColor = color;
+    }
+    const uint32_t W = 320, H = 180;
+    const SceneRenderer::TargetHandle output = scene.createTarget();
+    scene.setTarget(output);
+    scene.ensureTarget(W, H);
+    ClientFrame frame;
+    frame.configure({&scene, nullptr, "render_tests", false});
+    auto dominant = [](std::array<float, 3> c) { return c[0] > c[1] && c[0] > c[2] ? 0 : c[1] > c[2] ? 1 : 2; };
+    auto draw = [&](const CameraViewport& first, std::vector<ClientFrame::OtherView> others) {
+        Image screen;
+        for (int f = 0; f < 3; ++f) {
+            frame.begin();
+            ClientFrame::GameViewInput in;
+            in.world = worlds[0].get();
+            in.aspect = static_cast<float>(W) / static_cast<float>(H);
+            in.part = first;
+            in.others = others;
+            in.interpolate = false;
+            frame.prepareGameView(in);
+            app.device().immediate([&](rhi::CommandList& cmd) { frame.renderGameView(cmd, 0); });
+            CHECK(scene.target() == output && scene.width() == W && scene.height() == H);
+            screen = readback(app.device(), scene.colorImage(), W, H);
+        }
+        return screen;
+    };
+    // the first on the left, the second top right, the third below them
+    Image screen = draw({0.0f, 0.0f, 0.5f, 1.0f}, {{worlds[1].get(), nullptr, {0.5f, 0.0f, 0.5f, 0.5f}}, {worlds[2].get(), nullptr, {0.5f, 0.5f, 0.5f, 0.5f}}});
+    screen.writePpm(outPrefix + "_local_players.ppm");
+    CHECK(frame.splitsScreen() && frame.hasCamera());
+    CHECK(dominant(screen.color(W / 4, H / 2)) == 0 && dominant(screen.color(W * 3 / 4, H / 4)) == 2 && dominant(screen.color(W * 3 / 4, H * 3 / 4)) == 1);
+    // someone without a picture, someone who left: their places are black
+    screen = draw({0.0f, 0.0f, 0.5f, 1.0f}, {{worlds[1].get(), nullptr, {0.0f, 0.0f, 0.0f, 0.0f}}});
+    const std::array<float, 3> empty = screen.color(W * 3 / 4, H / 2);
+    CHECK(dominant(screen.color(W / 4, H / 2)) == 0 && empty[0] < 0.05f && empty[1] < 0.05f && empty[2] < 0.05f);
+    // alone again: the whole screen, straight into the caller's target
+    screen = draw({}, {});
+    CHECK(!frame.splitsScreen() && dominant(screen.color(W / 4, H / 2)) == 0 && dominant(screen.color(W * 3 / 4, H / 2)) == 0);
     app.device().waitIdle();
     scene.setTarget(0);
     scene.destroyTarget(output);
@@ -609,6 +670,19 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
         app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
         return readback(app.device(), scene.colorImage(), W, H);
     };
+    // a renderer whose very first frame assigns the lights on the GPU (a game that starts in a map with many lights):
+    // it has no CPU light lists yet
+    {
+        SceneRenderer first;
+        std::string error;
+        CHECK(first.init(app.device(), ME_SHADER_DIR, &error));
+        first.ensureTarget(W, H);
+        first.setLightAssignment(GpuWork::On);
+        app.device().immediate([&](rhi::CommandList& cmd) { first.render(cmd, 0, view, items); });
+        CHECK(first.lastLightsOnGpu());
+        app.device().waitIdle();
+        first.shutdown();
+    }
     // the largest difference of a pixel's channel (0..255) and how many pixels differ by more than 2
     auto compare = [&](const Image& a, const Image& b, int& maxDiff) {
         maxDiff = 0;
@@ -671,7 +745,6 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
 void testMaterialValues(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     std::printf("material values\n");
     using namespace me::shadergraph;
-    namespace fs = std::filesystem;
     Graph g = makeDefaultGraph(MaterialModel::Unlit);
     Property color;
     color.id = g.newPropertyId();
@@ -683,35 +756,7 @@ void testMaterialValues(AppWindow& app, SceneRenderer& scene, const std::string&
     const NodeId pn = g.add("property", 0, 0);
     g.find(pn)->texts["Property"] = color.id;
     CHECK(g.connect(pn, 0, g.master(false), 0));
-    CodeGenOptions options;
-    options.name = "material_values";
-    const CodeGenResult gen = generate(g, options);
-    CHECK(gen.ok());
-    const rhi::Caps& caps = app.device().caps();
-    const fs::path dir = fs::temp_directory_path() / "me_render_tests";
-    fs::create_directories(dir);
-    const fs::path source = dir / "material_values.slang";
-    std::ofstream(source) << gen.source;
-    auto compile = [&](const char* entry, const char* stage) {
-        const fs::path out = dir / (std::string("material_values.") + entry + rhi::shaderFileSuffix(caps));
-        const char* target = caps.backend == rhi::Backend::WebGPU ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
-                             : caps.tier == rhi::Tier::Compat     ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
-                                                                  : " -target spirv";
-        const std::string cmd = std::string("\"") + ME_TEST_SLANGC + "\" \"" + source.string() + "\" -I \"" + ME_TEST_SHADER_LIB + "\"" + target +
-                                " -fvk-use-entrypoint-name -entry " + entry + " -stage " + stage + " -o \"" + out.string() + "\"";
-        if (std::system(cmd.c_str()) != 0) return std::vector<uint32_t>{};
-        std::ifstream f(out, std::ios::binary);
-        const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        std::vector<uint32_t> w((bytes.size() + 3) / 4, 0u);
-        if (!bytes.empty()) std::memcpy(w.data(), bytes.data(), bytes.size());
-        return w;
-    };
-    CompiledShader shader = gen.shader;
-    shader.vertexSpirv = compile("vsMain", "vertex");
-    shader.fragmentSpirv = compile("psMain", "fragment");
-    shader.compatVertexSpirv = shader.wgslVertex = shader.vertexSpirv;
-    shader.compatFragmentSpirv = shader.wgslFragment = shader.fragmentSpirv;
-    CHECK(!shader.vertexSpirv.empty() && !shader.fragmentSpirv.empty());
+    const CompiledShader shader = compileGraph(app.device().caps(), g, "material_values");
     std::string error;
     const ShaderHandle sh = shader.vertexSpirv.empty() ? 0 : scene.createShader(shader, &error);
     const MaterialHandle material = sh ? scene.createMaterial(sh, MaterialFile{}) : 0;
@@ -818,9 +863,12 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly) {
-        testGpuDriven(app, scene, outPrefix);
-        testMaterialValues(app, scene, outPrefix);
+    if (g_drivenOnly || g_deferredOnly) {
+        if (g_drivenOnly) {
+            testGpuDriven(app, scene, outPrefix);
+            testMaterialValues(app, scene, outPrefix);
+        }
+        if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -1861,6 +1909,9 @@ int testGpu(const std::string& outPrefix, bool validation) {
         away.position = {0, -5000, 0};
         view.lighting.fogVolumes.assign(199, away);
         view.lighting.fogVolumes.push_back(box);
+        // the slices are jittered with a period of 16 frames (Fog.cpp): compare at the same jitter,
+        // the 32 slices of the Compat tier are coarse enough to see it
+        for (int i = 0; i < 15; ++i) frame({}, 1.0f);
         const Image manyVolumes = frame({}, 1.0f);
         view.lighting.fogVolumes.clear();
         int bx, by;
@@ -1868,6 +1919,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         auto greenness = [](std::array<float, 3> c) { return c[1] - 0.5f * (c[0] + c[2]); };
         std::printf("  local fog volume: greenness %.3f (without %.3f), outside %.3f (without %.3f)\n", greenness(localFog.color(bx, by)),
                     greenness(thinVol.color(bx, by)), greenness(localFog.color(nx, ny)), greenness(thinVol.color(nx, ny)));
+        std::printf("  the last of 200 fog volumes: greenness %.4f, alone %.4f\n", greenness(manyVolumes.color(bx, by)), greenness(localFog.color(bx, by)));
         CHECK(std::abs(greenness(manyVolumes.color(bx, by)) - greenness(localFog.color(bx, by))) < 0.01f);
         CHECK(greenness(localFog.color(bx, by)) > greenness(thinVol.color(bx, by)) + 0.1f);
         CHECK(std::abs(greenness(localFog.color(nx, ny)) - greenness(thinVol.color(nx, ny))) < 0.03f);
@@ -1914,6 +1966,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
 
     testCameraTargets(app, scene, outPrefix);
+    testLocalPlayerViews(app, scene, outPrefix);
     testUiTextures(app, scene, outPrefix);
     {
         // on a renderer of their own: they compare pictures pixel by pixel, which state left by the tests above
@@ -1922,6 +1975,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (fresh.init(app.device(), ws.shaderDirectory, &error)) {
             testGpuDriven(app, fresh, outPrefix);
             testMaterialValues(app, fresh, outPrefix);
+            testDeferred(app, fresh, outPrefix);
             app.device().waitIdle();
             fresh.shutdown();
         } else {
@@ -2382,6 +2436,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
+        else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());
@@ -2403,6 +2458,7 @@ int main(int argc, char** argv) {
     registerTerrainRendering();
     registerWaterRendering();
     registerVfxRendering();
+    deferred::registerDeferredLighting();
     if (!gpuOut.empty()) testGpu(outputPrefix(argv[0], gpuOut), validation);
     if (!vfxDir.empty())
         testVfx(vfxDir, outputPrefix(argv[0], gpuOut.empty() ? std::string("vfx") : gpuOut), validation);

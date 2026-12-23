@@ -20,10 +20,11 @@ Nothing here costs anything: GitHub hosts the list, the page, the checks and eve
    Keep the secret key private (a repository secret, never a commit). The public key it prints goes into the registry.
 3. **Release a version**: sign the package, pack it and attach the archive to a GitHub Release of your repository:
    ```
-   me-package sign . my-packages.key
-   me-package pack . out --url https://github.com/you/your-repo/releases/download/v1.0.0
+   me-package sign . ../my-packages.key
+   me-package pack . ../out --url https://github.com/you/your-repo/releases/download/v1.0.0
    ```
-   `pack` prints the version's entry for `index.json` (URL and SHA-256). The engine's
+   `pack` prints the version's entry for `index.json` (engine range, URL and SHA-256). Files of the repository itself
+   (`.git`, `.github`, `.gitignore`, `.gitattributes`, `*.key`) are neither signed nor packed. The engine's
    [package template](https://github.com/kaybenot/multi-engine/tree/main/templates/package) has a workflow that does this
    for every `v*` tag, with the key in a secret named `ME_PACKAGE_SIGNING_KEY`.
 4. **Open a pull request** here that adds your package to `index.json` (keep the list sorted by id):
@@ -51,6 +52,10 @@ Nothing here costs anything: GitHub hosts the list, the page, the checks and eve
    ```
    The **Check** workflow downloads the archive, compares its SHA-256, unpacks it and checks that `package.json` has the
    same id and version and that every file is signed with your key. A maintainer looks at the package and merges.
+
+   `"engine"` is the range of engine versions that are offered the package. Compiled code (C++, ready assemblies) needs one
+   0.x version (`^0.6.0` = 0.6.x); a package of C# scripts compiles with the game, so it can say `>=0.6.0`. Unlike the
+   archive the range can be changed later, when a newer engine turns out not to work.
 5. **New versions**: release, then a pull request that adds an entry to `"versions"`. Published versions never change:
    fix a mistake with a new version.
 

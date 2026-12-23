@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "TerrainRenderer.h"
+#include "DeferredLighting.h"
 #include "TerrainRendering.h"
 #include "VfxRendering.h"
 #include "WaterRenderer.h"
@@ -267,6 +268,7 @@ struct Variant {
     const char* name;
     std::function<void(QualityLevel&, ShadowSettings&)> apply;
     std::vector<RendererFeatureEntry> features;  // renderer features drawing with pipelines of their own
+    RenderPath path = RenderPath::ClusteredForward;
 };
 
 // A Full Screen Pass (a built-in effect) and Render Objects drawing the opaque objects again with another
@@ -297,6 +299,7 @@ const std::vector<Variant>& variants() {
              s.contact.enabled = true;
          }},
         {"Full Screen, Render Objects", [](QualityLevel&, ShadowSettings&) {}, featureEntries()},
+        {"deferred", [](QualityLevel&, ShadowSettings&) {}, {}, RenderPath::Deferred},
     };
     return v;
 }
@@ -461,6 +464,7 @@ void testCoverage(AppWindow& app, const std::vector<std::string>& sceneNames) {
             renderer.setQuality(s.quality);
             renderer.setShadowSettings(s.shadows);
             renderer.setFeatures(v.features);
+            renderer.setRenderPath(v.path);
             device.setPipelinePhase(rhi::PipelinePhase::Loading);
             // the warm-up: the engine's pipelines (explicit), then one frame inside AsyncPipelines
             const uint64_t created0 = device.pipelineStats().created;
@@ -499,6 +503,7 @@ void testCoverage(AppWindow& app, const std::vector<std::string>& sceneNames) {
                     std::printf("    made during gameplay: '%s' (%016llx) at %s\n", e.name.c_str(), static_cast<unsigned long long>(e.key),
                                 e.createdAt.c_str());
             CHECK(during == 0);
+            CHECK((renderer.lightingPathItems() > 0) == (v.path == RenderPath::Deferred));
             // the modules' own warm-up (prewarmEngine, RendererExtension::prewarm) covers the frame: a module that
             // only the warm-up frame catches has no prewarm() (its pipelines are missing at a first launch's warm-up).
             // WebGPU makes native pipelines when they are first drawn (they depend on what is bound), so there the
@@ -714,6 +719,7 @@ int main(int argc, char** argv) {
         registerTerrainRendering();
         registerWaterRendering();
         registerVfxRendering();
+        deferred::registerDeferredLighting();
 #ifdef ME_WEBGPU_BACKEND
         registerWebGpuBackend();
 #endif

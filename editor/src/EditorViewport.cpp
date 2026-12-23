@@ -907,7 +907,9 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     }
     if (gameVisible_) {
         // The game may have stopped (or its scene closed) since the Game view prepared this frame's view.
-        if (!frame_.gameViewIs(gameWorld(), play_.running() ? gameClient() : nullptr, playWarmup_.get())) frame_.dropGameView();
+        std::vector<render::ClientFrame::OtherView> others;
+        gameViewPlayers(others);
+        if (!frame_.gameViewIs(gameWorld(), play_.running() ? gameClient() : nullptr, playWarmup_.get(), others)) frame_.dropGameView();
         // The game's own quality (C#: GraphicsSettings.QualityLevel, the game's settings menu) while it plays, the
         // pipeline phase (pipelines made while the game is played count as gameplay), the warm-up frame of a map and
         // the picture: render::ClientFrame, as in a build. The Scene view keeps Project Settings > Rendering > Quality.
