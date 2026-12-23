@@ -60,14 +60,22 @@ GPU culling and 1 MB pages, then re-imports one mesh 40 times and checks that th
 
 ## Results
 
-`render_bench --scene meshes` (4000 objects, each with a mesh of its own, one material, four cascades), Release, three
-runs each. The machine has no GPU: Mesa's lavapipe renders on the CPU, so the GPU column only shows that nothing got
-slower. On a real GPU this still has to be measured.
+`render_bench --scene meshes`: 4000 objects, each with a mesh of its own, one material, four cascades, 1920x1080, Release.
+The arena takes the forward path from 4001 camera draw calls to 1 and from 16004 shadow draw calls to 4.
 
-| Arena | CPU per frame | Camera draw calls | Shadow draw calls | GPU (software) |
-|---|---|---|---|---|
-| off (`--mesh-arena 0`) | 15.1 - 15.3 ms | 4001 | 16004 | 279 - 284 ms |
-| 128 MB | 2.3 ms | 1 | 4 | 250 - 266 ms |
+On an RTX 3070 (Vulkan, Windows):
+
+| Path | Arena | CPU per frame | GPU per frame |
+|---|---|---|---|
+| Forward | off (`--mesh-arena 0`) | 3.01 ms | 1.63 ms |
+| Forward | 128 MB | 0.82 ms | 0.98 ms |
+| Deferred | off | 3.03 ms | 1.72 ms |
+| Deferred | 128 MB | 0.83 ms | 1.06 ms |
+
+The other bench scenes show no consistent difference in time. Their pictures with and without the arena are identical or
+differ in at most 0.03% of the pixels, about as much as two runs of the same build (the `vfx` scene was not compared).
+
+On a software renderer (Mesa's lavapipe) the CPU time goes from 15.1 - 15.3 ms to 2.3 ms.
 
 The scene `many` (few meshes, many materials) keeps its 49 camera and 98 shadow draw calls: there the materials end the
 multi-draws, not the meshes.
