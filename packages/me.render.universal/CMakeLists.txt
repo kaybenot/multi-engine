@@ -111,6 +111,7 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     target_link_libraries(pipeline_cache_tests PRIVATE me_render me_render_deferred me_terrain me_water me_vfx)
     target_compile_definitions(pipeline_cache_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
     add_dependencies(pipeline_cache_tests me_shaders)
+    add_test(NAME pipeline_cache_tests COMMAND pipeline_cache_tests)
     me_warnings(pipeline_cache_tests)
 
     # --rhi=webgpu: the WebGPU backend (package me.graphics.webgpu) when it is built
