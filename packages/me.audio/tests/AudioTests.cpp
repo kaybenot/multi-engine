@@ -39,6 +39,7 @@
 #include "me/packages/Package.h"
 #include "me/audio/SoundBanks.h"
 #include "me/audio/SoundFile.h"
+#include "me/audio/SoundGraph.h"
 #include "me/audio/Spatializer.h"
 #include "me/core/JobSystem.h"  // kThreads
 #include "me/core/VirtualFiles.h"
@@ -679,6 +680,7 @@ void testAcoustics(AssetId toneId) {
 #include "ClipTests.inl"
 #include "ChainTests.inl"
 #include "GraphTests.inl"
+#include "SoundGraphTests.inl"
 #include "EffectTests.inl"
 #include "ModTests.inl"
 #include "MusicTests.inl"
@@ -1070,6 +1072,7 @@ int main(int argc, char** argv) {
     testClips();
     testChains();
     testGraphs();
+    testSoundGraphs();
     testEffects();
     testModulation();
     testMusic();

@@ -31,6 +31,7 @@
 #include "me/assets/AssetManager.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/ChainGraph.h"
+#include "me/audio/SoundGraph.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1458,6 +1459,7 @@ struct AudioEngine::Impl {
                 continue;
             }
             out.emplace(sound, source->path);
+            if (source->path.extension() == kSoundGraphExtension) shareSoundPaths(*assets);  // for its sample nodes
             if (hotReload) {  // the editor: a sound file that changed is decoded again
                 const FileStamp stamp = AssetManager::instance().fileStamp(source->path);
                 auto [it, added] = soundStamps.try_emplace(sound, stamp);
@@ -1568,11 +1570,11 @@ struct AudioEngine::Impl {
         v->key = stretchedKey(sourceId, v->stretch);
         v->file = &file->second;
         v->loop = in.loop;
-        v->stream = d.stream;
+        v->stream = d.stream && file->second.extension() != kSoundGraphExtension;  // (a graph is rendered whole)
         v->gain = dbToGain(in.volumeDb - random01() * in.volumeRandomDb);
         v->pitch = semitonesToPitch(in.pitchSemitones + (random01() * 2.0f - 1.0f) * in.pitchRandomSemitones);
         v->startFrame = frame;
-        v->reverse = in.reverse && !d.stream;
+        v->reverse = in.reverse && !v->stream;
         v->offset = static_cast<double>(in.offset) * rate * v->stretch;  // the offset counts in the sound as recorded
         v->fadeInCurve = in.fadeInCurve;
         v->fadeOutCurve = in.fadeOutCurve;

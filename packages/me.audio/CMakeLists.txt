@@ -88,6 +88,12 @@ me_add_package(
         src/OfflineRender.cpp
         src/SoundCache.cpp
         src/SoundFile.cpp
+        src/Formula.cpp
+        src/SoundNodes.cpp
+        src/SoundGraph.cpp
+        src/SoundGraphPresets.cpp
+        src/SoundAnalysis.cpp
+        src/GraphInstrument.cpp
         src/AudioFiles.cpp
         src/BusStrip.cpp
         src/Panner.cpp

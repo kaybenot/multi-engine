@@ -59,7 +59,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
         return AssetType::Animation;
     if (ext == ".prefab") return AssetType::Prefab;
     if (ext == ".cs") return AssetType::Script;
-    if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac") return AssetType::Audio;
+    if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac" || ext == ".soundgraph") return AssetType::Audio;
     if (ext == ".audioevent") return AssetType::AudioEvent;  // package me.audio
     if (ext == ".meui") return AssetType::UiDocument;        // package me.ui
     if (ext == ".meuss") return AssetType::UiStyleSheet;     // package me.ui
