@@ -107,7 +107,9 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
         b.first = static_cast<uint32_t>(first);
         b.count = static_cast<uint32_t>(last - first);
         b.indexCount = part ? head.indexCount : mesh.indexCount;
-        b.firstIndex = part ? head.firstIndex : 0;
+        b.firstIndex = mesh.firstIndex + (part ? head.firstIndex : 0);
+        b.firstVertex = mesh.firstVertex;
+        b.arenaPage = mesh.arenaPage;
         b.mesh = h;
         b.material = head.material;
         b.skinned = skinnedItem(first);
@@ -276,7 +278,7 @@ bool SceneRenderer::writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t ba
                 args[0] = b.indexCount;
                 args[1] = 0;
                 args[2] = b.firstIndex;
-                args[3] = 0;
+                args[3] = b.firstVertex;
                 args[4] = b.first;
                 args += 5;
             }
@@ -334,6 +336,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
     const bool shadow = pass == CulledPass::Shadow;
     rhi::Pipeline boundPipeline = {};
     MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMesh boundMesh;
     const size_t count = cullBatches_.size();
     size_t b = 0;
     while (b < count) {
@@ -342,12 +345,23 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
             ++b;
             continue;
         }
-        // the batches that one call can draw: the same pipeline, material, vertices and indices (multi-draw indirect)
+        // the batches that one call can draw: the same pipeline, material, vertex and index buffers (multi-draw indirect):
+        // parts of one mesh, and different meshes in one page of the mesh arena. In a cascade, batches without casters
+        // in between go along: the GPU counted no instances into them
         size_t e = b + 1;
-        if (!batch.skinned)
-            while (e < count && !cullBatches_[e].skinned && cullBatches_[e].mesh == batch.mesh && cullBatches_[e].material == batch.material &&
-                   (!shadow || cullBatches_[e].casters))
-                ++e;
+        uint32_t meshCount = 1;
+        if (!batch.skinned) {
+            MeshHandle lastMesh = batch.mesh;
+            for (size_t k = b + 1; k < count; ++k) {
+                const CullBatch& next = cullBatches_[k];
+                if (next.skinned || next.material != batch.material) break;
+                if (next.mesh != batch.mesh && (batch.arenaPage == kNoArenaPage || next.arenaPage != batch.arenaPage)) break;
+                if (shadow && !next.casters) continue;
+                if (next.mesh != lastMesh) ++meshCount;
+                lastMesh = next.mesh;
+                e = k + 1;
+            }
+        }
         const MaterialHandle mat = batch.material;
         const GpuMaterial& material = materials_[mat];
         rhi::Pipeline pipeline = {};
@@ -371,15 +385,15 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
                 boundMaterial = mat;
             }
             const GpuMesh& mesh = meshes_[batch.mesh];
-            bindMeshVertices(cmd, batch.first, mesh);
-            cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+            bindMesh(cmd, batch.first, mesh, boundMesh);
             const CullBatch& lastBatch = cullBatches_[e - 1];
-            if (cmd.capturing()) tagDraw(cmd, batch.mesh, mat, batch.first, lastBatch.first + lastBatch.count);
+            if (cmd.capturing()) tagDraw(cmd, batch.mesh, mat, batch.first, lastBatch.first + lastBatch.count, nullptr, meshCount);
             cmd.drawIndexedIndirect(build_.drivenBuffer, args + b * kArgsStride, static_cast<uint32_t>(e - b), kArgsStride);
             // (what was submitted: how many instances the GPU kept is known only on the GPU)
             uint32_t submitted = 0;
             uint64_t triangles = 0;
             for (size_t k = b; k < e; ++k) {
+                if (shadow && !cullBatches_[k].casters) continue;
                 submitted += cullBatches_[k].count;
                 triangles += uint64_t{cullBatches_[k].indexCount / 3} * cullBatches_[k].count;
             }

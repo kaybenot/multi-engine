@@ -303,6 +303,7 @@ private:
     std::vector<VkImageMemoryBarrier2> imageBarriers_;
     std::vector<VkBufferMemoryBarrier2> bufferBarriers_;
     std::vector<VkMemoryBarrier2> memoryBarriers_;
+    uint32_t maxIndirectDraws_ = 1;  // records per native call (maxDrawIndirectCount); longer multi-draws are split
     std::vector<VkBuffer> vertexBuffers_;
     std::vector<VkDeviceSize> vertexOffsets_;
     std::vector<VkDescriptorSet> sets_;

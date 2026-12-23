@@ -192,6 +192,10 @@ struct RenderingSettings {
     // Culling of the camera and the shadow cascades on the GPU, drawn with (multi-)draw indirect
     // (Auto: from 256 opaque objects, on devices with indirect first instance: Vulkan).
     GpuWork gpuCulling = GpuWork::Auto;
+    // Static meshes share vertex and index buffers, so that one multi-draw covers different meshes of a material:
+    // how big such a buffer gets (MB, vertices and indices each) before another one is added. A mesh that is bigger
+    // gets one of its size. 0: every mesh has buffers of its own.
+    uint32_t meshArenaMB = 128;
     ShadowSettings shadows;
     std::vector<RendererFeatureEntry> features;  // in the order they run at the same injection point
     // Applied under every Volume (the default volume): a .volume asset, 0 = built-in defaults.

@@ -8,6 +8,8 @@
     "Light assignment": "Przypisanie świateł",
     "Culling": "Odrzucanie obiektów",
     "Where lights are sorted into clusters. Auto uses a compute shader when a view has many lights; the GPU keeps up to 256 lights per cluster.": "Gdzie światła są przydzielane do klastrów. Automatycznie używa shadera obliczeniowego, gdy widok ma wiele świateł; GPU trzyma do 256 świateł na klaster.",
+    "Mesh arena": "Wspólne bufory siatek",
+    "Static meshes share vertex and index buffers, so GPU culling draws different meshes of one material with one call. How big a shared buffer gets before another one is added (vertices and indices each); a bigger mesh gets a buffer of its size. 0: every mesh has its own buffers.": "Statyczne siatki dzielą bufory wierzchołków i indeksów, więc odrzucanie na GPU rysuje różne siatki o jednym materiale jednym poleceniem. Jak duży może być wspólny bufor, zanim powstanie następny (osobno wierzchołki i indeksy); większa siatka dostaje bufor swojej wielkości. 0: każda siatka ma własne bufory.",
     "Where objects outside the camera and the shadow cascades are dropped. GPU culling draws with multi-draw indirect; Auto uses it for large scenes on GPUs that support it (not on WebGPU).": "Gdzie odrzucane są obiekty poza kamerą i kaskadami cieni. Odrzucanie na GPU rysuje przez multi-draw indirect; tryb automatyczny włącza je dla dużych scen na kartach, które to obsługują (nie na WebGPU).",
     "\nreplicated to clients": "\nwysyłany do klientów",
     "\nserver only": "\ntylko serwer",

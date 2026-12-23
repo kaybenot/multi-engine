@@ -1,7 +1,8 @@
 // Renderer benchmark: fixed scenes and a fixed camera at 1920x1080, measured over many frames.
 //
-//   render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
+//   render_bench [--scene simple|many|outdoor|vfx|meshes|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
+//                [--mesh-arena <MB>] (0: every mesh in buffers of its own)
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -69,6 +70,25 @@ void sink(LogLevel level, std::string_view message) {
 }
 
 #include "BenchScenes.inl"
+
+// 4000 objects, every one a mesh of its own (small ones: what counts is the number of draws): what the mesh arena
+// (docs/design/mesh-arena.md) is for. Compare with --mesh-arena 0. Only by name (--scene meshes).
+Scene meshesScene(SceneRenderer& renderer) {
+    Scene s;
+    s.name = "meshes";
+    camera(s.view, {0, 30, 75}, {0, 0, 0});
+    Rng rng;
+    s.items.push_back(box({0, -0.1f, 0}, {200, 0.1f, 200}, 0.7f, 0.7f, 0.7f));
+    for (int i = 0; i < 4000; ++i) {
+        const float size = rng.range(0.6f, 1.6f);
+        DrawItem it = box({rng.range(-60, 60), size * 0.5f, rng.range(-60, 60)}, {size, size, size}, rng.next(), rng.next(), rng.next(),
+                          renderer.addMesh(makeSphereMesh(rng.range(0.4f, 0.6f), 5 + i % 8, 3 + i % 5)));
+        it.entity = static_cast<uint32_t>(i + 1);
+        s.items.push_back(it);
+    }
+    s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    return s;
+}
 
 struct Result {
     std::string scene;
@@ -261,6 +281,7 @@ int main(int argc, char** argv) {
     int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
+    int meshArena = static_cast<int>(SceneRenderer::kMeshArenaMegabytes);  // --mesh-arena <MB>: 0 gives every mesh its own buffers
     bool validation = false, noImages = false;
     fs::path outDir, compareDir;
     ContextSettings graphics;  // --tier=compat: the Compat tier (its limits) on this card
@@ -275,6 +296,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--debug-markers") == 0) graphics.debugMarkers = true;  // labels reach the driver (cost per pass)
         else if (std::strcmp(argv[i], "--frame-capture") == 0) graphics.frameCapture = true;   // every texture TransferSrc (editor device)
         else if (std::strcmp(argv[i], "--no-images") == 0) noImages = true;
+        else if (std::strcmp(argv[i], "--mesh-arena") == 0 && i + 1 < argc) meshArena = std::max(0, std::atoi(argv[++i]));
         // the profiler's costs (docs/design/profiler-benchmark.md): the always-on statistics as the game client
         // has them, a profiler recording (zones, counters, GPU track), C++ sampling during the recording
         else if (std::strcmp(argv[i], "--perf") == 0) g_perfStats = true;
@@ -344,6 +366,7 @@ int main(int argc, char** argv) {
         std::printf("renderer: %s\n", error.c_str());
         return 1;
     }
+    renderer.setMeshArena(static_cast<uint32_t>(meshArena));
     std::vector<fs::path> effects;
     if (!vfxDir.empty())
         for (const auto& e : fs::directory_iterator(vfxDir, ec))
@@ -389,6 +412,7 @@ int main(int argc, char** argv) {
     renderer.setPrepassAlphaClip(prepassClip);
     if (want("forest", true)) scenes.push_back(forestScene(renderer, clipMaterial));
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
+    if (which == "meshes") scenes.push_back(meshesScene(renderer));
     if (cascadeOverride > 0)
         for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);
     for (Scene& s : scenes) {

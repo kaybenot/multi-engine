@@ -352,6 +352,7 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
     const uint64_t instanceOffset = build_.instanceOffset;
     rhi::Pipeline boundPipeline = {};
     MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMesh boundMesh;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
     size_t first = begin;
     while (first < end) {
@@ -379,9 +380,8 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
                 cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
                 boundMaterial = mat;
             }
-            bindMeshVertices(cmd, first, mesh);
-            cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
-            cmd.drawIndexed(indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
+            bindMesh(cmd, first, mesh, boundMesh);
+            cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
         }
         first = last;
     }

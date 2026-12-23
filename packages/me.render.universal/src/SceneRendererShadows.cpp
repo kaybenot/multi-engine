@@ -231,6 +231,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
         cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&buffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
         rhi::Pipeline bound = {};
         MaterialHandle boundMaterial = UINT32_MAX;
+        BoundMesh boundMesh;
         uint32_t k = d.first;
         const uint32_t end = d.first + d.count;
         while (k < end) {
@@ -256,10 +257,9 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
                 const GpuMesh& mesh = meshes_[h];
                 const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
                 const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
-                bindMeshVertices(cmd, shadowCasters_[k], mesh);
-                cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+                bindMesh(cmd, shadowCasters_[k], mesh, boundMesh);
                 if (cmd.capturing()) tagDraw(cmd, h, mat, k, last, shadowCasters_.data());
-                cmd.drawIndexed(indexCount, last - k, firstIndex, 0, k);
+                cmd.drawIndexed(indexCount, last - k, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), k);
                 ++stats_.shadowDrawCalls;
                 stats_.shadowTriangles += uint64_t{indexCount / 3} * (last - k);
             }
