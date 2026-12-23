@@ -67,6 +67,12 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationRagdollPush")]
     private static extern int NativeRagdollPush(void* server, uint entity, uint bone, float* impulse3);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationRagdollLimbStart")]
+    private static extern int NativeRagdollLimbStart(void* server, uint entity, uint bone, float strength);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationRagdollLimbStop")]
+    private static extern void NativeRagdollLimbStop(void* server, uint entity, uint bone);
+
     /// <summary>Plays a clip on an entity's skinned model (adds an <see cref="AnimationPlayer"/> if needed).
     /// Playing the clip that is already playing restarts it.</summary>
     /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
@@ -393,6 +399,9 @@ public static unsafe class Animation
     /// <param name="entity">The character.</param>
     /// <param name="strength">Of the joints' motors: 0 limp, 1 a person's strength, more is stiffer.</param>
     /// <param name="balance">Of what holds the root body (the hips) where the animation has it: 0 nothing, 1 it stands.</param>
+    /// <param name="step">A humanoid that stands catches a push with steps, and falls when it is too hard
+    /// (<see cref="RagdollFlags.Step"/>, which a <see cref="Ragdoll"/> on the entity may also have by itself). Do not move the
+    /// character while <see cref="Ragdoll.State"/> is <see cref="RagdollState.Stepping"/>.</param>
     /// <returns>False: no skinned model, or package me.physics is missing.</returns>
     /// <example>
     /// <code>
@@ -402,9 +411,12 @@ public static unsafe class Animation
     /// // hit but alive: staggers, holds its pose, and is an animated character again a second later
     /// Animation.StartRagdoll(enemy, strength: 1f, balance: 1f);
     /// Animation.PushRagdoll(enemy, hit.Name, shotDirection * 60f);
+    /// // shoved: takes a step or two, or falls
+    /// Animation.StartRagdoll(enemy, strength: 1f, balance: 1f, step: true);
+    /// Animation.PushRagdoll(enemy, hit.Name, shoveDirection * 90f);
     /// </code>
     /// </example>
-    public static bool StartRagdoll(EntityId entity, float strength = 0f, float balance = 0f)
+    public static bool StartRagdoll(EntityId entity, float strength = 0f, float balance = 0f, bool step = false)
     {
         RequireServer(nameof(StartRagdoll));
         var world = CurrentWorld.World;
@@ -412,6 +424,8 @@ public static unsafe class Animation
         ragdoll.Active = 1;
         ragdoll.Strength = strength;
         ragdoll.Balance = balance;
+        ragdoll.State = RagdollState.Held;
+        if (step) ragdoll.Flags |= RagdollFlags.Step;
         return NativeRagdollMake((void*)CurrentWorld.NativeHost, entity.Value) != 0;
     }
 
@@ -422,6 +436,40 @@ public static unsafe class Animation
     {
         RequireServer(nameof(StopRagdoll));
         if (CurrentWorld.World.Has<Ragdoll>(entity)) CurrentWorld.World.Get<Ragdoll>(entity).Active = 0;
+    }
+
+    /// <summary>
+    /// Makes one limb of a character a ragdoll while the rest of it stays animated (server): the bone and everything that hangs
+    /// on it. Called again for the same bone it changes the strength. On a character that is a ragdoll already the limb keeps a
+    /// strength of its own. <see cref="PushRagdoll"/> and <see cref="GetRagdollPart"/> work on it right after.
+    /// </summary>
+    /// <param name="entity">The character.</param>
+    /// <param name="bone">The bone the limb begins with ("mixamorig:LeftArm").</param>
+    /// <param name="strength">Of its joints' motors: 0 limp, 1 holds the animated pose with a person's strength.</param>
+    /// <returns>False: no skinned model, no such bone, or package me.physics is missing.</returns>
+    /// <example>
+    /// <code>
+    /// // shot in the arm: it hangs from the shoulder while the enemy runs on
+    /// Animation.StartRagdollLimb(enemy, "mixamorig:LeftArm");
+    /// Animation.PushRagdoll(enemy, hit.Name, shotDirection * 5f);
+    /// // healed
+    /// Animation.StopRagdollLimb(enemy, "mixamorig:LeftArm");
+    /// </code>
+    /// </example>
+    public static bool StartRagdollLimb(EntityId entity, string bone, float strength = 0f)
+    {
+        RequireServer(nameof(StartRagdollLimb));
+        return NativeRagdollLimbStart((void*)CurrentWorld.NativeHost, entity.Value, AnimationParameters.Hash(bone), strength) != 0;
+    }
+
+    /// <summary>Gives a limb started with <see cref="StartRagdollLimb"/> back to the animation (server), blended over
+    /// <see cref="Ragdoll.Fade"/>.</summary>
+    /// <param name="entity">The character.</param>
+    /// <param name="bone">The bone the limb begins with; null = every limb of the character.</param>
+    public static void StopRagdollLimb(EntityId entity, string? bone = null)
+    {
+        RequireServer(nameof(StopRagdollLimb));
+        NativeRagdollLimbStop((void*)CurrentWorld.NativeHost, entity.Value, bone is null ? 0u : AnimationParameters.Hash(bone));
     }
 
     /// <summary>The body of a ragdoll that moves a bone (server): an entity with a <c>Collider</c>, a <c>RigidBody</c> and a

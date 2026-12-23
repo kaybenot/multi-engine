@@ -422,6 +422,56 @@ static void testAssetListing() {
     fs::remove_all(root);
 }
 
+// A refresh in two parts (the editor reads the folders on a worker): reading writes nothing, taking it over gives new
+// files their .meta and removes orphaned ones, ids stay.
+static void testAssetScan() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_test_asset_scan";
+    fs::remove_all(root);
+    fs::create_directories(root / "Assets" / "Items");
+    auto write = [](const fs::path& file) { std::ofstream(file) << "x"; };
+    const fs::path kept = root / "Assets" / "Items" / "kept.txt", deleted = root / "Assets" / "deleted.txt";
+    const fs::path added = root / "Assets" / "Items" / "added.txt", brief = root / "Assets" / "brief.txt";
+    write(kept);
+    write(deleted);
+    AssetDatabase db;
+    CHECK(db.open(root));
+    const AssetInfo* before = db.findByPath(kept);
+    CHECK(before && db.findByPath(deleted));
+    const AssetId id = before ? before->id : 0;
+
+    write(added);
+    write(brief);
+    fs::remove(deleted);
+    const uint64_t revision = db.revision();
+    AssetDatabase::Scan scan = AssetDatabase::scan(db.root());
+    CHECK(db.revision() == revision && db.findByPath(deleted) && !db.findByPath(added));  // the index is as it was
+    CHECK(!fs::exists(added.string() + ".meta") && fs::exists(deleted.string() + ".meta"));
+    CHECK(scan.orphans.size() == 1);
+    fs::remove(brief);  // gone again before the scan is taken over
+    db.apply(std::move(scan));
+    CHECK(db.revision() != revision);
+    CHECK(db.findByPath(kept) && db.findByPath(kept)->id == id);
+    CHECK(db.findByPath(added) && fs::exists(added.string() + ".meta"));
+    CHECK(!db.findByPath(deleted) && !fs::exists(deleted.string() + ".meta"));
+    CHECK(!db.findByPath(brief) && !fs::exists(brief.string() + ".meta"));
+
+    // a file copied together with its .meta: the copy gets an id of its own
+    const fs::path copy = root / "Assets" / "Items" / "zcopy.txt";
+    fs::copy_file(kept, copy);
+    fs::copy_file(kept.string() + ".meta", copy.string() + ".meta");
+    db.apply(AssetDatabase::scan(db.root()));
+    CHECK(db.findByPath(kept) && db.findByPath(kept)->id == id);
+    CHECK(db.findByPath(copy) && db.findByPath(copy)->id != id);
+
+    // a file the editor registers meanwhile: the revision says that a scan started before is old
+    const uint64_t started = db.revision();
+    write(root / "Assets" / "registered.txt");
+    CHECK(db.ensure(root / "Assets" / "registered.txt") != 0 && db.revision() != started);
+    db.close();
+    fs::remove_all(root);
+}
+
 // Assets are loaded once, shared, loaded in the background, read again when their file changes (hot reload
 // on) and never looked at again when it is off (a built game).
 static void testAssetManager() {
@@ -4416,6 +4466,113 @@ static void testPhysicsJointsMore() {
     *world.add<Joint>(wheelA) = world.get<Joint>(wheelB) ? *world.get<Joint>(wheelB) : Joint{};
     for (int i = 0; i < 3; ++i) tick();
     CHECK(physics.jointCount() == before + 3);  // the gear came back with the axle
+    // a belt (a negative ratio): the same way, and steady
+    {
+        const EntityId a = addBox(world, {20, 5, -5}, {1, 1, 0.2f}, BodyMotion::Dynamic, true), b = addBox(world, {23, 5, -5}, {1, 1, 0.2f}, BodyMotion::Dynamic, true);
+        Joint axle = *world.get<Joint>(wheelB);
+        joined(b, axle);
+        axle.motor = static_cast<uint32_t>(JointMotor::Velocity);
+        axle.motorTarget = 1.0f;
+        joined(a, axle);
+        Joint belt = gear;
+        belt.body = a;
+        belt.connected = b;
+        belt.ratio = -1.5f;
+        joined(world.create(), belt);
+        for (int i = 0; i < 30; ++i) tick();
+        const float turned = world.get<Joint>(a)->position;
+        CHECK(turned > 0.85f && turned < 1.05f && std::abs(world.get<Joint>(b)->position - 1.5f * turned) < 0.05f);
+    }
+    {
+        // a frame that has the axle of one wheel (its hinge measures the frame): the wheels still turn opposite ways
+        const EntityId frame = addBox(world, {20, 8, 5}, {0.2f, 0.2f, 0.2f}, BodyMotion::Kinematic, true);
+        const EntityId driven = addBox(world, {20, 5, 5}, {1, 1, 0.2f}, BodyMotion::Dynamic, true), other = addBox(world, {23, 5, 5}, {1, 1, 0.2f}, BodyMotion::Dynamic, true);
+        Joint axle;
+        axle.type = static_cast<uint32_t>(JointKind::Hinge);
+        axle.anchor = {0, 0.5f, 0};
+        axle.axis = {0, 0, 1};
+        axle.motor = static_cast<uint32_t>(JointMotor::Velocity);
+        axle.motorTarget = 1.0f;
+        joined(driven, axle);
+        axle.motor = 0;
+        axle.anchor = {3, -2.5f, 0};
+        axle.connected = other;
+        joined(frame, axle);
+        Joint mesh = gear;
+        mesh.body = driven;
+        mesh.connected = other;
+        joined(world.create(), mesh);
+        for (int i = 0; i < 30; ++i) tick();
+        const float turned = world.get<Joint>(driven)->position;
+        CHECK(turned > 0.85f && turned < 1.05f && std::abs(world.get<Joint>(frame)->position - 2.0f * turned) < 0.05f);  // (the frame's view: reversed)
+    }
+
+    // ---- a rack and pinion: the slider's position is `ratio` times the hinge's angle, over several turns, whichever body the
+    // joint is on, and also when the frame has the joints (they then measure the frame, the other way round)
+    for (const int variant : {0, 1, 2}) {
+        const float z = 10.0f + 5.0f * static_cast<float>(variant);
+        const EntityId pinion = addBox(world, {20, 5, z}, {0.4f, 0.4f, 0.2f}, BodyMotion::Dynamic, true);
+        const EntityId rack = addBox(world, {20, 4.5f, z}, {3, 0.1f, 0.2f}, BodyMotion::Dynamic, true);
+        const EntityId frame = addBox(world, {20, 8, z}, {0.2f, 0.2f, 0.2f}, BodyMotion::Kinematic, true);
+        Joint axle, rail;
+        axle.type = static_cast<uint32_t>(JointKind::Hinge);
+        axle.axis = {0, 0, 1};
+        axle.motor = static_cast<uint32_t>(JointMotor::Velocity);
+        axle.motorTarget = 4.0f;
+        rail.type = static_cast<uint32_t>(JointKind::Slider);
+        rail.axis = {1, 0, 0};
+        const bool byFrame = variant == 2;
+        const EntityId turns = byFrame ? world.create() : pinion, slides = byFrame ? world.create() : rack;
+        if (byFrame) {
+            axle.body = rail.body = frame;
+            axle.connected = pinion;
+            axle.anchor = {0, -2.8f, 0};
+            rail.connected = rack;
+        } else {
+            axle.anchor = {0, 0.2f, 0};
+        }
+        joined(turns, axle);
+        joined(slides, rail);
+        Joint teeth;
+        teeth.type = static_cast<uint32_t>(JointKind::RackAndPinion);
+        teeth.body = variant == 1 ? rack : pinion;
+        teeth.connected = variant == 1 ? pinion : rack;
+        teeth.ratio = 0.2f;
+        const EntityId link = world.create();
+        const size_t count = physics.jointCount();
+        joined(link, teeth);
+        for (int i = 0; i < 90; ++i) tick();
+        CHECK(physics.jointCount() == count + 3);
+        const float moved = world.get<Transform>(rack)->position.x - 20.0f;
+        std::printf("  rack and pinion %d: %.3f m after 3 s at 4 rad/s * 0.2 m, slider at %.3f\n", variant, moved, world.get<Joint>(slides)->position);
+        CHECK(std::abs(std::abs(moved) - 2.4f) < 0.1f);  // almost two turns
+        CHECK(std::abs(world.get<Joint>(slides)->position - 2.4f) < 0.1f);
+        CHECK(std::abs(std::remainder(world.get<Joint>(slides)->position / 0.2f - world.get<Joint>(turns)->position, 6.2831853f)) < 0.05f);
+        if (variant == 0) {
+            // the rack drives the pinion too; the slider's limit stops both; a push that strips the teeth breaks the joint
+            world.get<Joint>(turns)->motor = 0;
+            const float angle = world.get<Joint>(turns)->position;
+            world.get<Joint>(slides)->limits = 1;
+            world.get<Joint>(slides)->limitMax = 2.6f;
+            for (int i = 0; i < 20; ++i) {
+                physics.addImpulse(rack, {5, 0, 0});
+                tick();
+            }
+            CHECK(std::abs(world.get<Joint>(slides)->position - 2.6f) < 0.05f);
+            CHECK(std::abs(std::remainder(world.get<Joint>(turns)->position - angle, 6.2831853f)) > 0.3f);
+            world.get<Joint>(link)->breakForce = 50.0f;
+            world.get<Joint>(turns)->motor = static_cast<uint32_t>(JointMotor::Velocity);
+            for (int i = 0; i < 10; ++i) tick();
+            CHECK(world.get<Joint>(link)->broken == 1);
+            world.get<Joint>(link)->broken = 0;
+            world.get<Joint>(link)->breakForce = 0;
+            tick();
+            CHECK(physics.jointCount() == count + 3);
+            world.remove(reg.idOf(kJointName), slides);  // no rail: no rack
+            tick();
+            CHECK(physics.jointCount() == count + 1);
+        }
+    }
 
     // ---- a pulley: 10 kg and 20 kg on one rope over two fixed points; the heavier one goes down, the rope
     // keeps its length (2.5 m + 2.5 m)
@@ -4587,6 +4744,30 @@ static void testPhysicsJointMotors() {
     RaycastHit hit;
     CHECK(physics.raycast({30, 5, 0}, {0, -1, 0}, 20, hit, base) && hit.entity != through && hit.entity != base);
     CHECK(physics.raycast({34, 5, 0}, {0, -1, 0}, 20, hit, other) && hit.entity == lands);
+    // a kinematic platform that game code moves for a while and then leaves alone stops where its Transform is
+    const EntityId platform = addBox(world, {60, 2, 0}, {2, 0.5f, 2}, BodyMotion::Kinematic, true);
+    run(2);
+    for (int i = 0; i < 10; ++i) {
+        world.get<Transform>(platform)->position.x += 0.1f;
+        run(1);
+    }
+    run(60);
+    CHECK(physics.raycast({61, 5, 0}, {0, -1, 0}, 20, hit) && hit.entity == platform && std::fabs(hit.point.y - 2.5f) < 0.01f);
+    CHECK(physics.raycast({62.1f, 5, 0}, {0, -1, 0}, 20, hit) && hit.entity != platform);
+
+    // internal: a floor that is there only for what ignores the same entity; the other crate, rays and overlaps miss it
+    const EntityId someone = world.create();
+    const EntityId floor = addBox(world, {40, 2, 0}, {4, 0.5f, 4}, BodyMotion::Kinematic, true);
+    world.get<Collider>(floor)->ignore = someone;
+    world.get<Collider>(floor)->internal = 1;
+    const EntityId stays = addBox(world, {39, 4, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true), falls = addBox(world, {41, 4, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    world.get<Collider>(stays)->ignore = someone;
+    run(60);
+    CHECK(std::fabs(world.get<Transform>(stays)->position.y - 2.5f) < 0.05f && world.get<Transform>(falls)->position.y < 0.1f);
+    CHECK(physics.raycast({40, 5, 0}, {0, -1, 0}, 20, hit) && hit.entity != floor);
+    EntityId found[8];
+    const size_t overlaps = physics.overlapSphere({40, 2.2f, 0}, 0.2f, found, 8);
+    CHECK(overlaps == 0);
     // a character walks through a wall that ignores it, and not through another
     for (const bool ignores : {true, false}) {
         const float z = ignores ? 40.0f : 50.0f;
@@ -7668,6 +7849,7 @@ int main(int argc, char** argv) {
         {"job system (jobs, parallelFor, worker pool)", testJobSystem},
         {"asset manager (loading, hot reload, memory)", testAssetManager},
         {"assets by type and folder, text assets", testAssetListing},
+        {"asset index read apart from taking it over", testAssetScan},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
              else testSdkPackage(sdkProject);

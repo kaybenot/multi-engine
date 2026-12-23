@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Simulation",
-  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody, CharacterController and Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, pulleys) components, zones (trigger events), collision layers, queries (raycast, overlaps, sphere cast) and client-side prediction of the player's character.",
+  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody, CharacterController and Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys) components, zones (trigger events), collision layers, queries (raycast, overlaps, sphere cast) and client-side prediction of the player's character.",
   "author": "Multi Engine",
   "license": "MIT",
   "url": "https://github.com/jrouwe/JoltPhysics",

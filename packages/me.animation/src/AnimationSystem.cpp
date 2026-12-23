@@ -915,7 +915,7 @@ void AnimationSystem::poseInstance(Instance& inst) {
             }
         }
     }
-    if (!inst.ragdoll.empty()) {  // physics has the bones: no IK, no foot placement
+    if (!inst.ragdoll.empty()) {  // physics has the bones: no IK, no foot placement (but for limbs, below)
         const Skeleton& skeleton = *inst.skeleton;
         localToModel(skeleton, inst.local, inst.model);
         applyRagdollPose(skeleton, inst.ragdoll, inst.model);
@@ -924,6 +924,19 @@ void AnimationSystem::poseInstance(Instance& inst) {
             inst.local[b] = decompose(parent < 0 ? inst.model[b] : inverse(inst.model[static_cast<size_t>(parent)]) * inst.model[b]);
         }
         inertialize(inst);
+        if (inst.ragdollLimbs) {  // the rest of it stands and reaches as ever; what physics turns, IK does not
+            const auto simulated = [&](int bone) {
+                for (; bone >= 0; bone = skeleton.bones[static_cast<size_t>(bone)].parent)
+                    for (const RagdollBonePose& p : inst.ragdoll)
+                        if (p.bone == bone) return true;
+                return false;
+            };
+            if (inst.foot.weight > 0.0f && !simulated(inst.foot.foot[0]) && !simulated(inst.foot.foot[1]))
+                applyFootPlacement(skeleton, inst.local, inst.ikScratch, inst.model, inst.foot);
+            for (IkGoalSolve& g : inst.ik)
+                if (g.weight > 0.0f && simulated(g.bone)) g.weight = 0.0f;  // (gatherIk() sets it again every frame)
+            solveIk(inst);
+        }
         finishPose(inst);
         return;
     }
@@ -1022,7 +1035,7 @@ void AnimationSystem::findRagdolls(World& world) {
     if (ragdollPartId_ == kInvalidComponent) return;
     for (EntityId e : world.entitiesWith(ragdollPartId_)) {
         const auto* part = static_cast<const RagdollPart*>(world.get(ragdollPartId_, e));
-        ShownPart shown{part->bone, part->axis, {}};
+        ShownPart shown{part->bone, part->axis, part->limb != 0, {}};
         if (part->bone && placement(world, e, shown.at)) ragdolls_[part->owner].push_back(shown);
     }
 }
@@ -1030,13 +1043,22 @@ void AnimationSystem::findRagdolls(World& world) {
 // An instance whose entity is a ragdoll now: posed from the bodies, also when nothing plays. A short blend into it (the
 // bodies start where the server had the bones), `Ragdoll::fade` back to the animation.
 void AnimationSystem::gatherRagdoll(World& world, Instance& inst, float dt) {
-    const bool was = !inst.ragdoll.empty();
+    const size_t had = inst.ragdoll.size();
+    const uint32_t bones = inst.ragdollBones;
+    const bool limbs = inst.ragdollLimbs;
     inst.ragdoll.clear();
+    inst.ragdollBones = 0;
+    inst.ragdollLimbs = false;
     const auto it = ragdolls_.empty() ? ragdolls_.end() : ragdolls_.find(inst.entity);
     Transform at;
     if (it != ragdolls_.end() && inst.skeleton && placement(world, inst.entity, at)) {
         for (const ShownPart& part : it->second)
-            if (const int bone = inst.skeleton->findHash(part.bone); bone >= 0) inst.ragdoll.push_back(ragdollBonePose(bone, part.axis, part.at, at));
+            if (const int bone = inst.skeleton->findHash(part.bone); bone >= 0) {
+                inst.ragdoll.push_back(ragdollBonePose(bone, part.axis, part.at, at));
+                inst.ragdoll.back().turnOnly = part.limb;
+                inst.ragdollLimbs |= part.limb;
+                inst.ragdollBones += part.bone;
+            }
         if (const auto* settings = ragdollId_ != kInvalidComponent ? static_cast<const Ragdoll*>(world.get(ragdollId_, inst.entity)) : nullptr)
             inst.ragdollFade = std::max(settings->fade, 0.0f);
     }
@@ -1045,9 +1067,9 @@ void AnimationSystem::gatherRagdoll(World& world, Instance& inst, float dt) {
         if (inst.pose == Instance::Pose::None) inst.pose = Instance::Pose::Player, inst.poseWeight = 1.0f;
         inst.poseDt = dt;  // (a paused clip does not stop the bodies)
     }
-    if (now != was && inst.pose != Instance::Pose::None) {
+    if ((inst.ragdollBones != bones || inst.ragdollLimbs != limbs) && inst.pose != Instance::Pose::None) {
         inst.inertialStart = true;
-        inst.inertialDuration = now ? 0.1f : inst.ragdollFade;
+        inst.inertialDuration = now && inst.ragdoll.size() >= had ? 0.1f : inst.ragdollFade;  // (less of it: a limb goes back to the animation)
         inst.entryStart = false;
     }
 }
