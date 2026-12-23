@@ -46,6 +46,8 @@ public sealed class FlagSystem : ServerSystem
 - **Clients** (the default) is for looks. Every client simulates its own, the server does nothing, and only the component is sent. Two players see different folds.
 - **Server** is a part of the game: dynamic bodies rest on it, rays and overlaps find it, zones notice it, and its `Transform` goes where it goes. That Transform is all that is sent. Each client simulates its own copy of the shape and keeps it where the server has it.
 
+The Transform of a soft body on the server is where its undeformed `Model` fits it best. Soft jelly is flat underneath, so the origin of a mesh that starts at its bottom lies a little below the floor (0.1 m for a sphere 1 m wide with a `Firmness` of 0.5, more for a moment when it lands). To place something on a soft body, cast a ray at it instead of adding to its Transform.
+
 Characters push soft bodies and are never stopped by them. Things for looks touch every collider the client knows, its own character too.
 
 Game code pushes them with [SoftBodies.AddImpulse](api:SoftBodies.AddImpulse) and [SoftBodies.Push](api:SoftBodies.Push) (a blast). Those the server simulates also feel `Physics.AddImpulse`, `Physics.AddForce` and `Physics.Explode`. Both `SoftBodies` calls act on the world whose code is running: send an RPC to push the flags and curtains on clients.

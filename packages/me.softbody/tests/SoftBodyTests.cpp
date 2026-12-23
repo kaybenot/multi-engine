@@ -473,10 +473,54 @@ void testServer() {
     h.run(3.0f);
     const float empty = volume(balloon);
     std::printf("  %.3f m3 (a sphere: 0.524) with pressure, %.3f without\n", full, empty);
-    CHECK(full > 0.42f && full < 0.8f && empty < full * 0.7f && allFinite(h.particles(balloon)));
+    CHECK(full > 0.42f && full < 0.85f && empty < full * 0.7f && allFinite(h.particles(balloon)));
     h.world.get<SoftBody>(balloon)->pressure = 2000.0f;  // blown up again
     h.run(2.0f);
     CHECK(std::abs(volume(balloon) - full) < 0.1f);
+}
+
+// Nothing inside a body can move or turn it: a balloon in the air does not start to spin, one on the floor does not roll away.
+void testFree() {
+    std::printf("left alone\n");
+    Host h(true);
+    h.box({0, -0.5f, 0}, {80, 1, 80});
+    const auto balloon = [&](Vec3 at, float pressure, float gravity, uint32_t iterations) {
+        const EntityId e = h.entity(at);
+        h.put(e, Model{static_cast<uint64_t>(BuiltinMesh::Sphere)});
+        SoftBody s;
+        s.form = static_cast<uint32_t>(SoftBodyForm::Model);
+        s.simulate = static_cast<uint32_t>(SoftBodySimulate::Server);
+        s.mass = 0.3f, s.pressure = pressure, s.gravityScale = gravity, s.airDrag = 0.0f, s.firmness = 0.1f, s.stretch = 0.0f;
+        s.iterations = iterations;
+        h.put(e, s);
+        return e;
+    };
+    const auto speed = [&](EntityId e) {  // of the fastest particle
+        std::vector<Vec3> v;
+        CHECK(h.soft().velocities(e, v));
+        float most = 0.0f;
+        for (const Vec3& a : v) most = std::max(most, length(a));
+        return most;
+    };
+    const Vec3 air{0, 5, 0}, floor{10, 0.8f, 0}, fine{20, 0.8f, 0};
+    const EntityId floating = balloon(air, 300.0f, 0.0f, 5), lying = balloon(floor, 300.0f, 0.2f, 5), many = balloon(fine, 300.0f, 0.2f, 60);
+    // a straight rope has nearly no moment of inertia about its length
+    const EntityId rope = h.entity({0, 1, 10}, axisAngle({0, 0, 1}, 1.5f));
+    SoftBody r;
+    r.form = static_cast<uint32_t>(SoftBodyForm::Rope), r.simulate = static_cast<uint32_t>(SoftBodySimulate::Server);
+    r.pins = 0, r.airDrag = 0.0f;
+    h.put(rope, r);
+    h.run(20.0f);
+    const auto moved = [&](EntityId e, Vec3 from) {
+        const Bounds b = boundsOf(h.particles(e));
+        return std::hypot(0.5f * (b.min.x + b.max.x) - from.x, 0.5f * (b.min.z + b.max.z) - from.z);
+    };
+    std::printf("  in the air: %.3f m/s, moved %.3f m; on the floor: %.3f m/s, moved %.3f m; with 60 iterations: %.3f m/s, moved %.3f m; rope %.3f m/s\n", speed(floating),
+                moved(floating, air), speed(lying), moved(lying, floor), speed(many), moved(many, fine), speed(rope));
+    CHECK(speed(floating) < 0.1f && moved(floating, air) < 0.05f);
+    CHECK(speed(lying) < 0.4f && moved(lying, floor) < 0.4f);
+    CHECK(speed(many) < 1.0f && moved(many, fine) < 1.0f);
+    CHECK(allFinite(h.particles(rope)) && moved(rope, {0, 0, 10}) < 5.0f && speed(rope) < 0.5f);
 }
 
 void testClientCopy() {
@@ -692,7 +736,8 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "cost") return printCost(), 0;
     const std::pair<const char*, void (*)()> tests[] = {{"shapes", testShapes}, {"paint", testPaint},       {"cloth", testCloth}, {"collision", testCollision},
                                                         {"rope", testRope},     {"wind", testWind},         {"server", testServer}, {"copy", testClientCopy},
-                                                        {"cape", testCape},     {"rates", testFrameRates}, {"push", testPush}};
+                                                        {"cape", testCape},     {"rates", testFrameRates}, {"push", testPush},
+                                                        {"free", testFree}};
     for (const auto& [name, test] : tests)
         if (argc < 2 || std::string_view(argv[1]) == name) test();
     return me::testing::report("softbody_tests");

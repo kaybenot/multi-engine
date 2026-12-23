@@ -111,6 +111,12 @@ Hair as cards or a mesh works with the skinned soft body of this note: paint the
 - **Mass by surface area.** Equal masses per particle make the poles of a UV sphere as heavy as its equator.
 - **Iterations by pressure.** A light balloon under a high pressure explodes with a fixed number of iterations: the number needed is
   worked out from the pressure, the area and the mass of a particle, and `iterations` is the least.
+- **Balloons spun by themselves.** Jolt solves the constraints of a soft body one after another along directions that change
+  meanwhile, which adds a little angular momentum every step, always the same way: 1 rad/s at 300 Pa, 60 at 3000 Pa, and the
+  balloon rolled off the floor. `cmake/DependenciesCore.cmake` patches Jolt to take it out again for bodies that nothing holds.
+  They come to rest now, and a body at rest sleeps.
+- **`stretch` 0 has a little give** (5·10⁻⁸ m/N for 1 kg). With none at all and more than about 40 iterations, particles near
+  the poles of a sphere shook at 70 m/s for ever.
 - **A cloth starts with folds of a fraction of a millimeter.** A perfectly flat one that is held along an edge stands like a board.
 - **Drawing interpolates in the entity's space**, so held points stay on their holder at any frame rate.
 - **Offsets on the attached entity are in meters**, not multiplied by its scale, like the anchors of a joint.

@@ -48,9 +48,10 @@ uint64_t hashOf(const T* data, size_t count) {
 }
 
 // "How much it gives" (SoftBodyTuning) as XPBD's compliance: seven orders of magnitude from 0 to 1, for a particle of 1 kg,
-// so that a finer cloth or a heavier one behaves the same.
+// so that a finer cloth or a heavier one behaves the same. Never 0: with more than about 40 iterations
+// a surface without any give trembles for ever (measured on the built-in sphere: it stops from 5e-8 on).
 float compliance(float gives, float inverseMass) {
-    if (!(gives > 0.0f)) return 0.0f;
+    if (!(gives > 0.0f)) return inverseMass * 5e-8f;
     return inverseMass * 1e-7f * std::pow(10.0f, 7.0f * gives);
 }
 
