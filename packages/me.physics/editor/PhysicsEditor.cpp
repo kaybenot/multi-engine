@@ -43,8 +43,13 @@ public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
         splines_.attach(context);
+        outlines_.emplace(context);
+        tool_.emplace(context, [this](EntityId body) { addTo_ = body; });
     }
-    void registerPaletteTools(ScenePalette& palette) override { splines_.registerPaletteTool(palette); }
+    void registerPaletteTools(ScenePalette& palette) override {
+        tool_->registerTool(palette);
+        splines_.registerPaletteTool(palette);
+    }
     void sceneTool(SceneToolInput& view) override { splines_.sceneTool(view); }
     void onPlayStarted() override { splines_.end(); }
 
@@ -680,13 +685,6 @@ public:
         c->body = body;
         context_->markSceneChanged();
         return e;
-    }
-
-    void registerPaletteTools(ScenePalette& palette) override { tool_->registerTool(palette); }
-    void attach(EditorContext& context) override {
-        EditorPackage::attach(context);
-        outlines_.emplace(context);
-        tool_.emplace(context, [this](EntityId body) { addTo_ = body; });
     }
 
     // The entity a collider passes through.
