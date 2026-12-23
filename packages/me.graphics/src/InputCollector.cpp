@@ -1,8 +1,13 @@
 #include "me/render/InputCollector.h"
 
 #include <algorithm>
+#include <cmath>
+#include <iterator>
 
 #include <SDL3/SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include "me/core/InputControls.h"
 
@@ -52,6 +57,26 @@ int32_t gamepadType(SDL_Gamepad* pad) {
     }
 }
 
+uint32_t gamepadFeatures(SDL_Gamepad* pad) {
+    const SDL_PropertiesID props = SDL_GetGamepadProperties(pad);
+    return (SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? kGamepadHasRumble : 0u) |
+           (SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false) ? kGamepadHasTriggerRumble : 0u);
+}
+
+// A phone or tablet: its player starts with touch, before the first finger comes down (on-screen controls show at once).
+bool touchFirst() {
+#ifdef __EMSCRIPTEN__
+    return EM_ASM_INT({ return (navigator.maxTouchPoints > 0 && window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ? 1 : 0; }) != 0;
+#elif defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+    return true;
+#else
+    return false;
+#endif
+}
+
+// How long SDL runs the motors without hearing from us, and how often it does: a game that hangs stops rumbling.
+constexpr uint32_t kRumbleHoldMs = 1000, kRumbleRefreshMs = 400;
+
 }  // namespace
 
 void InputCollector::openGamepad(uint32_t id, InputState& s) {
@@ -61,12 +86,16 @@ void InputCollector::openGamepad(uint32_t id, InputState& s) {
         if (pads_[i].pad) continue;
         SDL_Gamepad* pad = SDL_OpenGamepad(id);
         if (!pad) return;
-        pads_[i] = {pad, id};
+        pads_[i] = Pad{};
+        pads_[i].pad = pad;
+        pads_[i].id = id;
+        pads_[i].features = gamepadFeatures(pad);
         InputState::Gamepad& g = s.gamepads[i];
         g = InputState::Gamepad{};
         g.connected = 1;
         g.type = gamepadType(pad);
         g.id = id;
+        g.features = pads_[i].features;
         return;
     }
     // every slot is taken: it gets one when another gamepad goes
@@ -94,6 +123,7 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
             if (e.key.scancode < InputState::kKeyCount && !e.key.repeat) {
                 s.pressed[e.key.scancode] = 1;
                 s.keys[e.key.scancode] = 1;
+                s.usedDevice(kDeviceKeyboardMouse);
             } else if (e.key.repeat) {
                 s.addRepeat(static_cast<int>(e.key.scancode));
             }
@@ -116,9 +146,11 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
             const int bit = mouseBit(e.button.button);
             if (bit < 0) break;
             s.mouseButton(bit, e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+            if (e.button.which != SDL_TOUCH_MOUSEID) s.usedDevice(kDeviceKeyboardMouse);  // (a finger also clicks the mouse)
             break;
         }
         case SDL_EVENT_MOUSE_WHEEL:
+            if (e.wheel.which != SDL_TOUCH_MOUSEID) s.usedDevice(kDeviceKeyboardMouse);
             s.wheel += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
             s.wheelX += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.x : e.wheel.x;
             break;
@@ -146,6 +178,7 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
                 if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                     g.buttons |= bit;
                     g.pressed |= bit;
+                    s.usedDevice(kDeviceGamepad, i);
                 } else if (g.buttons & bit) {
                     g.buttons &= ~bit;
                     g.released |= bit;
@@ -167,6 +200,7 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
             f.y = e.tfinger.y;
             f.pressure = e.tfinger.pressure > 0.0f ? e.tfinger.pressure : 1.0f;
             fingers_.push_back(f);
+            s.usedDevice(kDeviceTouch);
             break;
         }
         case SDL_EVENT_FINGER_MOTION:
@@ -192,6 +226,10 @@ void InputCollector::update(InputState& s, float cursorX, float cursorY, float v
     s.mouseY = cursorY;
     s.viewWidth = viewWidth;
     s.viewHeight = viewHeight;
+    if (!started_) {
+        started_ = true;
+        if (touchFirst()) s.usedDevice(kDeviceTouch);
+    }
     for (int i = 0; i < InputState::kMaxGamepads; ++i) {
         SDL_Gamepad* pad = pads_[i].pad;
         InputState::Gamepad& g = s.gamepads[i];
@@ -199,6 +237,7 @@ void InputCollector::update(InputState& s, float cursorX, float cursorY, float v
         g.connected = pad ? 1 : 0;
         g.id = pad ? pads_[i].id : 0;
         g.type = pad ? gamepadType(pad) : kGamepadTypeUnknown;
+        g.features = pads_[i].features;
         if (!pad || !s.focused) {
             for (float& a : g.axes) a = 0.0f;
             continue;
@@ -209,6 +248,8 @@ void InputCollector::update(InputState& s, float cursorX, float cursorY, float v
         g.axes[kGamepadRightY] = -axisValue(pad, SDL_GAMEPAD_AXIS_RIGHTY);
         g.axes[kGamepadLeftTrigger] = std::max(0.0f, axisValue(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
         g.axes[kGamepadRightTrigger] = std::max(0.0f, axisValue(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        for (float a : g.axes)
+            if (std::fabs(a) > 0.5f) s.usedDevice(kDeviceGamepad, i);  // (half way: not a worn stick's drift)
     }
     s.mergeGamepads();
 
@@ -232,6 +273,33 @@ void InputCollector::update(InputState& s, float cursorX, float cursorY, float v
     for (Finger& f : fingers_) {
         f.phase &= ~(kTouchBegan | kTouchMoved);
         f.dx = f.dy = 0.0f;
+    }
+}
+
+void InputCollector::applyRumble(const InputState& s) {
+    const uint64_t now = SDL_GetTicks();
+    for (int i = 0; i < InputState::kMaxGamepads; ++i) {
+        Pad& p = pads_[i];
+        if (!p.pad) continue;
+        uint16_t want[kRumbleMotorCount];
+        bool changed[2] = {false, false}, runs[2] = {false, false};  // the grips, the triggers
+        for (uint32_t m = 0; m < kRumbleMotorCount; ++m) {
+            const float v = s.focused ? s.gamepads[i].rumble[m] : 0.0f;
+            want[m] = static_cast<uint16_t>((v > 0.0f ? std::min(v, 1.0f) : 0.0f) * 65535.0f);
+            changed[m / 2] |= want[m] != p.rumble[m];
+            runs[m / 2] |= want[m] != 0;
+        }
+        // (each pair on its own: grips that change every frame must not keep steady triggers from being refreshed)
+        const auto due = [&](int pair) { return changed[pair] || (runs[pair] && now - p.rumbleSent[pair] >= kRumbleRefreshMs); };
+        if ((p.features & kGamepadHasRumble) && due(0)) {
+            SDL_RumbleGamepad(p.pad, want[kRumbleLow], want[kRumbleHigh], runs[0] ? kRumbleHoldMs : 0);
+            p.rumbleSent[0] = now;
+        }
+        if ((p.features & kGamepadHasTriggerRumble) && due(1)) {
+            SDL_RumbleGamepadTriggers(p.pad, want[kRumbleLeftTrigger], want[kRumbleRightTrigger], runs[1] ? kRumbleHoldMs : 0);
+            p.rumbleSent[1] = now;
+        }
+        std::copy(std::begin(want), std::end(want), std::begin(p.rumble));
     }
 }
 
