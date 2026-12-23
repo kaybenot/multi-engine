@@ -7,6 +7,7 @@
 
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
+#include "me/rendering/DeformedMesh.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/SkinnedPose.h"
 #include "me/world/Builtins.h"
@@ -51,6 +52,33 @@ inline void applySkinPose(const World& world, EntityId e, DrawItem& item) {
     item.boneCount = pose.boneCount;
     item.boundsMin = pose.boundsMin;
     item.boundsMax = pose.boundsMax;
+}
+
+// Models whose vertices something else moves this frame (me/rendering/DeformedMesh.h: cloth, ropes): what to draw of them.
+struct DeformedModel {
+    DeformedMesh mesh;
+    Model replaced;
+    bool found = false;
+};
+// The model to draw: `model` itself, or `out.replaced` when the source gives another mesh in its place.
+inline const Model* deformedModel(const World& world, EntityId e, const Model* model, DeformedModel& out) {
+    const DeformedMeshSource* source = deformedMeshSource();
+    out.found = source && model && source->deformed(world, e, out.mesh);
+    if (!out.found || out.mesh.mesh == 0) return model;
+    out.replaced = *model;
+    out.replaced.mesh = out.mesh.mesh;
+    return &out.replaced;
+}
+// The item's vertices: the deformed ones, or the entity's pose when it has none.
+inline void applyDeformedOrPose(const World& world, EntityId e, const DeformedModel& d, DrawItem& item) {
+    if (!d.found || !d.mesh.vertices) {
+        applySkinPose(world, e, item);
+        return;
+    }
+    item.vertices = d.mesh.vertices;
+    item.vertexCount = d.mesh.vertexCount;
+    item.boundsMin = d.mesh.boundsMin;
+    item.boundsMax = d.mesh.boundsMax;
 }
 
 // Adds the draw items of a model: one per part of its mesh (SubMesh), each with the material the

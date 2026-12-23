@@ -50,6 +50,8 @@
 // ("Skinning", before everything else) into a per-frame vertex buffer; every later pass draws that
 // buffer like a static mesh, so shader graphs see the posed vertices in object space and the
 // shadow passes need nothing special. Without a palette the mesh is drawn as stored (bind pose).
+// Meshes deformed on the CPU (DrawItem::vertices: cloth) are copied into the same buffer by the pass
+// before it ("Deformed Meshes") and are from then on what skinned ones are: "posed" below means both.
 //
 // Visual effects (package me.vfx, SceneLighting::effects): GPU particles simulated once per
 // frame and drawn per view by the package's renderer extension (RendererExtension.h says where an
@@ -286,7 +288,7 @@ public:
     }
     /// This render()'s items in the order they are drawn, in render space.
     std::span<const DrawItem> frameItems() const { return sorted_; }
-    /// The vertices of a skinned item of frameItems() as this frame's skinning posed them (false: drawn as stored).
+    /// The vertices of a skinned or deformed item of frameItems() as this frame draws them (false: as stored).
     bool skinnedVertices(size_t item, uint32_t frameIndex, rhi::Buffer& buffer, uint64_t& offset) const;
 
     rhi::TextureView colorView() const { return targets_[current_].color.view; }
@@ -364,6 +366,7 @@ private:
         size_t sharedMaterialOffset = 0;   // the block bound for draws whose instances say which material they have
         rhi::ResourceSet skinFrameSet = {};  // palettes + output
         rhi::Buffer skinnedBuffer = {};
+        uint64_t deformOffset = 0;  // this frame's deformed vertices in ringBuffer
         // GPU-driven work of this render() (src/GpuDriven.cpp): lights -> clusters, culling
         bool gpuLights = false, gpuCulling = false;
         rhi::Buffer drivenBuffer = {};       // device local (FrameRing::driven)
@@ -395,6 +398,13 @@ private:
         uint32_t item = 0;        // index into sorted_
         MeshHandle mesh = 0;
         uint32_t paletteRow = 0;  // float4 rows from the start of this frame's palettes
+        uint32_t outByte = 0;     // into FrameRing::skinned
+    };
+    // One item of this render() whose vertices came with it (DrawItem::vertices).
+    struct DeformJob {
+        uint32_t item = 0;        // index into sorted_
+        uint32_t bytes = 0;
+        uint32_t uploadByte = 0;  // from the start of this frame's deformed vertices in the frame ring
         uint32_t outByte = 0;     // into FrameRing::skinned
     };
     // DrawRenderers variants the features declared (FeaturePrewarm::drawRenderers without an override
@@ -536,13 +546,17 @@ private:
     // Two sorted items that one instanced draw can cover (same mesh part, materials of one batch, not skinned).
     bool sameDraw(size_t a, size_t b) const;
     // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.
-    void planSkinning(uint32_t frameIndex);
+    // (and of deformed meshes, whose vertices come with their items: both are "posed")
+    void planPosed(uint32_t frameIndex);
+    size_t planSkinning(uint32_t frameIndex, std::vector<std::pair<uint32_t, uint32_t>>& items);
+    void planDeformed(std::vector<std::pair<uint32_t, uint32_t>>& items);
     void recordSkinning(rhi::CommandList& cmd);
     // The vertex and index buffers the draws of one pass bound last: meshes that share buffers (the mesh arena) bind them once.
     struct BoundMesh {
         rhi::Buffer drawn = {};
         uint64_t offset = 0;
         rhi::Buffer vertices = {}, indices = {};
+        uint64_t storedOffset = 0;  // of `vertices`
     };
     // Binds what an item is drawn from with a material's shader (kNoMaterial: positions only); the draw's first vertex.
     int32_t bindMesh(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh, MaterialHandle material, BoundMesh& bound) const;
@@ -702,6 +716,9 @@ private:
     rhi::ResourceSet skinSet_ = {};  // this render()'s palettes and output vertices
     size_t skinOutOffset_ = 0, skinOutBytes_ = 0;  // where those are in FrameRing::skinned
     size_t skinPaletteBytes_ = 0;
+    std::vector<DeformJob> deformJobs_;
+    size_t deformBytes_ = 0;    // of all of them
+    void recordDeformed(rhi::CommandList& cmd);
     std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;
     // render graph and renderer features

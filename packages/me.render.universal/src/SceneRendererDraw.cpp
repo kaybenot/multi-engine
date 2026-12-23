@@ -186,32 +186,89 @@ bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
     return static_cast<bool>(skinPipeline_);
 }
 
-void SceneRenderer::planSkinning(uint32_t frameIndex) {
-    skinJobs_.clear();
+void SceneRenderer::planPosed(uint32_t frameIndex) {
     skinnedOffset_.assign(sorted_.size(), kNotSkinned);
-    skinPaletteBytes_ = 0;
-    if (!skinPipeline_) return;
-    // the parts of one posed mesh (several materials) share its palette: skinned once
-    std::unordered_map<const float*, size_t> jobOfPalette;
-    std::vector<std::pair<uint32_t, size_t>> sharing;  // item, job
+    std::vector<std::pair<uint32_t, uint32_t>> deformed, skinned;  // item, its job (the parts of one mesh with several materials share it)
+    planDeformed(deformed);
+    const size_t skinnedBytes = planSkinning(frameIndex, skinned);
+    if (skinJobs_.empty() && deformJobs_.empty()) return;
+    // The output lives in a per-frame-slot buffer (render() may run several times per frame: each call appends; a buffer
+    // that grows is replaced, earlier calls keep the old one alive).
+    FrameRing& ring = rings_[frameIndex];
+    const size_t bytes = skinnedBytes + deformBytes_;
+    if (!ring.skinned.buffer || ring.skinnedUsed + bytes > ring.skinned.capacity) {
+        size_t capacity = std::max<size_t>(ring.skinned.capacity * 2, 4u << 20);
+        while (capacity < bytes) capacity *= 2;
+        destroyBufferLater(ring.skinned);
+        if (!createBuffer(ring.skinned, "Skinned vertices", capacity,
+                          rhi::buffer_usage::Vertex | rhi::buffer_usage::Storage | rhi::buffer_usage::DeviceAddress | rhi::buffer_usage::TransferDst, false)) {
+            logError("skinning buffer allocation failed ({} bytes)", capacity);
+            ring.skinned = Buffer{};
+            skinJobs_.clear();
+            deformJobs_.clear();
+            skinPaletteBytes_ = deformBytes_ = 0;
+            return;
+        }
+        ring.skinnedUsed = 0;
+    }
+    const size_t start = ring.skinnedUsed;
+    ring.skinnedUsed += bytes;
+    // the pass sees its part of the buffer: a device can have a limit on what a shader binds (128 MB)
+    skinOutOffset_ = start / alignment_ * alignment_;
+    skinOutBytes_ = start + skinnedBytes - skinOutOffset_;
+    for (SkinJob& job : skinJobs_) {
+        job.outByte += static_cast<uint32_t>(start);
+        ++stats_.skinnedMeshes;
+        stats_.skinnedVertices += meshes_[job.mesh].vertexCount;
+    }
+    for (const auto& [item, job] : skinned) skinnedOffset_[item] = skinJobs_[job].outByte;
+    for (DeformJob& job : deformJobs_) job.outByte = static_cast<uint32_t>(start + skinnedBytes) + job.uploadByte;
+    for (const auto& [item, job] : deformed) skinnedOffset_[item] = deformJobs_[job].outByte;
+}
+
+// Meshes that come with their vertices (DrawItem::vertices).
+void SceneRenderer::planDeformed(std::vector<std::pair<uint32_t, uint32_t>>& items) {
+    deformJobs_.clear();
+    deformBytes_ = 0;
+    std::unordered_map<const MeshVertex*, uint32_t> jobOf;
     for (size_t i = 0; i < sorted_.size(); ++i) {
         const DrawItem& item = sorted_[i];
-        if (!item.bones || item.boneCount == 0 || item.mesh >= meshes_.size()) continue;
+        if (!item.vertices || item.mesh >= meshes_.size() || !meshes_[item.mesh].indexCount || meshes_[item.mesh].vertexCount != item.vertexCount) continue;
+        const auto [it, added] = jobOf.emplace(item.vertices, static_cast<uint32_t>(deformJobs_.size()));
+        if (added) {
+            const uint32_t bytes = item.vertexCount * static_cast<uint32_t>(sizeof(MeshVertex));
+            deformJobs_.push_back({static_cast<uint32_t>(i), bytes, static_cast<uint32_t>(deformBytes_), 0});
+            deformBytes_ += bytes;
+        }
+        items.push_back({static_cast<uint32_t>(i), it->second});
+    }
+}
+
+// Items with a palette: the jobs of the compute pass and the bytes it writes.
+size_t SceneRenderer::planSkinning(uint32_t frameIndex, std::vector<std::pair<uint32_t, uint32_t>>& items) {
+    skinJobs_.clear();
+    skinPaletteBytes_ = 0;
+    if (!skinPipeline_) return 0;
+    // the parts of one posed mesh (several materials) share its palette: skinned once
+    std::unordered_map<const float*, size_t> jobOfPalette;
+    for (size_t i = 0; i < sorted_.size(); ++i) {
+        const DrawItem& item = sorted_[i];
+        if (!item.bones || item.boneCount == 0 || item.vertices || item.mesh >= meshes_.size()) continue;
         const GpuMesh& mesh = meshes_[item.mesh];
         if (!mesh.skinSet || !mesh.indexCount || mesh.boneCount != item.boneCount) continue;
         auto shared = jobOfPalette.find(item.bones);
-        if (shared != jobOfPalette.end() && skinJobs_[shared->second].mesh == item.mesh) {
-            sharing.push_back({static_cast<uint32_t>(i), shared->second});
-            continue;
+        if (shared == jobOfPalette.end() || skinJobs_[shared->second].mesh != item.mesh) {
+            shared = jobOfPalette.insert_or_assign(item.bones, skinJobs_.size()).first;
+            skinJobs_.push_back({static_cast<uint32_t>(i), item.mesh, 0, 0});
         }
-        jobOfPalette[item.bones] = skinJobs_.size();
-        skinJobs_.push_back({static_cast<uint32_t>(i), item.mesh, 0, 0});
+        items.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(shared->second)});
     }
-    if (skinJobs_.empty()) return;
+    if (skinJobs_.empty()) return 0;
     skinSet_ = allocateSkinFrameSet(frameIndex);
     if (!skinSet_) {  // nothing gets deformed: the bind poses are drawn
         skinJobs_.clear();
-        return;
+        items.clear();
+        return 0;
     }
     // the instances of a mesh one after another, palettes and output vertices alike: one dispatch poses them all
     std::vector<uint32_t> order(skinJobs_.size()), placeOf(skinJobs_.size());
@@ -230,34 +287,21 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
         outBytes += size_t{meshes_[job.mesh].vertexCount} * sizeof(MeshVertex);
     }
     skinJobs_ = std::move(jobs);
-    // the output lives in a per-frame-slot buffer (render() may run several times per frame: each
-    // call appends; a buffer that grows is replaced, earlier calls keep the old one alive)
-    FrameRing& ring = rings_[frameIndex];
-    if (!ring.skinned.buffer || ring.skinnedUsed + outBytes > ring.skinned.capacity) {
-        size_t capacity = std::max<size_t>(ring.skinned.capacity * 2, 4u << 20);
-        while (capacity < outBytes) capacity *= 2;
-        destroyBufferLater(ring.skinned);
-        if (!createBuffer(ring.skinned, "Skinned vertices", capacity, rhi::buffer_usage::Vertex | rhi::buffer_usage::Storage | rhi::buffer_usage::DeviceAddress, false)) {
-            logError("skinning buffer allocation failed ({} bytes)", capacity);
-            ring.skinned = Buffer{};
-            skinJobs_.clear();
-            return;
-        }
-        ring.skinnedUsed = 0;
-    }
-    const size_t start = ring.skinnedUsed;
-    ring.skinnedUsed += outBytes;
-    // the pass sees its part of the buffer: a device can have a limit on what a shader binds (128 MB)
-    skinOutOffset_ = start / alignment_ * alignment_;
-    skinOutBytes_ = start + outBytes - skinOutOffset_;
-    for (SkinJob& job : skinJobs_) {
-        job.outByte += static_cast<uint32_t>(start);
-        skinnedOffset_[job.item] = job.outByte;
-        ++stats_.skinnedMeshes;
-        stats_.skinnedVertices += meshes_[job.mesh].vertexCount;
-    }
-    for (const auto& [item, job] : sharing) skinnedOffset_[item] = skinJobs_[placeOf[job]].outByte;
+    for (auto& [item, job] : items) job = placeOf[job];
     skinPaletteBytes_ = size_t{rows} * 16;
+    return outBytes;
+}
+
+void SceneRenderer::recordDeformed(rhi::CommandList& cmd) {
+    if (deformJobs_.empty() || !build_.skinnedBuffer) return;
+    // earlier draws of this frame may still read the buffer (another render() call): wait for them
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::VertexAttributeInput, 0, rhi::stage::Copy, rhi::access::TransferWrite});
+    for (const DeformJob& job : deformJobs_) {
+        const DrawItem& item = sorted_[job.item];
+        if (cmd.capturing()) cmd.objectTag(meshes_[item.mesh].asset, 0, std::span<const uint32_t>(&item.entity, 1), "deformed mesh");
+        cmd.copyBuffer(build_.ringBuffer, build_.skinnedBuffer, rhi::BufferCopy{build_.deformOffset + job.uploadByte, job.outByte, job.bytes});
+    }
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::Copy, rhi::access::TransferWrite, rhi::stage::VertexAttributeInput, rhi::access::VertexAttributeRead});
 }
 
 void SceneRenderer::tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items,
@@ -337,13 +381,14 @@ int32_t SceneRenderer::bindMesh(rhi::CommandList& cmd, size_t item, const GpuMes
     // it the posed copy is bound where it starts; others get the posed one there, which they do not read.
     const bool posed = skinnedItem(item) && build_.skinnedBuffer, both = posed && readsBindPose(material);
     const rhi::Buffer drawn = posed ? build_.skinnedBuffer : vertices, stored = posed && !both ? drawn : vertices;
-    const uint64_t offset = both ? skinnedOffset_[item] : 0, zero = 0;
+    const uint64_t offset = both ? skinnedOffset_[item] : 0;
+    const uint64_t storedOffset = both ? uint64_t{mesh.firstVertex} * sizeof(MeshVertex) : 0;  // (deformed meshes may be in the arena)
     if (drawn != bound.drawn || offset != bound.offset)
         cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&drawn, 1), std::span<const uint64_t>(&offset, 1));
-    if (stored != bound.vertices)
-        cmd.bindVertexBuffers(2, std::span<const rhi::Buffer>(&stored, 1), std::span<const uint64_t>(&zero, 1));  // the bind pose
+    if (stored != bound.vertices || storedOffset != bound.storedOffset)
+        cmd.bindVertexBuffers(2, std::span<const rhi::Buffer>(&stored, 1), std::span<const uint64_t>(&storedOffset, 1));  // the bind pose
     if (indices != bound.indices) cmd.bindIndexBuffer(indices, 0, rhi::IndexType::Uint32);
-    bound = {drawn, offset, stored, indices};
+    bound = {drawn, offset, stored, indices, storedOffset};
     return static_cast<int32_t>(both ? 0u : posed ? skinnedOffset_[item] / sizeof(MeshVertex) : mesh.firstVertex);
 }
 
