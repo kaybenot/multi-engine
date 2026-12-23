@@ -39,9 +39,11 @@ free one, one that only rings, or that of a sound 1.5 times quieter. The score i
   through their effects, are summed, decoded for the listener's orientation and added to the shared reverb's output. So an
   echo outlives its sound and its voice, and goes into the "Reverb" bus.
 
-A slot has a generation: the response of one sound is never heard on another. When a slot is taken from a sound that still
-rings, the old echoes fade out in one block. The response contains the distance (1 / the length of each echo's way), so the
-input is scaled by the event's curve relative to that.
+A slot has a generation: the response of one sound is never heard on another. When a slot is taken from a sound that
+still rings, the old echoes fade out in one block, made from the last block heard: a response is handed to the effect
+only once, so running the effect for the fade could take the new sound's response and lose it in the reset that follows.
+The response contains the distance (1 / the length of each echo's way), so the input is scaled by the event's curve
+relative to that.
 
 ### Tiles (`me/audio/AcousticTiles.h`)
 

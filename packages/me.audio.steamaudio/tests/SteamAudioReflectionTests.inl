@@ -4,11 +4,13 @@
 namespace {
 
 // Energy per 50 ms block of a 0.1 s sound at `position` with this level of own reflections (no room reverb), in real time
-// (the reflections are traced on a thread of their own).
-std::vector<double> echoes(AssetId tone, Vec3 position, float reflections, int blocks = 16, std::string* status = nullptr) {
+// (the reflections are traced on a thread of their own). `mixLate`: milliseconds between the sound's start and its first
+// block, more than the tracing takes.
+std::vector<double> echoes(AssetId noise, Vec3 position, float reflections, int blocks = 16, std::string* status = nullptr,
+                           int mixLate = 0) {
     AudioEngine& engine = AudioEngine::instance();
     AudioEventDesc d;
-    d.simpleInstrument().sounds = {{tone, 1.0f}};
+    d.simpleInstrument().sounds = {{noise, 1.0f}};
     d.simpleInstrument().length = 0.1f;
     d.reverb = false;
     d.reflections = reflections;
@@ -22,6 +24,7 @@ std::vector<double> echoes(AssetId tone, Vec3 position, float reflections, int b
     std::vector<double> out;
     for (int b = 0; b < blocks; ++b) {
         engine.update();
+        if (b == 0 && mixLate > 0) std::this_thread::sleep_for(std::chrono::milliseconds(mixLate));
         engine.readFrames(buffer.data(), 2400);
         double e = 0.0;
         for (float s : buffer) e += s * s;
@@ -39,7 +42,7 @@ double sum(const std::vector<double>& v, size_t from, size_t to) {
     return s;
 }
 
-void testReflections(const fs::path& root, AssetId tone) {
+void testReflections(const fs::path& root, AssetId noise) {
     AudioEngine& engine = AudioEngine::instance();
     // a hall without a front (towards the listener, 30 m away in the open): the sound rings in it, the listener's place
     // has no reverb to speak of
@@ -60,7 +63,9 @@ void testReflections(const fs::path& root, AssetId tone) {
     slab({0, 3, -60}, {10, 5, 0.2f});
     const Vec3 inside{0, 0, -40};
 
-    writeSpatializerSettings(root / "Audio", {{"reflectionsMaxSounds", 1}});
+    // few rays from the listener meet the hall so far away: with the default number the level differs a few times from one
+    // simulation to the next
+    writeSpatializerSettings(root / "Audio", {{"reflectionsMaxSounds", 1}, {"reflectionsRays", 32768}});
     StartOptions options;
     options.noDevice = true;
     CHECK(engine.start(options));
@@ -68,10 +73,10 @@ void testReflections(const fs::path& root, AssetId tone) {
     engine.setListener(&g_owner, Listener{});
     engine.setGeometry(&g_owner, hall);
     CHECK(waitForStatus("5 boxes"));
-    const std::vector<double> dry = echoes(tone, inside, 0.0f);
-    echoes(tone, inside, 1.0f, 4);  // the first sound that asks starts the simulation
+    const std::vector<double> dry = echoes(noise, inside, 0.0f);
+    echoes(noise, inside, 1.0f, 4);  // the first sound that asks starts the simulation
     std::string status;
-    const std::vector<double> wet = echoes(tone, inside, 1.0f, 16, &status);
+    const std::vector<double> wet = echoes(noise, inside, 1.0f, 16, &status);
     std::printf("  own reflections: dry %.5f then %.7f; with echoes %.5f, 0.2..0.8 s %.5f (%s)\n", sum(dry, 0, 3), sum(dry, 4, 16), sum(wet, 0, 3),
                 sum(wet, 4, 16), status.c_str());
     CHECK(sum(dry, 0, 3) > 1e-4 && sum(dry, 4, 16) < sum(dry, 0, 3) * 1e-4);
@@ -79,7 +84,7 @@ void testReflections(const fs::path& root, AssetId tone) {
     CHECK(sum(wet, 0, 16) < sum(dry, 0, 3) * 30.0);  // and does not drown it
     CHECK(status.find("1 sound with own reflections") != std::string::npos);
     // the level is the event's
-    const std::vector<double> quiet = echoes(tone, inside, 0.25f);
+    const std::vector<double> quiet = echoes(noise, inside, 0.25f);
     std::printf("  at a quarter of the level: %.6f\n", sum(quiet, 4, 16));
     CHECK(sum(quiet, 4, 16) < sum(wet, 4, 16) * 0.3 && sum(quiet, 4, 16) > 0.0);
     // the ring ends, and its slot is free again
@@ -94,7 +99,7 @@ void testReflections(const fs::path& root, AssetId tone) {
 
     // ---- one slot, two loops: the louder one has it, whichever came first; the other plays on without
     AudioEventDesc loop;
-    loop.simpleInstrument().sounds = {{tone, 1.0f}};
+    loop.simpleInstrument().sounds = {{noise, 1.0f}};
     loop.simpleInstrument().loop = true;
     loop.reflections = 1.0f;
     auto loopEvent = std::make_shared<AudioEventDesc>(loop);
@@ -128,6 +133,21 @@ void testReflections(const fs::path& root, AssetId tone) {
     engine.removeWorld(&g_owner);
     engine.shutdown();
 
+    // ---- a slot that still rings goes to a sound whose response is there before its first block is mixed: it is not
+    // lost (one response per sound: no later one makes up for it)
+    writeSpatializerSettings(root / "Audio", {{"reflectionsMaxSounds", 1}, {"reflectionsRays", 32768}, {"reflectionsInterval", 1000.0}});
+    CHECK(engine.start(options));
+    engine.addWorld(&g_owner);
+    engine.setListener(&g_owner, Listener{});
+    engine.setGeometry(&g_owner, hall);
+    CHECK(waitForStatus("5 boxes"));
+    echoes(noise, inside, 1.0f, 4);
+    const std::vector<double> late = echoes(noise, inside, 1.0f, 16, nullptr, 500);
+    std::printf("  a response before the first block: %.5f, 0.2..0.8 s %.5f\n", sum(late, 0, 3), sum(late, 4, 16));
+    CHECK(sum(late, 4, 16) > sum(wet, 4, 16) * 0.4 && sum(late, 4, 16) < sum(wet, 4, 16) * 2.5);
+    engine.removeWorld(&g_owner);
+    engine.shutdown();
+
     // ---- switched off in the project: the event asks in vain
     writeSpatializerSettings(root / "Audio", {{"reflections", false}});
     CHECK(engine.start(options));
@@ -135,7 +155,7 @@ void testReflections(const fs::path& root, AssetId tone) {
     engine.setListener(&g_owner, Listener{});
     engine.setGeometry(&g_owner, hall);
     CHECK(waitForStatus("5 boxes"));
-    const std::vector<double> off = echoes(tone, inside, 1.0f);
+    const std::vector<double> off = echoes(noise, inside, 1.0f);
     CHECK(sum(off, 4, 16) < sum(dry, 0, 3) * 1e-4);
     engine.removeWorld(&g_owner);
     engine.shutdown();
