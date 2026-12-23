@@ -7003,12 +7003,14 @@ static void testCellStreaming() {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     };
-    // The first frame creates at most entitiesPerFrame entities.
+    // A frame creates at most entitiesPerFrame entities. (The first one may already find a cell loaded: without threads
+    // always, with them when the worker is quick.)
     streamer.update(client, {50, 0, 0});
+    const size_t firstFrame = client.entityCount();
+    CHECK(firstFrame <= 3u);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     streamer.update(client, {50, 0, 0});
-    // (without threads the cells load inside the first update, so both frames create their 3)
-    CHECK(client.entityCount() <= (kThreads ? 3u : 6u));
+    CHECK(client.entityCount() <= firstFrame + 3u);
     settle({50, 0, 0});
     CHECK(streamer.levelOf({0, 0}) == CellLevel::Full && streamer.levelOf({1, 0}) == CellLevel::Full);
     CHECK(streamer.levelOf({2, 0}) == CellLevel::Reduced && streamer.levelOf({3, 0}) == CellLevel::Reduced);
