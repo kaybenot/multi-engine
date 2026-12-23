@@ -417,8 +417,8 @@ TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, c
                 return tile.copies[l].get();
             }
     }
-    // Nothing yet: the coarsest one now (a small file). Many at once (a map that starts) are spread over frames,
-    // the nearest first: prepare() sorts them.
+    // Nothing yet: the coarsest one now (a small file, a fraction of a millisecond): a hole in the world is worse
+    // than a long frame. Only when there are hundreds at once (a map that starts) the farthest come in the next frames.
     if (std::chrono::steady_clock::now() > waitUntil_ && distance > first) {
         store.lod(asset, count - 1);
         return nullptr;
@@ -799,7 +799,7 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         f.slicesUsed = 0;
         f.instancesUsed = 0;
         settings_ = TerrainStore::instance().settings();
-        waitUntil_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+        waitUntil_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
     }
     post_->beginFrame(in.frameIndex);
     TerrainStore& store = TerrainStore::instance();
@@ -823,7 +823,10 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         bool seen = boxInFrustum(cameraFrustum.planes, mn, mx, false);
         if (!seen && st.terrain.castShadows && in.cascades)
             for (const ShadowCascade& cascade : *in.cascades) seen |= boxInFrustum(cascade.frustum.planes, mn, mx, true);
-        if (!seen && distance > std::min(in.farPlane, settings_.fullDetailDistance)) continue;
+        if (!seen && distance > std::min(in.farPlane, settings_.fullDetailDistance)) {
+            if (distance < in.farPlane && info.lods > 1) store.lod(st.terrain.data, info.lods - 1);  // (in memory when the camera turns)
+            continue;
+        }
         tiles.push_back({&st, info, distance});
     }
     std::stable_sort(tiles.begin(), tiles.end(), [](const Tile& a, const Tile& b) { return a.distance < b.distance; });
@@ -882,6 +885,8 @@ bool TerrainRenderer::prepare(const Inputs& in) {
             const float start = prev + (ranges[l] - prev) * 0.75f, end = ranges[l] * 0.98f;
             set4(p.morph[l], start, 1.0f / std::max(end - start, 1e-3f));
         }
+        // (the level view: levels of the whole terrain, whichever copy is drawn)
+        p.morph[0][2] = std::round(std::log2(static_cast<float>(tile.info.resolution - 1) / static_cast<float>(d.resolution() - 1)));
         LayersGpu lg{};
         for (size_t i = 0; i < material->layers.size() && i < TerrainMaterial::kMaxLayers; ++i) {
             const TerrainLayer& l = material->layers[i];

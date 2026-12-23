@@ -209,6 +209,7 @@ std::shared_ptr<const TerrainData> TerrainStore::loaded(uint64_t asset) const {
 void TerrainStore::releaseUnused(double seconds) {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard lock(mutex_);
+    const size_t held = data_.size();
     for (auto it = data_.begin(); it != data_.end();) {
         const auto d = it->second.get();
         const auto used = used_.find(it->first);
@@ -220,6 +221,8 @@ void TerrainStore::releaseUnused(double seconds) {
         if (used != used_.end()) used_.erase(used);
         it = data_.erase(it);
     }
+    // (setting the budget drops what is over it now, not when the next terrain is loaded)
+    if (data_.size() < held) AssetManager::instance().setBudget<TerrainData>(size_t{settings_.memoryMegabytes} << 20);
 }
 
 std::shared_ptr<TerrainMaterial> TerrainStore::material(uint64_t asset) {

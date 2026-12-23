@@ -161,7 +161,7 @@ TerrainVaryings vsTerrain([[vk::location(0)]] float2 grid, [[vk::location(1)]] f
     o.positionWS = terrain.origin.xyz + float3(morphed.x, height, morphed.y);
     o.position = meWorldToClip(meIsShadowPass() ? meShadowCasterPosition(o.positionWS) : o.positionWS);
     o.grid = grid;
-    o.level = patch.w + k;
+    o.level = patch.w + k + terrain.morph[0].z;
     return o;
 }
 

@@ -166,6 +166,17 @@ void testTiles(const std::filesystem::path& dir) {
     CHECK(store.unsavedData() == std::vector<uint64_t>{ids[5]} && store.data(ids[5]) == edited);
     CHECK(store.save(ids[5], &error) && store.unsavedData().empty());
     CHECK(TerrainStore::derivedFiles(assets, ids[5], files) && !TerrainStore::updateDerivedFiles(files, &error));  // saving made them
+    // what is let go of is dropped down to the budget, without waiting for another terrain to load
+    TerrainSettings settings = store.settings();
+    settings.memoryMegabytes = 10;
+    store.configure(settings);
+    for (const uint64_t id : ids) store.data(id);
+    CHECK(AssetManager::instance().typeStats<TerrainData>().bytes > 40u << 20);
+    AssetManager::instance().pollChanges();  // frames pass
+    AssetManager::instance().pollChanges();
+    store.releaseUnused(0.0);
+    CHECK(AssetManager::instance().typeStats<TerrainData>().bytes <= 10u << 20);
+    store.configure({});
     store.clear();
     store.setEditing(false);
     AssetManager::instance().waitIdle();
