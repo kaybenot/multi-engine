@@ -111,6 +111,9 @@ struct AudioStats {
     uint64_t lateBlocks = 0;  // blocks that took longer to mix than they last (the sound broke up), since the start
     std::vector<std::pair<std::string, float>> snapshots;  // active snapshots and their intensity
     std::string acoustics;  // the spatializer's acoustics now (Spatializer::status())
+    // the longest time between two ticks of the control thread since it started: above 100 ms (how far ahead the timeline
+    // is scheduled) sounds began late, because the machine was too busy to run the thread
+    float controlPauseMs = 0.0f;
 };
 
 // The music clock of a playing event with a tempo, markers or sections, for game code: a beat, a bar line, a marker

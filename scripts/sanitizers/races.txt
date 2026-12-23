@@ -1,0 +1,6 @@
+# ThreadSanitizer suppressions (scripts/sanitize.sh). Only third-party code that comes without sanitizer support:
+# a race in the engine gets fixed, not listed here.
+
+# Steam Audio is a prebuilt library: its atomics are invisible, so memory one of its threads frees after another
+# allocated it looks like a race. (Not called_from_lib: that hides its locks too, and then its waits are reported.)
+race:libphonon.so

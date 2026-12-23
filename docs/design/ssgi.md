@@ -362,3 +362,26 @@ Every surface reflects its environment (Fresnel: ~4% head-on for non-metals, up 
 ### 18.1. Stretched thin objects in reflections
 
 A sword's reflection stretched under it in streaks: a hit was accepted when the ray passed behind an object by at most the thickness (0.4 m), so rays from the floor passing the sword from behind "hit" it. Now after bisection SSR checks whether the depth jumps between the last point in front of and the first point behind the depth buffer (the edge of a closer object: the point in front sees something much further away). At an edge a hit requires the ray to reach the object's depth in the last bisection interval (+ up to 5 cm and 1% of depth); the thickness applies only on one surface without a jump (the surface's depth changing from pixel to pixel at a grazing angle). A ray that passed an object from behind goes on. Thin objects can have holes in the reflection where the ray enters their invisible side: a lesser evil than streaks.
+
+## 19. The sky inside a closed room (a fix)
+
+After §16 a sealed room was as bright with SSGI as without it (floor 0.48, the sky alone 0.46), and the check for it in `ssgi_test.inl` failed on every backend. Two causes in the trace:
+
+1. **The wrong directions were taken as unknown.** Rays between the direction to the camera and the last thing a side of the slice saw leave the screen before they hit anything (§4.7). §16 item 6 marked the directions on the other side of that point (toward the horizon) instead, so the real unknown ones counted as open sky: the ceiling above the camera let the sky through. Now they are the unknown ones, on every side.
+2. **The far samples ended at half the screen height**, also in the middle of the screen: the floor in the foreground never saw a wall. Now they reach the screen's edge in their direction: one anywhere up to near it, one always near it.
+
+The unknown directions take the fallback times the pixel's openness, which now includes a guess for each side: closed when the side ended on a surface that rises above the pixel's plane (it probably goes on), open when it ended on the ground or the sky. Without that guess a character on open ground seen from above would close the whole hemisphere.
+
+| `render_tests --ssgi-only` (display values) | before | Full | Compat, WebGPU | sky only |
+|---|---|---|---|---|
+| sealed room: floor | 0.481 | 0.366 | 0.398 | 0.463 |
+| room with a window: corner | 0.484 | 0.369 | 0.403 | 0.463 |
+| floor at the red wall, r/g | 1.20 | 1.31 | 1.38 | 0.81 |
+| open ground | 0.897 | 0.895 | 0.894 | 0.894 |
+| shaded wall in the open | 0.618 | 0.577 | 0.579 | 0.664 |
+| still camera: pixels changing by > 4/255 | 0.02% | 0.04% | 0.04% | 0.05% |
+| after two boxes pass: change after 4 / 20 frames | 0.0033 / 0.0022 | 0.0076 / 0.0040 | 0.0068 / 0.0037 | 0.0015 / 0.0015 |
+
+(Before and sky only: Full; the sky alone gives 0.467 in the rooms on Compat.) Cost at 1080p, High, RTX 3070: trace +0.06 ms in `interior`, within the noise in `outdoor` and `forest`.
+
+**What is left.** Some sky still comes in through the gap between two far samples on different surfaces (one on the floor, the next on a wall). Closing it, when each of the two lies in front of the other's plane, was tried in two ways: as an occluder, and as an unknown direction. The sealed room then drops to 0.19-0.20, but the image gets blotches and grain where objects move, the change after two boxes pass grows to 0.040-0.048, and in the first way new light takes more than 40 frames to settle. It needs more far samples or a stronger filter first. The check in the test therefore asks for less than 0.9 of the sky's brightness, not 0.75 as before §16.

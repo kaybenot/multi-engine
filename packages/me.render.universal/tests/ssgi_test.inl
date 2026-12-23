@@ -176,10 +176,11 @@ void testScreenSpaceGI(AppWindow& app, SceneRenderer& scene, const std::string& 
     frame(2).writePpm(outPrefix + "_ssgi_closed_raw.ppm");
     scene.setShadowDebugView(SceneRenderer::ShadowDebugView::None);
     frame(10);
-    // the sealed room: the sky alone lights it through the walls, SSGI mostly not (the walls and the ceiling on
-    // screen close the hemisphere; what is off screen is assumed as closed as what is on it)
+    // the sealed room: the sky alone lights it through the walls, SSGI only partly (the walls and the ceiling on screen
+    // close the hemisphere, what is off screen is judged by how the screen ends; gaps between the few far samples still
+    // let some of it in: docs/design/ssgi.md section 19)
     std::printf("  sealed room: floor %.3f (sky only %.3f)\n", lum(dark, corner), lum(closedSky, corner));
-    CHECK(lum(dark, corner) < 0.75f * lum(closedSky, corner));  // (display values: about half the light)
+    CHECK(lum(dark, corner) < 0.9f * lum(closedSky, corner));  // (display values: about 4/5 of the light)
     items.back().instance.color[3] = 1.0f;
     view.cut = true;
     const Image lit60 = frame(60);

@@ -1,6 +1,7 @@
 #include "ToolRegistryImpl.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "me/core/Log.h"
 
@@ -172,14 +173,16 @@ void EditorToolRegistry::run(const ToolDesc& tool, const json& arguments, const 
         }
         produced = true;
     };
-    struct Running {  // main thread only: names the undo steps the tool makes
-        std::string& name;
+    struct Running {  // names the undo steps the tool makes; a tool on a worker thread leaves the name alone (null)
+        std::string* name;
         std::string previous;
-        Running(std::string& n, const std::string& tool, bool on) : name(n), previous(n) {
-            if (on) name = tool;
+        Running(std::string* n, const std::string& tool) : name(n) {
+            if (name) previous = std::exchange(*name, tool);
         }
-        ~Running() { name = previous; }
-    } running(running_, tool.name, mainThread);
+        ~Running() {
+            if (name) *name = std::move(previous);
+        }
+    } running(mainThread ? &running_ : nullptr, tool.name);
     if (mainThread && guard_) {
         // a crash in a tool (SEH on Windows) is contained like one in a window
         if (!guard_("Editor tool", body) && !produced) result = ToolResult::error("The tool crashed (see the editor console).");
