@@ -681,6 +681,17 @@ int AudioDesigner::addNotes(int track, double at, const EffectElement& instrumen
     return static_cast<int>(t.clips.size()) - 1;
 }
 
+void AudioDesigner::addNotesTrack(EditorContext& context) {
+    AudioTrack t;
+    t.instrument = instrumentOf(findPlugin(kDefaultInstrument) ? kDefaultInstrument : kGraphInstrument);
+    t.name = instrumentName(context, t.instrument) + " " + std::to_string(event_.tracks.size() + 1);
+    event_.tracks.push_back(t);
+    const int track = static_cast<int>(event_.tracks.size()) - 1;
+    const int clip = addNotes(track, 0.0, t.instrument);
+    selectOnly(track, clip);
+    openPanel(Panel::Notes, track, clip);
+}
+
 // The list of what a double-click on empty space can add there.
 bool AudioDesigner::drawAddMenu(EditorContext& context, bool opened) {
     const float fs = ImGui::GetFontSize();

@@ -1300,6 +1300,8 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
     // ---- the ruler: the loop region's handles, the playhead (click or drag)
     if (ui::button(tr("Add track"), ui::Icon::Plus)) ImGui::OpenPopup("addTrack");
     if (ImGui::BeginPopup("addTrack")) {
+        if (ImGui::MenuItem(tr("Notes (a synthesizer)"))) addNotesTrack(context), changed = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A bar of notes and its window: a keyboard to play, a piano roll. No MIDI file is needed."));
         if (ImGui::MenuItem(tr("Audio track"))) {
             AudioTrack t;
             t.name = "Audio " + std::to_string(event_.tracks.size() + 1);

@@ -170,7 +170,7 @@ that comes in with `Intensity`).
 
 **Double-click empty space** in a lane and choose **Notes**: a bar of notes played by the synthesizer (or by another
 instrument: the sampler of [Audio: Music](package:me.audio.music), a [sound graph](sound-graphs.md), one of your own) and
-its window. No MIDI file is needed. A track has one instrument for all its notes; clips of sounds can be on the same track.
+its window. *Add track > Notes* does the same on a new track. No MIDI file is needed. A track has one instrument for all its notes; clips of sounds can be on the same track.
 
 A clip of notes plays a **pattern** (notes in beats), repeated over the clip's length. A pattern is shared: clips that
 play the same one change together (*x2* on the clip says so), and *Make unique* gives a clip a copy of its own.

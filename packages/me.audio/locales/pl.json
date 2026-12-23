@@ -77,6 +77,7 @@
     "a layer that follows {}": "warstwa zależna od {}",
     "a layer, or silent": "warstwa albo cisza",
     "A limiter that sees 5 ms ahead: nothing passes the ceiling (5 ms of latency).": "Limiter, który widzi 5 ms do przodu: nic nie przekracza pułapu (5 ms opóźnienia).",
+    "A bar of notes and its window: a keyboard to play, a piano roll. No MIDI file is needed.": "Takt nut i jego okno: klawiatura do grania i piano roll. Plik MIDI nie jest potrzebny.",
     "A looping event plays its loop once, then the rest of its timeline. A range is cut at its end; tails still ring out.": "Zapętlone zdarzenie gra pętlę raz, potem resztę osi czasu. Zakres jest ucinany na końcu; ogony nadal wybrzmiewają.",
     "A new clip with it": "Nowy klip z tym dźwiękiem",
     "A new random value at a rate, or the value wired in held at every trigger.": "Nowa losowa wartość w stałym tempie albo podłączona wartość przytrzymywana przy każdym wyzwoleniu.",

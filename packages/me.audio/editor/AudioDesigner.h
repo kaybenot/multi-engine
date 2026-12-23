@@ -272,6 +272,7 @@ private:
     bool drawSends(EditorContext& context, audio::AudioTrack& track);
     bool drawAddMenu(EditorContext& context, bool opened);
     int addNotes(int track, double at, const audio::EffectElement& instrument);  // the clip
+    void addNotesTrack(EditorContext& context);  // a synthesizer, a bar of notes and their window
     std::string instrumentName(EditorContext& context, const audio::EffectElement& instrument) const;
     // What can be an instrument (inside an open menu): plugins, and sound graphs of the project. True: chosen.
     bool instrumentChoices(EditorContext& context, audio::EffectElement& instrument);
