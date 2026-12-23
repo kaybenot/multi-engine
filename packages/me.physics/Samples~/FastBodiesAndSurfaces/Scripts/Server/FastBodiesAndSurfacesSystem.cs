@@ -33,7 +33,7 @@ public sealed class FastBodiesAndSurfacesSystem : ServerSystem
         World.Add(ledge, new PhysicsSurface { OneWay = Vector3.UnitY });
         var jumper = Crate(LedgePlace + new Vector3(0, 0.5f, 0), new Color32(120, 200, 230));
 
-        // the wall the gun shoots at, and a stack behind it that must stay standing
+        // the wall the gun shoots at, and a stack behind it that only the explosions move
         Solid(new Vector3(5, 1, -2), new Vector3(3, 2, 0.1f), new Color32(170, 170, 175));
         for (int i = 0; i < 3; i++)
             Crate(new Vector3(5, 0.4f + i * 0.8f, -4), new Color32(210, 120, 110));
