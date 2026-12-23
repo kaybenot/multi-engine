@@ -1,12 +1,21 @@
 using MultiEngine;
 namespace WebSmoke;
 // The client: reads the replicated angle and shows it as the camera's background (run-smoke.sh checks the log lines).
+// It plays streamed music and a beep twice a second (smoke.cjs listens to what the page plays).
 public sealed class Watcher : ClientSystem
 {
+    static readonly AssetRef Beep = new(0x3eb50c0000000011), Music = new(0x3eb50c0000000012);
     int _frames;
+    float _untilBeep;
+    public override void OnStart() => Audio.PlayOneShot(Music);
     public override void OnTick(float dt)
     {
         ++_frames;
+        if ((_untilBeep -= dt) <= 0)
+        {
+            _untilBeep = 0.5f;
+            Audio.PlayOneShot(Beep);
+        }
         float angle = -1;
         foreach (var e in World.Query<Spin>()) angle = World.Get<Spin>(e).Angle;
         // proof on screen: the camera's background turns from dark to a green that pulses with the server's spin

@@ -283,6 +283,7 @@ void testMusic() {
 // The transition with the engine's control thread and a real-time "device", while the game does not call update()
 // for three frames of 500 ms: it still lands on its bar to the sample.
 void testMusicTiming() {
+    if (!kThreads) return;  // the web build has no control thread
     ClipProject p;
     if (!clipProject(p)) return;
     AssetDatabase* previous = activeAssets();

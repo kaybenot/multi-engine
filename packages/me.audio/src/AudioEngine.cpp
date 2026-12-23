@@ -25,6 +25,9 @@
 // Threads: the engine's state is guarded by one recursive lock. The control thread ticks every kTick seconds
 // (it only tries the lock: a caller that holds it for long delays a tick, never blocks the thread); the audio
 // thread (miniaudio's device callback) never takes it. The engine's clock is the frames mixed so far.
+//
+// The web build has neither thread: feedWeb() ticks and mixes ahead for the page's output (WebOutput.h), from the
+// game's frames and from a timer between them.
 #include "me/assets/AssetManager.h"
 #include "me/audio/AudioEngine.h"
 
@@ -53,6 +56,9 @@
 #include "EventNode.h"
 #include "Stretch.h"
 #include "SoundCache.h"
+#ifdef __EMSCRIPTEN__
+#include "WebOutput.h"
+#endif
 #include "me/audio/Plugin.h"
 #include "me/audio/SoundBanks.h"
 #include "me/audio/Spatializer.h"
@@ -87,26 +93,33 @@ std::atomic<double> g_costsAsked{0.0};  // when costs() was last called (now())
 std::atomic<bool> g_deviceStopped{false};
 std::atomic<bool> g_expectStop{false};
 
-void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint32 frameCount) {
+// Mixes a block for the speakers and measures it.
+void mixBlock(ma_engine* engine, float* output, ma_uint32 frameCount, ma_uint32 sampleRate) {
     static float windowPeak = 0.0f;  // audio thread only
     static uint32_t windowFrames = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    readEngine(static_cast<ma_engine*>(device->pUserData), static_cast<float*>(output), frameCount, nullptr);
+    readEngine(engine, output, frameCount, nullptr);
     const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
     g_mixMs.store(ms, std::memory_order_relaxed);
-    if (ms * static_cast<float>(device->sampleRate) > 1000.0f * static_cast<float>(frameCount)) g_lateBlocks.fetch_add(1, std::memory_order_relaxed);
+    if (ms * static_cast<float>(sampleRate) > 1000.0f * static_cast<float>(frameCount)) g_lateBlocks.fetch_add(1, std::memory_order_relaxed);
     windowPeak = std::max(windowPeak, ms);
     windowFrames += frameCount;
-    if (windowFrames >= device->sampleRate) {  // the worst block of the last second
+    if (windowFrames >= sampleRate) {  // the worst block of the last second
         g_mixPeakMs.store(windowPeak, std::memory_order_relaxed);
         windowPeak = 0.0f;
         windowFrames = 0;
     }
 }
 
+#ifndef __EMSCRIPTEN__
+void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint32 frameCount) {
+    mixBlock(static_cast<ma_engine*>(device->pUserData), static_cast<float*>(output), frameCount, device->sampleRate);
+}
+
 void deviceNotification(const ma_device_notification* n) {
     if (n->type == ma_device_notification_type_stopped && !g_expectStop.load()) g_deviceStopped.store(true);
 }
+#endif
 
 // A miniaudio node around a BusStrip: input 0 is the bus, the others are its compressors' sidechains.
 struct StripNode {
@@ -470,6 +483,10 @@ struct AudioEngine::Impl {
     std::mt19937 rng{std::random_device{}()};
     std::string device;
     SoundCache cache;
+    double lastDecode = 0.0;  // decodeSome()
+#ifdef __EMSCRIPTEN__
+    WebOutput web;
+#endif
     double lastTick = 0.0;
     double lastSpatial = -1.0;
     double pumpFrom = 0.0;      // silent: wall time the pumping started at
@@ -533,8 +550,10 @@ struct AudioEngine::Impl {
                     if (!found) logWarn("audio: no output device '{}': using the default one", deviceName);
                 }
             }
+#ifndef __EMSCRIPTEN__
             config.dataCallback = deviceData;
             config.notificationCallback = deviceNotification;
+#endif
         }
         g_expectStop.store(false);
         const ma_result r = ma_engine_init(&config, &engine);
@@ -555,6 +574,20 @@ struct AudioEngine::Impl {
     bool openOutput(std::string* error) {
         silent = false;
         if (noDevice) return initEngine(false, {}, error);
+#ifdef __EMSCRIPTEN__
+        const float maxAhead = 0.001f * static_cast<float>(settings.webMaxAheadMs);
+        const uint32_t webRate = web.open(settings.sampleRate, settings.frameSize, maxAhead, [](void* impl) { static_cast<Impl*>(impl)->webTimer(); }, this);
+        if (webRate) settings.sampleRate = webRate;
+        silent = !webRate;
+        pumpFrom = now();
+        pumped = 0;
+        if (!initEngine(false, {}, error)) {
+            web.close();
+            return false;
+        }
+        device = silent ? "-" : "Web Audio";
+        return true;
+#else
         const std::string name = !options.device.empty() ? options.device : settings.device;
         std::string why;
         if (initEngine(true, name, &why)) return true;
@@ -565,9 +598,13 @@ struct AudioEngine::Impl {
         pumped = 0;
         lastDeviceTry = pumpFrom;
         return true;
+#endif
     }
 
     void closeOutput() {
+#ifdef __EMSCRIPTEN__
+        web.close();
+#endif
         g_expectStop.store(true);
         ma_engine_uninit(&engine);
     }
@@ -2302,18 +2339,61 @@ struct AudioEngine::Impl {
             if (!ranks[i].inst->real) realize(*ranks[i].inst, nowFrame);
     }
 
+    // Frames to mix into nothing now, so that the engine's time passes when nobody hears it.
+    uint64_t silentFramesDue(double t) {
+        const uint64_t due = static_cast<uint64_t>(std::max(0.0, t - pumpFrom) * rate);
+        const uint64_t todo = due > pumped ? due - pumped : 0;
+        if (todo <= rate) return todo;
+        pumpFrom = t;  // a long stall: do not mix a second at once
+        pumped = 0;
+        return settings.frameSize;
+    }
+
+    // Without threads sounds are decoded here, a few milliseconds at a time (however often a frame it is called).
+    void decodeSome() {
+        if (kThreads || now() - lastDecode < 0.002) return;
+        cache.work(0.004);
+        lastDecode = now();
+    }
+
+#ifdef __EMSCRIPTEN__
+    // Mixes what the page's output wants, in blocks with a tick before each (so timelines run as on the desktop, where
+    // the control thread ticks). `frame`: from the game's frame, which ticks even if there is nothing to mix.
+    void feedWeb(bool frame) {
+        if (!running) return;
+        decodeSome();
+        const double t = now();
+        uint64_t todo = 0;
+        const WebOutput::State state = enginePaused ? WebOutput::State::Stopped : web.state();
+        if (state == WebOutput::State::Playing) todo = web.wanted(t);
+        else if (state == WebOutput::State::Locked) todo = silentFramesDue(t);
+        if (state != WebOutput::State::Locked) {
+            pumpFrom = t;
+            pumped = 0;
+        }
+        const uint32_t block = settings.frameSize;
+        if (frame || todo >= block) tick();
+        scratch.resize(static_cast<size_t>(block) * 2);
+        for (bool first = true; todo >= block; todo -= block, first = false) {
+            if (!first) tick();
+            mixBlock(&engine, scratch.data(), block, rate);
+            if (state == WebOutput::State::Playing) web.write(scratch.data(), block);
+            else pumped += block;
+        }
+    }
+
+    void webTimer() {
+        std::lock_guard lock(mutex);
+        feedWeb(false);
+    }
+#endif
+
     void tick() {
         if (!running) return;
-        if (!noDevice && !enginePaused) {
+        if (threaded && !noDevice && !enginePaused) {
             if (silent) {  // no device: mix into nothing in real time, and look for a device now and then
                 const double t = now();
-                const uint64_t due = static_cast<uint64_t>(std::max(0.0, t - pumpFrom) * rate);
-                uint64_t todo = due > pumped ? due - pumped : 0;
-                if (todo > rate) {  // a long stall: do not mix a second at once
-                    pumpFrom = t;
-                    pumped = 0;
-                    todo = settings.frameSize;
-                }
+                uint64_t todo = silentFramesDue(t);
                 scratch.resize(static_cast<size_t>(settings.frameSize) * 2);
                 while (todo >= settings.frameSize) {
                     readEngine(&engine, scratch.data(), settings.frameSize, nullptr);
@@ -2340,6 +2420,7 @@ struct AudioEngine::Impl {
         const float dt = static_cast<float>(std::clamp(t - lastTick, 0.0, 0.25));
         lastTick = t;
         ++tickCount;
+        decodeSome();
         cache.ready();
         for (auto& [name, g] : globals) g.step(dt);
         // snapshots fade in / out
@@ -2534,7 +2615,7 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         else logWarn("audio: {}", readError);
     }
     m.noDevice = options.noDevice || m.offline;
-    // without threads (the web build) update() ticks once a frame, like a silent engine without the control thread
+    // without threads (the web build) feedWeb() ticks, or update() for an engine without a device
     m.threaded = kThreads && (!m.noDevice || options.controlThread);
     m.enginePaused = false;
     std::string why;
@@ -2627,6 +2708,7 @@ bool ensureRunning(AudioEngine& engine) {
 
 std::vector<std::string> AudioEngine::devices() const {
     std::vector<std::string> out;
+    if constexpr (!kThreads) return out;  // a page plays on the browser's default device
     ma_context context;
     if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return out;
     ma_device_info* infos = nullptr;
@@ -2642,7 +2724,7 @@ bool AudioEngine::setDevice(std::string_view name) {
     std::lock_guard lock(m.mutex);
     m.options.device = std::string(name);
     m.settings.device = std::string(name);
-    if (!m.running || m.noDevice) return m.running;
+    if (!m.running || m.noDevice || !kThreads) return m.running;  // (a page plays on the browser's default device)
     return m.reopenOutput() && !m.silent;
 }
 
@@ -3026,6 +3108,9 @@ void AudioEngine::setPaused(bool paused) {
     if (m.enginePaused == paused) return;
     m.enginePaused = paused;
     if (!m.running) return;
+#ifdef __EMSCRIPTEN__
+    m.web.pause(paused);
+#else
     if (!m.noDevice && !m.silent) {
         if (paused) {
             g_expectStop.store(true);
@@ -3035,7 +3120,10 @@ void AudioEngine::setPaused(bool paused) {
             g_expectStop.store(false);
             g_deviceStopped.store(false);
         }
-    } else if (!paused) {
+        return;
+    }
+#endif
+    if (!paused) {
         m.pumpFrom = now();
         m.pumped = 0;
     }
@@ -3233,6 +3321,9 @@ double AudioEngine::outputLatency() const {
     std::lock_guard lock(impl_->mutex);
     Impl& m = *impl_;
     if (!m.running) return 0.0;
+#ifdef __EMSCRIPTEN__
+    if (m.web.isOpen()) return m.web.latency();
+#endif
     if (ma_device* d = ma_engine_get_device(&m.engine))
         return static_cast<double>(d->playback.internalPeriodSizeInFrames) * std::max<ma_uint32>(1, d->playback.internalPeriods) / std::max<ma_uint32>(1, d->playback.internalSampleRate);
     return 0.0;
@@ -3530,7 +3621,12 @@ void AudioEngine::update() {
     std::lock_guard lock(m.mutex);
     if (!m.running) return;
     if (g_audioCosts.load(std::memory_order_relaxed) && now() - g_costsAsked.load(std::memory_order_relaxed) > 3.0) g_audioCosts.store(false, std::memory_order_relaxed);
+#ifdef __EMSCRIPTEN__
+    if (!m.noDevice) m.feedWeb(true);
+    else m.tick();
+#else
     if (!m.threaded) m.tick();
+#endif
     // several callers a frame (every client world, the editor): the acoustics run once
     const double t = now();
     if (m.threaded && t - m.lastSpatial < 0.002) return;
@@ -3687,6 +3783,9 @@ AudioStats AudioEngine::stats() const {
     if (m.running && !m.noDevice && !m.silent) {
         s.mixMs = g_mixMs.load(std::memory_order_relaxed);
         s.lateBlocks = g_lateBlocks.load(std::memory_order_relaxed);
+#ifdef __EMSCRIPTEN__
+        s.lateBlocks = m.web.missedBlocks();
+#endif
         s.mixPeakMs = g_mixPeakMs.load(std::memory_order_relaxed);
     }
     s.blockMs = m.rate ? 1000.0f * static_cast<float>(m.settings.frameSize) / static_cast<float>(m.rate) : 0.0f;

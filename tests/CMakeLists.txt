@@ -24,6 +24,7 @@ if(ME_PLATFORM_WEB)
         me_warnings(${t})
         add_test(NAME ${t} COMMAND node ${ME_BIN_DIR}/${t}.js)
     endforeach()
+    add_test(NAME audio_tests COMMAND node ${ME_BIN_DIR}/audio_tests.js)  # package me.audio
     return()
 endif()
 

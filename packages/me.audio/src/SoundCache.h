@@ -4,7 +4,8 @@
 //
 //   - Decoding runs on the cache's loader thread, never on the caller's (asynchronous mode); get() returns
 //     null until the sound is there, and ready() names the sounds that arrived since the last call.
-//     Synchronous mode (tests, offline mixing) decodes inside get().
+//     Synchronous mode (tests, offline mixing) decodes inside get(). Without threads (the web build) asynchronous
+//     mode decodes a piece at a time inside work(), the shortest files first.
 //   - A budget in bytes: when the cache is over it, the sounds played longest ago that nothing plays now
 //     and nothing pinned are dropped. Sounds in use are never dropped.
 //   - Pinned sounds (preloaded events) stay until unpinned.
@@ -46,6 +47,8 @@ public:
     SoundCache& operator=(const SoundCache&) = delete;
 
     void start(uint32_t sampleRate, size_t budgetBytes, bool async);
+    // Without threads: decodes what is queued for about `seconds`. Elsewhere it does nothing.
+    void work(double seconds);
     void stop();  // joins the loader thread and drops everything
     bool async() const { return async_; }
 
@@ -99,6 +102,15 @@ private:
         std::vector<Result> results;
         std::atomic<bool> closed{false};
     };
+    // A sound decoded by work()
+    struct Slice {
+        AssetId id;
+        uint64_t generation;
+        float stretch;
+        uint64_t fileBytes;
+        std::filesystem::path file;
+        std::unique_ptr<SoundDecoder> decoder;  // null: not begun
+    };
     void queue(AssetId id, const std::filesystem::path& file, Entry& e);
     void finish(Entry& e, std::shared_ptr<SoundData> data);
 
@@ -112,6 +124,7 @@ private:
     Stats counters_;
     int loading_ = 0;
 
+    std::vector<Slice> slices_;
     std::shared_ptr<Inbox> inbox_;
     std::vector<JobSystem::Handle> pending_;  // jobs that may still run (stop() waits for them)
 };

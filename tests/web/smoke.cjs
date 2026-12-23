@@ -1,5 +1,8 @@
-// Plays the published web smoke game (run-smoke.sh) in headless Chromium with a software WebGPU adapter (SwiftShader):
-// passes when the client's C# logs the angle the server's C# sets (it reached the client through replication).
+// Plays the published web smoke game (run-smoke.sh) in headless Chromium with a software WebGPU adapter (SwiftShader).
+// Passes when
+//  - the client's C# logs the angle the server's C# sets (it reached the client through replication);
+//  - the page is silent until the first key, as browsers want it, and then plays the game's streamed music without a
+//    gap and its beeps one at a time (not all those the game asked for before the key at once).
 // CommonJS so that a Playwright installed globally (NODE_PATH) is found too.
 const { createServer } = require('node:http');
 const { readFile } = require('node:fs/promises');
@@ -7,6 +10,8 @@ const { extname, join } = require('node:path');
 const { chromium } = require('playwright');
 
 const root = process.argv[2];
+const kBeep = 440, kMusic = 1000;  // Hz (make_game.py)
+const kListen = 8;                 // seconds: longer than what a stream reads ahead, and past the music's loop
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
 const server = createServer(async (req, res) => {
   try {
@@ -17,12 +22,93 @@ const server = createServer(async (req, res) => {
   } catch { res.writeHead(404); res.end(); }
 });
 
+// In the page, before its scripts: whatever is connected to the speakers also goes to a recorder.
+function tapSpeakers() {
+  const taps = (window.meTaps = []);
+  const connect = AudioNode.prototype.connect;
+  AudioNode.prototype.connect = function (to, ...rest) {
+    if (to instanceof AudioDestinationNode && !this.meTap) {
+      const context = this.context;
+      const tap = { context, blocks: [] };
+      taps.push(tap);
+      const code = `registerProcessor('me-tap', class extends AudioWorkletProcessor {
+        process(inputs) { const c = inputs[0][0]; this.port.postMessage(c ? c.slice() : new Float32Array(128)); return true; } });`;
+      const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      context.audioWorklet.addModule(url).then(() => {
+        const node = new AudioWorkletNode(context, 'me-tap', { numberOfOutputs: 0 });
+        node.port.onmessage = (e) => tap.blocks.push(e.data);
+        connect.call(this, node);
+      });
+      this.meTap = true;
+    }
+    return connect.call(this, to, ...rest);
+  };
+}
+
+// What was heard since the last call: seconds of sound, the longest silence, the loudest sample, and the level of the
+// two tones (their amplitude in each tenth of a second).
+function heard([beep, music]) {
+  const tap = window.meTaps.at(-1);
+  if (!tap) return { state: 'no output' };
+  const rate = tap.context.sampleRate;
+  const samples = new Float32Array(tap.blocks.length * 128);
+  tap.blocks.forEach((b, i) => samples.set(b, i * 128));
+  tap.blocks = [];
+  let peak = 0, quiet = 0, longestQuiet = 0, first = -1;
+  for (let i = 0; i < samples.length; ++i) {
+    const a = Math.abs(samples[i]);
+    peak = Math.max(peak, a);
+    if (a > 1e-4) {
+      if (first < 0) first = i;
+      else longestQuiet = Math.max(longestQuiet, quiet);
+      quiet = 0;
+    } else ++quiet;
+  }
+  if (first >= 0) longestQuiet = Math.max(longestQuiet, quiet);
+  const window_ = Math.round(rate / 10);
+  const level = (hz, from) => {
+    let re = 0, im = 0;
+    for (let i = 0; i < window_; ++i) {
+      const p = 2 * Math.PI * hz * i / rate;
+      re += samples[from + i] * Math.cos(p);
+      im += samples[from + i] * Math.sin(p);
+    }
+    return 2 * Math.hypot(re, im) / window_;
+  };
+  const beeps = [], musics = [];
+  for (let from = Math.max(first, 0); from + window_ <= samples.length; from += window_) {
+    beeps.push(level(beep, from));
+    musics.push(level(music, from));
+  }
+  return { state: tap.context.state, rate, seconds: samples.length / rate, started: first / rate, peak, longestQuietMs: 1000 * longestQuiet / rate, beeps, musics };
+}
+
+async function listen(page, errors) {
+  const before = await page.evaluate(heard, [kBeep, kMusic]);
+  console.log(`sound before the first key: ${before.state}, peak ${before.peak}`);
+  if (before.peak > 0) errors.push('sound before the first key');
+  await page.keyboard.press('KeyW');
+  await new Promise((r) => setTimeout(r, kListen * 1000));
+  const s = await page.evaluate(heard, [kBeep, kMusic]);
+  if (s.state !== 'running' || !s.peak) return errors.push(`no sound after a key (audio: ${s.state})`);
+  const inOrder = [...s.musics].sort((a, b) => a - b);
+  const beeps = s.beeps.filter((v, i) => v > 0.1 && !(s.beeps[i - 1] > 0.1)).length;
+  console.log(`sound: ${s.seconds.toFixed(1)} s at ${s.rate} Hz, from ${s.started.toFixed(2)} s, peak ${s.peak.toFixed(3)}, longest silence ` +
+    `${s.longestQuietMs.toFixed(1)} ms, music ${inOrder[0].toFixed(3)} .. ${inOrder.at(-1).toFixed(3)}, ${beeps} beeps`);
+  if (s.seconds < kListen / 2) errors.push(`only ${s.seconds} s of sound in ${kListen} s`);
+  if (inOrder[Math.floor(inOrder.length / 20)] < 0.15) errors.push('the music breaks off');
+  if (s.longestQuietMs > 50) errors.push(`${s.longestQuietMs} ms of silence in the music`);
+  if (beeps < 3) errors.push(`${beeps} beeps`);
+  if (s.peak > 0.7) errors.push(`peak ${s.peak}: sounds from before the key were played at once`);
+}
+
 async function main() {
   await new Promise((r) => server.listen(0, r));
   const port = server.address().port;
   const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--use-angle=vulkan',
-    '--enable-features=Vulkan', '--disable-gpu-sandbox', '--no-sandbox'] });
+    '--enable-features=Vulkan', '--disable-gpu-sandbox', '--no-sandbox', '--autoplay-policy=document-user-activation-required'] });
   const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  await page.addInitScript(tapSpeakers);
   const errors = [];
   let passed = false;
   const done = new Promise((resolve) => {
@@ -37,6 +123,7 @@ async function main() {
   });
   await page.goto(`http://localhost:${port}/index.html?cpu`);
   await Promise.race([done, new Promise((r) => setTimeout(r, 180000))]);
+  if (passed && !errors.length) await listen(page, errors);
   await browser.close();
   server.close();
   if (!passed || errors.length) {

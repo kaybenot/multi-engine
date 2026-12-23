@@ -27,6 +27,22 @@ struct SoundData {
 // Decodes a whole file to 32-bit float at `sampleRate` (0 = the file's). Null when it cannot be read.
 std::shared_ptr<SoundData> decodeSoundFile(const std::filesystem::path& file, uint32_t sampleRate);
 
+// The same a piece at a time, for a process without threads (the web build): step() until it returns false, then
+// take().
+class SoundDecoder {
+public:
+    SoundDecoder(const std::filesystem::path& file, uint32_t sampleRate);
+    ~SoundDecoder();
+    SoundDecoder(const SoundDecoder&) = delete;
+    SoundDecoder& operator=(const SoundDecoder&) = delete;
+    bool step(uint32_t frames);
+    std::shared_ptr<SoundData> take();  // null when the file cannot be read
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // What a sound file is, from its header (no decoding): false when it cannot be read.
 struct SoundFileInfo {
     uint32_t channels = 0;
