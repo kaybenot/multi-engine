@@ -410,7 +410,7 @@ private:
         bool skinned = false;
         bool casters = false;               // has an item that casts shadows
     };
-    enum class CulledPass : uint8_t { Camera, Prepass, Shadow };
+    enum class CulledPass : uint8_t { Camera, GBuffer, Prepass, Shadow };
     bool createGpuDriven(const std::string& shaderDirectory);
     void destroyGpuDriven();
     bool gpuLightsWanted(const SceneView& view) const;
@@ -423,8 +423,10 @@ private:
     void recordLightClusters(rhi::CommandList& cmd);
     void recordCulling(rhi::CommandList& cmd);
     // The batches as the GPU culled them for one view (0: the camera, then the cascades drawn this frame).
-    void drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, rhi::Format colorFormat, rhi::Format depthFormat, uint32_t samples,
-                    rhi::ResourceSet set0, size_t frameOffset);
+    // The batches of the opaque items [begin, end) (whole batches: no batch crosses build_.gbufferCount, its items
+    // share a material). colorFormats: of the pass's color targets (one, or a lighting path's G-buffer).
+    void drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, size_t begin, size_t end, std::span<const rhi::Format> colorFormats,
+                    rhi::Format depthFormat, uint32_t samples, rhi::ResourceSet set0, size_t frameOffset);
     rhi::ResourceSet allocateDrivenSet(uint32_t frameIndex, rhi::ResourceSetLayout layout, uint32_t storageBuffers);
     GpuWork lightAssignment_ = GpuWork::Auto;
     GpuWork gpuCulling_ = GpuWork::Auto;

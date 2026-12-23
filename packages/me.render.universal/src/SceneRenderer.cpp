@@ -1279,6 +1279,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         std::memset(data + oLights, 0, lightBytes);
         if (!cl.lights().empty()) std::memcpy(data + oLights, cl.lights().data(), cl.lights().size() * sizeof(GpuLight));
         std::memset(data + oClusters, 0, clusterBytes);
+        // (the clusters' lights assigned on the GPU: no CPU lists, and in a renderer's first frame not even memory for them)
         if (clustered && !cl.clusters().empty()) std::memcpy(data + oClusters, cl.clusters().data(), clusterBytes);
         std::memset(data + oIndices, 0, indexBytes);
         if (!cl.indices().empty()) std::memcpy(data + oIndices, cl.indices().data(), cl.indices().size() * sizeof(uint32_t));

@@ -368,6 +368,34 @@ Scene crowdScene(SceneRenderer& renderer, int kCharacters = 200) {  // (more cha
     return s;
 }
 
+// Overdraw under many lights, the case deferred lighting is for: 24 walls that fill the picture, drawn back to
+// front (every one of them is visible when it is drawn), 256 point lights among them, no depth prepass.
+Scene layersScene() {
+    Scene s;
+    s.name = "layers";
+    camera(s.view, {0, 6, 30}, {0, 6, 0}, 500.0f);
+    gameLook(s.view.environment);
+    s.view.lighting.sunIntensity = 20000.0f;
+    s.items.push_back(box({0, -0.1f, 0}, {200, 0.1f, 200}, 0.6f, 0.6f, 0.6f));
+    Rng rng;
+    for (int i = 0; i < 24; ++i)
+        s.items.push_back(box({0, -10, -28.0f + 2.0f * static_cast<float>(i)}, {120, 60, 0.2f}, rng.range(0.3f, 0.9f), rng.range(0.3f, 0.9f), rng.range(0.3f, 0.9f)));
+    constexpr float kLumens = 4.0f * 3.14159265f * 100000.0f;
+    for (int i = 0; i < 256; ++i) {
+        SceneLight l;
+        l.id = static_cast<uint64_t>(i + 1);
+        l.type = LightType::Point;
+        l.position = {rng.range(-25, 25), rng.range(0, 16), rng.range(-28, 20)};
+        l.color[0] = rng.range(0.3f, 1);
+        l.color[1] = rng.range(0.3f, 1);
+        l.color[2] = rng.range(0.3f, 1);
+        l.intensity = 0.5f * kLumens;
+        l.range = rng.range(4, 8);
+        s.view.lighting.lights.push_back(l);
+    }
+    return s;
+}
+
 // The sun of a "moving sun" scene at time t: once around the sky per cycle.
 Vec3 movingSun(float t, float cycle) {
     const float a = 6.28318f * t / cycle;

@@ -48,6 +48,9 @@ are counted in place. Draws then use `drawIndexedIndirect` with several records 
   draws, so it keeps CPU culling.
 - `RenderingSettings::gpuCulling` (Auto / Off / On). Auto: from `kGpuCullingFrom = 256` items, when the device can.
 
+- The deferred path's G-buffer pass ([deferred-rendering.md](deferred-rendering.md)) draws from the same batches: those of its
+  items, which come first in the opaque list; the forward opaque pass draws the rest.
+
 **Memory.** Inputs (item spheres, views, the argument template) go into the frame ring; outputs into `FrameRing::driven`
 (Storage | Indirect | Vertex), reserved per `render()` call, at least 8 MB, doubling when a frame needs more.
 
@@ -98,7 +101,8 @@ color would be its own batch and its own descriptor set.
   instead of 555. `testMaterialValues` builds a shader graph, compiles it with slangc and draws four boxes of one
   material, three with values (one for a property the material does not have): each shows its color, with and
   without GPU culling. Both pass with Vulkan validation on, on the Full and the Compat tier
-  (`--driven-only` runs only these).
+  (`--driven-only` runs only these). A new renderer whose very first frame assigns its lights on the GPU is a case of its
+  own: it used to crash, because the CPU's cluster lists were copied before they were ever allocated.
 - `shadergraph_tests`: subgraphs (ports, JSON, nested, textures through inputs, live constants, the preview of a
   subgraph node, errors for a subgraph inside itself and a missing one), every node compiled with the per-entity
   value reads (SPIR-V, SPIR-V 1.3, WGSL).
