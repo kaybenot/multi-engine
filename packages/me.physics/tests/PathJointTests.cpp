@@ -4,12 +4,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <vector>
 
 #include "me/core/Math.h"
+#include "me/net/LoopbackTransport.h"
+#include "me/netcode/NetComponents.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/physics/SplineCurve.h"
+#include "me/replication/ClientHost.h"
+#include "me/replication/MapInstance.h"
+#include "me/replication/ServerHost.h"
 #include "me/testing/Check.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -571,6 +577,101 @@ void testEveryJoint() {
     CHECK(more < usual);
 }
 
+// What a client gets: the curve once, whole; the carts as moving bodies that it shows on the curve; no joints. And what
+// the ride costs next to bodies that game code moves the same way.
+void testClients() {
+    std::printf("path joint: on a client\n");
+    float ridden = 0.0f;
+    for (const bool rides : {true, false}) {
+        ComponentRegistry registry;
+        RpcRegistry rpcs;
+        registerBuiltins(registry);
+        registerNetComponents(registry);
+        registerPhysicsComponents(registry);
+        registry.finalize();
+        LoopbackNetwork net;
+        ServerHost server(net.server(), registry, rpcs, ServerSettings{});
+        MapInstance& main = server.createInstance("Main");
+        main.setPhysics(std::make_unique<JoltPhysicsWorld>(PhysicsWorld::Role::Server));
+        main.start();
+        World& world = main.world();
+        // 40 points: more than one component holds
+        std::vector<Vec3> points = circle(20, 40);
+        const EntityId track = world.create(), rest = world.create();
+        world.add<Transform>(track);
+        world.add<Transform>(rest);
+        Spline first, second;
+        first.closed = 1;
+        first.count = kSplinePoints;
+        first.next = rest;
+        second.count = static_cast<uint32_t>(points.size()) - kSplinePoints;
+        for (size_t i = 0; i < points.size(); ++i) (i < kSplinePoints ? first.points[i] : second.points[i - kSplinePoints]) = SplinePoint{points[i], 0.0f};
+        *world.add<Spline>(track) = first;
+        *world.add<Spline>(rest) = second;
+        const auto curve = splineCurve(world, track);
+        std::vector<EntityId> carts;
+        for (int i = 0; i < 10; ++i) {
+            const SplinePlace place = curve->at(static_cast<float>(i) * 12.0f);
+            const EntityId cart = world.create();
+            *world.add<Transform>(cart) = Transform{place.position, place.rotation(), {1, 1, 1}};
+            world.add<Collider>(cart);
+            RigidBody rb;
+            rb.mass = 100;
+            rb.linearDamping = rb.angularDamping = 0.0f;
+            if (!rides) rb.motion = static_cast<uint32_t>(BodyMotion::Kinematic);
+            *world.add<RigidBody>(cart) = rb;
+            if (rides) {
+                Joint j;
+                j.type = static_cast<uint32_t>(JointKind::Path);
+                j.spline = track;
+                j.motor = static_cast<uint32_t>(JointMotor::Velocity);
+                j.motorTarget = 10.0f;
+                j.motorStrength = 20000.0f;
+                *world.add<Joint>(cart) = j;
+            }
+            carts.push_back(cart);
+        }
+        ClientHost client(net.connect(), registry, rpcs);
+        double t = 0;
+        float off = 0.0f;
+        uint64_t from = 0;
+        for (int i = 0; i < 360; ++i) {
+            t += 1.0 / 60;
+            net.setTime(t);
+            if (!rides)  // game code moves them around the same circle
+                for (size_t k = 0; k < carts.size(); ++k) {
+                    const SplinePlace place = curve->at(static_cast<float>(k) * 12.0f + static_cast<float>(t) * 10.0f);
+                    *world.get<Transform>(carts[k]) = Transform{place.position, place.rotation(), {1, 1, 1}};
+                }
+            if (i % 2 == 0) server.tick();
+            if (i == 20 && !server.clients().empty()) main.setViewer(server.clients()[0], track);  // a player in the middle
+            client.update(1.0f / 60);
+            if (i == 120) from = net.stats().bytesToClients;
+            if (i < 120 || !rides) continue;
+            for (EntityId cart : carts) {
+                Transform seen;
+                CHECK(client.sampleTransform(cart, seen));
+                off = std::max(off, length(curve->at(curve->closest(seen.position)).position - seen.position));
+            }
+        }
+        const float each = static_cast<float>(net.stats().bytesToClients - from) / 4.0f / static_cast<float>(carts.size());
+        CHECK(client.connected());
+        if (!rides) {
+            std::printf("  the same bodies moved by game code: %.0f bytes/s each\n", each);
+            CHECK(ridden < 1.25f * each);
+            continue;
+        }
+        ridden = each;
+        const auto seen = splineCurve(client.world(), track);
+        std::printf("  a cart at 10 m/s: %.0f bytes/s, at most %.1f mm off the curve\n", each, off * 1000);
+        CHECK(seen && std::abs(seen->length() - curve->length()) < 1e-3f && length(seen->at(100).position - curve->at(100).position) < 1e-3f);
+        CHECK(off < 0.05f);
+        // the joint stays on the server: nothing of its settings arrives
+        const Joint* joint = client.world().get<Joint>(carts[0]);
+        CHECK(!joint || joint->spline == kInvalidEntity);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -582,5 +683,6 @@ int main() {
     testMovingCurve();
     testDerail();
     testEveryJoint();
+    testClients();
     return me::testing::report("path_joint_tests");
 }

@@ -12,7 +12,7 @@ me_add_package(
 
 if(ME_BUILD_TESTS)
     add_executable(path_joint_tests tests/PathJointTests.cpp)
-    target_link_libraries(path_joint_tests PRIVATE me_physics me_core)
+    target_link_libraries(path_joint_tests PRIVATE me_physics me_netcode me_core)
     me_warnings(path_joint_tests)
     add_test(NAME path_joint_tests COMMAND path_joint_tests)
 endif()

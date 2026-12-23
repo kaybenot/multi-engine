@@ -379,7 +379,7 @@ bool SplineEditor::drawPathExtras(World& world, EntityId e, Joint& joint) {
     const Vec3 anchor = t->position + rotate(normalize(t->rotation), scaledBy(joint.anchor, t->scale));
     float along = path.closest(anchor);
     const float length = path.curve->length();
-    if (ImGui::SliderFloat(tr("Place on the path"), &along, 0.0f, length, "%.2f m")) {
+    if (ImGui::SliderFloat(tr("Place"), &along, 0.0f, length, "%.2f m")) {
         putOnPath(world, body, joint, path, along, false);
         changed = true;
     }

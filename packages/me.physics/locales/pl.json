@@ -169,7 +169,7 @@
     "Path (Spline)": "Ścieżka (Spline)",
     "The entity whose curve the body moves along (Entity > Spline makes one).": "Encja, po której krzywej porusza się ciało (tworzy go Encja > Krzywa (Spline)).",
     "Needs an entity with a Spline: the joint waits for one.": "Potrzebuje encji ze Spline: joint na niego czeka.",
-    "Place on the path": "Miejsce na ścieżce",
+    "Place": "Miejsce",
     "Moves the body along the curve, in meters from its first point. It starts there.": "Przesuwa ciało wzdłuż krzywej, w metrach od jej pierwszego punktu. Tam zacznie.",
     "Turn along the path": "Obróć wzdłuż ścieżki",
     "Puts the body on the curve, looking along it (its -Z, or the axis and the normal when a normal is given).": "Stawia ciało na krzywej, przodem wzdłuż niej (jego -Z albo oś i normalna, gdy podano normalną)."
