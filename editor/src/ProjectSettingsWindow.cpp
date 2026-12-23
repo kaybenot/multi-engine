@@ -643,6 +643,14 @@ void EditorApp::drawProjectSettings() {
             }
             help(tr("Where objects outside the camera and the shadow cascades are dropped. GPU culling draws with multi-draw "
                     "indirect; Auto uses it for large scenes on GPUs that support it (not on WebGPU)."));
+            int arena = static_cast<int>(std::min<uint32_t>(r.meshArenaMB, INT_MAX));
+            if (ui::sliderInt(tr("Mesh arena"), &arena, 0, 512, "%d MB", 0)) {
+                r.meshArenaMB = static_cast<uint32_t>(arena);
+                changed = true;
+            }
+            help(tr("Static meshes share vertex and index buffers, so GPU culling draws different meshes of one material with one "
+                    "call. How big a shared buffer gets before another one is added (vertices and indices each); a bigger mesh gets "
+                    "a buffer of its size. 0: every mesh has its own buffers."));
         }
         changed |= drawShadowSettings(r.shadows);
         ImGui::Spacing();

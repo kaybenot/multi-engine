@@ -1035,7 +1035,7 @@ Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s, rh
         if (!r.meshBuffers(r.meshFor(s.sampleMesh), mesh) || !mesh.indexCount) return m;
         std::memcpy(m.rows, inst.transform, sizeof(m.rows));
         m.triangles = mesh.indexCount / 3;
-        if (!setMesh(mesh.vertices, 0, mesh.indices, 0)) m.triangles = 0;
+        if (!setMesh(mesh.vertices, mesh.vertexOffset(), mesh.indices, mesh.indexOffset())) m.triangles = 0;
         return m;
     }
     if (!inst.entity) return m;
@@ -1059,11 +1059,11 @@ Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s, rh
     const float rows[12] = {ax.x, ay.x, az.x, o.position[0], ax.y, ay.y, az.y, o.position[1], ax.z, ay.z, az.z, o.position[2]};
     std::memcpy(m.rows, rows, sizeof(rows));
     rhi::Buffer vertices = mesh.vertices;
-    uint64_t vertexOffset = 0;
+    uint64_t vertexOffset = mesh.vertexOffset();
     r.skinnedVertices(best, frameIndex_, vertices, vertexOffset);  // a skinned model: as this frame's skinning posed it
     const uint32_t first = item.indexCount ? item.firstIndex : 0;
     const uint32_t count = item.indexCount ? item.indexCount : mesh.indexCount;
-    m.triangles = setMesh(vertices, vertexOffset, mesh.indices, uint64_t{first} * 4) ? count / 3 : 0;
+    m.triangles = setMesh(vertices, vertexOffset, mesh.indices, mesh.indexOffset() + uint64_t{first} * 4) ? count / 3 : 0;
     return m;
 }
 
@@ -1481,9 +1481,9 @@ void Vfx::drawOutputArgs(rhi::CommandList& cmd, const Instance& inst, uint32_t s
     const uint64_t args = (uint64_t{system} * kCounters + kDrawArgs + output * 5) * 4;
     if (out.kind == vfx::OutputKind::Mesh) {
         const SceneRenderer::MeshBuffers mesh = outputMesh(out.mesh);
-        const uint64_t zero = 0;
-        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&mesh.vertices, 1), std::span<const uint64_t>(&zero, 1));
-        cmd.bindIndexBuffer(mesh.indices, 0, rhi::IndexType::Uint32);
+        const uint64_t vertexOffset = mesh.vertexOffset();  // (the arguments count from the mesh's first vertex and index)
+        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&mesh.vertices, 1), std::span<const uint64_t>(&vertexOffset, 1));
+        cmd.bindIndexBuffer(mesh.indices, mesh.indexOffset(), rhi::IndexType::Uint32);
         cmd.drawIndexedIndirect(inst.buffer.buffer, args, 1, 20);
     } else {
         cmd.drawIndirect(inst.buffer.buffer, args, 1, 16);

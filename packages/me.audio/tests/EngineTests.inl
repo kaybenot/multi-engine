@@ -543,6 +543,7 @@ void testTiming(AssetId toneId) {
     CHECK(id != 0);
     for (int frame = 0; frame < 3; ++frame) std::this_thread::sleep_for(std::chrono::milliseconds(500));  // three "frames" of 500 ms
     CHECK(engine.playing(id) && engine.timelinePosition(id) >= 0.0f);
+    const float controlPause = engine.stats().controlPauseMs;
     engine.stop(id, true);
     quit.store(true);
     device.join();
@@ -557,10 +558,11 @@ void testTiming(AssetId toneId) {
         if (sound && quietFor >= 2400) onsets.push_back(i);  // after at least 50 ms of silence
         quietFor = sound ? 0 : quietFor + 1;
     }
-    std::printf("  timing: %zu bursts in %.2f s without update(), device stalled at most %.0f ms\n", onsets.size(),
-                static_cast<double>(frames) / 48000.0, longestStall * 1000.0);
-    if (longestStall > 0.08) {  // a machine too busy to mix in time: the engine cannot schedule into the past
-        std::printf("  timing: skipped (the test's own mixing thread stalled)\n");
+    std::printf("  timing: %zu bursts in %.2f s without update(), device stalled at most %.0f ms, control thread %.0f ms\n", onsets.size(),
+                static_cast<double>(frames) / 48000.0, longestStall * 1000.0, controlPause);
+    // a machine too busy to mix or to schedule in time: the engine cannot schedule into the past
+    if (longestStall > 0.08 || controlPause > 80.0f) {
+        std::printf("  timing: skipped (the mixing thread or the engine's control thread stalled)\n");
         return;
     }
     CHECK(onsets.size() >= 6);

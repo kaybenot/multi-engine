@@ -15,11 +15,9 @@ constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, his
 
 // Temporal accumulation and filter (shaders/ssgi.slang, docs/design/ssgi.md §5, §16): how far the history may be from
 // this frame's samples around a pixel before it is counted shorter (times their noise), and how far a neighbor's
-// luminance may be from the pixel's in the filter (times the luminance's noise). The far samples of the trace reach
-// this share of the render height (full-resolution pixels) or twice the radius, whichever is more.
+// luminance may be from the pixel's in the filter (times the luminance's noise).
 constexpr float kAntiLag = 3.0f;
 constexpr float kLuminanceTolerance = 4.0f;
-constexpr float kFarReach = 0.5f;
 
 // Must match SsgiParams in shaders/ssgi.slang.
 struct SsgiParams {
@@ -239,9 +237,9 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     set4(p.light, std::clamp(s.bounce, 0.0f, 1.0f), std::max(s.fallbackIntensity, 0.0f), static_cast<float>(q.divisor),
          static_cast<float>(std::max(in.pyramidMips, 1u)));
     set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, kAntiLag, static_cast<float>(in.debug));
-    // the far samples' reach, and the history's pre-exposure against this frame's (the accumulated light is in the
+    // the history's pre-exposure against this frame's (the accumulated light is in the
     // units of the frame it was made in)
-    set4(p.filter, kFarReach * static_cast<float>(full.height), 0.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
+    set4(p.filter, 0.0f, 0.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
     rhi::Buffer ub[3];
     uint64_t uo[3];
