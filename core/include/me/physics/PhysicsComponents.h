@@ -94,11 +94,22 @@ enum class JointKind : uint32_t {
     Gear = 7,      // couples the turning of two hinged bodies (gears, belts): needs a Hinge on each body
     Pulley = 8,    // a rope over two fixed points: one side gets longer as the other gets shorter (lifts, counterweights)
     RackAndPinion = 9,  // couples the turning of a hinged body (the pinion) with the sliding of another (the rack): steering, gates, lifts
+    Path = 10,     // `anchor` stays on the curve of a Spline (`spline`): mine carts, lifts, cable cars, roller coasters
+};
+// Path: how the body turns as it goes along the curve. "Its place" is how it stands to the curve when the joint is made,
+// or, with `normal` given, `axis` along the curve and `normal` up.
+enum class PathTurn : uint32_t {
+    Follow = 0,  // turns with the curve (carts, trains, roller coasters)
+    Free = 1,    // turns as it likes around `anchor` (a crate on a cable)
+    Keep = 2,    // does not turn at all (platforms, paternosters)
+    Roll = 3,    // follows the curve, free to roll around its direction (a cart that can tip over sideways)
+    Yaw = 4,     // stays upright on the curve, free to turn around its up (a swivel)
+    Pitch = 5,   // follows its bends, free to swing around the sideways axis (a cable car's cabin hanging from the cable)
 };
 enum class JointMotor : uint32_t {
     Off = 0,
-    Velocity = 1,  // Hinge: rad/s, Slider: m/s
-    Position = 2,  // Hinge: rad, Slider: m (from the start pose; within the limits)
+    Velocity = 1,  // Hinge: rad/s, Slider, Path: m/s
+    Position = 2,  // Hinge: rad, Slider: m (from the start pose; within the limits), Path: m from the start of the curve
     // Cone, SixDof: Velocity turns (and moves) at motorAngularVelocity / motorVelocity, Position goes to motorRotation /
     // motorPosition and holds it there.
 };
@@ -110,24 +121,25 @@ struct Joint {
     Vec3 axis{0.0f, 1.0f, 0.0f};        // Hinge: turning axis, Slider: sliding direction, Cone: the twist axis (the bone),
                                         // SixDof: the X axis (this entity's space)
     Vec3 connectedAnchor;               // Distance, Pulley: the point on the connected body (its space; world space without one)
-    uint32_t limits = 0;                // 1 = limitMin .. limitMax apply
+    uint32_t limits = 0;                // 1 = limitMin .. limitMax apply (Path: m from the start of the curve)
     float limitMin = 0.0f;              // Hinge, Cone (twist): rad (-pi .. 0), Slider: m (<= 0), Distance, Pulley: m
     float limitMax = 0.0f;              // Hinge, Cone (twist): rad (0 .. pi), Slider: m (>= 0), Distance, Pulley: m
     float spring = 0.0f;                // Hz: 0 = hard limits; > 0 = the limits (Distance: the length) are a spring
     float damping = 0.5f;               // of the spring: 0 = keeps bouncing, 1 = no overshoot
-    uint32_t motor = 0;                 // JointMotor (Hinge, Slider, Cone, SixDof)
-    float motorTarget = 0.0f;           // Hinge, Slider: velocity or position, see JointMotor
-    float motorStrength = 1000.0f;      // max torque (N·m: Hinge, Cone) / force (N: Slider, SixDof's moves); 0 = the motor does nothing
+    uint32_t motor = 0;                 // JointMotor (Hinge, Slider, Cone, SixDof, Path)
+    float motorTarget = 0.0f;           // Hinge, Slider, Path: velocity or position, see JointMotor
+    float motorStrength = 1000.0f;      // max torque (N·m: Hinge, Cone) / force (N: Slider, Path, SixDof's moves); 0 = the motor does nothing
     float friction = 0.0f;              // torque (N·m) / force (N) that resists movement while the motor is off
     float breakForce = 0.0f;            // N: the joint breaks above it; 0 = never
     float breakTorque = 0.0f;           // N·m: the same for turning (not Point, Distance, Pulley); 0 = never
     uint32_t collideConnected = 0;      // 1 = the two bodies still collide with each other
     uint32_t broken = 0;                // 1 = broke (written by the server); set back to 0 to join again where they are
-    float position = 0.0f;              // written by the server: Hinge angle (rad), Slider position (m), Distance / Pulley length (m)
+    float position = 0.0f;              // written by the server: Hinge angle (rad), Slider position (m), Distance / Pulley length (m),
+                                        // Path: m from the start of the curve
     // the body the joint moves: kInvalidEntity = this entity's own; another entity's = one more joint on that body
     // (anchor, axis and normal are then in that entity's space)
     EntityId body = kInvalidEntity;
-    Vec3 normal;                        // a direction across `axis` (0 = any): Cone: what coneAngle swings towards; SixDof: the Y axis
+    Vec3 normal;                        // a direction across `axis` (0 = any): Path: see PathTurn; Cone: what coneAngle swings towards; SixDof: the Y axis
     float coneAngle = 0.5f;             // Cone: how far `axis` may swing towards `normal` (rad, 0 .. pi)
     float coneAngle2 = 0.5f;            // Cone: the same towards axis x normal; twist: limitMin .. limitMax when limits = 1
     float ratio = 1.0f;                 // Gear: the connected body turns -ratio times as far; Pulley: see `pulleyPoint`;
@@ -154,7 +166,37 @@ struct Joint {
     // How many times per step the solver works on this joint; 0 = as on every other. Long chains of joints with strong motors
     // need more (20 for a ragdoll) or they shake.
     uint32_t iterations = 0;
+    // ---- a joint on a path
+    EntityId spline = kInvalidEntity;   // Path: the entity with the Spline. The curve stands in the world where that entity is, or
+                                        // moves with the connected body (which may be the same entity: rails on a ship)
+    uint32_t pathTurn = 0;              // Path: PathTurn
+    // ---- every joint
+    // A position motor of a hinge, a slider or a path goes to its target at most this fast (rad/s, m/s); 0 = as fast as its strength allows.
+    float motorSpeed = 0.0f;
+    uint32_t disabled = 0;              // 1 = holds nothing for now; back to 0: joins again with the same start pose (a clutch, a magnet)
+    uint32_t priority = 0;              // joints with a higher one are solved last, so they give way least when joints disagree
+    uint32_t positionIterations = 0;    // like `iterations`, for the pass that pulls drifted bodies together again (long bridges); 0 = as on every other (Path: 8)
+    float force = 0.0f;                 // written by the server: N the joint holds now (compare with breakForce: creaking before it breaks)
+    float torque = 0.0f;                // written by the server: N·m
 };
+
+// A smooth curve through points: what a Path joint moves along. Points are in the entity's space (its Transform, scale
+// included), so moving the entity moves the whole curve. SplineCurve (me/physics/SplineCurve.h) evaluates it.
+struct SplinePoint {
+    Vec3 position;
+    float roll = 0.0f;  // rad: how the curve banks here, to the right when looking along it
+};
+inline constexpr uint32_t kSplinePoints = 32;  // points in one component; `next` adds more, without a limit
+struct Spline {
+    uint32_t count = 2;                 // points used
+    uint32_t closed = 0;                // 1 = the last point is joined to the first
+    // Which way is up along the curve. 0: as close to the entity's Y as the curve allows (rails, roads, cables). 1: carried along
+    // the curve without twisting, so it goes over the top of a loop upside down (roller coasters).
+    uint32_t carryUp = 0;
+    EntityId next = kInvalidEntity;     // another Spline whose points continue this one (in this entity's space; its other fields are not used)
+    SplinePoint points[kSplinePoints] = {{{0.0f, 0.0f, 0.0f}, 0.0f}, {{0.0f, 0.0f, -10.0f}, 0.0f}};
+};
+inline constexpr const char* kSplineName = "MultiEngine.Spline";
 
 // A joint broke (Joint.breakForce / breakTorque exceeded), on the server's EventBus after the physics step.
 struct JointBroken {
