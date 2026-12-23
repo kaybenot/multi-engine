@@ -169,7 +169,8 @@ void checkCommands(rhi::Device& device, std::span<const uint8_t> bytes, FrameChe
             case Op::Draw:
             case Op::DrawIndexed:
             case Op::DrawIndirect:
-            case Op::DrawIndexedIndirect: ++out.draws; break;
+            case Op::DrawIndexedIndirect:
+            case Op::DrawIndexedIndirectCount: ++out.draws; break;
             case Op::Dispatch:
             case Op::DispatchIndirect: ++out.dispatches; break;
             case Op::CopyBuffer: {

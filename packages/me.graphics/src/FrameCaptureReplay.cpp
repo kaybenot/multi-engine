@@ -158,6 +158,12 @@ bool FrameCapture::prepareCopies(int slot, uint32_t gi, uint32_t pi, CaptureRepl
             case Op::BindIndexBuffer: addBuffer(rhi::readCmd<rhi::cmd::BindIndexBuffer>(d).buffer, kUseIndex); break;
             case Op::DrawIndirect:
             case Op::DrawIndexedIndirect: addBuffer(rhi::readCmd<rhi::cmd::DrawIndirect>(d).buffer, kUseIndirect); break;
+            case Op::DrawIndexedIndirectCount: {
+                const auto c = rhi::readCmd<rhi::cmd::DrawIndirectCount>(d);
+                addBuffer(c.buffer, kUseIndirect);
+                addBuffer(c.countBuffer, kUseIndirect);
+                break;
+            }
             case Op::DispatchIndirect: addBuffer(rhi::readCmd<rhi::cmd::DispatchIndirect>(d).buffer, kUseIndirect); break;
             case Op::BeginRendering: {
                 const auto ri = rhi::readCmd<rhi::RenderingInfo>(d);
@@ -524,7 +530,8 @@ const CaptureReplay& FrameCapture::startReplay(uint32_t gi, uint32_t pi, uint32_
                 case Op::Draw:
                 case Op::DrawIndexed:
                 case Op::DrawIndirect:
-                case Op::DrawIndexedIndirect: {
+                case Op::DrawIndexedIndirect:
+                case Op::DrawIndexedIndirectCount: {
                     // storage buffers bound now may be written by this command (conservative: every bound one)
                     state = stateAt(p, i, state, stateAtEvent);
                     stateAtEvent = i;
@@ -547,7 +554,7 @@ const CaptureReplay& FrameCapture::startReplay(uint32_t gi, uint32_t pi, uint32_
                         if (uint64_t{c.vertexCount} * std::max(c.instanceCount, 1u) > kMaxVertices)
                             return fail(std::format("command {}: {} vertices x {} instances is too much to replay", i, c.vertexCount, c.instanceCount));
                     }
-                    if (e.op == Op::DrawIndirect || e.op == Op::DrawIndexedIndirect || e.op == Op::DispatchIndirect) {
+                    if (e.op == Op::DrawIndirect || e.op == Op::DrawIndexedIndirect || e.op == Op::DrawIndexedIndirectCount || e.op == Op::DispatchIndirect) {
                         rhi::Buffer argBuffer;
                         uint64_t offset = 0, stride = 0;
                         uint32_t drawCount = 1;
@@ -555,6 +562,13 @@ const CaptureReplay& FrameCapture::startReplay(uint32_t gi, uint32_t pi, uint32_
                             const auto c = rhi::readCmd<rhi::cmd::DispatchIndirect>(d);
                             argBuffer = c.buffer;
                             offset = c.offset;
+                        } else if (e.op == Op::DrawIndexedIndirectCount) {
+                            // (every record it may draw is checked, whatever the count says)
+                            const auto c = rhi::readCmd<rhi::cmd::DrawIndirectCount>(d);
+                            argBuffer = c.buffer;
+                            offset = c.offset;
+                            stride = c.stride;
+                            drawCount = c.maxDraws;
                         } else {
                             const auto c = rhi::readCmd<rhi::cmd::DrawIndirect>(d);
                             argBuffer = c.buffer;
@@ -562,7 +576,7 @@ const CaptureReplay& FrameCapture::startReplay(uint32_t gi, uint32_t pi, uint32_
                             stride = c.stride;
                             drawCount = c.drawCount;
                         }
-                        const uint64_t argSize = e.op == Op::DispatchIndirect ? 12 : e.op == Op::DrawIndexedIndirect ? 20 : 16;
+                        const uint64_t argSize = e.op == Op::DispatchIndirect ? 12 : e.op == Op::DrawIndirect ? 16 : 20;
                         if (!stride) stride = argSize;
                         uint64_t bufferSize = 0;
                         if (auto it = buffers.find(argBuffer.value); it != buffers.end()) bufferSize = it->second.desc.size;
@@ -756,6 +770,11 @@ const CaptureReplay& FrameCapture::startReplay(uint32_t gi, uint32_t pi, uint32_
             case Op::DrawIndexedIndirect: {
                 const auto c = rhi::readCmd<rhi::cmd::DrawIndirect>(d);
                 list.drawIndexedIndirect(mapBuffer(c.buffer), c.offset, c.drawCount, c.stride);
+                break;
+            }
+            case Op::DrawIndexedIndirectCount: {
+                const auto c = rhi::readCmd<rhi::cmd::DrawIndirectCount>(d);
+                list.drawIndexedIndirectCount(mapBuffer(c.buffer), c.offset, mapBuffer(c.countBuffer), c.countOffset, c.maxDraws, c.stride);
                 break;
             }
             case Op::DispatchIndirect: {

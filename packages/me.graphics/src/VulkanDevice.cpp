@@ -75,6 +75,7 @@ void VulkanContext::fillCaps(bool shaderInt64) {
     caps_.storageOffsetAlignment = static_cast<uint32_t>(props.limits.minStorageBufferOffsetAlignment);
     caps_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
+    caps_.maxIndirectDraws = maxIndirectDraws_;
     caps_.msaaSampleCounts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts &
                              props.limits.sampledImageColorSampleCounts & props.limits.sampledImageDepthSampleCounts;
 }
@@ -1014,6 +1015,12 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
                 }
                 for (uint32_t i = 0; i < c.drawCount; i += maxIndirectDraws_)
                     vkCmdDrawIndexedIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, std::min(c.drawCount - i, maxIndirectDraws_), c.stride);
+                break;
+            }
+            case Op::DrawIndexedIndirectCount: {
+                if (skipGraphics_ || !caps_.drawIndirectCount) break;
+                const auto c = rhi::readCmd<DrawIndirectCount>(d);
+                vkCmdDrawIndexedIndirectCount(cmd, vk(c.buffer), c.offset, vk(c.countBuffer), c.countOffset, std::min(c.maxDraws, maxIndirectDraws_), c.stride);
                 break;
             }
             case Op::Dispatch: {

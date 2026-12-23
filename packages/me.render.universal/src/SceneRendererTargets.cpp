@@ -137,6 +137,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     if (target == 0 || target >= targets_.size() || !targets_[target].used) return;
     destroyImageLater(targets_[target].color);
     destroyImageLater(targets_[target].depth);
+    destroyHiddenCounts(targets_[target]);
     targets_[target] = Target{};
     if (post_) post_->dropTarget(target);
     if (sky_) sky_->dropTarget(target);

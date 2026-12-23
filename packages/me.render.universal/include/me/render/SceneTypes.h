@@ -75,6 +75,7 @@ struct RenderStats {
     uint32_t drawCalls = 0;
     uint32_t instances = 0;
     uint64_t triangles = 0;
+    uint32_t occluded = 0;       // items hidden behind others and not drawn (occlusion culling), a few frames old
     float gpuMs = -1.0f;         // GPU time of the scene pass incl. shadows, a few frames old (-1 = unknown)
     // shadow pass
     uint32_t shadowCascades = 0;     // main light cascades rendered this frame

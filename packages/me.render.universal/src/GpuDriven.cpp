@@ -1,9 +1,11 @@
-// GPU-driven parts of the frame (docs/design/gpu-culling.md):
+// GPU-driven parts of the frame (docs/design/gpu-driven.md):
 //   - lights -> clusters in a compute pass (shaders/lightclusters.slang) when a view has very many lights;
-//   - culling of the camera and of the shadow cascades in a compute pass (csCull): every opaque item is tested against
-//     every view, the visible ones are copied into their batch's part of the view's instance buffer and counted into
-//     the batch's indirect draw; the passes then draw each batch with drawIndexedIndirect, several batches with the
-//     same bindings in one call (multi-draw indirect).
+//   - culling of the camera, the shadow cascades and the local lights' atlas tiles in compute passes (shaders/culling.slang):
+//     every opaque item is tested against every view, the visible ones are copied into their batch's part of the view's
+//     instance buffer and counted into the batch's indirect draw; the passes then draw the batches that share their
+//     bindings (a bucket) with one indirect call, which skips the empty ones (shaders/cullcompact.slang);
+//   - occlusion culling of the camera in two steps: first what last frame's depth pyramid does not hide, then, against the
+//     pyramid of that, what was put aside (recordLateCulling).
 // Everything here works per render(): its inputs go into the frame ring, its outputs into a device-local buffer per
 // frame in flight (FrameRing::driven) that later render() calls of the same frame append to.
 #include "SceneRendererInternal.h"
@@ -15,66 +17,110 @@ namespace {
 // CullItem / CullView of shaders/culling.slang
 struct CullItemGpu {
     float sphere[4];
+    float extent[4];
     uint32_t batch = 0, first = 0, flags = 0, pad = 0;
 };
-static_assert(sizeof(CullItemGpu) == 32);
+static_assert(sizeof(CullItemGpu) == 48);
 struct CullViewGpu {
     float planes[6][4];
-    uint32_t params[4];
-    float pad[4];
+    uint32_t params[4];   // ignore the near plane, casters only, test against the occlusion pyramid, the late view
+    float reach[4];       // a local light's sphere
+    float occluder[16];   // the matrix of the pyramid's depth
+    float screen[4];      // its size in pixels, its mips
 };
-static_assert(sizeof(CullViewGpu) == 128);
+static_assert(sizeof(CullViewGpu) == 208);
 constexpr uint32_t kCullCaster = 1, kCullNever = 2;
 constexpr uint32_t kArgsStride = 20;  // drawIndexedIndirect: indexCount, instanceCount, firstIndex, vertexOffset, firstInstance
-constexpr uint32_t kMaxCullViews = 1 + ShadowPlanner::kMaxCascades;
+constexpr uint32_t kNoBucket = UINT32_MAX;
+// The device memory the culling of atlas tiles uses at once: more tiles than fit are culled and drawn in turns.
+constexpr size_t kTileChunkBytes = 16u << 20;
+
+uint32_t groups64(size_t n) { return static_cast<uint32_t>((n + 63) / 64); }
+
+// Waits of the culling passes: the draws of earlier culling have read their arguments and instances before they are
+// written again; what a pass wrote is there for the next one; the results are there for the draws.
+void waitForDraws(rhi::CommandList& cmd) {
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::DrawIndirect | rhi::stage::VertexAttributeInput | rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite,
+                                   rhi::stage::AllTransfer | rhi::stage::ComputeShader,
+                                   rhi::access::TransferWrite | rhi::access::ShaderStorageRead | rhi::access::ShaderStorageWrite});
+}
+void waitForInputs(rhi::CommandList& cmd) {
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::AllTransfer | rhi::stage::ComputeShader, rhi::access::TransferWrite | rhi::access::ShaderStorageWrite,
+                                   rhi::stage::ComputeShader, rhi::access::ShaderStorageRead | rhi::access::ShaderStorageWrite});
+}
+void readyForDraws(rhi::CommandList& cmd) {
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::DrawIndirect | rhi::stage::VertexAttributeInput,
+                                   rhi::access::IndirectCommandRead | rhi::access::VertexAttributeRead});
+}
 
 }  // namespace
 
 bool SceneRenderer::createGpuDriven(const std::string& shaderDirectory) {
     rhi::Device& device = *ctx_;
-    std::string error;
-    const std::vector<uint32_t> lightCode = readSpirv(shaderDirectory + "/lightclusters.csLightClusters" + rhi::shaderFileSuffix(device.caps()), &error);
-    const std::vector<uint32_t> cullCode = readSpirv(shaderDirectory + "/culling.csCull" + rhi::shaderFileSuffix(device.caps()), &error);
-    if (lightCode.empty() || cullCode.empty()) return false;
-    rhi::ResourceBinding b[5]{};
-    for (uint32_t i = 0; i < 5; ++i) b[i] = {i, rhi::ResourceType::StorageBuffer, 1, rhi::shader_stage::Compute, {}};
+    rhi::ResourceBinding b[7]{};
+    for (uint32_t i = 0; i < 6; ++i) b[i] = {i, rhi::ResourceType::StorageBuffer, 1, rhi::shader_stage::Compute, {}};
+    b[6] = {6, rhi::ResourceType::SampledTexture, 1, rhi::shader_stage::Compute, {}};  // the occlusion pyramid
     lightClusterLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 3));
-    cullLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 5));
-    if (!lightClusterLayout_ || !cullLayout_) return false;
+    cullLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 7));
+    compactLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 4));
+    if (!lightClusterLayout_ || !cullLayout_ || !compactLayout_) return false;
     const rhi::PushConstantRange lightRange{rhi::shader_stage::Compute, 0, sizeof(lightPush_)};
     const rhi::PushConstantRange cullRange{rhi::shader_stage::Compute, 0, 16};
     lightClusterPipelineLayout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(&lightClusterLayout_, 1),
                                                                std::span<const rhi::PushConstantRange>(&lightRange, 1), "light clusters"});
     cullPipelineLayout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(&cullLayout_, 1),
                                                        std::span<const rhi::PushConstantRange>(&cullRange, 1), "culling"});
-    if (!lightClusterPipelineLayout_ || !cullPipelineLayout_) return false;
-    rhi::ShaderModule lights = createModule(device, lightCode, "lightclusters.csLightClusters");
-    rhi::ShaderModule cull = createModule(device, cullCode, "culling.csCull");
-    if (lights) lightClusterPipeline_ = device.createComputePipeline({lights, "csLightClusters", lightClusterPipelineLayout_, "light clusters"});
-    if (cull) cullPipeline_ = device.createComputePipeline({cull, "csCull", cullPipelineLayout_, "culling"});
-    if (lights) device.destroyShader(lights);
-    if (cull) device.destroyShader(cull);
-    return lightClusterPipeline_ && cullPipeline_;
+    compactPipelineLayout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(&compactLayout_, 1),
+                                                          std::span<const rhi::PushConstantRange>(&cullRange, 1), "culling (compaction)"});
+    if (!lightClusterPipelineLayout_ || !cullPipelineLayout_ || !compactPipelineLayout_) return false;
+    auto pipeline = [&](const char* file, const char* entry, rhi::PipelineLayout layout, const char* name) {
+        const std::string module = std::string(file) + "." + entry;
+        std::string error;
+        const std::vector<uint32_t> code = readSpirv(shaderDirectory + "/" + module + rhi::shaderFileSuffix(device.caps()), &error);
+        rhi::ShaderModule shader = createModule(device, code, module);
+        if (!shader) return rhi::Pipeline{};
+        const rhi::Pipeline p = device.createComputePipeline({shader, entry, layout, name});
+        device.destroyShader(shader);
+        return p;
+    };
+    lightClusterPipeline_ = pipeline("lightclusters", "csLightClusters", lightClusterPipelineLayout_, "light clusters");
+    cullPipeline_ = pipeline("culling", "csCull", cullPipelineLayout_, "culling");
+    if (!lightClusterPipeline_ || !cullPipeline_) return false;
+    if (device.caps().indirectFirstInstance) {  // (where the GPU culls at all; without them it does a little less)
+        cullLatePipeline_ = pipeline("culling", "csCullLate", cullPipelineLayout_, "culling (late)");
+        if (device.caps().drawIndirectCount) compactPipeline_ = pipeline("cullcompact", "csCompact", compactPipelineLayout_, "culling (compaction)");
+    }
+    return true;
 }
 
 void SceneRenderer::destroyGpuDriven() {
     if (!ctx_) return;
     rhi::Device& device = *ctx_;
-    if (lightClusterPipeline_) device.destroyPipeline(lightClusterPipeline_);
-    if (cullPipeline_) device.destroyPipeline(cullPipeline_);
-    if (lightClusterPipelineLayout_) device.destroyPipelineLayout(lightClusterPipelineLayout_);
-    if (cullPipelineLayout_) device.destroyPipelineLayout(cullPipelineLayout_);
-    if (lightClusterLayout_) device.destroySetLayout(lightClusterLayout_);
-    if (cullLayout_) device.destroySetLayout(cullLayout_);
-    lightClusterPipeline_ = cullPipeline_ = {};
-    lightClusterPipelineLayout_ = cullPipelineLayout_ = {};
-    lightClusterLayout_ = cullLayout_ = {};
+    for (rhi::Pipeline* p : {&lightClusterPipeline_, &cullPipeline_, &cullLatePipeline_, &compactPipeline_}) {
+        if (*p) device.destroyPipeline(*p);
+        *p = {};
+    }
+    for (rhi::PipelineLayout* l : {&lightClusterPipelineLayout_, &cullPipelineLayout_, &compactPipelineLayout_}) {
+        if (*l) device.destroyPipelineLayout(*l);
+        *l = {};
+    }
+    for (rhi::ResourceSetLayout* l : {&lightClusterLayout_, &cullLayout_, &compactLayout_}) {
+        if (*l) device.destroySetLayout(*l);
+        *l = {};
+    }
     for (FrameRing& r : rings_) {
         destroyBufferLater(r.driven);
         for (rhi::ResourceSetPool pool : r.drivenPools) device.destroySetPool(pool);
         r.drivenPools.clear();
         r.drivenUsed = 0;
         r.drivenPool = 0;
+    }
+}
+
+void SceneRenderer::destroyHiddenCounts(Target& target) {
+    for (Target::HiddenCount& h : target.hidden) {
+        if (h.buffer) ctx_->destroyBuffer(h.buffer);  // (once the GPU is done with it)
+        h = {};
     }
 }
 
@@ -90,6 +136,11 @@ bool SceneRenderer::gpuLightsWanted(const SceneView& view) const {
 bool SceneRenderer::gpuCullingWanted(size_t opaqueCount) const {
     if (gpuCulling_ == GpuWork::Off || !cullPipeline_ || !ctx_->caps().indirectFirstInstance || opaqueCount == 0) return false;
     return gpuCulling_ == GpuWork::On || opaqueCount >= kGpuCullingFrom;
+}
+
+bool SceneRenderer::occlusionWanted(size_t opaqueCount) const {
+    if (occlusionCulling_ == GpuWork::Off || !cullLatePipeline_ || !effects_) return false;
+    return occlusionCulling_ == GpuWork::On || opaqueCount >= kOcclusionFrom;
 }
 
 void SceneRenderer::planBatches(size_t opaqueCount) {
@@ -119,41 +170,193 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
     }
 }
 
-bool SceneRenderer::reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount) {
+// Which batches one indirect call covers. The camera's are runs of batches: the same material, buffers in common (parts of
+// one mesh, or different meshes in one page of the mesh arena). So are the shadows' without compaction; with it their draws
+// can be put together in any order, and as a shadow map only holds depth, every material whose vertices stay where the mesh
+// has them and that clips nothing is drawn with the same pipeline: one call per arena page covers them all.
+void SceneRenderer::planBuckets() {
+    cameraBuckets_.clear();
+    shadowBuckets_.clear();
+    batchBuckets_.assign(cullBatches_.size() * 4, kNoBucket);
+    const uint32_t most = build_.compactDraws ? std::max(ctx_->caps().maxIndirectDraws, 1u) : UINT32_MAX;
+    const auto* items = reinterpret_cast<const CullItemGpu*>(cullItems_.data());
+    auto add = [&](CullBucket& bucket, const CullBatch& b) {
+        bucket.instances += b.count;
+        bucket.triangles += uint64_t{b.indexCount / 3} * b.count;
+        for (uint32_t i = b.first; i < b.first + b.count; ++i) {
+            const CullItemGpu& c = items[i];
+            bucket.unbounded |= (c.flags & kCullNever) != 0;
+            const Vec3 center{c.sphere[0], c.sphere[1], c.sphere[2]}, half{c.extent[0], c.extent[1], c.extent[2]};
+            const Vec3 lo = center - half, hi = center + half;
+            bucket.boundsMin = {std::min(bucket.boundsMin.x, lo.x), std::min(bucket.boundsMin.y, lo.y), std::min(bucket.boundsMin.z, lo.z)};
+            bucket.boundsMax = {std::max(bucket.boundsMax.x, hi.x), std::max(bucket.boundsMax.y, hi.y), std::max(bucket.boundsMax.z, hi.z)};
+        }
+    };
+    auto runs = [&](std::vector<CullBucket>& buckets, bool shadow) {
+        const uint32_t count = static_cast<uint32_t>(cullBatches_.size());
+        for (uint32_t b = 0; b < count;) {
+            const CullBatch& batch = cullBatches_[b];
+            if (shadow && !batch.casters) {
+                ++b;
+                continue;
+            }
+            CullBucket bucket;
+            bucket.batch = bucket.first = b;
+            add(bucket, batch);
+            uint32_t e = b + 1;
+            if (!batch.skinned) {
+                MeshHandle lastMesh = batch.mesh;
+                for (uint32_t k = b + 1; k < count && k - b < most; ++k) {
+                    const CullBatch& next = cullBatches_[k];
+                    if (next.skinned || next.material != batch.material) break;
+                    if (next.mesh != batch.mesh && (batch.arenaPage == kNoArenaPage || next.arenaPage != batch.arenaPage)) break;
+                    if (shadow && !next.casters) continue;  // goes along: the GPU counts no instances into it
+                    if (next.mesh != lastMesh) ++bucket.meshes;
+                    lastMesh = next.mesh;
+                    add(bucket, next);
+                    e = k + 1;
+                }
+            }
+            bucket.records = e - b;
+            const size_t at = shadow ? 2 : 0;
+            for (uint32_t k = b; k < e; ++k) {
+                batchBuckets_[k * 4 + at] = static_cast<uint32_t>(buckets.size());
+                batchBuckets_[k * 4 + at + 1] = b;
+            }
+            buckets.push_back(bucket);
+            b = e;
+        }
+    };
+    runs(cameraBuckets_, false);
+    if (shadowDraws_.empty()) return;
+    if (!build_.compactDraws) {
+        runs(shadowBuckets_, true);
+        return;
+    }
+    // what a batch is drawn with in a shadow map: the material (or its cull mode when nothing else of it matters), the buffers
+    constexpr uint64_t kPlain = uint64_t{1} << 32;
+    std::unordered_map<MaterialHandle, uint64_t> looks;
+    auto lookOf = [&](MaterialHandle mat) {
+        auto [it, fresh] = looks.try_emplace(mat, uint64_t{mat});
+        if (fresh) {
+            const GpuMaterial& material = materials_[mat];
+            const ShaderRenderState& state = shaders_[material.shader].meta->state;
+            if (material.textures && !state.vertexOffset && !state.alphaClip && !skipsMissing(mat) && shadowPipelineFor(material.shader, backgroundFor(mat)))
+                it->second = kPlain | static_cast<uint64_t>(state.cull);
+        }
+        return it->second;
+    };
+    struct Key {
+        uint64_t look, buffers;
+        bool operator==(const Key&) const = default;
+    };
+    struct KeyHash {
+        size_t operator()(const Key& k) const { return static_cast<size_t>((k.look * 0x9E3779B97F4A7C15ull) ^ (k.buffers * 0xBF58476D1CE4E5B9ull)); }
+    };
+    std::unordered_map<Key, uint32_t, KeyHash> open;
+    for (uint32_t b = 0; b < cullBatches_.size(); ++b) {
+        const CullBatch& batch = cullBatches_[b];
+        if (!batch.casters) continue;
+        const uint64_t buffers = batch.skinned                      ? uint64_t{2} << 32 | b
+                                 : batch.arenaPage != kNoArenaPage ? uint64_t{1} << 32 | batch.arenaPage
+                                                                   : uint64_t{batch.mesh};
+        auto [it, fresh] = open.try_emplace(Key{lookOf(batch.material), buffers}, 0u);
+        if (fresh || shadowBuckets_[it->second].records >= most) {
+            it->second = static_cast<uint32_t>(shadowBuckets_.size());
+            CullBucket bucket;
+            bucket.batch = b;
+            shadowBuckets_.push_back(bucket);
+        }
+        CullBucket& bucket = shadowBuckets_[it->second];
+        // (sorted by material, then mesh: a mesh used by several materials counts once per material)
+        if (bucket.records > 0 && batch.mesh != cullBatches_[bucket.first].mesh) ++bucket.meshes;
+        bucket.first = b;  // (the last batch, until the places are given out below)
+        ++bucket.records;
+        add(bucket, batch);
+        batchBuckets_[b * 4 + 2] = it->second;
+    }
+    uint32_t place = 0;
+    for (CullBucket& bucket : shadowBuckets_) {
+        bucket.first = place;
+        place += bucket.records;
+    }
+    for (uint32_t b = 0; b < cullBatches_.size(); ++b)
+        if (batchBuckets_[b * 4 + 2] != kNoBucket) batchBuckets_[b * 4 + 3] = shadowBuckets_[batchBuckets_[b * 4 + 2]].first;
+}
+
+bool SceneRenderer::reserveDriven(uint32_t frameIndex, size_t bytes, rhi::Buffer& buffer, size_t& start) {
+    // a per-frame-slot buffer that render() calls append to; one that grows is replaced (earlier users keep the old one alive)
     const size_t align = std::max<size_t>(alignment_, 16);
-    size_t bytes = 0;
-    if (build_.gpuLights) {
-        build_.clusterOffset = 0;
-        build_.indexOffset = alignUp(size_t{ClusteredLights::kClusters} * 8, align);
-        bytes = alignUp(build_.indexOffset + size_t{ClusteredLights::kClusters} * ClusteredLights::kGpuMaxPerCluster * 4, align);
-    }
-    if (build_.gpuCulling) {
-        build_.argsOffset = bytes;
-        build_.culledOffset = alignUp(bytes + size_t{kMaxCullViews} * cullBatches_.size() * kArgsStride, align);
-        bytes = alignUp(build_.culledOffset + size_t{kMaxCullViews} * opaqueCount * sizeof(SceneInstance), align);
-    }
-    if (bytes == 0) return true;
-    // a per-frame-slot buffer that render() calls append to; one that grows is replaced (earlier calls keep the old one alive)
     FrameRing& ring = rings_[frameIndex];
-    size_t start = alignUp(ring.drivenUsed, align);
+    start = alignUp(ring.drivenUsed, align);
     if (!ring.driven.buffer || start + bytes > ring.driven.capacity) {
         size_t capacity = std::max<size_t>(ring.driven.capacity * 2, 8u << 20);
         while (capacity < bytes) capacity *= 2;
         destroyBufferLater(ring.driven);
         if (!createBuffer(ring.driven, "GPU-driven (light clusters, culling)", capacity,
-                          rhi::buffer_usage::Storage | rhi::buffer_usage::Indirect | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst, false)) {
-            logError("GPU-driven buffer allocation failed ({} bytes): lights and culling on the CPU", capacity);
+                          rhi::buffer_usage::Storage | rhi::buffer_usage::Indirect | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst |
+                              rhi::buffer_usage::TransferSrc,
+                          false)) {
+            logError("GPU-driven buffer allocation failed ({} bytes): the CPU does this frame's work", capacity);
             ring.driven = Buffer{};
             return false;
         }
         start = 0;
     }
     ring.drivenUsed = start + bytes;
-    build_.drivenBuffer = ring.driven.buffer;
-    build_.clusterOffset += start;
-    build_.indexOffset += start;
-    build_.argsOffset += start;
-    build_.culledOffset += start;
+    buffer = ring.driven.buffer;
+    return true;
+}
+
+bool SceneRenderer::reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount) {
+    const size_t align = std::max<size_t>(alignment_, 16);
+    size_t bytes = 0;
+    auto region = [&](uint64_t& offset, size_t size) {
+        offset = bytes;
+        bytes = alignUp(bytes + size, align);
+    };
+    if (build_.gpuLights) {
+        region(build_.clusterOffset, size_t{ClusteredLights::kClusters} * 8);
+        region(build_.indexOffset, size_t{ClusteredLights::kClusters} * ClusteredLights::kGpuMaxPerCluster * 4);
+    }
+    if (build_.gpuCulling) {
+        const size_t views = build_.cameraViews + ShadowPlanner::kMaxCascades, batches = cullBatches_.size();
+        region(build_.argsOffset, views * batches * kArgsStride);
+        region(build_.culledOffset, views * opaqueCount * sizeof(SceneInstance));
+        region(build_.asideOffset, (build_.occlusion ? opaqueCount + 1 : 1) * 4);
+        if (build_.compactDraws) {
+            region(build_.compactOffset, views * batches * kArgsStride);
+            region(build_.countsOffset, views * batches * 4);
+        }
+    }
+    if (bytes == 0) return true;
+    size_t start = 0;
+    if (!reserveDriven(frameIndex, bytes, build_.drivenBuffer, start)) return false;
+    for (uint64_t* offset : {&build_.clusterOffset, &build_.indexOffset, &build_.argsOffset, &build_.culledOffset, &build_.asideOffset,
+                             &build_.compactOffset, &build_.countsOffset})
+        *offset += start;
+    return true;
+}
+
+bool SceneRenderer::reserveTileCulling(uint32_t frameIndex, size_t opaqueCount, uint32_t tiles) {
+    const size_t align = std::max<size_t>(alignment_, 16);
+    const size_t batches = cullBatches_.size();
+    const size_t perTile = batches * (2 * kArgsStride + 4) + opaqueCount * sizeof(SceneInstance);
+    const uint32_t chunk = static_cast<uint32_t>(std::clamp<size_t>(kTileChunkBytes / std::max<size_t>(perTile, 1), 1, tiles));
+    size_t bytes = 0;
+    auto region = [&](uint64_t& offset, size_t size) {
+        offset = bytes;
+        bytes = alignUp(bytes + size, align);
+    };
+    region(build_.tileArgsOffset, chunk * batches * kArgsStride);
+    region(build_.tileInstancesOffset, chunk * opaqueCount * sizeof(SceneInstance));
+    region(build_.tileCompactOffset, build_.compactDraws ? chunk * batches * kArgsStride : 16);
+    region(build_.tileCountsOffset, build_.compactDraws ? chunk * batches * 4 : 16);
+    size_t start = 0;
+    if (!reserveDriven(frameIndex, bytes, build_.tileBuffer, start)) return false;
+    for (uint64_t* offset : {&build_.tileArgsOffset, &build_.tileInstancesOffset, &build_.tileCompactOffset, &build_.tileCountsOffset}) *offset += start;
+    build_.tiles = tiles;
+    build_.tilesPerChunk = chunk;
     return true;
 }
 
@@ -171,13 +374,18 @@ void SceneRenderer::planCulling(const SceneView& view, const Mat4& viewProj, siz
             const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
             const GpuMesh& mesh = meshes_[h];
             const bool posed = skinnedItem(i);
-            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax);
+            Vec3 half;
+            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax, &half);
             CullItemGpu& c = items[i];
             c = CullItemGpu{};
             c.sphere[0] = s.center.x;
             c.sphere[1] = s.center.y;
             c.sphere[2] = s.center.z;
             c.sphere[3] = s.radius;
+            c.extent[0] = half.x;
+            c.extent[1] = half.y;
+            c.extent[2] = half.z;
+            c.extent[3] = 0.0f;
             c.batch = batchOf[i];
             c.first = cullBatches_[c.batch].first;
             if (item.castShadows && mesh.indexCount) c.flags |= kCullCaster;
@@ -186,35 +394,76 @@ void SceneRenderer::planCulling(const SceneView& view, const Mat4& viewProj, siz
             if (shaders_[shader].meta && shaders_[shader].meta->state.vertexOffset) c.flags |= kCullNever;
         }
     });
+    planBuckets();
 
-    // the views: the camera, then the cascades drawn this frame (casters only, the near plane ignored: depth clamp)
+    // the views: the camera, its late view, then the cascades and the atlas tiles drawn this frame (casters only, the near
+    // plane ignored: depth clamp)
     cullViews_.clear();
-    auto addView = [&](const Frustum& f, bool shadow) {
+    cullViewBounds_.clear();
+    auto addView = [&](const Frustum& f, const ShadowView* tile, bool shadow) -> CullViewGpu& {
         CullViewGpu v{};
+        CullViewBounds bounds;
         std::memcpy(v.planes, f.planes, sizeof(v.planes));
-        v.params[0] = shadow ? 1u : 0u;
-        v.params[1] = shadow ? 1u : 0u;
+        std::memcpy(bounds.planes, f.planes, sizeof(bounds.planes));
+        bounds.shadow = shadow;
+        v.params[0] = v.params[1] = shadow ? 1u : 0u;
+        if (tile) {
+            const Vec3 c = tile->reach.center;
+            v.reach[0] = c.x;
+            v.reach[1] = c.y;
+            v.reach[2] = c.z;
+            v.reach[3] = tile->reach.radius;
+            bounds.reachCenter = c;
+            bounds.reachRadius = tile->reach.radius;
+        }
         const size_t at = cullViews_.size();
         cullViews_.resize(at + sizeof(v));
         std::memcpy(cullViews_.data() + at, &v, sizeof(v));
+        cullViewBounds_.push_back(bounds);
+        return *reinterpret_cast<CullViewGpu*>(cullViews_.data() + at);
     };
-    addView(Frustum::fromViewProj(viewProj), false);
+    const Frustum camera = Frustum::fromViewProj(viewProj);
+    CullViewGpu& first = addView(camera, nullptr, false);
+    if (build_.occlusion) {
+        const ScreenEffects::OcclusionPyramid pyramid = effects_->occlusionPyramid(current_);
+        auto occluder = [&](CullViewGpu& v, const Mat4& m) {
+            v.params[2] = 1;
+            copyMatrix(m, v.occluder);
+            v.screen[0] = static_cast<float>(pyramid.width);
+            v.screen[1] = static_cast<float>(pyramid.height);
+            v.screen[2] = static_cast<float>(pyramid.mips);
+        };
+        if (build_.lastPyramid) occluder(first, pyramid.viewProj);  // (else everything in the frustum is drawn first)
+        CullViewGpu& late = addView(camera, nullptr, false);
+        occluder(late, build_.occluderViewProj);
+        late.params[3] = 1;
+    }
     for (int& v : cascadeCullView_) v = -1;
-    uint32_t viewCount = 1;
+    uint32_t viewCount = build_.cameraViews;
     const std::vector<ShadowCascade>& cascades = shadowPlanner_->cascades();
     for (ShadowDraw& d : shadowDraws_) {
         if (d.layer < 0 || d.cullView < 0) continue;
         const size_t c = static_cast<size_t>(d.layer);
-        if (c >= cascades.size() || viewCount >= kMaxCullViews) {  // (never: the planner has at most kMaxCascades)
+        if (c >= cascades.size() || viewCount >= build_.cameraViews + ShadowPlanner::kMaxCascades) {  // (never: the planner has at most kMaxCascades)
             d.cullView = -1;
             continue;
         }
         cascadeCullView_[c] = static_cast<int>(viewCount);
         d.cullView = static_cast<int>(viewCount++);
-        addView(cascades[c].frustum, true);
+        addView(cascades[c].frustum, nullptr, true);
     }
     cullViewCount_ = viewCount;
+    for (ShadowDraw& d : shadowDraws_) {
+        if (d.layer >= 0 || d.cullView < 0) continue;
+        d.cullView = static_cast<int>(viewCount++);
+        const ShadowView& tile = shadowPlanner_->views()[d.view];
+        addView(tile.frustum, &tile, true);
+    }
     (void)view;
+}
+
+void SceneRenderer::dropOcclusionTest() {
+    if (cullViews_.size() >= sizeof(CullViewGpu)) reinterpret_cast<CullViewGpu*>(cullViews_.data())->params[2] = 0;
 }
 
 size_t SceneRenderer::gpuDrivenUploadBytes() const {
@@ -222,8 +471,8 @@ size_t SceneRenderer::gpuDrivenUploadBytes() const {
     size_t bytes = 0;
     if (build_.gpuLights) bytes += alignUp(std::max<size_t>(cl.gpuBounds().size(), 1) * sizeof(GpuLightBounds), alignment_);
     if (build_.gpuCulling)
-        bytes += alignUp(cullItems_.size(), alignment_) + alignUp(cullViews_.size(), alignment_) +
-                 alignUp(size_t{cullViewCount_} * cullBatches_.size() * kArgsStride, alignment_);
+        bytes += alignUp(cullItems_.size(), alignment_) + alignUp(cullViews_.size(), alignment_) + alignUp(cullBatches_.size() * kArgsStride, alignment_) +
+                 alignUp(batchBuckets_.size() * 4, alignment_);
     return bytes;
 }
 
@@ -233,8 +482,8 @@ rhi::ResourceSet SceneRenderer::allocateDrivenSet(uint32_t frameIndex, rhi::Reso
     for (;;) {
         bool fresh = false;
         if (ring.drivenPool == ring.drivenPools.size()) {
-            const rhi::PoolSize size{rhi::ResourceType::StorageBuffer, kSetsPerPool * 5};
-            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, std::span<const rhi::PoolSize>(&size, 1));
+            const rhi::PoolSize sizes[2] = {{rhi::ResourceType::StorageBuffer, kSetsPerPool * 6}, {rhi::ResourceType::SampledTexture, kSetsPerPool}};
+            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
             if (!pool) return {};
             ring.drivenPools.push_back(pool);
             fresh = true;
@@ -266,36 +515,72 @@ bool SceneRenderer::writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t ba
         at += alignUp(bytes, alignment_);
     }
     if (build_.gpuCulling) {
-        const size_t itemBytes = cullItems_.size(), viewBytes = cullViews_.size();
-        const size_t argBytes = size_t{cullViewCount_} * cullBatches_.size() * kArgsStride;
+        const size_t itemBytes = cullItems_.size(), viewBytes = cullViews_.size(), batches = cullBatches_.size();
+        const size_t argBytes = batches * kArgsStride, bucketBytes = batchBuckets_.size() * 4;
         const size_t oItems = at, oViews = oItems + alignUp(itemBytes, alignment_), oArgs = oViews + alignUp(viewBytes, alignment_);
+        const size_t oBuckets = oArgs + alignUp(argBytes, alignment_);
         std::memcpy(data + oItems, cullItems_.data(), itemBytes);
         std::memcpy(data + oViews, cullViews_.data(), viewBytes);
-        // every view's draws start with no instances: csCull counts them
+        std::memcpy(data + oBuckets, batchBuckets_.data(), bucketBytes);
+        // every view's draws start as these, with no instances: csCull counts them
         auto* args = reinterpret_cast<uint32_t*>(data + oArgs);
-        for (uint32_t v = 0; v < cullViewCount_; ++v)
-            for (const CullBatch& b : cullBatches_) {
-                args[0] = b.indexCount;
-                args[1] = 0;
-                args[2] = b.firstIndex;
-                args[3] = b.firstVertex;
-                args[4] = b.first;
-                args += 5;
-            }
+        for (const CullBatch& b : cullBatches_) {
+            args[0] = b.indexCount;
+            args[1] = 0;
+            args[2] = b.firstIndex;
+            args[3] = b.firstVertex;
+            args[4] = b.first;
+            args += 5;
+        }
         build_.cullInputOffset = base + oArgs;
-        build_.cullSet = allocateDrivenSet(frameIndex, cullLayout_, 5);
-        if (!build_.cullSet) return false;
         const size_t opaque = build_.opaqueCount;
-        const rhi::ResourceWrite writes[5] = {
-            rhi::bufferWrite(0, rhi::ResourceType::StorageBuffer, ringBuffer, base + oItems, itemBytes),
-            rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, ringBuffer, base + oViews, viewBytes),
-            rhi::bufferWrite(2, rhi::ResourceType::StorageBuffer, ringBuffer, build_.instanceOffset, opaque * sizeof(SceneInstance)),
-            rhi::bufferWrite(3, rhi::ResourceType::StorageBuffer, build_.drivenBuffer, build_.argsOffset, argBytes),
-            rhi::bufferWrite(4, rhi::ResourceType::StorageBuffer, build_.drivenBuffer, build_.culledOffset,
-                             size_t{cullViewCount_} * opaque * sizeof(SceneInstance)),
+        struct Outputs {
+            rhi::Buffer buffer;
+            uint64_t args, instances, aside, asideBytes, compact, counts;
+            size_t views;
         };
-        ctx_->updateSet(build_.cullSet, writes);
-        at = oArgs + alignUp(argBytes, alignment_);
+        auto cullSet = [&](const Outputs& o, rhi::TextureView pyramid) {
+            const rhi::ResourceSet set = allocateDrivenSet(frameIndex, cullLayout_, 6);
+            if (!set) return set;
+            const rhi::ResourceWrite writes[7] = {
+                rhi::bufferWrite(0, rhi::ResourceType::StorageBuffer, ringBuffer, base + oItems, itemBytes),
+                rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, ringBuffer, base + oViews, viewBytes),
+                rhi::bufferWrite(2, rhi::ResourceType::StorageBuffer, ringBuffer, build_.instanceOffset, opaque * sizeof(SceneInstance)),
+                rhi::bufferWrite(3, rhi::ResourceType::StorageBuffer, o.buffer, o.args, o.views * argBytes),
+                rhi::bufferWrite(4, rhi::ResourceType::StorageBuffer, o.buffer, o.instances, o.views * opaque * sizeof(SceneInstance)),
+                rhi::bufferWrite(5, rhi::ResourceType::StorageBuffer, o.buffer, o.aside, o.asideBytes),
+                rhi::textureWrite(6, rhi::ResourceType::SampledTexture, pyramid),
+            };
+            ctx_->updateSet(set, writes);
+            return set;
+        };
+        auto compactSet = [&](const Outputs& o) {
+            const rhi::ResourceSet set = allocateDrivenSet(frameIndex, compactLayout_, 4);
+            if (!set) return set;
+            const rhi::ResourceWrite writes[4] = {
+                rhi::bufferWrite(0, rhi::ResourceType::StorageBuffer, ringBuffer, base + oBuckets, bucketBytes),
+                rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, o.buffer, o.args, o.views * argBytes),
+                rhi::bufferWrite(2, rhi::ResourceType::StorageBuffer, o.buffer, o.compact, o.views * argBytes),
+                rhi::bufferWrite(3, rhi::ResourceType::StorageBuffer, o.buffer, o.counts, o.views * batches * 4),
+            };
+            ctx_->updateSet(set, writes);
+            return set;
+        };
+        // (the first test only looks at a pyramid an earlier frame filled; anything stands in for one otherwise)
+        const rhi::TextureView none = shadowMaps_.dummy.view;
+        const rhi::TextureView pyramid = build_.occlusion ? effects_->occlusionPyramid(current_).view : none;
+        const Outputs views{build_.drivenBuffer, build_.argsOffset,    build_.culledOffset, build_.asideOffset, (build_.occlusion ? opaque + 1 : 1) * 4,
+                            build_.compactOffset, build_.countsOffset, cullViewCount_};
+        if (!(build_.cullSet = cullSet(views, build_.lastPyramid ? pyramid : none))) return false;
+        if (build_.occlusion && !(build_.cullLateSet = cullSet(views, pyramid))) return false;
+        if (build_.compactDraws && !(build_.compactSet = compactSet(views))) return false;
+        if (build_.tiles > 0) {
+            const Outputs tiles{build_.tileBuffer, build_.tileArgsOffset,    build_.tileInstancesOffset, build_.tileCountsOffset, 16,
+                                build_.tileCompactOffset, build_.tileCountsOffset, build_.tilesPerChunk};
+            if (!(build_.tileCullSet = cullSet(tiles, none))) return false;
+            if (build_.compactDraws && !(build_.tileCompactSet = compactSet(tiles))) return false;
+        }
+        at = oBuckets + alignUp(bucketBytes, alignment_);
     }
     return true;
 }
@@ -311,63 +596,123 @@ void SceneRenderer::recordLightClusters(rhi::CommandList& cmd) {
                                    rhi::access::ShaderStorageRead | rhi::access::ShaderRead});
 }
 
+void SceneRenderer::compactDraws(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t views, uint32_t cameraViews) {
+    cmd.bindPipeline(rhi::BindPoint::Compute, compactPipeline_);
+    cmd.bindSets(rhi::BindPoint::Compute, compactPipelineLayout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+    const uint32_t push[4] = {static_cast<uint32_t>(cullBatches_.size()), views, cameraViews, 0};
+    cmd.pushConstants(compactPipelineLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
+    cmd.dispatch(groups64(cullBatches_.size()), views, 1);
+}
+
 void SceneRenderer::recordCulling(rhi::CommandList& cmd) {
     if (!build_.cullSet || cullBatches_.empty()) return;
-    const uint64_t argBytes = uint64_t{cullViewCount_} * cullBatches_.size() * kArgsStride;
-    const rhi::BufferCopy copy{build_.cullInputOffset, build_.argsOffset, argBytes};
-    cmd.copyBuffer(build_.ringBuffer, build_.drivenBuffer, std::span<const rhi::BufferCopy>(&copy, 1));
-    cmd.barrier(rhi::MemoryBarrier{rhi::stage::Copy, rhi::access::TransferWrite, rhi::stage::ComputeShader,
-                                   rhi::access::ShaderStorageRead | rhi::access::ShaderStorageWrite});
+    const uint64_t batches = cullBatches_.size(), argBytes = batches * kArgsStride;
+    std::vector<rhi::BufferCopy> copies(cullViewCount_);
+    for (uint32_t v = 0; v < cullViewCount_; ++v) copies[v] = {build_.cullInputOffset, build_.argsOffset + v * argBytes, argBytes};
+    cmd.copyBuffer(build_.ringBuffer, build_.drivenBuffer, copies);
+    if (build_.occlusion) cmd.fillBuffer(build_.drivenBuffer, build_.asideOffset, (build_.opaqueCount + 1) * 4, 0);
+    if (build_.compactDraws) cmd.fillBuffer(build_.drivenBuffer, build_.countsOffset, cullViewCount_ * batches * 4, 0);
+    waitForInputs(cmd);
     cmd.bindPipeline(rhi::BindPoint::Compute, cullPipeline_);
     cmd.bindSets(rhi::BindPoint::Compute, cullPipelineLayout_, 0, std::span<const rhi::ResourceSet>(&build_.cullSet, 1));
-    const uint32_t push[4] = {static_cast<uint32_t>(build_.opaqueCount), cullViewCount_, static_cast<uint32_t>(cullBatches_.size()), 0};
+    const uint32_t push[4] = {static_cast<uint32_t>(build_.opaqueCount), cullViewCount_, static_cast<uint32_t>(batches), 0};
     cmd.pushConstants(cullPipelineLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
-    cmd.dispatch((static_cast<uint32_t>(build_.opaqueCount) + 63) / 64, cullViewCount_, 1);
-    cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::DrawIndirect | rhi::stage::VertexAttributeInput,
-                                   rhi::access::IndirectCommandRead | rhi::access::VertexAttributeRead});
+    cmd.dispatch(groups64(build_.opaqueCount), cullViewCount_, 1);
+    if (build_.compactDraws) {
+        waitForInputs(cmd);
+        compactDraws(cmd, build_.compactSet, cullViewCount_, build_.cameraViews);
+    }
+    readyForDraws(cmd);
+}
+
+void SceneRenderer::recordLateCulling(rhi::CommandList& cmd) {
+    if (!build_.cullLateSet || cullBatches_.empty()) return;
+    waitForDraws(cmd);
+    if (build_.compactDraws) {
+        cmd.fillBuffer(build_.drivenBuffer, build_.countsOffset, uint64_t{build_.cameraViews} * cullBatches_.size() * 4, 0);
+        waitForInputs(cmd);
+    }
+    cmd.bindPipeline(rhi::BindPoint::Compute, cullLatePipeline_);
+    cmd.bindSets(rhi::BindPoint::Compute, cullPipelineLayout_, 0, std::span<const rhi::ResourceSet>(&build_.cullLateSet, 1));
+    const uint32_t push[4] = {static_cast<uint32_t>(build_.opaqueCount), build_.cameraViews, static_cast<uint32_t>(cullBatches_.size()), 0};
+    cmd.pushConstants(cullPipelineLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
+    cmd.dispatch(groups64(build_.opaqueCount), 1, 1);
+    if (build_.compactDraws) {
+        waitForInputs(cmd);
+        compactDraws(cmd, build_.compactSet, build_.cameraViews, build_.cameraViews);
+    }
+    readyForDraws(cmd);
+    // how many stayed hidden, for the statistics
+    Target::HiddenCount& hidden = targets_[current_].hidden[build_.frameIndex];
+    if (!hidden.buffer) {
+        hidden.buffer = ctx_->createBuffer({16, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Occluded Items Readback"});
+        if (!hidden.buffer) return;
+        hidden.mapped = ctx_->mapped(hidden.buffer);
+    }
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::AllTransfer, rhi::access::TransferRead});
+    const rhi::BufferCopy count{build_.asideOffset, 0, 4};
+    cmd.copyBuffer(build_.drivenBuffer, hidden.buffer, std::span<const rhi::BufferCopy>(&count, 1));
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::AllTransfer, rhi::access::TransferWrite, rhi::stage::Host, rhi::access::HostRead});
+    hidden.frame = ctx_->frameNumber();
+}
+
+void SceneRenderer::recordTileCulling(rhi::CommandList& cmd, uint32_t first, uint32_t count) {
+    if (!build_.tileCullSet || cullBatches_.empty() || count == 0) return;
+    const uint64_t batches = cullBatches_.size(), argBytes = batches * kArgsStride;
+    if (first > 0) waitForDraws(cmd);  // the tiles before used the same memory
+    std::vector<rhi::BufferCopy> copies(count);
+    for (uint32_t t = 0; t < count; ++t) copies[t] = {build_.cullInputOffset, build_.tileArgsOffset + t * argBytes, argBytes};
+    cmd.copyBuffer(build_.ringBuffer, build_.tileBuffer, copies);
+    if (build_.compactDraws) cmd.fillBuffer(build_.tileBuffer, build_.tileCountsOffset, count * batches * 4, 0);
+    waitForInputs(cmd);
+    cmd.bindPipeline(rhi::BindPoint::Compute, cullPipeline_);
+    cmd.bindSets(rhi::BindPoint::Compute, cullPipelineLayout_, 0, std::span<const rhi::ResourceSet>(&build_.tileCullSet, 1));
+    const uint32_t push[4] = {static_cast<uint32_t>(build_.opaqueCount), count, static_cast<uint32_t>(batches), cullViewCount_ + first};
+    cmd.pushConstants(cullPipelineLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
+    cmd.dispatch(groups64(build_.opaqueCount), count, 1);
+    if (build_.compactDraws) {
+        waitForInputs(cmd);
+        compactDraws(cmd, build_.tileCompactSet, count, 0);
+    }
+    readyForDraws(cmd);
 }
 
 void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, size_t begin, size_t end, std::span<const rhi::Format> colorFormats,
                                rhi::Format depthFormat, uint32_t samples, rhi::ResourceSet set0, size_t frameOffset) {
-    if (view >= cullViewCount_ || cullBatches_.empty()) return;
-    const uint64_t instances = build_.culledOffset + uint64_t{view} * build_.opaqueCount * sizeof(SceneInstance);
-    cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&build_.drivenBuffer, 1), std::span<const uint64_t>(&instances, 1));
-    const uint64_t args = build_.argsOffset + uint64_t{view} * cullBatches_.size() * kArgsStride;
+    if (view >= cullViewBounds_.size() || cullBatches_.empty()) return;
+    // where the view's results are: in the frame's region, or an atlas tile's in the chunk being drawn
+    const bool tile = view >= cullViewCount_;
+    const uint64_t slot = tile ? (view - cullViewCount_) % build_.tilesPerChunk : view;
+    const rhi::Buffer buffer = tile ? build_.tileBuffer : build_.drivenBuffer;
+    const uint64_t batches = cullBatches_.size();
+    const uint64_t instances = (tile ? build_.tileInstancesOffset : build_.culledOffset) + slot * build_.opaqueCount * sizeof(SceneInstance);
+    const uint64_t draws = (build_.compactDraws ? (tile ? build_.tileCompactOffset : build_.compactOffset) : (tile ? build_.tileArgsOffset : build_.argsOffset)) +
+                           slot * batches * kArgsStride;
+    const uint64_t counts = (tile ? build_.tileCountsOffset : build_.countsOffset) + slot * batches * 4;
+    cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&buffer, 1), std::span<const uint64_t>(&instances, 1));
     const bool shadow = pass == CulledPass::Shadow;
+    const CullViewBounds& bounds = cullViewBounds_[view];
+    Frustum frustum;
+    std::memcpy(frustum.planes, bounds.planes, sizeof(frustum.planes));
+    auto sees = [&](const CullBucket& b) {  // (a call that would draw nothing is not worth recording)
+        if (b.unbounded) return true;
+        if (!frustum.intersectsBox(b.boundsMin, b.boundsMax, bounds.shadow)) return false;
+        if (bounds.reachRadius < 0.0f) return true;
+        const Vec3 c = bounds.reachCenter;
+        const Vec3 d{c.x - std::clamp(c.x, b.boundsMin.x, b.boundsMax.x), c.y - std::clamp(c.y, b.boundsMin.y, b.boundsMax.y),
+                     c.z - std::clamp(c.z, b.boundsMin.z, b.boundsMax.z)};
+        return dot(d, d) <= bounds.reachRadius * bounds.reachRadius;
+    };
     rhi::Pipeline boundPipeline = {};
     MaterialHandle boundMaterial = UINT32_MAX;
     BoundMesh boundMesh;
-    // the batches of the items [begin, end): sorted by their first item
-    auto batchAt = [&](size_t item) {
-        return static_cast<size_t>(std::partition_point(cullBatches_.begin(), cullBatches_.end(), [&](const CullBatch& x) { return x.first < item; }) -
-                                   cullBatches_.begin());
-    };
     const rhi::Format colorFormat = colorFormats.empty() ? rhi::Format::Undefined : colorFormats[0];
-    const size_t count = batchAt(end);
-    size_t b = batchAt(begin);
-    while (b < count) {
-        const CullBatch& batch = cullBatches_[b];
-        if (shadow && !batch.casters) {
-            ++b;
-            continue;
-        }
-        // the batches that one call can draw: the same pipeline, material, vertex and index buffers (multi-draw indirect):
-        // parts of one mesh, and different meshes in one page of the mesh arena. In a cascade, batches without casters
-        // in between go along: the GPU counted no instances into them
-        size_t e = b + 1;
-        uint32_t meshCount = 1;
-        if (!batch.skinned) {
-            MeshHandle lastMesh = batch.mesh;
-            for (size_t k = b + 1; k < count; ++k) {
-                const CullBatch& next = cullBatches_[k];
-                if (next.skinned || next.material != batch.material) break;
-                if (next.mesh != batch.mesh && (batch.arenaPage == kNoArenaPage || next.arenaPage != batch.arenaPage)) break;
-                if (shadow && !next.casters) continue;
-                if (next.mesh != lastMesh) ++meshCount;
-                lastMesh = next.mesh;
-                e = k + 1;
-            }
-        }
+    const std::vector<CullBucket>& buckets = shadow ? shadowBuckets_ : cameraBuckets_;
+    for (size_t k = 0; k < buckets.size(); ++k) {
+        const CullBucket& bucket = buckets[k];
+        const CullBatch& batch = cullBatches_[bucket.batch];
+        if (!shadow && (batch.first < begin || batch.first >= end)) continue;
+        if (!sees(bucket)) continue;
         const MaterialHandle mat = batch.material;
         const GpuMaterial& material = materials_[mat];
         rhi::Pipeline pipeline = {};
@@ -379,41 +724,40 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
                 case CulledPass::Shadow: pipeline = shadowPipelineFor(material.shader, backgroundFor(mat)); break;
             }
         }
-        if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
-            if (pipeline != boundPipeline) {
-                cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
-                boundPipeline = pipeline;
-                boundMaterial = UINT32_MAX;
-            }
-            if (mat != boundMaterial) {
-                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
-                const rhi::ResourceSet sets[2] = {set0, material.textures};
-                cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
-                boundMaterial = mat;
-            }
-            const GpuMesh& mesh = meshes_[batch.mesh];
-            bindMesh(cmd, batch.first, mesh, boundMesh);
-            const CullBatch& lastBatch = cullBatches_[e - 1];
-            if (cmd.capturing()) tagDraw(cmd, batch.mesh, mat, batch.first, lastBatch.first + lastBatch.count, nullptr, meshCount);
-            cmd.drawIndexedIndirect(build_.drivenBuffer, args + b * kArgsStride, static_cast<uint32_t>(e - b), kArgsStride);
-            // (what was submitted: how many instances the GPU kept is known only on the GPU)
-            uint32_t submitted = 0;
-            uint64_t triangles = 0;
-            for (size_t k = b; k < e; ++k) {
-                if (shadow && !cullBatches_[k].casters) continue;
-                submitted += cullBatches_[k].count;
-                triangles += uint64_t{cullBatches_[k].indexCount / 3} * cullBatches_[k].count;
-            }
-            if (shadow) {
-                ++stats_.shadowDrawCalls;
-                stats_.shadowTriangles += triangles;
-            } else if (pass == CulledPass::Camera || pass == CulledPass::GBuffer) {
-                ++stats_.drawCalls;
-                stats_.instances += submitted;
-                stats_.triangles += triangles;
+        if (!pipeline || (skipsMissing(mat) && !rhi::pipelineReady(pipeline))) continue;
+        if (pipeline != boundPipeline) {
+            cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+            boundPipeline = pipeline;
+            boundMaterial = UINT32_MAX;
+        }
+        if (mat != boundMaterial) {
+            const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
+            const rhi::ResourceSet sets[2] = {set0, material.textures};
+            cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+            boundMaterial = mat;
+        }
+        bindMesh(cmd, batch.first, meshes_[batch.mesh], boundMesh);
+        if (cmd.capturing()) {
+            std::vector<uint32_t> items;
+            for (size_t b = 0; b < cullBatches_.size(); ++b)
+                if (batchBuckets_[b * 4 + (shadow ? 2 : 0)] == k)
+                    for (uint32_t i = 0; i < cullBatches_[b].count; ++i) items.push_back(cullBatches_[b].first + i);
+            tagDraw(cmd, batch.mesh, mat, 0, items.size(), items.data(), bucket.meshes);
+        }
+        if (build_.compactDraws)
+            cmd.drawIndexedIndirectCount(buffer, draws + uint64_t{bucket.first} * kArgsStride, buffer, counts + k * 4, bucket.records, kArgsStride);
+        else cmd.drawIndexedIndirect(buffer, draws + uint64_t{bucket.first} * kArgsStride, bucket.records, kArgsStride);
+        // (what was submitted: how many instances the GPU kept is known only on the GPU)
+        if (shadow) {
+            ++stats_.shadowDrawCalls;
+            stats_.shadowTriangles += bucket.triangles;
+        } else if (pass == CulledPass::Camera || pass == CulledPass::GBuffer) {
+            ++stats_.drawCalls;
+            if (view == 0) {  // (the late view's are among them)
+                stats_.instances += bucket.instances;
+                stats_.triangles += bucket.triangles;
             }
         }
-        b = e;
     }
 }
 

@@ -55,6 +55,21 @@ public:
     // invProj: the (jittered) projection the depth was drawn with. Returns the imported texture.
     RGTexture recordDepthPyramid(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& invProj);
     RGTexture depthPyramid() const { return framePyramid_; }
+    // ---- the occlusion pyramid (shaders/occlusion.slang, docs/design/gpu-driven.md): the farthest raw depth per block of
+    // pixels, for culling hidden instances on the GPU. Kept between frames: the next frame's first test uses it.
+    struct OcclusionPyramid {
+        rhi::TextureView view = {};  // every mip, SHADER_READ_ONLY outside its own pass
+        Mat4 viewProj;               // what the depth was drawn with
+        uint32_t width = 0, height = 0, mips = 0;  // width, height: of the depth buffer
+        bool valid = false;          // an earlier frame of this size wrote it
+    };
+    // Makes the target's pyramid for a depth buffer of this size (before the frame's passes are recorded). False: no memory.
+    bool prepareOcclusionPyramid(uint32_t target, uint32_t width, uint32_t height);
+    OcclusionPyramid occlusionPyramid(uint32_t target) const;
+    // The pyramid in this frame's graph (imported once per view), for the passes that test against it.
+    RGTexture occlusionPyramidTexture(RenderGraph& g, uint32_t target);
+    // Fills it from the depth drawn so far (multisampled too: the farthest sample).
+    bool recordOcclusionPyramid(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& viewProj);
     // This frame's opaque scene + sky (before the air, fog, water and transparent surfaces) with the
     // linear depth in alpha and the prefiltered mips (SSGI's far samples, SSR on rough surfaces), for the next
     // frame's SSR and SSGI. Needs this frame's depth pyramid.
@@ -153,17 +168,18 @@ private:
         bool written = false;
     };
     // A texture with mips and a view of each (written mip by mip, read whole).
-    static constexpr uint32_t kMaxMips = 8;
+    static constexpr uint32_t kMaxMips = 8;         // unless ensure() is told otherwise
+    static constexpr uint32_t kMaxMipViews = 15;    // a full chain of 16384
     struct MipImage {
         rhi::Texture image = {};
         rhi::TextureView view = {};  // every mip
-        rhi::TextureView mips[kMaxMips] = {};
+        rhi::TextureView mips[kMaxMipViews] = {};
         uint32_t width = 0, height = 0, mipCount = 0;
         rhi::Format format = rhi::Format::Undefined;
         bool valid = false;  // written by an earlier frame
     };
     bool ensure(MipImage& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage,
-                rhi::VisualizeHint visualize = rhi::VisualizeHint::None);
+                rhi::VisualizeHint visualize = rhi::VisualizeHint::None, uint32_t maxMips = kMaxMips);
     void destroy(MipImage& image);
     RGTexture import(RenderGraph& g, const char* name, MipImage& image, bool keep);
     struct FrameSets {
@@ -173,7 +189,9 @@ private:
     };
     struct TargetState {
         Image ao, ssr, contact;
-        MipImage pyramid, history;
+        MipImage pyramid, history, occlusion;
+        Mat4 occlusionViewProj;                             // what the occlusion pyramid's depth was drawn with
+        uint32_t occlusionWidth = 0, occlusionHeight = 0;   // the depth buffer it was made for
         bool historyMips = false;  // the history's mips 1+ hold this content too
         bool aoActive = false, ssrActive = false, contactActive = false;
         float historyExposure = 0.0f;
@@ -193,7 +211,7 @@ private:
     PostProcess* post_ = nullptr;
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_;
+    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_, frameOcclusionPyramid_;
     // the screen pass layout
     rhi::ResourceSetLayout screenSetLayout_ = {};
     rhi::PipelineLayout screenLayout_ = {};

@@ -1405,7 +1405,8 @@ void RenderGraph::captureAfter(rhi::CommandList& cmd, uint32_t pass) {
             case Op::Draw:
             case Op::DrawIndexed:
             case Op::DrawIndirect:
-            case Op::DrawIndexedIndirect: storageWrites(rhi::BindPoint::Graphics); break;
+            case Op::DrawIndexedIndirect:
+            case Op::DrawIndexedIndirectCount: storageWrites(rhi::BindPoint::Graphics); break;
             case Op::Dispatch:
             case Op::DispatchIndirect: storageWrites(rhi::BindPoint::Compute); break;
             case Op::BeginRendering: {

@@ -66,13 +66,23 @@ bool Frustum::intersects(const Sphere& s, bool skipNear) const {
     return true;
 }
 
+bool Frustum::intersectsBox(Vec3 boxMin, Vec3 boxMax, bool skipNear) const {
+    for (int i = 0; i < 6; ++i) {
+        if (skipNear && i == Near) continue;
+        const float* p = planes[i];  // the corner farthest along the plane's normal
+        const float x = p[0] >= 0.0f ? boxMax.x : boxMin.x, y = p[1] >= 0.0f ? boxMax.y : boxMin.y, z = p[2] >= 0.0f ? boxMax.z : boxMin.z;
+        if (p[0] * x + p[1] * y + p[2] * z + p[3] < 0.0f) return false;
+    }
+    return true;
+}
+
 Mat4 lookAlong(Vec3 eye, Vec3 direction) {
     const Vec3 d = normalize(direction);
     const Vec3 up = std::abs(d.y) > 0.99f ? Vec3{0, 0, 1} : Vec3{0, 1, 0};
     return lookAt(eye, eye + d, up);
 }
 
-Sphere instanceBounds(const SceneInstance& in, Vec3 boundsMin, Vec3 boundsMax) {
+Sphere instanceBounds(const SceneInstance& in, Vec3 boundsMin, Vec3 boundsMax, Vec3* halfExtent) {
     const Vec3 scale{in.scale[0], in.scale[1], in.scale[2]};
     const Vec3 c = (boundsMin + boundsMax) * 0.5f;
     const Vec3 h = (boundsMax - boundsMin) * 0.5f;
@@ -83,7 +93,12 @@ Sphere instanceBounds(const SceneInstance& in, Vec3 boundsMin, Vec3 boundsMax) {
     s.center = {in.position[0] + r[0][0] * sc.x + r[0][1] * sc.y + r[0][2] * sc.z,
                 in.position[1] + r[1][0] * sc.x + r[1][1] * sc.y + r[1][2] * sc.z,
                 in.position[2] + r[2][0] * sc.x + r[2][1] * sc.y + r[2][2] * sc.z};
-    s.radius = length(Vec3{h.x * std::abs(scale.x), h.y * std::abs(scale.y), h.z * std::abs(scale.z)});
+    const Vec3 hs{h.x * std::abs(scale.x), h.y * std::abs(scale.y), h.z * std::abs(scale.z)};
+    s.radius = length(hs);
+    if (halfExtent)
+        *halfExtent = {std::abs(r[0][0]) * hs.x + std::abs(r[0][1]) * hs.y + std::abs(r[0][2]) * hs.z,
+                       std::abs(r[1][0]) * hs.x + std::abs(r[1][1]) * hs.y + std::abs(r[1][2]) * hs.z,
+                       std::abs(r[2][0]) * hs.x + std::abs(r[2][1]) * hs.y + std::abs(r[2][2]) * hs.z};
     return s;
 }
 
@@ -435,7 +450,7 @@ void ShadowPlanner::resolveCache(bool enabled) {
     next.reserve(views_.size());
     for (ShadowView& v : views_) {
         auto it = cache_.find(v.key);
-        const bool valid = enabled && it != cache_.end() && it->second.x == v.x && it->second.y == v.y && it->second.size == v.size &&
+        const bool valid = enabled && !v.changed && it != cache_.end() && it->second.x == v.x && it->second.y == v.y && it->second.size == v.size &&
                            it->second.hash == v.hash;
         v.render = !valid;
         next[v.key] = {v.x, v.y, v.size, v.hash};

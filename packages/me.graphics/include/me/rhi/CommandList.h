@@ -33,6 +33,7 @@ enum class Op : uint16_t {
     DrawIndexed,
     DrawIndirect,
     DrawIndexedIndirect,
+    DrawIndexedIndirectCount,
     Dispatch,
     DispatchIndirect,
     SetViewport,
@@ -106,6 +107,13 @@ struct DrawIndirect {
     Buffer buffer;
     uint64_t offset;
     uint32_t drawCount, stride;
+};
+struct DrawIndirectCount {
+    Buffer buffer;        // the arguments
+    uint64_t offset;
+    Buffer countBuffer;   // a uint32_t: how many of them are drawn
+    uint64_t countOffset;
+    uint32_t maxDraws, stride;
 };
 struct Dispatch {
     uint32_t x, y, z, pad;
@@ -246,6 +254,11 @@ public:
     }
     void drawIndexedIndirect(Buffer buffer, uint64_t offset, uint32_t drawCount, uint32_t stride) {
         put(cmd::Op::DrawIndexedIndirect, cmd::DrawIndirect{buffer, offset, drawCount, stride});
+    }
+    /// Draws as many argument records as the uint32_t at countOffset says, at most maxDraws
+    /// (Caps::drawIndirectCount; maxDraws at most Caps::maxIndirectDraws).
+    void drawIndexedIndirectCount(Buffer buffer, uint64_t offset, Buffer countBuffer, uint64_t countOffset, uint32_t maxDraws, uint32_t stride) {
+        put(cmd::Op::DrawIndexedIndirectCount, cmd::DrawIndirectCount{buffer, offset, countBuffer, countOffset, maxDraws, stride});
     }
     void dispatch(uint32_t x, uint32_t y, uint32_t z) { put(cmd::Op::Dispatch, cmd::Dispatch{x, y, z, 0}); }
     void dispatchIndirect(Buffer buffer, uint64_t offset) { put(cmd::Op::DispatchIndirect, cmd::DispatchIndirect{buffer, offset}); }

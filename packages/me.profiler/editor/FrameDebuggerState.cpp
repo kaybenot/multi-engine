@@ -130,6 +130,11 @@ void FrameDebuggerView::drawPipelineTab() {
             put(trf("Indirect: {} at {}, {} draws, stride {}", capture_->bufferName(c.buffer), c.offset, c.drawCount, c.stride));
             break;
         }
+        case Op::DrawIndexedIndirectCount: {
+            const auto c = rhi::readCmd<rhi::cmd::DrawIndirectCount>(d);
+            put(trf("Indirect: {} at {}, {} draws, stride {}", capture_->bufferName(c.buffer), c.offset, "<= " + std::to_string(c.maxDraws), c.stride));
+            break;
+        }
         case Op::Dispatch: {
             const auto c = rhi::readCmd<rhi::cmd::Dispatch>(d);
             put(trf("Dispatch: {} x {} x {} groups", c.x, c.y, c.z));

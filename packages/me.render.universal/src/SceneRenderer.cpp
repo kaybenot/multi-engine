@@ -75,6 +75,7 @@ void SceneRenderer::reportPerformance() const {
     using perf::Kind;
     using perf::Unit;
     static const perf::MetricId instances = perf::metric("Instances", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId occluded = perf::metric("Occluded instances", Unit::Count, Kind::Value, "Rendering");
     static const perf::MetricId shadowDraws = perf::metric("Shadow draw calls", Unit::Count, Kind::Value, "Rendering");
     static const perf::MetricId shadowTiles = perf::metric("Shadow tiles rendered", Unit::Count, Kind::Value, "Rendering");
     static const perf::MetricId shadowGpu = perf::metric("Shadows GPU", Unit::Milliseconds, Kind::Value, "Rendering");
@@ -84,6 +85,7 @@ void SceneRenderer::reportPerformance() const {
     perf::set(perf::Stat::DrawCalls, stats_.drawCalls);
     perf::set(perf::Stat::Triangles, static_cast<double>(stats_.triangles));
     perf::set(instances, stats_.instances);
+    perf::set(occluded, stats_.occluded);
     perf::set(shadowDraws, stats_.shadowDrawCalls);
     perf::set(shadowTiles, stats_.shadowViews);
     perf::set(shadowGpu, std::max(stats_.shadowGpuMs, 0.0f));
@@ -233,6 +235,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     stats_.drawCalls = 0;
     stats_.instances = 0;
     stats_.triangles = 0;
+    stats_.occluded = 0;
+    if (Target::HiddenCount& hidden = target.hidden[frameIndex]; hidden.mapped && hidden.frame != UINT64_MAX && hidden.frame != ctx_->frameNumber()) {
+        ctx_->invalidate(hidden.buffer, 0, UINT64_MAX);
+        std::memcpy(&stats_.occluded, hidden.mapped, sizeof(stats_.occluded));
+        hidden.frame = UINT64_MAX;  // (read once: a later frame without occlusion culling reports none)
+    }
     stats_.shadowCascades = stats_.shadowCascadesCached = stats_.shadowViews = stats_.shadowViewsCached = stats_.shadowLights = stats_.shadowDrawCalls = 0;
     stats_.shadowTriangles = 0;
     stats_.skinnedMeshes = 0;
@@ -382,9 +390,19 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // cascades' culling with indirect draws; where the device buffer cannot be had, both go back to the CPU
     build_.gpuLights = cl.onGpu() && clustered;
     build_.gpuCulling = gpuCullingWanted(opaqueCount);
-    if (build_.gpuCulling) planBatches(opaqueCount);
+    if (build_.gpuCulling) {
+        planBatches(opaqueCount);
+        build_.compactDraws = static_cast<bool>(compactPipeline_);
+        // hidden objects: the camera draws in two steps (a lighting path has to know how)
+        build_.occlusion = occlusionWanted(opaqueCount) && (gbufferCount == 0 || lightingPath_->splitsGBuffer()) &&
+                           effects_->prepareOcclusionPyramid(current_, width_, height_);
+        build_.cameraViews = build_.occlusion ? 2 : 1;
+        build_.lastPyramid = build_.occlusion && !cameraCut && effects_->occlusionPyramid(current_).valid;
+        build_.occluderViewProj = projection * view.view;
+    }
     if ((build_.gpuLights || build_.gpuCulling) && !reserveGpuDriven(frameIndex, opaqueCount)) {
-        build_.gpuLights = build_.gpuCulling = false;
+        build_.gpuLights = build_.gpuCulling = build_.occlusion = build_.lastPyramid = build_.compactDraws = false;
+        build_.cameraViews = 1;
     }
     if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false);
     if (build_.gpuLights) {
@@ -402,6 +420,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     lastLightsOnGpu_ = build_.gpuLights;
     lastCulledOnGpu_ = build_.gpuCulling;
+    lastOcclusion_ = build_.occlusion;
 
     // --- shadows: cascades and atlas tiles to render, their casters (patches the lights' shadow indices)
     planShadows(view, opaqueCount, cameraCut);
@@ -502,6 +521,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (build_.gpuCulling) {
         graph_.addPass("GPU Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes the indirect draws and instances of the camera's and the cascades' passes
+            if (build_.lastPyramid) b.read(effects_->occlusionPyramidTexture(graph_, current_));
             return [this](RGContext& c) { recordCulling(c.cmd); };
         });
     }
@@ -654,6 +674,26 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         msColor = graph_.createTexture("Camera Color (MSAA)", {width_, height_, kHdrFormat, 1, 1, samples, rhi::VisualizeHint::HdrColor});
         msDepth = graph_.createTexture("Camera Depth (MSAA)", {width_, height_, kDepthFormat, 1, 1, samples, rhi::VisualizeHint::Depth});
     }
+    // Occlusion culling, after the first pass that draws the camera's depth (the prepass, a lighting path's G-buffer or the
+    // opaque pass): the pyramid of what it drew, then the items last frame's pyramid hid are tested again. True: the
+    // caller draws the late view (1) of the same items; from then on the camera's view (0) has everything visible.
+    bool disoccluded = false;
+    auto recordOcclusion = [&](RGTexture depth) {
+        if (!build_.occlusion || disoccluded) return false;
+        disoccluded = true;
+        RGGroup group(graph_, "Occlusion Culling");
+        if (!effects_->recordOcclusionPyramid(graph_, current_, frameIndex, depth, build_.occluderViewProj)) {
+            build_.lastPyramid = false;  // no second test this frame: no first one either
+            dropOcclusionTest();
+            return false;
+        }
+        graph_.addPass("Occlusion Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            b.read(effects_->occlusionPyramidTexture(graph_, current_));
+            b.sideEffects();  // writes the camera's indirect draws and instances
+            return [this](RGContext& c) { recordLateCulling(c.cmd); };
+        });
+        return true;
+    };
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
     // screen-space global illumination (docs/design/ssgi.md): replaces GTAO, needs the prepass (with alpha clip)
@@ -712,6 +752,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 };
             });
             msDepthStarted = true;
+            if (recordOcclusion(msDepth)) {
+                graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                    b.setColor(0, msNormals, RGLoad::Load);
+                    b.setDepth(msDepth, RGLoad::Load, 1.0f, true);
+                    return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount, 1); };
+                });
+            }
             effects_->recordMsaaPrepassResolve(graph_, frameIndex, msDepth, msNormals, build_.depth, normals);
             build_.depthStarted = true;
         } else {
@@ -723,6 +770,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                     if (terrainVisible) drawExtensionsPrepass(c);
                 };
             });
+            if (recordOcclusion(build_.depth)) {
+                graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                    b.setColor(0, normals, RGLoad::Load);
+                    b.setDepth(build_.depth, RGLoad::Load, 1.0f, true);
+                    return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount, 1); };
+                });
+            }
         }
         graph_.setTexture("CameraNormals", normals);
         // the depth pyramid shared by SSR and SSGI (docs/design/ssgi.md §3.1; SSR: for the color history's mips)
@@ -802,6 +856,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             readScreenEffects(b);
         };
         lf.drawGBuffer = [this](RGContext& c) { drawGBuffer(c); };
+        if (build_.occlusion && !disoccluded) {
+            lf.recordOcclusion = [&recordOcclusion, this] { return recordOcclusion(build_.depth); };
+            lf.drawDisoccluded = [this](RGContext& c) { drawGBuffer(c, 1); };
+        }
         lf.stats = &stats_;
         if (lightingPath_->recordOpaque(lf)) {
             forwardBegin = build_.gbufferCount;
@@ -809,32 +867,39 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             build_.colorStarted = build_.depthStarted = true;
         }
     }
-    if (msaa) {
-        graph_.addPass("Opaque (MSAA)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-            b.setColor(0, msColor, RGLoad::Clear, clearColor);
-            b.setDepth(msDepth, msDepthStarted ? RGLoad::Load : RGLoad::Clear, 1.0f, true);
+    // (without a prepass or a lighting path's G-buffer before it, occlusion culling splits this pass)
+    {
+        const RGTexture colorTarget = msaa ? msColor : build_.color, depthTarget = msaa ? msDepth : build_.depth;
+        const RGLoad colorLoad = msaa ? RGLoad::Clear : cameraColorLoad();
+        const RGLoad depthLoad = msaa ? (msDepthStarted ? RGLoad::Load : RGLoad::Clear) : cameraDepthLoad();
+        const bool split = build_.occlusion && !disoccluded;
+        auto reads = [&](RGBuilder& b) {
             readShadows(b);
             readEnvironment(b);
             readScreenEffects(b);
-            return [this, opaqueCount, terrainVisible](RGContext& c) {
-                drawRange(c, 0, opaqueCount, false);
-                if (terrainVisible) drawExtensionsOpaque(c);
-                drawExtensionEffects(c);
-            };
-        });
-    } else {
-        graph_.addPass("Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-            b.setColor(0, build_.color, cameraColorLoad(), clearColor);
-            b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
-            readShadows(b);
-            readEnvironment(b);
-            readScreenEffects(b);
-            return [this, forwardBegin, opaqueCount, terrainVisible](RGContext& c) {
+        };
+        graph_.addPass(msaa ? "Opaque (MSAA)" : "Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+            b.setColor(0, colorTarget, colorLoad, clearColor);
+            b.setDepth(depthTarget, depthLoad, 1.0f, true);
+            reads(b);
+            return [this, forwardBegin, opaqueCount, terrainVisible, split](RGContext& c) {
                 drawRange(c, forwardBegin, opaqueCount, false);
                 if (terrainVisible) drawExtensionsOpaque(c);
-                drawExtensionEffects(c);
+                if (!split) drawExtensionEffects(c);
             };
         });
+        if (split) {
+            const bool late = recordOcclusion(depthTarget);
+            graph_.addPass(msaa ? "Opaque (Disoccluded, MSAA)" : "Opaque (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, colorTarget, RGLoad::Load);
+                b.setDepth(depthTarget, RGLoad::Load, 1.0f, true);
+                reads(b);
+                return [this, forwardBegin, opaqueCount, late](RGContext& c) {
+                    if (late) drawRange(c, forwardBegin, opaqueCount, false, 1);
+                    drawExtensionEffects(c);
+                };
+            });
+        }
     }
     if (temporal && !build_.motion) recordMotionVectors();
     // the sky where nothing was drawn, then the air in front of what was
@@ -1316,8 +1381,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 reinterpret_cast<FrameData*>(data)->clusterDepth[2] = static_cast<float>(cl.globalCount());
             }
             build_.lightSet = {};
-            build_.gpuCulling = false;
+            build_.gpuCulling = build_.occlusion = false;
             for (ShadowDraw& d : shadowDraws_) d.cullView = -1;
+            shadowPlanner_->clearCache();  // (the shadows drawn now have no casters)
         }
         ctx_->flush(ring.buffer.buffer, base, oDriven + drivenBytes);
 
@@ -1464,6 +1530,7 @@ void SceneRenderer::shutdown() {
     for (Target& t : targets_) {
         destroyImageLater(t.color);
         destroyImageLater(t.depth);
+        destroyHiddenCounts(t);
     }
     targets_.assign(1, Target{.used = true});
     current_ = 0;

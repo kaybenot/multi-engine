@@ -47,7 +47,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     error:vsMain:vertex error:psMain:fragment ghost:vsMain:vertex ghost:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
     fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment shadowdebug:psShadowDebug:fragment
-    skinning:csSkin:compute lightclusters:csLightClusters:compute culling:csCull:compute
+    skinning:csSkin:compute lightclusters:csLightClusters:compute culling:csCull:compute culling:csCullLate:compute
+    cullcompact:csCompact:compute occlusion:csOcclusionPyramid:compute occlusion:csOcclusionPyramidMS:compute
     post:csHistogram:compute post:csExposure:compute post:csBloomDown:compute post:csBloomUp:compute
     post:csLut:compute post:vsPost:vertex post:psUber:fragment post:psEncode:fragment
     post:psFxaa:fragment post:psSmaaEdges:fragment post:psSmaaWeights:fragment post:psSmaaBlend:fragment

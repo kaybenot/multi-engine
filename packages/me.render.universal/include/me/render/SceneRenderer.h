@@ -127,11 +127,16 @@ public:
     /// Settings > Rendering). Auto: from kGpuCullingFrom opaque items. Only where the device has
     /// rhi::Caps::indirectFirstInstance (Vulkan); the CPU path (no camera culling) otherwise.
     void setGpuCulling(GpuWork mode) { gpuCulling_ = mode; }
+    /// Objects hidden behind others are not drawn (Project Settings > Rendering): needs culling on the GPU. The picture
+    /// is the same. Auto: from kOcclusionFrom opaque items; On: whenever the GPU culls.
+    void setOcclusionCulling(GpuWork mode) { occlusionCulling_ = mode; }
     static constexpr uint32_t kGpuLightsFrom = 128;
     static constexpr uint32_t kGpuCullingFrom = 256;
+    static constexpr uint32_t kOcclusionFrom = 1024;
     /// What the last render() ran on the GPU (tests, statistics).
     bool lastLightsOnGpu() const { return lastLightsOnGpu_; }
     bool lastCulledOnGpu() const { return lastCulledOnGpu_; }
+    bool lastOcclusionCulled() const { return lastOcclusion_; }
     // Shadows (Project Settings > Rendering > Shadows). Cheap to call every frame: shadow maps
     // are only recreated when a size or the precision changes. Until called: no shadows.
     // On the Compat tier the expensive parts are limited (tierLimits).
@@ -351,6 +356,22 @@ private:
         uint64_t lightBoundsOffset = 0;      // in the ring: GpuLightBounds per light
         uint64_t cullInputOffset = 0;        // in the ring: CullItems, CullViews, the indirect draws' initial values
         rhi::ResourceSet lightSet = {}, cullSet = {};
+        bool compactDraws = false;           // empty indirect draws are left out (Caps::drawIndirectCount)
+        uint64_t compactOffset = 0, countsOffset = 0;  // the draws left (view x batch), how many per bucket (view x batch)
+        rhi::ResourceSet compactSet = {};
+        // Occlusion culling of the camera: view 0 draws what last frame's depth does not hide, view 1 (the late view) what
+        // of the rest shows after all (view 0 has it too from then on)
+        bool occlusion = false;
+        bool lastPyramid = false;            // an earlier frame's pyramid is there for the first test
+        Mat4 occluderViewProj;               // what this frame's depth is drawn with
+        uint32_t cameraViews = 1;            // 1, or 2 with the late view
+        uint64_t asideOffset = 0;            // what the first test put aside: a count, then a flag per item
+        rhi::ResourceSet cullLateSet = {};
+        // Tiles of local lights culled on the GPU: chunks of tilesPerChunk of them share this region, one chunk after another
+        uint32_t tiles = 0, tilesPerChunk = 0;
+        rhi::Buffer tileBuffer = {};
+        uint64_t tileArgsOffset = 0, tileCompactOffset = 0, tileCountsOffset = 0, tileInstancesOffset = 0;
+        rhi::ResourceSet tileCullSet = {}, tileCompactSet = {};
     };
     // One skinned item of this render(): its palette rows in the frame ring, its output vertices.
     struct SkinJob {
@@ -387,17 +408,18 @@ private:
 
     void runFeatures(InjectionPoint point);
     void destroyFeatures();
-    void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
+    // cullView: with GPU culling, the camera's culling view whose draws are used (0, or 1: the late one of occlusion culling).
+    void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass, uint32_t cullView = 0);
     // Lighting paths (LightingPath.h): the one of renderPath_ (created again when it or the registry changes),
     // and the draws of its items with their G-buffer stage (the first build_.gbufferCount opaque items).
     void syncLightingPath();
     void shutdownLightingPath();
-    void drawGBuffer(RGContext& c);
+    void drawGBuffer(RGContext& c, uint32_t cullView = 0);
     std::unique_ptr<LightingPath> lightingPath_;
     uint64_t lightingPathVersion_ = 0;  // of the registry it was made for
     RenderPath lightingPathFor_ = RenderPath::ClusteredForward;
     size_t lightingPathItems_ = 0;
-    void drawPrepass(RGContext& c, size_t begin, size_t end);
+    void drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView = 0);
     // ---- GPU-driven work (src/GpuDriven.cpp, docs/design/gpu-culling.md)
     // One instanced draw of the opaque items (a run of sameDraw items): one indirect draw per culling view.
     struct CullBatch {
@@ -409,6 +431,23 @@ private:
         MaterialHandle material = 0;
         bool skinned = false;
         bool casters = false;               // has an item that casts shadows
+    };
+    // The batches that one indirect call covers: the same pipeline, material, vertex and index buffers.
+    struct CullBucket {
+        uint32_t batch = 0;                 // what is bound for all of them
+        uint32_t first = 0, records = 0;    // its draws: from the batch `first` on, or its place in the compacted draws
+        uint32_t meshes = 1;
+        uint32_t instances = 0;             // (submitted)
+        uint64_t triangles = 0;
+        Vec3 boundsMin{1e30f, 1e30f, 1e30f}, boundsMax{-1e30f, -1e30f, -1e30f};
+        bool unbounded = false;             // vertex animation: may be anywhere
+    };
+    // One culling view as the CPU knows it, to skip buckets it cannot see.
+    struct CullViewBounds {
+        float planes[6][4] = {};    // Frustum::planes
+        Vec3 reachCenter;
+        float reachRadius = -1.0f;  // < 0: not a local light
+        bool shadow = false;
     };
     enum class CulledPass : uint8_t { Camera, GBuffer, Prepass, Shadow };
     bool createGpuDriven(const std::string& shaderDirectory);
@@ -422,22 +461,39 @@ private:
     bool writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t base);
     void recordLightClusters(rhi::CommandList& cmd);
     void recordCulling(rhi::CommandList& cmd);
-    // The batches as the GPU culled them for one view (0: the camera, then the cascades drawn this frame).
+    // After the occlusion pyramid of what the camera drew so far: the late view.
+    void recordLateCulling(rhi::CommandList& cmd);
+    // Culls the tiles [first, first + count) of the GPU-culled ones into the shared region (before their draws).
+    void recordTileCulling(rhi::CommandList& cmd, uint32_t first, uint32_t count);
+    // The region for the culling of `tiles` atlas tiles (false: no memory, they are culled on the CPU).
+    bool reserveTileCulling(uint32_t frameIndex, size_t opaqueCount, uint32_t tiles);
+    void planBuckets();
+    void dropOcclusionTest();  // of the camera's view, before the culling's inputs are uploaded
+    bool occlusionWanted(size_t opaqueCount) const;
+    void compactDraws(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t views, uint32_t cameraViews);
+    // The batches as the GPU culled them for one view (0: the camera, 1: its late view with occlusion culling, then the
+    // cascades drawn this frame, then the atlas tiles).
     // The batches of the opaque items [begin, end) (whole batches: no batch crosses build_.gbufferCount, its items
     // share a material). colorFormats: of the pass's color targets (one, or a lighting path's G-buffer).
     void drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, size_t begin, size_t end, std::span<const rhi::Format> colorFormats,
                     rhi::Format depthFormat, uint32_t samples, rhi::ResourceSet set0, size_t frameOffset);
     rhi::ResourceSet allocateDrivenSet(uint32_t frameIndex, rhi::ResourceSetLayout layout, uint32_t storageBuffers);
+    // `bytes` of this frame slot's device buffer (FrameRing::driven).
+    bool reserveDriven(uint32_t frameIndex, size_t bytes, rhi::Buffer& buffer, size_t& start);
     GpuWork lightAssignment_ = GpuWork::Auto;
-    GpuWork gpuCulling_ = GpuWork::Auto;
-    bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false;
+    GpuWork gpuCulling_ = GpuWork::Auto, occlusionCulling_ = GpuWork::Auto;
+    bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false, lastOcclusion_ = false;
     rhi::ResourceSetLayout lightClusterLayout_ = {}, cullLayout_ = {};
-    rhi::PipelineLayout lightClusterPipelineLayout_ = {}, cullPipelineLayout_ = {};
-    rhi::Pipeline lightClusterPipeline_ = {}, cullPipeline_ = {};
+    rhi::ResourceSetLayout compactLayout_ = {};
+    rhi::PipelineLayout lightClusterPipelineLayout_ = {}, cullPipelineLayout_ = {}, compactPipelineLayout_ = {};
+    rhi::Pipeline lightClusterPipeline_ = {}, cullPipeline_ = {}, cullLatePipeline_ = {}, compactPipeline_ = {};
     std::vector<CullBatch> cullBatches_;
     std::vector<uint8_t> cullItems_;   // CullItem per opaque item (shaders/culling.slang)
-    std::vector<uint8_t> cullViews_;   // CullView per view
-    uint32_t cullViewCount_ = 0;
+    std::vector<uint8_t> cullViews_;   // CullView per view: the camera's, the cascades', then the atlas tiles'
+    std::vector<CullViewBounds> cullViewBounds_;
+    uint32_t cullViewCount_ = 0;       // without the tiles
+    std::vector<CullBucket> cameraBuckets_, shadowBuckets_;
+    std::vector<uint32_t> batchBuckets_;  // per batch: camera bucket, its first draw, shadow bucket, its first draw (cullcompact.slang)
     int cascadeCullView_[8] = {};      // per cascade: its culling view (-1: not drawn / not culled on the GPU)
     uint32_t lightPush_[24] = {};      // the light pass's push constants (LightParams in lightclusters.slang)
     std::vector<float> valueData_;     // this render()'s per-entity material values (MaterialValues), float4s
@@ -509,8 +565,16 @@ private:
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
         std::unordered_map<uint64_t, SceneInstance> prevInstances;  // (entity, mesh part) -> transform
+        // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics)
+        struct HiddenCount {
+            rhi::Buffer buffer = {};
+            const void* mapped = nullptr;
+            uint64_t frame = UINT64_MAX;  // rhi::Device::frameNumber() that wrote it
+        };
+        HiddenCount hidden[rhi::Device::kFramesInFlight];
         Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
     };
+    void destroyHiddenCounts(Target& target);
     // The render origin moves in steps of this size (m) on the XZ plane (see render()).
     static constexpr float kRenderOriginStep = 1000.0f;
     std::vector<DrawItem> rebased_;  // this frame's items in render space

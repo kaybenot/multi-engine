@@ -13,8 +13,9 @@
 //                six (the faces of a cube around the light). Tile sizes follow how big the light
 //                is on screen; tiles are allocated as power-of-two blocks (buddy allocator).
 //   Cache        a local light's tiles are rendered again only when what they show changed: the
-//                renderer hashes each view's casters (mesh, material, transform) and the planner
-//                compares with the previous frame. Static lamps in a static street cost nothing.
+//                renderer finds the casters that came, went or changed since the last frame
+//                (VisibilitySystem) and the tiles they are in. Static lamps in a static street
+//                cost nothing.
 #include <cstdint>
 #include <span>
 #include <unordered_map>
@@ -37,13 +38,15 @@ struct Frustum {
     static Frustum fromViewProj(const Mat4& m);
     // skipNear: casters between the light and its near plane still cast (depth clamp).
     bool intersects(const Sphere& s, bool skipNear) const;
+    bool intersectsBox(Vec3 boxMin, Vec3 boxMax, bool skipNear) const;
 };
 
 // A view matrix looking along `direction` from `eye`, with any stable up vector.
 Mat4 lookAlong(Vec3 eye, Vec3 direction);
 
 // World-space bounding sphere of a mesh's local bounds under an instance transform.
-Sphere instanceBounds(const SceneInstance& instance, Vec3 boundsMin, Vec3 boundsMax);
+// halfExtent (optional): half the size of the world-space axis-aligned box around the same center.
+Sphere instanceBounds(const SceneInstance& instance, Vec3 boundsMin, Vec3 boundsMax, Vec3* halfExtent = nullptr);
 
 struct ShadowCascade {
     Mat4 view, projection, viewProj;
@@ -92,7 +95,8 @@ struct ShadowView {
     uint32_t x = 0, y = 0, size = 0;  // the tile in atlas texels
     Frustum frustum;
     Sphere reach;                 // the light's range: casters outside cannot shadow anything it lights
-    uint64_t hash = 0;            // what the tile shows (renderer): equal hash = cached tile is valid
+    uint64_t hash = 0;            // how the tile is drawn (renderer): equal hash and not changed = the cached tile is valid
+    bool changed = false;         // a caster in it is not what it was in the last frame (renderer)
     bool render = true;           // false: the tile from an earlier frame is still right
 };
 
@@ -134,7 +138,7 @@ public:
     // Local lights that want shadows: picks the most visible ones and gives them atlas tiles.
     // kernel: PCF kernel in texels (tiles get a margin so filtering stays inside).
     void planLocal(const SceneView& view, const ShadowSettings& settings, std::span<const Candidate> candidates);
-    // After every view's hash is set: marks views whose tile can be kept and remembers the rest.
+    // After every view's hash and `changed` are set: marks views whose tile can be kept and remembers the rest.
     void resolveCache(bool enabled);
     void clearCache() {
         cache_.clear();

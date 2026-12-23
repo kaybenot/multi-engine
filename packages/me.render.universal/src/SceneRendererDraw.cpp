@@ -242,13 +242,13 @@ void SceneRenderer::bindMesh(rhi::CommandList& cmd, size_t item, const GpuMesh& 
     bound = {drawn, offset, vertices, indices};
 }
 
-void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass) {
+void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass, uint32_t cullView) {
     if (begin >= end) return;
     rhi::CommandList& cmd = c.cmd;
     const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
     // culled on the GPU: indirect draws (all opaque items, or those a lighting path left to the forward pass)
     if (build_.gpuCulling && !transparentPass && (begin == 0 || begin == build_.gbufferCount) && end == build_.opaqueCount) {
-        drawCulled(cmd, 0, CulledPass::Camera, begin, end, std::span<const rhi::Format>(&colorFormat, 1), c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
+        drawCulled(cmd, cullView, CulledPass::Camera, begin, end, std::span<const rhi::Format>(&colorFormat, 1), c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
         return;
     }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
@@ -335,13 +335,13 @@ void SceneRenderer::shutdownLightingPath() {
     lightingPath_.reset();
 }
 
-void SceneRenderer::drawGBuffer(RGContext& c) {
+void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
     const size_t end = std::min(build_.gbufferCount, build_.opaqueCount);
     if (end == 0 || !lightingPath_) return;
     rhi::CommandList& cmd = c.cmd;
     const std::span<const rhi::Format> formats(c.colorFormats, c.colorCount);
     if (build_.gpuCulling) {  // the camera's culled draws, like the forward pass and the prepass
-        drawCulled(cmd, 0, CulledPass::GBuffer, 0, end, formats, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
+        drawCulled(cmd, cullView, CulledPass::GBuffer, 0, end, formats, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
         return;
     }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
