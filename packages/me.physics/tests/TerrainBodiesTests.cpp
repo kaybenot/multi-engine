@@ -14,6 +14,7 @@
 #include "me/core/Math.h"
 #include "me/physics/HeightFieldCollision.h"
 #include "me/physics/JoltPhysics.h"
+#include "me/physics/SoftBodies.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
 
@@ -338,6 +339,40 @@ void testChanged(const AssetDatabase& assets) {
     }
 }
 
+// Cloth that falls far from everything else: the ground under it is there, on the map and in a client's own simulation.
+void testSoftBodies() {
+    constexpr int kPoints = 6;
+    auto shape = std::make_shared<SoftBodyShape>();
+    shape->id = 1;
+    for (int z = 0; z < kPoints; ++z)
+        for (int x = 0; x < kPoints; ++x) shape->particles.push_back({static_cast<float>(x) * 0.2f, 0.0f, static_cast<float>(z) * 0.2f});
+    for (uint32_t z = 0; z + 1 < kPoints; ++z)
+        for (uint32_t x = 0; x + 1 < kPoints; ++x) {
+            const uint32_t a = z * kPoints + x, b = a + 1, c = a + kPoints, d = c + 1;
+            for (const uint32_t i : {a, c, b, b, c, d}) shape->triangles.push_back(i);
+        }
+    for (const PhysicsWorld::Role role : {PhysicsWorld::Role::Server, PhysicsWorld::Role::Client}) {
+        Scene s(1, role);
+        const Vec3 start{2811.0f, ground(2811.0f, 1290.0f) + 4.0f, 1290.0f};
+        const EntityId e = s.world.create();
+        s.world.add<Transform>(e)->position = start;
+        SoftBodyDesc desc;
+        desc.shape = shape;
+        SoftBodies& soft = s.physics.softBodies();
+        CHECK(soft.put(e, desc, start, Quat{}));
+        for (int i = 0; i < 120; ++i) {
+            s.tick();
+            soft.step(kDt);
+        }
+        std::vector<Vec3> p;
+        CHECK(soft.positions(e, p) && p.size() == shape->particles.size());
+        float worst = 0.0f;
+        for (const Vec3& at : p) worst = std::max(worst, std::abs(at.y - ground(at.x, at.z)));
+        std::printf("  cloth on the %s: at most %.3f m from the ground\n", role == PhysicsWorld::Role::Server ? "map" : "client", worst);
+        CHECK(worst < 0.25f);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -356,8 +391,10 @@ int main() {
         testThreads();
         std::printf("queries from several threads\n");
         testBodies();
-    testScattered();
+        testScattered();
         std::printf("bodies\n");
+        testSoftBodies();
+        std::printf("soft bodies\n");
         testSleepers();
         std::printf("sleeping bodies\n");
         testCharacter();

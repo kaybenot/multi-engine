@@ -10,6 +10,7 @@ me_add_package(
         src/Material.cpp
         src/RenderComponents.cpp
         src/SkinnedPose.cpp
+        src/DeformedMesh.cpp
         src/RenderingSettings.cpp
         src/Environment.cpp
         src/RenderingExports.cpp

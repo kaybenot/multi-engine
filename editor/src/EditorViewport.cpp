@@ -124,6 +124,17 @@ Vec3 EditorApp::placementPoint() const {
     return groundPointUnder(ImVec2(viewportOrigin_.x + viewportSize_.x * 0.5f, viewportOrigin_.y + viewportSize_.y * 0.5f));
 }
 
+void EditorApp::drawnBounds(const DrawRef& ref, Vec3& min, Vec3& max) const {
+    if (!ref.deformed) {
+        scene_->meshBounds(ref.mesh, min, max);
+        return;
+    }
+    // (cloth at rest is flat: thick enough to hit)
+    const Vec3 thin{1e-3f, 1e-3f, 1e-3f};
+    min = ref.boundsMin - thin;
+    max = ref.boundsMax + thin;
+}
+
 EntityId EditorApp::pick(ImVec2 mouse) const {
     Vec3 o, d;
     if (!viewportRay(mouse, o, d)) return kInvalidEntity;
@@ -133,7 +144,7 @@ EntityId EditorApp::pick(ImVec2 mouse) const {
         if (!play_.running() && edit_.meta(ref.entity).locked) continue;  // locked in the Hierarchy
         const auto& in = ref.instance;
         Vec3 mn, mx;
-        scene_->meshBounds(ref.mesh, mn, mx);
+        drawnBounds(ref, mn, mx);
         Vec3 lo = unrotate(o - Vec3{in.position[0], in.position[1], in.position[2]}, in.yaw, in.pitch, in.roll);
         Vec3 ld = unrotate(d, in.yaw, in.pitch, in.roll);
         const float s[3] = {in.scale[0], in.scale[1], in.scale[2]};
@@ -182,7 +193,7 @@ std::vector<EntityId> EditorApp::entitiesInRect(ImVec2 lo, ImVec2 hi) const {
     // models and markers: the center of their bounds on screen; lights, cameras, empty entities: their icon
     for (const DrawRef& ref : drawn_) {
         Vec3 mn, mx;
-        scene_->meshBounds(ref.mesh, mn, mx);
+        drawnBounds(ref, mn, mx);
         const auto& in = ref.instance;
         const Vec3 local{(mn.x + mx.x) * 0.5f * in.scale[0], (mn.y + mx.y) * 0.5f * in.scale[1], (mn.z + mx.z) * 0.5f * in.scale[2]};
         ImVec2 c;
@@ -197,7 +208,7 @@ void EditorApp::focusOn(EntityId e) {
     for (const DrawRef& ref : drawn_) {
         if (ref.entity != e) continue;
         Vec3 mn, mx;
-        scene_->meshBounds(ref.mesh, mn, mx);
+        drawnBounds(ref, mn, mx);
         const auto& in = ref.instance;
         float size = std::max({(mx.x - mn.x) * in.scale[0], (mx.y - mn.y) * in.scale[1], (mx.z - mn.z) * in.scale[2], 1.0f});
         Vec3 center{in.position[0], in.position[1] + (mn.y + mx.y) * 0.5f * in.scale[1], in.position[2]};
@@ -848,6 +859,8 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
             Transform t = *static_cast<const Transform*>(world->get(transformId, e));
             if (viewer && interpolate_) viewer->sampleTransform(e, t);
             const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world->get(modelId, e)) : nullptr;
+            render::DeformedModel deformed;  // cloth, ropes
+            model = render::deformedModel(*world, e, model, deformed);
             if (model && model->mesh == 0) model = nullptr;  // a Model without a mesh draws nothing (an icon instead)
             const bool marker = serverOnlyId != kInvalidComponent && world->has(serverOnlyId, e);
             // Only what renders is drawn: an entity without a Model is nothing for the renderer (lights, cameras and
@@ -874,7 +887,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
                 item.layers = model->layers;
                 unpackColor(model->tint, in.color);
                 render::reportModelProblems(*world, e, *model, item, *scene_);  // a missing / broken mesh or material: one warning
-                render::applySkinPose(*world, e, item);  // play mode: the client's pose (package me.animation)
+                render::applyDeformedOrPose(*world, e, deformed, item);  // play mode: the client's pose (package me.animation)
             } else {  // ServerOnly without a model (spawners, player starts, ...): a small purple block, editor only
                 item.castShadows = false;
                 in.scale[0] *= 0.8f;
@@ -890,7 +903,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
             }
             in.highlight = (selectionVisible && (e == selection_.primary() || (!play_.running() && selection_.contains(e)))) ? 1.0f : 0.0f;
             render::appendModelItems(*scene_, item, model, drawItems_);  // a part per material of the model
-            drawn_.push_back({e, item.mesh, in, marker});
+            drawn_.push_back({e, item.mesh, in, marker, item.vertices != nullptr, item.boundsMin, item.boundsMax});
         }
     }
 

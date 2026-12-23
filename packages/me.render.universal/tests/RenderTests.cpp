@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --cameras-only | --ui-only | --terrain-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --cameras-only | --ui-only | --terrain-only | --deformed-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -419,6 +419,7 @@ bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusi
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains
+bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -1616,6 +1617,115 @@ void testAnimatedBatching(AppWindow& app, SceneRenderer& scene, const std::strin
     for (const ShaderHandle s : shaders) scene.destroyShader(s);
 }
 
+// Meshes whose vertices something else moved this frame (DrawItem::vertices: cloth and other soft bodies) look like meshes
+// stored that way: from the camera, in the shadow maps, culled on the CPU and the GPU, with the mesh in the arena or not, with
+// a material per part, next to skinned and plain items.
+void testDeformedMeshes(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("deformed meshes\n");
+    MeshData sheet;
+    CHECK(builtinMesh(gridMeshId(24, 16, false), sheet));
+    constexpr int kSheets = 12;
+    std::vector<MeshData> bent(kSheets, sheet);
+    for (int k = 0; k < kSheets; ++k) {
+        MeshData& m = bent[static_cast<size_t>(k)];
+        m.boundsMin = {-0.8f, -0.8f, -0.8f};
+        m.boundsMax = {0.8f, 0.8f, 0.8f};
+        const float phase = static_cast<float>(k) * 0.9f;
+        for (MeshVertex& v : m.vertices) {
+            const float x = v.position[0], a = 6.0f * x + phase, side = v.normal[2] < 0.0f ? -1.0f : 1.0f;
+            v.position[2] += 0.2f * std::sin(a);
+            v.position[1] += 0.25f * x;
+            const Vec3 n = normalize(Vec3{-1.2f * std::cos(a), 0, 1}) * side;
+            v.normal[0] = n.x, v.normal[1] = n.y, v.normal[2] = n.z;
+        }
+    }
+    MeshData posed;
+    builtinMesh(static_cast<uint64_t>(BuiltinMesh::Capsule), posed);
+    posed.boneCount = 1;
+    posed.skin.assign(posed.vertices.size(), SkinVertex{{0, 0, 0, 0}, {65535, 0, 0, 0}});
+    const float palette[12] = {1, 0, 0, 0.3f, 0, 1, 0, 0, 0, 0, 1, 0};
+    const uint32_t whole = static_cast<uint32_t>(sheet.indices.size()), half = whole / 6 * 3;
+
+    const uint32_t W = 480, H = 270;
+    SceneView view;
+    view.cameraPosition = {0, 5, 8};
+    view.view = lookAt(view.cameraPosition, {0, 0.6f, 0}, {0, 1, 0});
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 200.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 80000.0f;
+    view.lighting.ambientIntensity = 20000.0f;
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;
+    scene.setShadowSettings(shadows);
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;  // (no history, no jitter: every run draws the same)
+    scene.setQuality(quality);
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+
+    enum class Mode { Stored, Deformed, Flat };
+    auto run = [&](Mode mode, uint32_t arena, GpuWork culling) {
+        scene.setMeshArena(arena);
+        scene.setGpuCulling(culling);
+        const MeshHandle flat = scene.addMesh(sheet), capsule = scene.addMesh(posed);
+        std::vector<MeshHandle> stored;
+        for (const MeshData& m : bent) stored.push_back(scene.addMesh(m));
+        std::vector<DrawItem> items = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.8f, 0.8f, 0.8f)};
+        for (int k = 0; k < kSheets; ++k) {
+            DrawItem item = box({(static_cast<float>(k % 4) - 1.5f) * 2.0f, 1.0f, (static_cast<float>(k / 4) - 1.0f) * 2.0f}, {1.5f, 1.2f, 1.0f},
+                                0.3f + 0.7f * static_cast<float>(k % 3 == 0), 0.3f + 0.7f * static_cast<float>(k % 3 == 1), 0.4f);
+            const MeshData& m = bent[static_cast<size_t>(k)];
+            item.mesh = mode == Mode::Stored ? stored[static_cast<size_t>(k)] : flat;
+            item.entity = static_cast<uint32_t>(100 + k);
+            item.boundsMin = m.boundsMin;
+            item.boundsMax = m.boundsMax;
+            if (mode == Mode::Deformed) item.vertices = m.vertices.data(), item.vertexCount = static_cast<uint32_t>(m.vertices.size());
+            if (k % 3 == 0) {  // in two parts: the vertices are copied once
+                DrawItem part = item;
+                item.indexCount = half;
+                part.firstIndex = half;
+                part.indexCount = whole - half;
+                items.push_back(part);
+            }
+            items.push_back(item);
+        }
+        for (int k = 0; k < 3; ++k) {
+            DrawItem item = box({(static_cast<float>(k) - 1.0f) * 3.0f, 0, 3.2f}, {0.4f, 0.4f, 0.4f}, 0.9f, 0.8f, 0.3f);
+            item.mesh = capsule;
+            item.boundsMin = {-2, -1, -2};
+            item.boundsMax = {2, 3, 2};
+            if (k != 1) item.bones = palette, item.boneCount = 1;
+            items.push_back(item);
+        }
+        for (int f = 0; f < 2; ++f) app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        return readback(app.device(), scene.colorImage(), W, H);
+    };
+    run(Mode::Stored, 0, GpuWork::Off);  // (the target's first frame)
+    const Image reference = run(Mode::Stored, 0, GpuWork::Off);
+    reference.writePpm(outPrefix + "_deformed_reference.ppm");
+    int maxDiff = 0;
+    CHECK(differingPixels(reference, run(Mode::Flat, 0, GpuWork::Off), maxDiff) > W * H / 50);  // it is something one sees
+    for (const uint32_t arena : {0u, SceneRenderer::kMeshArenaMegabytes})
+        for (const GpuWork culling : {GpuWork::Off, GpuWork::On}) {
+            const Image image = run(Mode::Deformed, arena, culling);
+            const uint32_t off = differingPixels(reference, image, maxDiff);
+            std::printf("  arena %u MB, GPU culling %s: %u pixels differ (max %d)\n", arena, culling == GpuWork::On ? "on" : "off", off, maxDiff);
+            CHECK(off < W * H / 500);
+            image.writePpm(outPrefix + "_deformed_" + (arena ? "arena" : "own") + (culling == GpuWork::On ? "_gpu.ppm" : "_cpu.ppm"));
+        }
+    scene.setMeshArena(SceneRenderer::kMeshArenaMegabytes);
+    scene.setQuality(QualityLevel{});
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+}
+
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
     setLogSink(countingSink);
@@ -1645,7 +1755,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_deformedOnly) {
         if (g_terrainOnly) testTerrainStreaming(app, scene, outPrefix);
         if (g_camerasOnly) {
             testCameraTargets(app, scene, outPrefix);
@@ -1654,14 +1764,15 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_uiOnly) {
             testUiTextures(app, scene, outPrefix);
             testUiLayers(app, scene, outPrefix);
-    testTerrainStreaming(app, scene, outPrefix);
         }
+        if (g_deformedOnly) testDeformedMeshes(app, scene, outPrefix);
         if (g_drivenOnly) {
             testGpuDriven(app, scene, outPrefix);
             testMeshArena(app, scene, outPrefix);
             testMaterialValues(app, scene, outPrefix);
             testMaterialBatching(app, scene, outPrefix);
             testAnimatedBatching(app, scene, outPrefix);
+            testDeformedMeshes(app, scene, outPrefix);
         }
         if (g_occlusionOnly) {
             testOcclusionCulling(app, scene, outPrefix);
@@ -2771,6 +2882,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testLocalPlayerViews(app, scene, outPrefix);
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
+    testTerrainStreaming(app, scene, outPrefix);
     {
         // on a renderer of their own: they compare pictures pixel by pixel, which state left by the tests above
         // (light and shadow caches) would disturb
@@ -2781,6 +2893,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testMaterialValues(app, fresh, outPrefix);
             testMaterialBatching(app, fresh, outPrefix);
             testAnimatedBatching(app, fresh, outPrefix);
+            testDeformedMeshes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
             testOcclusionCulling(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);
@@ -3320,6 +3433,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
+        else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());

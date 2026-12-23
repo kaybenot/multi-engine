@@ -1,5 +1,6 @@
 #include "me/physics/JoltPhysics.h"
 #include "ColliderShapes.h"
+#include "SoftBodySimulation.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
@@ -166,7 +167,7 @@ public:
     IgnoreEntityFilter(EntityId e, const IgnoredEntities& ignored, bool both = false) : entity_(e), ignored_(ignored), both_(both) {}
     bool ShouldCollideLocked(const JPH::Body& body) const override {
         const auto other = static_cast<EntityId>(body.GetUserData());
-        if (other == entity_) return false;
+        if (other == entity_ || (both_ && body.IsSoftBody())) return false;  // (characters push soft bodies and walk through them)
         if (ignored_.empty()) return true;
         return !isInternal(ignored_, other) && !ignoresEntity(ignored_, other, entity_) && !(both_ && ignoresEntity(ignored_, entity_, other));
     }
@@ -410,6 +411,7 @@ struct JoltPhysicsWorld::Impl {
     SplineCache splines;                      // what Path joints ride on, and the curves C# asks about
     bool jointPairsDirty = false;
     int32_t jointBrokenType = -1;
+    std::unique_ptr<SoftBodies> soft;         // made by the first softBodies() (after `system`: gone before it)
     size_t addedSinceOptimize = 0;
     // the world whose EventBus gets the zone events, and their types there
     World* eventWorld = nullptr;
@@ -454,6 +456,7 @@ struct JoltPhysicsWorld::Impl {
     }
 
     ~Impl() {
+        soft.reset();
         jointContacts.vehicles = nullptr;
         vehicles.reset();
         for (auto& [e, j] : joints)
@@ -710,13 +713,15 @@ struct JoltPhysicsWorld::Impl {
     }
 
     // `parts`: the step is simulated in so many runs. An impulse goes into the first; a force acts in all of them (the last one
-    // clears the queue).
-    void applyPushes(int part, int parts) {
+    // clears the queue). `seconds`: how long this one is.
+    void applyPushes(int part, int parts, float seconds) {
         std::lock_guard lock(pushesMutex);
         for (const Push& p : pushes) {
             const bool lasting = p.what == Push::What::Push && (p.kind == BodyPush::Force || p.kind == BodyPush::Torque);
             if (part > 0 && !lasting) continue;
             const auto it = bodies.find(p.entity);
+            if (it == bodies.end() && soft && p.what == Push::What::Push && (p.kind == BodyPush::Impulse || p.kind == BodyPush::Force))
+                soft->addImpulse(p.entity, p.kind == BodyPush::Force ? p.value * seconds : p.value);  // (the whole of it, wherever it is pushed)
             if (it == bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) continue;
             const JPH::BodyID id = it->second.id;
             if (p.what != Push::What::Push) {
@@ -1629,6 +1634,30 @@ struct JoltPhysicsWorld::Impl {
         refreshJointPairs();
     }
 
+    SoftBodies& softBodies() {
+        if (soft) return *soft;
+        SoftBodyHost host;
+        host.server = role == Role::Server;
+        host.system = &system;
+        host.jobs = globals.jobs.get();
+        host.broadPhaseLayers = &globals.broadPhaseLayers;
+        host.objectVsBroadPhase = &globals.objectVsBroadPhase;
+        host.pairs = &pairs;
+        host.maxBodies = system.GetMaxBodies();
+        host.movingLayer = [](uint32_t layer) { return Layers::encode(layer, true); };
+        host.passThrough = [this](EntityId a, EntityId b) { return !jointContacts.ignored.empty() && passThrough(jointContacts.ignored, a, b); };
+        host.characters = [this](const SoftBodyHost::Character& add) {
+            for (const auto& [e, c] : characters)
+                add(e, *c.character->GetShape(), c.character->GetPosition(), c.character->GetRotation(), Layers::encode(c.layer, true));
+        };
+        host.ground = [this](const JPH::AABox& box) {
+            terrains.needBox(box);
+            return terrains.reading();
+        };
+        soft = createSoftBodies(std::move(host));
+        return *soft;
+    }
+
     // ---- zones (triggers)
 
     void registerEvents(World& world) {
@@ -1745,6 +1774,8 @@ struct JoltPhysicsWorld::Impl {
 
 JoltPhysicsWorld::JoltPhysicsWorld(Role role, const PhysicsSettings& settings) : impl_(std::make_unique<Impl>(role, settings)) {}
 JoltPhysicsWorld::~JoltPhysicsWorld() = default;
+
+SoftBodies& JoltPhysicsWorld::softBodies() { return impl_->softBodies(); }
 
 PhysicsWorld::Role JoltPhysicsWorld::role() const { return impl_->role; }
 size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size() + impl_->terrains.loaded(); }
@@ -1916,9 +1947,10 @@ void JoltPhysicsWorld::step(World& world, float dt) {
         for (int run = 0, left = collisionSteps; run < runs; ++run) {
             const int steps = std::min(left, kStepsAtOnce);
             left -= steps;
-            im.applyPushes(run, runs);
-            im.terrains.needForBodies(dt * static_cast<float>(steps) / static_cast<float>(collisionSteps));
-            err |= im.system.Update(dt * static_cast<float>(steps) / static_cast<float>(collisionSteps), steps, &im.temp, jolt().jobs.get());
+            const float seconds = dt * static_cast<float>(steps) / static_cast<float>(collisionSteps);
+            im.applyPushes(run, runs, seconds);
+            im.terrains.needForBodies(seconds);
+            err |= im.system.Update(seconds, steps, &im.temp, jolt().jobs.get());
         }
     }
     im.terrains.trim(dt);
@@ -2287,13 +2319,23 @@ void JoltPhysicsWorld::explode(Vec3 center, float radius, float impulse, float l
     lift = std::isfinite(lift) ? std::clamp(lift, 0.0f, 1.0f) : 0.0f;
     for (size_t i = 0; i < n; ++i) {
         const auto it = impl_->bodies.find(found[i]);
-        if (it == impl_->bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) continue;
-        JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), it->second.id);
-        if (!lock.Succeeded()) continue;
+        JPH::AABox box;
+        JPH::Vec3 middle;
+        Vec3 low, high;
+        if (it == impl_->bodies.end() && impl_->soft && impl_->soft->bounds(found[i], low, high)) {
+            box = JPH::AABox(toJ(low), toJ(high));
+            middle = box.GetCenter();
+        } else {
+            if (it == impl_->bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) continue;
+            JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), it->second.id);
+            if (!lock.Succeeded()) continue;
+            box = lock.GetBody().GetWorldSpaceBounds();
+            middle = JPH::Vec3(lock.GetBody().GetCenterOfMassPosition());
+        }
         // where the blast reaches the body first: pushed there it turns too, unless hit head-on
-        const JPH::Vec3 out = JPH::Vec3(lock.GetBody().GetCenterOfMassPosition() - toJR(center));
+        const JPH::Vec3 out = middle - toJ(center);
         const JPH::Vec3 away = (out.NormalizedOr(JPH::Vec3::sAxisY()) * (1.0f - lift) + JPH::Vec3::sAxisY() * lift).NormalizedOr(JPH::Vec3::sAxisY());
-        const JPH::Vec3 nearest = lock.GetBody().GetWorldSpaceBounds().GetClosestPoint(toJ(center));
+        const JPH::Vec3 nearest = box.GetClosestPoint(toJ(center));
         const float distance = (nearest - toJ(center)).Length();
         if (distance >= radius) continue;
         const Vec3 at = fromJ(nearest);

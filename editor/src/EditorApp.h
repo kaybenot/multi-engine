@@ -382,6 +382,8 @@ private:
         render::MeshHandle mesh;
         render::SceneInstance instance;
         bool marker;  // ServerOnly entity (drawn as a marker with its name)
+        bool deformed = false;      // its vertices are not where the mesh has them (cloth): the bounds they have now
+        Vec3 boundsMin, boundsMax;
     };
     struct ActivePackage {  // editor part of an enabled package
         std::string id;
@@ -576,7 +578,7 @@ private:
     bool addComponentList(World& world, EntityId e);  // the "Add component" choices
     // Below a Model's fields: no mesh (nothing is drawn), no material or a broken one (the error material), a mesh
     // that is not imported (the error mesh).
-    void drawModelProblems(const Model& model);
+    void drawModelProblems(const World& world, EntityId e);
     // A component's "..." menu (reset, copy / paste values, edit script, remove).
     bool drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove);
     ui::Icon componentIcon(const std::string& name) const;
@@ -833,6 +835,7 @@ private:
     Vec3 groundPointUnder(ImVec2 mouse) const;
     Vec3 placementPoint() const;  // in front of the camera, on the ground
     EntityId pick(ImVec2 mouse) const;
+    void drawnBounds(const DrawRef& ref, Vec3& min, Vec3& max) const;  // in model space
     // The nearest hit of EditorPackage::raycastScene over every package (terrains, ...).
     bool packageRaycast(Vec3 origin, Vec3 direction, float& distance, EntityId& entity) const;
     void focusOn(EntityId e);

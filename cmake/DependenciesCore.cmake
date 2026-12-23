@@ -112,6 +112,68 @@ if(NOT _mutex_fixed STREQUAL _mutex_code)
     file(WRITE "${_mutex}" "${_mutex_fixed}")
 endif()
 
+# A soft body's constraints are solved one after another along directions that change meanwhile, which leaves a little angular
+# momentum behind, always the same way: a balloon starts to spin by itself and rolls off (60 rad/s at 3000 Pa). Nothing inside
+# a body can turn it, so what the constraints added is taken out again, before contacts. (softbody_tests: free)
+set(_soft "${jolt_SOURCE_DIR}/Jolt/Physics/SoftBody/SoftBodyMotionProperties.cpp")
+file(READ "${_soft}" _soft_code)
+set(_soft_at "	float vertex_radius = mVertexRadius;
+	for (Vertex &v : mVertices)
+		if (v.mInvMass > 0.0f)
+		{
+			// Remember previous velocity for restitution calculations")
+set(_soft_fix [[
+	// Multi Engine: keep the angular momentum (cmake/DependenciesCore.cmake)
+	if (mSettings->mSkinnedConstraints.empty())
+	{
+		float me_mass = 0.0f;
+		Vec3 me_center = Vec3::sZero();
+		bool me_free = true;
+		for (const Vertex &v : mVertices)
+		{
+			if (v.mInvMass <= 0.0f)
+			{
+				me_free = false;
+				break;
+			}
+			float m = 1.0f / v.mInvMass;
+			me_mass += m;
+			me_center += m * v.mPreviousPosition;
+		}
+		if (me_free && me_mass > 0.0f)
+		{
+			me_center /= me_mass;
+			Vec3 me_added = Vec3::sZero();
+			Mat44 me_inertia = Mat44::sZero();
+			for (const Vertex &v : mVertices)
+			{
+				// The velocity is still the one from before the constraints
+				float m = 1.0f / v.mInvMass;
+				Vec3 r = v.mPreviousPosition - me_center;
+				me_added += m * r.Cross(v.mPosition - v.mPreviousPosition - v.mVelocity * dt);
+				Mat44 spin = Mat44::sCrossProduct(r);
+				me_inertia += m * (spin * spin.Transposed3x3());
+			}
+			me_inertia.SetColumn4(3, Vec4(0, 0, 0, 1));
+			Mat44 me_inverse;
+			if (me_inverse.SetInversed3x3(me_inertia))
+			{
+				Vec3 me_turn = me_inverse.Multiply3x3(me_added);
+				for (Vertex &v : mVertices)
+					v.mPosition -= me_turn.Cross(v.mPreviousPosition - me_center);
+			}
+		}
+	}
+
+]])
+if(NOT _soft_code MATCHES "Multi Engine: keep the angular momentum")  # (once, as above)
+    string(REPLACE "${_soft_at}" "${_soft_fix}${_soft_at}" _soft_fixed "${_soft_code}")
+    if(_soft_fixed STREQUAL _soft_code)
+        message(FATAL_ERROR "Jolt's SoftBodyMotionProperties.cpp changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
+    endif()
+    file(WRITE "${_soft}" "${_soft_fixed}")
+endif()
+
 # A worker that ran late can take a job from a queue that is still full because of that worker. When the job queues another
 # one, the worker waits for itself and the physics step never ends (physics_tests on two busy cores: 4 of 16 runs). A full
 # queue takes no more jobs instead: the thread that waits for the step runs them, as it does without workers.

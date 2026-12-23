@@ -2,7 +2,7 @@
 # client prediction support; collider tools in the editor.
 me_add_package(
     TARGET me_physics
-    SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/TerrainBodies.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
+    SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/SoftBodySimulation.cpp src/TerrainBodies.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
         src/SplineCurve.cpp src/PathJoint.cpp
         src/Vehicles.cpp src/VehicleComponents.cpp src/VehicleNet.cpp
     PRIVATE_LINK Jolt

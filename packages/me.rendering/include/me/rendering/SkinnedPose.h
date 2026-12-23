@@ -4,6 +4,7 @@
 // mesh with them on the GPU. Package me.animation installs the source; without one (or for an
 // entity it does not pose) a skinned mesh is drawn in its bind pose, like a static mesh.
 #include <cstdint>
+#include <vector>
 
 #include "me/core/Types.h"
 #include "me/world/World.h"
@@ -19,11 +20,18 @@ struct SkinPose {
     Vec3 boundsMin, boundsMax;
 };
 
+struct PosedCapsule {
+    Vec3 a, b;
+    float radius = 0.0f;
+};
+
 class SkinPoseSource {
 public:
     virtual ~SkinPoseSource() = default;
     // The pose of an entity's skinned Model in this world, false = none (bind pose).
     virtual bool pose(const World& world, EntityId entity, SkinPose& out) const = 0;
+    // The body of a posed entity as capsules along its bones, in the world: what cloth it wears lies on. False = none.
+    virtual bool capsules(const World& /*world*/, EntityId /*entity*/, std::vector<PosedCapsule>& /*out*/) const { return false; }
 };
 
 // The process-wide pose source (nullptr = none). Set by me.animation while it is loaded.

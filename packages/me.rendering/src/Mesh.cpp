@@ -224,10 +224,87 @@ void revolve(MeshData& mesh, const std::vector<ProfilePoint>& profile, int segme
             for (uint32_t i : {a, b, a + 1, a + 1, b, b + 1}) mesh.indices.push_back(i);
         }
 }
+
+constexpr uint64_t kGridIds = 0x4D46ull << 48, kTubeIds = 0x4D47ull << 48, kGeneratedMask = 0xFFFFull << 48;
+constexpr uint64_t kMaxGeneratedVertices = 1ull << 26;  // beyond this the id is not one of ours but broken data
+
+bool generatedGrid(uint64_t id, MeshData& out) {
+    const uint32_t columns = static_cast<uint32_t>(id >> 20) & 0xFFFFF, rows = static_cast<uint32_t>(id) & 0xFFFFF;
+    const bool oneSided = ((id >> 40) & 1) != 0;
+    const uint64_t count = (uint64_t{columns} + 1) * (uint64_t{rows} + 1);
+    if (columns == 0 || rows == 0 || count > kMaxGeneratedVertices) return false;
+    out = MeshData{};
+    for (int side = 0; side < (oneSided ? 1 : 2); ++side) {
+        const uint32_t first = static_cast<uint32_t>(out.vertices.size());
+        for (uint32_t r = 0; r <= rows; ++r)
+            for (uint32_t c = 0; c <= columns; ++c) {
+                MeshVertex v{};
+                v.uv[0] = static_cast<float>(c) / static_cast<float>(columns);
+                v.uv[1] = static_cast<float>(r) / static_cast<float>(rows);
+                v.position[0] = v.uv[0] - 0.5f;
+                v.position[1] = 0.5f - v.uv[1];
+                v.normal[2] = side == 0 ? 1.0f : -1.0f;
+                v.color = 0xFFFFFFFF;
+                out.vertices.push_back(v);
+            }
+        for (uint32_t r = 0; r < rows; ++r)
+            for (uint32_t c = 0; c < columns; ++c) {
+                const uint32_t a = first + r * (columns + 1) + c, b = a + columns + 1;
+                if (side == 0) out.indices.insert(out.indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+                else out.indices.insert(out.indices.end(), {a, a + 1, b, a + 1, b + 1, b});
+            }
+    }
+    return true;
+}
+
+bool generatedTube(uint64_t id, MeshData& out) {
+    const uint32_t sides = static_cast<uint32_t>(id >> 24) & 0xFFFF, segments = static_cast<uint32_t>(id) & 0xFFFFFF;
+    if (sides < 3 || segments == 0 || (uint64_t{segments} + 3) * (uint64_t{sides} + 2) > kMaxGeneratedVertices) return false;
+    out = MeshData{};
+    std::vector<ProfilePoint> profile(segments + 1);
+    for (uint32_t i = 0; i <= segments; ++i) profile[i] = {0.5f, -static_cast<float>(i) / static_cast<float>(segments), 1.0f, 0.0f};
+    revolve(out, profile, static_cast<int>(sides));
+    const uint32_t row = sides + 1, last = segments * row;
+    for (int end = 0; end < 2; ++end) {
+        const uint32_t center = static_cast<uint32_t>(out.vertices.size());
+        MeshVertex v{};
+        v.position[1] = end == 0 ? 0.0f : -1.0f;
+        v.normal[1] = end == 0 ? 1.0f : -1.0f;
+        v.color = 0xFFFFFFFF;
+        v.uv[0] = v.uv[1] = 0.5f;
+        out.vertices.push_back(v);
+        for (uint32_t s = 0; s <= sides; ++s) {
+            const MeshVertex& around = out.vertices[(end == 0 ? 0 : last) + s];
+            v.position[0] = around.position[0];
+            v.position[2] = around.position[2];
+            v.uv[0] = 0.5f + around.position[0];
+            v.uv[1] = 0.5f + around.position[2];
+            out.vertices.push_back(v);
+        }
+        for (uint32_t s = 0; s < sides; ++s) {
+            const uint32_t a = center + 1 + s;
+            if (end == 0) out.indices.insert(out.indices.end(), {center, a, a + 1});
+            else out.indices.insert(out.indices.end(), {center, a + 1, a});
+        }
+    }
+    return true;
+}
 }  // namespace
+
+uint64_t gridMeshId(uint32_t columns, uint32_t rows, bool oneSided) {
+    return kGridIds | (oneSided ? 1ull << 40 : 0) | (static_cast<uint64_t>(columns & 0xFFFFF) << 20) | (rows & 0xFFFFF);
+}
+uint64_t tubeMeshId(uint32_t segments, uint32_t sides) {
+    return kTubeIds | (static_cast<uint64_t>(sides & 0xFFFF) << 24) | (segments & 0xFFFFFF);
+}
 
 bool builtinMesh(uint64_t assetId, MeshData& out) {
     constexpr float kPi = 3.14159265358979f;
+    if (const uint64_t kind = assetId & kGeneratedMask; kind == kGridIds || kind == kTubeIds) {
+        if (!(kind == kGridIds ? generatedGrid(assetId, out) : generatedTube(assetId, out))) return false;
+        computeBounds(out);
+        return true;
+    }
     switch (static_cast<BuiltinMesh>(assetId)) {
         case BuiltinMesh::Sphere: {
             out = makeSphereMesh(0.5f, 48, 24);
