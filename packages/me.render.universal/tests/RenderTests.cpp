@@ -1284,8 +1284,8 @@ void testAnimatedBatching(AppWindow& app, SceneRenderer& scene, const std::strin
         const SceneRenderer::TargetHandle target = scene.createTarget();
         scene.setTarget(target);
         scene.ensureTarget(W, H);
-        for (int f = 0; f < 4; ++f) {
-            const std::vector<DrawItem> items = itemsAt(static_cast<float>(f) * 0.3f);
+        for (int f = 0; f < 16; ++f) {  // (the same jitter in every run)
+            const std::vector<DrawItem> items = itemsAt(static_cast<float>(f) * 0.1f);
             app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
         }
         stats = scene.stats();

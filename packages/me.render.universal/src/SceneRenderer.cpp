@@ -1196,7 +1196,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t oPrevInstances = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
     const size_t prevInstanceBytes = std::max<size_t>(prevInstances.size(), 1) * sizeof(SceneInstance);
     const size_t oMotionArgs = alignUp(oPrevInstances + prevInstanceBytes, alignment_), motionArgsBytes = sizeof(MotionDraw::args);
-    const size_t oDriven = alignUp(oMotionArgs + motionDraws_.size() * motionArgsBytes, alignment_);  // inputs of the GPU-driven passes
+    const size_t oDriven = alignUp(oMotionArgs + motionDraws_.size() * (motionArgsBytes + sizeof(uint32_t)), alignment_);  // inputs of the GPU-driven passes
     const size_t drivenBytes = gpuDrivenUploadBytes();
     size_t base = 0;
     uint8_t* data = reserve(frameIndex, oDriven + drivenBytes, base);
@@ -1429,7 +1429,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
         }
         if (!prevInstances.empty()) std::memcpy(data + oPrevInstances, prevInstances.data(), prevInstances.size() * sizeof(SceneInstance));
-        for (size_t i = 0; i < motionDraws_.size(); ++i) std::memcpy(data + oMotionArgs + i * motionArgsBytes, motionDraws_[i].args, motionArgsBytes);
+        for (size_t i = 0; i < motionDraws_.size(); ++i) {
+            std::memcpy(data + oMotionArgs + i * motionArgsBytes, motionDraws_[i].args, motionArgsBytes);
+            std::memcpy(data + oMotionArgs + motionDraws_.size() * motionArgsBytes + i * sizeof(uint32_t), &motionDraws_[i].run, sizeof(uint32_t));
+        }
         build_.ringBuffer = ring.buffer.buffer;
         build_.instanceOffset = base + oInstances;
         if ((build_.gpuLights || build_.gpuCulling) && !writeGpuDriven(frameIndex, data + oDriven, base + oDriven)) {
@@ -1491,7 +1494,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (!skinJobs_.empty()) {
             const rhi::ResourceWrite writes[2] = {
                 rhi::bufferWrite(0, rhi::ResourceType::StorageBuffer, buffer, base + oPalettes, std::max<size_t>(skinPaletteBytes_, 16)),
-                rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, ring.skinned.buffer),
+                rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, ring.skinned.buffer, skinOutOffset_, skinOutBytes_),
             };
             ctx_->updateSet(skinSet_, writes);
             build_.skinFrameSet = skinSet_;

@@ -542,10 +542,11 @@ private:
         MeshHandle mesh = 0;
         uint64_t buffers = 0;
         uint32_t args[5] = {};
+        uint32_t run = 1;  // this draw and those after it that one call covers
     };
     void planMotionDraws();
     std::vector<MotionDraw> motionDraws_;
-    uint64_t motionArgsOffset_ = 0;  // their indirect arguments in the frame ring
+    uint64_t motionArgsOffset_ = 0;  // their indirect arguments, then their runs, in the frame ring
     bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
     // Renderer extensions (RendererExtension.h): created from the registry (again when it changes),
@@ -670,6 +671,7 @@ private:
     std::vector<SkinJob> skinJobs_;
     rhi::ResourceSet allocateSkinFrameSet(uint32_t frameIndex);
     rhi::ResourceSet skinSet_ = {};  // this render()'s palettes and output vertices
+    size_t skinOutOffset_ = 0, skinOutBytes_ = 0;  // where those are in FrameRing::skinned
     size_t skinPaletteBytes_ = 0;
     std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;

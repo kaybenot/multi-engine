@@ -96,7 +96,6 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
     cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(&build_.frameSet, 1), std::span<const uint32_t>(dynamicOffsets, 2));
     BoundMesh boundMesh;
     const rhi::Caps& caps = ctx_->caps();
-    const bool multiDraw = caps.multiDrawIndirect && caps.indirectFirstInstance;
     uint64_t boundCurrent = UINT64_MAX;
     cmd.bindVertexBuffers(3, std::span<const rhi::Buffer>(&build_.ringBuffer, 1), std::span<const uint64_t>(&prevInstanceOffset_, 1));
     for (size_t r = 0; r < motionDraws_.size();) {
@@ -106,16 +105,17 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
         if (current != boundCurrent) cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&build_.ringBuffer, 1), std::span<const uint64_t>(&current, 1));
         boundCurrent = current;
         bindMesh(cmd, movingItems_[draw.first], meshes_[draw.mesh], kNoMaterial, boundMesh);
-        size_t end = r + 1;
-        if (multiDraw) {  // the draws that follow with the same buffers
-            while (end < motionDraws_.size() && motionDraws_[end].buffers == draw.buffers &&
-                   movingItems_[motionDraws_[end].first] - motionDraws_[end].first == movingItems_[draw.first] - draw.first)
-                ++end;
-            cmd.drawIndexedIndirect(build_.ringBuffer, motionArgsOffset_ + r * sizeof(draw.args), static_cast<uint32_t>(end - r), sizeof(draw.args));
+        const uint64_t args = motionArgsOffset_ + r * sizeof(draw.args);
+        // (with a count where there is one, like the culled draws before it: lavapipe keeps their count for a call without)
+        if (caps.drawIndirectCount) {
+            const uint64_t count = motionArgsOffset_ + motionDraws_.size() * sizeof(draw.args) + r * sizeof(uint32_t);
+            cmd.drawIndexedIndirectCount(build_.ringBuffer, args, build_.ringBuffer, count, draw.run, sizeof(draw.args));
+        } else if (draw.run > 1) {
+            cmd.drawIndexedIndirect(build_.ringBuffer, args, draw.run, sizeof(draw.args));
         } else {
             cmd.drawIndexed(draw.args[0], draw.args[1], draw.args[2], static_cast<int32_t>(draw.args[3]), draw.args[4]);
         }
-        r = end;
+        r += draw.run;
     }
 }
 
@@ -139,6 +139,17 @@ void SceneRenderer::planMotionDraws() {
         draw.args[4] = k;
         motionDraws_.push_back(draw);
         k = last;
+    }
+    // draws one after another with the same buffers: one multi-draw
+    const rhi::Caps& caps = ctx_->caps();
+    if (!caps.multiDrawIndirect || !caps.indirectFirstInstance) return;
+    const uint32_t most = caps.drawIndirectCount ? std::max(caps.maxIndirectDraws, 1u) : UINT32_MAX;
+    auto distance = [&](const MotionDraw& d) { return movingItems_[d.first] - d.first; };  // between its instances in the two streams
+    for (size_t r = 0; r < motionDraws_.size(); r += motionDraws_[r].run) {
+        MotionDraw& head = motionDraws_[r];
+        while (r + head.run < motionDraws_.size() && head.run < most && motionDraws_[r + head.run].buffers == head.buffers &&
+               distance(motionDraws_[r + head.run]) == distance(head))
+            ++head.run;
     }
 }
 
@@ -236,6 +247,9 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
     }
     const size_t start = ring.skinnedUsed;
     ring.skinnedUsed += outBytes;
+    // the pass sees its part of the buffer: a device can have a limit on what a shader binds (128 MB)
+    skinOutOffset_ = start / alignment_ * alignment_;
+    skinOutBytes_ = start + outBytes - skinOutOffset_;
     for (SkinJob& job : skinJobs_) {
         job.outByte += static_cast<uint32_t>(start);
         skinnedOffset_[job.item] = job.outByte;
@@ -294,7 +308,7 @@ void SceneRenderer::recordSkinning(rhi::CommandList& cmd) {
         const uint32_t total = mesh.vertexCount * static_cast<uint32_t>(last - first);
         for (uint32_t done = 0; done < total;) {
             const uint32_t groups = std::min((total - done + kGroup - 1) / kGroup, kMostGroups);
-            const uint32_t push[8] = {mesh.vertexCount, job.paletteRow, job.outByte, mesh.boneCount * 3, total, done, 0, 0};
+            const uint32_t push[8] = {mesh.vertexCount, job.paletteRow, static_cast<uint32_t>(job.outByte - skinOutOffset_), mesh.boneCount * 3, total, done, 0, 0};
             cmd.pushConstants(skinLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
             cmd.dispatch(groups, 1, 1);
             done += std::min(groups * kGroup, total - done);
