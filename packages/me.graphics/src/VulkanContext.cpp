@@ -71,6 +71,7 @@ struct DeviceSupport {
     uint32_t queueFamily = 0;
     bool dynamicRendering = false, sync2 = false, bufferDeviceAddress = false;
     bool drawIndirectCount = false;                    // Vulkan 1.2
+    bool descriptorIndexing = false;                   // Vulkan 1.2: what resource tables need of it
     bool extDynamicRendering = false, extSync2 = false;  // from extensions (Vulkan 1.2)
     std::vector<std::string> missing;      // for the Compat tier (then the device cannot be used at all)
     std::vector<std::string> missingFull;  // for the Full tier
@@ -146,6 +147,9 @@ DeviceSupport probeDevice(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t m
     s.extDynamicRendering = !core13 && s.dynamicRendering;
     s.extSync2 = !core13 && s.sync2;
     s.drawIndirectCount = f12.drawIndirectCount == VK_TRUE;
+    s.descriptorIndexing = f12.runtimeDescriptorArray && f12.shaderSampledImageArrayNonUniformIndexing && f12.descriptorBindingPartiallyBound &&
+                           f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingUpdateUnusedWhilePending &&
+                           f12.descriptorBindingVariableDescriptorCount;
     s.bufferDeviceAddress = f12.bufferDeviceAddress == VK_TRUE;
     if (!s.dynamicRendering) s.missingFull.push_back(core13 ? "dynamic rendering" : VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
     if (!s.sync2) s.missingFull.push_back(core13 ? "synchronization2" : VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
@@ -406,10 +410,16 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             }
         }
         // Buffer device addresses (Full): VFX Graph's Position: Mesh reads a mesh's vertices through a pointer.
-        // Descriptor indexing and timeline semaphores are not used by the renderer (docs/design/rhi.md).
+        // Timeline semaphores are not used by the renderer (docs/design/rhi.md).
         f12.bufferDeviceAddress = caps_.tier == rhi::Tier::Full ? VK_TRUE : VK_FALSE;
         // GPU culling: how many of its draws are not empty is counted on the GPU
         f12.drawIndirectCount = chosen.drawIndirectCount ? VK_TRUE : VK_FALSE;
+        // resource tables: the textures of all materials in one array, so that one draw can use many of them
+        if (chosen.descriptorIndexing && caps_.tier == rhi::Tier::Full) {
+            f12.runtimeDescriptorArray = f12.shaderSampledImageArrayNonUniformIndexing = f12.descriptorBindingPartiallyBound = VK_TRUE;
+            f12.descriptorBindingSampledImageUpdateAfterBind = f12.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+            f12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+        }
     }
     // Optional core features: depth clamp keeps shadow casters behind a cascade's near plane.
     VkPhysicalDeviceFeatures supported{};
@@ -483,7 +493,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     caps_.multiDrawIndirect = supported.multiDrawIndirect == VK_TRUE;
     caps_.drawIndirectCount = apiVersion_ >= VK_API_VERSION_1_2 && chosen.drawIndirectCount && caps_.multiDrawIndirect && vkCmdDrawIndexedIndirectCount;
     caps_.apiVersion = "Vulkan " + versionText(chosen.apiVersion);
-    fillCaps(supported.shaderInt64 == VK_TRUE);
+    fillCaps(supported.shaderInt64 == VK_TRUE, chosen.descriptorIndexing && caps_.tier == rhi::Tier::Full);
     caps_.debugMarkers = debugUtils_ && vkCmdBeginDebugUtilsLabelEXT && vkSetDebugUtilsObjectNameEXT;
     caps_.frameCapture = settings_.frameCapture;
     caps_.frameCaptureReplay = settings_.frameCapture;

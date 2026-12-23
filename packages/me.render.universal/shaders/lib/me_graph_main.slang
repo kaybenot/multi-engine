@@ -16,7 +16,9 @@
 //
 // A graph's property reads (meProperty, defined by the generated code with ME_MATERIAL_OVERRIDES)
 // take an entity's own values when its instance carries some: SceneInstance::pad[0] (rollHighlight.z)
-// is the first float4 of them in meMaterialOverrides + 1 (component MaterialValues).
+// is the first float4 of them in meMaterialOverrides + 1 (component MaterialValues). Instances without own values point to
+// their material's there, so that one draw covers several materials; the block bound for it then has an id below 0.
+// With ME_TEXTURE_TABLE=1 the textures come from the renderer's table (set 3), at places the values hold.
 //
 // Shadow maps are drawn with the same vsMain (meFrame then describes the light's view, see
 // meIsShadowPass), so vertex animation casts the right shadow. Alpha-clipped graphs are also

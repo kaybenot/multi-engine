@@ -316,6 +316,17 @@ void Device::updateSet(ResourceSet set, std::span<const ResourceWrite> writes) {
     debug_->writeSet(set, writes);
 }
 
+ResourceSet Device::createTable(ResourceSetLayout layout, uint32_t size) {
+    const ResourceSet set = createTableImpl(layout, size);
+    if (set) debug_->addTable(set, layout, size);
+    return set;
+}
+void Device::destroyTable(ResourceSet table) {
+    if (!table) return;
+    debug_->remove(ObjectType::ResourceSet, table.value);
+    destroyTableImpl(table);
+}
+
 // ============================================================================== registry
 
 namespace {
@@ -494,11 +505,32 @@ void DebugRegistry::addSet(ResourceSet set, ResourceSetPool pool, ResourceSetLay
     poolSets_[pool.value].push_back(set.value);
 }
 
+void DebugRegistry::addTable(ResourceSet set, ResourceSetLayout layout, uint32_t size) {
+    std::lock_guard lock(mutex_);
+    SetInfo& info = sets_[set.value];
+    info = {};
+    info.serial = ++serial_;
+    info.layout = layout;
+    info.persistent = true;
+    info.tableSize = size;
+}
+
 void DebugRegistry::writeSet(ResourceSet set, std::span<const ResourceWrite> writes) {
     std::lock_guard lock(mutex_);
     auto it = sets_.find(set.value);
     if (it == sets_.end()) return;  // a per-frame set outside a capture: not recorded
     std::vector<ResourceWrite>& out = it->second.writes;
+    if (it->second.tableSize) {  // a table has one binding: its elements by their place
+        for (const ResourceWrite& w : writes) {
+            if (w.arrayElement >= out.size()) {
+                ResourceWrite none = w;
+                none.view = {};
+                for (none.arrayElement = static_cast<uint32_t>(out.size()); none.arrayElement <= w.arrayElement; ++none.arrayElement) out.push_back(none);
+            }
+            out[w.arrayElement] = w;
+        }
+        return;
+    }
     for (const ResourceWrite& w : writes) {
         auto same = std::find_if(out.begin(), out.end(), [&](const ResourceWrite& o) { return o.binding == w.binding && o.arrayElement == w.arrayElement; });
         if (same != out.end()) *same = w;

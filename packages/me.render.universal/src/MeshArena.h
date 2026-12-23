@@ -91,7 +91,7 @@ public:
     // Bytes of vertices and bytes of indices per page (for pages that grow or are added from now on).
     // At most what 32-bit indices of an index buffer reach.
     void setPageBytes(uint64_t bytes) { pageBytes_ = std::clamp<uint64_t>(bytes, 1, uint64_t{UINT32_MAX} * sizeof(uint32_t)); }
-    // Room for a mesh; false when the device has no memory for it.
+    // Room for a mesh (vertexCount 0: for its indices only); false when the device has no memory for it.
     bool allocate(uint32_t vertexCount, uint32_t indexCount, Range& out);
     // The mesh is gone: its room is free once the GPU is done with the frames that draw it.
     void release(const Range& range);
