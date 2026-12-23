@@ -21,6 +21,7 @@ me_add_package(
         src/HitCapsules.cpp
         src/Ragdoll.cpp
         src/StepBalance.cpp
+        src/WheelBones.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp
         src/PropertyAnimation.cpp

@@ -27,6 +27,9 @@ namespace me {
 
 class World;
 
+// Whether an entity is attached to a vehicle, directly or through others (not by a bone: only clients know where those are).
+bool ridesVehicle(const World& world, ComponentId attachment, ComponentId vehicle, EntityId e);
+
 class VehicleSet {
 public:
     // passThrough: colliders of two entities that never touch (Collider.ignore). isCharacter: a CharacterController.

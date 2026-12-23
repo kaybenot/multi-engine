@@ -728,6 +728,16 @@ void VehicleSet::adjust(const JPH::Body& a, const JPH::Body& b, JPH::ContactSett
 
 // ---------------------------------------------------------------- showing (clients)
 
+bool ridesVehicle(const World& world, ComponentId attachment, ComponentId vehicle, EntityId e) {
+    for (int depth = 0; depth < kMaxAttachmentDepth; ++depth) {
+        const auto* a = static_cast<const Attachment*>(world.get(attachment, e));
+        if (!a || a->bone[0] || a->parent == e || !world.alive(a->parent)) return false;
+        if (world.has(vehicle, a->parent)) return true;
+        e = a->parent;
+    }
+    return false;
+}
+
 void VehicleSet::place(World& world, const Ids& ids, const WheelRec& wheel, EntityId vehicle, float lift, float steer, float spin,
                        const PhysicsWorld::PoseSource& pose) {
     auto* a = static_cast<Attachment*>(world.get(ids.attachment, wheel.entity));
@@ -738,7 +748,7 @@ void VehicleSet::place(World& world, const Ids& ids, const WheelRec& wheel, Enti
     a->localRotation = me::normalize(turn(kUp, -steer) * (turn(kRight, -spin) * m.rotation));
     m.shownPosition = a->localPosition;
     m.shownRotation = a->localRotation;
-    // (its Transform does not come from the server, VehicleServer::keepWheels)
+    // (its Transform does not come from the server, VehicleServer::keepRiders)
     Transform at;
     if (auto* t = static_cast<Transform*>(world.get(ids.transform, wheel.entity)); t && pose(wheel.entity, at)) {
         t->position = at.position;
@@ -759,9 +769,12 @@ void VehicleSet::show(World& world, float dt, const PhysicsWorld::PoseSource& po
         const auto wheels = wheels_.find(e);
         if (wheels == wheels_.end()) continue;
         if (const Rec* rec = find(e)) {  // simulated here
-            for (const WheelRec& w : rec->wheels)
-                place(world, ids, w, e, w.previousLift + (w.lift - w.previousLift) * alpha, w.previousSteer + (w.steer - w.previousSteer) * alpha,
-                      w.previousSpin + (w.spin - w.previousSpin) * alpha, pose);
+            for (const WheelRec& w : rec->wheels) {
+                const float lift = w.previousLift + (w.lift - w.previousLift) * alpha, steer = w.previousSteer + (w.steer - w.previousSteer) * alpha,
+                            spin = w.previousSpin + (w.spin - w.previousSpin) * alpha;
+                if (auto* c = static_cast<VehicleWheel*>(world.get(ids.wheel, w.entity))) c->lift = lift, c->steerAngle = steer, c->spin = spin;
+                place(world, ids, w, e, lift, steer, spin, pose);
+            }
             shown_.erase(e);
             continue;
         }
@@ -831,6 +844,16 @@ void VehicleSet::show(World& world, float dt, const PhysicsWorld::PoseSource& po
             c->steerAngle = steer;
             c->lift = shown->second;
             place(world, ids, w, e, c->lift, steer, c->spin, pose);
+        }
+    }
+    // What else is attached: its Transform does not come from the server either.
+    if (ids.attachment == kInvalidComponent) return;
+    for (EntityId e : world.entitiesWith(ids.attachment)) {
+        if (mounts_.count(e) || !ridesVehicle(world, ids.attachment, ids.vehicle, e)) continue;
+        Transform at;
+        if (auto* t = static_cast<Transform*>(world.get(ids.transform, e)); t && pose(e, at)) {
+            t->position = at.position;
+            t->rotation = at.rotation;
         }
     }
 }

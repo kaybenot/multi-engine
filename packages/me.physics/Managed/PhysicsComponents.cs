@@ -142,26 +142,26 @@ public partial struct RigidBody : IComponent
     /// <summary>How the body moves.</summary>
     [Sync(SyncMode.Reliable)] public BodyMotion Motion;
     /// <summary>Mass in kg; 0 = computed from the shape's volume.</summary>
-    public float Mass;
+    [Sync(SyncMode.Reliable)] public float Mass;
     /// <summary>Friction coefficient (0 = ice, 0.5 = default, 1 = rubber).</summary>
-    public float Friction;
+    [Sync(SyncMode.Reliable)] public float Friction;
     /// <summary>Bounciness, 0 (none) to 1 (keeps all its speed).</summary>
-    public float Restitution;
+    [Sync(SyncMode.Reliable)] public float Restitution;
     /// <summary>How quickly the body slows down on its own (air resistance), per second.</summary>
-    public float LinearDamping;
+    [Sync(SyncMode.Reliable)] public float LinearDamping;
     /// <summary>How quickly the body stops spinning on its own, per second.</summary>
-    public float AngularDamping;
+    [Sync(SyncMode.Reliable)] public float AngularDamping;
     /// <summary>Multiplier of the world's gravity (0 = floats, 1 = normal).</summary>
-    public float GravityScale;
+    [Sync(SyncMode.Reliable)] public float GravityScale;
     /// <summary>1 = the body never tips over (keeps standing upright), 0 = it rotates freely.</summary>
-    public uint LockRotation;
+    [Sync(SyncMode.Reliable)] public uint LockRotation;
     /// <summary>m/s. Kept up to date by the server; assign it to throw / push the body.</summary>
     public Vector3 Velocity;
     /// <summary>
     /// kg·m²; above 0, the body is at least this hard to turn about every axis. Thin bodies in a chain (the links of a rope,
     /// the limbs of a ragdoll) spin about their own line with almost no resistance, which makes stiff joints shake; this calms them.
     /// </summary>
-    public float MinInertia;
+    [Sync(SyncMode.Reliable)] public float MinInertia;
 
     /// <summary>A dynamic body with default friction and damping, mass from its shape.</summary>
     public RigidBody()

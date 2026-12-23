@@ -7,7 +7,7 @@ me_add_package(
     PRIVATE_LINK Jolt
     RUNTIME_FACTORY createPhysicsPackage
     EDITOR_TARGET me_physics_editor
-    EDITOR_SOURCES editor/PhysicsEditor.cpp
+    EDITOR_SOURCES editor/PhysicsEditor.cpp editor/VehicleEditor.cpp
     EDITOR_FACTORY createPhysicsEditor)
 
 if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)

@@ -166,28 +166,27 @@ void VehicleServer::receive(ClientId from, BitReader& r) {
     if (!driver.started || newer(newest, driver.newest)) driver.newest = newest;
 }
 
-void VehicleServer::keepWheels(World& world) {
+void VehicleServer::keepRiders(World& world) {
     const VehicleIds& ids = resolvedComponents<VehicleIds>(world.registry());
-    if (ids.wheel == kInvalidComponent || ids.attachment == kInvalidComponent || (kept_.empty() && world.entitiesWith(ids.wheel).empty())) return;
+    if (ids.vehicle == kInvalidComponent || ids.attachment == kInvalidComponent || (kept_.empty() && world.entitiesWith(ids.vehicle).empty())) return;
     uint64_t moves = 0;  // position and rotation
     const std::vector<FieldDesc>& fields = world.registry().get(ids.transform).fields;
     for (size_t i = 0; i < fields.size(); ++i)
         if (fields[i].name == "position" || fields[i].name == "rotation") moves |= uint64_t{1} << i;
-    for (EntityId e : world.entitiesWith(ids.wheel)) {
-        const auto* a = static_cast<const Attachment*>(world.get(ids.attachment, e));
-        const bool keep = a && !a->bone[0] && world.alive(a->parent) && world.has(ids.vehicle, a->parent);
+    for (EntityId e : world.entitiesWith(ids.attachment)) {
+        const bool keep = ridesVehicle(world, ids.attachment, ids.vehicle, e);
         if (keep && kept_.insert(e).second) instance_.setDrivenFields(e, ids.transform, moves);
         else if (!keep && kept_.erase(e)) instance_.setDrivenFields(e, ids.transform, 0);
     }
     std::erase_if(kept_, [&](EntityId e) {
-        if (world.alive(e) && world.has(ids.wheel, e)) return false;
+        if (world.alive(e) && world.has(ids.attachment, e)) return false;
         instance_.setDrivenFields(e, ids.transform, 0);
         return true;
     });
 }
 
 void VehicleServer::update(World& world, float dt) {
-    keepWheels(world);
+    keepRiders(world);
     PhysicsWorld* physics = instance_.physics();
     const VehicleIds& ids = resolvedComponents<VehicleIds>(world.registry());
     if (drivers_.empty() || !physics || dt <= 0.0f || ids.vehicle == kInvalidComponent) return;

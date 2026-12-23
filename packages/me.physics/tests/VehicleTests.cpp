@@ -54,6 +54,7 @@ static EntityId addBox(World& w, Vec3 at, Vec3 size, BodyMotion motion, float ma
 struct Car {
     EntityId body = kInvalidEntity;
     EntityId wheels[4] = {};  // front left, front right, rear left, rear right
+    EntityId riders[2] = {};  // attached to the body, to the first of them
 };
 
 // A car whose origin is on the ground, forward -Z; its wheels are attached entities.
@@ -87,6 +88,17 @@ static Car addCar(World& w, Vec3 at, float mass = 1400.0f, const std::function<v
         wheel.drive = front ? 0.0f : 1.0f;
         wheel.handbrakeTorque = front ? 0.0f : 4000.0f;
         *w.add<VehicleWheel>(e) = wheel;
+    }
+    // something on it, and something on that
+    EntityId parent = car.body;
+    for (EntityId& e : car.riders) {
+        e = w.create();
+        *w.add<Transform>(e) = Transform{};
+        Attachment a;
+        a.parent = parent;
+        a.localPosition = {0, 1, 0};
+        *w.add<Attachment>(e) = a;
+        parent = e;
     }
     return car;
 }
@@ -504,6 +516,11 @@ static void testPrediction() {
     g.run(1.0f);
     World& other = g.client(1).world();
     CHECK(!g.driving(1).predicts(car));
+    for (int c = 0; c < 2; ++c)  // what it carries is on it, though nobody is told where that is
+        for (int i = 0; i < 2; ++i) {
+            const Transform& rider = *g.client(c).world().get<Transform>(g.car(0).riders[i]);
+            CHECK(distanceSq(rider.position, g.seen(c, car) + Vec3{0, 1.0f + static_cast<float>(i), 0}) < 0.05f * 0.05f);
+        }
     const float spin = other.get<VehicleWheel>(g.car(0).wheels[0])->spin;
     const Vec3 at = g.seen(1, car);
     g.run(0.1f);

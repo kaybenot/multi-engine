@@ -58,8 +58,9 @@ private:
         float silent = 0.0f;    // seconds since the last message
     };
     void receive(ClientId from, BitReader& r);
-    // Wheels attached to a vehicle are placed by every client itself: their Transforms are not sent.
-    void keepWheels(World& world);
+    // What is attached to a vehicle (its wheels, a seat, who sits in it) is placed by every client itself: their Transforms
+    // are not sent.
+    void keepRiders(World& world);
 
     MapInstance& instance_;
     std::unordered_map<ClientId, Driver> drivers_;

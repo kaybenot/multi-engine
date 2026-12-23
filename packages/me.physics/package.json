@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Simulation",
-  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody, CharacterController and Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys) components, zones (trigger events), collision layers, queries (raycast, overlaps, sphere cast) and client-side prediction of the player's character.",
+  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody, CharacterController and Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys) components, vehicles that players drive with prediction (Vehicle, VehicleWheel), zones (trigger events), collision layers, queries (raycast, overlaps, sphere cast) and client-side prediction of the player's character.",
   "author": "Multi Engine",
   "license": "MIT",
   "url": "https://github.com/jrouwe/JoltPhysics",
@@ -48,6 +48,11 @@
       "displayName": "Ragdoll and Machines",
       "description": "A ragdoll of boxes on cone and hinge joints that is pushed around, a motor-driven gear wheel turning a smaller one (a Gear joint on an entity of its own) and a lift with a counterweight on a pulley. Press Play after importing.",
       "path": "Samples~/RagdollAndMachines"
+    },
+    {
+      "displayName": "Test Drive",
+      "description": "Cars to get into and drive (E, then W A S D and Space) over the network: suspension, ice, a ramp, crates to run into and a car the server drives. The car is a prefab whose engine, gears and wheels you tune in the Inspector. Press Play after importing, best with two clients.",
+      "path": "Samples~/TestDrive"
     }
   ]
 }
