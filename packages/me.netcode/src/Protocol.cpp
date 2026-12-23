@@ -52,6 +52,12 @@ constexpr float kQuatRange = 0.70710678f;
 constexpr int kSendIntervalBits = 3;
 constexpr uint32_t kLongSendInterval = (1u << kSendIntervalBits) - 1;  // the value that says "a varint follows"
 int quatBits(const FieldDesc& f) { return f.quantBits ? f.quantBits : 10; }
+// The end of the range so that one of the steps is exactly 0: something level stays level on clients (a large floor
+// tilted by half a step would be centimeters off at its far end, and with it what drives or walks on it there).
+float quatMax(int bits) {
+    const float half = static_cast<float>((1u << (bits - 1)) - 1);
+    return kQuatRange * (half + 1.0f) / half;
+}
 
 void writeQuat(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
     float q[4];
@@ -68,7 +74,7 @@ void writeQuat(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
     const float k = (q[largest] < 0.0f ? -1.0f : 1.0f) / len;
     w.writeBits(static_cast<uint64_t>(largest), 2);
     for (int i = 0; i < 4; ++i)
-        if (i != largest) w.writeQuantized(q[i] * k, -kQuatRange, kQuatRange, quatBits(f));
+        if (i != largest) w.writeQuantized(q[i] * k, -kQuatRange, quatMax(quatBits(f)), quatBits(f));
 }
 
 void readQuat(BitReader& r, const FieldDesc& f, uint8_t* p) {
@@ -77,7 +83,8 @@ void readQuat(BitReader& r, const FieldDesc& f, uint8_t* p) {
     float sum = 0.0f;
     for (int i = 0; i < 4; ++i) {
         if (i == largest) continue;
-        q[i] = r.readQuantized(-kQuatRange, kQuatRange, quatBits(f));
+        q[i] = r.readQuantized(-kQuatRange, quatMax(quatBits(f)), quatBits(f));
+        if (std::abs(q[i]) < 1.0e-6f) q[i] = 0.0f;
         sum += q[i] * q[i];
     }
     q[largest] = std::sqrt(std::max(0.0f, 1.0f - sum));

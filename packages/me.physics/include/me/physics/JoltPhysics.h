@@ -14,6 +14,8 @@ namespace me {
 
 // Collider, RigidBody, CharacterController, Joint (and their replication rules).
 void registerPhysicsComponents(ComponentRegistry& registry);
+// Vehicle, VehicleWheel, VehicleState (called by the one above).
+void registerVehicleComponents(ComponentRegistry& registry);
 
 class JoltPhysicsWorld final : public PhysicsWorld {
 public:
@@ -39,8 +41,19 @@ public:
     bool sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                     uint32_t layerMask = ~0u) const override;
     void addImpulse(EntityId e, Vec3 impulse) override;
+    bool hasVehicle(EntityId e) const override;
+    int simulationSteps(float dt) const override;
+    void setVehicleControls(EntityId e, std::span<const VehicleControls> steps) override;
+    bool vehicleSnapshot(EntityId e, VehicleSnapshot& out) const override;
+    void setVehicleSnapshot(EntityId e, const VehicleSnapshot& state) override;
+    void predictVehicles(std::span<const EntityId> vehicles) override;
+    void beginVehicleSteps(World& world) override;
+    void stepVehicles(float dt) override;
+    void endVehicleSteps() override;
+    void showVehicles(World& world, float dt, const PoseSource& pose, float alpha) override;
     size_t bodyCount() const override;
     size_t characterCount() const override;
+    size_t vehicleCount() const;  // vehicles that are simulated here
     size_t jointCount() const;  // joints that are simulated now (both bodies exist, not broken)
 
 private:

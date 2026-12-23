@@ -163,6 +163,7 @@ void MapInstance::tick() {
         physics_->sync(world_, dt);  // ...and what gameplay just changed
         if (dt > 0.0f) physics_->step(world_, dt);  // time scale 0: frozen
     }
+    systems_.each([&](HostSystem& system) { system.afterSimulation(world_, dt); });
     static const perf::MetricId serverEvents = perf::metric("Scripts: server events", perf::Unit::Count, perf::Kind::PerFrame, "Scripts");
     perf::add(serverEvents, events.emittedThisFrame());
     {

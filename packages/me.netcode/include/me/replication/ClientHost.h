@@ -180,6 +180,10 @@ public:
     // sampleTransform() takes those parts from the component, the rest is interpolated as usual.
     void setTransformDriven(EntityId e, uint8_t parts);
     uint8_t transformDriven(EntityId e) const;
+    // An entity a package simulates here ahead of the server (package me.physics: the vehicle this player drives) is
+    // shown at `pose` from now on, whatever the server says, with everything attached to it; showFromServer ends that.
+    void showEntityAt(EntityId e, const Transform& pose);
+    void showFromServer(EntityId e) { shownPoses_.erase(e); }
     Tick latestServerTick() const { return latestTick_; }
     double renderTick() const { return renderTick_; }
     uint32_t tickRate() const { return tickRate_; }
@@ -381,6 +385,7 @@ private:
     void predict(float dt);
     void reconcile();
     void resetPrediction();  // a map change: nothing predicted so far applies
+    void showPose(EntityId e, const Transform& pose);
     void showPredicted();  // own character's Transform = predicted pose (after snapshots overwrote it)
 
     std::unique_ptr<ITransport> transport_;
@@ -444,6 +449,7 @@ private:
     std::unordered_map<uint64_t, PendingComp> pending_;
     std::unordered_map<EntityId, std::deque<Sample>> history_;
     std::unordered_map<EntityId, uint8_t> drivenTransform_;  // setTransformDriven
+    std::unordered_map<EntityId, Transform> shownPoses_;  // showEntityAt
     std::vector<uint8_t> scratch_;
 
     BitWriter outReliable_;
