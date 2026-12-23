@@ -102,7 +102,9 @@ private:
         uint64_t size = 0;
     };
     struct GpuData {
-        std::shared_ptr<const TerrainData> data;
+        std::shared_ptr<const TerrainData> data;  // null while the terrain is not seen
+        std::weak_ptr<const TerrainData> copied;  // the one the images were made from ...
+        uint64_t generation = 0;                  // ... and TerrainStore::generation() then
         uint64_t version = 0;  // TerrainData::version() uploaded
         uint32_t resolution = 0, paintResolution = 0, planes = 0;
         Image heights, derived, paint;

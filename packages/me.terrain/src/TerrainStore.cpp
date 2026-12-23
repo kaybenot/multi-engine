@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
@@ -209,20 +210,37 @@ std::shared_ptr<const TerrainData> TerrainStore::loaded(uint64_t asset) const {
 void TerrainStore::releaseUnused(double seconds) {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard lock(mutex_);
-    const size_t held = data_.size();
+    const size_t limit = size_t{settings_.memoryMegabytes} << 20;
+    size_t bytes = 0;
+    std::vector<std::pair<double, uint64_t>> unneeded;  // seconds since it was asked for
     for (auto it = data_.begin(); it != data_.end();) {
         const auto d = it->second.get();
         const auto used = used_.find(it->first);
-        const bool recent = used != used_.end() && std::chrono::duration<double>(now - used->second).count() < seconds;
-        if (recent || (d && d->dirty()) || AssetManager::instance().isPut<TerrainData>(it->first)) {
-            ++it;
-            continue;
+        const double age = used == used_.end() ? INFINITY : std::chrono::duration<double>(now - used->second).count();
+        if (!(d && d->dirty()) && !AssetManager::instance().isPut<TerrainData>(it->first)) {
+            if (age >= seconds) {
+                if (used != used_.end()) used_.erase(used);
+                it = data_.erase(it);
+                continue;
+            }
+            if (age > 0.5) unneeded.emplace_back(age, it->first);  // (what is on screen is asked for every frame)
         }
-        if (used != used_.end()) used_.erase(used);
-        it = data_.erase(it);
+        if (d) bytes += terrainBytes(*d);
+        ++it;
     }
-    // (setting the budget drops what is over it now, not when the next terrain is loaded)
-    if (data_.size() < held) AssetManager::instance().setBudget<TerrainData>(size_t{settings_.memoryMegabytes} << 20);
+    // over the limit: a fast camera passes more terrains in that time than there is memory for
+    if (limit > 0 && bytes > limit) {
+        std::sort(unneeded.begin(), unneeded.end(), std::greater<>());
+        for (const auto& [age, asset] : unneeded) {
+            if (bytes <= limit) break;
+            const auto it = data_.find(asset);
+            if (const auto d = it->second.get()) bytes -= std::min(bytes, terrainBytes(*d));
+            data_.erase(it);
+            used_.erase(asset);
+        }
+    }
+    // (setting the budget drops what is over it now, not when the next terrain is loaded; also what the renderer let go of)
+    AssetManager::instance().setBudget<TerrainData>(limit);
 }
 
 std::shared_ptr<TerrainMaterial> TerrainStore::material(uint64_t asset) {
@@ -446,12 +464,15 @@ struct TileIndex {
 
     bool same(const World& world) const {
         size_t n = 0;
-        bool equal = generation == TerrainStore::instance().generation();
+        TerrainStore& store = TerrainStore::instance();
+        const bool editing = store.editing();
+        bool equal = generation == store.generation();
         forEachTerrain(world, [&](EntityId e, const Terrain& t, Vec3 origin) {
             ++n;
             if (!equal) return;
             const auto it = std::lower_bound(entries.begin(), entries.end(), e, [](const Entry& a, EntityId id) { return a.entity < id; });
-            equal = it != entries.end() && it->entity == e && it->data == t.data && it->origin.x == origin.x && it->origin.z == origin.z;
+            equal = it != entries.end() && it->entity == e && it->data == t.data && it->origin.x == origin.x && it->origin.z == origin.z &&
+                    (!editing || it->size == store.info(t.data).size);
         });
         return equal && n == terrains;
     }
@@ -461,6 +482,7 @@ struct TileIndex {
         if (generation != TerrainStore::instance().generation()) return Found::Stale;
         const auto it = cells.find(key(cellOf(x), cellOf(z)));
         if (it == cells.end()) return Found::No;
+        TerrainStore& store = TerrainStore::instance();
         const Components& components = resolvedComponents<Components>(world.registry());
         for (const uint32_t i : it->second) {
             const Entry& t = entries[i];
@@ -468,6 +490,7 @@ struct TileIndex {
             const auto* terrain = world.get(components.terrain, t.entity);
             const auto* transform = world.get(components.transform, t.entity);
             if (!terrain || !transform || terrain->data != t.data || transform->position.x != t.origin.x || transform->position.z != t.origin.z) return Found::Stale;
+            if (store.editing() && store.info(t.data).size != t.size) return Found::Stale;  // (its size is a slider in the editor)
             out.entity = t.entity;
             out.origin = transform->position;
             out.terrain = *terrain;
@@ -553,14 +576,6 @@ std::vector<TerrainTile> terrainTiles(const World& world) {
 }
 
 bool terrainTileAt(const World& world, float x, float z, TerrainTile& out) {
-    if (TerrainStore::instance().editing()) {  // terrains change size and place under the editor's hands
-        for (TerrainTile& t : terrainTiles(world))
-            if (t.contains(x, z)) {
-                out = std::move(t);
-                return true;
-            }
-        return false;
-    }
     TileIndex& index = indexOf(world);
     TileIndex::Found found = index.find(world, x, z, out);
     if (found == TileIndex::Found::Stale || (found == TileIndex::Found::No && !index.same(world))) {
@@ -614,6 +629,26 @@ TerrainSample sampleTerrain(const World& world, Vec3 position, bool layers) {
             }
     }
     return s;
+}
+
+bool terrainHeightInMemory(const World& world, float x, float z, float& height) {
+    TerrainTile t;
+    if (!terrainTileAt(world, x, z, t)) return false;
+    TerrainStore& store = TerrainStore::instance();
+    std::shared_ptr<const TerrainData> data = store.loaded(t.terrain.data);
+    if (!data && t.info.lods > 1) data = store.lod(t.terrain.data, t.info.lods - 1);
+    if (!data || !data->valid()) return false;
+    height = t.origin.y + data->height(x - t.origin.x, z - t.origin.z);
+    return true;
+}
+
+bool loadTerrains(const World& world, Vec3 position, float reach) {
+    if (!std::isfinite(position.x) || !std::isfinite(position.z) || std::isnan(reach)) return true;
+    TerrainStore& store = TerrainStore::instance();
+    bool all = true;
+    for (const TerrainTile& t : terrainTiles(world))
+        if (t.distance(position) <= reach && !store.request(t.terrain.data)) all = false;
+    return all;
 }
 
 bool raycastTerrain(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance, uint32_t& entity) {

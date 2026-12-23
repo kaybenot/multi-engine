@@ -242,6 +242,27 @@ void testBodies() {
     CHECK(some.terrains() < 40);
 }
 
+// Objects spawned all over the map in one step: everything under them is read then, and they land on it.
+void testScattered() {
+    for (const uint32_t megabytes : {1u, 4u}) {
+        Scene s(megabytes);
+        std::vector<EntityId> balls;
+        for (int z = 0; z < kSide; ++z)
+            for (int x = 0; x < kSide; ++x) {
+                const Vec3 at{(static_cast<float>(x) + 0.37f) * kSize, 0, (static_cast<float>(z) + 0.61f) * kSize};
+                balls.push_back(s.ball({at.x, ground(at.x, at.z) + 1.5f, at.z}));
+            }
+        for (int i = 0; i < 90; ++i) s.tick();
+        int off = 0;
+        for (const EntityId e : balls) {
+            const Vec3 p = s.position(e);
+            const float above = p.y - ground(p.x, p.z);
+            if (above < 0.3f || above > 1.0f) ++off;  // (its middle is 0.5 m over a slope, a little more where it hops)
+        }
+        CHECK(off == 0);
+    }
+}
+
 void testSleepers() {
     Scene s(1);
     const EntityId ball = s.ball({640, 20, 640});
@@ -335,6 +356,7 @@ int main() {
         testThreads();
         std::printf("queries from several threads\n");
         testBodies();
+    testScattered();
         std::printf("bodies\n");
         testSleepers();
         std::printf("sleeping bodies\n");

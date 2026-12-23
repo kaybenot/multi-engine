@@ -367,11 +367,20 @@ TerrainRenderer::GpuData* TerrainRenderer::copyFor(uint64_t asset, uint32_t leve
     auto& slot = data_[asset].copies[level];
     if (!slot) slot = std::make_unique<GpuData>();
     GpuData& g = *slot;
-    if (g.data != data) {  // replaced (reloaded, recreated): everything again
+    if (g.data != data) {
+        // The data was let go of while nobody saw the terrain, and is back: what was copied is still right if it is
+        // the same object, or (in a game, where nothing edits it) was read again from the same file.
+        const TerrainStore& store = TerrainStore::instance();
+        const bool same = !g.data && (g.copied.lock() == data || (!store.editing() && g.complete && g.generation == store.generation() && g.version == data->version() &&
+                                                                  g.resolution == data->resolution()));
         g.data = data;
-        g.version = 0;
-        g.complete = false;
-        g.part = g.row = 0;
+        g.copied = data;
+        g.generation = store.generation();
+        if (!same) {  // replaced (reloaded, recreated): everything again
+            g.version = 0;
+            g.complete = false;
+            g.part = g.row = 0;
+        }
     }
     g.lastUsed = ctx_->frameNumber();
     if (!createImages(g)) return nullptr;
@@ -384,7 +393,9 @@ TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, c
     TerrainStore& store = TerrainStore::instance();
     const uint64_t asset = t.terrain.data;
     auto whole = [&]() -> GpuData* {
-        const std::shared_ptr<TerrainData> data = store.data(asset);
+        // (no coarser copies, as in a project whose copies are still being made: a view full of such terrains comes over some frames)
+        const std::shared_ptr<TerrainData> data = std::chrono::steady_clock::now() > waitUntil_ ? store.request(asset) : store.data(asset);
+        if (!data) ++stats_.waiting;
         GpuData* g = data && data->valid() && data->treeLevels() ? copyFor(asset, 0, data, false) : nullptr;
         return g && g->complete ? g : nullptr;
     };
@@ -399,7 +410,7 @@ TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, c
     uint32_t level = 0;
     while (level + 1 < count && distance >= first * static_cast<float>(1u << level)) ++level;
     GpuTile& tile = data_[asset];
-    auto ready = [&](uint32_t l) { return tile.copies[l] && tile.copies[l]->complete; };
+    auto ready = [&](uint32_t l) { return tile.copies[l] && tile.copies[l]->complete && tile.copies[l]->data; };
     // a little farther with the finer copy that is there, so that walking back and forth does not load again
     if (level > 0 && ready(level - 1) && distance < first * static_cast<float>(1u << (level - 1)) * 1.15f) --level;
 
@@ -993,6 +1004,8 @@ bool TerrainRenderer::prepare(const Inputs& in) {
                 g.reset();
                 continue;
             }
+            // the images stay for when the camera turns back; how long the data stays is up to the memory limit
+            if (frameNumber > g->lastUsed + 2) g->data.reset();
             any = true;
             ++stats_.copies;
             stats_.gpuBytes += g->bytes();

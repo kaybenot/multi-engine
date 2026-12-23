@@ -89,9 +89,9 @@ void TerrainEditor::drawSceneOverlay(const SceneOverlay& view) {
                 p.y += 0.3f;
                 continue;
             }
-            const TerrainSample s = sampleTerrain(world, p, false);
+            float ground = 0.0f;
             if (shape == TerrainShape::Plateau) p.y = pv.position.y + 0.2f;
-            else if (s.found) p.y = s.height + 0.3f;
+            else if (terrainHeightInMemory(world, p.x, p.z, ground)) p.y = ground + 0.3f;  // (volumes far away load no terrain)
         }
         for (size_t i = 0; i + 1 < outline.size(); ++i) view.line(outline[i], outline[i + 1], color, thickness);
         if (spline && selected) {

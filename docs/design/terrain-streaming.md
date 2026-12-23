@@ -64,6 +64,9 @@ freed. What a brush changes still goes up in the same frame.
 
 `RenderStats::terrainsLoading` and `terrainBytes` show it.
 
+The renderer holds the data of the terrains it draws. When one leaves the view its maps stay for a while (600 frames), its data is
+up to the memory limit; read again from the same file, the maps are used on.
+
 ## Collision
 
 `packages/me.physics/src/TerrainBodies.*`. If the shapes of all terrains of a map fit into
@@ -78,14 +81,18 @@ a body only while something needs it:
 - **Sleeping bodies** need nothing: the ground returns before the step in which they wake up. A body that another one wakes in
   the middle of a step falls for the rest of that step (a few millimeters).
 
+Terrains needed at once by many bodies (objects spawned all over the map in one step) are read on all cores.
+
 Over the limit, terrains not needed for 5 s go, the longest unused first; bodies sleeping on them are not woken. Game code sees no
 difference: `terrain_bodies_tests` compares rays, sweeps, overlaps, falling bodies and running characters with a world that has
 everything loaded.
 
 ## Editor
 
-Tools load only the terrains they touch. Terrains without unsaved changes that nobody asked for in 20 s are let go of; their data stays
-in memory up to *Memory for unused terrains*. Material rules that read generator masks are baked into the paint, so changing them still goes
+Tools load only the terrains they touch, and what is only drawn (the outlines of volumes) none at all. Terrains without unsaved
+changes that nobody asked for in 20 s are let go of, and sooner while they take more than *Memory for unused terrains*: also in play
+mode, where a camera that flies fast passes gigabytes of them. As long as the coarser copies of a project are still being made, whole
+terrains are drawn in their place, read in the background. Material rules that read generator masks are baked into the paint, so changing them still goes
 through every terrain that uses the material.
 
 ## Measured
@@ -95,11 +102,11 @@ Container (4 cores, software Vulkan), terrains of 1025 samples unless noted:
 | | before | now |
 |---|---|---|
 | `SampleHeight` with 1 / 16 / 256 / 1024 terrains | 0.17 / 1.15 / 16 / 68 µs | 0.26 / 0.31 / 0.35 / 0.40 µs |
-| loading a terrain / its copies | 41 ms | 42 / 16 / 4 / 1 ms |
+| loading a terrain (normals and curvature on all cores) | 46 ms | 15 ms |
 | maps on the GPU, 144 terrains of 513 samples (12 x 12 km), 100 in view, full detail to 700 m | 227 MB | 23 MB |
 | the same picture, pixels that differ | | 0.00 % |
 
-Not measured: a real GPU, and frame times while flying.
+On a GeForce RTX 3070, flying over the terrains: median frame 6.1 ms, 99th percentile about 10 ms.
 
 ## Open
 

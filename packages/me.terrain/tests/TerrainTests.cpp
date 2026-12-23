@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -176,9 +177,47 @@ void testTiles(const std::filesystem::path& dir) {
     AssetManager::instance().pollChanges();
     store.releaseUnused(0.0);
     CHECK(AssetManager::instance().typeStats<TerrainData>().bytes <= 10u << 20);
+    // a camera that flies past more than there is memory for: the limit counts, not only the time
+    const auto dataBytes = [] { return AssetManager::instance().typeStats<TerrainData>().bytes; };
+    for (const uint64_t id : ids) store.data(id);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    const std::shared_ptr<TerrainData> onScreen = store.data(ids[7]);
+    AssetManager::instance().pollChanges();
+    AssetManager::instance().pollChanges();
+    store.releaseUnused(20.0);
+    CHECK(dataBytes() <= 10u << 20 && store.loaded(ids[7]) == onScreen);
+    // drawing the ground's height loads nothing
+    store.clear();
+    AssetManager::instance().waitIdle();
+    float height = 0.0f;
+    CHECK(!terrainHeightInMemory(world, 300.0f, 10.0f, height) && dataBytes() == 0);
+    CHECK(store.data(ids[2 * kSide + 5]) != nullptr);
+    const TerrainSample at = sampleTerrain(world, {300.0f, 0, 10.0f}, false);
+    CHECK(at.found && terrainHeightInMemory(world, 300.0f, 10.0f, height) && height == at.height);
+    // the size of a terrain is changed in place in the editor: found where it reaches now
+    CHECK(!terrainTileAt(world, 1200.0f, 1200.0f, tile));
+    store.data(ids.back())->setSize(512.0f);
+    CHECK(terrainTileAt(world, 1200.0f, 1200.0f, tile) && tile.entity == entities.back() && tile.info.size == 512.0f);
     store.configure({});
     store.clear();
     store.setEditing(false);
+
+    // a game: asked for ahead of time, and what nobody asks for anymore goes when others come
+    CHECK(!loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f));
+    AssetManager::instance().waitIdle();
+    CHECK(loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f) && dataBytes() > 0);
+    settings.memoryMegabytes = 5;
+    store.configure(settings);
+    size_t most = 0;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < 200; ++i) {
+            sampleTerrain(world, {-500.0f + static_cast<float>(i) * 6.0f, 0, -500.0f + static_cast<float>((i * 7) % 200) * 6.0f}, false);
+            AssetManager::instance().pollChanges();
+            most = std::max(most, dataBytes());
+        }
+    AssetManager::instance().waitIdle();
+    CHECK(most > 0 && most < 10u << 20);  // (the limit, and what is in use and on its way)
+    store.configure({});
     AssetManager::instance().waitIdle();
     TerrainStore::unregisterLoaders();
     setActiveAssets(nullptr);

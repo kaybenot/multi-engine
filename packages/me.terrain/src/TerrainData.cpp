@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "me/physics/HeightFieldCollision.h"
+#include "me/core/JobSystem.h"
 #include "me/core/VirtualFiles.h"
 
 namespace me {
@@ -530,20 +531,36 @@ void TerrainData::updateDerived(const TerrainRect& rect) {
     derived_.resize(size_t{resolution_} * resolution_ * 4);
     const float cell = cellSize();
     constexpr int r = 2;
-    for (int z = s.z0; z < s.z1; ++z)
-        for (int x = s.x0; x < s.x1; ++x) {
-            const float dx = (heightAt(x + 1, z) - heightAt(x - 1, z)) / (2.0f * cell);
-            const float dz = (heightAt(x, z + 1) - heightAt(x, z - 1)) / (2.0f * cell);
-            const Vec3 nrm = normalize(Vec3{-dx, 1.0f, -dz});
-            const float h = heightAt(x, z);
-            const float avg = 0.25f * (heightAt(x - r, z) + heightAt(x + r, z) + heightAt(x, z - r) + heightAt(x, z + r));
-            const float c = std::clamp((avg - h) / (static_cast<float>(r) * cell) * 4.0f, -1.0f, 1.0f);
-            uint8_t* o = &derived_[(static_cast<size_t>(z) * resolution_ + static_cast<size_t>(x)) * 4];
-            o[0] = static_cast<uint8_t>(std::lround(std::clamp(nrm.x * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-            o[1] = static_cast<uint8_t>(std::lround(std::clamp(nrm.z * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-            o[2] = static_cast<uint8_t>(std::lround((c * 0.5f + 0.5f) * 255.0f));
-            o[3] = holes_[static_cast<size_t>(z) * resolution_ + static_cast<size_t>(x)] ? 255 : 0;
+    const int last = static_cast<int>(resolution_) - 1;
+    const float slopeScale = 1.0f / (2.0f * cell), curvatureScale = 4.0f / (static_cast<float>(r) * cell);
+    const auto byteOf = [](float v) { return static_cast<uint8_t>(static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f)); };
+    const auto rows = [&](size_t begin, size_t end) {
+        for (int z = s.z0 + static_cast<int>(begin); z < s.z0 + static_cast<int>(end); ++z) {
+            const auto row = [&](int at) { return final_.data() + static_cast<size_t>(std::clamp(at, 0, last)) * resolution_; };
+            const float *h = row(z), *up = row(z - 1), *down = row(z + 1), *up2 = row(z - r), *down2 = row(z + r);
+            const uint8_t* holes = holes_.data() + static_cast<size_t>(z) * resolution_;
+            uint8_t* out = derived_.data() + static_cast<size_t>(z) * resolution_ * 4;
+            const auto sample = [&](int x, int x1, int x2, int x3, int x4) {  // its neighbors: -1, +1, -r, +r
+                const float dx = (h[x2] - h[x1]) * slopeScale, dz = (down[x] - up[x]) * slopeScale;
+                const float ny = 1.0f / std::sqrt(dx * dx + 1.0f + dz * dz);
+                const float avg = 0.25f * (h[x3] + h[x4] + up2[x] + down2[x]);
+                const float c = std::clamp((avg - h[x]) * curvatureScale, -1.0f, 1.0f);
+                uint8_t* o = out + static_cast<size_t>(x) * 4;
+                o[0] = byteOf(-dx * ny * 0.5f + 0.5f);
+                o[1] = byteOf(-dz * ny * 0.5f + 0.5f);
+                o[2] = byteOf(c * 0.5f + 0.5f);
+                o[3] = holes[x] ? 255 : 0;
+            };
+            const auto edge = [&](int x) { sample(x, std::max(x - 1, 0), std::min(x + 1, last), std::max(x - r, 0), std::min(x + r, last)); };
+            const int x0 = std::clamp(r, s.x0, s.x1), x1 = std::clamp(last - r + 1, x0, s.x1);
+            for (int x = s.x0; x < x0; ++x) edge(x);
+            for (int x = x0; x < x1; ++x) sample(x, x - 1, x + 1, x - r, x + r);  // (without the clamping: most of them)
+            for (int x = x1; x < s.x1; ++x) edge(x);
         }
+    };
+    const size_t count = static_cast<size_t>(s.z1 - s.z0);
+    if (count * static_cast<size_t>(s.x1 - s.x0) < 65536) rows(0, count);
+    else JobSystem::instance().parallelFor(count, 32, [&](size_t begin, size_t end, unsigned) { rows(begin, end); });
 }
 
 void TerrainData::finalChanged(const TerrainRect& heights, const TerrainRect& paint) {

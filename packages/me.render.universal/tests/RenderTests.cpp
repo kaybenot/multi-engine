@@ -47,6 +47,7 @@
 #include "CodeGen.h"
 #include "Graph.h"
 #include "me/terrain/TerrainStore.h"
+#include "me/terrain/TerrainTiles.h"
 #include "me/testing/Check.h"
 
 using namespace me;

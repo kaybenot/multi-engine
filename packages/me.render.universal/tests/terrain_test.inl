@@ -153,6 +153,28 @@ void testTerrainStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     std::printf("  flight: %d pixels of holes, loading in %d of 60 frames\n", flightHoles, waited);
     CHECK(flightHoles == 0);
 
+    // ---- memory: the renderer holds the data of what it draws, not of what it has drawn; the maps are still right
+    // when the camera comes back
+    settings.memoryMegabytes = 8;
+    store.configure(settings);
+    for (int f = 0; f < 200 && (f < 3 || stats.terrainsLoading > 0); ++f) image = draw(above, yaw, pitch, &stats);
+    CHECK(stats.terrainsLoading == 0);
+    uint64_t under = 0;
+    if (TerrainTile tile; terrainTileAt(world, above.x, above.z, tile)) under = tile.terrain.data;
+    std::weak_ptr<const TerrainData> data = store.loaded(under);
+    CHECK(!data.expired());
+    for (int f = 0; f < 30; ++f) draw({-above.x, 420.0f, -above.z}, yaw + 3.1416f, pitch);
+    CHECK(data.expired());
+    Image back;
+    int waitedBack = 0, holesBack = 0;
+    for (int f = 0; f < 200 && (f < 3 || stats.terrainsLoading > 0); ++f, ++waitedBack) {
+        back = draw(above, yaw, pitch, &stats);
+        holesBack += holes(back);
+    }
+    std::printf("  there and back: %d frames, %d pixels of holes, %.2f%% of the pixels differ\n", waitedBack, holesBack, different(image, back) * 100.0);
+    CHECK(stats.terrainsLoading == 0 && holesBack == 0 && different(image, back) < 0.001);
+    settings.memoryMegabytes = settingsBefore.memoryMegabytes;
+
     // ---- everything in full: the same picture
     settings.fullDetailDistance = 0.0f;
     store.configure(settings);

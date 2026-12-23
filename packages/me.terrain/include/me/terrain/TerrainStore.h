@@ -105,7 +105,8 @@ public:
     static bool writeLods(const AssetDatabase& assets, uint64_t asset, const TerrainData& data, std::string* error = nullptr);
     static std::filesystem::path lodFile(const AssetDatabase& assets, uint64_t asset, uint32_t level);
     // Editing keeps every terrain that was looked at; this lets go of those without changes that nobody asked
-    // for in the last `seconds` (they are read again when needed).
+    // for in the last `seconds`, and of the ones used longest ago while they take more than the memory limit
+    // (they are read again when needed).
     void releaseUnused(double seconds);
 
     void configure(const TerrainSettings& settings);
@@ -175,6 +176,12 @@ struct TerrainSample {
 };
 // layers: also the layer weights (slower).
 ME_EXPORT TerrainSample sampleTerrain(const World& world, Vec3 position, bool layers = true);
+// The height of the ground (world y) from what is in memory: the terrain's data, or else its coarsest copy (which
+// is read in the background). Never waits and keeps nothing loaded: for what is only drawn. False: not known (yet).
+ME_EXPORT bool terrainHeightInMemory(const World& world, float x, float z, float& height);
+// Starts loading the terrains within `reach` m of a point in the background, several at a time. True when all are
+// there: queries about them do not wait. (They stay as long as the memory limit allows: call it until it is true.)
+ME_EXPORT bool loadTerrains(const World& world, Vec3 position, float reach);
 // The first terrain hit by a world ray (distance along the normalized direction).
 ME_EXPORT bool raycastTerrain(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance, uint32_t& entity);
 

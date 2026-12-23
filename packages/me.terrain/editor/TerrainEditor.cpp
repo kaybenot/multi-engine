@@ -504,10 +504,11 @@ void TerrainEditor::update(float /*dt*/) {
             splineSelected_ = v->shape == static_cast<uint32_t>(TerrainShape::Road) || v->shape == static_cast<uint32_t>(TerrainShape::River);
     }
     syncPalette();
-    if (context_->playSession()) return;
-    watchVolumes(terrains);
-    composePendingMaterials();
-    // terrains the camera has left (or a tool looked at) do not stay in memory
+    if (!context_->playSession()) {
+        watchVolumes(terrains);
+        composePendingMaterials();
+    }
+    // terrains the camera (in play mode too) has left, or a tool looked at, do not stay in memory
     if (const auto now = std::chrono::steady_clock::now(); now - lastRelease_ > std::chrono::seconds(2)) {
         lastRelease_ = now;
         TerrainStore::instance().releaseUnused(20.0);

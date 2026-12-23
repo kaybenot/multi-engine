@@ -132,6 +132,8 @@ private:
     void destroy(JPH::BodyID id);
     bool makeBody(Tile& t);     // from t.ref (lock held)
     void load(uint32_t index);  // now
+    void collectMissing(const JPH::AABox& box, std::vector<uint32_t>& missing);  // touched, and without a body
+    void loadAll(std::vector<uint32_t>& missing);                                  // now, on all cores
     void ask(uint32_t index);   // in the background
     void rebuildGrid();
     static bool overlaps(const Tile& t, const JPH::AABox& box);

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <string>
 
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/physics/HeightFieldCollision.h"
@@ -331,24 +332,39 @@ void TerrainBodies::needForBodies(float dt) {
             g.soon.Encapsulate(JPH::AABox(box.mMin + v * kLeadSeconds, box.mMax + v * kLeadSeconds));
         }
     }
-    for (const auto& [key, g] : groups) {
-        needBox(column(g.now, 1.0f));
-        visit(column(g.soon, kLeadMeters), [&](uint32_t i) { ask(i); });
-    }
+    std::vector<uint32_t> missing;
+    for (const auto& [key, g] : groups) collectMissing(column(g.now, 1.0f), missing);
+    loadAll(missing);
+    for (const auto& [key, g] : groups) visit(column(g.soon, kLeadMeters), [&](uint32_t i) { ask(i); });
 }
 
 void TerrainBodies::needBox(const JPH::AABox& box) {
     if (!streaming_) return;
+    std::vector<uint32_t> missing;
+    collectMissing(box, missing);
+    loadAll(missing);
+}
+
+void TerrainBodies::collectMissing(const JPH::AABox& box, std::vector<uint32_t>& missing) {
+    std::shared_lock lock(mutex_);
     visit(box, [&](uint32_t i) {
-        Tile& t = *tiles_[i];
-        t.used.store(clock_, std::memory_order_relaxed);
-        bool missing;
-        {
-            std::shared_lock lock(mutex_);
-            missing = t.body.IsInvalid();
-        }
-        if (missing) load(i);
+        tiles_[i]->used.store(clock_, std::memory_order_relaxed);
+        if (tiles_[i]->body.IsInvalid()) missing.push_back(i);
     });
+}
+
+// Needed now. Several (objects spawned all over the map in one step): their files are read on all cores.
+void TerrainBodies::loadAll(std::vector<uint32_t>& missing) {
+    std::sort(missing.begin(), missing.end());
+    missing.erase(std::unique(missing.begin(), missing.end()), missing.end());
+    std::vector<AssetRef<HeightFieldShapeAsset>> shapes(missing.size());  // (held until the bodies are made)
+    if (missing.size() > 1) {
+        ME_PROFILE_SCOPE("Physics: load terrains");
+        JobSystem::instance().parallelFor(missing.size(), 1, [&](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end; ++i) shapes[i] = AssetManager::instance().loadNow<HeightFieldShapeAsset>(tiles_[missing[i]]->asset);
+        });
+    }
+    for (const uint32_t i : missing) load(i);
 }
 
 void TerrainBodies::needSweep(JPH::Vec3 from, JPH::Vec3 to, JPH::Vec3 extent) {
@@ -392,8 +408,8 @@ JPH::BodyID TerrainBodies::bodyOf(EntityId e) {
 
 void TerrainBodies::trim(float dt) {
     clock_ += dt;
+    AssetManager::instance().pollChanges();  // (the clock by which it drops what nobody holds, terrain data read by scripts too)
     if (!streaming_) return;
-    AssetManager::instance().pollChanges();  // (the clock by which it drops what nobody holds)
     if (bytes_.load(std::memory_order_relaxed) <= limit_) return;
     std::vector<std::pair<double, uint32_t>> old;
     for (uint32_t i = 0; i < tiles_.size(); ++i)

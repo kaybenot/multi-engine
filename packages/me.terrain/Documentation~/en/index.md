@@ -45,6 +45,7 @@ A world is as many terrains side by side as you like: there is no limit to their
 - **They load in the background** as the camera moves and go to the graphics card in slices, a few megabytes per frame. Until the right copy is there the nearest one is drawn: there are no holes.
 - **Collision is there where it is needed.** When the collision of all terrains of a map takes more than *Terrain collision memory* (Project Settings → Physics, 256 MB), physics keeps only the terrains around characters and moving bodies, and those that rays and overlaps reach. Game code does not have to know: every query answers as if everything were loaded.
 - `Terrain.Sample` and `Terrain.SampleHeight` find the terrain under a point just as fast in a world of thousands, and load it when it is not in memory. The next terrain is read ahead near an edge.
+- The first question about a terrain far from everything waits until its file is read (some 15 ms for a terrain of 1025 samples a side). Before code asks about a whole area at once (filling it with objects, a teleport), call `Terrain.Load(position, reach)` every tick until it returns true: the terrains are read in the background.
 
 Project Settings → **Terrain** has the full detail distance, how much unused terrain data stays in memory and how much goes to the graphics card per frame. The camera's **Far Clip** (2000 m by default) decides how far the ground is seen at all.
 
