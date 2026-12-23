@@ -301,8 +301,13 @@ bool TerrainStore::derivedFiles(const AssetDatabase& assets, uint64_t asset, Der
 bool TerrainStore::updateDerivedFiles(const DerivedFiles& files, std::string* error) {
     const AssetManager& manager = AssetManager::instance();
     const FileStamp source = manager.fileStamp(files.terrain);
-    const bool makeCollision = manager.fileStamp(files.collision) < source;
-    const bool makeLods = !files.lods.empty() && manager.fileStamp(files.lods.back()) < source;  // (written last)
+    // (a stamp is a point of the file clock, which may be negative; 0: no such file)
+    const auto old = [&](const std::filesystem::path& file) {
+        const FileStamp stamp = manager.fileStamp(file);
+        return stamp == 0 || stamp < source;
+    };
+    const bool makeCollision = old(files.collision);
+    const bool makeLods = !files.lods.empty() && old(files.lods.back());  // (written last)
     if (!makeCollision && !makeLods) return false;
     TerrainData data;
     if (!data.load(files.terrain, error, true)) return false;
