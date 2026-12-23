@@ -137,6 +137,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Foliage: return tr("Foliage");
         case AssetType::Action: return tr("Action");
         case AssetType::RenderTexture: return tr("Render Texture");
+        case AssetType::SoftBody: return tr("Soft Body");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -681,7 +682,11 @@ fs::path EditorApp::scriptDeclaring(std::string_view typeName) const {
     return {};
 }
 
-void EditorApp::drawModelProblems(const Model& model) {
+void EditorApp::drawModelProblems(const World& world, EntityId e) {
+    const Model* own = static_cast<const Model*>(world.get(world.registry().idOf(kModelName), e));
+    if (!own) return;
+    render::DeformedModel deformed;  // a cloth or a rope brings its own mesh
+    const Model& model = *render::deformedModel(world, e, own, deformed);
     // what the renderer made of it: nothing is filled in silently, so say why it looks the way it does
     if (model.mesh == 0) {
         ui::helpBox(tr("No mesh: nothing is drawn. Pick a model, or Cube (built-in) for the default."), 1);
@@ -768,7 +773,7 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
             bool replaced = false;
             changed |= drawManagedInspector(world, e, desc, replaced);  // C# [CustomInspector]
             if (!replaced) changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false, !clientOnly);
-            if (desc.name == kModelName) drawModelProblems(*static_cast<const Model*>(world.get(c, e)));
+            if (desc.name == kModelName) drawModelProblems(world, e);
             forEachPackage("drawComponentExtras", [&](EditorPackage& m) { changed |= m.drawComponentExtras(world, e, desc); });
             ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.35f);
             ImGui::Spacing();
