@@ -1,6 +1,5 @@
 // UI tests of stage 3: masks of any shape (outlines, the inside test, ear clipping, cutting triangles, the file format,
-// hit testing through a mask), seeking an animation (the UI Builder's timeline) and the pointer on a UI drawn into a
-// texture in the world (UiSurface.h).
+// hit testing through a mask, soft edges and image masks) and seeking an animation (the UI Builder's timeline).
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -10,7 +9,6 @@
 #include "me/testing/Check.h"
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiMask.h"
-#include "me/ui/UiSurface.h"
 #include "UiTestSupport.h"
 
 using namespace me::ui;
@@ -202,39 +200,53 @@ void testSeek() {
     CHECK(near(ui.node(a).look.translate.x, 0.0f) && !ui.isPlaying(a));
 }
 
-void testSurface() {
-    // a camera at (0, 0, 5) looking down -Z at a 2 x 1 m screen standing at the origin (the built-in Plane turned upright:
-    // its local +Y towards the camera, its far edge (z = -0.5, v = 0) at the top)
-    UiSurface s;
-    const me::Mat4 view = me::lookAt({0, 0, 5}, {0, 0, 0}, {0, 1, 0});
-    const me::Mat4 proj = me::perspective(1.0f, 16.0f / 9.0f, 0.1f, 100.0f);
-    s.viewProj = proj * view;
-    s.inverseViewProj = me::inverse(proj * view);
-    s.viewWidth = 1600;
-    s.viewHeight = 900;
-    s.center = {0, 0, 0};
-    s.axisU = {2, 0, 0};   // local X times the scale (width)
-    s.axisV = {0, -1, 0};  // local Z turned upright: towards -Y (height)
-    s.documentSize = {1920, 1080};
-    s.valid = true;
-    Vec2 p;
-    CHECK(surfacePoint(s, 800, 450, p));  // the middle of the view: the middle of the screen
-    CHECK(near(p.x, 960, 1.0f) && near(p.y, 540, 1.0f));
-    // a point near the screen's top-left corner, projected, comes back as the document's point there
-    float sx = 0, sy = 0, depth = 0;
-    CHECK(me::projectToScreen(proj * view, {-0.9f, 0.4f, 0}, sx, sy, depth));
-    CHECK(surfacePoint(s, sx * 1600, sy * 900, p));
-    CHECK(near(p.x, 96, 1.0f) && near(p.y, 108, 1.0f));
-    CHECK(!surfacePoint(s, 5, 5, p));  // the view's corner misses it
-    float vx = 0, vy = 0;  // and a document point maps back to where it shows
-    CHECK(surfaceToView(s, {96, 108}, vx, vy));
-    CHECK(near(vx, sx * 1600, 0.5f) && near(vy, sy * 900, 0.5f));
-    // from behind it takes no pointer
-    UiSurface back = s;
-    back.inverseViewProj = me::inverse(proj * me::lookAt({0, 0, -5}, {0, 0, 0}, {0, 1, 0}));
-    CHECK(!surfacePoint(back, 800, 450, p));
-    UiSurface none;
-    CHECK(!surfacePoint(none, 800, 450, p));
+void testSoftMasks() {
+    TestResources res;
+    auto doc = parse(R"({"root": {"type": "Panel", "name": "Root", "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1]}, "children": [
+        {"type": "Panel", "name": "Soft", "mask": {"shape": "ellipse", "feather": 12}, "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "size": [100, 100]},
+         "children": [{"type": "Button", "name": "Inner", "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1]}}]},
+        {"type": "Panel", "name": "Picture", "mask": {"shape": "image", "image": "00000000000000ab", "imageMode": "fit", "luminance": true, "invert": true}},
+        {"type": "Panel", "name": "Bad", "mask": {"shape": "rounded", "feather": -3}},
+        {"type": "Panel", "name": "BadMode", "mask": {"shape": "image", "image": "00000000000000ab", "imageMode": "sliced"}},
+        {"type": "Panel", "name": "NoPicture", "mask": "image"}]}})");
+    CHECK(doc != nullptr);
+    if (!doc) return;
+    const ElementDesc *soft = doc->find("Soft"), *picture = doc->find("Picture"), *bad = doc->find("Bad"), *mode = doc->find("BadMode"), *none = doc->find("NoPicture");
+    CHECK(soft && picture && bad && mode && none);
+    if (!soft || !picture || !bad || !mode || !none) return;
+    CHECK(soft->mask.shape == MaskShape::Ellipse && soft->mask.feather == 12.0f && soft->mask.soft());
+    CHECK(picture->mask.shape == MaskShape::Image && picture->mask.image == 0xab && picture->mask.imageMode == ImageMode::Fit);
+    CHECK(picture->mask.luminance && picture->mask.invert && picture->mask.soft());
+    CHECK(bad->mask.feather == 0.0f && !bad->mask.soft());  // a warning, a sharp edge
+    CHECK(mode->mask.imageMode == ImageMode::Stretch);
+    for (const ElementDesc* e : {soft, picture}) {  // written back the same
+        ElementDesc back;
+        CHECK(fromJson(toJson(*e), back) && back.mask == e->mask);
+    }
+    CHECK(!toJson(*bad)["mask"].contains("feather"));
+
+    // hits: a soft edge counts to its outline, an image mask is the element's rect
+    UiInstance ui;
+    ui.load(doc, res);
+    ui.setView(1920, 1080);
+    ui.layout();
+    CHECK(ui.hitTest({50, 2}) == ui.find("Inner"));
+    CHECK(ui.hitTest({3, 3}) != ui.find("Inner"));
+    const Rect r{10, 10, 100, 50};
+    CHECK(maskContains(picture->mask, r, 0, {12, 12}) && !maskContains(picture->mask, r, 0, {5, 12}));
+    std::vector<Vec2> outline;
+    maskOutline(picture->mask, r, 0, 1, outline);
+    CHECK(outline.size() == 4 && near(signedArea(outline), 5000));
+    maskOutline(none->mask, r, 0, 1, outline);
+    CHECK(outline.empty());  // no picture: no mask
+
+    // how a 200 x 100 picture lies on a 100 x 100 element
+    Rect uv = maskImageUv(ImageMode::Stretch, {100, 100}, {200, 100});
+    CHECK(uv.x == 0 && uv.y == 0 && uv.w == 1 && uv.h == 1);
+    uv = maskImageUv(ImageMode::Fit, {100, 100}, {200, 100});  // 100 x 50 in the middle: past its edges above and below
+    CHECK(near(uv.x, 0) && near(uv.w, 1) && near(uv.y, -0.5f) && near(uv.h, 2));
+    uv = maskImageUv(ImageMode::Fill, {100, 100}, {200, 100});  // its middle half
+    CHECK(near(uv.x, 0.25f) && near(uv.w, 0.5f) && near(uv.y, 0) && near(uv.h, 1));
 }
 
 }  // namespace
@@ -245,5 +257,5 @@ void runMaskTests() {
     testClipping();
     testMaskInDocuments();
     testSeek();
-    testSurface();
+    testSoftMasks();
 }

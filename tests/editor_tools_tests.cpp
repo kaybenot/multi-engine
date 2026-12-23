@@ -27,6 +27,7 @@
 #include "ScenePalette.h"
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
+#include "me/editor/CurveEditor.h"
 #include "me/editor/EditorTask.h"
 #include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
@@ -1019,6 +1020,121 @@ static void testCanvasZoomLayout() {
     ImGui::SetCurrentContext(before);
 }
 
+// The curves of a timeline (ui::CurveView) with a mouse: selecting, moving keys between their neighbours, tangents, a
+// box, a normalized curve that keeps its scale while a key is dragged.
+static void testCurveView() {
+    struct Point {
+        float x, y, slope;
+        bool operator==(const Point&) const = default;
+    };
+    ImGuiContext* before = ImGui::GetCurrentContext();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280, 720);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    std::vector<Point> points;
+    bool locked = false;
+    ui::CurveView view;
+    std::vector<ui::CurveKeyRef> selection;
+    ui::CurveView::Result seen;  // everything a gesture reported
+    TimelineView axis;
+    axis.pxPerSecond = 100.0f;
+    const ImVec2 origin(100, 100), size(500, 216);  // 200 pixels of values between the pads
+    const auto frame = [&](ImVec2 mouse, bool down) {
+        io.AddMousePosEvent(mouse.x, mouse.y);
+        io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("curves", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+        axis.begin(origin, ImVec2(origin.x + size.x, origin.y + size.y), 5.0);
+        ui::CurveView::Curve curve;
+        curve.track = 7;
+        curve.curve = 1;
+        curve.locked = locked;
+        curve.keyCount = static_cast<int>(points.size());
+        curve.key = [&](int k) {
+            const Point& p = points[static_cast<size_t>(k)];
+            return ui::CurveView::Key{p.x, p.y, p.slope, p.slope, true};
+        };
+        curve.evaluate = [&](float) { return points.front().y; };
+        ui::CurveView::Edit edit;
+        edit.move = [&](const ui::CurveKeyRef& k, float x, float y) { points[static_cast<size_t>(k.key)].x = x, points[static_cast<size_t>(k.key)].y = y; };
+        edit.turn = [&](const ui::CurveKeyRef& k, bool, float slope) { points[static_cast<size_t>(k.key)].slope = slope; };
+        const ui::CurveView::Result r = view.draw("canvas", axis, 5.0f, {curve}, selection, edit, origin, size);
+        seen.moved |= r.moved, seen.turned |= r.turned, seen.finished |= r.finished;
+        if (r.clicked) seen.clicked = true, seen.clickedX = r.clickedX;
+        ImGui::End();
+        ImGui::EndFrame();
+    };
+    // a press at one place, released at another
+    const auto drag = [&](ImVec2 from, ImVec2 to) {
+        seen = {};
+        frame(from, false);
+        frame(from, true);
+        frame(ImVec2((from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f), true);
+        frame(to, true);
+        frame(to, false);
+    };
+    // values 0..10 fitted with a tenth above and below: 12 units on 200 pixels
+    const auto at = [&](float x, float y) { return ImVec2(origin.x + x * 100.0f, origin.y + 208.0f - (y + 1.0f) / 12.0f * 200.0f); };
+    const auto reset = [&] {
+        points = {{1, 0, 0}, {2, 5, 0}, {3, 5, 0}, {4, 10, 0}};
+        selection.clear();
+        view.fit();
+        frame(ImVec2(0, 0), false);
+        frame(ImVec2(0, 0), false);
+    };
+    const auto ref = [](int key) { return ui::CurveKeyRef{7, 1, key}; };
+
+    reset();
+    drag(at(2, 5), at(2.5f, 8));  // one key in time and value
+    CHECK(seen.moved && seen.finished && !seen.clicked && selection == std::vector{ref(1)});
+    CHECK(std::abs(points[1].x - 2.5f) < 0.02f && std::abs(points[1].y - 8.0f) < 0.05f && points[2] == (Point{3, 5, 0}));
+
+    reset();
+    drag(at(2, 5), at(4.8f, 5));  // stops before the next key
+    CHECK(points[1].x < points[2].x && points[1].x > 2.99f);
+
+    reset();
+    selection = {ref(2), ref(1)};  // two neighbours, picked in any order: they move together, up to the key after them
+    drag(at(2, 5), at(2.5f, 5));
+    CHECK(std::abs(points[1].x - 2.5f) < 0.02f && std::abs(points[2].x - 3.5f) < 0.02f);
+    drag(ImVec2(at(2.5f, 5).x, at(2.5f, 5).y), at(4.9f, 5));
+    CHECK(points[1].x < points[2].x && points[2].x < points[3].x);
+
+    reset();
+    drag(at(1.5f, 7), at(3.5f, 3));  // a box around the middle keys changes nothing but the selection
+    CHECK((selection == std::vector{ref(1), ref(2)}) && !seen.moved && !seen.finished && !seen.clicked);
+    drag(at(2.5f, 9), at(2.5f, 9));  // a click on empty space
+    CHECK(selection.empty() && seen.clicked && std::abs(seen.clickedX - 2.5f) < 0.02f);
+
+    reset();
+    selection = {ref(1)};
+    const ImVec2 handle(at(2, 5).x + 50.0f, at(2, 5).y);  // flat: 50 pixels to the right
+    drag(handle, ImVec2(handle.x, handle.y - 50.0f));     // 45 degrees up on the screen
+    CHECK(seen.turned && seen.finished && !seen.moved && std::abs(points[1].slope - 6.0f) < 0.1f);  // 3 units in half a second
+
+    reset();
+    locked = true;
+    drag(at(2, 5), at(2.5f, 8));  // selected, not moved
+    CHECK(selection == std::vector{ref(1)} && points[1] == (Point{2, 5, 0}));
+    locked = false;
+
+    // normalized: 0..10 is drawn as 0..1 (with 0.1 around it); a key dragged past the top must not rescale the curve
+    view.normalized = true;
+    reset();
+    const auto atUnit = [&](float x, float y) { return ImVec2(origin.x + x * 100.0f, origin.y + 208.0f - (y + 0.1f) / 1.2f * 200.0f); };
+    drag(atUnit(4, 1), atUnit(4, 1.05f));
+    CHECK(std::abs(points[3].y - 10.5f) < 0.06f);
+
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(before);
+}
+
 // Inspector > Add Component and the Component menu list the component types as a tree: "Game (C#)" with the game's
 // groups ([Component(Category = "Combat/Weapons")]), then the engine's groups; no category = "Other". A search
 // flattens the tree (name, type name or group path). The category is the editor's only: the schema hash ignores it.
@@ -1320,6 +1436,7 @@ int main() {
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},
+                          {"curve view: selecting, moving keys, tangents", testCurveView},
                           {".NET SDKs on this computer", testDotNetSdks}};
     for (const Test& t : tests) {
         const int before = g_failures;

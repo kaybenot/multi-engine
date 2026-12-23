@@ -95,6 +95,9 @@ void ClipPreview::show(float time) {
         dirty_ = true;
     }
     detectEdits();
+    // scene undo / redo made the world again: its pose went with the old one
+    Mat34 posed;
+    if (skeleton_ && !PoseOverrides::instance().boneMatrix(world, root_, 0, posed)) dirty_ = true;
     if (time == time_ && !dirty_) return;
     time_ = time;
     dirty_ = false;

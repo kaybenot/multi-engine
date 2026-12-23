@@ -205,7 +205,7 @@ A door opened by a clip costs one start message, not a stream of `Transform` (me
 
 ## Posing bones
 
-A clip of an entity whose model has a skeleton shows the bones in the Scene view: clicking a joint selects the bone, and the gizmo (rotate, move, scale) while recording writes keys. The **Pose** panel (the Animation window's right panel):
+A clip of an entity whose model has a skeleton shows the bones in the Scene view: clicking a joint selects the bone and switches to the **Pose bones** tool of the view's tool palette. Its gizmo (W move, E rotate, R scale) writes keys at the time cursor. While the tool is active, clicks beside the joints do not select other entities and Ctrl+Z / Ctrl+Y in the view go through the clip's changes, not the scene's; Esc lets go of the bone, and a second Esc (or Q) goes back to moving entities. The tool's options at the top right of the view have the gizmo, IK and pins; the **Pose** panel (the Animation window's right panel) has everything:
 
 - **IK**: moving a bone with the move gizmo turns the bones above it (2: a limb bends at its middle joint; more: a chain of a spine or a tail).
 - **Pin**: a bone stays where it is in the world while you move others (feet on the ground while crouching); its chain follows by itself.

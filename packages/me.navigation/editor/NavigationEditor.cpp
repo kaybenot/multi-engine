@@ -17,6 +17,9 @@
 #include <unordered_set>
 #include <vector>
 
+#include <imgui.h>
+#include <ImGuizmo.h>
+
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/core/JobSystem.h"
@@ -26,6 +29,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
+#include "me/editor/SceneTools.h"
 #include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -53,6 +57,7 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr const char* kPackageId = "me.navigation";
+constexpr const char* kLinkToolId = "me.navigation.link";
 constexpr const char* kWindowId = "Navigation";
 
 ImU32 withAlpha(uint32_t rgba, uint32_t alpha) { return (rgba & 0x00FFFFFFu) | (alpha << 24); }
@@ -252,8 +257,34 @@ public:
     }
 
     // ---------------------------------------------------------------- scene view
-    // Handles of the selected NavLink: drag its start or end (on a horizontal plane; Shift: up and down).
+    void registerPaletteTools(ScenePalette& palette) override {
+        PaletteTool t;
+        t.id = kLinkToolId;
+        t.group = TR_NOOP("Navigation");
+        t.label = TR_NOOP("Link ends");
+        t.tooltip = TR_NOOP("Drag the start and the end of the selected NavLink (Shift: up and down). A click on an end picks this tool too.");
+        t.icon = ui::Icon::Link;
+        t.available = [this] {
+            if (context_->playSession()) return false;
+            const World& world = context_->editWorld();
+            const EntityId e = context_->selectedEntity();
+            return e != kInvalidEntity && world.alive(e) && world.get<NavLink>(e) && world.get<Transform>(e);
+        };
+        t.unavailableHint = TR_NOOP("Select an entity with a NavLink.");
+        t.deactivate = [this] { endDrag(); };
+        t.scene = [this](SceneToolInput& view) { linkEnds(view); };
+        palette.add(std::move(t));
+    }
+
+    // The ends are also shown while a transform tool is active: pressing on one picks the Link ends tool and drags it.
     void sceneTool(SceneToolInput& view) override {
+        if (!view.transformToolActive() || ImGuizmo::IsUsing()) return;
+        linkEnds(view);
+        if (dragging_ >= 0) context_->scenePalette()->activate(kLinkToolId);
+    }
+
+    // Handles of the selected NavLink: drag its start or end (on a horizontal plane; Shift: up and down).
+    void linkEnds(SceneToolInput& view) {
         if (view.playing || !view.world || view.selected == kInvalidEntity || !view.world->alive(view.selected)) {
             endDrag();
             return;

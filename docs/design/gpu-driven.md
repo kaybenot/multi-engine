@@ -176,9 +176,9 @@ mode of the materials) covers a tile or a cascade.
 - Instances of one draw are appended in no fixed order. Two surfaces at exactly the same depth may therefore swap a pixel
   (`testGpuDriven` on Compat with a software renderer: 4 edge pixels in some runs, none with one thread).
 
-**First measurements** (`render_bench --scene city`: 144 houses full of furniture seen from a street, 24,649 objects, 16 lamps
-with shadows, people walking under some of them; 1920 x 1080). On a software renderer (llvmpipe, 4 cores, 3-4 frames), so only the
-proportions mean anything:
+**First measurements** (`render_bench --scene city`: 144 houses full of furniture seen from a street, 24,649 objects, 40 lamps
+of which 16 have shadows at a time, people walking under some of them; 1920 x 1080). On a software renderer (llvmpipe, 4 cores,
+3-4 frames), so only the proportions mean anything:
 
 | | frame on the "GPU" | shadow draw calls | hidden objects |
 |---|---|---|---|

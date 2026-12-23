@@ -7,14 +7,19 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "me/render/AppWindow.h"
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
+#include "me/assets/Material.h"
+#include "me/assets/Mesh.h"
 #include "me/core/Log.h"
 #include "me/ui/UiChartDraw.h"
 #include "me/ui/UiLocalization.h"
@@ -26,6 +31,10 @@
 #include "me/render/SceneRenderer.h"
 #include "me/render/UiTexture.h"
 #include "me/render/ViewOverlay.h"
+#include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingAssets.h"
+#include "me/rendering/SkinnedPose.h"
+#include "me/netcode/NetComponents.h"
 #include "me/replication/ClientHost.h"
 #include "me/ui/UiSystem.h"
 #include "me/world/Builtins.h"
@@ -152,7 +161,7 @@ ImTextureID ImGuiResources::texture(AssetId id, Vec2* size) {
 uint64_t ImGuiResources::textureView(ImTextureID id) const {
     for (const auto& [view, set] : textures_)
         if (static_cast<ImTextureID>(set) == id) return view;
-    return 0;
+    return renderer_ ? renderer_->uiLayerView(static_cast<uint64_t>(id)).value : 0;
 }
 
 bool ImGuiResources::imageSize(AssetId image, Vec2& out) { return texture(image, &out) != ImTextureID{}; }
@@ -160,6 +169,8 @@ bool ImGuiResources::imageSize(AssetId image, Vec2& out) { return texture(image,
 // ============================================================================ drawing
 
 namespace {
+
+render::UiTextureDraw textureDraw(const ImDrawList& list, const ImGuiResources& res);
 
 class Painter {
 public:
@@ -335,6 +346,7 @@ private:
         }
         // a mask (UiMask.h): the element and its children drawn into a list of their own, then their triangles cut against
         // the shape into the real one (where outer transforms move them like any other vertices)
+        if (n.desc.mask.soft() && softMask(i, n, s, opacity)) return;
         const Rect screen{pmin(n.rect).x, pmin(n.rect).y, n.rect.w * p_.scale, n.rect.h * p_.scale};
         std::vector<Vec2> outline;
         maskOutline(n.desc.mask, screen, s.radius * p_.scale, 1.0f, outline);
@@ -349,6 +361,85 @@ private:
         p_.draw = real;
         --maskDepth_;
         appendMasked(*own, *real, outline);
+    }
+
+    // A soft-edged or image mask: the element and its children go to the renderer as a layer (me/render/UiTexture.h), a
+    // picture of its pixels on the screen with the mask in its alpha, and one quad shows it. False: not possible here (no
+    // renderer, too big), the caller cuts at the outline instead.
+    bool softMask(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        render::SceneRenderer* renderer = res_.renderer();
+        if (!renderer) return false;
+        const MaskDesc& mask = n.desc.mask;
+        const Rect screen{pmin(n.rect).x, pmin(n.rect).y, n.rect.w * p_.scale, n.rect.h * p_.scale};
+        std::vector<Vec2> outline;
+        maskOutline(mask, screen, s.radius * p_.scale, 1.0f, outline);
+        if (outline.empty()) return false;
+        render::UiLayerDraw layer;
+        if (mask.shape == MaskShape::Image) {
+            uint32_t w = 0, h = 0;
+            if (!renderer->textureView(mask.image, &w, &h)) {
+                if (renderer->loadingAssets() == 0) content(i, n, s, opacity);  // no such picture: without a mask
+                return true;                                                    // (still being read: nothing yet)
+            }
+            const Rect uv = maskImageUv(mask.imageMode, {screen.w, screen.h}, {static_cast<float>(w), static_cast<float>(h)});
+            layer.mask.imageUv[0] = uv.x;
+            layer.mask.imageUv[1] = uv.y;
+            layer.mask.imageUv[2] = uv.right();
+            layer.mask.imageUv[3] = uv.bottom();
+        }
+        // its pixels: the shape's box, as far as something of it can be seen
+        const float px = p_.pixels > 0.0f ? p_.pixels : std::max(ImGui::GetIO().DisplayFramebufferScale.x, 0.01f);
+        Vec2 lo = outline[0], hi = outline[0];
+        for (const Vec2& v : outline) {
+            lo = {std::min(lo.x, v.x), std::min(lo.y, v.y)};
+            hi = {std::max(hi.x, v.x), std::max(hi.y, v.y)};
+        }
+        const float x0 = std::floor(std::max(lo.x, p_.clip.x) * px), y0 = std::floor(std::max(lo.y, p_.clip.y) * px);
+        const float x1 = std::ceil(std::min(hi.x, p_.clip.z) * px), y1 = std::ceil(std::min(hi.y, p_.clip.w) * px);
+        if (x1 <= x0 || y1 <= y0) return true;
+        constexpr float kLargestLayer = 8000.0f;  // what every GPU's textures can hold
+        if (x1 - x0 > kLargestLayer || y1 - y0 > kLargestLayer) return false;
+        const ImVec4 outer = p_.clip;
+        p_.clip = ImVec4(x0 / px, y0 / px, x1 / px, y1 / px);
+        ImDrawList* real = p_.draw;
+        ImDrawList* own = maskList(real);
+        p_.draw = own;
+        content(i, n, s, opacity);
+        p_.draw = real;
+        --maskDepth_;
+        const ImVec4 box = p_.clip;
+        p_.clip = outer;
+        layer.content = textureDraw(*own, res_);
+        if (layer.content.commands.empty()) return true;  // nothing in it
+        for (render::UiVertex& v : layer.content.vertices) {
+            v.x = v.x * px - x0;
+            v.y = v.y * px - y0;
+        }
+        for (render::UiDrawCommand& c : layer.content.commands)
+            for (int k = 0; k < 4; ++k) c.clip[k] = c.clip[k] * px - (k % 2 ? y0 : x0);
+        layer.width = static_cast<uint32_t>(x1 - x0);
+        layer.height = static_cast<uint32_t>(y1 - y0);
+        render::UiMask& m = layer.mask;
+        m.kind = mask.shape == MaskShape::Image     ? render::UiMaskKind::Image
+                 : mask.shape == MaskShape::Polygon ? render::UiMaskKind::Polygon
+                 : mask.shape == MaskShape::Ellipse ? render::UiMaskKind::Ellipse
+                                                    : render::UiMaskKind::Rounded;
+        m.rect[0] = screen.x * px - x0;
+        m.rect[1] = screen.y * px - y0;
+        m.rect[2] = screen.w * px;
+        m.rect[3] = screen.h * px;
+        m.radius = s.radius * p_.scale * px;
+        m.feather = mask.feather * p_.scale * px;
+        if (mask.shape == MaskShape::Polygon)
+            for (const Vec2& v : outline) m.points.push_back({v.x * px - x0, v.y * px - y0});
+        m.image = mask.image;
+        m.luminance = mask.luminance;
+        m.invert = mask.invert;
+        render::UiLayer placed;
+        if (!renderer->queueUiLayer(std::move(layer), static_cast<uint64_t>(ImGui::GetFrameCount()), placed)) return false;
+        real->AddImage(ImTextureRef(static_cast<ImTextureID>(placed.texture)), ImVec2(box.x, box.y), ImVec2(box.z, box.w), ImVec2(placed.uv[0], placed.uv[1]),
+                       ImVec2(placed.uv[2], placed.uv[3]));
+        return true;
     }
 
     // A draw list for a masked subtree, set up like the real one (one per nesting depth, kept between frames).
@@ -679,8 +770,9 @@ render::UiTextureDraw textureDraw(const ImDrawList& list, const ImGuiResources& 
     return out;
 }
 
-// Draws a document into its render texture (UiDocument::targetTexture) and remembers where the pointer reaches it.
-bool drawIntoTexture(UiWorld::Doc& d, const UiDocument& c, const Transform* pose, const render::ViewOverlay& view, ImGuiResources& res) {
+// Draws a document into its render texture (UiDocument::targetTexture), or leaves the texture's last picture there
+// (UiDocument::renderInterval).
+bool drawIntoTexture(UiWorld::Doc& d, const UiDocument& c, uint64_t frame, bool always, const render::ViewOverlay& view, ImGuiResources& res) {
     uint32_t width = 0, height = 0;
     if (!view.renderer || !view.renderer->renderTextureSize(c.targetTexture, width, height)) return false;
     UiInstance& ui = *d.ui;
@@ -689,6 +781,11 @@ bool drawIntoTexture(UiWorld::Doc& d, const UiDocument& c, const Transform* pose
     d.origin = {0.0f, 0.0f};
     d.scale = ui.scale();
     d.drawnSize = ui.size();
+    UiWorld::Doc::TexturePicture& picture = d.picture;
+    const uint64_t passes = view.renderer->uiTexturesDrawn();
+    const bool fresh = picture.texture != c.targetTexture || picture.size.x != w || picture.size.y != h || picture.stamp != d.stamp || !picture.complete ||
+                       picture.passes == passes;  // (its last picture was queued in a frame that nobody rendered)
+    if (!always && d.used <= 0.0f && !uiDocumentRenderDue(c, d.entity, frame, picture.request, fresh)) return true;
     static ImDrawList* list = nullptr;  // (one at a time: built, converted, queued)
     if (!list) list = IM_NEW(ImDrawList)(view.draw->_Data);
     const ImVec4 clip(0.0f, 0.0f, w, h);
@@ -698,23 +795,170 @@ bool drawIntoTexture(UiWorld::Doc& d, const UiDocument& c, const Transform* pose
     p.origin = ImVec2(0.0f, 0.0f);
     p.scale = d.scale;
     p.clip = clip;
+    p.pixels = 1.0f;
     drawInstance(ui, p);
     render::UiTextureDraw draw = textureDraw(*list, res);
     draw.renderTexture = c.targetTexture;
     draw.label = "UI " + std::to_string(d.entity);
     view.renderer->queueUiTexture(std::move(draw));
-    // the pointer: on the entity's Plane, seen through the view's camera
-    d.surface = UiSurface{};
-    if (view.camera && pose) {
-        planeSurface(d.surface, pose->position, pose->rotation, pose->scale);
-        d.surface.viewProj = view.camera->viewProj();
-        d.surface.inverseViewProj = me::inverse(d.surface.viewProj);
-        d.surface.viewWidth = view.width;
-        d.surface.viewHeight = view.height;
-        d.surface.documentSize = d.drawnSize;
-        d.surface.valid = true;
-    }
+    picture = {c.targetTexture, {w, h}, d.stamp, c.renderRequest, passes, view.renderer->loadingAssets() == 0};
     return true;
+}
+
+// The triangles of the meshes that show UI textures, kept from frame to frame.
+class SurfaceMeshes {
+public:
+    // The parts (indices of MeshData::submeshes; empty: all of the mesh) of a model's mesh. Null while it is read.
+    std::shared_ptr<const UiSurfaceMesh> get(uint64_t asset, const std::vector<uint32_t>& parts, uint64_t frame) {
+        Entry& entry = entries_[{asset, parts}];
+        entry.frame = frame;
+        if (builtinMeshName(asset)) {
+            MeshData mesh;
+            if (!entry.mesh && builtinMesh(asset, mesh)) entry.mesh = build(mesh, parts);
+            return entry.mesh;
+        }
+        registerRenderingAssetLoaders();
+        entry.file = AssetManager::instance().load<MeshData>(asset);
+        if (const std::shared_ptr<const MeshData> mesh = entry.file.get(); mesh && (!entry.mesh || entry.version != entry.file.version())) {
+            entry.version = entry.file.version();
+            entry.mesh = build(*mesh, parts);
+        }
+        return entry.mesh;
+    }
+    // Drops what no texture showed for a while.
+    void trim(uint64_t frame) {
+        constexpr uint64_t kKeptFrames = 600;
+        std::erase_if(entries_, [&](const auto& e) { return e.second.frame + kKeptFrames < frame; });
+    }
+
+private:
+    struct Entry {
+        AssetRef<MeshData> file;
+        uint64_t version = 0;
+        std::shared_ptr<const UiSurfaceMesh> mesh;
+        uint64_t frame = 0;
+    };
+    static std::shared_ptr<const UiSurfaceMesh> build(const MeshData& mesh, const std::vector<uint32_t>& parts) {
+        auto out = std::make_shared<UiSurfaceMesh>();
+        if (parts.empty()) addSurfaceTriangles(*out, mesh);
+        for (uint32_t i : parts)
+            if (i < mesh.submeshes.size() && mesh.submeshes[i].indexCount) addSurfaceTriangles(*out, mesh, mesh.submeshes[i].firstIndex, mesh.submeshes[i].indexCount);
+        return out;
+    }
+    std::map<std::pair<uint64_t, std::vector<uint32_t>>, Entry> entries_;
+};
+
+// Where the pointer reaches the documents in render textures: every model whose material shows a document's texture, as
+// the cameras on the screen see it (UiSurface.h).
+void collectSurfaces(UiWorld& world, const render::ViewOverlay& view, uint64_t frame) {
+    std::vector<std::pair<UiWorld::Doc*, uint64_t>> wanted;  // documents a pointer can use, and their textures
+    World& w = world.world();
+    struct Components {
+        Components() = default;
+        explicit Components(const ComponentRegistry& r)
+            : document(r, kUiDocumentName), transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName) {}
+        ComponentHandle<UiDocument> document;
+        ComponentHandle<Transform> transform;
+        ComponentHandle<Model> model;
+        ComponentHandle<ServerOnly> serverOnly;
+    };
+    const Components& components = resolvedComponents<Components>(w.registry());
+    for (UiWorld::Doc& d : world.docs()) {
+        if (!d.drawn) continue;
+        const auto* c = static_cast<const UiDocument*>(w.get(components.document.id, d.entity));
+        if (!c || !c->targetTexture) continue;
+        d.surface = UiSurface{};
+        d.surface.valid = true;  // (never the screen's own mapping, also while no mesh shows it)
+        d.surface.documentSize = d.drawnSize;
+        if (world.interactive()) wanted.emplace_back(&d, c->targetTexture);
+    }
+    if (wanted.empty() || (!view.camera && view.cameraCount == 0)) return;
+    static SurfaceMeshes meshes;
+    meshes.trim(frame);
+
+    std::vector<UiSurface::View> views;
+    for (size_t i = 0; i < view.cameraCount; ++i) {
+        const render::ViewOverlayCamera& part = view.cameras[i];
+        if (part.view) views.push_back(surfaceView(part.view->viewProj(), part.x * view.width, part.y * view.height, part.width * view.width, part.height * view.height));
+    }
+    if (views.empty() && view.camera) views.push_back(surfaceView(view.camera->viewProj(), 0.0f, 0.0f, view.width, view.height));
+
+    render::SceneRenderer& renderer = *view.renderer;
+    auto poseOf = [&](EntityId e, UiSurface::Part& part) {
+        const auto* t = static_cast<const Transform*>(w.get(components.transform.id, e));
+        if (!t) return false;
+        Transform pose = *t;
+        if (view.client) view.client->sampleTransform(e, pose);
+        part.position = pose.position;
+        part.rotation = pose.rotation;
+        part.scale = pose.scale;
+        return true;
+    };
+    // what a model shows, by its material (and mesh, when the mesh brings the materials)
+    struct Shown {
+        size_t document = 0;             // of `wanted`
+        std::vector<uint32_t> parts;     // of the mesh (empty: all of it)
+        bool twoSided = false;
+    };
+    std::map<std::pair<uint64_t, uint64_t>, std::vector<Shown>> shownBy;
+    std::vector<bool> found(wanted.size(), false);
+    auto shows = [&](const Model& model) -> const std::vector<Shown>& {
+        const bool meshMaterials = model.material == static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
+        const auto [it, added] = shownBy.try_emplace({model.material, meshMaterials ? model.mesh : 0});
+        if (!added) return it->second;
+        const std::vector<SubMesh> parts = meshMaterials ? renderer.submeshes(renderer.meshFor(model.mesh)) : std::vector<SubMesh>{};
+        for (size_t i = 0; i < wanted.size(); ++i) {
+            Shown s;
+            s.document = i;
+            if (!meshMaterials) {
+                if (renderer.materialShows(renderer.materialFor(model.material), wanted[i].second, &s.twoSided)) it->second.push_back(s);
+                continue;
+            }
+            for (size_t k = 0; k < parts.size(); ++k) {
+                bool twoSided = false;
+                if (!parts[k].material || !renderer.materialShows(renderer.materialFor(parts[k].material), wanted[i].second, &twoSided)) continue;
+                s.parts.push_back(static_cast<uint32_t>(k));
+                s.twoSided |= twoSided;
+            }
+            if (!s.parts.empty()) it->second.push_back(std::move(s));
+        }
+        return it->second;
+    };
+    const std::vector<Shown>* last = nullptr;
+    uint64_t lastMaterial = 0, lastMesh = 0;
+    if (components.model.id != kInvalidComponent && components.transform.id != kInvalidComponent)
+        for (EntityId e : w.entitiesWith(components.model.id)) {
+            const auto& model = *static_cast<const Model*>(w.get(components.model.id, e));
+            if (model.mesh == 0 || model.material == 0) continue;
+            if (!last || model.material != lastMaterial || model.mesh != lastMesh) {
+                last = &shows(model);
+                lastMaterial = model.material;
+                lastMesh = model.mesh;
+            }
+            if (last->empty()) continue;
+            if (components.serverOnly.id != kInvalidComponent && w.has(components.serverOnly.id, e)) continue;
+            for (const Shown& s : *last) {
+                UiSurface::Part part;
+                if (!poseOf(e, part)) continue;
+                found[s.document] = true;
+                part.mesh = meshes.get(model.mesh, s.parts, frame);
+                if (!part.mesh) continue;  // still being read
+                part.twoSided = s.twoSided;
+                SkinPose skin;
+                if (SkinPoseSource* source = skinPoseSource(); source && !part.mesh->skin.empty() && source->pose(w, e, skin))
+                    poseSurface(part, skin.matrices, skin.boneCount);
+                wanted[s.document].first->surface.parts.push_back(std::move(part));
+            }
+        }
+    for (size_t i = 0; i < wanted.size(); ++i) {
+        UiWorld::Doc& d = *wanted[i].first;
+        d.surface.views = views;
+        if (found[i]) continue;
+        // no model shows it (a decal, a material of game code): the Plane it would cover on the document's entity
+        UiSurface::Part part;
+        part.mesh = planeSurfaceMesh();
+        if (poseOf(d.entity, part)) d.surface.parts.push_back(std::move(part));
+    }
 }
 
 }  // namespace
@@ -750,18 +994,19 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
         parts[i] = {view.cameras[i].camera, view.cameras[i].x, view.cameras[i].y, view.cameras[i].width, view.cameras[i].height};
     std::vector<int> partsOfDoc;
     std::vector<Region> regions;
+    const uint64_t frame = world.nextFrame();
     for (UiWorld::Doc& d : world.docs()) {
         d.drawn = false;
-        if (!d.visible()) continue;
+        if (!d.visible()) {
+            d.picture = {};  // (shown again: drawn at once)
+            continue;
+        }
         UiInstance& ui = *d.ui;
         const auto* c = static_cast<const UiDocument*>(w.get(docId, d.entity));
         if (!c) continue;
         d.surface.valid = false;
         if (c->targetTexture) {  // into a render texture that materials show, not over the view
-            const auto* t = static_cast<const Transform*>(w.get(transformId, d.entity));
-            Transform pose = t ? *t : Transform{};
-            if (t && view.client) view.client->sampleTransform(d.entity, pose);
-            d.drawn = drawIntoTexture(d, *c, t ? &pose : nullptr, view, res);
+            d.drawn = drawIntoTexture(d, *c, frame, !world.interactive(), view, res);  // (previews show edits at once)
             continue;
         }
         regions.clear();
@@ -813,6 +1058,7 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
             d.drawn = true;  // (input goes to where it was drawn last)
         }
     }
+    collectSurfaces(world, view, frame);
     // the debug HUD of game code (C# DebugHud) over the documents
     world.hud().draw(view.draw, view.x, view.y, view.width, view.height, 1.0f);
     world.resources().fonts = nullptr;
