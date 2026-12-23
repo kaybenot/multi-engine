@@ -63,8 +63,11 @@ struct GeneratedTerrain {
 class TerrainGeneratorHost {
 public:
     virtual ~TerrainGeneratorHost() = default;
-    // Terrains of the edited scene that use a source (0: every terrain).
+    // Terrains of the edited scene that use a source (0: every terrain). Without their heights
+    // (request.current): a world may have thousands of terrains that are not loaded.
     virtual std::vector<GeneratedTerrain> terrains(uint64_t asset) = 0;
+    // The generated layer of one of them (loads it; nullptr: none). Valid until the terrain changes.
+    virtual const std::vector<float>* generatedLayer(uint32_t entity) = 0;
     // The terrain selected in the scene (0: none).
     virtual uint32_t selectedTerrain() = 0;
     // Generates a terrain from its own generator settings: one undo step. False: see the log.

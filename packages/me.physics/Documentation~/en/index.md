@@ -505,6 +505,7 @@ Project Settings → **Physics**: gravity, simulation rate (collision steps per 
 
 - **Surfaces.** The friction and restitution of colliders with neither a `RigidBody` nor a `PhysicsSurface`, and the impact speed below which nothing bounces.
 - **Sleeping.** How long and how slowly a body has to lie before it falls asleep. 0 s: bodies never sleep.
+- **Terrain collision memory.** Per map. A map whose terrains need more has the collision of a terrain in memory only while a character or a moving body is on it or heads there, or a ray, sweep or overlap reaches it; the ones not needed lately are dropped. Queries and movement give the same results as with everything loaded. 0: every terrain is loaded with the map. See [large worlds](package:me.terrain).
 - **Solver.** Speed and position iterations: more make high stacks and long chains firmer and cost CPU. *Max body pairs* and *Max contacts* follow the number of bodies when 0; raise them for a pile in which everything touches everything.
 
 ## Notes

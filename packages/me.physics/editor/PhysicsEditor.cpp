@@ -1131,6 +1131,8 @@ public:
         number(tr("Position iterations"), p.positionIterations, 0.1f, 0, 255, tr("Passes that push apart bodies that sank into each other."));
         number(tr("Max body pairs (server)"), p.maxBodyPairs, 64.0f, 0, 1 << 26, tr("Bodies near each other at once. 0: as many as the bodies."));
         number(tr("Max contacts (server)"), p.maxContacts, 64.0f, 0, 1 << 26, tr("Pairs of bodies that touch at once; more than this and some fall through each other. 0: half of the bodies."));
+        ImGui::SeparatorText(tr("Terrain"));
+        number(tr("Terrain collision memory (MB)"), p.terrainCollisionMemory, 4.0f, 0, 1 << 20, tr("Per map. A world whose terrains need more has them loaded only around moving things and where the game looks (rays, overlaps); those not needed lately are dropped. 0: every terrain is loaded with the map."));
         return changed;
     }
 

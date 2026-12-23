@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "me/physics/HeightFieldCollision.h"
+#include "me/core/JobSystem.h"
 #include "me/core/VirtualFiles.h"
 
 namespace me {
@@ -18,6 +19,8 @@ constexpr char kMagic[6] = {'M', 'E', 'T', 'E', 'R', 'R'};
 constexpr char kMasksMagic[6] = {'M', 'E', 'T', 'M', 'S', 'K'};
 constexpr uint8_t kMasksVersion = 1;
 constexpr uint8_t kFileVersion = 2;  // 1: base heights instead of generated + delta
+constexpr uint8_t kFinalOnly = 1;    // flag: a file of saveFinal()
+constexpr uint32_t kMaxPaintResolution = TerrainData::kMaxResolution - 1;
 constexpr size_t kHistory = 96;  // remembered changes (consumers further behind reload everything)
 
 template <class T>
@@ -28,6 +31,53 @@ template <class T>
 bool get(std::istream& in, T& v) {
     in.read(reinterpret_cast<char*>(&v), sizeof(T));
     return static_cast<bool>(in);
+}
+
+struct Header {
+    uint8_t version = 0, flags = 0;
+    uint32_t resolution = 0, paintResolution = 0, baseMask = 0, finalMask = 0;
+    float size = 0, minHeight = 0, maxHeight = 0;
+};
+
+bool readHeader(std::istream& in, Header& h) {
+    char magic[6];
+    in.read(magic, 6);
+    return in && std::memcmp(magic, kMagic, 6) == 0 && get(in, h.version) && h.version >= 1 && h.version <= kFileVersion && get(in, h.flags) &&
+           get(in, h.resolution) && get(in, h.paintResolution) && get(in, h.size) && get(in, h.minHeight) && get(in, h.maxHeight) && get(in, h.baseMask) &&
+           get(in, h.finalMask) && TerrainData::validResolution(h.resolution) == h.resolution && h.paintResolution >= 32 &&
+           h.paintResolution <= kMaxPaintResolution && h.size > 0.0f && h.maxHeight >= h.minHeight;
+}
+
+std::vector<uint16_t> quantized(const std::vector<float>& heights, float mn, float mx) {
+    const float range = std::max(mx - mn, 1e-6f);
+    std::vector<uint16_t> q(heights.size());
+    for (size_t i = 0; i < heights.size(); ++i) q[i] = static_cast<uint16_t>(std::lround(std::clamp((heights[i] - mn) / range, 0.0f, 1.0f) * 65535.0f));
+    return q;
+}
+
+std::vector<uint8_t> packedBits(const std::vector<uint8_t>& flags) {
+    std::vector<uint8_t> bits((flags.size() + 7) / 8, 0);
+    for (size_t i = 0; i < flags.size(); ++i)
+        if (flags[i]) bits[i / 8] |= static_cast<uint8_t>(1u << (i % 8));
+    return bits;
+}
+
+template <class T>
+void putAll(std::ofstream& out, const std::vector<T>& v) {
+    out.write(reinterpret_cast<const char*>(v.data()), static_cast<std::streamsize>(v.size() * sizeof(T)));
+}
+
+// Moves a finished temporary file over its target.
+bool replaceFile(const std::filesystem::path& temp, const std::filesystem::path& file, std::string* error) {
+    std::error_code ec;
+    std::filesystem::rename(temp, file, ec);
+    if (!ec) return true;
+    // e.g. the target is open elsewhere on Windows: copy over it
+    std::filesystem::copy_file(temp, file, std::filesystem::copy_options::overwrite_existing, ec);
+    std::error_code ignored;
+    std::filesystem::remove(temp, ignored);
+    if (ec && error) *error = "cannot replace " + file.string() + ": " + ec.message();
+    return !ec;
 }
 
 float sampleBilinear(const std::vector<float>& src, uint32_t n, float x, float z) {
@@ -72,7 +122,7 @@ uint32_t TerrainData::validResolution(uint32_t wanted) {
 
 void TerrainData::create(uint32_t resolution, float size, float height, uint32_t paintResolution) {
     resolution_ = validResolution(resolution);
-    paintResolution_ = paintResolution ? std::clamp(paintResolution, 32u, 8192u) : resolution_ - 1;
+    paintResolution_ = paintResolution ? std::clamp(paintResolution, 32u, kMaxPaintResolution) : resolution_ - 1;
     size_ = std::max(size, 1.0f);
     leaves_ = (resolution_ - 1) / kLeafCells;
     const size_t n = size_t{resolution_} * resolution_;
@@ -124,7 +174,7 @@ void TerrainData::resample(uint32_t resolution, uint32_t paintResolution) {
         leaves_ = (resolution_ - 1) / kLeafCells;
     }
     if (paintResolution && paintResolution != paintResolution_) {
-        const uint32_t pr = std::clamp(paintResolution, 32u, 4096u);
+        const uint32_t pr = std::clamp(paintResolution, 32u, kMaxPaintResolution);
         for (uint32_t p = 0; p < kPlanes; ++p) {
             std::vector<uint8_t> out;
             if (!basePaint_[p].empty()) {
@@ -481,20 +531,36 @@ void TerrainData::updateDerived(const TerrainRect& rect) {
     derived_.resize(size_t{resolution_} * resolution_ * 4);
     const float cell = cellSize();
     constexpr int r = 2;
-    for (int z = s.z0; z < s.z1; ++z)
-        for (int x = s.x0; x < s.x1; ++x) {
-            const float dx = (heightAt(x + 1, z) - heightAt(x - 1, z)) / (2.0f * cell);
-            const float dz = (heightAt(x, z + 1) - heightAt(x, z - 1)) / (2.0f * cell);
-            const Vec3 nrm = normalize(Vec3{-dx, 1.0f, -dz});
-            const float h = heightAt(x, z);
-            const float avg = 0.25f * (heightAt(x - r, z) + heightAt(x + r, z) + heightAt(x, z - r) + heightAt(x, z + r));
-            const float c = std::clamp((avg - h) / (static_cast<float>(r) * cell) * 4.0f, -1.0f, 1.0f);
-            uint8_t* o = &derived_[(static_cast<size_t>(z) * resolution_ + static_cast<size_t>(x)) * 4];
-            o[0] = static_cast<uint8_t>(std::lround(std::clamp(nrm.x * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-            o[1] = static_cast<uint8_t>(std::lround(std::clamp(nrm.z * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
-            o[2] = static_cast<uint8_t>(std::lround((c * 0.5f + 0.5f) * 255.0f));
-            o[3] = holes_[static_cast<size_t>(z) * resolution_ + static_cast<size_t>(x)] ? 255 : 0;
+    const int last = static_cast<int>(resolution_) - 1;
+    const float slopeScale = 1.0f / (2.0f * cell), curvatureScale = 4.0f / (static_cast<float>(r) * cell);
+    const auto byteOf = [](float v) { return static_cast<uint8_t>(static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f)); };
+    const auto rows = [&](size_t begin, size_t end) {
+        for (int z = s.z0 + static_cast<int>(begin); z < s.z0 + static_cast<int>(end); ++z) {
+            const auto row = [&](int at) { return final_.data() + static_cast<size_t>(std::clamp(at, 0, last)) * resolution_; };
+            const float *h = row(z), *up = row(z - 1), *down = row(z + 1), *up2 = row(z - r), *down2 = row(z + r);
+            const uint8_t* holes = holes_.data() + static_cast<size_t>(z) * resolution_;
+            uint8_t* out = derived_.data() + static_cast<size_t>(z) * resolution_ * 4;
+            const auto sample = [&](int x, int x1, int x2, int x3, int x4) {  // its neighbors: -1, +1, -r, +r
+                const float dx = (h[x2] - h[x1]) * slopeScale, dz = (down[x] - up[x]) * slopeScale;
+                const float ny = 1.0f / std::sqrt(dx * dx + 1.0f + dz * dz);
+                const float avg = 0.25f * (h[x3] + h[x4] + up2[x] + down2[x]);
+                const float c = std::clamp((avg - h[x]) * curvatureScale, -1.0f, 1.0f);
+                uint8_t* o = out + static_cast<size_t>(x) * 4;
+                o[0] = byteOf(-dx * ny * 0.5f + 0.5f);
+                o[1] = byteOf(-dz * ny * 0.5f + 0.5f);
+                o[2] = byteOf(c * 0.5f + 0.5f);
+                o[3] = holes[x] ? 255 : 0;
+            };
+            const auto edge = [&](int x) { sample(x, std::max(x - 1, 0), std::min(x + 1, last), std::max(x - r, 0), std::min(x + r, last)); };
+            const int x0 = std::clamp(r, s.x0, s.x1), x1 = std::clamp(last - r + 1, x0, s.x1);
+            for (int x = s.x0; x < x0; ++x) edge(x);
+            for (int x = x0; x < x1; ++x) sample(x, x - 1, x + 1, x - r, x + r);  // (without the clamping: most of them)
+            for (int x = x1; x < s.x1; ++x) edge(x);
         }
+    };
+    const size_t count = static_cast<size_t>(s.z1 - s.z0);
+    if (count * static_cast<size_t>(s.x1 - s.x0) < 65536) rows(0, count);
+    else JobSystem::instance().parallelFor(count, 32, [&](size_t begin, size_t end, unsigned) { rows(begin, end); });
 }
 
 void TerrainData::finalChanged(const TerrainRect& heights, const TerrainRect& paint) {
@@ -577,7 +643,6 @@ bool TerrainData::save(const std::filesystem::path& file, std::string* error) {
     // a little room around (1 cm steps up to ~650 m of range)
     mn = std::floor(mn - 1.0f);
     mx = std::ceil(mx + 1.0f);
-    const float range = mx - mn;
     std::error_code ec;
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
     const std::filesystem::path temp = file.string() + ".tmp";
@@ -603,27 +668,16 @@ bool TerrainData::save(const std::filesystem::path& file, std::string* error) {
         }
         put(out, baseMask);
         put(out, finalMask);
-        std::vector<uint16_t> q(final_.size());
-        auto write = [&] { out.write(reinterpret_cast<const char*>(q.data()), static_cast<std::streamsize>(q.size() * 2)); };
-        auto quantize = [&](const std::vector<float>& src) {
-            for (size_t i = 0; i < src.size(); ++i)
-                q[i] = static_cast<uint16_t>(std::lround(std::clamp((src[i] - mn) / range, 0.0f, 1.0f) * 65535.0f));
-            write();
-        };
-        quantize(generated_);
+        putAll(out, quantized(generated_, mn, mx));
         put(out, deltaMin);
         put(out, deltaMax);
         if (deltaMax > deltaMin) {
-            const float deltaRange = deltaMax - deltaMin;
-            for (size_t i = 0; i < base_.size(); ++i)
-                q[i] = static_cast<uint16_t>(std::lround(std::clamp((base_[i] - generated_[i] - deltaMin) / deltaRange, 0.0f, 1.0f) * 65535.0f));
-            write();
+            std::vector<float> delta(base_.size());
+            for (size_t i = 0; i < base_.size(); ++i) delta[i] = base_[i] - generated_[i];
+            putAll(out, quantized(delta, deltaMin, deltaMax));
         }
-        quantize(final_);
-        std::vector<uint8_t> bits((holes_.size() + 7) / 8, 0);
-        for (size_t i = 0; i < holes_.size(); ++i)
-            if (holes_[i]) bits[i / 8] |= static_cast<uint8_t>(1u << (i % 8));
-        out.write(reinterpret_cast<const char*>(bits.data()), static_cast<std::streamsize>(bits.size()));
+        putAll(out, quantized(final_, mn, mx));
+        putAll(out, packedBits(holes_));
         for (uint32_t p = 0; p < kPlanes; ++p)
             if (baseMask & (1u << p)) out.write(reinterpret_cast<const char*>(basePaint_[p].data()), static_cast<std::streamsize>(basePaint_[p].size()));
         for (uint32_t p = 0; p < kPlanes; ++p)
@@ -633,16 +687,9 @@ bool TerrainData::save(const std::filesystem::path& file, std::string* error) {
             return false;
         }
     }
-    std::filesystem::rename(temp, file, ec);
-    if (ec) {  // e.g. the target is open elsewhere on Windows: copy over it
-        std::filesystem::copy_file(temp, file, std::filesystem::copy_options::overwrite_existing, ec);
-        std::error_code ignored;
-        std::filesystem::remove(temp, ignored);
-        if (ec) {
-            if (error) *error = "cannot replace " + file.string() + ": " + ec.message();
-            return false;
-        }
-    }
+    if (!replaceFile(temp, file, error)) return false;
+    fileMin_ = mn;
+    fileMax_ = mx;
     // the masks next to it (or none)
     const std::filesystem::path masksPath = masksFile(file);
     if (masks_.empty()) {
@@ -673,17 +720,16 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
         if (error) *error = "cannot open " + file.string();
         return false;
     }
-    char magic[6];
-    uint8_t version = 0, flags = 0;
-    uint32_t res = 0, paintRes = 0, baseMask = 0, finalMask = 0;
-    float size = 0, mn = 0, mx = 0;
-    in.read(magic, 6);
-    if (!in || std::memcmp(magic, kMagic, 6) != 0 || !get(in, version) || version < 1 || version > kFileVersion || !get(in, flags) || !get(in, res) ||
-        !get(in, paintRes) || !get(in, size) || !get(in, mn) || !get(in, mx) || !get(in, baseMask) || !get(in, finalMask) ||
-        validResolution(res) != res || paintRes < 32 || paintRes > 4096 || !(size > 0.0f) || !(mx >= mn)) {
+    Header header;
+    if (!readHeader(in, header)) {
         if (error) *error = file.string() + ": not a terrain file (or a newer version)";
         return false;
     }
+    const uint8_t version = header.version;
+    const uint32_t res = header.resolution, paintRes = header.paintResolution, baseMask = header.baseMask, finalMask = header.finalMask;
+    const float size = header.size, mn = header.minHeight, mx = header.maxHeight;
+    const bool finalOnly = (header.flags & kFinalOnly) != 0;
+    if (finalOnly) runtimeOnly = true;  // there is nothing to edit in it
     const size_t n = size_t{res} * res;
     const float range = mx - mn;
     std::vector<uint16_t> q(n);
@@ -694,17 +740,19 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
     };
     resolution_ = res;
     paintResolution_ = paintRes;
+    fileMin_ = mn;
+    fileMax_ = mx;
     size_ = size;
     leaves_ = (res - 1) / kLeafCells;
     // generated (version 1: the base heights; they become the generated layer, with no delta)
     if (runtimeOnly) {
         generated_.clear();
-        in.seekg(static_cast<std::streamoff>(n * 2), std::ios::cur);
+        if (!finalOnly) in.seekg(static_cast<std::streamoff>(n * 2), std::ios::cur);
     } else {
         readHeights(generated_);
     }
     base_ = generated_;
-    if (version >= 2) {
+    if (version >= 2 && !finalOnly) {
         float deltaMin = 0.0f, deltaMax = 0.0f;
         get(in, deltaMin);
         get(in, deltaMax);
@@ -733,6 +781,8 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
         if (baseMask & (1u << p)) in.read(reinterpret_cast<char*>(basePaint_[p].data()), static_cast<std::streamsize>(planeBytes));
     }
     for (uint32_t p = 0; p < kPlanes; ++p) {
+        finalPaint_[p].clear();
+        if (runtimeOnly && !(finalMask & (1u << p))) continue;  // nothing painted there: no memory for it
         finalPaint_[p].assign(planeBytes, 0);
         if (finalMask & (1u << p)) in.read(reinterpret_cast<char*>(finalPaint_[p].data()), static_cast<std::streamsize>(planeBytes));
     }
@@ -768,6 +818,112 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
     finalChangedAll();
     dirty_ = false;
     return true;
+}
+
+bool TerrainData::readInfo(const std::filesystem::path& file, FileInfo& info, std::string* error) {
+    vfs::IStream in(file);
+    Header h;
+    if (!in || !readHeader(in, h)) {
+        if (error) *error = file.string() + (in ? ": not a terrain file (or a newer version)" : ": cannot be read");
+        return false;
+    }
+    info = {h.resolution, h.paintResolution, h.size, h.minHeight, h.maxHeight};
+    return true;
+}
+
+bool TerrainData::saveFinal(const std::filesystem::path& file, float minHeight, float maxHeight, std::string* error) const {
+    if (!valid()) {
+        if (error) *error = "empty terrain";
+        return false;
+    }
+    std::error_code ec;
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
+    const std::filesystem::path temp = file.string() + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        out.write(kMagic, 6);
+        put(out, kFileVersion);
+        put(out, kFinalOnly);
+        put(out, resolution_);
+        put(out, paintResolution_);
+        put(out, size_);
+        put(out, minHeight);
+        put(out, maxHeight);
+        uint32_t finalMask = 0;
+        for (uint32_t p = 0; p < kPlanes; ++p)
+            if (std::any_of(finalPaint_[p].begin(), finalPaint_[p].end(), [](uint8_t v) { return v != 0; })) finalMask |= 1u << p;
+        put(out, uint32_t{0});
+        put(out, finalMask);
+        putAll(out, quantized(final_, minHeight, maxHeight));
+        putAll(out, packedBits(holes_));
+        for (uint32_t p = 0; p < kPlanes; ++p)
+            if (finalMask & (1u << p)) putAll(out, finalPaint_[p]);
+        if (!out) {
+            if (error) *error = "cannot write " + file.string();
+            return false;
+        }
+    }
+    return replaceFile(temp, file, error);
+}
+
+// ================================================================================ coarser copies
+
+uint32_t TerrainData::lodCount(uint32_t resolution) {
+    uint32_t n = 1;
+    while (((resolution - 1) >> n) + 1 >= kMinResolution) ++n;
+    return n;
+}
+
+TerrainData TerrainData::lod(uint32_t level) const {
+    TerrainData out;
+    if (!valid()) return out;
+    level = std::min(level, lodCount(resolution_) - 1);
+    const uint32_t step = 1u << level;
+    out.resolution_ = ((resolution_ - 1) >> level) + 1;
+    out.size_ = size_;
+    out.leaves_ = (out.resolution_ - 1) / kLeafCells;
+    out.runtimeOnly_ = true;
+    out.fileMin_ = fileMin_;
+    out.fileMax_ = fileMax_;
+    const uint32_t n = out.resolution_;
+    out.final_.resize(size_t{n} * n);
+    out.holes_.resize(size_t{n} * n);
+    for (uint32_t z = 0; z < n; ++z)
+        for (uint32_t x = 0; x < n; ++x) {
+            const size_t from = size_t{z} * step * resolution_ + size_t{x} * step, to = size_t{z} * n + x;
+            out.final_[to] = final_[from];
+            out.holes_[to] = holes_[from];
+        }
+    // paint: the average of the texels a coarser one covers
+    uint32_t block = step;
+    while (block > 1 && (paintResolution_ % block != 0 || paintResolution_ / block < 32)) block /= 2;
+    out.paintResolution_ = paintResolution_ / block;
+    const uint32_t pn = out.paintResolution_, count = block * block;
+    for (uint32_t p = 0; p < kPlanes; ++p) {
+        const std::vector<uint8_t>& src = finalPaint_[p];
+        if (std::none_of(src.begin(), src.end(), [](uint8_t v) { return v != 0; })) continue;
+        std::vector<uint8_t>& dst = out.finalPaint_[p];
+        dst.resize(size_t{pn} * pn * 4);
+        for (uint32_t z = 0; z < pn; ++z)
+            for (uint32_t x = 0; x < pn; ++x) {
+                uint32_t sum[4] = {};
+                for (uint32_t bz = 0; bz < block; ++bz) {
+                    const uint8_t* row = &src[(size_t{z * block + bz} * paintResolution_ + size_t{x} * block) * 4];
+                    for (uint32_t bx = 0; bx < block; ++bx)
+                        for (uint32_t c = 0; c < 4; ++c) sum[c] += row[bx * 4 + c];
+                }
+                for (uint32_t c = 0; c < 4; ++c) dst[(size_t{z} * pn + x) * 4 + c] = static_cast<uint8_t>((sum[c] + count / 2) / count);
+            }
+    }
+    out.finalChangedAll();
+    out.dirty_ = false;
+    return out;
+}
+
+uint32_t TerrainData::paintPlanes() const {
+    uint32_t n = kPlanes;
+    while (n > 0 && finalPaint_[n - 1].empty()) --n;
+    return n;
 }
 
 bool TerrainData::writeCollision(const std::filesystem::path& file, std::string* error) const {

@@ -97,6 +97,8 @@ struct RenderStats {
     // terrains (package me.terrain): patches the camera drew (also counted in drawCalls / triangles)
     uint32_t terrains = 0;
     uint32_t terrainPatches = 0;
+    uint32_t terrainsLoading = 0;  // drawn from a coarser copy than they should be, or not yet at all
+    uint64_t terrainBytes = 0;     // of their maps on the GPU
 };
 
 // Visual effects (package me.vfx): what the last render() drew (SceneRenderer::effectStats).

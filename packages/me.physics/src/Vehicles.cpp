@@ -621,7 +621,7 @@ void VehicleSet::build(Rec& rec, const RigidBody* rb) {
         across *= hold;
     });
     rec.constraint->SetPreStepCallback([this, r = &rec](JPH::VehicleConstraint& vehicle, const JPH::PhysicsStepListenerContext& context) {
-        applyControls(*r, vehicle, context.mDeltaTime);
+        applyControls(*r, vehicle, context.mDeltaTime, context.mIsFirstStep);
     });
     system_.AddConstraint(rec.constraint);
     system_.AddStepListener(rec.constraint);
@@ -673,7 +673,8 @@ float VehicleSet::spinning(const JPH::VehicleConstraint& constraint, const Rec& 
 }
 
 // One simulation step of one vehicle, on one of the simulation's threads: only its own data.
-void VehicleSet::applyControls(Rec& rec, JPH::VehicleConstraint& constraint, float dt) {
+void VehicleSet::applyControls(Rec& rec, JPH::VehicleConstraint& constraint, float dt, bool firstStep) {
+    if (firstStep) rec.air = {};  // (forces are cleared after every update, not after every step of it)
     const Vehicle& v = rec.config;
     const VehicleControls in = clean(rec.controls.empty() ? controlsOf(v) : rec.controls[std::min(rec.step, rec.controls.size() - 1)]);
     ++rec.step;
@@ -734,7 +735,12 @@ void VehicleSet::applyControls(Rec& rec, JPH::VehicleConstraint& constraint, flo
     JPH::Vec3 change = JPH::Vec3::sZero();
     if (v.drag > 0.0f && std::isfinite(v.drag)) change -= velocity * std::min(1.0f, v.drag * std::sqrt(v2) * inverseMass * dt);
     if (v.downforce != 0.0f && std::isfinite(v.downforce)) change -= body.GetRotation() * toJ(kUp) * (v.downforce * v2 * inverseMass * dt);
-    if (change != JPH::Vec3::sZero()) body.SetLinearVelocityClamped(velocity + change);
+    // As a force and not by changing the velocity: the wheels of a vehicle that drives over this one read that on another
+    // thread. Forces add up over the steps of an update: what the last step put in comes out again.
+    const JPH::Vec3 force = inverseMass > 0.0f && dt > 0.0f ? change / (inverseMass * dt) : JPH::Vec3::sZero();
+    const JPH::Vec3 more = force - toJ(rec.air);
+    if (more != JPH::Vec3::sZero()) body.AddForce(more);
+    rec.air = {force.GetX(), force.GetY(), force.GetZ()};
 }
 
 // Tracks steer by running at different speeds; without gas a vehicle that stands turns on the spot, one track against
