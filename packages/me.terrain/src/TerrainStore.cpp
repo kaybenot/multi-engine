@@ -202,6 +202,10 @@ TerrainInfo TerrainStore::info(uint64_t asset) {
     return k.info;
 }
 
+std::shared_ptr<const TerrainData> TerrainStore::loaded(uint64_t asset) const {
+    return asset ? AssetManager::instance().find<TerrainData>(asset).get() : nullptr;
+}
+
 void TerrainStore::releaseUnused(double seconds) {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard lock(mutex_);
@@ -285,21 +289,27 @@ bool TerrainStore::writeLods(const AssetDatabase& assets, uint64_t asset, const 
     return true;
 }
 
-bool TerrainStore::updateDerivedFiles(const AssetDatabase& assets, uint64_t asset, std::string* error) {
+bool TerrainStore::derivedFiles(const AssetDatabase& assets, uint64_t asset, DerivedFiles& out) {
     const AssetInfo* info = assets.find(asset);
     TerrainData::FileInfo file;
-    if (!info || !TerrainData::readInfo(info->path, file, error)) return false;
+    if (!info || !TerrainData::readInfo(info->path, file)) return false;
+    out = {info->path, assets.importedPath(asset, ".hcol"), {}};
+    for (uint32_t level = 1; level < TerrainData::lodCount(file.resolution); ++level) out.lods.push_back(lodFile(assets, asset, level));
+    return true;
+}
+
+bool TerrainStore::updateDerivedFiles(const DerivedFiles& files, std::string* error) {
     const AssetManager& manager = AssetManager::instance();
-    const FileStamp source = manager.fileStamp(info->path);
-    const std::filesystem::path collision = assets.importedPath(asset, ".hcol");
-    const uint32_t count = TerrainData::lodCount(file.resolution);
-    const bool makeCollision = manager.fileStamp(collision) < source;
-    const bool makeLods = count > 1 && manager.fileStamp(lodFile(assets, asset, count - 1)) < source;
+    const FileStamp source = manager.fileStamp(files.terrain);
+    const bool makeCollision = manager.fileStamp(files.collision) < source;
+    const bool makeLods = !files.lods.empty() && manager.fileStamp(files.lods.back()) < source;  // (written last)
     if (!makeCollision && !makeLods) return false;
     TerrainData data;
-    if (!data.load(info->path, error, true)) return false;
-    if (makeCollision && !data.writeCollision(collision, error)) return false;
-    if (makeLods && !writeLods(assets, asset, data, error)) return false;
+    if (!data.load(files.terrain, error, true)) return false;
+    if (makeCollision && !data.writeCollision(files.collision, error)) return false;
+    if (makeLods)
+        for (size_t i = 0; i < files.lods.size(); ++i)
+            if (!data.lod(static_cast<uint32_t>(i + 1)).saveFinal(files.lods[i], data.fileMinHeight(), data.fileMaxHeight(), error)) return false;
     return true;
 }
 

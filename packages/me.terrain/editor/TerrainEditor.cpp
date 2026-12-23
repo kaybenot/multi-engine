@@ -8,11 +8,13 @@
 #include <cstring>
 
 #include "me/core/Hash.h"
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/netcode/NetComponents.h"
+#include "me/runtime/ProjectSettings.h"
 #include "me/world/World.h"
 
 namespace me::editor {
@@ -32,6 +34,26 @@ Terrain* terrainComponent(World& world, EntityId entity) {
 TerrainVolume* volumeComponent(World& world, EntityId entity) {
     const ComponentId id = world.registry().idOf(kTerrainVolumeName);
     return id == kInvalidComponent || !world.alive(entity) ? nullptr : static_cast<TerrainVolume*>(world.get(id, entity));
+}
+
+std::optional<TerrainInstance> editableTerrain(const World& world, EntityId entity) {
+    for (const TerrainTile& t : terrainTiles(world)) {
+        if (t.entity != entity) continue;
+        std::shared_ptr<TerrainData> d = TerrainStore::instance().data(t.terrain.data);
+        if (!d || !d->valid() || d->runtimeOnly()) return std::nullopt;
+        return TerrainInstance{t.entity, t.origin, t.terrain, std::move(d)};
+    }
+    return std::nullopt;
+}
+
+std::vector<TerrainInstance> editableTerrains(const World& world, const VolumeBounds& bounds) {
+    std::vector<TerrainInstance> out;
+    for (const TerrainTile& t : terrainTiles(world)) {
+        if (!bounds.overlaps({t.origin.x, t.origin.z, t.origin.x + t.info.size, t.origin.z + t.info.size})) continue;
+        std::shared_ptr<TerrainData> d = TerrainStore::instance().data(t.terrain.data);
+        if (d && d->valid() && !d->runtimeOnly()) out.push_back({t.entity, t.origin, t.terrain, std::move(d)});
+    }
+    return out;
 }
 
 const Transform* transformOf(const World& world, EntityId entity) {
@@ -65,6 +87,7 @@ void TerrainEditor::attach(EditorContext& context) {
 }
 
 void TerrainEditor::detach() {
+    stopDerivedFiles();
     endPreviews();
     TerrainGenerators::instance().setHost(nullptr);
     context_->removeUndoParticipant(kTerrainPackageId);
@@ -84,13 +107,103 @@ void TerrainEditor::onEvent(EditorEvent event) {
         watchPrimed_ = false;
         pendingBounds_.clear();
         mode_ = TerrainMode::None;
+        updateDerivedFiles();
+    } else if (event == EditorEvent::FilesChanged) {
+        updateDerivedFiles();
     }
+}
+
+void TerrainEditor::stopDerivedFiles() {
+    if (!derived_) return;
+    derived_->cancel = true;
+    derived_->done.wait();
+    derived_.reset();
+}
+
+// What the terrains of the scene need beside their files (collision, coarser copies) and what is not there: a
+// project fresh from version control, or saved by an older engine.
+void TerrainEditor::updateDerivedFiles() {
+    stopDerivedFiles();
+    if (context_->playSession()) return;
+    std::vector<uint64_t> ids;
+    for (const TerrainTile& t : terrainTiles(context_->editWorld()))
+        if (const auto d = TerrainStore::instance().loaded(t.terrain.data); !d || !d->dirty()) ids.push_back(t.terrain.data);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    // (looked up here: the asset database belongs to this thread)
+    std::vector<TerrainStore::DerivedFiles> files;
+    for (const uint64_t id : ids)
+        if (TerrainStore::DerivedFiles f; TerrainStore::derivedFiles(context_->assets(), id, f)) files.push_back(std::move(f));
+    if (files.empty()) return;
+    derived_ = std::make_unique<DerivedFiles>();
+    derived_->done = runAsync([files = std::move(files), cancel = &derived_->cancel] {
+        int made = 0;
+        for (const TerrainStore::DerivedFiles& f : files) {
+            if (*cancel) break;
+            std::string error;
+            if (TerrainStore::updateDerivedFiles(f, &error)) ++made;
+            else if (!error.empty()) logWarn("terrain: {}", error);
+        }
+        return made;
+    });
+}
+
+bool TerrainEditor::buildContent(BuildContent& build, std::string* error) {
+    std::error_code ec;
+    int copied = 0;
+    for (const AssetInfo* asset : context_->assets().all()) {
+        const AssetInfo& info = *asset;
+        if (info.type != AssetType::Terrain) continue;
+        TerrainStore::DerivedFiles f;
+        if (!TerrainStore::derivedFiles(context_->assets(), info.id, f)) continue;
+        std::string problem;
+        if (!TerrainStore::updateDerivedFiles(f, &problem) && !problem.empty()) {
+            if (error) *error = "terrain " + info.relative + ": " + problem;
+            return false;
+        }
+        if (!build.client) continue;  // (the collision files are copied with everybody's)
+        const fs::path to = build.content / "Library" / "Imported";
+        fs::create_directories(to, ec);
+        for (const fs::path& lod : f.lods) {
+            if (!fs::exists(lod, ec)) continue;
+            fs::copy_file(lod, to / lod.filename(), fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                if (error) *error = "cannot copy " + lod.filename().string() + ": " + ec.message();
+                return false;
+            }
+            ++copied;
+        }
+    }
+    build.files += copied;
+    if (copied) build.log("build:   terrain copies for the distance (" + std::to_string(copied) + " files)");
+    return true;
+}
+
+bool TerrainEditor::drawSettingsPage(const std::string& page, ProjectSettings& settings) {
+    if (page != "Terrain") return false;
+    TerrainSettings s = settings.get<TerrainSettings>();
+    bool changed = false;
+    ImGui::TextWrapped("%s", tr("A world may have any number of terrains side by side: those around the camera are loaded in full, those farther away from coarser copies of their data."));
+    ImGui::Spacing();
+    if (ui::beginProperties("##terrain")) {
+        ui::propertyRow(tr("Full detail distance"), tr("Within this distance a terrain is drawn from all of its data; twice as far from a copy with half the samples a side, and so on. A terrain's Detail multiplies it. 0: always all of the data."));
+        changed |= ImGui::DragFloat("##full", &s.fullDetailDistance, 10.0f, 0.0f, 1.0e6f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+        int memory = static_cast<int>(s.memoryMegabytes), upload = static_cast<int>(s.uploadMegabytes);
+        ui::propertyRow(tr("Memory for unused terrains"), tr("Terrain data nothing uses right now stays in memory up to this much, so that going back does not load it again. 0: no limit."));
+        if (ImGui::DragInt("##memory", &memory, 8.0f, 0, 1 << 20, "%d MB", ImGuiSliderFlags_AlwaysClamp)) s.memoryMegabytes = static_cast<uint32_t>(memory), changed = true;
+        ui::propertyRow(tr("Upload per frame"), tr("How much terrain data goes to the graphics card in one frame while terrains come closer. Less: smoother frames; more: details are there sooner."));
+        if (ImGui::DragInt("##upload", &upload, 0.2f, 1, 1024, "%d MB", ImGuiSliderFlags_AlwaysClamp)) s.uploadMegabytes = static_cast<uint32_t>(upload), changed = true;
+        ui::endProperties();
+    }
+    if (changed) settings.set(s);
+    return changed;
 }
 
 void TerrainEditor::onPlayStarted() {
     // the play mode's server reads the collision files: they must show what is drawn
     std::string error;
     if (!saveAll(&error)) logError("terrain: {}", error);  // previews end there
+    if (derived_) derived_->done.wait();
     stroking_ = rampDragging_ = false;
     dragPoint_ = -1;
 }
@@ -99,7 +212,10 @@ bool TerrainEditor::saveAll(std::string* error) {
     endPreviews();  // previews are never saved
     TerrainStore& store = TerrainStore::instance();
     bool ok = true;
-    for (uint64_t id : store.unsavedData()) {
+    const std::vector<uint64_t> unsaved = store.unsavedData();
+    const bool making = derived_ != nullptr && !unsaved.empty();
+    if (making) stopDerivedFiles();  // (it may be writing the same files)
+    for (uint64_t id : unsaved) {
         std::string e;
         if (!store.save(id, &e)) {
             ok = false;
@@ -113,6 +229,7 @@ bool TerrainEditor::saveAll(std::string* error) {
             if (error) *error = e;
         }
     }
+    if (making) updateDerivedFiles();
     return ok;
 }
 
@@ -164,7 +281,8 @@ EntityId TerrainEditor::createTerrain(const char* name, uint32_t resolution, flo
     }
     const AssetId dataId = assets.ensure(file);
     TerrainStore::instance().put(dataId, data);
-    if (!data->writeCollision(assets.importedPath(dataId, ".hcol"), &error)) logError("terrain: {}", error);
+    if (!data->writeCollision(assets.importedPath(dataId, ".hcol"), &error) || !TerrainStore::writeLods(assets, dataId, *data, &error))
+        logError("terrain: {}", error);
     if (!material) material = createMaterialFile(folder, name);
     const EntityId e = context_->createEntity(name);
     World& world = context_->editWorld();
@@ -277,10 +395,7 @@ std::vector<PlacedVolume> TerrainEditor::volumesOf(const World& world) const {
 
 void TerrainEditor::recompose(World& world, EntityId terrain, const TerrainRect& samples) {
     if (samples.empty()) return;
-    for (const TerrainInstance& t : terrainsIn(world)) {
-        if (t.entity != terrain || t.data->runtimeOnly()) continue;
-        compose(t, volumesOf(world), samples);
-    }
+    if (const std::optional<TerrainInstance> t = editableTerrain(world, terrain)) compose(*t, volumesOf(world), samples);
 }
 
 void TerrainEditor::compose(const TerrainInstance& t, const std::vector<PlacedVolume>& volumes, const TerrainRect& samples) {
@@ -303,23 +418,22 @@ void TerrainEditor::composePendingMaterials() {
     if (clock - lastMaterialCompose_ < std::chrono::milliseconds(250) && ImGui::IsMouseDown(ImGuiMouseButton_Left)) return;
     lastMaterialCompose_ = clock;
     World& world = context_->editWorld();
-    for (const TerrainInstance& t : terrainsIn(world))
-        if (pendingMaterials_.count(t.terrain.material) && !t.data->runtimeOnly()) recomposeAll(world, t.entity);
+    for (const TerrainTile& t : terrainTiles(world))
+        if (pendingMaterials_.count(t.terrain.material)) recomposeAll(world, t.entity);
     pendingMaterials_.clear();
 }
 
 void TerrainEditor::recomposeAll(World& world, EntityId terrain) {
-    for (const TerrainInstance& t : terrainsIn(world))
-        if (t.entity == terrain) recompose(world, terrain, {0, 0, static_cast<int>(t.data->resolution()), static_cast<int>(t.data->resolution())});
+    if (const std::optional<TerrainInstance> t = editableTerrain(world, terrain))
+        compose(*t, volumesOf(world), {0, 0, static_cast<int>(t->data->resolution()), static_cast<int>(t->data->resolution())});
 }
 
-void TerrainEditor::watchVolumes() {
+void TerrainEditor::watchVolumes(const std::vector<TerrainTile>& terrains) {
     World& world = context_->editWorld();
     const std::vector<PlacedVolume> volumes = volumesOf(world);
-    const std::vector<TerrainInstance> terrains = terrainsIn(world);
     float groundMin = 0.0f, groundMax = 0.0f;
     for (size_t i = 0; i < terrains.size(); ++i) {
-        const float lo = terrains[i].origin.y + terrains[i].data->minHeight(), hi = terrains[i].origin.y + terrains[i].data->maxHeight();
+        const float lo = terrains[i].origin.y + terrains[i].info.minHeight, hi = terrains[i].origin.y + terrains[i].info.maxHeight;
         groundMin = i == 0 ? lo : std::min(groundMin, lo);
         groundMax = i == 0 ? hi : std::max(groundMax, hi);
     }
@@ -343,12 +457,12 @@ void TerrainEditor::watchVolumes() {
         for (const auto& [e, w] : watched_)
             if (!now.count(e)) pendingBounds_.push_back(w.bounds);
         // a terrain that moved sits under other parts of the volumes: all of it again
-        for (const TerrainInstance& t : terrains) {
+        for (const TerrainTile& t : terrains) {
             auto it = terrainOrigins_.find(t.entity);
             if (it != terrainOrigins_.end() && distanceSq(it->second, t.origin) > 1e-8f && !volumes.empty()) recomposeAll(world, t.entity);
             // another material: its mask rules (or the old one's) are baked into the paint
             auto m = terrainMaterials_.find(t.entity);
-            if (m != terrainMaterials_.end() && m->second != t.terrain.material && !t.data->runtimeOnly()) {
+            if (m != terrainMaterials_.end() && m->second != t.terrain.material) {
                 TerrainStore& store = TerrainStore::instance();
                 if (store.material(m->second)->usesMasks() || store.material(t.terrain.material)->usesMasks()) recomposeAll(world, t.entity);
             }
@@ -357,7 +471,7 @@ void TerrainEditor::watchVolumes() {
     watched_ = std::move(now);
     terrainOrigins_.clear();
     terrainMaterials_.clear();
-    for (const TerrainInstance& t : terrains) {
+    for (const TerrainTile& t : terrains) {
         terrainOrigins_[t.entity] = t.origin;
         terrainMaterials_[t.entity] = t.terrain.material;
     }
@@ -367,8 +481,10 @@ void TerrainEditor::watchVolumes() {
     const auto clock = std::chrono::steady_clock::now();
     if (clock - lastCompose_ < std::chrono::milliseconds(33) && ImGui::IsMouseDown(ImGuiMouseButton_Left)) return;
     lastCompose_ = clock;
-    for (const TerrainInstance& t : terrains) {
-        if (t.data->runtimeOnly()) continue;
+    VolumeBounds around = pendingBounds_.front();
+    for (const VolumeBounds& b : pendingBounds_)
+        around = {std::min(around.minX, b.minX), std::min(around.minZ, b.minZ), std::max(around.maxX, b.maxX), std::max(around.maxZ, b.maxZ)};
+    for (const TerrainInstance& t : editableTerrains(world, around)) {
         TerrainRect rect;
         for (const VolumeBounds& b : pendingBounds_) rect.merge(samplesIn(*t.data, t.origin, b));
         if (!rect.empty()) compose(t, volumes, rect);
@@ -379,17 +495,27 @@ void TerrainEditor::watchVolumes() {
 void TerrainEditor::update(float /*dt*/) {
     // what the palette's tools need (asked every frame: cheap flags)
     terrainExists_ = splineSelected_ = false;
+    std::vector<TerrainTile> terrains;
     if (!context_->playSession()) {
         World& world = context_->editWorld();
-        for (const TerrainInstance& ti : terrainsIn(world))
-            if (!ti.data->runtimeOnly()) terrainExists_ = true;
+        terrains = terrainTiles(world);
+        terrainExists_ = !terrains.empty();
         if (const TerrainVolume* v = volumeComponent(world, context_->selectedEntity()))
             splineSelected_ = v->shape == static_cast<uint32_t>(TerrainShape::Road) || v->shape == static_cast<uint32_t>(TerrainShape::River);
     }
     syncPalette();
     if (context_->playSession()) return;
-    watchVolumes();
+    watchVolumes(terrains);
     composePendingMaterials();
+    // terrains the camera has left (or a tool looked at) do not stay in memory
+    if (const auto now = std::chrono::steady_clock::now(); now - lastRelease_ > std::chrono::seconds(2)) {
+        lastRelease_ = now;
+        TerrainStore::instance().releaseUnused(20.0);
+        if (derived_ && derived_->done.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            if (const int made = derived_->done.get()) logInfo("{}", trf("terrain: collision and distance data made for {} terrains", made));
+            derived_.reset();
+        }
+    }
 }
 
 // ============================================================================ brush strokes
@@ -436,9 +562,8 @@ void TerrainEditor::dab(World& world, Vec3 point, float dt, bool invert) {
         b.customSize = static_cast<uint32_t>(std::lround(std::sqrt(static_cast<double>(customMask_.size()))));
     }
     const float reach = b.size * 0.75f;
-    for (const TerrainInstance& t : terrainsIn(world)) {
+    for (const TerrainInstance& t : editableTerrains(world, {point.x - reach, point.z - reach, point.x + reach, point.z + reach})) {
         TerrainData& d = *t.data;
-        if (d.runtimeOnly()) continue;
         const float x = point.x - t.origin.x, z = point.z - t.origin.z;
         if (x < -reach || z < -reach || x > d.size() + reach || z > d.size() + reach) continue;
         const uint64_t asset = t.terrain.data;
@@ -629,12 +754,12 @@ void TerrainEditor::applyRegion(uint64_t asset, const Region& r) {
     }
     d->setDirty(true);
     World& world = context_->editWorld();
-    for (const TerrainInstance& t : terrainsIn(world))
+    for (const TerrainTile& t : terrainTiles(world))
         if (t.terrain.data == asset) {
             TerrainRect rect = r.samples;
             rect.merge(d->sampleRectOf(r.texels));
             if (r.hasMasks) rect = {0, 0, static_cast<int>(d->resolution()), static_cast<int>(d->resolution())};
-            compose(t, volumesOf(world), rect);
+            compose({t.entity, t.origin, t.terrain, d}, volumesOf(world), rect);
         }
 }
 
@@ -870,10 +995,10 @@ void TerrainEditor::registerTools(ToolRegistry& tools) {
             nlohmann::json weights = nlohmann::json::object(), painted = nlohmann::json::object();
             for (uint32_t i = 0; i < m->layers.size() && i < TerrainData::kMaxLayers; ++i)
                 if (s.weights[i] > 0.005f) weights[m->layers[i].name] = std::round(s.weights[i] * 1000.0f) / 1000.0f;
-            for (const TerrainInstance& t : terrainsIn(w))
+            const Vec3 at = args.vec3("position");
+            for (const TerrainInstance& t : terrainsNear(w, at, 0.0f))
                 if (t.entity == s.entity) {
                     float p[TerrainData::kMaxLayers];
-                    const Vec3 at = args.vec3("position");
                     t.data->paintWeights(at.x - t.origin.x, at.z - t.origin.z, p);
                     for (uint32_t i = 0; i < m->layers.size() && i < TerrainData::kMaxLayers; ++i)
                         if (p[i] > 0.005f) painted[m->layers[i].name] = std::round(p[i] * 1000.0f) / 1000.0f;

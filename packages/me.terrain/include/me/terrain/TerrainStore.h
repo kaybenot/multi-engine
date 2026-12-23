@@ -78,6 +78,8 @@ public:
     std::shared_ptr<TerrainData> data(uint64_t asset);
     // The same without waiting: starts loading it in the background, nullptr until it is there.
     std::shared_ptr<TerrainData> request(uint64_t asset);
+    // Only if it is in memory now.
+    std::shared_ptr<const TerrainData> loaded(uint64_t asset) const;
     // A coarser copy (level 1 .. info().lods - 1), loading in the background: nullptr until it is there.
     // wait: read before this returns.
     std::shared_ptr<const TerrainData> lod(uint64_t asset, uint32_t level, bool wait = false);
@@ -91,9 +93,15 @@ public:
     // Writes the .terrain file and what is made from it (Library/Imported): the collision file (<id>.hcol) and
     // the coarser copies (<id>.<level>.tlod).
     bool save(uint64_t asset, std::string* error = nullptr);
-    // Makes the files of Library/Imported again that are missing or older than the terrain's file (a project
-    // fresh from version control, a pull). Reads and writes files only: any thread. False: nothing was to do.
-    static bool updateDerivedFiles(const AssetDatabase& assets, uint64_t asset, std::string* error = nullptr);
+    // The files of Library/Imported that belong to a terrain. False: no such asset.
+    struct DerivedFiles {
+        std::filesystem::path terrain, collision;
+        std::vector<std::filesystem::path> lods;  // level 1, 2, ... (empty: too small for copies)
+    };
+    static bool derivedFiles(const AssetDatabase& assets, uint64_t asset, DerivedFiles& out);
+    // Makes those again that are missing or older than the terrain's file (a project fresh from version control,
+    // a pull). Reads and writes files only: any thread. False: nothing was to do, or it failed (error).
+    static bool updateDerivedFiles(const DerivedFiles& files, std::string* error = nullptr);
     static bool writeLods(const AssetDatabase& assets, uint64_t asset, const TerrainData& data, std::string* error = nullptr);
     static std::filesystem::path lodFile(const AssetDatabase& assets, uint64_t asset, uint32_t level);
     // Editing keeps every terrain that was looked at; this lets go of those without changes that nobody asked

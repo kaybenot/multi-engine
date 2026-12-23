@@ -11,11 +11,14 @@
 //   TerrainScene.cpp      the scene view: the palette's tools (brushes, the ramp and the stamp, the
 //                         points of roads and rivers), volume outlines, clicks on terrains (picking)
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -30,6 +33,7 @@
 #include "me/terrain/TerrainGenerator.h"
 #include "me/terrain/TerrainHeightmap.h"
 #include "me/terrain/TerrainStore.h"
+#include "me/terrain/TerrainTiles.h"
 #include "me/terrain/TerrainVolumes.h"
 #include "me/world/Builtins.h"
 
@@ -66,9 +70,13 @@ public:
     void registerPaletteTools(ScenePalette& palette) override;
     bool raycastScene(const World& world, Vec3 origin, Vec3 direction, float& distance, EntityId& entity) override;
     void registerTools(ToolRegistry& tools) override;
+    std::vector<std::string> settingsPages() const override { return {"Terrain"}; }
+    bool drawSettingsPage(const std::string& page, ProjectSettings& settings) override;
+    bool buildContent(BuildContent& build, std::string* error) override;
 
     // ---- TerrainGeneratorHost (TerrainGenerators.cpp)
     std::vector<GeneratedTerrain> terrains(uint64_t asset) override;
+    const std::vector<float>* generatedLayer(uint32_t entity) override;
     uint32_t selectedTerrain() override;
     bool generate(uint32_t entity) override;
     void preview(uint32_t entity, const TerrainGeneratorResult& result, uint32_t resolution) override;
@@ -209,7 +217,17 @@ public:
     bool watchPrimed_ = false;
     std::chrono::steady_clock::time_point lastCompose_{};
     std::vector<VolumeBounds> pendingBounds_;
-    void watchVolumes();
+    void watchVolumes(const std::vector<TerrainTile>& terrains);
+
+    // Library/Imported files that are missing or old (a project fresh from version control), made in the background.
+    struct DerivedFiles {
+        std::atomic<bool> cancel{false};
+        std::future<int> done;
+    };
+    std::unique_ptr<DerivedFiles> derived_;
+    void updateDerivedFiles();
+    void stopDerivedFiles();
+    std::chrono::steady_clock::time_point lastRelease_{};
 
     // live previews of generators: what each terrain had before
     struct Preview {
@@ -228,6 +246,10 @@ public:
 EntityId terrainOf(const World& world, EntityId entity);  // the entity itself when it has a Terrain
 Terrain* terrainComponent(World& world, EntityId entity);
 TerrainVolume* volumeComponent(World& world, EntityId entity);
+// A terrain with its data (loaded if it is not in memory); nothing when the entity is none or cannot be edited.
+std::optional<TerrainInstance> editableTerrain(const World& world, EntityId entity);
+// The editable terrains that reach into the bounds, with their data. Only what an edit touches is loaded.
+std::vector<TerrainInstance> editableTerrains(const World& world, const VolumeBounds& bounds);
 const Transform* transformOf(const World& world, EntityId entity);
 
 }  // namespace me::editor

@@ -196,11 +196,9 @@ void TerrainEditor::syncPalette() {
 EntityId TerrainEditor::toolTerrain(const World& world) const {
     if (const EntityId selected = terrainOf(world, context_->selectedEntity()); selected != kInvalidEntity) return selected;
     EntityId first = kInvalidEntity;
-    for (const TerrainInstance& ti : terrainsIn(world)) {
-        if (ti.data->runtimeOnly()) continue;
-        if (first == kInvalidEntity) first = static_cast<EntityId>(ti.entity);
-        const float x = brushPoint_.x - ti.origin.x, z = brushPoint_.z - ti.origin.z;
-        if (brushOnTerrain_ && x >= 0.0f && z >= 0.0f && x <= ti.data->size() && z <= ti.data->size()) return static_cast<EntityId>(ti.entity);
+    for (const TerrainTile& t : terrainTiles(world)) {
+        if (first == kInvalidEntity) first = static_cast<EntityId>(t.entity);
+        if (brushOnTerrain_ && t.contains(brushPoint_.x, brushPoint_.z)) return static_cast<EntityId>(t.entity);
     }
     return first;
 }
@@ -353,8 +351,9 @@ void TerrainEditor::sceneBrush(SceneToolInput& view) {
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 rampDragging_ = false;
                 if (len > 0.5f) {
-                    for (const TerrainInstance& ti : terrainsIn(world)) {
-                        if (ti.data->runtimeOnly()) continue;
+                    const VolumeBounds along{std::min(rampStart_.x, end.x) - rampWidth_, std::min(rampStart_.z, end.z) - rampWidth_,
+                                             std::max(rampStart_.x, end.x) + rampWidth_, std::max(rampStart_.z, end.z) + rampWidth_};
+                    for (const TerrainInstance& ti : editableTerrains(world, along)) {
                         shadowOf(ti.terrain.data, *ti.data);
                         const BrushResult r = applyRamp(*ti.data, rampStart_ - ti.origin, end - ti.origin, rampWidth_, brush_.hardness, 1.0f);
                         if (r.heights.empty()) continue;
@@ -383,8 +382,7 @@ void TerrainEditor::sceneBrush(SceneToolInput& view) {
         }
         for (size_t i = 0; i + 1 < outline.size(); ++i) view.line(outline[i], outline[i + 1], color, 2.0f);
         if (view.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            for (const TerrainInstance& ti : terrainsIn(world)) {
-                if (ti.data->runtimeOnly()) continue;
+            for (const TerrainInstance& ti : editableTerrains(world, volumeBounds(pv, brushPoint_.y - 10000.0f, brushPoint_.y + 10000.0f))) {
                 shadowOf(ti.terrain.data, *ti.data);
                 const TerrainRect r = stampVolume(*ti.data, ti.origin, pv, brush_.strength);
                 if (r.empty()) continue;
