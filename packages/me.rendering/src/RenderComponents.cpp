@@ -148,6 +148,8 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                           ME_FIELD_ASSET(Camera, targetTexture, None, ME_ASSET_TYPE(RenderTexture)),
                                           ME_FIELD(Camera, renderInterval, UInt, None),
                                           ME_FIELD(Camera, renderRequest, UInt, None),
+                                          ME_FIELD(Camera, effects, UInt, None),
+                                          ME_FIELD(Camera, renderScale, Float, None),
                                       });
     // Replicated when the server owns them (weather); usually ClientOnly scene entities.
     registry.add<Volume>(kVolumeName, {

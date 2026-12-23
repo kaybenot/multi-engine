@@ -3,6 +3,7 @@
 name: Check
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 permissions:
@@ -25,5 +26,11 @@ jobs:
           else
             git show HEAD~1:index.json > "$RUNNER_TEMP/base.json" 2>/dev/null || echo '{"schema": 1, "packages": []}' > "$RUNNER_TEMP/base.json"
           fi
+      - name: The rules' own tests
+        run: python scripts/test_validate.py
+      # The label "key-change" is the maintainer's agreement to a package's new publicKey (only people with write access
+      # to this repository can set labels); on main the change was merged by the maintainer.
       - name: Check index.json and new releases
-        run: python scripts/validate.py index.json --download --base "$RUNNER_TEMP/base.json"
+        env:
+          KEY_CHANGES: ${{ (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'key-change')) && '--allow-key-changes' || '' }}
+        run: python scripts/validate.py index.json --download --base "$RUNNER_TEMP/base.json" $KEY_CHANGES

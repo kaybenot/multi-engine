@@ -282,6 +282,8 @@ void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s,
 
 void ShadowPlanner::scheduleCascades(CascadeUpdate policy, uint32_t target, Vec3 renderOrigin, bool cut) {
     const uint32_t count = static_cast<uint32_t>(cascades_.size());
+    // a camera without sun shadows (Camera::effects) draws nothing into the maps: they are still what the other one drew
+    if (count == 0 && drawnValid_ && drawnTarget_ != target) return;
     bool everything = policy == CascadeUpdate::EveryFrame || cut || !drawnValid_ || drawnCount_ != count || drawnTarget_ != target ||
                       renderOrigin.x != drawnOrigin_.x || renderOrigin.y != drawnOrigin_.y || renderOrigin.z != drawnOrigin_.z;
     // the sun jumped (a script set the time of day): kept cascades would show the old sun's shadows.
@@ -446,6 +448,8 @@ void ShadowPlanner::planLocal(const SceneView& view, const ShadowSettings& s, st
 }
 
 void ShadowPlanner::resolveCache(bool enabled) {
+    // no tiles in this view (a camera that leaves shadows out): nothing is drawn over the others', they stay valid
+    if (views_.empty()) return;
     std::unordered_map<uint64_t, CacheEntry> next;
     next.reserve(views_.size());
     for (ShadowView& v : views_) {

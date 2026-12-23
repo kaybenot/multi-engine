@@ -1,6 +1,6 @@
 # C# scripting (.NET)
 
-Runs the game's C# code. The package hosts the .NET 8 runtime inside the engine's processes (server, client, editor), loads the game's three assemblies - `Game.Shared`, `Game.Server`, `Game.Client` from `Scripts/` - and the C# assemblies of the enabled packages, and connects them to the native worlds: components live in C++ memory and C# reads and writes them in place, systems are called every tick, messages and events arrive at `[Handler]` methods.
+Runs the game's C# code. The package hosts the .NET 11 runtime inside the engine's processes (server, client, editor), loads the game's three assemblies - `Game.Shared`, `Game.Server`, `Game.Client` from `Scripts/` - and the C# assemblies of the enabled packages, and connects them to the native worlds: components live in C++ memory and C# reads and writes them in place, systems are called every tick, messages and events arrive at `[Handler]` methods.
 
 How to write the scripts themselves is in the manual: [C# scripting](scripting.md). This page is about what the package does and how other packages plug into it.
 

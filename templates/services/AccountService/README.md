@@ -4,7 +4,7 @@ Your game's own accounts, for games that do not sign in with Steam or a service 
 
 ## Run it
 
-You need the .NET 8 SDK (or newer). No IDE.
+You need the .NET 11 SDK (or newer). No IDE.
 
 ```bat
 build.bat        :: dotnet publish into out\

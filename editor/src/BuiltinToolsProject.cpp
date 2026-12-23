@@ -605,7 +605,8 @@ void EditorApp::registerProjectTools() {
         .name = "packages_registry",
         .title = "Packages in the registry",
         .description = "Packages of the package registry (the engine's public one, free packages from GitHub, unless the project names "
-                       "another): id, name, description, versions, the newest version for this engine, whether it is installed. "
+                       "another): id, name, description, versions, the newest version for this engine, whether it is installed, and "
+                       "'revokedKey' when its signing key is not trusted any more (it cannot be installed). "
                        "Install one with packages_install.",
         .input = ToolSchema().string("search", "Only packages whose id, name, description or keywords contain this"),
         .readOnly = true,
@@ -633,6 +634,7 @@ void EditorApp::registerProjectTools() {
                                {"category", r.category}, {"license", r.license}, {"repository", r.repository},  {"documentation", r.documentation},
                                {"signed", !r.publicKey.empty()}, {"versions", versions}};
                         p["newestForThisEngine"] = newest ? json(newest->version) : json(nullptr);
+                        if (const RevokedPackageKey* key = findRevokedPackageKey(registryIndex_.revokedKeys, r.publicKey)) p["revokedKey"] = revokedPackageKeyText(*key);
                         if (installed) p["installed"] = installed->version;
                         list.push_back(std::move(p));
                     }

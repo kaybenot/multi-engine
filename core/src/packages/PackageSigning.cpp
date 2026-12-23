@@ -150,6 +150,58 @@ bool parsePackagePublicKey(std::string_view text, std::array<uint8_t, 32>& out) 
     return fromHex(text.substr(kKeyPrefix.size()), out.data(), out.size());
 }
 
+RevokedPackageKeys parseRevokedPackageKeys(const json& list, std::vector<std::string>* warnings) {
+    RevokedPackageKeys keys;
+    if (!list.is_array()) {
+        if (warnings) warnings->push_back("\"revokedKeys\" is not a list: no key is revoked");
+        return keys;
+    }
+    auto text = [](const json& entry, const char* name) {
+        auto it = entry.find(name);
+        return it != entry.end() && it->is_string() ? it->get<std::string>() : std::string();
+    };
+    for (const json& entry : list) {
+        std::array<uint8_t, 32> key{};
+        if (!entry.is_object() || !parsePackagePublicKey(text(entry, "key"), key)) {
+            if (warnings) warnings->push_back("skipped a revoked key that is not \"ed25519:<64 hex digits>\"");
+            continue;
+        }
+        keys.push_back({packagePublicKeyText(key), text(entry, "date"), text(entry, "reason")});
+    }
+    return keys;
+}
+
+json revokedPackageKeysJson(const RevokedPackageKeys& keys) {
+    json list = json::array();
+    for (const RevokedPackageKey& k : keys) list.push_back({{"key", k.key}, {"date", k.date}, {"reason", k.reason}});
+    return list;
+}
+
+const RevokedPackageKey* findRevokedPackageKey(const RevokedPackageKeys& revoked, std::string_view publicKey) {
+    std::array<uint8_t, 32> key{};
+    if (revoked.empty() || !parsePackagePublicKey(publicKey, key)) return nullptr;
+    const std::string text = packagePublicKeyText(key);  // compared as bytes: "AB" and "ab" are the same key
+    for (const RevokedPackageKey& k : revoked)
+        if (k.key == text) return &k;
+    return nullptr;
+}
+
+std::string revokedPackageKeyText(const RevokedPackageKey& key) {
+    std::string text = key.key.substr(0, kKeyPrefix.size() + 12) + "... was revoked";
+    if (!key.date.empty()) text += " on " + key.date;
+    if (!key.reason.empty()) text += ": " + key.reason;
+    if (text.ends_with('.')) text.pop_back();  // it stands inside other sentences
+    return text;
+}
+
+std::string packageSignatureKey(const fs::path& folder) {
+    std::ifstream in(folder / kPackageSignatureFile, std::ios::binary);
+    const json j = in ? json::parse(in, nullptr, false) : json();
+    if (!j.is_object()) return {};
+    auto it = j.find("key");
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
 std::string packageSignatureMessage(std::string_view id, std::string_view version, const std::map<std::string, std::string>& files) {
     std::string text = "multi-engine package signature 1\n";
     text += "id " + std::string(id) + "\n";
@@ -212,7 +264,7 @@ bool signPackage(const fs::path& folder, const PackageSigningKey& key, std::stri
     return true;
 }
 
-PackageSignatureCheck verifyPackageSignature(const fs::path& folder, std::string_view expectedKey) {
+PackageSignatureCheck verifyPackageSignature(const fs::path& folder, std::string_view expectedKey, const RevokedPackageKeys& revoked) {
     PackageSignatureCheck check;
     std::error_code ec;
     const fs::path file = folder / kPackageSignatureFile;
@@ -232,6 +284,11 @@ PackageSignatureCheck verifyPackageSignature(const fs::path& folder, std::string
     uint8_t signature[64];
     if (!parsePackagePublicKey(check.publicKey, publicKey)) {
         check.error = "signature.json has no valid \"key\"";
+        return check;
+    }
+    if (const RevokedPackageKey* key = findRevokedPackageKey(revoked, check.publicKey)) {
+        check.status = PackageSignatureStatus::Revoked;
+        check.error = revokedPackageKeyText(*key);
         return check;
     }
     if (!fromHex(j.value("signature", ""), signature, sizeof(signature))) {
@@ -292,6 +349,7 @@ const char* packageSignatureStatusName(PackageSignatureStatus status) {
         case PackageSignatureStatus::Unsigned: return "unsigned";
         case PackageSignatureStatus::Valid: return "signed";
         case PackageSignatureStatus::Invalid: return "invalid signature";
+        case PackageSignatureStatus::Revoked: return "revoked key";
     }
     return "?";
 }

@@ -321,8 +321,8 @@ void testCost() {
     }
     const double ms = total / kFrames;
     std::printf("  three overlay charts (240 values each): %.3f ms CPU per frame\n", ms);
-#ifdef NDEBUG
-    CHECK(ms < 0.2);  // the budget of the whole overlay (optimized builds; Debug is many times slower)
+#if defined(NDEBUG) && !defined(__EMSCRIPTEN__)
+    CHECK(ms < 0.2);  // the budget of the whole overlay (optimized desktop builds; Debug and WebAssembly are slower)
 #endif
 }
 

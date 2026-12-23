@@ -3,7 +3,8 @@
 //   me-package keygen <secret key file>            a new Ed25519 key; prints the public key for the registry
 //   me-package sign <package folder> [<key file>]  writes signature.json (key: the file, or the environment
 //                                                  variable ME_PACKAGE_SIGNING_KEY with the 64 hex digits)
-//   me-package verify <package folder> [<public key>]
+//   me-package verify <package folder> [<public key>] [--index <index.json>]
+//                                                  with a registry's index: a key it revoked is refused
 //   me-package pack <package folder> [<output folder>] [--url <release download URL>] [--engine <range>]
 //                                                  a .tar.gz of the package and its entry for the registry's index.json,
 //                                                  without the repository's own files (.git, .github, .gitignore, *.key, ...)
@@ -33,7 +34,7 @@ int usage() {
                  "usage:\n"
                  "  me-package keygen <secret key file>\n"
                  "  me-package sign <package folder> [<secret key file>]   (or ME_PACKAGE_SIGNING_KEY)\n"
-                 "  me-package verify <package folder> [ed25519:<public key>]\n"
+                 "  me-package verify <package folder> [ed25519:<public key>] [--index <index.json>]\n"
                  "  me-package pack <package folder> [<output folder>] [--url <release download URL>] [--engine <range>]\n"
                  "  me-package check-index <index.json>\n"
                  "  me-package hash <file>\n");
@@ -110,11 +111,28 @@ int sign(const std::vector<std::string>& args) {
 
 int verify(const std::vector<std::string>& args) {
     if (args.size() < 2) return usage();
-    const me::PackageSignatureCheck check = me::verifyPackageSignature(args[1], args.size() > 2 ? args[2] : std::string());
+    std::string key;
+    me::RevokedPackageKeys revoked;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] != "--index") {
+            key = args[i];
+            continue;
+        }
+        if (++i == args.size()) return usage();
+        me::PackageRegistryIndex index;
+        std::string error;
+        const json j = json::parse(readText(args[i]), nullptr, false);
+        std::vector<std::string> warnings;
+        if (!me::PackageRegistryIndex::parse(j, index, &error, &warnings)) return fail(args[i] + ": " + error);
+        for (const std::string& w : warnings) std::fprintf(stderr, "warning: %s\n", w.c_str());
+        revoked = std::move(index.revokedKeys);
+    }
+    const me::PackageSignatureCheck check = me::verifyPackageSignature(args[1], key, revoked);
     switch (check.status) {
         case me::PackageSignatureStatus::Valid: std::printf("Signed by %s: every file matches.\n", check.publicKey.c_str()); return 0;
         case me::PackageSignatureStatus::Unsigned: return fail("not signed (no signature.json)");
         case me::PackageSignatureStatus::Invalid: return fail("invalid signature: " + check.error);
+        case me::PackageSignatureStatus::Revoked: return fail("the key is not trusted any more: " + check.error);
     }
     return 1;
 }

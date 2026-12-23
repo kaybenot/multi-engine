@@ -12,7 +12,7 @@
     (dotnet workload install wasm-tools) and Emscripten 6.0.2 active (emsdk_env: EMSDK, EMSDK_NODE).
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -36,8 +36,6 @@
     <NativeFileReference Include="$(MeEngineWeb)/MultiEngineWeb.o" />
     <!-- Engine.Managed (WebHost), the packages' and the game's assemblies: part of the bundle, loaded by name -->
     <Reference Include="$(MeGame)/Managed/*.dll" />
-    <!-- Emscripten 4+ no longer puts these on Module by itself; the runtime reads them there -->
-    <EmccExportedRuntimeMethod Include="HEAP8;HEAP16;HEAP32;HEAP64;HEAPU8;HEAPU16;HEAPU32;HEAPU64;HEAPF32;HEAPF64" />
   </ItemGroup>
 
   <Import Project="WebRuntime.targets" />

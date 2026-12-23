@@ -345,6 +345,24 @@
     "Detail eaten away at the edges (ragged, wispy rims).": "Szczegóły wyjedzone na brzegach (postrzępione krawędzie).",
     "Size of that detail: bigger = finer.": "Wielkość tych szczegółów: większa = drobniejsze.",
     "Particle lights": "Światła cząsteczek",
-    "The most lights particles emit in a frame (Output Particle Light).": "Najwięcej świateł emitowanych przez cząsteczki w klatce (Output Particle Light)."
+    "The most lights particles emit in a frame (Output Particle Light).": "Najwięcej świateł emitowanych przez cząsteczki w klatce (Output Particle Light).",
+    "Quality": "Jakość",
+    "Full": "Pełna",
+    "Medium": "Średnia",
+    "Low": "Niska",
+    "Custom": "Własna",
+    "Effects": "Efekty",
+    "Sun shadows": "Cienie słońca",
+    "Local light shadows": "Cienie świateł lokalnych",
+    "Ambient occlusion": "Okluzja otoczenia",
+    "Screen space reflections": "Odbicia w przestrzeni ekranu",
+    "Volumetric fog": "Mgła wolumetryczna",
+    "Volumetric clouds": "Chmury wolumetryczne",
+    "Post-processing": "Postprocessing",
+    "Depth of field": "Głębia ostrości",
+    "Motion blur": "Rozmycie ruchu",
+    "TAA / MSAA (off: FXAA)": "TAA / MSAA (wyłączone: FXAA)",
+    "What this camera draws of what the game's quality level allows. Medium and Low make mirrors, monitors and minimaps cheaper.": "Co ta kamera rysuje z tego, na co pozwala poziom jakości gry. Średnia i Niska to tańsze lustra, monitory i minimapy.",
+    "Times the quality level's render scale: 0.5 draws half the pixels in each direction and scales the picture up, 2 draws twice as many.": "Mnoży skalę renderowania z poziomu jakości: 0,5 rysuje połowę pikseli w każdym kierunku i powiększa obraz, 2 rysuje dwa razy więcej."
   }
 }

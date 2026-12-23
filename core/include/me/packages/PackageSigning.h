@@ -18,12 +18,18 @@
 // writes next to assets and what belongs to the package's repository (packageRepositoryFile). The registry lists each publisher's public key
 // (me/packages/PackageRegistry.h); a package installed from it remembers the key in the project
 // (PackageRef::publicKey), so an update signed with another key is refused.
+//
+// A key that leaked is revoked by the registry ("revokedKeys" in its index): whatever is signed with it, by its owner or
+// by whoever has the key now, is not trusted any more.
 #include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include <nlohmann/json_fwd.hpp>
 
 namespace me {
 
@@ -44,6 +50,24 @@ std::string packageSigningKeyHex(const PackageSigningKey& key);  // the seed, 64
 std::string packagePublicKeyText(const std::array<uint8_t, 32>& key);
 bool parsePackagePublicKey(std::string_view text, std::array<uint8_t, 32>& out);
 
+// A signing key the registry no longer trusts, e.g. because its secret part leaked.
+struct RevokedPackageKey {
+    std::string key;     // "ed25519:<lowercase hex>"
+    std::string date;    // "2026-12-23"
+    std::string reason;  // one line for people
+    bool operator==(const RevokedPackageKey&) const = default;
+};
+using RevokedPackageKeys = std::vector<RevokedPackageKey>;
+
+// A list as the registry's index and the editor's copy of it hold: [{"key", "date", "reason"}]. Entries without a
+// valid key are skipped and reported in `warnings`.
+RevokedPackageKeys parseRevokedPackageKeys(const nlohmann::json& list, std::vector<std::string>* warnings = nullptr);
+nlohmann::json revokedPackageKeysJson(const RevokedPackageKeys& keys);
+// The entry of this key (however its hex digits are written); nullptr: not revoked.
+const RevokedPackageKey* findRevokedPackageKey(const RevokedPackageKeys& revoked, std::string_view publicKey);
+// "ed25519:0123456789ab... was revoked on 2026-12-23: The secret key leaked" (no full stop)
+std::string revokedPackageKeyText(const RevokedPackageKey& key);
+
 // The text that is signed (see above). `files`: relative path -> lowercase sha256 hex.
 std::string packageSignatureMessage(std::string_view id, std::string_view version, const std::map<std::string, std::string>& files);
 
@@ -62,17 +86,21 @@ enum class PackageSignatureStatus : uint8_t {
     Unsigned,  // no signature.json
     Valid,
     Invalid,   // a file changed, was added or removed, a bad signature, or another key than expected
+    Revoked,   // the registry revoked the key it is signed with (its files are not looked at)
 };
 
 struct PackageSignatureCheck {
     PackageSignatureStatus status = PackageSignatureStatus::Unsigned;
-    std::string publicKey;  // "ed25519:..." of signature.json (also when invalid)
-    std::string error;      // why it is invalid
+    std::string publicKey;  // "ed25519:..." of signature.json (also when invalid or revoked)
+    std::string error;      // why it is invalid or revoked
 };
 
 // Checks <folder>/signature.json. `expectedKey` ("ed25519:...", empty: any key) is the key the
-// registry or the project trusts for this package.
-PackageSignatureCheck verifyPackageSignature(const std::filesystem::path& folder, std::string_view expectedKey = {});
+// registry or the project trusts for this package; a key in `revoked` is never trusted.
+PackageSignatureCheck verifyPackageSignature(const std::filesystem::path& folder, std::string_view expectedKey = {},
+                                             const RevokedPackageKeys& revoked = {});
+// The key named by <folder>/signature.json, without checking anything (empty: not signed).
+std::string packageSignatureKey(const std::filesystem::path& folder);
 
 const char* packageSignatureStatusName(PackageSignatureStatus status);
 

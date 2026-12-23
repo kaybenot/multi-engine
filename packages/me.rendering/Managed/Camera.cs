@@ -12,6 +12,50 @@ public enum CameraProjection : uint
 }
 
 /// <summary>
+/// What a <see cref="Camera"/> draws besides the objects, their materials, the lights and the sky (<see cref="Camera.Effects"/>).
+/// Leaving something out makes the camera cheaper: mirrors, monitors and minimaps rarely need everything the player's view has.
+/// </summary>
+/// <remarks>
+/// A flag only allows an effect: what the game's quality level or the map has off stays off. Start from
+/// <see cref="Medium"/> or <see cref="Low"/> and add what the picture needs:
+/// <c>camera.Effects = CameraEffects.Low | CameraEffects.SunShadows;</c>
+/// </remarks>
+[Flags]
+public enum CameraEffects : uint
+{
+    /// <summary>Only the objects with their materials, the lights without shadows and the sky.</summary>
+    None = 0,
+    /// <summary>Shadows of the main light, contact shadows included: usually the largest part of a camera's cost.</summary>
+    SunShadows = 1 << 0,
+    /// <summary>Shadows of point, spot and area lights.</summary>
+    LocalShadows = 1 << 1,
+    /// <summary>Ambient occlusion.</summary>
+    AmbientOcclusion = 1 << 2,
+    /// <summary>Screen-space global illumination.</summary>
+    GlobalIllumination = 1 << 3,
+    /// <summary>Screen-space reflections.</summary>
+    Reflections = 1 << 4,
+    /// <summary>Volumetric fog; without it the height fog is computed per pixel, with no light shafts.</summary>
+    VolumetricFog = 1 << 5,
+    /// <summary>Volumetric clouds; without them only the flat cloud layer.</summary>
+    VolumetricClouds = 1 << 6,
+    /// <summary>Bloom, color grading and lens effects. Exposure and tonemapping always run.</summary>
+    PostProcessing = 1 << 7,
+    /// <summary>Depth of field.</summary>
+    DepthOfField = 1 << 8,
+    /// <summary>Motion blur.</summary>
+    MotionBlur = 1 << 9,
+    /// <summary>The quality level's temporal or multisample anti-aliasing; without it FXAA, which costs far less, takes their place.</summary>
+    AntiAliasing = 1 << 10,
+    /// <summary>A cheap picture: objects, lights without shadows, sky, FXAA. The same as <see cref="None"/>.</summary>
+    Low = None,
+    /// <summary>A picture close to the player's for less: <see cref="Low"/> with the main light's shadows, clouds and post-processing.</summary>
+    Medium = SunShadows | VolumetricClouds | PostProcessing,
+    /// <summary>Everything the game's quality level has (the default), also effects added to the engine later.</summary>
+    All = 0xFFFFFFFF,
+}
+
+/// <summary>
 /// A view of the world. Built into the engine (C++: me::Camera, same name and layout). The client
 /// draws what its camera entity sees, from the entity's <see cref="Transform"/> (looking along its
 /// forward axis, -Z): move the entity to move the view (follow the player, orbit, cutscenes).
@@ -27,6 +71,8 @@ public enum CameraProjection : uint
 /// game code calls <see cref="RequestRender"/>. A camera with a smaller <see cref="SetViewport">viewport</see> draws only that
 /// part of the screen, over the full-screen camera: two or four of them make split screen, a small one a
 /// picture in picture.</para>
+/// <para>Every camera draws with the game's quality level. <see cref="Effects"/> and <see cref="RenderScale"/> make one
+/// cheaper than that: <c>camera.Effects = CameraEffects.Low;</c> for a monitor in the background.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -91,6 +137,17 @@ public partial struct Camera : IComponent
     public uint RenderInterval;
     /// <summary>Counts <see cref="RequestRender"/> calls: every change draws the camera's texture in the next frame.</summary>
     public uint RenderRequest;
+    /// <summary>
+    /// What the camera draws of what the game's quality level allows; <see cref="CameraEffects.All"/> (the default): all of
+    /// it. <see cref="CameraEffects.Medium"/> and <see cref="CameraEffects.Low"/> are ready-made cheaper levels for
+    /// <see cref="TargetTexture"/> cameras and small parts of the screen.
+    /// </summary>
+    public CameraEffects Effects;
+    /// <summary>
+    /// Multiplies the quality level's render scale: 0.5 draws half the pixels in each direction and scales the picture up,
+    /// 2 draws twice as many (sharper, four times the pixels). 1 is the default.
+    /// </summary>
+    public float RenderScale;
 
     /// <summary>Perspective, 60° field of view, 0.1–2000 m, priority 0, a dark grey background, the whole screen.</summary>
     public Camera()
@@ -111,6 +168,8 @@ public partial struct Camera : IComponent
         TargetTexture = AssetRef.None;
         RenderInterval = 1;
         RenderRequest = 0;
+        Effects = CameraEffects.All;
+        RenderScale = 1;
     }
 
     /// <summary>
