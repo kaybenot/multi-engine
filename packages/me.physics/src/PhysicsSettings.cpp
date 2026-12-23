@@ -32,6 +32,7 @@ json PhysicsSettings::write() const {
             {"bounceSpeed", bounceSpeed},
             {"defaultFriction", defaultFriction},
             {"defaultRestitution", defaultRestitution},
+            {"terrainCollisionMemory", terrainCollisionMemory},
             {"layers", std::move(names)},
             {"ignoredLayerPairs", std::move(ignored)}};
 }
@@ -50,6 +51,7 @@ void PhysicsSettings::read(const json& j) {
     jsonRead(j, "bounceSpeed", bounceSpeed);
     jsonRead(j, "defaultFriction", defaultFriction);
     jsonRead(j, "defaultRestitution", defaultRestitution);
+    jsonRead(j, "terrainCollisionMemory", terrainCollisionMemory);
     simulationRate = std::max(simulationRate, 1.0f);
     solverIterations = std::max(solverIterations, 2u);  // (Jolt's friction works from the pass before)
     for (float* v : {&sleepTime, &sleepSpeed, &bounceSpeed, &defaultFriction, &defaultRestitution}) *v = std::max(0.0f, *v);

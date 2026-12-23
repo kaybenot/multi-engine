@@ -33,7 +33,8 @@
 //   uint16 generated heights (quantized to [min, max]), float delta min, float delta max, uint16
 //   delta (quantized to [delta min, delta max]; left out when they are equal), uint16 final heights,
 //   hole bits, base paint planes (paint resolution^2 x 4 bytes each, planes in the mask only), final
-//   paint planes. Version 1 files had the base heights where the generated ones are now (they load
+//   paint planes. Flag 1: only the final layers are there (saveFinal: no generated heights, delta or base
+//   paint planes). Version 1 files had the base heights where the generated ones are now (they load
 //   as generated, with no delta).
 #include <array>
 #include <cstdint>
@@ -100,6 +101,13 @@ public:
     void resample(uint32_t resolution, uint32_t paintResolution = 0);
     static uint32_t validResolution(uint32_t wanted);
 
+    // ---- coarser copies (a terrain far away: the renderer keeps the whole one only near the camera)
+    // Copy `level` has every 2^level-th sample (exactly: the geometry's level of detail meets the finer
+    // copies without cracks) and the paint averaged; only final data. Levels of a terrain: 0 (itself)
+    // to lodCount(resolution) - 1, whose resolution is kMinResolution.
+    static uint32_t lodCount(uint32_t resolution);
+    TerrainData lod(uint32_t level) const;
+
     // ---- heights (meters above the Transform), row major: index = z * resolution + x
     const std::vector<float>& heights() const { return final_; }
     std::vector<float>& finalHeights() { return final_; }  // writers call finalChanged() afterwards
@@ -124,6 +132,9 @@ public:
     const uint8_t* paint(bool final, uint32_t plane) const { return (final ? finalPaint_ : basePaint_)[plane].data(); }
     std::array<std::vector<uint8_t>, kPlanes>& basePaint() { return basePaint_; }
     std::array<std::vector<uint8_t>, kPlanes>& finalPaint() { return finalPaint_; }
+    // Paint planes with anything in them, counted up to the last one (a terrain loaded for the game leaves
+    // the others empty; one that is edited has all of them).
+    uint32_t paintPlanes() const;
     // Weight 0..255 of a layer at a paint texel.
     uint8_t paintAt(bool final, uint32_t layer, int x, int z) const;
     // Paint texel <-> heightmap sample (rectangles covering each other).
@@ -179,6 +190,20 @@ public:
     // runtimeOnly: only the final data (game processes); base data stays empty, the terrain is read only.
     bool load(const std::filesystem::path& file, std::string* error = nullptr, bool runtimeOnly = false);
     bool runtimeOnly() const { return runtimeOnly_; }
+    // Writes only the final layers (a coarser copy for games: load() reads it as runtimeOnly). The heights
+    // are rounded within [minHeight, maxHeight]: copies of one terrain written with the same range have the
+    // same heights bit for bit.
+    bool saveFinal(const std::filesystem::path& file, float minHeight, float maxHeight, std::string* error = nullptr) const;
+    // The heights a file was rounded within (save, load); saveFinal of its copies uses them.
+    float fileMinHeight() const { return fileMin_; }
+    float fileMaxHeight() const { return fileMax_; }
+    // What the header of a .terrain file says, without reading the rest.
+    struct FileInfo {
+        uint32_t resolution = 0, paintResolution = 0;
+        float size = 0.0f;
+        float minHeight = 0.0f, maxHeight = 0.0f;  // at least the range of the final heights
+    };
+    static bool readInfo(const std::filesystem::path& file, FileInfo& info, std::string* error = nullptr);
     // The collision file (Library/Imported/<id>.hcol, me/physics/HeightFieldCollision.h).
     bool writeCollision(const std::filesystem::path& file, std::string* error = nullptr) const;
     // Heightmap files (RAW, PNG) are read and written by the editor: TerrainHeightmap.h.
@@ -208,6 +233,7 @@ private:
     uint64_t oldestKnown_ = 1;  // changes before this one were forgotten
     bool dirty_ = false;
     bool runtimeOnly_ = false;
+    float fileMin_ = 0.0f, fileMax_ = 0.0f;
 };
 
 }  // namespace me

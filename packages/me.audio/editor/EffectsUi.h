@@ -55,6 +55,8 @@ bool chainList(const char* id, std::vector<audio::EffectElement>& chain, const C
 bool chainRack(const char* id, std::vector<audio::EffectElement>& chain, const ChainContext& ctx);
 // The menu of instrument plugins (inside an open popup or menu): the id chosen, or "".
 std::string instrumentMenu();
+// The instrument a new track gets when nobody chose one: the synthesizer, or the first there is ("": none).
+std::string defaultInstrument();
 // An instrument track's instrument as a device: its name (click to change it), presets, and its panel / knobs.
 bool instrumentDevice(audio::EffectElement& instrument, const ChainContext& ctx);
 // The name of an element: its plugin's name, or "Missing: <plugin id>".

@@ -1565,7 +1565,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     graph_.compile();
     graph_.execute(cmd);
     target.depthState = graph_.finalState(build_.depth);  // where the last pass left it (depthImage())
-    stats_.terrains = stats_.terrainPatches = 0;
+    stats_.terrains = stats_.terrainPatches = stats_.terrainsLoading = 0;
+    stats_.terrainBytes = 0;
     for (const ExtensionSlot& s : extensions_)
         if (s.active) s.extension->addStats(stats_);
     target.prevViewProj = viewProjNoJitter;

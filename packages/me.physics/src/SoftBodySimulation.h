@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <shared_mutex>
 
 #include "me/physics/SoftBodies.h"
 
@@ -29,6 +30,8 @@ struct SoftBodyHost {
     // Clients: characters that are no bodies of `system` (the predicted one).
     using Character = std::function<void(EntityId, const JPH::Shape&, JPH::RVec3Arg, JPH::QuatArg, JPH::ObjectLayer)>;
     std::function<void(const Character&)> characters;
+    // Clients: makes sure the terrains that touch the box are in `system`; hold the lock while looking at its bodies.
+    std::function<std::shared_lock<std::shared_mutex>(const JPH::AABox&)> ground;
 };
 
 std::unique_ptr<SoftBodies> createSoftBodies(SoftBodyHost host);

@@ -5,7 +5,6 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/DecoratedShape.h>
-#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -28,8 +27,9 @@
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/physics/CollisionMesh.h"
-#include "me/physics/HeightFieldCollision.h"
 #include "me/physics/JoltPhysics.h"
+
+#include "TerrainBodies.h"
 
 namespace me {
 
@@ -52,12 +52,6 @@ struct MeshShapeAsset {
     JPH::RefConst<JPH::Shape> shape;
 };
 struct HullShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
-// Terrains (package me.terrain): static height fields made from their collision files
-// (Library/Imported/<id>.hcol, written by the editor), shared like mesh shapes and made again
-// when the file changes (the terrain was sculpted and saved).
-struct HeightFieldShapeAsset {
     JPH::RefConst<JPH::Shape> shape;
 };
 
@@ -100,21 +94,6 @@ JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool
     return result.Get();
 }
 
-JPH::RefConst<JPH::Shape> buildHeightField(const std::filesystem::path& file, std::string* error) {
-    ensureJolt();
-    HeightFieldCollision hf;
-    if (!readHeightFieldCollision(file, hf, error)) return nullptr;
-    JPH::HeightFieldShapeSettings settings(hf.heights.data(), JPH::Vec3::sZero(), JPH::Vec3(hf.cellSize, 1.0f, hf.cellSize), hf.samples);
-    settings.mBlockSize = 4;
-    settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.01f);
-    JPH::ShapeSettings::ShapeResult result = settings.Create();
-    if (result.HasError()) {
-        if (error) *error = "terrain collider of " + file.filename().string() + ": " + result.GetError().c_str();
-        return nullptr;
-    }
-    return result.Get();
-}
-
 template <class T>
 size_t shapeBytes(const T& asset) {
     return sizeof(T) + (asset.shape ? asset.shape->GetStats().mSizeBytes : 0);
@@ -141,19 +120,12 @@ AssetLoaderSet& shapeLoaders() {
                     return asset->shape ? asset : nullptr;
                 },
                 shapeBytes<HullShapeAsset>, options);
-            options.importedExtension = ".hcol";
-            manager.registerLoader<HeightFieldShapeAsset>(
-                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HeightFieldShapeAsset> {
-                    auto asset = std::make_shared<HeightFieldShapeAsset>();
-                    asset->shape = buildHeightField(file, error);
-                    return asset->shape ? asset : nullptr;
-                },
-                shapeBytes<HeightFieldShapeAsset>, options);
+            physics::registerHeightFieldLoaders(manager, ensureJolt);
         },
         [](AssetManager& manager) {
             manager.unregisterLoader<MeshShapeAsset>();
             manager.unregisterLoader<HullShapeAsset>();
-            manager.unregisterLoader<HeightFieldShapeAsset>();
+            physics::unregisterHeightFieldLoaders(manager);
         });
     return set;
 }
@@ -354,16 +326,6 @@ JoltShape characterShape(float radius, float height) {
     JPH::ShapeSettings::ShapeResult inner =
         halfCylinder < 1e-3f ? JPH::SphereShapeSettings(radius).Create() : JPH::CapsuleShapeSettings(halfCylinder, radius).Create();
     return JPH::RotatedTranslatedShapeSettings(JPH::Vec3(0, 0.5f * height, 0), JPH::Quat::sIdentity(), inner.Get()).Create().Get();
-}
-
-// `version` changes when the shape was made again (a body made from the old one is replaced).
-JoltShape heightFieldShape(uint64_t asset, uint64_t& version) {
-    if (!asset) return nullptr;
-    shapeLoaders().ensure();
-    const AssetRef<HeightFieldShapeAsset> ref = AssetManager::instance().loadFresh<HeightFieldShapeAsset>(asset);
-    version = ref.version();
-    const auto loaded = ref.get();
-    return loaded ? loaded->shape : nullptr;
 }
 
 void registerPhysicsAssetLoaders() { shapeLoaders().ensure(); }

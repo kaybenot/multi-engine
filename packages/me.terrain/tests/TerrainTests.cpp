@@ -8,18 +8,25 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/physics/HeightFieldCollision.h"
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainData.h"
 #include "me/terrain/TerrainErosion.h"
 #include "me/terrain/TerrainHeightmap.h"
 #include "me/terrain/TerrainMaterial.h"
+#include "me/terrain/TerrainStore.h"
+#include "me/terrain/TerrainTiles.h"
 #include "me/terrain/TerrainVolumes.h"
 #include "me/testing/Check.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
 
 using namespace me;
 
@@ -38,6 +45,184 @@ float steepest(const TerrainData& d, float x0, float z0, float x1, float z1) {
         }
     return worst;
 }
+
+// Coarser copies: the same heights where they have samples, averaged paint, nothing but the final data.
+void testLods(const std::filesystem::path& dir) {
+    TerrainData d;
+    d.create(1025, 1024.0f);
+    for (uint32_t z = 0; z < 1025; ++z)
+        for (uint32_t x = 0; x < 1025; ++x) d.baseHeights()[z * 1025 + x] = 40.0f * std::sin(static_cast<float>(x) * 0.013f) + 9.0f * std::cos(static_cast<float>(z) * 0.07f);
+    for (size_t i = 0; i < d.basePaint()[1].size(); i += 4) d.basePaint()[1][i] = 200;  // layer 4 everywhere
+    d.copyBaseToFinal({0, 0, 1025, 1025});
+    d.finalPaint() = d.basePaint();
+    d.finalChangedAll();
+    CHECK(TerrainData::lodCount(1025) == 4 && TerrainData::lodCount(TerrainData::kMinResolution) == 1);
+    const std::filesystem::path file = dir / "lods.terrain";
+    CHECK(d.save(file));
+    TerrainData whole;
+    CHECK(whole.load(file, nullptr, true) && whole.paintPlanes() == 2 && whole.paint(true, 0) == nullptr);
+    TerrainData::FileInfo info;
+    CHECK(TerrainData::readInfo(file, info) && info.resolution == 1025 && info.size == 1024.0f && info.minHeight <= d.minHeight() + 0.01f && info.maxHeight >= d.maxHeight() - 0.01f);
+    for (uint32_t level = 1; level < 4; ++level) {
+        const std::filesystem::path to = dir / ("lods." + std::to_string(level) + ".tlod");
+        CHECK(d.lod(level).saveFinal(to, d.fileMinHeight(), d.fileMaxHeight()));
+        TerrainData c;
+        CHECK(c.load(to, nullptr, true) && c.runtimeOnly() && c.resolution() == (1024u >> level) + 1 && c.size() == 1024.0f && c.paintPlanes() == 2);
+        bool same = true;
+        for (int z = 0; z < static_cast<int>(c.resolution()); ++z)
+            for (int x = 0; x < static_cast<int>(c.resolution()); ++x) same &= c.heightAt(x, z) == whole.heightAt(x << level, z << level);
+        CHECK(same);  // bit for bit: no cracks between copies
+        CHECK(c.paintAt(true, 4, 3, 3) == 200);
+    }
+    // the largest paint the editor offers can be read again
+    TerrainData big;
+    big.create(129, 128.0f, 0.0f);
+    big.resample(129, 8192);
+    CHECK(big.save(dir / "big.terrain"));
+    TerrainData again;
+    CHECK(again.load(dir / "big.terrain") && again.paintResolution() == 8192);
+}
+
+// A world of terrains side by side: listed without loading them, sampled and hit by rays from any distance.
+void testTiles(const std::filesystem::path& dir) {
+    const std::filesystem::path root = dir / "project";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "Assets");
+    AssetDatabase assets;
+    std::string error;
+    CHECK(assets.open(root, &error));
+    setActiveAssets(&assets);
+    TerrainStore& store = TerrainStore::instance();
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerTerrainComponents(reg);
+    reg.finalize();
+    World world(reg);
+    constexpr int kSide = 8;
+    constexpr float kSize = 256.0f;
+    auto ground = [](float x, float z) { return 20.0f * std::sin(x * 0.01f) + 10.0f * std::cos(z * 0.02f); };
+    std::vector<uint64_t> ids;
+    std::vector<EntityId> entities;
+    for (int tz = 0; tz < kSide; ++tz)
+        for (int tx = 0; tx < kSide; ++tx) {
+            const Vec3 at{static_cast<float>(tx - 4) * kSize, 0, static_cast<float>(tz - 4) * kSize};
+            TerrainData d;
+            d.create(257, kSize);
+            for (uint32_t z = 0; z < 257; ++z)
+                for (uint32_t x = 0; x < 257; ++x) d.baseHeights()[z * 257 + x] = ground(at.x + static_cast<float>(x), at.z + static_cast<float>(z));
+            d.copyBaseToFinal({0, 0, 257, 257});
+            d.finalChangedAll();
+            const std::filesystem::path file = root / "Assets" / ("t" + std::to_string(tz * kSide + tx) + ".terrain");
+            CHECK(d.save(file, &error));
+            ids.push_back(assets.ensure(file));
+            const EntityId e = world.create();
+            entities.push_back(e);
+            world.add<Transform>(e)->position = at;
+            world.add<Terrain>(e)->data = ids.back();
+        }
+    CHECK(terrainTiles(world).size() == kSide * kSide);
+    CHECK(AssetManager::instance().typeStats<TerrainData>().assets == 0);  // nothing was loaded for it
+    TerrainTile tile;
+    CHECK(terrainTileAt(world, 10.0f, -300.0f, tile) && tile.entity == entities[2 * kSide + 4] && tile.info.resolution == 257 && tile.info.lods == 1);
+    CHECK(!terrainTileAt(world, 5000.0f, 0.0f, tile));
+    // files made from the terrain: missing, then there, then old again
+    TerrainStore::DerivedFiles files;
+    CHECK(TerrainStore::derivedFiles(assets, ids[0], files) && files.lods.size() == 1);
+    CHECK(TerrainStore::updateDerivedFiles(files, &error) && !TerrainStore::updateDerivedFiles(files, &error) && error.empty());
+    CHECK(std::filesystem::exists(files.collision) && std::filesystem::exists(files.lods[0]));
+    std::filesystem::last_write_time(files.terrain, std::filesystem::last_write_time(files.lods[0]) + std::chrono::seconds(5));
+    CHECK(TerrainStore::updateDerivedFiles(files, &error));
+    const std::shared_ptr<const TerrainData> copy = store.lod(ids[0], 1, true);
+    CHECK(copy && copy->resolution() == 129);
+
+    TerrainSample s = sampleTerrain(world, {33.0f, 0, 77.0f}, false);
+    CHECK(s.found && near(s.height, ground(33, 77), 0.02f));
+    CHECK(AssetManager::instance().typeStats<TerrainData>().assets < 8);  // the one under it (and its neighbors)
+    // an entity that moves, goes and comes: the answer follows at once
+    world.get<Transform>(s.entity)->position.y = 50.0f;
+    CHECK(near(sampleTerrain(world, {33.0f, 0, 77.0f}, false).height, ground(33, 77) + 50.0f, 0.02f));
+    world.get<Transform>(s.entity)->position.x += 4000.0f;
+    CHECK(!sampleTerrain(world, {33.0f, 0, 77.0f}, false).found && sampleTerrain(world, {4033.0f, 0, 77.0f}, false).found);
+    world.get<Transform>(s.entity)->position = {0, 0, 0};
+    CHECK(sampleTerrain(world, {33.0f, 0, 77.0f}, false).found);
+    world.destroy(s.entity);
+    CHECK(!sampleTerrain(world, {33.0f, 0, 77.0f}, false).found);
+    // a ray across the world
+    float distance = 0;
+    uint32_t entity = 0;
+    CHECK(raycastTerrain(world, {-1000.0f, 100.0f, -1000.0f}, {1.0f, -0.06f, 0.8f}, 5000.0f, distance, entity));
+    const Vec3 dir3 = normalize(Vec3{1.0f, -0.06f, 0.8f});
+    const Vec3 hit = Vec3{-1000.0f, 100.0f, -1000.0f} + dir3 * distance;
+    CHECK(near(hit.y, ground(hit.x, hit.z), 0.1f));
+    CHECK(!raycastTerrain(world, {-1000.0f, 100.0f, -1000.0f}, {1.0f, 0.0f, 0.8f}, 5000.0f, distance, entity));
+
+    // editing holds on to what is changed, and lets go of the rest
+    store.setEditing(true);
+    const std::shared_ptr<TerrainData> edited = store.data(ids[5]);
+    CHECK(edited && !edited->runtimeOnly());
+    store.data(ids[6]);
+    edited->baseHeights()[0] += 1.0f;
+    edited->setDirty(true);
+    store.releaseUnused(0.0);
+    CHECK(store.unsavedData() == std::vector<uint64_t>{ids[5]} && store.data(ids[5]) == edited);
+    CHECK(store.save(ids[5], &error) && store.unsavedData().empty());
+    CHECK(TerrainStore::derivedFiles(assets, ids[5], files) && !TerrainStore::updateDerivedFiles(files, &error));  // saving made them
+    // what is let go of is dropped down to the budget, without waiting for another terrain to load
+    TerrainSettings settings = store.settings();
+    settings.memoryMegabytes = 10;
+    store.configure(settings);
+    for (const uint64_t id : ids) store.data(id);
+    CHECK(AssetManager::instance().typeStats<TerrainData>().bytes > 40u << 20);
+    AssetManager::instance().pollChanges();  // frames pass
+    AssetManager::instance().pollChanges();
+    store.releaseUnused(0.0);
+    CHECK(AssetManager::instance().typeStats<TerrainData>().bytes <= 10u << 20);
+    // a camera that flies past more than there is memory for: the limit counts, not only the time
+    const auto dataBytes = [] { return AssetManager::instance().typeStats<TerrainData>().bytes; };
+    for (const uint64_t id : ids) store.data(id);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    const std::shared_ptr<TerrainData> onScreen = store.data(ids[7]);
+    AssetManager::instance().pollChanges();
+    AssetManager::instance().pollChanges();
+    store.releaseUnused(20.0);
+    CHECK(dataBytes() <= 10u << 20 && store.loaded(ids[7]) == onScreen);
+    // drawing the ground's height loads nothing
+    store.clear();
+    AssetManager::instance().waitIdle();
+    float height = 0.0f;
+    CHECK(!terrainHeightInMemory(world, 300.0f, 10.0f, height) && dataBytes() == 0);
+    CHECK(store.data(ids[2 * kSide + 5]) != nullptr);
+    const TerrainSample at = sampleTerrain(world, {300.0f, 0, 10.0f}, false);
+    CHECK(at.found && terrainHeightInMemory(world, 300.0f, 10.0f, height) && height == at.height);
+    // the size of a terrain is changed in place in the editor: found where it reaches now
+    CHECK(!terrainTileAt(world, 1200.0f, 1200.0f, tile));
+    store.data(ids.back())->setSize(512.0f);
+    CHECK(terrainTileAt(world, 1200.0f, 1200.0f, tile) && tile.entity == entities.back() && tile.info.size == 512.0f);
+    store.configure({});
+    store.clear();
+    store.setEditing(false);
+
+    // a game: asked for ahead of time, and what nobody asks for anymore goes when others come
+    CHECK(!loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f));
+    AssetManager::instance().waitIdle();
+    CHECK(loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f) && dataBytes() > 0);
+    settings.memoryMegabytes = 5;
+    store.configure(settings);
+    size_t most = 0;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < 200; ++i) {
+            sampleTerrain(world, {-500.0f + static_cast<float>(i) * 6.0f, 0, -500.0f + static_cast<float>((i * 7) % 200) * 6.0f}, false);
+            AssetManager::instance().pollChanges();
+            most = std::max(most, dataBytes());
+        }
+    AssetManager::instance().waitIdle();
+    CHECK(most > 0 && most < 10u << 20);  // (the limit, and what is in use and on its way)
+    store.configure({});
+    AssetManager::instance().waitIdle();
+    TerrainStore::unregisterLoaders();
+    setActiveAssets(nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -470,6 +655,11 @@ int main() {
         TerrainMaterial copy;
         CHECK(copy.fromJson(m.toJson()) && copy.layers[1].rule.mask == "Wet" && near(copy.layers[1].rule.maskMin, 0.5f, 1e-6f));
     }
+
+    std::printf("coarser copies\n");
+    testLods(dir);
+    std::printf("worlds of terrains\n");
+    testTiles(dir);
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

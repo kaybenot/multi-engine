@@ -1311,17 +1311,7 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Clips of sounds."));
         if (ImGui::BeginMenu(tr("Instrument track"))) {
             const std::string chosen = audioui::instrumentMenu();
-            if (!chosen.empty())
-                if (const PluginFactory* f = findPlugin(chosen)) {
-                    AudioTrack t;
-                    t.name = std::string(tr(f->info->name)) + " " + std::to_string(event_.tracks.size() + 1);
-                    t.instrument = audioui::newElement({}, *f->info);
-                    t.instrument.id = "inst";
-                    event_.tracks.push_back(t);
-                    selectOnly(static_cast<int>(event_.tracks.size()) - 1, -1);
-                    if (event_.tempo <= 0.0f) event_.tempo = 120.0f;  // notes count in beats
-                    changed = true;
-                }
+            if (!chosen.empty() && addInstrumentTrack(chosen)) changed = true;
             ImGui::EndMenu();
         }
         ImGui::EndPopup();
@@ -1830,15 +1820,15 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     }
     // double-click on empty space: a new clip
     if (laneHovered && hovered < 0 && tool_ == Tool::Select && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        AudioClip in;
-        in.start = static_cast<float>(view_.snap(mouseTime));
-        if (track.isInstrument()) {  // a bar of a new pattern
-            in.pattern = newPattern(static_cast<float>(event_.meterBeats));
-            const TempoMap map = event_.noteMap();
-            in.length = static_cast<float>(map.timeOfBeat(map.beatAt(in.start) + event_.meterBeats) - in.start);
+        const float start = static_cast<float>(view_.snap(mouseTime));
+        if (track.isInstrument()) {
+            addNoteClip(ti, start);
+        } else {
+            AudioClip in;
+            in.start = start;
+            track.clips.push_back(in);
+            selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
         }
-        track.clips.push_back(in);
-        selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
         changed = true;
     }
     // a sound file dropped: a new clip with it
@@ -2569,6 +2559,90 @@ std::string AudioDesigner::newPattern(float beats) {
     return event_.patterns.back().id;
 }
 
+// A new track played by the instrument plugin `plugin`, selected. False when there is no such plugin.
+bool AudioDesigner::addInstrumentTrack(const std::string& plugin) {
+    const PluginFactory* f = findPlugin(plugin);
+    if (!f) return false;
+    AudioTrack t;
+    t.name = std::string(tr(f->info->name)) + " " + std::to_string(event_.tracks.size() + 1);
+    t.instrument = audioui::newElement({}, *f->info);
+    t.instrument.id = "inst";
+    event_.tracks.push_back(t);
+    selectOnly(static_cast<int>(event_.tracks.size()) - 1, -1);
+    if (event_.tempo <= 0.0f) event_.tempo = 120.0f;  // notes count in beats
+    return true;
+}
+
+// A clip on an instrument track: a bar of a new pattern from `start` on, selected (the Notes tab shows it).
+void AudioDesigner::addNoteClip(int track, float start) {
+    AudioClip in;
+    in.start = start;
+    in.pattern = newPattern(static_cast<float>(event_.meterBeats));
+    const TempoMap map = event_.noteMap();
+    in.length = static_cast<float>(map.timeOfBeat(map.beatAt(start) + event_.meterBeats) - start);
+    std::vector<AudioClip>& clips = event_.tracks[static_cast<size_t>(track)].clips;
+    clips.push_back(in);
+    selectOnly(track, static_cast<int>(clips.size()) - 1);
+}
+
+// Where a new note clip goes when nobody pointed at a place: the bar of the playhead, or after the clips in its way.
+float AudioDesigner::freeNoteClipStart(int track) const {
+    const TempoMap map = event_.noteMap();
+    double start = std::max(0.0, map.timeOfBar(std::floor(map.barAt(cursor_) + 1e-6)));
+    const std::vector<AudioClip>& clips = event_.tracks[static_cast<size_t>(track)].clips;
+    for (bool moved = true; moved;) {
+        moved = false;
+        const double end = map.timeOfBeat(map.beatAt(start) + std::max(1, event_.meterBeats));
+        for (const AudioClip& c : clips) {
+            const double clipEnd = c.start + instrumentLength(c);
+            if (c.start < end - 1e-3 && clipEnd > start + 1e-3) start = clipEnd, moved = true;
+        }
+    }
+    return static_cast<float>(start);
+}
+
+// The Notes tab without a note clip: a button that makes one (and its instrument track when the event has none), so
+// writing notes never starts with looking for the right lane, or with a MIDI file.
+void AudioDesigner::drawNoNoteClip(EditorContext& context, const std::function<void()>& midiMenu) {
+    auto isInstrumentTrack = [&](int t) { return t >= 0 && t < static_cast<int>(event_.tracks.size()) && event_.tracks[static_cast<size_t>(t)].isInstrument(); };
+    int target = isInstrumentTrack(track_) ? track_ : -1;  // the selected track, or the first with an instrument
+    for (int t = 0; target < 0 && t < static_cast<int>(event_.tracks.size()); ++t)
+        if (isInstrumentTrack(t)) target = t;
+    const std::string instrument = audioui::defaultInstrument();
+    const bool hasNotes = target >= 0 && !event_.tracks[static_cast<size_t>(target)].clips.empty();
+
+    auto centeredButton = [](const char* label, ui::Icon icon, const char* tooltip) {
+        const float w = ImGui::CalcTextSize(label).x + ImGui::GetFontSize() * (icon == ui::Icon::None ? 1.5f : 3.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - w) * 0.5f));
+        return ui::button(label, icon, tooltip, false, w);
+    };
+    if (instrument.empty()) {  // the package with them is off
+        ui::emptyState(tr("No instruments"),
+                       tr("Notes are played by an instrument (a synthesizer, a sampler). They come with the package Audio: Music (me.audio.music): enable it in the Package Manager."));
+        if (centeredButton(tr("Open Package Manager"), ui::Icon::None, nullptr)) context.focusWindow("PackageManager");
+        return;
+    }
+    ui::emptyState(tr("No note clip selected"), hasNotes ? tr("Click a note clip on the timeline to edit its notes, or make a new one.")
+                                                         : tr("Make a note clip and draw its notes here, in a piano roll or as steps."));
+    if (centeredButton(tr("New note clip"), ui::Icon::Plus,
+                       target >= 0 ? trf("A bar on the track {}, at the playhead or after the clips there.", event_.tracks[static_cast<size_t>(target)].name).c_str()
+                                   : tr("Adds an instrument track with a synthesizer and a bar for your notes. The Effects tab changes the instrument."))) {
+        const double before = timelineEnd();
+        if (target < 0 && addInstrumentTrack(instrument)) target = track_;
+        if (target >= 0) {
+            addNoteClip(target, freeNoteClipStart(target));
+            if (timelineEnd() > before) fit_ = true;  // past the end of the event: show it
+            save(context);
+        }
+        return;
+    }
+    if (centeredButton(tr("Import MIDI..."), ui::Icon::None, tr("Optional: new instrument tracks with the notes of a .mid file of Audio/"))) ImGui::OpenPopup("midiTracks");
+    if (ImGui::BeginPopup("midiTracks")) {
+        midiMenu();
+        ImGui::EndPopup();
+    }
+}
+
 // The clip gets a copy of its pattern (editing it no longer changes the clips that shared it).
 void AudioDesigner::makeUnique(int track, int clip) {
     if (track < 0 || track >= static_cast<int>(event_.tracks.size())) return;
@@ -2589,35 +2663,21 @@ void AudioDesigner::drawNotesPanel(EditorContext& context) {
     AudioEngine& engine = AudioEngine::instance();
     const float fs = ImGui::GetFontSize();
     AudioClip* clip = primary();
-    const bool instrumentTrack = track_ >= 0 && track_ < static_cast<int>(event_.tracks.size()) && event_.tracks[static_cast<size_t>(track_)].isInstrument();
-    // MIDI files of the project (put a .mid anywhere in Audio/: import makes patterns of it)
-    std::vector<fs::path> midis;
-    {
+    auto midiMenu = [&](bool newTracks) {
+        // MIDI files of the project (put a .mid anywhere in Audio/: import makes patterns of it)
+        std::vector<fs::path> midis;
         std::error_code ec;
         const fs::path audio = context.project().audioDir();
         for (fs::recursive_directory_iterator it(audio, fs::directory_options::skip_permission_denied, ec), end; it != end && !ec; it.increment(ec)) {
             const std::string ext = pathToUtf8(it->path().extension());
             if (ext == ".mid" || ext == ".midi" || ext == ".MID") midis.push_back(it->path());
         }
-    }
-    auto midiMenu = [&](bool newTracks) {
         if (midis.empty()) ImGui::TextDisabled("%s", tr("No .mid files in Audio/ (put one there)."));
         for (const fs::path& m : midis)
-            if (ImGui::MenuItem(pathToUtf8(m.lexically_relative(context.project().audioDir())).c_str())) importMidi(context, m, newTracks);
+            if (ImGui::MenuItem(pathToUtf8(m.lexically_relative(audio)).c_str())) importMidi(context, m, newTracks);
     };
     if (!clip || clip->pattern.empty()) {
-        if (!instrumentTrack) {
-            ui::emptyState(tr("No note clip selected"),
-                           tr("Add an instrument track (Add track > Instrument track), double-click its lane for a clip of a new pattern, and draw its notes here."),
-                           ui::Icon::Audio);
-        } else {
-            ui::emptyState(tr("No note clip selected"), tr("Double-click the instrument track's lane: a clip of a new pattern."), ui::Icon::Audio);
-        }
-        if (ui::button(tr("New tracks from a MIDI file"))) ImGui::OpenPopup("midiTracks");
-        if (ImGui::BeginPopup("midiTracks")) {
-            midiMenu(true);
-            ImGui::EndPopup();
-        }
+        drawNoNoteClip(context, [&] { midiMenu(true); });
         return;
     }
     AudioPattern* pattern = nullptr;
