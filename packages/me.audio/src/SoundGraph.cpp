@@ -160,7 +160,7 @@ void SoundGraphDesc::layout(bool all) {
         for (const SoundNode& n : nodes) bottom = std::max(bottom, n.y);
         float x = 40.0f;
         for (SoundNode& n : nodes)
-            if (n.x == 0.0f && n.y == 0.0f) n.x = x, n.y = bottom + 240.0f, x += 240.0f;
+            if (n.x == 0.0f && n.y == 0.0f) n.x = x, n.y = bottom + 240.0f, x += 300.0f;
         return;
     }
     // columns by how far a node is from the end, so that a modulator stands next to what it moves
@@ -181,7 +181,7 @@ void SoundGraphDesc::layout(bool all) {
     std::map<int, float> rows;
     for (SoundNode& n : nodes) {
         const int c = column[n.id];
-        n.x = 40.0f + 240.0f * static_cast<float>(deepest - c);
+        n.x = 40.0f + 300.0f * static_cast<float>(deepest - c);  // (room for longer names in other languages)
         n.y = 40.0f + rows[c];
         rows[c] += 70.0f + 24.0f * static_cast<float>(1 + n.paramInfos().size() + static_cast<size_t>(findSoundNode(n.type) ? findSoundNode(n.type)->inputCount : 0));
     }
