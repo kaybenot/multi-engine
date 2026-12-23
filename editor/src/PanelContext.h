@@ -3,8 +3,8 @@
 // classes of their own): the services that own the editor's state, and the few things a panel asks the editor
 // to do. A panel keeps its own state (filters, scroll, history) and draws one window.
 //
-// Panels moved so far: Console (ConsolePanel.h), Events (EventsPanel.h), Input Actions (InputActionsPanel.h), Instances
-// (InstancesPanel.h), Network (NetworkPanel.h), Prefs (PrefsPanel.h). The others are still methods of
+// Panels moved so far: Console (ConsolePanel.h), Events (EventsPanel.h), History (HistoryPanel.h), Input Actions
+// (InputActionsPanel.h), Instances (InstancesPanel.h), Network (NetworkPanel.h), Prefs (PrefsPanel.h). The others are still methods of
 // EditorApp; each that moves adds here only what it needs and no service provides.
 #include <cstdint>
 #include <filesystem>

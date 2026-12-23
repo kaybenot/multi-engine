@@ -43,6 +43,7 @@ add_library(me_editor SHARED
     src/EditorViewport.cpp
     src/ScenePalette.cpp
     src/GameView.cpp
+    src/HistoryPanel.cpp
     src/InputActionsPanel.cpp
     src/ContentBrowser.cpp
     src/BuildAndRun.cpp

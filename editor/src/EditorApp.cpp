@@ -1440,7 +1440,7 @@ void EditorApp::drawUi() {
     }
     if (windowOpen("Preferences", false)) guard("Preferences", [this] { drawPreferences(); });
     if (windowOpen("AiAssistants", false)) guard("AI assistants", [this] { drawMcpWindow(); });
-    if (windowOpen("UndoHistory", false)) guard("History", [this] { drawUndoHistory(); });
+    if (windowOpen("UndoHistory", false)) guard("History", [this] { history_.draw(); });
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     guard("Dialogs", [this] { drawModals(); });
     guard("Code editor", [this] { codeEditor_.drawModals(); });

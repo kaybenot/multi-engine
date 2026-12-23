@@ -27,6 +27,7 @@
 #include "EditorSettings.h"
 #include "EventsPanel.h"
 #include "GameBuild.h"
+#include "HistoryPanel.h"
 #include "InputActionsPanel.h"
 #include "InstancesPanel.h"
 #include "NetworkPanel.h"
@@ -338,7 +339,6 @@ private:
     bool undoScene();
     bool redoScene();
     void drawUndoMenuItems();  // Edit > Undo <step> / Redo <step> / History
-    void drawUndoHistory();    // Window > General > History: the steps of the focused window's stack
     nlohmann::json preferencesState();
     void restorePreferences(const nlohmann::json& state);
     nlohmann::json projectSettingsState();
@@ -1080,6 +1080,7 @@ private:
     NetworkPanel network_{panels_};
     PrefsPanel prefs_{panels_};
     EventsPanel events_{panels_};
+    HistoryPanel history_{panels_};
     InputActionsPanel inputActions_{panels_};
     InstancesPanel instances_{panels_};
 };
