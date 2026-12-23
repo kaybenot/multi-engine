@@ -135,7 +135,11 @@ bool SceneRenderer::gpuLightsWanted(const SceneView& view) const {
 
 bool SceneRenderer::gpuCullingWanted(size_t opaqueCount) const {
     if (gpuCulling_ == GpuWork::Off || !cullPipeline_ || !ctx_->caps().indirectFirstInstance || opaqueCount == 0) return false;
-    return gpuCulling_ == GpuWork::On || opaqueCount >= kGpuCullingFrom;
+    if (gpuCulling_ == GpuWork::On || opaqueCount >= kGpuCullingFrom) return true;
+    // (posed objects are a draw each on the CPU path, in every pass and shadow map)
+    size_t posed = 0;
+    for (size_t i = 0; i < opaqueCount; ++i) posed += skinnedItem(i);
+    return posed >= kGpuCullingFromSkinned;
 }
 
 bool SceneRenderer::occlusionWanted(size_t opaqueCount) const {
@@ -159,11 +163,11 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
         b.count = static_cast<uint32_t>(last - first);
         b.indexCount = part ? head.indexCount : mesh.indexCount;
         b.firstIndex = mesh.firstIndex + (part ? head.firstIndex : 0);
-        b.firstVertex = mesh.firstVertex;
-        b.arenaPage = mesh.arenaPage;
+        // (as bindMesh() binds them)
+        b.firstVertex = !skinnedItem(first) ? mesh.firstVertex : readsBindPose(head.material) ? 0u : skinnedOffset_[first] / static_cast<uint32_t>(sizeof(MeshVertex));
         b.mesh = h;
         b.material = head.material;
-        b.skinned = skinnedItem(first);
+        b.buffers = buffersOf(first, h, head.material);
         for (size_t i = first; i < last && !b.casters; ++i) b.casters = sorted_[i].castShadows && mesh.indexCount;
         cullBatches_.push_back(b);
         first = last;
@@ -171,7 +175,7 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
 }
 
 // Which batches one indirect call covers. The camera's are runs of batches: materials that share draws, buffers in common (parts of
-// one mesh, or different meshes in one page of the mesh arena). So are the shadows' without compaction; with it their draws
+// one mesh, different meshes in one page of the mesh arena, or posed ones, whose vertices are all in one buffer). So are the shadows' without compaction; with it their draws
 // can be put together in any order, and as a shadow map only holds depth, every material whose vertices stay where the mesh
 // has them and that clips nothing is drawn with the same pipeline: one call per arena page covers them all.
 void SceneRenderer::planBuckets() {
@@ -204,18 +208,15 @@ void SceneRenderer::planBuckets() {
             bucket.batch = bucket.first = b;
             add(bucket, batch);
             uint32_t e = b + 1;
-            if (!batch.skinned) {
-                MeshHandle lastMesh = batch.mesh;
-                for (uint32_t k = b + 1; k < count && k - b < most; ++k) {
-                    const CullBatch& next = cullBatches_[k];
-                    if (next.skinned || batchMaterial_[next.material] != batchMaterial_[batch.material]) break;
-                    if (next.mesh != batch.mesh && (batch.arenaPage == kNoArenaPage || next.arenaPage != batch.arenaPage)) break;
-                    if (shadow && !next.casters) continue;  // goes along: the GPU counts no instances into it
-                    if (next.mesh != lastMesh) ++bucket.meshes;
-                    lastMesh = next.mesh;
-                    add(bucket, next);
-                    e = k + 1;
-                }
+            MeshHandle lastMesh = batch.mesh;
+            for (uint32_t k = b + 1; k < count && k - b < most; ++k) {
+                const CullBatch& next = cullBatches_[k];
+                if (next.buffers != batch.buffers || batchMaterial_[next.material] != batchMaterial_[batch.material]) break;
+                if (shadow && !next.casters) continue;  // goes along: the GPU counts no instances into it
+                if (next.mesh != lastMesh) ++bucket.meshes;
+                lastMesh = next.mesh;
+                add(bucket, next);
+                e = k + 1;
             }
             bucket.records = e - b;
             const size_t at = shadow ? 2 : 0;
@@ -257,10 +258,7 @@ void SceneRenderer::planBuckets() {
     for (uint32_t b = 0; b < cullBatches_.size(); ++b) {
         const CullBatch& batch = cullBatches_[b];
         if (!batch.casters) continue;
-        const uint64_t buffers = batch.skinned                      ? uint64_t{2} << 32 | b
-                                 : batch.arenaPage != kNoArenaPage ? uint64_t{1} << 32 | batch.arenaPage
-                                                                   : uint64_t{batch.mesh};
-        auto [it, fresh] = open.try_emplace(Key{lookOf(batch.material), buffers}, 0u);
+        auto [it, fresh] = open.try_emplace(Key{lookOf(batch.material), batch.buffers}, 0u);
         if (fresh || shadowBuckets_[it->second].records >= most) {
             it->second = static_cast<uint32_t>(shadowBuckets_.size());
             CullBucket bucket;
@@ -725,7 +723,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
         }
         if (!pipeline || (skipsMissing(mat) && !rhi::pipelineReady(pipeline))) continue;
         bindMaterial(cmd, pipeline, mat, set0, frameOffset, bound);
-        bindMesh(cmd, batch.first, meshes_[batch.mesh], boundMesh);
+        bindMesh(cmd, batch.first, meshes_[batch.mesh], mat, boundMesh);
         if (cmd.capturing()) {
             std::vector<uint32_t> items;
             for (size_t b = 0; b < cullBatches_.size(); ++b)

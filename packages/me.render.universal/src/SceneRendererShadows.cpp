@@ -307,9 +307,9 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
                 const GpuMesh& mesh = meshes_[h];
                 const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
                 const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
-                bindMesh(cmd, shadowCasters_[k], mesh, boundMesh);
+                const int32_t firstVertex = bindMesh(cmd, shadowCasters_[k], mesh, mat, boundMesh);
                 if (cmd.capturing()) tagDraw(cmd, h, mat, k, last, shadowCasters_.data());
-                cmd.drawIndexed(indexCount, last - k, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), k);
+                cmd.drawIndexed(indexCount, last - k, mesh.firstIndex + firstIndex, firstVertex, k);
                 ++stats_.shadowDrawCalls;
                 stats_.shadowTriangles += uint64_t{indexCount / 3} * (last - k);
             }

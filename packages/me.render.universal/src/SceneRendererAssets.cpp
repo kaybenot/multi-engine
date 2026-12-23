@@ -42,7 +42,7 @@ GpuResources::MeshArenaStats GpuResources::meshArenaStats() const {
 }
 
 rhi::Buffer GpuResources::meshVertices(const GpuMesh& mesh) const {
-    return mesh.arenaPage != kNoArenaPage ? arena_->vertices(mesh.arenaPage) : mesh.vertices.buffer;
+    return mesh.vertices.buffer ? mesh.vertices.buffer : mesh.arenaPage != kNoArenaPage ? arena_->vertices(mesh.arenaPage) : rhi::Buffer{};
 }
 
 rhi::Buffer GpuResources::meshIndices(const GpuMesh& mesh) const {
@@ -51,7 +51,7 @@ rhi::Buffer GpuResources::meshIndices(const GpuMesh& mesh) const {
 
 void GpuResources::releaseMeshBuffers(GpuMesh& mesh) {
     if (mesh.arenaPage != kNoArenaPage && arena_)
-        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertexCount, mesh.firstIndex, mesh.indexCount});
+        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertices.buffer ? 0u : mesh.vertexCount, mesh.firstIndex, mesh.indexCount});
     mesh.arenaPage = kNoArenaPage;
     mesh.firstVertex = mesh.firstIndex = 0;
     destroyBufferLater(mesh.vertices);
@@ -74,24 +74,24 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                           (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
-    // static meshes share buffers (one multi-draw covers many of them); skinned ones are drawn one by one, and the
-    // skinning pass binds their vertices as a buffer of their own
-    if (!skinned && vbytes && ibytes && useArena()) {
+    // meshes share buffers (one multi-draw covers many of them); of skinned ones only the indices: they are drawn from the
+    // skinning pass's output, and that pass binds their vertices as a buffer of their own
+    if (vbytes && ibytes && useArena()) {
         if (!arena_) arena_ = std::make_unique<MeshArena>(*ctx_);
         uint64_t pageBytes = uint64_t{arenaMegabytes_} << 20;
         if (compat) pageBytes = std::min<uint64_t>(pageBytes, 128u << 20);  // effects bind a page as one storage buffer: every device can do 128 MB
         arena_->setPageBytes(pageBytes);
         MeshArena::Range range;
-        if (arena_->allocate(static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()), range)) {
+        if (arena_->allocate(skinned ? 0u : static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()), range)) {
             gpu.arenaPage = range.page;
             gpu.firstVertex = range.firstVertex;
             gpu.firstIndex = range.firstIndex;
-            gpu.vertexCount = range.vertexCount;
-            gpu.indexCount = range.indexCount;
         }
     }
     const bool own = gpu.arenaPage == kNoArenaPage;
-    if (vbytes == 0 || ibytes == 0 || (own && !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false)) ||
+    gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+    gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
+    if (vbytes == 0 || ibytes == 0 || ((own || skinned) && !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false)) ||
         (own && !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false)) ||
         (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
         !createBuffer(staging, "Upload staging", vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
@@ -117,8 +117,6 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         MeshArena::uploadBarrier(cmd);
     });
     destroyBufferLater(staging);
-    gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
-    gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
     gpu.submeshes = mesh.submeshes;
     if (skinned) {
         gpu.skinSet = allocateSkinSet(gpu.skinPool);

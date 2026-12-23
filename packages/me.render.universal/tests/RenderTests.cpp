@@ -1180,6 +1180,145 @@ void testMaterialBatching(AppWindow& app, SceneRenderer& scene, const std::strin
     scene.setAssetLoader({});
 }
 
+// Animated characters (docs/design/draw-call-batching.md): posed by one dispatch per mesh and drawn with one multi-draw
+// when the GPU culls. The same picture as a draw per character, for two meshes, several materials (one reads the bind
+// pose), meshes in parts, characters that move (motion vectors) and one of the meshes without a pose.
+void testAnimatedBatching(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("animated batching\n");
+    using namespace me::shadergraph;
+    auto rigged = [](MeshData mesh) {  // three bones by height
+        mesh.boneCount = 3;
+        mesh.skin.clear();
+        for (const MeshVertex& v : mesh.vertices) {
+            const float t = std::clamp((v.position[1] - mesh.boundsMin.y) / std::max(mesh.boundsMax.y - mesh.boundsMin.y, 0.01f), 0.0f, 1.0f) * 2.0f;
+            const uint16_t bone = t < 1.0f ? 0 : 1;
+            SkinVertex s{};
+            s.joints[0] = bone;
+            s.joints[1] = static_cast<uint16_t>(bone + 1);
+            s.weights[1] = static_cast<uint16_t>((t - static_cast<float>(bone)) * 65535.0f);
+            s.weights[0] = static_cast<uint16_t>(65535 - s.weights[1]);
+            mesh.skin.push_back(s);
+        }
+        return mesh;
+    };
+    MeshData capsule;
+    builtinMesh(static_cast<uint64_t>(BuiltinMesh::Capsule), capsule);
+    const uint32_t half = static_cast<uint32_t>(capsule.indices.size() / 6 * 3), whole = static_cast<uint32_t>(capsule.indices.size());
+    const MeshHandle meshes[2] = {scene.addMesh(rigged(capsule)), scene.addMesh(rigged(makeSphereMesh(0.9f, 20, 14)))};
+
+    std::string error;
+    std::vector<ShaderHandle> shaders;
+    std::vector<MaterialHandle> materials = {0};
+    for (const bool bindPose : {false, true}) {
+        Graph g = makeDefaultGraph(MaterialModel::Lit);
+        const NodeId node = g.add(bindPose ? "input.bindposition" : "input.object", 0, 0);
+        CHECK(g.connect(node, bindPose ? 0 : 3, g.master(false), 0));
+        const CompiledShader shader = compileGraph(app.device().caps(), g, bindPose ? "animated_bind" : "animated_plain");
+        CHECK(shader.state.bindPose == bindPose);
+        shaders.push_back(shader.vertexSpirv.empty() ? 0 : scene.createShader(shader, &error));
+        CHECK(shaders.back() != 0);
+        if (!shaders.back()) return;
+        for (int i = 0; i < 2; ++i) materials.push_back(scene.createMaterial(shaders.back(), MaterialFile{}));
+    }
+
+    constexpr int kCharacters = 120;
+    std::vector<float> palettes(kCharacters * 36);
+    auto itemsAt = [&](float time) {
+        std::vector<DrawItem> items = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.8f, 0.8f, 0.8f)};
+        for (int i = 0; i < kCharacters; ++i) {
+            const float phase = static_cast<float>(i) * 0.7f;
+            DrawItem item = box({(static_cast<float>(i % 15) - 7.0f) * 1.5f + 0.2f * time, 0, (static_cast<float>(i / 15) - 3.5f) * 1.8f}, {0.5f, 0.7f, 0.5f},
+                                0.3f + 0.7f * static_cast<float>(i % 3 == 0), 0.3f + 0.7f * static_cast<float>(i % 3 == 1), 0.6f);
+            item.mesh = meshes[i % 2];
+            item.entity = static_cast<uint32_t>(100 + i);
+            item.material = materials[static_cast<size_t>(i / 2) % materials.size()];
+            item.boundsMin = {-2, -1, -2};
+            item.boundsMax = {2, 3, 2};
+            if (i % 2) item.instance.position[1] = 0.7f;
+            if (i % 14 != 13) {  // (the others are drawn as stored)
+                float* p = &palettes[static_cast<size_t>(i) * 36];
+                for (int b = 0; b < 3; ++b) {
+                    float* m = p + b * 12;
+                    std::fill(m, m + 12, 0.0f);
+                    m[0] = m[5] = m[10] = 1.0f;
+                    m[3] = 0.35f * static_cast<float>(b) * std::sin(phase + time);
+                    m[11] = 0.25f * static_cast<float>(b) * std::cos(phase * 1.3f + time);
+                }
+                item.bones = p;
+                item.boneCount = 3;
+            }
+            if (i % 2 == 0 && i % 5 == 0) {  // in two parts, with a material each
+                DrawItem part = item;
+                item.indexCount = half;
+                part.firstIndex = half;
+                part.indexCount = whole - half;
+                part.material = materials[1];
+                items.push_back(part);
+            }
+            items.push_back(item);
+        }
+        return items;
+    };
+
+    const uint32_t W = 480, H = 270;
+    SceneView view;
+    view.cameraPosition = {0, 9, 13};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 200.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 80000.0f;
+    view.lighting.ambientIntensity = 20000.0f;
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;
+    scene.setShadowSettings(shadows);
+    QualityLevel quality;
+    const QualityLevel before = quality;
+    auto run = [&](GpuWork culling, AntiAliasing aa, RenderStats& stats) {
+        quality.antiAliasing = aa;
+        scene.setQuality(quality);
+        scene.setGpuCulling(culling);
+        const SceneRenderer::TargetHandle target = scene.createTarget();
+        scene.setTarget(target);
+        scene.ensureTarget(W, H);
+        for (int f = 0; f < 4; ++f) {
+            const std::vector<DrawItem> items = itemsAt(static_cast<float>(f) * 0.3f);
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        }
+        stats = scene.stats();
+        const Image image = readback(app.device(), scene.colorImage(), W, H);
+        app.device().waitIdle();
+        scene.setTarget(0);
+        scene.destroyTarget(target);
+        return image;
+    };
+    const rhi::Caps& caps = app.device().caps();
+    for (const AntiAliasing aa : {AntiAliasing::None, AntiAliasing::TAA}) {
+        RenderStats cpu, gpu;
+        run(GpuWork::Off, aa, cpu);  // (pipelines)
+        const Image separate = run(GpuWork::Off, aa, cpu), batched = run(GpuWork::On, aa, gpu);
+        const char* name = aa == AntiAliasing::TAA ? "taa" : "plain";
+        separate.writePpm(outPrefix + "_animated_off_" + name + ".ppm");
+        batched.writePpm(outPrefix + "_animated_on_" + name + ".ppm");
+        int maxDiff = 0;
+        const uint32_t off = differingPixels(separate, batched, maxDiff);
+        std::printf("  %s: %u skinned meshes; %u pixels differ (max %d); draw calls + shadow: %u + %u, GPU culling %u + %u\n", name, gpu.skinnedMeshes, off, maxDiff,
+                    cpu.drawCalls, cpu.shadowDrawCalls, gpu.drawCalls, gpu.shadowDrawCalls);
+        CHECK(off < W * H / 500);
+        CHECK(cpu.skinnedMeshes == gpu.skinnedMeshes && gpu.skinnedMeshes > 100);
+        CHECK(cpu.triangles == gpu.triangles && cpu.instances == gpu.instances);
+        if (caps.indirectFirstInstance && caps.multiDrawIndirect) CHECK(gpu.drawCalls * 2 < cpu.drawCalls);  // (the bind pose material's stay separate)
+    }
+    scene.setQuality(before);
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    for (size_t i = 1; i < materials.size(); ++i) scene.destroyMaterial(materials[i]);
+    for (const ShaderHandle s : shaders) scene.destroyShader(s);
+}
+
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
     setLogSink(countingSink);
@@ -1215,6 +1354,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testMeshArena(app, scene, outPrefix);
             testMaterialValues(app, scene, outPrefix);
             testMaterialBatching(app, scene, outPrefix);
+            testAnimatedBatching(app, scene, outPrefix);
         }
         if (g_occlusionOnly) {
             testOcclusionCulling(app, scene, outPrefix);
@@ -2330,6 +2470,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testMeshArena(app, fresh, outPrefix);
             testMaterialValues(app, fresh, outPrefix);
             testMaterialBatching(app, fresh, outPrefix);
+            testAnimatedBatching(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
             testOcclusionCulling(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);

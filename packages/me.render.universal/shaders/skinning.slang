@@ -4,14 +4,19 @@
 //          binding 1 the output vertices (MeshVertex layout, 36 bytes)
 //   set 1: binding 0 the mesh's vertices (bind pose), binding 1 its SkinVertex stream (16 bytes:
 //          4 x uint16 bone index, 4 x unorm16 weight)
-// Push constants: vertex count, the first palette row of this draw, the first output byte.
+// One dispatch poses every instance of a mesh (docs/design/draw-call-batching.md): their palettes follow each other, and so
+// do their output vertices. Push constants: the mesh's vertices, the first instance's palette row and output byte, the rows
+// of a palette, the vertices of all instances, the first of them this dispatch poses (a dispatch has a size limit).
 
 struct SkinParams
 {
     uint vertexCount;
     uint paletteBase;  // in float4 rows
     uint outBase;      // in bytes
-    uint pad;
+    uint paletteRows;  // of one instance
+    uint total;        // vertexCount x instances
+    uint first;
+    uint2 pad;
 };
 
 [[vk::push_constant]] ConstantBuffer<SkinParams> skinParams;
@@ -26,9 +31,11 @@ static const uint kVertexBytes = 36;
 [numthreads(64, 1, 1)]
 void csSkin(uint3 id : SV_DispatchThreadID)
 {
-    const uint v = id.x;
-    if (v >= skinParams.vertexCount)
+    const uint at = skinParams.first + id.x;
+    if (at >= skinParams.total)
         return;
+    const uint instance = at / skinParams.vertexCount;
+    const uint v = at - instance * skinParams.vertexCount;
     const uint src = v * kVertexBytes;
     const float3 position = asfloat(skinVertices.Load3(src));
     const float3 normal = asfloat(skinVertices.Load3(src + 12));
@@ -47,7 +54,7 @@ void csSkin(uint3 id : SV_DispatchThreadID)
         const float w = weights[k];
         if (w <= 0.0)
             continue;
-        const uint row = skinParams.paletteBase + joints[k] * 3;
+        const uint row = skinParams.paletteBase + instance * skinParams.paletteRows + joints[k] * 3;
         const float4 r0 = skinPalette[row];
         const float4 r1 = skinPalette[row + 1];
         const float4 r2 = skinPalette[row + 2];
@@ -58,7 +65,7 @@ void csSkin(uint3 id : SV_DispatchThreadID)
     const float len = length(n);
     n = len > 1e-8 ? n / len : normal;
 
-    const uint dst = skinParams.outBase + src;
+    const uint dst = skinParams.outBase + at * kVertexBytes;
     skinOutput.Store3(dst, asuint(p));
     skinOutput.Store3(dst + 12, asuint(n));
     skinOutput.Store3(dst + 24, tail);

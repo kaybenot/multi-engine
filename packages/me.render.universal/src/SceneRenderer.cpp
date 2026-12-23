@@ -303,7 +303,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     planMaterialBatches();
     auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
     auto transparent = [&](const DrawItem& i) { return shaderOf(i).meta->state.transparent; };
-    auto arenaPageOf = [&](const DrawItem& i) { return i.mesh < meshes_.size() ? meshes_[i.mesh].arenaPage : kNoArenaPage; };
+    auto pageOf = [&](const DrawItem& i) {
+        if (i.mesh >= meshes_.size()) return uint64_t{kNoArenaPage};
+        return uint64_t{meshes_[i.mesh].arenaPage} | (meshes_[i.mesh].skinSet ? uint64_t{1} << 32 : 0);
+    };
     const auto firstTransparent = std::stable_partition(sorted_.begin(), sorted_.end(), [&](const DrawItem& i) { return !transparent(i); });
     std::stable_sort(sorted_.begin(), firstTransparent, [&](const DrawItem& a, const DrawItem& b) {
         const int qa = shaderOf(a).meta->state.queue, qb = shaderOf(b).meta->state.queue;
@@ -314,7 +317,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (ma != mb) return ma < mb;
         // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
         if (a.mesh != b.mesh) {
-            const uint32_t pa = arenaPageOf(a), pb = arenaPageOf(b);
+            const uint64_t pa = pageOf(a), pb = pageOf(b);
             return pa != pb ? pa < pb : a.mesh < b.mesh;
         }
         return a.firstIndex < b.firstIndex;
@@ -387,6 +390,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     for (const DrawItem& item : sorted_) useMaterial(item.material);
     planSkinning(frameIndex);  // which items the compute pass deforms, where their vertices go
+    planMotionDraws();
     // --- renderer extensions (terrains, water, effects, ...): what they need of this view
     ExtensionFrame extensionFrame;
     extensionFrame.graph = &graph_;
@@ -1191,7 +1195,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t oPalettes = alignUp(oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), alignment_);
     const size_t oPrevInstances = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
     const size_t prevInstanceBytes = std::max<size_t>(prevInstances.size(), 1) * sizeof(SceneInstance);
-    const size_t oDriven = alignUp(oPrevInstances + prevInstanceBytes, alignment_);  // inputs of the GPU-driven passes
+    const size_t oMotionArgs = alignUp(oPrevInstances + prevInstanceBytes, alignment_), motionArgsBytes = sizeof(MotionDraw::args);
+    const size_t oDriven = alignUp(oMotionArgs + motionDraws_.size() * motionArgsBytes, alignment_);  // inputs of the GPU-driven passes
     const size_t drivenBytes = gpuDrivenUploadBytes();
     size_t base = 0;
     uint8_t* data = reserve(frameIndex, oDriven + drivenBytes, base);
@@ -1424,6 +1429,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
         }
         if (!prevInstances.empty()) std::memcpy(data + oPrevInstances, prevInstances.data(), prevInstances.size() * sizeof(SceneInstance));
+        for (size_t i = 0; i < motionDraws_.size(); ++i) std::memcpy(data + oMotionArgs + i * motionArgsBytes, motionDraws_[i].args, motionArgsBytes);
         build_.ringBuffer = ring.buffer.buffer;
         build_.instanceOffset = base + oInstances;
         if ((build_.gpuLights || build_.gpuCulling) && !writeGpuDriven(frameIndex, data + oDriven, base + oDriven)) {
@@ -1483,33 +1489,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
 
         // the skinning pass's set 0: this frame's palettes and the output vertices
         if (!skinJobs_.empty()) {
-            rhi::ResourceSet skinSet = {};
-            for (;;) {
-                bool fresh = false;
-                if (ring.skinPool == ring.skinPools.size()) {
-                    const rhi::PoolSize size{rhi::ResourceType::StorageBuffer, kSetsPerPool * 2};
-                    const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, std::span<const rhi::PoolSize>(&size, 1));
-                    if (!pool) break;
-                    ring.skinPools.push_back(pool);
-                    fresh = true;
-                }
-                skinSet = ctx_->allocateSet(ring.skinPools[ring.skinPool], skinFrameLayout_);
-                if (skinSet || fresh) break;
-                ++ring.skinPool;  // full: the next one
-            }
-            if (skinSet) {
-                const rhi::ResourceWrite writes[2] = {
-                    rhi::bufferWrite(0, rhi::ResourceType::StorageBuffer, buffer, base + oPalettes, std::max<size_t>(skinPaletteBytes_, 16)),
-                    rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, ring.skinned.buffer),
-                };
-                ctx_->updateSet(skinSet, writes);
-            }
-            build_.skinFrameSet = skinSet;
+            const rhi::ResourceWrite writes[2] = {
+                rhi::bufferWrite(0, rhi::ResourceType::StorageBuffer, buffer, base + oPalettes, std::max<size_t>(skinPaletteBytes_, 16)),
+                rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, ring.skinned.buffer),
+            };
+            ctx_->updateSet(skinSet_, writes);
+            build_.skinFrameSet = skinSet_;
             build_.skinnedBuffer = ring.skinned.buffer;
-            if (!skinSet) {  // nothing gets deformed: draw the bind poses rather than garbage
-                skinJobs_.clear();
-                std::fill(skinnedOffset_.begin(), skinnedOffset_.end(), kNotSkinned);
-            }
         }
     }
     build_.frameSet = frameSet;
@@ -1518,6 +1504,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     build_.ringBuffer = ring.buffer.buffer;
     build_.instanceOffset = base + oInstances;
     prevInstanceOffset_ = base + oPrevInstances;
+    motionArgsOffset_ = base + oMotionArgs;
     build_.casterInstanceOffset = base + oInstances + sorted_.size() * sizeof(SceneInstance);
 
     // --- run it

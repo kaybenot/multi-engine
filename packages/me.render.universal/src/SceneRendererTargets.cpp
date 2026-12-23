@@ -341,7 +341,7 @@ uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offse
         while (capacity < bytes) capacity *= 2;
         destroyBufferLater(ring.buffer);
         if (!createBuffer(ring.buffer, "Frame ring", capacity,
-                          rhi::buffer_usage::Uniform | rhi::buffer_usage::Storage | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferSrc, true)) {
+                          rhi::buffer_usage::Uniform | rhi::buffer_usage::Storage | rhi::buffer_usage::Vertex | rhi::buffer_usage::Indirect | rhi::buffer_usage::TransferSrc, true)) {
             logError("frame buffer allocation failed ({} bytes)", capacity);
             return nullptr;
         }

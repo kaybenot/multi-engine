@@ -369,8 +369,8 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t
         const rhi::Pipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
         if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
             bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);
-            bindMesh(cmd, first, mesh, boundMesh);
-            cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
+            const int32_t firstVertex = bindMesh(cmd, first, mesh, mat, boundMesh);
+            cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, firstVertex, static_cast<uint32_t>(first));
         }
         first = last;
     }

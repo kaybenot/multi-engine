@@ -125,7 +125,7 @@ public:
     /// docs/design/gpu-culling.md). Auto: the GPU from kGpuLightsFrom lights in the view.
     void setLightAssignment(GpuWork mode) { lightAssignment_ = mode; }
     /// Culling of the camera and the shadow cascades on the GPU, drawn with (multi-)draw indirect (Project
-    /// Settings > Rendering). Auto: from kGpuCullingFrom opaque items. Only where the device has
+    /// Settings > Rendering). Auto: from kGpuCullingFrom opaque items, or kGpuCullingFromSkinned animated ones. Only where the device has
     /// rhi::Caps::indirectFirstInstance (Vulkan); the CPU path (no camera culling) otherwise.
     void setGpuCulling(GpuWork mode) { gpuCulling_ = mode; }
     /// Objects hidden behind others are not drawn (Project Settings > Rendering): needs culling on the GPU. The picture
@@ -136,6 +136,7 @@ public:
     void setMaterialBatching(bool on) { batchMaterials_ = on; }
     static constexpr uint32_t kGpuLightsFrom = 128;
     static constexpr uint32_t kGpuCullingFrom = 256;
+    static constexpr uint32_t kGpuCullingFromSkinned = 64;
     static constexpr uint32_t kOcclusionFrom = 1024;
     /// What the last render() ran on the GPU (tests, statistics).
     bool lastLightsOnGpu() const { return lastLightsOnGpu_; }
@@ -431,10 +432,9 @@ private:
         uint32_t first = 0, count = 0;      // items of sorted_
         uint32_t indexCount = 0, firstIndex = 0;
         uint32_t firstVertex = 0;           // of the mesh in its buffers (firstIndex counts from the buffers' start too)
-        uint32_t arenaPage = UINT32_MAX;    // the shared buffers it is in: batches of one page can share a multi-draw
         MeshHandle mesh = 0;                // what is drawn (the fallback cube for unloaded meshes)
         MaterialHandle material = 0;
-        bool skinned = false;
+        uint64_t buffers = 0;               // buffersOf(): batches with the same ones can share a multi-draw
         bool casters = false;               // has an item that casts shadows
     };
     // The batches that one indirect call covers: the same pipeline, material, vertex and index buffers.
@@ -531,7 +531,21 @@ private:
         uint64_t offset = 0;
         rhi::Buffer vertices = {}, indices = {};
     };
-    void bindMesh(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh, BoundMesh& bound) const;
+    // Binds what an item is drawn from with a material's shader (kNoMaterial: positions only); the draw's first vertex.
+    int32_t bindMesh(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh, MaterialHandle material, BoundMesh& bound) const;
+    bool readsBindPose(MaterialHandle material) const;  // its shader reads the undeformed vertices (binding 2)
+    // Which buffers bindMesh() binds for an item drawn as mesh `drawn`: the same number, the same buffers.
+    uint64_t buffersOf(size_t item, MeshHandle drawn, MaterialHandle material) const;
+    // The draws of the Object Motion pass: runs of movingItems_ (one item each when posed).
+    struct MotionDraw {
+        uint32_t first = 0;  // into movingItems_
+        MeshHandle mesh = 0;
+        uint64_t buffers = 0;
+        uint32_t args[5] = {};
+    };
+    void planMotionDraws();
+    std::vector<MotionDraw> motionDraws_;
+    uint64_t motionArgsOffset_ = 0;  // their indirect arguments in the frame ring
     bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
     // Renderer extensions (RendererExtension.h): created from the registry (again when it changes),
@@ -654,6 +668,8 @@ private:
     rhi::ResourceSetLayout skinFrameLayout_ = {};  // set 0: palettes, output
     rhi::PipelineLayout skinLayout_ = {};
     std::vector<SkinJob> skinJobs_;
+    rhi::ResourceSet allocateSkinFrameSet(uint32_t frameIndex);
+    rhi::ResourceSet skinSet_ = {};  // this render()'s palettes and output vertices
     size_t skinPaletteBytes_ = 0;
     std::vector<size_t> materialOffsets_;                // per material: offset of its block this frame
     RenderStats stats_;
