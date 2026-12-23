@@ -3,7 +3,8 @@
 // which registers them when it is enabled; the definitions are part of the engine API because
 // replication (character movement, prediction) and the editor use them.
 //
-// An entity with a Collider takes part in physics. Without a RigidBody it is static (walls,
+// An entity with a Collider takes part in physics, alone or as one more shape of another entity's
+// body (Collider.body). Without a RigidBody it is static (walls,
 // ground, trees); with one it is Kinematic (moved by game code) or Dynamic (simulated).
 // Characters (players, NPCs) use CharacterController instead of RigidBody.
 // Colliders are replicated: clients need the world's shapes to predict their own character.
@@ -14,18 +15,29 @@
 namespace me {
 
 // Mesh: the triangles of a model (its collision file, Library/Imported/<id>.col, written by the
-// importers: the modeler's .polymesh files, models imported through assimp). Exact for static
-// colliders (level geometry: floors, stairs, ramps); kinematic and dynamic bodies collide with
-// the mesh's convex hull.
-enum class ColliderShape : uint32_t { Box = 0, Sphere = 1, Capsule = 2, Mesh = 3 };
+// importers: the modeler's .polymesh files, models imported through assimp). Exact for static and
+// kinematic bodies (level geometry: floors, stairs, ramps); dynamic bodies collide with the mesh's
+// convex hull. ConvexHull: the hull always (cheaper than the triangles: rocks, props).
+// Capsule, Cylinder and the tapered ones stand along Y (Collider.rotation turns them).
+enum class ColliderShape : uint32_t {
+    Box = 0,
+    Sphere = 1,
+    Capsule = 2,
+    Mesh = 3,
+    Cylinder = 4,         // barrels, wheels, pillars, coins
+    ConvexHull = 5,       // the convex hull of a model
+    TaperedCapsule = 6,   // a capsule with another radius at the top (limbs, bottles)
+    TaperedCylinder = 7,  // a cylinder with another radius at the top (cones, buckets, lampshades)
+    Plane = 8,            // flat ground: everything below it is solid, so nothing falls through (static bodies and zones only)
+};
 
 struct Collider {
     uint32_t shape = 0;           // ColliderShape
-    Vec3 size{1.0f, 1.0f, 1.0f};  // Box: full size (multiplied by Transform.scale)
-    float radius = 0.5f;          // Sphere / Capsule
-    float height = 2.0f;          // Capsule: total height, caps included
-    Vec3 center{0.0f, 0.5f, 0.0f};  // offset from the entity origin (models stand on y = 0); not used by Mesh
-    uint64_t mesh = 0;            // Mesh: AssetId of the model (0 = the entity's Model)
+    Vec3 size{1.0f, 1.0f, 1.0f};  // Box: full size (multiplied by Transform.scale); Plane: x and z, how far it reaches
+    float radius = 0.5f;          // Sphere / Capsule / Cylinder; the tapered ones: at the bottom
+    float height = 2.0f;          // Capsule, Cylinder, the tapered ones: total height, caps included
+    Vec3 center{0.0f, 0.5f, 0.0f};  // offset from the entity origin (models stand on y = 0); not used by Mesh and ConvexHull
+    uint64_t mesh = 0;            // Mesh, ConvexHull: AssetId of the model (0 = the entity's Model)
     // 1 = a zone (trigger): nothing collides with it; the server emits TriggerEntered / TriggerExited
     // when dynamic or kinematic bodies and characters come in and go out (clients too, for what they see).
     uint32_t trigger = 0;
@@ -36,6 +48,11 @@ struct Collider {
     // 1 (with `ignore`): collides only with the colliders that ignore the same entity, and no query or zone finds it. The
     // animated body that a limp arm lies against.
     uint32_t internal = 0;
+    Quat rotation;            // the shape turned about its center (a wheel lying on its side); not used by Mesh and ConvexHull
+    float topRadius = 0.25f;  // TaperedCapsule, TaperedCylinder: the radius at the top (0 = a cone)
+    // The entity whose body this shape belongs to: one more shape of that body (the parts of a car, a table, an L-shaped
+    // wall). kInvalidEntity: its own body. Where it sits, which body counts for what: ColliderParts.h.
+    EntityId body = kInvalidEntity;
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };
