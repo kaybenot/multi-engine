@@ -2,8 +2,8 @@ using MultiEngine;
 
 namespace Samples.TestDrive;
 
-/// <summary>Client → server: "I want to get into the car next to me" or, in one, "I want out".</summary>
-[ServerRpc] public partial record GetInOrOut();
+/// <summary>Client → server: into the car next to me, or out of the one I am in.</summary>
+[ServerRpc] public partial record UseCar(bool GetIn);
 
 /// <summary>On a character that sits in a car.</summary>
 [Component]

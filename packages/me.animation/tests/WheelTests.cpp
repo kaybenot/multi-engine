@@ -53,6 +53,7 @@ void testVehicle() {
     registerRenderComponents(registry);
     registerAnimationComponents(registry);
     registerPhysicsComponents(registry);
+    registry.finalize();
     World world(registry);
     const EntityId car = world.create(), wheel = world.create(), other = world.create();
     world.add<Transform>(car)->scale = {2, 2, 2};

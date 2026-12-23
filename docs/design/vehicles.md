@@ -16,7 +16,7 @@ on Jolt's `VehicleConstraint` (ROADMAP item 3). Motorcycles and tracked vehicles
 
 | | |
 |---|---|
-| Interpolate it like everything else | The car answers a round trip and the interpolation delay late (150 to 250 ms on an ordinary connection). Not drivable. |
+| Interpolate it like everything else | The car answers a round trip and the interpolation delay late. Not drivable. |
 | The client owns its car's physics and tells the server where it is | Feels perfect and is simple, but the client may claim anything: flying, teleporting, walls. The engine validates what clients send, so no. |
 | **Predict and correct** (chosen) | At once for the driver, honest for everyone. Needs a client that can go back and simulate again. |
 
@@ -46,8 +46,8 @@ a predicted vehicle are lent to the simulation with their real mass and speed, s
 afterwards they are again where the server has them.
 
 **What had to be exact.** Both sides start from the same numbers, so everything a vehicle feels is now replicated: `RigidBody` and
-`PhysicsSurface` in full. The encoding of rotations could not express 0, so a level floor was tilted by 0.002 rad on
-clients and a long one was centimeters off at its ends, which gave 140 corrections in 10 s. It can now
+`PhysicsSurface` in full. The encoding of rotations could not express 0, so a level floor was slightly tilted on
+clients and a long one was off at its ends, which kept correcting the car. It can now
 (Protocol.cpp; the message format is unchanged in size but older clients read it slightly wrong, like with any other version).
 
 **Limits.** Joints are simulated on the server only, so a trailer pulls the driver a moment late. Conveyor belts do not carry
@@ -55,21 +55,21 @@ wheels. The guess of what happens in a crash between two player-driven cars is c
 
 ## Wheels on other clients
 
-The server sends the body's Transform, as for any body, and `VehicleState` (steering, pedals, revs, gear: 5 bytes when they change)
+The server sends the body's Transform, as for any body, and `VehicleState` (steering, pedals, revs, gear: about 4 bytes when they change)
 and per wheel 4 bits each of slip and skid. A client then casts a ray under each wheel for the spring, rolls it as fast as the
 ground passes under it, and lets it lock or spin with the slip. The Transforms of all that is attached to a vehicle are not
 sent: every client places it from the vehicle (`Attachment`).
 
-40 cars, all in sight of one player, 20 Hz, B/s for each car:
+40 cars with four wheels and two more attached entities, all in sight of one player, 20 Hz, B/s for each car (`vehicle_tests --only traffic`):
 
 | | |
 |---|---|
-| parked | 0 |
-| driving straight | 365 |
-| turning | 446 |
+| parked | under 1 |
+| driving straight | 369 |
+| turning | 451 |
 
-With the wheels' Transforms it was about 1800 more. Sending rates by distance and priorities work as for everything else. The
-driver's own messages are about 1.2 KB/s up and 1.5 KB/s down.
+If the Transforms of the wheels and riders were sent, it would be 2267 and 2519. Sending rates by distance and priorities work as for everything else. The
+driver's own messages are about 1.2 KB/s up and 1.8 KB/s down (messages of 21 and 91 bytes).
 
 Wheels that are bones: `AnimationSystem` reads the wheel's `spin`, `steerAngle` and `lift` and turns the bone about the model's
 axes on top of the pose, also when nothing plays. A parked car is not posed again.

@@ -13,7 +13,6 @@ public sealed class TestDriveClient : ClientSystem
     {
         var move = Input.Action("Player/Move").Vector;                 // X right, Y forward
         bool space = Input.Action("Player/Jump").IsPressed;
-        if (Input.WasPressed(Key.E)) Net.Send(new GetInOrOut());
 
         // whoever owns a vehicle drives it: these controls work here at once, the engine sends them to the server
         var followed = EntityId.None;
@@ -24,6 +23,7 @@ public sealed class TestDriveClient : ClientSystem
             followed = car;
         }
         bool driving = followed.IsValid;
+        if (Input.WasPressed(Key.E)) Net.Send(new UseCar(GetIn: !driving));
         if (!driving)
         {
             followed = Net.OwnCharacter;

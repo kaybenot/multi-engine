@@ -81,12 +81,13 @@ public sealed class TestDriveSystem : ServerSystem
     }
 
     [Handler]
-    void OnGetInOrOut(Player from, GetInOrOut msg)
+    void OnUseCar(Player from, UseCar msg)
     {
         var hero = Net.ViewerOf(from);
         if (!World.IsAlive(hero)) return;
-        if (World.Has<InCar>(hero)) GetOut(hero);
-        else GetIn(from, hero);
+        if (msg.GetIn == World.Has<InCar>(hero)) return;  // (already so)
+        if (msg.GetIn) GetIn(from, hero);
+        else GetOut(hero);
     }
 
     void GetIn(Player player, EntityId hero)
