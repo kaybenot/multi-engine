@@ -16,6 +16,7 @@ add_library(me_editor SHARED
     src/UndoSelfTest.cpp
     src/ComponentTree.cpp
     src/ProjectOpen.cpp
+    src/ProjectScan.cpp
     src/EditorTools.cpp
     src/ToolRegistryImpl.cpp
     src/BuiltinTools.cpp
@@ -99,6 +100,21 @@ endif()
 me_warnings(me_editor)
 
 add_executable(editor src/main.cpp)
+# The icon (branding/): a resource of editor.exe on Windows, elsewhere a PNG compiled in for the window
+set(_branding ${PROJECT_SOURCE_DIR}/branding/generated)
+if(WIN32)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/editor.rc.tmp "1 ICON \"${_branding}/editor.ico\"\n")
+    file(COPY_FILE ${CMAKE_CURRENT_BINARY_DIR}/generated/editor.rc.tmp ${CMAKE_CURRENT_BINARY_DIR}/generated/editor.rc ONLY_IF_DIFFERENT)
+    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/generated/editor.rc PROPERTIES OBJECT_DEPENDS ${_branding}/editor.ico)
+    target_sources(editor PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/editor.rc)
+else()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_branding}/editor.png)
+    file(READ ${_branding}/editor.png _icon HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," _icon "${_icon}")
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/EditorIcon.inc.tmp "constexpr unsigned char kEditorIcon[] = {${_icon}};\n")
+    file(COPY_FILE ${CMAKE_CURRENT_BINARY_DIR}/generated/EditorIcon.inc.tmp ${CMAKE_CURRENT_BINARY_DIR}/generated/EditorIcon.inc ONLY_IF_DIFFERENT)
+    target_include_directories(editor PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+endif()
 target_link_libraries(editor PRIVATE me_editor)
 target_compile_definitions(editor PRIVATE ${_editor_paths})
 me_warnings(editor)

@@ -23,6 +23,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Collider, trigger, UInt, Reliable),
                                               ME_FIELD(Collider, layer, UInt, Reliable),
                                               ME_FIELD_ENTITY(Collider, ignore, Reliable),
+                                              ME_FIELD(Collider, internal, UInt, Reliable),
                                           });
     registry.add<RigidBody>(kRigidBodyName, {
                                                 ME_FIELD(RigidBody, motion, UInt, Reliable),

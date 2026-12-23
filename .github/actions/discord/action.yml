@@ -1,0 +1,23 @@
+# Posts the project's news to Discord (docs/design/discord.md). Used by the workflow "Discord" of this repository, the hub and
+# the package registry: uses: kaybenot/multi-engine/.github/actions/discord@main
+name: Discord news
+description: Posts releases, new packages and failures on main to Discord, depending on the event that started the workflow
+inputs:
+  news-webhook:
+    description: Webhook URL for releases and packages (secret DISCORD_WEBHOOK_NEWS); empty posts nothing
+    default: ""
+  ci-webhook:
+    description: Webhook URL for failed runs on main (secret DISCORD_WEBHOOK_CI); empty posts nothing
+    default: ""
+  token:
+    description: Token that reads runs, releases and files of the repository
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DISCORD_WEBHOOK_NEWS: ${{ inputs.news-webhook }}
+        DISCORD_WEBHOOK_CI: ${{ inputs.ci-webhook }}
+        GITHUB_TOKEN: ${{ inputs.token }}
+      run: python3 "$GITHUB_ACTION_PATH/discord.py"

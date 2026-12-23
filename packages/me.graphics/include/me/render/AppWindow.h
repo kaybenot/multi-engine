@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,7 @@ struct AppWindowSettings {
     std::string shaderDirectory;  // compiled shaders of the engine (for the render pipeline)
     std::string imguiIniFile;     // empty = do not save the UI layout
     bool docking = false;
+    std::span<const unsigned char> icon;  // the window's icon, a PNG file in memory; empty = the system's (Windows: the executable's)
     bool errorDialogs = true;     // a message box when no graphics API can run (off in tests)
 };
 

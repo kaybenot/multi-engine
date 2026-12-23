@@ -134,6 +134,10 @@ void maskOutline(const MaskDesc& mask, const Rect& r, float radius, float pixels
             dropRepeats(out);
             return;
         }
+        case MaskShape::Image: {
+            if (mask.image) out = {{r.x, r.y}, {r.right(), r.y}, {r.right(), r.bottom()}, {r.x, r.bottom()}};
+            return;
+        }
         case MaskShape::Polygon: {
             if (mask.points.size() < 3) return;
             for (const Vec2& p : mask.points) out.push_back({r.x + p.x * r.w, r.y + p.y * r.h});
@@ -167,6 +171,7 @@ bool maskContains(const MaskDesc& mask, const Rect& r, float radius, Vec2 p) {
             const float dx = p.x - cx, dy = p.y - cy;
             return dx * dx + dy * dy <= rad * rad;
         }
+        case MaskShape::Image: return !mask.image || r.contains(p);
         case MaskShape::Polygon: {
             if (mask.points.size() < 3) return true;  // drawn without a mask too
             std::vector<Vec2> outline;
@@ -175,6 +180,14 @@ bool maskContains(const MaskDesc& mask, const Rect& r, float radius, Vec2 p) {
         }
     }
     return true;
+}
+
+Rect maskImageUv(ImageMode mode, Vec2 size, Vec2 image) {
+    if ((mode != ImageMode::Fit && mode != ImageMode::Fill) || size.x <= 0 || size.y <= 0 || image.x <= 0 || image.y <= 0) return {0, 0, 1, 1};
+    const float kx = size.x / image.x, ky = size.y / image.y;
+    const float k = mode == ImageMode::Fit ? std::min(kx, ky) : std::max(kx, ky);
+    const float w = kx / k, h = ky / k;  // how much of the picture the rect covers
+    return {(1.0f - w) * 0.5f, (1.0f - h) * 0.5f, w, h};
 }
 
 // ============================================================================ cutting

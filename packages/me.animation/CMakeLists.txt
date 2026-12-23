@@ -20,6 +20,7 @@ me_add_package(
         src/FootPlacement.cpp
         src/HitCapsules.cpp
         src/Ragdoll.cpp
+        src/StepBalance.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp
         src/PropertyAnimation.cpp

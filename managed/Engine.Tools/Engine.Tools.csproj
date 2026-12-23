@@ -30,6 +30,7 @@
     <Reference Include="$(RoslynDir)Microsoft.CodeAnalysis*.dll;$(RoslynDir)System.Composition*.dll;$(RoslynDir)Humanizer.dll;$(RoslynDir)Microsoft.DiaSymReader.dll"
                Exclude="$(RoslynDir)Microsoft.CodeAnalysis.VisualBasic*.dll;$(RoslynDir)Microsoft.CodeAnalysis.Workspaces.MSBuild*.dll;$(RoslynDir)Microsoft.CodeAnalysis.ExternalAccess*.dll;$(RoslynDir)Microsoft.CodeAnalysis.Scripting.dll" />
     <EmbeddedResource Include="Docs\Assets\*" LogicalName="docs/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\branding\icon.svg" LogicalName="docs/icon.svg" />
   </ItemGroup>
 
   <Target Name="MultiEngineRoslynCheck" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(RoslynDir)Microsoft.CodeAnalysis.CSharp.Features.dll')">

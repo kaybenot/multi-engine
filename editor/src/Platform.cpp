@@ -834,7 +834,7 @@ bool FileLock::acquire(const fs::path& file, const std::string& contents, std::s
     release();
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
-    const int fd = open(file.c_str(), O_RDWR | O_CREAT, 0644);
+    const int fd = open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (fd < 0) return false;
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         close(fd);

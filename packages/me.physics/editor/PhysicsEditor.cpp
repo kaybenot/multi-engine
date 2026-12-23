@@ -70,6 +70,12 @@ public:
                 out.kind = FieldWidget::Kind::Hidden;  // drawn below the fields
                 return true;
             }
+            if (f.name == "internal") {
+                if (reinterpret_cast<const Collider*>(data)->ignore == kInvalidEntity) out.kind = FieldWidget::Kind::Hidden;
+                else out.kind = FieldWidget::Kind::Checkbox;
+                out.tooltip = TR_NOOP("Collides only with colliders that ignore the same entity; no query or zone finds it.");
+                return true;
+            }
             if (f.name == "trigger") {
                 out.kind = FieldWidget::Kind::Checkbox;
                 out.tooltip = TR_NOOP(
@@ -112,6 +118,7 @@ public:
         const auto type = static_cast<JointKind>(joint.type);
         const bool hinge = type == JointKind::Hinge, slider = type == JointKind::Slider, distance = type == JointKind::Distance;
         const bool cone = type == JointKind::Cone, six = type == JointKind::SixDof, gear = type == JointKind::Gear, pulley = type == JointKind::Pulley;
+        const bool rack = type == JointKind::RackAndPinion, couples = gear || rack;  // of two other joints
         const bool limited = hinge || slider || distance || cone || pulley;
         const bool posed = cone || six;  // the motor turns it to a pose instead of an angle
         const bool motorized = hinge || slider || posed;
@@ -119,20 +126,21 @@ public:
         if (f.name == "type") {
             out.kind = FieldWidget::Kind::Enum;
             out.options = {TR_NOOP("Fixed"), TR_NOOP("Hinge"),  TR_NOOP("Slider"), TR_NOOP("Point"), TR_NOOP("Distance"),
-                           TR_NOOP("Cone"),  TR_NOOP("Six degrees of freedom"), TR_NOOP("Gear"), TR_NOOP("Pulley")};
+                           TR_NOOP("Cone"),  TR_NOOP("Six degrees of freedom"), TR_NOOP("Gear"), TR_NOOP("Pulley"), TR_NOOP("Rack and pinion")};
             out.tooltip = TR_NOOP(
                 "Fixed: welded. Hinge: turns around the axis (doors, wheels). Slider: moves along the axis (drawers, lifts).\n"
                 "Point: a ball and socket (hanging lamps). Distance: keeps two points apart (ropes, chains, springs).\n"
                 "Cone: a ball and socket within a cone, with limited twist (ragdoll shoulders, hips, necks).\n"
                 "Six degrees of freedom: every move and turn locked, limited or free.\n"
-                "Gear: two hinged bodies turn together (gears, belts). Pulley: a rope over two fixed points (lifts, counterweights).");
+                "Gear: two hinged bodies turn together (gears, belts). Pulley: a rope over two fixed points (lifts, counterweights).\n"
+                "Rack and pinion: a hinged body turns and a sliding one moves together (steering, gates).");
             return true;
         }
         if (f.name == "connected" || f.name == "body" || f.name == "freeAxes" || f.name == "motorAxes") {  // drawn below the fields
             out.kind = FieldWidget::Kind::Hidden;
             return true;
         }
-        if ((f.name == "anchor" && gear) || (f.name == "axis" && !(hinge || slider || cone || six)) || (f.name == "normal" && !(cone || six)) ||
+        if ((f.name == "anchor" && couples) || (f.name == "axis" && !(hinge || slider || cone || six)) || (f.name == "normal" && !(cone || six)) ||
             (f.name == "connectedAnchor" && !(distance || pulley)) || (f.name == "limits" && !limited) ||
             ((f.name == "limitMin" || f.name == "limitMax") && (!limited || !joint.limits)) ||
             ((f.name == "spring" || f.name == "damping") && !(hinge || slider || distance || six)) ||
@@ -141,9 +149,9 @@ public:
             (f.name == "motorRotation" && !(holds && posed)) || (f.name == "motorPosition" && !(holds && six)) ||
             (f.name == "motorAngularVelocity" && !(driven && posed)) || (f.name == "motorVelocity" && !(driven && six)) ||
             ((f.name == "motorFrequency" || f.name == "motorDamping") && !holds) || (f.name == "hasReference" && type == JointKind::Point) ||
-            ((f.name == "hasReference" || f.name == "reference") && (distance || gear || pulley)) || (f.name == "reference" && !joint.hasReference) ||
+            ((f.name == "hasReference" || f.name == "reference") && (distance || couples || pulley)) || (f.name == "reference" && !joint.hasReference) ||
             (f.name == "breakForce" && gear) || (f.name == "breakTorque" && (type == JointKind::Point || distance || pulley)) ||
-            ((f.name == "coneAngle" || f.name == "coneAngle2") && !cone) || (f.name == "ratio" && !(gear || pulley)) ||
+            ((f.name == "coneAngle" || f.name == "coneAngle2") && !cone) || (f.name == "ratio" && !(couples || pulley)) ||
             ((f.name == "pulleyPoint" || f.name == "connectedPulleyPoint") && !pulley) ||
             ((f.name == "linearMin" || f.name == "linearMax" || f.name == "angularMin" || f.name == "angularMax") && !six)) {
             out.kind = FieldWidget::Kind::Hidden;
@@ -195,6 +203,7 @@ public:
         }
         if (f.name == "ratio") {
             out.tooltip = gear ? TR_NOOP("How far the connected body turns for each turn of this one, the other way (2: it has half the teeth; negative: the same way).")
+                   : rack ? TR_NOOP("Meters the sliding body moves for each radian the hinged one turns: the gear's radius. Negative: the other way.")
                                : TR_NOOP("The connected side's share of the rope (2: a block and tackle, it moves half as far).");
             return true;
         }
@@ -341,6 +350,8 @@ public:
         const auto type = static_cast<JointKind>(joint->type);
         if (type == JointKind::Gear)
             ImGui::TextWrapped("%s", tr("Both bodies need a Hinge joint of their own: the gear turns with them."));
+        if (type == JointKind::RackAndPinion)
+            ImGui::TextWrapped("%s", tr("One body needs a Hinge joint of its own, the other a Slider: turning one moves the other."));
         const bool toWorld = joint->connected == kInvalidEntity;
         const std::string current = toWorld ? std::string(tr("The world")) : world.alive(joint->connected) ? entityLabel(world, joint->connected)
                                                                                                              : trf("Entity {} (missing)", joint->connected);
@@ -365,6 +376,8 @@ public:
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The connected entity has no Collider: the joint waits for one."));
         if (type == JointKind::Gear && toWorld)
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("A gear needs a connected body."));
+        if (type == JointKind::RackAndPinion && toWorld)
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("A rack and pinion needs a connected body."));
         if (type == JointKind::SixDof) {
             changed |= drawAxes(tr("Free (no limits)"), tr("Axes that move or turn freely. The others stay within their minimum and maximum."), joint->freeAxes);
             if (joint->motor != static_cast<uint32_t>(JointMotor::Off))
@@ -542,19 +555,20 @@ public:
                 "limits = twist), 'sixdof' locks every move and turn of the frame (axis = X, normal = Y) unless linearMin/Max, "
                 "angularMin/Max or freeAxes (scene_update_entity) open it, 'gear' makes two hinged bodies turn together (each needs a "
                 "hinge of its own: give the gear an empty entity and body), 'pulley' runs a rope from anchor over pulleyPoint and "
-                "connectedPulleyPoint (world) to connectedAnchor. Several joints on one body: put each extra joint on an entity of its "
+                "connectedPulleyPoint (world) to connectedAnchor, 'rack' makes a hinged and a sliding body move together (ratio = the "
+                "gear's radius; an empty entity and body, like a gear). Several joints on one body: put each extra joint on an entity of its "
                 "own (scene_create_entity) and pass body. The pose in the scene is angle / position 0. Limits: radians for hinges and cone "
                 "twist (min -pi..0, max 0..pi), meters otherwise. One undo step; set other Joint fields (spring, friction, breakForce) "
                 "with scene_update_entity.",
             .input = ToolSchema()
                          .integer("id", "Entity id of the joined body", true)
-                         .choice("type", "Joint type", {"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley"}, true)
+                         .choice("type", "Joint type", {"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack"}, true)
                          .integer("connected", "Entity id of the other body (default: the world)")
                          .integer("body", "Entity id of the body the joint moves, when it is not the entity itself (one more joint on that body)")
                          .vec3("normal", "Cone: the direction coneAngle swings towards; sixdof: the Y axis (default: any)")
                          .number("coneAngle", "Cone: radians the axis may swing towards normal (default 0.5)")
                          .number("coneAngle2", "Cone: radians across normal (default 0.5)")
-                         .number("ratio", "Gear: how far the connected body turns per turn of this one (default 1); pulley: the connected side's share")
+                         .number("ratio", "Gear: how far the connected body turns per turn of this one (default 1); pulley: the connected side's share; rack: meters per radian, the gear's radius")
                          .vec3("pulleyPoint", "Pulley: the world point over which the rope from anchor runs")
                          .vec3("connectedPulleyPoint", "Pulley: the world point over which the rope from connectedAnchor runs")
                          .vec3("anchor", "Where they are joined, in the entity's space (default 0, 0, 0)")
@@ -581,7 +595,7 @@ public:
                     if (!world.alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the edited scene.");
                     Joint joint;
                     const std::string type = args.string("type", "hinge");
-                    const std::vector<std::string> types{"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley"};
+                    const std::vector<std::string> types{"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack"};
                     joint.type = static_cast<uint32_t>(std::find(types.begin(), types.end(), type) - types.begin());
                     if (joint.type >= types.size()) throw ToolError("Unknown joint type '" + type + "'.");
                     if (args.has("connected")) {
@@ -599,6 +613,8 @@ public:
                     if (joint.connected == body) throw ToolError("A body cannot be joined to itself.");
                     if (joint.type == static_cast<uint32_t>(JointKind::Gear) && joint.connected == kInvalidEntity)
                         throw ToolError("A gear needs a connected body (both bodies need a hinge of their own).");
+                    if (joint.type == static_cast<uint32_t>(JointKind::RackAndPinion) && joint.connected == kInvalidEntity)
+                        throw ToolError("A rack and pinion needs a connected body (one body with a hinge, the other with a slider).");
                     joint.anchor = args.vec3("anchor", {});
                     joint.axis = args.vec3("axis", {0, 1, 0});
                     joint.connectedAnchor = args.vec3("connectedAnchor", {});
@@ -938,7 +954,7 @@ void PhysicsEditor::drawJoint(const SceneOverlay& view, World& world, EntityId e
     const Quat r = normalize(shown.rotation);
     auto scaled = [](Vec3 v, Vec3 s) { return Vec3{v.x * s.x, v.y * s.y, v.z * s.z}; };
     const auto type = static_cast<JointKind>(joint->type);
-    const Vec3 anchor = type == JointKind::Gear ? shown.position : shown.position + rotate(r, scaled(joint->anchor, shown.scale));
+    const Vec3 anchor = type == JointKind::Gear || type == JointKind::RackAndPinion ? shown.position : shown.position + rotate(r, scaled(joint->anchor, shown.scale));
     ImU32 color = joint->broken ? ui::overlayColor(ui::Hue::Red) : ui::overlayColor(ui::Hue::Yellow);
     if (!selected) color = (color & 0x00FFFFFFu) | (150u << 24);
 

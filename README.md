@@ -1,5 +1,7 @@
 # Multi Engine
 
+![Multi Engine: a client-server game engine, from single-player to MMO](branding/banner.svg)
+
 A client-server game engine for multiplayer games, all the way up to MMOs, and for single-player games. The server is authoritative, the core is C++20, and gameplay is written in C# (.NET 11) on both sides. A single-player game is a client that runs the server inside its own process, so the game code is the same either way.
 
 This repository holds the engine and its editor. Every game is a separate project with its own folder and Git repository.
