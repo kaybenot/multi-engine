@@ -116,9 +116,16 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             return false;
         }
     }
+    if (caps.resourceTables > 0) {
+        // set 3: the textures of all materials (TextureTable), indexed by the shaders of shader graphs
+        rhi::ResourceBinding b{0, rhi::ResourceType::CombinedTextureSampler, caps.resourceTables, rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, {}};
+        b.table = true;
+        textureTableLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(&b, 1), "material textures (table)");
+        if (textureTableLayout_) textureTable_ = std::make_unique<TextureTable>(device, textureTableLayout_);
+    }
     const rhi::PushConstantRange range{rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, 0, sizeof(PushData)};
-    const rhi::ResourceSetLayout setLayouts[3] = {frameSetLayout_, textureSetLayout_, inputSetLayout_};
-    layout_ = device.createPipelineLayout({setLayouts, std::span<const rhi::PushConstantRange>(&range, 1)});
+    const rhi::ResourceSetLayout setLayouts[4] = {frameSetLayout_, textureSetLayout_, inputSetLayout_, textureTableLayout_};
+    layout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(setLayouts, textureTable_ ? 4 : 3), std::span<const rhi::PushConstantRange>(&range, 1)});
     if (!layout_) {
         if (error) *error = "pipeline layout";
         return false;
@@ -152,6 +159,14 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         t.srgb = false;
         t.mips.push_back(std::vector<uint8_t>(p, p + 4));
         uploadTexture(t, 0);
+    }
+    if (textures_.size() < 4) {
+        if (error) *error = "built-in textures";
+        return false;
+    }
+    if (textureTable_ && !textureTable_->setFallback({textures_[0].serial, textures_[0].image.view, samplers_[1][0]})) {
+        logWarn("no table of material textures: materials with different textures are drawn one by one");
+        textureTable_.reset();  // (its set stays in the layout, unused)
     }
 
     // --- shaders: the grid and the default material
@@ -187,6 +202,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     }
     auto defaultShader = std::make_shared<CompiledShader>();
     defaultShader->name = "Default";
+    defaultShader->state.bindPose = false;
     defaultShader->state.cull = CullMode::Off;  // imported models are not guaranteed to be closed / consistently wound
     defaultShader->vertexSpirv = defaultVS_;
     defaultShader->fragmentSpirv = defaultPS_;
@@ -215,6 +231,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         auto errorShader = std::make_shared<CompiledShader>();
         errorShader->name = "Error";
         errorShader->state.cull = CullMode::Off;
+        errorShader->state.bindPose = false;
         errorShader->vertexSpirv = readSpirv(dir + "error.vsMain" + spv, error);
         errorShader->fragmentSpirv = readSpirv(dir + "error.psMain" + spv, error);
         if (errorShader->vertexSpirv.empty() || errorShader->fragmentSpirv.empty()) return false;
@@ -234,6 +251,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         ghostShader->name = "Ghost";
         ghostShader->state.transparent = true;
         ghostShader->state.depthWrite = false;
+        ghostShader->state.bindPose = false;
         std::string ghostError;
         ghostShader->vertexSpirv = readSpirv(dir + "ghost.vsMain" + spv, &ghostError);
         ghostShader->fragmentSpirv = readSpirv(dir + "ghost.psMain" + spv, &ghostError);

@@ -118,6 +118,8 @@ public:
     rhi::ResourceSet allocateSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSetLayout layout) override;
     void freeSetImpl(rhi::ResourceSetPool pool, rhi::ResourceSet set) override;
     void updateSetImpl(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) override;
+    rhi::ResourceSet createTableImpl(rhi::ResourceSetLayout layout, uint32_t size) override;
+    void destroyTableImpl(rhi::ResourceSet table) override;
     rhi::QueryPool createTimestampPool(uint32_t count) override;
     void destroyQueryPool(rhi::QueryPool pool) override;
     bool timestamps(rhi::QueryPool pool, uint32_t first, uint32_t count, uint64_t* out) override;
@@ -180,7 +182,7 @@ private:
     bool createSwapchain(std::string* error);
     void destroySwapchain();
     bool rebuildSwapchain();
-    void fillCaps(bool shaderInt64);
+    void fillCaps(bool shaderInt64, bool resourceTables);
     // Without dynamic rendering: render passes and framebuffers made from a pass's description.
     struct PassKey {
         uint32_t count = 0;  // attachments (colors, then depth)
@@ -304,6 +306,7 @@ private:
     std::vector<VkImageMemoryBarrier2> imageBarriers_;
     std::vector<VkBufferMemoryBarrier2> bufferBarriers_;
     std::vector<VkMemoryBarrier2> memoryBarriers_;
+    std::unordered_map<uint64_t, VkDescriptorPool> tablePools_;  // of the resource tables (createTable), one each
     uint32_t maxIndirectDraws_ = 1;  // records per native call (maxDrawIndirectCount); longer multi-draws are split
     std::vector<VkBuffer> vertexBuffers_;
     std::vector<VkDeviceSize> vertexOffsets_;

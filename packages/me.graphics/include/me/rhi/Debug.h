@@ -165,6 +165,7 @@ struct SetInfo {
     ResourceSetLayout layout;
     ResourceSetPool pool;
     bool persistent = false;  ///< from a freeable pool (kept until freed), else per frame
+    uint32_t tableSize = 0;   ///< > 0: a resource table (Device::createTable); elements without a view were never written
     std::vector<ResourceWrite> writes;  ///< the latest write of each (binding, element)
 };
 
@@ -184,6 +185,7 @@ public:
     void notePipelineCreation(Pipeline p, uint64_t key, uint64_t frame, double compileMs, PipelinePhase phase);
     void addSetPool(ResourceSetPool pool, bool freeable);
     void addSet(ResourceSet set, ResourceSetPool pool, ResourceSetLayout layout);
+    void addTable(ResourceSet set, ResourceSetLayout layout, uint32_t size);
     void writeSet(ResourceSet set, std::span<const ResourceWrite> writes);
     void resetPool(ResourceSetPool pool);
     void remove(ObjectType type, uint64_t handle);
