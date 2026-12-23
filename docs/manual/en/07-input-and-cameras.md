@@ -119,7 +119,7 @@ public sealed class CoopInputSystem : ClientSystem
 }
 ```
 
-Each player's actions keep their own state (holds, taps) and their own enabled maps. `GamepadSlot` changes which gamepad a player reads ("press Start to join": `if (Input.Gamepad(2).WasPressed(GamepadButton.Start)) Input.Player(1).GamepadSlot = 2;`), `KeyboardAndMouse` gives the keyboard and mouse to another player. A player's input starts reading in the frame after the first `Input.Player(i)` call. Simulated input (the editor's tools for AI assistants) plays player 0. All local players share one client and one network connection: what each player's character does goes to the server through the game's own RPCs or input stream.
+Each player's actions keep their own state (holds, taps) and their own enabled maps. `GamepadSlot` changes which gamepad a player reads ("press Start to join": `if (Input.Gamepad(2).WasPressed(GamepadButton.Start)) Input.Player(1).GamepadSlot = 2;`), `KeyboardAndMouse` gives the keyboard and mouse to another player. A player's input starts reading in the frame after the first `Input.Player(i)` call. Simulated input (the editor's tools for AI assistants) plays player 0. All local players of `Input.Player(i)` share one client and one network connection: what each player's character does goes to the server through the game's own RPCs or input stream. When each person on the screen should have an account and a connection of their own, use [LocalPlayers](single-and-multiplayer.md#several-people-on-one-screen) instead: then `Input` in each player's copy of the game's code is that player's already.
 
 ### Touch screens
 
@@ -256,6 +256,8 @@ public sealed class MinimapSystem : ClientSystem
 ```
 
 ### Split screen and picture in picture
+
+There are two ways to put several people on one screen. [LocalPlayers](single-and-multiplayer.md#several-people-on-one-screen) gives each of them a client of their own (a connection, an account, a world) and divides the screen by itself: a game written for one player works as it is, online too. The cameras below share one client and one world: cheaper, and the right tool for picture in picture or a game where all local players are one team at one server connection, but the game's code handles every player itself.
 
 A camera's **viewport** is the part of the screen it draws (`SetViewport(x, y, width, height)`, 0..1 from the top-left corner). The screen shows the highest-priority camera that fills the whole screen, and over it every camera with a smaller viewport, lower priority first:
 

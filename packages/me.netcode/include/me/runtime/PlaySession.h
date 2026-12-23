@@ -80,6 +80,8 @@ struct PlaySettings {
 //    leaves, the next one to start a local game is the host.
 //  - Leave: that test client starts again offline (fresh game code, Mode None), like a game client
 //    going back to its menu; the play server keeps running (Stop ends play mode).
+//  - More people on a test client's screen (addLocalPlayer): each is one more test client, which goes where player 0's
+//    goes: it exists while that one is in a game.
 //  - StartLocal with a saved game (LocalGame::save) loads it into the play server (every test client
 //    goes to its saved place); Leave saves the game there first, like a local game.
 class PlaySession final : public ISessionControl {
@@ -100,7 +102,15 @@ public:
     int clientCount() const { return static_cast<int>(clients_.size()); }
     ClientHost& client(int index) { return *clients_[index]; }
     int addClient();
-    void removeClient(int index);
+    void removeClient(int index);  // and the other people on its screen
+
+    // ---- several people on a test client's screen (me/runtime/LocalPlayers.h; C#: LocalPlayers): each is a client of
+    // the session too (client(i)), next to the one whose screen it is, which is player 0 there.
+    int screenOf(int index) const;  // the client whose screen it plays on (itself for player 0)
+    std::vector<int> screenClients(int index) const;  // the clients of that screen now, by player number
+    LocalPlayers& screenPlayers(int index);
+    // The devices of the screen's window (the Game view), shared out between its players. Null: none.
+    void setScreenInput(int index, InputState* input);
 
     LoopbackNetwork& network() { return local_->network(); }
     // Every client without conditions of its own.
@@ -129,14 +139,30 @@ public:
     bool connect(ClientHost& client, const std::string& address, std::string* error) override;
     void leave(ClientHost& client) override;
     void quit() override;  // play mode keeps running (a built game closes): only noted in the log
-    SessionMode clientMode(int index) const { return index >= 0 && index < clientCount() ? states_[index].mode : SessionMode::None; }
+    SessionMode clientMode(int index) const { return index >= 0 && index < clientCount() ? mode(*clients_[index]) : SessionMode::None; }
+    LocalPlayers* localPlayers(const ClientHost& client) override;
+    int32_t localPlayerNumber(const ClientHost& client) const override;
+    int32_t firstPlayerIndex(const ClientHost& client) const override;
+    ClientHost* localPlayerClient(const ClientHost& client, int32_t number) override;
+    int32_t addLocalPlayer(ClientHost& client, int32_t gamepad, bool keyboardAndMouse, std::string* error) override;
+    bool removeLocalPlayer(ClientHost& client, int32_t number) override;
 
 private:
     struct TestClient {
         int index = 0;  // the test client's number (its listener, start map, link)
         SessionMode mode = SessionMode::None;
         std::string save;  // StartLocal's slot: loaded into the play server, saved there on Leave
+        int screen = 0;       // the test client (its number) whose screen it plays on: itself, or player 0's
+        int32_t player = 0;   // which player of that screen
     };
+    // A test client's screen: who plays on it, and the test client number each of them always gets.
+    struct Screen {
+        LocalPlayers players;
+        std::unordered_map<int32_t, int> clientOf;  // player number -> test client number
+    };
+    void updateScreens();  // clients of players who joined or left a screen, their input
+    void dropClient(int position);
+    int positionOfIndex(int index) const;
     SessionMode initialMode() const;
     std::unique_ptr<ClientHost> makeClient(int index);
     int positionOf(const ClientHost& client) const;
@@ -144,6 +170,7 @@ private:
     void restartLeaving();
     std::vector<TestClient> states_;  // parallel to clients_
     int hostIndex_ = -1;              // the test client that is the host of the local game (-1: none)
+    std::unordered_map<int, std::unique_ptr<Screen>> screens_;  // by the number of player 0's test client
     std::vector<int> leaving_;        // test client numbers to start again offline (Leave)
     std::string pendingLoad_;         // a saved game StartLocal asked for, loaded before the next tick
     IGameModule& module_;

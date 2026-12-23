@@ -3,6 +3,7 @@
 #include <monocypher.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
 #include "me/netcode/NetcodeHooks.h"
+#include "me/runtime/LocalPlayers.h"
 
 namespace me {
 
@@ -29,7 +31,12 @@ public:
         decision.accepted = true;
         const bool remote = JoinedTransport::isRemote(server_.connectionOfClient(request.client));
         if (!remote) {
-            decision.account = localPlayerAccount();
+            // the others on this screen say which one they are (localPlayerCredentials)
+            int32_t number = 0;
+            if (request.provider == kLocalPlayerProvider)
+                std::from_chars(reinterpret_cast<const char*>(request.credential.data()),
+                                reinterpret_cast<const char*>(request.credential.data()) + request.credential.size(), number);
+            decision.account = localPlayerAccount(number);
             server_.completeAuth(request.client, decision);
             return;
         }
@@ -140,10 +147,10 @@ std::unique_ptr<ICredentialSource> guestCredentials(std::string guestId) {
     return std::make_unique<GuestCredentials>(std::move(guestId));
 }
 
-PlayerAccount localPlayerAccount() {
+PlayerAccount localPlayerAccount(int32_t number) {
     PlayerAccount account;
-    account.accountId = "local";
-    account.displayName = "Player";
+    account.accountId = number > 0 ? "local:" + std::to_string(number + 1) : "local";
+    account.displayName = number > 0 ? "Player " + std::to_string(number + 1) : "Player";
     account.provider = "local";
     account.claimsJson = "{}";
     return account;
@@ -168,7 +175,7 @@ bool LocalServer::start() {
     server_->setLocal(settings_.local);
     // The player of this game is in memory: no limits; friends over ENet get the server's limits.
     server_->setTrustedConnections([](ConnectionId connection) { return !JoinedTransport::isRemote(connection); });
-    // The same player is the host (Net.IsHost). Play mode, where everyone is in memory, picks one test client instead.
+    // Everyone at this computer is the host (Net.IsHost). Play mode, where everyone is in memory, picks one test client instead.
     server_->setHostConnection([](ConnectionId connection) { return !JoinedTransport::isRemote(connection); });
     // In memory no limit (server.snapshotBudgetBytes, usually 0); over the network the network's budget.
     server_->setConnectionBudget([remote = settings_.remoteSnapshotBudgetBytes](ConnectionId connection, uint32_t fallback) {

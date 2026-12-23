@@ -24,8 +24,24 @@ namespace me::editor {
 
 ClientHost* EditorApp::gameClient() {
     if (!play_.running() || play_.session()->clientCount() == 0) return nullptr;
-    gameClient_ = std::clamp(gameClient_, 0, play_.session()->clientCount() - 1);
+    // a test client's window: the client of the first player on it (the others on that screen are part of the picture)
+    gameClient_ = play_.session()->screenOf(std::clamp(gameClient_, 0, play_.session()->clientCount() - 1));
     return &play_.session()->client(gameClient_);
+}
+
+CameraViewport EditorApp::gameViewPlayers(std::vector<render::ClientFrame::OtherView>& others) {
+    others.clear();
+    if (!gameClient()) return {};
+    PlaySession& session = *play_.session();
+    CameraViewport first;
+    for (int i : session.screenClients(gameClient_)) {
+        ClientHost& client = session.client(i);
+        const ScreenPart part = session.screenPlayers(gameClient_).view(session.localPlayerNumber(client));
+        const CameraViewport viewport{part.x, part.y, part.width, part.height};
+        if (i == gameClient_) first = viewport;
+        else others.push_back({&client.world(), &client, viewport});
+    }
+    return first;
 }
 
 World* EditorApp::gameWorld() {
@@ -99,8 +115,9 @@ void EditorApp::updateGameInput() {
     // The client in the Game view gets the input; every other client none.
     ClientHost* target = gameClient();
     if (target != inputClient_) {
-        for (int i = 0; i < play_.session()->clientCount(); ++i) play_.session()->client(i).setInput(nullptr);
-        if (target) target->setInput(&playInput_);
+        PlaySession& session = *play_.session();
+        for (int i = 0; i < session.clientCount(); ++i)
+            if (session.screenOf(i) == i) session.setScreenInput(i, i == gameClient_ && target ? &playInput_ : nullptr);
         inputClient_ = target;
         playInput_.clear();
     }
@@ -137,13 +154,15 @@ void EditorApp::drawGameView() {
     static const float ratios[] = {0.0f, 16.0f / 9.0f, 16.0f / 10.0f, 4.0f / 3.0f, 21.0f / 9.0f};
     if (ui::beginToolbar("##gameToolbar")) {
         using ui::Icon;
-        if (play_.running() && play_.session()->clientCount() > 1) {
+        int screens = 0;
+        for (int i = 0; play_.running() && i < play_.session()->clientCount(); ++i) screens += play_.session()->screenOf(i) == i ? 1 : 0;
+        if (screens > 1) {
             const std::string current = trf("Client {}", gameClient_);
             if (ui::toolbarDropdown("client", Icon::Client, current.c_str(), tr("Which client's view this is; it also gets the keyboard, mouse and gamepad.")))
                 ImGui::OpenPopup("client");
             if (ImGui::BeginPopup("client")) {
                 for (int i = 0; i < play_.session()->clientCount(); ++i)
-                    if (ImGui::Selectable(trf("Client {}", i).c_str(), i == gameClient_)) gameClient_ = i;
+                    if (play_.session()->screenOf(i) == i && ImGui::Selectable(trf("Client {}", i).c_str(), i == gameClient_)) gameClient_ = i;
                 ImGui::EndPopup();
             }
         } else {
@@ -211,6 +230,7 @@ void EditorApp::drawGameView() {
         input.warmup = playWarmup_.get();  // the map's shader warm-up (docs/design/pipeline-cache.md)
         input.time = editorTime_;
         input.deltaTime = ImGui::GetIO().DeltaTime;
+        input.part = gameViewPlayers(input.others);  // the people on this client's screen (C#: LocalPlayers)
         // camera, lighting, environment; play mode starting or another map: the picture starts over
         frame_.prepareGameView(input);
     }

@@ -269,7 +269,10 @@ struct Instance {
     double startedAt = 0.0;
     bool stopping = false;
     Frame stopAt = 0;    // the frame the fade-out ends
-    bool muted = false;  // not the focused owner
+    bool muted = false;  // not a focused owner
+    bool echo = false;   // the same sound is heard through another world of this screen
+    bool nested = false;  // a child of another instance: it follows that one
+    bool silent() const { return muted || echo; }
     bool pending = true;  // the timeline has more to start
     // pause
     bool userPaused = false;
@@ -438,7 +441,8 @@ struct AudioEngine::Impl {
     std::map<std::tuple<AssetId, Owner, int, int>, PlaylistState> playlists;
     std::map<std::pair<AssetId, Owner>, double> lastPlayed;
     std::unordered_map<Owner, Listener> listeners;
-    std::set<Owner> worlds;
+    std::vector<Owner> worlds;  // in the order they came
+    bool playsNested = false;   // the next play() is for a parent (startNested)
     std::set<Owner> pausedOwners;
     // acoustic geometry per world (AudioSystem), the spatializer gets the one of the world heard
     struct Geometry {
@@ -478,7 +482,7 @@ struct AudioEngine::Impl {
         }
         return *banks;
     }
-    Owner focus = nullptr;
+    std::vector<Owner> focus;  // empty: every world is heard
     Spatializer* startedSpatializer = nullptr;  // the one start() succeeded with
     std::mt19937 rng{std::random_device{}()};
     std::string device;
@@ -1691,7 +1695,7 @@ struct AudioEngine::Impl {
 
     void applyInstance(Instance& inst) {
         if (!inst.node) return;
-        const float gain = inst.muted ? 0.0f : inst.baseGain * inst.userGain;
+        const float gain = inst.silent() ? 0.0f : inst.baseGain * inst.userGain;
         if (gain != inst.appliedGain) {
             inst.node->setGain(gain);
             inst.appliedGain = gain;
@@ -1705,8 +1709,15 @@ struct AudioEngine::Impl {
 
     // How loud an instance is heard (linear), and its rank against the others.
     void rate_(Instance& inst) {
+        inst.audibility = loudness(inst);
+        if (inst.silent()) inst.audibility = 0.0f;
+        inst.key = inst.audibility * std::pow(10.0f, static_cast<float>(inst.desc->priority - 50) / 25.0f);
+    }
+
+    // The same, whether it is silent or not.
+    float loudness(Instance& inst) const {
         const AudioEventDesc& d = *inst.desc;
-        float a = inst.muted ? 0.0f : inst.baseGain * inst.userGain;
+        float a = inst.baseGain * inst.userGain;
         inst.distance = 0.0f;
         if (inst.positioned) {
             const Listener l = listenerOf(inst.owner);
@@ -1714,8 +1725,61 @@ struct AudioEngine::Impl {
             // what is not spatialized of it (spatialBlend < 1) is heard at any distance
             a *= d.spatialBlend * d.gainAt(inst.distance) + (1.0f - d.spatialBlend);
         }
-        inst.audibility = a;
-        inst.key = a * std::pow(10.0f, static_cast<float>(d.priority - 50) / 25.0f);
+        return a;
+    }
+
+    // ---- several worlds heard at once: the people on one screen (AudioEngine::setFocus)
+    bool hears(Owner world) const { return focus.empty() || std::find(focus.begin(), focus.end(), world) != focus.end(); }
+    // Muted by the focus (only worlds are: previews are always heard).
+    bool outOfFocus(Owner owner) const { return !hears(owner) && isWorld(owner); }
+    bool isWorld(Owner owner) const { return std::find(worlds.begin(), worlds.end(), owner) != worlds.end(); }
+    // The world whose surroundings the spatializer simulates.
+    Owner leadWorld() const { return !focus.empty() ? focus.front() : worlds.empty() ? nullptr : worlds.front(); }
+    // A sound of another heard world: the spatializer has one listener, the lead's, so the panner places it.
+    bool forSpatializer(const Instance& inst) const { return inst.positioned && (inst.owner == leadWorld() || !isWorld(inst.owner)); }
+    bool sharesScreen() const { return worlds.size() > 1 && focus.size() != 1; }
+
+    // Two worlds' copies of one sound: clients of the same map instance each play what happens there.
+    bool sameSound(const Instance& a, const Instance& b) const {
+        constexpr float kPlace = 1.0f;     // m: clients interpolate at slightly different times
+        constexpr double kTogether = 0.25;  // s between the starts of a one-shot
+        if (a.event != b.event || a.owner == b.owner || a.positioned != b.positioned) return false;
+        if (a.positioned && distanceSq(a.position, b.position) > kPlace * kPlace) return false;
+        return a.desc->loops() || std::fabs(a.startedAt - b.startedAt) < kTogether;
+    }
+    bool mayEcho(const Instance& inst) const { return !inst.muted && !inst.nested && !inst.stopping && !inst.paused && isWorld(inst.owner); }
+
+    void setEcho(Instance& inst, bool echo) {
+        if (inst.echo == echo) return;
+        inst.echo = echo;
+        applyInstance(inst);
+    }
+
+    // Of every sound several heard worlds play, the copy heard best stays. The one heard now keeps its place unless
+    // another is clearly louder, so a sound halfway between two players does not jump from one to the other.
+    void findEchoes() {
+        if (!sharesScreen()) {
+            for (auto& [id, inst] : instances) setEcho(*inst, false);
+            return;
+        }
+        constexpr float kClearly = 1.25f;
+        std::unordered_map<AssetId, std::vector<Instance*>> byEvent;
+        for (auto& [id, inst] : instances) {
+            if (mayEcho(*inst)) byEvent[inst->event].push_back(inst.get());
+            else if (!inst->stopping) setEcho(*inst, false);  // (a sound that fades out stays as it is)
+        }
+        for (auto& [event, all] : byEvent) {
+            auto rank = [&](Instance* i) { return loudness(*i) * (i->echo ? 1.0f : kClearly); };
+            std::vector<std::pair<float, Instance*>> order;
+            for (Instance* i : all) order.emplace_back(rank(i), i);
+            std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second->id < b.second->id; });
+            std::vector<Instance*> heard;
+            for (auto& [r, i] : order) {
+                const bool echo = std::any_of(heard.begin(), heard.end(), [&](Instance* h) { return sameSound(*h, *i); });
+                if (!echo) heard.push_back(i);
+                setEcho(*i, echo);
+            }
+        }
     }
 
     float threshold() const { return dbToGain(settings.virtualBelowDb); }
@@ -2199,7 +2263,7 @@ struct AudioEngine::Impl {
             }
             for (auto& [name, p] : child.params)
                 if (auto it = inst.params.find(name); it != inst.params.end()) p.target = p.constrain(it->second.current);
-            child.userGain = (inst.muted ? 0.0f : inst.baseGain * inst.userGain) * trackGain(inst, c.track) * c.gain;
+            child.userGain = (inst.silent() ? 0.0f : inst.baseGain * inst.userGain) * trackGain(inst, c.track) * c.gain;
             child.userPitch = std::max(0.01f, inst.basePitch * inst.userPitch * c.pitch);
             if (inst.released && !child.released) self->release(c.id);
             if (inst.stopping && !inst.childrenStopped && !child.stopping && !child.stopFrame) {  // with its parent's fade
@@ -2258,13 +2322,15 @@ struct AudioEngine::Impl {
         p.positioned = parent.positioned;
         p.position = parent.position;
         p.forward = parent.forward;
-        p.volume = (parent.muted ? 0.0f : parent.baseGain * parent.userGain) * trackGain(parent, s.track) * child.gain;
+        p.volume = (parent.silent() ? 0.0f : parent.baseGain * parent.userGain) * trackGain(parent, s.track) * child.gain;
         p.pitch = parent.basePitch * parent.userPitch * child.pitch;
         p.startTime = clip.offset + static_cast<float>(std::max<Frame>(0, now - s.frame)) / static_cast<float>(rate);
         if (s.frame > now) p.atFrame = s.frame;
         if (clip.fadeIn > 0.0f) p.fadeIn = clip.fadeIn;
         for (const auto& [name, value] : parent.params) p.parameters.emplace_back(name, value.current);
+        playsNested = true;
         const InstanceId id = self->play(clip.event, std::move(desc), p);
+        playsNested = false;
         const auto cit = instances.find(id);
         if (!id || cit == instances.end()) return;
         Instance& c = *cit->second;
@@ -2327,7 +2393,7 @@ struct AudioEngine::Impl {
         int spatial = 0;
         for (size_t i = 0; i < firstOut; ++i) {
             Instance& inst = *ranks[i].inst;
-            const bool wants = startedSpatializer && inst.positioned && spatial < settings.maxSpatialVoices;
+            const bool wants = startedSpatializer && forSpatializer(inst) && spatial < settings.maxSpatialVoices;
             if (wants) ++spatial;
             if (inst.real && inst.positioned && inst.wantSpatial != wants && !inst.stopping) {
                 inst.wantSpatial = wants;
@@ -2460,6 +2526,7 @@ struct AudioEngine::Impl {
             instances.erase(it);
         }
         startNested();
+        findEchoes();
         selectVoices(nowFrame);
         for (auto& b : buses)
             if (b->strip)
@@ -2473,7 +2540,7 @@ struct AudioEngine::Impl {
         for (auto& [id, inst] : instances)
             if (inst->real && inst->positioned && !inst->stopping) pushParams(*inst, true);
         if (Spatializer* sp = startedSpatializer) {
-            const Owner heard = focus ? focus : (worlds.empty() ? nullptr : *worlds.begin());
+            const Owner heard = leadWorld();
             const auto g = geometry.find(heard);
             const uint64_t hash = g != geometry.end() ? g->second.hash : 0;
             if (heard != appliedGeometryOwner || hash != appliedGeometryHash) {
@@ -2865,14 +2932,19 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     inst->baseGain = dbToGain(d.volumeDb - m.random01() * d.volumeRandomDb);
     inst->basePitch = semitonesToPitch(d.pitchSemitones + (m.random01() * 2.0f - 1.0f) * d.pitchRandomSemitones);
     inst->startedAt = t;
-    inst->muted = m.focus && params.owner != m.focus && m.worlds.count(params.owner);
+    inst->muted = m.outOfFocus(params.owner);
+    inst->nested = std::exchange(m.playsNested, false);
+    // on a screen several people share: the copy another world plays already is the one heard (the next tick compares them)
+    if (m.sharesScreen() && m.mayEcho(*inst))
+        inst->echo = std::any_of(m.instances.begin(), m.instances.end(),
+                                 [&](const auto& other) { return !other.second->echo && m.mayEcho(*other.second) && m.sameSound(*other.second, *inst); });
     inst->userPaused = params.paused;
     m.rate_(*inst);
     const bool wantPaused = inst->userPaused || m.pausedOwners.count(inst->owner) || m.busPaused(d.bus);
     const bool loops = d.loops();
     // a one-shot nobody would hear does not start: out of range, or less audible than everything that plays
     // when the voice budget is full
-    if (!loops && !wantPaused && !inst->muted) {
+    if (!loops && !wantPaused && !inst->silent()) {
         if (inst->audibility < m.threshold()) return 0;
         if (m.realVoices >= m.settings.maxVoices && !m.makeRoom(nullptr, inst->key)) return 0;
     }
@@ -2910,7 +2982,7 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
         inst->pausedAt = nowFrame;
     } else {
         // real at once when it is heard and there is room; else the next tick decides
-        inst->wantSpatial = m.startedSpatializer && inst->positioned;
+        inst->wantSpatial = m.startedSpatializer && m.forSpatializer(*inst);
         if (inst->wantSpatial) {
             int spatial = 0;
             for (auto& [id, other] : m.instances) spatial += other->real && other->spatialized ? 1 : 0;
@@ -3498,20 +3570,29 @@ void AudioEngine::setListener(Owner owner, const Listener& listener) {
     impl_->listeners[owner] = listener;
 }
 
-void AudioEngine::setFocus(Owner owner) {
+void AudioEngine::setFocus(Owner owner) { setFocus(owner ? std::vector<Owner>{owner} : std::vector<Owner>()); }
+
+void AudioEngine::setFocus(std::vector<Owner> owners) {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
-    if (m.focus == owner) return;
-    m.focus = owner;
+    if (m.focus == owners) return;
+    m.focus = std::move(owners);
     for (auto& [id, inst] : m.instances) {
-        inst->muted = m.focus && inst->owner != m.focus && m.worlds.count(inst->owner);
+        inst->muted = m.outOfFocus(inst->owner);
         m.applyInstance(*inst);
     }
+    m.findEchoes();
+}
+
+bool AudioEngine::echo(InstanceId id) const {
+    std::lock_guard lock(impl_->mutex);
+    const auto it = impl_->instances.find(id);
+    return it != impl_->instances.end() && it->second->echo;
 }
 
 void AudioEngine::addWorld(Owner owner) {
     std::lock_guard lock(impl_->mutex);
-    impl_->worlds.insert(owner);
+    if (!impl_->isWorld(owner)) impl_->worlds.push_back(owner);
 }
 
 void AudioEngine::removeWorld(Owner owner) {
@@ -3519,7 +3600,7 @@ void AudioEngine::removeWorld(Owner owner) {
     std::lock_guard lock(m.mutex);
     // everything the world had: a new world at the same address starts clean
     stopOwner(owner, true);
-    m.worlds.erase(owner);
+    std::erase(m.worlds, owner);
     m.geometry.erase(owner);
     m.probes.erase(owner);
     m.listeners.erase(owner);
@@ -3531,7 +3612,7 @@ void AudioEngine::removeWorld(Owner owner) {
 
 Owner AudioEngine::focus() const {
     std::lock_guard lock(impl_->mutex);
-    return impl_->focus;
+    return impl_->focus.empty() ? nullptr : impl_->focus.front();
 }
 
 void AudioEngine::setBusVolume(std::string_view name, float volume) {

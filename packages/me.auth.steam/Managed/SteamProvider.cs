@@ -60,6 +60,10 @@ public sealed class SteamProvider : IAuthProvider
     {
         if (context.Parameter("ticket") is { } given) return Credential.FromText(given);
         if (context.Settings.Bool("initSteam") == false) return null;  // the game passes tickets itself
+        // The Steam client has one user, the first player. The others on the screen (LocalPlayers) sign in another way:
+        // the same account twice would throw the first player out.
+        if (context.ClientIndex > 0 && !MultiEngine.Editor.EditorApplication.IsEditor)
+            return context.Interactive ? throw new AuthException("steam_first_player_only", "Steam signs in only the first player of a screen") : null;
         uint appId = (uint)(context.Settings.Number("appId") ?? 0);
         try { SteamClient.Load(context.Settings, appId); }
         catch (AuthException) when (!context.Interactive)

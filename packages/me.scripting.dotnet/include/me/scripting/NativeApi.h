@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 28;
+inline constexpr uint32_t kApiVersion = 29;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -34,6 +34,17 @@ struct NativeInstanceInfo {
     uint64_t group;  // the party / player of PerParty and Personal instances
     int32_t locked;
     char map[64];    // UTF-8, zero terminated
+};
+
+// One of the people on a client's screen (me::LocalPlayer). Mirrors NativeLocalPlayer.
+struct LocalPlayerInfo {
+    int32_t number;
+    int32_t gamepad;           // a slot, -1 every free one, -2 none
+    int32_t keyboardAndMouse;
+    int32_t customView;        // `view` was given (localPlayerSet: take it); else the layout's part
+    float view[4];             // x, y, width, height, 0..1
+    int32_t state;             // C# LocalPlayerState: 0 no client, 1 offline (signing in), 2 connecting, 3 connected
+    uint32_t client;           // their ClientId once connected (0: none)
 };
 
 struct NativeApi {
@@ -238,6 +249,17 @@ struct NativeApi {
     uint32_t (*sessionNetworkReach)(void* client, int32_t what, char* buffer, uint32_t capacity);
     // v27: the player is the host of a local game, not a friend who joined it (IInstanceHost::isHost).
     int32_t (*processIsHost)(void* process, uint32_t client);
+    // v29: several people on one screen (me/runtime/LocalPlayers.h). localPlayers: the total, up to capacity copied.
+    // localPlayerAdd: the new player's number, -1 with the reason in error. localPlayerSet: the devices and the view.
+    // localPlayerLayout: layout >= 0 sets me::SplitScreenLayout; returns the one now. localPlayerFirstIndex: the client
+    // index of the screen's first player (whose prefs the others fall back to).
+    int32_t (*localPlayers)(void* client, LocalPlayerInfo* out, int32_t capacity);
+    int32_t (*localPlayerNumber)(void* client);
+    int32_t (*localPlayerFirstIndex)(void* client);
+    int32_t (*localPlayerAdd)(void* client, int32_t gamepad, int32_t keyboardAndMouse, char* error, uint32_t capacity);
+    int32_t (*localPlayerRemove)(void* client, int32_t number);
+    int32_t (*localPlayerSet)(void* client, const LocalPlayerInfo* info);
+    int32_t (*localPlayerLayout)(void* client, int32_t layout);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
