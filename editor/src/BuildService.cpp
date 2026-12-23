@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "DotNetSdk.h"
 #include "me/core/Log.h"
 #include "me/editor/I18n.h"
 #include "me/runtime/Project.h"
@@ -84,6 +85,7 @@ void BuildService::Scripts::addMessage(std::string_view line) {
 bool BuildService::startScripts(const Project& project) {
     if (scripts.job.running()) return false;
     scripts.errors = 0;
+    scripts.sdkMissing = false;
     scripts.clearMessages();
     logInfo("{}", trf("Building scripts: {}", pathToUtf8(project.solution().filename())));
 #ifdef _WIN32
@@ -94,6 +96,14 @@ bool BuildService::startScripts(const Project& project) {
     std::string cmd = "cd " + quoted(project.root) + " && dotnet build " + quoted(project.solution()) + " -nologo -v:minimal -clp:NoSummary";
 #endif
     return scripts.job.start([this, cmd] {
+        if (const DotNetSdks sdks = findDotNetSdks(); !sdks.enough()) {
+            const std::string problem = dotNetSdkProblem(sdks) + " " + dotNetSdkUrl();
+            scripts.sdkMissing = true;
+            ++scripts.errors;
+            logError("{}", problem);
+            scripts.addMessage(problem);
+            return false;
+        }
         const int rc = runCaptured(cmd, [this](std::string_view line) {
             if (line.empty()) return;
             if (line.find(": error ") != std::string_view::npos) {

@@ -51,6 +51,8 @@ public:
     bool ready() const { return state_ == State::Ready; }
     // The process ended (crashed) while it was supposed to run.
     bool crashed();
+    // What the server wrote to its error stream, the last lines at most. Call it after stop().
+    std::string errorOutput() const;
     const Json& capabilities() const { return capabilities_; }
 
     // Returns the request id (for cancel()).
@@ -74,6 +76,7 @@ private:
     std::deque<Json> inbox_;
     std::unordered_map<int, Callback> pending_;
     std::vector<Json> beforeReady_;  // messages waiting for the initialize response
+    std::deque<std::string> errorLines_;  // written by errorReader_, read once it is joined
     std::atomic<State> state_{State::Stopped};
     std::atomic<bool> readerDone_{true};
     Json capabilities_;

@@ -44,7 +44,7 @@ The engine's editor has a built-in C# code editor. It opens `.cs` files on doubl
 
 ## How it works
 
-Completion and analysis come from the **engine's language server** (`bin/tools/Engine.Tools.dll lsp`). The editor starts it in the background when a project opens, so the project is already loaded when you open the first file. The server uses Roslyn, the very compiler that builds the scripts (from the installed .NET SDK), and loads the `Game.*` projects exactly as `dotnet build` sees them: with NuGet packages, settings and `.editorconfig` files. The code editor's bar shows the server's state.
+Completion and analysis come from the **engine's language server** (`bin/tools/Engine.Tools.dll lsp`). The editor starts it in the background when a project opens, so the project is already loaded when you open the first file. The server uses Roslyn, the very compiler that builds the scripts (from the installed .NET SDK), and loads the `Game.*` projects exactly as `dotnet build` sees them: with NuGet packages, settings and `.editorconfig` files. The code editor's bar shows the server's state. If the server cannot start, the bar says "C# server error" after a few tries; hover over it to see why (the Console has it too).
 
 The server speaks the standard LSP protocol, so other editors can use it too (Neovim, Helix, Sublime): the command is `dotnet <engine>/bin/tools/Engine.Tools.dll lsp`, the root folder is the game project's folder.
 
