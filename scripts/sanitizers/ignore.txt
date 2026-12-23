@@ -1,0 +1,5 @@
+# Clang's ignore list of sanitizer builds (cmake/Sanitizers.cmake). Undefined behaviour in third-party sources, headers
+# included, is not reported: small things such as shifts of negative numbers in libvorbis, for their authors to fix.
+# AddressSanitizer and ThreadSanitizer still check that code.
+[undefined]
+src:*/_deps/*

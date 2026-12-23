@@ -5,8 +5,9 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR MSVC)
     message(FATAL_ERROR "ME_SANITIZE needs Clang (CC=clang CXX=clang++), this is ${CMAKE_CXX_COMPILER_ID}")
 endif()
 if(ME_SANITIZE STREQUAL "address")
-    # any report of undefined behaviour ends the program too: a test run can't pass with one
-    set(_me_sanitize_flags -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+    # A program goes on after undefined behaviour unless UBSAN_OPTIONS has halt_on_error=1, as in scripts/sanitize.sh.
+    set(_me_sanitize_flags -fsanitize=address,undefined)
+    add_compile_options(-fsanitize-ignorelist=${CMAKE_CURRENT_LIST_DIR}/../scripts/sanitizers/ignore.txt)
 elseif(ME_SANITIZE STREQUAL "thread")
     set(_me_sanitize_flags -fsanitize=thread)
 else()

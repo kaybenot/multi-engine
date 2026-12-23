@@ -31,7 +31,8 @@ CI runs both in the `sanitizers` job on Linux for every pull request and every p
 
 `scripts/sanitizers/races.txt` and `leaks.txt` list what is ignored, each entry with its reason. They are for
 third-party code without sanitizer support (Steam Audio is a prebuilt library), not for the engine: a finding in the
-engine gets fixed.
+engine gets fixed. `ignore.txt` is Clang's list for the compiler: undefined behaviour in third-party sources is not
+reported.
 
 ## 4. Reading a report
 
