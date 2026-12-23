@@ -52,8 +52,8 @@
 #include "me/render/SceneRenderer.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/rendering/VfxEffect.h"
-#include "me/shadergraph/CodeGen.h"
-#include "me/shadergraph/Graph.h"
+#include "CodeGen.h"
+#include "Graph.h"
 
 using namespace me;
 using namespace me::render;
