@@ -53,7 +53,51 @@ struct RigidBody {
     // kg·m²; > 0: at least as hard to turn about every axis. Thin bodies in a chain (a rope's links, a ragdoll's limbs) spin
     // about their own line with almost no resistance, which makes stiff joints shake; this calms them.
     float minInertia = 0.0f;
+    Vec3 angularVelocity;         // rad/s around the world's axes; the server keeps it up to date, write it to spin the body
+    // Axes of the world the body does not move along (bits 0..2: x, y, z) or turn around (bits 3..5), as in Joint.freeAxes: a
+    // side view (z, and turning around x and y), a crate on a rail. All six: it stands still like a Kinematic body.
+    uint32_t lockAxes = 0;
+    // 1 = continuous collision detection: the body is swept along its path, so it does not pass through a wall thinner than what
+    // it flies in one step (bullets, balls). Costs more, only while it moves far in a step. Dynamic bodies.
+    uint32_t continuous = 0;
+    // Where the center of mass is, from where the shape has it: in the entity's space, scaled by Transform.scale. Low:
+    // a body that rights itself (vehicles, boats, weeble toys).
+    Vec3 centerOfMass;
+    float inertiaScale = 1.0f;    // times the shape's moment of inertia: > 1 harder to turn, < 1 easier
+    // Speed limits, which keep a badly set up body from exploding; 0 = no limit.
+    float maxSpeed = 500.0f;          // m/s
+    float maxAngularSpeed = 47.12f;   // rad/s (7.5 turns a second); raise it for fast wheels and propellers
+    uint32_t allowSleep = 1;      // 0 = always simulated, even when it does not move
+    uint32_t gyroscopic = 0;      // 1 = long and flat bodies tumble in flight as real ones do (a thrown hammer, a spinning top)
+    uint32_t smoothContacts = 0;  // 1 = no bumps at the inner edges of a mesh floor (rolling balls, sliding pucks); costs more
+    // Solver passes for what this body touches; 0 = Project Settings > Physics. More for high stacks and heavy on light.
+    uint32_t iterations = 0;          // speeds
+    uint32_t positionIterations = 0;  // sinking into each other
+    uint32_t reportContacts = 0;  // 1 = CollisionStarted / CollisionEnded events for what it touches
 };
+
+// What a collider's surface is like, beside its Collider: friction and bounce (also of static colliders, which have no RigidBody),
+// a surface that moves (conveyor belts, turntables) and one that lets things through from one side (platforms to jump up
+// through). Clients get what changes where a character walks: its velocity, spin and oneWay.
+enum class SurfaceCombine : uint32_t {  // how the values of two touching surfaces make one; the higher of the two modes is used
+    Default = 0,   // friction: the square root of a * b; restitution: the larger one
+    Average = 1,
+    Minimum = 2,   // ice: slippery whatever lies on it
+    Multiply = 3,
+    Maximum = 4,   // rubber: grips (or bounces) whatever touches it
+};
+struct PhysicsSurface {
+    float friction = 0.5f;            // in place of RigidBody.friction
+    float restitution = 0.0f;         // in place of RigidBody.restitution
+    uint32_t frictionCombine = 0;     // SurfaceCombine
+    uint32_t restitutionCombine = 0;  // SurfaceCombine
+    Vec3 velocity;                    // m/s, in the entity's space (not scaled): what lies on it is carried along
+    Vec3 spin;                        // rad/s around the entity's origin, in its space: what lies on it is carried around
+    // The direction (the entity's space) in which things pass through; from the other side they land on it. {0, 1, 0}: a platform
+    // characters and bodies can jump up through. {0, 0, 0}: solid.
+    Vec3 oneWay;
+};
+inline constexpr const char* kPhysicsSurfaceName = "MultiEngine.PhysicsSurface";
 
 // A walking character: slopes, steps, gravity, jumping. The owning client predicts its own
 // character from its inputs; the server checks and corrects it. Characters without an owner
@@ -179,6 +223,25 @@ struct TriggerExited {
 };
 inline constexpr const char* kTriggerEnteredName = "MultiEngine.TriggerEntered";
 inline constexpr const char* kTriggerExitedName = "MultiEngine.TriggerExited";
+
+// Events of bodies with RigidBody.reportContacts, on the server's EventBus after the physics step: one per body that asked, so
+// two such bodies get one each. In entity order, ends first. Two bodies touch once however many points they touch at; falling
+// asleep does not end it. Characters count with the capsule that bodies collide with: what hits them, not what they walk into.
+struct CollisionStarted {
+    EntityId entity = kInvalidEntity;  // the body that asked
+    EntityId other = kInvalidEntity;   // what it touched
+    Vec3 point;                        // world space
+    Vec3 normal;                       // of the other's surface there: towards `entity`
+    float speed = 0.0f;                // m/s at which they came together, along the normal
+    float impulse = 0.0f;              // N·s: an estimate of how hard they hit (0 when neither is Dynamic)
+};
+struct CollisionEnded {
+    EntityId entity = kInvalidEntity;
+    EntityId other = kInvalidEntity;
+    bool gone = false;  // the other no longer exists in this world
+};
+inline constexpr const char* kCollisionStartedName = "MultiEngine.CollisionStarted";
+inline constexpr const char* kCollisionEndedName = "MultiEngine.CollisionEnded";
 
 inline constexpr const char* kColliderName = "MultiEngine.Collider";
 inline constexpr const char* kRigidBodyName = "MultiEngine.RigidBody";
