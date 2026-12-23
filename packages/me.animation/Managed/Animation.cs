@@ -58,6 +58,15 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationBoneName")]
     private static extern int NativeBoneName(void* host, int isServer, uint entity, int bone, byte* buffer, int capacity);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationRagdollMake")]
+    private static extern int NativeRagdollMake(void* server, uint entity);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationRagdollPart")]
+    private static extern uint NativeRagdollPart(void* server, uint entity, uint bone);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationRagdollPush")]
+    private static extern int NativeRagdollPush(void* server, uint entity, uint bone, float* impulse3);
+
     /// <summary>Plays a clip on an entity's skinned model (adds an <see cref="AnimationPlayer"/> if needed).
     /// Playing the clip that is already playing restarts it.</summary>
     /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
@@ -373,6 +382,74 @@ public static unsafe class Animation
     }
 
     const int GoalWords = 14;
+
+    /// <summary>
+    /// Turns a character with a skinned <c>Model</c> into a ragdoll, in the pose and with the speed it has now (server). The
+    /// bodies and joints come from the model's skeleton and rig: nothing has to be set up. Without
+    /// <paramref name="strength"/> it falls limp; with strength and <paramref name="balance"/> its motors hold the pose the
+    /// animation goes on playing, so it staggers when pushed and stays on its feet. Settings of a <see cref="Ragdoll"/> already
+    /// on the entity (mass, limits, layer) are kept. The bodies exist at once: <see cref="PushRagdoll"/> works right after.
+    /// </summary>
+    /// <param name="entity">The character.</param>
+    /// <param name="strength">Of the joints' motors: 0 limp, 1 a person's strength, more is stiffer.</param>
+    /// <param name="balance">Of what holds the root body (the hips) where the animation has it: 0 nothing, 1 it stands.</param>
+    /// <returns>False: no skinned model, or package me.physics is missing.</returns>
+    /// <example>
+    /// <code>
+    /// // killed: falls the way the shot pushed it
+    /// Animation.StartRagdoll(enemy);
+    /// Animation.PushRagdoll(enemy, hit.Name, shotDirection * 60f);
+    /// // hit but alive: staggers, holds its pose, and is an animated character again a second later
+    /// Animation.StartRagdoll(enemy, strength: 1f, balance: 1f);
+    /// Animation.PushRagdoll(enemy, hit.Name, shotDirection * 60f);
+    /// </code>
+    /// </example>
+    public static bool StartRagdoll(EntityId entity, float strength = 0f, float balance = 0f)
+    {
+        RequireServer(nameof(StartRagdoll));
+        var world = CurrentWorld.World;
+        ref var ragdoll = ref world.Has<Ragdoll>(entity) ? ref world.Get<Ragdoll>(entity) : ref world.Add(entity, new Ragdoll());
+        ragdoll.Active = 1;
+        ragdoll.Strength = strength;
+        ragdoll.Balance = balance;
+        return NativeRagdollMake((void*)CurrentWorld.NativeHost, entity.Value) != 0;
+    }
+
+    /// <summary>Ends a ragdoll (server): its bodies go, and every client blends the model back to its animation over
+    /// <see cref="Ragdoll.Fade"/>. After a fall, play a get-up clip.</summary>
+    /// <param name="entity">The character.</param>
+    public static void StopRagdoll(EntityId entity)
+    {
+        RequireServer(nameof(StopRagdoll));
+        if (CurrentWorld.World.Has<Ragdoll>(entity)) CurrentWorld.World.Get<Ragdoll>(entity).Active = 0;
+    }
+
+    /// <summary>The body of a ragdoll that moves a bone (server): an entity with a <c>Collider</c>, a <c>RigidBody</c> and a
+    /// <c>Joint</c> to change or to join something to. A bone without a body of its own (a finger) gives the one it hangs on.</summary>
+    /// <param name="entity">The character.</param>
+    /// <param name="bone">The bone's name ("mixamorig:LeftHand").</param>
+    /// <returns>No entity (<c>default</c>) when it is not a ragdoll or has no such bone.</returns>
+    public static EntityId GetRagdollPart(EntityId entity, string bone)
+    {
+        RequireServer(nameof(GetRagdollPart));
+        return new EntityId(NativeRagdollPart((void*)CurrentWorld.NativeHost, entity.Value, AnimationParameters.Hash(bone)));
+    }
+
+    /// <summary>Pushes a ragdoll at a bone (server).</summary>
+    /// <param name="entity">The character.</param>
+    /// <param name="bone">The bone's name, as <see cref="BoneHit.Name"/> gives it.</param>
+    /// <param name="impulse">N·s, world space: 60 throws a limb, 200 the whole character.</param>
+    /// <returns>False: it is not a ragdoll or has no such bone.</returns>
+    public static bool PushRagdoll(EntityId entity, string bone, Vector3 impulse)
+    {
+        RequireServer(nameof(PushRagdoll));
+        return NativeRagdollPush((void*)CurrentWorld.NativeHost, entity.Value, AnimationParameters.Hash(bone), (float*)&impulse) != 0;
+    }
+
+    private static void RequireServer(string method)
+    {
+        if (!CurrentWorld.IsServer) throw new InvalidOperationException($"Animation.{method}: ragdolls are simulated by the server; call it there");
+    }
 
     /// <summary>Length of a clip in seconds, or -1 if the model has no such clip. Works on the server too
     /// (for timing gameplay to an animation).</summary>

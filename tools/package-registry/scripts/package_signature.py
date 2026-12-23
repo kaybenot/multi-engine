@@ -16,8 +16,13 @@ SIGNATURE_FILE = "signature.json"
 KEY_PREFIX = "ed25519:"
 
 
+def repository_file(rel: str) -> bool:
+    """belongs to the repository a package is developed in, not to the package: never signed, never packed"""
+    return rel.split("/", 1)[0] in (".git", ".github") or rel in (".gitignore", ".gitattributes") or rel.endswith(".key")
+
+
 def _ignored(rel: str) -> bool:
-    if rel == SIGNATURE_FILE or rel == ".git" or rel.startswith(".git/") or rel.endswith(".meta"):
+    if rel == SIGNATURE_FILE or repository_file(rel) or rel.endswith(".meta"):
         return True
     return rel.rsplit("/", 1)[-1] in (".DS_Store", "Thumbs.db")
 
@@ -35,7 +40,7 @@ def signed_files(folder: Path) -> dict:
     files = {}
     for root, dirs, names in os.walk(folder):
         rel_root = Path(root).relative_to(folder).as_posix()
-        if rel_root == ".git" or rel_root.startswith(".git/"):
+        if repository_file(rel_root):
             dirs[:] = []
             continue
         for name in names:
@@ -95,6 +100,8 @@ def verify(folder: Path, expected_key: str = "") -> tuple:
         if rel not in listed:
             return "invalid", f"not signed: {rel}"
     for rel, digest in listed.items():
+        if rel not in present and repository_file(rel) and (folder / rel).is_file() and not (folder / rel).is_symlink():
+            present[rel] = folder / rel  # engine 0.6 signed them too
         if rel not in present:
             return "invalid", f"missing: {rel}"
         if sha256_file(present[rel]) != digest:

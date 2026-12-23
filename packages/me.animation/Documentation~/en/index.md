@@ -264,7 +264,7 @@ The `FootPlacement` component puts a character's feet on the ground it walks on 
 
 ```csharp
 World.Add(hero, new FootPlacement());            // humanoid feet, 45 cm steps
-World.Get<FootPlacement>(hero).Weight = 0f;      // off while ragdolling (fades at Speed)
+World.Get<FootPlacement>(hero).Weight = 0f;      // off in a cutscene (fades at Speed; a ragdoll switches it off by itself)
 // legs that are not humanoid: name the ankle bones
 World.Add(horse, new FootPlacement { LeftFoot = AnimationParameters.Hash("FrontLeftHoof"), RightFoot = AnimationParameters.Hash("FrontRightHoof") });
 ```
@@ -290,6 +290,29 @@ int count = Animation.GetHitCapsules(target, capsules);
 ```
 
 `RaycastBones` takes a `radius` for a thick shot. On a client the same calls test the pose the client shows (aim assist, cosmetic decals). `Animation.TryGetBone` works on the server too now, with the same on-demand pose. A game build ships the skeletons (`.skel`) to the server for this.
+
+## Ragdolls
+
+A character with a skinned model becomes a ragdoll with one call. Nothing has to be set up: the server makes a physics body per bone that matters from the skeleton (a capsule around the vertices it moves), joins them with the limits of the model's [rig](#rigs-and-joint-limits) (a humanoid without a rig gets the usual ones), and starts them in the pose and with the speed the character has at that moment. Every client puts the model's bones where the bodies are. Needs package me.physics.
+
+```csharp
+// killed (server): falls the way the shot pushed it
+Animation.StartRagdoll(enemy);
+Animation.PushRagdoll(enemy, bone.Name, shotDirection * 60f);      // N·s
+
+// hit but alive: motors hold the pose the animation goes on playing, so it staggers and keeps its feet
+Animation.StartRagdoll(enemy, strength: 1f, balance: 1f);
+Animation.PushRagdoll(enemy, bone.Name, shotDirection * 60f);
+
+// a second later: an animated character again, blended over Ragdoll.Fade
+Animation.StopRagdoll(enemy);
+```
+
+- **Strength and balance.** `Strength` is that of the motors in the joints: 0 is limp, 1 about a person's strength. `Balance` holds the hips where the animation has them; without it the character falls, holding its pose as well as it can. Both may change at any time: lower them together and a wounded character sinks to the ground.
+- **The entity follows.** While `Balance` is 0, the entity's position follows its fallen body, so it is found, seen and gets up where it lies (`RagdollFlags.Follow`). After a fall, stop the ragdoll and play a get-up clip. Switch off your own movement of the character while it is down.
+- **The bodies are entities** with a `Collider`, a `RigidBody`, a `Joint` and a [RagdollPart](api:RagdollPart) that names its owner: a hit on one is a hit on `Owner`. `Animation.GetRagdollPart(enemy, "mixamorig:LeftHand")` gives the one of a bone, to change it or to join something to it (dragging a body by its hand). They pass through their own character. Hit capsules and `TryGetBone` follow them.
+- **Settings.** Add a [Ragdoll](api:Ragdoll) component to the prefab to change the defaults: mass, torque, stiffness, the limits of bones without a rig, the smallest bone that gets a body, the collision layer (one that does not collide with itself switches off collisions between limbs). `RagdollFlags.AllBones` gives a humanoid a body for every bone that is large enough. For strong motors keep `Inertia` and `Iterations`: they are what keeps them from shaking.
+- **Cost.** A person is 16 moving bodies, simulated by the server and sent to the clients that see them. Stop the ragdoll, or remove the entity, when it has lain long enough.
 
 ## Animations from files: correction layers and tools
 

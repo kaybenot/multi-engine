@@ -100,7 +100,7 @@ void expandKey(const std::array<uint8_t, 32>& seed, uint8_t secret[64], uint8_t 
 
 bool ignoredFile(const std::string& rel) {
     if (rel == kPackageSignatureFile) return true;
-    if (rel == ".git" || rel.starts_with(".git/")) return true;
+    if (packageRepositoryFile(rel)) return true;
     if (rel.ends_with(".meta")) return true;  // written by the editor's asset database
     const size_t slash = rel.find_last_of('/');
     const std::string name = slash == std::string::npos ? rel : rel.substr(slash + 1);
@@ -113,6 +113,12 @@ std::string relativeName(const fs::path& file, const fs::path& folder) {
 }
 
 }  // namespace
+
+bool packageRepositoryFile(std::string_view path) {
+    for (const std::string_view folder : {".git", ".github"})
+        if (path == folder || (path.starts_with(folder) && path[folder.size()] == '/')) return true;
+    return path == ".gitignore" || path == ".gitattributes" || path.ends_with(".key");
+}
 
 bool generatePackageSigningKey(PackageSigningKey& out, std::string* error) {
     if (!secureRandom(out.seed.data(), out.seed.size())) {
@@ -158,7 +164,7 @@ std::map<std::string, fs::path> packageSignedFiles(const fs::path& folder) {
     for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         const std::string rel = relativeName(it->path(), folder);
         if (it->is_directory(ec)) {
-            if (rel == ".git") it.disable_recursion_pending();
+            if (packageRepositoryFile(rel)) it.disable_recursion_pending();
             continue;
         }
         if (it->is_symlink(ec) || !it->is_regular_file(ec) || ignoredFile(rel)) continue;  // links: never followed
@@ -266,11 +272,13 @@ PackageSignatureCheck verifyPackageSignature(const fs::path& folder, std::string
         }
     for (const auto& [path, hash] : listed) {
         auto it = present.find(path);
-        if (it == present.end()) {
+        fs::path signedFile = it != present.end() ? it->second : fs::path();
+        if (it == present.end() && packageRepositoryFile(path)) signedFile = folder / fs::path(std::u8string(path.begin(), path.end()));  // engine 0.6 signed them too
+        if (signedFile.empty() || !fs::is_regular_file(fs::symlink_status(signedFile, ec))) {
             check.error = "missing: " + path;
             return check;
         }
-        if (sha256File(it->second) != hash) {
+        if (sha256File(signedFile) != hash) {
             check.error = "changed: " + path;
             return check;
         }
