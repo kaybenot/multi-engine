@@ -59,5 +59,8 @@ internal static partial class Program
         // a camera that draws into a render texture does not take the screen: its whole picture
         var monitor = new Camera { FieldOfView = 60, NearClip = 0.1f, TargetTexture = new AssetRef(42) };
         Check(!monitor.FillsScreen, "a camera with a target texture does not draw on the screen");
+        Check(monitor.Effects == CameraEffects.All && monitor.RenderScale == 1, "a new camera draws everything the quality level has");
+        Check((CameraEffects.All & CameraEffects.Medium) == CameraEffects.Medium && !CameraEffects.Medium.HasFlag(CameraEffects.LocalShadows) &&
+              CameraEffects.Low == CameraEffects.None && (uint)CameraEffects.Medium == 193, "the camera's ready-made levels");
     }
 }
