@@ -385,7 +385,8 @@ TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, c
     const uint64_t asset = t.terrain.data;
     auto whole = [&]() -> GpuData* {
         const std::shared_ptr<TerrainData> data = store.data(asset);
-        return data && data->valid() && data->treeLevels() ? copyFor(asset, 0, data, false) : nullptr;
+        GpuData* g = data && data->valid() && data->treeLevels() ? copyFor(asset, 0, data, false) : nullptr;
+        return g && g->complete ? g : nullptr;
     };
     const uint32_t count = std::min(info.lods, kMaxCopies);
     const float detail = std::clamp(t.terrain.detail, 0.25f, 8.0f);
@@ -403,7 +404,10 @@ TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, c
     if (level > 0 && ready(level - 1) && distance < first * static_cast<float>(1u << (level - 1)) * 1.15f) --level;
 
     const std::shared_ptr<const TerrainData> data = level == 0 ? std::shared_ptr<const TerrainData>(store.request(asset)) : store.lod(asset, level);
-    if (data && data->valid()) copyFor(asset, level, data, true);
+    bool any = false;
+    for (uint32_t l = 0; l < count; ++l) any |= ready(l);
+    // (the coarsest one, and nothing to show meanwhile: at once, below)
+    if (data && data->valid() && (any || level + 1 < count)) copyFor(asset, level, data, true);
     if (ready(level)) return tile.copies[level].get();
     ++stats_.waiting;
     for (uint32_t d = 1; d < count; ++d) {  // the nearest copy that is there, finer ones first
@@ -421,7 +425,8 @@ TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, c
     }
     const std::shared_ptr<const TerrainData> coarsest = store.lod(asset, count - 1, true);
     if (!coarsest || !coarsest->valid()) return whole();
-    return copyFor(asset, count - 1, coarsest, false);
+    GpuData* g = copyFor(asset, count - 1, coarsest, false);
+    return g && g->complete ? g : nullptr;
 }
 
 // The next rows of a copy, as many as this frame may still copy.
@@ -430,6 +435,7 @@ void TerrainRenderer::uploadSlices(GpuData& g) {
     Frame& f = frames_[frameIndex_];
     const uint64_t budget = uint64_t{settings_.uploadMegabytes} << 20;
     if (g.part == 0 && g.row == 0) g.version = d.version();
+    g.slicedFrame = ctx_->frameNumber();
     while (g.part < 2 + g.planes) {
         const bool paint = g.part >= 2;
         const uint32_t side = paint ? g.paintResolution : g.resolution, layer = paint ? g.part - 2 : 0;
@@ -482,7 +488,10 @@ void TerrainRenderer::uploadSlices(GpuData& g) {
 bool TerrainRenderer::upload(GpuData& g) {
     const TerrainData& d = *g.data;
     const uint32_t n = g.resolution, pn = g.paintResolution;
-    if (!g.complete) g.version = 0;
+    if (!g.complete) {
+        if (g.slicedFrame == ctx_->frameNumber()) return true;  // (part of it is on its way in this frame's commands: the next frame)
+        g.version = 0;
+    }
     if (g.version == d.version()) return true;
     TerrainRect h, p;
     const bool full = g.version == 0 || !d.changesSince(g.version, h, p);

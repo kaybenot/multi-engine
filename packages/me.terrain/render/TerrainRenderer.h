@@ -109,7 +109,7 @@ private:
         bool written[3] = {};  // heights, derived, paint: the image has been copied into (its layout)
         bool complete = false;  // everything is there: it can be drawn
         uint32_t part = 0, row = 0;  // while it goes up in slices: heights, derived, the paint planes; rows done
-        uint64_t lastUsed = 0;
+        uint64_t lastUsed = 0, slicedFrame = UINT64_MAX;
         uint64_t bytes() const { return uint64_t{resolution} * resolution * 8 + uint64_t{paintResolution} * paintResolution * 4 * planes; }
     };
     static constexpr uint32_t kMaxCopies = 8;  // TerrainData::lodCount(kMaxResolution) = 7

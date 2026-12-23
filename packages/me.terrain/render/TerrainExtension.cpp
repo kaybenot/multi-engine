@@ -48,6 +48,8 @@ public:
         stats.shadowTriangles += ts.shadowTriangles;
         stats.terrains = ts.terrains;
         stats.terrainPatches = ts.patches;
+        stats.terrainsLoading = ts.waiting + ts.skipped;
+        stats.terrainBytes = ts.gpuBytes;
     }
 
 private:
