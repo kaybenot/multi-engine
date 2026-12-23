@@ -67,11 +67,41 @@ Nothing here costs anything: GitHub hosts the list, the page, the checks and eve
   prebuilt libraries (`Plugins/<platform>/`).
 - Every file is signed (`signature.json`). The editor refuses native libraries of a package whose files do not match
   the signature, and remembers the key a package was installed with: an update signed with another key is refused.
-- A lost or leaked key: open an issue. Only a maintainer changes a package's `publicKey` (the check fails on such a change
-  in a pull request).
+- Only a maintainer changes a package's `publicKey` (the check fails on such a change in a pull request until a maintainer
+  agrees).
+
+## A leaked or lost key
+
+**Leaked** (someone else may have the secret key): it is revoked, and nothing signed with it is trusted any more.
+
+1. Tell us at once: open an issue, or a pull request that adds the key to `"revokedKeys"` in `index.json` (the file's top
+   level):
+   ```json
+   "revokedKeys": [
+     { "key": "ed25519:<the public key>", "date": "2026-12-23", "reason": "The secret key leaked." }
+   ]
+   ```
+   From then on the editor installs no package signed with this key, and does not load the C++ libraries of those installed
+   already; the hub and the page mark the package. It stays in the list.
+2. Make a new key (`me-package keygen`), replace the repository secret and release a **new version** signed with it.
+   Look at your repository first: whoever had the key may have had more.
+3. Open a pull request that sets the package's new `"publicKey"`, adds the new version and removes the versions signed with
+   the old key. A maintainer makes sure that it comes from you and agrees with the label `key-change`. Projects that
+   installed the package with the old key can update to the new version.
+
+A key belongs to its publisher, not to one package: revoking it covers every package signed with it.
+
+**Lost** (nobody has it): steps 2 and 3. The old key is not revoked, so installed packages keep working, but projects have
+to remove the package and install it again to move to the new key.
 
 ## For maintainers
 
+- Revoking a key: merge the entry in `"revokedKeys"` first, the new key can follow later. Editors with a project that has
+  signed packages read the list when the project opens.
+- A new `publicKey`, or a key taken off `"revokedKeys"`: check with the publisher outside the pull request (a stolen GitHub
+  account can open one too), then set the label `key-change`: the check then downloads and verifies the versions with the
+  new key.
+- `python scripts/test_validate.py` tests the rules.
 - `python scripts/validate.py index.json` checks the rules (the same as `me-package check-index` and the engine's
   `validatePackageRegistry`); `--download --base <old index.json>` also checks new releases.
 - `python scripts/package_signature.py verify <folder> [ed25519:<key>]` checks a package folder.

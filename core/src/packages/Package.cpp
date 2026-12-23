@@ -457,32 +457,52 @@ void PackageCatalog::setTrust(PackageTrust trust) {
     signatures_.clear();
 }
 
+void PackageCatalog::setRevokedKeys(RevokedPackageKeys keys) {
+    revokedKeys_ = std::move(keys);
+    signatures_.clear();
+}
+
 const PackageSignatureCheck& PackageCatalog::signature(const PackageManifest& m) {
     static const PackageSignatureCheck none;
     if (m.source != PackageSource::Project || m.folder.empty()) return none;
     auto it = signatures_.find(m.id);
     if (it == signatures_.end()) {
         auto key = trust_.keys.find(m.id);
-        it = signatures_.emplace(m.id, verifyPackageSignature(m.folder, key == trust_.keys.end() ? std::string_view() : key->second)).first;
+        it = signatures_.emplace(m.id, verifyPackageSignature(m.folder, key == trust_.keys.end() ? std::string_view() : key->second, revokedKeys_)).first;
     }
     return it->second;
 }
 
+std::string PackageCatalog::untrusted(const PackageManifest& m) {
+    if (m.source != PackageSource::Project) return {};
+    const PackageSignatureCheck& check = signature(m);
+    switch (check.status) {
+        case PackageSignatureStatus::Valid: break;
+        case PackageSignatureStatus::Invalid: return "not loaded, the package's signature is invalid: " + check.error;
+        case PackageSignatureStatus::Revoked: return "not loaded, the package's signing key is not trusted any more: " + check.error;
+        case PackageSignatureStatus::Unsigned:
+            if (trust_.keys.count(m.id)) return "not loaded: the package is not signed, but it was installed signed (" + trust_.keys.at(m.id) + ")";
+            if (trust_.requireSigned) return "not loaded: the project allows only signed packages (Project Settings > Packages)";
+            break;
+    }
+    return {};
+}
+
 void* PackageCatalog::loadLibrary(const PackageManifest& m, const std::string& base, std::string* error) {
-    for (auto& [name, lib] : libraries_)
-        if (name == base) return lib.handle;
-    if (m.source == PackageSource::Project) {
-        const PackageSignatureCheck& check = signature(m);
-        if (check.status == PackageSignatureStatus::Invalid) {
-            if (error) *error = "not loaded, the package's signature is invalid: " + check.error;
-            return nullptr;
-        }
-        if (check.status == PackageSignatureStatus::Unsigned && (trust_.requireSigned || trust_.keys.count(m.id))) {
-            if (error)
-                *error = trust_.keys.count(m.id) ? "not loaded: the package is not signed, but it was installed signed (" + trust_.keys.at(m.id) + ")"
-                                                 : "not loaded: the project allows only signed packages (Project Settings > Packages)";
-            return nullptr;
-        }
+    // also for a library that is in the process already: a key may be revoked while the editor runs
+    if (std::string why = untrusted(m); !why.empty()) {
+        if (signature(m).status == PackageSignatureStatus::Revoked)
+            for (auto& [name, lib] : libraries_)
+                if (name == base) lib.distrusted = true;
+        if (error) *error = std::move(why);
+        return nullptr;
+    }
+    for (auto& [name, lib] : libraries_) {
+        if (name != base) continue;
+        if (!lib.distrusted) return lib.handle;
+        // the package was updated to trusted files, but this process still has the library made from the old ones
+        if (error) *error = "not loaded: a library signed with a revoked key is still in memory under this name: restart the editor";
+        return nullptr;
     }
     const fs::path file = findLibrary(m, base);
     std::error_code ec;
@@ -506,8 +526,6 @@ void* PackageCatalog::loadLibrary(const PackageManifest& m, const std::string& b
 const PackageEntry* PackageCatalog::loadRuntime(const PackageManifest& m, std::string* error) {
     if (!m.nativeRuntime) return nullptr;
     const std::string base = m.runtimeLibrary();
-    for (auto& [name, lib] : libraries_)
-        if (name == base && lib.entry) return lib.entry;
     if (const PackageEntry* linked = native::staticEntry(m.id)) return linked;  // linked into the executable
     if (native::staticPackages()) {
         if (error) *error = "package " + m.id + " is not part of this build (not linked into the module)";
@@ -515,6 +533,8 @@ const PackageEntry* PackageCatalog::loadRuntime(const PackageManifest& m, std::s
     }
     void* handle = loadLibrary(m, base, error);
     if (!handle) return nullptr;
+    for (auto& [name, lib] : libraries_)
+        if (name == base && lib.entry) return lib.entry;
     auto fn = reinterpret_cast<PackageEntryFunction>(native::symbol(handle, "mePackageEntry"));
     const PackageEntry* entry = fn ? fn() : nullptr;
     if (!entry) {

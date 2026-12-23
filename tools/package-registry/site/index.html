@@ -29,6 +29,7 @@
   .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--dim); font-size: 13px; }
   .tag { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; font-size: 12px; color: var(--dim); }
   .signed { color: var(--ok); }
+  .revoked { color: var(--warn); }
   .links { display: flex; gap: 14px; font-size: 14px; }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
@@ -62,6 +63,7 @@ const search = document.getElementById("search");
 const category = document.getElementById("category");
 const count = document.getElementById("count");
 let packages = [];
+let revoked = new Map();  // signing key (lowercase) -> its entry in "revokedKeys"
 
 function parseVersion(v) {
   const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v || "");
@@ -85,10 +87,11 @@ function safeUrl(u) { return typeof u === "string" && u.startsWith("https://") ?
 function card(p) {
   const versions = (p.versions || []).slice().sort(newerFirst);
   const latest = versions[0] || {};
+  const revokedKey = revoked.get(String(p.publicKey).toLowerCase());
   const links = el("div", {class: "links"});
   if (safeUrl(p.repository)) links.append(el("a", {href: p.repository}, "Repository"));
   if (safeUrl(p.documentation)) links.append(el("a", {href: p.documentation}, "Documentation"));
-  if (safeUrl(latest.url)) links.append(el("a", {href: latest.url}, "Download " + latest.version));
+  if (safeUrl(latest.url) && !revokedKey) links.append(el("a", {href: latest.url}, "Download " + latest.version));
   const rows = versions.map(v => el("tr", {}, el("td", {}, v.version || "?"), el("td", {}, "engine " + (v.engine || "any"))));
   return el("article", {class: "card"},
     el("h2", {}, p.displayName || p.id),
@@ -99,8 +102,10 @@ function card(p) {
       el("span", {}, latest.engine ? "engine " + latest.engine : ""),
       el("span", {}, p.author ? "by " + p.author : ""),
       el("span", {}, p.license || ""),
-      p.publicKey ? el("span", {class: "signed", title: p.publicKey}, "signed") : null,
+      p.publicKey && !revokedKey ? el("span", {class: "signed", title: p.publicKey}, "signed") : null,
       p.category ? el("span", {class: "tag"}, p.category) : null),
+    revokedKey ? el("div", {class: "revoked", title: p.publicKey}, "Cannot be installed: its signing key was revoked" +
+      (revokedKey.date ? " on " + revokedKey.date : "") + (revokedKey.reason ? ". " + revokedKey.reason : "")) : null,
     links,
     versions.length > 1 ? el("details", {}, el("summary", {}, versions.length + " versions"), el("table", {}, ...rows)) : null);
 }
@@ -121,6 +126,8 @@ function render() {
 fetch("index.json", {cache: "no-cache"})
   .then(r => r.json())
   .then(index => {
+    for (const e of Array.isArray(index.revokedKeys) ? index.revokedKeys : [])
+      if (e && typeof e.key === "string") revoked.set(e.key.toLowerCase(), e);
     packages = (index.packages || []).filter(p => p && typeof p.id === "string")
       .sort((a, b) => (a.displayName || a.id).localeCompare(b.displayName || b.id));
     const categories = [...new Set(packages.map(p => p.category).filter(Boolean))].sort();

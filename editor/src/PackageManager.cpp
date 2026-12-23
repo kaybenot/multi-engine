@@ -11,7 +11,8 @@
 // A registry is a JSON file listing packages that live in their own repositories (me/packages/PackageRegistry.h):
 // the engine's public one is a GitHub repository (kDefaultPackageRegistry). A version is a .tar.gz from the
 // package repository's Releases: the editor downloads it, checks its SHA-256 and the publisher's signature
-// (me/packages/PackageSigning.h) and only then moves it into Packages/<id>. See docs/design/package-registry.md.
+// (me/packages/PackageSigning.h) and only then moves it into Packages/<id>. The index also names signing keys that are
+// not trusted any more ("revokedKeys"): updateRevokedKeys. See docs/design/package-registry.md.
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -263,7 +264,7 @@ void EditorApp::fetchRegistry() {
     }
     registryThread_ = std::thread([this, url] {
         std::string out;
-        int rc = GitClient::exec("curl -fsSL --max-time 20 " + GitClient::quote(url), out);
+        int rc = GitClient::exec("curl -fsSL --connect-timeout 5 --max-time 20 " + GitClient::quote(url), out);
         const json j = rc == 0 ? json::parse(out, nullptr, false) : json();
         PackageRegistryIndex index;
         std::string error;
@@ -275,9 +276,79 @@ void EditorApp::fetchRegistry() {
         else if (!ok) registryStatus_ = error.empty() ? std::string("not JSON") : error;
         else registryStatus_.clear();
         registryIndex_ = ok ? std::move(index) : PackageRegistryIndex{};
+        revokedKeysLoaded_ = ok;
         registryLoadedFrom_ = url;
         registryState_ = 2;
     });
+}
+
+// ---- revoked signing keys
+
+namespace {
+// {"<registry url>": [{"key", "date", "reason"}]}
+fs::path revokedKeysFile(const fs::path& userDir) { return userDir / "revoked-keys.json"; }
+
+json readRevokedKeys(const fs::path& userDir) {
+    json j;
+    return scene::readJson(revokedKeysFile(userDir), j) && j.is_object() ? j : json::object();
+}
+}  // namespace
+
+void EditorApp::useRevokedKeys() {
+    const json all = readRevokedKeys(options_.userDir);
+    auto it = all.find(registryUrl());
+    PackageCatalog::instance().setRevokedKeys(it != all.end() ? parseRevokedPackageKeys(*it) : RevokedPackageKeys{});
+}
+
+void EditorApp::warnRevokedPackages() {
+    const PackageCatalog& catalog = PackageCatalog::instance();
+    for (const PackageManifest& m : catalog.packages()) {
+        if (m.source != PackageSource::Project || ((m.nativeRuntime || m.nativeEditor) && packages_.enabled(m.id))) continue;  // loading them warns
+        if (const RevokedPackageKey* key = findRevokedPackageKey(catalog.revokedKeys(), packageSignatureKey(m.folder)))
+            packageWarnings_.push_back("package " + m.id + ": its signing key is not trusted any more: " + revokedPackageKeyText(*key));
+    }
+}
+
+void EditorApp::checkRevokedKeys() {
+    // only for projects with signed packages: the others need nothing from the network
+    for (const PackageManifest& m : PackageCatalog::instance().packages())
+        if (m.source == PackageSource::Project && !packageSignatureKey(m.folder).empty()) revokedKeysWanted_ = true;
+}
+
+void EditorApp::updateRevokedKeys() {
+    if (!projectOpen_) return;
+    if (revokedKeysWanted_ && registryState_ != 1) {
+        revokedKeysWanted_ = false;
+        fetchRegistry();
+        return;
+    }
+    if (!revokedKeysLoaded_ || registryState_ != 2) return;
+    revokedKeysLoaded_ = false;
+    RevokedPackageKeys keys;
+    {
+        std::lock_guard lock(registryMutex_);
+        if (registryLoadedFrom_ != registryUrl()) return;  // another project's
+        keys = registryIndex_.revokedKeys;
+    }
+    PackageCatalog& catalog = PackageCatalog::instance();
+    if (keys == catalog.revokedKeys()) return;
+    json all = readRevokedKeys(options_.userDir);
+    all[registryUrl()] = revokedPackageKeysJson(keys);
+    if (!scene::writeJson(revokedKeysFile(options_.userDir), all)) logWarn("{}", trf("Cannot write {}", pathToUtf8(revokedKeysFile(options_.userDir))));
+    const RevokedPackageKeys before = catalog.revokedKeys();
+    catalog.setRevokedKeys(keys);
+    bool reload = false;
+    for (const PackageManifest& m : catalog.packages()) {
+        if (m.source != PackageSource::Project) continue;
+        const std::string signedWith = packageSignatureKey(m.folder);
+        const RevokedPackageKey* key = findRevokedPackageKey(keys, signedWith);
+        const bool native = (m.nativeRuntime || m.nativeEditor) && packages_.enabled(m.id);
+        if ((key != nullptr) == (findRevokedPackageKey(before, signedWith) != nullptr)) continue;
+        reload |= native;  // its C++ stops now, or may run again
+        if (key && !native) logError("{}", trf("The registry revoked the signing key of {} ({}). Update or remove the package.", m.id, revokedPackageKeyText(*key)));
+        else if (key) logError("{}", trf("The registry revoked the signing key of {} ({}). Its C++ code is switched off: update or remove the package.", m.id, revokedPackageKeyText(*key)));
+    }
+    if (reload) packagesDirty_ = true;
 }
 
 bool EditorApp::installFromRegistry(const std::string& id, const std::string& version, std::string* error) {
@@ -289,17 +360,22 @@ bool EditorApp::installFromRegistry(const std::string& id, const std::string& ve
     if (!projectOpen_) return fail(tr("Open a project first."));
     if (registryInstall_.state != 0) return fail(trf("{} is being installed: wait until it is done.", registryInstall_.id));
     RegistryPackage package;
+    RevokedPackageKeys revoked;
     {
         std::lock_guard lock(registryMutex_);
+        revoked = registryIndex_.revokedKeys;
         const RegistryPackage* found = registryIndex_.find(id);
         if (!found) return fail(trf("The registry has no package {} (load it first).", id));
         package = *found;
     }
     const RegistryVersion* v = version.empty() ? package.newestFor(kEngineVersion) : package.find(version);
     if (!v) return fail(version.empty() ? trf("No version of {} works with engine {}.", id, kEngineVersion) : trf("{} has no version {}.", id, version));
-    // a package installed with a key keeps it: an update signed by someone else is refused
+    if (const RevokedPackageKey* key = findRevokedPackageKey(revoked, package.publicKey))
+        return fail(trf("The signing key of {} is not trusted any more ({}): not installed.", id, revokedPackageKeyText(*key)));
+    // a package installed with a key keeps it: an update signed by someone else is refused, unless the registry revoked
+    // the old key (its owner signs with a new one)
     for (const PackageRef& ref : project_.settings.packages.installed)
-        if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != package.publicKey)
+        if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != package.publicKey && !findRevokedPackageKey(revoked, ref.publicKey))
             return fail(trf("The registry lists another signing key for {} than the one it was installed with: not updated. Remove the package to install it with the new key.", id));
     if (!v->git.empty()) {  // an older index: a git repository and a tag
         addPackageFromGit(v->tag.empty() ? v->git : v->git + "#" + v->tag);
@@ -316,7 +392,7 @@ bool EditorApp::installFromRegistry(const std::string& id, const std::string& ve
     job.status = trf("Downloading {} {}...", id, v->version);
     job.state = 1;
     logInfo("{}", job.status);
-    job.thread = std::thread([this, url = v->url, sha = v->sha256] {
+    job.thread = std::thread([this, url = v->url, sha = v->sha256, revoked = std::move(revoked)] {
         RegistryInstall& j = registryInstall_;
         auto done = [&](bool ok, const std::string& status) {
             j.ok = ok;
@@ -353,7 +429,9 @@ bool EditorApp::installFromRegistry(const std::string& id, const std::string& ve
         std::string why;
         if (!PackageManifest::load(folder, m, &why)) return done(false, why);
         if (m.id != j.id || m.version != j.version) return done(false, trf("The archive holds {} {}, not {} {}: not installed.", m.id, m.version, j.id, j.version));
-        const PackageSignatureCheck check = verifyPackageSignature(folder, j.publicKey);
+        const PackageSignatureCheck check = verifyPackageSignature(folder, j.publicKey, revoked);
+        if (check.status == PackageSignatureStatus::Revoked)
+            return done(false, trf("The signing key of {} is not trusted any more ({}): not installed.", j.id, check.error));
         if (!j.publicKey.empty() && check.status != PackageSignatureStatus::Valid)
             return done(false, trf("{} {} is not signed by its publisher ({}): not installed.", j.id, j.version,
                                    check.status == PackageSignatureStatus::Unsigned ? std::string(tr("no signature")) : check.error));
@@ -370,7 +448,7 @@ void EditorApp::updateRegistryInstall() {
         for (auto& w : waiters) w();
     }
     RegistryInstall& job = registryInstall_;
-    if (job.state != 2) return;
+    if (job.state != 2 || build_.packages.job.running()) return;  // a build may be reading the version that is replaced
     if (job.thread.joinable()) job.thread.join();
     std::error_code ec;
     const bool ok = [&] {
@@ -398,6 +476,7 @@ void EditorApp::updateRegistryInstall() {
             job.status = trf("Cannot move {} into {}.", job.id, pathToUtf8(project_.packagesDir()));
             return false;
         }
+        clearPackageBuild(job.id);
         auto& refs = project_.settings.packages.installed;
         refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const PackageRef& r) { return r.id == job.id; }), refs.end());
         refs.push_back({job.id, "registry:" + job.id + "@" + job.version, job.publicKey});
@@ -543,11 +622,12 @@ void EditorApp::drawPackageManager() {
             }
             const PackageManifest* installed = catalog.find(r->id);
             const RegistryVersion* newest = r->newestFor(kEngineVersion);
-            const bool update = installed && newest && versionNewer(newest->version, installed->version);
+            const RevokedPackageKey* revoked = findRevokedPackageKey(registryIndex_.revokedKeys, r->publicKey);
+            const bool update = !revoked && installed && newest && versionNewer(newest->version, installed->version);
             ImGui::PushID(r->id.c_str());
-            ImGui::TextColored(update ? kYellow : installed ? kGreen : kGrey, "%s", update ? "^" : installed ? "*" : "+");
+            ImGui::TextColored(revoked ? kRed : update ? kYellow : installed ? kGreen : kGrey, "%s", revoked ? "!" : update ? "^" : installed ? "*" : "+");
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", update ? trf("Update: {}", newest->version).c_str() : installed ? tr("Installed") : tr("Not installed"));
+                ImGui::SetTooltip("%s", revoked ? tr("Its signing key was revoked") : update ? trf("Update: {}", newest->version).c_str() : installed ? tr("Installed") : tr("Not installed"));
             ImGui::SameLine();
             if (ImGui::Selectable(r->displayName.c_str(), selectedPackage_ == "reg:" + r->id)) {
                 selectedPackage_ = "reg:" + r->id;
@@ -592,7 +672,7 @@ void EditorApp::drawPackageManager() {
                 if (const RegistryPackage* r = registryIndex_.find(m.id)) {
                     documentation = r->documentation.empty() ? r->repository : r->documentation;
                     newer = r->newestFor(kEngineVersion);
-                    if (newer && !versionNewer(newer->version, m.version)) newer = nullptr;
+                    if (newer && (!versionNewer(newer->version, m.version) || findRevokedPackageKey(registryIndex_.revokedKeys, r->publicKey))) newer = nullptr;
                 }
             }
             if (ui::button(tr("Documentation"))) {
@@ -649,8 +729,15 @@ void EditorApp::drawPackageManager() {
                 ImGui::SameLine(120);
                 if (sig.status == PackageSignatureStatus::Valid) ImGui::TextColored(kGreen, "%s", trf("signed ({})", sig.publicKey.substr(0, 24) + "...").c_str());
                 else if (sig.status == PackageSignatureStatus::Invalid) ImGui::TextColored(kRed, "%s", trf("invalid: {}", sig.error).c_str());
+                else if (sig.status == PackageSignatureStatus::Revoked) ImGui::TextColored(kRed, "%s", tr("signed with a revoked key"));
                 else ImGui::TextColored(project_.settings.packages.requireSigned ? kRed : kGrey, "%s", tr("not signed"));
-                if (sig.status == PackageSignatureStatus::Valid && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", sig.publicKey.c_str());
+                if ((sig.status == PackageSignatureStatus::Valid || sig.status == PackageSignatureStatus::Revoked) && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", sig.publicKey.c_str());
+                if (sig.status == PackageSignatureStatus::Revoked) {
+                    ImGui::TextWrapped("%s", sig.error.c_str());
+                    ui::hint(m.nativeRuntime || m.nativeEditor ? tr("Its C++ libraries are not loaded: someone else may have signed these files. Update or remove the package.")
+                                                               : tr("Someone else may have signed these files. Update or remove the package."));
+                }
                 if (sig.status == PackageSignatureStatus::Invalid && (m.nativeRuntime || m.nativeEditor))
                     ui::hint(tr("Its C++ libraries are not loaded: the files differ from what the publisher signed."));
             }
@@ -742,12 +829,15 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
         ImGui::TextWrapped("%s", value.c_str());
     };
     RegistryPackage r;
+    RevokedPackageKeys revoked;
     {
         std::lock_guard lock(registryMutex_);
         const RegistryPackage* found = registryIndex_.find(id);
         if (!found) return;
         r = *found;
+        revoked = registryIndex_.revokedKeys;
     }
+    const RevokedPackageKey* revokedKey = findRevokedPackageKey(revoked, r.publicKey);
     const PackageManifest* installed = PackageCatalog::instance().find(id);
     const RegistryVersion* newest = r.newestFor(kEngineVersion);
     if (registryVersionChoice_.empty() || !r.find(registryVersionChoice_)) registryVersionChoice_ = newest ? newest->version : r.versions.front().version;
@@ -776,6 +866,11 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
     for (const std::string& k : r.keywords) keywords += (keywords.empty() ? "" : ", ") + k;
     field(tr("Keywords"), keywords);
     field(tr("Signed by"), r.publicKey.empty() ? std::string(tr("nobody (the registry does not check this package's files)")) : r.publicKey);
+    if (revokedKey) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kRed);
+        ImGui::TextWrapped("%s", trf("This key is not trusted any more: {}. The package can be installed again when its author signs it with a new key.", revokedPackageKeyText(*revokedKey)).c_str());
+        ImGui::PopStyleColor();
+    }
 
     // versions: the newest one for this engine is picked; older ones stay installable
     ImGui::TextDisabled("%s", tr("Version"));
@@ -796,7 +891,9 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
         field(tr("Download"), chosen->url.empty() ? chosen->git + (chosen->tag.empty() ? "" : "#" + chosen->tag) : chosen->url);
     }
     for (const PackageRef& ref : project_.settings.packages.installed)
-        if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != r.publicKey)
+        if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != r.publicKey && findRevokedPackageKey(revoked, ref.publicKey))
+            ImGui::TextWrapped("%s", tr("The key this package was installed with was revoked. Its author signs with a new one now: an update takes it over."));
+        else if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != r.publicKey)
             ImGui::TextColored(kRed, "%s", tr("The registry now lists another signing key than the one this package was installed with: it is not updated from here."));
 
     ImGui::Spacing();
@@ -805,7 +902,7 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
     if (busy) {
         ImGui::TextColored(kYellow, "%s", registryInstall_.state != 0 ? trf("Installing {}...", registryInstall_.id).c_str() : tr("git is busy..."));
     } else if (chosen) {
-        ImGui::BeginDisabled(!projectOpen_ || (installed && installed->version == chosen->version));
+        ImGui::BeginDisabled(!projectOpen_ || revokedKey || (installed && installed->version == chosen->version));
         const std::string label = !installed ? std::string(tr("Install"))
                                   : installed->version == chosen->version ? std::string(tr("Installed"))
                                   : versionNewer(chosen->version, installed->version) ? trf("Update to {}", chosen->version)

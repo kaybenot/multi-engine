@@ -273,6 +273,8 @@ jobs:
         run: |
           python3 scripts/release/test_release.py
           python3 scripts/release/release.py check
+      - name: Package registry's check
+        run: python3 tools/package-registry/scripts/test_validate.py
       - name: Discord news
         run: python3 .github/actions/discord/test_discord.py
       - uses: actions/cache@v5

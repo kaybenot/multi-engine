@@ -144,12 +144,35 @@ void EditorApp::onPackageBuildFinished(bool ok) {
     build_.packages.notify(ok);  // packages_build answers now
 }
 
+// After another version of a package came into Packages/<folder>: its files keep the dates of their release, which may be
+// older than the library built from the previous version, so neither the editor nor ninja would see a change.
+void EditorApp::clearPackageBuild(const std::string& folder) {
+    std::error_code ec;
+    const fs::path out = project_.libraryDir() / "PackageBuilds" / pathFromUtf8(folder);
+    fs::remove_all(out / "obj", ec);
+    fs::remove_all(out / "next", ec);
+    std::vector<fs::path> files;
+    for (const auto& f : fs::directory_iterator(out, ec))
+        if (f.is_regular_file()) files.push_back(f.path());
+    for (const fs::path& file : files) {
+        if (fs::remove(file, ec)) continue;
+        fs::path old = file;  // Windows: a loaded library cannot be deleted, but it can be renamed
+        old += ".old";
+        fs::rename(file, old, ec);
+        if (ec) logWarn("{}", trf("Cannot delete {}: {}", pathToUtf8(file), ec.message()));
+    }
+}
+
 // Called at start: libraries built while a previous editor had the package loaded wait in
 // PackageBuilds/<id>/next; move them into place before anything loads them.
 void EditorApp::swapInRebuiltPackages() {
     std::error_code ec;
     const fs::path builds = project_.libraryDir() / "PackageBuilds";
     for (const auto& entry : fs::directory_iterator(builds, ec)) {
+        std::vector<fs::path> old;  // clearPackageBuild
+        for (const auto& f : fs::directory_iterator(entry.path(), ec))
+            if (f.path().extension() == ".old") old.push_back(f.path());
+        for (const fs::path& f : old) fs::remove(f, ec);
         const fs::path next = entry.path() / "next";
         if (!fs::is_directory(next, ec)) continue;
         for (const auto& f : fs::directory_iterator(next, ec))

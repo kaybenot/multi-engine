@@ -164,6 +164,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                 return Step::More;
             }
             endLoadPackages();
+            checkRevokedKeys();
             writeEngineProps();  // after the packages: their C# assemblies are referenced there
             {
                 std::string from, error;  // a project from an engine with an older .NET (its scripts are built again)

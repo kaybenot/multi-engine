@@ -7745,6 +7745,23 @@ static void testSdkPackage(const std::filesystem::path& project) {
     packages.registerComponents(reg);
     reg.finalize();
     CHECK(reg.find("Hello") != nullptr);
+
+    // its signing key is revoked while the library is loaded: no longer used, and an update with a trusted key does not
+    // bring the old library in memory back
+    packages.clear();
+    PackageSigningKey leaked, fresh;
+    CHECK(generatePackageSigningKey(leaked) && generatePackageSigningKey(fresh));
+    CHECK(signPackage(m->folder, leaked, &error));
+    catalog.forgetSignatures();
+    CHECK(catalog.loadRuntime(*m, &error) == entry);
+    catalog.setRevokedKeys({{packagePublicKeyText(leaked.publicKey), "2026-12-23", "leaked"}});
+    CHECK(catalog.loadRuntime(*m, &error) == nullptr && error.find("not trusted any more") != std::string::npos);
+    CHECK(signPackage(m->folder, fresh, &error));
+    catalog.forgetSignatures();
+    CHECK(catalog.loadRuntime(*m, &error) == nullptr && error.find("restart the editor") != std::string::npos);
+    catalog.setRevokedKeys({});
+    std::filesystem::remove(m->folder / kPackageSignatureFile);
+    catalog.forgetSignatures();
 }
 
 int main(int argc, char** argv) {

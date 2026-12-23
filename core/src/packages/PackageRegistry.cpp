@@ -23,6 +23,37 @@ std::string text(const json& j, const char* key, const std::string& fallback = {
     return it != j.end() && it->is_string() ? it->get<std::string>() : fallback;
 }
 
+bool isDate(std::string_view s) {  // 2026-12-23
+    if (s.size() != 10 || s[4] != '-' || s[7] != '-') return false;
+    int n[3] = {};
+    for (size_t i = 0, part = 0; i < s.size(); ++i) {
+        if (i == 4 || i == 7) ++part;
+        else if (s[i] < '0' || s[i] > '9') return false;
+        else n[part] = n[part] * 10 + (s[i] - '0');
+    }
+    return n[1] >= 1 && n[1] <= 12 && n[2] >= 1 && n[2] <= 31;
+}
+
+void validateRevokedKeys(const json& list, std::vector<std::string>& errors) {
+    if (!list.is_array()) {
+        errors.push_back("\"revokedKeys\" must be an array");
+        return;
+    }
+    std::set<std::array<uint8_t, 32>> seen;
+    for (const json& e : list) {
+        const std::string name = e.is_object() ? text(e, "key") : std::string();
+        const std::string where = "revoked key " + (name.empty() ? std::string("?") : name);
+        std::array<uint8_t, 32> key{};
+        if (!parsePackagePublicKey(name, key)) errors.push_back(where + ": \"key\" must be \"ed25519:<64 hex digits>\"");
+        else if (!seen.insert(key).second) errors.push_back(where + ": listed twice");
+        if (!e.is_object()) continue;
+        if (!isDate(text(e, "date"))) errors.push_back(where + ": \"date\" must be the day it was revoked (YYYY-MM-DD)");
+        const std::string reason = text(e, "reason");
+        if (reason.empty() || std::any_of(reason.begin(), reason.end(), [](unsigned char c) { return c < 0x20; }))
+            errors.push_back(where + ": \"reason\" must say in one line why it was revoked");
+    }
+}
+
 // newest first; versions that do not parse go last
 bool newer(const RegistryVersion& a, const RegistryVersion& b) {
     Version va, vb;
@@ -71,6 +102,7 @@ bool PackageRegistryIndex::parse(const json& j, PackageRegistryIndex& out, std::
     out.schema = j.value("schema", 1);
     if (out.schema > 1 && warnings) warnings->push_back("the index is schema " + std::to_string(out.schema) + ": update the engine to see everything in it");
     out.name = text(j, "name");
+    if (auto it = j.find("revokedKeys"); it != j.end()) out.revokedKeys = parseRevokedPackageKeys(*it, warnings);
     for (const json& e : j["packages"]) {
         if (!e.is_object()) continue;
         RegistryPackage p;
@@ -136,6 +168,7 @@ std::vector<std::string> validatePackageRegistry(const json& j) {
         errors.push_back("\"packages\" must be an array");
         return errors;
     }
+    if (auto it = j.find("revokedKeys"); it != j.end()) validateRevokedKeys(*it, errors);
     auto https = [](const std::string& url) { return url.starts_with("https://"); };
     std::set<std::string> ids;
     std::string previous;
