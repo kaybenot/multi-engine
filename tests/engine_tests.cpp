@@ -4120,6 +4120,10 @@ static EntityId addBox(World& w, Vec3 position, Vec3 size, BodyMotion motion, bo
     return e;
 }
 
+void testColliderShapes();  // collider_tests.cpp
+void testColliderParts();
+void testColliderPartsOnClients();
+
 static void testPhysicsWorld() {
     ComponentRegistry reg;
     registerBuiltins(reg);
@@ -7867,6 +7871,9 @@ int main(int argc, char** argv) {
         {"physics joints (hinge, slider, distance, breaking welds)", testPhysicsJoints},
         {"physics joints (cone, six degrees of freedom, gears, pulleys, several on one body)", testPhysicsJointsMore},
         {"physics joint motors (cone, six degrees of freedom), reference pose, ignored entities", testPhysicsJointMotors},
+        {"collider shapes (cylinder, tapered, hull, plane), rotated", testColliderShapes},
+        {"several colliders on one body", testColliderParts},
+        {"several colliders on one body, on clients", testColliderPartsOnClients},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},

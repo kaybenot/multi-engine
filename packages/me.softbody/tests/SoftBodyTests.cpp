@@ -543,6 +543,38 @@ void testClientCopy() {
     CHECK(h.soft().placement(e, at, turned));
     std::printf("  the server has it at %.2f, the copy is at %.2f\n", h.world.get<Transform>(e)->position.x, at.x);
     CHECK(std::abs(at.x - h.world.get<Transform>(e)->position.x) < 0.4f);
+
+    std::printf("at rest it costs nothing\n");
+    for (const float pressure : {0.0f, 300.0f}) {
+        Host server(true), client(false);
+        EntityId on[2]{};
+        for (Host* w : {&server, &client}) {
+            w->box({0, -0.5f, 0}, {40, 1, 40});
+            on[w == &client] = w->entity({0, 1.0f, 0});
+            w->put(on[w == &client], Model{static_cast<uint64_t>(BuiltinMesh::Sphere)});
+            s.pressure = pressure, s.mass = pressure > 0.0f ? 0.5f : 12.0f;
+            s.stretch = pressure > 0.0f ? 0.0f : 0.4f, s.firmness = pressure > 0.0f ? 0.1f : 0.5f;
+            s.damping = pressure > 0.0f ? 0.5f : 0.1f;
+            w->put(on[w == &client], s);
+        }
+        const auto run = [&](float seconds) {
+            float asleep = -1.0f;
+            for (int i = 0; i < static_cast<int>(seconds / kTick); ++i) {
+                server.tick();
+                *client.world.get<Transform>(on[1]) = *server.world.get<Transform>(on[0]);
+                client.tick();
+                if (!client.soft().sleeping(on[1])) asleep = -1.0f;
+                else if (asleep < 0.0f) asleep = static_cast<float>(i) * kTick;
+            }
+            return asleep;
+        };
+        const float first = run(30.0f);
+        server.physics.addImpulse(on[0], {0, 3.0f * s.mass, 0});  // it wakes with the server's
+        const bool woke = run(0.3f) < 0.0f;
+        const float again = run(30.0f);
+        std::printf("  %.0f Pa: the copy sleeps after %.1f s, and %.1f s after a push\n", pressure, first, again);
+        CHECK(first >= 0.0f && woke && again >= 0.0f);
+    }
     // it is drawn about its Transform
     DeformedMesh d;
     CHECK(h.system->deformed(e, d) && d.boundsMin.y > -0.4f && d.boundsMax.y < 1.4f && std::abs(d.boundsMin.x + d.boundsMax.x) < 0.8f);
@@ -667,6 +699,25 @@ void testFrameRates() {
     }
     std::printf("  lowest point after 0.6 s: %.3f and %.3f\n", lowest[0], lowest[1]);
     CHECK(std::abs(lowest[0] - lowest[1]) < 0.06f && lowest[0] < -0.4f);
+
+    // jelly on a server of 20 ticks a second sags as much as on a client: otherwise the client's copy is pulled into the floor
+    float height[2], origin[2];
+    k = 0;
+    for (const float dt : {1.0f / 20.0f, 1.0f / 60.0f}) {
+        Host h(true);
+        h.box({0, -0.5f, 0}, {40, 1, 40});
+        const EntityId e = h.entity({0, 0.5f, 0});
+        h.put(e, Model{static_cast<uint64_t>(BuiltinMesh::Sphere)});
+        SoftBody s;
+        s.form = static_cast<uint32_t>(SoftBodyForm::Model), s.simulate = static_cast<uint32_t>(SoftBodySimulate::Server);
+        s.mass = 12.0f, s.airDrag = 0.0f, s.stretch = 0.4f;
+        h.put(e, s);
+        h.run(6.0f, dt);
+        height[k] = boundsOf(h.particles(e)).max.y;
+        origin[k++] = h.world.get<Transform>(e)->position.y;
+    }
+    std::printf("  jelly at 20 and at 60 ticks a second: %.3f and %.3f m high, its Transform at %.3f and %.3f\n", height[0], height[1], origin[0], origin[1]);
+    CHECK(std::abs(height[0] - height[1]) < 0.03f && std::abs(origin[0] - origin[1]) < 0.03f && height[0] > 0.8f);
 }
 
 void testPush() {

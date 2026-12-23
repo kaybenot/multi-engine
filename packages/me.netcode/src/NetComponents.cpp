@@ -2,6 +2,8 @@
 #include "me/netcode/NetGroups.h"
 #include "me/netcode/StateHistory.h"
 
+#include <unordered_map>
+
 #include <nlohmann/json.hpp>
 
 #include "me/assets/Scene.h"
@@ -72,16 +74,21 @@ std::vector<EntityId> loadClientPart(World& world, const nlohmann::json& scene, 
     auto it = scene.find("entities");
     if (it == scene.end() || !it->is_array()) return created;
     std::vector<std::string> own;
+    std::unordered_map<EntityId, EntityId> fromStored;  // they get new ids: what they refer to in each other follows
     for (const auto& e : *it) {
         const SceneLayer layer = sceneLayer(e);
         if (layer != SceneLayer::ClientOnly && layer != SceneLayer::Static) continue;
         own.clear();
         const EntityId id = scene::loadEntity(world, e, &own, false);  // a new local id
-        if (id != kInvalidEntity) created.push_back(id);
+        if (id != kInvalidEntity) {
+            created.push_back(id);
+            if (auto stored = e.find("id"); stored != e.end() && stored->is_number_unsigned()) fromStored[stored->get<EntityId>()] = id;
+        }
         if (!warnings) continue;
         for (std::string& w : own)  // server components of static entities are not the client's business
             if (layer != SceneLayer::Static || w.rfind("unknown component ", 0) != 0) warnings->push_back(std::move(w));
     }
+    scene::remapEntityReferences(world, created, fromStored);
     return created;
 }
 

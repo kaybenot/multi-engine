@@ -174,6 +174,24 @@ if(NOT _soft_code MATCHES "Multi Engine: keep the angular momentum")  # (once, a
     file(WRITE "${_soft}" "${_soft_fixed}")
 endif()
 
+# A worker that ran late can take a job from a queue that is still full because of that worker. When the job queues another
+# one, the worker waits for itself and the physics step never ends (physics_tests on two busy cores: 4 of 16 runs). A full
+# queue takes no more jobs instead: the thread that waits for the step runs them, as it does without workers.
+# Jolt 5.7 has another queue, without this.
+set(_jobs "${jolt_SOURCE_DIR}/Jolt/Core/JobSystemThreadPool.cpp")
+file(READ "${_jobs}" _jobs_code)
+string(REPLACE "				std::this_thread::sleep_for(std::chrono::microseconds(100));
+				continue;" "				inJob->Release(); // (the barrier holds the job)
+				return;" _jobs_fixed "${_jobs_code}")
+string(REPLACE "// Sleep a little (we have to wait for other threads to update their head pointer in order for us to be able to continue)"
+    "// Do not wait for their head pointers: this may be one of them (cmake/DependenciesCore.cmake)" _jobs_fixed "${_jobs_fixed}")
+if(NOT _jobs_fixed MATCHES "the barrier holds the job")
+    message(FATAL_ERROR "Jolt's JobSystemThreadPool.cpp changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
+endif()
+if(NOT _jobs_fixed STREQUAL _jobs_code)
+    file(WRITE "${_jobs}" "${_jobs_fixed}")
+endif()
+
 # --- Recast & Detour: navigation meshes (package me.navigation; server, client and editor) -------
 # zlib license. Recast builds the meshes (the editor's bake, tile rebuilds of dynamic obstacles),
 # Detour holds them and answers queries (paths, nearest points, rays), DetourTileCache rebuilds tiles

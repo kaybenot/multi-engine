@@ -14,7 +14,7 @@
 #include "me/maps/Maps.h"
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
-#include "me/physics/PhysicsComponents.h"
+#include "me/physics/ColliderParts.h"
 #include "me/replication/Protocol.h"
 #include "me/world/Builtins.h"
 
@@ -163,6 +163,7 @@ void MapInstance::tick() {
         physics_->sync(world_, dt);  // ...and what gameplay just changed
         if (dt > 0.0f) physics_->step(world_, dt);  // time scale 0: frozen
     }
+    systems_.each([&](HostSystem& system) { system.afterSimulation(world_, dt); });
     static const perf::MetricId serverEvents = perf::metric("Scripts: server events", perf::Unit::Count, perf::Kind::PerFrame, "Scripts");
     perf::add(serverEvents, events.emittedThisFrame());
     {
@@ -709,6 +710,17 @@ void MapInstance::syncInterest() {
         });
         for (EntityId e : changed) reclassify(e);
     }
+    bodyParts_.clear();
+    placelessParts_.clear();
+    const ColliderComponents& colliders = resolvedComponents<ColliderComponents>(components_);
+    if (colliders.collider)
+        world_.forEachWith(colliders.collider.id, [&](EntityId e, const void* data) {
+            if (static_cast<const Collider*>(data)->body == kInvalidEntity) return;
+            const EntityId body = colliderBody(world_, colliders, e);
+            if (body == e || body == kInvalidEntity || !tracked_.count(body) || !tracked_.count(e)) return;
+            bodyParts_.push_back({e, body});
+            if (!world_.has(transformId_, e)) placelessParts_.insert(e);
+        });
     // Positions: an entity changes its grid cell only when it crossed a cell border.
     world_.forEachWith(transformId_, [&](EntityId e, const void* data) {
         if (grid_.contains(e)) {
@@ -766,7 +778,8 @@ void MapInstance::replicate() {
 
         // --- who should this client see?
         std::unordered_map<EntityId, float> relevant;
-        for (EntityId e : globals_) relevant[e] = 0.0f;
+        for (EntityId e : globals_)
+            if (placelessParts_.empty() || !placelessParts_.count(e)) relevant[e] = 0.0f;
         if (auto it = owned_.find(c.id); it != owned_.end())
             for (EntityId e : it->second) relevant[e] = 0.0f;
         if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, c.viewer))) {
@@ -785,6 +798,8 @@ void MapInstance::replicate() {
                 consider(e, dx * dx + dz * dz, tracked_[e].radius);
             }
         }
+        for (const BodyPart& part : bodyParts_)
+            if (auto it = relevant.find(part.body); it != relevant.end()) relevant.emplace(part.entity, float{it->second});
 
         BitWriter reliable;
 

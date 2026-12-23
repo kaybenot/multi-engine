@@ -584,6 +584,13 @@ private:
     std::unordered_map<EntityId, Tracked> tracked_;
     std::unordered_set<EntityId> globals_;  // replicated without a Transform, AlwaysRelevant, global components
     std::unordered_set<EntityId> wide_;
+    // Colliders that belong to another entity's body (Collider.body): a client that sees the body gets them too, whatever
+    // their own place says. Those without a Transform would be global otherwise.
+    struct BodyPart {
+        EntityId entity, body;
+    };
+    std::vector<BodyPart> bodyParts_;
+    std::unordered_set<EntityId> placelessParts_;
     std::unordered_map<ClientId, std::unordered_set<EntityId>> owned_;
     std::vector<Vec3> viewerPositions_;
     ComponentId transformId_ = kInvalidComponent;

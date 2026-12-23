@@ -75,7 +75,7 @@ public:
             }, BuiltinMesh::Sphere);
         if (ImGui::MenuItem(tr("Balloon"))) create("Balloon", [](SoftBody& s) {
                 s.form = static_cast<uint32_t>(SoftBodyForm::Model), s.simulate = static_cast<uint32_t>(SoftBodySimulate::Server);
-                s.mass = 0.2f, s.pressure = 300.0f, s.firmness = 0.1f, s.gravityScale = 0.1f;
+                s.mass = 0.2f, s.pressure = 300.0f, s.firmness = 0.1f, s.damping = 0.5f, s.gravityScale = 0.1f;
             }, BuiltinMesh::Sphere);
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Wind"))) {

@@ -36,6 +36,7 @@
 #include "me/animation/RuntimeIk.h"
 #include "me/animation/StateMachine.h"
 #include "me/animation/Skeleton.h"
+#include "me/animation/WheelBones.h"
 #include "me/netcode/NetTime.h"
 #include "me/rendering/SkinnedPose.h"
 #include "me/replication/HostSystem.h"
@@ -302,6 +303,8 @@ private:
         bool ragdollLimbs = false;  // only limbs of it: the rest is animated, with IK and feet on the ground
         uint32_t ragdollBones = 0;  // which bones, as a sum: changes are blended
         float ragdollFade = 0.3f;  // back to the animation once it is gone
+        std::vector<WheelBonePose> wheels;  // a vehicle's wheels that are bones, over the animation
+        bool wheelsMoved = false;           // nothing plays: since the last pose
         // Pose update LOD: frames until the next pose, and the time step piled up since the last one.
         uint32_t lodWait = 0;
         float lodDt = 0.0f;      // real seconds (IK and foot placement fades)
@@ -340,6 +343,9 @@ private:
     // The parts of every ragdoll this client sees, by entity; what they do to an instance this frame.
     void findRagdolls(World& world);
     void gatherRagdoll(World& world, Instance& inst, float dt);
+    // The wheels of vehicles that are bones of the vehicle's model, by vehicle.
+    void findWheels(World& world);
+    bool gatherWheels(World& world, Instance& inst);  // true: they moved
     // Whether an instance gets new bones this frame (pose update LOD); adds dt to what its next pose steps over.
     bool lodDue(World& world, Instance& inst, float dt);
     bool placement(World& world, EntityId e, ::me::Transform& out) const;
@@ -358,7 +364,8 @@ private:
     int32_t eventType_ = -1;
     ComponentId modelId_ = kInvalidComponent, playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent,
                 transformId_ = kInvalidComponent, layersId_ = kInvalidComponent, ikId_ = kInvalidComponent, aimId_ = kInvalidComponent,
-                footId_ = kInvalidComponent, cameraId_ = kInvalidComponent, ragdollId_ = kInvalidComponent, ragdollPartId_ = kInvalidComponent;
+                footId_ = kInvalidComponent, cameraId_ = kInvalidComponent, ragdollId_ = kInvalidComponent, ragdollPartId_ = kInvalidComponent,
+                wheelId_ = kInvalidComponent, attachmentId_ = kInvalidComponent;
     AttachmentIndex tree_;
     EntityProperties::DrivenChanged driven_;
     std::vector<std::pair<Motion*, float>> mix_;  // property tracks of the layers this frame
@@ -369,6 +376,12 @@ private:
         Transform at;
     };
     std::unordered_map<EntityId, std::vector<ShownPart>> ragdolls_;  // this frame's
+    struct WheelBones {
+        EntityId vehicle = kInvalidEntity;
+        std::vector<std::pair<uint32_t, WheelBonePose>> wheels;  // bone name's hash, pose (its bone not looked up yet)
+    };
+    std::vector<WheelBones> wheels_;  // this frame's, vehicles in the order of their first wheel
+    std::vector<uint32_t> wheelSlots_;
     std::vector<Vec3> cameras_;  // where this frame's cameras are (pose update LOD)
     size_t posedLast_ = 0;
     std::unordered_map<uint64_t, BoneShape> shapes_;  // per model (hit capsules)

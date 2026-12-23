@@ -6,6 +6,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/PhysicsStepListener.h>
 #include <Jolt/Physics/SoftBody/SoftBodyContactListener.h>
 #include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
 #include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
@@ -77,7 +78,7 @@ public:
     std::function<bool(EntityId, EntityId)> passThrough;
 };
 
-class SoftBodySimulation final : public SoftBodies {
+class SoftBodySimulation final : public SoftBodies, public JPH::PhysicsStepListener {
 public:
     explicit SoftBodySimulation(SoftBodyHost host) : host_(std::move(host)) { contacts_.passThrough = host_.passThrough; }
 
@@ -85,6 +86,7 @@ public:
         for (auto& [e, rec] : bodies_) destroy(rec);
         for (auto& [id, m] : mirrors_) removeBody(m.copy);
         if (host_.server && active_) active_->SetSoftBodyContactListener(nullptr);
+        if (active_) active_->RemoveStepListener(this);
     }
 
     // ---------------------------------------------------------------- making them
@@ -114,6 +116,8 @@ public:
         s.mGravityFactor = t.gravityScale;
         s.mVertexRadius = std::max(0.0f, t.thickness);
         s.mFacesDoubleSided = !t.closed;
+        // a straight rope has no moment of inertia about its length: turned, Jolt cannot find its axes (an assertion in Debug)
+        s.mMakeRotationIdentity = !desc.shape->triangles.empty();
         JPH::Body* body = world.GetBodyInterface().CreateSoftBody(s);
         if (!body) {
             logError("soft bodies: body limit reached, entity {} has none", e);
@@ -321,8 +325,13 @@ public:
         Quat turned;
         fit(*rec, scratch_, at, turned);
         const Quat wanted = me::normalize(rotation);
-        const bool there = lengthSq(position - at) < 1e-8f && std::abs(dot(turned, wanted)) > 0.999999f;
-        if (there) return;
+        // near enough: a copy that is pulled at for ever, against its friction, never sleeps
+        const bool stays = lengthSq(position - rec->target) < 1e-8f && std::abs(dot(wanted, rec->targetTurn)) > 0.999999f;
+        rec->stays = stays ? std::min(rec->stays + 1u, 1000u) : 0u;
+        rec->target = position;
+        rec->targetTurn = wanted;
+        const float slack = rec->stays > 60 ? 0.05f : 0.001f, angle = 2.0f * slack;  // m, radians
+        if (lengthSq(position - at) < slack * slack && std::abs(dot(turned, wanted)) > std::cos(0.5f * angle)) return;
         share = std::clamp(share, 0.0f, 1.0f);
         const Quat inverse = conjugate(turned);
         JPH::Body* body = bodyOf(*rec);
@@ -338,53 +347,6 @@ public:
         }
         refreshBounds(*rec);
         wake(*rec);
-    }
-    void calm(EntityId e, float share) override {
-        Rec* rec = find(e);
-        JPH::Body* body = rec ? bodyOf(*rec) : nullptr;
-        if (!body || !body->IsActive() || !(share > 0.0f)) return;
-        share = std::min(share, 1.0f);
-        auto& vertices = motion(*body).GetVertices();
-        // the motion of a rigid body with the same momentum and angular momentum
-        float mass = 0.0f;
-        JPH::Vec3 center = JPH::Vec3::sZero(), velocity = JPH::Vec3::sZero();
-        for (const auto& v : vertices) {
-            if (v.mInvMass <= 0.0f) return;  // (held: what holds it is what it moves with)
-            const float m = 1.0f / v.mInvMass;
-            mass += m;
-            center += v.mPosition * m;
-            velocity += v.mVelocity * m;
-        }
-        center /= mass;
-        velocity /= mass;
-        JPH::Vec3 momentum = JPH::Vec3::sZero();
-        JPH::Mat44 inertia = JPH::Mat44::sZero();
-        for (const auto& v : vertices) {
-            const float m = 1.0f / v.mInvMass;
-            const JPH::Vec3 r = v.mPosition - center;
-            momentum += r.Cross(v.mVelocity) * m;
-            const JPH::Mat44 spin = JPH::Mat44::sCrossProduct(r);
-            inertia += (spin * spin.Transposed3x3()) * m;
-        }
-        inertia.SetColumn4(3, JPH::Vec4(0, 0, 0, 1));
-        JPH::Mat44 inverse;
-        JPH::Vec3 turning = JPH::Vec3::sZero();
-        if (inverse.SetInversed3x3(inertia)) turning = inverse.Multiply3x3(momentum);
-        for (auto& v : vertices) v.mVelocity += (velocity + turning.Cross(v.mPosition - center) - v.mVelocity) * share;
-    }
-    void restore(EntityId e, float share, float dt) override {
-        // shape matching (Mueller et al., "Meshless Deformations Based on Shape Matching"): stable however firm it is
-        Rec* rec = find(e);
-        JPH::Body* body = rec ? bodyOf(*rec) : nullptr;
-        if (!body || !body->IsActive() || !(share > 0.0f) || dt <= 0.0f || !positions(e, scratch_)) return;
-        Vec3 at;
-        Quat turned;
-        fit(*rec, scratch_, at, turned);
-        const float rate = std::min(share, 1.0f) / dt;
-        const JPH::Quat inverse = body->GetRotation().Conjugated();
-        auto& vertices = motion(*body).GetVertices();
-        for (size_t i = 0; i < rec->rest.size(); ++i)
-            if (vertices[i].mInvMass > 0.0f) vertices[i].mVelocity += inverse * toJ((at + rotate(turned, rec->rest[i]) - scratch_[i]) * rate);
     }
     void addImpulse(EntityId e, Vec3 impulse) override {
         Rec* rec = find(e);
@@ -445,10 +407,14 @@ private:
         std::vector<Capsule> capsules;
         float volume = 0.0f;
         float area = 0.0f, edge = 0.0f;  // m², m between neighbours
+        float firmness = 0.0f, wobble = -1.0f;  // as in SoftBodyTuning
         bool closed = false;
         bool posed = false;  // SkinVertices was called
         uint64_t poseHash = 0;
         Quat fit;            // the rotation placement() found last: where it starts looking
+        Vec3 target;                  // of moveTowards, and for how many steps it is the same
+        Quat targetTurn;
+        uint32_t stays = 0;
     };
     struct Mirror {
         JPH::BodyID copy;
@@ -468,6 +434,7 @@ private:
             active_ = own_.get();
         }
         active_->SetSoftBodyContactListener(&contacts_);
+        active_->AddStepListener(this);
         return *active_;
     }
     JPH::BodyInterface& bi() { return system().GetBodyInterface(); }
@@ -511,6 +478,62 @@ private:
         return new JPH::CapsuleShape(0.5f * length, radius);
     }
 
+    // At the start of every step of the physics, of which a tick of the server may have several.
+    void OnStep(const JPH::PhysicsStepListenerContext& context) override {
+        const float dt = context.mDeltaTime;
+        for (auto& [e, rec] : bodies_) {
+            JPH::Body* body = rec.firmness > 0.0f || rec.wobble >= 0.0f ? bodyOf(rec) : nullptr;
+            if (!body || !body->IsActive()) continue;
+            // as strong as a spring whatever the rate, so that a body sags as much on the server as on a client
+            const float steps = 60.0f * dt, firm = rec.firmness * steps;
+            if (firm > 0.0f) restore(e, rec, *body, std::min(firm * firm, 1.0f), dt);
+            if (rec.wobble >= 0.0f) calm(*body, rec.wobble > 0.0f ? 1.0f - std::exp(-3.0f * dt / rec.wobble) : 1.0f);
+        }
+    }
+    // Takes `share` (0..1) of the speeds of its particles against each other: how it wobbles, not how it flies and turns.
+    static void calm(JPH::Body& body, float share) {
+        auto& vertices = motion(body).GetVertices();
+        // the motion of a rigid body with the same momentum and angular momentum
+        float mass = 0.0f;
+        JPH::Vec3 center = JPH::Vec3::sZero(), velocity = JPH::Vec3::sZero();
+        for (const auto& v : vertices) {
+            if (v.mInvMass <= 0.0f) return;  // (held: what holds it is what it moves with)
+            const float m = 1.0f / v.mInvMass;
+            mass += m;
+            center += v.mPosition * m;
+            velocity += v.mVelocity * m;
+        }
+        center /= mass;
+        velocity /= mass;
+        JPH::Vec3 momentum = JPH::Vec3::sZero();
+        JPH::Mat44 inertia = JPH::Mat44::sZero();
+        for (const auto& v : vertices) {
+            const float m = 1.0f / v.mInvMass;
+            const JPH::Vec3 r = v.mPosition - center;
+            momentum += r.Cross(v.mVelocity) * m;
+            const JPH::Mat44 spin = JPH::Mat44::sCrossProduct(r);
+            inertia += (spin * spin.Transposed3x3()) * m;
+        }
+        inertia.SetColumn4(3, JPH::Vec4(0, 0, 0, 1));
+        JPH::Mat44 inverse;
+        JPH::Vec3 turning = JPH::Vec3::sZero();
+        if (inverse.SetInversed3x3(inertia)) turning = inverse.Multiply3x3(momentum);
+        for (auto& v : vertices) v.mVelocity += (velocity + turning.Cross(v.mPosition - center) - v.mVelocity) * share;
+    }
+    // Pulls its particles towards its shape at rest where it is now: `share` 1 = there in one step of `dt`. Shape matching
+    // (Mueller et al., "Meshless Deformations Based on Shape Matching"): stable however firm it is.
+    void restore(EntityId e, Rec& rec, JPH::Body& body, float share, float dt) {
+        if (!positions(e, scratch_)) return;
+        Vec3 at;
+        Quat turned;
+        fit(rec, scratch_, at, turned);
+        const float rate = share / dt;
+        const JPH::Quat inverse = body.GetRotation().Conjugated();
+        auto& vertices = motion(body).GetVertices();
+        for (size_t i = 0; i < rec.rest.size(); ++i)
+            if (vertices[i].mInvMass > 0.0f) vertices[i].mVelocity += inverse * toJ((at + rotate(turned, rec.rest[i]) - scratch_[i]) * rate);
+    }
+
     // What can change without making the body again.
     void tune(Rec& rec, const SoftBodyTuning& t) {
         JPH::Body* body = bodyOf(rec);
@@ -526,6 +549,10 @@ private:
             m.SetPressure(pressure);
             wake(rec);
         }
+        const float firmness = std::clamp(t.firmness, 0.0f, 1.0f);
+        if (firmness != rec.firmness) wake(rec);
+        rec.firmness = firmness;
+        rec.wobble = t.wobble;
         body->SetFriction(std::max(0.0f, t.friction));
         body->SetRestitution(std::max(0.0f, t.restitution));
         const JPH::ObjectLayer layer = host_.movingLayer(t.layer);

@@ -50,6 +50,8 @@ struct SoftBodyTuning {
     float restitution = 0.0f;
     float gravityScale = 1.0f;
     float thickness = 0.02f;    // m: how far particles stay from what they touch
+    float firmness = 0.0f;      // how strongly the whole goes back to its shape at rest: 0 = not at all, 1 = at once
+    float wobble = -1.0f;       // s until its particles stop moving against each other, about; 0 = at once, < 0 = they are left alone
     uint32_t iterations = 5;    // of the solver per step: more = stiffer
     uint32_t layer = 0;         // collision layer, like Collider.layer
     bool closed = false;        // the surface encloses something: rays hit it only from outside
@@ -101,10 +103,6 @@ public:
     virtual bool placement(EntityId e, Vec3& position, Quat& rotation) = 0;
     // Moves it as a whole towards that placement: `share` 1 = all the way, with its speed kept.
     virtual void moveTowards(EntityId e, Vec3 position, Quat rotation, float share) = 0;
-    // Takes `share` (0..1) of the speeds of its particles against each other: how it wobbles, not how it flies and turns.
-    virtual void calm(EntityId e, float share) = 0;
-    // Pulls its particles towards its shape at rest where it is now: `share` 1 = there in one step of `dt`.
-    virtual void restore(EntityId e, float share, float dt) = 0;
     virtual void addImpulse(EntityId e, Vec3 impulse) = 0;  // N·s, spread over its mass
     virtual bool bounds(EntityId e, Vec3& min, Vec3& max) const = 0;
     virtual bool sleeping(EntityId e) const = 0;

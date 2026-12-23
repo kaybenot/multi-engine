@@ -25,7 +25,7 @@ void registerBuiltins(ComponentRegistry& registry, const PositionEncoding& posit
     registry.add<Attachment>(kAttachmentName, {
                                                   ME_FIELD_ENTITY(Attachment, parent, Reliable),
                                                   ME_FIELD(Attachment, localPosition, Vec3, Reliable),
-                                                  ME_FIELD(Attachment, localRotation, Quat, Reliable),
+                                                  ME_FIELD_Q(Attachment, localRotation, Quat, Reliable, 16, 0.0f, 0.0f),  // (finer than a pose: long parts of a building)
                                                   ME_FIELD(Attachment, bone, String, Reliable),
                                               });
     // where the editor lists them (Add Component, the Component menu); editor metadata only

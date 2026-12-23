@@ -58,6 +58,7 @@ void ClientHost::readCharacterAck(BitReader& r) {
 }
 
 void ClientHost::showPredicted() {
+    for (const auto& [e, pose] : shownPoses_) showPose(e, pose);
     if (predicted_ == kInvalidEntity || !hasPredictedPose_ || !world_.alive(predicted_)) return;
     if (auto* t = static_cast<Transform*>(world_.get(transformId_, predicted_))) {
         t->position = predictedPose_.position;

@@ -232,6 +232,7 @@ public partial struct SoftBody : IComponent
         Mass = mass,
         Pressure = pressure,
         Firmness = 0.1f,  // so that it unfolds when it is filled again
+        Damping = 0.5f,   // so light that air alone brings it to rest
     };
 }
 

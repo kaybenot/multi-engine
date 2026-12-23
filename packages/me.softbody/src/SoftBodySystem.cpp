@@ -273,6 +273,7 @@ bool SoftBodySystem::refresh(World& world, EntityId e, const SoftBody& c, Body& 
     desc.shape = b.model->shape;
     desc.scale = at.scale;
     desc.tuning = softBodyTuning(c, b.model->closed);
+    if (b.model->closed && !b.model->followsEntity) desc.tuning.firmness = c.firmness, desc.tuning.wobble = std::max(c.wobble, 0.0f);
     desc.held = b.model->held;
     if (!host_.hostIsServer()) {  // who wears it: what it is attached to, all the way up
         const Components& ids = componentsOf(world);
@@ -321,12 +322,6 @@ void SoftBodySystem::bring(SoftBodies& soft, EntityId e, const SoftBody& c, Body
 }
 
 void SoftBodySystem::act(World& world, SoftBodies& soft, EntityId e, const SoftBody& c, const Body& b, float dt) {
-    if (b.model->closed && !b.model->followsEntity) {
-        // the same feel however long a step is: firmness is the share per 1/60 s
-        const float firm = std::clamp(c.firmness, 0.0f, 1.0f);
-        soft.restore(e, 1.0f - std::pow(1.0f - firm * firm, dt * 60.0f), dt);
-        soft.calm(e, c.wobble > 0.0f ? 1.0f - std::exp(-3.0f * dt / c.wobble) : 1.0f);
-    }
     if (!(c.airDrag > 0.0f) || !soft.positions(e, positions_)) return;
     const Components& ids = componentsOf(world);
     const bool blows = ids.wind && !world.entitiesWith(ids.wind.id).empty();

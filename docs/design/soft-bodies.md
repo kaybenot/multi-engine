@@ -115,6 +115,11 @@ Hair as cards or a mesh works with the skinned soft body of this note: paint the
   meanwhile, which adds a little angular momentum every step, always the same way: 1 rad/s at 300 Pa, 60 at 3000 Pa, and the
   balloon rolled off the floor. `cmake/DependenciesCore.cmake` patches Jolt to take it out again for bodies that nothing holds.
   They come to rest now, and a body at rest sleeps.
+- **Shape matching runs in every step of the physics**, not once a tick. On a server of 20 ticks a second jelly sagged twice as much as
+  on a client of 60 frames, and the client's copy was pulled into the floor, its underside folded in.
+- **A client's copy sleeps too.** It was pulled towards the server's placement for ever, so jelly at rest still cost every client a
+  full simulation: in the editor with two clients this explains 6 to 7 ms a frame (three simulations of the numbers below). Once the
+  server's has not moved for a second, a copy within 5 cm of it is left alone.
 - **`stretch` 0 has a little give** (5·10⁻⁸ m/N for 1 kg). With none at all and more than about 40 iterations, particles near
   the poles of a sphere shook at 70 m/s for ever.
 - **A cloth starts with folds of a fraction of a millimeter.** A perfectly flat one that is held along an edge stands like a board.
@@ -135,7 +140,9 @@ Hair as cards or a mesh works with the skinned soft body of this note: paint the
 
 | | one | several |
 |---|---|---|
-| Flags of 21 x 16 points, in the wind (a client) | 0.27 ms | 32: 4.8 ms |
+| Flags of 21 x 16 points, in the wind (a client) | 0.26 ms | 32: 2.8 ms |
 | Ropes of the default length (a client), hanging still | below 0.01 ms | 32: 0.01 ms |
-| Jelly of 1100 points (the server) | 0.5 ms | 8: 2.6 ms |
-| Balloons of 1100 points at 300 Pa (the server) | 2.1 ms | 8: 8.5 ms |
+| Jelly of 1100 points (the server) | 0.5 ms | 8: 1.6 ms |
+| Balloons of 1100 points at 300 Pa (the server) | 1.8 ms | 8: 5.3 ms |
+
+While they move. A soft body at rest sleeps and costs nothing, on the server and in every copy.

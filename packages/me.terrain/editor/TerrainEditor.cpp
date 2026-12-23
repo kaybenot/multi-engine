@@ -92,7 +92,7 @@ void TerrainEditor::onPlayStarted() {
     std::string error;
     if (!saveAll(&error)) logError("terrain: {}", error);  // previews end there
     stroking_ = rampDragging_ = false;
-    dragPoint_ = -1;
+    points_ = {};
 }
 
 bool TerrainEditor::saveAll(std::string* error) {

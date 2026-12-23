@@ -18,9 +18,12 @@
 //    client sees them; only the client's own character is simulated, to predict its movement
 //    against the same collision shapes the server has.
 #include <functional>
+#include <span>
+#include <vector>
 
 #include "me/core/Types.h"
 #include "me/physics/PhysicsComponents.h"
+#include "me/physics/VehicleComponents.h"
 #include "me/world/Builtins.h"
 
 namespace me {
@@ -28,10 +31,11 @@ namespace me {
 class World;
 
 struct RaycastHit {
-    EntityId entity = kInvalidEntity;
+    EntityId entity = kInvalidEntity;  // whose body it is
     Vec3 point;
     Vec3 normal;
     float distance = 0.0f;
+    EntityId part = kInvalidEntity;  // whose collider it is: another entity's when the body has several shapes (Collider.body)
 };
 
 // Movement a step takes from something other than the player's stick: the root motion of an action (package
@@ -69,6 +73,23 @@ struct CharacterState {
     Vec3 velocity;
     float yaw = 0.0f;
     bool grounded = false;
+};
+
+// Everything that decides how a vehicle goes on moving (what prediction compares and restores).
+struct VehicleSnapshot {
+    Vec3 position;
+    Quat rotation;
+    Vec3 velocity;
+    Vec3 angularVelocity;
+    float steer = 0.0f;       // -1..1, where the steering is
+    float traction = 1.0f;    // share of the gas that traction control lets through
+    float rpm = 0.0f;
+    int32_t gear = 0;
+    float shifting[4] = {};   // the gear box: clutch 0..1, seconds left of shifting, of gripping, of waiting
+    std::vector<float> wheelSpeed;  // rad/s, wheels in entity order
+    // The solver's memory of the last step (local to one process, never sent): with it the next step is exactly the
+    // one that followed. Empty: what the vehicle has now is kept.
+    std::vector<uint8_t> solver;
 };
 
 // What pushes a body (PhysicsWorld::push).
@@ -162,6 +183,25 @@ public:
     virtual void setSleeping(EntityId /*e*/, bool /*sleeping*/) {}
     // Server: a dynamic body as the simulation has it. False: no such body (yet).
     virtual bool bodyState(EntityId /*e*/, BodyState& /*out*/) const { return false; }
+
+    // ---- vehicles (VehicleComponents.h). Server: part of step(). Client: only the ones it predicts are simulated, by
+    // beginVehicleSteps(), any number of stepVehicles(), endVehicleSteps(); what they run into is there as the client sees it.
+    virtual bool hasVehicle(EntityId /*e*/) const { return false; }
+    // How many simulation steps step(dt) makes.
+    virtual int simulationSteps(float /*dt*/) const { return 1; }
+    // The controls of each simulation step of the next step() / stepVehicles() (fewer: the last ones go on). Without a
+    // call: the ones in the Vehicle component.
+    virtual void setVehicleControls(EntityId /*e*/, std::span<const VehicleControls> /*steps*/) {}
+    virtual bool vehicleSnapshot(EntityId /*e*/, VehicleSnapshot& /*out*/) const { return false; }
+    virtual void setVehicleSnapshot(EntityId /*e*/, const VehicleSnapshot& /*state*/) {}
+    // Client: the vehicles to simulate here, from the next sync() on.
+    virtual void predictVehicles(std::span<const EntityId> /*vehicles*/) {}
+    virtual void beginVehicleSteps(World& /*world*/) {}
+    virtual void stepVehicles(float /*dt*/) {}
+    virtual void endVehicleSteps() {}
+    // Client: turns, steers and springs the wheels of every vehicle, as `pose` shows it (call once a frame). Predicted
+    // ones: `alpha` between the last two steps.
+    virtual void showVehicles(World& /*world*/, float /*dt*/, const PoseSource& /*pose*/, float /*alpha*/) {}
 
     virtual size_t bodyCount() const = 0;
     virtual size_t characterCount() const = 0;
