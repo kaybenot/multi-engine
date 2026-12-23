@@ -2266,6 +2266,43 @@ static void testEnetAddresses() {
     CHECK(listenEnet({.port = 47392, .bindAddress = "not an address"}, &error) == nullptr && error.find("bind address") != std::string::npos);
 }
 
+// Everything sent on the unreliable channel arrives over a connection that loses nothing, also when the frames of the two
+// programs are uneven: ENet by itself drops a part of it when the round trip gets longer.
+static void testEnetSendsEverything() {
+    std::string error;
+    auto server = listenEnet(EnetServerSettings{.port = 47391, .maxClients = 2}, &error);
+    auto client = connectEnet("127.0.0.1", 47391, &error);
+    CHECK(server && client);
+    if (!server || !client) return;
+    int sent = 0, there = 0, back = 0;
+    bool connected = false;
+    for (int i = 0; i < 700; ++i) {
+        NetEvent ev;
+        server->update();
+        while (server->poll(ev)) {
+            if (ev.type != NetEvent::Type::Message) continue;
+            ++there;
+            server->send(ev.connection, Channel::Unreliable, ev.data);
+        }
+        server->flush();
+        client->update();
+        while (client->poll(ev)) {
+            connected |= ev.type == NetEvent::Type::Connected;
+            back += ev.type == NetEvent::Type::Message;
+        }
+        if (connected && i < 680) {
+            const std::vector<uint8_t> message(200, 1);
+            client->send(1, Channel::Unreliable, message);
+            ++sent;
+        }
+        client->flush();
+        std::this_thread::sleep_for(std::chrono::milliseconds(i % 100 < 70 ? 2 : 14));  // a stretch of slower frames now and then
+    }
+    CHECK(sent > 500);
+    CHECK(there == sent && back == sent);
+    if (there != sent || back != sent) std::printf("  sent %d, arrived %d, came back %d\n", sent, there, back);
+}
+
 static void testPortMapping() {
     // NAT-PMP packets
     const std::vector<uint8_t> request = PortMapping::natPmpMapRequest(7777, 7777, 7200);
@@ -7049,6 +7086,7 @@ int main(int argc, char** argv) {
         {"secure channel (key exchange, sealed packets, replays)", testSecureChannel},
 #ifndef __EMSCRIPTEN__
         {"encrypted connections over ENet", testEnetEncryption},
+        {"unreliable messages are all sent (ENet)", testEnetSendsEverything},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
         {"rendezvous, hole punching and relay for host co-op", testRendezvous},
         {"IPv4 and IPv6 on one port, connections per address (ENet)", testEnetAddresses},

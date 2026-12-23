@@ -23,6 +23,7 @@
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -81,6 +82,17 @@ inline bool waitReadable(SocketHandle s, int ms) {
 #endif
 }
 
+// Waits for any of several sockets (revents says which).
+#if defined(_WIN32)
+using PollEntry = WSAPOLLFD;
+constexpr short kPollRead = POLLRDNORM;
+inline int pollSockets(std::vector<PollEntry>& entries, int ms) { return WSAPoll(entries.data(), static_cast<ULONG>(entries.size()), ms); }
+#else
+using PollEntry = pollfd;
+constexpr short kPollRead = POLLIN;
+inline int pollSockets(std::vector<PollEntry>& entries, int ms) { return ::poll(entries.data(), static_cast<nfds_t>(entries.size()), ms); }
+#endif
+
 inline bool waitWritable(SocketHandle s, int ms) {
 #if defined(_WIN32)
     WSAPOLLFD p{s, POLLWRNORM, 0};
@@ -119,6 +131,40 @@ inline std::string localAddressToward(const sockaddr_in& to) {
     socklen_t size = sizeof(local);
     if (::getsockname(s.s, reinterpret_cast<sockaddr*>(&local), &size) != 0) return {};
     return ipv4Text(local.sin_addr);
+}
+
+// The IPv4 address of every network interface but loopback: a machine with a VPN has several, and only one of them
+// leads to the router.
+inline std::vector<in_addr> interfaceAddresses() {
+    std::vector<in_addr> out;
+    const auto add = [&](const in_addr& a) {
+        const uint32_t ip = ntohl(a.s_addr);
+        if (ip == 0 || (ip >> 24) == 127) return;
+        if (std::none_of(out.begin(), out.end(), [&](const in_addr& o) { return o.s_addr == a.s_addr; })) out.push_back(a);
+    };
+#if defined(_WIN32)
+    ULONG size = 0;
+    if (GetIpAddrTable(nullptr, &size, FALSE) != ERROR_INSUFFICIENT_BUFFER) return out;
+    std::vector<uint8_t> buffer(size);
+    auto* table = reinterpret_cast<MIB_IPADDRTABLE*>(buffer.data());
+    if (GetIpAddrTable(table, &size, FALSE) != NO_ERROR) return out;
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        in_addr a;
+        a.s_addr = table->table[i].dwAddr;
+        add(a);
+    }
+#else
+    ifaddrs* found = nullptr;
+    if (getifaddrs(&found) != 0) return out;
+    for (const ifaddrs* i = found; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        sockaddr_in in{};
+        std::memcpy(&in, i->ifa_addr, sizeof(in));
+        add(in.sin_addr);
+    }
+    freeifaddrs(found);
+#endif
+    return out;
 }
 
 // ---------------------------------------------------------------- IPv4 and IPv6 (rendezvous::Endpoint)
