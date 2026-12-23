@@ -111,6 +111,69 @@ void writeSpatializerSettings(const fs::path& audioDir, const nlohmann::json& sp
     std::ofstream(audioDir / "audio.project.json") << j.dump(2);
 }
 
+// The same rooms baked in two tiles that come and go around the listener: the reverb and the paths where the listener is
+// go on while the other tile loads and leaves.
+void testProbeTiles(const fs::path& root, const AcousticBakeInput& input, AssetId dry) {
+    AudioEngine& engine = AudioEngine::instance();
+    AcousticBakeResult baked;
+    std::string error;
+    const AcousticBaker baker = [&](const AcousticBakeInput& in, AcousticBakeResult& out, const std::function<bool(float)>& progress, std::string* e) {
+        return engine.bakeAcoustics(in, out, progress, e);
+    };
+    CHECK(bakeAcousticTiles(baker, input, 8.0f, 3.5f, baked, {}, &error));
+    const fs::path path = root / "Tiles.acoustics";
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(baked.data.data()), static_cast<std::streamsize>(baked.data.size()));
+    const auto file = vfs::open(path);
+    AcousticProbeFile info;
+    CHECK(file && readAcousticProbeFile(*file, info) && info.tiles.size() == 2);
+    if (!file || info.tiles.size() != 2) return;
+    std::shared_ptr<const std::vector<uint8_t>> tile[2];
+    for (size_t i = 0; i < 2; ++i) {
+        std::vector<uint8_t> data(static_cast<size_t>(info.tiles[i].size));
+        CHECK(file->read(info.tiles[i].offset, data.data(), data.size()) == data.size());
+        tile[i] = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+    }
+    std::printf("  tiles: %s\n", baked.summary.c_str());
+    // a bake of a volume without a floor says so (that tile is left out)
+    AcousticBakeInput above = input;
+    above.volume.center = {4, 50, 0};
+    AcousticBakeResult none;
+    CHECK(!engine.bakeAcoustics(above, none, {}, &error) && none.empty);
+
+    StartOptions options;
+    options.noDevice = true;
+    CHECK(engine.start(options));
+    engine.addWorld(&g_owner);
+    engine.setListener(&g_owner, Listener{});
+    engine.setGeometry(&g_owner, twoRooms());
+    engine.setProbes(&g_owner, {tile[0]});
+    CHECK(waitForStatus("baked "));
+    CHECK(waitForStatus(", pathing"));
+    // 3 m behind the wall, in the other tile: heard through the door, thanks to the overlap
+    const double before = hear(dry, {7, 0, -2});
+    engine.setProbes(&g_owner, {tile[0], tile[1]});
+    const std::string both = std::to_string(baked.probes) + " probes";
+    bool interrupted = false;
+    for (int i = 0; i < 100 && engine.stats().acoustics.find(both) == std::string::npos; ++i) {
+        engine.update();
+        interrupted = interrupted || engine.stats().acoustics.find("baked ") == std::string::npos;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(engine.stats().acoustics.find(both) != std::string::npos && !interrupted);
+    const double during = hear(dry, {7, 0, -2});
+    std::printf("  through the door across the tiles' border: %.3f, with both tiles %.3f\n", before, during);
+    CHECK(before > 1e-2 && during > before * 0.3 && during < before * 3.0);
+    // the listener's tile leaves while a sound plays along its paths: the other one has no paths here
+    engine.setProbes(&g_owner, {tile[1]});
+    const double after = hear(dry, {7, 0, -2});
+    CHECK(after < before * 0.1 && engine.stats().acoustics.find(std::to_string(info.tiles[1].probes) + " probes") != std::string::npos);
+    // data that is no baked file is refused, and does no harm
+    engine.setProbes(&g_owner, {tile[0], std::make_shared<const std::vector<uint8_t>>(100, uint8_t{7})});
+    CHECK(waitForStatus(", pathing"));
+    engine.removeWorld(&g_owner);
+    engine.shutdown();
+}
+
 void testProbes(AssetDatabase& assets, const fs::path& root, AssetId tone) {
     AudioEngine& engine = AudioEngine::instance();
     // ---- bake (no engine needed)
@@ -231,6 +294,7 @@ void testProbes(AssetDatabase& assets, const fs::path& root, AssetId tone) {
         engine.shutdown();
     }
     writeSpatializerSettings(root / "Audio", nlohmann::json::object());
+    testProbeTiles(root, input, dry);
 }
 
 }  // namespace

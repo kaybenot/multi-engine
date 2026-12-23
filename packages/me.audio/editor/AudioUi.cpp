@@ -596,6 +596,11 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
         ImGui::SameLine();
         changed |= ImGui::Checkbox(tr("Reverb"), &d.reverb);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The reverb of the room the listener is in, from the Acoustic Geometry around it (Steam Audio)."));
+        changed |= ui::sliderFloat(tr("Own reflections"), &d.reflections, 0.0f, 2.0f, d.reflections > 0.0f ? "%.2f" : "off", 0.0f, 1000.0f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("The echoes of the place this sound is in, traced from where it is, instead of the reverb of the listener's room: "
+                                       "a shot in a canyon, steps in the hall next door. 1 = as simulated, 0 = off. It costs CPU for each sound: the project "
+                                       "settings say how many have it at once (Audio, Acoustics)."));
     }
 
     ImGui::SeparatorText(tr("Voices"));

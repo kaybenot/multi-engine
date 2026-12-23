@@ -41,6 +41,10 @@ struct SpatialParams {
     bool airAbsorption = true;
     bool occlusion = true;      // the spatializer may muffle it through the scene's geometry
     bool reverb = true;         // the spatializer may add the room's reverb
+    // The sound's own reflections: the echoes of the place where it is, on their way to the listener, instead of the
+    // reverb of the listener's room (which every sound shares). Their level; 0 = off (the shared reverb).
+    float reflections = 0.0f;
+    float volume = 1.0f;        // how loud the sound plays before its distance (who gets reflections of its own first)
 };
 
 // A box of acoustic geometry, world space: its center, the half-extent vectors of its three local
@@ -116,7 +120,8 @@ struct AcousticBakeInput {
 };
 
 struct AcousticBakeResult {
-    std::vector<uint8_t> data;  // the spatializer's own format: what setProbes() takes back (an .acoustics file)
+    bool empty = false;         // it failed because no probe could be placed: there is no floor inside the volume
+    std::vector<uint8_t> data;  // the header below, then the spatializer's own format: what setProbes() takes back
     int probes = 0;
     std::string summary;        // a line for the editor: "212 probes, reverb + pathing, 3.4 MB"
 };
@@ -198,7 +203,9 @@ public:
         if (error) *error = "this spatializer does not bake acoustics";
         return false;
     }
-    // Main thread: the baked probes of the world being heard (what bake() made, one entry per volume; empty: none).
+    // Main thread: the baked probes of the world being heard (what bake() made, one entry per volume or tile of a volume,
+    // me/audio/AcousticTiles.h; empty: none). Called whenever tiles come and go around the listener: an entry that was in
+    // the last call (the same pointer) is the same data, so only what is new needs loading.
     // Where the listener is inside a volume baked with reverb, the reverb comes from the probes (no ray tracing);
     // with pathing, sounds reach the listener along the baked paths too (around corners, through doors).
     virtual void setProbes(const std::vector<std::shared_ptr<const std::vector<uint8_t>>>& /*probes*/) {}

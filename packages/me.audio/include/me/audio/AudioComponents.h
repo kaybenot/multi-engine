@@ -83,6 +83,9 @@ enum class AcousticShape : uint32_t { Box = 0, Mesh = 1, Terrain = 2 };
 // listener is inside the volume, the room's reverb comes from the probes (no ray tracing at run time, and none of
 // the geometry has to be loaded) and, with pathing, sounds behind walls reach the listener around corners and
 // through doors. Needs a spatializer that bakes (Steam Audio). Static: bake again after the level changed.
+// A volume larger than `tileSize` is baked in tiles (me/audio/AcousticTiles.h), and a client only has the tiles within
+// `loadDistance` of its listener in memory: one volume can cover a whole streaming map. The component is always
+// relevant (it belongs to the map's global part, not to the cell its center is in), so the volume is known everywhere.
 struct AcousticProbes {
     Vec3 size{20.0f, 4.0f, 20.0f};
     float spacing = 2.0f;           // meters between probes
@@ -91,6 +94,9 @@ struct AcousticProbes {
     uint32_t flags = 3;             // AcousticProbeFlags
     float pathRange = 100.0f;       // pathing: the longest path baked between two probes (meters)
     uint64_t data = 0;              // AssetId of the baked .acoustics file (0: not baked yet)
+    float tileSize = 64.0f;         // baked in tiles of at most this many meters (0: in one piece)
+    float tileOverlap = 16.0f;      // how far a tile reaches into its neighbours: paths across the border
+    float loadDistance = 64.0f;     // tiles (or the whole piece) nearer than this to the listener are loaded (0: always)
 };
 
 enum AcousticProbeFlags : uint32_t {

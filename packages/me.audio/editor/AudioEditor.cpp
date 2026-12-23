@@ -26,15 +26,19 @@
 #include "AudioMixerWindow.h"
 #include "AudioProfilerWindow.h"
 #include "AudioUi.h"
+#include "me/assets/Scene.h"
+#include "me/audio/AcousticTiles.h"
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
 #include "me/audio/SoundBanks.h"
 #include "me/audio/SoundFile.h"
+#include "me/maps/MapCells.h"
 #include "me/maps/Maps.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
+#include "me/core/VirtualFiles.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
@@ -272,6 +276,12 @@ public:
                 out.tooltip = TR_NOOP("Pathing: the longest path between two probes that is baked (meters).");
             } else if (f.name == "data") {
                 out.tooltip = TR_NOOP("The baked file (Audio/Acoustics). Bake writes it.");
+            } else if (f.name == "tileSize") {
+                out.tooltip = TR_NOOP("A larger volume is baked in tiles of at most this many meters, which load around the listener: faster to bake, less memory. 0 = in one piece.");
+            } else if (f.name == "tileOverlap") {
+                out.tooltip = TR_NOOP("How far a tile reaches into its neighbours (meters): sounds that far beyond its border are still heard around corners.");
+            } else if (f.name == "loadDistance") {
+                out.tooltip = TR_NOOP("Tiles nearer to the listener than this are in memory (meters): farther for fast vehicles. 0 = always all of them.");
             }
             return true;
         }
@@ -415,6 +425,14 @@ public:
         AcousticBox box;
         box.center = v.center;
         for (int i = 0; i < 3; ++i) box.axes[i] = v.axes[i];
+        const std::vector<AcousticProbeVolume> tiles = splitAcousticVolume(v, p->tileSize, 0.0f);
+        if (tiles.size() > 1 && tiles.size() <= 4096)  // (more would only be a solid color)
+            for (const AcousticProbeVolume& tile : tiles) {
+                AcousticBox part;
+                part.center = tile.center;
+                for (int i = 0; i < 3; ++i) part.axes[i] = tile.axes[i];
+                drawBox(view, part, ui::color(ui::Role::Loop, 0.25f));
+            }
         drawBox(view, box, ui::color(ui::Role::Loop, 0.85f));
     }
 
@@ -523,7 +541,7 @@ public:
                 "list), playlist (random | shuffle | sequential), loop. Settings: volumeDb, volumeRandomDb, pitchSemitones, "
                 "pitchRandomSemitones, stream (music / long ambiences), bus (a bus of Audio/Mixer.json; empty = Master), spatial (false = "
                 "2D: UI, music), spatialBlend, minDistance / maxDistance (m), rolloff (inverse | linear | none), hrtf, airAbsorption, "
-                "occlusion, reverb, maxInstances, stealing (oldest | none), cooldown, fadeIn / fadeOut (s), bake (auto | always | never: "
+                "occlusion, reverb, reflections (level of the sound's own echoes, 0 = off), maxInstances, stealing (oldest | none), cooldown, fadeIn / fadeOut (s), bake (auto | always | never: "
                 "what a game build renders into one sound). Timeline: parameters [{name, min, max, default, seekSpeed, kind: "
                 "continuous | discrete | labeled, labels}]; tracks [{id ('t1'), name, volumeDb, mute, clips: [{id, name, start, length "
                 "(0 = the sound's), offset (s into the sound), reverse, sounds: [{source: path or id, weight}], playlist, loop, volumeDb, "
@@ -683,6 +701,34 @@ private:
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How sharp the directions of the reverb are: 1 is enough for most rooms, 3 costs 4 times as much."));
             }
         }
+        bool own = s.value("reflections", true);
+        if (ImGui::Checkbox(tr("Reflections per sound"), &own)) s["reflections"] = own, changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Events with Own reflections (their 3D settings) get the echoes of the place they are in, instead of the reverb of the listener's room."));
+        if (own) {
+            ImGui::PushID("reflections");
+            ImGui::Indent();
+            int sounds = s.value("reflectionsMaxSounds", 8);
+            if (ui::sliderInt(tr("Sounds at once"), &sounds, 1, 32, "%d", 0, 100000)) s["reflectionsMaxSounds"] = sounds, changed = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The loudest ones that ask for it; the others play in the room's reverb. Each costs CPU and memory."));
+            float level = s.value("reflectionsGain", 1.0f);
+            if (ui::sliderFloat(tr("Reflections level"), &level, 0.0f, 2.0f, "%.2f", 0.0f, 1000.0f)) s["reflectionsGain"] = level, changed = true;
+            int rays = s.value("reflectionsRays", 2048);
+            if (ui::sliderInt(tr("Rays"), &rays, 256, 8192, "%d", 1, 1 << 24)) s["reflectionsRays"] = rays, changed = true;
+            int bounces = s.value("reflectionsBounces", 8);
+            if (ui::sliderInt(tr("Bounces"), &bounces, 1, 32, "%d", 1, 100000)) s["reflectionsBounces"] = bounces, changed = true;
+            float duration = s.value("reflectionsDuration", 1.0f);
+            if (ui::sliderFloat(tr("Longest echo (s)"), &duration, 0.2f, 4.0f, "%.1f", 0.05f, 600.0f)) s["reflectionsDuration"] = duration, changed = true;
+            int order = s.value("reflectionsOrder", 1);
+            if (ui::sliderInt(tr("Ambisonic order"), &order, 1, 3, "%d", 1, 3)) s["reflectionsOrder"] = order, changed = true;
+            float interval = s.value("reflectionsInterval", 0.1f);
+            if (ui::sliderFloat(tr("Traced again after (s)"), &interval, 0.02f, 0.5f, "%.2f", 0.0f, 600.0f)) s["reflectionsInterval"] = interval, changed = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How often the echoes follow sounds that move. A sound that starts is traced at once."));
+            int threads = s.value("reflectionsThreads", 2);
+            if (ui::sliderInt(tr("Threads"), &threads, 1, 16, "%d", 1, 1024)) s["reflectionsThreads"] = threads, changed = true;
+            ImGui::Unindent();
+            ImGui::PopID();
+        }
         bool pathing = s.value("pathing", true);
         if (ImGui::Checkbox(tr("Pathing from baked probes"), &pathing)) s["pathing"] = pathing, changed = true;
         if (ImGui::IsItemHovered())
@@ -787,16 +833,15 @@ private:
         flag(TR_NOOP("Bake pathing"), kAcousticProbesPathing, TR_NOOP("Paths between the probes: sounds behind walls are heard around corners and through doors."));
         // what is baked
         if (const AssetInfo* info = p->data ? context_->assets().find(p->data) : nullptr) {
-            std::vector<uint8_t> header(4 + 16 + 56);
-            std::ifstream in(info->path, std::ios::binary);
-            in.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
-            AcousticProbeInfo baked;
-            std::error_code ec;
-            if (in && readAcousticProbeInfo(header, baked))
+            const std::unique_ptr<vfs::File> file = vfs::open(info->path);
+            AcousticProbeFile bakedFile;
+            if (file && readAcousticProbeFile(*file, bakedFile)) {
+                const AcousticProbeInfo& baked = bakedFile.info;
                 ImGui::TextDisabled("%s", trf("Baked: {} probes, {}, {} KB", baked.probes,
                                               baked.reverb && baked.pathing ? tr("reverb + pathing") : baked.reverb ? tr("reverb") : tr("pathing"),
-                                              fs::file_size(info->path, ec) / 1024).c_str());
-            else
+                                              file->size() / 1024).c_str());
+                if (bakedFile.tiles.size() > 1) ImGui::TextDisabled("%s", trf("In {} tiles, loaded around the listener", bakedFile.tiles.size()).c_str());
+            } else
                 ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The baked file cannot be read: bake again."));
         } else {
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Not baked yet."));
@@ -815,12 +860,44 @@ private:
         return changed;
     }
 
+    // A streaming map open in part: the acoustic geometry of its other cells, from their files, so that a volume over the
+    // whole map is baked with all of it. Returns how many meshes could not be read.
+    int unloadedCellGeometry(AcousticBakeInput& input) {
+        const CellRegion* region = context_->sceneRegion();
+        const fs::path folder = context_->sceneFile();
+        CellIndex index;
+        if (!region || !index.read(folder)) return 0;
+        World cells(context_->registry());
+        std::vector<std::string> ignored;
+        for (const CellIndex::Entry& entry : index.cells) {
+            if (region->contains(entry.cell)) continue;
+            const nlohmann::json cell = loadCell(folder, entry.cell);
+            if (auto it = cell.find("entities"); it != cell.end() && it->is_array())
+                for (const nlohmann::json& entity : *it)
+                    if (entity.is_object() && entity.contains("components") && entity["components"].contains(kAcousticGeometryName))
+                        scene::loadEntity(cells, entity, &ignored, false);
+        }
+        const ComponentId transformId = cells.registry().idOf(kTransformName);
+        const size_t before = input.meshes.size();
+        const int missing = collectAcousticGeometry(
+            cells, context_->assets(),
+            [&](EntityId entity, Transform& out) {
+                const auto* t = static_cast<const Transform*>(cells.get(transformId, entity));
+                if (t) out = *t;
+                return t != nullptr;
+            },
+            input.boxes, input.meshes);
+        // (their entity ids are of another world: apart from those of the open scene)
+        for (size_t i = before; i < input.meshes.size(); ++i) input.meshes[i].id |= uint64_t{1} << 63;
+        return missing;
+    }
+
     void startProbeBake(World& world, EntityId e, const AcousticProbes& p) {
         const ComponentId transformId = world.registry().idOf(kTransformName);
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
         if (!t) return;
         AcousticBakeInput input;
-        const int missing = collectAcousticGeometry(
+        int missing = collectAcousticGeometry(
             world, context_->assets(),
             [&](EntityId entity, Transform& out) {
                 const auto* tt = static_cast<const Transform*>(world.get(transformId, entity));
@@ -829,6 +906,7 @@ private:
                 return true;
             },
             input.boxes, input.meshes);
+        missing += unloadedCellGeometry(input);
         if (missing > 0) logWarn("{}", trf("Acoustic probes: {} acoustic meshes could not be read (import their models first)", missing));
         input.volume = acousticProbeVolumeOf(p, *t);
         input.settings.reverb = (p.flags & kAcousticProbesReverb) != 0;
@@ -855,10 +933,13 @@ private:
             bake->file = uniqueFile(context_->project().audioDir() / "Acoustics", scene.empty() ? std::string("Scene") : pathToUtf8(scene.stem()), ".acoustics");
         }
         ProbeBake* b = bake.get();
-        b->thread = std::thread([b, input = std::move(input)] {
+        b->thread = std::thread([b, input = std::move(input), tileSize = p.tileSize, overlap = p.tileOverlap] {
             AcousticBakeResult result;
-            b->ok = AudioEngine::instance().bakeAcoustics(
-                input, result,
+            b->ok = bakeAcousticTiles(
+                [](const AcousticBakeInput& in, AcousticBakeResult& out, const std::function<bool(float)>& progress, std::string* error) {
+                    return AudioEngine::instance().bakeAcoustics(in, out, progress, error);
+                },
+                input, tileSize, overlap, result,
                 [b](float at) {
                     b->progress = at;
                     return !b->cancel.load();

@@ -88,7 +88,8 @@ std::string ContentPackage::key(std::string_view path) {
 bool isCompressedFormat(const fs::path& file) {
     std::string ext = file.extension().string();
     for (char& c : ext) c = lowerAscii(c);
-    static const char* const kCompressed[] = {".ogg", ".mp3", ".flac", ".opus", ".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".zip", ".mp4", ".webm", ".gz", ".zst"};
+    static const char* const kCompressed[] = {".ogg", ".mp3", ".flac", ".opus", ".png", ".jpg", ".jpeg", ".webp", ".ktx2", ".zip", ".mp4", ".webm", ".gz", ".zst",
+                                              ".acoustics"};  // (read in parts while the game runs: the tiles around the listener)
     for (const char* e : kCompressed)
         if (ext == e) return true;
     return false;
