@@ -324,6 +324,7 @@ public:
         else animation_->stopPreview();  // closed: the scene shows its own values
     }
     void drawSceneOverlay(const SceneOverlay& view) override { animation_->sceneOverlay(view); }
+    void registerPaletteTools(ScenePalette& palette) override { animation_->registerPaletteTools(palette); }
     void sceneTool(SceneToolInput& view) override { animation_->sceneTool(view); }
     void onPlayStarted() override { animation_->onPlayStarted(); }
     void onPlayStopped() override { animation_->onPlayStopped(); }
