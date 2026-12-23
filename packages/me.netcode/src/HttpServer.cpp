@@ -167,6 +167,7 @@ int waitWritable(SocketHandle s, int ms) {
 struct HttpServer::Client final : HttpConnection {
     HttpServer* server = nullptr;
     SocketHandle socket = kNoSocket;
+    std::mutex closeMutex;  // stop() shuts the socket down while the client's own thread may be closing it
     std::thread thread;
     std::atomic<bool> done{false};
     bool keepAlive = true;
@@ -196,6 +197,19 @@ struct HttpServer::Client final : HttpConnection {
     }
     bool write(const std::string& data) override { return streaming && sendAll(socket, data.data(), data.size()); }
     bool stopping() const override { return !server->running_.load(); }
+
+    // Wakes a recv() on the client's thread (from stop()). Does nothing once the socket is closed: its number may
+    // already belong to another socket of the process.
+    void shutdown() {
+        std::lock_guard lock(closeMutex);
+        shutdownSocket(socket);
+    }
+    void close() {
+        std::lock_guard lock(closeMutex);
+        shutdownSocket(socket);
+        closeSocket(socket);
+        socket = kNoSocket;
+    }
 
     // recv() that gives up when the server stops (see waitReadable()).
     int receive(char* data, int size) {
@@ -348,7 +362,7 @@ void HttpServer::stop() {
     listenSocket_ = static_cast<uint64_t>(kNoSocket);
     {
         std::lock_guard lock(clientsMutex_);
-        for (auto& c : clients_) shutdownSocket(c->socket);  // unblocks recv()
+        for (auto& c : clients_) c->shutdown();  // unblocks recv()
     }
     notifyAll();  // wakes streams
     reapClients(true);
@@ -425,9 +439,7 @@ void HttpServer::serve(const std::shared_ptr<Client>& client) {
         if (!client->responded) client->respond({.status = 500, .contentType = "text/plain", .body = "no response"});
         if (!client->keepAlive) break;
     }
-    shutdownSocket(client->socket);
-    closeSocket(client->socket);
-    client->socket = kNoSocket;
+    client->close();
     client->done = true;
 }
 
@@ -499,6 +511,7 @@ bool httpRequest(const std::string& host, uint16_t port, const HttpRequest& requ
         }
     }
     if (headerEnd == std::string::npos) return fail("not an HTTP answer");
+    if (length != std::string::npos && data.size() - (headerEnd + 4) < length) return fail("the connection broke in the middle of the answer");
     // "HTTP/1.1 200 OK"
     response = {};
     const size_t space = data.find(' ');

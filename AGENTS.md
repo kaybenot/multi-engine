@@ -73,10 +73,11 @@ build.bat / build.sh building on Windows / Linux (+ SDK install); deploy.bat pac
 | `build.bat editor [--project <dir>]` | builds and starts the editor |
 | `./build.sh [release] [server\|runtime] [test]` | Linux; `server` builds only the dedicated server (no graphics libraries) |
 | `build.bat web [test]` / `./build.sh web [test]` | the engine for the browser (Emscripten 6.0.2: `EMSDK` / `emsdk_env`) in `build/web`: `MultiEngineWeb.o` for Web builds and the renderer probe; `test` runs the engine tests in Node.js. `tests/web/run-smoke.sh` then plays a C# game in headless Chromium ([web builds](docs/design/web-builds.md)) |
+| `./scripts/sanitize.sh address\|thread` | Linux, Clang: the engine and its C++ tests with sanitizers (memory errors and undefined behaviour, or data races). CI runs both ([sanitizers](docs/design/sanitizers.md)) |
 
 `build.bat test` covers, among others: `engine_tests` (core and netcode, including replication under packet loss and prediction), `render_tests` (`--gpu` for the GPU tests), `shadergraph_tests`, `frame_capture_tests`, `editor_tools_tests`, `Engine.Managed.Tests` (C#, incl. the database), the SDK sample package, and `TutorialSnippets`, which compiles every complete C# file in `docs/tutorials/en` and in package samples as a game project. Set `ME_TEST_SKIP_GPU=1` / `ME_TEST_SKIP_EDITOR=1` on machines without a GPU or desktop (CI does).
 
-CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: `build.bat test` on Windows and `./build.sh release server` on Linux.
+CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: `build.bat test` on Windows, `./build.sh test` on Linux and macOS, `./scripts/sanitize.sh` with both sanitizers and `./build.sh release server` on Linux.
 
 Faster local builds ([build speed](docs/design/build-speed.md)): `build.bat` and `build.sh` skip the C# build, the documentation site and the CMake configuration when their inputs did not change (`force` runs every step). Local MSVC builds use a precompiled header (`cmake/Precompiled.h`: the standard library and nlohmann/json) for every engine target that calls `me_warnings`; it is off with GCC and Clang and with a compiler cache as the launcher (CI), and `-DME_PRECOMPILED_HEADERS=ON/OFF` overrides that. Keep the engine's own headers out of it, and still name every include a file needs: builds without it must compile. Headers that only pass JSON around include `<nlohmann/json_fwd.hpp>`; a file that reads or builds JSON includes `<nlohmann/json.hpp>` itself.
 

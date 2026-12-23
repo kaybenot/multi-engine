@@ -2303,6 +2303,45 @@ static void testEnetSendsEverything() {
     if (there != sent || back != sent) std::printf("  sent %d, arrived %d, came back %d\n", sent, there, back);
 }
 
+// stop() while clients connect, talk and hang up: a client's own thread closes its socket at the same moment stop() shuts
+// it down (ThreadSanitizer checks that, scripts/sanitize.sh; without it: nothing hangs, every answer is whole).
+void testHttpServerStop() {
+    std::atomic<int> wrong{0};
+    int answers = 0;
+    for (int round = 0; round < 10; ++round) {
+        HttpServer server;
+        std::string error;
+        const bool started = server.start(0, [](const HttpRequest& req, HttpConnection& conn) {
+            conn.respond({.status = 200, .contentType = "text/plain", .body = req.body});
+        }, &error);
+        CHECK(started);
+        if (!started) return;
+        std::atomic<bool> quit{false};
+        std::atomic<int> answered{0};
+        std::vector<std::thread> clients;
+        for (int c = 0; c < 4; ++c)
+            clients.emplace_back([&, port = server.port()] {
+                while (!quit.load()) {
+                    HttpRequest request;
+                    request.method = "POST";
+                    request.path = "/";
+                    request.body = "hello";
+                    HttpResponse response;
+                    if (!httpRequest("127.0.0.1", port, request, response, 1000, nullptr)) continue;  // stopped meanwhile
+                    if (response.status == 200 && response.body == "hello") ++answered;
+                    else ++wrong;
+                }
+            });
+        for (int i = 0; i < 2000 && answered.load() < 8; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        server.stop();
+        CHECK(!server.running());
+        quit = true;
+        for (auto& c : clients) c.join();
+        answers += answered.load();
+    }
+    CHECK(answers >= 80 && wrong.load() == 0);
+}
+
 static void testPortMapping() {
     // NAT-PMP packets
     const std::vector<uint8_t> request = PortMapping::natPmpMapRequest(7777, 7777, 7200);
@@ -7087,6 +7126,7 @@ int main(int argc, char** argv) {
 #ifndef __EMSCRIPTEN__
         {"encrypted connections over ENet", testEnetEncryption},
         {"unreliable messages are all sent (ENet)", testEnetSendsEverything},
+        {"HTTP server: stopping with clients connected", testHttpServerStop},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
         {"rendezvous, hole punching and relay for host co-op", testRendezvous},
         {"IPv4 and IPv6 on one port, connections per address (ENet)", testEnetAddresses},

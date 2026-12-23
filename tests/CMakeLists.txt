@@ -102,6 +102,7 @@ if(TARGET me_scripting)
     target_link_libraries(managed_auth_tests PRIVATE me_core me_netcode me_scripting)
     target_compile_definitions(managed_auth_tests PRIVATE ME_MANAGED_DIR="${PROJECT_SOURCE_DIR}/bin/managed")
     me_warnings(managed_auth_tests)
+    add_test(NAME managed_auth_tests COMMAND managed_auth_tests)
 endif()
 
 # The editor's tool registry and MCP server (no window needed).
