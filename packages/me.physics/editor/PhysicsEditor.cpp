@@ -98,6 +98,9 @@ public:
                 out.tooltip = TR_NOOP("kg·m². Above 0: at least this hard to turn about every axis. Calms thin bodies in chains of stiff joints (ropes, ragdolls).");
                 return true;
             }
+            return customizeBodyField(f, *reinterpret_cast<const RigidBody*>(data), out);
+        } else if (c.name == kPhysicsSurfaceName) {
+            return customizeSurfaceField(f, out);
         } else if (c.name == kJointName) {
             return customizeJointField(f, *reinterpret_cast<const Joint*>(data), out);
         } else if (c.name == kCharacterControllerName) {
@@ -109,6 +112,84 @@ public:
                 out.kind = FieldWidget::Kind::Degrees;
                 return true;
             }
+        }
+        return false;
+    }
+
+    // How a body moves and what the solver spends on it: only what dynamic bodies use is shown for them alone.
+    bool customizeBodyField(const FieldDesc& f, const RigidBody& body, FieldWidget& out) {
+        if (f.name == "reportContacts") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            out.tooltip = TR_NOOP("The server raises CollisionStarted / CollisionEnded for what this body touches: impact sounds, damage, things that break.");
+            return true;
+        }
+        if (f.name == "lockAxes") {
+            out.kind = FieldWidget::Kind::Hidden;  // six checkboxes below the fields
+            return true;
+        }
+        struct Dynamic {
+            const char* field;
+            FieldWidget::Kind kind;
+            const char* tooltip;
+            const char* header;
+        };
+        static constexpr FieldWidget::Kind kNumber = FieldWidget::Kind::Default, kTick = FieldWidget::Kind::Checkbox;
+        static const Dynamic fields[] = {
+            {"angularVelocity", kNumber, TR_NOOP("rad/s around the world's axes: how it spins when the scene starts."), nullptr},
+            {"continuous", kTick,
+             TR_NOOP("Continuous collision detection: swept along its path, so it does not fly through thin walls. For small, fast things (bullets, balls); costs more."), TR_NOOP("Simulation")},
+            {"centerOfMass", kNumber, TR_NOOP("Moves the center of mass from where the shape has it, in the entity's space. A low one keeps vehicles and boats upright."), nullptr},
+            {"inertiaScale", kNumber, TR_NOOP("Times the shape's moment of inertia: above 1 harder to turn, below 1 easier."), nullptr},
+            {"maxSpeed", kNumber, TR_NOOP("The highest speed (m/s). 0: no limit."), nullptr},
+            {"maxAngularSpeed", kNumber, TR_NOOP("The highest turning speed (rad/s). 0: no limit. Raise it for fast wheels and propellers."), nullptr},
+            {"allowSleep", kTick, TR_NOOP("Falls asleep when it comes to rest and costs nothing until something touches it."), nullptr},
+            {"gyroscopic", kTick, TR_NOOP("Long and flat bodies tumble in flight as real ones do (a thrown hammer, a spinning top)."), nullptr},
+            {"smoothContacts", kTick, TR_NOOP("No bumps at the inner edges of a mesh floor, for rolling balls and sliding pucks. Costs more."), nullptr},
+            {"iterations", kNumber, TR_NOOP("Solver passes over the speeds of this body and what it touches. 0: Project Settings > Physics. More for high stacks and heavy things on light ones."), nullptr},
+            {"positionIterations", kNumber, TR_NOOP("Solver passes that push it apart from what it sank into. 0: Project Settings > Physics."), nullptr},
+        };
+        for (const Dynamic& d : fields) {
+            if (f.name != d.field) continue;
+            if (body.motion != static_cast<uint32_t>(BodyMotion::Dynamic)) {
+                out.kind = FieldWidget::Kind::Hidden;
+                return true;
+            }
+            out.kind = d.kind;
+            out.tooltip = d.tooltip;
+            if (d.header) out.header = d.header;
+            return true;
+        }
+        return false;
+    }
+
+    static bool customizeSurfaceField(const FieldDesc& f, FieldWidget& out) {
+        if (f.name == "friction") {
+            out.tooltip = TR_NOOP("0: ice, 0.5: default, 1: rubber. In place of the RigidBody's friction.");
+            return true;
+        }
+        if (f.name == "restitution") {
+            out.tooltip = TR_NOOP("Bounciness: 0 none, 1 keeps all its speed. In place of the RigidBody's restitution.");
+            return true;
+        }
+        if (f.name == "frictionCombine" || f.name == "restitutionCombine") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("Default"), TR_NOOP("Average"), TR_NOOP("Minimum"), TR_NOOP("Multiply"), TR_NOOP("Maximum")};
+            out.tooltip = TR_NOOP("How the values of two touching surfaces make one. Ice: Minimum (slippery whatever lies on it), rubber: Maximum. When the two differ, the later one in this list is used.");
+            return true;
+        }
+        if (f.name == "velocity") {
+            out.header = TR_NOOP("Moving surface");
+            out.tooltip = TR_NOOP("m/s in the entity's own space: the surface carries along what lies on it while the entity stands still (a conveyor belt).");
+            return true;
+        }
+        if (f.name == "spin") {
+            out.tooltip = TR_NOOP("rad/s around the entity's origin: carries what lies on it around (a turntable: Y).");
+            return true;
+        }
+        if (f.name == "oneWay") {
+            out.header = TR_NOOP("One-way platform");
+            out.tooltip = TR_NOOP("The direction, in the entity's own space, in which things pass through it; from the other side they land on it. Y: a platform to jump up through. Zero: solid.");
+            return true;
         }
         return false;
     }
@@ -298,7 +379,7 @@ public:
         return trf("Entity {}", e);
     }
 
-    // Six checkboxes for the axes of a six degrees of freedom joint (bits of JointAxes).
+    // Six checkboxes for the axes of a six degrees of freedom joint or of a body (bits of JointAxes).
     static bool drawAxes(const char* title, const char* tooltip, uint32_t& axes) {
         ImGui::PushID(title);
         ImGui::TextUnformatted(title);
@@ -390,6 +471,17 @@ public:
         if (c.name == kJointName) return drawJointExtras(world, e);
         if (c.name == kRigidBodyName && !world.get<Collider>(e)) {
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
+            return false;
+        }
+        if (c.name == kRigidBodyName) {
+            RigidBody* body = world.get<RigidBody>(e);
+            if (body->motion != static_cast<uint32_t>(BodyMotion::Dynamic)) return false;
+            return drawAxes(tr("Locked axes"), tr("Axes of the world it does not move along or turn around. A side view: Move Z, Turn X, Turn Y."), body->lockAxes);
+        }
+        if (c.name == kPhysicsSurfaceName) {
+            const Collider* collider = world.get<Collider>(e);
+            if (!collider || collider->trigger)
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a solid Collider (the surface it describes)."));
             return false;
         }
         if (c.name != kColliderName) return false;
@@ -486,6 +578,7 @@ public:
                          .choice("shape", "Collider shape (default box)", {"box", "sphere", "capsule"})
                          .choice("body", "Rigid body (default: none, which collides like static)", {"none", "static", "kinematic", "dynamic"})
                          .number("mass", "kg for dynamic bodies (default: from the volume)")
+                         .boolean("continuous", "Dynamic bodies: continuous collision detection, for small fast things that must not fly through walls (default false)")
                          .boolean("fitToModel", "Size the collider from the model (default true)")
                          .boolean("trigger", "A zone instead of a solid collider: nothing collides with it, entries and exits raise TriggerEntered / TriggerExited (default false)")
                          .string("layer", "Collision layer by name (Project Settings > Physics > Collision layers; default: Default)"),
@@ -516,6 +609,7 @@ public:
                     if (body != "none") {
                         RigidBody* rb = world.add<RigidBody>(e);
                         rb->motion = static_cast<uint32_t>(body == "static" ? BodyMotion::Static : body == "kinematic" ? BodyMotion::Kinematic : BodyMotion::Dynamic);
+                        rb->continuous = args.boolean("continuous", false) ? 1u : 0u;
                         if (args.has("mass")) rb->mass = static_cast<float>(std::max(0.0, args.number("mass")));
                     } else {
                         world.remove(context_->registry().idOf(kRigidBodyName), e);
@@ -690,6 +784,7 @@ public:
         }
         changed |= ui::dragFloat(tr("Character push strength (N)"), &p.characterPushStrength, 5.0f, 0.0f, 1.0e9f, "%.1f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How hard characters push dynamic bodies (crates, barrels)."));
+        changed |= drawSolver(p);
         changed |= drawLayers(p);
         ImGui::Spacing();
         if (ui::button(tr("Reset to defaults"))) {
@@ -697,6 +792,36 @@ public:
             changed = true;
         }
         if (changed) settings.set(p);
+        return changed;
+    }
+
+    // What every body starts from: surfaces, sleeping, how hard the solver works.
+    static bool drawSolver(PhysicsSettings& p) {
+        bool changed = false;
+        auto number = [&](const char* label, uint32_t& value, float speed, int min, int max, const char* tooltip) {
+            int v = static_cast<int>(value);
+            if (ImGui::DragInt(label, &v, speed, min, max, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                value = static_cast<uint32_t>(std::clamp(v, min, max));
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+        };
+        auto real = [&](const char* label, float& value, float speed, float max, const char* tooltip) {
+            changed |= ui::dragFloat(label, &value, speed, 0.0f, max, "%.3f");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+        };
+        ImGui::SeparatorText(tr("Surfaces"));
+        real(tr("Default friction"), p.defaultFriction, 0.01f, 1000.0f, tr("Of colliders with neither a RigidBody nor a PhysicsSurface."));
+        real(tr("Default restitution"), p.defaultRestitution, 0.01f, 1000.0f, tr("Of colliders with neither a RigidBody nor a PhysicsSurface."));
+        real(tr("Bounce above (m/s)"), p.bounceSpeed, 0.01f, 1.0e6f, tr("Slower impacts do not bounce, so that things come to rest."));
+        ImGui::SeparatorText(tr("Sleeping"));
+        real(tr("Fall asleep after (s)"), p.sleepTime, 0.01f, 1.0e6f, tr("How long a body lies still before it falls asleep. 0: bodies never sleep."));
+        real(tr("Still below (m/s)"), p.sleepSpeed, 0.001f, 1.0e6f, tr("Slower than this counts as lying still."));
+        ImGui::SeparatorText(tr("Solver"));
+        number(tr("Speed iterations"), p.solverIterations, 0.1f, 1, 255, tr("Passes over the speeds of touching and joined bodies. More: firmer stacks and joints, more CPU. One body can ask for its own (RigidBody.Iterations)."));
+        number(tr("Position iterations"), p.positionIterations, 0.1f, 0, 255, tr("Passes that push apart bodies that sank into each other."));
+        number(tr("Max body pairs (server)"), p.maxBodyPairs, 64.0f, 0, 1 << 26, tr("Bodies near each other at once. 0: as many as the bodies."));
+        number(tr("Max contacts (server)"), p.maxContacts, 64.0f, 0, 1 << 26, tr("Pairs of bodies that touch at once; more than this and some fall through each other. 0: half of the bodies."));
         return changed;
     }
 
@@ -825,6 +950,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     const ComponentId colliderId = reg.idOf(kColliderName);
     const ComponentId bodyId = reg.idOf(kRigidBodyName);
     const ComponentId characterId = reg.idOf(kCharacterControllerName);
+    const ComponentId surfaceId = reg.idOf(kPhysicsSurfaceName);
     if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
     ClientHost* viewer = view.playing ? context_->viewedClient() : nullptr;
     const ComponentId modelId = reg.idOf(kModelName);
@@ -879,6 +1005,32 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         if (!selectedOne) color = (color & 0x00FFFFFFu) | (150u << 24);
         const Vec3 s = t.scale;
         const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};
+        // where a moved center of mass is (of the shapes whose own one the editor knows)
+        if (rb && selectedOne && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic) && lengthSq(rb->centerOfMass) > 0.0f && c->shape != static_cast<uint32_t>(ColliderShape::Mesh)) {
+            const Vec3 com = center + Vec3{rb->centerOfMass.x * s.x, rb->centerOfMass.y * s.y, rb->centerOfMass.z * s.z};
+            const ImU32 mark = ui::overlayColor(ui::Hue::Yellow);
+            for (Vec3 d : {Vec3{0.12f, 0, 0}, Vec3{0, 0.12f, 0}, Vec3{0, 0, 0.12f}}) view.line(toWorld(com - d), toWorld(com + d), mark, 2.0f);
+            circle(com, {1, 0, 0}, {0, 0, 1}, 0.08f, mark);
+            circle(com, {1, 0, 0}, {0, 1, 0}, 0.08f, mark);
+        }
+        // which way a moving surface carries, and which way a one-way platform lets through
+        if (const auto* surface = surfaceId != kInvalidComponent && !c->trigger ? static_cast<const PhysicsSurface*>(world->get(surfaceId, e)) : nullptr) {
+            const Vec3 up{0, 1, 0}, side{1, 0, 0};
+            auto arrow = [&](Vec3 from, Vec3 along, float length, ImU32 mark) {
+                const Vec3 d = normalize(along), across = normalize(cross(d, std::abs(d.y) < 0.9f ? up : side)), tip = from + d * length;
+                view.line(toWorld(from), toWorld(tip), mark, 2.0f);
+                for (float k : {-1.0f, 1.0f}) view.line(toWorld(tip), toWorld(tip - d * 0.15f + across * (0.1f * k)), mark, 2.0f);
+            };
+            if (lengthSq(surface->velocity) > 0.0f)
+                arrow(center, surface->velocity, std::clamp(std::sqrt(lengthSq(surface->velocity)), 0.3f, 5.0f), ui::overlayColor(ui::Hue::Yellow));
+            if (lengthSq(surface->oneWay) > 0.0f) arrow(center, surface->oneWay, 1.0f, ui::overlayColor(ui::Hue::Cyan));
+            if (lengthSq(surface->spin) > 0.0f) {
+                const Vec3 n = normalize(surface->spin), u = normalize(cross(n, std::abs(n.y) < 0.9f ? up : side)), v = cross(n, u);
+                const float radius = 0.5f, end = 4.712389f;  // three quarters of a turn, then the head
+                circle({}, u, v, radius, ui::overlayColor(ui::Hue::Yellow), 0.0f, end);
+                arrow(v * -radius - u * 0.2f, u, 0.35f, ui::overlayColor(ui::Hue::Yellow));
+            }
+        }
         switch (static_cast<ColliderShape>(c->shape)) {
             case ColliderShape::Mesh: {
                 uint64_t asset = c->mesh;

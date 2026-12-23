@@ -2,9 +2,21 @@
 # client prediction support; collider tools in the editor.
 me_add_package(
     TARGET me_physics
-    SOURCES src/JoltPhysicsWorld.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
+    SOURCES src/JoltPhysicsWorld.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
     PRIVATE_LINK Jolt
     RUNTIME_FACTORY createPhysicsPackage
     EDITOR_TARGET me_physics_editor
     EDITOR_SOURCES editor/PhysicsEditor.cpp
     EDITOR_FACTORY createPhysicsEditor)
+
+if(ME_BUILD_TESTS)
+    # Bodies, surfaces, contacts and queries in a physics world of their own (joints, characters, zones and layers: engine_tests)
+    add_executable(physics_tests tests/PhysicsTests.cpp)
+    target_link_libraries(physics_tests PRIVATE me_core me_physics)
+    me_warnings(physics_tests)
+    if(ME_PLATFORM_WEB)
+        me_web_node_executable(physics_tests)  # (its add_test: tests/CMakeLists.txt)
+    else()
+        add_test(NAME physics_tests COMMAND physics_tests)
+    endif()
+endif()
