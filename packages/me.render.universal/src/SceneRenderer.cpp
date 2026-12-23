@@ -254,6 +254,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     for (DrawItem& item : sorted_) item.material = validMaterial(item.material);
     auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
     auto transparent = [&](const DrawItem& i) { return shaderOf(i).meta->state.transparent; };
+    auto arenaPageOf = [&](const DrawItem& i) { return i.mesh < meshes_.size() ? meshes_[i.mesh].arenaPage : kNoArenaPage; };
     const auto firstTransparent = std::stable_partition(sorted_.begin(), sorted_.end(), [&](const DrawItem& i) { return !transparent(i); });
     std::stable_sort(sorted_.begin(), firstTransparent, [&](const DrawItem& a, const DrawItem& b) {
         const int qa = shaderOf(a).meta->state.queue, qb = shaderOf(b).meta->state.queue;
@@ -261,7 +262,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const ShaderHandle sa = materials_[a.material].shader, sb = materials_[b.material].shader;
         if (sa != sb) return sa < sb;
         if (a.material != b.material) return a.material < b.material;
-        if (a.mesh != b.mesh) return a.mesh < b.mesh;
+        // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
+        if (a.mesh != b.mesh) {
+            const uint32_t pa = arenaPageOf(a), pb = arenaPageOf(b);
+            return pa != pb ? pa < pb : a.mesh < b.mesh;
+        }
         return a.firstIndex < b.firstIndex;
     });
     const Vec3 eye = view.cameraPosition;
@@ -1470,11 +1475,9 @@ void SceneRenderer::shutdown() {
         for (rhi::ResourceSetPool pool : r.skinPools) device.destroySetPool(pool);
     }
     destroyGpuDriven();
-    for (GpuMesh& m : meshes_) {
-        destroyBufferLater(m.vertices);
-        destroyBufferLater(m.indices);
-        destroyBufferLater(m.skin);
-    }
+    for (GpuMesh& m : meshes_) releaseMeshBuffers(m);
+    if (arena_) arena_->shutdown();
+    arena_.reset();
     if (skinPipeline_) device.destroyPipeline(skinPipeline_);
     if (skinLayout_) device.destroyPipelineLayout(skinLayout_);
     if (skinMeshPools_) {

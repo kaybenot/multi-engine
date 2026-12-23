@@ -13,6 +13,8 @@
 
 namespace me::render {
 
+class MeshArena;
+
 class GpuResources {
 public:
     GpuResources(const GpuResources&) = delete;
@@ -51,6 +53,20 @@ public:
     // Drop a cached mesh (after re-import) so the next meshFor() loads it again.
     void invalidateMesh(uint64_t assetId);
     void invalidateAllMeshes();
+    /// Static meshes in shared buffers (the mesh arena, docs/design/mesh-arena.md; Project Settings > Rendering): one
+    /// multi-draw covers different meshes of a material. `megabytes`: how big a shared buffer gets before another
+    /// one is added (vertices and indices each); 0: every mesh has buffers of its own. Cheap to call every frame;
+    /// switching it on or off loads the meshes again. Only used where the GPU can cull (setGpuCulling).
+    void setMeshArena(uint32_t megabytes);
+    static constexpr uint32_t kMeshArenaMegabytes = 128;
+    /// What the mesh arena holds now (tests, statistics): shared buffer pairs, bytes of meshes and of the buffers,
+    /// how often a buffer was replaced by a bigger one.
+    struct MeshArenaStats {
+        uint32_t pages = 0;
+        uint64_t usedBytes = 0, bytes = 0;
+        uint32_t grown = 0;
+    };
+    MeshArenaStats meshArenaStats() const;
     // Local-space bounds of a mesh (for picking / framing).
     void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
     // The parts of a mesh with their own materials (empty: one part, the default material).
@@ -76,10 +92,15 @@ public:
     }
 
     // ---- for renderer extensions (me/render/RendererExtension.h) and other code that draws with this renderer
-    /// The GPU side of a mesh: MeshVertex vertices and 32-bit indices.
+    /// The GPU side of a mesh: MeshVertex vertices and 32-bit indices (counted from the mesh's first vertex). The
+    /// buffers may be shared by many meshes: this one starts at firstVertex / firstIndex. Ask again every frame: a
+    /// shared buffer that grows is replaced.
     struct MeshBuffers {
         rhi::Buffer vertices = {}, indices = {};
         uint32_t vertexCount = 0, indexCount = 0;
+        uint32_t firstVertex = 0, firstIndex = 0;
+        uint64_t vertexOffset() const { return uint64_t{firstVertex} * sizeof(MeshVertex); }  // bytes
+        uint64_t indexOffset() const { return uint64_t{firstIndex} * sizeof(uint32_t); }
     };
     /// False for a handle that is no mesh on the GPU (kMeshLoading, kMeshNone, out of range).
     bool meshBuffers(MeshHandle mesh, MeshBuffers& out) const;
@@ -113,7 +134,11 @@ protected:
         void* mapped = nullptr;
         size_t capacity = 0;  // bytes
     };
+    static constexpr uint32_t kNoArenaPage = UINT32_MAX;
     struct GpuMesh {
+        // where it is: in a page of the mesh arena, or (skinned meshes, no arena) in buffers of its own, from 0
+        uint32_t arenaPage = kNoArenaPage;
+        uint32_t firstVertex = 0, firstIndex = 0;
         Buffer vertices;
         Buffer indices;
         uint32_t indexCount = 0;
@@ -136,6 +161,12 @@ protected:
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
+    rhi::Buffer meshVertices(const GpuMesh& mesh) const;
+    rhi::Buffer meshIndices(const GpuMesh& mesh) const;
+    void releaseMeshBuffers(GpuMesh& mesh);  // its own ones and its room in the arena (once the GPU is done)
+    std::unique_ptr<MeshArena> arena_;       // null until the first static mesh
+    uint32_t arenaMegabytes_ = kMeshArenaMegabytes;
+    bool useArena() const;
     MeshHandle meshFailed(uint64_t assetId);  // remembers why, warns once, gives the error mesh
     TextureHandle textureFor(uint64_t assetId);
     TextureHandle uploadTexture(const TextureData& data, uint64_t asset);
