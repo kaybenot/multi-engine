@@ -29,11 +29,16 @@ indices, so no atomics and no prefix sum are needed: the shader writes `(first, 
 items of one mesh + material + part into instanced draws and wrote `SceneInstance`s (64 bytes) into the ring.
 
 **Decision.** A compute pass ("GPU Culling", `shaders/culling.slang`) tests every opaque item's bounding sphere
-against several views at once: the camera (opaque and prepass draws) and each drawn sun cascade (casters only). For
-each visible item it appends the instance to that view's output (`atomic add` on the batch's instance count) and the
-indirect arguments (`DrawIndexedIndirect`: index count, instance count, first index, vertex offset, first instance)
-are counted in place. Draws then use `drawIndexedIndirect` with several records per call.
+against several views at once: the camera (opaque and prepass draws) and each drawn sun cascade (casters only). Each
+visible item is marked in the view's bit field and counted into its batch's indirect arguments (`DrawIndexedIndirect`:
+index count, instance count, first index, vertex offset, first instance). A second dispatch (`shaders/cullemit.slang`) copies the marked
+instances to the view's output. Draws then use `drawIndexedIndirect` with several records per call.
 
+- **The order is the CPU's.** An instance's place is the number of marked items before it in its batch
+  (`shaders/lib/me_cullbits.slang`, with a sum per 1024 bits so that large batches stay cheap), and the same goes for the draws gathered
+  by the compaction (section 5). At first both took their places from atomic counters. Then the order followed the GPU's
+  threads, and where two surfaces have exactly the same depth, another one could win on every run: up to 10 pixels of
+  `testGpuDriven` on an RTX 3070.
 - Batches (`CullBatch`) are planned on the CPU exactly like the instanced batches before (same sort), so the result is
   the same set of instances in the same order per batch: the picture is identical (pixel-for-pixel in the tests).
 - Consecutive batches with the same mesh and material are merged into one multi-draw call (stride 20). Different
@@ -118,7 +123,7 @@ first of the two halves, so hills hide things too, and effects in the last one.
   4 x 4 texels and compares the box's nearest depth with the farthest depth there. Boxes that reach the camera's plane count as
   visible. So do materials that move vertices, as in section 2.
 - **Empty draws.** With most objects hidden, most indirect draws have no instances, and a GPU still walks through them.
-  `shaders/cullcompact.slang` gathers the ones that kept an instance and counts them, and the new
+  `shaders/cullcompactmark.slang` and `shaders/cullcompact.slang` count and gather the ones that kept an instance, and the new
   `CommandList::drawIndexedIndirectCount` draws only those (`Caps::drawIndirectCount`: Vulkan 1.2). Without it (Compat) the whole
   runs are drawn as before.
 - `RenderingSettings::occlusionCulling` (Auto / Off / On; Project Settings > Rendering > Occlusion culling). Auto: from
@@ -173,8 +178,9 @@ mode of the materials) covers a tile or a cascade.
   prepass, TAA, MSAA): every frame has the same pixels as without occlusion culling (on a software renderer). Lamps over 16,000 boxes: tiles culled on
   the GPU have the same pixels as those culled on the CPU (in several chunks), and kept tiles are drawn again exactly when a
   box in them moves, goes or comes back. On the Full and the Compat tier, with Vulkan validation.
-- Instances of one draw are appended in no fixed order. Two surfaces at exactly the same depth may therefore swap a pixel
-  (`testGpuDriven` on Compat with a software renderer: 4 edge pixels in some runs, none with one thread).
+- `testCullingOrder` (also with `--occlusion-only`): 1200 places with six boxes of other colors at exactly the same depth, as instances and
+  as draws of their own. Every frame has the CPU's pixels, with occlusion culling on and off. Places from atomic counters got
+  up to 58,000 pixels wrong.
 
 **Measurements** (RTX 3070, Vulkan, Full tier, Release, 1920 x 1080, another program running, so the CPU times are noisy).
 `render_bench --scene city`: 144 houses full of furniture seen from a street, 24,649 objects of which about 17,130 are hidden, 40
