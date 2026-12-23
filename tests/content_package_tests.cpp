@@ -1,5 +1,6 @@
 // Content packages (.mepak) and the virtual file system: writing, reading, damage, mounting over folders, patches,
 // loose files beside packages, and a game's asset database read from a package (docs/design/content-packages.md).
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>

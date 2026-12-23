@@ -23,10 +23,12 @@
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
+#include "ProjectScan.h"
 #include "ProjectTools.h"
 #include "ScenePalette.h"
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
+#include "me/editor/CurveEditor.h"
 #include "me/editor/EditorTask.h"
 #include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
@@ -720,6 +722,58 @@ static void testProjectLastChange() {
     fs::remove_all(root, ec);
 }
 
+// The window got focus back: files changed outside the editor are noticed (added, edited, removed, moved, their .meta),
+// what the engine or the game writes is not, and without a change nothing more is read.
+static void testProjectScan() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_editor_tests_project_scan";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    for (const char* dir : {"game/Assets/Library", "game/Scripts/Shared/obj", "game/Library", "game/Saved", "game/Builds", "game/.git", "shaders/lib"})
+        fs::create_directories(root / dir, ec);
+    const fs::path game = root / "game";
+    auto write = [](const fs::path& file, const char* text) { std::ofstream(file, std::ios::binary) << text; };
+    write(game / "Assets" / "a.txt", "one");
+    write(game / "Scripts" / "Shared" / "Hero.cs", "class Hero {}");
+    write(root / "shaders" / "lib" / "light.slang", "x");
+    uint64_t known = 0;
+    // whether the files differ from the last look
+    auto changed = [&] {
+        const ProjectScan scan = scanProject(game, {root / "shaders", root / "missing"}, known, 7);
+        CHECK(scan.assetsRevision == 7 && scan.stamp != 0);
+        const bool different = scan.stamp != known;
+        CHECK(scan.assets.entries.empty() == !different);  // the asset index is read only after a change
+        known = scan.stamp;
+        return different;
+    };
+    CHECK(changed());   // the first look
+    CHECK(!changed());
+    write(game / "Library" / "x.mesh", "x");
+    write(game / "Saved" / "save.json", "x");
+    write(game / "Builds" / "Game.exe", "x");
+    write(game / ".git" / "index", "x");
+    write(game / "Scripts" / "Shared" / "obj" / "Hero.g.cs", "x");
+    CHECK(!changed());  // the engine's, the game's and the tools' own files
+    write(game / "Assets" / "Library" / "b.txt", "x");  // (a folder of the game's that is only called so)
+    CHECK(changed());
+    write(game / "Assets" / "a.txt", "longer");
+    CHECK(changed());
+    fs::last_write_time(game / "Assets" / "a.txt", fs::file_time_type::clock::now() - std::chrono::hours(3), ec);  // same size
+    CHECK(changed());
+    write(game / "Assets" / "a.txt.meta", "{}");  // import settings
+    CHECK(changed());
+    fs::rename(game / "Assets" / "a.txt", game / "Assets" / "c.txt", ec);
+    CHECK(changed());
+    fs::remove(game / "Assets" / "c.txt", ec);
+    CHECK(changed());
+    write(game / "Scripts" / "Shared" / "Hero.cs", "class Hero { int hp; }");
+    CHECK(changed());
+    write(root / "shaders" / "lib" / "light.slang", "xy");
+    CHECK(changed());
+    CHECK(!changed());
+    fs::remove_all(root, ec);
+}
+
 // EditorTask (me/editor/EditorTask.h): main-thread slices, worker steps, waiting a frame, failing, cancelling,
 // progress and timings; then opening a new project the way the editor does it, without a window: the steps
 // that do not draw (project file, asset scan on a worker, import refresh, the startup scene read on a worker
@@ -959,6 +1013,179 @@ static void testCanvasRowDrop() {
     CHECK(canvasRowDropIndex(middles, 0.0f, 2) == 0);           // the last row moved to the top
     CHECK(canvasRowDropIndex(middles, 40.0f, 2) == 2);          // dropped where it is: stays
     CHECK(canvasRowDropIndex(middles, 20.0f, 1) == 1);          // the same for a row in the middle
+}
+
+// A node canvas measures its nodes at zoom 1 whatever the zoom is: values typed on a node must not slide over the names
+// of its inputs when the graph is zoomed out.
+static void testCanvasZoomLayout() {
+    struct Host : NodeCanvasHost {
+        void canvasNodes(std::vector<CanvasNode>& nodes) override {
+            CanvasNode n;
+            n.id = 1;
+            n.title = "Random Range with a long title";
+            CanvasPort in;
+            in.name = "A long input name";
+            in.inlineWidth = 60.0f;
+            n.ins.push_back(in);
+            nodes.push_back(n);
+        }
+        void canvasLinks(std::vector<CanvasLink>&) override {}
+        void moveNodes(const std::set<CanvasNodeId>&, float, float) override {}
+        void bringToFront(CanvasNodeId) override {}
+        bool connect(CanvasPin, CanvasPin) override { return false; }
+        CanvasPin detachInput(CanvasPin) override { return {}; }
+        void deleteLink(const CanvasLink&) override {}
+        void disconnectNodes(const std::set<CanvasNodeId>&) override {}
+        void deleteNodes(const std::set<CanvasNodeId>&) override {}
+        void copyNodes(const std::set<CanvasNodeId>&) override {}
+        std::set<CanvasNodeId> paste(float, float) override { return {}; }
+        void requestUndo() override {}
+        void requestRedo() override {}
+        void requestSave() override {}
+        void openSearch(float, float, CanvasPin) override {}
+    } host;
+    ImGuiContext* before = ImGui::GetCurrentContext();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280, 720);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;  // (nothing is drawn: no texture is ever made)
+    NodeCanvas canvas;
+    float width[2] = {}, value[2] = {};  // graph units at zoom 1 and 0.5
+    for (int k = 0; k < 2; ++k) {
+        CanvasView view;
+        view.zoom = k == 0 ? 1.0f : 0.5f;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(1000, 600));
+        ImGui::Begin("graph");
+        canvas.draw(host, view, false);
+        if (const CanvasNodeLayout* l = canvas.layout(1)) {
+            width[k] = (l->max.x - l->min.x) / view.zoom;
+            value[k] = (l->inValues[0].x - l->min.x) / view.zoom;
+        }
+        ImGui::End();
+        ImGui::EndFrame();
+    }
+    CHECK(width[0] > 0.0f && std::abs(width[1] - width[0]) < 1.0f);
+    CHECK(value[0] > 0.0f && std::abs(value[1] - value[0]) < 1.0f);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(before);
+}
+
+// The curves of a timeline (ui::CurveView) with a mouse: selecting, moving keys between their neighbours, tangents, a
+// box, a normalized curve that keeps its scale while a key is dragged.
+static void testCurveView() {
+    struct Point {
+        float x, y, slope;
+        bool operator==(const Point&) const = default;
+    };
+    ImGuiContext* before = ImGui::GetCurrentContext();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280, 720);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+    std::vector<Point> points;
+    bool locked = false;
+    ui::CurveView view;
+    std::vector<ui::CurveKeyRef> selection;
+    ui::CurveView::Result seen;  // everything a gesture reported
+    TimelineView axis;
+    axis.pxPerSecond = 100.0f;
+    const ImVec2 origin(100, 100), size(500, 216);  // 200 pixels of values between the pads
+    const auto frame = [&](ImVec2 mouse, bool down) {
+        io.AddMousePosEvent(mouse.x, mouse.y);
+        io.AddMouseButtonEvent(0, down);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("curves", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+        axis.begin(origin, ImVec2(origin.x + size.x, origin.y + size.y), 5.0);
+        ui::CurveView::Curve curve;
+        curve.track = 7;
+        curve.curve = 1;
+        curve.locked = locked;
+        curve.keyCount = static_cast<int>(points.size());
+        curve.key = [&](int k) {
+            const Point& p = points[static_cast<size_t>(k)];
+            return ui::CurveView::Key{p.x, p.y, p.slope, p.slope, true};
+        };
+        curve.evaluate = [&](float) { return points.front().y; };
+        ui::CurveView::Edit edit;
+        edit.move = [&](const ui::CurveKeyRef& k, float x, float y) { points[static_cast<size_t>(k.key)].x = x, points[static_cast<size_t>(k.key)].y = y; };
+        edit.turn = [&](const ui::CurveKeyRef& k, bool, float slope) { points[static_cast<size_t>(k.key)].slope = slope; };
+        const ui::CurveView::Result r = view.draw("canvas", axis, 5.0f, {curve}, selection, edit, origin, size);
+        seen.moved |= r.moved, seen.turned |= r.turned, seen.finished |= r.finished;
+        if (r.clicked) seen.clicked = true, seen.clickedX = r.clickedX;
+        ImGui::End();
+        ImGui::EndFrame();
+    };
+    // a press at one place, released at another
+    const auto drag = [&](ImVec2 from, ImVec2 to) {
+        seen = {};
+        frame(from, false);
+        frame(from, true);
+        frame(ImVec2((from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f), true);
+        frame(to, true);
+        frame(to, false);
+    };
+    // values 0..10 fitted with a tenth above and below: 12 units on 200 pixels
+    const auto at = [&](float x, float y) { return ImVec2(origin.x + x * 100.0f, origin.y + 208.0f - (y + 1.0f) / 12.0f * 200.0f); };
+    const auto reset = [&] {
+        points = {{1, 0, 0}, {2, 5, 0}, {3, 5, 0}, {4, 10, 0}};
+        selection.clear();
+        view.fit();
+        frame(ImVec2(0, 0), false);
+        frame(ImVec2(0, 0), false);
+    };
+    const auto ref = [](int key) { return ui::CurveKeyRef{7, 1, key}; };
+
+    reset();
+    drag(at(2, 5), at(2.5f, 8));  // one key in time and value
+    CHECK(seen.moved && seen.finished && !seen.clicked && selection == std::vector{ref(1)});
+    CHECK(std::abs(points[1].x - 2.5f) < 0.02f && std::abs(points[1].y - 8.0f) < 0.05f && points[2] == (Point{3, 5, 0}));
+
+    reset();
+    drag(at(2, 5), at(4.8f, 5));  // stops before the next key
+    CHECK(points[1].x < points[2].x && points[1].x > 2.99f);
+
+    reset();
+    selection = {ref(2), ref(1)};  // two neighbours, picked in any order: they move together, up to the key after them
+    drag(at(2, 5), at(2.5f, 5));
+    CHECK(std::abs(points[1].x - 2.5f) < 0.02f && std::abs(points[2].x - 3.5f) < 0.02f);
+    drag(ImVec2(at(2.5f, 5).x, at(2.5f, 5).y), at(4.9f, 5));
+    CHECK(points[1].x < points[2].x && points[2].x < points[3].x);
+
+    reset();
+    drag(at(1.5f, 7), at(3.5f, 3));  // a box around the middle keys changes nothing but the selection
+    CHECK((selection == std::vector{ref(1), ref(2)}) && !seen.moved && !seen.finished && !seen.clicked);
+    drag(at(2.5f, 9), at(2.5f, 9));  // a click on empty space
+    CHECK(selection.empty() && seen.clicked && std::abs(seen.clickedX - 2.5f) < 0.02f);
+
+    reset();
+    selection = {ref(1)};
+    const ImVec2 handle(at(2, 5).x + 50.0f, at(2, 5).y);  // flat: 50 pixels to the right
+    drag(handle, ImVec2(handle.x, handle.y - 50.0f));     // 45 degrees up on the screen
+    CHECK(seen.turned && seen.finished && !seen.moved && std::abs(points[1].slope - 6.0f) < 0.1f);  // 3 units in half a second
+
+    reset();
+    locked = true;
+    drag(at(2, 5), at(2.5f, 8));  // selected, not moved
+    CHECK(selection == std::vector{ref(1)} && points[1] == (Point{2, 5, 0}));
+    locked = false;
+
+    // normalized: 0..10 is drawn as 0..1 (with 0.1 around it); a key dragged past the top must not rescale the curve
+    view.normalized = true;
+    reset();
+    const auto atUnit = [&](float x, float y) { return ImVec2(origin.x + x * 100.0f, origin.y + 208.0f - (y + 0.1f) / 1.2f * 200.0f); };
+    drag(atUnit(4, 1), atUnit(4, 1.05f));
+    CHECK(std::abs(points[3].y - 10.5f) < 0.06f);
+
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(before);
 }
 
 // Inspector > Add Component and the Component menu list the component types as a tree: "Game (C#)" with the game's
@@ -1254,6 +1481,7 @@ int main() {
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
                           {"generated part of AGENTS.md", testAiGuideSection},
                           {"project last change (hub)", testProjectLastChange},
+                          {"files changed outside the editor", testProjectScan},
                           {"editor tasks, opening a project without a window", testEditorTask},
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
@@ -1261,6 +1489,8 @@ int main() {
                           {"game build content packages", testGamePackaging},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
+                          {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},
+                          {"curve view: selecting, moving keys, tangents", testCurveView},
                           {".NET SDKs on this computer", testDotNetSdks}};
     for (const Test& t : tests) {
         const int before = g_failures;

@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --ui-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "DeferredLighting.h"
+#include "MeshArena.h"
 #include "Shadows.h"
 #include "Sky.h"
 #include "TerrainRendering.h"
@@ -79,6 +80,29 @@ Vec3 pointInView(const SceneView& v, float x, float y, float depth) {
     float w[4];
     project(invView, p, w);
     return {w[0], w[1], w[2]};
+}
+
+// Which ranges of a shared mesh buffer are taken (src/MeshArena.h).
+void testRangeAllocator() {
+    std::printf("range allocator\n");
+    RangeAllocator r;
+    CHECK(r.allocate(1) == RangeAllocator::kNone && r.capacityFor(10) == 10);
+    r.grow(100);
+    CHECK(r.allocate(30) == 0 && r.allocate(20) == 30 && r.allocate(50) == 50 && r.used() == 100);
+    CHECK(r.allocate(1) == RangeAllocator::kNone && r.capacityFor(5) == 105);
+    r.release(0, 30);
+    r.release(50, 50);
+    CHECK(r.freeRanges() == 2);
+    CHECK(r.allocate(25) == 0);       // the smallest range that fits
+    CHECK(r.capacityFor(60) == 110);  // 50 are free at the end
+    r.grow(120);
+    CHECK(r.freeRanges() == 2 && r.allocate(70) == 50);
+    r.release(30, 20);  // joins the 5 left in front of it
+    CHECK(r.freeRanges() == 1 && r.allocate(25) == 25);
+    r.release(0, 25);
+    r.release(50, 70);
+    r.release(25, 25);  // between two free ranges
+    CHECK(r.freeRanges() == 1 && r.used() == 0 && r.allocate(120) == 0);
 }
 
 void testCascades() {
@@ -368,6 +392,7 @@ ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
+bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
     if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))
@@ -609,6 +634,155 @@ void testUiTextures(AppWindow& app, SceneRenderer& scene, const std::string& out
     app.device().waitIdle();
 }
 
+// Soft-edged and image masks (me/render/UiTexture.h UiLayer, docs/design/game-ui-stage4.md): white layers through a mask,
+// shown by a UI over black, so a pixel's brightness is how much of the mask is there.
+void testUiLayers(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("ui layers: soft and image masks\n");
+    constexpr uint64_t kScreen = 0x7e57'0003, kPicture = 0x7e57'0004;
+    constexpr uint32_t W = 256, H = 128;
+    scene.defineRenderTexture(kScreen, W, H);
+    scene.defineRenderTexture(kPicture, 64, 64);
+    uint64_t uiFrame = 1000;  // (any number that changes with every UI)
+    auto quad = [](UiTextureDraw& draw, float x0, float y0, float x1, float y1, uint32_t color, const float* uv, rhi::TextureView texture) {
+        const uint32_t first = static_cast<uint32_t>(draw.vertices.size()), index = static_cast<uint32_t>(draw.indices.size());
+        const float whole[4] = {0, 0, 1, 1};
+        if (!uv) uv = whole;
+        draw.vertices.push_back({x0, y0, uv[0], uv[1], color});
+        draw.vertices.push_back({x1, y0, uv[2], uv[1], color});
+        draw.vertices.push_back({x1, y1, uv[2], uv[3], color});
+        draw.vertices.push_back({x0, y1, uv[0], uv[3], color});
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) draw.indices.push_back(first + i);
+        draw.commands.push_back({index, 6, {0, 0, 4096, 4096}, texture, -1});
+    };
+    UiTextureDraw screen;
+    auto begin = [&] {
+        ++uiFrame;
+        screen = UiTextureDraw{};
+        screen.renderTexture = kScreen;
+        screen.clear[3] = 1.0f;
+    };
+    // a 64 x 64 element of one color behind a mask, `content` instead of the color when it has any
+    auto masked = [&](UiMask mask, uint32_t color, UiLayer& out, UiTextureDraw content = {}) {
+        UiLayerDraw layer;
+        layer.width = layer.height = 64;
+        layer.content = std::move(content);
+        if (layer.content.commands.empty()) quad(layer.content, 0, 0, 64, 64, color, nullptr, {});
+        mask.rect[2] = mask.rect[3] = 64;
+        layer.mask = std::move(mask);
+        return scene.queueUiLayer(std::move(layer), uiFrame, out);
+    };
+    auto show = [&](const UiLayer& layer, float x, float y) { quad(screen, x, y, x + 64, y + 64, 0xFFFFFFFFu, layer.uv, scene.uiLayerView(layer.texture)); };
+    auto draw = [&](const char* name) {
+        const uint64_t before = scene.uiTexturesDrawn();
+        scene.queueUiTexture(std::move(screen));
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.drawUiTextures(cmd, 0); });
+        CHECK(scene.uiTexturesDrawn() == before + 1);
+        Image image = readback(app.device(), scene.textureImage(kScreen), W, H);
+        image.writePpm(outPrefix + "_ui_" + name + ".ppm");
+        return image;
+    };
+    auto at = [](const Image& image, uint32_t x, uint32_t y, int channel = 0) {
+        return static_cast<float>(image.rgba[(static_cast<size_t>(y) * image.width + x) * 4 + static_cast<size_t>(channel)]) / 255.0f;
+    };
+    auto near = [](float a, float b, float eps = 0.04f) { return std::fabs(a - b) <= eps; };
+    constexpr uint32_t kWhite = 0xFFFFFFFFu;
+
+    // ---- shapes
+    begin();
+    UiMask ellipse, rounded, triangle, sharp;
+    ellipse.kind = UiMaskKind::Ellipse;
+    ellipse.feather = 16.0f;
+    rounded.radius = 16.0f;
+    rounded.feather = 8.0f;
+    triangle.kind = UiMaskKind::Polygon;
+    triangle.feather = 8.0f;
+    triangle.points = {{0, 0}, {64, 0}, {0, 64}};
+    sharp.kind = UiMaskKind::Ellipse;
+    UiLayer a, b, c, d;
+    CHECK(masked(ellipse, kWhite, a) && masked(rounded, kWhite, b) && masked(triangle, 0xFF0000FFu, c) && masked(sharp, 0x80FFFFFFu, d));
+    show(a, 0, 0);
+    show(b, 64, 0);
+    show(c, 128, 0);
+    show(d, 192, 0);
+    Image image = draw("masks");
+    std::printf("  ellipse: middle %.2f, 8 px in %.2f, corner %.2f\n", at(image, 32, 32), at(image, 8, 32), at(image, 2, 2));
+    CHECK(near(at(image, 32, 32), 1) && near(at(image, 8, 32), 0.5f, 0.08f) && at(image, 1, 32) < 0.05f && at(image, 2, 2) == 0);
+    CHECK(at(image, 4, 32) < at(image, 8, 32) && at(image, 8, 32) < at(image, 12, 32));  // it fades
+    CHECK(near(at(image, 96, 32), 1) && near(at(image, 96, 4), 0.55f, 0.1f) && at(image, 65, 1) == 0);
+    CHECK(near(at(image, 128 + 18, 18), 1) && at(image, 128 + 50, 50) == 0);  // inside and outside the triangle
+    CHECK(at(image, 128 + 18, 18, 1) == 0);                                   // in its own color
+    CHECK(near(at(image, 192 + 32, 32), 0.5f) && near(at(image, 192 + 3, 32), 0.5f) && at(image, 192 + 2, 2) == 0);  // half transparent, sharp
+
+    // ---- a picture: its left half opaque white, its right half opaque dark gray but for a transparent strip at the end
+    screen = UiTextureDraw{};
+    screen.renderTexture = kPicture;
+    quad(screen, 0, 0, 32, 64, kWhite, nullptr, {});
+    quad(screen, 32, 0, 48, 64, 0xFF404040u, nullptr, {});
+    scene.queueUiTexture(std::move(screen));
+    app.device().immediate([&](rhi::CommandList& cmd) { scene.drawUiTextures(cmd, 0); });
+    begin();
+    UiMask picture;
+    picture.kind = UiMaskKind::Image;
+    picture.image = kPicture;
+    CHECK(masked(picture, kWhite, a));
+    picture.luminance = true;
+    CHECK(masked(picture, kWhite, b));
+    picture.invert = true;
+    CHECK(masked(picture, kWhite, c));
+    picture.luminance = picture.invert = false;
+    picture.imageUv[1] = -0.5f;  // (Fit: half as high, in the middle)
+    picture.imageUv[3] = 1.5f;
+    CHECK(masked(picture, kWhite, d));
+    show(a, 0, 0);
+    show(b, 64, 0);
+    show(c, 128, 0);
+    show(d, 192, 0);
+    image = draw("image_masks");
+    std::printf("  image: alpha %.2f %.2f %.2f, brightness %.2f %.2f %.2f\n", at(image, 16, 32), at(image, 40, 32), at(image, 56, 32), at(image, 80, 32), at(image, 104, 32), at(image, 120, 32));
+    CHECK(near(at(image, 16, 32), 1) && near(at(image, 40, 32), 1) && at(image, 56, 32) == 0);
+    CHECK(near(at(image, 80, 32), 1) && near(at(image, 104, 32), 0.25f) && at(image, 120, 32) == 0);
+    CHECK(at(image, 144, 32) < 0.02f && near(at(image, 168, 32), 0.75f) && near(at(image, 184, 32), 1));
+    CHECK(near(at(image, 208, 32), 1) && at(image, 208, 8) == 0 && at(image, 208, 56) == 0);
+    UiMask missing = picture;
+    missing.image = 0x7e57'ffff;
+    CHECK(!masked(missing, kWhite, a));  // no such picture: the UI is told
+
+    // ---- a mask inside a mask, and many of them in one UI
+    begin();
+    UiMask half;  // the left half
+    half.kind = UiMaskKind::Polygon;
+    half.points = {{0, 0}, {32, 0}, {32, 64}, {0, 64}};
+    CHECK(masked(half, kWhite, a));
+    UiTextureDraw inner;
+    quad(inner, 0, 0, 64, 64, kWhite, a.uv, scene.uiLayerView(a.texture));
+    CHECK(masked(ellipse, kWhite, b, std::move(inner)));
+    show(b, 0, 0);
+    int placed = 0;
+    constexpr int kMany = 700;  // more than one page holds, more than one pool of resource sets
+    for (int i = 0; i < kMany; ++i) {
+        placed += masked(ellipse, 0xFF00FF00u, c) ? 1 : 0;
+        if (i == 0 || i == kMany - 1) show(c, i == 0 ? 64.0f : 128.0f, 0);
+    }
+    CHECK(placed == kMany);
+    image = draw("nested_masks");
+    CHECK(near(at(image, 26, 32), 1) && at(image, 40, 32) == 0 && at(image, 1, 1) == 0);
+    CHECK(near(at(image, 96, 32, 1), 1) && near(at(image, 160, 32, 1), 1) && at(image, 129, 1, 1) == 0);
+    app.device().waitIdle();
+}
+
+// The largest difference of a pixel's channel (0..255) and how many pixels differ by more than 2.
+uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
+    maxDiff = 0;
+    uint32_t off = 0;
+    for (size_t i = 0; i + 3 < a.rgba.size() && i + 3 < b.rgba.size(); i += 4) {
+        int d = 0;
+        for (size_t c = 0; c < 3; ++c) d = std::max(d, std::abs(static_cast<int>(a.rgba[i + c]) - static_cast<int>(b.rgba[i + c])));
+        maxDiff = std::max(maxDiff, d);
+        if (d > 2) ++off;
+    }
+    return off;
+}
+
 // The GPU-driven paths (docs/design/gpu-culling.md) draw the same picture as the CPU ones: lights assigned to clusters
 // by a compute pass, and the camera and the shadow cascades culled on the GPU and drawn with (multi-)draw indirect.
 void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
@@ -670,36 +844,11 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
         app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
         return readback(app.device(), scene.colorImage(), W, H);
     };
-    // a renderer whose very first frame assigns the lights on the GPU (a game that starts in a map with many lights):
-    // it has no CPU light lists yet
-    {
-        SceneRenderer first;
-        std::string error;
-        CHECK(first.init(app.device(), ME_SHADER_DIR, &error));
-        first.ensureTarget(W, H);
-        first.setLightAssignment(GpuWork::On);
-        app.device().immediate([&](rhi::CommandList& cmd) { first.render(cmd, 0, view, items); });
-        CHECK(first.lastLightsOnGpu());
-        app.device().waitIdle();
-        first.shutdown();
-    }
-    // the largest difference of a pixel's channel (0..255) and how many pixels differ by more than 2
-    auto compare = [&](const Image& a, const Image& b, int& maxDiff) {
-        maxDiff = 0;
-        uint32_t off = 0;
-        for (size_t i = 0; i + 3 < a.rgba.size() && i + 3 < b.rgba.size(); i += 4) {
-            int d = 0;
-            for (int c = 0; c < 3; ++c) d = std::max(d, std::abs(static_cast<int>(a.rgba[i + c]) - static_cast<int>(b.rgba[i + c])));
-            maxDiff = std::max(maxDiff, d);
-            if (d > 2) ++off;
-        }
-        return off;
-    };
     frame(GpuWork::Off, GpuWork::Off);  // (the target's first frame)
     const Image cpu = frame(GpuWork::Off, GpuWork::Off);
     CHECK(!scene.lastLightsOnGpu() && !scene.lastCulledOnGpu());
     int maxSame = 0;
-    const uint32_t offSame = compare(cpu, frame(GpuWork::Off, GpuWork::Off), maxSame);
+    const uint32_t offSame = differingPixels(cpu, frame(GpuWork::Off, GpuWork::Off), maxSame);
     CHECK(offSame == 0);  // the picture does not change from frame to frame
     const uint32_t cpuDraws = scene.stats().drawCalls;
     cpu.writePpm(outPrefix + "_driven_cpu.ppm");
@@ -714,8 +863,8 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const Image both = frame(GpuWork::On, GpuWork::On);
     both.writePpm(outPrefix + "_driven_gpu.ppm");
     int maxLights = 0, maxCulled = 0, maxBoth = 0, maxAuto = 0;
-    const uint32_t offLights = compare(cpu, lights, maxLights), offCulled = compare(cpu, culled, maxCulled), offBoth = compare(cpu, both, maxBoth);
-    const uint32_t offAuto = compare(lights, autoLights, maxAuto);
+    const uint32_t offLights = differingPixels(cpu, lights, maxLights), offCulled = differingPixels(cpu, culled, maxCulled), offBoth = differingPixels(cpu, both, maxBoth);
+    const uint32_t offAuto = differingPixels(lights, autoLights, maxAuto);
     std::printf("  CPU twice: %u pixels differ (max %d)\n", offSame, maxSame);
     std::printf("  GPU lights: %u pixels differ (max %d / 255); GPU culling%s: %u (max %d), %u draw calls (CPU %u); both: %u (max %d)\n", offLights,
                 maxLights, canCull ? "" : " (unavailable on this device)", offCulled, maxCulled, culledDraws, cpuDraws, offBoth, maxBoth);
@@ -733,6 +882,147 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
     // multi-draw: the two halves of a box share a call, so culling never needs more calls than the CPU path
     if (canCull) CHECK(culledDraws <= cpuDraws);
     scene.setLightAssignment(GpuWork::Auto);
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    {   // a renderer whose very first frame has enough lights for the GPU: the CPU's lists were never made
+        SceneRenderer first;
+        std::string error;
+        CHECK(first.init(app.device(), ME_SHADER_DIR, &error));
+        first.ensureTarget(W, H);
+        first.setLightAssignment(GpuWork::On);
+        app.device().immediate([&](rhi::CommandList& cmd) { first.render(cmd, 0, view, items); });
+        CHECK(first.lastLightsOnGpu());
+        app.device().waitIdle();
+        first.shutdown();
+    }
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+}
+
+// The mesh arena (docs/design/mesh-arena.md): different meshes in shared buffers look the same as meshes with buffers of
+// their own, on the CPU path and with GPU culling, where one multi-draw covers all of them; pages that grow, several
+// pages, a mesh bigger than a page, and the room of dropped meshes.
+void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("mesh arena\n");
+    const uint32_t W = 480, H = 270;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 10, 20};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 300.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 80000.0f;
+    view.lighting.ambientIntensity = 20000.0f;
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;
+    scene.setShadowSettings(shadows);
+
+    constexpr int kMeshes = 60;
+    std::vector<MeshData> data;
+    for (int i = 0; i < kMeshes; ++i) data.push_back(makeSphereMesh(0.35f + 0.01f * static_cast<float>(i % 7), 4 + i, 3 + i / 2));
+    data.push_back(makeSphereMesh(1.0f, 256, 128));  // over 1 MB of vertices
+    auto load = [&] {
+        std::vector<MeshHandle> handles;
+        for (const MeshData& m : data) handles.push_back(scene.addMesh(m));
+        return handles;
+    };
+    // every mesh several times, some outside the view, some that cast no shadow in between
+    auto itemsOf = [&](const std::vector<MeshHandle>& handles) {
+        std::vector<DrawItem> items = {box({0, -0.1f, 0}, {80, 0.1f, 80}, 0.8f, 0.8f, 0.8f)};
+        for (int i = 0; i < 20 * 20; ++i) {
+            const size_t m = static_cast<size_t>(i * 7) % handles.size();
+            DrawItem item = box({(static_cast<float>(i % 20) - 9.5f) * 2.0f, 0.5f, (static_cast<float>(i / 20) - 9.5f) * 2.4f}, {1, 1, 1},
+                                0.3f + 0.7f * static_cast<float>(i % 3 == 0), 0.3f + 0.7f * static_cast<float>(i % 3 == 1), 0.4f);
+            item.mesh = handles[m];
+            item.castShadows = m % 5 != 0;
+            items.push_back(item);
+        }
+        return items;
+    };
+    auto frame = [&](const std::vector<DrawItem>& items, GpuWork culling) {
+        scene.setGpuCulling(culling);
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        return readback(app.device(), scene.colorImage(), W, H);
+    };
+    const rhi::Caps& caps = app.device().caps();
+    const bool usable = caps.indirectFirstInstance && caps.multiDrawIndirect;
+    const SceneRenderer::MeshArenaStats before = scene.meshArenaStats();
+
+    scene.setMeshArena(0);
+    const std::vector<DrawItem> own = itemsOf(load());
+    CHECK(scene.meshArenaStats().usedBytes == before.usedBytes);  // buffers of their own
+    frame(own, GpuWork::Off);  // (the target's first frame)
+    const Image reference = frame(own, GpuWork::Off);
+    reference.writePpm(outPrefix + "_arena_off.ppm");
+    int maxDiff = 0;
+    CHECK(differingPixels(reference, frame(own, GpuWork::On), maxDiff) < W * H / 500);
+    const RenderStats separate = scene.stats();
+
+    scene.setMeshArena(SceneRenderer::kMeshArenaMegabytes);
+    const std::vector<DrawItem> shared = itemsOf(load());
+    const SceneRenderer::MeshArenaStats one = scene.meshArenaStats();
+    const uint32_t offCpu = differingPixels(reference, frame(shared, GpuWork::Off), maxDiff);
+    const Image culled = frame(shared, GpuWork::On);
+    const RenderStats merged = scene.stats();
+    culled.writePpm(outPrefix + "_arena_on.ppm");
+    const uint32_t offGpu = differingPixels(reference, culled, maxDiff);
+    std::printf("  %zu meshes, %u page(s), %.1f of %.1f MB used, grown %u times; %u / %u pixels differ (CPU / GPU culling)\n", data.size(), one.pages,
+                static_cast<double>(one.usedBytes) / 1048576.0, static_cast<double>(one.bytes) / 1048576.0, one.grown, offCpu, offGpu);
+    std::printf("  GPU culling, own buffers: %u draw calls, %u in the shadow pass; mesh arena: %u and %u\n", separate.drawCalls, separate.shadowDrawCalls,
+                merged.drawCalls, merged.shadowDrawCalls);
+    CHECK(offCpu == 0);
+    CHECK(offGpu < W * H / 500);
+    if (usable) {
+        CHECK(one.pages == 1 && one.grown > before.grown);
+        CHECK(separate.drawCalls >= data.size() && merged.drawCalls == 1);  // (one material)
+        CHECK(merged.shadowDrawCalls * 10 < separate.shadowDrawCalls);
+        CHECK(merged.instances == separate.instances && merged.triangles == separate.triangles && merged.shadowTriangles == separate.shadowTriangles);
+    } else {
+        CHECK(one.pages == 0 && merged.drawCalls == separate.drawCalls);
+    }
+
+    // small pages: some meshes go to further ones, the big sphere gets one of its own size
+    scene.setMeshArena(1);
+    const std::vector<DrawItem> paged = itemsOf(load());
+    const SceneRenderer::MeshArenaStats several = scene.meshArenaStats();
+    CHECK(differingPixels(reference, frame(paged, GpuWork::On), maxDiff) < W * H / 500);
+    std::printf("  1 MB pages: %u pages, %u draw calls\n", several.pages, scene.stats().drawCalls);
+    if (usable) CHECK(several.pages >= 3 && scene.stats().drawCalls <= several.pages);
+    scene.setMeshArena(SceneRenderer::kMeshArenaMegabytes);
+
+    // a mesh asset imported again and again: the room of the old one is used once the GPU is done with it
+    constexpr uint64_t kAsset = 0x6d65736861726e61ull;
+    int version = 0;
+    scene.setMeshLoader([&](uint64_t id, MeshData& out) {
+        if (id != kAsset) return false;
+        out = makeSphereMesh(0.5f, 32 + version % 2, 16);
+        return true;
+    });
+    uint64_t bytes = 0;
+    for (version = 0; version < 40; ++version) {
+        scene.invalidateMesh(kAsset);
+        app.device().flushDeferred();
+        const MeshHandle h = scene.meshFor(kAsset);
+        SceneRenderer::MeshBuffers buffers;
+        CHECK(scene.meshBuffers(h, buffers) && buffers.vertices && buffers.indices && buffers.indexCount > 0);
+        if (version == 1) bytes = scene.meshArenaStats().bytes;
+    }
+    CHECK(scene.meshArenaStats().bytes == bytes);
+    scene.setMeshArena(0);  // loaded again into buffers of its own
+    app.device().flushDeferred();
+    SceneRenderer::MeshBuffers buffers;
+    CHECK(scene.meshBuffers(scene.meshFor(kAsset), buffers) && buffers.firstVertex == 0 && buffers.firstIndex == 0);
+    CHECK(scene.meshArenaStats().usedBytes == several.usedBytes);
+    scene.setMeshArena(SceneRenderer::kMeshArenaMegabytes);
+    scene.setMeshLoader({});
+    scene.invalidateMesh(kAsset);
+
     scene.setGpuCulling(GpuWork::Auto);
     app.device().waitIdle();
     scene.setTarget(0);
@@ -863,9 +1153,14 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_uiOnly) {
+        if (g_uiOnly) {
+            testUiTextures(app, scene, outPrefix);
+            testUiLayers(app, scene, outPrefix);
+        }
         if (g_drivenOnly) {
             testGpuDriven(app, scene, outPrefix);
+            testMeshArena(app, scene, outPrefix);
             testMaterialValues(app, scene, outPrefix);
         }
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
@@ -1767,12 +2062,13 @@ int testGpu(const std::string& outPrefix, bool validation) {
             return sum;
         };
         const Image plain = frame({}, 1.0f);
-        // GTAO: the ground next to the tall box (in its shadow: ambient light only) gets darker
+        // GTAO: the ground next to the box on the right (in its shadow: ambient light only) gets darker. The side it
+        // touches is on screen there: next to the tall box in the middle nothing within the radius is.
         view.environment.ambientOcclusion.intensity = 1.5f;
         view.environment.ambientOcclusion.radius = 1.0f;
         const Image ao = frame({}, 1.0f);
         ao.writePpm(outPrefix + "_ao.ppm");
-        const Vec3 contactPoint{-0.62f, 0, -0.3f}, open{2, 0, 2.5f};
+        const Vec3 contactPoint{5.4f, 0, 4.7f}, open{2, 0, 2.5f};
         std::printf("  ambient occlusion: contact %.3f (without %.3f), open ground %.3f (without %.3f)\n", lum(ao, contactPoint), lum(plain, contactPoint),
                     lum(ao, open), lum(plain, open));
         if (compat) {  // no GTAO on the Compat tier: the same image
@@ -1947,17 +2243,35 @@ int testGpu(const std::string& outPrefix, bool validation) {
         std::printf("  frames with the UI: %d presented\n", presented);
         CHECK(presented > 0);
         CHECK(g_vulkanErrors == errorsBefore);
+
+        // released while the UI is built (a window with a preview closes): the frame being built still draws it, so it
+        // lives until the GPU is done with that frame
+        const int presentedBefore = presented;
+        bool released = false;
+        const int frames = static_cast<int>(rhi::Device::kFramesInFlight) + 1;
+        for (int f = 0; f < frames; ++f) {
+            app.pollEvents({});
+            app.beginUi();
+            if (f == 0) app.device().defer([&released] { released = true; });
+            app.endFrame([&](rhi::CommandList&, uint32_t) {
+                if (presented++ - presentedBefore < frames - 1) CHECK(!released);
+            });
+        }
+        if (presented - presentedBefore == frames) CHECK(released);
+        app.device().flushDeferred();  // (a window that presented fewer frames: before `released` goes away)
     }
 
     testCameraTargets(app, scene, outPrefix);
     testLocalPlayerViews(app, scene, outPrefix);
     testUiTextures(app, scene, outPrefix);
+    testUiLayers(app, scene, outPrefix);
     {
         // on a renderer of their own: they compare pictures pixel by pixel, which state left by the tests above
         // (light and shadow caches) would disturb
         SceneRenderer fresh;
         if (fresh.init(app.device(), ws.shaderDirectory, &error)) {
             testGpuDriven(app, fresh, outPrefix);
+            testMeshArena(app, fresh, outPrefix);
             testMaterialValues(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
             app.device().waitIdle();
@@ -2421,6 +2735,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
+        else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());
@@ -2428,6 +2743,7 @@ int main(int argc, char** argv) {
 #ifdef ME_WEBGPU_BACKEND
     registerWebGpuBackend();
 #endif
+    testRangeAllocator();
     testCascades();
     testCascadeFit();
     testAtlas();

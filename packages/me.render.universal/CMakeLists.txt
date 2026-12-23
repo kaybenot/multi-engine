@@ -34,6 +34,7 @@ me_add_package(
         src/LightingPath.cpp
         src/TexturePreview.cpp
         src/GpuDriven.cpp
+        src/MeshArena.cpp
         src/UiTexturePass.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
@@ -65,7 +66,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
     ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
-    uitexture:vsUi:vertex uitexture:psUi:fragment
+    uitexture:vsUi:vertex uitexture:psUi:fragment uimask:vsUiMask:vertex uimask:psUiMask:fragment
     debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)
 add_dependencies(me_render me_shaders)
 
@@ -111,6 +112,7 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     target_link_libraries(pipeline_cache_tests PRIVATE me_render me_render_deferred me_terrain me_water me_vfx)
     target_compile_definitions(pipeline_cache_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
     add_dependencies(pipeline_cache_tests me_shaders)
+    add_test(NAME pipeline_cache_tests COMMAND pipeline_cache_tests)
     me_warnings(pipeline_cache_tests)
 
     # --rhi=webgpu: the WebGPU backend (package me.graphics.webgpu) when it is built

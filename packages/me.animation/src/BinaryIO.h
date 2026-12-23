@@ -76,7 +76,8 @@ public:
         else pos_ = p;
     }
     void raw(void* p, size_t n) {
-        if (!ok_ || pos_ + n > data_.size()) {
+        if (n == 0) return;  // `p` of an empty vector is null, which memcpy must not get
+        if (!ok_ || n > data_.size() - pos_) {
             ok_ = false;
             std::memset(p, 0, n);
             return;

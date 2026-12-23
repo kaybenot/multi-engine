@@ -109,11 +109,22 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                             ME_FIELD(Ragdoll, flags, UInt, None),
                                             ME_FIELD(Ragdoll, inertia, Float, None),
                                             ME_FIELD(Ragdoll, iterations, UInt, None),
+                                            ME_FIELD(Ragdoll, stepLength, Float, None),
+                                            ME_FIELD(Ragdoll, stepTime, Float, None),
+                                            ME_FIELD(Ragdoll, stepHeight, Float, None),
+                                            ME_FIELD(Ragdoll, fallStrength, Float, None),
+                                            ME_FIELD(Ragdoll, state, UInt, None),
                                         });
+    registry.add<RagdollLimb>(kRagdollLimbName, {
+                                                    ME_FIELD_ENTITY(RagdollLimb, owner, None),
+                                                    ME_FIELD(RagdollLimb, bone, UInt, None),
+                                                    ME_FIELD(RagdollLimb, strength, Float, None),
+                                                });
     registry.add<RagdollPart>(kRagdollPartName, {
                                                     ME_FIELD_ENTITY(RagdollPart, owner, Reliable),
                                                     ME_FIELD(RagdollPart, bone, UInt, Reliable),
                                                     ME_FIELD(RagdollPart, axis, UInt, Reliable),
+                                                    ME_FIELD(RagdollPart, limb, UInt, Reliable),
                                                 });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAnimationPlayerName, "Animation");
@@ -125,6 +136,7 @@ void registerAnimationComponents(ComponentRegistry& registry) {
     registry.setCategory(kAnimationAimName, "Animation");
     registry.setCategory(kFootPlacementName, "Animation");
     registry.setCategory(kRagdollName, "Animation");
+    registry.setCategory(kRagdollLimbName, "Animation");
     registry.setCategory(kRagdollPartName, "Animation");
 }
 

@@ -108,8 +108,7 @@ Measured only in Debug; in Release all main-thread times are several times short
 
 ### Where `EditorTask` is worth using (not converted in this stage)
 
-* Refreshing assets after focus returns (`onFocusGained` → `refreshAssets`): 0.5–0.8 s in Debug for
-  MultiShowcase (a file scan). See "Open issues".
+* ~~Refreshing assets after focus returns~~: done without an `EditorTask`, see "Open issues", 1.
 * Opening a large scene and streaming map cells (`openScene`, `openCells`), adding a scene to
   cells (`addSceneToCells`), building HLOD (`buildHlods`).
 * Importing files dragged from Explorer (`importAssetFiles` → `refreshAssets`).
@@ -601,11 +600,22 @@ undo: 0.
 
 ## Open issues
 
-1. **Refreshing assets after focus returns blocks the frame** (0.5–0.8 s in Debug for MultiShowcase,
-   mostly the file scan in `AssetDatabase::refresh`). Proposal: scan into a new index in the background
-   (`EditorTask`, a `Worker` step) and swap the index on the main thread; background importers with a live
-   editor would need packages to declare explicitly that their `importAssetsWork` shares no state with the UI
-   (e.g. an import queue with a lock per package).
+1. ~~**Refreshing assets after focus returns blocks the frame** (0.5–0.8 s in Debug for MultiShowcase,
+   mostly the file scan in `AssetDatabase::refresh`).~~ Closed in December 2026. In a Release editor with a project
+   of 620 assets (235 `.clip` files) every return took 1.8–2.1 s, of which about 1.5 s was `importOutdatedClips`: it
+   parsed every clip only to find out whether it has a base or a reference clip. Now (`editor/src/ProjectScan.h`):
+   * When focus returns, a worker reads the names, sizes and times of the project's files and of the packages'
+     shader sources into one number (about 35 ms). The same number as last time: nothing else happens, and the
+     main thread does no work.
+   * Another number: the worker also reads the asset index (`AssetDatabase::scan`, 0.3–0.5 s in all) and the main
+     thread takes it over (`apply`), runs the importers and sends `FilesChanged`: one frame of about 70 ms in that
+     project. When the editor changed its assets meanwhile (`AssetDatabase::revision`), the scan is made again.
+   * `importOutdatedClips` parses only clips that name a base or a reference, and remembers what it found until the
+     file changes. Every other refresh of the assets gains from it too (1.8–2.1 s before, 0.4–0.5 s now).
+
+   What remains: importing what did change (a new model, a large texture) still runs on the main thread. Importers
+   on a worker with a live editor would need packages to declare explicitly that their `importAssetsWork` shares
+   no state with the UI (e.g. an import queue with a lock per package).
 2. ~~**The renderer's first frame** (140 ms in Debug: targets, pipelines of all passes, sky tables)
    is under the loading screen, but it is still one long frame.~~ Closed in
    [pipeline-cache.md](pipeline-cache.md): the project opening step "Preparing shaders" (`EditorTask`)

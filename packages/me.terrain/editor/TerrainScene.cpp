@@ -318,6 +318,8 @@ void TerrainEditor::sceneBrush(SceneToolInput& view) {
     float hitT = 0.0f;
     uint32_t hitE = 0;
     brushOnTerrain_ = !view.flying && raycastTerrain(world, view.rayOrigin, view.rayDirection, 100000.0f, hitT, hitE);
+    // over the palette or a panel the brush is not shown (a stroke or a ramp that started on the terrain goes on)
+    if (!view.hovered && !stroking_ && !rampDragging_) brushOnTerrain_ = false;
     if (brushOnTerrain_) brushPoint_ = view.rayOrigin + view.rayDirection * hitT;
     if (view.hovered) {
         view.captureMouse = true;  // clicks paint, they do not select

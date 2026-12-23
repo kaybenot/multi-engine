@@ -35,7 +35,8 @@ public:
     // An ImGui texture for a texture asset (null when it is not there).
     ImTextureID texture(AssetId id, Vec2* size = nullptr);
     void setRenderer(render::SceneRenderer* renderer) { renderer_ = renderer; }
-    // The texture view behind an ImTextureID that texture() gave (0: not one of them), for UI drawn into render textures.
+    render::SceneRenderer* renderer() const { return renderer_; }
+    // The texture view behind an ImTextureID that texture() gave or of a masked layer (0: not one of them), for UI drawn into render textures.
     uint64_t textureView(ImTextureID id) const;
 
 private:
@@ -51,6 +52,7 @@ struct DrawParams {
     float scale = 1.0f;   // screen units per document unit
     float opacity = 1.0f;
     ImVec4 clip{-1e9f, -1e9f, 1e9f, 1e9f};  // nothing is drawn outside (screen)
+    float pixels = 0.0f;  // target pixels per screen unit (soft masks are drawn at them); 0: the window's framebuffer scale
     bool hoverCharts = false;  // charts show the values under the mouse even when the document takes no pointer (previews)
 };
 

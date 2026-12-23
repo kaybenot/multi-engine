@@ -31,7 +31,10 @@
     "A frame forward (.)": "Klatka naprzód (.)",
     "A new .clip for the selected entity (it gets an AnimationPlayer playing it)": "Nowy .clip dla zaznaczonej encji (dostaje AnimationPlayer, który go gra)",
     "A skinned model with two clips (Wave, Curl) imported from glTF, and a server system that places a few of them and switches their clips with Animation.Play every few seconds.": "Model ze szkieletem i dwoma klipami (Wave, Curl) zaimportowany z glTF oraz system serwera, który ustawia kilka takich modeli i co kilka sekund zmienia im klipy przez Animation.Play.",
+    "Open a clip of an entity with a skeleton in the Animation window.": "Otwórz w oknie Animacja klip encji ze szkieletem.",
     "Paste": "Wklej",
+    "Pose bones": "Pozowanie kości",
+    "Pose the bones of the clip in the Animation window: click a joint, then move, rotate or scale the bone (W, E, R). A click on a joint picks this tool too.": "Ustawia kości klipu z okna Animacja: kliknij staw, a potem przesuwaj, obracaj albo skaluj kość (W, E, R). Kliknięcie stawu też wybiera to narzędzie.",
     "The default state: the machine starts here.": "Stan domyślny: od niego startuje maszyna.",
     "Transitions from Any State can be taken in every state (a jump, a hit reaction).": "Przejścia z Any State mogą zajść w każdym stanie (skok, reakcja na trafienie).",
     "absolute": "bezwzględnie",
@@ -431,8 +434,16 @@
     "Bones smaller than this part of the model get no body.": "Kości mniejsze niż ta część modelu nie dostają ciała.",
     "Seconds back to the animation when it is switched off.": "Sekundy powrotu do animacji po wyłączeniu.",
     "Collision layer (number) of the bodies. One that ignores itself: limbs do not collide with each other.": "Warstwa kolizji (numer) ciał. Taka, która ignoruje samą siebie: kończyny nie zderzają się ze sobą.",
-    "1: the entity follows its fallen body. 2: a humanoid gets a body for every bone that is large enough.": "1: encja podąża za leżącym ciałem. 2: humanoid dostaje ciało dla każdej dość dużej kości.",
+    "1: the entity follows its fallen body. 2: a humanoid gets a body for every bone that is large enough. 4: a humanoid that stands catches a push with steps.": "1: encja podąża za leżącym ciałem. 2: humanoid dostaje ciało dla każdej dość dużej kości. 4: stojący humanoid łapie pchnięcie krokami.",
     "The bodies are at least this many times as hard to turn as across their length. Keeps strong motors from shaking.": "Ciała obraca się co najmniej tyle razy trudniej niż w poprzek ich długości. Dzięki temu silne silniki nie drżą.",
-    "How many times per step the solver works on the joints. 0: as on others. Strong motors need about 20.": "Ile razy na krok solver pracuje nad jointami. 0: jak nad innymi. Silne silniki potrzebują około 20."
+    "How many times per step the solver works on the joints. 0: as on others. Strong motors need about 20.": "Ile razy na krok solver pracuje nad jointami. 0: jak nad innymi. Silne silniki potrzebują około 20.",
+    "Meters from under the hips that a foot reaches with a step. 0: 0.65 of a leg.": "Jak daleko (w metrach) od miejsca pod biodrami sięga stopa przy kroku. 0: 0,65 długości nogi.",
+    "Seconds of one step. Quicker steps catch harder pushes.": "Czas jednego kroku w sekundach. Szybsze kroki łapią mocniejsze pchnięcia.",
+    "Meters a foot rises with a step. 0: a tenth of a leg.": "Jak wysoko (w metrach) unosi się stopa przy kroku. 0: jedna dziesiąta nogi.",
+    "Times the strength once steps could not keep it up. 0: falls limp, 1: as stiff as it stood.": "Mnożnik siły, gdy kroki nie wystarczyły. 0: upada bezwładnie, 1: tak sztywno, jak stał.",
+    "How it is doing with steps: 0 held, 1 stepping, 2 fallen. Written by the server.": "Stan przy łapaniu równowagi krokami: 0 trzymany, 1 robi kroki, 2 upadł. Zapisuje go serwer.",
+    "The character this limb belongs to. Nothing: this entity.": "Postać, do której należy ta kończyna. Nic: ta encja.",
+    "Hash of the name of the bone the limb begins with. Usually set by game code (Animation.StartRagdollLimb).": "Hash nazwy kości, od której zaczyna się kończyna. Zwykle ustawia go kod gry (Animation.StartRagdollLimb).",
+    "Of the limb's motors. 0: hangs limp, 1: holds the animated pose with a person's strength.": "Siła silników kończyny. 0: zwisa bezwładnie, 1: trzyma pozę z animacji z siłą człowieka."
   }
 }

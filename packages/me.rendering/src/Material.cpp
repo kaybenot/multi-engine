@@ -64,7 +64,8 @@ struct Reader {
     size_t at = 0;
     bool ok = true;
     bool read(void* out, size_t n) {
-        if (!ok || at + n > bytes.size()) return ok = false;
+        if (!ok || n > bytes.size() - at) return ok = false;
+        if (n == 0) return true;  // `out` of an empty vector is null, which memcpy must not get
         std::memcpy(out, bytes.data() + at, n);
         at += n;
         return true;

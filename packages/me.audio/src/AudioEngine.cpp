@@ -408,6 +408,7 @@ struct AudioEngine::Impl {
     std::recursive_mutex mutex;
     std::thread control;
     std::atomic<bool> controlQuit{false};
+    float controlPauseMs = 0.0f;  // AudioStats::controlPauseMs
 
     bool running = false;
     // setMuted: the engine's output volume is 0. A process started for an AI assistant in the background (ME_BACKGROUND=1:
@@ -2571,9 +2572,15 @@ struct AudioEngine::Impl {
     void startControl() {
         if (!threaded || control.joinable()) return;
         controlQuit.store(false);
+        controlPauseMs = 0.0f;
         control = std::thread([this] {
+            using clock = std::chrono::steady_clock;
+            auto last = clock::now();
             while (!controlQuit.load()) {
                 if (mutex.try_lock()) {
+                    const auto now = clock::now();
+                    controlPauseMs = std::max(controlPauseMs, std::chrono::duration<float, std::milli>(now - last).count());
+                    last = now;
                     tick();
                     mutex.unlock();
                 }
@@ -3846,6 +3853,7 @@ AudioStats AudioEngine::stats() const {
     s.spatializer = m.startedSpatializer ? m.startedSpatializer->name() : "built-in panner";
     if (m.running) s.sampleRate = m.rate;
     s.frameSize = m.settings.frameSize;
+    s.controlPauseMs = m.controlPauseMs;
     s.maxVoices = m.settings.maxVoices;
     s.instances = static_cast<int>(m.instances.size());
     for (const auto& [id, inst] : m.instances) {

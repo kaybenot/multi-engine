@@ -12,8 +12,9 @@
 // `scene` call, so tools no longer have to decide among themselves who owns the mouse; the entity
 // gizmo is drawn only while a transform tool is active.
 //
-// EditorPackage::sceneTool() is still called every frame for every package: it is for handles that
-// are not a tool (a NavLink's ends, bones), and for keys that pick one of the package's tools.
+// EditorPackage::sceneTool() is still called every frame for every package: it is for what picks one of
+// the package's tools, i.e. keys, and a click on a handle that is shown while a transform tool is active
+// (a NavLink's end, a joint of the clip being edited: SceneToolInput::transformToolActive()).
 #include <functional>
 #include <string>
 

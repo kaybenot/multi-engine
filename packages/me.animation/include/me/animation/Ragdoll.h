@@ -13,12 +13,14 @@
 #include "me/animation/AnimMath.h"
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/Skeleton.h"
+#include "me/animation/StepBalance.h"
 #include "me/netcode/NetTime.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
 
 namespace me {
 class MapInstance;
+struct Joint;
 }
 
 namespace me::anim {
@@ -61,12 +63,25 @@ struct RagdollBonePose {
     int bone = -1;
     Vec3 position;
     Quat rotation;
+    bool turnOnly = false;  // a limb on an animated body: only the rotation counts, its joints hold it where the skeleton says
 };
 // Puts the bones of `poses` where they say (their scale stays); the bones between and below keep their place relative to
 // their parents. `poses` in any order; `model` as localToModel makes it.
 void applyRagdollPose(const Skeleton& skeleton, const std::vector<RagdollBonePose>& poses, std::vector<Mat34>& model);
 // A part's Transform as a bone in the model's space of an entity that stands at `placement`.
 RagdollBonePose ragdollBonePose(int bone, uint32_t axis, const Transform& part, const Transform& placement);
+
+// The two-bone legs a character steps with (Ragdoll: kRagdollStep), in the rest pose at scale 1.
+struct RagdollLegs {
+    int upper[2] = {-1, -1}, lower[2] = {-1, -1}, foot[2] = {-1, -1};  // bones, left and right
+    Vec3 stance[2];       // the ankles from the hips bone, in the model's axes
+    float length = 0.0f;  // of a leg, hip joint to ankle
+    float ankle = 0.0f;   // the ankles' height over the ground
+    bool valid() const { return foot[0] >= 0 && foot[1] >= 0; }
+};
+RagdollLegs ragdollLegs(const Skeleton& skeleton);
+// Bends the legs of a pose so that the ankles are at `ankles` and the feet turned as `turns` (model space).
+void poseLegs(const Skeleton& skeleton, const RagdollLegs& legs, const Vec3 ankles[2], const Quat turns[2], std::vector<Mat34>& model);
 
 // The ragdolls of a server world: makes and removes their bodies, drives their motors. Owned by AnimationServerSystem,
 // which runs it after the clips (before physics).
@@ -77,10 +92,14 @@ public:
     RagdollSimulation(World& world, MapInstance* instance, PoseSource animated);
 
     void update(float dt);
-    // Makes the bodies of an entity whose Ragdoll is active now instead of at the end of the tick. False: it has none (no
-    // active Ragdoll, no skinned model, no physics package).
+    // Makes the bodies of an entity that is a ragdoll now, or has a RagdollLimb, instead of at the end of the tick. False: it has none (not
+    // switched on, no skinned model, no physics package).
     bool make(EntityId owner);
-    // The body of a bone, by nameHash; a bone without one: the nearest bone above it that has (kInvalidEntity: no ragdoll).
+    // Starts (or changes the strength of) a limb on an entity of its own, unless the character has one for that bone. False:
+    // no bodies (as make()).
+    bool startLimb(EntityId owner, uint32_t bone, float strength);
+    void stopLimb(EntityId owner, uint32_t bone);  // bone 0: every limb of the character
+    // The simulated body of a bone, by nameHash; a bone without one: the nearest bone above it that has (kInvalidEntity: none).
     EntityId part(EntityId owner, uint32_t bone);
     // An impulse (N·s) on the body of a bone, as a change of its velocity: works in the tick the ragdoll starts.
     bool push(EntityId owner, uint32_t bone, Vec3 impulse);
@@ -93,14 +112,38 @@ private:
         std::vector<RagdollBody> bodies;
         std::vector<EntityId> parts;  // per body
         std::vector<float> loads;     // per body: how much stiffer its motor is for what hangs on it
+        std::vector<uint8_t> simulated;  // per body; the others are the animated body that limbs hang on and lie against
+        std::vector<float> strengths;    // per body, of this tick
+        std::vector<EntityId> apart;     // joints that only keep two bodies from colliding
+        RagdollLegs legs;
+        bool stepping = false;
+        StepBalance steps;
+        Vec3 startVelocity;  // of the character when it became a ragdoll
         EntityId hold = kInvalidEntity;  // the joint that holds the root body up (Ragdoll::balance)
         float size = 1.0f;   // of the model, in the world
         float scale = 1.0f;
         Vec3 lastRoot;       // where the animation had the root body a tick ago
         bool hasLast = false;
+        bool landed = false;  // its steps ended in the last tick
+        Vec3 rest;            // how far from there the body still stands since
+        bool driven = false;  // drive() has run once
         bool failed = false;
     };
     std::shared_ptr<const Skeleton> skeletonOf(EntityId owner) const;
+    struct LimbOf {
+        uint32_t bone = 0;
+        float strength = 0.0f;
+    };
+    void gatherLimbs();
+    bool active(EntityId owner) const;  // the whole character
+    bool wanted(EntityId owner) const { return active(owner) || limbs_.count(owner) != 0; }
+    Ragdoll settingsOf(EntityId owner) const;
+    // Which bodies are simulated now, and how strong they are; the entities changed to match.
+    void arrange(EntityId owner, const Ragdoll& settings, Record& record, const Transform& at);
+    void simulate(EntityId owner, const Ragdoll& settings, Record& record, size_t body, bool on);
+    EntityId helper(EntityId owner, const Joint& joint);
+    // Catching itself (kRagdollStep): the hips' target and velocity, the legs of model_. False: the animation leads.
+    bool step(EntityId owner, Record& record, Transform& at, Vec3 where, Vec3 reference, float force, float dt, Vec3& target, Vec3& velocity);
     Record* build(EntityId owner);
     bool adopt(EntityId owner, Record& record);
     void create(EntityId owner, const Ragdoll& settings, Record& record, const Transform& at, const std::vector<Mat34>& model);
@@ -115,8 +158,9 @@ private:
     MapInstance* instance_;
     PoseSource animated_;
     std::unordered_map<EntityId, Record> records_;
+    std::unordered_map<EntityId, std::vector<LimbOf>> limbs_;
     std::vector<Mat34> model_, before_;
-    ComponentId ragdoll_, part_, transform_, model3d_, collider_, rigidBody_, joint_, character_, serverOnly_, name_, attachment_;
+    ComponentId ragdoll_, limb_, part_, transform_, model3d_, collider_, rigidBody_, joint_, character_, serverOnly_, name_, attachment_;
     bool warned_ = false;
 };
 

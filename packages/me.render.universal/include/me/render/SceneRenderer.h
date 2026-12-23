@@ -190,7 +190,16 @@ public:
     // ---- UI drawn into render textures (me/render/UiTexture.h; package me.ui: UiDocument::targetTexture)
     /// Queues this frame's picture of a UI for its render texture (a later one for the same texture replaces it).
     void queueUiTexture(UiTextureDraw draw);
-    /// Draws what was queued this frame into the render textures and empties the queue; the textures are readable
+    /// Queues a masked part of a UI (soft edges, image masks) and says where its picture will be: draw that in its place.
+    /// `uiFrame`: the caller's UI frame (ImGui::GetFrameCount()); a new one drops what the last one queued. False: it cannot
+    /// be drawn (nothing in it, no shader).
+    bool queueUiLayer(UiLayerDraw draw, uint64_t uiFrame, UiLayer& out);
+    /// The view behind UiLayer::texture ({}: not a layer's), for a UI that shows a layer inside a render texture.
+    rhi::TextureView uiLayerView(uint64_t texture) const;
+    /// How many times drawUiTextures() drew the queue: a UI that is not queued every frame sees here whether its last
+    /// picture was drawn (a frame can be dropped while the window changes).
+    uint64_t uiTexturesDrawn() const { return uiTexturesDrawn_; }
+    /// Draws the layers and what was queued this frame into the render textures and empties the queue; the textures are readable
     /// afterwards (SHADER_READ_ONLY). render::ClientFrame::renderGameView calls it before every camera, so a camera that
     /// sees an in-game screen shows this frame's UI on it. Leaves the current target as it was.
     void drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex);
@@ -403,6 +412,8 @@ private:
     struct CullBatch {
         uint32_t first = 0, count = 0;      // items of sorted_
         uint32_t indexCount = 0, firstIndex = 0;
+        uint32_t firstVertex = 0;           // of the mesh in its buffers (firstIndex counts from the buffers' start too)
+        uint32_t arenaPage = UINT32_MAX;    // the shared buffers it is in: batches of one page can share a multi-draw
         MeshHandle mesh = 0;                // what is drawn (the fallback cube for unloaded meshes)
         MaterialHandle material = 0;
         bool skinned = false;
@@ -446,7 +457,13 @@ private:
     // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.
     void planSkinning(uint32_t frameIndex);
     void recordSkinning(rhi::CommandList& cmd);
-    void bindMeshVertices(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh) const;
+    // The vertex and index buffers the draws of one pass bound last: meshes that share buffers (the mesh arena) bind them once.
+    struct BoundMesh {
+        rhi::Buffer drawn = {};
+        uint64_t offset = 0;
+        rhi::Buffer vertices = {}, indices = {};
+    };
+    void bindMesh(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh, BoundMesh& bound) const;
     bool createSkinning(const std::string& shaderDirectory);
     void drawGrid(RGContext& c);
     // Renderer extensions (RendererExtension.h): created from the registry (again when it changes),
@@ -527,8 +544,9 @@ private:
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
-    // sorted_[first..last) when items is null), its mesh and material assets.
-    void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr);
+    // sorted_[first..last) when items is null), its mesh (or how many meshes) and material assets.
+    void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr,
+                 uint32_t meshCount = 1);
     std::vector<uint32_t> tagEntities_;  // scratch (only filled while capturing)
     struct ExtensionSlot {
         std::string id;
@@ -543,6 +561,8 @@ private:
     // UI in render textures (drawUiTextures): the pass is made the first time one is drawn
     std::unique_ptr<UiTexturePass> uiPass_;
     bool uiPassFailed_ = false;
+    UiTexturePass* uiPass();  // null: it cannot be made (said once)
+    uint64_t uiTexturesDrawn_ = 0;
     std::vector<UiTextureDraw> uiQueue_;
     uint64_t uiQueueFrame_ = 0;  // rhi::Device::frameNumber() of the queued draws
     // A picture (TransferSrc, kept so) into a render texture, from its top-left corner; the texture is made again when its
