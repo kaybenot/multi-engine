@@ -744,7 +744,7 @@ void propertyRow(const char* label, const char* tooltip) {
     ImGui::TableSetColumnIndex(0);
     ImGui::AlignTextToFramePadding();
     const std::string text = visibleLabel(label);
-    const float avail = ImGui::GetContentRegionAvail().x;
+    const float avail = ImGui::GetContentRegionAvail().x + 4.0f;  // (the cell's padding may be used before a name is cut)
     const ImVec2 size = ImGui::CalcTextSize(text.c_str());
     const bool cut = size.x > avail;
     if (cut) {  // shortened with "...": the tooltip has the whole name
