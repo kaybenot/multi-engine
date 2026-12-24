@@ -30,6 +30,27 @@ if(NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
 
+# Debug builds whose tests run several times faster: light optimization of the engine and the third-party sources, with
+# the assertions, the checked iterators and the debug runtime of a Debug build. CI's test jobs set the environment
+# variable (docs/design/build-speed.md); off by default, because a debugger shows less in optimized code.
+if(DEFINED ENV{ME_FAST_DEBUG})
+    set(_me_fast_debug_default "$ENV{ME_FAST_DEBUG}")
+else()
+    set(_me_fast_debug_default OFF)
+endif()
+option(ME_FAST_DEBUG "Optimize Debug builds lightly (faster tests, harder to debug)" ${_me_fast_debug_default})
+if(ME_FAST_DEBUG AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+    if(MSVC)
+        foreach(_flags CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG)
+            string(REGEX REPLACE "/Od|/Ob0|/RTC1" "" ${_flags} "${${_flags}}")  # /RTC1 doesn't go with optimization
+            string(APPEND ${_flags} " /O1")
+        endforeach()
+        set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)  # Jolt would put its own /Od /RTC1 there
+    else()
+        add_compile_options(-O1)
+    endif()
+endif()
+
 # Sanitizers (docs/design/sanitizers.md): the whole build, third-party sources included, checks itself while the tests
 # run. "address" = memory errors, leaks and undefined behaviour; "thread" = data races. ./build.sh sanitize ... uses it.
 set(ME_SANITIZE "" CACHE STRING "Sanitizers for the whole build: address (with undefined behaviour), thread or empty")

@@ -32,6 +32,7 @@ jobs:
     env:
       ME_TEST_SKIP_EDITOR: "1"
       ME_TEST_SKIP_GPU: "1"
+      ME_FAST_DEBUG: "1"  # the tests run several times faster (CMakeLists.txt)
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       # Compiler cache: CMake takes the launcher from these variables, CMakeLists.txt then puts the debug info into
@@ -92,6 +93,7 @@ jobs:
     timeout-minutes: 180
     env:
       ME_TEST_SKIP_GPU: "1"
+      ME_FAST_DEBUG: "1"  # the tests run several times faster (CMakeLists.txt)
       ME_BUILD_KEEP_GOING: "1"
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -197,6 +199,7 @@ jobs:
     env:
       ME_TEST_SKIP_EDITOR: "1"
       ME_TEST_SKIP_GPU: "1"
+      ME_FAST_DEBUG: "1"  # the tests run several times faster (CMakeLists.txt)
       ME_BUILD_KEEP_GOING: "1"
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
