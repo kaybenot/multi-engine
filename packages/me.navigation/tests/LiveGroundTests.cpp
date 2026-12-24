@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/assets/GeneratedAssets.h"
 #include "me/navigation/NavMeshBuild.h"
 #include "me/navigation/NavigationComponents.h"
@@ -76,12 +77,27 @@ public:
     // Until every tile is made (a tile is seen to be needed a few ticks after the ground changed).
     void settle() {
         int quiet = 0;
-        for (int i = 0; i < 8000 && quiet < 8; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto step = [&] {
             tick();
             quiet = terrains.stats().making + terrains.stats().waiting + navigation.stats().liveWaiting == 0 ? quiet + 1 : 0;
             if (!quiet) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
+        };
+        for (int i = 0; i < 8000 && quiet < 8; ++i) step();
         CHECK(quiet >= 8);
+        if (quiet >= 8) return;
+        // It happened once, on a macOS machine of CI: what is missing, and is it stuck or only slow?
+        const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+        const auto say = [&](const char* when) {
+            const TerrainWorldSystem::Stats t = terrains.stats();
+            const NavigationSystem::Stats n = navigation.stats();
+            std::printf("  %s, %.1f s: terrains %u there, %u being made, %u waiting, %u failed; ", when, seconds(), t.terrains, t.making, t.waiting, t.failed);
+            std::printf("navigation tiles %u there, %u waiting, %.1f ms each; assets being read: %zu\n", n.liveTiles, n.liveWaiting,
+                        static_cast<double>(n.msPerLiveTile), static_cast<size_t>(AssetManager::instance().stats().loading));
+        };
+        say("not settled");
+        for (const double end = seconds() + 60.0; quiet < 8 && seconds() < end;) step();
+        say(quiet >= 8 ? "settled later" : "still not settled");
     }
     EntityId place(Vec3 position) {
         const EntityId e = world.create();
