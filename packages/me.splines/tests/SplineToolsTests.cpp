@@ -517,6 +517,41 @@ void testFollowers() {
     CHECK(std::abs(server.at(lift).y - 10.0f) < 0.01f && std::abs(server.at(rider).y - 10.4f) < 0.1f);
 }
 
+// 1000 km from the origin, where a float has steps of 6 cm: as smooth and as solid as anywhere else.
+void testFarAway() {
+    std::printf("far away\n");
+    Host h(true);
+    const WorldPosition far = WorldPosition::at(1.0e6 + 0.02, 5.0, -1.0e6 - 0.01);
+    const EntityId way = h.curve({{0, 0, 0}, {0, 0, -20}});
+    h.world.get<Transform>(way)->position = far;
+    const EntityId rider = h.entity({}), bridge = h.entity({});
+    SplineFollow s;
+    s.spline = way;
+    s.speed = 0.3f;  // 1 cm a tick
+    h.put(rider, s);
+    SplineMesh m;
+    m.spline = way;
+    m.collision = static_cast<uint32_t>(SplineCollision::Box);
+    m.collisionCenter = {0.0f, -0.5f, 0.0f};
+    h.put(bridge, m);
+    const EntityId ball = h.entity({});
+    h.world.get<Transform>(ball)->position = far + Vec3{0.45f, 1.0f, -10.0f};
+    Collider c;
+    c.shape = static_cast<uint32_t>(ColliderShape::Sphere);
+    c.radius = 0.4f;
+    c.center = {};
+    h.put(ball, c);
+    RigidBody b;
+    b.angularDamping = 1000.0f;
+    h.put(ball, b);
+    for (int i = 0; i < 60; ++i) {
+        const WorldPosition before = h.world.get<Transform>(rider)->position;
+        h.run(kTick);
+        if (i > 0) CHECK(std::abs((before - h.world.get<Transform>(rider)->position).z - 0.01f) < 1e-3f);
+    }
+    CHECK(std::abs((h.world.get<Transform>(ball)->position - far).y - 0.4f) < 0.05f);  // on the edge, 5 cm from the side
+}
+
 }  // namespace
 
 int main() {
@@ -527,5 +562,6 @@ int main() {
     testNavigation();
     testDistances();
     testFollowers();
+    testFarAway();
     return me::testing::report();
 }

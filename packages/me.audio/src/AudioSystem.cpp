@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstring>
 
+#include "me/assets/AssetAliases.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/GeneratedAssets.h"
 #include "me/assets/Mesh.h"
 #include "me/audio/AcousticTiles.h"
 #include "me/audio/AudioComponents.h"
@@ -199,7 +201,8 @@ int collectAcousticGeometry(const World& world, const AssetDatabase& assets, con
         if (shape == AcousticShape::Terrain) {
             const uint64_t asset = readAssetField(world, terrainId, e, terrainData);
             HeightFieldCollision hf;
-            if (asset && readHeightFieldCollision(assets.importedPath(asset, ".hcol"), hf) && hf.samples >= 2) heightFieldTriangles(hf, t, mesh);
+            const fs::path hcol = asset ? assets.importedPath(originalAsset(asset), ".hcol") : fs::path();
+            if (asset && GeneratedAssets::instance().prepare(hcol) && readHeightFieldCollision(hcol, hf) && hf.samples >= 2) heightFieldTriangles(hf, t, mesh);
         } else {
             const uint64_t asset = g->mesh ? g->mesh : readAssetField(world, modelId, e, modelMesh);
             acousticMeshOf(assets, asset, t, mesh);
@@ -337,7 +340,7 @@ AudioSystem::~AudioSystem() {
     AudioEngine::instance().removeWorld(owner());  // its sounds stop, and everything the engine kept for it goes
 }
 
-bool AudioSystem::worldPose(World& /*world*/, EntityId e, Vec3& position, Vec3& forward, Vec3* up) const {
+bool AudioSystem::worldPose(World& /*world*/, EntityId e, WorldPosition& position, Vec3& forward, Vec3* up) const {
     Transform t;
     if (!client_.hostTransform(e, t)) return false;  // where it is shown (interpolated), else its component
     Vec3 u;
@@ -404,7 +407,8 @@ void AudioSystem::updateEmitters(World& world) {
             s.flags = em->flags;
             std::erase_if(s.instances, [&](InstanceId id) { return !engine.playing(id); });
             const bool stopped = (em->flags & kAudioEmitterStopped) != 0;
-            Vec3 position, forward{0, 0, -1};
+            WorldPosition position;
+            Vec3 forward{0, 0, -1};
             const bool posed = worldPose(world, e, position, forward);
             auto start = [&](float from) {
                 if (!em->event) return;
@@ -511,7 +515,8 @@ void AudioSystem::updateGeometry(World& world) {
                 boxes_.push_back(acousticBoxOf(*g, t));
                 continue;
             }
-            const uint64_t asset = shape == AcousticShape::Terrain ? readAssetField(world, terrainId_, e, terrainData_)
+            // (a terrain that is dug up keeps the sound of the original)
+            const uint64_t asset = shape == AcousticShape::Terrain ? originalAsset(readAssetField(world, terrainId_, e, terrainData_))
                                                                     : (g->mesh ? g->mesh : readAssetField(world, modelId_, e, modelMesh_));
             if (!asset || !assets) continue;
             uint64_t revision = hashBytes(&asset, sizeof(asset), 1469598103934665603ull);
@@ -535,7 +540,7 @@ void AudioSystem::updateGeometry(World& world) {
                     [result, terrain, hcol, col, mesh, asset, t] {
                         if (terrain) {
                             HeightFieldCollision hf;
-                            if (readHeightFieldCollision(hcol, hf) && hf.samples >= 2) heightFieldTriangles(hf, t, *result);
+                            if (GeneratedAssets::instance().prepare(hcol) && readHeightFieldCollision(hcol, hf) && hf.samples >= 2) heightFieldTriangles(hf, t, *result);
                         } else {
                             meshOf(asset, col, mesh, t, *result, nullptr);
                         }
@@ -712,7 +717,8 @@ void AudioSystem::update(World& world, float /*dt*/) {
     updateBank();
     emitMusicEvents(world);
     for (auto it = attached_.begin(); it != attached_.end();) {
-        Vec3 position, forward;
+        WorldPosition position;
+        Vec3 forward;
         if (!engine.playing(it->first)) {
             it = attached_.erase(it);
         } else if (!world.alive(it->second) || !worldPose(world, it->second, position, forward)) {

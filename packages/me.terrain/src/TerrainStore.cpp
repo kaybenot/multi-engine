@@ -1,5 +1,6 @@
 #include "me/terrain/TerrainStore.h"
 #include "me/terrain/GeneratedTerrain.h"
+#include "me/terrain/LiveTerrains.h"
 #include "me/terrain/TerrainTiles.h"
 
 #include <algorithm>
@@ -107,12 +108,15 @@ void TerrainSettings::read(const nlohmann::json& j) {
     jsonRead(j, "memoryMegabytes", memoryMegabytes);
     jsonRead(j, "uploadMegabytes", uploadMegabytes);
     jsonRead(j, "cacheMegabytes", cacheMegabytes);
+    jsonRead(j, "changesDistance", changesDistance);
+    changesDistance = std::max(0.0f, changesDistance);
     fullDetailDistance = std::max(0.0f, fullDetailDistance);
     uploadMegabytes = std::max(1u, uploadMegabytes);
 }
 
 nlohmann::json TerrainSettings::write() const {
-    return {{"fullDetailDistance", fullDetailDistance}, {"memoryMegabytes", memoryMegabytes}, {"uploadMegabytes", uploadMegabytes}, {"cacheMegabytes", cacheMegabytes}};
+    return {{"fullDetailDistance", fullDetailDistance}, {"memoryMegabytes", memoryMegabytes}, {"uploadMegabytes", uploadMegabytes}, {"cacheMegabytes", cacheMegabytes},
+            {"changesDistance", changesDistance}};
 }
 
 void TerrainStore::configure(const TerrainSettings& settings) {
@@ -135,6 +139,7 @@ TerrainSettings TerrainStore::settings() const {
 // them as const like every asset, the store is where they are changed.
 std::shared_ptr<TerrainData> TerrainStore::data(uint64_t asset) {
     if (!asset) return nullptr;
+    if (std::shared_ptr<TerrainData> live = LiveTerrains::instance().data(asset)) return live;
     terrainLoaders().ensure();
     const AssetRef<TerrainData> ref = AssetManager::instance().loadNow<TerrainData>(asset);
     std::shared_ptr<TerrainData> d = std::const_pointer_cast<TerrainData>(ref.get());
@@ -148,6 +153,7 @@ std::shared_ptr<TerrainData> TerrainStore::data(uint64_t asset) {
 
 std::shared_ptr<TerrainData> TerrainStore::request(uint64_t asset) {
     if (!asset) return nullptr;
+    if (std::shared_ptr<TerrainData> live = LiveTerrains::instance().data(asset)) return live;
     terrainLoaders().ensure();
     const AssetRef<TerrainData> ref = AssetManager::instance().load<TerrainData>(asset);
     std::shared_ptr<TerrainData> d = std::const_pointer_cast<TerrainData>(ref.get());
@@ -164,6 +170,7 @@ std::filesystem::path TerrainStore::lodFile(const AssetDatabase& assets, uint64_
 }
 
 std::shared_ptr<const TerrainData> TerrainStore::lod(uint64_t asset, uint32_t level, bool wait) {
+    if (LiveTerrains::instance().has(asset)) return LiveTerrains::instance().lod(asset, level);
     const AssetDatabase* assets = activeAssets();
     if (!asset || !assets || level == 0) return nullptr;
     terrainLoaders().ensure();
@@ -175,6 +182,7 @@ std::shared_ptr<const TerrainData> TerrainStore::lod(uint64_t asset, uint32_t le
 
 TerrainInfo TerrainStore::info(uint64_t asset) {
     if (!asset) return {};
+    if (TerrainInfo live; LiveTerrains::instance().info(asset, live)) return live;
     if (TerrainInfo generated; generatedTerrainInfo(asset, generated)) return generated;
     AssetManager& manager = AssetManager::instance();
     const AssetDatabase* assets = activeAssets();
@@ -209,7 +217,9 @@ TerrainInfo TerrainStore::info(uint64_t asset) {
 }
 
 std::shared_ptr<const TerrainData> TerrainStore::loaded(uint64_t asset) const {
-    return asset ? AssetManager::instance().find<TerrainData>(asset).get() : nullptr;
+    if (!asset) return nullptr;
+    if (std::shared_ptr<const TerrainData> live = LiveTerrains::instance().data(asset)) return live;
+    return AssetManager::instance().find<TerrainData>(asset).get();
 }
 
 void TerrainStore::releaseUnused(double seconds) {
@@ -433,7 +443,7 @@ struct TileIndex {
     struct Entry {
         EntityId entity;
         uint64_t data;
-        Vec3 origin;
+        WorldPosition origin;
         float size;
     };
     std::vector<Entry> entries;  // entity order
@@ -443,7 +453,7 @@ struct TileIndex {
     uint64_t generation = 0;
 
     static uint64_t key(int32_t x, int32_t z) { return (uint64_t{static_cast<uint32_t>(x)} << 32) | static_cast<uint32_t>(z); }
-    int32_t cellOf(float v) const { return static_cast<int32_t>(std::floor(v / cell)); }
+    int32_t cellOf(double v) const { return static_cast<int32_t>(std::floor(v / cell)); }
 
     void build(const World& world) {
         TerrainStore& store = TerrainStore::instance();
@@ -452,7 +462,7 @@ struct TileIndex {
         cells.clear();
         terrains = 0;
         cell = 1.0f;
-        forEachTerrain(world, [&](EntityId e, const Terrain& t, Vec3 origin) {
+        forEachTerrain(world, [&](EntityId e, const Terrain& t, const WorldPosition& origin) {
             ++terrains;
             const TerrainInfo info = store.info(t.data);
             entries.push_back({e, t.data, origin, info.size});  // (size 0: contains nothing)
@@ -462,8 +472,8 @@ struct TileIndex {
         for (uint32_t i = 0; i < entries.size(); ++i) {
             const Entry& t = entries[i];
             if (t.size <= 0.0f) continue;
-            for (int32_t z = cellOf(t.origin.z); z <= cellOf(t.origin.z + t.size); ++z)
-                for (int32_t x = cellOf(t.origin.x); x <= cellOf(t.origin.x + t.size); ++x) cells[key(x, z)].push_back(i);
+            for (int32_t z = cellOf(t.origin.exactZ()); z <= cellOf(t.origin.exactZ() + t.size); ++z)
+                for (int32_t x = cellOf(t.origin.exactX()); x <= cellOf(t.origin.exactX() + t.size); ++x) cells[key(x, z)].push_back(i);
         }
     }
 
@@ -472,18 +482,18 @@ struct TileIndex {
         TerrainStore& store = TerrainStore::instance();
         const bool editing = store.editing();
         bool equal = generation == store.generation();
-        forEachTerrain(world, [&](EntityId e, const Terrain& t, Vec3 origin) {
+        forEachTerrain(world, [&](EntityId e, const Terrain& t, const WorldPosition& origin) {
             ++n;
             if (!equal) return;
             const auto it = std::lower_bound(entries.begin(), entries.end(), e, [](const Entry& a, EntityId id) { return a.entity < id; });
-            equal = it != entries.end() && it->entity == e && it->data == t.data && it->origin.x == origin.x && it->origin.z == origin.z &&
+            equal = it != entries.end() && it->entity == e && it->data == t.data && it->origin.exactX() == origin.exactX() && it->origin.exactZ() == origin.exactZ() &&
                     (!editing || it->size == store.info(t.data).size);
         });
         return equal && n == terrains;
     }
 
     enum class Found { No, Yes, Stale };
-    Found find(const World& world, float x, float z, TerrainTile& out) const {
+    Found find(const World& world, double x, double z, TerrainTile& out) const {
         if (generation != TerrainStore::instance().generation()) return Found::Stale;
         const auto it = cells.find(key(cellOf(x), cellOf(z)));
         if (it == cells.end()) return Found::No;
@@ -491,10 +501,11 @@ struct TileIndex {
         const Components& components = resolvedComponents<Components>(world.registry());
         for (const uint32_t i : it->second) {
             const Entry& t = entries[i];
-            if (x < t.origin.x || z < t.origin.z || x > t.origin.x + t.size || z > t.origin.z + t.size) continue;
+            const double tx = t.origin.exactX(), tz = t.origin.exactZ();
+            if (x < tx || z < tz || x > tx + t.size || z > tz + t.size) continue;
             const auto* terrain = world.get(components.terrain, t.entity);
             const auto* transform = world.get(components.transform, t.entity);
-            if (!terrain || !transform || terrain->data != t.data || transform->position.x != t.origin.x || transform->position.z != t.origin.z) return Found::Stale;
+            if (!terrain || !transform || terrain->data != t.data || transform->position.exactX() != tx || transform->position.exactZ() != tz) return Found::Stale;
             if (store.editing() && store.info(t.data).size != t.size) return Found::Stale;  // (its size is a slider in the editor)
             out.entity = t.entity;
             out.origin = transform->position;
@@ -532,10 +543,11 @@ TileIndex& indexOf(const World& world) {
 }
 
 // The terrain next to one that is walked on: read in the background before anybody stands on it.
-void readAhead(const World& world, const TerrainTile& tile, float x, float z) {
+void readAhead(const World& world, const TerrainTile& tile, double x, double z) {
     const float reach = std::min(64.0f, tile.info.size * 0.1f);
-    const float dx = x - tile.origin.x < reach ? -reach : tile.origin.x + tile.info.size - x < reach ? reach : 0.0f;
-    const float dz = z - tile.origin.z < reach ? -reach : tile.origin.z + tile.info.size - z < reach ? reach : 0.0f;
+    const double tx = x - tile.origin.exactX(), tz = z - tile.origin.exactZ();
+    const float dx = tx < reach ? -reach : tile.info.size - tx < reach ? reach : 0.0f;
+    const float dz = tz < reach ? -reach : tile.info.size - tz < reach ? reach : 0.0f;
     const Vec3 ahead[3] = {{dx, 0, 0}, {0, 0, dz}, {dx, 0, dz}};
     for (const Vec3& a : ahead) {
         if (a.x == 0.0f && a.z == 0.0f) continue;
@@ -564,15 +576,16 @@ bool rayBox(Vec3 o, Vec3 d, Vec3 lo, Vec3 hi, float maxDistance, float& enter) {
 
 }  // namespace
 
-float TerrainTile::distance(Vec3 p) const {
-    const float dx = std::max({origin.x - p.x, 0.0f, p.x - origin.x - info.size}), dz = std::max({origin.z - p.z, 0.0f, p.z - origin.z - info.size});
+float TerrainTile::distance(const WorldPosition& p) const {
+    const Vec3 at = p - origin;
+    const float dx = std::max({-at.x, 0.0f, at.x - info.size}), dz = std::max({-at.z, 0.0f, at.z - info.size});
     return std::sqrt(dx * dx + dz * dz);
 }
 
 std::vector<TerrainTile> terrainTiles(const World& world) {
     std::vector<TerrainTile> out;
     TerrainStore& store = TerrainStore::instance();
-    forEachTerrain(world, [&](EntityId e, const Terrain& t, Vec3 origin) {
+    forEachTerrain(world, [&](EntityId e, const Terrain& t, const WorldPosition& origin) {
         const TerrainInfo info = store.info(t.data);
         if (info.valid()) out.push_back({e, origin, t, info});
     });
@@ -580,7 +593,7 @@ std::vector<TerrainTile> terrainTiles(const World& world) {
     return out;
 }
 
-bool terrainTileAt(const World& world, float x, float z, TerrainTile& out) {
+bool terrainTileAt(const World& world, double x, double z, TerrainTile& out) {
     TileIndex& index = indexOf(world);
     TileIndex::Found found = index.find(world, x, z, out);
     if (found == TileIndex::Found::Stale || (found == TileIndex::Found::No && !index.same(world))) {
@@ -594,7 +607,7 @@ bool terrainTileAt(const World& world, float x, float z, TerrainTile& out) {
 
 std::vector<TerrainInstance> terrainsIn(const World& world) { return terrainsNear(world, {}, INFINITY); }
 
-std::vector<TerrainInstance> terrainsNear(const World& world, Vec3 position, float reach) {
+std::vector<TerrainInstance> terrainsNear(const World& world, const WorldPosition& position, float reach) {
     std::vector<TerrainInstance> out;
     for (const TerrainTile& t : terrainTiles(world)) {
         if (t.distance(position) > reach) continue;
@@ -604,15 +617,16 @@ std::vector<TerrainInstance> terrainsNear(const World& world, Vec3 position, flo
     return out;
 }
 
-TerrainSample sampleTerrain(const World& world, Vec3 position, bool layers) {
+TerrainSample sampleTerrain(const World& world, const WorldPosition& position, bool layers) {
     TerrainSample s;
     TerrainTile t;
-    if (!terrainTileAt(world, position.x, position.z, t)) return s;
+    if (!terrainTileAt(world, position.exactX(), position.exactZ(), t)) return s;
     TerrainStore& store = TerrainStore::instance();
     const std::shared_ptr<TerrainData> data = store.data(t.terrain.data);
     if (!data || !data->valid()) return s;
-    if (!store.editing()) readAhead(world, t, position.x, position.z);
-    const float x = position.x - t.origin.x, z = position.z - t.origin.z;
+    if (!store.editing()) readAhead(world, t, position.exactX(), position.exactZ());
+    const Vec3 at = position - t.origin;
+    const float x = at.x, z = at.z;
     s.found = true;
     s.entity = t.entity;
     s.material = t.terrain.material;
@@ -636,18 +650,18 @@ TerrainSample sampleTerrain(const World& world, Vec3 position, bool layers) {
     return s;
 }
 
-bool terrainHeightInMemory(const World& world, float x, float z, float& height) {
+bool terrainHeightInMemory(const World& world, double x, double z, float& height) {
     TerrainTile t;
     if (!terrainTileAt(world, x, z, t)) return false;
     TerrainStore& store = TerrainStore::instance();
     std::shared_ptr<const TerrainData> data = store.loaded(t.terrain.data);
     if (!data && t.info.lods > 1) data = store.lod(t.terrain.data, t.info.lods - 1);
     if (!data || !data->valid()) return false;
-    height = t.origin.y + data->height(x - t.origin.x, z - t.origin.z);
+    height = t.origin.y + data->height(static_cast<float>(x - t.origin.exactX()), static_cast<float>(z - t.origin.exactZ()));
     return true;
 }
 
-bool loadTerrains(const World& world, Vec3 position, float reach) {
+bool loadTerrains(const World& world, const WorldPosition& position, float reach) {
     if (!std::isfinite(position.x) || !std::isfinite(position.z) || std::isnan(reach)) return true;
     TerrainStore& store = TerrainStore::instance();
     bool all = true;
@@ -656,17 +670,16 @@ bool loadTerrains(const World& world, Vec3 position, float reach) {
     return all;
 }
 
-bool raycastTerrain(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance, uint32_t& entity) {
+bool raycastTerrain(const World& world, const WorldPosition& origin, Vec3 direction, float maxDistance, float& distance, uint32_t& entity) {
     const float len = std::sqrt(lengthSq(direction));
     if (len < 1e-8f) return false;
     const Vec3 d = direction * (1.0f / len);
     // the terrains whose box the ray meets, nearest first: only what it really reaches is loaded
     std::vector<std::pair<float, TerrainTile>> tiles;
     for (const TerrainTile& t : terrainTiles(world)) {
-        const Vec3 lo{t.origin.x, t.origin.y + t.info.minHeight - 0.1f, t.origin.z};
-        const Vec3 hi{t.origin.x + t.info.size, t.origin.y + t.info.maxHeight + 0.1f, t.origin.z + t.info.size};
+        const Vec3 lo{0.0f, t.info.minHeight - 0.1f, 0.0f}, hi{t.info.size, t.info.maxHeight + 0.1f, t.info.size};
         float enter = 0.0f;
-        if (rayBox(origin, d, lo, hi, maxDistance, enter)) tiles.emplace_back(enter, t);
+        if (rayBox(origin - t.origin, d, lo, hi, maxDistance, enter)) tiles.emplace_back(enter, t);
     }
     std::stable_sort(tiles.begin(), tiles.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     bool hit = false;

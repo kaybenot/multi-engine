@@ -197,6 +197,8 @@ bool TerrainEditor::drawSettingsPage(const std::string& page, ProjectSettings& s
         if (ImGui::DragInt("##upload", &upload, 0.2f, 1, 1024, "%d MB", ImGuiSliderFlags_AlwaysClamp)) s.uploadMegabytes = static_cast<uint32_t>(upload), changed = true;
         ui::propertyRow(tr("Disk space for generated terrains"), tr("Terrains made while playing (Terrain World) are kept in the player's cache folder up to this much, so that coming back does not make them again. 0: no limit."));
         if (ImGui::DragInt("##cache", &cache, 16.0f, 0, 1 << 30, "%d MB", ImGuiSliderFlags_AlwaysClamp)) s.cacheMegabytes = static_cast<uint32_t>(cache), changed = true;
+        ui::propertyRow(tr("Changed ground visible from"), tr("Players this near are sent what game code changed on the ground (Terrain.Raise, Paint, ...); farther away they see it as it was. 0: the view distance of the network settings."));
+        changed |= ImGui::DragFloat("##changes", &s.changesDistance, 5.0f, 0.0f, 1.0e6f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
         ui::endProperties();
     }
     if (changed) settings.set(s);

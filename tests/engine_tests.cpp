@@ -2696,7 +2696,7 @@ static void testLimitsAreSettings() {
     }
     BitReader r(bytes);
     CHECK(proto::readFields(r, transform, reinterpret_cast<uint8_t*>(&back), ~0ull));
-    CHECK(std::sqrt(distanceSq(there.position, back.position)) < 0.2f);  // (floats have 6 cm steps out there)
+    CHECK(std::sqrt(distanceSq(there.position, back.position)) < 0.01f);
 
     // entities may be sent as rarely as the game likes
     for (const uint32_t interval : {1u, 2u, 7u, 8u, 9u, 600u, 1000000u}) {
@@ -3999,6 +3999,62 @@ static void testEnetGameplay() {
 
 #endif  // __EMSCRIPTEN__
 
+// Places far from the origin: exact steps and differences, scene files, the network.
+static void testWorldPositions() {
+    // half a millimeter at a time, 1000 km away, where a float has steps of 6 cm
+    WorldPosition p = WorldPosition::at(1000000.25, 2, -3000000.125);
+    const WorldPosition start = p;
+    for (int i = 0; i < 2000; ++i) p += Vec3{0.0005f, 0, -0.0005f};
+    CHECK(std::abs((p - start).x - 1.0f) < 1e-4f && (p - start).y == 0 && std::abs((p - start).z + 1.0f) < 1e-4f);
+    CHECK(std::abs(p.exactX() - 1000001.25) < 1e-4 && std::abs(p.exactZ() + 3000001.125) < 1e-4);
+    CHECK(static_cast<Vec3>(p).x == static_cast<float>(p.exactX()));
+    CHECK(std::abs(lerp(start, p, 0.5f).exactX() - 1000000.75) < 1e-4);
+
+    // code that writes one float on its own means that place: what the old one had left over is out of date
+    WorldPosition moved = WorldPosition::at(1000000.03, 0, 0);
+    CHECK(moved.rest.x != 0);
+    moved.x = 5;
+    CHECK(moved.exactX() == 5.0);
+    moved = Vec3{7, 8, 9};
+    CHECK(moved.exactX() == 7.0 && moved.exactY() == 8.0 && moved.exactZ() == 9.0);
+
+    ComponentRegistry components;
+    NetworkSettings network;
+    network.positionRange = 10000000.0f;
+    network.positionPrecision = 0.002f;
+    ProjectSettings settings;
+    settings.set(network);
+    registerBuiltins(components, positionEncoding(settings));
+    components.finalize();
+
+    // a scene keeps the place; near the origin the file has the short numbers it always had
+    World world(components);
+    const WorldPosition far = WorldPosition::at(5000000.123, -12.5, 7654321.987);
+    world.add<Transform>(world.create())->position = far;
+    world.add<Transform>(world.create())->position = {0.1f, 2, 3};
+    const nlohmann::json saved = nlohmann::json::parse(scene::saveWorld(world).dump());
+    World loaded(components);
+    std::vector<EntityId> created;
+    CHECK(scene::loadWorld(loaded, saved, &created) && created.size() == 2);
+    if (created.size() == 2) {
+        const Transform* a = loaded.get<Transform>(created[0]);
+        const Transform* b = loaded.get<Transform>(created[1]);
+        CHECK(std::sqrt(distanceSq(a->position, far)) < 1e-4f);
+        CHECK(b->position.x == 0.1f && b->position.rest.x == 0);
+    }
+
+    // the network sends it within the project's precision, not a float's
+    const ComponentDesc& transform = components.get(components.idOf(kTransformName));
+    Transform there, back;
+    there.position = far;
+    BitWriter w;
+    proto::writeFields(w, transform, reinterpret_cast<const uint8_t*>(&there), ~0ull);
+    const std::vector<uint8_t> bytes(w.bytes().begin(), w.bytes().end());
+    BitReader r(bytes);
+    CHECK(proto::readFields(r, transform, reinterpret_cast<uint8_t*>(&back), ~0ull));
+    CHECK(std::sqrt(distanceSq(far, back.position)) < 0.002f);
+}
+
 static void testScenesAndAssets() {
     namespace fs = std::filesystem;
     fs::path root = fs::temp_directory_path() / "me_test_project";
@@ -4141,7 +4197,7 @@ static void testScenesAndAssets() {
 
 // ---------------------------------------------------------------- physics (Jolt)
 
-static EntityId addBox(World& w, Vec3 position, Vec3 size, BodyMotion motion, bool body) {
+static EntityId addBox(World& w, const WorldPosition& position, Vec3 size, BodyMotion motion, bool body) {
     EntityId e = w.create();
     w.add<Transform>(e)->position = position;
     auto* c = w.add<Collider>(e);
@@ -5180,22 +5236,23 @@ static void testPhysicsQueries() {
 // wall; the test drives client 0 like a player would.
 class PredictionTestModule final : public IGameModule {
 public:
+    explicit PredictionTestModule(const WorldPosition& origin = {}) : origin(origin) {}
     const char* name() const override { return "prediction-test"; }
     bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
 
     class Server final : public IServerListener {
     public:
-        explicit Server(MapInstance& s) : s_(s) {}
+        Server(MapInstance& s, const WorldPosition& origin) : origin_(origin), s_(s) {}
         void onStart() override {
             World& w = s_.world();
-            EntityId ground = addBox(w, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
+            EntityId ground = addBox(w, origin_ + Vec3{0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
             w.add<AlwaysRelevant>(ground);
-            addBox(w, {0, 0, 12}, {20, 3, 1}, BodyMotion::Static, false);  // wall at z = 11.5
+            addBox(w, origin_ + Vec3{0, 0, 12}, {20, 3, 1}, BodyMotion::Static, false);  // wall at z = 11.5
         }
         void onClientConnected(ClientId c) override {
             World& w = s_.world();
             EntityId e = w.create();
-            w.add<Transform>(e)->position = {0, 0, -3.0f * static_cast<float>(c)};  // in a row, out of each other's way
+            w.add<Transform>(e)->position = origin_ + Vec3{0, 0, -3.0f * static_cast<float>(c)};  // in a row, out of each other's way
             *w.add<CharacterController>(e) = CharacterController{};
             w.setOwner(e, c);
             s_.setViewer(c, e);
@@ -5204,24 +5261,28 @@ public:
         std::unordered_map<ClientId, EntityId> players;
 
     private:
+        WorldPosition origin_;
         MapInstance& s_;
     };
 
     std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override {
-        auto l = std::make_unique<Server>(s);
+        auto l = std::make_unique<Server>(s, origin);
         server = l.get();
         return l;
     }
     std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    const WorldPosition origin;
     Server* server = nullptr;
 };
 
-static void testCharacterPrediction() {
-    PredictionTestModule module;
+// `origin`: where in the world it happens. Everything below holds at any distance.
+static void predictCharacter(const WorldPosition& origin) {
+    PredictionTestModule module(origin);
     PlaySettings ps;
     ps.clientCount = 2;
     ps.network = {.latencyMs = 80, .jitterMs = 15, .lossPercent = 5};
     ps.seed = 7;
+    ps.positions.range = 2000000.0f;
     PackageSet modules;  // default project: physics on
     modules.load(ProjectSettings{}, kContextServer | kContextClient);
     PlaySession session(module, ps, &modules);
@@ -5244,19 +5305,19 @@ static void testCharacterPrediction() {
 
     // Responsiveness: the character moves on the client in the first frames of input, long
     // before the server (80 ms away) could have heard about it.
-    Vec3 start = clientPos();
+    const WorldPosition start = clientPos();
     client.setMoveIntent(1, 0, false);  // +X
     run(0.05f);
-    CHECK(clientPos().x - start.x > 0.15f);
-    CHECK(std::abs(serverPos().x - start.x) < 0.01f);
+    CHECK((clientPos() - start).x > 0.15f);
+    CHECK(std::abs((serverPos() - start).x) < 0.01f);
 
     run(1.0f);
     client.setMoveIntent(0, 0, false);
     run(1.0f);  // stop and let everything arrive
-    CHECK(clientPos().x - start.x > 5.0f);
+    CHECK((clientPos() - start).x > 5.0f);
     float diff = std::sqrt(distanceSq(clientPos(), serverPos()));
     CHECK(diff < 0.05f);
-    std::printf("  walked %.2f m, client/server difference %.4f m, corrections %llu, commands %llu\n", clientPos().x - start.x, diff,
+    std::printf("  walked %.2f m, client/server difference %.4f m, corrections %llu, commands %llu\n", (clientPos() - start).x, diff,
                 static_cast<unsigned long long>(client.predictionStats().corrections),
                 static_cast<unsigned long long>(client.predictionStats().commandsSent));
     CHECK(client.predictionStats().corrections <= 2);  // nothing disagreed (same physics on both sides)
@@ -5270,8 +5331,8 @@ static void testCharacterPrediction() {
     run(3.0f);
     client.setMoveIntent(0, 0, false);
     run(0.5f);
-    CHECK(clientPos().z < 11.5f && serverPos().z < 11.5f && clientPos().z > 10.5f);
-    CHECK(std::abs(clientPos().z - serverPos().z) < 0.05f);
+    CHECK((clientPos() - origin).z < 11.5f && (serverPos() - origin).z < 11.5f && (clientPos() - origin).z > 10.5f);
+    CHECK(std::abs((clientPos() - serverPos()).z) < 0.05f);
 
     // Jump: the client sees it immediately.
     float ground = clientPos().y;
@@ -5283,7 +5344,7 @@ static void testCharacterPrediction() {
 
     // The server disagrees (teleport by game code): the client is corrected.
     uint64_t corrections = client.predictionStats().corrections;
-    sw.get<Transform>(own)->position.x += 10.0f;
+    sw.get<Transform>(own)->position += Vec3{10, 0, 0};
     run(1.0f);
     CHECK(client.predictionStats().corrections > corrections);
     CHECK(distanceSq(clientPos(), serverPos()) < 0.05f * 0.05f);
@@ -5294,6 +5355,10 @@ static void testCharacterPrediction() {
     CHECK(other.predictedEntity() != own && other.sampleTransform(own, seen));
     CHECK(std::sqrt(distanceSq(seen.position, serverPos())) < 0.2f);
 }
+
+static void testCharacterPrediction() { predictCharacter({}); }
+
+static void testCharacterPredictionFarAway() { predictCharacter(WorldPosition::at(1000000.3, 0, -700000.7)); }
 
 // Modules: what a project enables, dependency resolution, and that a disabled module really is
 // gone (no physics components, no PhysicsWorld, no prediction). Project settings round trip.
@@ -6812,6 +6877,9 @@ static void testCrowdSheets() {
     const proto::CrowdPose p = proto::crowdPose(at, turned, 0.1f);
     CHECK(std::sqrt(distanceSq(proto::crowdPosition(p, 0.1f), at)) < 0.09f && angleBetween(proto::crowdRotation(p), turned) < 0.05f);
     CHECK(proto::crowdPoseHolds(p, at, turned, 0.1f) && proto::crowdPoseHolds(p, at + Vec3{0.02f, 0, 0}, quatFromYawPitchRoll(3.12f), 0.1f));
+    // as exact a million meters away, where a float has steps of 6 cm
+    const WorldPosition far = WorldPosition::at(1000000.03, 1.0, -900000.01);
+    CHECK(std::sqrt(lengthSq(proto::crowdPosition(proto::crowdPose(far, turned, 0.01f), 0.01f) - far)) < 0.01f);
     CHECK(!proto::crowdPoseHolds(p, at + Vec3{0.2f, 0, 0}, turned, 0.1f) && !proto::crowdPoseHolds(p, at, quatFromYawPitchRoll(-2.9f), 0.1f));
 }
 
@@ -8258,6 +8326,7 @@ int main(int argc, char** argv) {
 #ifndef __EMSCRIPTEN__
         {"gameplay over UDP (ENet)", testEnetGameplay},
 #endif
+        {"places far from the origin", testWorldPositions},
         {"scenes, prefabs and assets", testScenesAndAssets},
         {"physics world (Jolt)", testPhysicsWorld},
         {"character drive (root motion of actions)", testCharacterDrive},
@@ -8271,6 +8340,7 @@ int main(int argc, char** argv) {
         {"several colliders on one body", testColliderParts},
         {"several colliders on one body, on clients", testColliderPartsOnClients},
         {"character prediction and correction", testCharacterPrediction},
+        {"character prediction 1200 km from the origin", testCharacterPredictionFarAway},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
         {"profiler details", testProfilerDetails},

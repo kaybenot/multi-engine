@@ -542,7 +542,7 @@ private:
         std::vector<uint8_t> ackState;
         bool correctionPending = false;  // a replay is on its way to correctionStep: blend from correctionPre
         int64_t correctionStep = -1;
-        Vec3 correctionPre;
+        WorldPosition correctionPre;
         Vec3 offset;  // the visible remainder of corrections
         bool seen = false;
     };

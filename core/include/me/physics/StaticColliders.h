@@ -20,7 +20,7 @@ class World;
 // A capsule standing on its lower end, or a box standing on its lower side.
 struct StaticCapsule {
     EntityId entity = kInvalidEntity;  // whom a hit names (the terrain a tree grows on)
-    Vec3 foot;                         // world space
+    WorldPosition foot;                // world space
     Quat rotation;
     float radius = 0.3f, height = 2.0f;  // m, the height with both round ends
     Vec3 box;                            // m, half of a box's size (its Y is up from `foot`); y = 0: a capsule

@@ -25,6 +25,11 @@
       "displayName": "Mountains with Valleys and Rivers",
       "description": "A graph (fBm + ridged noise, domain warp, hydraulic and thermal erosion) that also makes the Flow, Deposition and Slope masks, and a terrain material whose layers use them: grass, sediment, wet river beds, rock and scree.",
       "path": "Samples~/Mountains"
+    },
+    {
+      "displayName": "Endless Digging",
+      "description": "A world without an end, generated around the players from a small graph, and a shovel: the server checks who may dig where and changes the ground with Terrain.Lower and Terrain.Raise. A companion follows the player and finds its way around the holes. Needs packages Physics and Navigation. Press Play after importing, walk with WASD, dig with the left mouse button and put the ground back with the right one.",
+      "path": "Samples~/EndlessDigging"
     }
   ]
 }

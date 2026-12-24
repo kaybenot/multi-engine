@@ -404,7 +404,7 @@ public partial struct CollisionStarted : IEvent
     /// <summary>What it touched.</summary>
     public EntityId Other;
     /// <summary>Where, in world space.</summary>
-    public Vector3 Point;
+    public WorldPosition Point;
     /// <summary>The surface normal of <see cref="Other"/> there, pointing towards <see cref="Entity"/>.</summary>
     public Vector3 Normal;
     /// <summary>How fast they came together along the normal, in m/s.</summary>

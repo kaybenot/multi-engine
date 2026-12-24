@@ -29,6 +29,7 @@
 
 #include "me/assets/AssetManager.h"
 #include "me/core/Types.h"
+#include "me/physics/LiveHeightFields.h"
 
 namespace me::physics {
 
@@ -60,11 +61,15 @@ public:
     // At the entity's position, never rotated (terrains tile). `wake`: called with a body that is about to go
     // away or to change (what lies on it falls).
     template <class Wake>
-    void sync(EntityId e, uint64_t asset, Vec3 position, float friction, Wake&& wake) {
-        if (const JPH::BodyID old = update(e, asset, position, friction); !old.IsInvalid()) {
+    void sync(EntityId e, uint64_t asset, const WorldPosition& position, float friction, Wake&& wake) {
+        LiveHeightField live;
+        const LiveHeightFields* changed = liveHeightFields();
+        const bool isLive = changed && changed->find(asset, live);
+        if (const JPH::BodyID old = update(e, isLive ? live.original : asset, position, friction); !old.IsInvalid()) {
             wake(old);
             destroy(old);
         }
+        updateLive(e, isLive ? asset : 0, live);
     }
     template <class Wake>
     void endSync(Wake&& wake) {
@@ -118,20 +123,27 @@ private:
     struct Tile {
         EntityId entity = kInvalidEntity;
         uint64_t asset = 0;
-        Vec3 position;
+        WorldPosition position;
         float friction = 0.0f;
+        uint32_t samples = 0;  // a side
         float size = 0.0f, minHeight = 0.0f, maxHeight = 0.0f;
         uint64_t estimate = 0;  // bytes its shape will take
         uint64_t infoVersion = 0;
         AssetRef<HeightFieldShapeAsset> ref;  // held while it is loading or loaded
         uint64_t version = 0;                 // of the shape the body was made from
         uint64_t bytes = 0;
+        uint64_t live = 0;         // the id of a changed copy (me/physics/LiveHeightFields.h); asset: what it was made from
+        uint64_t liveVersion = 0;  // of the copy the body has
         JPH::BodyID body;
         bool seen = false;
         std::atomic<double> used{0.0};  // clock_ when it was last needed
     };
 
-    JPH::BodyID update(EntityId e, uint64_t asset, Vec3 position, float friction);
+    JPH::BodyID update(EntityId e, uint64_t asset, const WorldPosition& position, float friction);
+    // The ground was changed while the game runs (live: 0, it is as in its file).
+    void updateLive(EntityId e, uint64_t live, const LiveHeightField& field);
+    // The shape of a tile with what changed since `since`; nothing changed: `shape` itself. `changed`: where (local space).
+    static JPH::RefConst<JPH::Shape> changedShape(const Tile& t, const JPH::RefConst<JPH::Shape>& shape, uint64_t since, JPH::AABox* changed);
     std::vector<JPH::BodyID> takeUnseen();
     void finishSync();
     void destroy(JPH::BodyID id);

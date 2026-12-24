@@ -9,24 +9,23 @@
 using namespace me;
 
 namespace {
-// The layout C# mirrors (MultiEngine.HistoryState): 48 bytes.
+// The layout C# mirrors (MultiEngine.HistoryState): 56 bytes.
 struct NativeHistoryState {
     int64_t time;
-    float position[3];
+    WorldPosition position;
     float rotation[4];
     uint32_t flags;
     int32_t exact;
-    uint32_t pad;
 };
-static_assert(sizeof(NativeHistoryState) == 48, "mirrored in C# (HistoryState)");
+static_assert(sizeof(NativeHistoryState) == 56, "mirrored in C# (HistoryState)");
 struct NativePastHit {
     uint32_t entity;
-    float point[3];
+    WorldPosition point;
     float distance;
     int32_t world;
     int64_t time;
 };
-static_assert(sizeof(NativePastHit) == 32, "mirrored in C# (PastHit)");
+static_assert(sizeof(NativePastHit) == 48, "mirrored in C# (PastHit)");
 }  // namespace
 
 // The group of an entity (0: none). Server: the server's groups; client: the groups as this client shows them.
@@ -85,11 +84,9 @@ extern "C" ME_EXPORT int32_t meNetHistoryState(void* host, uint32_t entity, int6
     if (!host || !out) return 0;
     HistoryState s;
     if (!static_cast<MapInstance*>(host)->history().tryGet(entity, time, axis ? HistoryAxis::Owner : HistoryAxis::Server, s)) return 0;
-    std::memset(out, 0, sizeof(*out));
+    *out = {};
     out->time = s.time;
-    out->position[0] = s.position.x;
-    out->position[1] = s.position.y;
-    out->position[2] = s.position.z;
+    out->position = s.position;
     out->rotation[0] = s.rotation.x;
     out->rotation[1] = s.rotation.y;
     out->rotation[2] = s.rotation.z;
@@ -100,23 +97,23 @@ extern "C" ME_EXPORT int32_t meNetHistoryState(void* host, uint32_t entity, int6
 }
 
 // Server: the entities whose history shape touches a capsule (a == b: a sphere) at `time`; returns how many.
-extern "C" ME_EXPORT uint32_t meNetHistoryOverlap(void* host, const float* a3, const float* b3, float radius, int64_t time, int32_t axis,
+extern "C" ME_EXPORT uint32_t meNetHistoryOverlap(void* host, const float* a6, const float* b6, float radius, int64_t time, int32_t axis,
                                                   uint32_t ignore, uint32_t* out, uint32_t max) {
     if (!host) return 0;
     thread_local std::vector<EntityId> hits;
-    static_cast<MapInstance*>(host)->history().overlap({{a3[0], a3[1], a3[2]}, {b3[0], b3[1], b3[2]}, radius}, time,
+    static_cast<MapInstance*>(host)->history().overlap({worldPosition(a6), worldPosition(b6), radius}, time,
                                                        axis ? HistoryAxis::Owner : HistoryAxis::Server, hits, ignore);
     for (uint32_t i = 0; i < max && i < hits.size(); ++i) out[i] = hits[i];
     return static_cast<uint32_t>(hits.size());
 }
 
 // Server: the first entity a moving sphere touches at `time`: out2 = entity, fraction of the way (as float bits).
-extern "C" ME_EXPORT int32_t meNetHistorySweep(void* host, const float* from3, const float* to3, float radius, int64_t time, int32_t axis,
+extern "C" ME_EXPORT int32_t meNetHistorySweep(void* host, const float* from6, const float* to6, float radius, int64_t time, int32_t axis,
                                                uint32_t ignore, uint32_t* entity, float* t) {
     if (!host) return 0;
     EntityId hit = kInvalidEntity;
     float u = 1.0f;
-    const bool found = static_cast<MapInstance*>(host)->history().sweep({from3[0], from3[1], from3[2]}, {to3[0], to3[1], to3[2]}, radius, time,
+    const bool found = static_cast<MapInstance*>(host)->history().sweep(worldPosition(from6), worldPosition(to6), radius, time,
                                                                       axis ? HistoryAxis::Owner : HistoryAxis::Server, hit, u, ignore);
     if (entity) *entity = hit;
     if (t) *t = u;
@@ -124,15 +121,15 @@ extern "C" ME_EXPORT int32_t meNetHistorySweep(void* host, const float* from3, c
 }
 
 // Server: lag compensation: what a hitscan shot hit as the shooter saw the world (MapInstance::raycastPast). 1 = a hit.
-extern "C" ME_EXPORT int32_t meNetHistoryRaycast(void* host, uint32_t shooter, int64_t shotTime, int64_t viewTime, const float* origin3,
+extern "C" ME_EXPORT int32_t meNetHistoryRaycast(void* host, uint32_t shooter, int64_t shotTime, int64_t viewTime, const float* origin6,
                                                  const float* direction3, float maxDistance, float radius, uint32_t ignore,
                                                  uint32_t worldLayers, NativePastHit* out) {
-    if (!host || !origin3 || !direction3) return 0;
+    if (!host || !origin6 || !direction3) return 0;
     PastRay ray;
     ray.shooter = shooter;
     ray.shotTime = shotTime;
     ray.viewTime = viewTime;
-    ray.origin = {origin3[0], origin3[1], origin3[2]};
+    ray.origin = worldPosition(origin6);
     ray.direction = {direction3[0], direction3[1], direction3[2]};
     ray.maxDistance = maxDistance;
     ray.radius = radius;
@@ -141,11 +138,9 @@ extern "C" ME_EXPORT int32_t meNetHistoryRaycast(void* host, uint32_t shooter, i
     PastHit hit;
     const bool found = static_cast<MapInstance*>(host)->raycastPast(ray, hit);
     if (out) {
-        std::memset(out, 0, sizeof(*out));
+        *out = {};
         out->entity = hit.entity;
-        out->point[0] = hit.point.x;
-        out->point[1] = hit.point.y;
-        out->point[2] = hit.point.z;
+        out->point = hit.point;
         out->distance = hit.distance;
         out->world = hit.world ? 1 : 0;
         out->time = hit.time;

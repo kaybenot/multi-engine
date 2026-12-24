@@ -39,6 +39,7 @@ struct Corridor;
 struct Neighbor;
 class SpatialHash;
 class CarvedMesh;
+class LiveNavMesh;
 struct NavHierarchy;
 }
 
@@ -76,6 +77,9 @@ public:
     // every agent type, in this instance only (the shared mesh is not changed: the instance's filters skip
     // them). Agents walking through them plan again.
     void setAreaEnabled(EntityId volume, bool enabled);
+    // The mesh around a place is made again from what is there now (something was built or torn down), in the background.
+    // Works on baked maps and on generated terrain.
+    void rebuild(Vec3 center, float radius);
     bool areaEnabled(EntityId volume) const {
         auto it = areaState_.find(volume);
         return it == areaState_.end() || it->second;
@@ -99,6 +103,10 @@ public:
         uint32_t obstacles = 0;     // carving obstacles in the instance's private meshes
         uint32_t tilesRebuilt = 0;  // this tick
         float msCarve = 0;
+        uint32_t liveTiles = 0;     // made while playing (generated or changed ground)
+        uint32_t liveWaiting = 0;   // of them: to be made, or being made
+        float msLive = 0;           // this tick, on the instance's thread
+        float msPerLiveTile = 0;    // in the background, all agent types
         size_t privateMeshBytes = 0;  // copies of meshes this instance carves into (0: it shares the map's)
     };
     const Stats& stats() const { return stats_; }
@@ -134,6 +142,9 @@ private:
     void catchUp(Agent& a, float seconds, ThreadContext& ctx);
     void buildNeighbors(World& world);
     void carve(World& world);
+    // Meshes of ground that no bake has seen: made when the world has some.
+    void startLive();
+    void updateLive(World& world);
     // The mesh an agent type walks on in this instance: the map's shared one, or the instance's carved copy.
     const dtNavMesh* activeMesh(uint32_t agentType) const;
     // fn(begin, end, context) over the agents (order_), on the threads of the instance's pool
@@ -188,6 +199,15 @@ private:
     struct Fields;
     std::unique_ptr<Fields> fields_;
     void serveSharedTargets(uint32_t& budget);
+    void dropFields();  // of the agent types whose tiles changed
+    // ground generated or changed while playing: meshes_ are its own then
+    std::unique_ptr<nav::LiveNavMesh> ground_;
+    std::vector<std::vector<uint64_t>> liveChanged_;  // (scratch)
+    struct RebuildCommand {
+        Vec3 center;
+        float radius;
+    };
+    std::vector<RebuildCommand> rebuilds_;
     bool tilesChanged_ = false;
     std::vector<uint8_t> typeChanged_;  // per agent type: its tiles changed this tick
     ComponentId obstacleId_ = kInvalidComponent;

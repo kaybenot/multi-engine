@@ -7,6 +7,7 @@
 #include <DetourAlloc.h>
 #include <DetourNavMesh.h>
 
+#include "NavLive.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 #include "me/navigation/NavMeshFiles.h"
@@ -69,6 +70,25 @@ NavMeshPtr createNavMesh(const AgentMesh& agent, float tileSize, uint32_t maxTil
     if (polygons) *polygons = polys;
     if (bytes) *bytes = size;
     if (maxPolys) *maxPolys = most;
+    return mesh;
+}
+
+NavMeshPtr copyNavMesh(const dtNavMesh& from, int maxTiles) {
+    dtNavMeshParams params = *from.getParams();
+    params.maxTiles = std::max(maxTiles, from.getMaxTiles());
+    NavMeshPtr mesh(dtAllocNavMesh());
+    if (!mesh || dtStatusFailed(mesh->init(&params))) return nullptr;
+    for (int i = 0; i < from.getMaxTiles(); ++i) {
+        const dtMeshTile* tile = from.getTile(i);
+        if (!tile || !tile->header) continue;
+        auto* data = static_cast<unsigned char*>(dtAlloc(tile->dataSize, DT_ALLOC_PERM));
+        if (!data) return nullptr;
+        std::memcpy(data, tile->data, static_cast<size_t>(tile->dataSize));
+        if (dtStatusFailed(mesh->addTile(data, tile->dataSize, DT_TILE_FREE_DATA, from.getTileRef(tile), nullptr))) {
+            dtFree(data);
+            return nullptr;
+        }
+    }
     return mesh;
 }
 
@@ -137,8 +157,12 @@ AssetLoaderSet& navMeshLoaders() {
                     return loaded;
                 },
                 setBytes, options);
+            registerGroundLoaders(manager);
         },
-        [](AssetManager& manager) { manager.unregisterLoader<NavMeshSet>(); });
+        [](AssetManager& manager) {
+            manager.unregisterLoader<NavMeshSet>();
+            unregisterGroundLoaders(manager);
+        });
     return set;
 }
 

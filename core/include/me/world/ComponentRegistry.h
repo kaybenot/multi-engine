@@ -33,7 +33,7 @@ enum class FieldKind : uint8_t {
     Int = 2,    // signed, size 1/2/4/8 -> zigzag varint
     UInt = 3,   // unsigned, size 1/2/4/8 -> varint
     Float = 4,  // size 4 or 8; quantized if quantBits > 0 (size 4 only)
-    Vec3 = 5,   // 3 x float32; each axis quantized if quantBits > 0
+    Vec3 = 5,   // 3 x float32; each axis quantized if quantBits > 0. 24 bytes: a WorldPosition (isWorldPosition)
     Asset = 6,  // 64-bit asset id (a model, prefab, ... from the project's AssetDatabase)
     String = 7, // fixed-size UTF-8 buffer, zero terminated (names, short labels)
     Quat = 8,   // rotation, 4 x float32 (x, y, z, w): "smallest three" - 2 bits + 3 x quantBits (0 = 10)
@@ -79,6 +79,9 @@ struct FieldDesc {
     uint8_t flags = 0;  // kField* bits
 };
 
+// A Vec3 field that holds a WorldPosition: three floats as in any Vec3, then what their rounding left out.
+inline bool isWorldPosition(const FieldDesc& f) { return f.kind == FieldKind::Vec3 && f.size == sizeof(WorldPosition); }
+
 inline constexpr size_t kMaxFieldsPerComponent = 64;  // field masks are uint64_t
 
 struct ComponentDesc {
@@ -98,6 +101,9 @@ struct ComponentDesc {
     bool serverStatic = false;
     // Not part of a saved game (C# [Transient] on the struct): set with ComponentRegistry::setTransient().
     bool transient = false;
+    // Entities with this component are not part of a saved game at all: something makes them again when the game goes on
+    // (the terrains of a generated world). setUnsaved().
+    bool unsaved = false;
     // Computed by predicted game code on both sides (C# [Predicted]; package me.netcode, PredictedState.h): the
     // owner's client computes it itself and gets it only through the server's confirmations. setPredicted().
     bool predicted = false;
@@ -153,6 +159,7 @@ public:
     bool setServerStatic(std::string_view name);
     // Marks a registered component as one saved games leave out (see ComponentDesc). Before finalize().
     bool setTransient(std::string_view name);
+    bool setUnsaved(std::string_view name);  // before finalize()
     bool setPredicted(std::string_view name);  // before finalize()
     // The editor's group of a registered component (see ComponentDesc::category). Any time: it changes nothing
     // but where the editor lists it.

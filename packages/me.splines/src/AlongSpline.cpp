@@ -264,15 +264,15 @@ float followedDistance(const SplineCurve& curve, const SplineFollow& s) {
     return length * wrapped(way);
 }
 
-void followedPlace(const PlacedSpline& spline, const SplineFollow& s, Vec3& position, Quat& rotation) {
+void followedPlace(const PlacedSpline& spline, const SplineFollow& s, WorldPosition& position, Quat& rotation) {
     const float distance = followedDistance(*spline.curve, s);
-    const SplinePlace p = spline.at(distance);
+    const PlacedSplinePlace p = spline.at(distance);
     const Quat along = p.rotation();
     position = p.position + rotate(along, s.offset);
     // backwards: it still looks where it goes
     const bool back = s.duration <= 0.0f && s.speed < 0.0f;
     if (static_cast<SplineAlign>(s.align) == SplineAlign::Keep) return;
-    rotation = turned(p, static_cast<SplineAlign>(s.align), rotation);
+    rotation = turned({{}, p.tangent, p.up}, static_cast<SplineAlign>(s.align), rotation);
     if (back) rotation = rotation * quatFromYawPitchRoll(3.14159265f);
 }
 

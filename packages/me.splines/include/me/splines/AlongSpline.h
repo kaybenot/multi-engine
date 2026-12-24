@@ -46,7 +46,7 @@ std::vector<StaticCapsule> collidersAlong(const SplineCurve& curve, const Spline
 // Where a follower is after `settings.time` seconds: meters from the start of the curve.
 float followedDistance(const SplineCurve& curve, const SplineFollow& settings);
 // The same as a place in the world. `rotation`: its own, kept with SplineAlign::Keep.
-void followedPlace(const PlacedSpline& spline, const SplineFollow& settings, Vec3& position, Quat& rotation);
+void followedPlace(const PlacedSpline& spline, const SplineFollow& settings, WorldPosition& position, Quat& rotation);
 
 // The entity whose curve a component goes along: the named one, or its own.
 inline EntityId splineOf(EntityId named, EntityId own) { return named != kInvalidEntity ? named : own; }

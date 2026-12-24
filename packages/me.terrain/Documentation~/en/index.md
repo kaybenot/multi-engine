@@ -69,7 +69,7 @@ Entity → Terrain → **Endless Terrain** makes ground that is generated while 
 - Each terrain is an entity of its own that looks and collides like the Terrain component of the world's entity and gets a copy of its **Vegetation**, so forests and grass cover the endless ground too. On the server these entities are server-only.
 - `Terrain.Sample` finds nothing where nobody is. A **Terrain Anchor** component keeps the ground around an entity on the server without a player: a caravan, a base that is attacked while nobody is there.
 
-The edit scene shows nothing of it: look at the shape in the graph's preview, and at the world in play mode. Terrain files placed by hand and an endless terrain can be in one scene, but nothing joins their edges. Positions are 32-bit floats and replicated within *Network → World size* (16 km from the origin by default): a game that lets players go farther raises that setting.
+The edit scene shows nothing of it: look at the shape in the graph's preview, and at the world in play mode. Terrain files placed by hand and an endless terrain can be in one scene, but nothing joins their edges. Positions are exact at any distance, but replicated within *Network → World size* (16 km from the origin by default): a game that lets players go farther raises that setting.
 
 ## Material
 
@@ -110,6 +110,29 @@ if (Terrain.Sample(position, out var ground))
 }
 float y = Terrain.SampleHeight(new Vector3(100, 0, 40), fallback: 0);
 ```
+
+### Changing the ground while playing
+
+Server code digs, builds up, paints and cuts holes. Every player near it sees and stands on the changed ground, also those who join later, and saved games keep it:
+
+```csharp
+// in a command handler, on the server: a shovel
+float dug = Terrain.Lower(point, radius: 1.5f, meters: 0.4f);  // m³ taken away: what the player gets for it
+Terrain.Raise(point, 1.5f, 0.4f);                              // and put back
+Terrain.Flatten(foundation, radius: 8);                        // to the height of `foundation`, for a house
+Terrain.Smooth(point, 6);
+Terrain.Paint(point, 2, layer: 3, strength: 0.2f);             // a path that is trodden a little more every time
+Terrain.SetHole(entrance, 2);                                  // no ground, no collision: a cave mouth with a model under it
+Terrain.Restore(point, 10);                                    // as it was made
+```
+
+- It works on every terrain, placed by hand or part of an endless one, and across the edges of neighbors. The terrain's file never changes: stopping play mode or starting a new game brings the original back.
+- Only what differs is kept, as **Terrain Patch** entities of 16 x 16 samples. A hundred square kilometers with one hole in it save one hole.
+- Detail is that of the terrain: with samples 1 m apart, a hole of 30 cm does not show. Heights are kept in steps of 4 mm (coarser where something is dug more than 128 m deep).
+- Collision, plants and `Terrain.Sample` follow at once. Bodies that lie on the ground fall or are lifted; plants stand on the new height, and vanish where their rules no longer allow them (too steep, another layer).
+- Players are sent changes within *Project Settings → Terrain → Changed ground visible from* (500 m).
+- The first change to a terrain makes a copy of its data in memory (about 16 MB and 15 ms for 1025 x 1025 samples), later ones take a fraction of a millisecond.
+- With package Navigation, NPCs walk around what was dug and over what was filled: the server makes the tiles of the navigation mesh there again.
 
 Characters and bodies collide with terrains without any code (package Physics, `Collision` on the component). AI assistants in the editor get the tools `terrain_create`, `terrain_create_world`, `terrain_add_volume`, `terrain_sculpt`, `terrain_sample`, `terrain_view` and `terrain_save` (and `terrain_generate_from_graph` with the Terrain Graph package).
 

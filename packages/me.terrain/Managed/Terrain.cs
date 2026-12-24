@@ -84,14 +84,89 @@ public unsafe partial struct Terrain : IComponent
     [DllImport("me.terrain", EntryPoint = "meTerrainRaycast")]
     private static extern int NativeRaycast(void* host, int isServer, float* origin, float* direction, float maxDistance, float* result, uint* entity);
 
+    [DllImport("me.terrain", EntryPoint = "meTerrainEdit")]
+    private static extern float NativeEdit(void* host, int kind, float* position, float* values, int layer);
+
+    private static float Edit(int kind, WorldPosition position, float radius, float softness, float amount, int layer = 0)
+    {
+        float* p = (float*)&position;
+        float* v = stackalloc float[4] { radius, softness, amount, 0 };
+        float changed = NativeEdit((void*)CurrentWorld.NativeHost, kind, p, v, layer);
+        if (float.IsNaN(changed)) throw new InvalidOperationException("The ground is changed on the server: send a command and call this from its handler.");
+        return changed;
+    }
+
+    /// <summary>
+    /// Raises the ground around a point (server only). Every player near it sees and stands on the changed ground, whoever
+    /// joins later too, and saved games keep it. Heights are kept in steps of 4 mm.
+    /// </summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="meters">How much higher the middle gets.</param>
+    /// <param name="softness">0: straight sides, 1: rounded all the way from the middle.</param>
+    /// <returns>The ground added, in cubic meters (0: no terrain there).</returns>
+    public static float Raise(WorldPosition position, float radius, float meters, float softness = 0.5f) => Edit(0, position, radius, softness, meters);
+
+    /// <summary>Lowers the ground around a point: digging (server only, see <see cref="Raise"/>).</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="meters">How much lower the middle gets.</param>
+    /// <param name="softness">0: straight sides, 1: rounded all the way from the middle.</param>
+    /// <returns>The ground taken away, in cubic meters: what the player gets for it, for example.</returns>
+    public static float Lower(WorldPosition position, float radius, float meters, float softness = 0.5f) => -Edit(0, position, radius, softness, -meters);
+
+    /// <summary>Moves the ground towards the height of a point: a place to build on (server only, see <see cref="Raise"/>).</summary>
+    /// <param name="position">The middle; its Y is the height the ground gets.</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="strength">0..1: how much of the way (1: at once).</param>
+    /// <param name="softness">0: a step at the edge, 1: a slope all the way from the middle.</param>
+    /// <returns>The cubic meters added minus those taken away.</returns>
+    public static float Flatten(WorldPosition position, float radius, float strength = 1, float softness = 0.5f) => Edit(1, position, radius, softness, strength);
+
+    /// <summary>Takes the bumps out of the ground (server only, see <see cref="Raise"/>). Call it several times for more.</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="strength">0..1.</param>
+    /// <param name="softness">0..1: the part of the radius that fades out.</param>
+    /// <returns>The cubic meters added minus those taken away.</returns>
+    public static float Smooth(WorldPosition position, float radius, float strength = 1, float softness = 0.5f) => Edit(2, position, radius, softness, strength);
+
+    /// <summary>Paints a layer of the terrain's material over what is there: a trodden path, scorched earth (server only).</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="layer">The layer's index in the material (<see cref="LayerName"/>).</param>
+    /// <param name="strength">0..1: how much of the ground it covers.</param>
+    /// <param name="softness">0..1: the part of the radius that fades out.</param>
+    /// <returns>The square meters that changed.</returns>
+    public static float Paint(WorldPosition position, float radius, int layer, float strength = 1, float softness = 0.5f)
+    {
+        if (layer is < 0 or >= 16) throw new ArgumentOutOfRangeException(nameof(layer), "A terrain material has layers 0 to 15.");
+        return Edit(3, position, radius, softness, strength, layer);
+    }
+
+    /// <summary>Cuts a hole into the ground, or closes one (server only): nothing is drawn there and everything falls through.</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="hole">False: ground again.</param>
+    /// <returns>The square meters that changed.</returns>
+    public static float SetHole(WorldPosition position, float radius, bool hole = true) => Edit(hole ? 4 : 5, position, radius, 0, 1);
+
+    /// <summary>Brings the ground back to how it was made: heights, paint and holes (server only).</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="strength">0..1: how much of the way (1: at once).</param>
+    /// <param name="softness">0..1: the part of the radius that fades out.</param>
+    /// <returns>The cubic meters added minus those taken away.</returns>
+    public static float Restore(WorldPosition position, float radius, float strength = 1, float softness = 0) => Edit(6, position, radius, softness, strength);
+
     /// <summary>The terrain under (or over) a point: ground height, normal, slope and the strongest layer.</summary>
     /// <param name="position">A world point (its Y does not matter).</param>
     /// <param name="sample">The ground there, when the method returns true.</param>
     /// <param name="layers">False: skip the layer weights (a little faster when only the height is needed).</param>
     /// <returns>False where no terrain is under the point.</returns>
-    public static bool Sample(Vector3 position, out TerrainSample sample, bool layers = true)
+    public static bool Sample(WorldPosition position, out TerrainSample sample, bool layers = true)
     {
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         float* r = stackalloc float[8];
         uint* info = stackalloc uint[2];
         if (NativeSample((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, p, layers ? 1 : 0, r, info) == 0)
@@ -107,7 +182,7 @@ public unsafe partial struct Terrain : IComponent
     /// <param name="position">A world point (its Y does not matter).</param>
     /// <param name="fallback">What to return without a terrain.</param>
     /// <returns>The ground's world Y.</returns>
-    public static float SampleHeight(Vector3 position, float fallback = float.NegativeInfinity) =>
+    public static float SampleHeight(WorldPosition position, float fallback = float.NegativeInfinity) =>
         Sample(position, out var s, layers: false) ? s.Height : fallback;
 
     /// <summary>
@@ -118,9 +193,9 @@ public unsafe partial struct Terrain : IComponent
     /// <param name="position">A world point (its Y does not matter).</param>
     /// <param name="reach">How far around it, in meters (along the ground).</param>
     /// <returns>True when all of it is in memory: call it every tick until then.</returns>
-    public static bool Load(Vector3 position, float reach)
+    public static bool Load(WorldPosition position, float reach)
     {
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         return NativeLoad((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, p, reach) != 0;
     }
 
@@ -128,10 +203,10 @@ public unsafe partial struct Terrain : IComponent
     /// <param name="position">A world point (its Y does not matter).</param>
     /// <param name="weights">At least 16 values; layer i gets index i.</param>
     /// <returns>False where no terrain is under the point.</returns>
-    public static bool LayerWeights(Vector3 position, Span<float> weights)
+    public static bool LayerWeights(WorldPosition position, Span<float> weights)
     {
         if (weights.Length < 16) throw new ArgumentException("LayerWeights needs room for 16 layers.", nameof(weights));
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         fixed (float* w = weights)
             return NativeWeights((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, p, w) != 0;
     }
@@ -154,13 +229,12 @@ public unsafe partial struct Terrain : IComponent
     /// <param name="point">Where the ray hits the ground.</param>
     /// <param name="terrain">The terrain entity hit.</param>
     /// <returns>True when a terrain is hit.</returns>
-    public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out Vector3 point, out EntityId terrain)
+    public static bool Raycast(WorldPosition origin, Vector3 direction, float maxDistance, out Vector3 point, out EntityId terrain)
     {
-        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
-        float* r = stackalloc float[4];
+        float* r = stackalloc float[7];
         uint e = 0;
-        if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, r, &e) == 0)
+        if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, (float*)&origin, d, maxDistance, r, &e) == 0)
         {
             point = default;
             terrain = default;

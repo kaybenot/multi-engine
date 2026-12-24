@@ -98,7 +98,8 @@ template <class Component>
 uint64_t keyOf(const Component& c, EntityId entity, const PlacedSpline& spline) {
     // (what is only drawn does not matter here, but changes it seldom enough)
     uint64_t h = fnv1a64(std::string_view(reinterpret_cast<const char*>(&c), sizeof(c)));
-    const float at[] = {spline.position.x, spline.position.y, spline.position.z, spline.rotation.x, spline.rotation.y, spline.rotation.z, spline.rotation.w};
+    const float at[] = {spline.position.x, spline.position.y, spline.position.z, spline.position.rest.x, spline.position.rest.y, spline.position.rest.z,
+                        spline.rotation.x, spline.rotation.y, spline.rotation.z, spline.rotation.w};
     h = hashCombine(h, fnv1a64(std::string_view(reinterpret_cast<const char*>(at), sizeof(at))));
     return hashCombine(hashCombine(h, entity), sizeof(Component));
 }

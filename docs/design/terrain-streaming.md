@@ -2,7 +2,7 @@
 
 A world larger than one terrain is made of terrains side by side. This note covers what makes any number of them work: data,
 drawing and collision that follow what is near, not how large the world is. It is the first of four parts of "endless terrain"
-(next: foliage, generating and changing terrain while playing, distances beyond the precision of 32-bit positions).
+(next: foliage, generating and changing terrain while playing, [distances beyond the precision of 32-bit positions](far-worlds.md)).
 Packages `me.terrain` and `me.physics`. Status: **implemented 2026-12-23**.
 
 ## What was missing

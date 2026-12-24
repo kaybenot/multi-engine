@@ -107,6 +107,8 @@ public:
     // to lodCount(resolution) - 1, whose resolution is kMinResolution.
     static uint32_t lodCount(uint32_t resolution);
     TerrainData lod(uint32_t level) const;
+    // Brings such a copy up to date after final data changed in these samples / texels of this terrain.
+    void updateLod(TerrainData& copy, uint32_t level, const TerrainRect& samples, const TerrainRect& texels) const;
 
     // ---- heights (meters above the Transform), row major: index = z * resolution + x
     const std::vector<float>& heights() const { return final_; }
@@ -135,6 +137,8 @@ public:
     // Paint planes with anything in them, counted up to the last one (a terrain loaded for the game leaves
     // the others empty; one that is edited has all of them).
     uint32_t paintPlanes() const;
+    // Another number of paint texels a side, for a terrain nothing was painted on (false: there is paint, resample()).
+    bool setEmptyPaintResolution(uint32_t resolution);
     // Weight 0..255 of a layer at a paint texel.
     uint8_t paintAt(bool final, uint32_t layer, int x, int z) const;
     // Paint texel <-> heightmap sample (rectangles covering each other).
@@ -209,6 +213,8 @@ public:
     // Heightmap files (RAW, PNG) are read and written by the editor: TerrainHeightmap.h.
 
 private:
+    uint32_t lodBlock(uint32_t level) const;
+    void copyToLod(TerrainData& out, uint32_t level, const TerrainRect& samples, const TerrainRect& texels) const;
     void updateDerived(const TerrainRect& samples);
     void updateTree(const TerrainRect& samples);
     void buildTree();

@@ -51,6 +51,7 @@ struct DrawItem {
     MeshHandle mesh = 0;
     MaterialHandle material = 0;
     SceneInstance instance{};
+    Vec3 positionRest;        // what rounding instance.position left out (WorldPosition::rest): places it exactly far from the origin
     bool castShadows = true;  // drawn into shadow maps (opaque materials only)
     uint32_t layers = 1;      // rendering layers (Model::layers): renderer features filter by them
     // Skinned meshes: this frame's bone palette (boneCount x 12 floats, rows of 3x4 matrices; must
@@ -118,7 +119,7 @@ enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
 struct SceneLight {
     uint64_t id = 0;                     // stable across frames (the entity), for shadow caching
     LightType type = LightType::Point;
-    Vec3 position;
+    WorldPosition position;
     Vec3 direction{0, 0, -1};            // where it points (spot, area, directional)
     Vec3 right{1, 0, 0}, up{0, 1, 0};    // area: the plane's axes
     float color[3] = {1, 1, 1};
@@ -137,7 +138,7 @@ struct SceneLight {
 // Intensities in lux (the ambient: reaching an upward surface from a sky of color 1).
 // A LocalFogVolume (box) in the world (volumetric fog only).
 struct SceneFogVolume {
-    Vec3 position;
+    WorldPosition position;
     Vec3 right{1, 0, 0}, up{0, 1, 0}, forward{0, 0, -1};  // unit axes of the box
     Vec3 size{10, 4, 10};                                 // meters (scale applied)
     float albedo[3] = {1, 1, 1};                          // linear
@@ -190,7 +191,7 @@ inline constexpr float kFarDepth = 0.0f;
 struct SceneView {
     Mat4 view = Mat4::identity();
     Mat4 projection = Mat4::identity();  // Vulkan clip space (perspective() in Math.h)
-    Vec3 cameraPosition;
+    WorldPosition cameraPosition;
     float fovY = 1.0472f;
     float nearPlane = 0.1f;
     float farPlane = 1000.0f;
@@ -213,6 +214,12 @@ struct SceneView {
     Vec3 renderOrigin;
 
     Mat4 viewProj() const { return projection * view; }
+    // The same for points counted from the camera (point - cameraPosition): exact however far from the origin it is.
+    Mat4 viewProjFromCamera() const {
+        Mat4 turn = view;
+        turn.m[3][0] = turn.m[3][1] = turn.m[3][2] = 0.0f;
+        return projection * turn;
+    }
     // What the camera's depth buffer is drawn with: the projection with its depth reversed (1 near, 0 far).
     Mat4 depthProjection() const { return reversedDepth(projection, nearPlane, farPlane); }
 };

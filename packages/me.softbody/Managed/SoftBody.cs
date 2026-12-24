@@ -291,7 +291,7 @@ public static unsafe class SoftBodies
     /// <param name="center">A point in world space.</param>
     /// <param name="radius">Meters; nothing is pushed at the edge.</param>
     /// <param name="speed">m/s that points in the middle get.</param>
-    public static void Push(Vector3 center, float radius, float speed) =>
+    public static void Push(WorldPosition center, float radius, float speed) =>
         NativePush((void*)CurrentWorld.NativeHost, (float*)&center, radius, speed);
 
     /// <summary>How many points a soft body is simulated with (0: none is).</summary>
@@ -303,16 +303,29 @@ public static unsafe class SoftBodies
     /// <param name="entity">The entity with the <see cref="SoftBody"/>.</param>
     /// <param name="positions">Filled from the beginning, as far as it reaches.</param>
     /// <returns>How many were written.</returns>
+    public static int GetParticles(EntityId entity, Span<WorldPosition> positions)
+    {
+        fixed (WorldPosition* p = positions)
+            return Math.Min(NativeParticles((void*)CurrentWorld.NativeHost, entity.Value, (float*)p, positions.Length), positions.Length);
+    }
+
+    /// <summary>The same as plain vectors, whose steps grow with the distance from the origin (6 cm at 1000 km).</summary>
+    /// <param name="entity">The entity with the <see cref="SoftBody"/>.</param>
+    /// <param name="positions">Filled from the beginning, as far as it reaches.</param>
+    /// <returns>How many were written.</returns>
     public static int GetParticles(EntityId entity, Span<Vector3> positions)
     {
-        fixed (Vector3* p = positions)
-            return Math.Min(NativeParticles((void*)CurrentWorld.NativeHost, entity.Value, (float*)p, positions.Length), positions.Length);
+        WorldPosition[] exact = System.Buffers.ArrayPool<WorldPosition>.Shared.Rent(positions.Length);
+        int count = GetParticles(entity, exact.AsSpan(0, positions.Length));
+        for (int i = 0; i < count; i++) positions[i] = exact[i];
+        System.Buffers.ArrayPool<WorldPosition>.Shared.Return(exact);
+        return count;
     }
 
     /// <summary>The wind at a point: the sum of every <see cref="Wind"/> there.</summary>
     /// <param name="position">A point in world space.</param>
     /// <returns>m/s.</returns>
-    public static Vector3 WindAt(Vector3 position)
+    public static Vector3 WindAt(WorldPosition position)
     {
         Vector3 wind;
         NativeWindAt((void*)CurrentWorld.NativeHost, (float*)&position, (float*)&wind);

@@ -48,7 +48,7 @@ void SpatialHash::build(const std::vector<Neighbor>& items, float cellSize) {
     }
 }
 
-int SpatialHash::query(const std::vector<Neighbor>& items, float x, float z, float y, float height, float range, uint32_t self, uint32_t* out,
+int SpatialHash::query(const std::vector<Neighbor>& items, double x, double z, float y, float height, float range, uint32_t self, uint32_t* out,
                        int maxCount) const {
     if (keys_.empty() || maxCount <= 0) return 0;
     const float inv = 1.0f / cellSize_;
@@ -66,7 +66,7 @@ int SpatialHash::query(const std::vector<Neighbor>& items, float x, float z, flo
                 const uint32_t i = items_[start_[s] + k];
                 const Neighbor& b = items[i];
                 if (b.id == self || std::abs(b.y - y) > height) continue;
-                const float dx = b.x - x, dz = b.z - z, d = dx * dx + dz * dz;
+                const float dx = static_cast<float>(b.x - x), dz = static_cast<float>(b.z - z), d = dx * dx + dz * dz;
                 if (d > range2) continue;
                 // keep the nearest maxCount, sorted (ties: lower id), insertion into a small array
                 if (n == maxCount && (d > dist[n - 1] || (d == dist[n - 1] && b.id > items[out[n - 1]].id))) continue;
@@ -180,7 +180,7 @@ void program3(const Line* lines, int count, int begin, float radius, V2& result)
 
 }  // namespace
 
-Vec3 orcaVelocity(float x, float z, Vec3 v, float r, float selfWeight, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items,
+Vec3 orcaVelocity(double x, double z, Vec3 v, float r, float selfWeight, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items,
                   const uint32_t* neighbors, int count, const OrcaParams& params) {
     Line lines[kMaxLines];
     int n = 0;
@@ -188,7 +188,7 @@ Vec3 orcaVelocity(float x, float z, Vec3 v, float r, float selfWeight, Vec3 pref
     const V2 velocity{v.x, v.z};
     for (int k = 0; k < count && n < kMaxLines; ++k) {
         const Neighbor& b = items[neighbors[k]];
-        const V2 relPos{b.x - x, b.z - z};
+        const V2 relPos{static_cast<float>(b.x - x), static_cast<float>(b.z - z)};
         const V2 relVel = velocity - V2{b.vx, b.vz};
         const float distSq = lenSq(relPos);
         const float combined = r + b.radius, combinedSq = combined * combined;
@@ -233,12 +233,12 @@ Vec3 orcaVelocity(float x, float z, Vec3 v, float r, float selfWeight, Vec3 pref
     return {result.x, 0.0f, result.y};
 }
 
-Vec3 separationVelocity(float x, float z, float r, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items, const uint32_t* neighbors,
+Vec3 separationVelocity(double x, double z, float r, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items, const uint32_t* neighbors,
                         int count) {
     V2 push;
     for (int k = 0; k < count; ++k) {
         const Neighbor& b = items[neighbors[k]];
-        const V2 away{x - b.x, z - b.z};
+        const V2 away{static_cast<float>(x - b.x), static_cast<float>(z - b.z)};
         const float d = std::sqrt(lenSq(away)), wanted = (r + b.radius) * 1.2f;
         if (d >= wanted || d <= kEpsilon) continue;
         push = push + away * ((wanted - d) / (wanted * d));

@@ -538,7 +538,7 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
     }
     if (data->runtimeOnly()) return false;
     const Transform* tr0 = transformOf(world, entity);
-    const Vec3 origin = tr0 ? tr0->position : Vec3{};
+    const Vec3 origin = tr0 ? static_cast<Vec3>(tr0->position) : Vec3{};
 
     // ---- tools: sculpting, painting and holes are tools of the Scene view's palette (registerPaletteTools)
     ImGui::Spacing();

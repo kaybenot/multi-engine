@@ -19,9 +19,12 @@ namespace MultiEngine;
 [Component("MultiEngine.Transform")]
 public partial struct Transform : IComponent
 {
-    /// <summary>Position in meters (Y is up). Replicated often, quantized to about 2 mm within ±16 km.</summary>
+    /// <summary>
+    /// Position in meters (Y is up), exact at any distance from the origin; it is used like a <see cref="Vector3"/>.
+    /// Replicated often, in steps of about 2 mm within ±16 km (both in Project Settings > Network).
+    /// </summary>
     [Sync(SyncMode.Unreliable), Quantize(-16384f, 16384f, 24)]
-    public Vector3 Position;
+    public WorldPosition Position;
 
     /// <summary>
     /// Orientation (a unit quaternion; identity faces -Z). Replicated with the position (32 bits,
@@ -77,7 +80,7 @@ public partial struct Transform : IComponent
 
     /// <summary>Turns the entity (yaw and pitch, no roll) so it faces <paramref name="target"/>, e.g. a camera looking at the player.</summary>
     /// <param name="target">The point to face.</param>
-    public void LookAt(Vector3 target)
+    public void LookAt(WorldPosition target)
     {
         Vector3 d = target - Position;
         float length = d.Length();

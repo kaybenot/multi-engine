@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 32;  // v32: splines
+inline constexpr uint32_t kApiVersion = 33;  // v33: places in the world are WorldPositions (position6: six floats)
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -91,10 +91,10 @@ struct NativeApi {
     // client
     void (*clientSend)(void* client, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
     uint32_t (*clientId)(void* client);
-    int32_t (*clientSampleTransform)(void* client, uint32_t entity, float* position3, float* rotation4);  // v14: quaternion
+    int32_t (*clientSampleTransform)(void* client, uint32_t entity, float* position6, float* rotation4);  // v14: quaternion
 
     // assets (v2)
-    uint32_t (*instantiate)(void* world, uint64_t prefab, const float* position3, const float* rotation4);  // 0 on failure
+    uint32_t (*instantiate)(void* world, uint64_t prefab, const float* position6, const float* rotation4);  // 0 on failure
 
     // input (v3; v9: InputState with gamepad, mouse position, released keys, cursor lock): the
     // me::InputState of a client (never null; all zero when it has no input). C# writes its
@@ -133,7 +133,7 @@ struct NativeApi {
     const void* (*editorApi)();
     // v11: sleeping cells of a server (me/replication/SimulationCells.h): the simulation level of
     // detail at a position (0 near, 1 far, 2 asleep) and the tick interval of far cells.
-    int32_t (*serverSimulationLod)(void* server, const float* position3, uint32_t* farTickInterval);
+    int32_t (*serverSimulationLod)(void* server, const float* position6, uint32_t* farTickInterval);
     // v12: maps and instances (me/maps/Maps.h, me/replication/ServerHost.h). process: the
     // me::IInstanceHost* of a server world (serverProcess) or of global game code.
     void* (*serverProcess)(void* server);                        // a MapInstance's process
@@ -239,7 +239,7 @@ struct NativeApi {
     // v22: C# [Predicted] on a component (registration only; docs/design/realtime-interactions.md)
     int32_t (*componentSetPredicted)(void* components, const char* name);
     // v23: a message to the players around a position (MapInstance::sendRpcAround)
-    void (*serverSendAround)(void* server, const float* position3, float radius, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
+    void (*serverSendAround)(void* server, const float* position6, float radius, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
     // v24: the project's files for game code (MultiEngine.Assets; me::activeAssets()): in the editor the project,
     // in a build its Content folder. Paths are relative to the project ("Assets/Data/Items.json").
     uint32_t (*assetsList)(int32_t type, const char* folder, uint64_t* out, uint32_t capacity);  // me::AssetType (0: all); returns the total
@@ -273,10 +273,10 @@ struct NativeApi {
     uint64_t (*curveAdd)(const CurveKeyData* keys, int32_t count, int32_t before, int32_t after);
     int32_t (*curveRead)(uint64_t id, CurveKeyData* out, int32_t capacity, int32_t* before, int32_t* after);
     // v32: the curve of an entity's Spline (me/world/Spline.h), in world space and meters along it. splineLength: 0 = no curve.
-    // splinePlace: position xyz, rotation xyzw (looking along the curve), tangent xyz; 1 = found. splineClosest: 0 = no curve.
+    // splinePlace: position (a WorldPosition, six floats), rotation xyzw (looking along the curve), tangent xyz; 1 = found. splineClosest: 0 = no curve.
     float (*splineLength)(void* world, uint32_t entity);
-    int32_t (*splinePlace)(void* world, uint32_t entity, float distance, float* outPlace10);
-    float (*splineClosest)(void* world, uint32_t entity, const float* point3);
+    int32_t (*splinePlace)(void* world, uint32_t entity, float distance, float* outPlace13);
+    float (*splineClosest)(void* world, uint32_t entity, const float* point6);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

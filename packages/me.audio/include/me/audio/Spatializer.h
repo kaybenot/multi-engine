@@ -30,9 +30,9 @@ namespace me::audio {
 // One block's view of a sound: where it is and how it is heard. World space, meters; the engine's
 // axes (+Y up, the listener looks along -Z of its entity).
 struct SpatialParams {
-    Vec3 source;
+    WorldPosition source;
     Vec3 sourceForward{0, 0, -1};
-    Vec3 listener;
+    WorldPosition listener;
     Vec3 listenerForward{0, 0, -1};
     Vec3 listenerUp{0, 1, 0};
     float distanceGain = 1.0f;  // the event's distance attenuation (distanceGain() in AudioEvent.h)

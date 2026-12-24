@@ -144,27 +144,21 @@ T readField(const void* component, uint32_t offset, T fallback) {
     return v;
 }
 
-// A Mesh collider's triangles, read once per asset during one gather.
-struct MeshFileCache {
-    const AssetDatabase* assets = nullptr;
-    std::unordered_map<uint64_t, std::shared_ptr<CollisionMesh>> meshes;
-    std::shared_ptr<CollisionMesh> get(uint64_t asset, std::vector<std::string>& notes) {
-        if (auto it = meshes.find(asset); it != meshes.end()) return it->second;
-        std::shared_ptr<CollisionMesh> mesh;
-        if (isBuiltinAsset(asset)) {  // a built-in shape (the cube of a new Model): no collision file, the box below
-            meshes[asset] = mesh;
-            return mesh;
-        }
-        if (assets && asset) {
-            auto m = std::make_shared<CollisionMesh>();
-            std::string error;
-            if (readCollisionMesh(assets->importedPath(asset, ".col"), *m, &error)) mesh = std::move(m);
-            else notes.push_back("collision mesh of asset " + AssetDatabase::idToString(asset) + ": " + error);
-        }
-        meshes[asset] = mesh;
-        return mesh;
+// A Mesh collider's triangles, read once per asset during one gather (or as long as the caller keeps them).
+const CollisionMeshes::Entry& collisionMesh(CollisionMeshes& cache, const AssetDatabase* assets, uint64_t asset, std::vector<std::string>& notes) {
+    auto [it, added] = cache.meshes.try_emplace(asset);
+    CollisionMeshes::Entry& entry = it->second;
+    if (!added || !assets || !asset || isBuiltinAsset(asset)) return entry;  // a built-in shape (the cube of a new Model) has no collision file
+    auto m = std::make_shared<CollisionMesh>();
+    std::string error;
+    if (readCollisionMesh(assets->importedPath(asset, ".col"), *m, &error)) {
+        for (const Vec3& v : m->vertices) entry.reach = std::max(entry.reach, std::sqrt(dot(v, v)));
+        entry.mesh = std::move(m);
+    } else {
+        notes.push_back("collision mesh of asset " + AssetDatabase::idToString(asset) + ": " + error);
     }
-};
+    return entry;
+}
 
 }  // namespace
 
@@ -190,7 +184,7 @@ void finishSource(MeshSource& m) {
     m.hash = h;
 }
 
-BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings, const AssetDatabase* assets) {
+BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings, const AssetDatabase* assets, const GatherOptions& options) {
     BakeInput in;
     in.settings = settings;
     const ComponentRegistry& reg = world.registry();
@@ -201,7 +195,12 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
     const ComponentId terrainId = reg.idOf("MultiEngine.Terrain"), waterId = reg.idOf("MultiEngine.WaterSurface");
     const ComponentId modifierId = reg.idOf(kNavModifierName), linkId = reg.idOf(kNavLinkName), obstacleId = reg.idOf(kNavObstacleName);
     const uint32_t modelMesh = fieldOffset(reg, modelId, "mesh", 8);
-    MeshFileCache files{assets, {}};
+    CollisionMeshes read;
+    CollisionMeshes& files = options.meshes ? *options.meshes : read;
+    const auto outside = [&](Vec3 center, float reach) {
+        const Bounds* a = options.area;
+        return a && (center.x + reach < a->min[0] || center.x - reach > a->max[0] || center.z + reach < a->min[2] || center.z - reach > a->max[2]);
+    };
 
     // colliders of Static entities: what the level is made of
     if (colliderId != kInvalidComponent) {
@@ -237,13 +236,21 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
             const ColliderMeasures size = measureCollider(*c, s);
             const Quat rot = normalize(entityRotation * size.rotation);
             const Vec3 center = position + rotate(entityRotation, size.center);
+            const auto shape = static_cast<ColliderShape>(c->shape);
+            const bool fromModel = shape == ColliderShape::ConvexHull || shape == ColliderShape::Mesh;
+            if (options.area && !fromModel &&
+                outside(center, std::sqrt(dot(size.half, size.half)) + std::abs(size.height) + std::max(std::abs(size.radius), std::abs(size.topRadius))))
+                continue;
             MeshSource m;
-            switch (static_cast<ColliderShape>(c->shape)) {
+            switch (shape) {
                 case ColliderShape::ConvexHull:
                 case ColliderShape::Mesh: {
                     uint64_t asset = c->mesh;
                     if (!asset) asset = readField<uint64_t>(world.get(modelId, e), modelMesh, 0);
-                    std::shared_ptr<CollisionMesh> mesh = asset ? files.get(asset, in.notes) : nullptr;
+                    CollisionMeshes::Entry entry;
+                    if (asset) entry = collisionMesh(files, assets, asset, in.notes);
+                    const std::shared_ptr<const CollisionMesh>& mesh = entry.mesh;
+                    if (outside(position, std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}) * (mesh ? entry.reach : 1.5f))) break;
                     if (!mesh) {  // like physics: a 1 m box until the model has a collision file
                         appendBox(m, position + rotate(entityRotation, Vec3{0.0f, 0.5f * s.y, 0.0f}), Vec3{0.5f * std::abs(s.x), 0.5f * std::abs(s.y), 0.5f * std::abs(s.z)},
                                   entityRotation);
@@ -252,7 +259,7 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
                     std::vector<Vec3> points;
                     points.reserve(mesh->vertices.size());
                     for (const Vec3& v : mesh->vertices) points.push_back(position + rotate(entityRotation, Vec3{v.x * s.x, v.y * s.y, v.z * s.z}));
-                    if (static_cast<ColliderShape>(c->shape) == ColliderShape::ConvexHull && appendHull(m, points)) break;
+                    if (shape == ColliderShape::ConvexHull && appendHull(m, points)) break;
                     m.vertices.reserve(points.size() * 3);
                     for (const Vec3& w : points) {
                         m.vertices.push_back(w.x);
@@ -292,7 +299,7 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
     }
 
     // terrains (package me.terrain): their collision height fields
-    if (terrainId != kInvalidComponent) {
+    if (terrainId != kInvalidComponent && options.terrains) {
         const uint32_t dataOffset = fieldOffset(reg, terrainId, "data", 8), collisionOffset = fieldOffset(reg, terrainId, "collision", 4);
         std::vector<EntityId> entities(world.entitiesWith(terrainId).begin(), world.entitiesWith(terrainId).end());
         std::sort(entities.begin(), entities.end());
@@ -333,7 +340,7 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
     // what stands on the ground without being an entity: trees (package me.vegetation)
     for (const auto& [id, source] : staticColliderSources())
         if (std::shared_ptr<const StaticColliderField> field = source(world, nullptr)) {
-            if (std::shared_ptr<const StaticColliderField> saved = field->saved()) field = std::move(saved);
+            if (std::shared_ptr<const StaticColliderField> saved = options.playing ? nullptr : field->saved()) field = std::move(saved);
             in.placed.push_back(std::move(field));
         }
 
@@ -1206,6 +1213,29 @@ struct TileJob {
 };
 
 }  // namespace
+
+float bakedTileSize(const NavigationSettings& settings) { return settings.agentTypes.empty() ? settings.bake.tileSize : agentConfig(settings, 0).tileSize; }
+
+float tileBorder(const NavigationSettings& settings, uint32_t agentType) {
+    const AgentConfig a = agentConfig(settings, agentType);
+    return static_cast<float>(a.cfg.borderSize) * a.cfg.cs;
+}
+
+bool buildNavTile(const BakeInput& in, uint32_t agentType, int32_t x, int32_t z, TileData& out, std::string* error) {
+    useRecastBlocks();
+    out = TileData{};
+    out.x = x;
+    out.z = z;
+    if (agentType >= in.settings.agentTypes.size() || in.bounds.empty()) return true;
+    const AgentConfig a = agentConfig(in.settings, agentType);
+    const TileIndex ix = buildIndex(in, a.tileSize, static_cast<float>(a.cfg.borderSize) * a.cfg.cs);
+    if (!tileHasGeometry(ix, x, z)) return true;
+    std::string message;
+    const bool built = buildTile(in, ix, a, x, z, out, &message);
+    if (!built) out.mesh.clear();
+    if (error) *error = message;
+    return built || message.empty();
+}
 
 std::vector<TileHash> tileHashes(const BakeInput& in, uint32_t agentType) {
     std::vector<TileHash> out;

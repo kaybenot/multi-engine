@@ -21,6 +21,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/runtime/Project.cpp
     src/runtime/ProjectSettings.cpp
     src/runtime/StaticColliders.cpp
+    src/runtime/LiveHeightFields.cpp
     src/runtime/WorldHost.cpp
     src/packages/Package.cpp
     src/packages/PackageRegistry.cpp
@@ -28,6 +29,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/assets/AssetDatabase.cpp
     src/assets/AssetManager.cpp
     src/assets/GeneratedAssets.cpp
+    src/assets/AssetAliases.cpp
     src/assets/Scene.cpp
     src/assets/PrefabInstances.cpp
 )

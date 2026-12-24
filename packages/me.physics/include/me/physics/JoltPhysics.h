@@ -34,23 +34,23 @@ public:
     CharacterState characterState(EntityId e) const override;
     void setCharacterState(EntityId e, const CharacterState& state) override;
     void writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) override;
-    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
+    bool raycast(const WorldPosition& origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                  uint32_t layerMask = ~0u) const override;
-    size_t overlapSphere(Vec3 center, float radius, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+    size_t overlapSphere(const WorldPosition& center, float radius, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
                          uint32_t layerMask = ~0u) const override;
-    size_t overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+    size_t overlapBox(const WorldPosition& center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
                       uint32_t layerMask = ~0u) const override;
-    bool sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
+    bool sphereCast(const WorldPosition& origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                     uint32_t layerMask = ~0u) const override;
-    size_t raycastAll(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity, EntityId ignore = kInvalidEntity,
+    size_t raycastAll(const WorldPosition& origin, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity, EntityId ignore = kInvalidEntity,
                       uint32_t layerMask = ~0u) const override;
-    size_t castCollider(const Collider& shape, Vec3 position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity,
+    size_t castCollider(const Collider& shape, const WorldPosition& position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity,
                         EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) const override;
-    size_t overlapCollider(const Collider& shape, Vec3 position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+    size_t overlapCollider(const Collider& shape, const WorldPosition& position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
                            uint32_t layerMask = ~0u) const override;
     void addImpulse(EntityId e, Vec3 impulse) override;
-    void push(EntityId e, BodyPush kind, Vec3 value, const Vec3* point = nullptr) override;
-    void explode(Vec3 center, float radius, float impulse, float lift = 0.0f, EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) override;
+    void push(EntityId e, BodyPush kind, Vec3 value, const WorldPosition* point = nullptr) override;
+    void explode(const WorldPosition& center, float radius, float impulse, float lift = 0.0f, EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) override;
     void setSleeping(EntityId e, bool sleeping) override;
     bool bodyState(EntityId e, BodyState& out) const override;
     bool hasVehicle(EntityId e) const override;

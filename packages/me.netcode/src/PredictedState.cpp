@@ -85,6 +85,14 @@ bool PredictedComponents::equal(std::span<const uint8_t> a, std::span<const uint
                 if (std::memcmp(pa, pb, f.size) != 0) return false;
                 continue;
             }
+            if (isWorldPosition(f)) {  // (the same place can be rounded either way)
+                WorldPosition x, y;
+                std::memcpy(&x, pa, sizeof(x));
+                std::memcpy(&y, pb, sizeof(y));
+                const Vec3 d = x - y;
+                if (!(std::abs(d.x) <= tolerance && std::abs(d.y) <= tolerance && std::abs(d.z) <= tolerance)) return false;
+                continue;
+            }
             for (uint32_t k = 0; k + 4 <= f.size; k += 4) {
                 float x, y;
                 std::memcpy(&x, pa + k, 4);
@@ -97,7 +105,7 @@ bool PredictedComponents::equal(std::span<const uint8_t> a, std::span<const uint
     return true;
 }
 
-bool PredictedComponents::position(std::span<const uint8_t> state, Vec3& out) const {
+bool PredictedComponents::position(std::span<const uint8_t> state, WorldPosition& out) const {
     if (state.size() < 8 || list_.empty() || list_[0] != transform_) return false;
     uint64_t mask;
     std::memcpy(&mask, state.data(), 8);

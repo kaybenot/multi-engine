@@ -98,11 +98,12 @@ void addModel(SceneRenderer& renderer, uint64_t mesh, uint64_t material, uint32_
     appendModelItems(renderer, makeDrawItem(renderer, Transform{}, &model), &model, parts);
 }
 
-void place(DrawItem& item, Vec3 position, const Quat& rotation, float scale) {
+void place(DrawItem& item, const WorldPosition& position, const Quat& rotation, float scale) {
     SceneInstance& in = item.instance;
     in.position[0] = position.x;
     in.position[1] = position.y;
     in.position[2] = position.z;
+    item.positionRest = position.rest;
     toYawPitchRoll(rotation, in.yaw, in.pitch, in.roll);
     in.scale[0] = in.scale[1] = in.scale[2] = scale;
 }

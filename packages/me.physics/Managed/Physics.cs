@@ -8,7 +8,7 @@ namespace MultiEngine;
 /// <param name="Point">The hit point in world space.</param>
 /// <param name="Normal">The surface normal at the hit point (unit length, pointing out of the collider).</param>
 /// <param name="Distance">Raycast: from the origin to <paramref name="Point"/>. SphereCast: how far the sphere's center moved. In meters.</param>
-public readonly record struct RaycastHit(EntityId Entity, Vector3 Point, Vector3 Normal, float Distance)
+public readonly record struct RaycastHit(EntityId Entity, WorldPosition Point, Vector3 Normal, float Distance)
 {
     /// <summary>
     /// The entity whose <see cref="Collider"/> was hit. The same as <see cref="Entity"/>, or one of the parts of a body with
@@ -45,18 +45,18 @@ public static unsafe class Physics
     ///     Log.Info($"hit {hit.Entity} at {hit.Distance:0.0} m");
     /// </code>
     /// </example>
-    public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default, LayerMask? layers = null)
+    public static bool Raycast(WorldPosition origin, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default, LayerMask? layers = null)
     {
-        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* o = (float*)&origin;
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
-        float* r = stackalloc float[7];
+        float* r = stackalloc float[HitFloats];
         uint* entity = stackalloc uint[2];
         if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value, (layers ?? LayerMask.All).Bits, r, entity) == 0)
         {
             hit = default;
             return false;
         }
-        hit = new RaycastHit(new EntityId(entity[0]), new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), r[6]) { Part = new EntityId(entity[1]) };
+        hit = new RaycastHit(new EntityId(entity[0]), *(WorldPosition*)r, new Vector3(r[6], r[7], r[8]), r[9]) { Part = new EntityId(entity[1]) };
         return true;
     }
 
@@ -90,10 +90,10 @@ public static unsafe class Physics
     ///     if (World.Has&lt;Health&gt;(e)) World.Get&lt;Health&gt;(e).Current -= 20;
     /// </code>
     /// </example>
-    public static int OverlapSphere(Vector3 center, float radius, Span<EntityId> results, EntityId ignore = default, LayerMask? layers = null)
+    public static int OverlapSphere(WorldPosition center, float radius, Span<EntityId> results, EntityId ignore = default, LayerMask? layers = null)
     {
         if (results.IsEmpty) return 0;
-        float* c = stackalloc float[3] { center.X, center.Y, center.Z };
+        float* c = (float*)&center;
         fixed (EntityId* r = results)
             return NativeOverlapSphere((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, c, radius, ignore.Value, (layers ?? LayerMask.All).Bits,
                                        (uint*)r, results.Length);
@@ -110,11 +110,11 @@ public static unsafe class Physics
     /// <param name="ignore">An entity left out.</param>
     /// <param name="layers">Only colliders on these layers (null = every layer).</param>
     /// <returns>How many entities were written into <paramref name="results"/>.</returns>
-    public static int OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion rotation, Span<EntityId> results, EntityId ignore = default,
+    public static int OverlapBox(WorldPosition center, Vector3 halfExtents, Quaternion rotation, Span<EntityId> results, EntityId ignore = default,
                                  LayerMask? layers = null)
     {
         if (results.IsEmpty) return 0;
-        float* c = stackalloc float[3] { center.X, center.Y, center.Z };
+        float* c = (float*)&center;
         float* h = stackalloc float[3] { halfExtents.X, halfExtents.Y, halfExtents.Z };
         float* q = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
         fixed (EntityId* r = results)
@@ -145,12 +145,12 @@ public static unsafe class Physics
     /// cameraTransform.Position = head + Vector3.Normalize(back) * distance;
     /// </code>
     /// </example>
-    public static bool SphereCast(Vector3 origin, float radius, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default,
+    public static bool SphereCast(WorldPosition origin, float radius, Vector3 direction, float maxDistance, out RaycastHit hit, EntityId ignore = default,
                                   LayerMask? layers = null)
     {
-        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* o = (float*)&origin;
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
-        float* r = stackalloc float[7];
+        float* r = stackalloc float[HitFloats];
         uint* entity = stackalloc uint[2];
         if (NativeSphereCast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, radius, d, maxDistance, ignore.Value,
                              (layers ?? LayerMask.All).Bits, r, entity) == 0)
@@ -158,7 +158,7 @@ public static unsafe class Physics
             hit = default;
             return false;
         }
-        hit = new RaycastHit(new EntityId(entity[0]), new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), r[6]) { Part = new EntityId(entity[1]) };
+        hit = new RaycastHit(new EntityId(entity[0]), *(WorldPosition*)r, new Vector3(r[6], r[7], r[8]), r[9]) { Part = new EntityId(entity[1]) };
         return true;
     }
 
@@ -213,16 +213,16 @@ public static unsafe class Physics
     [DllImport("me.physics", EntryPoint = "mePhysicsBodyState")]
     private static extern int NativeBodyState(void* server, uint entity, float* state);
 
-    private const int HitFloats = 7;    // point, normal, distance
+    private const int HitFloats = 10;   // point (a WorldPosition), normal, distance
     private const int StackHits = 32;   // queries with more room than this allocate
 
-    // The hits a query wrote (7 floats, whose body and whose collider each) as results.
+    // The hits a query wrote (HitFloats, whose body and whose collider each) as results.
     private static int CollectHits(Span<RaycastHit> results, float* hits, uint* entities, int count)
     {
         for (int i = 0; i < count; i++)
         {
             float* h = hits + i * HitFloats;
-            results[i] = new RaycastHit(new EntityId(entities[2 * i]), new Vector3(h[0], h[1], h[2]), new Vector3(h[3], h[4], h[5]), h[6]) { Part = new EntityId(entities[2 * i + 1]) };
+            results[i] = new RaycastHit(new EntityId(entities[2 * i]), *(WorldPosition*)h, new Vector3(h[6], h[7], h[8]), h[9]) { Part = new EntityId(entities[2 * i + 1]) };
         }
         return count;
     }
@@ -250,10 +250,10 @@ public static unsafe class Physics
     /// }
     /// </code>
     /// </example>
-    public static int RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, Span<RaycastHit> results, EntityId ignore = default, LayerMask? layers = null)
+    public static int RaycastAll(WorldPosition origin, Vector3 direction, float maxDistance, Span<RaycastHit> results, EntityId ignore = default, LayerMask? layers = null)
     {
         if (results.IsEmpty) return 0;
-        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* o = (float*)&origin;
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         int room = results.Length;
         Span<float> hits = room <= StackHits ? stackalloc float[StackHits * HitFloats] : new float[room * HitFloats];
@@ -285,7 +285,7 @@ public static unsafe class Physics
     /// bool free = !Physics.Cast(Collider.Capsule(1f, 3f), t.Position + new Vector3(0, 0.1f, 0), t.Rotation, t.Forward, 10f, out _, ignore: boss);
     /// </code>
     /// </example>
-    public static bool Cast(Collider shape, Vector3 position, Quaternion rotation, Vector3 direction, float maxDistance, out RaycastHit hit,
+    public static bool Cast(Collider shape, WorldPosition position, Quaternion rotation, Vector3 direction, float maxDistance, out RaycastHit hit,
                             EntityId ignore = default, LayerMask? layers = null)
     {
         hit = default;
@@ -302,11 +302,11 @@ public static unsafe class Physics
     /// <param name="ignore">An entity whose colliders it passes through.</param>
     /// <param name="layers">Only colliders on these layers (null = every layer).</param>
     /// <returns>How many hits were written into <paramref name="results"/>.</returns>
-    public static int CastAll(Collider shape, Vector3 position, Quaternion rotation, Vector3 direction, float maxDistance, Span<RaycastHit> results,
+    public static int CastAll(Collider shape, WorldPosition position, Quaternion rotation, Vector3 direction, float maxDistance, Span<RaycastHit> results,
                               EntityId ignore = default, LayerMask? layers = null)
     {
         if (results.IsEmpty) return 0;
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         float* q = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         int room = results.Length;
@@ -329,10 +329,10 @@ public static unsafe class Physics
     /// <param name="ignore">An entity left out.</param>
     /// <param name="layers">Only colliders on these layers (null = every layer).</param>
     /// <returns>How many entities were written into <paramref name="results"/>.</returns>
-    public static int Overlap(Collider shape, Vector3 position, Quaternion rotation, Span<EntityId> results, EntityId ignore = default, LayerMask? layers = null)
+    public static int Overlap(Collider shape, WorldPosition position, Quaternion rotation, Span<EntityId> results, EntityId ignore = default, LayerMask? layers = null)
     {
         if (results.IsEmpty) return 0;
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         float* q = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
         fixed (EntityId* r = results)
             return NativeOverlapCollider((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, &shape, sizeof(Collider), p, q, ignore.Value,
@@ -341,13 +341,12 @@ public static unsafe class Physics
 
     private enum PushKind : uint { Force = 0, Torque = 1, Impulse = 2, AngularImpulse = 3 }
 
-    private static void Push(EntityId entity, PushKind kind, Vector3 value, Vector3? at, string method)
+    private static void Push(EntityId entity, PushKind kind, Vector3 value, WorldPosition? at, string method)
     {
         RequireServer(method);
         float* v = stackalloc float[3] { value.X, value.Y, value.Z };
         var point = at.GetValueOrDefault();
-        float* p = stackalloc float[3] { point.X, point.Y, point.Z };
-        NativePush((void*)CurrentWorld.NativeHost, entity.Value, (uint)kind, v, at.HasValue ? p : null);
+        NativePush((void*)CurrentWorld.NativeHost, entity.Value, (uint)kind, v, at.HasValue ? (float*)&point : null);
     }
 
     private static void RequireServer(string method)
@@ -363,7 +362,7 @@ public static unsafe class Physics
     /// <param name="impulse">Impulse in world space.</param>
     /// <param name="at">Where it hits, in world space: off the center of mass it spins the body too. Null = at the center of mass.</param>
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
-    public static void AddImpulse(EntityId entity, Vector3 impulse, Vector3? at = null) => Push(entity, PushKind.Impulse, impulse, at, nameof(AddImpulse));
+    public static void AddImpulse(EntityId entity, Vector3 impulse, WorldPosition? at = null) => Push(entity, PushKind.Impulse, impulse, at, nameof(AddImpulse));
 
     /// <summary>Server: spins a dynamic rigid body once (N·m·s, i.e. moment of inertia × change of its angular velocity).</summary>
     /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
@@ -386,7 +385,7 @@ public static unsafe class Physics
     /// Physics.AddForce(rocket, Vector3.Transform(Vector3.UnitY, t.Rotation) * 5000f, at: t.Position);
     /// </code>
     /// </example>
-    public static void AddForce(EntityId entity, Vector3 force, Vector3? at = null) => Push(entity, PushKind.Force, force, at, nameof(AddForce));
+    public static void AddForce(EntityId entity, Vector3 force, WorldPosition? at = null) => Push(entity, PushKind.Force, force, at, nameof(AddForce));
 
     /// <summary>Server: a torque (N·m) on a dynamic rigid body during the next tick; call it in every tick, like <see cref="AddForce"/>.</summary>
     /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
@@ -410,10 +409,10 @@ public static unsafe class Physics
     /// Physics.Explode(World.Get&lt;Transform&gt;(grenade).Position, radius: 6f, impulse: 400f, lift: 0.3f);
     /// </code>
     /// </example>
-    public static void Explode(Vector3 center, float radius, float impulse, float lift = 0f, EntityId ignore = default, LayerMask? layers = null)
+    public static void Explode(WorldPosition center, float radius, float impulse, float lift = 0f, EntityId ignore = default, LayerMask? layers = null)
     {
         RequireServer(nameof(Explode));
-        float* c = stackalloc float[3] { center.X, center.Y, center.Z };
+        float* c = (float*)&center;
         NativeExplode((void*)CurrentWorld.NativeHost, c, radius, impulse, lift, ignore.Value, (layers ?? LayerMask.All).Bits);
     }
 
@@ -447,8 +446,8 @@ public static unsafe class Physics
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
     public static bool IsSleeping(EntityId entity)
     {
-        float* s = stackalloc float[11];
-        return State(entity, s, nameof(IsSleeping)) && s[10] != 0;
+        float* s = stackalloc float[14];
+        return State(entity, s, nameof(IsSleeping)) && s[13] != 0;
     }
 
     /// <summary>Server: the mass of a dynamic body in kg, also when <see cref="RigidBody.Mass"/> is 0 (from its volume).</summary>
@@ -457,7 +456,7 @@ public static unsafe class Physics
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
     public static float GetMass(EntityId entity)
     {
-        float* s = stackalloc float[11];
+        float* s = stackalloc float[14];
         return State(entity, s, nameof(GetMass)) ? s[0] : 0;
     }
 
@@ -465,10 +464,10 @@ public static unsafe class Physics
     /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
     /// <returns>Zero when the entity has no dynamic body (yet).</returns>
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
-    public static Vector3 GetCenterOfMass(EntityId entity)
+    public static WorldPosition GetCenterOfMass(EntityId entity)
     {
-        float* s = stackalloc float[11];
-        return State(entity, s, nameof(GetCenterOfMass)) ? new Vector3(s[1], s[2], s[3]) : default;
+        float* s = stackalloc float[14];
+        return State(entity, s, nameof(GetCenterOfMass)) ? *(WorldPosition*)(s + 1) : default;
     }
 
     /// <summary>Server: how fast a point of a dynamic body moves (its velocity and its spin together), in m/s.</summary>
@@ -476,10 +475,10 @@ public static unsafe class Physics
     /// <param name="point">The point, in world space.</param>
     /// <returns>Zero when the entity has no dynamic body (yet).</returns>
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
-    public static Vector3 GetVelocityAt(EntityId entity, Vector3 point)
+    public static Vector3 GetVelocityAt(EntityId entity, WorldPosition point)
     {
-        float* s = stackalloc float[11];
+        float* s = stackalloc float[14];
         if (!State(entity, s, nameof(GetVelocityAt))) return default;
-        return new Vector3(s[4], s[5], s[6]) + Vector3.Cross(new Vector3(s[7], s[8], s[9]), point - new Vector3(s[1], s[2], s[3]));
+        return new Vector3(s[7], s[8], s[9]) + Vector3.Cross(new Vector3(s[10], s[11], s[12]), point - *(WorldPosition*)(s + 1));
     }
 }

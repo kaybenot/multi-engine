@@ -111,14 +111,14 @@ public sealed unsafe class ServerNet
     /// Net.SendAround(explosion, 80f, new ScreenShake(0.6f));
     /// </code>
     /// </example>
-    public void SendAround<T>(System.Numerics.Vector3 position, float radius, T message) where T : IRpcMessage<T>
+    public void SendAround<T>(WorldPosition position, float radius, T message) where T : IRpcMessage<T>
     {
         RpcChecks.Expect<T>(RpcDirection.ToClient);
         var w = new NetWriter(64);
         try
         {
             message.Write(ref w);
-            float* xyz = stackalloc float[3] { position.X, position.Y, position.Z };
+            float* xyz = (float*)&position;
             fixed (byte* p = w.WrittenSpan)
                 Native.Api->ServerSendAround(_server, xyz, radius, T.RpcId, p, (uint)w.Length, T.RpcReliable ? 1 : 0);
         }
@@ -353,7 +353,7 @@ public sealed unsafe class ClientNet
     /// <param name="position">Its interpolated position.</param>
     /// <param name="yaw">Its interpolated heading (radians, see <see cref="Transform.Yaw"/>).</param>
     /// <returns>False when the entity has no Transform here.</returns>
-    public bool TryGetInterpolated(EntityId entity, out Vector3 position, out float yaw)
+    public bool TryGetInterpolated(EntityId entity, out WorldPosition position, out float yaw)
     {
         bool ok = TryGetInterpolated(entity, out Transform transform);
         position = transform.Position;
@@ -367,12 +367,12 @@ public sealed unsafe class ClientNet
     /// <returns>False when the entity has no Transform here.</returns>
     public bool TryGetInterpolated(EntityId entity, out Transform transform)
     {
-        float* pos = stackalloc float[3];
+        WorldPosition position;
         float* rot = stackalloc float[4];
         transform = new Transform();
-        if (Native.Api->ClientSampleTransform(_client, entity.Value, pos, rot) == 0) return false;
+        if (Native.Api->ClientSampleTransform(_client, entity.Value, (float*)&position, rot) == 0) return false;
         if (_world.TryGet<Transform>(entity, out var current)) transform.Scale = current.Scale;
-        transform.Position = new Vector3(pos[0], pos[1], pos[2]);
+        transform.Position = position;
         transform.Rotation = new Quaternion(rot[0], rot[1], rot[2], rot[3]);
         return true;
     }

@@ -100,7 +100,7 @@ BoneCapsule mirrorCapsule(const Skeleton& skeleton, const BoneCapsule& capsule, 
     return {partner, across(capsule.a), across(capsule.b), scale > 0.0f ? capsule.radius * scaleOf(from) / scale : capsule.radius};
 }
 
-void placeCapsules(const std::vector<BoneCapsule>& capsules, const std::vector<Mat34>& model, Vec3 position, Quat rotation, Vec3 scale,
+void placeCapsules(const std::vector<BoneCapsule>& capsules, const std::vector<Mat34>& model, const WorldPosition& position, Quat rotation, Vec3 scale,
                    std::vector<PlacedCapsule>& out) {
     out.clear();
     const Quat q = normalize(rotation);
@@ -180,36 +180,36 @@ Vec3 nearestOnSegment(Vec3 p, Vec3 a, Vec3 b) {
 }
 }  // namespace
 
-bool raycastCapsules(const std::vector<PlacedCapsule>& capsules, Vec3 origin, Vec3 direction, float maxDistance, float radius, CapsuleHit& out) {
+bool raycastCapsules(const std::vector<PlacedCapsule>& capsules, const WorldPosition& origin, Vec3 direction, float maxDistance, float radius, CapsuleHit& out) {
     const Vec3 d = normalize(direction);
     bool any = false;
     float best = maxDistance;
     for (size_t i = 0; i < capsules.size(); ++i) {
         const PlacedCapsule& c = capsules[i];
         float t = 0.0f;
-        if (!rayCapsule(origin, d, best, c.a, c.b, c.radius + std::max(radius, 0.0f), t)) continue;
+        if (!rayCapsule(Vec3{}, d, best, c.a - origin, c.b - origin, c.radius + std::max(radius, 0.0f), t)) continue;
         if (any && t >= best) continue;
         best = t;
         any = true;
         out.bone = c.bone;
         out.capsule = static_cast<int>(i);
         out.distance = t;
-        const Vec3 center = origin + d * t;  // the ray's point (a thick ray: the sphere's center)
-        const Vec3 axis = nearestOnSegment(center, c.a, c.b);
+        const Vec3 center = d * t;  // the ray's point (a thick ray: the sphere's center), from its origin
+        const Vec3 axis = nearestOnSegment(center, c.a - origin, c.b - origin);
         const Vec3 n = center - axis;
         out.normal = dot(n, n) > 1e-12f ? normalize(n) : d * -1.0f;
-        out.point = axis + out.normal * c.radius;  // on the capsule's surface
+        out.point = origin + (axis + out.normal * c.radius);  // on the capsule's surface
     }
     return any;
 }
 
-bool overlapCapsules(const std::vector<PlacedCapsule>& capsules, Vec3 center, float radius, CapsuleHit& out) {
+bool overlapCapsules(const std::vector<PlacedCapsule>& capsules, const WorldPosition& center, float radius, CapsuleHit& out) {
     bool any = false;
     float best = 0.0f;
     for (size_t i = 0; i < capsules.size(); ++i) {
         const PlacedCapsule& c = capsules[i];
-        const Vec3 axis = nearestOnSegment(center, c.a, c.b);
-        const Vec3 n = center - axis;
+        const Vec3 axis = nearestOnSegment(Vec3{}, c.a - center, c.b - center);  // from the center
+        const Vec3 n = axis * -1.0f;
         const float gap = std::sqrt(dot(n, n)) - c.radius;  // < 0: the center is inside
         if (gap > radius || (any && gap >= best)) continue;
         best = gap;
@@ -218,7 +218,7 @@ bool overlapCapsules(const std::vector<PlacedCapsule>& capsules, Vec3 center, fl
         out.capsule = static_cast<int>(i);
         out.distance = std::max(gap, 0.0f);
         out.normal = dot(n, n) > 1e-12f ? normalize(n) : Vec3{0, 1, 0};
-        out.point = axis + out.normal * c.radius;
+        out.point = center + (axis + out.normal * c.radius);
     }
     return any;
 }

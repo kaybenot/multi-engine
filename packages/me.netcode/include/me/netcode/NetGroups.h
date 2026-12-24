@@ -89,7 +89,7 @@ private:
     // scratch (kept between updates: no allocation per tick once warm)
     struct Candidate {
         EntityId entity;
-        Vec3 position;
+        WorldPosition position;
         float reach;
         uint32_t previous;  // its group before this update
     };

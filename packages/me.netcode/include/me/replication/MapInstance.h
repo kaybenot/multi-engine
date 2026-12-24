@@ -126,7 +126,7 @@ struct PastRay {
     NetTime shotTime = 0;     // the shooter's network time when it fired (an input's time); clamped to plausible
     NetTime viewTime = 0;     // the time the shooter's client showed entities outside groups at (C#: NetView.ViewTimeOf);
                               // clamped to what the shooter's lag allows. 0: the server's estimate
-    Vec3 origin;
+    WorldPosition origin;
     Vec3 direction;           // need not be normalized
     float maxDistance = 100.0f;
     float radius = 0.0f;      // > 0: a thick ray (a sphere swept along it)
@@ -135,7 +135,7 @@ struct PastRay {
 };
 struct PastHit {
     EntityId entity = kInvalidEntity;  // an entity with history (its capsule then), or what the world ray hit
-    Vec3 point;
+    WorldPosition point;
     float distance = 0.0f;
     bool world = false;                // the shot stopped at the physics world (a wall), not at an entity's capsule
     NetTime time = 0;                  // the time the hit entity was rewound to (world: the shot's time)

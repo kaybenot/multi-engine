@@ -1043,9 +1043,9 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
                 if (!t) continue;
                 Transform pose = *t;
                 if (view.client) view.client->sampleTransform(d.entity, pose);
-                const Vec3 at = pose.position + c->worldOffset;
-                if (c->maxDistance > 0.0f && distanceSq(at, r.camera->cameraPosition) > c->maxDistance * c->maxDistance) continue;
-                const render::Mat4 vp = r.camera->viewProj();
+                const Vec3 at = (pose.position + c->worldOffset) - r.camera->cameraPosition;
+                if (c->maxDistance > 0.0f && lengthSq(at) > c->maxDistance * c->maxDistance) continue;
+                const render::Mat4 vp = r.camera->viewProjFromCamera();
                 float sx, sy, depth;
                 if (!render::projectToScreen(vp, at, sx, sy, depth)) continue;
                 const float wClip = vp.m[0][3] * at.x + vp.m[1][3] * at.y + vp.m[2][3] * at.z + vp.m[3][3];

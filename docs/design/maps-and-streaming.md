@@ -40,7 +40,8 @@ The status of the stages is kept up to date in the [Progress](#progress) section
    created in the editor get `Static` automatically. Old scenes work as before.
 4. **Position quantization limits the world to ±16 km** (`kWorldExtent`; since 2026-12 the default of Network > World size). Camera-relative rendering
    (stage 10) does not change the network format; larger maps would need cell-relative positions in the
-   protocol, recorded as a path for later together with `JPH_DOUBLE_PRECISION`.
+   protocol, recorded as a path for later together with `JPH_DOUBLE_PRECISION`. (Done another way in 2026-12: a longer
+   quantized position, [far worlds](far-worlds.md).)
 5. **Client physics already creates bodies for all entities with a `Collider` in the client world**, including
    local ones (`ClientOnly`). So static entities loaded locally get collision (prediction) without
    changes to me.physics; cell streaming on the client (stage 9) itself limits how many there are.

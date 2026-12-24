@@ -210,6 +210,12 @@ void testComponent() {
     CHECK(std::abs(world.splines().curve(world, e)->length() - 2 * b->length()) < 0.02f);
     const PlacedSpline placed = placedSpline(world, e);
     CHECK(placed && length(placed.at(0).position - Vec3{100, 0, 0}) < 1e-3f && placed.closest({100, 0, 0}) < 1e-3f);
+    // far from the origin a place on it is as exact as near it
+    const PlacedSplinePlace near = placed.at(1.25f);
+    world.get<Transform>(e)->position = WorldPosition::at(1200000.1, 40.0, -900000.2);
+    const PlacedSpline far = placedSpline(world, e);
+    CHECK(length((far.at(1.25f).position - far.position) - (near.position - placed.position)) < 1e-5f);
+    CHECK(std::abs(far.closest(far.at(1.25f).position) - 1.25f) < 2e-3f);
     // 32 handles and points in one component, the rest in the next one
     const EntityId more = world.create();
     world.add<Spline>(more)->count = 1;

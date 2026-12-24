@@ -28,8 +28,9 @@ public:
     static float wrapToRange(float v, float min, float max);
     // The integer writeQuantized sends for v (0 .. 2^bits - 1) and the value readQuantized makes of it: delta
     // compression (me/replication/Protocol.h) works on these integers, so both sides agree on every bit.
-    static uint64_t quantize(float v, float min, float max, int bits);
-    static float dequantize(uint64_t q, float min, float max, int bits);
+    static uint64_t quantize(double v, float min, float max, int bits);
+    static float dequantize(uint64_t q, float min, float max, int bits) { return static_cast<float>(dequantizeExact(q, min, max, bits)); }
+    static double dequantizeExact(uint64_t q, float min, float max, int bits);
     void writeBytes(const void* data, size_t size);
     void writeString(std::string_view s);
     // Length-prefixed blob (varint length + bytes).

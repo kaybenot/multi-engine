@@ -70,7 +70,7 @@ public:
     // but a component may hold values game code rounds differently): tolerance in the field's units.
     bool equal(std::span<const uint8_t> a, std::span<const uint8_t> b, float tolerance = 1e-4f) const;
     // The Transform position of a copy (false: no Transform in it).
-    bool position(std::span<const uint8_t> state, Vec3& out) const;
+    bool position(std::span<const uint8_t> state, WorldPosition& out) const;
     // Network: every field of every component present (full values; the owner has no baseline for them).
     void write(BitWriter& w, std::span<const uint8_t> state) const;
     bool read(BitReader& r, std::vector<uint8_t>& out) const;

@@ -60,6 +60,44 @@ struct TerrainAnchor {
     float radius = 0.0f;  // m; 0 = the world's serverDistance
 };
 
+// On the terrains a TerrainWorld made: saved games leave them out, the world makes them again.
+struct GeneratedTerrainTile {
+    uint8_t reserved = 0;
+};
+
+// Ground that was changed while the game runs (TerrainChanges.h): kSamples x kSamples samples of the terrains it lies
+// over, as differences to what is in their files. An ordinary entity of the server: players near it get it, whoever
+// comes later too, and a saved game has it - so it saves exactly what was changed, however large the world is. The first sample is at the
+// entity's Transform. Written by Terrain.Raise and the others, not by hand.
+//
+// The values are kept in blocks of 4 x 4 samples, a field each: a small hole does not send the whole patch again.
+struct TerrainPatch {
+    static constexpr int kSamples = 16;  // a side
+    static constexpr int kBlock = 4;     // samples a side of a block
+    static constexpr int kBlocks = (kSamples / kBlock) * (kSamples / kBlock);
+    static constexpr int kPerBlock = kBlock * kBlock;
+
+    uint32_t version = 0;           // raised by every change
+    float cell = 1.0f;              // m between samples: the patch belongs to terrains with this distance
+    float step = 1.0f / 256.0f;     // m per unit of `heights` (doubled when something is dug deeper than it reaches)
+    int16_t heights[kBlocks][kPerBlock] = {};  // steps above (below) the original ground
+    uint8_t ground[kSamples * kSamples / 4] = {};  // 2 bits per sample: 0 as it was, 1 a hole, 2 no hole
+    uint8_t paint[kBlocks][kPerBlock] = {};    // low 4 bits: the layer, high 4: how much of it covers what was painted (0: nothing)
+
+    static int block(int x, int z) { return (z / kBlock) * (kSamples / kBlock) + x / kBlock; }
+    static int inBlock(int x, int z) { return (z % kBlock) * kBlock + x % kBlock; }
+    int height(int x, int z) const { return heights[block(x, z)][inBlock(x, z)]; }
+    uint8_t groundAt(int x, int z) const {
+        const int i = z * kSamples + x;
+        return static_cast<uint8_t>((ground[i / 4] >> (i % 4 * 2)) & 3);
+    }
+    void setGround(int x, int z, uint8_t v) {
+        const int i = z * kSamples + x;
+        ground[i / 4] = static_cast<uint8_t>((ground[i / 4] & ~(3 << (i % 4 * 2))) | (v & 3) << (i % 4 * 2));
+    }
+    uint8_t paintAt(int x, int z) const { return paint[block(x, z)][inBlock(x, z)]; }
+};
+
 enum class TerrainShape : uint32_t {
     Plateau = 0,   // flat top at the Transform's height, embankments at `slope` degrees
     Ramp = 1,      // an incline along local Z rising `size.y` meters, embankments at `slope`
@@ -112,6 +150,8 @@ struct TerrainVolume {
 inline constexpr const char* kTerrainName = "MultiEngine.Terrain";
 inline constexpr const char* kTerrainWorldName = "MultiEngine.TerrainWorld";
 inline constexpr const char* kTerrainAnchorName = "MultiEngine.TerrainAnchor";
+inline constexpr const char* kGeneratedTerrainTileName = "MultiEngine.GeneratedTerrainTile";
+inline constexpr const char* kTerrainPatchName = "MultiEngine.TerrainPatch";
 inline constexpr const char* kTerrainVolumeName = "MultiEngine.TerrainVolume";
 
 ME_EXPORT void registerTerrainComponents(ComponentRegistry& registry);

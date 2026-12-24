@@ -11,9 +11,9 @@ using namespace me;
 using namespace me::projectiles;
 
 namespace {
-// The layout C# mirrors (MultiEngine.BallisticSpec): 72 bytes.
+// The layout C# mirrors (MultiEngine.BallisticSpec): 88 bytes.
 struct NativeSpec {
-    float origin[3];
+    WorldPosition origin;
     float velocity[3];
     float gravity[3];
     float drag;
@@ -25,22 +25,22 @@ struct NativeSpec {
     uint32_t seed;
     int64_t start;
 };
-static_assert(sizeof(NativeSpec) == 72, "mirrored in C# (BallisticSpec)");
+static_assert(sizeof(NativeSpec) == 88, "mirrored in C# (BallisticSpec)");
 
-// The layout C# mirrors (MultiEngine.ProjectileView): 40 bytes.
+// The layout C# mirrors (MultiEngine.ProjectileView): 52 bytes.
 struct NativeView {
     uint32_t id;
     uint32_t type;
     uint32_t owner;
-    float position[3];
+    WorldPosition position;
     float velocity[3];
     uint32_t ended;
 };
-static_assert(sizeof(NativeView) == 40, "mirrored in C# (ProjectileView)");
+static_assert(sizeof(NativeView) == 52, "mirrored in C# (ProjectileView)");
 
 BallisticSpec fromNative(const NativeSpec& n) {
     BallisticSpec s;
-    s.origin = {n.origin[0], n.origin[1], n.origin[2]};
+    s.origin = n.origin;
     s.velocity = {n.velocity[0], n.velocity[1], n.velocity[2]};
     s.gravity = {n.gravity[0], n.gravity[1], n.gravity[2]};
     s.drag = n.drag;
@@ -54,13 +54,11 @@ BallisticSpec fromNative(const NativeSpec& n) {
     return s;
 }
 
-void toView(const Projectile& p, NetTime t, Vec3 shown, NativeView& v) {
+void toView(const Projectile& p, NetTime t, const WorldPosition& shown, NativeView& v) {
     v.id = p.id;
     v.type = p.type;
     v.owner = p.segments[p.segmentCount - 1].owner;
-    v.position[0] = shown.x;
-    v.position[1] = shown.y;
-    v.position[2] = shown.z;
+    v.position = shown;
     const Vec3 vel = velocityAt(p.segmentAt(t), p.gravity, p.drag, t);
     v.velocity[0] = vel.x;
     v.velocity[1] = vel.y;
@@ -93,9 +91,9 @@ extern "C" ME_EXPORT void meProjectilesRemove(void* host, uint32_t id) {
 }
 
 // Where a projectile is at `time` (server: its path; client: kNoNetTime = where it is shown now). 1 = found.
-extern "C" ME_EXPORT int32_t meProjectilesPosition(void* host, int32_t isServer, uint32_t id, int64_t time, float* out3) {
-    if (!host || !out3) return 0;
-    Vec3 at;
+extern "C" ME_EXPORT int32_t meProjectilesPosition(void* host, int32_t isServer, uint32_t id, int64_t time, float* out6) {
+    if (!host || !out6) return 0;
+    WorldPosition at;
     if (isServer) {
         const ProjectilesServer* s = ProjectilesServer::of(*static_cast<MapInstance*>(host));
         const Projectile* p = s ? s->pool().find(id) : nullptr;
@@ -112,9 +110,7 @@ extern "C" ME_EXPORT int32_t meProjectilesPosition(void* host, int32_t isServer,
             at = p->position(time);
         }
     }
-    out3[0] = at.x;
-    out3[1] = at.y;
-    out3[2] = at.z;
+    std::memcpy(out6, &at, sizeof(at));
     return 1;
 }
 
@@ -137,7 +133,7 @@ extern "C" ME_EXPORT uint32_t meProjectilesAll(void* host, int32_t isServer, Nat
     if (!c) return 0;
     for (const Projectile& p : c->pool().all()) {
         if (n < max) {
-            Vec3 shown;
+            WorldPosition shown;
             c->shownPosition(p.id, shown);
             toView(p, std::min(c->viewTime(p), p.end), shown, out[n]);
         }

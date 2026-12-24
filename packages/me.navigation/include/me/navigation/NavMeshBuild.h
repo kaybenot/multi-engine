@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "me/core/Types.h"
@@ -27,6 +28,7 @@ namespace me {
 
 class World;
 class AssetDatabase;
+struct CollisionMesh;
 
 namespace nav {
 
@@ -123,9 +125,27 @@ struct BakeInput {
     uint32_t skippedNotStatic = 0;
 };
 
+// Triangles of Mesh colliders, kept between gathers that follow each other (building tiles while playing).
+struct CollisionMeshes {
+    struct Entry {
+        std::shared_ptr<const ::me::CollisionMesh> mesh;  // null: it has no collision file
+        float reach = 0.0f;                               // m: the farthest vertex from the origin
+    };
+    std::unordered_map<uint64_t, Entry> meshes;
+};
+
+// What to gather, when it is not everything.
+struct GatherOptions {
+    const Bounds* area = nullptr;       // only what reaches into this rectangle (x, z)
+    CollisionMeshes* meshes = nullptr;  // where the triangles of Mesh colliders are kept
+    bool terrains = true;               // false: the caller adds the height fields
+    // The things that stand on the ground as they are now, not as the editor saved them.
+    bool playing = false;
+};
+
 // Everything bakeNavMesh needs from a world. `assets` resolves Mesh colliders (.col) and terrains
 // (.hcol); without it they are skipped.
-BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings, const AssetDatabase* assets);
+BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings, const AssetDatabase* assets, const GatherOptions& options = {});
 
 // What gatherBakeInput would read, as one number, without reading any geometry: the components the bake
 // looks at, when the collision files (.col, .hcol) were written and what of the settings a mesh depends on.
@@ -148,6 +168,14 @@ struct TileData {
     std::vector<std::vector<uint8_t>> layers;
     uint32_t polygons = 0;
 };
+
+// The side of a tile as it is baked (m): the settings' size in whole voxels.
+float bakedTileSize(const NavigationSettings& settings);
+// How far beyond its edges a tile looks at what is there (m).
+float tileBorder(const NavigationSettings& settings, uint32_t agentType);
+// Builds one tile of one agent type (any thread; the input is only read). False with an error: it could not be built.
+// Nothing walkable in it: true, without a mesh.
+bool buildNavTile(const BakeInput& input, uint32_t agentType, int32_t x, int32_t z, TileData& out, std::string* error = nullptr);
 
 struct AgentMesh {
     NavAgentType type;

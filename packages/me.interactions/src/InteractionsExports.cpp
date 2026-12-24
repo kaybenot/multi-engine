@@ -15,7 +15,7 @@ using namespace me;
 using namespace me::interactions;
 
 namespace {
-// The layout C# mirrors (MultiEngine.InteractionContext): 160 bytes.
+// The layout C# mirrors (MultiEngine.InteractionContext): 184 bytes.
 struct NativeContext {
     uint64_t id;
     int64_t contact;
@@ -24,17 +24,17 @@ struct NativeContext {
     int64_t sourceInterruptedAt;
     uint32_t type, source, target, judge, group;
     uint8_t policy, inputsComplete, hasSource, hasTarget, sourceInterrupted, sourceInterruptedAfterView, serverSide, payloadSize;
-    float sourcePosition[3];
+    WorldPosition sourcePosition;
     float sourceRotation[4];
-    float targetPosition[3];
+    WorldPosition targetPosition;
     float targetRotation[4];
     uint8_t payload[kPayloadBytes];
     uint32_t pad;
 };
-static_assert(sizeof(NativeContext) == 160, "mirrored in C# (InteractionContext)");
+static_assert(sizeof(NativeContext) == 184, "mirrored in C# (InteractionContext)");
 
 void toNative(const InteractionContext& c, NativeContext& n) {
-    std::memset(&n, 0, sizeof(n));
+    n = {};
     n.id = c.id;
     n.contact = c.contact;
     n.judgeTime = c.judgeTime;
@@ -53,14 +53,11 @@ void toNative(const InteractionContext& c, NativeContext& n) {
     n.sourceInterruptedAfterView = c.sourceInterruptedAfterView;
     n.serverSide = c.serverSide;
     n.payloadSize = c.payload.size;
-    const float s[7] = {c.sourceState.position.x, c.sourceState.position.y, c.sourceState.position.z, c.sourceState.rotation.x,
-                        c.sourceState.rotation.y, c.sourceState.rotation.z, c.sourceState.rotation.w};
-    const float t[7] = {c.targetState.position.x, c.targetState.position.y, c.targetState.position.z, c.targetState.rotation.x,
-                        c.targetState.rotation.y, c.targetState.rotation.z, c.targetState.rotation.w};
-    std::memcpy(n.sourcePosition, s, sizeof(float) * 3);
-    std::memcpy(n.sourceRotation, s + 3, sizeof(float) * 4);
-    std::memcpy(n.targetPosition, t, sizeof(float) * 3);
-    std::memcpy(n.targetRotation, t + 3, sizeof(float) * 4);
+    static_assert(sizeof(Quat) == sizeof(n.sourceRotation));
+    n.sourcePosition = c.sourceState.position;
+    std::memcpy(n.sourceRotation, &c.sourceState.rotation, sizeof(n.sourceRotation));
+    n.targetPosition = c.targetState.position;
+    std::memcpy(n.targetRotation, &c.targetState.rotation, sizeof(n.targetRotation));
     std::memcpy(n.payload, c.payload.bytes.data(), kPayloadBytes);
 }
 

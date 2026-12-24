@@ -106,20 +106,21 @@ std::vector<JPH::BodyCreationSettings> PlacedBodies::bodiesOf(const std::vector<
     for (size_t first = 0, last = 0; first < capsules.size(); first = last) {
         while (last < capsules.size() && capsules[last].entity == capsules[first].entity) ++last;
         const EntityId entity = capsules[first].entity;
-        const JPH::Vec3 origin(capsules[first].foot.x, capsules[first].foot.y, capsules[first].foot.z);  // (positions in a shape stay small)
+        const WorldPosition origin = capsules[first].foot;  // (positions in a shape stay small)
         JPH::StaticCompoundShapeSettings settings;
         for (size_t i = first; i < last; ++i) {
             const StaticCapsule& c = capsules[i];
             const JPH::Quat turn = JPH::Quat(c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w).Normalized();
+            const Vec3 from = c.foot - origin;
+            const JPH::Vec3 foot(from.x, from.y, from.z);
             if (c.box.y > 0.0f) {
                 const JPH::Vec3 size(std::max(c.box.x, 1e-3f), std::max(c.box.y, 1e-3f), std::max(c.box.z, 1e-3f));
-                const JPH::Vec3 middle = JPH::Vec3(c.foot.x, c.foot.y, c.foot.z) - origin + turn * JPH::Vec3(0.0f, c.box.y, 0.0f);
                 const JPH::Ref<JPH::ShapeSettings> box = new JPH::BoxShapeSettings(size, std::min(JPH::cDefaultConvexRadius, 0.5f * size.ReduceMin()));
-                settings.AddShape(middle, turn, box, entity);
+                settings.AddShape(foot + turn * JPH::Vec3(0.0f, c.box.y, 0.0f), turn, box, entity);
                 continue;
             }
             const float half = std::max(0.5f * c.height - c.radius, 0.0f);
-            const JPH::Vec3 center = JPH::Vec3(c.foot.x, c.foot.y, c.foot.z) - origin + turn * JPH::Vec3(0.0f, half + c.radius, 0.0f);
+            const JPH::Vec3 center = foot + turn * JPH::Vec3(0.0f, half + c.radius, 0.0f);
             const JPH::Ref<JPH::ShapeSettings> shape = half > 1e-3f ? static_cast<JPH::ShapeSettings*>(new JPH::CapsuleShapeSettings(half, c.radius))
                                                                   : static_cast<JPH::ShapeSettings*>(new JPH::SphereShapeSettings(c.radius));
             settings.AddShape(center, turn, shape, entity);
@@ -133,7 +134,7 @@ std::vector<JPH::BodyCreationSettings> PlacedBodies::bodiesOf(const std::vector<
             logError("physics: static colliders near {}, {}: {}", capsules[first].foot.x, capsules[first].foot.z, shape.GetError().c_str());
             continue;
         }
-        JPH::BodyCreationSettings s(shape.Get(), JPH::RVec3(origin), JPH::Quat::sIdentity(), JPH::EMotionType::Static, layer_);
+        JPH::BodyCreationSettings s(shape.Get(), JPH::RVec3(JPH::Real(origin.exactX()), JPH::Real(origin.exactY()), JPH::Real(origin.exactZ())), JPH::Quat::sIdentity(), JPH::EMotionType::Static, layer_);
         s.mUserData = entity;
         s.mFriction = 0.5f;
         bodies.push_back(std::move(s));

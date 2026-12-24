@@ -21,12 +21,12 @@ inline constexpr int kCrowdCellBits = 8;  // a sheet covers 2^8 x 2^8 steps on t
 inline constexpr int kCrowdYawBits = 6;
 inline constexpr size_t kCrowdSheetMembers = 64;  // more in one place: several sheets, so a small budget sends some
 
-CrowdPose crowdPose(Vec3 position, const Quat& rotation, float precision);
-Vec3 crowdPosition(const CrowdPose& p, float precision);
+CrowdPose crowdPose(const WorldPosition& position, const Quat& rotation, float precision);
+WorldPosition crowdPosition(const CrowdPose& p, float precision);
 Quat crowdRotation(const CrowdPose& p);
 // Whether the pose a client has still stands for this one: within 3/4 of a step and of a heading step. (Rounding alone
 // would flip back and forth for somebody who stands on the border of two steps.)
-bool crowdPoseHolds(const CrowdPose& has, Vec3 position, const Quat& rotation, float precision);
+bool crowdPoseHolds(const CrowdPose& has, const WorldPosition& position, const Quat& rotation, float precision);
 
 struct CrowdCell {
     int64_t x = 0, z = 0;

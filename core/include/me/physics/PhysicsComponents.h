@@ -271,7 +271,7 @@ inline constexpr const char* kTriggerExitedName = "MultiEngine.TriggerExited";
 struct CollisionStarted {
     EntityId entity = kInvalidEntity;  // the body that asked
     EntityId other = kInvalidEntity;   // what it touched
-    Vec3 point;                        // world space
+    WorldPosition point;               // world space
     Vec3 normal;                       // of the other's surface there: towards `entity`
     float speed = 0.0f;                // m/s at which they came together, along the normal
     float impulse = 0.0f;              // N·s: an estimate of how hard they hit (0 when neither is Dynamic)

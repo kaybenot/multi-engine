@@ -43,13 +43,13 @@ inline constexpr NetTime kMaxLag = 400 * kNetMillisecond;  // the most a changed
 // One piece of a path: from `start` on, p(t) = origin + ballistic(velocity, gravity, drag, t - start).
 struct Segment {
     NetTime start = 0;
-    Vec3 origin;
+    WorldPosition origin;
     Vec3 velocity;
     EntityId owner = kInvalidEntity;
 };
 
 struct BallisticSpec {
-    Vec3 origin;
+    WorldPosition origin;
     Vec3 velocity;
     Vec3 gravity{0.0f, -9.81f, 0.0f};
     float drag = 0.0f;          // 1/s: velocity loses this fraction per second (linear drag; 0: none)
@@ -63,7 +63,7 @@ struct BallisticSpec {
 };
 
 // Where a path is at time t (closed form; the same on every machine).
-Vec3 positionAt(const Segment& s, const Vec3& gravity, float drag, NetTime t);
+WorldPosition positionAt(const Segment& s, const Vec3& gravity, float drag, NetTime t);
 Vec3 velocityAt(const Segment& s, const Vec3& gravity, float drag, NetTime t);
 
 struct Projectile {
@@ -79,7 +79,7 @@ struct Projectile {
     Segment segments[kMaxSegments];
     bool ended = false;         // hit something / was removed (kept until its end event went out)
     const Segment& segmentAt(NetTime t) const;
-    Vec3 position(NetTime t) const { return positionAt(segmentAt(t), gravity, drag, t); }
+    WorldPosition position(NetTime t) const { return positionAt(segmentAt(t), gravity, drag, t); }
 };
 
 // A projectile stopped (C#: MultiEngine.ProjectileEnded): what it hit (entity, or 0 for the world, or the time ran out).
@@ -89,7 +89,7 @@ struct ProjectileEnded {
     uint32_t owner = 0;
     uint32_t hit = 0;           // the entity (0: the world or nothing)
     int64_t time = 0;
-    float position[3] = {};
+    WorldPosition position;
     uint8_t reason = 0;         // 1 the world, 2 an entity (an interaction was requested), 3 the time ran out, 4 removed
 };
 inline constexpr const char* kProjectileEndedName = "MultiEngine.ProjectileEnded";
@@ -121,7 +121,7 @@ public:
     // prediction it replaces (0: none).
     uint32_t spawn(const BallisticSpec& spec, uint32_t predictedKey = 0);
     // A new course from `at` (kNoNetTime: now): a deflection, a capture (a new owner). False: no such projectile.
-    bool redirect(uint32_t id, Vec3 velocity, EntityId owner = kInvalidEntity, NetTime at = kNoNetTime, const Vec3* origin = nullptr);
+    bool redirect(uint32_t id, Vec3 velocity, EntityId owner = kInvalidEntity, NetTime at = kNoNetTime, const WorldPosition* origin = nullptr);
     void remove(uint32_t id);
     const ProjectilePool& pool() const { return pool_; }
     // How far back a start may be (the interaction type's compensation limit; ms); set by the package.
@@ -138,8 +138,8 @@ public:
 
 private:
     void broadcast(const Projectile& p, uint8_t record, uint32_t predictedKey = 0, EntityId shooter = kInvalidEntity);
-    void end(World& world, Projectile& p, NetTime t, Vec3 at, EntityId hit, uint8_t reason);
-    bool hitsWorld(const Projectile& p, Vec3 a, Vec3 b, Vec3& at) const;
+    void end(World& world, Projectile& p, NetTime t, const WorldPosition& at, EntityId hit, uint8_t reason);
+    bool hitsWorld(const Projectile& p, const WorldPosition& a, const WorldPosition& b, WorldPosition& at) const;
 
     MapInstance& instance_;
     ProjectilePool pool_;
@@ -155,7 +155,7 @@ private:
     struct Target {
         EntityId entity;
         ClientId player;   // kNoClient: moved by the server
-        Vec3 position;     // now
+        WorldPosition position;  // now
         HistoryAxis axis;
         NetTime own;       // a player's own time known up to (its last command, or its inputs' watermark)
         NetTime delay0;    // its view delay of entities outside groups (most shooters)
@@ -180,7 +180,7 @@ public:
     uint32_t predict(const BallisticSpec& spec);
     const ProjectilePool& pool() const { return pool_; }
     // Where a projectile is shown now (its path on this client's view time, plus a correction fading out).
-    bool shownPosition(uint32_t id, Vec3& out) const;
+    bool shownPosition(uint32_t id, WorldPosition& out) const;
     // The view time of projectiles: the owner's own shots now, others behind like the entities around them.
     NetTime viewTime(const Projectile& p) const;
 

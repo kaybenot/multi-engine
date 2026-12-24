@@ -41,6 +41,21 @@ Baking runs in the background and incrementally: the mesh is made of tiles (32 Ã
 
 The files are next to the map's file: `Assets/Maps/<Map>.navmesh/` (a map without a `.map` file: next to its first scene), so they go to git and into game builds. Streaming maps keep their tiles in files per map cell.
 
+## Ground made while playing
+
+Nobody can bake ground that does not exist yet. On terrain that is generated around the players (a `TerrainWorld`), and wherever game code changes the ground (`Terrain.Raise` and the others), the server makes the tiles of the mesh itself, in the background, for each map instance on its own:
+
+- **Generated terrain**: tiles within *Mesh around players* (100 m) of players and Terrain Anchors, nearest first; those left behind go. Agents farther out have nothing to walk on.
+- **Changed ground**: the tiles that touch the change, on baked maps too. The map's shared mesh stays as it is, only this instance walks on its own copy. Agents plan again when a tile on their way comes out different, so an NPC walks around a ditch that was just dug.
+- **What is built or torn down**: `Navigation.Rebuild(center, radius)` after spawning or removing `Static` entities with a `Collider`. It also works without generated terrain. For things that come and go often, a `NavObstacle` with `Carve` is cheaper.
+
+```csharp
+var wall = World.Instantiate(wallPrefab, position);  // Static, with a Collider
+Navigation.Rebuild(position, 6);                     // the mesh follows in a few ticks
+```
+
+An agent sent to a place whose tile is still being made waits for it (`Pending`), up to 200 ticks. A tile takes the background about 10 ms per agent type (32 x 32 m, 0.25 m voxels), the tick itself less than a millisecond. Clients have no mesh of such ground: *Navigation mesh on clients* loads what was baked.
+
 ## Agents
 
 | Component | Written by | What it means |
@@ -73,6 +88,7 @@ The static class `Navigation` (assembly `MultiEngine.Navigation`), on the server
 | `Linecast(a, b, out NavHit)` | a straight line along the surface: is the way blocked (line of sight "on the ground") |
 | `FindPath(a, b, Span<Vector3> corners)` | the corners of a path (a preview, steering of your own) |
 | `IsReachable(a, b)` | can one get there |
+| `Rebuild(center, radius)` | not a query: makes the mesh there again from what stands there now (server) |
 
 Each takes an agent type (`NavAgentTypes.*`) and an area mask (`NavAreaMask`). On a client without the mesh (or before a bake) they throw `InvalidOperationException` that says what to switch on. The whole chain from a mouse click to a unit's destination: [From a click to a point in the world](click-to-world.md).
 
@@ -94,7 +110,7 @@ Each takes an agent type (`NavAgentTypes.*`) and an area mask (`NavAreaMask`). O
 * **Agent types**: name, radius, height, highest step, steepest slope, swimming. Every type has its own mesh. The default "Humanoid" has the size of the default `CharacterController`. C# gets the constants `NavAgentTypes.<Name>` and `NavAreas.<Name>`.
 * **Areas** (up to 32): cost (how much walking a meter of it counts), color. Built in: Walkable, NotWalkable, Water, Jump.
 * **Bake**: voxel and tile size, precision, collision layers.
-* **Run time**: the path finding budget per tick (A* nodes of all of an instance's requests together), searches at once, the size of one search, shared target (from how many agents going to one place a flow field is made) and the field's radius, long path distance, the mesh on clients.
+* **Run time**: the path finding budget per tick (A* nodes of all of an instance's requests together), searches at once, the size of one search, shared target (from how many agents going to one place a flow field is made) and the field's radius, long path distance, tiles made while playing and how far around players, the mesh on clients.
 
 The server loads a map's mesh when it creates an instance. Every instance of the same map in a process shares one copy (read only).
 
@@ -108,7 +124,7 @@ The server loads a map's mesh when it creates an instance. Every instance of the
 
 - **The Navigation window**: bake, auto-bake, progress, statistics per agent type, notes, the overlay (mesh, tile borders, agent type).
 - **Play mode**: in the scene view (the server's world) agents have rings in the color of their status and a velocity line; the selected agent shows its path (the corners of its corridor), the wanted velocity (yellow) and the velocity after avoidance (green), its status and how far it still has to go. On a client's world of a streaming map you see the tiles that client has. The switch: Navigation window â†’ Agents in play mode.
-- **The Instances window**: for every map instance the agents, how many walk, how many wait for a path, ms of navigation per tick (averaged), carving obstacles.
+- **The Instances window**: for every map instance the agents, how many walk, how many wait for a path, ms of navigation per tick (averaged), carving obstacles, tiles made while playing.
 - **AI assistants (MCP)**: `bake_navmesh` (bake and statistics), `navmesh_status` (files, tiles, the graph, in play mode the instances' state), `find_path` (a path between two points).
 
 ## Performance

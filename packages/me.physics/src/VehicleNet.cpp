@@ -43,12 +43,21 @@ void writeVec(BitWriter& w, Vec3 v) {
     w.writeFloat(v.y);
     w.writeFloat(v.z);
 }
+void writePlace(BitWriter& w, const WorldPosition& p) {
+    writeVec(w, p);
+    writeVec(w, p.rest);
+}
 Vec3 readVec(BitReader& r) {
     Vec3 v;
     v.x = r.readFloat();
     v.y = r.readFloat();
     v.z = r.readFloat();
     return v;
+}
+WorldPosition readPlace(BitReader& r) {
+    WorldPosition p = readVec(r);
+    p.rest = readVec(r);
+    return p;
 }
 
 }  // namespace
@@ -88,7 +97,7 @@ VehicleControls readControls(BitReader& r) {
 }
 
 void writeVehicleState(BitWriter& w, const VehicleSnapshot& s) {
-    writeVec(w, s.position);
+    writePlace(w, s.position);
     for (float q : {s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w}) w.writeQuantized(q, -1.0f, 1.0f, 18);
     writeVec(w, s.velocity);
     writeVec(w, s.angularVelocity);
@@ -108,7 +117,7 @@ void writeVehicleState(BitWriter& w, const VehicleSnapshot& s) {
 }
 
 bool readVehicleState(BitReader& r, VehicleSnapshot& s) {
-    s.position = readVec(r);
+    s.position = readPlace(r);
     s.rotation.x = r.readQuantized(-1.0f, 1.0f, 18);
     s.rotation.y = r.readQuantized(-1.0f, 1.0f, 18);
     s.rotation.z = r.readQuantized(-1.0f, 1.0f, 18);
@@ -397,7 +406,7 @@ void VehicleClient::reconcile(World& world) {
     if (wrong) {
         // Back to that step with everything driven here, the server's states where there are any, and forward again.
         struct Before {
-            Vec3 position;
+            WorldPosition position;
             Quat rotation;
         };
         std::map<EntityId, Before> shown;

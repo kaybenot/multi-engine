@@ -53,6 +53,9 @@ struct TerrainSettings {
     uint32_t uploadMegabytes = 8;
     // Files of generated terrains kept on disk (MB), those made longest ago go first; 0: no limit.
     uint32_t cacheMegabytes = 4096;
+    // m within which players are sent the changes of the ground (TerrainChanges.h): digging farther away is not seen
+    // until they come closer. 0: the view distance of the network settings.
+    float changesDistance = 500.0f;
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;
@@ -155,14 +158,14 @@ private:
 // A terrain of a world: its entity, where its corner is, its component and data.
 struct TerrainInstance {
     uint32_t entity = 0;
-    Vec3 origin;
+    WorldPosition origin;
     Terrain terrain;
     std::shared_ptr<TerrainData> data;
 };
 // Loads every terrain of the world: for a part of a large world see terrainsNear.
 ME_EXPORT std::vector<TerrainInstance> terrainsIn(const World& world);
 // Only those whose square comes within `reach` m of a point on the ground plane.
-ME_EXPORT std::vector<TerrainInstance> terrainsNear(const World& world, Vec3 position, float reach);
+ME_EXPORT std::vector<TerrainInstance> terrainsNear(const World& world, const WorldPosition& position, float reach);
 
 // The terrain under (or over) a world position (the terrain's data is loaded if it is not in memory): the first terrain whose square contains x / z.
 struct TerrainSample {
@@ -177,14 +180,14 @@ struct TerrainSample {
     uint64_t material = 0;     // the terrain's material asset (layer names)
 };
 // layers: also the layer weights (slower).
-ME_EXPORT TerrainSample sampleTerrain(const World& world, Vec3 position, bool layers = true);
+ME_EXPORT TerrainSample sampleTerrain(const World& world, const WorldPosition& position, bool layers = true);
 // The height of the ground (world y) from what is in memory: the terrain's data, or else its coarsest copy (which
 // is read in the background). Never waits and keeps nothing loaded: for what is only drawn. False: not known (yet).
-ME_EXPORT bool terrainHeightInMemory(const World& world, float x, float z, float& height);
+ME_EXPORT bool terrainHeightInMemory(const World& world, double x, double z, float& height);
 // Starts loading the terrains within `reach` m of a point in the background, several at a time. True when all are
 // there: queries about them do not wait. (They stay as long as the memory limit allows: call it until it is true.)
-ME_EXPORT bool loadTerrains(const World& world, Vec3 position, float reach);
+ME_EXPORT bool loadTerrains(const World& world, const WorldPosition& position, float reach);
 // The first terrain hit by a world ray (distance along the normalized direction).
-ME_EXPORT bool raycastTerrain(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance, uint32_t& entity);
+ME_EXPORT bool raycastTerrain(const World& world, const WorldPosition& origin, Vec3 direction, float maxDistance, float& distance, uint32_t& entity);
 
 }  // namespace me

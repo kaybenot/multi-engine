@@ -47,13 +47,13 @@ public static unsafe class Animation
 
     [DllImport("me.animation", EntryPoint = "meAnimationRaycastBones")]
     private static extern int NativeRaycastBones(void* host, int isServer, uint entity, long time, float* origin, float* direction, float maxDistance,
-                                                 float radius, float* out8);
+                                                 float radius, float* out11);
 
     [DllImport("me.animation", EntryPoint = "meAnimationOverlapBones")]
-    private static extern int NativeOverlapBones(void* host, int isServer, uint entity, long time, float* center, float radius, float* out8);
+    private static extern int NativeOverlapBones(void* host, int isServer, uint entity, long time, float* center, float radius, float* out11);
 
     [DllImport("me.animation", EntryPoint = "meAnimationHitCapsules")]
-    private static extern int NativeHitCapsules(void* host, int isServer, uint entity, long time, float* out8, int capacity);
+    private static extern int NativeHitCapsules(void* host, int isServer, uint entity, long time, float* out14, int capacity);
 
     [DllImport("me.animation", EntryPoint = "meAnimationBoneName")]
     private static extern int NativeBoneName(void* host, int isServer, uint entity, int bone, byte* buffer, int capacity);
@@ -584,11 +584,11 @@ public static unsafe class Animation
     ///     Damage(past.Entity, bone.Name.EndsWith("Head") ? 100 : 25);
     /// </code>
     /// </example>
-    public static bool RaycastBones(EntityId entity, Vector3 origin, Vector3 direction, float maxDistance, out BoneHit hit, long time = 0, float radius = 0f)
+    public static bool RaycastBones(EntityId entity, WorldPosition origin, Vector3 direction, float maxDistance, out BoneHit hit, long time = 0, float radius = 0f)
     {
         hit = default;
         if (!CurrentWorld.Exists) return false;
-        float* r = stackalloc float[8];
+        float* r = stackalloc float[11];
         int server = CurrentWorld.IsServer ? 1 : 0;
         if (NativeRaycastBones((void*)CurrentWorld.NativeHost, server, entity.Value, time, (float*)&origin, (float*)&direction, maxDistance, radius, r) == 0)
             return false;
@@ -604,11 +604,11 @@ public static unsafe class Animation
     /// <param name="hit">The bone touched; <see cref="BoneHit.Distance"/> is from the center to the capsule (0: inside).</param>
     /// <param name="time">Network time to pose at (server; 0: now).</param>
     /// <returns>False: it touches no bone.</returns>
-    public static bool OverlapBones(EntityId entity, Vector3 center, float radius, out BoneHit hit, long time = 0)
+    public static bool OverlapBones(EntityId entity, WorldPosition center, float radius, out BoneHit hit, long time = 0)
     {
         hit = default;
         if (!CurrentWorld.Exists) return false;
-        float* r = stackalloc float[8];
+        float* r = stackalloc float[11];
         int server = CurrentWorld.IsServer ? 1 : 0;
         if (NativeOverlapBones((void*)CurrentWorld.NativeHost, server, entity.Value, time, (float*)&center, radius, r) == 0) return false;
         hit = MakeHit(entity, server, r);
@@ -647,14 +647,14 @@ public static unsafe class Animation
 
     static BoneHit MakeHit(EntityId entity, int server, float* r)
     {
-        int bone = (int)r[7];
+        int bone = (int)r[10];
         return new BoneHit
         {
             Bone = bone,
             Name = BoneNameOf(entity, server, bone) ?? "",
-            Point = new Vector3(r[0], r[1], r[2]),
-            Normal = new Vector3(r[3], r[4], r[5]),
-            Distance = r[6],
+            Point = *(WorldPosition*)r,
+            Normal = new Vector3(r[6], r[7], r[8]),
+            Distance = r[9],
         };
     }
 }
@@ -668,7 +668,7 @@ public struct BoneHit
     /// <summary>The bone's name ("mixamorig:Head").</summary>
     public string Name;
     /// <summary>Where on the capsule's surface, world space.</summary>
-    public Vector3 Point;
+    public WorldPosition Point;
     /// <summary>The surface's direction there.</summary>
     public Vector3 Normal;
     /// <summary>From the ray's origin (an overlap: from the sphere's center to the surface, 0 inside).</summary>
@@ -681,9 +681,9 @@ public struct BoneHit
 public struct HitCapsule
 {
     /// <summary>One end of the segment.</summary>
-    public Vector3 A;
+    public WorldPosition A;
     /// <summary>The other end.</summary>
-    public Vector3 B;
+    public WorldPosition B;
     /// <summary>Thickness (meters).</summary>
     public float Radius;
     private float _bone;
