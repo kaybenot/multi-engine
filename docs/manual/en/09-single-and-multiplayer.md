@@ -10,7 +10,7 @@ Multi Engine has a client–server architecture: the server is authoritative and
 | Connection | UDP (ENet) | in-memory network |
 | Server tick | Network → Tick rate (20 Hz by default) | Network → Local game (60 Hz by default) |
 | Interpolation | Network → Interpolation delay (about 100 ms) | 1.5 ticks (about 25 ms) |
-| Snapshot budget | about 1200 bytes per tick | no limit |
+| Snapshot budget | about 1200 bytes per tick to start with, then what each player's connection takes | no limit |
 | Prediction of the own character | yes | yes (the same code, negligible cost) |
 | Player account | package `me.auth` | without `me.auth`: the fixed account `local` |
 
@@ -89,7 +89,7 @@ if (Input.WasPressed(Key.O) && Session.IsLocal)
 - `Session.CloseToNetwork()` disconnects the friends; the host's game goes on. The host leaving the game (`Leave`, quitting) disconnects them too.
 - Without package me.auth the host has the account `local` and friends are guests with **stable accounts**: a game that allows host co-op keeps a random guest id for the player (`guest-id.txt` next to their Prefs; `--user-data` gives a second copy on one PC its own) and sends it when joining a friend's game. The friend's account is `guest:<hash of the id>`, the same every time, so a server keyed by [Account.AccountId](api:Account.AccountId) knows them again after a reconnect, and a saved game the host loads later gives them their character back ([OnPlayerArrived](api:ServerSystem.OnPlayerArrived)). A second connection with the same id while the first is in the game is refused. Nothing proves an id belongs to that friend, as with the `guest` provider of me.auth. A client too old to send an id gets `guest-<n>`, new for every connection. With me.auth authentication decides as usual.
 - **How many friends:** Network → Local game → **Max friends**, 32 by default. Set any number, or 0 for no limit; the engine does not stop a game with cheap logic from hosting a hundred. The local tick rate is free as well. What a game really carries depends on what it does and on the host's computer and upload.
-- Players in memory have no snapshot limit; friends get the `snapshotBudgetBytes` limit of the Network section. The server keeps its local tick rate (60 Hz by default), and the friends' clients interpolate as over the network.
+- Players in memory have no snapshot limit; friends get the `snapshotBudgetBytes` limit of the Network section, which adapts to each friend's connection. The server keeps its local tick rate (60 Hz by default), and the friends' clients interpolate as over the network.
 - **Host or friend.** `Net.IsLocal` stays `true` while friends are in the game. What only the host may do (cheats, saving, kicking) asks [Net.IsHost](api:ServerNet.IsHost)`(player)`, which is `false` for friends and for everyone on a dedicated server:
 
   ```csharp

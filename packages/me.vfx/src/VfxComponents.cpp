@@ -17,6 +17,7 @@ void registerVfxComponents(ComponentRegistry& registry) {
                                                   });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kVisualEffectName, "Effects");
+    registry.setCrowdLook(kVisualEffectName);  // seen from afar, also on a member of a crowd
 }
 
 }  // namespace me

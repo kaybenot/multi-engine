@@ -16,8 +16,9 @@ namespace me::proto {
 // InputStream / InputAck; docs/design/realtime-interactions.md); 7: predicted steps (PredictionAck), high-fidelity
 // groups (Groups), the time of every movement command; 8: CharacterAck carries the time of the command and the memo of
 // what drives the character (me/netcode/MoveDrive.h: root motion of actions); 9: crowds (docs/design/crowd-replication.md):
-// numeric fields of a Snapshot as differences to values the client confirmed, the send interval of every entity in it
-inline constexpr uint32_t kVersion = 10;
+// numeric fields of a Snapshot as differences to values the client confirmed, the send interval of every entity in it;
+// 10: positions quantized in doubles; 11: far members of crowds in sheets (CrowdSnapshot)
+inline constexpr uint32_t kVersion = 11;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -68,6 +69,8 @@ enum class Msg : uint8_t {
     InputAck = 30,         // unreliable: varuint every input event before this number arrived
     PredictionAck = 31,    // unreliable: entity, varint step, the predicted state after it (PredictedComponents::write)
     Groups = 32,           // reliable: the high-fidelity groups this client sees: count, then id, tier, members (on change)
+    CrowdSnapshot = 34,    // unreliable: a Snapshot, then the far members of crowds: precision (f32, m), their send interval,
+                           // sheet count, sheets (me/replication/CrowdSheets.h). Confirmed like any snapshot
     Extension = 33,        // either: a package's own record: u32 extension id, blob (ClientHost::setExtensionHandler)
 };
 

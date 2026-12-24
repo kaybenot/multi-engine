@@ -44,6 +44,10 @@ json NetworkSettings::write() const {
             {"positionPrecision", positionPrecision},
             {"maxClients", maxClients},
             {"snapshotBudgetBytes", snapshotBudgetBytes},
+            {"adaptiveBudget",
+             {{"enabled", adaptiveBudget.enabled},
+              {"minKilobytesPerSecond", adaptiveBudget.minKilobytesPerSecond},
+              {"maxKilobytesPerSecond", adaptiveBudget.maxKilobytesPerSecond}}},
             {"interpolationDelay", interpolationDelay},
             {"sleepCells", sleepCells},
             {"simulationCellSize", simulationCellSize},
@@ -75,7 +79,11 @@ json NetworkSettings::write() const {
              {{"deltaCompression", crowd.deltaCompression},
               {"fullRateDistance", crowd.fullRateDistance},
               {"farSendInterval", crowd.farSendInterval},
-              {"priorities", priorities}}},
+              {"priorities", priorities},
+              {"simplifyDistance", crowd.simplifyDistance},
+              {"simplifiedInterval", crowd.simplifiedInterval},
+              {"simplifiedPrecision", crowd.simplifiedPrecision},
+              {"lookComponents", crowd.lookComponents}}},
             {"local",
              {{"tickRate", local.tickRate},
               {"maxFriends", local.maxFriends},
@@ -136,7 +144,22 @@ void NetworkSettings::read(const json& j) {
     security.kilobytesPerSecond = std::max(0.0f, security.kilobytesPerSecond);
     security.maxStrikes = std::max(0.0f, security.maxStrikes);
     security.maxMessageKilobytes = std::max<uint32_t>(1, security.maxMessageKilobytes);
+    if (auto it = j.find("adaptiveBudget"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "enabled", adaptiveBudget.enabled);
+        jsonRead(*it, "minKilobytesPerSecond", adaptiveBudget.minKilobytesPerSecond);
+        jsonRead(*it, "maxKilobytesPerSecond", adaptiveBudget.maxKilobytesPerSecond);
+    }
+    adaptiveBudget.minKilobytesPerSecond = std::max(0.0f, adaptiveBudget.minKilobytesPerSecond);
+    adaptiveBudget.maxKilobytesPerSecond = std::max(0.0f, adaptiveBudget.maxKilobytesPerSecond);
     if (auto it = j.find("crowd"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "simplifyDistance", crowd.simplifyDistance);
+        jsonRead(*it, "simplifiedInterval", crowd.simplifiedInterval);
+        jsonRead(*it, "simplifiedPrecision", crowd.simplifiedPrecision);
+        if (auto look = it->find("lookComponents"); look != it->end() && look->is_array()) {
+            crowd.lookComponents.clear();
+            for (const json& name : *look)
+                if (name.is_string() && !name.get<std::string>().empty()) crowd.lookComponents.push_back(name.get<std::string>());
+        }
         jsonRead(*it, "deltaCompression", crowd.deltaCompression);
         jsonRead(*it, "fullRateDistance", crowd.fullRateDistance);
         jsonRead(*it, "farSendInterval", crowd.farSendInterval);
@@ -148,6 +171,9 @@ void NetworkSettings::read(const json& j) {
     }
     crowd.fullRateDistance = std::max(0.0f, crowd.fullRateDistance);
     crowd.farSendInterval = std::max<uint32_t>(1, crowd.farSendInterval);
+    crowd.simplifyDistance = std::max(0.0f, crowd.simplifyDistance);
+    crowd.simplifiedInterval = std::max<uint32_t>(1, crowd.simplifiedInterval);
+    crowd.simplifiedPrecision = std::max(0.001f, crowd.simplifiedPrecision);
     for (auto& [component, priority] : crowd.priorities) priority = std::isfinite(priority) ? std::max(priority, 0.0001f) : 1.0f;
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
@@ -241,6 +267,11 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.crowd.fullRateDistance = network.crowd.fullRateDistance;
     s.crowd.farSendInterval = network.crowd.farSendInterval;
     s.crowd.priorities = network.crowd.priorities;
+    s.crowd.simplifyDistance = network.crowd.simplifyDistance;
+    s.crowd.simplifiedInterval = network.crowd.simplifiedInterval;
+    s.crowd.simplifiedPrecision = network.crowd.simplifiedPrecision;
+    s.crowd.lookComponents = network.crowd.lookComponents;
+    s.adaptiveBudget = {network.adaptiveBudget.enabled, network.adaptiveBudget.minKilobytesPerSecond, network.adaptiveBudget.maxKilobytesPerSecond};
     s.limits.rpcsPerSecond = network.security.rpcsPerSecond;
     s.limits.rpcBurst = network.security.rpcBurst;
     s.limits.bytesPerSecond = network.security.kilobytesPerSecond * 1024.0f;

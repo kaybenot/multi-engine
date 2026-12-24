@@ -7,6 +7,9 @@ me_add_package(
         src/LoopbackTransport.cpp
         src/JoinedTransport.cpp
         src/Protocol.cpp
+        src/AdaptiveBudget.cpp
+        src/CrowdSheets.cpp
+        src/CrowdReplication.cpp
         src/RpcRegistry.cpp
         src/Maps.cpp
         src/MapCells.cpp

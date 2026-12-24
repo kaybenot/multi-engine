@@ -5,11 +5,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/maps/CellStreamer.h"
+#include "me/replication/CrowdSheets.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerHost.h"  // combinedSchemaHash
 
@@ -564,8 +566,13 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                 Tick tick = r.readU32();
                 ComponentId id;
                 uint64_t mask;
-                if (readComponentInto(r, e, tick, &id, &mask) && world_.alive(e) && listener_)
-                    listener_->onComponentChanged(e, id, mask);
+                if (!readComponentInto(r, e, tick, &id, &mask) || !world_.alive(e)) break;
+                // a crowd member that came closer: its exact place, on the way from its last rounded one
+                if (id == transformId_) {
+                    const auto rate = rates_.find(e);
+                    recordTransform(e, tick, rate != rates_.end() ? 2 * rate->second.interval : 1);
+                }
+                if (listener_) listener_->onComponentChanged(e, id, mask);
                 break;
             }
             case Msg::RemoveComponent: {
@@ -600,7 +607,8 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                 }
                 break;
             }
-            case Msg::Snapshot: applySnapshot(r); break;
+            case Msg::Snapshot: applySnapshot(r, false); break;
+            case Msg::CrowdSnapshot: applySnapshot(r, true); break;
             case Msg::CharacterAck: readCharacterAck(r); break;
             case Msg::TimeResponse: {
                 const int64_t t0 = r.readVarInt();
@@ -809,7 +817,7 @@ void ClientHost::applyPending(EntityId e, ComponentId c, Tick baseline) {
     pending_.erase(it);
 }
 
-bool ClientHost::applySnapshot(BitReader& r) {
+bool ClientHost::applySnapshot(BitReader& r, bool withCrowd) {
     Tick tick = r.readU32();
     if (!r.ok()) return false;
     // Snapshots can arrive out of order. An older one carries nothing the newer one did not
@@ -882,7 +890,7 @@ bool ClientHost::applySnapshot(BitReader& r) {
             }
         }
     }
-    if (!r.ok()) return false;
+    if (!r.ok() || (withCrowd && !applyCrowd(r, tick, apply))) return false;
 
     if (!apply) {
         ++stats_.snapshotsDiscarded;
@@ -918,6 +926,47 @@ bool ClientHost::applySnapshot(BitReader& r) {
     if (listener_)
         for (const Changed& c : changed)
             if (world_.alive(c.e)) listener_->onComponentChanged(c.e, c.c, c.mask);
+    return true;
+}
+
+bool ClientHost::applyCrowd(BitReader& r, Tick tick, bool apply) {
+    const float precision = r.readFloat();
+    const uint32_t interval = proto::readSendInterval(r);
+    const uint64_t sheets = r.readVarUInt();
+    if (!r.ok() || !(precision > 0.0f) || !std::isfinite(precision)) {
+        r.fail();
+        return false;
+    }
+    constexpr uint64_t kPosition = 1, kRotation = 2;  // Transform's fields (registerBuiltins)
+    const std::function<void(const proto::CrowdEntry&)> place = [&](const proto::CrowdEntry& m) {
+        if (!apply) return;
+        const Vec3 position = proto::crowdPosition(m.pose, precision);
+        const Quat rotation = proto::crowdRotation(m.pose);
+        auto* live = static_cast<Transform*>(world_.get(transformId_, m.entity));
+        if (!live) {  // its reliable Spawn has not arrived yet: applied with it (as in applySnapshot)
+            PendingComp& p = pending_[key(m.entity, transformId_)];
+            if (p.bytes.empty()) p.bytes.assign(components_.get(transformId_).size, 0);
+            Transform t;
+            std::memcpy(&t, p.bytes.data(), sizeof(t));
+            t.position = position;
+            t.rotation = rotation;
+            std::memcpy(p.bytes.data(), &t, sizeof(t));
+            p.mask |= kPosition | kRotation;
+            p.tick = tick;
+            p.receivedAt = time_;
+            return;
+        }
+        const auto base = baseline_.find(key(m.entity, transformId_));
+        if (base == baseline_.end() || tick <= base->second) return;
+        live->position = position;
+        live->rotation = rotation;
+        rates_[m.entity].interval = std::max<uint32_t>(1, interval);
+        // twice the interval: one lost on the way is bridged too, instead of standing still and catching up
+        recordTransform(m.entity, tick, 2 * interval);
+        if (listener_) listener_->onComponentChanged(m.entity, transformId_, kPosition | kRotation);
+    };
+    for (uint64_t i = 0; i < sheets; ++i)
+        if (!proto::readCrowdSheet(r, place)) return false;
     return true;
 }
 
@@ -1094,7 +1143,8 @@ void ClientHost::updateRates(float dt) {
     for (auto it = rates_.begin(); it != rates_.end();) {
         EntityRate& rate = it->second;
         const float target = static_cast<float>(rate.interval - 1);
-        rate.lag += (target - rate.lag) * k;
+        // (falling back at half the speed of time at most: never backwards)
+        rate.lag += std::min((target - rate.lag) * k, dt * static_cast<float>(tickRate_) * 0.5f);
         if (std::abs(target - rate.lag) < 0.01f) rate.lag = target;
         if (rate.interval <= 1 && rate.lag == 0.0f) it = rates_.erase(it);
         else ++it;

@@ -115,7 +115,7 @@ CurveKey keyFromJson(const json& j, bool asset) {
 // Forbidden: what plays animations, network markers and identities (one list).
 const char* const kForbiddenComponents[] = {
     "MultiEngine.AnimationPlayer", "MultiEngine.Animator", "MultiEngine.AnimationParameters", "MultiEngine.AnimationTarget",
-    "MultiEngine.ServerOnly",      "MultiEngine.ClientOnly", "MultiEngine.Static",            "MultiEngine.Relevance",
+    "MultiEngine.ServerOnly",      "MultiEngine.ClientOnly", "MultiEngine.Static",            "MultiEngine.Relevance", "MultiEngine.CrowdMember",
     "MultiEngine.AlwaysRelevant",  "MultiEngine.CharacterController",
 };
 }  // namespace

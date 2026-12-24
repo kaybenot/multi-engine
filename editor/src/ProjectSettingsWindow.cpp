@@ -341,6 +341,17 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Unreliable data per client per tick (0: no limit). About one network packet (1200) is safe on the internet."));
+        if (n.snapshotBudgetBytes != 0) {
+            changed |= ImGui::Checkbox(tr("Adapt the budget to each player"), &n.adaptiveBudget.enabled);
+            help(tr("Every player starts with the snapshot budget. It grows while there is more to send than fits and the connection takes it, "
+                    "and shrinks when packets are lost or start to queue up."));
+            if (n.adaptiveBudget.enabled) {
+                changed |= ui::sliderFloat(tr("Least per player"), &n.adaptiveBudget.minKilobytesPerSecond, 1.0f, 100.0f, "%.0f KB/s", 0.0f, FLT_MAX, 1.0f);
+                changed |= ui::sliderFloat(tr("Most per player"), &n.adaptiveBudget.maxKilobytesPerSecond, 0.0f, 1000.0f,
+                                           n.adaptiveBudget.maxKilobytesPerSecond > 0.0f ? "%.0f KB/s" : tr("no limit"), 0.0f, FLT_MAX, 1.0f);
+                help(tr("Snapshots only. What the server's own connection has to carry: this times the number of players in crowded places."));
+            }
+        }
         float delayMs = n.interpolationDelay * 1000.0f;
         if (ui::sliderFloat(tr("Interpolation delay"), &delayMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 60000.0f, 1.0f)) {
             n.interpolationDelay = delayMs / 1000.0f;
@@ -481,6 +492,49 @@ void EditorApp::drawProjectSettings() {
         help(tr("At the view distance an entity is sent every Nth tick, in between it goes from every tick to that. Clients show such "
                 "entities a little further back, so they still move smoothly. Entities of high-fidelity groups, with a HistoryShape "
                 "(lag compensation) and the player's own are always sent every tick."));
+        changed |= ui::sliderFloat(tr("Simplify distance"), &n.crowd.simplifyDistance, 0.0f, 500.0f,
+                                   n.crowd.simplifyDistance > 0.0f ? "%.0f m" : tr("off"), 0.0f, FLT_MAX, 1.0f);
+        help(tr("Entities with a CrowdMember component farther than this from a player are sent simplified: only the components that make up "
+                "their look, and their places a few times a second, together with everybody's around them (about 4 bytes each). For crowds of "
+                "hundreds and thousands."));
+        int crowdInterval = static_cast<int>(n.crowd.simplifiedInterval);
+        if (ui::sliderInt(tr("Simplified send interval"), &crowdInterval, 1, 40, trf("%d ticks ({:.1f} times a second)",
+                          static_cast<float>(n.tickRate) / static_cast<float>(std::max(1, crowdInterval))).c_str(), 1)) {
+            n.crowd.simplifiedInterval = static_cast<uint32_t>(crowdInterval);
+            changed = true;
+        }
+        help(tr("The places of simplified entities come every Nth tick; clients show them that much further back, so they walk smoothly."));
+        changed |= ui::sliderFloat(tr("Simplified precision"), &n.crowd.simplifiedPrecision, 0.02f, 1.0f, "%.2f m", 0.001f, FLT_MAX, 0.01f);
+        help(tr("Their places are rounded to this. Smaller costs a little more: their records cover less ground."));
+        ImGui::TextDisabled("%s", tr("Look of simplified entities"));
+        help(tr("Component types simplified entities keep on clients, besides the ones the engine's packages name (Transform, Model, "
+                "MaterialValues, Animator, lights, effects...). Add your own that change what far entities look like."));
+        for (size_t i = 0; i < n.crowd.lookComponents.size();) {
+            ImGui::PushID(static_cast<int>(i) + 10000);
+            const bool remove = ui::smallButton("x", tr("Remove"));
+            ImGui::SameLine();
+            ImGui::TextUnformatted(n.crowd.lookComponents[i].c_str());
+            ImGui::PopID();
+            if (remove) {
+                n.crowd.lookComponents.erase(n.crowd.lookComponents.begin() + static_cast<std::ptrdiff_t>(i));
+                changed = true;
+            } else {
+                ++i;
+            }
+        }
+        if (ImGui::BeginCombo("##addLook", tr("Add a component type..."))) {
+            const ComponentRegistry& components = registry();
+            for (size_t i = 0; i < components.count(); ++i) {
+                const ComponentDesc& desc = components.get(static_cast<ComponentId>(i));
+                if (!desc.replicated() || desc.crowdLook) continue;
+                const auto& look = n.crowd.lookComponents;
+                if (std::find(look.begin(), look.end(), desc.name) == look.end() && ImGui::Selectable(desc.name.c_str())) {
+                    n.crowd.lookComponents.push_back(desc.name);
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
         ImGui::TextDisabled("%s", tr("Component priorities"));
         help(tr("When a player's snapshot budget runs out, entities whose changed components have a higher priority go first (1: normal). "
                 "An entity that waited long enough comes anyway."));

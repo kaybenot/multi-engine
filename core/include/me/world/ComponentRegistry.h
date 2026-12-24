@@ -108,6 +108,10 @@ struct ComponentDesc {
     // components have a higher priority are sent first; 1 = normal). setNetPriority(); a project can override it per
     // type (Project Settings > Network > Crowds). Server only: not part of the schema hash.
     float netPriority = 1.0f;
+    // Part of how an entity looks: far members of a crowd (package me.netcode, CrowdMember) keep only such components
+    // on a client. setCrowdLook(); a project can name more (Project Settings > Network > Crowds). Server only: not part
+    // of the schema hash.
+    bool crowdLook = false;
 
     uint64_t unreliableMask = 0;
     uint64_t reliableMask = 0;  // Reliable fields
@@ -155,6 +159,9 @@ public:
     // The replication priority of a registered component (see ComponentDesc::netPriority). Any time before a server
     // starts with it; clamped to [0.01, 100].
     bool setNetPriority(std::string_view name, float priority);
+    // Marks a registered component as part of an entity's look (see ComponentDesc::crowdLook). Any time before a server
+    // starts with it.
+    bool setCrowdLook(std::string_view name);
 
     void finalize();
     bool finalized() const { return finalized_; }

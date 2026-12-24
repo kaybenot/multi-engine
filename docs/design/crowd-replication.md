@@ -1,6 +1,6 @@
-# Crowd replication: differences, priorities, distance-based send rate
+# Crowd replication: differences, priorities, distance-based send rate, adaptive budget, simplified far crowds
 
-Status: **implemented** (ROADMAP item 9). Measurements: [crowd-replication-benchmark.md](crowd-replication-benchmark.md).
+Status: **implemented** (ROADMAP item 9; sections 1 to 7 stage 2, sections 8 to 10 stage 3). Measurements: [crowd-replication-benchmark.md](crowd-replication-benchmark.md).
 Concerns: `me.netcode` (`MapInstance::replicate`, `ClientHost::applySnapshot`, `me/replication/Protocol.h`, settings), the core's
 `ComponentDesc`, the editor's Project Settings → Network → Crowds.
 
@@ -71,7 +71,7 @@ Snapshot: tick, then per entity:
 
 ## 4. Settings
 
-`ServerSettings::crowd` (Project Settings → Network → Crowds, `Network.json` `"crowd"`): `deltaCompression` (on),
+(Sections 8 and 9 have their own.) `ServerSettings::crowd` (Project Settings → Network → Crowds, `Network.json` `"crowd"`): `deltaCompression` (on),
 `fullRateDistance` (40 m), `farSendInterval` (3; 1 turns the distance-based rate off), `priorities` (`{"Component": priority}`).
 Server statistics: `deltaFields`, `updatesDeferred`; the client counts `snapshotsUnconfirmed`.
 
@@ -96,5 +96,79 @@ Server statistics: `deltaFields`, `updatesDeferred`; the client counts `snapshot
   get theirs from the project settings.
 - Unquantized floats stay in full: a C# field takes part once it has `[Quantize(min, max, bits)]`. A warning in the linter for
   unquantized `[Sync]` floats that change every tick would point game code there.
-- An adaptive budget per player (measured bandwidth) and aggregated far crowds (one impostor entity for a group) for thousands of
-  entities in view.
+
+## 8. The budget follows the connection
+
+A fixed budget (1200 bytes a tick, 24 KB/s at 20 Hz) is too small for a crowd on a good connection and too much for a bad one,
+where the excess first waits in a router (every snapshot arrives late) and is then lost.
+
+**Decision.** `me::AdaptiveBudget`, one per player: `snapshotBudgetBytes` is only where it starts. It looks at nothing but which
+snapshots the client acknowledged and after how many ticks, so it works the same over UDP, WebSocket and in tests, needs no
+message of its own and gives the same result for the same traffic.
+
+| Every half second (and the time the last snapshots need to be confirmed) | Then |
+|---|---|
+| the *fastest* confirmation took 75 ms (at least 2 ticks) longer than the shortest one of the last 15 to 30 s: a queue | × 0.75 |
+| more than 10 % of the packets lost, and at least half the budget used | × (1 - loss / 2) |
+| under 5 % lost, and a quarter of the snapshots had no room for everything | × 1.25; × 1.04 near the budget of the last congestion (forgotten after 30 s) |
+| nothing confirmed at all (a client loading, a break) | unchanged: silence says nothing about bandwidth |
+
+A queue that was there from the start would look like a long way. So while a player's budget is used up, half of it is sent for one
+of these windows every 10 s (the first time at once): a queue drains and the shortest delay shows. (Without it, the test's
+12 KB/s connection kept its queue full: 340 ms.)
+
+The fastest confirmation, because one slow frame of the client delays some but not all. The loss is counted in packets: a
+snapshot of 5000 bytes travels in five, and one lost loses it all. Reliable state of the same tick (spawns) takes the same way, so
+it is subtracted, up to half the budget.
+
+Limits are in KB/s, independent of the tick rate: `adaptiveBudget.minKilobytesPerSecond` (8) and `maxKilobytesPerSecond` (128; 0: no
+limit). A start value outside them widens them. Friends in host co-op have it too; players without a budget (in memory) do not.
+
+Considered: *the transport's round trip and loss* (`TransportStats`: ENet measures them on its reliable packets, WebSocket has no loss, the
+loopback none of its own); *a report from the client* (exact arrival times, but a message, a clock and trust in the client:
+a modified client could ask for everything). A client that lies about acknowledgements gets stale state, nothing else.
+
+## 9. Far members of a crowd
+
+Even with a send interval, 1000 NPCs cost 1000 entities: a number, an interval, a component, a mask and a position each, about
+8 bytes, 7 to 10 times a second; and every one of them is spawned and kept up to date with everything it has.
+
+**Decision.** An entity with the marker component **`CrowdMember`** farther than `simplifyDistance` (60 m, or its own) from a
+player is *simplified* for that player:
+
+- **Only its look.** The client has the components that make up what it looks like (`ComponentDesc::crowdLook`: Transform, Attachment, Model,
+  MaterialValues, lights, effects, the animation components; a project adds its own). Health, names, AI state are not there. They come
+  with the reliable `AddComponent` when it gets closer (10 % hysteresis) and go with `RemoveComponent`. It stays the same entity with the
+  same id all along: nothing pops, game code sees components appear.
+- **Its place in a sheet.** `Msg::CrowdSnapshot` is a Snapshot followed by sheets, one per cell of 256 x 256 steps of
+  `simplifiedPrecision` (0.1 m: 25.6 m): the cell, the lowest height, then per member the gap to the previous entity number, 8 + 8 bits in the
+  cell, the height above the lowest, 6 bits of heading. About 4 bytes a place. At most 64 members a sheet, so a small budget
+  can send some of a dense cell.
+- **Every 10th tick** (`simplifiedInterval`), all of a cell in the same tick (dense numbers, short gaps), every cell in its own (no
+  bursts). Only who moved more than 3/4 of a step.
+- **Confirmed like everything else.** Places are remembered with the snapshot they went in; a member is done when the last place
+  sent is confirmed and still holds. A lost sheet is repaired by the next one, a crowd that stands still costs nothing.
+- **The client** shows them `interval - 1` ticks further back, as section 2.6 does, and bridges one lost sheet. Falling back happens at half
+  the speed of time at most, so nobody walks backwards; after a member became simplified its places come at a growing
+  interval (2, 3, ... ticks), so there is always a next one to go to.
+- **Share of the budget.** Sheets are sure of a quarter and take what the other entities leave; longest waiting first, then closest.
+  When they do not fit for a while, that player's interval grows (up to 4 times) and shrinks again: everybody a little slower instead of
+  some at random times.
+
+Always in full: the player's own entities, members of high-fidelity groups, entities with a `HistoryShape` (lag compensation needs
+them where the shooter saw them), and everything for a player without a budget.
+
+Approaches considered:
+
+| | Why not |
+|---|---|
+| One impostor entity per group, members made up on the client | somebody who walks out of the group has to appear from nowhere; two players see different people; game code gets a second kind of entity |
+| Member lists sent reliably, places by index | 1 byte a place less, but walkers change cells all the time, and lists and places travel on different channels |
+| Automatically for everything far away | game code that reads a far entity's components would break in games that exist |
+| Keep all components, stop updating them | wrong values look like right ones; missing ones do not |
+
+## 10. Open
+
+- Thousands of entities coming into view at once are still spawned in one tick (reliable).
+- Entities in sheets stand upright: pitch and roll come with the spawn and when they are close.
+- Drawing them is the renderer's part: batching, mesh LODs and pose LOD work as for any other entity.

@@ -1291,6 +1291,7 @@ void EditorApp::registerPlayTools() {
                      .number("lossPercent", "Packets lost, 0 to 100")
                      .number("duplicatePercent", "Packets delivered twice, 0 to 100")
                      .number("reorderPercent", "Packets held back behind later ones, 0 to 100")
+                     .number("kilobytesPerSecond", "What the connection to the client carries (0: no limit); more queues up, then gets lost")
                      .boolean("clear", "With `client`: back to the shared conditions"),
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
@@ -1315,8 +1316,9 @@ void EditorApp::registerPlayTools() {
                 if (args.has("lossPercent")) c.lossPercent = std::clamp(args.number("lossPercent"), 0.0, 100.0);
                 if (args.has("duplicatePercent")) c.duplicatePercent = std::clamp(args.number("duplicatePercent"), 0.0, 100.0);
                 if (args.has("reorderPercent")) c.reorderPercent = std::clamp(args.number("reorderPercent"), 0.0, 100.0);
+                if (args.has("kilobytesPerSecond")) c.kilobytesPerSecond = std::max(args.number("kilobytesPerSecond"), 0.0);
                 const bool change = args.has("preset") || args.has("latencyMs") || args.has("jitterMs") || args.has("lossPercent") ||
-                                    args.has("duplicatePercent") || args.has("reorderPercent");
+                                    args.has("duplicatePercent") || args.has("reorderPercent") || args.has("kilobytesPerSecond");
                 if (only >= 0 && args.boolean("clear", false)) play_.session()->clearClientNetworkConditions(only);
                 else if (only >= 0 && change) play_.session()->setClientNetworkConditions(only, c);
                 else if (change) {
@@ -1341,6 +1343,7 @@ void EditorApp::registerPlayTools() {
                                        {"lossPercent", n.lossPercent},
                                        {"duplicatePercent", n.duplicatePercent},
                                        {"reorderPercent", n.reorderPercent},
+                                       {"kilobytesPerSecond", n.kilobytesPerSecond},
                                        {"measuredRttMs", client.clock().rttMs()},
                                        {"measuredJitterMs", client.clock().jitterMs()},
                                        {"clockSynced", client.clock().synced()},

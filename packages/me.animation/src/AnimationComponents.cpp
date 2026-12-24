@@ -126,6 +126,9 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                                     ME_FIELD(RagdollPart, axis, UInt, Reliable),
                                                     ME_FIELD(RagdollPart, limb, UInt, Reliable),
                                                 });
+    // what a client keeps of a far crowd member (me.netcode, CrowdMember)
+    for (const char* look : {kAnimationPlayerName, kAnimationParametersName, kAnimatorName, kAnimatorLayersName, kAnimationTargetName, kRagdollName, kRagdollPartName})
+        registry.setCrowdLook(look);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAnimationPlayerName, "Animation");
     registry.setCategory(kAnimationParametersName, "Animation");
