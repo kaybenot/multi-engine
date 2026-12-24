@@ -4,6 +4,7 @@
   "englishName": "Polish",
   "strings": {
     ".NET SDK needed": "Potrzebny .NET SDK",
+    "Added what the sample needs to Project Settings: {}": "Dodano do ustawień projektu to, czego potrzebuje przykład: {}",
     "CPU": "CPU",
     "GPU": "GPU",
     "Install the SDK (not only the runtime), then build the scripts again (Ctrl+R).": "Zainstaluj SDK (nie samo środowisko uruchomieniowe), a potem zbuduj skrypty ponownie (Ctrl+R).",
@@ -14,6 +15,8 @@
     "The .NET SDK is not installed. C# scripts need .NET SDK {} or newer.": "Brak zainstalowanego .NET SDK. Skrypty C# wymagają .NET SDK {} lub nowszego.",
     "The mouse and fingers reach in-game screens behind this model: for the player's own hands or weapon": "Mysz i palce docierają do ekranów w grze za tym modelem: dla dłoni lub broni samego gracza",
     "The newest .NET SDK on this computer is {}. C# scripts need .NET SDK {} or newer.": "Najnowszy .NET SDK na tym komputerze to {}. Skrypty C# wymagają .NET SDK {} lub nowszego.",
+    "The sample needs the package {}, which is not installed.": "Przykład potrzebuje paczki {}, która nie jest zainstalowana.",
+    "The sample's settings cannot be read: {}": "Nie można odczytać ustawień przykładu: {}",
     "Where lights are sorted into clusters. Auto uses a compute shader when a view has many lights; the GPU keeps up to 256 lights per cluster.": "Gdzie światła są przydzielane do klastrów. Automatycznie używa shadera obliczeniowego, gdy widok ma wiele świateł; GPU trzyma do 256 świateł na klaster.",
     "Mesh arena": "Wspólne bufory siatek",
     "Objects whose materials use the same shader graph are drawn with one call; each keeps the values and textures of its own material. Without texture tables (WebGPU, older GPUs) only materials with the same textures share a call. The picture stays the same.": "Obiekty, których materiały używają tego samego grafu shadera, są rysowane jednym wywołaniem; każdy zachowuje wartości i tekstury swojego materiału. Bez tablic tekstur (WebGPU, starsze karty) wywołanie dzielą tylko materiały z tymi samymi teksturami. Obraz się nie zmienia.",

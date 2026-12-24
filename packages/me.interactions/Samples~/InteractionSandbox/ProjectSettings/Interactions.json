@@ -1,0 +1,17 @@
+{
+  "projectileTypes": [
+    "Arrow"
+  ],
+  "types": [
+    {
+      "name": "Slash",
+      "policy": "TargetView",
+      "compensationMs": 200
+    },
+    {
+      "name": "Arrow",
+      "policy": "TargetView",
+      "compensationMs": 200
+    }
+  ]
+}

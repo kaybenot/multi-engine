@@ -31,6 +31,7 @@ public:
         std::function<void(const std::string& id, bool enabled)> setEnabled;
         std::function<void()> reload;       // the project's packages are loaded again now
         std::function<void()> reloadLater;  // ... at the start of the next frame
+        std::function<void()> reloadAndBuildLater;  // ... and then the scripts are built
         std::function<void(const std::string& page)> openDocumentation;
         std::function<void(const std::filesystem::path& folder)> showFolder;  // in the Project window
         // C++ of project packages (PackageBuild.cpp)

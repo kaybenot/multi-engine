@@ -133,6 +133,12 @@ Write `Documentation~/en/index.md`: a title, what the package is for, and a **Us
 
 A sample is a folder under `Samples~` listed in `"samples"`. Importing copies it into `Assets/Samples/<package>/<sample>`, where the user may change it; C# in its `Scripts/Shared|Server|Client` folders compiles with the game.
 
+Importing also makes the project ready for it:
+
+- the package itself and the packages in the sample's `"packages": ["me.actions", ...]` are switched on (name what the sample uses besides the package's own dependencies: without it, its scripts would stop the whole game from compiling),
+- `ProjectSettings/<Section>.json` in the sample's folder is added to the project's settings: only what is missing, by name in lists (input actions, tags, ...); values the project has stay,
+- `Packages/` and `Audio/` in the sample's folder go to the project's own.
+
 ## Tools for AI assistants
 
 A package's editor part can add tools that AI assistants connected to the editor through MCP use (`EditorPackage::registerTools`). A package's and the game's C# does it with the `[EditorTool]` attribute. Details and examples: [AI assistants (MCP)](ai-assistants.md).

@@ -141,6 +141,7 @@ void EditorApp::setupPanels() {
         .setEnabled = [this](const std::string& id, bool enabled) { setPackageEnabled(id, enabled); },
         .reload = [this] { reloadPackages(); },
         .reloadLater = [this] { packagesDirty_ = true; },
+        .reloadAndBuildLater = [this] { packagesDirty_ = scriptsAfterReload_ = true; },
         .openDocumentation = [this](const std::string& page) { openDocumentation(page); },
         .showFolder = [this](const fs::path& folder) { content_.showFolder(folder); },
         .hasNativeSource = hasNativeSource,

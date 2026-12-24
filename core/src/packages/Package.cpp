@@ -158,6 +158,9 @@ bool PackageManifest::fromJson(const json& j, PackageManifest& out, std::string*
             sample.path = s.value("path", "");
             sample.name = s.value("displayName", sample.path);
             sample.description = s.value("description", "");
+            if (const auto uses = s.find("packages"); uses != s.end() && uses->is_array())
+                for (const auto& p : *uses)
+                    if (p.is_string()) sample.packages.push_back(p.get<std::string>());
             out.samples.push_back(std::move(sample));
         }
     return true;
@@ -174,7 +177,10 @@ json PackageManifest::toJson() const {
     if (nativeRuntime) nativeJson.push_back("runtime");
     if (nativeEditor) nativeJson.push_back("editor");
     json samplesJson = json::array();
-    for (const PackageSample& s : samples) samplesJson.push_back({{"displayName", s.name}, {"description", s.description}, {"path", s.path}});
+    for (const PackageSample& s : samples) {
+        samplesJson.push_back({{"displayName", s.name}, {"description", s.description}, {"path", s.path}});
+        if (!s.packages.empty()) samplesJson.back()["packages"] = s.packages;
+    }
     json j{{"id", id},
            {"displayName", displayName},
            {"version", version},

@@ -187,6 +187,20 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // ---- samples: they are there, and what they switch on exists
+    for (const auto& [id, p] : packages) {
+        std::ifstream in(p.dir / "package.json");
+        const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+        for (const auto& sample : j.value("samples", nlohmann::json::array())) {
+            const std::string path = sample.value("path", "");
+            bool good = !path.empty() && fs::is_directory(p.dir / path);
+            for (const auto& uses : sample.value("packages", nlohmann::json::array())) good = good && uses.is_string() && packages.contains(uses.get<std::string>());
+            if (good) continue;
+            std::printf("dependency_tests: %s: the sample %s has no folder or names a package that does not exist\n", id.c_str(), path.c_str());
+            return 1;
+        }
+    }
+
     // ---- who owns which header
     std::map<std::string, std::string> publicOwner;                // "me/audio/AudioEngine.h" -> "me.audio"
     std::map<std::string, std::set<std::string>> privateOwners;    // "SceneRenderer.h" -> {"me.render.universal"}

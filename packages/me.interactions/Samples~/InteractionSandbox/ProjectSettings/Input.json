@@ -1,0 +1,37 @@
+{
+  "maps": [
+    {
+      "name": "Player",
+      "actions": [
+        {
+          "name": "Attack",
+          "type": "button",
+          "interaction": "press",
+          "network": true,
+          "bindings": [
+            {
+              "path": "Mouse/Left"
+            },
+            {
+              "path": "Gamepad/RightTrigger"
+            }
+          ]
+        },
+        {
+          "name": "Guard",
+          "type": "button",
+          "interaction": "press",
+          "network": true,
+          "bindings": [
+            {
+              "path": "Mouse/Right"
+            },
+            {
+              "path": "Gamepad/LeftTrigger"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

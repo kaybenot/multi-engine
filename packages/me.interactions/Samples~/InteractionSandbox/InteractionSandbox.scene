@@ -113,8 +113,8 @@
         },
         "MultiEngine.ServerOnly": {},
         "Samples.InteractionSandbox.SandboxSetup": {
-          "slash": "1a7e5a0d00000001",
-          "guard": "1a7e5a0d00000002"
+          "Slash": "1a7e5a0d00000001",
+          "Guard": "1a7e5a0d00000002"
         }
       },
       "id": 3

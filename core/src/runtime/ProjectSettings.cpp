@@ -214,4 +214,22 @@ const json* ProjectSettings::findSection(const std::string& name) const {
     return it == sections.end() ? nullptr : &it->second;
 }
 
+void addMissingSettings(nlohmann::json& section, const nlohmann::json& wanted) {
+    if (section.is_null()) {
+        section = wanted;
+    } else if (section.is_object() && wanted.is_object()) {
+        for (const auto& [key, value] : wanted.items()) addMissingSettings(section[key], value);
+    } else if (section.is_array() && wanted.is_array()) {
+        for (const auto& value : wanted) {
+            const auto same = std::find_if(section.begin(), section.end(), [&](const nlohmann::json& have) {
+                if (!value.is_object() || !have.is_object() || !value.contains("name")) return have == value;
+                const auto name = have.find("name");
+                return name != have.end() && *name == value["name"];
+            });
+            if (same == section.end()) section.push_back(value);
+            else if (value.is_object()) addMissingSettings(*same, value);
+        }
+    }
+}
+
 }  // namespace me

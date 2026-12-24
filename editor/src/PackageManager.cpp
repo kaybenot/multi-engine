@@ -265,9 +265,48 @@ void PackageManagerPanel::importSample(const PackageManifest& m, const PackageSa
         fs::remove_all(to / "Audio", ec);
         logInfo("{}", trf("The sample's sounds and audio events are in Audio/ ({} files).", moved));
     }
+    // ... and what it needs in the project's settings is added to them (names of actions, tags, ...); what the project has stays
+    if (fs::is_directory(to / ProjectSettings::kFolder, ec)) {
+        ProjectSettings& settings = context_.editor.projectSettings();
+        std::string sections;
+        for (const auto& entry : fs::directory_iterator(to / ProjectSettings::kFolder, ec)) {
+            if (entry.path().extension() != ".json") continue;
+            std::ifstream in(entry.path(), std::ios::binary);
+            const json wanted = json::parse(in, nullptr, false, true);
+            if (!wanted.is_object()) {
+                logWarn("{}", trf("The sample's settings cannot be read: {}", pathToUtf8(entry.path().filename())));
+                continue;
+            }
+            const std::string name = pathToUtf8(entry.path().stem());
+            json& section = settings.section(name);
+            const json before = section;
+            addMissingSettings(section, wanted);
+            if (section != before) sections += (sections.empty() ? "" : ", ") + name;
+        }
+        ec.clear();
+        fs::remove_all(to / ProjectSettings::kFolder, ec);
+        if (!sections.empty()) {
+            context_.editor.saveProjectSettings();
+            logInfo("{}", trf("Added what the sample needs to Project Settings: {}", sections));
+        }
+    }
     logInfo("{}", trf("Sample imported: {}", pathToUtf8(to.lexically_relative(project.root))));
     context_.editor.refreshAssets();
-    context_.editor.buildScripts();  // samples may bring scripts
+    // its scripts compile with the game: without the packages they use, the whole game would stop compiling
+    std::vector<std::string> uses = sample.packages;
+    uses.insert(uses.begin(), m.id);
+    bool enabled = false;
+    for (const std::string& id : uses) {
+        if (context_.editor.packages().enabled(id)) continue;
+        if (!PackageCatalog::instance().find(id)) {
+            logWarn("{}", trf("The sample needs the package {}, which is not installed.", id));
+            continue;
+        }
+        host_.setEnabled(id, true);
+        enabled = true;
+    }
+    if (enabled) host_.reloadAndBuildLater();
+    else context_.editor.buildScripts();
     host_.showFolder(to);
 }
 

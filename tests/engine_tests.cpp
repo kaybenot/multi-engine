@@ -2636,6 +2636,16 @@ static void testGameTypeSettings() {
     coopRead.fromJson(coop.toJson());
     CHECK(coopRead.player.hostCoop && coopRead.player.allowsHostCoop() && coopRead.player.connectsOverNetwork());
     CHECK(coop.toJson()["Network"]["local"]["serverLoop"] == "afterCommands");
+    // what a package's sample needs is added to the project's settings, and nothing the project has changes
+    nlohmann::json input = nlohmann::json::parse(R"({"stick": 0.2, "maps": [{"name": "Player", "actions": [{"name": "Jump"}, {"name": "Guard", "network": false}]}]})");
+    addMissingSettings(input, nlohmann::json::parse(
+        R"({"stick": 0.5, "maps": [{"name": "Player", "actions": [{"name": "Attack", "network": true}, {"name": "Guard", "network": true, "type": "button"}]}, {"name": "Menu"}]})"));
+    CHECK(input == nlohmann::json::parse(
+        R"({"stick": 0.2, "maps": [{"name": "Player", "actions": [{"name": "Jump"}, {"name": "Guard", "network": false, "type": "button"}, {"name": "Attack", "network": true}]}, {"name": "Menu"}]})"));
+    nlohmann::json tags;
+    addMissingSettings(tags, {{"tags", {"Attack", "Guard"}}});
+    addMissingSettings(tags, {{"tags", {"Guard", "Cancel"}}});
+    CHECK(tags["tags"] == nlohmann::json({"Attack", "Guard", "Cancel"}));
     // the client's info line (name, FPS) is off in game builds unless the project turns it on
     CHECK(!coopRead.player.infoLineInBuilds);
     coop.player.infoLineInBuilds = true;
