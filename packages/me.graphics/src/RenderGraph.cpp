@@ -991,6 +991,7 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         cmd.resetQueries(timestamps_, queryBase, timedCapacity_ * 2);
         slot.reset = true;
     }
+    bool firstTimed = true;
     size_t timeCursor = 0;  // results come in the same order as the passes, usually
 
     std::vector<rhi::TextureBarrier>& images = images_;
@@ -1083,7 +1084,12 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
 
         const bool timedPass = timing && slot.count < timedCapacity_;
         if (timing) ++timedNeeded_;
-        if (timedPass) out.writeTimestamp(rhi::stage::TopOfPipe, timestamps_, queryBase + static_cast<uint32_t>(slot.count) * 2);
+        if (timedPass) {
+            // The first pass starts when the work before it is done (the last frame, another graph): from the top of the
+            // pipe its time, and the frame's, would count that work too while the GPU has frames waiting.
+            out.writeTimestamp(firstTimed ? rhi::stage::AllCommands : rhi::stage::TopOfPipe, timestamps_, queryBase + static_cast<uint32_t>(slot.count) * 2);
+            firstTimed = false;
+        }
 
         ctx.extent = {0, 0};
         ctx.colorCount = 0;

@@ -1,10 +1,17 @@
 // Preferences > Appearance: the editor's theme. Built-in themes plus the user's own, which are
 // JSON files in the editor's settings folder (Themes/<name>.json) - copy them to share a look.
-// Every change is applied at once; "Save as new theme" keeps it.
+// Every change is applied at once; "Save as new theme" keeps it. And the fonts of the interface and of code, which
+// are the user's settings, not the theme's.
 #include <algorithm>
+#include <cctype>
+#include <cfloat>
+#include <chrono>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 
 #include "EditorApp.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
@@ -21,6 +28,113 @@ void EditorApp::applyThemeNamed(const std::string& name) {
     themeDraft_ = *found;
     themeEdited_ = false;
     ui::applyTheme(themeDraft_, dpiScale_);
+}
+
+// ---------------------------------------------------------------------------- fonts
+
+void EditorApp::applyFonts() {
+    ImFontAtlas& atlas = *ImGui::GetIO().Fonts;
+    for (const render::UiFont which : {render::UiFont::Interface, render::UiFont::Monospace}) {
+        const int i = static_cast<int>(which);
+        const FontChoice& choice = fontSetting(which);
+        if (choice == appliedFonts_[i]) continue;
+        appliedFonts_[i] = choice;  // also when it fails: tried once, not every frame
+        fontProblem_[i].clear();
+        if (choice.file.empty()) {
+            render::resetUiFont(atlas, which);
+        } else if (choice.file == FontChoice::kBundled) {
+            render::setBundledUiFont(atlas, which);
+        } else {
+            const fs::path file = pathFromUtf8(choice.file);
+            bool ok = false;
+            for (const FontFace& face : readFontFile(file)) ok |= face.index == choice.face;  // checked first: ImGui trusts the file
+            if (ok) {
+                std::ifstream in(file, std::ios::binary);
+                const std::string data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+                ok = render::setUiFont(atlas, which, data.data(), data.size(), choice.face, choice.name.c_str());
+            }
+            if (!ok) {
+                render::resetUiFont(atlas, which);
+                fontProblem_[i] = trf("The font {} cannot be read: the default one is used.", choice.file);
+                logWarn("{}", fontProblem_[i]);
+            }
+        }
+    }
+}
+
+void EditorApp::chooseFont(render::UiFont which, FontChoice choice) {
+    fontProblem_[static_cast<int>(which)].clear();
+    if (fontSetting(which) == choice) return;
+    fontSetting(which) = std::move(choice);  // loaded before the next frame (applyFonts)
+    preferencesUndo_->changed(which == render::UiFont::Interface ? tr("Interface font") : tr("Code font"));
+    saveSettings();
+}
+
+void EditorApp::chooseFontFile(render::UiFont which, const fs::path& file) {
+    std::vector<FontFace> faces = readFontFile(file);
+    std::string& problem = fontProblem_[static_cast<int>(which)];
+    if (faces.empty()) {
+        problem = trf("{} is not a font the editor can use (TrueType or OpenType with Latin letters).", pathToUtf8(file.filename()));
+        return;
+    }
+    if (which == render::UiFont::Monospace) {
+        std::erase_if(faces, [](const FontFace& f) { return !f.monospace; });
+        if (faces.empty()) {
+            problem = trf("{} cannot be used for code: its letters are not equally wide.", pathToUtf8(file.filename()));
+            return;
+        }
+    }
+    const FontFace& face = *regularFace(faces);
+    chooseFont(which, {pathToUtf8(file), face.index, face.family});
+}
+
+void EditorApp::drawFontRow(render::UiFont which, const char* label, const char* tooltip) {
+    const bool code = which == render::UiFont::Monospace;
+    const FontChoice& current = fontSetting(which);
+    const char* bundled = code ? "DejaVu Sans Mono" : "DejaVu Sans";
+    ImGui::PushID(static_cast<int>(which));
+    ui::propertyRow(label, tooltip);
+    const std::string shown = current.file.empty() ? tr("Default") : current.file == FontChoice::kBundled ? bundled : current.name.empty() ? current.file : current.name;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, ImGui::GetFontSize() * 24));
+    if (ImGui::BeginCombo("##font", shown.c_str(), ImGuiComboFlags_HeightLargest)) {
+        if (ImGui::IsWindowAppearing()) {  // every time: fonts installed meanwhile
+            fontFilter_[0] = 0;
+            if (!fontScan_.valid()) fontScan_ = std::async(std::launch::async, [] { return listFonts(systemFontFolders()); });
+            ImGui::SetKeyboardFocusHere();
+        }
+        if (fontScan_.valid() && fontScan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) fontList_ = fontScan_.get();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##filter", tr("search"), fontFilter_, sizeof(fontFilter_));
+        const auto matches = [&](const std::string& name) {
+            const auto same = [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); };
+            return std::search(name.begin(), name.end(), fontFilter_, fontFilter_ + std::strlen(fontFilter_), same) != name.end() || !fontFilter_[0];
+        };
+        if (matches(tr("Default")) && ImGui::Selectable(tr("Default"), current.file.empty())) chooseFont(which, {});
+        if (ImGui::Selectable(tr("Choose a font file..."))) showOpenDialog(code ? DialogKind::CodeFont : DialogKind::InterfaceFont);
+        if (matches(bundled)) {
+            ImGui::SeparatorText(tr("Comes with the editor"));
+            if (ImGui::Selectable(bundled, current.file == FontChoice::kBundled)) chooseFont(which, {FontChoice::kBundled, 0, bundled});
+        }
+        ImGui::SeparatorText(tr("Installed on this computer"));
+        if (fontList_.empty()) ImGui::TextDisabled("%s", fontScan_.valid() ? tr("Looking for fonts...") : tr("No fonts found."));
+        for (size_t i = 0; i < fontList_.size(); ++i) {
+            const FontFace& face = fontList_[i];
+            if ((code && !face.monospace) || !matches(face.family)) continue;
+            const std::string file = pathToUtf8(face.file);
+            const bool selected = current.file == file && current.face == face.index;
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(face.family.c_str(), selected)) chooseFont(which, {file, face.index, face.family});
+            if (selected && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (const std::string& problem = fontProblem_[static_cast<int>(which)]; !problem.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::color(ui::Role::Warn));
+        ImGui::TextWrapped("%s", problem.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::PopID();
 }
 
 void EditorApp::drawAppearancePreferences() {
@@ -44,6 +158,8 @@ void EditorApp::drawAppearancePreferences() {
             }
             ImGui::EndCombo();
         }
+        drawFontRow(render::UiFont::Interface, tr("Interface font"), tr("The font of the editor's windows and menus. Games keep their own."));
+        drawFontRow(render::UiFont::Monospace, tr("Code font"), tr("The code editor, version control and shader code. Only fonts with equally wide letters."));
         ui::propertyRow(tr("Font size"));
         apply |= ui::sliderFloat("##font", &themeDraft_.fontSize, 12.0f, 22.0f, "%.0f px", 8.0f, 40.0f, 0.1f);
         ui::propertyRow(tr("Interface scale"), tr("On top of the monitor's scale: everything gets bigger or smaller."));

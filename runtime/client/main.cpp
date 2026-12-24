@@ -47,7 +47,8 @@
 // prefs.json), --rhi / --tier. An API named by --rhi runs or fails, without the other one.
 //
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
-// F3 shows the debug overlay: the graphics API, adapter and tier and why they were chosen, and the cells
+// F3 shows the debug overlay: the game's name, where it plays and the FPS (always there with Project Settings >
+// Player > Name and FPS in builds), the graphics API, adapter and tier and why they were chosen, and the cells
 // of a streaming map (an open world) around the camera.
 //
 // Where it plays (GameSession, docs/design/singleplayer.md): a game with a local server
@@ -689,7 +690,7 @@ ClientRun runClient(int argc, char** argv) {
         ClientHost* host = session.client();  // (another one after a session change)
         const std::string status = session.status() + (host && host->serverPaused() ? "  (paused)" : "");
 
-        // --- UI: the scene fills the window, a small overlay on top
+        // --- UI: the scene fills the window
         app.beginUi();
         ImGuiViewport* vp = ImGui::GetMainViewport();
         uint32_t width = static_cast<uint32_t>(vp->Size.x * vp->FramebufferScale.x);
@@ -700,29 +701,50 @@ ClientRun runClient(int argc, char** argv) {
         const uint64_t texture = app.sceneTexture(renderer.colorView());
         ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(static_cast<ImTextureID>(texture)), vp->Pos,
                                                  ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y));
-        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + 10));
-        ImGui::SetNextWindowBgAlpha(0.45f);
-        ImGui::Begin("##overlay", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), status.c_str(), ImGui::GetIO().Framerate);
-        if (host && host->connected() && !host->map().empty())
-            ImGui::TextDisabled("%s #%u", host->map().c_str(), host->instanceId());
-        if (profiling::Controller* control = profiling::controller(); control && control->recording())
-            ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
-        if (debugOverlay) {  // F3: what draws the game and why (support asks for this first)
-            const GraphicsInfo& g = graphicsInfo();
-            ImGui::Separator();
-            ImGui::Text("%s, tier %s", g.api.c_str(), g.tier == GraphicsInfo::Tier::Full ? "Full" : "Compat");
-            ImGui::Text("%s", g.adapter.c_str());
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
-            ImGui::TextDisabled("tier: %s", g.tierReason.c_str());
-            ImGui::TextDisabled("API: %s", g.backendReason.c_str());
-            ImGui::PopTextWrapPos();
-            const FrameStats& stats = lastFrameStats();
-            if (stats.gpuMs >= 0)
-                ImGui::TextDisabled("GPU %.2f ms, %u draws, %llu triangles", stats.gpuMs, stats.drawCalls, static_cast<unsigned long long>(stats.triangles));
+        // The corner stays empty in a game build unless the project wants the line, the player pressed F3 or records a profile.
+        const profiling::Controller* control = profiling::controller();
+        const bool recording = control && control->recording();
+        const bool infoLine = project.player.infoLineInBuilds || debugOverlay;
+        if (infoLine || recording) {
+            ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + 10));
+            ImGui::SetNextWindowBgAlpha(0.45f);
+            ImGui::Begin("##overlay", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
+            if (infoLine) {
+                ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), status.c_str(), ImGui::GetIO().Framerate);
+                if (host && host->connected() && !host->map().empty()) ImGui::TextDisabled("%s #%u", host->map().c_str(), host->instanceId());
+            }
+            if (recording)
+                ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
+            if (debugOverlay) {  // F3: what draws the game and why (support asks for this first)
+                const GraphicsInfo& g = graphicsInfo();
+                ImGui::Separator();
+                ImGui::Text("%s, tier %s", g.api.c_str(), g.tier == GraphicsInfo::Tier::Full ? "Full" : "Compat");
+                ImGui::Text("%s", g.adapter.c_str());
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
+                ImGui::TextDisabled("tier: %s", g.tierReason.c_str());
+                ImGui::TextDisabled("API: %s", g.backendReason.c_str());
+                ImGui::PopTextWrapPos();
+                const FrameStats& stats = lastFrameStats();
+                perf::Stats gpu;  // over a second, like the FPS: single frames differ too much to be read
+                if (perf::stats(perf::Stat::GpuFrame, perf::framesIn(1.0), gpu) && gpu.average > 0)
+                    ImGui::TextDisabled("GPU %.1f ms on average, up to %.1f ms", gpu.average, gpu.max);
+                ImGui::TextDisabled("%u draws, %llu triangles", stats.drawCalls, static_cast<unsigned long long>(stats.triangles));
+            }
+            ImGui::End();
         }
-        ImGui::End();
+        // A game that connects by itself (Start mode: auto) has no menu to say why nothing happens: no server, a lost
+        // connection. Not while signing in: the game's login screen is there. With Start mode: menu it is up to the game.
+        const bool waitingForServer = session.mode() == SessionMode::Remote && project.player.startMode == StartMode::Auto &&
+                                      (!host || (!host->connected() && host->phase() != ClientHost::Phase::Offline));
+        if (waitingForServer && !infoLine) {
+            ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowBgAlpha(0.45f);
+            ImGui::Begin("##connection", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::TextUnformatted(status.c_str());
+            ImGui::End();
+        }
         if (debugOverlay && host && host->cellStreamer())
             render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *host->cellStreamer(),
                                          host->streamingCenter());
