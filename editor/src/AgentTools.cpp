@@ -74,11 +74,11 @@ json EditorApp::tasksState() const {
     if (build_.scripts.job.running()) tasks.push_back({{"task", "Building the scripts (C#)"}});
     if (build_.packages.job.running()) tasks.push_back({{"task", "Building native packages (C++)"}});
     if (build_.game.job.running()) tasks.push_back({{"task", "Building the game"}});
-    if (toolWarmup_) tasks.push_back({{"task", "Shader warm-up"}, {"progress", toolWarmup_->progress()}});
+    if (projectSettings_.warmup()) tasks.push_back({{"task", "Shader warm-up"}, {"progress", projectSettings_.warmup()->progress()}});
     if (playWarmup_ && playWarmup_->progress() < 1.0f) tasks.push_back({{"task", "Shader warm-up of play mode"}, {"progress", playWarmup_->progress()}});
     if (ctx_ && ctx_->pendingPipelines() > 0) tasks.push_back({{"task", "Compiling shaders (pipelines)"}, {"pending", ctx_->pendingPipelines()}});
-    if (registryState_.load() == 1) tasks.push_back({{"task", "Loading the package registry"}});
-    if (registryInstall_.state.load() != 0) tasks.push_back({{"task", "Installing a package from the registry"}, {"package", registryInstall_.id}});
+    if (packageManager_.loadingRegistry()) tasks.push_back({{"task", "Loading the package registry"}});
+    if (packageManager_.installing()) tasks.push_back({{"task", "Installing a package from the registry"}, {"package", packageManager_.installingId()}});
     return tasks;
 }
 
@@ -164,7 +164,7 @@ json EditorApp::editorState(const UiRecording& rec) {
             play["paused"] = play_.paused();
             play["clients"] = play_.session()->clientCount();
             play["time"] = play_.session()->time();
-            play["gameClient"] = gameClient_;
+            play["gameClient"] = game_.clientIndex();
         }
         out["playMode"] = std::move(play);
         out["scripts"] = {{"building", build_.scripts.job.running()}, {"lastBuildFailed", build_.scripts.lastFailed}};
@@ -239,24 +239,24 @@ void EditorApp::updateUiWaits() {
 
 bool EditorApp::showClientInGameView(int index) {
     if (!play_.running() || index < 0 || index >= play_.session()->clientCount()) return false;
-    gameClient_ = index;
+    game_.showClient(index);
     return true;
 }
 
 std::string EditorApp::applyPointer(const json& step) {
     if (!play_.running()) throw ToolError("Play mode is not running (play_start).");
     if (!step.is_object()) throw ToolError("A pointer step is an object: {\"action\": \"click\", \"x\": 0.5, \"y\": 0.5}.");
-    const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
+    const int client = static_cast<int>(step.value("client", static_cast<int64_t>(game_.clientIndex())));
     if (client < 0 || client >= play_.session()->clientCount()) throw ToolError("client must be 0.." + std::to_string(play_.session()->clientCount() - 1));
     std::string note;
-    if (client != gameClient_) {  // the game's UI and its view size are those of the client in the Game view
-        gameClient_ = client;
+    if (client != game_.clientIndex()) {  // the game's UI and its view size are those of the client in the Game view
+        game_.showClient(client);
         note = " (the Game view shows client" + std::to_string(client) + " now)";
     }
     ClientHost& host = play_.session()->client(client);
     const std::string action = step.value("action", std::string("click"));
     const bool pixels = step.value("pixels", false);
-    const float w = std::max(gameSize_.x, 1.0f), h = std::max(gameSize_.y, 1.0f);
+    const float w = std::max(game_.size().x, 1.0f), h = std::max(game_.size().y, 1.0f);
     auto at = [&](const char* kx, const char* ky, float& x, float& y) {
         if (!step.contains(kx) || !step.contains(ky) || !step[kx].is_number() || !step[ky].is_number())
             throw ToolError(std::string("give ") + kx + " and " + ky + (pixels ? " (pixels of the Game view)" : " (0..1 across the Game view, 0,0 = top left)"));
@@ -337,7 +337,7 @@ void EditorApp::registerAgentTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 requireProject();
-                return ToolResult::json({{"done", applyPointer(args.all())}, {"viewSize", {gameSize_.x, gameSize_.y}}});
+                return ToolResult::json({{"done", applyPointer(args.all())}, {"viewSize", {game_.size().x, game_.size().y}}});
             },
     });
 

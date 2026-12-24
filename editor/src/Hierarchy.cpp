@@ -16,13 +16,22 @@
 #include <map>
 #include <unordered_map>
 
-#include "EditorApp.h"
+#include <imgui_internal.h>
+
+#include "EditScene.h"
 #include "EditorHelpers.h"
+#include "HierarchyPanel.h"
+#include "PlayService.h"
+#include "SceneEditing.h"
+#include "SceneService.h"
+#include "SelectionService.h"
 #include "me/core/Log.h"
-#include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/netcode/NetComponents.h"
-#include "me/editor/Platform.h"
 #include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
@@ -159,241 +168,92 @@ const HierarchyRows& editRows(const World& world, const EditScene& scene) {
 
 }  // namespace
 
-// ============================================================================ selection
-
-void EditorApp::syncSelection() { selection_.sync(edit_.world(), play_.running()); }
-
-void EditorApp::clickSelect(EntityId e, bool ctrl, bool shift, const std::vector<EntityId>* order) {
-    syncSelection();
-    hierarchyFolderSelected_ = false;
-    selection_.click(e, ctrl, shift, order);
-}
-
-void EditorApp::deleteSelection() {
-    if (play_.running()) return;
-    for (EntityId e : selectedEntities()) edit_.destroy(e);
-    selection_.clearEntities();
-}
-
-void EditorApp::duplicateSelection() {
-    if (play_.running()) return;
-    std::vector<EntityId> copies;
-    for (EntityId e : selectedEntities()) {
-        const EntityId copy = edit_.duplicate(e);
-        if (copy != kInvalidEntity) copies.push_back(copy);
-    }
-    if (copies.empty()) return;
-    selection_.selectAll(copies);
-}
-
-void EditorApp::moveToFolder(const std::vector<EntityId>& entities, const std::string& folder) {
-    for (EntityId e : entities) {
-        EntityMeta m = edit_.meta(e);
-        m.folder = folder;
-        edit_.setMeta(e, m);
-    }
-    if (!folder.empty()) edit_.addFolder(folder);
-}
-
-// Entities that all show the same model, as one Foliage entity (the copies in a .foliage file).
-bool EditorApp::convertToFoliage(const std::vector<EntityId>& entities) {
-    World& world = edit_.world();
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId transformId = reg.idOf(kTransformName), modelId = reg.idOf(kModelName), foliageId = reg.idOf(kFoliageName);
-    if (entities.size() < 2 || modelId == kInvalidComponent || foliageId == kInvalidComponent) return false;
-    uint64_t mesh = 0, material = 0;
-    Vec3 center;
-    for (EntityId e : entities) {
-        const auto* m = static_cast<const Model*>(world.get(modelId, e));
-        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-        if (!m || !t || (mesh && m->mesh != mesh)) return false;
-        mesh = m->mesh;
-        material = m->material;
-        center = center + t->position * (1.0f / static_cast<float>(entities.size()));
-    }
-    std::vector<FoliageInstance> instances;
-    for (EntityId e : entities) {
-        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-        instances.push_back({t->position - center, yawOf(t->rotation), t->scale.y});
-    }
-    const std::string base = assets_.find(mesh) ? pathToUtf8(assets_.find(mesh)->path.stem()) : std::string("Foliage");
-    fs::path file;
-    for (int i = 1;; ++i) {
-        file = project_.assetsDir() / "Foliage" / pathFromUtf8(i == 1 ? base + ".foliage" : base + " " + std::to_string(i) + ".foliage");
-        std::error_code ec;
-        if (!fs::exists(file, ec)) break;
-    }
-    std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
-    std::string error;
-    if (!writeFoliage(file, instances, &error)) {
-        logError("{}", error);
-        return false;
-    }
-    const AssetId id = assets_.ensure(file);
-    invalidateFolderListings();
-    const EntityId foliage = createEntity(trf("{} (foliage)", base).c_str());
-    static_cast<Transform*>(world.get(transformId, foliage))->position = center;
-    auto* f = static_cast<Foliage*>(world.add(foliageId, foliage));
-    f->instances = id;
-    f->mesh = mesh;
-    f->material = material;
-    if (const ComponentId staticId = reg.idOf(kStaticName); staticId != kInvalidComponent) world.add(staticId, foliage);  // part of the level
-    for (EntityId e : entities) edit_.destroy(e);
-    edit_.markChanged();
-    clickSelect(foliage, false, false);
-    logInfo("{}", trf("{} entities -> {} ({} instances)", entities.size(), pathToUtf8(file.filename()), instances.size()));
-    return true;
-}
-
-void EditorApp::setStatic(const std::vector<EntityId>& entities, bool isStatic) {
-    World& world = edit_.world();
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId staticId = reg.idOf(kStaticName);
-    if (staticId == kInvalidComponent) return;  // package me.netcode is off
-    const ComponentId serverOnly = reg.idOf(kServerOnlyName), clientOnly = reg.idOf(kClientOnlyName);
-    bool changed = false;
-    for (EntityId e : entities) {
-        if (!world.alive(e) || world.has(staticId, e) == isStatic) continue;
-        if (isStatic && ((serverOnly != kInvalidComponent && world.has(serverOnly, e)) || (clientOnly != kInvalidComponent && world.has(clientOnly, e)))) continue;
-        if (isStatic) world.add(staticId, e);
-        else world.remove(staticId, e);
-        changed = true;
-    }
-    if (changed) edit_.markChanged();
-}
-
-std::string EditorApp::newFolderName(const std::string& parent) const {
-    const std::string base = tr("New Folder");
-    for (int i = 1;; ++i) {
-        const std::string name = i == 1 ? base : base + " " + std::to_string(i);
-        const std::string path = parent.empty() ? name : parent + "/" + name;
-        const auto& folders = edit_.folders();
-        if (std::find(folders.begin(), folders.end(), path) == folders.end()) return path;
-    }
-}
-
-std::string EditorApp::currentCreateFolder() const {
-    if (play_.running()) return {};
-    if (hierarchyFolderSelected_) return hierarchyFolder_;
-    if (selection_.hasEntity()) return edit_.meta(selection_.primary()).folder;
-    return {};
-}
-
-void EditorApp::putInCurrentFolder(EntityId e) {
-    if (e == kInvalidEntity || play_.running()) return;
-    const std::string folder = currentCreateFolder();
-    if (folder.empty()) return;
-    EntityMeta m = edit_.meta(e);
-    m.folder = folder;
-    edit_.setMeta(e, m);
-}
-
 // ============================================================================ panel
 
-void EditorApp::drawHierarchy() {
+void HierarchyPanel::draw() {
     if (!ImGui::Begin(windowTitle("Hierarchy", "Hierarchy").c_str())) {
         ImGui::End();
         return;
     }
-    if (play_.running()) undoService().bindNone();  // the worlds of play mode: not undone
-    else undoService().bind(*sceneUndo_);
-    if (play_.running()) drawPlayHierarchy();
-    else drawEditHierarchy();
+    if (context_.play.running()) undoService().bindNone();  // the worlds of play mode: not undone
+    else undoService().bindShared("scene");
+    if (context_.play.running()) drawPlay();
+    else drawEdit();
     ImGui::End();
 }
 
-void EditorApp::drawEntityContextMenu(EntityId e) {
-    if (!selection_.contains(e)) clickSelect(e, false, false);
-    const std::vector<EntityId> chosen = selectedEntities();
+void HierarchyPanel::renameFolder(const std::string& folder) {
+    renamingFolder_ = folder;
+    folderRenameFocus_ = true;
+}
+
+void HierarchyPanel::drawEntityContextMenu(EntityId e) {
+    EditScene& edit = context_.scenes.scene();
+    if (!context_.selection.contains(e)) context_.editing.click(e, false, false);
+    const std::vector<EntityId> chosen = context_.selection.entities();
     const bool single = chosen.size() <= 1;
     if (chosen.size() > 1) {
         ImGui::TextDisabled("%s", trf("{} entities", chosen.size()).c_str());
         ImGui::Separator();
     }
-    if (ImGui::MenuItem(tr("Rename"), "F2", false, single)) renameEntityRequested_ = true;
-    if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) duplicateSelection();
+    if (ImGui::MenuItem(tr("Rename"), "F2", false, single)) context_.editing.requestRename();
+    if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) context_.editing.duplicateSelection();
     if (ImGui::BeginMenu(tr("Move to Folder"))) {
-        if (ImGui::MenuItem(tr("(top level)"))) moveToFolder(chosen, "");
-        const std::vector<std::string> folders = edit_.folders();
+        if (ImGui::MenuItem(tr("(top level)"))) context_.editing.moveToFolder(chosen, "");
+        const std::vector<std::string> folders = edit.folders();
         for (const std::string& f : folders)
-            if (ImGui::MenuItem(f.c_str())) moveToFolder(chosen, f);
+            if (ImGui::MenuItem(f.c_str())) context_.editing.moveToFolder(chosen, f);
         ImGui::Separator();
         if (ImGui::MenuItem(tr("New Folder"), "Ctrl+G")) {
-            const std::string folder = newFolderName(edit_.meta(e).folder);
-            moveToFolder(chosen, folder);
-            renamingFolder_ = folder;
-            folderRenameFocus_ = true;
+            const std::string folder = context_.editing.newFolderName(edit.meta(e).folder);
+            context_.editing.moveToFolder(chosen, folder);
+            renameFolder(folder);
         }
         ImGui::EndMenu();
     }
     ImGui::Separator();
-    const bool hidden = edit_.meta(e).hidden, locked = edit_.meta(e).locked;
+    const bool hidden = edit.meta(e).hidden, locked = edit.meta(e).locked;
     if (ImGui::MenuItem(hidden ? tr("Show in Scene view") : tr("Hide in Scene view"), "H"))
         for (EntityId x : chosen) {
-            EntityMeta m = edit_.meta(x);
+            EntityMeta m = edit.meta(x);
             m.hidden = !hidden;
-            edit_.setMeta(x, m);
+            edit.setMeta(x, m);
         }
     if (ImGui::MenuItem(locked ? tr("Unlock") : tr("Lock (not clickable in the Scene view)")))
         for (EntityId x : chosen) {
-            EntityMeta m = edit_.meta(x);
+            EntityMeta m = edit.meta(x);
             m.locked = !locked;
-            edit_.setMeta(x, m);
+            edit.setMeta(x, m);
         }
-    if (chosen.size() > 1 && edit_.registry().idOf(kFoliageName) != kInvalidComponent &&
+    if (chosen.size() > 1 && edit.registry().idOf(kFoliageName) != kInvalidComponent &&
         ImGui::MenuItem(tr("Convert to Foliage (one entity, the copies in a .foliage file)")))
-        if (!convertToFoliage(chosen)) logWarn("{}", tr("Foliage needs entities that all show the same model."));
-    if (const ComponentId staticId = edit_.registry().idOf(kStaticName); staticId != kInvalidComponent) {
-        const bool isStatic = edit_.world().has(staticId, e);
+        if (!context_.editing.convertToFoliage(chosen)) logWarn("{}", tr("Foliage needs entities that all show the same model."));
+    if (const ComponentId staticId = edit.registry().idOf(kStaticName); staticId != kInvalidComponent) {
+        const bool isStatic = edit.world().has(staticId, e);
         if (ImGui::MenuItem(isStatic ? tr("Not Static (replicate it)") : tr("Mark Static (part of the level, never sent)")))
-            setStatic(chosen, !isStatic);
+            context_.editing.setStatic(chosen, !isStatic);
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Create prefab"), nullptr, false, single))
-        createPrefabFromEntity(e, inAssets(contentFolder_) ? contentFolder_ : project_.assetsDir() / "Prefabs");
-    if (ImGui::MenuItem(tr("Show in view"), "F")) focusRequested_ = true;
-    if (!play_.running() && edit_.world().get<Attachment>(e) && ImGui::MenuItem(tr("Detach (stop following its parent)"))) {
-        for (EntityId x : chosen) edit_.world().remove(edit_.registry().idOf(kAttachmentName), x);
-        edit_.markChanged();
+        host_.createPrefab(e);
+    if (ImGui::MenuItem(tr("Show in view"), "F")) context_.editing.requestFocus();
+    if (!context_.play.running() && edit.world().get<Attachment>(e) && ImGui::MenuItem(tr("Detach (stop following its parent)"))) {
+        for (EntityId x : chosen) edit.world().remove(edit.registry().idOf(kAttachmentName), x);
+        edit.markChanged();
     }
     ImGui::Separator();
-    if (ImGui::MenuItem(tr("Delete"), "Del")) deleteSelection();
+    if (ImGui::MenuItem(tr("Delete"), "Del")) context_.editing.deleteSelection();
 }
 
-void EditorApp::attachEntities(const std::vector<EntityId>& entities, EntityId parent) {
-    World& world = edit_.world();
-    const Transform* pt = world.get<Transform>(parent);
-    if (!pt) return;
-    for (EntityId e : entities) {
-        if (e == parent || !world.alive(e)) continue;
-        bool loop = false;  // the parent must not hang on e (or further down)
-        for (EntityId up = parent; up && !loop;) {
-            const Attachment* a = world.get<Attachment>(up);
-            up = a && world.alive(a->parent) ? a->parent : kInvalidEntity;
-            loop = up == e;
-        }
-        if (loop) {
-            logWarn("{}", tr("Cannot attach an entity to one that hangs on it."));
-            continue;
-        }
-        const Transform* t = world.get<Transform>(e);
-        if (!t) continue;
-        Attachment* a = world.add<Attachment>(e);
-        a->parent = parent;
-        attachKeepingPlace(*a, *pt, *t);  // stays where it is
-    }
-    edit_.markChanged();
-}
-
-void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<EntityId>& order, bool showFolder) {
-    const EntityMeta& meta = edit_.meta(e);
+void HierarchyPanel::drawEntityRow(World& world, EntityId e, const std::vector<EntityId>& order, bool showFolder) {
+    EditScene& edit = context_.scenes.scene();
+    const EntityMeta& meta = edit.meta(e);
     // the cached row (editRows()); worked out here only for an entity it does not know yet
     HierarchyRow computed;
     const HierarchyRow* row = nullptr;
     if (auto it = g_editRows.rows.find(e); g_editRows.world == &world && it != g_editRows.rows.end()) row = &it->second;
     if (!row) {
-        computed = {entityDisplayName(world, e), componentList(world, e, edit_.missing(e)), kindOf(world, e, meta.prefab)};
+        computed = {entityDisplayName(world, e), componentList(world, e, edit.missing(e)), kindOf(world, e, meta.prefab)};
         row = &computed;
     }
     const std::string& label = row->label;
@@ -401,30 +261,30 @@ void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<Entity
     const ImGuiStyle& style = ImGui::GetStyle();
     const float fs = ImGui::GetFontSize();
     ImGui::PushID(static_cast<int>(e));
-    const bool selected = selection_.contains(e);
+    const bool selected = context_.selection.contains(e);
     const ImVec2 start = ImGui::GetCursorScreenPos();
     const float rowH = fs + style.FramePadding.y * 1.2f;
     if (ImGui::Selectable("##row", selected, ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_AllowOverlap | ImGuiSelectableFlags_SpanAvailWidth,
                           ImVec2(0, rowH))) {
         const ImGuiIO& io = ImGui::GetIO();
-        clickSelect(e, io.KeyCtrl, io.KeyShift, &order);
-        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) focusRequested_ = true;
+        context_.editing.click(e, io.KeyCtrl, io.KeyShift, &order);
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) context_.editing.requestFocus();
     }
     ui::logItemText(label.c_str());  // the row's name for an agent's UI recording
     const bool hovered = ImGui::IsItemHovered();
     // drag: onto a folder (move), into the Project window (make a prefab)
     if (ImGui::BeginDragDropSource()) {
         ImGui::SetDragDropPayload("ME_ENTITY", &e, sizeof(e));
-        const size_t n = selection_.contains(e) ? selectedEntities().size() : 1;
+        const size_t n = context_.selection.contains(e) ? context_.selection.entities().size() : 1;
         if (n > 1) ImGui::TextUnformatted(trf("{} entities", n).c_str());
         else ImGui::TextUnformatted(label.c_str());
         ImGui::TextDisabled("%s", tr("Drop on a folder to move, on an entity to attach it there, in the Project window to make a prefab"));
         ImGui::EndDragDropSource();
     }
-    if (!play_.running() && ImGui::BeginDragDropTarget()) {  // an entity dropped on this one hangs on it (Attachment)
+    if (!context_.play.running() && ImGui::BeginDragDropTarget()) {  // an entity dropped on this one hangs on it (Attachment)
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY")) {
             const EntityId dragged = *static_cast<const EntityId*>(p->Data);
-            attachEntities(selection_.contains(dragged) ? selectedEntities() : std::vector<EntityId>{dragged}, e);
+            context_.editing.attach(context_.selection.contains(dragged) ? context_.selection.entities() : std::vector<EntityId>{dragged}, e);
         }
         ImGui::EndDragDropTarget();
     }
@@ -465,26 +325,27 @@ void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<Entity
     if (toggle("lock", meta.locked, Icon::Lock, Icon::Unlock, right - buttonW, tr("Locked: not clickable in the Scene view (editor only)"))) {
         EntityMeta m = meta;
         m.locked = !m.locked;
-        for (EntityId x2 : selection_.contains(e) ? selectedEntities() : std::vector<EntityId>{e}) {
-            EntityMeta mx = edit_.meta(x2);
+        for (EntityId x2 : context_.selection.contains(e) ? context_.selection.entities() : std::vector<EntityId>{e}) {
+            EntityMeta mx = edit.meta(x2);
             mx.locked = m.locked;
-            edit_.setMeta(x2, mx);
+            edit.setMeta(x2, mx);
         }
     }
     if (toggle("eye", meta.hidden, Icon::EyeOff, Icon::Eye, right - buttonW * 2, tr("Hidden in the Scene view (editor only; the game still has it)"))) {
         const bool hide = !meta.hidden;
-        for (EntityId x2 : selection_.contains(e) ? selectedEntities() : std::vector<EntityId>{e}) {
-            EntityMeta mx = edit_.meta(x2);
+        for (EntityId x2 : context_.selection.contains(e) ? context_.selection.entities() : std::vector<EntityId>{e}) {
+            EntityMeta mx = edit.meta(x2);
             mx.hidden = hide;
-            edit_.setMeta(x2, mx);
+            edit.setMeta(x2, mx);
         }
     }
     ImGui::PopID();
 }
 
-void EditorApp::drawEditHierarchy() {
-    World& world = edit_.world();
-    syncSelection();
+void HierarchyPanel::drawEdit() {
+    EditScene& edit = context_.scenes.scene();
+    World& world = edit.world();
+    context_.editing.syncSelection();
     const ImGuiIO& io = ImGui::GetIO();
 
     // ---- toolbar: create, new folder, search, view
@@ -492,41 +353,40 @@ void EditorApp::drawEditHierarchy() {
     if (ui::beginToolbar("##hierarchyToolbar")) {
         if (ui::toolbarDropdown("create", Icon::Plus, nullptr, tr("Create an entity (in the selected folder)"))) ImGui::OpenPopup("create");
         if (ImGui::BeginPopup("create")) {
-            drawCreateEntityItems();
+            host_.createEntityItems();
             ImGui::EndPopup();
         }
         if (ui::toolbarButton("folder", Icon::Folder, nullptr, tr("New folder (Ctrl+G with entities selected: put them in it)"))) {
-            const std::string folder = newFolderName(hierarchyFolderSelected_ ? hierarchyFolder_ : std::string());
-            edit_.addFolder(folder);
-            renamingFolder_ = folder;
-            folderRenameFocus_ = true;
-            hierarchyGroup_ = 0;
+            const std::string folder = context_.editing.newFolderName(context_.editing.selectedFolder());
+            edit.addFolder(folder);
+            renameFolder(folder);
+            group_ = 0;
         }
         ui::toolbarNextItem();
         const float rightButtons = ImGui::GetFrameHeight() * 2 + ImGui::GetFontSize() * 0.8f + ImGui::GetStyle().ItemSpacing.x * 2;
         ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - rightButtons));
         {
             UndoService::Ignore notData;  // a search
-            ImGui::InputTextWithHint("##filter", tr("Search"), hierarchyFilter_, sizeof(hierarchyFilter_));
+            ImGui::InputTextWithHint("##filter", tr("Search"), filter_, sizeof(filter_));
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("A name, #12 for an id, c:Health for a component.\nSeveral words: all must match."));
-        if (ui::toolbarDropdown("group", Icon::Filter, nullptr, trf("Show: {}", tr(groups[hierarchyGroup_])).c_str())) ImGui::OpenPopup("group");
+        if (ui::toolbarDropdown("group", Icon::Filter, nullptr, trf("Show: {}", tr(groups[group_])).c_str())) ImGui::OpenPopup("group");
         if (ImGui::BeginPopup("group")) {
             for (int i = 0; i < 4; ++i)
-                if (ImGui::Selectable(tr(groups[i]), i == hierarchyGroup_)) hierarchyGroup_ = i;
+                if (ImGui::Selectable(tr(groups[i]), i == group_)) group_ = i;
             ImGui::Separator();
             if (ImGui::Selectable(tr("Expand all"))) setAllFoldersOpen_ = 1;
             if (ImGui::Selectable(tr("Collapse all"))) setAllFoldersOpen_ = 0;
             ImGui::EndPopup();
         }
-        drawManagedToolbarItems("Hierarchy");
+        context_.toolbarItems("Hierarchy");
         ui::endToolbar();
     }
 
     // ---- what is shown
-    const HierarchyRows& cache = editRows(world, edit_);
+    const HierarchyRows& cache = editRows(world, edit);
     const std::vector<EntityId> ids = cache.sorted;  // a copy: the menus below may create / delete entities
-    const std::string filter = toLowerCase(hierarchyFilter_);
+    const std::string filter = toLowerCase(filter_);
     const bool searching = !filter.empty();
     std::vector<EntityId> shown;
     if (!searching) {
@@ -539,7 +399,7 @@ void EditorApp::drawEditHierarchy() {
     }
 
     ImGui::TextDisabled("%s", searching ? trf("{} of {} entities", shown.size(), ids.size()).c_str()
-                                        : trf("{}: {} entities", scenes_.displayName(), ids.size()).c_str());
+                                        : trf("{}: {} entities", context_.scenes.displayName(), ids.size()).c_str());
 
     // the order rows appear in (Shift+click ranges), filled while drawing
     std::vector<EntityId> order;
@@ -572,22 +432,22 @@ void EditorApp::drawEditHierarchy() {
             return open;
         };
 
-        if (searching || hierarchyGroup_ == 3) {
+        if (searching || group_ == 3) {
             // flat list (search results show their folder)
             for (EntityId e : shown) {
                 order.push_back(e);
                 drawEntityRow(world, e, lastOrder, searching);
             }
-        } else if (hierarchyGroup_ == 0) {
+        } else if (group_ == 0) {
             // folders: tree of folders, entities of each folder below its subfolders; an attached entity
             // (Attachment) is shown under its parent instead (a view only: it stays in its folder)
             std::map<std::string, std::vector<EntityId>> byFolder;
             std::unordered_map<EntityId, std::vector<EntityId>> attached;
-            const ComponentId attachmentId = edit_.registry().idOf(kAttachmentName);
+            const ComponentId attachmentId = edit.registry().idOf(kAttachmentName);
             for (EntityId e : shown) {
                 const auto* a = attachmentId != kInvalidComponent ? static_cast<const Attachment*>(world.get(attachmentId, e)) : nullptr;
                 if (a && a->parent != e && world.alive(a->parent)) attached[a->parent].push_back(e);
-                else byFolder[edit_.meta(e).folder].push_back(e);
+                else byFolder[edit.meta(e).folder].push_back(e);
             }
             auto drawWithAttached = [&](auto& self, EntityId e, int depth) -> void {
                 order.push_back(e);
@@ -607,12 +467,12 @@ void EditorApp::drawEditHierarchy() {
             };
             std::function<void(const std::string&)> drawFolder = [&](const std::string& parent) {
                 // subfolders (a copy: the menus below may add, rename or remove folders)
-                const std::vector<std::string> folders = edit_.folders();
+                const std::vector<std::string> folders = edit.folders();
                 for (const std::string& f : folders) {
                     if (parentOf(f) != parent) continue;
                     ImGui::PushID(f.c_str());
                     const bool renaming = renamingFolder_ == f;
-                    const bool selectedNode = hierarchyFolderSelected_ && hierarchyFolder_ == f;
+                    const bool selectedNode = context_.editing.selectedFolder() == f;
                     bool open;
                     if (renaming) {
                         // name field in place of the node
@@ -630,8 +490,8 @@ void EditorApp::drawEditHierarchy() {
                             std::replace(name.begin(), name.end(), '/', '-');
                             if (!name.empty() && name != leafName(f)) {
                                 const std::string to = parent.empty() ? name : parent + "/" + name;
-                                edit_.renameFolder(f, to);
-                                if (hierarchyFolder_ == f) hierarchyFolder_ = to;
+                                edit.renameFolder(f, to);
+                                context_.editing.folderRenamed(f, to);
                             }
                             renamingFolder_.clear();
                         }
@@ -643,8 +503,7 @@ void EditorApp::drawEditHierarchy() {
                     }
                     if (!renaming) {
                         if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) {
-                            hierarchyFolder_ = f;
-                            hierarchyFolderSelected_ = true;
+                            context_.editing.selectFolder(f);
                         }
                         // drag folders onto folders; entities onto folders
                         if (ImGui::BeginDragDropSource()) {
@@ -655,46 +514,44 @@ void EditorApp::drawEditHierarchy() {
                         if (ImGui::BeginDragDropTarget()) {
                             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY")) {
                                 const EntityId dragged = *static_cast<const EntityId*>(p->Data);
-                                moveToFolder(selection_.contains(dragged) ? selectedEntities() : std::vector<EntityId>{dragged}, f);
+                                context_.editing.moveToFolder(
+                                    context_.selection.contains(dragged) ? context_.selection.entities() : std::vector<EntityId>{dragged}, f);
                             }
                             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_HFOLDER")) {
                                 const std::string from = static_cast<const char*>(p->Data);
-                                if (from != f) edit_.renameFolder(from, f + "/" + leafName(from));
+                                if (from != f) edit.renameFolder(from, f + "/" + leafName(from));
                             }
                             ImGui::EndDragDropTarget();
                         }
                         if (ImGui::BeginPopupContextItem("folder")) {
-                            hierarchyFolder_ = f;
-                            hierarchyFolderSelected_ = true;
+                            context_.editing.selectFolder(f);
                             if (ImGui::BeginMenu(tr("Create"))) {
-                                drawCreateEntityItems();
+                                host_.createEntityItems();
                                 ImGui::EndMenu();
                             }
                             if (ImGui::MenuItem(tr("New Subfolder"))) {
-                                const std::string sub = newFolderName(f);
-                                edit_.addFolder(sub);
-                                renamingFolder_ = sub;
-                                folderRenameFocus_ = true;
+                                const std::string sub = context_.editing.newFolderName(f);
+                                edit.addFolder(sub);
+                                renameFolder(sub);
                             }
                             if (ImGui::MenuItem(tr("Rename"), "F2")) {
-                                renamingFolder_ = f;
-                                folderRenameFocus_ = true;
+                                renameFolder(f);
                             }
                             if (ImGui::MenuItem(tr("Select its entities"))) {
                                 std::vector<EntityId> inFolder;
                                 for (EntityId e : ids)
-                                    if (edit_.meta(e).folder == f || edit_.meta(e).folder.rfind(f + "/", 0) == 0) inFolder.push_back(e);
-                                selection_.selectAll(inFolder);
-                                hierarchyFolderSelected_ = false;
+                                    if (edit.meta(e).folder == f || edit.meta(e).folder.rfind(f + "/", 0) == 0) inFolder.push_back(e);
+                                context_.selection.selectAll(inFolder);
+                                context_.editing.selectFolder({});
                             }
                             ImGui::Separator();
                             auto setAll = [&](bool hidden, bool value) {
                                 for (EntityId e : ids) {
-                                    const EntityMeta& m = edit_.meta(e);
+                                    const EntityMeta& m = edit.meta(e);
                                     if (m.folder != f && m.folder.rfind(f + "/", 0) != 0) continue;
                                     EntityMeta copy = m;
                                     (hidden ? copy.hidden : copy.locked) = value;
-                                    edit_.setMeta(e, copy);
+                                    edit.setMeta(e, copy);
                                 }
                             };
                             if (ImGui::MenuItem(tr("Hide all"))) setAll(true, true);
@@ -703,15 +560,15 @@ void EditorApp::drawEditHierarchy() {
                             if (ImGui::MenuItem(tr("Unlock all"))) setAll(false, false);
                             ImGui::Separator();
                             if (ImGui::MenuItem(tr("Remove folder (keep its entities)"))) {
-                                edit_.removeFolder(f);
-                                hierarchyFolderSelected_ = false;
+                                edit.removeFolder(f);
+                                context_.editing.selectFolder({});
                             }
                             if (ImGui::MenuItem(tr("Delete folder and its entities"))) {
                                 for (EntityId e : ids)
-                                    if (edit_.meta(e).folder == f || edit_.meta(e).folder.rfind(f + "/", 0) == 0) edit_.destroy(e);
-                                edit_.removeFolder(f);
-                                hierarchyFolderSelected_ = false;
-                                syncSelection();
+                                    if (edit.meta(e).folder == f || edit.meta(e).folder.rfind(f + "/", 0) == 0) edit.destroy(e);
+                                edit.removeFolder(f);
+                                context_.editing.selectFolder({});
+                                context_.editing.syncSelection();
                             }
                             ImGui::EndPopup();
                         }
@@ -733,25 +590,25 @@ void EditorApp::drawEditHierarchy() {
             std::map<std::string, std::pair<Icon, ImU32>> looks;
             for (EntityId e : shown) {
                 std::string key;
-                if (hierarchyGroup_ == 1) {
-                    const AssetId prefab = edit_.meta(e).prefab;
-                    key = prefab ? assets_.displayName(prefab) : std::string("~") + tr("Not placed from a prefab");
+                if (group_ == 1) {
+                    const AssetId prefab = edit.meta(e).prefab;
+                    key = prefab ? context_.editor.assets().displayName(prefab) : std::string("~") + tr("Not placed from a prefab");
                     looks[key] = {prefab ? Icon::Prefab : Icon::Entity, prefab ? ui::assetColor(5) : ui::hueColor(ui::Hue::Gray)};
                 } else {
                     const auto cached = cache.rows.find(e);
-                    const KindInfo k = cached != cache.rows.end() ? cached->second.kind : kindOf(world, e, edit_.meta(e).prefab);
+                    const KindInfo k = cached != cache.rows.end() ? cached->second.kind : kindOf(world, e, edit.meta(e).prefab);
                     key = std::to_string(static_cast<int>(k.kind)) + kindTitle(k.kind);
                     looks[key] = {k.icon, k.color};
                 }
                 groupsOf[key].push_back(e);
             }
             for (const auto& [key, list] : groupsOf) {
-                const std::string title = hierarchyGroup_ == 1 ? (key[0] == '~' ? key.substr(1) : key) : key.substr(1);
+                const std::string title = group_ == 1 ? (key[0] == '~' ? key.substr(1) : key) : key.substr(1);
                 ImGui::PushID(key.c_str());
                 ImGui::SetNextItemOpen(true, ImGuiCond_Once);
                 const bool open = drawGroupNode("##group", title, looks[key].first, looks[key].second, list.size(), false);
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen() && ImGui::GetIO().KeyCtrl) {
-                    selection_.selectAll(list);  // Ctrl+click on a group: select all of it
+                    context_.selection.selectAll(list);  // Ctrl+click on a group: select all of it
                 }
                 if (open) {
                     for (EntityId e : list) {
@@ -769,63 +626,58 @@ void EditorApp::drawEditHierarchy() {
 
         // keys
         if (focused && !io.WantTextInput) {
-            const bool hasSelection = selection_.hasEntity();
-            if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Delete)) deleteSelection();
-            if (hasSelection && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
+            const bool hasSelection = context_.selection.hasEntity();
+            if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Delete)) context_.editing.deleteSelection();
+            if (hasSelection && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) context_.editing.duplicateSelection();
             if (hasSelection && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G, false)) {
-                const std::string folder = newFolderName(edit_.meta(selection_.primary()).folder);
-                moveToFolder(selectedEntities(), folder);
-                renamingFolder_ = folder;
-                folderRenameFocus_ = true;
-                hierarchyGroup_ = 0;
+                const std::string folder = context_.editing.newFolderName(edit.meta(context_.selection.primary()).folder);
+                context_.editing.moveToFolder(context_.selection.entities(), folder);
+                renameFolder(folder);
+                group_ = 0;
             }
             if (hasSelection && !io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) {
-                const bool hide = !edit_.meta(selection_.primary()).hidden;
-                for (EntityId e : selectedEntities()) {
-                    EntityMeta m = edit_.meta(e);
+                const bool hide = !edit.meta(context_.selection.primary()).hidden;
+                for (EntityId e : context_.selection.entities()) {
+                    EntityMeta m = edit.meta(e);
                     m.hidden = hide;
-                    edit_.setMeta(e, m);
+                    edit.setMeta(e, m);
                 }
             }
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false) && !order.empty()) {
-                selection_.selectAll(order);
+                context_.selection.selectAll(order);
             }
             if (ImGui::IsKeyPressed(ImGuiKey_F2)) {
-                if (hierarchyFolderSelected_ && !hierarchyFolder_.empty()) {
-                    renamingFolder_ = hierarchyFolder_;
-                    folderRenameFocus_ = true;
+                if (!context_.editing.selectedFolder().empty()) {
+                    renameFolder(context_.editing.selectedFolder());
                 } else if (hasSelection) {
-                    renameEntityRequested_ = true;
+                    context_.editing.requestRename();
                 }
             }
             if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-                clickSelect(kInvalidEntity, false, false);
-                hierarchyFolderSelected_ = false;
+                context_.editing.click(kInvalidEntity, false, false);
             }
         }
         // click on empty space: nothing selected; right-click: create
         if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            clickSelect(kInvalidEntity, false, false);
-            hierarchyFolderSelected_ = false;
+            context_.editing.click(kInvalidEntity, false, false);
         }
         if (ImGui::BeginPopupContextWindow("bg", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-            drawCreateEntityItems();
+            host_.createEntityItems();
             ImGui::Separator();
             if (ImGui::MenuItem(tr("New Folder"))) {
-                const std::string folder = newFolderName("");
-                edit_.addFolder(folder);
-                renamingFolder_ = folder;
-                folderRenameFocus_ = true;
-                hierarchyGroup_ = 0;
+                const std::string folder = context_.editing.newFolderName("");
+                edit.addFolder(folder);
+                renameFolder(folder);
+                group_ = 0;
             }
-            if (edit_.registry().idOf(kStaticName) != kInvalidComponent &&
+            if (edit.registry().idOf(kStaticName) != kInvalidComponent &&
                 ImGui::MenuItem(tr("Select Static candidates"))) {
                 std::vector<EntityId> candidates;
-                edit_.world().forEachEntity([&](EntityId x) {
-                    if (staticCandidate(edit_.world(), x)) candidates.push_back(x);
+                edit.world().forEachEntity([&](EntityId x) {
+                    if (staticCandidate(edit.world(), x)) candidates.push_back(x);
                 });
                 std::sort(candidates.begin(), candidates.end());
-                selectEntities(candidates);
+                context_.editor.selectEntities(candidates);
                 if (candidates.empty()) logInfo("{}", tr("No Static candidates: every entity with a model or collider and no game data is already Static."));
             }
             ImGui::EndPopup();
@@ -835,13 +687,13 @@ void EditorApp::drawEditHierarchy() {
         if (ImGui::BeginDragDropTarget()) {
             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY")) {
                 const EntityId dragged = *static_cast<const EntityId*>(p->Data);
-                moveToFolder(selection_.contains(dragged) ? selectedEntities() : std::vector<EntityId>{dragged}, "");
+                context_.editing.moveToFolder(context_.selection.contains(dragged) ? context_.selection.entities() : std::vector<EntityId>{dragged}, "");
             }
             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_HFOLDER")) {
                 const std::string from = static_cast<const char*>(p->Data);
-                edit_.renameFolder(from, leafName(from));
+                edit.renameFolder(from, leafName(from));
             }
-            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) placeAsset(*static_cast<const AssetId*>(p->Data), placementPoint());
+            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) host_.placeAsset(*static_cast<const AssetId*>(p->Data));
             ImGui::EndDragDropTarget();
         }
     }
@@ -850,32 +702,33 @@ void EditorApp::drawEditHierarchy() {
 
 // ============================================================================ play mode
 
-void EditorApp::drawPlayHierarchy() {
-    if (play_.viewed() >= play_.worldCount()) play_.view(0);
+void HierarchyPanel::drawPlay() {
+    PlayService& play = context_.play;
+    if (play.viewed() >= play.worldCount()) play.view(0);
     if (ui::beginToolbar("##playHierarchyToolbar")) {
-        if (ui::toolbarDropdown("world", play_.viewsServer() ? Icon::Server : Icon::Client, play_.viewedName().c_str(),
+        if (ui::toolbarDropdown("world", play.viewsServer() ? Icon::Server : Icon::Client, play.viewedName().c_str(),
                                 tr("Which world the Hierarchy, the Inspector and the Scene view show")))
             ImGui::OpenPopup("world");
         if (ImGui::BeginPopup("world")) {
-            drawPlayWorldItems();
+            host_.playWorldItems();
             ImGui::EndPopup();
         }
         ui::toolbarNextItem();
         ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x));
         {
             UndoService::Ignore notData;  // a search
-            ImGui::InputTextWithHint("##filter", tr("Search"), hierarchyFilter_, sizeof(hierarchyFilter_));
+            ImGui::InputTextWithHint("##filter", tr("Search"), filter_, sizeof(filter_));
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("A name, #12 for an id, c:Health for a component.\nSeveral words: all must match."));
         ui::endToolbar();
     }
 
-    World* world = play_.viewedWorld();
+    World* world = play.viewedWorld();
     if (!world) return;
-    ClientHost* viewer = play_.viewedClient();
+    ClientHost* viewer = play.viewedClient();
 
     // the rows are worked out a few times a second, not every frame (a play world can be large)
-    const std::string filter = toLowerCase(hierarchyFilter_);
+    const std::string filter = toLowerCase(filter_);
     struct Row {
         EntityId e;
         std::string label, comps;
@@ -920,9 +773,10 @@ void EditorApp::drawPlayHierarchy() {
                                                                         : ui::color(ui::Role::Info);
                 ImGui::PushID(static_cast<int>(row.e));
                 const ImVec2 start = ImGui::GetCursorScreenPos();
-                if (ImGui::Selectable("##row", selection_.isPrimary(row.e), ImGuiSelectableFlags{ImGuiSelectableFlags_AllowDoubleClick} | ImGuiSelectableFlags_SpanAvailWidth)) {
-                    selection_.select(row.e);
-                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) focusRequested_ = true;
+                if (ImGui::Selectable("##row", context_.selection.isPrimary(row.e),
+                                      ImGuiSelectableFlags{ImGuiSelectableFlags_AllowDoubleClick} | ImGuiSelectableFlags_SpanAvailWidth)) {
+                    context_.selection.select(row.e);
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) context_.editing.requestFocus();
                 }
                 ui::logItemText(row.label.c_str());
                 const ImVec2 max = ImGui::GetItemRectMax();

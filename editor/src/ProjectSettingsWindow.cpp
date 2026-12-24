@@ -3,7 +3,17 @@
 #include <algorithm>
 #include <cstring>
 
-#include "EditorApp.h"
+#include <imgui.h>
+
+#include "MapService.h"
+#include "MapsPanel.h"
+#include "PlayService.h"
+#include "ProjectSettingsPanel.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorPackage.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/packages/Package.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
@@ -12,6 +22,8 @@
 #include "me/rendering/RenderingSettings.h"
 
 namespace me::editor {
+
+using nlohmann::json;
 
 namespace {
 
@@ -163,13 +175,64 @@ bool drawShadowSettings(ShadowSettings& s) {
 
 }  // namespace
 
-void EditorApp::drawProjectSettings() {
+json ProjectSettingsPanel::state() {
+    json j = context_.editor.projectSettings().toJson();
+    j.erase("Packages");  // enabling / installing packages is an action (Package Manager), not undone
+    json maps = json::array();
+    for (const MapDefinition& m : context_.maps.registry().maps()) {
+        json one = m.toJson();
+        one["$id"] = m.id;
+        maps.push_back(std::move(one));
+    }
+    const MapDefinition* def = context_.maps.registry().defaultMap();
+    return json{{"settings", std::move(j)}, {"maps", std::move(maps)}, {"defaultMap", def ? def->name : std::string()}};
+}
+
+void ProjectSettingsPanel::restore(const json& state) {
+    if (state["maps"] != this->state()["maps"]) {
+        std::vector<MapDefinition> maps;
+        for (const json& one : state["maps"]) {
+            MapDefinition m;
+            std::string error;
+            if (!m.fromJson(one, &error)) {
+                logWarn("{}", error);
+                continue;
+            }
+            m.id = one.value("$id", AssetId(0));
+            maps.push_back(std::move(m));
+        }
+        std::string error;
+        if (!context_.maps.save(maps, state.value("defaultMap", std::string()), &error)) logError("{}", error);
+    }
+    // exactly as captured: fromJson merges (keys and sections it is not given stay), undo must also take away what an
+    // edit added (a section written for the first time)
+    const json& all = state["settings"];
+    const json known = ProjectSettings().toJson();  // the sections the engine knows (Player, ...): fromJson loads them
+    auto& sections = context_.editor.projectSettings().sections;
+    for (auto it = sections.begin(); it != sections.end();) {
+        if (!known.contains(it->first) && !all.contains(it->first) && it->first != "Packages") it = sections.erase(it);
+        else ++it;
+    }
+    for (const auto& [name, j] : all.items())
+        if (!known.contains(name)) sections[name] = j;
+    context_.editor.projectSettings().fromJson(all);
+    context_.editor.saveProjectSettings();
+    dirty_ = false;
+}
+
+void ProjectSettingsPanel::show(const std::string& page) {
+    page_ = page;
+    context_.editor.focusWindow("ProjectSettings");
+}
+
+void ProjectSettingsPanel::draw() {
+    const Project& project = context_.editor.project();
     ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Project Settings", "ProjectSettings").c_str(), &windowOpen("ProjectSettings"))) {
+    if (!ImGui::Begin(windowTitle("Project Settings", "ProjectSettings").c_str(), &context_.editor.windowOpen("ProjectSettings"))) {
         ImGui::End();
         return;
     }
-    undoService().bind(*settingsUndo_);
+    undoService().bind(undo_);
     // pages: the engine's, then those of the enabled modules
     struct Page {
         std::string name;
@@ -177,38 +240,36 @@ void EditorApp::drawProjectSettings() {
     };
     std::vector<Page> pages = {{"Player", nullptr},     {"Maps", nullptr},      {"Input", nullptr},   {"Network", nullptr},
                                {"Prediction", nullptr}, {"Rendering", nullptr}, {"Packages", nullptr}};
-    for (ActivePackage& m : editorPackages_) {
-        if (m.faulted || !m.module) continue;
-        std::vector<std::string> names;
-        guard("settingsPages", [&] { names = m.module->settingsPages(); });
-        for (auto& n : names) pages.push_back({n, m.module.get()});
-    }
+    context_.forEachPackage("settingsPages", [&](EditorPackage& m) {
+        for (auto& n : m.settingsPages()) pages.push_back({n, &m});
+    });
     // pages of the game's (and packages') C# editor code: ProjectSettingsPage
     const size_t firstManaged = pages.size();
-    for (const ManagedSettingsPage& p : managedSettingsPages_)
+    const std::vector<ManagedPage>& managed = host_.managedPages();
+    for (const ManagedPage& p : managed)
         if (std::none_of(pages.begin(), pages.end(), [&](const Page& q) { return q.name == p.name; })) pages.push_back({p.name, nullptr});
-    if (std::none_of(pages.begin(), pages.end(), [&](const Page& p) { return p.name == settingsPage_; })) settingsPage_ = "Player";
+    if (std::none_of(pages.begin(), pages.end(), [&](const Page& p) { return p.name == page_; })) page_ = "Player";
 
     if (ImGui::BeginChild("pages", ImVec2(170, 0), ImGuiChildFlags_Borders)) {
         for (size_t i = 0; i < pages.size(); ++i) {
             const Page& p = pages[i];
             if (i == firstManaged) ImGui::Separator();  // the game's own pages
             // the game's pages keep their names (no translation of the engine's texts)
-            if (ImGui::Selectable(i >= firstManaged ? p.name.c_str() : tr(p.name.c_str()), settingsPage_ == p.name)) settingsPage_ = p.name;
+            if (ImGui::Selectable(i >= firstManaged ? p.name.c_str() : tr(p.name.c_str()), page_ == p.name)) page_ = p.name;
         }
     }
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("page");
     const bool managedPage = std::any_of(pages.begin() + static_cast<std::ptrdiff_t>(firstManaged), pages.end(),
-                                         [&](const Page& p) { return p.name == settingsPage_; });
-    ImGui::TextUnformatted(managedPage ? settingsPage_.c_str() : tr(settingsPage_.c_str()));
+                                         [&](const Page& p) { return p.name == page_; });
+    ImGui::TextUnformatted(managedPage ? page_.c_str() : tr(page_.c_str()));
     ImGui::Separator();
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
 
-    ProjectSettings& s = project_.settings;
+    ProjectSettings& s = context_.editor.projectSettings();
     bool changed = false;
-    if (settingsPage_ == "Player") {
+    if (page_ == "Player") {
         ImGui::TextWrapped("%s", tr("How the game presents itself: the name players see and the game window."));
         changed |= inputText(tr("Product name"), s.player.productName);
         help(tr("Window title and the name of the game. Empty: the project name."));
@@ -221,8 +282,7 @@ void EditorApp::drawProjectSettings() {
             if (ImGui::Combo(tr("Game type"), &type, types, 3)) {
                 s.player.gameType = static_cast<GameType>(type);
                 changed = true;
-                playDefaultsForGameType();
-                aiFilesDirty_ = true;  // AGENTS.md names the game type (written after the settings are saved)
+                host_.gameTypeChanged();
             }
             help(tr("Multiplayer: a dedicated server and clients; the server's code never reaches players. Singleplayer: the game client runs "
                     "the server in its own process (a local server), the build has no server. Both: a local game and a dedicated server. "
@@ -232,7 +292,7 @@ void EditorApp::drawProjectSettings() {
             if (ImGui::Combo(tr("Start mode"), &mode, modes, 2)) {
                 s.player.startMode = static_cast<StartMode>(mode);
                 changed = true;
-                aiFilesDirty_ = true;
+                host_.startModeChanged();
             }
             help(tr("Auto: a singleplayer game starts a local game on the default map, a multiplayer game connects to the server at once. "
                     "Menu: the client stays offline and the game's code calls Session.StartLocal or Session.Connect (a main menu)."));
@@ -282,11 +342,11 @@ void EditorApp::drawProjectSettings() {
         help(tr("The editor's Profiler (Remote) can record a running game client or dedicated server and read its performance "
                 "statistics: HTTP on this computer only, with a token the game prints at start. Off: only with --remote-profiler."));
         if (s.player.remoteProfiler) changed |= ImGui::DragInt(tr("Remote profiler port"), &s.player.remoteProfilerPort, 1.0f, 1024, 65535);
-    } else if (settingsPage_ == "Maps") {
-        drawMapsSettings();  // writes the .map files and this section itself
-    } else if (settingsPage_ == "Input") {
+    } else if (page_ == "Maps") {
+        maps_.drawPage();  // writes the .map files and this section itself
+    } else if (page_ == "Input") {
         ImGui::TextWrapped("%s", tr("Input actions: what the player does (Jump, Move, Look) and the keys, buttons and sticks bound to it, with hold / tap interactions and composites for axes. Client systems read them with Input.Action(\"Name\")."));
-        if (ui::button(tr("Open Input Actions"))) focusWindow("InputActions");
+        if (ui::button(tr("Open Input Actions"))) context_.editor.focusWindow("InputActions");
         ImGui::Spacing();
         if (const nlohmann::json* input = s.findSection("Input"); input && input->contains("maps") && (*input)["maps"].is_array()) {
             for (const auto& map : (*input)["maps"]) {
@@ -297,7 +357,7 @@ void EditorApp::drawProjectSettings() {
         } else {
             ImGui::TextDisabled("%s", tr("No actions yet."));
         }
-    } else if (settingsPage_ == "Network") {
+    } else if (page_ == "Network") {
         NetworkSettings n = s.get<NetworkSettings>();
         // Singleplayer: no network between players, so the port, the player limit, the snapshot budget, the
         // interpolation over the network and the handshake do not apply (Local game below does).
@@ -523,7 +583,7 @@ void EditorApp::drawProjectSettings() {
             }
         }
         if (ImGui::BeginCombo("##addLook", tr("Add a component type..."))) {
-            const ComponentRegistry& components = registry();
+            const ComponentRegistry& components = context_.editor.registry();
             for (size_t i = 0; i < components.count(); ++i) {
                 const ComponentDesc& desc = components.get(static_cast<ComponentId>(i));
                 if (!desc.replicated() || desc.crowdLook) continue;
@@ -556,7 +616,7 @@ void EditorApp::drawProjectSettings() {
             }
         }
         if (ImGui::BeginCombo("##addPriority", tr("Add a component type..."))) {
-            const ComponentRegistry& components = registry();
+            const ComponentRegistry& components = context_.editor.registry();
             for (size_t i = 0; i < components.count(); ++i) {
                 const ComponentDesc& desc = components.get(static_cast<ComponentId>(i));
                 if (!desc.replicated()) continue;
@@ -625,7 +685,7 @@ void EditorApp::drawProjectSettings() {
             }
         }
         if (changed) s.set(n);
-    } else if (settingsPage_ == "Prediction") {
+    } else if (page_ == "Prediction") {
         PredictionSettings p = s.get<PredictionSettings>();
         ImGui::TextWrapped("%s", tr("Client-side prediction: the player's own character moves immediately on the client; the server checks every input and corrects the client when they disagree. Needs the physics package (CharacterController)."));
         changed |= ImGui::Checkbox(tr("Predict the player's character"), &p.enabled);
@@ -642,7 +702,7 @@ void EditorApp::drawProjectSettings() {
         help(tr("Bigger corrections (teleports) are applied at once instead of blended."));
         ImGui::EndDisabled();
         if (changed) s.set(p);
-    } else if (settingsPage_ == "Rendering") {
+    } else if (page_ == "Rendering") {
         RenderingSettings r = s.get<RenderingSettings>();
         ui::hint(tr("Field of view and background are set on each camera (the Camera component)."));
         ImGui::Spacing();
@@ -676,7 +736,7 @@ void EditorApp::drawProjectSettings() {
             ImGui::EndCombo();
         }
         help(tr(current->help));
-        if (r.renderPath == RenderPath::Deferred && !packages_.enabled("me.render.deferred"))
+        if (r.renderPath == RenderPath::Deferred && !context_.editor.packages().enabled("me.render.deferred"))
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The package Deferred Rendering is off: the scene is lit with Clustered Forward."));
         int maxLights = static_cast<int>(r.maxLights);
         if (ui::sliderInt(tr("Max lights"), &maxLights, 16, 8192, "%d", 1)) {
@@ -735,50 +795,50 @@ void EditorApp::drawProjectSettings() {
         help(tr("What a game client tries first. When it cannot run on the player's computer the client uses the other API "
                 "(WebGPU needs the package Graphics (WebGPU)). A player's choice in the game's settings (C#: GraphicsSettings.SetApi) "
                 "and --rhi on the command line come before this. The editor always draws with Vulkan."));
-        if (r.graphicsApi == GraphicsApi::WebGPU && !packages_.enabled("me.graphics.webgpu"))
+        if (r.graphicsApi == GraphicsApi::WebGPU && !context_.editor.packages().enabled("me.graphics.webgpu"))
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The package Graphics (WebGPU) is off: game builds use Vulkan."));
         changed |= ImGui::Checkbox(tr("Full tier"), &r.fullTier);
         help(tr("Off: game clients use the Compat tier on every computer (simpler clouds, water and fog, no GTAO or SSR, at most 2 shadow "
                 "cascades), to test how the game looks on older graphics cards. The editor: Preferences > Graphics > Compat tier preview."));
         changed |= drawShaderWarmup(r.shaderWarmup);
         if (changed) s.set(r);
-    } else if (settingsPage_ == "Packages") {
+    } else if (page_ == "Packages") {
         ImGui::TextWrapped("%s", tr("Packages used by this project are managed in the Package Manager."));
-        if (ui::button(tr("Open Package Manager"))) focusWindow("PackageManager");
+        if (ui::button(tr("Open Package Manager"))) context_.editor.focusWindow("PackageManager");
         ImGui::Spacing();
-        for (const std::string& id : packages_.enabledIds()) ImGui::BulletText("%s", id.c_str());
+        for (const std::string& id : context_.editor.packages().enabledIds()) ImGui::BulletText("%s", id.c_str());
         for (const auto& p : s.packages.installed) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
         ImGui::Spacing();
         if (ImGui::Checkbox(tr("Only signed packages may load C++ code"), &s.packages.requireSigned)) {
-            saveProjectSettings();
-            reloadPackages();
+            context_.editor.saveProjectSettings();
+            host_.reloadPackages();
         }
         help(tr("Project packages whose files are not signed by their publisher (signature.json) load no native libraries. A package with "
                 "an invalid signature, signed with a key the registry revoked, or installed signed from the registry and changed since, never "
                 "loads them."));
     } else if (managedPage) {
-        changed |= drawManagedSettingsPage(settingsPage_, s);
-        for (const ManagedSettingsPage& p : managedSettingsPages_)
-            if (p.name == settingsPage_)
+        changed |= host_.drawManagedPage(page_, s);
+        for (const ManagedPage& p : managed)
+            if (p.name == page_)
                 ImGui::TextDisabled("%s", trf("Section {} (C#: ProjectSettings.Get(\"{}\", ...))", p.section, p.section).c_str());
     } else {
         for (const Page& p : pages)
-            if (p.name == settingsPage_ && p.module) {
-                EditorPackage* module = p.module;
-                guard("Project settings", [&] { changed |= module->drawSettingsPage(p.name, s); });
-            }
+            if (p.name == page_ && p.module)
+                context_.forEachPackage("Project settings", [&](EditorPackage& m) {
+                    if (&m == p.module) changed |= m.drawSettingsPage(p.name, s);
+                });
     }
     ImGui::PopItemWidth();
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextDisabled("%s", trf("Saved in {}", pathToUtf8(project_.settingsDir().lexically_relative(project_.root))).c_str());
-    if (play_.running()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Changes apply the next time you press Play."));
+    ImGui::TextDisabled("%s", trf("Saved in {}", pathToUtf8(project.settingsDir().lexically_relative(project.root))).c_str());
+    if (context_.play.running()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Changes apply the next time you press Play."));
     ImGui::EndChild();
     // written when the edit is finished (not every frame of a drag)
-    if (changed) projectSettingsDirty_ = true;
-    if (projectSettingsDirty_ && !ImGui::IsAnyItemActive()) {
-        projectSettingsDirty_ = false;
-        saveProjectSettings();
+    if (changed) dirty_ = true;
+    if (dirty_ && !ImGui::IsAnyItemActive()) {
+        dirty_ = false;
+        context_.editor.saveProjectSettings();
     }
     ImGui::End();
 }

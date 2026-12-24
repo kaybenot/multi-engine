@@ -29,6 +29,16 @@ public:
     PlaySettings& settings() { return settings_; }
     const PlaySettings& settings() const { return settings_; }
 
+    // Play settings that fit the game's type (Player > Game type): singleplayer is one client, no simulated network.
+    void defaultsFor(GameType type);
+    // Game view: the cells of a streaming map around the camera.
+    bool streamingOverlay() const { return streamingOverlay_; }
+    void showStreamingOverlay(bool show) { streamingOverlay_ = show; }
+
+    // Clients are shown at their smoothed positions (what their players see) instead of the last received ones.
+    bool interpolate() const { return interpolate_; }
+    void setInterpolate(bool on) { interpolate_ = on; }
+
     PlaySession* session() { return session_.get(); }
     const PlaySession* session() const { return session_.get(); }
     bool running() const { return session_ != nullptr; }
@@ -69,6 +79,11 @@ public:
         viewed_ = 0;
         viewedInstance_ = id;
     }
+    // The client that gets the Game view's keyboard and mouse (EditorApp::updateGameInput); null: given again next frame.
+    ClientHost* inputClient() const { return inputClient_; }
+    void setInputClient(ClientHost* client) { inputClient_ = client; }
+    void removeLastClient();  // of the running session
+
     bool viewsInstance(MapInstanceId id) const { return viewed_ == 0 && viewedInstance_ == id; }
 
 private:
@@ -79,6 +94,9 @@ private:
     bool stepOnce_ = false;
     float timeScale_ = 1.0f;
     int viewed_ = 0;
+    bool interpolate_ = true;
+    bool streamingOverlay_ = true;
+    ClientHost* inputClient_ = nullptr;
     MapInstanceId viewedInstance_ = 0;  // 0: the first
 };
 

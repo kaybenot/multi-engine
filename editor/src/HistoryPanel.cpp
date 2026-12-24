@@ -3,6 +3,7 @@
 #include <imgui.h>
 
 #include "me/editor/EditorUi.h"
+#include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Undo.h"
 
@@ -10,7 +11,7 @@ namespace me::editor {
 
 void HistoryPanel::draw() {
     ImGui::SetNextWindowSize(ImVec2(320, 420), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("History", "UndoHistory").c_str(), &context_.windowOpen("UndoHistory"))) {
+    if (!ImGui::Begin(windowTitle("History", "UndoHistory").c_str(), &context_.editor.windowOpen("UndoHistory"))) {
         ImGui::End();
         return;
     }

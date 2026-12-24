@@ -77,4 +77,18 @@ MapInstance* PlayService::viewedInstance() {
     return first;
 }
 
+void PlayService::defaultsFor(GameType type) {
+    if (type != GameType::Singleplayer) return;
+    settings_.clientCount = 1;  // the player
+    settings_.network = {};     // an in-memory network: no lag, no loss
+}
+
+void PlayService::removeLastClient() {
+    if (!session_ || session_->clientCount() == 0) return;
+    inputClient_ = nullptr;
+    for (int i = 0; i < session_->clientCount(); ++i) session_->setScreenInput(i, nullptr);
+    session_->removeClient(session_->clientCount() - 1);
+    view(std::min(viewed_, session_->clientCount()));
+}
+
 }  // namespace me::editor

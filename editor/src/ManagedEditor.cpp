@@ -460,7 +460,7 @@ void EditorApp::refreshManagedEditor() {
     // pages of Project Settings: never one of the engine's sections (they have their own pages)
     const json known = ProjectSettings().toJson();
     for (const json& p : answer.value("pages", json::array())) {
-        ManagedSettingsPage page{p.value("name", ""), p.value("section", "")};
+        ProjectSettingsPanel::ManagedPage page{p.value("name", ""), p.value("section", "")};
         if (page.name.empty() || page.section.empty()) continue;
         if (known.contains(page.section) || page.section == "Packages") {
             logError("{}: the section {} belongs to the engine: give the page a section of its own ([ProjectSettingsPage(..., Section = \"...\")])",
@@ -597,7 +597,7 @@ bool EditorApp::drawManagedInspector(World& world, EntityId e, const ComponentDe
 
 bool EditorApp::drawManagedSettingsPage(const std::string& page, ProjectSettings& settings) {
 #ifdef ME_WITH_DOTNET
-    auto it = std::find_if(managedSettingsPages_.begin(), managedSettingsPages_.end(), [&](const ManagedSettingsPage& p) { return p.name == page; });
+    auto it = std::find_if(managedSettingsPages_.begin(), managedSettingsPages_.end(), [&](const ProjectSettingsPanel::ManagedPage& p) { return p.name == page; });
     if (it == managedSettingsPages_.end() || !editorCallReady()) return false;
     const std::string section = it->section;
     const json* current = settings.findSection(section);
@@ -648,7 +648,7 @@ void EditorApp::applyManagedFieldHints(const ComponentDesc& desc, const FieldDes
 
 // ============================================================================ what C# reaches
 
-bool EditorApp::managedAssetField(uint64_t* id, uint32_t kinds) { return assetField("##asset", *id, kinds); }
+bool EditorApp::managedAssetField(uint64_t* id, uint32_t kinds) { return assetPicker_.field("##asset", *id, kinds); }
 
 bool EditorApp::managedEntityField(uint32_t* entity) {
     World* world = play_.running() ? viewedWorld() : &edit_.world();
@@ -697,7 +697,7 @@ bool EditorApp::managedEntityField(uint32_t* entity) {
 void EditorApp::managedAssetPreview(uint64_t id, float size) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(size, size));
-    drawAssetPicture(assets_.find(id), at, ImVec2(at.x + size, at.y + size), ui::rounding(ui::Shape::Card));
+    assetPicker_.drawPicture(assets_.find(id), at, ImVec2(at.x + size, at.y + size), ui::rounding(ui::Shape::Card));
     if (const AssetInfo* info = assets_.find(id); info && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info->relative.c_str());
 }
 
@@ -867,7 +867,7 @@ bool EditorApp::managedOpenAsset(const std::string& relative, bool selectOnly) {
     if (p.empty() || !fs::exists(p, ec)) return false;
     if (selectOnly) {
         const bool dir = fs::is_directory(p, ec);
-        contentFolder_ = dir ? p : p.parent_path();
+        content_.showFolder(dir ? p : p.parent_path());
         if (!dir) selectAsset(p);
         focusWindow("Content");
     } else {

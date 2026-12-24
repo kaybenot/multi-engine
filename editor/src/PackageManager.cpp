@@ -18,7 +18,20 @@
 #include <cstring>
 #include <fstream>
 
-#include "EditorApp.h"
+#include <imgui.h>
+
+#include "BuildService.h"
+#include "EditorOptions.h"
+#include "EditorSettings.h"
+#include "PackageManagerPanel.h"
+#include "PlayService.h"
+#include "ProjectTools.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/Git.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/editor/Undo.h"
+#include "me/packages/Package.h"
 #include "me/editor/EditorUi.h"
 #include "me/assets/Scene.h"
 #include "me/core/EngineVersion.h"
@@ -87,13 +100,19 @@ ImVec4 kGreen(0.45f, 0.9f, 0.45f, 1), kGrey(0.6f, 0.6f, 0.6f, 1), kYellow(1, 0.8
 
 }  // namespace
 
+void PackageManagerPanel::wait() {
+    if (indexThread_.joinable()) indexThread_.join();
+    if (install_.thread.joinable()) install_.thread.join();
+}
+
 // ============================================================================ actions
 
-void EditorApp::addPackageFromGit(const std::string& text) {
+void PackageManagerPanel::addFromGit(const std::string& text) {
+    const Project& project = context_.editor.project();
     std::string url, ref, name;
     splitGitUrl(text, url, ref, name);
     if (url.empty() || name.empty()) return;
-    const fs::path parent = project_.packagesDir();
+    const fs::path parent = project.packagesDir();
     std::error_code ec;
     fs::create_directories(parent, ec);
     if (fs::exists(parent / name, ec)) {
@@ -110,43 +129,44 @@ void EditorApp::addPackageFromGit(const std::string& text) {
         std::string id = pathToUtf8(folder.filename());
         if (scene::readJson(folder / "package.json", j) && j.is_object()) id = j.value("id", id);
         else logWarn("{}", trf("{} has no package.json - it is used as a plain folder of scripts.", pathToUtf8(folder.filename())));
-        auto& refs = project_.settings.packages.installed;
+        auto& refs = context_.editor.projectSettings().packages.installed;
         refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const PackageRef& r) { return r.id == id; }), refs.end());
         refs.push_back({id, "git+" + text});
-        saveProjectSettings();
+        context_.editor.saveProjectSettings();
         logInfo("{}", trf("Package installed: {}", id));
-        selectedPackage_ = "pkg:" + id;
-        onPackagesInstalled();
+        selected_ = "pkg:" + id;
+        packagesChanged();
     });
 }
 
-void EditorApp::addPackageFromFolder(const fs::path& source) {
+void PackageManagerPanel::addFromFolder(const fs::path& source) {
+    const Project& project = context_.editor.project();
     std::error_code ec;
     json j;
     std::string id = pathToUtf8(source.filename());
     if (scene::readJson(source / "package.json", j) && j.is_object()) id = j.value("id", id);
-    const fs::path target = project_.packagesDir() / pathFromUtf8(id);
+    const fs::path target = project.packagesDir() / pathFromUtf8(id);
     if (fs::exists(target, ec)) {
-        logError("{}", trf("{} already exists in {}", id, pathToUtf8(project_.packagesDir())));
+        logError("{}", trf("{} already exists in {}", id, pathToUtf8(project.packagesDir())));
         return;
     }
-    fs::create_directories(project_.packagesDir(), ec);
+    fs::create_directories(project.packagesDir(), ec);
     fs::copy(source, target, fs::copy_options::recursive, ec);
     if (ec) {
         logError("{}", trf("Cannot copy the package: {}", ec.message()));
         return;
     }
-    auto& refs = project_.settings.packages.installed;
+    auto& refs = context_.editor.projectSettings().packages.installed;
     refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const PackageRef& r) { return r.id == id; }), refs.end());
     refs.push_back({id, "file:" + pathToUtf8(source)});
-    saveProjectSettings();
+    context_.editor.saveProjectSettings();
     logInfo("{}", trf("Package installed: {}", id));
-    selectedPackage_ = "pkg:" + id;
-    onPackagesInstalled();
+    selected_ = "pkg:" + id;
+    packagesChanged();
 }
 
-void EditorApp::removePackage(const std::string& id) {
-    for (const ProjectPackage& p : projectPackages(project_)) {
+void PackageManagerPanel::remove(const std::string& id) {
+    for (const ProjectPackage& p : projectPackages(context_.editor.project())) {
         if (p.id != id || !p.manifest) continue;
         std::string error;
         const fs::path folder = p.manifest->folder;
@@ -155,16 +175,16 @@ void EditorApp::removePackage(const std::string& id) {
             return;
         }
     }
-    auto& refs = project_.settings.packages.installed;
+    auto& refs = context_.editor.projectSettings().packages.installed;
     refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const PackageRef& r) { return r.id == id; }), refs.end());
-    saveProjectSettings();
+    context_.editor.saveProjectSettings();
     logInfo("{}", trf("Package removed: {}", id));
-    selectedPackage_.clear();
-    onPackagesInstalled();
+    selected_.clear();
+    packagesChanged();
 }
 
-void EditorApp::updatePackage(const std::string& id) {
-    for (const ProjectPackage& p : projectPackages(project_)) {
+void PackageManagerPanel::update(const std::string& id) {
+    for (const ProjectPackage& p : projectPackages(context_.editor.project())) {
         if (p.id != id) continue;
         if (p.source.rfind("registry:", 0) == 0) {  // registry:<id>@<version>: the same version back, or the newest
             const size_t at = p.source.rfind('@');
@@ -172,12 +192,12 @@ void EditorApp::updatePackage(const std::string& id) {
             return;
         }
         if (!p.manifest) {  // restore from where it came from
-            if (p.source.rfind("git+", 0) == 0) addPackageFromGit(p.source.substr(4));
-            else if (p.source.rfind("file:", 0) == 0) addPackageFromFolder(pathFromUtf8(p.source.substr(5)));
+            if (p.source.rfind("git+", 0) == 0) addFromGit(p.source.substr(4));
+            else if (p.source.rfind("file:", 0) == 0) addFromFolder(pathFromUtf8(p.source.substr(5)));
             return;
         }
         git_.runIn(p.manifest->folder, {"pull", "--ff-only"}, "pull", [this](bool ok, const std::string&) {
-            if (ok) onPackagesInstalled();
+            if (ok) packagesChanged();
         });
         return;
     }
@@ -185,22 +205,23 @@ void EditorApp::updatePackage(const std::string& id) {
 
 // After installing, removing or updating project packages: find them again, build their native
 // code (in the background; they are loaded when it is done) and their C# with the scripts.
-void EditorApp::onPackagesInstalled() {
-    reloadPackages();
-    buildOutdatedPackages();
-    startScriptBuild();
+void PackageManagerPanel::packagesChanged() {
+    host_.reload();
+    host_.buildOutdated();
+    context_.editor.buildScripts();
 }
 
-void EditorApp::importSample(const PackageManifest& m, const PackageSample& sample) {
+void PackageManagerPanel::importSample(const PackageManifest& m, const PackageSample& sample) {
+    const Project& project = context_.editor.project();
     std::error_code ec;
     const fs::path from = m.folder / pathFromUtf8(sample.path);
-    const fs::path to = project_.assetsDir() / "Samples" / pathFromUtf8(m.displayName) / pathFromUtf8(sample.name);
+    const fs::path to = project.assetsDir() / "Samples" / pathFromUtf8(m.displayName) / pathFromUtf8(sample.name);
     if (!fs::is_directory(from, ec)) {
         logError("{}", trf("Sample not found: {}", pathToUtf8(from)));
         return;
     }
     if (fs::exists(to, ec)) {
-        logWarn("{}", trf("{} is already imported: delete it first to import it again.", pathToUtf8(to.lexically_relative(project_.root))));
+        logWarn("{}", trf("{} is already imported: delete it first to import it again.", pathToUtf8(to.lexically_relative(project.root))));
         return;
     }
     fs::create_directories(to.parent_path(), ec);
@@ -213,7 +234,7 @@ void EditorApp::importSample(const PackageManifest& m, const PackageSample& samp
     // Packages/ folder, where packages are found
     if (fs::is_directory(to / "Packages", ec)) {
         for (const auto& entry : fs::directory_iterator(to / "Packages", ec)) {
-            const fs::path target = project_.root / "Packages" / entry.path().filename();
+            const fs::path target = project.root / "Packages" / entry.path().filename();
             if (fs::exists(target, ec)) {
                 logWarn("{}", trf("The package {} of the sample is in the project already: it stays as it is.", pathToUtf8(entry.path().filename())));
                 continue;
@@ -223,12 +244,12 @@ void EditorApp::importSample(const PackageManifest& m, const PackageSample& samp
             if (!ec) logInfo("{}", trf("The sample's package {} is in Packages/ (build it in the Package Manager).", pathToUtf8(entry.path().filename())));
         }
         fs::remove_all(to / "Packages", ec);
-        PackageCatalog::instance().scanProject(project_.root);
+        PackageCatalog::instance().scanProject(project.root);
     }
     // ... and sounds and audio events go into the project's Audio/ folder (the sound project), next to its own (a file
     // that is there already stays: its .meta keeps the ids the sample's events name)
     if (fs::is_directory(to / "Audio", ec)) {
-        const fs::path audio = project_.audioDir();
+        const fs::path audio = project.audioDir();
         int moved = 0;
         for (auto it = fs::recursive_directory_iterator(to / "Audio", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (!it->is_regular_file()) continue;
@@ -243,26 +264,27 @@ void EditorApp::importSample(const PackageManifest& m, const PackageSample& samp
         fs::remove_all(to / "Audio", ec);
         logInfo("{}", trf("The sample's sounds and audio events are in Audio/ ({} files).", moved));
     }
-    logInfo("{}", trf("Sample imported: {}", pathToUtf8(to.lexically_relative(project_.root))));
-    refreshAssets();
-    startScriptBuild();  // samples may bring scripts
-    contentFolder_ = to;
+    logInfo("{}", trf("Sample imported: {}", pathToUtf8(to.lexically_relative(project.root))));
+    context_.editor.refreshAssets();
+    context_.editor.buildScripts();  // samples may bring scripts
+    host_.showFolder(to);
 }
 
-std::string EditorApp::registryUrl() const {
-    return project_.settings.packages.registry.empty() ? std::string(kDefaultPackageRegistry) : project_.settings.packages.registry;
+std::string PackageManagerPanel::registryUrl() const {
+    const std::string& registry = context_.editor.projectSettings().packages.registry;
+    return registry.empty() ? std::string(kDefaultPackageRegistry) : registry;
 }
 
-void EditorApp::fetchRegistry() {
+void PackageManagerPanel::fetchRegistry() {
     const std::string url = registryUrl();
-    if (url.empty() || registryState_ == 1) return;
-    if (registryThread_.joinable()) registryThread_.join();
-    registryState_ = 1;
+    if (url.empty() || indexState_ == 1) return;
+    if (indexThread_.joinable()) indexThread_.join();
+    indexState_ = 1;
     {
-        std::lock_guard lock(registryMutex_);
-        registryStatus_ = tr("Loading...");
+        std::lock_guard lock(mutex_);
+        indexStatus_ = tr("Loading...");
     }
-    registryThread_ = std::thread([this, url] {
+    indexThread_ = std::thread([this, url] {
         std::string out;
         int rc = GitClient::exec("curl -fsSL --connect-timeout 5 --max-time 20 " + GitClient::quote(url), out);
         const json j = rc == 0 ? json::parse(out, nullptr, false) : json();
@@ -271,15 +293,25 @@ void EditorApp::fetchRegistry() {
         std::vector<std::string> warnings;
         const bool ok = rc == 0 && !j.is_discarded() && PackageRegistryIndex::parse(j, index, &error, &warnings);
         for (const std::string& w : warnings) logWarn("{}: {}", url, w);
-        std::lock_guard lock(registryMutex_);
-        if (rc != 0) registryStatus_ = "curl: " + out.substr(0, 200);
-        else if (!ok) registryStatus_ = error.empty() ? std::string("not JSON") : error;
-        else registryStatus_.clear();
-        registryIndex_ = ok ? std::move(index) : PackageRegistryIndex{};
+        std::lock_guard lock(mutex_);
+        if (rc != 0) indexStatus_ = "curl: " + out.substr(0, 200);
+        else if (!ok) indexStatus_ = error.empty() ? std::string("not JSON") : error;
+        else indexStatus_.clear();
+        index_ = ok ? std::move(index) : PackageRegistryIndex{};
         revokedKeysLoaded_ = ok;
-        registryLoadedFrom_ = url;
-        registryState_ = 2;
+        loadedFrom_ = url;
+        indexState_ = 2;
     });
+}
+
+bool PackageManagerPanel::registryReady() {
+    if (indexState_ == 0 || (indexState_ == 2 && loadedFrom_ != registryUrl())) fetchRegistry();  // first use, another URL
+    return indexState_ != 1;
+}
+
+PackageManagerPanel::RegistryAnswer PackageManagerPanel::registry() {
+    std::lock_guard lock(mutex_);
+    return {index_, loadedFrom_, indexStatus_};
 }
 
 // ---- revoked signing keys
@@ -294,47 +326,50 @@ json readRevokedKeys(const fs::path& userDir) {
 }
 }  // namespace
 
-void EditorApp::useRevokedKeys() {
-    const json all = readRevokedKeys(options_.userDir);
+void PackageManagerPanel::useRevokedKeys() {
+    const json all = readRevokedKeys(context_.options.userDir);
     auto it = all.find(registryUrl());
     PackageCatalog::instance().setRevokedKeys(it != all.end() ? parseRevokedPackageKeys(*it) : RevokedPackageKeys{});
 }
 
-void EditorApp::warnRevokedPackages() {
+std::vector<std::string> PackageManagerPanel::revokedPackageWarnings() const {
+    std::vector<std::string> warnings;
     const PackageCatalog& catalog = PackageCatalog::instance();
     for (const PackageManifest& m : catalog.packages()) {
-        if (m.source != PackageSource::Project || ((m.nativeRuntime || m.nativeEditor) && packages_.enabled(m.id))) continue;  // loading them warns
+        if (m.source != PackageSource::Project || ((m.nativeRuntime || m.nativeEditor) && context_.editor.packages().enabled(m.id))) continue;  // loading them warns
         if (const RevokedPackageKey* key = findRevokedPackageKey(catalog.revokedKeys(), packageSignatureKey(m.folder)))
-            packageWarnings_.push_back("package " + m.id + ": its signing key is not trusted any more: " + revokedPackageKeyText(*key));
+            warnings.push_back("package " + m.id + ": its signing key is not trusted any more: " + revokedPackageKeyText(*key));
     }
+    return warnings;
 }
 
-void EditorApp::checkRevokedKeys() {
+void PackageManagerPanel::checkRevokedKeys() {
     // only for projects with signed packages: the others need nothing from the network
     for (const PackageManifest& m : PackageCatalog::instance().packages())
         if (m.source == PackageSource::Project && !packageSignatureKey(m.folder).empty()) revokedKeysWanted_ = true;
 }
 
-void EditorApp::updateRevokedKeys() {
-    if (!projectOpen_) return;
-    if (revokedKeysWanted_ && registryState_ != 1) {
+void PackageManagerPanel::updateRevokedKeys() {
+    if (!context_.project()) return;
+    if (revokedKeysWanted_ && indexState_ != 1) {
         revokedKeysWanted_ = false;
         fetchRegistry();
         return;
     }
-    if (!revokedKeysLoaded_ || registryState_ != 2) return;
+    if (!revokedKeysLoaded_ || indexState_ != 2) return;
     revokedKeysLoaded_ = false;
     RevokedPackageKeys keys;
     {
-        std::lock_guard lock(registryMutex_);
-        if (registryLoadedFrom_ != registryUrl()) return;  // another project's
-        keys = registryIndex_.revokedKeys;
+        std::lock_guard lock(mutex_);
+        if (loadedFrom_ != registryUrl()) return;  // another project's
+        keys = index_.revokedKeys;
     }
     PackageCatalog& catalog = PackageCatalog::instance();
     if (keys == catalog.revokedKeys()) return;
-    json all = readRevokedKeys(options_.userDir);
+    json all = readRevokedKeys(context_.options.userDir);
     all[registryUrl()] = revokedPackageKeysJson(keys);
-    if (!scene::writeJson(revokedKeysFile(options_.userDir), all)) logWarn("{}", trf("Cannot write {}", pathToUtf8(revokedKeysFile(options_.userDir))));
+    const fs::path file = revokedKeysFile(context_.options.userDir);
+    if (!scene::writeJson(file, all)) logWarn("{}", trf("Cannot write {}", pathToUtf8(file)));
     const RevokedPackageKeys before = catalog.revokedKeys();
     catalog.setRevokedKeys(keys);
     bool reload = false;
@@ -342,29 +377,29 @@ void EditorApp::updateRevokedKeys() {
         if (m.source != PackageSource::Project) continue;
         const std::string signedWith = packageSignatureKey(m.folder);
         const RevokedPackageKey* key = findRevokedPackageKey(keys, signedWith);
-        const bool native = (m.nativeRuntime || m.nativeEditor) && packages_.enabled(m.id);
+        const bool native = (m.nativeRuntime || m.nativeEditor) && context_.editor.packages().enabled(m.id);
         if ((key != nullptr) == (findRevokedPackageKey(before, signedWith) != nullptr)) continue;
         reload |= native;  // its C++ stops now, or may run again
         if (key && !native) logError("{}", trf("The registry revoked the signing key of {} ({}). Update or remove the package.", m.id, revokedPackageKeyText(*key)));
         else if (key) logError("{}", trf("The registry revoked the signing key of {} ({}). Its C++ code is switched off: update or remove the package.", m.id, revokedPackageKeyText(*key)));
     }
-    if (reload) packagesDirty_ = true;
+    if (reload) host_.reloadLater();
 }
 
-bool EditorApp::installFromRegistry(const std::string& id, const std::string& version, std::string* error) {
+bool PackageManagerPanel::installFromRegistry(const std::string& id, const std::string& version, std::string* error) {
     auto fail = [&](const std::string& why) {
         if (error) *error = why;
         logError("{}", why);
         return false;
     };
-    if (!projectOpen_) return fail(tr("Open a project first."));
-    if (registryInstall_.state != 0) return fail(trf("{} is being installed: wait until it is done.", registryInstall_.id));
+    if (!context_.project()) return fail(tr("Open a project first."));
+    if (install_.state != 0) return fail(trf("{} is being installed: wait until it is done.", install_.id));
     RegistryPackage package;
     RevokedPackageKeys revoked;
     {
-        std::lock_guard lock(registryMutex_);
-        revoked = registryIndex_.revokedKeys;
-        const RegistryPackage* found = registryIndex_.find(id);
+        std::lock_guard lock(mutex_);
+        revoked = index_.revokedKeys;
+        const RegistryPackage* found = index_.find(id);
         if (!found) return fail(trf("The registry has no package {} (load it first).", id));
         package = *found;
     }
@@ -374,26 +409,26 @@ bool EditorApp::installFromRegistry(const std::string& id, const std::string& ve
         return fail(trf("The signing key of {} is not trusted any more ({}): not installed.", id, revokedPackageKeyText(*key)));
     // a package installed with a key keeps it: an update signed by someone else is refused, unless the registry revoked
     // the old key (its owner signs with a new one)
-    for (const PackageRef& ref : project_.settings.packages.installed)
+    for (const PackageRef& ref : context_.editor.projectSettings().packages.installed)
         if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != package.publicKey && !findRevokedPackageKey(revoked, ref.publicKey))
             return fail(trf("The registry lists another signing key for {} than the one it was installed with: not updated. Remove the package to install it with the new key.", id));
     if (!v->git.empty()) {  // an older index: a git repository and a tag
-        addPackageFromGit(v->tag.empty() ? v->git : v->git + "#" + v->tag);
+        addFromGit(v->tag.empty() ? v->git : v->git + "#" + v->tag);
         return true;
     }
-    if (registryInstall_.thread.joinable()) registryInstall_.thread.join();
-    RegistryInstall& job = registryInstall_;
+    if (install_.thread.joinable()) install_.thread.join();
+    Install& job = install_;
     job.id = id;
     job.version = v->version;
     job.publicKey = package.publicKey;
     job.ok = false;
     job.folder.clear();
-    job.work = project_.libraryDir() / "PackageDownloads" / pathFromUtf8(id + "-" + v->version);
+    job.work = context_.editor.project().libraryDir() / "PackageDownloads" / pathFromUtf8(id + "-" + v->version);
     job.status = trf("Downloading {} {}...", id, v->version);
     job.state = 1;
     logInfo("{}", job.status);
     job.thread = std::thread([this, url = v->url, sha = v->sha256, revoked = std::move(revoked)] {
-        RegistryInstall& j = registryInstall_;
+        Install& j = install_;
         auto done = [&](bool ok, const std::string& status) {
             j.ok = ok;
             j.status = status;
@@ -441,19 +476,20 @@ bool EditorApp::installFromRegistry(const std::string& id, const std::string& ve
     return true;
 }
 
-void EditorApp::updateRegistryInstall() {
-    if (!registryWaiters_.empty() && registryState_ != 1) {
-        auto waiters = std::move(registryWaiters_);
-        registryWaiters_.clear();
+void PackageManagerPanel::updateInstall() {
+    const Project& project = context_.editor.project();
+    if (!indexWaiters_.empty() && indexState_ != 1) {
+        auto waiters = std::move(indexWaiters_);
+        indexWaiters_.clear();
         for (auto& w : waiters) w();
     }
-    RegistryInstall& job = registryInstall_;
-    if (job.state != 2 || build_.packages.job.running()) return;  // a build may be reading the version that is replaced
+    Install& job = install_;
+    if (job.state != 2 || context_.build.packages.job.running()) return;  // a build may be reading the version that is replaced
     if (job.thread.joinable()) job.thread.join();
     std::error_code ec;
     const bool ok = [&] {
         if (!job.ok) return false;
-        const fs::path target = project_.packagesDir() / pathFromUtf8(job.id);
+        const fs::path target = project.packagesDir() / pathFromUtf8(job.id);
         if (fs::exists(target, ec)) {  // an update: the old version goes to the recycle bin
             std::string error;
             if (!moveToTrash(target, &error)) {
@@ -462,9 +498,9 @@ void EditorApp::updateRegistryInstall() {
                 return false;
             }
         }
-        fs::create_directories(project_.packagesDir(), ec);
+        fs::create_directories(project.packagesDir(), ec);
         // git must keep the signed files byte for byte: other line endings (autocrlf on Windows) would break the signature
-        if (const fs::path attributes = project_.packagesDir() / ".gitattributes"; !fs::exists(attributes, ec))
+        if (const fs::path attributes = project.packagesDir() / ".gitattributes"; !fs::exists(attributes, ec))
             std::ofstream(attributes, std::ios::binary) << "# Packages are signed: git must not change their line endings\n* -text\n";
         ec.clear();
         fs::rename(job.folder, target, ec);
@@ -473,14 +509,14 @@ void EditorApp::updateRegistryInstall() {
             fs::copy(job.folder, target, fs::copy_options::recursive, ec);
         }
         if (!fs::exists(target / "package.json", ec)) {
-            job.status = trf("Cannot move {} into {}.", job.id, pathToUtf8(project_.packagesDir()));
+            job.status = trf("Cannot move {} into {}.", job.id, pathToUtf8(project.packagesDir()));
             return false;
         }
-        clearPackageBuild(job.id);
-        auto& refs = project_.settings.packages.installed;
+        host_.clearBuild(job.id);
+        auto& refs = context_.editor.projectSettings().packages.installed;
         refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const PackageRef& r) { return r.id == job.id; }), refs.end());
         refs.push_back({job.id, "registry:" + job.id + "@" + job.version, job.publicKey});
-        saveProjectSettings();
+        context_.editor.saveProjectSettings();
         job.status = trf("Package installed: {} {}", job.id, job.version);
         return true;
     }();
@@ -489,9 +525,9 @@ void EditorApp::updateRegistryInstall() {
     job.state = 0;
     if (ok) {
         logInfo("{}", job.status);
-        selectedPackage_ = "pkg:" + job.id;
+        selected_ = "pkg:" + job.id;
         PackageCatalog::instance().forgetSignatures();
-        onPackagesInstalled();
+        packagesChanged();
     } else {
         logError("{}", job.status);
     }
@@ -502,9 +538,9 @@ void EditorApp::updateRegistryInstall() {
 
 // ============================================================================ window
 
-void EditorApp::drawPackageManager() {
+void PackageManagerPanel::draw() {
     ImGui::SetNextWindowSize(ImVec2(940, 600), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Package Manager", "PackageManager").c_str(), &windowOpen("PackageManager"))) {
+    if (!ImGui::Begin(windowTitle("Package Manager", "PackageManager").c_str(), &context_.editor.windowOpen("PackageManager"))) {
         ImGui::End();
         return;
     }
@@ -512,8 +548,8 @@ void EditorApp::drawPackageManager() {
     // toolbar
     if (ui::button(tr("+ Add"))) ImGui::OpenPopup("add");
     if (ImGui::BeginPopup("add")) {
-        if (ImGui::MenuItem(tr("Package from git URL..."))) openModal(Modal::AddPackage);
-        if (ImGui::MenuItem(tr("Package from folder..."))) showOpenDialog(DialogKind::PackageFolder);
+        if (ImGui::MenuItem(tr("Package from git URL..."))) host_.askUrl();
+        if (ImGui::MenuItem(tr("Package from folder..."))) host_.askFolder();
         ImGui::EndPopup();
     }
     ImGui::SameLine();
@@ -523,33 +559,33 @@ void EditorApp::drawPackageManager() {
     if (git_.busy()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "git %s...", git_.currentLabel().c_str());
-    } else if (build_.packages.job.running()) {
+    } else if (context_.build.packages.job.running()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Building C++ of packages..."));
-    } else if (registryInstall_.state != 0) {
+    } else if (install_.state != 0) {
         ImGui::SameLine();
-        ImGui::TextColored(kYellow, "%s", trf("Downloading {}...", registryInstall_.id).c_str());
-    } else if (play_.running()) {
+        ImGui::TextColored(kYellow, "%s", trf("Downloading {}...", install_.id).c_str());
+    } else if (context_.play.running()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Changes stop play mode."));
     }
 
     const std::string f = lower(filter);
     auto matches = [&](const std::string& a, const std::string& b) { return f.empty() || lower(a).find(f) != std::string::npos || lower(b).find(f) != std::string::npos; };
-    const std::vector<ProjectPackage> packages = projectPackages(project_);
+    const std::vector<ProjectPackage> packages = projectPackages(context_.editor.project());
     const PackageCatalog& catalog = PackageCatalog::instance();
 
     auto row = [&](const PackageManifest& m) {
-        const bool on = packages_.enabled(m.id);
+        const bool on = context_.editor.packages().enabled(m.id);
         ImGui::PushID(m.id.c_str());
         bool check = on;
         ImGui::BeginDisabled(m.required);
-        if (ImGui::Checkbox("##on", &check)) setPackageEnabled(m.id, check);
+        if (ImGui::Checkbox("##on", &check)) host_.setEnabled(m.id, check);
         ImGui::EndDisabled();
         if (m.required && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Required: the engine needs it."));
         ImGui::SameLine();
         const std::string key = "pkg:" + m.id;
-        if (ImGui::Selectable(m.displayName.c_str(), selectedPackage_ == key)) selectedPackage_ = key;
+        if (ImGui::Selectable(m.displayName.c_str(), selected_ == key)) selected_ = key;
         ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - 50);
         ImGui::TextDisabled("%s", m.version.c_str());
         ImGui::PopID();
@@ -585,32 +621,32 @@ void EditorApp::drawPackageManager() {
             ImGui::PushID(p.id.c_str());
             ImGui::TextColored(kRed, "!");
             ImGui::SameLine();
-            if (ImGui::Selectable(p.id.c_str(), selectedPackage_ == "missing:" + p.id)) selectedPackage_ = "missing:" + p.id;
+            if (ImGui::Selectable(p.id.c_str(), selected_ == "missing:" + p.id)) selected_ = "missing:" + p.id;
             ImGui::PopID();
         }
 
         ImGui::SeparatorText(tr("Registry"));
-        if (registryState_ == 0 || (registryState_ == 2 && registryLoadedFrom_ != registryUrl())) fetchRegistry();  // first open, another URL
-        std::string registry = project_.settings.packages.registry;
+        registryReady();  // loads it when the window opens first and for another URL
+        std::string registry = context_.editor.projectSettings().packages.registry;
         char buf[512] = {};
         std::strncpy(buf, registry.c_str(), sizeof(buf) - 1);
         ImGui::SetNextItemWidth(-60);
         if (ImGui::InputTextWithHint("##registry", kDefaultPackageRegistry, buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue)) {
-            project_.settings.packages.registry = buf;
-            saveProjectSettings();
+            context_.editor.projectSettings().packages.registry = buf;
+            context_.editor.saveProjectSettings();
             fetchRegistry();
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("The package registry: a JSON list of packages (index.json). Empty: the engine's public registry, free packages from GitHub."));
         ImGui::SameLine();
-        ImGui::BeginDisabled(registryState_ == 1);
+        ImGui::BeginDisabled(indexState_ == 1);
         if (ui::button(tr("Load"))) fetchRegistry();
         ImGui::EndDisabled();
-        std::lock_guard lock(registryMutex_);
-        if (!registryStatus_.empty()) ImGui::TextColored(registryState_ == 1 ? kYellow : kRed, "%s", registryStatus_.c_str());
-        else if (registryState_ == 2 && registryIndex_.packages.empty()) ui::hint(tr("The registry has no packages yet."));
+        std::lock_guard lock(mutex_);
+        if (!indexStatus_.empty()) ImGui::TextColored(indexState_ == 1 ? kYellow : kRed, "%s", indexStatus_.c_str());
+        else if (indexState_ == 2 && index_.packages.empty()) ui::hint(tr("The registry has no packages yet."));
         std::vector<const RegistryPackage*> listed;
-        for (const RegistryPackage& r : registryIndex_.packages)
+        for (const RegistryPackage& r : index_.packages)
             if (matches(r.displayName, r.id) || std::any_of(r.keywords.begin(), r.keywords.end(), [&](const std::string& k) { return matches(k, k); }))
                 listed.push_back(&r);
         std::sort(listed.begin(), listed.end(), [](auto* a, auto* b) { return a->category != b->category ? a->category < b->category : a->displayName < b->displayName; });
@@ -622,16 +658,16 @@ void EditorApp::drawPackageManager() {
             }
             const PackageManifest* installed = catalog.find(r->id);
             const RegistryVersion* newest = r->newestFor(kEngineVersion);
-            const RevokedPackageKey* revoked = findRevokedPackageKey(registryIndex_.revokedKeys, r->publicKey);
+            const RevokedPackageKey* revoked = findRevokedPackageKey(index_.revokedKeys, r->publicKey);
             const bool update = !revoked && installed && newest && versionNewer(newest->version, installed->version);
             ImGui::PushID(r->id.c_str());
             ImGui::TextColored(revoked ? kRed : update ? kYellow : installed ? kGreen : kGrey, "%s", revoked ? "!" : update ? "^" : installed ? "*" : "+");
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", revoked ? tr("Its signing key was revoked") : update ? trf("Update: {}", newest->version).c_str() : installed ? tr("Installed") : tr("Not installed"));
             ImGui::SameLine();
-            if (ImGui::Selectable(r->displayName.c_str(), selectedPackage_ == "reg:" + r->id)) {
-                selectedPackage_ = "reg:" + r->id;
-                registryVersionChoice_.clear();
+            if (ImGui::Selectable(r->displayName.c_str(), selected_ == "reg:" + r->id)) {
+                selected_ = "reg:" + r->id;
+                versionChoice_.clear();
             }
             ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - 50);
             ImGui::TextDisabled("%s", newest ? newest->version.c_str() : "-");
@@ -649,13 +685,13 @@ void EditorApp::drawPackageManager() {
         ImGui::SameLine(120);
         ImGui::TextWrapped("%s", value.c_str());
     };
-    const size_t colon = selectedPackage_.find(':');
-    const std::string kind = colon == std::string::npos ? std::string() : selectedPackage_.substr(0, colon + 1);
-    const std::string id = colon == std::string::npos ? std::string() : selectedPackage_.substr(colon + 1);
+    const size_t colon = selected_.find(':');
+    const std::string kind = colon == std::string::npos ? std::string() : selected_.substr(0, colon + 1);
+    const std::string id = colon == std::string::npos ? std::string() : selected_.substr(colon + 1);
     if (kind == "pkg:") {
         if (const PackageManifest* found = catalog.find(id)) {
             const PackageManifest& m = *found;
-            const bool on = packages_.enabled(m.id);
+            const bool on = context_.editor.packages().enabled(m.id);
             const bool project = m.source == PackageSource::Project;
             ImGui::Text("%s", m.displayName.c_str());
             ImGui::TextColored(on ? kGreen : kGrey, "%s", m.required ? tr("Required") : on ? tr("Enabled") : tr("Disabled"));
@@ -668,19 +704,19 @@ void EditorApp::drawPackageManager() {
             std::string documentation;
             const RegistryVersion* newer = nullptr;
             if (project) {
-                std::lock_guard lock(registryMutex_);
-                if (const RegistryPackage* r = registryIndex_.find(m.id)) {
+                std::lock_guard lock(mutex_);
+                if (const RegistryPackage* r = index_.find(m.id)) {
                     documentation = r->documentation.empty() ? r->repository : r->documentation;
                     newer = r->newestFor(kEngineVersion);
-                    if (newer && (!versionNewer(newer->version, m.version) || findRevokedPackageKey(registryIndex_.revokedKeys, r->publicKey))) newer = nullptr;
+                    if (newer && (!versionNewer(newer->version, m.version) || findRevokedPackageKey(index_.revokedKeys, r->publicKey))) newer = nullptr;
                 }
             }
             if (ui::button(tr("Documentation"))) {
                 std::error_code dec;
                 const fs::path manual = m.folder / "Documentation~" / "en" / "index.md";
-                if (!project) openDocumentation("packages/" + m.id + "/index.html");
+                if (!project) host_.openDocumentation("packages/" + m.id + "/index.html");
                 else if (!documentation.empty()) openUrl(documentation);
-                else if (fs::exists(manual, dec)) openInScriptEditor(settings_.scriptEditor, project_.root, manual);
+                else if (fs::exists(manual, dec)) openInScriptEditor(context_.settings.scriptEditor, context_.editor.project().root, manual);
                 else logWarn("{}", trf("{} has no manual (Documentation~/en/index.md).", m.displayName));
             }
             ImGui::SameLine();
@@ -713,7 +749,7 @@ void EditorApp::drawPackageManager() {
             }
             std::string usedBy;
             for (const PackageManifest& other : catalog.packages()) {
-                if (!packages_.enabled(other.id)) continue;
+                if (!context_.editor.packages().enabled(other.id)) continue;
                 for (const PackageDependency& d : other.dependencies)
                     if (d.id == m.id && !d.optional) usedBy += (usedBy.empty() ? "" : ", ") + other.displayName;
             }
@@ -730,7 +766,7 @@ void EditorApp::drawPackageManager() {
                 if (sig.status == PackageSignatureStatus::Valid) ImGui::TextColored(kGreen, "%s", trf("signed ({})", sig.publicKey.substr(0, 24) + "...").c_str());
                 else if (sig.status == PackageSignatureStatus::Invalid) ImGui::TextColored(kRed, "%s", trf("invalid: {}", sig.error).c_str());
                 else if (sig.status == PackageSignatureStatus::Revoked) ImGui::TextColored(kRed, "%s", tr("signed with a revoked key"));
-                else ImGui::TextColored(project_.settings.packages.requireSigned ? kRed : kGrey, "%s", tr("not signed"));
+                else ImGui::TextColored(context_.editor.projectSettings().packages.requireSigned ? kRed : kGrey, "%s", tr("not signed"));
                 if ((sig.status == PackageSignatureStatus::Valid || sig.status == PackageSignatureStatus::Revoked) && ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", sig.publicKey.c_str());
                 if (sig.status == PackageSignatureStatus::Revoked) {
@@ -743,13 +779,13 @@ void EditorApp::drawPackageManager() {
             }
 
             // native code of a project package: built by the editor
-            if (hasNativeSource(m)) {
+            if (host_.hasNativeSource(m)) {
                 ImGui::Spacing();
-                const bool outdated = nativePackageOutdated(m);
+                const bool outdated = host_.outdated(m);
                 ImGui::TextColored(outdated ? kYellow : kGreen, "%s", outdated ? tr("C++ code changed: not built yet") : tr("C++ code built"));
                 ImGui::SameLine();
-                ImGui::BeginDisabled(build_.packages.job.running());
-                if (ui::smallButton(tr("Build"))) startPackageBuild({m.id});
+                ImGui::BeginDisabled(context_.build.packages.job.running());
+                if (ui::smallButton(tr("Build"))) host_.build({m.id});
                 ImGui::EndDisabled();
                 ui::hint(tr("Native/ is compiled against the engine's SDK into Library/PackageBuilds (no engine source needed)."));
             }
@@ -759,7 +795,7 @@ void EditorApp::drawPackageManager() {
                 ImGui::SeparatorText(tr("Samples"));
                 for (const PackageSample& sample : m.samples) {
                     ImGui::PushID(sample.path.c_str());
-                    ImGui::BeginDisabled(!projectOpen_);
+                    ImGui::BeginDisabled(!context_.project());
                     if (ui::button(tr("Import"))) importSample(m, sample);
                     ImGui::EndDisabled();
                     ImGui::SameLine();
@@ -777,8 +813,8 @@ void EditorApp::drawPackageManager() {
             ImGui::Spacing();
             ImGui::Separator();
             if (!m.required) {
-                if (on && ui::button(tr("Disable"), ui::Icon::None, nullptr, false, 140)) setPackageEnabled(m.id, false);
-                if (!on && ui::button(tr("Enable"), ui::Icon::None, nullptr, false, 140)) setPackageEnabled(m.id, true);
+                if (on && ui::button(tr("Disable"), ui::Icon::None, nullptr, false, 140)) host_.setEnabled(m.id, false);
+                if (!on && ui::button(tr("Enable"), ui::Icon::None, nullptr, false, 140)) host_.setEnabled(m.id, true);
                 ImGui::SameLine();
             }
             if (project) {
@@ -786,15 +822,15 @@ void EditorApp::drawPackageManager() {
                 bool fromGit = false;
                 for (const ProjectPackage& p : packages)
                     if (p.id == m.id && p.source.rfind("git+", 0) == 0) fromGit = true;
-                if (fromGit && ui::button(tr("Update (git pull)"), ui::Icon::None, nullptr, false, 140)) updatePackage(m.id);
+                if (fromGit && ui::button(tr("Update (git pull)"), ui::Icon::None, nullptr, false, 140)) update(m.id);
                 if (fromGit) ImGui::SameLine();
                 if (newer) {
-                    ImGui::BeginDisabled(registryInstall_.state != 0);
+                    ImGui::BeginDisabled(install_.state != 0);
                     if (ui::button(trf("Update to {}", newer->version).c_str(), ui::Icon::None, nullptr, false, 140)) installFromRegistry(m.id, newer->version);
                     ImGui::EndDisabled();
                     ImGui::SameLine();
                 }
-                if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) removePackage(m.id);
+                if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) remove(m.id);
                 ImGui::EndDisabled();
             }
             if (!m.required) ui::hint(tr("Disabled packages cost nothing: no components, no code running. Scene data of their components is kept."));
@@ -807,9 +843,9 @@ void EditorApp::drawPackageManager() {
             ImGui::Separator();
             field(tr("Source"), p.source);
             ImGui::BeginDisabled(git_.busy());
-            if (ui::button(tr("Restore"), ui::Icon::None, nullptr, false, 140)) updatePackage(p.id);
+            if (ui::button(tr("Restore"), ui::Icon::None, nullptr, false, 140)) update(p.id);
             ImGui::SameLine();
-            if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) removePackage(p.id);
+            if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) remove(p.id);
             ImGui::EndDisabled();
         }
     } else if (kind == "reg:") {
@@ -821,7 +857,7 @@ void EditorApp::drawPackageManager() {
     ImGui::End();
 }
 
-void EditorApp::drawRegistryDetails(const std::string& id) {
+void PackageManagerPanel::drawRegistryDetails(const std::string& id) {
     auto field = [](const char* label, const std::string& value) {
         if (value.empty()) return;
         ImGui::TextDisabled("%s", label);
@@ -831,17 +867,17 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
     RegistryPackage r;
     RevokedPackageKeys revoked;
     {
-        std::lock_guard lock(registryMutex_);
-        const RegistryPackage* found = registryIndex_.find(id);
+        std::lock_guard lock(mutex_);
+        const RegistryPackage* found = index_.find(id);
         if (!found) return;
         r = *found;
-        revoked = registryIndex_.revokedKeys;
+        revoked = index_.revokedKeys;
     }
     const RevokedPackageKey* revokedKey = findRevokedPackageKey(revoked, r.publicKey);
     const PackageManifest* installed = PackageCatalog::instance().find(id);
     const RegistryVersion* newest = r.newestFor(kEngineVersion);
-    if (registryVersionChoice_.empty() || !r.find(registryVersionChoice_)) registryVersionChoice_ = newest ? newest->version : r.versions.front().version;
-    const RegistryVersion* chosen = r.find(registryVersionChoice_);
+    if (versionChoice_.empty() || !r.find(versionChoice_)) versionChoice_ = newest ? newest->version : r.versions.front().version;
+    const RegistryVersion* chosen = r.find(versionChoice_);
 
     ImGui::Text("%s", r.displayName.c_str());
     if (installed) ImGui::TextColored(kGreen, "%s", trf("Installed: {}", installed->version).c_str());
@@ -876,11 +912,11 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
     ImGui::TextDisabled("%s", tr("Version"));
     ImGui::SameLine(120);
     ImGui::SetNextItemWidth(160);
-    if (ImGui::BeginCombo("##version", registryVersionChoice_.c_str())) {
+    if (ImGui::BeginCombo("##version", versionChoice_.c_str())) {
         for (const RegistryVersion& v : r.versions) {
             const bool works = v.engine.empty() || versionMatches(kEngineVersion, v.engine);
             const std::string label = v.version + (works ? "" : std::string("  (") + tr("another engine") + ")");
-            if (ImGui::Selectable(label.c_str(), v.version == registryVersionChoice_)) registryVersionChoice_ = v.version;
+            if (ImGui::Selectable(label.c_str(), v.version == versionChoice_)) versionChoice_ = v.version;
         }
         ImGui::EndCombo();
     }
@@ -890,7 +926,7 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
             ImGui::TextColored(kYellow, "%s", trf("Made for engine {}; this is {}.", chosen->engine, kEngineVersion).c_str());
         field(tr("Download"), chosen->url.empty() ? chosen->git + (chosen->tag.empty() ? "" : "#" + chosen->tag) : chosen->url);
     }
-    for (const PackageRef& ref : project_.settings.packages.installed)
+    for (const PackageRef& ref : context_.editor.projectSettings().packages.installed)
         if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != r.publicKey && findRevokedPackageKey(revoked, ref.publicKey))
             ImGui::TextWrapped("%s", tr("The key this package was installed with was revoked. Its author signs with a new one now: an update takes it over."));
         else if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != r.publicKey)
@@ -898,11 +934,11 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
 
     ImGui::Spacing();
     ImGui::Separator();
-    const bool busy = registryInstall_.state != 0 || git_.busy();
+    const bool busy = install_.state != 0 || git_.busy();
     if (busy) {
-        ImGui::TextColored(kYellow, "%s", registryInstall_.state != 0 ? trf("Installing {}...", registryInstall_.id).c_str() : tr("git is busy..."));
+        ImGui::TextColored(kYellow, "%s", install_.state != 0 ? trf("Installing {}...", install_.id).c_str() : tr("git is busy..."));
     } else if (chosen) {
-        ImGui::BeginDisabled(!projectOpen_ || revokedKey || (installed && installed->version == chosen->version));
+        ImGui::BeginDisabled(!context_.project() || revokedKey || (installed && installed->version == chosen->version));
         const std::string label = !installed ? std::string(tr("Install"))
                                   : installed->version == chosen->version ? std::string(tr("Installed"))
                                   : versionNewer(chosen->version, installed->version) ? trf("Update to {}", chosen->version)
@@ -910,8 +946,8 @@ void EditorApp::drawRegistryDetails(const std::string& id) {
         if (ui::button(label.c_str(), ui::Icon::None, nullptr, false, 180)) installFromRegistry(id, chosen->version);
         ImGui::EndDisabled();
     }
-    if (registryInstall_.state == 0 && registryInstall_.id == id && !registryInstall_.status.empty())
-        ImGui::TextColored(registryInstall_.ok ? kGreen : kRed, "%s", registryInstall_.status.c_str());
+    if (install_.state == 0 && install_.id == id && !install_.status.empty())
+        ImGui::TextColored(install_.ok ? kGreen : kRed, "%s", install_.status.c_str());
     ui::hint(tr("The archive comes from the Releases of the package's repository. Its SHA-256 and the publisher's signature are checked before it goes into Packages/."));
 
 }
