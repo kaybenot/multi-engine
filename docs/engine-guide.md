@@ -583,7 +583,7 @@ More: the manual page [Single- and multiplayer games](manual/en/09-single-and-mu
 
 ## Physics (Jolt Physics)
 
-Physics is the `me.physics` package (`packages/me.physics`), which a project without physics can disable. Physics is computed by [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6: multithreaded, deterministic, used among others in Horizon Forbidden West. ECS components are the source of truth, and Jolt only does the computation. Every tick the engine creates, changes and removes bodies so that they match the components, and writes the results back to `Transform`. Game code never sees Jolt types.
+Physics is the `me.physics` package (`packages/me.physics`), which a project without physics can disable. Physics is computed by [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.7: multithreaded, deterministic, used among others in Horizon Forbidden West. ECS components are the source of truth, and Jolt only does the computation. Every tick the engine creates, changes and removes bodies so that they match the components, and writes the results back to `Transform`. Game code never sees Jolt types.
 
 | Component | What it does |
 |---|---|

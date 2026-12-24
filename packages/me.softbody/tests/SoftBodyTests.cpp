@@ -821,7 +821,14 @@ int main(int argc, char** argv) {
                                                         {"rope", testRope},     {"wind", testWind},         {"server", testServer}, {"copy", testClientCopy},
                                                         {"cape", testCape},     {"rates", testFrameRates}, {"push", testPush}, {"far", testFarFromOrigin},
                                                         {"free", testFree}};
-    for (const auto& [name, test] : tests)
-        if (argc < 2 || std::string_view(argv[1]) == name) test();
+    // names to run, or names with a - before them to leave out (CMakeLists.txt splits the slow ones off)
+    const std::vector<std::string_view> args(argv + 1, argv + argc);
+    const bool leaveOut = !args.empty() && args.front().starts_with('-');
+    for (const auto& [name, test] : tests) {
+        const bool named = std::ranges::any_of(args, [&](std::string_view a) { return a.substr(leaveOut ? 1 : 0) == name; });
+        if (!args.empty() && named == leaveOut) continue;
+        test();
+        std::fflush(stdout);  // a test stopped at its time limit shows how far it got
+    }
     return me::testing::report("softbody_tests");
 }
