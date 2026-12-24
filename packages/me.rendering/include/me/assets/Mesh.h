@@ -4,6 +4,7 @@
 // no FBX/glTF parsing at run time, no importer in shipped builds.
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -97,6 +98,12 @@ const char* builtinMeshName(uint64_t assetId);  // "Sphere", ...; nullptr when i
 //    ends (each: its center, then sides + 1 vertices around).
 uint64_t gridMeshId(uint32_t columns, uint32_t rows, bool oneSided = false);
 uint64_t tubeMeshId(uint32_t segments, uint32_t sides);
+
+// Meshes made while running, which are no file and follow from no id: a guard rail bent along a curve (package me.splines).
+// The id works wherever builtinMesh() is asked, a Model's mesh included, until it is removed. A renderer that has drawn it
+// keeps its copy until SceneRenderer::invalidateMesh(). Any thread.
+uint64_t addRuntimeMesh(std::shared_ptr<const MeshData> mesh);
+void removeRuntimeMesh(uint64_t id);
 
 inline uint32_t packColor(float r, float g, float b, float a = 1.0f) {
     auto c = [](float v) { return static_cast<uint32_t>(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); };
