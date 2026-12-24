@@ -84,7 +84,6 @@ private:
     void drawToolbar();
     void drawInspector();
     void drawNodeSettings(Node& node);
-    bool drawCurve(Curve& curve);
     void drawSearchPopup();
 
     // ---- previews

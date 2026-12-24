@@ -77,12 +77,12 @@ float ssgiHash(uint2 p, float frame)
 int2 ssgiFullPixel(uint2 id) { return int2(id) * int(sp.light.z); }
 
 // The world-space normal of a full-resolution pixel (tex1 = the prepass normals); pixels without one
-// (alpha-clipped surfaces: depth only) get it from the depth (tex0 = depth pyramid, mip 0).
+// (alpha 0; alpha-clipped surfaces: depth only) get it from the depth (tex0 = depth pyramid, mip 0).
 float3 ssgiNormal(int2 p, float3 positionView)
 {
     float4 n = tex1.Load(int3(p, 0));
     float3 nw = n.xyz * 2.0 - 1.0;
-    if (dot(nw, nw) > 0.25)
+    if (n.a > 0.5)
         return normalize(nw);
     int2 size = int2(sp.full.xy);
     float3 pos[4];
@@ -351,8 +351,8 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                         float hmip = clamp(log2(px) - 4.0, 0.0, historyMip);
                         float3 hist = tex2.SampleLevel(linearSampler, puv, hmip).rgb;
                         // the sample's surface must face this pixel (its back gives no light, it only occludes)
-                        float3 sn = tex1.Load(int3(spx, 0)).xyz * 2.0 - 1.0;
-                        float facing = dot(sn, sn) > 0.25 ? saturate(-dot(normalize(sn), dirWS) * 4.0 + 0.25) : 1.0;
+                        float4 sn = tex1.Load(int3(spx, 0));
+                        float facing = sn.a > 0.5 ? saturate(-dot(normalize(sn.xyz * 2.0 - 1.0), dirWS) * 4.0 + 0.25) : 1.0;
                         radiance = hist * (historyRatio * bounce) * facing;
                     }
                 }

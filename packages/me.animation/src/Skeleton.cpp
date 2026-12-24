@@ -20,9 +20,10 @@ void writeLimit(Writer& w, const JointLimit& l) {
     for (int i = 0; i < 3; ++i) locks |= static_cast<uint8_t>((l.lockRotation[i] ? 1u : 0u) << i | (l.lockTranslation[i] ? 1u : 0u) << (i + 3));
     w.u8(locks);
     w.f32(l.stiffness);
+    w.vec3(l.swingAxis);  // version 3
 }
 
-JointLimit readLimit(Reader& r) {
+JointLimit readLimit(Reader& r, uint32_t version) {
     JointLimit l;
     const uint8_t type = r.u8();
     l.type = type <= static_cast<uint8_t>(JointType::Ball) ? static_cast<JointType>(type) : JointType::Free;
@@ -39,6 +40,7 @@ JointLimit readLimit(Reader& r) {
         l.lockTranslation[i] = (locks >> (i + 3)) & 1u;
     }
     l.stiffness = r.f32();
+    if (version >= 3) l.swingAxis = r.vec3();
     return l;
 }
 }  // namespace
@@ -88,6 +90,15 @@ bool writeSkeleton(const std::filesystem::path& path, const Skeleton& skeleton, 
             w.u32(static_cast<uint32_t>(i));
             writeLimit(w, skeleton.limits[i]);
         }
+    // version 3: the rig's hit capsules
+    w.u8(skeleton.autoCapsules ? 1 : 0);
+    w.u32(static_cast<uint32_t>(skeleton.capsules.size()));
+    for (const BoneCapsule& c : skeleton.capsules) {
+        w.i32(c.bone);
+        w.vec3(c.a);
+        w.vec3(c.b);
+        w.f32(c.radius);
+    }
     return w.save(path, error);
 }
 
@@ -132,12 +143,32 @@ bool readSkeleton(const std::filesystem::path& path, Skeleton& skeleton, std::st
         if (limited) skeleton.limits.resize(count);
         for (uint32_t i = 0; i < limited && r.ok(); ++i) {
             const uint32_t bone = r.u32();
-            const JointLimit l = readLimit(r);
+            const JointLimit l = readLimit(r, version);
             if (bone < count) skeleton.limits[bone] = l;
+        }
+    }
+    if (version >= 3) {
+        skeleton.autoCapsules = r.u8() != 0;
+        const uint32_t capsules = r.u32();
+        if (capsules > 65535) return r.fail("bad hit capsule count in ", path, error);
+        for (uint32_t i = 0; i < capsules && r.ok(); ++i) {
+            BoneCapsule c;
+            c.bone = r.i32();
+            c.a = r.vec3();
+            c.b = r.vec3();
+            c.radius = r.f32();
+            if (c.bone >= 0 && c.bone < static_cast<int32_t>(count)) skeleton.capsules.push_back(c);
         }
     }
     if (!r.ok()) return r.fail("truncated .skel file: ", path, error);
     return true;
+}
+
+uint32_t skeletonFileVersion(const std::filesystem::path& path) {
+    Reader r;
+    if (!r.load(path, nullptr, 8)) return 0;
+    const uint32_t magic = r.u32(), version = r.u32();
+    return r.ok() && magic == kMagic ? version : 0;
 }
 
 }  // namespace me::anim

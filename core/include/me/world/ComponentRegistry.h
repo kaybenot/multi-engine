@@ -37,6 +37,7 @@ enum class FieldKind : uint8_t {
     Asset = 6,  // 64-bit asset id (a model, prefab, ... from the project's AssetDatabase)
     String = 7, // fixed-size UTF-8 buffer, zero terminated (names, short labels)
     Quat = 8,   // rotation, 4 x float32 (x, y, z, w): "smallest three" - 2 bits + 3 x quantBits (0 = 10)
+    Curve = 9,  // a CurveId (me/core/Curve.h), 8 bytes; scenes and the network carry its keys
 };
 
 // How (and to whom) a field is replicated. Values must match MultiEngine.SyncMode in C#.

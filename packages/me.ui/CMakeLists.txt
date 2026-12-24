@@ -38,6 +38,7 @@ me_add_package(
         src/UiComponents.cpp
         src/UiSystem.cpp
         src/UiRender.cpp
+        src/UiOcclusion.cpp
         src/UiChartDraw.cpp
         src/UiTextDraw.cpp
         src/UiMaskDraw.cpp

@@ -661,7 +661,7 @@ void EditorApp::drawProjectSettings() {
             {RenderPath::Deferred, "Deferred",
              "Lit opaque materials write their surface into a G-buffer and one full-screen pass lights it, with the same light clusters, "
              "shadows, sky and screen-space effects as Clustered Forward: the same look, each pixel lit once however many objects overlap. "
-             "Transparent, unlit and custom-depth materials, terrains, water and particles stay forward; views with MSAA are lit forward. "
+             "Transparent, unlit and custom-depth materials, terrains, water and particles stay forward. "
              "Needs the package Deferred Rendering."},
         };
         const PathItem* current = &paths[0];

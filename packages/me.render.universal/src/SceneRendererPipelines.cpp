@@ -261,6 +261,9 @@ uint32_t PipelineCache::msaaSamples() const {
     return 1;
 }
 
+// Where a pipeline per sample count (1, 2, 4, 8) is kept.
+static uint32_t sampleSlot(uint32_t samples) { return samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0; }
+
 rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return {};
     GpuShader& s = shaders_[handle];
@@ -269,7 +272,7 @@ rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t sa
     // written there (the effects rebuild it from the depth)
     const bool clip = s.meta->state.alphaClip;
     if (clip && !prepassAlphaClip_) return {};
-    const uint32_t slot = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+    const uint32_t slot = sampleSlot(samples);
     if (s.prepassPipeline[slot] || s.prepassFailed[slot]) return s.prepassPipeline[slot];
     const CompiledShader& meta = *s.meta;
     if (meta.state.transparent || meta.state.fullScreen || meta.state.vertexSource != 0 || (clip && meta.shadowSpirv.empty())) {
@@ -303,16 +306,18 @@ rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t sa
     return s.prepassPipeline[slot];
 }
 
-rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<const rhi::Format> colors, bool background) {
+rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<const rhi::Format> colors, uint32_t samples, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || colors.empty()) return {};
     GpuShader& s = shaders_[handle];
     const bool same = s.gbufferFormats.size() == colors.size() && std::equal(colors.begin(), colors.end(), s.gbufferFormats.begin());
-    if (same && (s.gbufferPipeline || s.gbufferFailed)) return s.gbufferPipeline;
+    const uint32_t slot = sampleSlot(samples);
+    if (same && (s.gbufferPipeline[slot] || s.gbufferFailed)) return s.gbufferPipeline[slot];
     rhi::Device& device = *ctx_;
-    if (s.gbufferPipeline) {  // other targets than before (another lighting path)
-        rhi::Pipeline old = s.gbufferPipeline;
-        device.destroyPipeline(old);
-        s.gbufferPipeline = {};
+    if (!same) {  // other targets than before (another lighting path)
+        for (rhi::Pipeline& old : s.gbufferPipeline) {
+            if (old) device.destroyPipeline(old);
+            old = {};
+        }
     }
     s.gbufferFormats.assign(colors.begin(), colors.end());
     s.gbufferFailed = true;
@@ -331,20 +336,21 @@ rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<c
         d.state = meta.state;
         d.colors = colors;
         d.depth = kDepthFormat;
+        d.samples = 1u << slot;
         if (background) d.mode = rhi::PipelineMode::Background;
-        s.gbufferPipeline = createPipeline(d);
+        s.gbufferPipeline[slot] = createPipeline(d);
     }
     device.destroyShader(vs);
     device.destroyShader(ps);
-    s.gbufferFailed = !s.gbufferPipeline;
+    s.gbufferFailed = !s.gbufferPipeline[slot];
     if (s.gbufferFailed) logWarn("shader '{}': no G-buffer pipeline (it is lit forward)", meta.name);
-    return s.gbufferPipeline;
+    return s.gbufferPipeline[slot];
 }
 
 void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView) {
     if (begin >= end) return;
     rhi::CommandList& cmd = c.cmd;
-    if (build_.gpuCulling && begin == 0 && end == build_.opaqueCount) {  // the camera's culled draws (as the opaque pass)
+    if (build_.gpuCulling && (begin == 0 || begin == build_.gbufferCount) && end == build_.opaqueCount) {  // the camera's culled draws (as the opaque pass)
         drawCulled(cmd, cullView, CulledPass::Prepass, begin, end, {}, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
         return;
     }

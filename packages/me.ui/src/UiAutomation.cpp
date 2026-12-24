@@ -30,6 +30,7 @@ UiWorld& uiOf(ClientHost* client) {
 // a point of a rect of the document in the pointer's units (pixels of the view)
 void pointOf(const UiWorld& world, const UiWorld::Doc& doc, const Rect& r, float fx, float fy, float& x, float& y) {
     if (!world.pointerAt(doc, {r.x + r.w * fx, r.y + r.h * fy}, x, y)) throw std::runtime_error("no camera sees that point of the UI document's surface");
+    if (world.pointerBlocked(doc, x, y)) throw std::runtime_error("something is in front of the UI document's surface there: move the camera or the object");
 }
 void pointOf(const UiWorld& world, const UiWorld::Doc& doc, int node, float fx, float fy, float& x, float& y) {
     pointOf(world, doc, doc.ui->node(node).rect, fx, fy, x, y);

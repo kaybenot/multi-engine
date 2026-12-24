@@ -28,6 +28,10 @@ enum AudioEmitterFlags : uint32_t {
     kAudioEmitterStopped = 1u << 1,         // set by Audio.Stop: nothing plays until the next Audio.Play
     kAudioEmitterFinishOnDestroy = 1u << 2, // when the entity goes away, its sounds play to their end
                                             // (default: they fade out)
+    kAudioEmitterBakeReflections = 1u << 3, // the entity never moves: the volumes of AcousticProbes around it are baked
+                                            // with the reflections its sounds have of their own (AudioEventDesc::reflections),
+                                            // so none are traced where the listener is in one of them. For the editor's
+                                            // Bake: in a game every sound that plays at a baked place uses them.
 };
 
 // Values of the parameters of an entity's emitter event ("Speed", "Intensity"): set them on the
@@ -86,6 +90,7 @@ enum class AcousticShape : uint32_t { Box = 0, Mesh = 1, Terrain = 2 };
 // A volume larger than `tileSize` is baked in tiles (me/audio/AcousticTiles.h), and a client only has the tiles within
 // `loadDistance` of its listener in memory: one volume can cover a whole streaming map. The component is always
 // relevant (it belongs to the map's global part, not to the cell its center is in), so the volume is known everywhere.
+// Entities with an AcousticProbe inside the volume add probes placed by hand.
 struct AcousticProbes {
     Vec3 size{20.0f, 4.0f, 20.0f};
     float spacing = 2.0f;           // meters between probes
@@ -102,6 +107,14 @@ struct AcousticProbes {
 enum AcousticProbeFlags : uint32_t {
     kAcousticProbesReverb = 1u << 0,   // the room's reverb at every probe
     kAcousticProbesPathing = 1u << 1,  // paths between the probes (sound around corners)
+    kAcousticProbesByHand = 1u << 2,   // no probes on the floors: only those placed by hand (AcousticProbe)
+};
+
+// A probe placed by hand, at the entity's position: baked with the AcousticProbes volumes it is inside of. For places
+// where a grid over the floors does not do (a window, a balcony, the middle of a high hall) and for rooms that need no
+// more than one or two probes. Only the editor's Bake reads it: never replicated.
+struct AcousticProbe {
+    float radius = 5.0f;  // the probe is used where the listener (for paths also the sound) is nearer than this (meters)
 };
 
 // The music clock of a playing event, emitted into the client world's EventBus every frame (C#: AudioBeat,
@@ -125,6 +138,7 @@ inline constexpr const char* kAudioListenerName = "MultiEngine.AudioListener";
 inline constexpr const char* kAudioParametersName = "MultiEngine.AudioParameters";
 inline constexpr const char* kAcousticGeometryName = "MultiEngine.AcousticGeometry";
 inline constexpr const char* kAcousticProbesName = "MultiEngine.AcousticProbes";
+inline constexpr const char* kAcousticProbeName = "MultiEngine.AcousticProbe";
 
 void registerAudioComponents(ComponentRegistry& registry);
 

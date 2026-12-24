@@ -5298,10 +5298,10 @@ static void testModulesAndSettings() {
         CHECK(has(kept, "me.softbody") && has(kept, "me.physics") && warnings.size() == 2);
     }
     {
-        // terrains, water and visual effects are extensions of the renderer, not part of it: a
-        // project can turn them off (the required renderer stays)
+        // terrains, what grows on them, water and visual effects are extensions of the renderer, not part
+        // of it: a project can turn them off (the required renderer stays)
         ProjectSettings off;
-        for (const char* id : {"me.terrain", "me.terrain.graph", "me.water", "me.vfx"}) off.packages.enabled[id] = false;
+        for (const char* id : {"me.terrain", "me.terrain.graph", "me.vegetation", "me.water", "me.vfx"}) off.packages.enabled[id] = false;
         std::vector<std::string> offWarnings;
         auto without = resolveEnabledPackages(catalog, off, &offWarnings);
         CHECK(!has(without, "me.terrain") && !has(without, "me.water") && !has(without, "me.vfx"));

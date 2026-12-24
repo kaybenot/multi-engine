@@ -275,6 +275,14 @@ struct ScreenSpaceGISettings {
     float fallbackIntensity = 1.0f;  ///< the sky's / AmbientLight's light in directions nothing on screen covers
 };
 
+/// The wind near the ground: moves grass and trees (package me.vegetation, me_wind.slang). Clouds and water have their own.
+struct WindSettings {
+    float speed = 12.0f;             ///< km/h, on average
+    float direction = 30.0f;         ///< degrees: where it blows to (0 = +X, 90 = +Z)
+    float gusts = 0.6f;              ///< 0..1: how much stronger and weaker it gets
+    float gustSize = 45.0f;          ///< m
+};
+
 struct EnvironmentSettings {
     ExposureSettings exposure;
     TonemappingSettings tonemapping;
@@ -300,6 +308,7 @@ struct EnvironmentSettings {
     AmbientOcclusionSettings ambientOcclusion;
     ScreenSpaceReflectionsSettings ssr;
     ScreenSpaceGISettings ssgi;
+    WindSettings wind;
 };
 
 // The exposure (the factor scene luminance in nits is multiplied by) of an EV100.

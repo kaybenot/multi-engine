@@ -299,6 +299,11 @@ public:
             }
             return true;
         }
+        if (c.name == kAcousticProbeName) {
+            if (f.name == "radius")
+                out.tooltip = TR_NOOP("The probe is used where the listener (for paths also the sound) is nearer than this (meters). For paths put one in every room and one in every door.");
+            return true;
+        }
         if (c.name == kAudioParametersName) {  // hashes: drawComponentExtras shows the event's parameters by name
             out.kind = FieldWidget::Kind::Hidden;
             return true;
@@ -332,6 +337,7 @@ public:
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
         if (c.name == kAudioParametersName) return drawParametersComponent(world, e);
         if (c.name == kAcousticProbesName) return drawProbesComponent(world, e);
+        if (c.name == kAcousticProbeName) return drawProbeByHand(world, e);
         if (c.name != kAudioEmitterName) return false;
         auto* em = static_cast<AudioEmitter*>(world.get(world.registry().idOf(kAudioEmitterName), e));
         if (!em) return false;
@@ -347,6 +353,14 @@ public:
         flag(TR_NOOP("Play on start"), kAudioEmitterPlayOnStart, TR_NOOP("Plays as soon as a client has the entity (scene load, spawn). Off: only Audio.Play starts it."));
         flag(TR_NOOP("Finish on destroy"), kAudioEmitterFinishOnDestroy,
              TR_NOOP("When the entity goes away its sounds play to their end (loops end after the current round). Off: they fade out."));
+        flag(TR_NOOP("Bake reflections"), kAudioEmitterBakeReflections,
+             TR_NOOP("The entity never moves: Acoustic Probes around it are baked with the echoes of its sounds, so none are traced while the game runs. For events with Own reflections; bake the probes again after moving it."));
+        if ((em->flags & kAudioEmitterBakeReflections) && em->event)
+            if (const auto desc = AudioEngine::instance().event(em->event); desc && !(desc->reflections > 0.0f)) {
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The event has no Own reflections (its 3D settings): nothing would be heard of the bake."));
+                ImGui::PopTextWrapPos();
+            }
         if (const AssetInfo* info = em->event ? context_->assets().find(em->event) : nullptr) {
             if (ui::button(tr("Preview"), ui::Icon::Play)) playPreview(*info);
             ImGui::SameLine();
@@ -377,6 +391,9 @@ public:
             if (ImGui::MenuItem(tr("Acoustic Probes"))) createEntityWith(TR_NOOP("Acoustic Probes"), kAcousticProbesName);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tr("A volume of baked reverb and pathing: place it over the level, then Bake in the inspector."));
+            if (ImGui::MenuItem(tr("Acoustic Probe"))) createEntityWith(TR_NOOP("Acoustic Probe"), kAcousticProbeName);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("A probe placed by hand, baked with the Acoustic Probes volume it is inside of: in a window, on a balcony, one for a small room."));
             ImGui::EndMenu();
         }
     }
@@ -405,20 +422,14 @@ public:
         if (transformId == kInvalidComponent) return;
         drawAcousticBox(view, reg.idOf(kAcousticGeometryName), transformId);
         drawProbeVolume(view, reg.idOf(kAcousticProbesName), transformId);
+        drawProbeSphere(view, reg.idOf(kAcousticProbeName), transformId);
         if (emitterId == kInvalidComponent) return;
         const auto* em = static_cast<const AudioEmitter*>(view.world->get(emitterId, view.selected));
         const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
         if (!em || !t || !em->event) return;
         const auto desc = AudioEngine::instance().event(em->event);
         if (!desc || !desc->spatial) return;
-        auto circle = [&](float radius, ImU32 color) {
-            constexpr int kSegments = 48;
-            for (int i = 0; i < kSegments; ++i) {
-                const float a0 = 6.2831853f * static_cast<float>(i) / kSegments, a1 = 6.2831853f * static_cast<float>(i + 1) / kSegments;
-                view.line(t->position + Vec3{std::cos(a0) * radius, 0, std::sin(a0) * radius},
-                          t->position + Vec3{std::cos(a1) * radius, 0, std::sin(a1) * radius}, color, 1.5f);
-            }
-        };
+        auto circle = [&](float radius, ImU32 color) { drawCircle(view, t->position, {1, 0, 0}, {0, 0, 1}, radius, color); };
         circle(desc->minDistance, ui::color(ui::Role::Loop, 0.9f));
         circle(desc->maxDistance, ui::color(ui::Role::Loop, 0.55f));
         if (desc->effectiveCullDistance() > desc->maxDistance) circle(desc->effectiveCullDistance(), ui::color(ui::Role::TextDim, 0.5f));
@@ -433,8 +444,49 @@ public:
         drawBox(view, acousticBoxOf(*g, *t), ui::color(ui::Role::Accent, 0.85f));
     }
 
-    // The selected AcousticProbes volume, and its probes once baked (dots: the header holds no positions, so the
-    // grid they were placed on).
+    static void drawCircle(const SceneOverlay& view, Vec3 center, Vec3 x, Vec3 y, float radius, ImU32 color) {
+        constexpr int kSegments = 48;
+        const auto at = [&](int i) {
+            const float a = 6.2831853f * static_cast<float>(i) / kSegments;
+            return center + x * (std::cos(a) * radius) + y * (std::sin(a) * radius);
+        };
+        for (int i = 0; i < kSegments; ++i) view.line(at(i), at(i + 1), color, 1.5f);
+    }
+    static void drawDot(const SceneOverlay& view, Vec3 at, float size, ImU32 color) {
+        if (ImVec2 p; view.project(at, p)) view.draw->AddCircleFilled(p, size * ImGui::GetFontSize() / 16.0f, color, 12);
+    }
+
+    // The selected probe placed by hand: the sphere it is used in.
+    void drawProbeSphere(const SceneOverlay& view, ComponentId probeId, ComponentId transformId) {
+        if (probeId == kInvalidComponent) return;
+        const auto* p = static_cast<const AcousticProbe*>(view.world->get(probeId, view.selected));
+        const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
+        if (!p || !t) return;
+        const ImU32 color = ui::color(ui::Role::Loop, 0.85f);
+        drawDot(view, t->position, 5.0f, color);
+        drawCircle(view, t->position, {1, 0, 0}, {0, 0, 1}, p->radius, color);
+        drawCircle(view, t->position, {1, 0, 0}, {0, 1, 0}, p->radius, ui::color(ui::Role::Loop, 0.4f));
+        drawCircle(view, t->position, {0, 1, 0}, {0, 0, 1}, p->radius, ui::color(ui::Role::Loop, 0.4f));
+    }
+
+    // What a baked file has in it (read once; a bake forgets it).
+    const AcousticProbeDetails& bakedDetails(AssetId data) {
+        const auto [it, fresh] = bakedDetails_.try_emplace(data);
+        const AssetInfo* info = fresh ? context_->assets().find(data) : nullptr;
+        const std::unique_ptr<vfs::File> file = info ? vfs::open(info->path) : nullptr;
+        AcousticProbeFile table;
+        if (file && readAcousticProbeFile(*file, table))
+            for (const AcousticTile& tile : table.tiles) {
+                AcousticProbeDetails d;
+                if (!readAcousticProbeDetails(*file, tile.offset, tile.size, d)) continue;
+                it->second.probes.insert(it->second.probes.end(), d.probes.begin(), d.probes.end());
+                it->second.sounds.insert(it->second.sounds.end(), d.sounds.begin(), d.sounds.end());
+            }
+        return it->second;
+    }
+
+    // The selected AcousticProbes volume, its probes and the sounds with reflections in them once baked, and the probes
+    // placed by hand that its next bake takes.
     void drawProbeVolume(const SceneOverlay& view, ComponentId probesId, ComponentId transformId) {
         if (probesId == kInvalidComponent) return;
         const auto* p = static_cast<const AcousticProbes*>(view.world->get(probesId, view.selected));
@@ -453,6 +505,16 @@ public:
                 drawBox(view, part, ui::color(ui::Role::Loop, 0.25f));
             }
         drawBox(view, box, ui::color(ui::Role::Loop, 0.85f));
+        if (p->data) {
+            const AcousticProbeDetails& baked = bakedDetails(p->data);
+            if (baked.probes.size() <= 20000)  // (more would only be a solid color)
+                for (const AcousticProbePoint& probe : baked.probes) drawDot(view, probe.position, 2.5f, ui::color(ui::Role::Loop, 0.7f));
+            for (const AcousticProbeDetails::Sound& s : baked.sounds) drawDot(view, s.position, 5.0f, ui::color(ui::Role::Accent, 0.9f));
+        }
+        std::vector<AcousticProbePoint> byHand;
+        collectAcousticProbePoints(*view.world, transformsOf(*view.world), byHand);
+        for (const AcousticProbePoint& probe : byHand)
+            if (insideVolume(v, probe.position)) drawCircle(view, probe.position, {1, 0, 0}, {0, 0, 1}, probe.radius, ui::color(ui::Role::Loop, 0.5f));
     }
 
     void drawBox(const SceneOverlay& view, const AcousticBox& box, ImU32 color) {
@@ -892,6 +954,33 @@ private:
     }
 
     // ---- baked acoustics (AcousticProbes)
+    static std::function<bool(EntityId, Transform&)> transformsOf(const World& world) {
+        return [&world, id = world.registry().idOf(kTransformName)](EntityId e, Transform& out) {
+            const auto* t = static_cast<const Transform*>(world.get(id, e));
+            if (t) out = *t;
+            return t != nullptr;
+        };
+    }
+
+    // A probe placed by hand: whether a volume bakes it.
+    bool drawProbeByHand(World& world, EntityId e) {
+        const ComponentRegistry& reg = world.registry();
+        const ComponentId volumesId = reg.idOf(kAcousticProbesName), transformId = reg.idOf(kTransformName);
+        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+        if (!t) return false;
+        int volumes = 0;
+        for (EntityId v : world.entitiesWith(volumesId)) {
+            const auto* p = static_cast<const AcousticProbes*>(world.get(volumesId, v));
+            const auto* vt = static_cast<const Transform*>(world.get(transformId, v));
+            if (p && vt && insideVolume(acousticProbeVolumeOf(*p, *vt), t->position)) ++volumes;
+        }
+        ImGui::PushTextWrapPos(0.0f);
+        if (volumes > 0) ImGui::TextDisabled("%s", tr("Baked with the Acoustic Probes volume around it (Bake in the volume's inspector)."));
+        else ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Not inside an Acoustic Probes volume: nothing bakes it."));
+        ImGui::PopTextWrapPos();
+        return false;
+    }
+
     struct ProbeBake {
         EntityId entity = kInvalidEntity;
         fs::path file;
@@ -916,15 +1005,38 @@ private:
         };
         flag(TR_NOOP("Bake reverb"), kAcousticProbesReverb, TR_NOOP("The room's reverb at every probe: no ray tracing while the game runs."));
         flag(TR_NOOP("Bake pathing"), kAcousticProbesPathing, TR_NOOP("Paths between the probes: sounds behind walls are heard around corners and through doors."));
+        flag(TR_NOOP("Only probes placed by hand"), kAcousticProbesByHand,
+             TR_NOOP("No probes on the floors: only the Acoustic Probe entities inside the volume. Off: both."));
+        // what the next bake takes from the scene
+        int sounds = 0;
+        if (const auto* t = static_cast<const Transform*>(world.get(world.registry().idOf(kTransformName), e))) {
+            AcousticBakeInput input;
+            input.volume = acousticProbeVolumeOf(*p, *t);
+            input.floorProbes = !(p->flags & kAcousticProbesByHand);
+            collectAcousticProbePoints(world, transformsOf(world), input.probes);
+            collectBakedSounds(world, transformsOf(world), [](AssetId id) { return AudioEngine::instance().event(id); }, input);
+            const auto byHand = std::count_if(input.probes.begin(), input.probes.end(),
+                                              [&](const AcousticProbePoint& probe) { return insideVolume(input.volume, probe.position); });
+            sounds = static_cast<int>(std::count_if(input.sounds.begin(), input.sounds.end(), [&](const AcousticSoundPoint& s) {
+                return distanceToVolume(input.volume, s.position) <= s.radius;
+            }));
+            ImGui::PushTextWrapPos(0.0f);
+            if (byHand > 0) ImGui::TextDisabled("%s", trf("Probes placed by hand in the volume: {}", byHand).c_str());
+            else if (!input.floorProbes) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No probe placed by hand is in the volume (Entity > Audio > Acoustic Probe)."));
+            if (sounds > 0) ImGui::TextDisabled("%s", trf("Emitters whose reflections are baked: {}", sounds).c_str());
+            ImGui::PopTextWrapPos();
+        }
         // what is baked
         if (const AssetInfo* info = p->data ? context_->assets().find(p->data) : nullptr) {
             const std::unique_ptr<vfs::File> file = vfs::open(info->path);
             AcousticProbeFile bakedFile;
             if (file && readAcousticProbeFile(*file, bakedFile)) {
                 const AcousticProbeInfo& baked = bakedFile.info;
-                ImGui::TextDisabled("%s", trf("Baked: {} probes, {}, {} KB", baked.probes,
+                if (!baked.reverb && !baked.pathing) ImGui::TextDisabled("%s", trf("Baked: {} probes, {} KB", baked.probes, file->size() / 1024).c_str());
+                else ImGui::TextDisabled("%s", trf("Baked: {} probes, {}, {} KB", baked.probes,
                                               baked.reverb && baked.pathing ? tr("reverb + pathing") : baked.reverb ? tr("reverb") : tr("pathing"),
                                               file->size() / 1024).c_str());
+                if (baked.sounds > 0) ImGui::TextDisabled("%s", trf("Sounds with baked reflections: {}", baked.sounds).c_str());
                 if (bakedFile.tiles.size() > 1) ImGui::TextDisabled("%s", trf("In {} tiles, loaded around the listener", bakedFile.tiles.size()).c_str());
             } else
                 ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The baked file cannot be read: bake again."));
@@ -935,7 +1047,7 @@ private:
             ImGui::ProgressBar(bake_->progress.load(), ImVec2(-1, 0), tr("Baking..."));
             if (ui::button(tr("Cancel"), ui::Icon::Close)) bake_->cancel = true;
         } else {
-            ImGui::BeginDisabled(bake_ != nullptr || !(p->flags & (kAcousticProbesReverb | kAcousticProbesPathing)));
+            ImGui::BeginDisabled(bake_ != nullptr || (!(p->flags & (kAcousticProbesReverb | kAcousticProbesPathing)) && sounds == 0));
             if (ui::button(tr("Bake"))) startProbeBake(world, e, *p);
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -945,36 +1057,26 @@ private:
         return changed;
     }
 
-    // A streaming map open in part: the acoustic geometry of its other cells, from their files, so that a volume over the
-    // whole map is baked with all of it. Returns how many meshes could not be read.
-    int unloadedCellGeometry(AcousticBakeInput& input) {
+    // A streaming map open in part: what a bake needs of its other cells (geometry, probes placed by hand, emitters), from
+    // their files, so that a volume over the whole map is baked with all of it. Null: the whole scene is open.
+    std::unique_ptr<World> unloadedCells() {
         const CellRegion* region = context_->sceneRegion();
         const fs::path folder = context_->sceneFile();
         CellIndex index;
-        if (!region || !index.read(folder)) return 0;
-        World cells(context_->registry());
+        if (!region || !index.read(folder)) return nullptr;
+        auto cells = std::make_unique<World>(context_->registry());
         std::vector<std::string> ignored;
         for (const CellIndex::Entry& entry : index.cells) {
             if (region->contains(entry.cell)) continue;
             const nlohmann::json cell = loadCell(folder, entry.cell);
             if (auto it = cell.find("entities"); it != cell.end() && it->is_array())
                 for (const nlohmann::json& entity : *it)
-                    if (entity.is_object() && entity.contains("components") && entity["components"].contains(kAcousticGeometryName))
-                        scene::loadEntity(cells, entity, &ignored, false);
+                    if (entity.is_object() && entity.contains("components") &&
+                        (entity["components"].contains(kAcousticGeometryName) || entity["components"].contains(kAcousticProbeName) ||
+                         entity["components"].contains(kAudioEmitterName)))
+                        scene::loadEntity(*cells, entity, &ignored, false);
         }
-        const ComponentId transformId = cells.registry().idOf(kTransformName);
-        const size_t before = input.meshes.size();
-        const int missing = collectAcousticGeometry(
-            cells, context_->assets(),
-            [&](EntityId entity, Transform& out) {
-                const auto* t = static_cast<const Transform*>(cells.get(transformId, entity));
-                if (t) out = *t;
-                return t != nullptr;
-            },
-            input.boxes, input.meshes);
-        // (their entity ids are of another world: apart from those of the open scene)
-        for (size_t i = before; i < input.meshes.size(); ++i) input.meshes[i].id |= uint64_t{1} << 63;
-        return missing;
+        return cells;
     }
 
     void startProbeBake(World& world, EntityId e, const AcousticProbes& p) {
@@ -982,18 +1084,23 @@ private:
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
         if (!t) return;
         AcousticBakeInput input;
-        int missing = collectAcousticGeometry(
-            world, context_->assets(),
-            [&](EntityId entity, Transform& out) {
-                const auto* tt = static_cast<const Transform*>(world.get(transformId, entity));
-                if (!tt) return false;
-                out = *tt;
-                return true;
-            },
-            input.boxes, input.meshes);
-        missing += unloadedCellGeometry(input);
-        if (missing > 0) logWarn("{}", trf("Acoustic probes: {} acoustic meshes could not be read (import their models first)", missing));
         input.volume = acousticProbeVolumeOf(p, *t);
+        input.floorProbes = !(p.flags & kAcousticProbesByHand);
+        int missing = collectAcousticGeometry(world, context_->assets(), transformsOf(world), input.boxes, input.meshes);
+        collectAcousticProbePoints(world, transformsOf(world), input.probes);
+        const std::unique_ptr<World> cells = unloadedCells();
+        if (cells) {
+            const size_t before = input.meshes.size();
+            missing += collectAcousticGeometry(*cells, context_->assets(), transformsOf(*cells), input.boxes, input.meshes);
+            // (their entity ids are of another world: apart from those of the open scene)
+            for (size_t i = before; i < input.meshes.size(); ++i) input.meshes[i].id |= uint64_t{1} << 63;
+            collectAcousticProbePoints(*cells, transformsOf(*cells), input.probes);
+        }
+        if (missing > 0) logWarn("{}", trf("Acoustic probes: {} acoustic meshes could not be read (import their models first)", missing));
+        // (once every probe is known: how far a sound is baked depends on them)
+        const auto eventOf = [](AssetId id) { return AudioEngine::instance().event(id); };
+        collectBakedSounds(world, transformsOf(world), eventOf, input);
+        if (cells) collectBakedSounds(*cells, transformsOf(*cells), eventOf, input);
         input.settings.reverb = (p.flags & kAcousticProbesReverb) != 0;
         input.settings.pathing = (p.flags & kAcousticProbesPathing) != 0;
         input.settings.pathRange = p.pathRange;
@@ -1006,6 +1113,8 @@ private:
                 input.settings.duration = std::clamp(settings.spatializer.value("reverbDuration", 2.0f), 0.1f, 4.0f);
                 if (settings.spatializer.value("reverbType", std::string()) == "convolution")
                     input.settings.order = std::clamp(settings.spatializer.value("ambisonicOrder", 1), 1, 3);
+                input.settings.soundDuration = std::max(0.05f, settings.spatializer.value("reflectionsDuration", input.settings.soundDuration));
+                input.settings.soundOrder = std::clamp(settings.spatializer.value("reflectionsOrder", input.settings.soundOrder), 1, 3);
             }
         }
         auto bake = std::make_unique<ProbeBake>();
@@ -1066,6 +1175,7 @@ private:
             context_->markSceneChanged();
         }
         acousticProbesChanged();
+        bakedDetails_.clear();
         probeBakeMessage_ = trf("Baked: {} ({})", b->summary, pathToUtf8(b->file.filename()));
         logInfo("acoustic probes: {}", probeBakeMessage_);
     }
@@ -1617,6 +1727,7 @@ private:
     std::unique_ptr<ProbeBake> bake_;
     std::string probeBakeMessage_;
     EntityId probeBakeEntity_ = kInvalidEntity;
+    std::unordered_map<AssetId, AcousticProbeDetails> bakedDetails_;  // for the Scene view
 };
 
 }  // namespace

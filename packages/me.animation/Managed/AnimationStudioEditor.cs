@@ -103,6 +103,43 @@ public static class AnimationStudio
     private static void SetLimit(string model, string bone, JsonObject limit) =>
         AnimationEditorNative.Call("animation_rig", new JsonObject { ["op"] = "setLimit", ["model"] = model, ["bone"] = bone, ["limit"] = limit });
 
+    // ---- hit capsules
+
+    /// <summary>Gives a bone a hit capsule of its own in the model's rig, instead of the one made from the model: what
+    /// <see cref="Animation.RaycastBones"/> and <see cref="Animation.OverlapBones"/> test.</summary>
+    /// <param name="model">The model whose rig changes.</param>
+    /// <param name="bone">The bone.</param>
+    /// <param name="from">One end of the capsule's middle line, in the bone's own frame.</param>
+    /// <param name="to">The other end (the same as <paramref name="from"/>: a ball).</param>
+    /// <param name="radius">How thick it is, more than 0.</param>
+    /// <param name="mirror">Also the bone's partner on the other side of the character.</param>
+    public static void SetHitCapsule(string model, string bone, Vector3 from, Vector3 to, float radius, bool mirror = false) =>
+        SetHitCapsules(model, bone, mirror, "capsules", new JsonArray(new JsonObject
+        {
+            ["from"] = new JsonArray(from.X, from.Y, from.Z), ["to"] = new JsonArray(to.X, to.Y, to.Z), ["radius"] = radius,
+        }));
+
+    /// <summary>A bone that nothing hits (hair, a cape).</summary>
+    /// <param name="model">The model whose rig changes.</param>
+    /// <param name="bone">The bone.</param>
+    /// <param name="mirror">Also the bone's partner on the other side of the character.</param>
+    public static void RemoveHitCapsules(string model, string bone, bool mirror = false) => SetHitCapsules(model, bone, mirror, "capsules", new JsonArray());
+
+    /// <summary>Back to the hit capsule made from the vertices the bone moves.</summary>
+    /// <param name="model">The model whose rig changes.</param>
+    /// <param name="bone">The bone.</param>
+    /// <param name="mirror">Also the bone's partner on the other side of the character.</param>
+    public static void ResetHitCapsules(string model, string bone, bool mirror = false) => SetHitCapsules(model, bone, mirror, "automatic", true);
+
+    /// <summary>One hit capsule around a bone and every bone below it, which get none (a hand with its fingers).</summary>
+    /// <param name="model">The model whose rig changes.</param>
+    /// <param name="bone">The bone that gets the capsule.</param>
+    /// <param name="mirror">Also the other side of the character.</param>
+    public static void MergeHitCapsules(string model, string bone, bool mirror = false) => SetHitCapsules(model, bone, mirror, "mergeBelow", true);
+
+    private static void SetHitCapsules(string model, string bone, bool mirror, string what, JsonNode value) =>
+        AnimationEditorNative.Call("animation_rig", new JsonObject { ["op"] = "setHitCapsules", ["model"] = model, ["bone"] = bone, ["mirror"] = mirror, [what] = value });
+
     // ---- posing
 
     /// <summary>Moves a bone to a point with IK at a time of a clip, within the rig's joint limits, and keys the bones that moved.</summary>

@@ -5,8 +5,8 @@
 // (what precision a surface keeps on its way through the G-buffer). Change both together.
 //
 //   target 0  RGBA8 unorm   rgb = base color, sRGB-encoded         a = occlusion
-//   target 1  RGBA16 float  xy  = normal, octahedral in 0..1        z = smoothness, w = metallic
-//   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + editor selection highlight; 0 = no surface
+//   target 1  RGBA16 float  rgb = normal in 0..1                   a = 1 + smoothness; 0 = no normal
+//   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + metallic + 2 x highlight (0..15); 0 = no surface
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,6 +21,8 @@ namespace me::render::deferred {
 inline constexpr std::array<rhi::Format, 3> kGBufferFormats = {rhi::Format::RGBA8Unorm, rhi::Format::RGBA16Float, rhi::Format::RGBA16Float};
 /// The largest emission a half float keeps (ME_GBUFFER_MAX_EMISSION).
 inline constexpr float kMaxEmission = 65000.0f;
+/// The steps of the editor's selection highlight (ME_GBUFFER_HIGHLIGHTS).
+inline constexpr float kHighlightSteps = 15.0f;
 
 /// Bytes per pixel of the G-buffer's color targets (the depth is the camera's own).
 inline uint32_t gbufferBytesPerPixel() {
@@ -64,36 +66,16 @@ inline float roundToUnorm8(float v) { return std::nearbyint(std::clamp(v, 0.0f, 
 
 inline float saturate(float v) { return std::clamp(v, 0.0f, 1.0f); }
 
-/// Octahedral encoding of a unit vector into 0..1 (meOctEncode in shaders/lib/me_screen.slang).
-inline std::array<float, 2> octEncode(Vec3 n) {
-    const float sum = std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z);
-    if (sum > 0.0f) n = n * (1.0f / sum);
-    float ex = n.x, ey = n.y;
-    if (n.z < 0.0f) {
-        ex = (1.0f - std::fabs(n.y)) * (n.x >= 0.0f ? 1.0f : -1.0f);
-        ey = (1.0f - std::fabs(n.x)) * (n.y >= 0.0f ? 1.0f : -1.0f);
-    }
-    return {ex * 0.5f + 0.5f, ey * 0.5f + 0.5f};
-}
-inline Vec3 octDecode(float x, float y) {
-    x = x * 2.0f - 1.0f;
-    y = y * 2.0f - 1.0f;
-    Vec3 n{x, y, 1.0f - std::fabs(x) - std::fabs(y)};
-    const float t = saturate(-n.z);
-    n.x += n.x >= 0.0f ? -t : t;
-    n.y += n.y >= 0.0f ? -t : t;
-    return normalize(n);
-}
-
 /// meEncodeGBuffer, then the targets' formats.
 inline GBufferTexels encodeGBuffer(const GBufferSurface& s) {
     GBufferTexels t;
     const Vec3 c{saturate(s.baseColor.x), saturate(s.baseColor.y), saturate(s.baseColor.z)};
     t.target0 = {roundToUnorm8(linearToSrgb(c.x)), roundToUnorm8(linearToSrgb(c.y)), roundToUnorm8(linearToSrgb(c.z)), roundToUnorm8(saturate(s.occlusion))};
-    const std::array<float, 2> n = octEncode(normalize(s.normal));
-    t.target1 = {roundToHalf(n[0]), roundToHalf(n[1]), roundToHalf(saturate(s.smoothness)), roundToHalf(saturate(s.metallic))};
+    const Vec3 n = normalize(s.normal);
+    t.target1 = {roundToHalf(n.x * 0.5f + 0.5f), roundToHalf(n.y * 0.5f + 0.5f), roundToHalf(n.z * 0.5f + 0.5f), roundToHalf(1.0f + saturate(s.smoothness))};
     auto emission = [](float e) { return roundToHalf(std::clamp(e, -kMaxEmission, kMaxEmission)); };
-    t.target2 = {emission(s.emission.x), emission(s.emission.y), emission(s.emission.z), roundToHalf(1.0f + saturate(s.highlight))};
+    t.target2 = {emission(s.emission.x), emission(s.emission.y), emission(s.emission.z),
+                 roundToHalf(1.0f + saturate(s.metallic) + 2.0f * std::nearbyint(saturate(s.highlight) * kHighlightSteps))};
     return t;
 }
 
@@ -104,11 +86,12 @@ inline GBufferTexels clearedGBuffer() { return GBufferTexels{}; }
 inline bool decodeGBuffer(const GBufferTexels& t, GBufferSurface& s) {
     s.baseColor = {srgbToLinear(t.target0[0]), srgbToLinear(t.target0[1]), srgbToLinear(t.target0[2])};
     s.occlusion = t.target0[3];
-    s.normal = octDecode(t.target1[0], t.target1[1]);
-    s.smoothness = t.target1[2];
-    s.metallic = t.target1[3];
+    s.normal = normalize(Vec3{t.target1[0] * 2.0f - 1.0f, t.target1[1] * 2.0f - 1.0f, t.target1[2] * 2.0f - 1.0f});
+    s.smoothness = saturate(t.target1[3] - 1.0f);
+    const float step = std::clamp(std::floor((t.target2[3] - 1.0f) * 0.5f), 0.0f, kHighlightSteps);
+    s.metallic = saturate(t.target2[3] - 1.0f - 2.0f * step);
     s.emission = {t.target2[0], t.target2[1], t.target2[2]};
-    s.highlight = saturate(t.target2[3] - 1.0f);
+    s.highlight = step / kHighlightSteps;
     return t.target2[3] >= 0.5f;
 }
 

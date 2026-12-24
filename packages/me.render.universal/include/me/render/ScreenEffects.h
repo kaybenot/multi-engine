@@ -93,7 +93,8 @@ public:
         uint64_t uniformOffset = 0, uniformSize = 0;
         rhi::TextureView textures[kScreenTextures] = {};  // {}: a 1x1 placeholder
         rhi::Layout layouts[kScreenTextures] = {};        // Undefined: SHADER_READ_ONLY (General: also written in the pass)
-        rhi::TextureView storage[kScreenStorage] = {};
+        rhi::TextureView storage[kScreenStorage] = {};      // {}: a placeholder of storageFormat
+        rhi::Format storageFormat = rhi::Format::RGBA16Float;  // what the shader writes (or R32Float: the depth pyramids)
     };
     rhi::Pipeline screenPipeline(const std::string& entry);  // "screenpyramid.csDepthPyramid0"
     rhi::ResourceSet screenSet(uint32_t frameIndex, const ScreenBindings& b);  // allocated + written for this frame
@@ -216,7 +217,7 @@ private:
     rhi::ResourceSetLayout screenSetLayout_ = {};
     rhi::PipelineLayout screenLayout_ = {};
     rhi::Sampler linearMip_ = {}, pointMip_ = {};
-    Image dummyStorage_;
+    MipImage dummyStorage_[2];  // RGBA16Float, R32Float; a mip per binding (WebGPU: one format, and no image written by two bindings)
     FrameSets screenFrames_[rhi::Device::kFramesInFlight];
     std::unordered_map<std::string, rhi::Pipeline> screenPipelines_;
     bool ready_ = false;

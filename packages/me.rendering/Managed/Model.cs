@@ -24,6 +24,9 @@ public partial struct Model : IComponent
 
     /// <summary>Flags bit: the model is not drawn into shadow maps.</summary>
     public const uint FlagNoShadowCasting = 1u << 0;
+    /// <summary>Flags bit: the mouse and fingers reach in-game screens (UI documents in render textures) behind the
+    /// model. For what is always in front of the camera: the player's own hands, a weapon.</summary>
+    public const uint FlagPointerPasses = 1u << 1;
 
     /// <summary>The built-in cube, white tint, casts shadows, <see cref="BuiltinAssets.DefaultLit"/>.</summary>
     public Model()

@@ -998,6 +998,9 @@ int main(int argc, char** argv) {
         everything(msaa);
         msaa.quality.antiAliasing = AntiAliasing::MSAA4;
         runScene(app, renderer, msaa, " (MSAA 4x)");
+        renderer.setRenderPath(RenderPath::Deferred);
+        runScene(app, renderer, msaa, " (deferred, MSAA 4x)");
+        renderer.setRenderPath(RenderPath::ClusteredForward);
         testCapture(app, renderer);
         testCaptureTree(app);
         testCaptureGroups(app, renderer);

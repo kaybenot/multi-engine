@@ -11,6 +11,7 @@
 #include "ComponentTree.h"
 #include "EditorApp.h"
 #include "EditorHelpers.h"
+#include "me/editor/CurveField.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
@@ -138,6 +139,8 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Action: return tr("Action");
         case AssetType::RenderTexture: return tr("Render Texture");
         case AssetType::SoftBody: return tr("Soft Body");
+        case AssetType::Vegetation: return tr("Vegetation");
+        case AssetType::VegetationMap: return tr("Vegetation Map");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -481,6 +484,13 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                 std::memcpy(p, &flags, 4);
                 changed = true;
             }
+            bool passes = (flags & kModelPointerPasses) != 0;
+            if (ImGui::Checkbox(tr("Pointer passes through"), &passes)) {
+                flags = passes ? flags | kModelPointerPasses : flags & ~uint32_t{kModelPointerPasses};
+                std::memcpy(p, &flags, 4);
+                changed = true;
+            }
+            ImGui::SetItemTooltip("%s", tr("The mouse and fingers reach in-game screens behind this model: for the player's own hands or weapon"));
         } else if (isModel && f.name == "layers" && f.kind == FieldKind::UInt && f.size == 4) {  // rendering layers: a bit mask
             uint32_t mask;
             std::memcpy(&mask, p, 4);
@@ -628,6 +638,20 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                     if (!mask) mask = assetTypesFromName(f.name);  // an untyped C# AssetRef: guess from its name
                     if (assetField(label, id, mask, readOnly || widget.readOnly)) {
                         std::memcpy(p, &id, 8);
+                        changed = true;
+                    }
+                    break;
+                }
+                case FieldKind::Curve: {
+                    CurveId id;
+                    std::memcpy(&id, p, sizeof(id));
+                    Curve curve = curveOf(id);
+                    ui::CurveOptions options;
+                    if (clamp) options.yMin = widget.min, options.yMax = widget.max;
+                    options.readOnly = readOnly || widget.readOnly;
+                    if (ui::curveField(label, curve, options)) {
+                        id = internCurve(std::move(curve));
+                        std::memcpy(p, &id, sizeof(id));
                         changed = true;
                     }
                     break;

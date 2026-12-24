@@ -73,6 +73,7 @@ add_library(me_editor SHARED
     src/Colors.cpp
     src/Timeline.cpp
     src/CurveEditor.cpp
+    src/CurveField.cpp
     src/ScenePoints.cpp
     src/StandardLit.cpp
     src/Controls.cpp

@@ -214,6 +214,16 @@ int main() {
         const NodeId x = loop.add("math.add", 0, 0), y = loop.add("math.add", 0, 0);
         CHECK(loop.connect(x, 0, y, 0) && !loop.connect(y, 0, x, 0));
         CHECK(!loop.connect(loop.add("input.curve", 0, 0), 0, x, 0));  // a curve into a field
+        // curves: straight lines are pairs of numbers as before the engine's curve, anything else keeps its keys; none: x
+        Graph curved = makeDefaultGraph();
+        const NodeId curve = curved.add("input.curve", 0, 0);
+        CHECK(curved.find(curve)->curve == Curve::lines({{0, 0}, {1, 1}}));
+        CHECK(toJson(curved)["nodes"].back()["curve"] == nlohmann::json({{0.0, 0.0}, {1.0, 1.0}}));
+        curved.find(curve)->curve = Curve::eased({{0, 1}, {0.5f, 0}, {1, 2}});
+        curved.find(curve)->curve.after = CurveWrap::Loop;
+        Graph again;
+        CHECK(fromJson(toJson(curved), again) && again.find(curve)->curve == curved.find(curve)->curve);
+        CHECK(evaluateCurve(Curve{}, 0.3f) == 0.3f && evaluateCurve(Curve::lines({{0, 2}, {1, 4}}), 0.5f) == 3.0f);
         nlohmann::json j = toJson(g);
         j["version"] = kGraphVersion + 1;
         Graph newer;

@@ -20,4 +20,8 @@
     <ProjectReference Include="..\..\packages\me.auth.webhook\Managed\MultiEngine.Auth.Webhook.csproj" />
     <ProjectReference Include="..\..\packages\me.auth.steam\Managed\MultiEngine.Auth.Steam.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- curves with their values, written by the engine's curve_tests -->
+    <EmbeddedResource Include="..\..\tests\curves.json" LogicalName="curves.json" />
+  </ItemGroup>
 </Project>

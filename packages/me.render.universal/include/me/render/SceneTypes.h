@@ -37,7 +37,8 @@ struct SceneInstance {
     float color[4];  // tint (sRGB), multiplied with vertex colors
     float roll;
     float highlight;  // 0..1, selection glow
-    float pad[2];     // pad[0]: set by the renderer (the item's MaterialValues: first float4 of them + 1)
+    float pad[1];     // set by the renderer (the item's MaterialValues: first float4 of them + 1)
+    float wind;       // how much the wind moves it (0: not at all, 1: like a tree), bent from its position up
 };
 static_assert(sizeof(SceneInstance) == 64);
 

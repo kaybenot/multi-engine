@@ -14,7 +14,7 @@ Create a script in the editor (Project → Create) or as a plain file. In the co
 
 ## Components
 
-A component is a struct with the [Component](api:ComponentAttribute) attribute. It must be `partial` (the generator adds the rest) and hold only data without references: numbers, `bool`, `Vector3`, [EntityId](api:EntityId), [AssetRef](api:AssetRef), [FixedString64](api:FixedString64), enums, other such structs.
+A component is a struct with the [Component](api:ComponentAttribute) attribute. It must be `partial` (the generator adds the rest) and hold only data without references: numbers, `bool`, `Vector3`, [EntityId](api:EntityId), [AssetRef](api:AssetRef), [FixedString64](api:FixedString64), [Curve](api:Curve), enums, other such structs.
 
 ```csharp
 [Component]
@@ -38,6 +38,26 @@ health.Current -= 10;
 ```
 
 The `ref` stays valid until a component of that type is added or removed, or the entity is destroyed. Don't keep it across frames.
+
+### Curves
+
+A [Curve](api:Curve) field is a value that changes along something: damage over distance, a jump's height over time, a price over the level. Draw it in the inspector (click the field) and read it with [Evaluate](api:Curve.Evaluate):
+
+```csharp
+[Component]
+public partial struct Gun : IComponent
+{
+    [Sync(SyncMode.Reliable)] public Curve DamageOverDistance;
+
+    public Gun() => DamageOverDistance = Curve.Lines((0, 40), (20, 40), (60, 10));
+}
+
+float damage = World.Get<Gun>(gun).DamageOverDistance.Evaluate(distance);
+```
+
+`Curve.Lines`, `Curve.Smooth`, `Curve.Steps` and `Curve.EaseInOut` make curves in code, `new Curve(keys, before, after)` takes every detail of the keys ([CurveKey](api:CurveKey)). What a curve does before its first and after its last key is part of it ([CurveWrap](api:CurveWrap)): hold the value, repeat, go back and forth or go straight on, so one curve can be a day's light or a pulse that never ends.
+
+A curve never changes; assign the field another one. It has any number of keys, reading it allocates nothing, and copying it costs as much as copying a number, because equal curves are kept once per process. They stay there until the process ends, so do not make thousands of different curves while playing: scale the time or the value instead. A curve cannot be in a message or inside another struct of a component; send what the curve is read with (the distance, the time).
 
 ### Groups in the editor
 
