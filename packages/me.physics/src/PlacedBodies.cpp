@@ -2,6 +2,7 @@
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
@@ -26,15 +27,15 @@ constexpr float kLeadMeters = 16.0f;   // ... and this far around
 uint64_t hashOf(const std::vector<StaticCapsule>& capsules) {
     uint64_t h = capsules.size();
     for (const StaticCapsule& c : capsules) {
-        const float values[] = {c.foot.x, c.foot.y, c.foot.z, c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w, c.radius, c.height};
+        const float values[] = {c.foot.x, c.foot.y, c.foot.z, c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w, c.radius, c.height, c.box.x, c.box.y, c.box.z};
         h = hashCombine(hashCombine(h, fnv1a64(std::string_view(reinterpret_cast<const char*>(values), sizeof(values)))), c.entity);
     }
     return h;
 }
 
 bool usable(const StaticCapsule& c) {
-    const float all = c.foot.x + c.foot.y + c.foot.z + c.rotation.x + c.rotation.y + c.rotation.z + c.rotation.w + c.radius + c.height;
-    return std::isfinite(all) && c.radius > 0.0f && c.entity != kInvalidEntity;
+    const float all = c.foot.x + c.foot.y + c.foot.z + c.rotation.x + c.rotation.y + c.rotation.z + c.rotation.w + c.radius + c.height + c.box.x + c.box.y + c.box.z;
+    return std::isfinite(all) && (c.box.y > 0.0f || c.radius > 0.0f) && c.entity != kInvalidEntity;
 }
 
 }  // namespace
@@ -109,10 +110,17 @@ std::vector<JPH::BodyCreationSettings> PlacedBodies::bodiesOf(const std::vector<
         JPH::StaticCompoundShapeSettings settings;
         for (size_t i = first; i < last; ++i) {
             const StaticCapsule& c = capsules[i];
-            const float half = std::max(0.5f * c.height - c.radius, 0.0f);
             const JPH::Quat turn = JPH::Quat(c.rotation.x, c.rotation.y, c.rotation.z, c.rotation.w).Normalized();
             const Vec3 from = c.foot - origin;
-            const JPH::Vec3 center = JPH::Vec3(from.x, from.y, from.z) + turn * JPH::Vec3(0.0f, half + c.radius, 0.0f);
+            const JPH::Vec3 foot(from.x, from.y, from.z);
+            if (c.box.y > 0.0f) {
+                const JPH::Vec3 size(std::max(c.box.x, 1e-3f), std::max(c.box.y, 1e-3f), std::max(c.box.z, 1e-3f));
+                const JPH::Ref<JPH::ShapeSettings> box = new JPH::BoxShapeSettings(size, std::min(JPH::cDefaultConvexRadius, 0.5f * size.ReduceMin()));
+                settings.AddShape(foot + turn * JPH::Vec3(0.0f, c.box.y, 0.0f), turn, box, entity);
+                continue;
+            }
+            const float half = std::max(0.5f * c.height - c.radius, 0.0f);
+            const JPH::Vec3 center = foot + turn * JPH::Vec3(0.0f, half + c.radius, 0.0f);
             const JPH::Ref<JPH::ShapeSettings> shape = half > 1e-3f ? static_cast<JPH::ShapeSettings*>(new JPH::CapsuleShapeSettings(half, c.radius))
                                                                   : static_cast<JPH::ShapeSettings*>(new JPH::SphereShapeSettings(c.radius));
             settings.AddShape(center, turn, shape, entity);
