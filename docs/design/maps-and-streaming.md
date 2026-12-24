@@ -169,7 +169,7 @@ server           creates / moves the player's entity into the new instance, star
 ### 2.9 Camera-relative rendering
 * `SceneRenderer` computes model matrices relative to the camera position (subtraction in double on the CPU),
   a view matrix without translation. No data format changes; `JPH_DOUBLE_PRECISION` as a CMake option
-  (`ME_PHYSICS_DOUBLE_PRECISION`, OFF by default): the code does not close that path.
+  (`ME_PHYSICS_DOUBLE_PRECISION`, OFF by default; since 0.8 `ME_PHYSICS_EXACT_POSITIONS`, on): the code does not close that path.
 
 ### 2.10 Parallelism and sharing
 * Instances ticked in a thread pool (`std::thread` × N, work = instances to tick). Each instance
