@@ -299,25 +299,23 @@ jobs:
       - uses: actions/checkout@v6
       - name: Tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/compiler-cache/restore
         with:
+          name: linux-server-arm
           path: .ccache
-          key: ccache-linux-server-arm-${{ github.run_id }}
-          restore-keys: ccache-linux-server-arm-
       - name: Build the dedicated server and its tests
+        id: build
         run: |
           cmake -S . -B build/linux-arm -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_GRAPHICS=OFF
           cmake --build build/linux-arm --target GameServer MultiEngineRendezvous $TESTS
       - name: Test
         run: ctest --test-dir build/linux-arm --output-on-failure --no-tests=error -R "^(${TESTS// /|})$"
-      - name: Compiler cache stats
-        if: always()
-        run: ccache --show-stats
-      - uses: actions/cache/save@v5
+      - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
+          name: linux-server-arm
           path: .ccache
-          key: ccache-linux-server-arm-${{ github.run_id }}
+          complete: ${{ steps.build.outcome == 'success' }}
 
   web:
     runs-on: ubuntu-24.04
