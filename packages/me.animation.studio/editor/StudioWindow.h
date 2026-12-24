@@ -33,6 +33,8 @@
 #include "me/animation/Rig.h"
 #include "me/animation/RigPosing.h"
 #include "me/editor/AssetDocument.h"
+#include "me/editor/CurveEditor.h"
+#include "me/editor/Timeline.h"
 
 namespace me::editor {
 
@@ -90,7 +92,9 @@ private:
     void toSpline();
     void drawEaseMenu();
     void drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, float x0, float width, float length);
-    void drawCurveEditor(ImDrawList* dl, ImVec2 min, ImVec2 max, float x0, float width, float length);
+    void drawCurveEditor(ImVec2 min, ImVec2 max, float x0);
+    void deleteCurveKeys();  // the selected keys of the curve editor
+    void fitTimeline();      // the whole clip and every value of the curves
     void drawRotationMode(int bone);  // the inspector: Euler / quaternion, Euler filter
     void drawPoseLibrary();
     void drawClipPanel();             // the inspector: the clip's import source (Replace / Keep mine) and region
@@ -123,7 +127,7 @@ private:
 
     // ---- sequences, exit poses, root motion (StudioSequence.cpp)
     void toggleExitPoseAtCursor();
-    void drawExitPoses(ImDrawList* dl, float x0, float width, float length, float top, float height);  // markers on the ruler
+    void drawExitPoses(ImDrawList* dl, float top, float height);  // markers on the ruler
     uint64_t openClipId() const;
     void rebuildSequence();
     // The pose of a step of the sequence at a time in it (clipOut: that step's compiled clip).
@@ -231,13 +235,13 @@ private:
     float keyDragStart_ = 0.0f;   // mouse time where the key drag began
     float keyDragOffset_ = 0.0f;  // snapped offset shown while dragging
     std::vector<int> keyDragTracks_;
-    struct CurveKeyRef {
-        int track = -1, curve = -1, key = -1;
-        bool valid() const { return track >= 0; }
-    };
-    CurveKeyRef curveKey_;      // the selected key of the curve editor
-    int curveDragPart_ = 0;     // 0 none, 1 the key, 2 its in handle, 3 its out handle
-    float curveMin_ = -1.0f, curveMax_ = 1.0f;  // the value range shown (kept while dragging)
+    TimelineView axis_;          // of the clip's keys and curves
+    bool wholeClip_ = true;      // the axis shows the whole clip whatever its length, until it is zoomed
+    ui::CurveView curves_;
+    bool wholeCurves_ = true;    // the curve editor shows every value, until it is zoomed
+    bool curvesActive_ = false;  // the mouse holds something there: the view stays as it is
+    int curvesBone_ = -1;        // whose curves were shown last
+    std::vector<ui::CurveKeyRef> curveKeys_;  // the selected keys of the curve editor
 
     // playback with a lead-in (the end of a clip this one follows, then the hand-over)
     int leadFollow_ = -1;   // -1: plain playback

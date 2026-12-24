@@ -35,7 +35,7 @@ me_add_package(
         src/AnimationPackage.cpp
     RUNTIME_FACTORY createAnimationPackage
     EDITOR_TARGET me_animation_editor
-    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/HitCapsuleOverlay.cpp editor/ClipTool.cpp editor/ClipPreview.cpp editor/AnimationWindow.cpp editor/AnimationWindowTools.cpp editor/PosePreview.cpp editor/PreviewWindow.cpp editor/InspectorPreview.cpp editor/RetargetWindow.cpp editor/AnimationWindowPose.cpp editor/PoseLibraryWindow.cpp editor/AnimationEditorApi.cpp editor/ScriptPreview.cpp editor/RagdollOverlay.cpp
+    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/HitCapsuleOverlay.cpp editor/ClipTool.cpp editor/ClipPreview.cpp editor/ClipCurves.cpp editor/AnimationWindow.cpp editor/AnimationWindowTools.cpp editor/PosePreview.cpp editor/PreviewWindow.cpp editor/InspectorPreview.cpp editor/RetargetWindow.cpp editor/AnimationWindowPose.cpp editor/PoseLibraryWindow.cpp editor/AnimationEditorApi.cpp editor/ScriptPreview.cpp editor/RagdollOverlay.cpp
     EDITOR_FACTORY createAnimationEditor)
 if(TARGET me_animation_editor)
     # the previews' renderers (Animation Preview window, the Inspector's preview)
@@ -53,4 +53,13 @@ if(ME_BUILD_TESTS)
     target_include_directories(animation_bench PRIVATE src)
     target_link_libraries(animation_bench PRIVATE me_animation me_rendering)
     me_warnings(animation_bench)
+    if(TARGET me_animation_editor)
+        # curves of clips in the shared curve view
+        add_executable(clip_curves_tests tests/ClipCurvesTests.cpp)
+        target_include_directories(clip_curves_tests PRIVATE editor)
+        target_link_libraries(clip_curves_tests PRIVATE me_animation_editor)
+        target_compile_definitions(clip_curves_tests PRIVATE ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+        me_warnings(clip_curves_tests)
+        add_test(NAME clip_curves_tests COMMAND clip_curves_tests)
+    endif()
 endif()

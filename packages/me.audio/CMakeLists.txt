@@ -67,6 +67,7 @@ endif()
 me_add_package(
     TARGET me_audio
     SOURCES
+        src/AcousticGround.cpp
         src/AcousticTiles.cpp
         src/AudioComponents.cpp
         src/AudioEvent.cpp
@@ -153,6 +154,13 @@ if(ME_BUILD_TESTS)
     else()
         add_test(NAME audio_tests COMMAND audio_tests)
         set_tests_properties(audio_tests PROPERTIES RUN_SERIAL ON)  # it measures when sounds start
+    endif()
+    if(NOT ME_PLATFORM_WEB)
+        # acoustic probes along navigation meshes baked by me.navigation
+        add_executable(probe_placement_tests tests/ProbePlacementTests.cpp)
+        target_link_libraries(probe_placement_tests PRIVATE me_audio me_navigation)
+        me_warnings(probe_placement_tests)
+        add_test(NAME probe_placement_tests COMMAND probe_placement_tests)
     endif()
     # the audio thread's and the control thread's time in the workstation's scenes (run it in Release;
     # docs/design/audio-workstation-benchmark.md)

@@ -96,3 +96,12 @@ The package `me.splines` has three components, `SplineObjects`, `SplineMesh` and
 - **Followers** run on the server before physics, so a kinematic platform carries what stands on it, or on clients only, which tell the engine not to interpolate that entity (`WorldHost::hostDrivesTransform`).
 
 Left out: placing on the ground below the curve, a client's follower on a curve that the server moves (the client sees that curve late), sending `Time` of a client's follower.
+
+## Stage 6: animation clips, one editor in both windows
+
+The Animation window and Animation Studio edit the same `.clip` curves. Since the Animation window moved to `ui::CurveView`, the Studio still had a curve editor of its own: one key at a time, only up and down, no zoom.
+
+- `ClipCurves.h` in the editor library of `me.animation` describes a clip's curves to the view and holds the edits of keys (moving, tangents, interpolation, deleting), and both windows use it. What only the Studio has stays there: the blocking view, whole numbers with Ctrl, ease presets on the selected keys, a view that keeps showing everything until it is zoomed.
+- Clips do not change: files, compiling and playback are the same code as before. `clip_curves_tests` opens every clip that comes with the packages in the view and compares it before and after.
+- The view snapped a dragged key to a frame even when only its value was dragged. Keys of imported animations often lie between frames, so now a key keeps its exact time until it is dragged to another frame.
+- Handles reach as far as their weights say, in the Animation window too. On keys at every frame they are shorter than the key, so a key wins over its own handles under the mouse.

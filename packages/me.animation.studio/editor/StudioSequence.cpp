@@ -37,10 +37,10 @@ void StudioWindow::toggleExitPoseAtCursor() {
     sequenceDirty_ = true;
 }
 
-void StudioWindow::drawExitPoses(ImDrawList* dl, float x0, float width, float length, float top, float height) {
+void StudioWindow::drawExitPoses(ImDrawList* dl, float top, float height) {
     if (!hasClip_) return;
     for (float t : exitPoses(clip_)) {
-        const float x = x0 + t / length * width;
+        const float x = axis_.x(t);
         dl->AddTriangleFilled(ImVec2(x - 5, top), ImVec2(x + 5, top), ImVec2(x, top + 8), ui::color(ui::Role::Warn));
         dl->AddLine(ImVec2(x, top + 8), ImVec2(x, top + height), ui::color(ui::Role::Warn, 0.5f), 1.0f);
     }

@@ -14,6 +14,10 @@ public enum AcousticProbeFlags : uint
     Pathing = 1 << 1,
     /// <summary>No probes on the floors: only those placed by hand (<see cref="AcousticProbe"/>).</summary>
     ByHand = 1 << 2,
+    /// <summary>Probes along the navigation mesh, only where characters can walk, instead of over every floor. Every
+    /// place on the mesh reaches a probe in a straight line, and probes lead through every door. Bake the navigation
+    /// mesh first. Does nothing together with <see cref="ByHand"/>.</summary>
+    Navigation = 1 << 3,
 }
 
 /// <summary>
@@ -25,7 +29,8 @@ public enum AcousticProbeFlags : uint
 /// walls are heard around corners and through doors. Needs Steam Audio (package me.audio.steamaudio). Bake again
 /// after the level changed. Volumes larger than <see cref="TileSize"/> are baked in tiles that load around the listener,
 /// so one volume can cover a streaming map. Entities with an <see cref="AcousticProbe"/> inside the volume add probes
-/// placed by hand. C++: me::AcousticProbes, same name and layout.
+/// placed by hand; with <see cref="AcousticProbeFlags.Navigation"/> the others follow the navigation mesh.
+/// C++: me::AcousticProbes, same name and layout.
 /// </summary>
 [Component("MultiEngine.AcousticProbes")]
 public partial struct AcousticProbes : IComponent
