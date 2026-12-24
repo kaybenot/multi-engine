@@ -456,6 +456,30 @@ static void testAssetListing() {
 
 // A refresh in two parts (the editor reads the folders on a worker): reading writes nothing, taking it over gives new
 // files their .meta and removes orphaned ones, ids stay.
+static void testWriteJson() {
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "me_engine_tests_json";
+    fs::remove_all(folder);
+    const fs::path file = folder / "sub" / "a.scene";
+    std::string error;
+    CHECK(scene::writeJson(file, {{"version", 1}}, &error));
+    CHECK(scene::writeJson(file, {{"version", 2}, {"text", "a\xff"}}, &error));  // not UTF-8: replaced, the rest is there
+    std::ifstream in(file);
+    const auto back = nlohmann::json::parse(in, nullptr, false);
+    CHECK(back.is_object() && back.value("version", 0) == 2);
+    CHECK(std::distance(fs::directory_iterator(file.parent_path()), fs::directory_iterator()) == 1);  // nothing left beside it
+    CHECK(!scene::writeJson(file / "below" / "b.scene", {{"version", 1}}, &error) && !error.empty());  // a file is no folder
+    in.close();
+#ifndef _WIN32
+    const fs::path link = folder / "link.scene";  // a link stays one
+    fs::create_symlink(file, link);
+    CHECK(scene::writeJson(link, {{"version", 3}}, &error) && fs::is_symlink(link));
+    std::ifstream linked(file);
+    CHECK(nlohmann::json::parse(linked, nullptr, false).value("version", 0) == 3);
+#endif
+    fs::remove_all(folder);
+}
+
 static void testAssetScan() {
     namespace fs = std::filesystem;
     const fs::path root = fs::temp_directory_path() / "me_test_asset_scan";
@@ -553,13 +577,39 @@ static void testAssetManager() {
     CHECK(ref.get() && ref.get()->text == "one");
     CHECK(ref.get().get() == same.get().get());
     CHECK(reads.load() == 1);
-    const uint64_t firstVersion = ref.version();
     // now: loaded before it returns
     auto two = manager.get<Note>(b);
     CHECK(two && two->text == "two");
     CHECK(reads.load() == 2);
     CHECK(manager.get<Note>(b).get() == two.get());
     CHECK(reads.load() == 2);
+    // every worker needs an asset whose background load none of them has come to yet: it is read by who needs it first
+    if constexpr (kThreads) {
+        manager.invalidateAll<Note>(true);
+        JobSystem& jobs = JobSystem::instance();
+        jobs.ensureWorkers(1);
+        const unsigned workers = jobs.workers();
+        std::atomic<unsigned> arrived{0}, found{0};
+        std::atomic<bool> go{false};
+        std::vector<JobSystem::Handle> handles;
+        for (unsigned i = 0; i < workers; ++i)
+            handles.push_back(jobs.run([&] {
+                arrived.fetch_add(1);
+                while (!go) std::this_thread::sleep_for(std::chrono::microseconds(100));
+                if (const auto note = manager.get<Note>(a); note && note->text == "one") found.fetch_add(1);
+            }));
+        while (arrived < workers) std::this_thread::sleep_for(std::chrono::microseconds(100));
+        AssetRef<Note> queued = manager.load<Note>(a);
+        CHECK(queued.state() == AssetState::Loading);
+        go = true;
+        for (const JobSystem::Handle& h : handles) jobs.wait(h);
+        manager.waitIdle();
+        CHECK(found == workers && reads.load() == 3);
+        ref = same = queued;
+        CHECK(manager.get<Note>(b) != nullptr);
+        reads = 2;
+    }
+    const uint64_t firstVersion = ref.version();
     // preload
     std::vector<AssetRef<Note>> refs = manager.preload<Note>({a, b});
     manager.waitIdle();
@@ -1806,6 +1856,48 @@ std::vector<uint8_t> helloBytes(uint64_t schemaHash) {
     return {w.bytes().begin(), w.bytes().end()};
 }
 }  // namespace limitstest
+
+// A value changes and changes back while the confirmation of the one in between is lost: the client ends with the right one,
+// although nothing else in the world changes.
+static void testValueChangesBack() {
+    using namespace limitstest;
+    struct Lamp {
+        int32_t on = 0;
+    };
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    components.add<Lamp>("T.Lamp", {ME_FIELD(Lamp, on, Int, Unreliable)});
+    components.finalize();
+    LoopbackNetwork net;
+    ServerHost server(net.server(), components, rpcs, {});
+    MapInstance& main = server.createInstance("Main");
+    main.start();
+    const EntityId lamp = main.world().create();
+    main.world().add<Lamp>(lamp);
+    double t = 0;
+    ClientHost client(net.connect(), components, rpcs);
+    run(net, t, server, {&client}, 100, [&] { return client.connected() && client.world().alive(lamp); });
+    CHECK(client.world().alive(lamp));
+    if (!client.world().alive(lamp)) return;
+    run(net, t, server, {&client}, 20, [] { return false; });
+
+    main.world().get<Lamp>(lamp)->on = 1;
+    t += 0.02;
+    net.setTime(t);
+    server.tick();  // (sent, not lost)
+    net.setConditions({.lossPercent = 100});
+    client.update(0.02f);  // arrived; the confirmation does not
+    CHECK(client.world().get<Lamp>(lamp)->on == 1);
+    net.setConditions({});
+    main.world().get<Lamp>(lamp)->on = 0;
+    run(net, t, server, {&client}, 20, [] { return false; });
+    CHECK(client.world().get<Lamp>(lamp)->on == 0);
+    // confirmed: nothing more is sent
+    const uint64_t sent = net.stats().bytesToClients;
+    run(net, t, server, {&client}, 20, [] { return false; });
+    CHECK(net.stats().bytesToClients == sent);
+}
 
 // RPC floods are dropped and end in a kick; malformed messages are strikes; a trusted connection (the player of a
 // local game) is never limited; the slot of a removed client is free again at once.
@@ -3796,6 +3888,29 @@ static void testSaveGames() {
     const EntityId hero = instance->viewerOf(firstId);
     CHECK(hero != kInvalidEntity && instance->world().owner(hero) == firstId);
 
+    // A slot whose file cannot be loaded: a new game starts, and saving it leaves the old file (another version of the game
+    // may still read it)
+    {
+        std::ofstream(saveGamePath("old"), std::ios::binary) << "from the future";
+        auto other = makeSession();
+        other->begin(StartMode::Menu, {});
+        CHECK(other->startLocal(LocalGame{.save = "old"}));
+        for (int i = 0; i < 90; ++i) other->update(dt);
+        CHECK(other->client() && other->client()->connected());
+        other->leave();
+        other->update(dt);
+        std::filesystem::path kept = saveGamePath("old");
+        kept += ".unreadable";
+        std::ifstream in(kept, std::ios::binary);
+        CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "from the future");
+        CHECK(readSaveGame("old", nullptr, nullptr, nullptr));
+        in.close();
+        std::filesystem::remove(kept, ec);
+        CHECK(deleteSaveGame("old"));
+        module.connected = 1;
+        module.arrived = 0;
+    }
+
     // Leave: saved into slot1 first (the player is still there), then the server stops
     session->leave();
     session->update(dt);  // (applied at the start of the frame: nothing ticked after the save)
@@ -3858,6 +3973,31 @@ static void testSaveGames() {
             if (e["components"].contains("T.Counter")) out[e["id"].get<EntityId>()] = e["components"]["T.Counter"]["value"].get<int32_t>();
         return out;
     }();
+    // Many saves of one slot at once: the last one asked for is the one that stays, whole.
+    {
+        std::vector<uint64_t> tokens;
+        for (int i = 0; i < 12; ++i) {
+            session->update(dt);
+            tokens.push_back(server.requestSave("slot3", nlohmann::json{{"title", std::to_string(i)}}));
+        }
+        const std::map<EntityId, int32_t> last = counters(instance->world());
+        for (uint64_t token : tokens) {
+            int done = 0;
+            for (int i = 0; i < 5000 && done == 0; ++i) {
+                done = server.requestStatus(token, &error);
+                if (done == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            CHECK(done == 1);
+        }
+        nlohmann::json h, s;
+        CHECK(readSaveGame("slot3", &h, &s, nullptr) && h.value("title", std::string()) == "11");
+        for (const auto& e : s["instances"][0]["world"]["entities"])
+            if (e["components"].contains("T.Counter")) CHECK(last.at(e["id"].get<EntityId>()) == e["components"]["T.Counter"]["value"].get<int32_t>());
+        CHECK(deleteSaveGame("slot3"));
+        // a text that is not UTF-8 (a game may put any bytes into one) does not stop the save
+        CHECK(writeSaveGame("slot3", h, {{"name", "a\xff"}}, &error) && readSaveGame("slot3", &h, &s, nullptr) && s["name"].get<std::string>().starts_with("a"));
+        CHECK(deleteSaveGame("slot3"));
+    }
     const EntityId extra = instance->world().create();  // something the save does not have
     instance->world().add<Counter>(extra)->value = -1;
     const uint64_t loading = server.requestLoad("slot2");
@@ -5355,6 +5495,51 @@ static void predictCharacter(const WorldPosition& origin) {
     Transform seen;
     CHECK(other.predictedEntity() != own && other.sampleTransform(own, seen));
     CHECK(std::sqrt(distanceSq(seen.position, serverPos())) < 0.2f);
+}
+
+// A modified client sends movement commands much faster than real time: over time it gets as many steps as anybody else.
+static void testCommandRate() {
+    PredictionTestModule module({});
+    PlaySettings ps;
+    ps.clientCount = 1;
+    PackageSet modules;  // default project: physics on
+    modules.load(ProjectSettings{}, kContextServer | kContextClient);
+    PlaySession session(module, ps, &modules);
+    CHECK(session.start());
+    for (int i = 0; i < 60; ++i) session.update(1.0f / 60);
+    MapInstance& instance = *session.server().defaultInstance();
+    const ClientId cid = session.client(0).id();
+    const EntityId hero = instance.viewerOf(cid);
+    CHECK(instance.world().alive(hero));
+    if (!instance.world().alive(hero)) return;
+    const float speed = instance.world().get<CharacterController>(hero)->moveSpeed;
+    const WorldPosition start = instance.world().get<Transform>(hero)->position;
+    const auto began = std::chrono::steady_clock::now();
+    uint32_t sequence = 1000000;  // far ahead of the client's own (which are old news from then on)
+    const int frames = 600;
+    for (int i = 0; i < frames; ++i) {
+        BitWriter w;
+        w.writeU8(8);
+        w.writeU32(sequence);
+        sequence += 8;
+        for (int k = 0; k < 8; ++k) {
+            w.writeU8(static_cast<uint8_t>(int8_t{127}));  // x
+            w.writeU8(0);
+            w.writeU8(0);
+            w.writeVarInt(0);
+        }
+        BitReader r(w.bytes());
+        instance.handleInput(cid, r);
+        CHECK(r.ok());
+        session.update(1.0f / 60);
+    }
+    // (a machine slower than real time: the server goes by the clock then)
+    const double real = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    const double seconds = std::max(frames / 60.0, real);
+    const float moved = (instance.world().get<Transform>(hero)->position - start).x;
+    std::printf("  8 commands a frame: %.1f m in %.1f s at %.1f m/s\n", moved, seconds, speed);
+    CHECK(moved > speed * frames / 60.0f * 0.9f);              // not punished: it walks as fast as it may
+    CHECK(moved < speed * (seconds * 1.05 + 32.0 / 60 + 0.1));  // and what it could have saved up
 }
 
 static void testCharacterPrediction() { predictCharacter({}); }
@@ -7680,6 +7865,15 @@ static void testMapTransfer() {
     // The other player stays in town and no longer sees this one.
     CHECK(session.client(1).map() == "Town" && !session.client(1).world().alive(p));
 
+    // A pause: the client goes on from the tick of the instance it is in (this one started later than the server).
+    CHECK(dungeonInstance->currentTick() + 10 < server.currentTick());
+    server.setPaused(true);
+    run(0.5f);
+    CHECK(client.serverPaused());
+    server.setPaused(false);
+    run(0.5f);
+    CHECK(!client.serverPaused() && client.renderTick() > 0 && client.renderTick() <= static_cast<double>(dungeonInstance->currentTick()));
+
     // Back to town (the town's camera again), anywhere (the town has no spawn points).
     CHECK(server.transfer(cid, "Town"));
     run(1.5f);
@@ -8047,7 +8241,14 @@ static void testServerAdmin() {
     const json refused = ask("wrong", {{"command", "status"}});
     CHECK(!refused.value("ok", true) && refused.value("error", std::string()).find("token") != std::string::npos);
     CHECK(ask(token, {{"command", "close_instance"}, {"instance", arenaId}}).value("ok", false) && !server.instance(arenaId));
-    channel.stop();
+    {  // stopping does not wait for a command nobody answers any more
+        auto open = std::async(std::launch::async, [&] { return adminRequest("127.0.0.1", channel.port(), token, {{"command", "status"}}, 20000); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const auto began = std::chrono::steady_clock::now();
+        channel.stop();
+        CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(5));
+        CHECK(!open.get().value("ok", true));
+    }
     const json gone = adminRequest("127.0.0.1", channel.port(), token, {{"command", "status"}}, 500);
     CHECK(!gone.value("ok", true));
     fs::remove_all(tokenFile.parent_path());
@@ -8221,6 +8422,55 @@ static void testCellStreaming() {
     }
     CHECK(small.stats().bytes <= tight.memoryBudget && small.levelOf({11, 0}) == CellLevel::Full);
     small.unloadAll(client);
+    // Room for two cells and a camera that moves on: the cells left behind make way for the ones around it, and what is
+    // loaded then stays (a cell that does not fit is not loaded and dropped in turns).
+    StreamingSettings two = settings;
+    two.fullDistance = two.reducedDistance = 400;
+    size_t oneCell = 0;
+    {
+        StreamingSettings one = settings;
+        one.fullDistance = one.reducedDistance = 1;
+        one.hlodDistance = 1;
+        CellStreamer single(cellsFromFolder(folder), one);
+        for (int i = 0; i < 300 && single.stats().full == 0; ++i) {
+            single.update(client, {50, 0, 0});
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        oneCell = single.stats().bytes;
+        single.unloadAll(client);
+    }
+    CHECK(oneCell > 0);
+    two.memoryBudget = oneCell * 5 / 2;
+    CellStreamer moving(cellsFromFolder(folder), two);
+    auto stay = [&](Vec3 center) {
+        for (int i = 0; i < 200; ++i) {
+            moving.update(client, center);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    stay({50, 0, 0});
+    CHECK(moving.levelOf({0, 0}) == CellLevel::Full && moving.levelOf({1, 0}) == CellLevel::Full && moving.stats().full == 2);
+    stay({350, 0, 0});  // (the first two are still within the distance)
+    CHECK(moving.levelOf({3, 0}) == CellLevel::Full && moving.levelOf({0, 0}) == CellLevel::None && moving.stats().full == 2);
+    const uint64_t loadsBefore = moving.stats().loads;
+    stay({350, 0, 0});
+    CHECK(moving.stats().loads == loadsBefore);
+    moving.unloadAll(client);
+    // a budget smaller than any cell: the one the camera is in, once
+    two.memoryBudget = 1;
+    CellStreamer tiny(cellsFromFolder(folder), two);
+    for (int i = 0; i < 200; ++i) {
+        tiny.update(client, {350, 0, 0});
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(tiny.levelOf({3, 0}) == CellLevel::Full && tiny.stats().full == 1);
+    const uint64_t tinyLoads = tiny.stats().loads;
+    for (int i = 0; i < 50; ++i) {
+        tiny.update(client, {350, 0, 0});
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(tiny.stats().loads == tinyLoads);
+    tiny.unloadAll(client);
     fs::remove_all(folder.parent_path());
 
     // A play session with a streaming map: the server holds every cell, clients stream around their camera.
@@ -8534,6 +8784,7 @@ int main(int argc, char** argv) {
         {"collider shapes (cylinder, tapered, hull, plane), rotated", testColliderShapes},
         {"several colliders on one body", testColliderParts},
         {"several colliders on one body, on clients", testColliderPartsOnClients},
+        {"movement commands faster than real time", testCommandRate},
         {"character prediction and correction", testCharacterPrediction},
         {"character prediction 1200 km from the origin", testCharacterPredictionFarAway},
         {"modules and project settings", testModulesAndSettings},
@@ -8548,6 +8799,7 @@ int main(int argc, char** argv) {
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
         {"replication fingerprint (bytes on the wire)", testReplicationFingerprint},
+        {"a value that changes back while its confirmation is lost", testValueChangesBack},
         {"delta fields (crowds)", testDeltaFields},
         {"crowd replication", testCrowdReplication},
         {"crowd sheets", testCrowdSheets},
@@ -8578,6 +8830,7 @@ int main(int argc, char** argv) {
         {"asset manager (loading, hot reload, memory)", testAssetManager},
         {"assets by type and folder, text assets", testAssetListing},
         {"asset index read apart from taking it over", testAssetScan},
+        {"JSON files are written whole", testWriteJson},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
              else testSdkPackage(sdkProject);

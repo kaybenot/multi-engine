@@ -258,7 +258,13 @@ private:
     // One message or control frame. False when the connection was closed.
     bool frame(ConnectionId id, Conn& c, ws::FrameReader::Message& m, double now) {
         switch (m.opcode) {
-            case ws::kPing: ws::appendFrame(c.out, ws::kPong, {}, m.payload); return true;
+            case ws::kPing:
+                ws::appendFrame(c.out, ws::kPong, {}, m.payload);
+                if (c.out.size() - c.sent > settings_.maxQueuedBytes) {  // pings without end from someone who does not read the answers
+                    close(id, ws::kCloseSlow, "too slow", c.announced);
+                    return false;
+                }
+                return true;
             case ws::kPong:
                 if (m.payload.size() == sizeof(double)) {
                     double stamp = 0;

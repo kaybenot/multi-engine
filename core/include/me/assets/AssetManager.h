@@ -71,6 +71,7 @@ struct AssetSlot {
     std::atomic<uint64_t> lastUsed{0};  // trim() clock
     std::atomic<uint64_t> lastTick{0};  // use clock (budgets)
     std::atomic<bool> reloading{false};
+    std::atomic<bool> claimed{false};  // somebody reads it for the first time (its job, or who needed it before the job came to it)
     size_t bytes = 0;
     bool pinned = false;  // put() of an asset without a file: stays until its type is cleared
     bool byFile = false;  // asked for by file, not by id

@@ -32,7 +32,7 @@ public static unsafe class Physics
     /// <summary>First collider hit by a ray. <paramref name="ignore"/>: e.g. the character that shoots.</summary>
     /// <param name="origin">Start of the ray, in world space.</param>
     /// <param name="direction">Direction of the ray (normalized by the engine).</param>
-    /// <param name="maxDistance">How far to look, in meters.</param>
+    /// <param name="maxDistance">How far to look, in meters (<c>float.PositiveInfinity</c>: without an end).</param>
     /// <param name="hit">The hit, when the method returns true.</param>
     /// <param name="ignore">An entity whose colliders the ray passes through.</param>
     /// <param name="layers">Only colliders on these layers (null = every layer). Zones are never hit.</param>
@@ -130,7 +130,7 @@ public static unsafe class Physics
     /// <param name="origin">Where the sphere's center starts.</param>
     /// <param name="radius">Radius of the sphere, in meters.</param>
     /// <param name="direction">Direction to move (normalized by the engine).</param>
-    /// <param name="maxDistance">How far to move, in meters.</param>
+    /// <param name="maxDistance">How far to move, in meters (<c>float.PositiveInfinity</c>: without an end).</param>
     /// <param name="hit">The hit, when the method returns true.</param>
     /// <param name="ignore">An entity whose colliders it passes through (e.g. the player's character).</param>
     /// <param name="layers">Only colliders on these layers (null = every layer). Zones are never hit.</param>
@@ -233,7 +233,7 @@ public static unsafe class Physics
     /// </summary>
     /// <param name="origin">Start of the ray, in world space.</param>
     /// <param name="direction">Direction of the ray (normalized by the engine).</param>
-    /// <param name="maxDistance">How far to look, in meters.</param>
+    /// <param name="maxDistance">How far to look, in meters (<c>float.PositiveInfinity</c>: without an end).</param>
     /// <param name="results">Where the hits go: the nearest ones when there are more than fit.</param>
     /// <param name="ignore">An entity whose colliders the ray passes through.</param>
     /// <param name="layers">Only colliders on these layers (null = every layer). Zones are never hit.</param>
@@ -273,7 +273,7 @@ public static unsafe class Physics
     /// <param name="position">Where it starts, in world space.</param>
     /// <param name="rotation">Its rotation.</param>
     /// <param name="direction">Direction to move (normalized by the engine).</param>
-    /// <param name="maxDistance">How far to move, in meters.</param>
+    /// <param name="maxDistance">How far to move, in meters (<c>float.PositiveInfinity</c>: without an end).</param>
     /// <param name="hit">The hit, when the method returns true: as of a <see cref="SphereCast"/>.</param>
     /// <param name="ignore">An entity whose colliders it passes through.</param>
     /// <param name="layers">Only colliders on these layers (null = every layer). Zones are never hit.</param>
@@ -297,7 +297,7 @@ public static unsafe class Physics
     /// <param name="position">Where it starts, in world space.</param>
     /// <param name="rotation">Its rotation.</param>
     /// <param name="direction">Direction to move (normalized by the engine).</param>
-    /// <param name="maxDistance">How far to move, in meters.</param>
+    /// <param name="maxDistance">How far to move, in meters (<c>float.PositiveInfinity</c>: without an end).</param>
     /// <param name="results">Where the hits go: the nearest ones when there are more than fit.</param>
     /// <param name="ignore">An entity whose colliders it passes through.</param>
     /// <param name="layers">Only colliders on these layers (null = every layer).</param>

@@ -353,7 +353,7 @@ NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint
         s->yaw = yawOfRotation(t->rotation);
     }
     timeline_.record(e, *s);
-    seen_[e] = {s->sequence, s->end, true};
+    seen_[e] = {s->sequence, s->end, true, when - 1};
     ++starts_;
     driveAnimation(world, e, *s, def.get());
     return when;
@@ -370,7 +370,7 @@ bool ActionsServerSystem::interrupt(EntityId e, uint8_t reason, NetTime at) {
     s->end = when;
     s->interrupted = reason ? reason : 1;
     timeline_.record(e, *s);
-    seen_[e] = {s->sequence, s->end, true};
+    seen_[e] = {s->sequence, s->end, true, seen_[e].eventsTo};
     ++interrupts_;
 #ifdef ME_ACTIONS_ANIMATION
     endClip(world, playerId_, e, *s, instance_.tickRate());
@@ -398,15 +398,16 @@ void ActionsServerSystem::update(World& world, float) {
         if (!seen.known || seen.sequence != s.sequence || seen.end != s.end) {
             // game code wrote the component itself: the timeline (and the clip) follow
             const bool started = !seen.known || seen.sequence != s.sequence;
-            seen = {s.sequence, s.end, true};
+            seen = {s.sequence, s.end, true, !seen.known ? kNoNetTime : started ? s.start - 1 : seen.eventsTo};
             timeline_.record(e, s);
             if (started && s.action) driveAnimation(world, e, s, library.get(s.action).get());
         }
         if (s.action == 0) return;
         // server events whose moment passed in this tick (a back-dated start: the ones already behind, at once)
-        const NetTime from = lastNow_ == kNoNetTime ? s.start - 1 : std::max(lastNow_, s.start - 1);
+        const NetTime from = std::max(seen.eventsTo != kNoNetTime ? seen.eventsTo : lastNow_, s.start - 1);
         const NetTime to = std::min(now, s.end);
         if (to <= from) return;
+        seen.eventsTo = to;
         auto def = library.get(s.action);
         if (!def) return;
         def->eventsBetween(from - s.start, to - s.start, [&](const ActionEventDef& ev) {

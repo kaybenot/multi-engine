@@ -859,6 +859,12 @@ void testActionClipAndEvents() {
     withClip.clip = 0x1234;
     withClip.clipName = "Attack";
     withClip.clipSpeed = 1.5f;
+    ActionEventDef early = withClip.events.front();  // its moment is behind already when the late start arrives
+    early.name = "early";
+    early.nameHash = 0;
+    early.time = 40 * kNetMillisecond;
+    early.server = true;
+    withClip.events.insert(withClip.events.begin(), early);
     constexpr uint64_t kClipped = 0x5A5A000000000003ull;
     ActionLibrary::instance().add(kClipped, withClip);
     ArenaModule game;
@@ -876,7 +882,7 @@ void testActionClipAndEvents() {
     if (playerId == kInvalidComponent) return;
     // events: count them in every world
     struct Count {
-        int hit = 0, whoosh = 0;
+        int hit = 0, whoosh = 0, early = 0;
     };
     Count server, clients[2];
     auto subscribe = [](World& w, Count& c) {
@@ -886,6 +892,7 @@ void testActionClipAndEvents() {
             const auto* ev = static_cast<const ActionEvent*>(data);
             if (std::strcmp(ev->name, "hit") == 0) ++c.hit;
             if (std::strcmp(ev->name, "whoosh") == 0) ++c.whoosh;
+            if (std::strcmp(ev->name, "early") == 0) ++c.early;
         }, "test");
     };
     subscribe(sc.instance().world(), server);
@@ -910,6 +917,7 @@ void testActionClipAndEvents() {
     }
     std::printf("  events: server hit %d whoosh %d; client 0 hit %d whoosh %d; client 1 hit %d whoosh %d\n", server.hit, server.whoosh, clients[0].hit,
                 clients[0].whoosh, clients[1].hit, clients[1].whoosh);
+    SC_CHECK(server.early == 1);
     SC_CHECK(server.hit == 1 && server.whoosh == 0);  // the server: gameplay events only
     // the owner shows its entity now: the start arrived late, a short way back is still played (150 ms)
     SC_CHECK(clients[0].hit == 1 && clients[0].whoosh == 1);
@@ -1691,6 +1699,19 @@ void testHitscanLagCompensation() {
     sc.run(0.05);
     SC_CHECK(s.raycastPast(ray, hit));
     SC_CHECK(hit.world && hit.entity == wall && std::abs(hit.distance - 4.75f) < 0.05f);
+    // somebody with a history (a body as thick as a player's) in front of the wall does not open it
+    s.world().get<Transform>(wall)->position.z = 7.0f;
+    const EntityId guard = s.world().create();
+    s.world().add<Transform>(guard)->position = {shot.aimX, 0.0f, 4.0f};
+    s.world().add<Collider>(guard)->size = {2.0f, 4.0f, 0.8f};
+    *s.world().add<HistoryShape>(guard) = HistoryShape{.radius = 0.1f};
+    sc.run(0.3);
+    PastRay beside = ray;
+    beside.origin.x = shot.aimX + 0.5f;  // through the guard's collider, past its capsule
+    SC_CHECK(s.raycastPast(beside, hit));
+    SC_CHECK(hit.world && hit.entity == wall && std::abs(hit.distance - 6.75f) < 0.05f);
+    s.world().destroy(guard);
+    sc.run(0.05);
     PastRay throughWalls = ray;
     throughWalls.worldLayers = 0;
     SC_CHECK(s.raycastPast(throughWalls, hit) && hit.entity == target);
@@ -2137,6 +2158,94 @@ void testProjectileDeflect() {
         std::printf("  client %d: went on from %.2f m away, %.0f ms behind its new axis (made up at 1.25x)\n", i, ps.lastCatchUp, ps.lastLagMs);
         SC_CHECK(ps.lastCatchUp < 1.0f);
     }
+}
+
+// Hits of players whose time is behind the server's: somebody close to a wall is hit before the wall is, a slow
+// projectile that passes through a player asks once, and a player far from the shooter hears of a projectile that comes.
+void testProjectileHits() {
+    std::printf("projectiles: a player in front of a wall, a slow pass, a far target\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{c == 1 ? 0.0f : -250.0f, 0.0f, 10.0f}; };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) {
+        s.world().add<NetFidelity>(e)->reach = 2.5f;
+        *s.world().add<HistoryShape>(e) = HistoryShape{};
+    };
+    EntityId shooter = kInvalidEntity;
+    game.serverStart = [&](MapInstance& s) {
+        shooter = s.world().create();
+        s.world().add<Transform>(shooter)->position = {20, 0, 10};
+        me::interactions::InteractionsServer::of(s)->setResolver(kHitType, [](const me::interactions::InteractionContext&) {
+            me::interactions::InteractionResult r;
+            r.outcome = kOutcomeHit;
+            return r;
+        });
+    };
+    Scenario sc(game, {.clients = 2, .tickRate = 60, .project = projectilesProject()});
+    sc.setNet(0, {.latencyMs = 75});
+    sc.setNet(1, {.latencyMs = 20});
+    SC_CHECK(sc.start());
+    sc.run(3.0);
+    MapInstance& s = sc.instance();
+    auto* projectiles = me::projectiles::ProjectilesServer::of(s);
+    const EntityId near = game.players[sc.client(0).id()];
+    const float x = s.world().get<Transform>(near)->position.x;
+    SC_CHECK(std::abs(x) < 1.0f);  // (client 0 is the one at the center)
+    std::vector<std::pair<NetTime, EntityId>> hits;
+    std::vector<uint8_t> ends;
+    s.world().events().subscribe(static_cast<uint32_t>(s.world().events().find(me::interactions::kInteractionResolvedName)), [&](const void* d) {
+        const auto& r = *static_cast<const me::interactions::InteractionResolved*>(d);
+        hits.push_back({r.contact, r.target});
+    }, "test");
+    s.world().events().subscribe(static_cast<uint32_t>(s.world().events().find(me::projectiles::kProjectileEndedName)), [&](const void* d) {
+        ends.push_back(static_cast<const me::projectiles::ProjectileEnded*>(d)->reason);
+    }, "test");
+    me::projectiles::BallisticSpec spec;
+    spec.origin = {20, 1, 10};
+    spec.velocity = {-60, 0, 0};
+    spec.gravity = {0, 0, 0};
+    spec.radius = 0.1f;
+    spec.maxLifetime = 2.0f;
+    spec.owner = shooter;
+    spec.interaction = kHitType;
+
+    // slowly through the player and on
+    spec.origin.x = x + 3.0f;
+    spec.velocity.x = -4.0f;
+    const uint32_t slow = projectiles->spawn(spec);
+    sc.run(1.8);
+    SC_CHECK(projectiles->pool().find(slow) != nullptr);
+    SC_CHECK(hits.size() == 1 && hits[0].second == near);
+    sc.run(1.0);
+    SC_CHECK(hits.size() == 1 && ends.size() == 1 && ends[0] == 3);
+    hits.clear();
+    ends.clear();
+
+    // a wall right behind the player: the player is hit, then the wall
+    const EntityId wall = s.world().create();
+    s.world().add<Transform>(wall)->position = {x - 1.5f, 0.0f, 10.0f};
+    s.world().add<Collider>(wall)->size = {0.5f, 4.0f, 6.0f};
+    sc.run(0.1);
+    spec.origin.x = 20.0f;
+    spec.velocity.x = -60.0f;
+    const uint32_t fast = projectiles->spawn(spec);
+    sc.run(1.0);
+    std::printf("  in front of a wall: %zu hit(s), %zu end(s)\n", hits.size(), ends.size());
+    SC_CHECK(hits.size() == 1 && hits[0].second == near);
+    SC_CHECK(ends.size() == 1 && ends[0] == 1 && !projectiles->pool().find(fast));
+    // nobody there: the wall ends it at once
+    ends.clear();
+    spec.origin.z = 12.5f;
+    projectiles->spawn(spec);
+    sc.run(0.45);
+    SC_CHECK(ends.size() == 1 && ends[0] == 1);
+
+    // to the player 250 m away, past the first one: known to both from the start
+    spec.origin = {20, 1, 20};
+    spec.velocity.x = -120.0f;
+    spec.maxLifetime = 3.0f;
+    const uint32_t far = projectiles->spawn(spec);
+    sc.run(0.5);
+    for (int i = 0; i < 2; ++i) SC_CHECK(me::projectiles::ProjectilesClient::of(sc.client(i))->pool().find(far) != nullptr);
 }
 
 // ---------------------------------------------------------------- stage 7: presentation
@@ -2596,6 +2705,7 @@ int main(int argc, char** argv) {
         {"testAiServerTime", testAiServerTime},
         {"testProjectilePaths", testProjectilePaths},
         {"testProjectileDeflect", testProjectileDeflect},
+        {"testProjectileHits", testProjectileHits},
         {"testWatchersSeeResults", testWatchersSeeResults},
         {"testInflatedViewOffset", testInflatedViewOffset},
         {"testBackdatedInputs", testBackdatedInputs},

@@ -40,6 +40,7 @@ public interface IBanStore
 public sealed class BanList
 {
     private readonly object _lock = new();
+    private readonly object _saving = new();
     private readonly Dictionary<string, Ban> _bans = new(StringComparer.Ordinal);
     private IBanStore _store;
 
@@ -118,13 +119,17 @@ public sealed class BanList
 
     private void Persist()
     {
-        List<Ban> copy;
-        lock (_lock) copy = _bans.Values.ToList();
         var store = _store;
         Task.Run(() =>
         {
-            try { store.Save(copy); }
-            catch (Exception ex) { Log.Error($"auth: cannot save the bans: {ex.Message}"); }
+            // One save at a time, each of the list as it is then: of two bans at once, the last save has both.
+            lock (_saving)
+            {
+                List<Ban> copy;
+                lock (_lock) copy = _bans.Values.ToList();
+                try { store.Save(copy); }
+                catch (Exception ex) { Log.Error($"auth: cannot save the bans: {ex.Message}"); }
+            }
         });
     }
 }

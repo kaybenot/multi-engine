@@ -78,8 +78,15 @@ struct Projectile {
     uint8_t segmentCount = 0;
     Segment segments[kMaxSegments];
     bool ended = false;         // hit something / was removed (kept until its end event went out)
+    // server: it reached the world or the end of its time (the reason, 0: not yet), but players whose own time is behind
+    // are still to be checked against the last part of the way
+    uint8_t stopReason = 0;
+    NetTime stopTime = 0;
+    WorldPosition stopPlace;
+    uint64_t request = 0;       // server: the interaction its last hit asked for (0: none), kept until `holdUntil` for its result
+    NetTime holdUntil = 0;
     const Segment& segmentAt(NetTime t) const;
-    WorldPosition position(NetTime t) const { return positionAt(segmentAt(t), gravity, drag, t); }
+    WorldPosition position(NetTime t) const { return stopReason && t >= stopTime ? stopPlace : positionAt(segmentAt(t), gravity, drag, t); }
 };
 
 // A projectile stopped (C#: MultiEngine.ProjectileEnded): what it hit (entity, or 0 for the world, or the time ran out).
@@ -139,7 +146,7 @@ public:
 private:
     void broadcast(const Projectile& p, uint8_t record, uint32_t predictedKey = 0, EntityId shooter = kInvalidEntity);
     void end(World& world, Projectile& p, NetTime t, const WorldPosition& at, EntityId hit, uint8_t reason);
-    bool hitsWorld(const Projectile& p, const WorldPosition& a, const WorldPosition& b, WorldPosition& at) const;
+    bool hitsWorld(const Projectile& p, const WorldPosition& a, const WorldPosition& b, WorldPosition& at, float& fraction) const;
 
     MapInstance& instance_;
     ProjectilePool pool_;

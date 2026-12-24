@@ -324,14 +324,21 @@ bool AdminChannel::start(const Settings& settings, std::string* error) {
         return false;
     }
     token_ = settings.token;
+    {
+        std::lock_guard lock(mutex_);
+        stopping_ = false;
+    }
     return http_.start(settings.port, [this](const HttpRequest& r, HttpConnection& c) { handle(r, c); }, error, settings.bindAddress);
 }
 
 void AdminChannel::stop() {
+    {  // first the commands nobody will answer any more: http_.stop() waits for their connections
+        std::lock_guard lock(mutex_);
+        stopping_ = true;
+        for (auto& p : pending_) p->answer.set_value(fail("the server is stopping"));
+        pending_.clear();
+    }
     http_.stop();
-    std::lock_guard lock(mutex_);
-    for (auto& p : pending_) p->answer.set_value(fail("the server is stopping"));
-    pending_.clear();
 }
 
 void AdminChannel::handle(const HttpRequest& request, HttpConnection& connection) {
@@ -355,6 +362,7 @@ void AdminChannel::handle(const HttpRequest& request, HttpConnection& connection
     std::future<json> result = pending->answer.get_future();
     {
         std::lock_guard lock(mutex_);
+        if (stopping_) return answer(503, fail("the server is stopping"));
         pending_.push_back(pending);
     }
     if (result.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return answer(503, fail("the server did not answer in time"));

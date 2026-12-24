@@ -76,6 +76,13 @@ void testProtocol() {
         small.feed(frame);
         CHECK(small.next(m, error) == -1);
     }
+    {   // a length near 2^64 after a part: refused, not added up past the end of the numbers
+        ws::FrameReader r(true, 1024);
+        const std::vector<uint8_t> bad = {0x02, 0x81, 0, 0, 0, 0, 1, 0x80, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+        r.feed(bad);
+        ws::FrameReader::Message m;
+        CHECK(r.next(m, error) == -1);
+    }
     // HTTP heads
     std::string request = "GET /play HTTP/1.1\r\nHost: x\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\n\r\nrest";
     std::vector<uint8_t> buffer(request.begin(), request.end());

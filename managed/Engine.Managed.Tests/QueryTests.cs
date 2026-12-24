@@ -93,6 +93,23 @@ internal static unsafe partial class Program
             foreach (int c in Components.Keys.ToList()) Remove(e, c);
         }
 
+        // Adding one component moves every other of its kind, as a full pool in the engine does.
+        [UnmanagedCallersOnly]
+        public static void* AddComponent(void* world, uint e, int c)
+        {
+            Add(e, c);
+            var set = Components[c];
+            foreach (uint id in set.Keys.ToList())
+            {
+                var moved = NativeMemory.AllocZeroed(16);
+                Buffer.MemoryCopy((void*)set[id], moved, 16, 16);
+                new Span<byte>((void*)set[id], 16).Fill(0xEE);
+                NativeMemory.Free((void*)set[id]);
+                set[id] = (IntPtr)moved;
+            }
+            return (void*)set[e];
+        }
+
         [UnmanagedCallersOnly]
         public static uint GetOwner(void* world, uint e) => Owners.TryGetValue(e, out var o) ? o : 0;
 
@@ -106,6 +123,7 @@ internal static unsafe partial class Program
         api->Log = &FakeWorld.Log;
         api->ComponentId = &FakeWorld.ComponentId;
         api->GetComponent = &FakeWorld.GetComponent;
+        api->AddComponent = &FakeWorld.AddComponent;
         api->Query = &FakeWorld.Query;
         api->DestroyEntity = &FakeWorld.Destroy;
         api->GetOwner = &FakeWorld.GetOwner;
@@ -113,6 +131,25 @@ internal static unsafe partial class Program
         ComponentTypes.Reset();
         FakeWorld.Clear();
         return new World((void*)1);
+    }
+
+    private static void AddACopyOfAnotherComponent()
+    {
+        var saved = Native.Api;
+        try
+        {
+            var world = MakeFakeWorld();
+            FakeWorld.Add(1, 2);
+            world.Get<QSingle>(new EntityId(1)).Value = 42;
+            world.Add(new EntityId(2), in world.Get<QSingle>(new EntityId(1)));  // a reference into the memory that Add moves
+            Check(world.Get<QSingle>(new EntityId(2)).Value == 42 && world.Get<QSingle>(new EntityId(1)).Value == 42, "the copy has the value, not freed memory");
+        }
+        finally
+        {
+            FakeWorld.Clear();
+            Native.Api = saved;
+            ComponentTypes.Reset();
+        }
     }
 
     private static void QueryWithoutAllocations()

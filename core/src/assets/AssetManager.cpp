@@ -284,19 +284,34 @@ std::shared_ptr<detail::AssetSlot> AssetManager::acquire(std::type_index type, A
         slot->lastTick.store(tick, std::memory_order_relaxed);
     if (start) {
         if (wait) {
-            read(slot, loader, false);
+            if (slot->claimed.exchange(true, std::memory_order_acq_rel)) {  // another thread was quicker
+                while (slot->state.load(std::memory_order_acquire) == AssetState::Loading) std::this_thread::sleep_for(std::chrono::microseconds(200));
+            } else {
+                read(slot, loader, false);
+            }
             loaded(type);
         } else {
             JobSystem::instance().run(
                 [this, slot, loader, type]() mutable {
-                    read(slot, loader, false);
+                    if (!slot->claimed.exchange(true, std::memory_order_acq_rel)) read(slot, loader, false);
                     slot.reset();
                     loaded(type);
                 },
                 JobSystem::Priority::Background);
         }
     } else if (wait) {
-        // somebody else is loading it: a job. Wait for it (helping with other jobs would risk running a long one).
+        // Somebody else is to load it. A job that has not come to it yet: it is read here, now (the job may wait for this
+        // very thread: a worker that needs the asset). Otherwise wait for it to end (helping with other jobs would risk
+        // running a long one).
+        if (slot->state.load(std::memory_order_acquire) == AssetState::Loading && !slot->claimed.exchange(true, std::memory_order_acq_rel)) {
+            {
+                std::shared_lock lock(impl_->mutex);
+                if (const Impl::Type* t = impl_->find(type)) loader = t->loader;
+            }
+            impl_->loading.fetch_add(1, std::memory_order_acq_rel);
+            read(slot, loader, false);
+            loaded(type);
+        }
         while (slot->state.load(std::memory_order_acquire) == AssetState::Loading) std::this_thread::sleep_for(std::chrono::microseconds(200));
         if (fresh && hotReload()) {
             // it was in memory: is it still what the file says?

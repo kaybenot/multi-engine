@@ -253,7 +253,10 @@ bool GameSession::startLocalServer(std::string* error) {
         std::string why;
         std::vector<std::string> warnings;
         if (!readSaveGame(game_.save, &header, &state, &why) || !local_->server().restoreState(state, &warnings)) {
-            logError("saved game {}: {} - a new game instead", game_.save, why.empty() && !warnings.empty() ? warnings.front() : why);
+            // the new game is saved into this slot: what is there may still be loaded by another version of the game
+            const std::filesystem::path kept = setAsideSaveGame(game_.save);
+            logError("saved game {}: {} - a new game instead{}", game_.save, why.empty() && !warnings.empty() ? warnings.front() : why,
+                     kept.empty() ? std::string() : " (the old one is kept as " + kept.filename().string() + ")");
             ServerHost& server = local_->server();
             const MapDefinition* start = setup_.maps.defaultMap();
             if (server.instances().empty()) server.createInstance(start ? start->name : std::string("Main"));

@@ -217,6 +217,7 @@ private:
         uint16_t sequence = 0;
         int64_t end = 0;
         bool known = false;
+        NetTime eventsTo = kNoNetTime;  // its run's events up to this time were emitted (kNoNetTime: since the last tick)
     };
     std::unordered_map<EntityId, Seen> seen_;
     uint64_t starts_ = 0, interrupts_ = 0, events_ = 0;
