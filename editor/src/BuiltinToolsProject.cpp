@@ -1686,6 +1686,7 @@ void EditorApp::registerPlayTools() {
                 if (job.game && moves) throw ToolError("position / lookAt / entity move the Scene view's camera: the Game view shows the scene's camera entity.");
                 if (moves) {
                     job.restoreCamera = true;
+                    job.frames = 20;  // clouds, SSGI, TAA gather over frames: at a new place the first ones are streaky and noisy
                     job.savedCamera = sceneView_.camera();
                     if (args.has("entity")) {
                         const auto e = static_cast<EntityId>(args.integer("entity"));

@@ -131,6 +131,6 @@ The rest is the forward path's MSAA: multisampled color and depth, forward items
 - Base colors above 1 (HDR albedo) are clamped in the G-buffer.
 - A material whose G-buffer pipeline cannot be created is missing for one frame (the log says so); from the next frame on its shader is lit forward. Pipelines compiled in the background with *SkipUntilReady* are skipped until ready, as in the forward pass.
 - No per-material shading models (subsurface, clear coat, anisotropy): there are none in the forward path either; a shading model ID would take a channel of target 0 or 1.
-- MSAA and the G-buffer in place of the prepass were compared as pictures on Mesa's CPU driver (Full and Compat tier) only; their time on a graphics card is not measured. `render_bench --render-path deferred [--msaa 4]` does it.
+- MSAA and the G-buffer in place of the prepass were compared as pictures on Mesa's CPU driver (Full and Compat tier). Their time on a graphics card is in the [benchmark](deferred-rendering-benchmark.md#msaa-time): with MSAA, deferred is slower than forward unless many surfaces are lit on top of each other.
 - SSR does not use the smoothness it could now read from the G-buffer: rays are still traced for rough surfaces, whose material then ignores them.
 - No tiled / compute light culling of its own: the path reads the same clustered light lists as forward (built on the CPU or by the light assignment compute pass), which keeps the two paths identical.

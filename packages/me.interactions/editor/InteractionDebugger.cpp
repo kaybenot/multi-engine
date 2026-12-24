@@ -212,6 +212,7 @@ bool InteractionDebugger::open(const fs::path& file) {
 // ---------------------------------------------------------------- the window
 
 void InteractionDebugger::drawWindow(bool& open) {
+    ImGui::SetNextWindowSize(ImVec2(900, 560), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Interaction Debugger", "InteractionDebugger").c_str(), &open)) {
         ImGui::End();
         return;

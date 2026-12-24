@@ -306,6 +306,7 @@ void VersionControlModule::pushCurrentBranch() {
 // ============================================================================ panel
 
 void VersionControlModule::drawPanel(bool& open) {
+    ImGui::SetNextWindowSize(ImVec2(480, 640), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Version control", "Git").c_str(), &open)) {
         ImGui::End();
         return;
