@@ -40,6 +40,8 @@ void registerBuiltins(ComponentRegistry& registry, const PositionEncoding& posit
                                           ME_FIELD(Spline, handles, Raw, Reliable),
                                       });
     registry.setServerStatic(kSplineName);  // static ones are loaded by the server too: things ride on them there
+    registry.setCrowdLook(kTransformName);
+    registry.setCrowdLook(kAttachmentName);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kTransformName, "Core");
     registry.setCategory(kNameName, "Core");

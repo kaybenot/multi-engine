@@ -19,6 +19,9 @@ struct NetConditions {
     double lossPercent = 0.0;  // unreliable: dropped; reliable: delayed by a simulated resend
     double duplicatePercent = 0.0;  // unreliable: delivered twice (the copy a little later)
     double reorderPercent = 0.0;    // unreliable: held back by one more latency (arrives after later packets)
+    // What the connection carries to the client (0: no limit): more waits in a queue like in a router's, up to 300 ms;
+    // unreliable packets that would wait longer are dropped.
+    double kilobytesPerSecond = 0.0;
 };
 
 // In-memory network: one server endpoint + any number of client endpoints, all in one
@@ -93,6 +96,7 @@ private:
         double lastReliableToServer = 0.0;
         double lastReliableToClient = 0.0;
         uint64_t bytesToServer = 0, bytesToClient = 0;
+        double busyUntil = 0.0;  // the queue to the client is empty then (NetConditions::kilobytesPerSecond)
         bool custom = false;  // conditions below instead of the network's
         NetConditions conditions;
     };

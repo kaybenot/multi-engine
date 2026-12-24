@@ -178,6 +178,9 @@ void registerRenderComponents(ComponentRegistry& registry) {
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);
     registry.setAlwaysRelevant(kVolumeName);  // weather: a zone far away may still be blending in
+    // what a client keeps of a far crowd member (me.netcode, CrowdMember)
+    for (const char* look : {kModelName, kMaterialValuesName, kPointLightName, kSpotLightName, kAreaLightName})
+        registry.setCrowdLook(look);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kModelName, "Rendering");
     registry.setCategory(kFoliageName, "Rendering");

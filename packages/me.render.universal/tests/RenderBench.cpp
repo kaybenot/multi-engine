@@ -430,6 +430,7 @@ int main(int argc, char** argv) {
     RenderPath renderPath = RenderPath::ClusteredForward;
     GpuWork gpuCulling = GpuWork::Auto, occlusionCulling = GpuWork::Auto, lightAssignment = GpuWork::Auto;
     bool noPrepass = false;
+    int msaa = 0;
     int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
@@ -461,6 +462,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cascades") == 0 && i + 1 < argc) cascadeOverride = std::clamp(std::atoi(argv[++i]), 1, 4);
         else if (std::strcmp(argv[i], "--no-fit") == 0) noFit = true;
         else if (std::strcmp(argv[i], "--no-prepass") == 0) noPrepass = true;
+        else if (std::strcmp(argv[i], "--msaa") == 0 && i + 1 < argc) msaa = std::atoi(argv[++i]);  // 2, 4, 8 samples instead of the scene's anti-aliasing
         else if (std::strcmp(argv[i], "--render-path") == 0 && i + 1 < argc) renderPath = std::strcmp(argv[++i], "deferred") == 0 ? RenderPath::Deferred : RenderPath::ClusteredForward;
         else if (std::strcmp(argv[i], "--gpu-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], gpuCulling)) ++i;
         else if (std::strcmp(argv[i], "--occlusion-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], occlusionCulling)) ++i;
@@ -589,6 +591,7 @@ int main(int argc, char** argv) {
         if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
         if (everyFrame) s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
         if (contact) s.shadows.contact.enabled = true;
+        if (msaa > 1) s.quality.antiAliasing = msaa >= 8 ? AntiAliasing::MSAA8 : msaa >= 4 ? AntiAliasing::MSAA4 : AntiAliasing::MSAA2;
         if (noPrepass) {
             s.view.environment.ambientOcclusion.intensity = 0.0f;
             s.view.environment.ssr.enabled = 0;

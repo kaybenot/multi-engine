@@ -148,6 +148,15 @@ bool ComponentRegistry::setNetPriority(std::string_view name, float priority) {
     return false;
 }
 
+bool ComponentRegistry::setCrowdLook(std::string_view name) {
+    for (ComponentDesc& c : components_)
+        if (c.name == name) {
+            c.crowdLook = true;
+            return true;
+        }
+    return false;
+}
+
 bool ComponentRegistry::setTransient(std::string_view name) {
     if (finalized_) return false;
     for (ComponentDesc& c : components_)

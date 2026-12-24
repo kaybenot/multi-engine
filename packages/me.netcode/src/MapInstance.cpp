@@ -62,6 +62,13 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
     for (const auto& [component, priority] : settings.crowd.priorities)
         if (const ComponentId id = components.idOf(component); id != kInvalidComponent)
             priorities_[id] = std::isfinite(priority) ? std::max(priority, 0.0001f) : 1.0f;
+    look_.resize(components.count());
+    for (size_t i = 0; i < components.count(); ++i) look_[i] = components.get(static_cast<ComponentId>(i)).crowdLook;
+    for (const std::string& component : settings.crowd.lookComponents)
+        if (const ComponentId id = components.idOf(component); id != kInvalidComponent) look_[id] = 1;
+    if (transformId_ != kInvalidComponent) look_[transformId_] = 1;
+    crowdMemberId_ = components.idOf(kCrowdMemberName);
+    if (!(settings_.crowd.simplifiedPrecision > 0.0f)) settings_.crowd.simplifiedPrecision = 0.1f;
     predicted_.init(components);
     fidelityId_ = components.idOf(kNetFidelityName);
     historyShapeId_ = components.idOf(kHistoryShapeName);
@@ -526,6 +533,15 @@ void MapInstance::applyAck(Member& c, Tick tick) {
     SentSnapshot& snap = c.history[tick % c.history.size()];
     if (snap.tick != tick || snap.acked) return;
     snap.acked = true;
+    c.budget.acked(tick, tick_);
+    for (const proto::CrowdEntry& entry : snap.crowd) {
+        auto view = c.known.find(entry.entity);
+        if (view == c.known.end() || !view->second.simplified || tick <= view->second.crowdAckedTick) continue;
+        view->second.crowdHas = true;
+        view->second.crowdAcked = entry.pose;
+        view->second.crowdAckedTick = tick;
+    }
+    snap.crowd.clear();
     for (const SentEntry& entry : snap.entries) {
         auto view = c.known.find(entry.entity);
         if (view == c.known.end() || tick < view->second.spawnTick) continue;  // entity was re-spawned since
@@ -626,17 +642,25 @@ void MapInstance::writeComponentFull(BitWriter& w, const ComponentDesc& desc, co
     proto::writeFields(w, desc, data, mask);
 }
 
-void MapInstance::writeSpawn(BitWriter& w, Member& c, EntityId e) {
+void MapInstance::writeSpawn(BitWriter& w, Member& c, EntityId e, bool simplified) {
     const bool isOwner = world_.owner(e) == c.id;
     EntityView& view = c.known[e];
     view = EntityView{};
     view.spawnTick = tick_;
     view.isOwner = isOwner;
+    view.simplified = simplified;
+    if (simplified) {  // the spawn brings the exact place; sheets go on from there
+        const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
+        view.crowdAcked = view.crowdLast = proto::crowdPose(t->position, t->rotation, settings_.crowd.simplifiedPrecision);
+        view.crowdHas = true;
+        view.crowdAckedTick = view.crowdSent = tick_;
+    }
+    auto sent = [&](ComponentId id) { return components_.get(id).replicated() && (!simplified || look_[id]); };
 
     const auto* comps = world_.componentsOf(e);
     uint32_t count = 0;
     for (ComponentId id : *comps)
-        if (components_.get(id).replicated()) ++count;
+        if (sent(id)) ++count;
 
     proto::writeMsg(w, Msg::Spawn);
     w.writeVarUInt(e);
@@ -645,7 +669,7 @@ void MapInstance::writeSpawn(BitWriter& w, Member& c, EntityId e) {
     w.writeVarUInt(count);
     for (ComponentId id : *comps) {
         const ComponentDesc& desc = components_.get(id);
-        if (!desc.replicated()) continue;
+        if (!sent(id)) continue;
         const auto* data = static_cast<const uint8_t*>(world_.get(id, e));
         writeComponentFull(w, desc, data, isOwner);
         CompShadow& shadow = view.comps[id];
@@ -826,14 +850,19 @@ void MapInstance::replicate() {
         std::vector<Candidate> candidates;
         // 0: no budget (a local game: the network is in memory; its players over ENet have one). Without one,
         // everything goes every tick in full: there is no bandwidth to save.
-        const uint32_t budget = host_.snapshotBudget(c.id, settings_.snapshotBudgetBytes);
-        const bool crowd = budget != 0;
+        const bool crowd = host_.snapshotBudget(c.id, settings_.snapshotBudgetBytes) != 0;
         const bool deltas = crowd && settings_.crowd.deltaCompression;
+
+        std::vector<CrowdDue> crowdPoses;  // far members of crowds whose place is due
+        if (c.crowdInterval == 0) c.crowdInterval = std::max<uint32_t>(1, settings_.crowd.simplifiedInterval);
+        c.simplifiedCount = 0;
 
         for (const auto& [e, d2] : relevant) {
             auto known = c.known.find(e);
+            const bool simplified = crowd && simplifiedFor(c, e, d2, known != c.known.end() && known->second.simplified);
+            c.simplifiedCount += simplified;
             if (known == c.known.end()) {
-                writeSpawn(reliable, c, e);
+                writeSpawn(reliable, c, e, simplified);
                 continue;
             }
             EntityView& view = known->second;
@@ -844,13 +873,21 @@ void MapInstance::replicate() {
                 // Ownership changed: owner-only fields must be (re)sent, simplest is a re-spawn.
                 proto::writeMsg(reliable, Msg::Despawn);
                 reliable.writeVarUInt(e);
-                writeSpawn(reliable, c, e);
+                writeSpawn(reliable, c, e, simplified);
                 continue;
             }
+            if (view.simplified != simplified) {
+                // The loops below take away or add the components that are not its look. Coming closer, the place goes again in
+                // full with them (reliable: an entity that stands still would keep its rounded one).
+                view.simplified = simplified;
+                view.crowdHas = false;
+                view.crowdSent = view.crowdAckedTick = view.simplifiedSince = tick_;
+                if (!simplified) view.comps.erase(transformId_);
+            }
 
-            // removed components
+            // removed components (and, simplified, everything but its look)
             for (auto it = view.comps.begin(); it != view.comps.end();) {
-                if (!world_.has(it->first, e)) {
+                if (!world_.has(it->first, e) || (simplified && !look_[it->first])) {
                     proto::writeMsg(reliable, Msg::RemoveComponent);
                     reliable.writeVarUInt(e);
                     reliable.writeVarUInt(it->first);
@@ -863,7 +900,7 @@ void MapInstance::replicate() {
             Candidate cand{e, d2, view.starvation, {}};
             for (ComponentId id : *comps) {
                 const ComponentDesc& desc = components_.get(id);
-                if (!desc.replicated()) continue;
+                if (!desc.replicated() || (simplified && !look_[id])) continue;
                 const auto* data = static_cast<const uint8_t*>(world_.get(id, e));
                 auto shadowIt = view.comps.find(id);
                 if (shadowIt == view.comps.end()) {  // added component
@@ -890,13 +927,17 @@ void MapInstance::replicate() {
                     proto::writeFields(reliable, desc, data, mask);
                     proto::copyFields(desc, shadow.reliableSent.data(), data, mask);
                 }
+                if (simplified && id == transformId_) {  // its place goes in the sheets
+                    if (!driven) crowdDue(c, e, view, d2, crowdPoses);
+                    continue;
+                }
                 if (uint64_t mask = proto::diffFields(desc, data, shadow.acked.data(), desc.unreliableMask & ~driven))
                     cand.comps.emplace_back(id, mask);
             }
             if (cand.comps.empty()) continue;
             for (auto [id, mask] : cand.comps) cand.priority = std::max(cand.priority, priorities_[id]);
             if (crowd) {
-                cand.interval = sendInterval(e, d2);
+                cand.interval = simplified ? c.crowdInterval : sendInterval(e, d2);
                 // not yet: the client interpolates between the samples it has (the snapshot tells it the interval)
                 if (cand.interval > 1 && view.lastSent != 0 && tick_ - view.lastSent < cand.interval) {
                     ++stats_.updatesDeferred;
@@ -923,14 +964,23 @@ void MapInstance::replicate() {
             return a.distSq < b.distSq;
         });
 
+        const uint32_t budget = budgetOf(c, reliable.byteCount());
+        std::vector<CrowdSheet> sheets = makeCrowdSheets(crowdPoses);
+        size_t sheetBits = 0;
+        for (const CrowdSheet& s : sheets) sheetBits += s.bits.bitCount();
+
         BitWriter unreliable;
         SentSnapshot& record = c.history[tick_ % c.history.size()];
         record = SentSnapshot{};
         record.tick = tick_;
-        if (!candidates.empty()) {
-            proto::writeMsg(unreliable, Msg::Snapshot);
+        bool snapshot = false, limited = false;
+        if (!candidates.empty() || !sheets.empty()) {
+            snapshot = true;
+            proto::writeMsg(unreliable, sheets.empty() ? Msg::Snapshot : Msg::CrowdSnapshot);
             unreliable.writeU32(tick_);
-            const size_t budgetBits = budget ? size_t{budget} * 8 : SIZE_MAX;
+            const size_t totalBits = budget ? size_t{budget} * 8 : SIZE_MAX;
+            // the sheets of far crowds are sure of a quarter of the budget, and take what the others leave
+            const size_t budgetBits = budget ? totalBits - std::min(sheetBits, totalBits / 4) : SIZE_MAX;
             BitWriter entityBits;
             bool truncated = false;
             for (uint32_t index : order) {
@@ -973,8 +1023,47 @@ void MapInstance::replicate() {
                 }
             }
             unreliable.writeVarUInt(kInvalidEntity);  // end of snapshot
+            limited = truncated;
+            if (!sheets.empty()) {
+                size_t count = 0, bits = unreliable.bitCount();
+                for (const CrowdSheet& s : sheets) {  // at least one, even if it alone exceeds the budget
+                    if (count > 0 && bits + s.bits.bitCount() > totalBits) break;
+                    bits += s.bits.bitCount();
+                    ++count;
+                }
+                const size_t before = unreliable.bitCount();
+                unreliable.writeFloat(settings_.crowd.simplifiedPrecision);
+                proto::writeSendInterval(unreliable, c.crowdInterval);
+                unreliable.writeVarUInt(count);
+                for (size_t i = 0; i < count; ++i) {
+                    const CrowdSheet& s = sheets[i];
+                    unreliable.append(s.bits);
+                    for (size_t k = 0; k < s.members.size(); ++k) {
+                        s.views[k]->crowdLast = s.members[k].pose;
+                        s.views[k]->crowdSent = tick_;
+                    }
+                    record.crowd.insert(record.crowd.end(), s.members.begin(), s.members.end());
+                }
+                stats_.crowdSheets += count;
+                stats_.crowdPoses += record.crowd.size();
+                stats_.crowdBytes += (unreliable.bitCount() - before + 7) / 8;
+                limited |= count < sheets.size();
+                // Places that wait much longer than they should: rather send all of them less often (the client is told, so
+                // they still move smoothly) than some of them at random times. At most 4 times: beyond it, whoever waited
+                // longest goes first.
+                const uint32_t base = std::max<uint32_t>(1, settings_.crowd.simplifiedInterval);
+                if (count < sheets.size() && sheets[count].waited > c.crowdInterval + c.crowdInterval / 2) {
+                    c.crowdInterval = std::min(c.crowdInterval + 1, base * 4);
+                    c.crowdCalm = 0;
+                } else if (count < sheets.size()) {
+                    c.crowdCalm = 0;
+                } else if (++c.crowdCalm > 2 * c.crowdInterval && c.crowdInterval > base) {
+                    --c.crowdInterval;
+                    c.crowdCalm = 0;
+                }
+            }
             ++stats_.snapshotsSent;
-            if (truncated) ++stats_.snapshotsTruncated;
+            if (limited) ++stats_.snapshotsTruncated;
         }
 
         if (!c.predicted.empty()) writePredictionAcks(c, unreliable);
@@ -1004,6 +1093,7 @@ void MapInstance::replicate() {
             proto::writeMsg(packet, Msg::End);
             host_.send(c.id, Channel::Unreliable, packet.bytes());
             stats_.unreliableBytes += packet.byteCount();
+            if (snapshot) c.budget.sent(tick_, packet.byteCount(), limited);
         }
     }
 }

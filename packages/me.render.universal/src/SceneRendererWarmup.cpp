@@ -58,6 +58,7 @@ void SceneRenderer::prewarmEngine() {
     if (lightingPath_) {
         LightingPathPrewarm lp;
         lp.color = kHdrFormat;
+        lp.samples = samples;
         lp.quality = &quality_;
         lightingPath_->prewarm(lp);
     }
@@ -103,7 +104,7 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
         prepassAlphaClip_ = clip;
     }
     if (ensureShadowMaps()) shadowPipelineFor(shader);
-    if (lightingPath_ && samples <= 1 && gbufferEligible(*shaders_[shader].meta)) gbufferPipelineFor(shader, lightingPath_->gbufferFormats());
+    if (lightingPath_ && gbufferEligible(*shaders_[shader].meta)) gbufferPipelineFor(shader, lightingPath_->gbufferFormats(), samples);
     // the DrawRenderers variants of renderer features (prewarmFeatures)
     for (const FeatureVariant& v : featureVariants_) prewarmFeatureVariant(shader, v);
 }

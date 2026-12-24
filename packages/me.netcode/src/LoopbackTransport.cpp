@@ -129,13 +129,25 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
     (toServer ? stats_.bytesToServer : stats_.bytesToClients) += data.size();
     (toServer ? link.bytesToServer : link.bytesToClient) += data.size();
 
+    double queued = 0.0;  // waiting for the bandwidth of the connection
+    if (!toServer && cond.kilobytesPerSecond > 0.0) {
+        constexpr double kQueueSeconds = 0.3;
+        const double start = std::max(now_, link.busyUntil);
+        if (channel == Channel::Unreliable && start - now_ > kQueueSeconds) {
+            ++stats_.packetsDropped;
+            return;
+        }
+        link.busyUntil = start + static_cast<double>(data.size()) / (cond.kilobytesPerSecond * 1024.0);
+        queued = link.busyUntil - now_;
+    }
+
     double deliverAt;
     if (channel == Channel::Unreliable) {
         if (roll(cond.lossPercent)) {
             ++stats_.packetsDropped;
             return;
         }
-        deliverAt = now_ + randomDelay(cond);  // independent delays => may reorder
+        deliverAt = now_ + queued + randomDelay(cond);  // independent delays => may reorder
         if (roll(cond.reorderPercent)) deliverAt += std::max(0.001, cond.latencyMs / 1000.0);
         if (roll(cond.duplicatePercent)) {
             NetEvent copy;
@@ -144,10 +156,10 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
             copy.channel = channel;
             copy.data.assign(data.begin(), data.end());
             ++stats_.packetsDuplicated;
-            inFlight_.push(InFlight{now_ + randomDelay(cond) + 0.001, seq_++, linkId, toServer, std::move(copy)});
+            inFlight_.push(InFlight{now_ + queued + randomDelay(cond) + 0.001, seq_++, linkId, toServer, std::move(copy)});
         }
     } else {
-        double t = now_ + randomDelay(cond);
+        double t = now_ + queued + randomDelay(cond);
         // A "lost" reliable packet arrives later, after a simulated resend (~1 RTT + timeout); at most 64 resends
         // (100 % loss: the link is cut for a while, the packet comes once it is back... or after them).
         for (int resend = 0; resend < 64 && roll(cond.lossPercent); ++resend) t += 2.0 * cond.latencyMs / 1000.0 + 0.03;

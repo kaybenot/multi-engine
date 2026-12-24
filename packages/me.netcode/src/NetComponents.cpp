@@ -15,6 +15,7 @@ void registerNetComponents(ComponentRegistry& registry) {
     registry.add<ClientOnly>(kClientOnlyName, {});
     registry.add<Static>(kStaticName, {});
     registry.add<Relevance>(kRelevanceName, {ME_FIELD(Relevance, radius, Float, None)});
+    registry.add<CrowdMember>(kCrowdMemberName, {ME_FIELD(CrowdMember, distance, Float, None)});
 
     // A marker with no fields is not "replicated" by itself; AlwaysRelevant is read by the
     // server's interest management and never sent.
@@ -24,6 +25,7 @@ void registerNetComponents(ComponentRegistry& registry) {
     registry.setCategory(kClientOnlyName, "Network");
     registry.setCategory(kStaticName, "Network");
     registry.setCategory(kRelevanceName, "Network");
+    registry.setCategory(kCrowdMemberName, "Network");
     registry.setCategory(kAlwaysRelevantName, "Network");
     // fast interactions (docs/design/realtime-interactions.md): server only, never sent (no schema change)
     registry.add<NetFidelity>(kNetFidelityName, {ME_FIELD(NetFidelity, reach, Float, None)});
