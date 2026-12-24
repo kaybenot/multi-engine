@@ -28,6 +28,9 @@ public struct WorldPosition : IEquatable<WorldPosition>, IFormattable
     public float Z;
     private Vector3 _rest;  // what rounding X, Y and Z left out (C++: me::WorldPosition, the same layout)
 
+    /// <summary>The origin (0, 0, 0).</summary>
+    public static WorldPosition Zero => default;
+
     /// <summary>A place from three numbers.</summary>
     /// <param name="x">To the right (m).</param>
     /// <param name="y">Up (m).</param>

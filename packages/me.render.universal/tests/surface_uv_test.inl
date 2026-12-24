@@ -27,6 +27,7 @@ void testSurfaceUv(AppWindow& app, SceneRenderer& scene, const std::string& outP
         std::function<void(Graph&, NodeId sample)> build;  // what feeds the sample's UV
         bool values = false;     // with the entity's own _Move
         bool world = false;      // UVs from the place in the world
+        float border = 0.03f;    // how close to a texel's border (in texels) the picture may show the next one
     };
     const auto property = [](Graph& g, const char* reference, ShaderPropertyType type, std::array<float, 4> value) {
         Property p;
@@ -71,7 +72,8 @@ void testSurfaceUv(AppWindow& app, SceneRenderer& scene, const std::string& outP
                                "Out = select(abs(c) > 0.9, c * 0.5, c * 0.5 + 0.5) + (Push - 0.5) * 0.3;";
              const NodeId uv = g.add("input.uv", 0, 0);
              CHECK(g.connect(uv, 0, custom, 0) && g.connect(other, 1, custom, 1) && g.connect(custom, 0, sample, 1));
-         }},
+         },
+         false, false, 0.08f},  // (graphics cards decode sRGB a little differently: 0.04 texels on an RTX 3070)
         {"from the world, a sheet of pictures", MaterialModel::Lit, 0,
          [](Graph& g, NodeId sample) {
              const NodeId position = g.add("input.position", 0, 0), swizzle = g.add("channel.swizzle", 0, 0), book = g.add("uv.flipbook", 0, 0), time = g.add("input.time", 0, 0);
@@ -81,7 +83,7 @@ void testSurfaceUv(AppWindow& app, SceneRenderer& scene, const std::string& outP
              g.find(book)->values[2] = {2, 0, 0, 0};
              CHECK(g.connect(position, 0, swizzle, 0) && g.connect(swizzle, 0, book, 0) && g.connect(time, 0, book, 3) && g.connect(book, 0, sample, 1));
          },
-         false, true},
+         false, true, 0.1f},
     };
 
     const uint32_t W = 320, H = 240;
@@ -187,7 +189,7 @@ void testSurfaceUv(AppWindow& app, SceneRenderer& scene, const std::string& outP
                     if (wrap == SamplerWrap::Mirror) t = std::abs(t - 2.0f * std::floor(t * 0.5f + 0.5f));
                     t = std::clamp(t, 0.0f, 1.0f) * static_cast<float>(kTexels);
                     // (rounding decides at the texels' borders, more so for places 3 km out)
-                    border |= std::abs(t - std::round(t)) < (c.world ? 0.1f : 0.03f) && t > 0.0f && t < static_cast<float>(kTexels);
+                    border |= std::abs(t - std::round(t)) < c.border && t > 0.0f && t < static_cast<float>(kTexels);
                     texel[k] = std::min(static_cast<int>(t), static_cast<int>(kTexels) - 1);
                 }
                 if (border) continue;

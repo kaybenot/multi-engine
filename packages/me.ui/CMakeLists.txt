@@ -29,6 +29,7 @@ if(ME_BUILD_TESTS)
     target_link_libraries(chart_tests PRIVATE me_ui_core_tests me_imgui)
     me_warnings(chart_tests)
     add_test(NAME chart_tests COMMAND chart_tests)
+    set_tests_properties(chart_tests PROPERTIES RUN_SERIAL ON)  # it measures the CPU time of drawing
 endif()
 
 me_add_package(

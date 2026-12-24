@@ -1937,7 +1937,10 @@ void JoltPhysicsWorld::step(World& world, float dt) {
     if (im.role != Role::Server || dt <= 0.0f) return;
     im.vehicles->beforeStep();
     const int collisionSteps = im.stepsIn(dt);
-    constexpr int kStepsAtOnce = 64;  // Jolt makes the jobs of all the steps of an update at once: more of them in several updates
+    // Jolt makes the jobs of all the steps of an update at once, and its barrier takes only cMaxPhysicsJobs of them: past that the
+    // update waits for itself forever. A step has up to 14 jobs and 10 kinds of them for every thread, so the more threads, the
+    // fewer steps at once; the rest go in further updates. Half of the barrier: a reserve for a Jolt with more kinds of jobs.
+    const int kStepsAtOnce = std::clamp(JPH::cMaxPhysicsJobs / 2 / (14 + 10 * jolt().jobs->GetMaxConcurrency()), 1, 64);
     const int runs = (collisionSteps + kStepsAtOnce - 1) / kStepsAtOnce;
     // the profiler's Physics module and the performance statistics (every map instance adds its own)
     static const perf::MetricId simulate = perf::metric("Physics: simulate", perf::Unit::Milliseconds, perf::Kind::Time, "Physics");

@@ -40,6 +40,9 @@ internal static partial class Program
     private static void PlacesFarAway()
     {
         // half a millimeter at a time, 1000 km away, where a float has steps of 6 cm
+        bool nowhere = true;
+        var place = nowhere ? WorldPosition.Zero : t.Position;  // (a Vector3 on one side does not compile: CS0172)
+        Check(place == Vector3.Zero && place.Length() == 0f, "WorldPosition.Zero");
         var start = WorldPosition.FromDoubles(1_000_000.25, 2, -3_000_000.125);
         var t = new Transform { Position = start };
         for (int i = 0; i < 2000; i++) t.Position += new Vector3(0.0005f, 0, -0.0005f);

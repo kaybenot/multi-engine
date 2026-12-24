@@ -37,6 +37,7 @@
 #include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
 #include "me/core/Sha256.h"
+#include "me/packages/PackageRegistry.h"
 #include "me/packages/PackageSigning.h"
 
 namespace me::editor {
@@ -444,13 +445,13 @@ bool PackageManagerPanel::installFromRegistry(const std::string& id, const std::
         const std::string actual = sha256File(archive);
         if (actual != sha) return done(false, trf("The download of {} does not match the registry (SHA-256 {}, expected {}): not installed.", j.id, actual, sha));
         // no links in the archive: they could point outside the folder (tar refuses absolute paths and '..' itself)
-        if (GitClient::exec("tar -tvzf " + GitClient::quote(pathToUtf8(archive)), out) != 0) return done(false, "tar: " + out.substr(0, 300));
+        if (GitClient::exec(tarCommand() + " -tvzf " + GitClient::quote(pathToUtf8(archive)), out) != 0) return done(false, "tar: " + out.substr(0, 300));
         for (size_t line = 0; line < out.size();) {
             const size_t end = std::min(out.find('\n', line), out.size());
             if (end > line && (out[line] == 'l' || out[line] == 'h')) return done(false, trf("The archive of {} contains links: not installed.", j.id));
             line = end + 1;
         }
-        if (GitClient::exec("tar -xzf " + GitClient::quote(pathToUtf8(archive)) + " -C " + GitClient::quote(pathToUtf8(j.work / "unpacked")), out) != 0)
+        if (GitClient::exec(tarCommand() + " -xzf " + GitClient::quote(pathToUtf8(archive)) + " -C " + GitClient::quote(pathToUtf8(j.work / "unpacked")), out) != 0)
             return done(false, "tar: " + out.substr(0, 300));
         fs::path folder = j.work / "unpacked";
         if (!fs::exists(folder / "package.json", ec)) {  // or in one top folder
