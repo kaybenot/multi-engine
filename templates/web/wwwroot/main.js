@@ -6,7 +6,15 @@
 // (.mepak) go to the engine's memory (runtime/client/WebMaps.cpp takes them from globalThis.meContent) and stay in the
 // browser's cache until the game has other ones; the late ones belong to single maps and are downloaded when the engine
 // asks for them. The other files (game.json, client.json) are put into the page's file system under /game.
-import { dotnet } from './_framework/dotnet.js';
+//
+// A site may have a second build of the engine, with threads (threads/_framework). Browsers allow threads (shared memory)
+// only on pages sent with the headers
+//   Cross-Origin-Opener-Policy: same-origin
+//   Cross-Origin-Embedder-Policy: require-corp
+// Then the page takes that one, everywhere else the one without; the game is the same. ?threads=0 turns them off.
+const wantThreads = globalThis.crossOriginIsolated && new URLSearchParams(location.search).get('threads') !== '0';
+const threads = wantThreads && await fetch('threads/_framework/dotnet.js', { method: 'HEAD' }).then((r) => r.ok, () => false);
+const { dotnet } = await import(threads ? './threads/_framework/dotnet.js' : './_framework/dotnet.js');
 
 const status = document.getElementById('status');
 const show = (text) => { status.textContent = text; status.style.display = text ? 'flex' : 'none'; };
@@ -150,6 +158,10 @@ try {
     kept?.keys().then((keys) => { for (const key of keys) if (!current.has(key.url)) kept.delete(key); }).catch(() => {});
     return loose.filter((file) => file);
   })();
+  // workers for the threads the engine starts (its jobs: one per core, physics: up to 8, the sound's mixer, streamed
+  // music) and .NET's own: a thread that finds no worker waits for ever
+  const cores = navigator.hardwareConcurrency ?? 4;
+  if (threads) dotnet.withConfig({ pthreadPoolInitialSize: 16 + cores + Math.min(cores, 8), pthreadPoolUnusedSize: 4 });
   const engine = dotnet
     .withApplicationArguments(...args)
     .withResourceLoader((type, name, uri) => type === 'dotnetjs' ? uri : fetchRuntimeFile(uri))

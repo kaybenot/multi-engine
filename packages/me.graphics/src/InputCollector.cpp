@@ -66,7 +66,7 @@ uint32_t gamepadFeatures(SDL_Gamepad* pad) {
 // A phone or tablet: its player starts with touch, before the first finger comes down (on-screen controls show at once).
 bool touchFirst() {
 #ifdef __EMSCRIPTEN__
-    return EM_ASM_INT({ return (navigator.maxTouchPoints > 0 && window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ? 1 : 0; }) != 0;
+    return MAIN_THREAD_EM_ASM_INT({ return (navigator.maxTouchPoints > 0 && window.matchMedia && window.matchMedia("(pointer: coarse)").matches) ? 1 : 0; }) != 0;
 #elif defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
     return true;
 #else
