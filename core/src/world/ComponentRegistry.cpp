@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 
@@ -139,10 +140,10 @@ bool ComponentRegistry::setCategory(std::string_view name, std::string category)
 }
 
 bool ComponentRegistry::setNetPriority(std::string_view name, float priority) {
-    if (!(priority > 0.0f)) priority = 0.01f;  // also NaN
+    if (!(priority > 0.0f) || !std::isfinite(priority)) return false;
     for (ComponentDesc& c : components_)
         if (c.name == name) {
-            c.netPriority = std::clamp(priority, 0.01f, 100.0f);
+            c.netPriority = priority;
             return true;
         }
     return false;

@@ -590,6 +590,9 @@ const abi::NativeApi& nativeApi() {
         a.componentSetCategory = [](void* reg, const char* name, const char* category) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setCategory(name ? name : "", category ? category : "") ? 1 : 0;
         };
+        a.componentSetNetPriority = [](void* reg, const char* name, float priority) -> int32_t {
+            return static_cast<ComponentRegistry*>(reg)->setNetPriority(name ? name : "", priority) ? 1 : 0;
+        };
         a.clientRoundTripMs = [](void* c) -> float { return static_cast<ClientHost*>(c)->predictionStats().roundTripMs; };
         a.serverAwakeCells = [](void* s) -> uint32_t { return static_cast<uint32_t>(static_cast<MapInstance*>(s)->simulation().awakeCount()); };
         a.serverTickMs = [](void* s) -> float { return static_cast<MapInstance*>(s)->stats().tickMsAverage; };

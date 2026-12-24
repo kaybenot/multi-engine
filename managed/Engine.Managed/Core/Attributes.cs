@@ -90,6 +90,24 @@ public sealed class ComponentAttribute : Attribute
     /// uses it: changing it changes nothing in saved scenes, on the network or in the schema.
     /// </summary>
     public string? Category { get; set; }
+    /// <summary>
+    /// How much the component matters when a player's connection has no room for everything (1: normal). Entities whose
+    /// changed components have a higher priority are sent first, and of many entities coming into view at once they
+    /// appear first; the ones with a lower priority wait longer, but always come.
+    /// </summary>
+    /// <remarks>
+    /// Any number above 0, compared with the other components of the game: 4 is worth waiting four times as long. An
+    /// entity counts as its most important changed component, so give a high priority to what must be seen at once (a
+    /// projectile) and one below 1 to what may come late (a decoration's state). Project Settings &gt; Network &gt;
+    /// Crowds &gt; Component priorities overrides it. Only the server uses it: it is not part of the schema.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// [Component(NetPriority = 4)]
+    /// public partial struct Projectile : IComponent { [Sync, Quantize(-200f, 200f, 16)] public Vector3 Velocity; }
+    /// </code>
+    /// </example>
+    public float NetPriority { get; set; } = 1f;
 }
 
 /// <summary>
@@ -132,7 +150,7 @@ public sealed class EventAttribute : Attribute
 /// </remarks>
 /// <example>
 /// <code>
-/// [Sync(SyncMode.Unreliable)] public Vector3 Velocity;   // changes every tick
+/// [Sync, Quantize(-50f, 50f, 14)] public Vector3 Velocity;   // changes every tick: fewer bits
 /// [Sync(SyncMode.Reliable)] public int Level;             // rare, must arrive
 /// [Sync(SyncMode.OwnerOnly)] public int Gold;             // only the owner sees it
 /// </code>

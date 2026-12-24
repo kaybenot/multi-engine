@@ -101,6 +101,13 @@ struct NetworkSettings {
         float simplifiedPrecision = 0.1f;    // m
         std::vector<std::string> lookComponents;  // component types they keep, besides the ones packages name
     } crowd;
+    // Many entities coming into a player's view at once: spawned over several ticks, the closest first, as fast as the
+    // connection takes them (ServerSettings::spawns). JSON: "spawns": {...}.
+    struct Spawns {
+        bool spread = true;
+        float startKilobytesPerSecond = 80.0f;
+        float maxKilobytesPerSecond = 512.0f;  // 0: no limit
+    } spawns;
     struct Local {
         uint32_t tickRate = 60;             // Hz
         uint32_t maxFriends = 32;           // host co-op: friends in the game at once, besides the host (0: no limit)

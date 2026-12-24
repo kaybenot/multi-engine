@@ -62,8 +62,13 @@ internal static unsafe class Registration
         if (ok && typeof(T).IsDefined(typeof(TransientAttribute), false)) Native.Api->ComponentSetTransient((void*)registry, name.Ptr);
         // [Predicted]: computed by predicted game code on both sides ([PredictedStep])
         if (ok && typeof(T).IsDefined(typeof(PredictedAttribute), false)) Native.Api->ComponentSetPredicted((void*)registry, name.Ptr);
+        var attribute = typeof(T).GetCustomAttribute<ComponentAttribute>(false);
+        // [Component(NetPriority = 4)]: only when it says so (the mirror of a C++ component keeps that one's)
+        if (ok && attribute != null && attribute.NetPriority != 1f &&
+            Native.Api->ComponentSetNetPriority((void*)registry, name.Ptr, attribute.NetPriority) != 1)
+            Log.Warn($"{T.ComponentName}: NetPriority must be a number above 0, not {attribute.NetPriority}; it stays 1");
         // [Component(Category = "Combat/Weapons")]: the editor's group (not part of the schema)
-        if (ok && typeof(T).GetCustomAttribute<ComponentAttribute>(false)?.Category is { Length: > 0 } category)
+        if (ok && attribute?.Category is { Length: > 0 } category)
         {
             using var text = new Utf8String(category);
             Native.Api->ComponentSetCategory((void*)registry, name.Ptr, text.Ptr);

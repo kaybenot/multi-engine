@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 33;  // v33: places in the world are WorldPositions (position6: six floats)
+inline constexpr uint32_t kApiVersion = 34;  // v33: places in the world are WorldPositions (position6: six floats); v34: componentSetNetPriority
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -277,6 +277,8 @@ struct NativeApi {
     float (*splineLength)(void* world, uint32_t entity);
     int32_t (*splinePlace)(void* world, uint32_t entity, float distance, float* outPlace13);
     float (*splineClosest)(void* world, uint32_t entity, const float* point6);
+    // v34: [Component(NetPriority = ...)] (ComponentRegistry::setNetPriority)
+    int32_t (*componentSetNetPriority)(void* components, const char* name, float priority);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.
