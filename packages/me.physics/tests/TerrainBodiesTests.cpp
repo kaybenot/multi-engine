@@ -130,6 +130,19 @@ bool same(const RaycastHit& a, const RaycastHit& b) {
     return a.entity == b.entity && std::abs(a.distance - b.distance) < 1e-3f && length(a.point - b.point) < 1e-3f && length(a.normal - b.normal) < 1e-3f;
 }
 
+// A sphere cast that grazes a hill at the seam of two terrains (about one in 10 000) stops at a slightly different place
+// depending on which of the two it looked at first: hundreds of meters along, a few centimeters of height are meters of way.
+// Both answers are right when the sphere touches the ground there.
+bool sameCast(Vec3 from, Vec3 dir, float radius, const RaycastHit& a, const RaycastHit& b) {
+    if (same(a, b)) return true;
+    const Vec3 way = normalize(dir);
+    const auto touches = [&](const RaycastHit& h) {
+        const float exact = 0.05f + 1e-4f * h.distance;  // (Jolt's casts get less exact with their length)
+        return std::abs(length(from + way * h.distance - h.point) - radius) < exact && std::abs(h.point.y - ground(h.point.x, h.point.z)) < 0.05f;
+    };
+    return touches(a) && touches(b) && std::abs(a.distance - b.distance) < 0.01f * std::max(a.distance, b.distance);
+}
+
 void testFiles(const AssetDatabase& assets) {
     HeightFieldCollision hf;
     std::string error;
@@ -173,7 +186,7 @@ void testQueries() {
         CHECK(ha == hb && (!ha || same(a, b)));
         hits += ha;
         const bool sa = all.physics.sphereCast(from, 2.0f, dir, distance, a), sb = some.physics.sphereCast(from, 2.0f, dir, distance, b);
-        CHECK(sa == sb && (!sa || same(a, b)));
+        CHECK(sa == sb && (!sa || sameCast(from, dir, 2.0f, a, b)));
         RaycastHit la[32], lb[32];
         const size_t na = all.physics.raycastAll(from, dir, distance, la, 32), nb = some.physics.raycastAll(from, dir, distance, lb, 32);
         CHECK(na == nb);
