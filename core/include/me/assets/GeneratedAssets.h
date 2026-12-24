@@ -64,6 +64,9 @@ public:
 
 private:
     GeneratedAssets();
+    ~GeneratedAssets();  // (in the source file: Impl is complete there)
+    GeneratedAssets(const GeneratedAssets&) = delete;
+    GeneratedAssets& operator=(const GeneratedAssets&) = delete;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

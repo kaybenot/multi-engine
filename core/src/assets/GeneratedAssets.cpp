@@ -71,6 +71,7 @@ struct GeneratedAssets::Impl {
 };
 
 GeneratedAssets::GeneratedAssets() : impl_(std::make_unique<Impl>()) {}
+GeneratedAssets::~GeneratedAssets() = default;
 
 GeneratedAssets& GeneratedAssets::instance() {
     static GeneratedAssets* assets = new GeneratedAssets();  // jobs may still use it while the process ends
