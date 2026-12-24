@@ -99,7 +99,7 @@ float endSlope(const CurveKey& k0, const CurveKey& k1, bool end) {
 bool wrapTime(const Curve& c, float& time, bool& backwards, float& value, float& slope) {
     const CurveKey &first = c.keys.front(), &last = c.keys.back();
     const bool isBefore = time <= first.time;
-    if (!isBefore && !(time >= last.time)) return true;
+    if (!isBefore && time < last.time) return true;  // (not a number: as after the last key)
     const CurveKey& end = isBefore ? first : last;
     const CurveWrap wrap = isBefore ? c.before : c.after;
     const float span = last.time - first.time;

@@ -88,7 +88,7 @@ void testReading() {
     // two keys at one time: a jump
     const Curve jump = Curve::lines({{0, 0}, {1, 1}, {1, 5}, {2, 6}});
     CHECK(near(jump.evaluate(0.999f), 0.999f) && near(jump.evaluate(1), 5) && near(jump.evaluate(1.5f), 5.5f));
-    CHECK(std::isfinite(all.evaluate(NAN)) && std::isfinite(all.evaluate(INFINITY)));
+    CHECK(all.evaluate(NAN) == all.keys.back().value && std::isfinite(all.slope(NAN)) && std::isfinite(all.evaluate(INFINITY)));
 }
 
 void testEnds() {
