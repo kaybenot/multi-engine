@@ -13,6 +13,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
+#include "me/core/UserFolders.h"
 #include "me/maps/Maps.h"
 #include "me/replication/ClientHost.h"
 #include "me/rhi/PipelineCacheFile.h"
@@ -159,28 +160,8 @@ bool appendSpawnedPrefabs(const fs::path& file, const std::vector<SpawnedPrefab>
 
 fs::path gameShaderCacheDir(const std::string& company, const std::string& product, const fs::path& userData) {
     if (!userData.empty()) return userData / "ShaderCache";
-    auto safe = [](const std::string& name) {  // as the prefs folder's names (invalid characters become _)
-        std::string out;
-        for (unsigned char c : name) out += (c < 32 || std::strchr("<>:\"/\\|?*", c)) ? '_' : static_cast<char>(c);
-        while (!out.empty() && (out.front() == '.' || out.front() == ' ')) out.erase(out.begin());
-        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
-        return out;
-    };
-    fs::path base;
-#ifdef _WIN32
-    if (const wchar_t* local = _wgetenv(L"LOCALAPPDATA")) base = local;
-#elif defined(__APPLE__)
-    if (const char* home = std::getenv("HOME")) base = fs::path(home) / "Library" / "Caches";
-#else
-    if (const char* cache = std::getenv("XDG_CACHE_HOME"); cache && *cache) base = cache;
-    else if (const char* home = std::getenv("HOME")) base = fs::path(home) / ".cache";
-#endif
-    if (base.empty()) return {};
-    const std::string c = safe(company);
-    std::string p = safe(product);
-    if (p.empty()) p = "Game";
-    auto u8 = [](const std::string& s) { return rhi::pipeline_cache::utf8Path(s); };
-    return (c.empty() ? base / u8(p) : base / u8(c) / u8(p)) / "ShaderCache";
+    const fs::path folder = userCacheFolder(company, product);
+    return folder.empty() ? folder : folder / "ShaderCache";
 }
 
 // ============================================================================== GameWarmup

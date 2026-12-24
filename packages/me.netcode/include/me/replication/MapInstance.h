@@ -289,6 +289,7 @@ public:
     bool hostTransform(EntityId e, Transform& out) const override;
     PhysicsWorld* hostPhysics() const override { return physics_.get(); }
     std::string_view hostMap() const override { return map_; }
+    void hostPlayers(std::vector<Vec3>& out) const override;
     void addHostSystem(std::unique_ptr<HostSystem> system) override { systems_.add(std::move(system)); }
     const SystemSchedule& hostSystems() const override { return systems_; }
     // Physics comes from the physics package (null when the project does not use it). Install it

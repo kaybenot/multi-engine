@@ -115,6 +115,12 @@ bool MapInstance::hostTransform(EntityId e, Transform& out) const {
     return stored != nullptr;
 }
 
+void MapInstance::hostPlayers(std::vector<Vec3>& out) const {
+    if (transformId_ == kInvalidComponent) return;
+    for (const auto& [cid, c] : members_)
+        if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, c.viewer))) out.push_back(t->position);
+}
+
 std::string MapInstance::name() const { return (map_.empty() ? std::string("Instance") : map_) + "#" + std::to_string(id_); }
 
 void MapInstance::tick() {
@@ -508,8 +514,7 @@ void MapInstance::moveCharacters() {
 
 void MapInstance::updateSimulation() {
     viewerPositions_.clear();
-    for (const auto& [cid, c] : members_)
-            if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, c.viewer))) viewerPositions_.push_back(t->position);
+    hostPlayers(viewerPositions_);
     simulation_.update(viewerPositions_, time());
     if (cellWokeEvent_ >= 0)
         for (const CellWoke& woke : simulation_.woke()) world_.events().emit(static_cast<uint32_t>(cellWokeEvent_), &woke, "Simulation cells");

@@ -29,12 +29,35 @@ struct Terrain {
     uint32_t collision = 1;     // a height field collider (package me.physics) on the server and the clients
     float friction = 0.6f;      // of the collider
     uint32_t layers = 1;        // rendering layers (like Model::layers)
-    // Edit time only (never sent): what makes the generated layer of the heights and the masks
-    // (TerrainGenerator.h). Empty: nothing (sculpted or imported heights).
+    // What makes the generated layer of the heights and the masks (TerrainGenerator.h). Empty: nothing (sculpted or
+    // imported heights). Used in the editor, and in games by a TerrainWorld.
     char generator[64] = {};      // the generator's type, e.g. "me.terrain.graph"
     uint64_t generatorAsset = 0;  // its source, e.g. a .terraingraph file
     uint32_t generatorSeed = 1;
     uint32_t generatorAuto = 0;   // 1: generated again whenever the source is saved
+};
+
+// A world of terrains that is generated around the players while they move (TerrainWorld.cpp). On an entity together with
+// a Terrain that has a generator and no data: every terrain that is made is a copy of that Terrain (its material, detail,
+// collision, ...) with heights of its own, and of the components other packages name (terrainWorldPart). The entity's
+// position is the corner of the terrain in the middle; its y the height the graph's 0 is at.
+//
+// Only this component is replicated. The server makes terrains around its players and TerrainAnchors, every client around
+// its cameras and its own character: the same recipe gives the same ground everywhere, so none of it is sent.
+struct TerrainWorld {
+    float size = 1024.0f;          // m per side of one terrain
+    uint32_t resolution = 1025;    // height samples per side of one terrain (2^k + 1)
+    float minHeight = -500.0f;     // m from the entity: heights are kept in 65536 steps between these two ...
+    float maxHeight = 1500.0f;     // ... and cut off beyond them
+    float serverDistance = 1000.0f;  // m around players that the server has ground for
+    float clientDistance = 4000.0f;  // m around cameras that clients draw it
+    float extent = 0.0f;           // m from the entity to each side the world reaches (0: no end)
+};
+
+// The ground of a TerrainWorld is also there around this entity on the server, not only around players (a caravan on its
+// way, a base that is attacked while nobody is near).
+struct TerrainAnchor {
+    float radius = 0.0f;  // m; 0 = the world's serverDistance
 };
 
 enum class TerrainShape : uint32_t {
@@ -87,6 +110,8 @@ struct TerrainVolume {
 };
 
 inline constexpr const char* kTerrainName = "MultiEngine.Terrain";
+inline constexpr const char* kTerrainWorldName = "MultiEngine.TerrainWorld";
+inline constexpr const char* kTerrainAnchorName = "MultiEngine.TerrainAnchor";
 inline constexpr const char* kTerrainVolumeName = "MultiEngine.TerrainVolume";
 
 ME_EXPORT void registerTerrainComponents(ComponentRegistry& registry);

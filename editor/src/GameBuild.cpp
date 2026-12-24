@@ -133,8 +133,8 @@ int copyMsvcRuntime(const fs::path& to) {
 
 // Assets the game needs at run time: everything except model and texture sources (converted to
 // .mesh / .tex), scripts (compiled), Slang node libraries (compiled into shaders) and terrain edit
-// data (.terrainmasks: generator masks, baked into the terrain; .terraingraph: terrain graphs of
-// package me.terrain.graph). .meta files come along: they hold the asset ids.
+// data (.terrainmasks: generator masks, baked into the terrain). Terrain graphs (.terraingraph) come along: games
+// generate terrains from them (TerrainWorld). .meta files come along: they hold the asset ids.
 // navMeshes: also the navigation meshes (<map>.navmesh/ folders of package me.navigation); clients that run no
 // server and do not ask for them (Project Settings > Navigation > Navigation mesh on clients) do not need them.
 bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error, bool navMeshes = true) {
@@ -161,7 +161,7 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
         if (file.extension() == ".meta") source = fs::path(file).replace_extension();  // the meta's asset
         AssetType type = fs::is_directory(source, ec) ? AssetType::Folder : AssetDatabase::typeFromExtension(source);
         const fs::path ext = source.extension();
-        if (type == AssetType::Model || type == AssetType::Texture || ext == ".cs" || ext == ".slang" || ext == ".terrainmasks" || ext == ".terraingraph") continue;
+        if (type == AssetType::Model || type == AssetType::Texture || ext == ".cs" || ext == ".slang" || ext == ".terrainmasks") continue;
         if (!navMeshes) {
             bool inNavMesh = false;
             for (const fs::path& part : file.lexically_relative(assets)) inNavMesh |= part.extension() == ".navmesh";

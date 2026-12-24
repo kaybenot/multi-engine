@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 #include "GraphEvaluator.h"
 #include "me/core/Hash.h"
@@ -82,12 +83,17 @@ EvalRequest request(float x, float z, uint32_t seed = 7) {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "me_terrain_graph_tests";
     std::filesystem::create_directories(dir);
 
+    // The same heights on every platform: a server and its clients generate terrains each for themselves. These numbers are
+    // compared on all that CI builds for; they change only when a node is meant to give something else.
+    constexpr uint64_t kEveryNode = 0xbb1bf37ab41604b0ull, kMountains = 0x46f1556a15eaa1c6ull;
+
     std::printf("every node\n");
     {
+        uint64_t all = 0;
         // each node type alone, fed by noise where it takes an input: it evaluates without errors
         for (const NodeDef& def : NodeLibrary::instance().all()) {
             if (def.output || def.id == "input.heightmap") continue;
@@ -106,7 +112,12 @@ int main() {
             bool finite = true;
             for (float h : r.heights) finite &= std::isfinite(h);
             CHECK(finite);
+            const uint64_t h = hashOf(r);
+            all = fnv1a64(std::string_view(reinterpret_cast<const char*>(&h), sizeof(h)), all);
+            if (argc > 1) std::printf("  %-24s %016llx\n", def.id.c_str(), static_cast<unsigned long long>(h));  // (which one differs)
         }
+        std::printf("  hash %016llx\n", static_cast<unsigned long long>(all));
+        CHECK(all == kEveryNode);
         // the heightmap node reads a file
         Heightmap map;
         map.width = map.height = 17;
@@ -118,7 +129,7 @@ int main() {
         g.find(hm)->values["Max Height"] = 100.0f;
         g.connect(hm, 0, g.add("output.height", 200, 0), 0);
         Evaluator e(1);
-        e.setFileResolver([&](const std::string& id) { return id == "0123" ? dir / "in.png" : std::filesystem::path(); });
+        e.setHeightmapReader([&](const std::string& id, Heightmap& out) { return id == "0123" && readHeightmap(dir / "in.png", out); });
         EvalResult r;
         CHECK(e.evaluate(g, request(0, 0), r) && r.nodeErrors.empty());
         CHECK(std::abs(r.heights[0]) < 1e-3f && std::abs(r.heights.back() - 100.0f * 288.0f * 200.0f / 65535.0f) < 0.01f);
@@ -135,6 +146,7 @@ int main() {
         CHECK(one.masks.size() == 4);
         CHECK(hashOf(one) == hashOf(many) && hashOf(one) == hashOf(again));
         std::printf("  hash %016llx (1, 3 and 8 threads)\n", static_cast<unsigned long long>(hashOf(one)));
+        CHECK(hashOf(one) == kMountains);
         // another seed: other mountains
         EvalResult other;
         CHECK(e1.evaluate(g, request(0, 0, 8), other) && hashOf(other) != hashOf(one));
@@ -176,6 +188,36 @@ int main() {
                     masksMatch &= west.masks[m].values[static_cast<size_t>(z) * 128 + static_cast<size_t>(x + 64)] == middle.masks[m].values[static_cast<size_t>(z) * 128 + static_cast<size_t>(x)];
         std::printf("  largest difference where two terrains overlap: %g m\n", overlap);
         CHECK(overlap == 0.0f && masksMatch);
+    }
+
+    std::printf("blocks of hydraulic erosion\n");
+    {
+        // nothing shows where one block ends: the ground is as rough there as anywhere else, and so is the flow
+        EvalRequest wide = request(-200.0f, 40.0f);
+        wide.size = 512.0f;
+        wide.resolution = 513;
+        wide.maskResolution = 512;
+        Evaluator e;
+        EvalResult r;
+        CHECK(e.evaluate(mountains(), wide, r));
+        const auto h = [&](int x, int z) { return r.heights[static_cast<size_t>(z) * 513 + static_cast<size_t>(x)]; };
+        double edge = 0, inside = 0;
+        int edges = 0, insides = 0;
+        for (int z = 1; z < 512; ++z)
+            for (int x = 1; x < 512; ++x) {
+                const int gx = ((x - 200) % 128 + 128) % 128, gz = ((z + 40) % 128 + 128) % 128;  // place in the block
+                const double bend = std::abs(h(x - 1, z) + h(x + 1, z) + h(x, z - 1) + h(x, z + 1) - 4.0f * h(x, z));
+                if (gx < 16 || gx >= 112 || gz < 16 || gz >= 112) edge += bend, ++edges;
+                else inside += bend, ++insides;
+            }
+        std::printf("  roughness %.4f m at the edges of blocks, %.4f m inside\n", edge / edges, inside / insides);
+        CHECK(edge / edges > 0.85 * inside / insides && edge / edges < 1.15 * inside / insides);
+        if (argc > 2) {  // --image <file>: the relief to look at
+            std::ofstream out(argv[2], std::ios::binary);
+            out << "P5 511 511 255\n";
+            for (int z = 1; z < 512; ++z)
+                for (int x = 1; x < 512; ++x) out.put(static_cast<char>(std::clamp(128.0f + 60.0f * (h(x + 1, z) - h(x - 1, z)) + 60.0f * (h(x, z + 1) - h(x, z - 1)), 0.0f, 255.0f)));
+        }
     }
 
     std::printf("cache\n");

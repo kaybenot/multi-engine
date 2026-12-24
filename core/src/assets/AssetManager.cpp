@@ -1,4 +1,5 @@
 #include "me/assets/AssetManager.h"
+#include "me/assets/GeneratedAssets.h"
 
 #include <algorithm>
 #include <chrono>
@@ -186,6 +187,7 @@ void AssetManager::read(const std::shared_ptr<detail::AssetSlot>& slot, const Lo
         file = slot->file;
     }
     std::string error;
+    GeneratedAssets::instance().prepare(file, &error);
     const FileStamp stamp = stampOf(file);
     // a file that is not there: nothing to read (and nothing to say when the loader expects that)
     const bool missing = stamp == 0;

@@ -78,6 +78,32 @@ bool TerrainEditor::customizeField(const ComponentDesc& c, const FieldDesc& f, c
         }
         return true;
     }
+    if (c.name == kTerrainWorldName) {
+        if (f.name == "size") {
+            out.label = "Terrain Size";
+            out.tooltip = "Meters per side of one terrain. Smaller ones are ready sooner, larger ones are fewer.";
+        } else if (f.name == "resolution") {
+            out.tooltip = "Height samples per side of one terrain: 129, 257, 513, 1025, ... Size / (resolution - 1) is the distance between them.";
+        } else if (f.name == "minHeight") {
+            out.tooltip = "Meters from this entity: the lowest the ground can be. Heights are kept in 65536 steps between Min Height and Max Height.";
+        } else if (f.name == "maxHeight") {
+            out.tooltip = "Meters from this entity: the highest the ground can be. Heights beyond it are cut off.";
+        } else if (f.name == "serverDistance") {
+            out.tooltip = "Meters around players in which the server has ground: at least as far as anything it simulates near them.";
+        } else if (f.name == "clientDistance") {
+            out.tooltip = "Meters around cameras in which clients make ground to draw. The camera's Far Clip should not be much larger.";
+        } else if (f.name == "extent") {
+            out.tooltip = "Meters from this entity to each side the world reaches, rounded up to whole terrains. 0: it has no end.";
+        } else {
+            return false;
+        }
+        return true;
+    }
+    if (c.name == kTerrainAnchorName) {
+        if (f.name != "radius") return false;
+        out.tooltip = "Meters around this entity in which the server keeps the ground of a Terrain World, also with no player near. 0: the world's Server Distance.";
+        return true;
+    }
     if (c.name == kTerrainVolumeName) {
         static const std::vector<const char*> shapes(std::begin(kShapeNames), std::end(kShapeNames));
         static const std::vector<const char*> blends(std::begin(kBlendNames), std::end(kBlendNames));
@@ -476,6 +502,14 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
     TerrainStore& store = TerrainStore::instance();
     std::shared_ptr<TerrainData> data = store.data(t->data);
     bool changed = false;
+    if (const ComponentId ground = world.registry().idOf(kTerrainWorldName); !data && ground != kInvalidComponent && world.has(ground, entity)) {
+        ui::hint(tr("The ground is generated around the players while the game runs (Terrain World). Every terrain that is made looks and collides as set here."));
+        ImGui::BeginDisabled(playing);
+        changed = drawGenerator(entity, *t, nullptr);
+        ImGui::EndDisabled();
+        if (!t->generatorAsset) ui::helpBox(tr("Pick a generator and its source: there is no ground without them."), 1);
+        return changed;
+    }
     if (!data) {
         ui::helpBox(tr("No terrain data: pick a .terrain file or make a new one."), 1);
         if (!playing && ui::button(tr("New Terrain Data (1 km)"), ui::Icon::Plus, nullptr, false, -1.0f)) {
@@ -510,7 +544,7 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
     ImGui::Spacing();
     ui::hint(tr("Sculpt, paint and cut holes with the terrain tools of the palette on the left of the Scene view; their options show at the view's top right."));
     if (ui::sectionHeader(tr("Settings"), ui::Icon::Gear, tr("size, resolution, import and export, neighbors"), false, 0, false).open) {
-        changed |= drawGenerator(entity, *t, *data);
+        changed |= drawGenerator(entity, *t, data.get());
         ImGui::SeparatorText(tr("Size"));
         if (ui::beginProperties("##terrainSettings")) {
             ui::propertyRow(tr("Size"), tr("Meters per side (stretches the heights over the new size)"));

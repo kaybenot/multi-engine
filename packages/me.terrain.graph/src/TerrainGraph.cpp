@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "GraphNodes.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::terraingraph {
 using json = nlohmann::json;
@@ -182,12 +183,9 @@ bool fromJson(const json& j, Graph& out, std::string* error) {
 }
 
 bool loadGraph(const std::filesystem::path& path, Graph& out, std::string* error) {
-    std::ifstream in(path);
-    if (!in) {
-        if (error) *error = "cannot open " + path.string();
-        return false;
-    }
-    const json j = json::parse(in, nullptr, false);
+    std::string text;
+    if (!vfs::read(path, text, error)) return false;  // (in a game: from its content packages)
+    const json j = json::parse(text, nullptr, false);
     if (j.is_discarded()) {
         if (error) *error = path.string() + ": invalid JSON";
         return false;

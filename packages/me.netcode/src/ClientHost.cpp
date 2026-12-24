@@ -65,6 +65,10 @@ bool ClientHost::hostTransform(EntityId e, Transform& out) const {
     return stored != nullptr;
 }
 
+void ClientHost::hostPlayers(std::vector<Vec3>& out) const {
+    if (Transform t; predicted_ != kInvalidEntity && hostTransform(predicted_, t)) out.push_back(t.position);
+}
+
 void ClientHost::reportPerformance() {
     ClientHost* none = nullptr;
     if (g_perfClient.load(std::memory_order_relaxed) != this && !g_perfClient.compare_exchange_strong(none, this)) return;

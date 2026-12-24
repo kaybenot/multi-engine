@@ -97,8 +97,8 @@ std::map<NodeId, std::vector<Range>> graphRanges(const Graph& g) {
 
 Evaluator::Evaluator(unsigned threads) : pool_(threads) {}
 
-void Evaluator::setFileResolver(std::function<std::filesystem::path(const std::string&)> resolver) {
-    resolver_ = std::move(resolver);
+void Evaluator::setHeightmapReader(HeightmapReader reader) {
+    reader_ = std::move(reader);
     clearFiles();
 }
 
@@ -263,8 +263,7 @@ bool Evaluator::evaluate(const Graph& g, const EvalRequest& req, EvalResult& res
             auto it = files_.find(id);
             if (it != files_.end()) return it->second.get();
             auto map = std::make_unique<Heightmap>();
-            const std::filesystem::path path = resolver_ ? resolver_(id) : std::filesystem::path();
-            if (path.empty() || !readHeightmap(path, *map)) map.reset();
+            if (!reader_ || !reader_(id, *map)) map.reset();
             return (files_[id] = std::move(map)).get();
         };
         if (def->evaluate) def->evaluate(c);

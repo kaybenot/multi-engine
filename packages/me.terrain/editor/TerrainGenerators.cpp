@@ -1,4 +1,4 @@
-// Generators of other packages (TerrainGenerator.h): the registry, the terrain editor as their
+// Generators of other packages (TerrainGenerator.h): the terrain editor as their
 // host (generating, live previews, regenerating on save) and the Generator part of the Terrain
 // inspector.
 #include <algorithm>
@@ -11,27 +11,6 @@
 #include "me/editor/I18n.h"
 #include "me/editor/Widgets.h"
 #include "me/world/World.h"
-
-namespace me {
-
-TerrainGenerators& TerrainGenerators::instance() {
-    static TerrainGenerators generators;
-    return generators;
-}
-
-void TerrainGenerators::add(TerrainGenerator* generator) {
-    if (generator && std::find(generators_.begin(), generators_.end(), generator) == generators_.end()) generators_.push_back(generator);
-}
-
-void TerrainGenerators::remove(TerrainGenerator* generator) { generators_.erase(std::remove(generators_.begin(), generators_.end(), generator), generators_.end()); }
-
-TerrainGenerator* TerrainGenerators::find(std::string_view type) const {
-    for (TerrainGenerator* g : generators_)
-        if (type == g->type()) return g;
-    return nullptr;
-}
-
-}  // namespace me
 
 namespace me::editor {
 namespace {
@@ -186,7 +165,7 @@ void TerrainEditor::sourceSaved(uint64_t asset) {
 
 // ============================================================================ inspector
 
-bool TerrainEditor::drawGenerator(EntityId entity, Terrain& t, TerrainData& data) {
+bool TerrainEditor::drawGenerator(EntityId entity, Terrain& t, TerrainData* data) {
     bool changed = false;
     ImGui::SeparatorText(tr("Generator"));
     const TerrainGenerators& registry = TerrainGenerators::instance();
@@ -239,21 +218,26 @@ bool TerrainEditor::drawGenerator(EntityId entity, Terrain& t, TerrainData& data
                 t.generatorSeed = static_cast<uint32_t>(std::max(seed, 0));
                 changed = true;
             }
-            ui::propertyRow(tr("Regenerate On Save"), tr("Generated again whenever the source is saved"));
-            bool autoGenerate = t.generatorAuto != 0;
-            if (ImGui::Checkbox("##auto", &autoGenerate)) {
-                t.generatorAuto = autoGenerate ? 1u : 0u;
-                changed = true;
+            if (data) {
+                ui::propertyRow(tr("Regenerate On Save"), tr("Generated again whenever the source is saved"));
+                bool autoGenerate = t.generatorAuto != 0;
+                if (ImGui::Checkbox("##auto", &autoGenerate)) {
+                    t.generatorAuto = autoGenerate ? 1u : 0u;
+                    changed = true;
+                }
             }
         }
         ui::endProperties();
     }
-    if (!type.empty() && !generator)
+    if (!type.empty() && !generator && data)
         ui::helpBox(trf("The generator {} is not available: its package is not enabled. The terrain keeps the heights and masks it was last "
                         "generated with.",
                         type)
                         .c_str(),
                     1);
+    if (!type.empty() && !generator && !data)
+        ui::helpBox(trf("The generator {} is not available: its package is not enabled. There is no ground without it.", type).c_str(), 1);
+    if (!data) return changed;
     if (generator) {
         ImGui::BeginDisabled(!t.generatorAsset);
         if (ui::button(tr("Generate"), ui::Icon::Refresh, tr("Replaces the generated heights and the masks; sculpting, painting, holes and volumes stay (one undo step)"),
@@ -264,9 +248,9 @@ bool TerrainEditor::drawGenerator(EntityId entity, Terrain& t, TerrainData& data
         }
         ImGui::EndDisabled();
     }
-    if (!data.masks().empty()) {
+    if (!data->masks().empty()) {
         std::string names;
-        for (const TerrainMask& m : data.masks()) names += (names.empty() ? "" : ", ") + m.name;
+        for (const TerrainMask& m : data->masks()) names += (names.empty() ? "" : ", ") + m.name;
         ui::hint(trf("Masks: {} (layer rules of the material can use them)", names).c_str());
     }
     return changed;

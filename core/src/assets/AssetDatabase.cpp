@@ -1,4 +1,5 @@
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/GeneratedAssets.h"
 
 #include <algorithm>
 #include <cctype>
@@ -275,7 +276,7 @@ AssetId AssetDatabase::ensure(const fs::path& absolutePath) {
 
 const AssetInfo* AssetDatabase::find(AssetId id) const {
     auto it = byId_.find(id);
-    return it == byId_.end() ? nullptr : &it->second;
+    return it == byId_.end() ? GeneratedAssets::instance().find(id) : &it->second;
 }
 
 const AssetInfo* AssetDatabase::findByPath(const fs::path& absolutePath) const {
@@ -324,6 +325,7 @@ bool AssetDatabase::readText(AssetId id, std::string& out) const {
 }
 
 fs::path AssetDatabase::importedPath(AssetId id, const char* extension) const {
+    if (fs::path generated = GeneratedAssets::instance().file(id, extension); !generated.empty()) return generated;
     return libraryDir() / "Imported" / (idToString(id) + extension);
 }
 

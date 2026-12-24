@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "GraphEvaluator.h"
+#include "me/core/PortableMath.h"
 #include "me/terrain/TerrainErosion.h"
 
 namespace me::terraingraph {
@@ -411,10 +412,11 @@ std::vector<Range> unconnectedRanges(const Graph& g, const Node& n, const NodeDe
 
 // ---- hydraulic erosion in world-aligned blocks (see the node's description)
 
-constexpr int kBlock = 32;  // samples; blocks overlap by half and blend with tent weights
+constexpr int kBlock = 128;  // samples a block is made for
+constexpr int kBlend = 16;   // samples it reaches beyond them: over twice that, neighbors blend into each other
 
 struct HydraulicBlock {
-    std::vector<float> height, flow, deposition, wetness;  // (2 kBlock)^2 over [c - kBlock, c + kBlock)
+    std::vector<float> height, flow, deposition, wetness;  // (kBlock + 2 kBlend)^2
 };
 
 int floorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
@@ -432,18 +434,19 @@ void hydraulicNode(EvalContext& c) {
     s.inertia = std::clamp(c.value("Inertia"), 0.0f, 0.99f);
     const uint32_t seed = c.nodeSeed();
     const Region& out = c.region;
-    const int bx0 = floorDiv(out.x0, kBlock), bx1 = floorDiv(out.x1 - 1, kBlock) + 1;
-    const int bz0 = floorDiv(out.z0, kBlock), bz1 = floorDiv(out.z1 - 1, kBlock) + 1;
+    const int bx0 = floorDiv(out.x0 - kBlend, kBlock), bx1 = floorDiv(out.x1 - 1 + kBlend, kBlock);
+    const int bz0 = floorDiv(out.z0 - kBlend, kBlock), bz1 = floorDiv(out.z1 - 1 + kBlend, kBlock);
     const int nbx = bx1 - bx0 + 1, nbz = bz1 - bz0 + 1;
-    const int side = 2 * kBlock;
+    const int side = kBlock + 2 * kBlend;
     std::vector<HydraulicBlock> blocks(static_cast<size_t>(nbx) * static_cast<size_t>(nbz));
     c.pool.parallelFor(nbx * nbz, [&](int index) {
         const int bx = bx0 + index % nbx, bz = bz0 + index / nbx;
-        const int cx = bx * kBlock, cz = bz * kBlock;
+        const int x0 = bx * kBlock - kBlend, z0 = bz * kBlock - kBlend;
         // simulated: the block and `lifetime` around it (drops from there run into it)
-        const Region sim{cx - kBlock - lifetime - 1, cz - kBlock - lifetime - 1, cx + kBlock + lifetime + 1, cz + kBlock + lifetime + 1};
+        const Region sim{x0 - lifetime - 1, z0 - lifetime - 1, x0 + side + lifetime + 1, z0 + side + lifetime + 1};
         std::vector<float> h = gridOf(in, sim);
         const int w = sim.width();
+        const TerrainRect core{lifetime + 1, lifetime + 1, lifetime + 1 + side, lifetime + 1 + side};
         std::vector<float> flow(h.size(), 0.0f), dep(h.size(), 0.0f), wet(h.size(), 0.0f);
         std::vector<ErosionDrop> drops;
         const int passes = static_cast<int>(std::ceil(density));
@@ -458,7 +461,7 @@ void hydraulicNode(EvalContext& c) {
         maps.flow = flow.data();
         maps.deposition = dep.data();
         maps.wetness = wet.data();
-        erodeHydraulic({h.data(), w, sim.height(), c.lattice.cell}, {0, 0, w, sim.height()}, drops, s, &maps);
+        erodeHydraulic({h.data(), w, sim.height(), c.lattice.cell}, {0, 0, w, sim.height()}, drops, s, &maps, &core);
         HydraulicBlock& b = blocks[static_cast<size_t>(index)];
         const size_t count = static_cast<size_t>(side) * static_cast<size_t>(side);
         b.height.resize(count);
@@ -475,21 +478,30 @@ void hydraulicNode(EvalContext& c) {
                 b.wetness[to] = wet[from];
             }
     });
-    // every sample: the four blocks around it, tent weights (they add up to 1)
+    // every sample: its block, near an edge also the one beyond it
+    struct Share {
+        int block[2];
+        float weight[2];
+    };
+    const auto shareOf = [](int v) {
+        const int k = floorDiv(v, kBlock), t = v - k * kBlock;
+        const auto weight = [](int inward) { return std::min(1.0f, (static_cast<float>(inward + kBlend) + 0.5f) / static_cast<float>(2 * kBlend)); };
+        if (t < kBlend) return Share{{k, k - 1}, {weight(t), 1.0f - weight(t)}};
+        const int inward = kBlock - 1 - t;
+        return Share{{k, k + 1}, {weight(inward), 1.0f - weight(inward)}};
+    };
     const float flowScale = std::max(c.value("Flow Scale"), 1e-3f), depositScale = std::max(c.value("Deposit Scale"), 1e-4f);
     c.rows([&](int z) {
-        const int bz = floorDiv(z, kBlock);
-        const float tz = static_cast<float>(z - bz * kBlock) / static_cast<float>(kBlock);
+        const Share sz = shareOf(z);
         for (int x = out.x0; x < out.x1; ++x) {
-            const int bx = floorDiv(x, kBlock);
-            const float tx = static_cast<float>(x - bx * kBlock) / static_cast<float>(kBlock);
+            const Share sx = shareOf(x);
             float hv = 0.0f, fv = 0.0f, dv = 0.0f, wv = 0.0f;
             for (int oz = 0; oz < 2; ++oz)
                 for (int ox = 0; ox < 2; ++ox) {
-                    const HydraulicBlock& b = blocks[static_cast<size_t>(bz + oz - bz0) * static_cast<size_t>(nbx) + static_cast<size_t>(bx + ox - bx0)];
-                    const float weight = (ox ? tx : 1.0f - tx) * (oz ? tz : 1.0f - tz);
-                    // position inside that block: it starts kBlock before its center
-                    const int lx = x - (bx + ox) * kBlock + kBlock, lz = z - (bz + oz) * kBlock + kBlock;
+                    const float weight = sx.weight[ox] * sz.weight[oz];
+                    if (weight <= 0.0f) continue;
+                    const HydraulicBlock& b = blocks[static_cast<size_t>(sz.block[oz] - bz0) * static_cast<size_t>(nbx) + static_cast<size_t>(sx.block[ox] - bx0)];
+                    const int lx = x - sx.block[ox] * kBlock + kBlend, lz = z - sz.block[oz] * kBlock + kBlend;
                     const size_t at = static_cast<size_t>(lz) * static_cast<size_t>(side) + static_cast<size_t>(lx);
                     hv += weight * b.height[at];
                     fv += weight * b.flow[at];
@@ -744,7 +756,7 @@ void registerBuiltinNodes(NodeLibrary& lib) {
         };
         d.evaluate = [](EvalContext& c) {
             const float angle = c.value("Angle") * kPi / 180.0f;
-            const double dx = std::cos(angle), dz = std::sin(angle), cx = c.value("Center X"), cz = c.value("Center Z");
+            const double dx = portable::cos(angle), dz = portable::sin(angle), cx = c.value("Center X"), cz = c.value("Center Z");
             const double len = std::max(c.value("Length"), 1e-3f);
             const float a = c.value("Amplitude"), b = c.value("Base");
             pointwise(c, [&](int x, int z) { return b + a * static_cast<float>(((c.lattice.x(x) - cx) * dx + (c.lattice.z(z) - cz) * dz) / len); });
@@ -772,7 +784,7 @@ void registerBuiltinNodes(NodeLibrary& lib) {
             const double cx = c.value("Center X"), cz = c.value("Center Z");
             const float radius = std::max(c.value("Radius"), 1e-3f), h = c.value("Height"), edge = std::clamp(c.value("Edge"), 0.01f, 1.0f);
             const float angle = c.value("Angle") * kPi / 180.0f;
-            const double ax = std::cos(angle), az = std::sin(angle), half = c.value("Length") * 0.5;
+            const double ax = portable::cos(angle), az = portable::sin(angle), half = c.value("Length") * 0.5;
             pointwise(c, [&](int x, int z) {
                 double px = c.lattice.x(x) - cx, pz = c.lattice.z(z) - cz;
                 if (shape == 3) {  // distance to the segment
@@ -884,13 +896,13 @@ void registerBuiltinNodes(NodeLibrary& lib) {
         d.range = [](const Graph& g, const Node& n, const std::vector<Range>& in, std::vector<Range>& out) {
             const std::vector<Range> r = unconnectedRanges(g, n, *NodeLibrary::instance().find(n.type), in);
             const float m = std::max(std::abs(r[0].min), std::abs(r[0].max)), e = std::max(r[1].max, 0.0f);
-            const float p = std::pow(m, e);
+            const float p = portable::pow(m, e);
             out = {Range{r[0].min < 0.0f ? -p : 0.0f, p}};
         };
         d.evaluate = [](EvalContext& c) {
             pointwise(c, [&](int x, int z) {
                 const float v = c.in(0, x, z);
-                const float p = std::pow(std::abs(v), c.in(1, x, z));
+                const float p = portable::pow(std::abs(v), c.in(1, x, z));
                 return v < 0.0f ? -p : p;
             });
         };
@@ -1152,8 +1164,8 @@ void registerBuiltinNodes(NodeLibrary& lib) {
                     num("Evaporation", 0.02f, 0.0f, 0.5f), num("Inertia", 0.05f, 0.0f, 0.9f, "0: straight down the slope, higher: wider bends"),
                     num("Flow Scale", 8.0f, 0.1f, 100.0f, "Flow and Wetness: how much water makes 0.5"),
                     num("Deposit Scale", 0.5f, 0.01f, 10.0f, "Deposition: meters of sediment that make 1"), seedParam()};
-        // a sample blends the blocks centered up to one block away; each simulates a block and `Lifetime` around it
-        d.margin = [](const EvalContext& c) { return 2 * kBlock + std::clamp(static_cast<int>(c.value("Lifetime")), 4, 200) + 2; };
+        // a sample near an edge takes the block beyond it too; each simulates `Lifetime` around itself
+        d.margin = [](const EvalContext& c) { return kBlock + 2 * kBlend + std::clamp(static_cast<int>(c.value("Lifetime")), 4, 200) + 2; };
         d.range = [](const Graph&, const Node&, const std::vector<Range>& in, std::vector<Range>& out) { out = {inRange(in, 0), Range{}, Range{}, Range{}}; };
         d.evaluate = [](EvalContext& c) {
             if (!c.inputs[0]) {
@@ -1229,7 +1241,7 @@ void registerBuiltinNodes(NodeLibrary& lib) {
             const float lo = c.value("Min"), hi = c.value("Max"), f = c.value("Falloff"), inv = 1.0f / (2.0f * c.lattice.cell);
             pointwise(c, [&](int x, int z) {
                 const float dx = (c.in(0, x + 1, z) - c.in(0, x - 1, z)) * inv, dz = (c.in(0, x, z + 1) - c.in(0, x, z - 1)) * inv;
-                const float slope = std::atan(std::sqrt(dx * dx + dz * dz)) * 180.0f / kPi;
+                const float slope = portable::atan(std::sqrt(dx * dx + dz * dz)) * 180.0f / kPi;
                 return band(slope, lo, hi, f, 0.0f, 90.0f);
             });
         };

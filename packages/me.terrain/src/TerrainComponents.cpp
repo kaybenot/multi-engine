@@ -15,13 +15,25 @@ void registerTerrainComponents(ComponentRegistry& registry) {
                                             ME_FIELD(Terrain, collision, UInt, Reliable),
                                             ME_FIELD(Terrain, friction, Float, Reliable),
                                             ME_FIELD(Terrain, layers, UInt, Reliable),
-                                            ME_FIELD(Terrain, generator, String, None),
-                                            ME_FIELD_ASSET(Terrain, generatorAsset, None, 0),
-                                            ME_FIELD(Terrain, generatorSeed, UInt, None),
+                                            ME_FIELD(Terrain, generator, String, Reliable),
+                                            ME_FIELD_ASSET(Terrain, generatorAsset, Reliable, 0),
+                                            ME_FIELD(Terrain, generatorSeed, UInt, Reliable),
                                             ME_FIELD(Terrain, generatorAuto, UInt, None),
                                         });
     registry.setAlwaysRelevant(kTerrainName);
     registry.setServerStatic(kTerrainName);  // Static terrain: the server keeps it (collision, height queries)
+    registry.add<TerrainWorld>(kTerrainWorldName, {
+                                                      ME_FIELD(TerrainWorld, size, Float, Reliable),
+                                                      ME_FIELD(TerrainWorld, resolution, UInt, Reliable),
+                                                      ME_FIELD(TerrainWorld, minHeight, Float, Reliable),
+                                                      ME_FIELD(TerrainWorld, maxHeight, Float, Reliable),
+                                                      ME_FIELD(TerrainWorld, serverDistance, Float, None),
+                                                      ME_FIELD(TerrainWorld, clientDistance, Float, Reliable),
+                                                      ME_FIELD(TerrainWorld, extent, Float, Reliable),
+                                                  });
+    registry.setAlwaysRelevant(kTerrainWorldName);
+    registry.setServerStatic(kTerrainWorldName);
+    registry.add<TerrainAnchor>(kTerrainAnchorName, {ME_FIELD(TerrainAnchor, radius, Float, None)});
     // Volumes only matter to the editor (it bakes them): never sent.
     registry.add<TerrainVolume>(kTerrainVolumeName, {
                                                         ME_FIELD(TerrainVolume, shape, UInt, None),
@@ -45,6 +57,8 @@ void registerTerrainComponents(ComponentRegistry& registry) {
                                                     });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kTerrainName, "Terrain");
+    registry.setCategory(kTerrainWorldName, "Terrain");
+    registry.setCategory(kTerrainAnchorName, "Terrain");
     registry.setCategory(kTerrainVolumeName, "Terrain");
 }
 

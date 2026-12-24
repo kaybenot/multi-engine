@@ -98,11 +98,7 @@ TerrainGraphEditor::TerrainGraphEditor(editor::EditorContext& context, AssetId a
         name_ = editor::pathToUtf8(info->path.stem());
     }
     windowId_ = "###tg" + AssetDatabase::idToString(asset);
-    AssetDatabase* assets = &context_.assets();
-    worker_.setFileResolver([assets](const std::string& id) {
-        const AssetInfo* info = assets->find(AssetDatabase::idFromString(id));
-        return info ? info->path : std::filesystem::path();
-    });
+    worker_.setHeightmapReader(projectHeightmaps(context_.assets()));
     thumbnails_ = std::make_unique<GraphImage>(kAtlas, kAtlas);
     view_ = std::make_unique<GraphImage>(kViewSize, kViewSize);
 }
