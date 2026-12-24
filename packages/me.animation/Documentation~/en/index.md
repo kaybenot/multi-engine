@@ -215,7 +215,7 @@ A clip of an entity whose model has a skeleton shows the bones in the Scene view
 
 ## Rigs and joint limits
 
-A **rig** (`.rig`, Create from a template or by hand) says how a skeleton is animated: the **joint limits** of its bones, its IK chains, the controls you drag and selection sets. It belongs to Animation Studio, the character animation workspace being built (see the design note `docs/design/animation-studio.md`); the file and the limits work today.
+A **rig** (`.rig`, Create from a template or by hand) says how a skeleton is animated: the **joint limits** of its bones, its IK chains, the controls you drag, selection sets and [hit capsules](#hit-capsules-on-bones) of its own. It belongs to Animation Studio, the character animation workspace being built (see the design note `docs/design/animation-studio.md`); the file and the limits work today.
 
 - **Joint limits** per bone, relative to its rest pose: `hinge` (turns only about one axis, between a minimum and a maximum angle: elbows, knees, fingers), `ball` (a cone of swing with two half-angles and a twist range: shoulders, hips, the spine), locked rotation or position axes, and a stiffness.
 - A model uses a rig through its `.meta`: `"rig": "<the .rig's asset id>"`. The model's import bakes the rig's limits into its skeleton, so **every IK solver keeps to them**: posing in the Animation window and run-time IK (`AnimationIk`) alike. An elbow no longer bends backwards when the pole is on the wrong side; the solver bends it the right way and turns the shoulder instead.
@@ -273,7 +273,7 @@ It needs two-bone legs (the skeleton's humanoid profile, or the ankle bones name
 
 ## Hit capsules on bones
 
-Every bone that moves vertices has a **hit capsule**, made from the bone's box (the vertices it moves, stored with the skeleton at import): along the box's longest side, as thick as its other two sides. No setup is needed; bones thinner than *Project Settings → Animation → Thinnest bone* (1.5 cm) get none. They answer "which bone did it hit": a head shot, a hand.
+Every bone that moves vertices has a **hit capsule**, made from the bone's box (the vertices it moves, stored with the skeleton at import): along the box's longest side, as thick as its other two sides. No setup is needed; bones thinner than *Project Settings → Animation → Thinnest bone* (1.5 cm) get none. The model's [rig](#rigs-and-joint-limits) can replace them (below). They answer "which bone did it hit": a head shot, a hand.
 
 The server does not pose bones every tick. It poses an entity's bones **on demand**, when game code asks, from what plays: the Animator's base layer and override layers with their masks, an action's clip over the machine, or the `AnimationPlayer`'s clip with its fade. Additive layers, `AnimationIk` and foot placement are cosmetic and left out. Pass a time and the clips and states playing now are wound back to it, and the entity's place comes from its history: give it the time of a lag-compensated hit, and the bones are where the shooter saw them (a clip or state that started after that time is taken at its start).
 
@@ -290,6 +290,19 @@ int count = Animation.GetHitCapsules(target, capsules);
 ```
 
 `RaycastBones` takes a `radius` for a thick shot. On a client the same calls test the pose the client shows (aim assist, cosmetic decals). `Animation.TryGetBone` works on the server too now, with the same on-demand pose. A game build ships the skeletons (`.skel`) to the server for this.
+
+**Seeing them.** The Scene view draws the hit capsules of the selected character (toolbar → *Gizmos* → *Show hit capsules*; *Show all hit capsules* for every character). While the game runs they follow the pose of the client in the view; with the server in the view they are the ones the server tests a hit against at that moment.
+
+**Changing them.** A capsule made from the vertices is not always what a game wants: long hair makes a head too big, a hand has a capsule per finger. The rig sets a bone's own capsules, in [Animation Studio](package:me.animation.studio) (the **Capsules** tool) or in the `.rig` file:
+
+```json
+"hitCapsules": [
+  {"bone": "Head", "from": [0, 0.06, 0], "to": [0, 0.14, 0.01], "radius": 0.1},
+  {"bone": "HairTail1", "none": true}
+]
+```
+
+`from` and `to` are the ends of the capsule's middle line in the bone's own frame (without `to`: a ball). A bone may have several, or `"none": true`. Bones the rig does not list keep their automatic capsule, unless it says `"autoHitCapsules": false`. Saving the rig writes them into the models that use it. Cloth lies on the same capsules; ragdolls always make their bodies from the vertices.
 
 ## Ragdolls
 

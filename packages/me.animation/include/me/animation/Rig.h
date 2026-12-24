@@ -1,9 +1,9 @@
 #pragma once
 // A rig (.rig, JSON in Assets/): how a skeleton is animated in Animation Studio. Joint limits per bone, IK
 // chains, the controls the animator drags, selection sets and the picker layout
-// (docs/design/animation-studio.md). One rig serves every model with the same bone names. A model
-// names its rig in its .meta ("rig": "<asset id>"); the model import bakes the rig's joint limits into the
-// skeleton (.skel v2), which is all a running game needs of it (run-time IK keeps to the same limits).
+// (docs/design/animation-studio.md), and hit capsules that replace the automatic ones (docs/design/rig-hit-capsules.md). One rig serves every model with the same bone names. A model
+// names its rig in its .meta ("rig": "<asset id>"); the model import bakes the rig's joint limits and hit
+// capsules into the skeleton (.skel), which is all a running game needs of it (run-time IK keeps to the same limits).
 // Templates make a starting rig from a skeleton: humanoid (from its humanoid profile), quadruped (four legs found by
 // shape: runs of bones that reach down to the ground, front and hind by where they are; a spine to the head, a tail),
 // chains, empty.
@@ -47,6 +47,14 @@ struct RigControl {
     std::string rollHeel, rollBall;  // foot roll pivots (bones); empty: no roll
 };
 
+// A hit capsule of a bone (HitCapsules.h), instead of the one made from the vertices it moves: a segment in the bone's
+// space and a radius. A bone may have several. Radius 0: the bone has none.
+struct RigHitCapsule {
+    std::string bone;
+    Vec3 a, b;
+    float radius = 0.0f;
+};
+
 struct SelectionSet {
     std::string name;
     std::vector<std::string> bones;
@@ -63,9 +71,16 @@ struct Rig {
     std::vector<RigChain> chains;
     std::vector<RigControl> controls;
     std::vector<SelectionSet> sets;
+    std::vector<RigHitCapsule> hitCapsules;
+    bool autoHitCapsules = true;  // bones not in hitCapsules get their automatic one (false: none)
     std::string picker = "list";  // "humanoid" (a body diagram) or "list"
 
     const RigJoint* joint(std::string_view bone) const;
+    // How a bone gets its hit capsules: made from the model, set here, or none.
+    enum class Capsules : uint8_t { Automatic, Custom, None };
+    Capsules capsulesOf(std::string_view bone) const;
+    // Replaces what the rig says about a bone's hit capsules (one entry with radius 0: none; empty: nothing is said).
+    void setHitCapsules(std::string_view bone, const std::vector<BoneCapsule>& capsules);
     nlohmann::json toJson() const;
     static bool fromJson(const nlohmann::json& j, Rig& out, std::string* error = nullptr);
 };
@@ -79,8 +94,8 @@ bool writeRig(const std::filesystem::path& path, const Rig& rig, std::string* er
 // template does not fit.
 bool makeRig(const Skeleton& skeleton, RigTemplate kind, Rig& out, std::string* error = nullptr);
 
-// The rig's joint limits put on the skeleton (Skeleton::limits, one per bone; bones the rig does not name
-// get none). Returns the rig's bones the skeleton lacks.
+// The rig's joint limits and hit capsules put on the skeleton (Skeleton::limits, one per bone; bones the rig does not
+// name get none; Skeleton::capsules). Returns the rig's bones the skeleton lacks.
 std::vector<std::string> applyRig(const Rig& rig, Skeleton& skeleton);
 
 // What a model's settings (.meta) add to its imported skeleton: the humanoid profile ("humanoid", else found

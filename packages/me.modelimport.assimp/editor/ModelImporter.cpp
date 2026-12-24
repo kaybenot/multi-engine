@@ -840,8 +840,8 @@ bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std
         return writeCollisionMesh(collision, col, error);
     }
     fs::remove(collision, ec);  // skinned: no mesh collider (the bind pose is not what you see)
-    // what the model's settings add to its skeleton (.skel v2): the humanoid profile, chains and the joint limits
-    // of its rig (docs/design/animation-studio.md)
+    // what the model's settings add to its skeleton (.skel): the humanoid profile, chains, the joint limits and hit
+    // capsules of its rig (docs/design/animation-studio.md)
     const AssetInfo* info = assets.find(id);
     nlohmann::json meta;
     if (info) {
@@ -905,10 +905,12 @@ std::vector<AssetId> importOutdatedModels(AssetDatabase& assets, bool force) {
         fs::path target = assets.importedPath(info->id, ".mesh");
         std::error_code ec;
         const fs::path clips = assets.importedPath(info->id, ".anim");
+        const fs::path skel = assets.importedPath(info->id, ".skel");
         // (static models made before collision meshes existed have no .col: import them once more)
         bool outdated = force || !fs::exists(target, ec) || meshFileVersion(target) < kMeshFileVersion ||
-                        (!fs::exists(assets.importedPath(info->id, ".skel"), ec) && !fs::exists(assets.importedPath(info->id, ".col"), ec)) ||
+                        (!fs::exists(skel, ec) && !fs::exists(assets.importedPath(info->id, ".col"), ec)) ||
                         (fs::exists(clips, ec) && anim::clipFileVersion(clips) < anim::kClipFileVersion) ||
+                        (fs::exists(skel, ec) && anim::skeletonFileVersion(skel) < anim::kSkeletonFileVersion) ||
                         (fs::exists(clips, ec) && !fs::exists(assets.importedPath(info->id, ".source.anim"), ec) && convertsTakesOf(info->path));
         if (!outdated) {
             auto built = fs::last_write_time(target, ec);

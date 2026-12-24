@@ -419,7 +419,6 @@
     "Meters from the nearest camera. 0 switches a step off.": "Metry od najbliższej kamery. 0 wyłącza próg.",
     "Hit capsules": "Kapsuły trafień",
     "Thinnest bone": "Najcieńsza kość",
-    "Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none.": "Kości poruszające wierzchołki dostają kapsułę ze swojego prostopadłościanu (Animation.RaycastBones); cieńsze (końce palców, kości pomocnicze) nie dostają żadnej.",
     "The model is a ragdoll: physics moves its bones. Usually switched on by game code (Animation.StartRagdoll).": "Model jest ragdollem: kośćmi porusza fizyka. Zwykle włącza to kod gry (Animation.StartRagdoll).",
     "Of the motors that hold the animated pose. 0: limp, 1: a person's strength, more: stiffer.": "Siła silników trzymających pozę z animacji. 0: bezwładny, 1: siła człowieka, więcej: sztywniej.",
     "Of what holds the hips where the animation has them. 0: it falls, 1: it stands.": "Siła trzymająca biodra tam, gdzie ma je animacja. 0: upada, 1: stoi.",
@@ -444,6 +443,11 @@
     "How it is doing with steps: 0 held, 1 stepping, 2 fallen. Written by the server.": "Stan przy łapaniu równowagi krokami: 0 trzymany, 1 robi kroki, 2 upadł. Zapisuje go serwer.",
     "The character this limb belongs to. Nothing: this entity.": "Postać, do której należy ta kończyna. Nic: ta encja.",
     "Hash of the name of the bone the limb begins with. Usually set by game code (Animation.StartRagdollLimb).": "Hash nazwy kości, od której zaczyna się kończyna. Zwykle ustawia go kod gry (Animation.StartRagdollLimb).",
-    "Of the limb's motors. 0: hangs limp, 1: holds the animated pose with a person's strength.": "Siła silników kończyny. 0: zwisa bezwładnie, 1: trzyma pozę z animacji z siłą człowieka."
+    "Of the limb's motors. 0: hangs limp, 1: holds the animated pose with a person's strength.": "Siła silników kończyny. 0: zwisa bezwładnie, 1: trzyma pozę z animacji z siłą człowieka.",
+    "Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none. Capsules set in a rig stay, however thin.": "Kości poruszające wierzchołki dostają kapsułę ze swojego prostopadłościanu (Animation.RaycastBones); cieńsze (końce palców, kości pomocnicze) nie dostają żadnej. Kapsuły ustawione w rigu zostają, choćby były cienkie.",
+    "Show hit capsules": "Pokaż kapsuły trafień",
+    "Show all hit capsules": "Pokaż wszystkie kapsuły trafień",
+    "What Animation.RaycastBones hits of the selected character, bone by bone. Its rig can change them (Animation Studio).": "Co Animation.RaycastBones trafia w zaznaczonej postaci, kość po kości. Można to zmienić w jej rigu (Animation Studio).",
+    "Of every character in the scene, selected or not.": "Wszystkich postaci w scenie, także niezaznaczonych."
   }
 }

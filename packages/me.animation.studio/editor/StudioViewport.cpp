@@ -87,6 +87,11 @@ void StudioWindow::drawViewport(ImVec2 size) {
     preview_.draw(size);
     drawOverlay();
 
+    if (tool_ == Tool::Capsules && !dragging_) {
+        capsuleTool();
+        return;
+    }
+    capsuleDrag_ = -1;
     // posing
     const ImGuiIO& io = ImGui::GetIO();
     if (dragging_) {
@@ -103,6 +108,7 @@ void StudioWindow::drawViewport(ImVec2 size) {
         const int bone = pickBone(io.MousePos);
         selectedBone_ = bone;
         selectedSet_ = -1;
+        selectedCapsule_ = 0;
         if (bone >= 0 && tool_ != Tool::Select && canPose()) beginDrag(bone);
     }
     if (preview_.hovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && selectedBone_ >= 0) togglePin(selectedBone_);
@@ -206,10 +212,12 @@ void StudioWindow::drawOverlay() {
                 if (preview_.project(origin, o) && preview_.project(origin + rotate(frame, axis) * length, tip)) dl->AddLine(o, tip, color, 1.0f);
             }
         }
+    drawCapsules(dl);
     drawTrail(dl);
     // what a drag does, in the corner
     const char* help = tool_ == Tool::Move ? tr("Drag a joint: IK   Shift: ignore limits   Ctrl: full body   Double-click: pin")
                        : tool_ == Tool::Rotate ? tr("Drag a joint: turn it   Shift: ignore limits   Double-click: pin")
+                       : tool_ == Tool::Capsules ? tr("Click a capsule, drag its ends, middle or side   Delete: remove it")
                                                : tr("Click a joint to select it");
     const ImVec2 corner(preview_.imageMin().x + 8, preview_.imageMax().y - ImGui::GetTextLineHeight() - 8);
     dl->AddText(corner, ui::color(ui::Role::PictureTextDim), help);

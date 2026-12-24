@@ -160,7 +160,7 @@ std::vector<RagdollBody> ragdollBodies(const Skeleton& skeleton, const RagdollOp
     // a capsule per bone: from the vertices it moves, else along the bone to its longest child
     std::vector<RagdollBody> shape(n);
     std::vector<bool> boxed(n, false);
-    for (const BoneCapsule& c : hitCapsules(skeleton, 0.0f)) {
+    for (const BoneCapsule& c : boxCapsules(skeleton, 0.0f)) {  // not the rig's hit capsules: those may merge or drop bones
         const auto b = static_cast<size_t>(c.bone);
         const Vec3 a = scaled(c.a, scale[b]), z = scaled(c.b, scale[b]);
         const float radius = c.radius * uniform(scale[b]);

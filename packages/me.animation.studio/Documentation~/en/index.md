@@ -17,21 +17,33 @@ The run-time parts (skeletons, rigs, joint limits, the IK solvers, posing operat
 
 | Area | What it holds |
 |---|---|
-| Toolbar | model and clip, tools (Select **Q**, Move **W**, Rotate **E**), Symmetry, Limits, Auto key, Key, Blocking, Onion skin, Trail |
+| Toolbar | model and clip, tools (Select **Q**, Move **W**, Rotate **E**, Capsules **R**), Symmetry, Limits, Auto key, Key, Blocking, Onion skin, Trail |
 | Left | **Bones** tab: the picker (a figure of the humanoid: click a body part to select its bone) and the outliner (bone tree with search and selection sets); **Poses** tab: the pose library |
 | Viewport | the posed model; bones coloured by side (left, right, centre), rig controls, pins, orange rings on joints at their limit, an arc or a cone showing the selected joint's limit |
-| Right | the inspector: rotation and position of the selected bone, Pin, Rest pose, its joint limit; the Rig panel |
+| Right | the inspector: rotation and position of the selected bone, Pin, Rest pose, its joint limit, its hit capsules; the Rig panel |
 | Bottom | the timeline: transport, length, loop, Curves / Keys, Ease, the breakdown slider, a row with all keys and a row per selected bone (or the curve editor) |
 
 Mouse in the viewport: left click selects a bone and left drag poses it; right drag or **Alt** + left drag orbits, middle drag moves the camera up and down, the wheel zooms.
 
-Shortcuts: **Q** / **W** / **E** tools, **X** symmetry, **K** key, **P** pin, **Delete** removes keys at the current frame, **Space** play, **,** / **.** previous and next frame.
+Shortcuts: **Q** / **W** / **E** / **R** tools, **X** symmetry, **K** key, **P** pin, **Delete** removes keys at the current frame (the selected capsule with the Capsules tool), **Space** play, **,** / **.** previous and next frame.
 
 ## Rigs and joint limits
 
 A rig (`.rig`) says how a skeleton may move: per-joint limits (hinge, ball with a swing cone and a twist range, locked axes, stiffness), IK chains, controls and selection sets. The model's `.meta` names its rig, and importing or saving bakes the rig into the model's `.skel`, so run-time IK (`AnimationIk`) keeps to the same limits. The format and the templates are described in [Animation](package:me.animation).
 
-In the studio, select a joint and edit its limit in the inspector: the viewport gizmo and the solver update while you drag the values. **Save** writes the rig and re-bakes every model that uses it. **Rebuild from template** replaces the rig's joints and chains with a fresh template.
+In the studio, select a joint and edit its limit in the inspector: the viewport gizmo and the solver update while you drag the values. **Save** writes the rig and re-bakes every model that uses it. **Rebuild from template** replaces the rig's joints and chains with a fresh template (hit capsules stay).
+
+## Hit capsules
+
+What shots and blades hit of a character, bone by bone, is a capsule on each bone ([hit capsules](package:me.animation)). Every bone that moves vertices has one without setup; the rig can change them. Pick the **Capsules** tool (**R**) to see them over the model: automatic ones are blue, the rig's own coral.
+
+1. Click a capsule. It turns white and gets four handles: its two ends, its middle (moves it) and its side (the radius).
+2. Drag a handle. An automatic capsule becomes the rig's own with the first change. **Symmetry** does the same on the other side.
+3. **Ctrl+S** saves the rig and writes the capsules into every model that uses it.
+
+The **Hit capsules** section of the inspector has the same as numbers, in meters in the bone's frame. *Shape* is **Automatic**, **Custom** or **None** (a bone nothing hits: hair, a cape). **Add capsule** gives a bone a second one, for shapes one does not fit. **Merge the bones below** puts one capsule around the bone and everything below it, for a hand with its fingers. **Copy to the other side** mirrors them. **Automatic hit capsules** in the Rig panel, switched off, leaves only the capsules set in the rig.
+
+The Scene view draws them too, on the selected character, also while the game runs (toolbar → **Gizmos**).
 
 ## Posing
 
@@ -111,13 +123,13 @@ The **Poses** tab on the left works with `.poselib` files: choose or create a li
 
 ## AI assistants
 
-The MCP tool `animation_rig` reads and changes rigs: `show` (joints, chains, limits of a model's rig), `create` (a rig from a template for a model: `humanoid`, `quadruped`, `chains`, `empty`), `setLimit` (one joint's limit) and `assign` (a rig to a model).
+The MCP tool `animation_rig` reads and changes rigs: `show` (joints, chains, limits of a model's rig), `create` (a rig from a template for a model: `humanoid`, `quadruped`, `chains`, `empty`), `setLimit` (one joint's limit), `assign` (a rig to a model), `hitCapsules` (what a hit is tested against, bone by bone) and `setHitCapsules` (a bone's own capsules, none, automatic, or one for the bones below it; mirrored if asked).
 
 The MCP tool `animation_studio` does to a `.clip` what the window does, without it: `pose` (a bone to a point at a time, with IK within the rig's limits, keyed), `follow` (a follows link, optionally with an entry variant; `remove` drops it), `exitPose` (add or remove one), `sequence` (the chain a clip is in) and `rootMotion` (`measure`, `inPlace`, `restore`, `fromFeet`, `set`).
 
 ## Editor scripts (C#)
 
-`MultiEngine.Editor.AnimationStudio` gives editor C# code (an `[EditorTool]`, a menu item, an import step) the same operations: `CreateRig`, `AssignRig`, `SetHingeLimit`, `SetBallLimit`, `ClearLimit`, `PoseBone`, `Follow`, `Unfollow`, `ToggleExitPose`, `ExitPoses`, `Sequence`, `MeasureRootMotion`, `MakeInPlace`, `RestoreRootMotion`, `RootVelocityFromFeet` and `SetRootVelocity`. Clips are created and keyed by hand with `AnimationClips` (package `me.animation`).
+`MultiEngine.Editor.AnimationStudio` gives editor C# code (an `[EditorTool]`, a menu item, an import step) the same operations: `CreateRig`, `AssignRig`, `SetHingeLimit`, `SetBallLimit`, `ClearLimit`, `SetHitCapsule`, `RemoveHitCapsules`, `ResetHitCapsules`, `MergeHitCapsules`, `PoseBone`, `Follow`, `Unfollow`, `ToggleExitPose`, `ExitPoses`, `Sequence`, `MeasureRootMotion`, `MakeInPlace`, `RestoreRootMotion`, `RootVelocityFromFeet` and `SetRootVelocity`. Clips are created and keyed by hand with `AnimationClips` (package `me.animation`).
 
 ```csharp
 // a punch: the right hand forward at 0.2 s, the arm bent by IK within the rig's limits
