@@ -841,18 +841,23 @@ bool UiWorld::inDocument(const Doc& doc, float px, float py, Vec2& local) {
            (doc.surface.valid || (local.x >= 0 && local.y >= 0 && local.x < doc.drawnSize.x && local.y < doc.drawnSize.y));
 }
 
-const UiWorld::Doc* UiWorld::frontSurface(float px, float py, Vec2& local) const {
+const UiWorld::Doc* UiWorld::frontSurface(float px, float py, UiSurfaceHit& hit) const {
     const Doc* front = nullptr;
-    float nearest = 0.0f;
     for (const Doc& d : docs_) {
-        Vec2 point;
-        float distance = 0.0f;
-        if (!d.visible() || !d.drawn || !surfacePoint(d.surface, px, py, point, &distance)) continue;
-        if (front && distance >= nearest) continue;
+        UiSurfaceHit h;
+        if (!d.visible() || !d.drawn || !surfaceHit(d.surface, px, py, h)) continue;
+        if (front && h.depth >= hit.depth) continue;
         front = &d;
-        local = point;
-        nearest = distance;
+        hit = h;
     }
+    if (!front) return nullptr;
+    // documents over the screen are drawn over the world, whatever their order
+    for (const Doc& d : docs_) {
+        Vec2 local;
+        if (!d.surface.valid && d.visible() && !(d.flags & kUiPassThrough) && inDocument(d, px, py, local) && d.ui->takesPointer(local)) return nullptr;
+    }
+    // (a guessed rectangle may lie in the wall its decal is on)
+    if (!(front->flags & kUiThroughObjects) && !front->surface.guessed && surfaceBlocked(world_, client_, hit)) return nullptr;
     return front;
 }
 
@@ -861,19 +866,21 @@ class DocTouches final : public UiTouchTarget {
 public:
     explicit DocTouches(UiWorld& world) : world_(world) {}
 
-    UiTouchOwner land(uint32_t finger, Vec2 p) override {
-        Vec2 local;
-        const UiWorld::Doc* front = world_.frontSurface(p.x / world_.inputScale_, p.y / world_.inputScale_, local);
+    UiTouchLanding land(uint32_t finger, Vec2 p) override {
+        const Vec2 at = view(p);
+        UiSurfaceHit hit;
+        const UiWorld::Doc* front = world_.frontSurface(at.x, at.y, hit);
         for (auto it = world_.docs_.rbegin(); it != world_.docs_.rend(); ++it) {  // top first
             UiWorld::Doc& d = *it;
+            Vec2 local;
             if (!d.visible() || (d.surface.valid && &d != front)) continue;
-            if (UiWorld::inDocument(d, p.x / world_.inputScale_, p.y / world_.inputScale_, local)) {
+            if (UiWorld::inDocument(d, at.x, at.y, local)) {
                 if (const int control = d.ui->controlAt(local); control >= 0) {
                     d.ui->holdControl(control, finger, local);
-                    world_.controlFingers_.emplace_back(finger, d.entity);
+                    world_.controlFingers_.push_back({finger, d.entity, at, d.surface.valid ? holdSurface(d.surface, hit) : UiSurfaceHold{}});
                     return UiTouchOwner::Control;
                 }
-                if (d.ui->takesPointer(local)) return (d.flags & kUiPassThrough) ? UiTouchOwner::Game : UiTouchOwner::Pointer;
+                if (d.ui->takesPointer(local)) return (d.flags & kUiPassThrough) ? UiTouchLanding(UiTouchOwner::Game) : UiTouchLanding(UiTouchOwner::Pointer, d.entity);
             }
             if (d.flags & kUiModal) break;
         }
@@ -881,26 +888,51 @@ public:
     }
     void move(uint32_t finger, Vec2 p) override {
         Vec2 local;
-        UiWorld::Doc* d = documentOf(finger);
-        if (d && UiWorld::toDocument(*d, p.x / world_.inputScale_, p.y / world_.inputScale_, local)) d->ui->moveControl(finger, local);
+        UiWorld::ControlFinger* f = find(finger);
+        if (!f) return;
+        f->position = view(p);
+        if (UiWorld::Doc* d = documentOf(*f)) {
+            on(*f, *d, local);
+            d->ui->moveControl(finger, local);
+        }
     }
     void lift(uint32_t finger, Vec2 p, bool canceled) override {
-        if (UiWorld::Doc* d = documentOf(finger)) {
+        UiWorld::ControlFinger* f = find(finger);
+        if (!f) return;
+        if (UiWorld::Doc* d = documentOf(*f)) {
             Vec2 local;
-            const bool on = UiWorld::inDocument(*d, p.x / world_.inputScale_, p.y / world_.inputScale_, local);
-            d->ui->releaseControl(finger, on ? local : Vec2{-1e6f, -1e6f}, canceled);
+            f->position = view(p);
+            const bool over = on(*f, *d, local);
+            d->ui->releaseControl(finger, over ? local : Vec2{-1e6f, -1e6f}, canceled);
         }
-        std::erase_if(world_.controlFingers_, [&](const auto& f) { return f.first == finger; });
+        std::erase_if(world_.controlFingers_, [&](const auto& c) { return c.finger == finger; });
+    }
+    // Fingers that rest while the screen under them moves (the other thumb turns the camera).
+    void follow() {
+        for (UiWorld::ControlFinger& f : world_.controlFingers_) {
+            Vec2 local;
+            UiWorld::Doc* d = f.hold.held ? documentOf(f) : nullptr;
+            if (!d) continue;
+            on(f, *d, local);
+            d->ui->moveControl(f.finger, local);
+        }
     }
 
 private:
-    UiWorld::Doc* documentOf(uint32_t finger) {
-        for (const auto& [id, document] : world_.controlFingers_)
-            if (id == finger) {
-                UiWorld::Doc* d = world_.find(document);
-                return d && d->ui && d->ui->loaded() ? d : nullptr;
-            }
+    Vec2 view(Vec2 p) const { return {p.x / world_.inputScale_, p.y / world_.inputScale_}; }
+    // The finger's point of the document, and whether it is on it.
+    bool on(UiWorld::ControlFinger& f, const UiWorld::Doc& d, Vec2& local) const {
+        if (f.hold.held) return heldPoint(d.surface, f.position.x, f.position.y, f.hold, local);
+        return UiWorld::inDocument(d, f.position.x, f.position.y, local);
+    }
+    UiWorld::ControlFinger* find(uint32_t finger) {
+        for (UiWorld::ControlFinger& f : world_.controlFingers_)
+            if (f.finger == finger) return &f;
         return nullptr;
+    }
+    UiWorld::Doc* documentOf(const UiWorld::ControlFinger& f) {
+        UiWorld::Doc* d = world_.find(f.document);
+        return d && d->ui && d->ui->loaded() ? d : nullptr;
     }
     UiWorld& world_;
 };
@@ -920,10 +952,20 @@ void UiWorld::processInput(InputState& in, float dt) {
     if (!(in.simulatedDevices & kSimulatedPointer)) {
         DocTouches target(*this);
         touch = touches_.update(in, target);
+        target.follow();
+    }
+    // The mouse stays where the last finger was lifted: nothing is under it there, until it moves.
+    if (touch.touching) {
+        mouseRests_ = true;
+        restingMouse_ = {in.mouseX, in.mouseY};
+    } else if (mouseRests_ && (restingMouse_ != Vec2{in.mouseX, in.mouseY} || in.mousePressed || (in.simulatedDevices & kSimulatedPointer))) {
+        mouseRests_ = false;
     }
     const float px = (touch.touching ? touch.position.x : in.mouseX) / inputScale_, py = (touch.touching ? touch.position.y : in.mouseY) / inputScale_;
     // (a locked cursor hides the mouse; a finger still presses what it touches)
-    bool pointerFree = pointerIn && (touch.touching ? touch.present : in.cursorMode != kCursorLocked) && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
+    const bool pointing = pointerIn && (touch.touching ? touch.present : in.cursorMode != kCursorLocked && !mouseRests_);
+    const auto inView = [&](float x, float y) { return x >= 0 && y >= 0 && x < viewWidth_ && y < viewHeight_; };
+    bool pointerFree = pointing && inView(px, py);
     const bool pressed = touch.touching ? touch.pressed : (in.mousePressed & (1u << kMouseLeft)) != 0;
     const bool released = touch.touching ? touch.released : (in.mouseReleased & (1u << kMouseLeft)) != 0;
     if (!pointerIn || touch.touching) pointerHold_ = {};
@@ -976,19 +1018,35 @@ void UiWorld::processInput(InputState& in, float dt) {
 
     bool overUi = false, captured = false, keyboard = false, wantsText = false, modal = false;
 
-    Vec2 frontPoint;
-    const Doc* front = pointerFree ? frontSurface(px, py, frontPoint) : nullptr;
+    UiSurfaceHit frontHit;
+    const Doc* front = pointerFree ? frontSurface(px, py, frontHit) : nullptr;
 
     // top first: the last document is drawn on top
     for (auto it = docs_.rbegin(); it != docs_.rend(); ++it) {
         Doc& d = *it;
         if (!d.visible()) continue;
         UiInputFrame f = base;
-        if (d.surface.valid) {
-            f.hasPointer = front == &d;
-            f.pointer = front == &d ? frontPoint : Vec2{-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
+        // its pointer: the finger that came down on it, else the one all documents share
+        const UiTouches::Pointer* own = touch.touching ? touches_.pointerOf(d.entity) : nullptr;
+        const bool ownFinger = own && !own->shared;
+        const float x = ownFinger ? own->position.x / inputScale_ : px, y = ownFinger ? own->position.y / inputScale_ : py;
+        const bool here = ownFinger ? pointerIn && inView(x, y) : pointerFree;
+        if (ownFinger) {
+            f.down = own->down;
+            f.pressed = own->pressed;
+            f.released = own->released;
+        }
+        UiSurfaceHit hit;
+        if (d.surface.valid && d.hold.held) {
+            // a press goes on past the mesh's edge and behind whatever comes in between; lifted out there it is no click
+            const bool on = heldPoint(d.surface, x, y, d.hold, f.pointer);
+            f.hasPointer = (ownFinger ? pointerIn : pointing) && (on || !f.released);
+        } else if (d.surface.valid) {
+            if (ownFinger) f.hasPointer = here && frontSurface(x, y, hit) == &d;
+            else if ((f.hasPointer = here && front == &d)) hit = frontHit;
+            f.pointer = f.hasPointer ? hit.point : Vec2{-1e6f, -1e6f};
         } else {
-            f.hasPointer = inDocument(d, px, py, f.pointer) && pointerFree;
+            f.hasPointer = inDocument(d, x, y, f.pointer) && here;
         }
         if (keyboard) {  // one text field types
             f.typed = {};
@@ -1018,10 +1076,12 @@ void UiWorld::processInput(InputState& in, float dt) {
         if (r.copied && ImGui::GetCurrentContext()) ImGui::SetClipboardText(r.copied->c_str());
         const bool passThrough = (d.flags & kUiPassThrough) != 0;
         if ((r.pointerOver || r.pointerCaptured) && f.hasPointer) {
-            pointerFree = false;  // documents below do not get it
+            if (!ownFinger) pointerFree = false;  // documents below do not get it
             if (!passThrough) overUi = true;
         }
         captured |= r.pointerCaptured && !passThrough;
+        if (!r.pointerCaptured) d.hold = {};
+        else if (d.surface.valid && f.pressed && f.hasPointer) d.hold = holdSurface(d.surface, hit);
         keyboard |= r.keyboardCaptured;
         if (r.navigationUsed) navigation_.used(d.player);
         wantsText |= r.wantsText;
@@ -1082,6 +1142,11 @@ bool UiWorld::pointerAt(const Doc& doc, Vec2 point, float& x, float& y) const {
     x *= inputScale_;
     y *= inputScale_;
     return true;
+}
+
+bool UiWorld::pointerBlocked(const Doc& doc, float x, float y) const {
+    UiSurfaceHit hit;
+    return doc.surface.valid && frontSurface(x / inputScale_, y / inputScale_, hit) != &doc;
 }
 
 void UiWorld::update(float dt) {

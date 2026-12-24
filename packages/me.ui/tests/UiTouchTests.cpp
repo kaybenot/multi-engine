@@ -194,8 +194,9 @@ struct Screen {
     struct Target final : UiTouchTarget {
         std::vector<std::string> log;
         // x < 100: a control, x < 200: other UI, the rest the game's
-        UiTouchOwner land(uint32_t f, Vec2 p) override {
+        UiTouchLanding land(uint32_t f, Vec2 p) override {
             log.push_back("land " + std::to_string(f));
+            if (p.x >= 1000) return {UiTouchOwner::Pointer, static_cast<uint32_t>(p.x / 1000)};  // documents 1, 2, ...
             return p.x < 100 ? UiTouchOwner::Control : p.x < 200 ? UiTouchOwner::Pointer : UiTouchOwner::Game;
         }
         void move(uint32_t f, Vec2) override { log.push_back("move " + std::to_string(f)); }
@@ -261,6 +262,36 @@ void testOwners() {
     CHECK(s.target.log.empty() && s.in.touchCount == 1 && !s.pointer.pressed);
 }
 
+// Two people at two in-game screens: each document has its own pointer.
+void testDocumentPointers() {
+    Screen s;
+    s.frame({touch(1, 1100, kBegin)});
+    const UiTouches::Pointer* one = s.touches.pointerOf(1);
+    CHECK(one && one->pressed && one->down && one->shared && s.pointer.pressed && !s.touches.pointerOf(2));
+    s.frame({touch(1, 1150, kMove), touch(2, 2100, kBegin)});
+    one = s.touches.pointerOf(1);
+    const UiTouches::Pointer* two = s.touches.pointerOf(2);
+    CHECK(one && one->down && !one->pressed && one->position.x == 1150.0f && one->shared);
+    CHECK(two && two->pressed && two->position.x == 2100.0f && !two->shared);
+    CHECK(s.pointer.position.x == 1150.0f && !s.pointer.pressed && s.in.touchCount == 0);  // the others' pointer is the first finger
+    // a second finger on a document does nothing; one that slides over another document stays its own's
+    s.frame({touch(1, 2150, kMove), touch(2, 2100, kHeld), touch(3, 2200, kBegin)});
+    CHECK(s.touches.pointerOf(1)->position.x == 2150.0f && s.touches.pointerOf(2)->position.x == 2100.0f && !s.touches.pointerOf(2)->pressed);
+    // the first is lifted: the other goes on as before
+    s.frame({touch(1, 1100, kEnd), touch(2, 2100, kHeld), touch(3, 2200, kHeld)});
+    CHECK(s.touches.pointerOf(1)->released && !s.touches.pointerOf(1)->down && s.touches.pointerOf(2)->down && !s.touches.pointerOf(2)->released);
+    s.frame({touch(2, 2100, kEnd), touch(3, 2200, kHeld)});
+    CHECK(!s.touches.pointerOf(1) && s.touches.pointerOf(2)->released);
+    s.frame({touch(3, 2200, kHeld)});  // (it came down second: no pointer now either)
+    CHECK(!s.touches.pointerOf(2));
+    s.frame({});
+    // a finger on the game before: the document's finger is its pointer and the shared one
+    s.frame({touch(4, 500, kBegin)});
+    s.frame({touch(4, 500, kHeld), touch(5, 1100, kTouchBegan | kTouchEnded)});  // a tap within one frame
+    one = s.touches.pointerOf(1);
+    CHECK(one && one->pressed && one->released && !one->down && one->shared && s.pointer.position.x == 1100.0f);
+}
+
 }  // namespace
 
 void runTouchTests() {
@@ -269,4 +300,5 @@ void runTouchTests() {
     testFloating();
     testTapAndClick();
     testOwners();
+    testDocumentPointers();
 }

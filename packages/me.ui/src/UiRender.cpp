@@ -42,6 +42,8 @@
 #include "me/world/World.h"
 #include "me/core/VirtualFiles.h"
 
+#include "UiSurfaceMeshes.h"
+
 namespace me::ui {
 
 namespace {
@@ -718,6 +720,48 @@ void drawInstance(UiInstance& ui, const DrawParams& params) {
 
 // ============================================================================ documents in render textures
 
+// ============================================================================ meshes
+
+namespace {
+std::shared_ptr<const UiSurfaceMesh> surfaceMesh(const MeshData& mesh, const std::vector<uint32_t>& parts) {
+    auto out = std::make_shared<UiSurfaceMesh>();
+    if (parts.empty()) addSurfaceTriangles(*out, mesh);
+    for (uint32_t i : parts)
+        if (i < mesh.submeshes.size() && mesh.submeshes[i].indexCount) addSurfaceTriangles(*out, mesh, mesh.submeshes[i].firstIndex, mesh.submeshes[i].indexCount);
+    return out;
+}
+}  // namespace
+
+SurfaceMeshes& SurfaceMeshes::instance() {
+    static SurfaceMeshes meshes;
+    return meshes;
+}
+
+std::shared_ptr<const UiSurfaceMesh> SurfaceMeshes::get(uint64_t asset, const std::vector<uint32_t>& parts, bool now) {
+    const auto [it, added] = entries_.try_emplace({asset, parts});
+    Entry& entry = it->second;
+    entry.used = clock_;
+    if (added) {
+        MeshData mesh;  // built-in and generated ones (cloth)
+        entry.generated = builtinMesh(asset, mesh);
+        if (entry.generated) entry.mesh = surfaceMesh(mesh, parts);
+    }
+    if (entry.generated) return entry.mesh;
+    registerRenderingAssetLoaders();
+    entry.file = now ? AssetManager::instance().loadNow<MeshData>(asset) : AssetManager::instance().load<MeshData>(asset);
+    if (const std::shared_ptr<const MeshData> mesh = entry.file.get(); mesh && (!entry.mesh || entry.version != entry.file.version())) {
+        entry.version = entry.file.version();
+        entry.mesh = surfaceMesh(*mesh, parts);
+    }
+    return entry.mesh;
+}
+
+void SurfaceMeshes::trim() {
+    constexpr uint64_t kKept = 600;  // (about ten seconds)
+    ++clock_;
+    std::erase_if(entries_, [&](const auto& e) { return e.second.used + kKept < clock_; });
+}
+
 namespace {
 
 // ImGui's own textures (the font atlas) as the renderer's CPU images: uploaded again when ImGui baked glyphs into them.
@@ -817,52 +861,9 @@ bool drawIntoTexture(UiWorld::Doc& d, const UiDocument& c, uint64_t frame, bool 
     return true;
 }
 
-// The triangles of the meshes that show UI textures, kept from frame to frame.
-class SurfaceMeshes {
-public:
-    // The parts (indices of MeshData::submeshes; empty: all of the mesh) of a model's mesh. Null while it is read.
-    std::shared_ptr<const UiSurfaceMesh> get(uint64_t asset, const std::vector<uint32_t>& parts, uint64_t frame) {
-        Entry& entry = entries_[{asset, parts}];
-        entry.frame = frame;
-        if (builtinMeshName(asset)) {
-            MeshData mesh;
-            if (!entry.mesh && builtinMesh(asset, mesh)) entry.mesh = build(mesh, parts);
-            return entry.mesh;
-        }
-        registerRenderingAssetLoaders();
-        entry.file = AssetManager::instance().load<MeshData>(asset);
-        if (const std::shared_ptr<const MeshData> mesh = entry.file.get(); mesh && (!entry.mesh || entry.version != entry.file.version())) {
-            entry.version = entry.file.version();
-            entry.mesh = build(*mesh, parts);
-        }
-        return entry.mesh;
-    }
-    // Drops what no texture showed for a while.
-    void trim(uint64_t frame) {
-        constexpr uint64_t kKeptFrames = 600;
-        std::erase_if(entries_, [&](const auto& e) { return e.second.frame + kKeptFrames < frame; });
-    }
-
-private:
-    struct Entry {
-        AssetRef<MeshData> file;
-        uint64_t version = 0;
-        std::shared_ptr<const UiSurfaceMesh> mesh;
-        uint64_t frame = 0;
-    };
-    static std::shared_ptr<const UiSurfaceMesh> build(const MeshData& mesh, const std::vector<uint32_t>& parts) {
-        auto out = std::make_shared<UiSurfaceMesh>();
-        if (parts.empty()) addSurfaceTriangles(*out, mesh);
-        for (uint32_t i : parts)
-            if (i < mesh.submeshes.size() && mesh.submeshes[i].indexCount) addSurfaceTriangles(*out, mesh, mesh.submeshes[i].firstIndex, mesh.submeshes[i].indexCount);
-        return out;
-    }
-    std::map<std::pair<uint64_t, std::vector<uint32_t>>, Entry> entries_;
-};
-
 // Where the pointer reaches the documents in render textures: every model whose material shows a document's texture, as
 // the cameras on the screen see it (UiSurface.h).
-void collectSurfaces(UiWorld& world, const render::ViewOverlay& view, uint64_t frame) {
+void collectSurfaces(UiWorld& world, const render::ViewOverlay& view) {
     std::vector<std::pair<UiWorld::Doc*, uint64_t>> wanted;  // documents a pointer can use, and their textures
     World& w = world.world();
     struct Components {
@@ -885,8 +886,8 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view, uint64_t f
         if (world.interactive()) wanted.emplace_back(&d, c->targetTexture);
     }
     if (wanted.empty() || (!view.camera && view.cameraCount == 0)) return;
-    static SurfaceMeshes meshes;
-    meshes.trim(frame);
+    SurfaceMeshes& meshes = SurfaceMeshes::instance();
+    meshes.trim();
 
     std::vector<UiSurface::View> views;
     for (size_t i = 0; i < view.cameraCount; ++i) {
@@ -901,6 +902,7 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view, uint64_t f
         if (!t) return false;
         Transform pose = *t;
         if (view.client) view.client->sampleTransform(e, pose);
+        part.entity = e;
         part.position = pose.position;
         part.rotation = pose.rotation;
         part.scale = pose.scale;
@@ -953,7 +955,7 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view, uint64_t f
                 UiSurface::Part part;
                 if (!poseOf(e, part)) continue;
                 found[s.document] = true;
-                part.mesh = meshes.get(model.mesh, s.parts, frame);
+                part.mesh = meshes.get(model.mesh, s.parts);
                 if (!part.mesh) continue;  // still being read
                 part.twoSided = s.twoSided;
                 SkinPose skin;
@@ -968,6 +970,7 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view, uint64_t f
         if (found[i]) continue;
         // no model shows it (a decal, a material of game code): the Plane it would cover on the document's entity
         UiSurface::Part part;
+        d.surface.guessed = true;
         part.mesh = planeSurfaceMesh();
         if (poseOf(d.entity, part)) d.surface.parts.push_back(std::move(part));
     }
@@ -1070,7 +1073,7 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
             d.drawn = true;  // (input goes to where it was drawn last)
         }
     }
-    collectSurfaces(world, view, frame);
+    collectSurfaces(world, view);
     // the debug HUD of game code (C# DebugHud) over the documents
     world.hud().draw(view.draw, view.x, view.y, view.width, view.height, 1.0f);
     world.resources().fonts = nullptr;

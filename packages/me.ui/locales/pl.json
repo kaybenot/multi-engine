@@ -57,6 +57,8 @@
     "Bindings": "Bindingi",
     "Bindings read the entity this client owns (the HUD of the player)": "Bindingi czytają encję, której właścicielem jest ten klient (HUD gracza)",
     "Bindings Source": "Źródło bindingów",
+    "In a render texture: the pointer reaches it also behind walls and other objects": "W teksturze renderowania: wskaźnik dociera do niego także za ścianami i innymi obiektami",
+    "Reached through objects": "Dostępny przez obiekty",
     "Split screen: the local player whose gamepad navigates this document (player 0 also with the keyboard); -1 = any": "Podzielony ekran: gracz lokalny, którego pad steruje tym dokumentem (gracz 0 także klawiaturą); -1 = dowolny",
     "Split screen: the camera whose part of the screen this document is in (a player's HUD). None: the whole screen": "Podzielony ekran: kamera, w której części ekranu jest ten dokument (HUD gracza). Brak: cały ekran",
     "Local Player": "Gracz lokalny",

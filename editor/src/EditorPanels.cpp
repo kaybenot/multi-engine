@@ -479,6 +479,13 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                 std::memcpy(p, &flags, 4);
                 changed = true;
             }
+            bool passes = (flags & kModelPointerPasses) != 0;
+            if (ImGui::Checkbox(tr("Pointer passes through"), &passes)) {
+                flags = passes ? flags | kModelPointerPasses : flags & ~uint32_t{kModelPointerPasses};
+                std::memcpy(p, &flags, 4);
+                changed = true;
+            }
+            ImGui::SetItemTooltip("%s", tr("The mouse and fingers reach in-game screens behind this model: for the player's own hands or weapon"));
         } else if (isModel && f.name == "layers" && f.kind == FieldKind::UInt && f.size == 4) {  // rendering layers: a bit mask
             uint32_t mask;
             std::memcpy(&mask, p, 4);
