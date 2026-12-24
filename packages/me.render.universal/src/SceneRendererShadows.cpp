@@ -276,6 +276,28 @@ void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
 
 // ================================================================================== shadow pass (recording)
 
+// The cascades once more: the casters the occlusion test put aside although the light sees them (recordLateShadowCulling).
+void SceneRenderer::recordLateShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet) {
+    for (const ShadowDraw& d : shadowDraws_) {
+        if (d.lateView < 0) continue;
+        rhi::RenderingInfo ri;
+        ri.width = ri.height = d.size;
+        ri.hasDepth = true;
+        ri.depth.view = shadowMaps_.cascadeLayers[static_cast<size_t>(d.layer)];
+        ri.depth.layout = rhi::Layout::DepthStencilAttachment;
+        ri.depth.load = rhi::LoadOp::Load;
+        ri.depth.store = rhi::StoreOp::Store;
+        ri.depthFormat = shadowMaps_.format;
+        cmd.beginLabel("Cascade", static_cast<uint32_t>(d.layer), 0u);
+        cmd.beginRendering(ri);
+        cmd.setViewport({0.0f, 0.0f, static_cast<float>(d.size), static_cast<float>(d.size), 0.0f, 1.0f});
+        cmd.setScissor({0, 0, d.size, d.size});
+        drawCulled(cmd, static_cast<uint32_t>(d.lateView), CulledPass::Shadow, 0, build_.opaqueCount, {}, shadowMaps_.format, 1, casterSet, d.frameOffset);
+        cmd.endRendering();
+        cmd.endLabel();
+    }
+}
+
 void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, rhi::Buffer buffer, uint64_t instanceOffset) {
     ME_PROFILE_SCOPE("Render: shadow pass");
     // The render graph moved both maps to DEPTH_STENCIL_ATTACHMENT_OPTIMAL before this pass and

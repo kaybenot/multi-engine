@@ -31,10 +31,14 @@ public:
         ti.lodScale = f.lodScale;
         ti.farPlane = f.farPlane;
         ti.cascades = f.cascades;
+        ti.culling = f.culling;
         return terrain_.prepare(ti);
     }
     void drawPrepass(RGContext& c, const ExtensionDraw& d) override { terrain_.drawPrepass(c, d.frameSet, d.frameOffset, d.materialOffset); }
     void drawOpaque(RGContext& c, const ExtensionDraw& d) override { terrain_.drawOpaque(c, d.frameSet, d.frameOffset, d.materialOffset); }
+    void drawDisoccluded(RGContext& c, const ExtensionDraw& d, bool prepass) override {
+        terrain_.drawDisoccluded(c, d.frameSet, d.frameOffset, d.materialOffset, prepass);
+    }
     void drawShadows(const ExtensionShadowDraw& d) override {
         if (terrain_.visible()) terrain_.drawShadows(*d.cmd, d.casterSet, d.frameOffset, d.materialOffset, d.cascade, d.depthFormat, d.depthClamp);
     }

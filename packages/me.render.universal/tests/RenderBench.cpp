@@ -3,7 +3,7 @@
 //   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
-//                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass]
+//                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--caster-occlusion off] [--light-assignment auto|off|on] [--no-prepass]
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -242,7 +242,7 @@ struct Result {
     std::map<std::string, std::vector<float>> gpu;  // pass -> per measured frame
     std::vector<double> gpuFrame;                   // all passes of a frame
     std::vector<std::string> order;
-    uint32_t drawCalls = 0, instances = 0, passes = 0, occluded = 0;
+    uint32_t drawCalls = 0, instances = 0, passes = 0, occluded = 0, occludedCasters = 0;
     uint64_t triangles = 0;
     // shadows, mean per measured frame: cascades and local light tiles drawn, tiles kept from earlier frames
     double cascades = 0, cascadesCached = 0, tilesDrawn = 0, tilesCached = 0, shadowDrawCalls = 0, shadowTriangles = 0;
@@ -383,6 +383,7 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
     r.drawCalls = st.drawCalls;
     r.instances = st.instances;
     r.occluded = st.occluded;
+    r.occludedCasters = st.occludedCasters;
     r.triangles = st.triangles;
     r.passes = renderer.graph().stats().passes - renderer.graph().stats().culled;
     if (!outDir.empty()) {
@@ -417,6 +418,7 @@ int main(int argc, char** argv) {
     int cascadeOverride = 0;     // --cascades N: every scene with N sun cascades (cost per cascade)
     // shadows (docs/design/shadows-gi.md): --no-fit (cascades over the whole shadow distance), --staggered
     // (far cascades in turn), --contact (contact shadows), --sun-step <degrees>
+    bool casterOcclusion = true;
     bool noFit = false, staggered = false, contact = false;
     // --crowd-static: the characters of "crowd" cast no shadows (atlas tiles stay cached); --no-shadow-cache:
     // every atlas tile every frame (with both: what the static casters of the tiles cost)
@@ -466,6 +468,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--render-path") == 0 && i + 1 < argc) renderPath = std::strcmp(argv[++i], "deferred") == 0 ? RenderPath::Deferred : RenderPath::ClusteredForward;
         else if (std::strcmp(argv[i], "--gpu-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], gpuCulling)) ++i;
         else if (std::strcmp(argv[i], "--occlusion-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], occlusionCulling)) ++i;
+        else if (std::strcmp(argv[i], "--caster-occlusion") == 0 && i + 1 < argc) casterOcclusion = std::strcmp(argv[++i], "off") != 0;
         else if (std::strcmp(argv[i], "--light-assignment") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], lightAssignment)) ++i;
         else if (std::strcmp(argv[i], "--crowd-static") == 0) crowdStatic = true;
         else if (std::strcmp(argv[i], "--no-shadow-cache") == 0) noShadowCache = true;
@@ -544,6 +547,7 @@ int main(int argc, char** argv) {
     renderer.setRenderPath(renderPath);
     renderer.setGpuCulling(gpuCulling);
     renderer.setOcclusionCulling(occlusionCulling);
+    renderer.setCasterOcclusionCulling(casterOcclusion);
     renderer.setLightAssignment(lightAssignment);
     ShadowSettings shadows;
     renderer.setShadowSettings(shadows);
@@ -671,6 +675,7 @@ int main(int argc, char** argv) {
             sum.shadowDrawCalls = r.shadowDrawCalls;
             sum.shadowTriangles = r.shadowTriangles;
             if (r.occluded > 0) std::printf("%-8s        %u of %u instances hidden behind others\n", s.name.c_str(), r.occluded, r.instances);
+            if (r.occludedCasters > 0) std::printf("%-8s        %u shadow casters hidden from the sun (all cascades of a frame)\n", s.name.c_str(), r.occludedCasters);
         }
     md << "\n| scene | CPU record (ms) | GPU frame (ms) | CPU runs | GPU runs | passes | draw calls | instances | triangles | CPU p10 (ms) | GPU p10 (ms) |\n"
           "|---|---|---|---|---|---|---|---|---|---|---|\n";

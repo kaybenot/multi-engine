@@ -240,6 +240,8 @@ void SceneRenderer::reportPerformance() const {
     using perf::Unit;
     static const perf::MetricId instances = perf::metric("Instances", Unit::Count, Kind::Value, "Rendering");
     static const perf::MetricId occluded = perf::metric("Occluded instances", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId occludedParts = perf::metric("Occluded terrain patches", Unit::Count, Kind::Value, "Rendering");
+    static const perf::MetricId occludedCasters = perf::metric("Occluded shadow casters", Unit::Count, Kind::Value, "Rendering");
     static const perf::MetricId shadowDraws = perf::metric("Shadow draw calls", Unit::Count, Kind::Value, "Rendering");
     static const perf::MetricId shadowTiles = perf::metric("Shadow tiles rendered", Unit::Count, Kind::Value, "Rendering");
     static const perf::MetricId shadowGpu = perf::metric("Shadows GPU", Unit::Milliseconds, Kind::Value, "Rendering");
@@ -250,6 +252,8 @@ void SceneRenderer::reportPerformance() const {
     perf::set(perf::Stat::Triangles, static_cast<double>(stats_.triangles));
     perf::set(instances, stats_.instances);
     perf::set(occluded, stats_.occluded);
+    perf::set(occludedParts, stats_.occludedParts);
+    perf::set(occludedCasters, stats_.occludedCasters);
     perf::set(shadowDraws, stats_.shadowDrawCalls);
     perf::set(shadowTiles, stats_.shadowViews);
     perf::set(shadowGpu, std::max(stats_.shadowGpuMs, 0.0f));
@@ -417,10 +421,14 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     stats_.drawCalls = 0;
     stats_.instances = 0;
     stats_.triangles = 0;
-    stats_.occluded = 0;
+    stats_.occluded = stats_.occludedParts = stats_.occludedCasters = 0;
     if (Target::HiddenCount& hidden = target.hidden[frameIndex]; hidden.mapped && hidden.frame != UINT64_MAX && hidden.frame != ctx_->frameNumber()) {
         ctx_->invalidate(hidden.buffer, 0, UINT64_MAX);
-        std::memcpy(&stats_.occluded, hidden.mapped, sizeof(stats_.occluded));
+        using HiddenCount = Target::HiddenCount;
+        uint32_t counts[HiddenCount::kSlots];
+        std::memcpy(counts, hidden.mapped, sizeof(counts));
+        for (uint32_t slot = 0; slot < HiddenCount::kSlots; ++slot)
+            if (hidden.written >> slot & 1u) (slot < HiddenCount::kCascades ? stats_.occluded : slot < HiddenCount::kParts ? stats_.occludedCasters : stats_.occludedParts) += counts[slot];
         hidden.frame = UINT64_MAX;  // (read once: a later frame without occlusion culling reports none)
     }
     stats_.shadowCascades = stats_.shadowCascadesCached = stats_.shadowViews = stats_.shadowViewsCached = stats_.shadowLights = stats_.shadowDrawCalls = 0;
@@ -536,17 +544,25 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (build_.gpuCulling) {
         planBatches(opaqueCount);
         build_.compactDraws = static_cast<bool>(compactPipeline_);
-        // hidden objects: the camera draws in two steps (a lighting path has to know how)
-        build_.occlusion = occlusionWanted(opaqueCount) && (gbufferCount == 0 || lightingPath_->splitsGBuffer()) &&
-                           effects_->prepareOcclusionPyramid(current_, width_, height_);
+        build_.casterOcclusion = casterOcclusionWanted(view, opaqueCount) &&
+                                 effects_->prepareShadowPyramid(shadowSettings_.cascadeResolution, std::clamp<uint32_t>(shadowSettings_.cascadeCount, 1, ShadowPlanner::kMaxCascades), view.renderOrigin);
+    }
+    // hidden objects and terrain patches (as many as the last frame had): the camera draws in two steps (a lighting path has
+    // to know how)
+    const uint32_t parts = std::exchange(target.extensionParts, 0u);
+    extensionCulls_.clear();
+    if ((build_.gpuCulling && occlusionWanted(opaqueCount)) || partsOcclusionWanted(parts)) {
+        build_.occlusion = (gbufferCount == 0 || lightingPath_->splitsGBuffer()) && effects_->prepareOcclusionPyramid(current_, width_, height_);
         build_.cameraViews = build_.occlusion ? 2 : 1;
         build_.lastPyramid = build_.occlusion && !cameraCut && effects_->occlusionPyramid(current_).valid;
         build_.occluderViewProj = projection * view.view;
     }
     if ((build_.gpuLights || build_.gpuCulling) && !reserveGpuDriven(frameIndex, opaqueCount)) {
-        build_.gpuLights = build_.gpuCulling = build_.occlusion = build_.lastPyramid = build_.compactDraws = false;
+        build_.gpuLights = build_.gpuCulling = build_.occlusion = build_.lastPyramid = build_.compactDraws = build_.casterOcclusion = false;
         build_.cameraViews = 1;
     }
+    if (build_.casterOcclusion)
+        for (const bool valid : effects_->shadowPyramid().valid) build_.lastShadowPyramid |= valid;
     if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false);
     if (build_.gpuLights) {
         // the pass's constants: the projection the clusters were cut with, the depth range, the lights
@@ -564,10 +580,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     lastLightsOnGpu_ = build_.gpuLights;
     lastCulledOnGpu_ = build_.gpuCulling;
     lastOcclusion_ = build_.occlusion;
+    lastCasterOcclusion_ = build_.casterOcclusion;
 
     // --- shadows: cascades and atlas tiles to render, their casters (patches the lights' shadow indices)
     planShadows(view, opaqueCount, cameraCut);
-    if (build_.gpuCulling) planCulling(view, viewProjNoJitter, opaqueCount);
+    if (build_.gpuCulling || build_.occlusion) planCulling(view, viewProjNoJitter, opaqueCount);
     const ShadowPlanner& planner = *shadowPlanner_;
     const bool shadowMapsBound = shadowMaps_.cascades.image && shadowMaps_.atlas.image;
     build_.shadowMapsBound = shadowMapsBound;
@@ -637,6 +654,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
 
     // --- renderer extensions (terrains, water, ...): uploads, culling of the camera and the cascades
     if (shadowMapsBound) extensionFrame.cascades = &planner.cascades();
+    extensionFrame.culling = &extensionCuller_;
     bool anyExtension = false;
     // The frame's phases as groups of passes (the Frame Debugger's tree, the profiler's GPU track,
     // labels in graphics debuggers). Renderer features get a group of their own (runFeatures).
@@ -667,11 +685,15 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             return [this](RGContext& c) { recordLightClusters(c.cmd); };
         });
     }
-    if (build_.gpuCulling) {
+    if (build_.gpuCulling || !extensionCulls_.empty()) {
         graph_.addPass("GPU Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes the indirect draws and instances of the camera's and the cascades' passes
             if (build_.lastPyramid) b.read(effects_->occlusionPyramidTexture(graph_, current_));
-            return [this](RGContext& c) { recordCulling(c.cmd); };
+            if (build_.lastShadowPyramid) b.read(effects_->shadowPyramidTexture(graph_));
+            return [this](RGContext& c) {
+                recordCulling(c.cmd);
+                recordExtensionCulling(c.cmd, false);
+            };
         });
     }
     for (ExtensionSlot& s : extensions_) {  // particles: once per frame, before anything draws them
@@ -696,6 +718,24 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             if (anyTile) b.readWrite(build_.atlas, RGUsage::DepthAttachment);  // cached tiles are kept
             return [this](RGContext& c) { recordShadows(c.cmd, build_.casterSet, build_.ringBuffer, build_.casterInstanceOffset); };
         });
+        // casters behind others were left out: what of them the light sees after all
+        std::vector<ScreenEffects::ShadowLayer> layers;
+        for (const ShadowDraw& d : shadowDraws_)
+            if (d.lateView >= 0)
+                layers.push_back({static_cast<uint32_t>(d.layer), shadowMaps_.cascadeLayers[static_cast<size_t>(d.layer)], planner.cascades()[static_cast<size_t>(d.layer)].viewProj});
+        if (!layers.empty() && !effects_->recordShadowPyramid(graph_, frameIndex, build_.cascades, layers)) {
+            dropOcclusionTest(true);
+        } else if (!layers.empty()) {
+            graph_.addPass("Shadow Caster Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+                b.read(effects_->shadowPyramidTexture(graph_));
+                b.sideEffects();  // writes the cascades' indirect draws and instances
+                return [this](RGContext& c) { recordLateShadowCulling(c.cmd); };
+            });
+            graph_.addPass("Shadows (Disoccluded)", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+                b.readWrite(build_.cascades, RGUsage::DepthAttachment);
+                return [this](RGContext& c) { recordLateShadows(c.cmd, build_.casterSet); };
+            });
+        }
     }
     runFeatures(InjectionPoint::AfterShadows);
     graph_.beginGroup("Environment");
@@ -833,13 +873,16 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         RGGroup group(graph_, "Occlusion Culling");
         if (!effects_->recordOcclusionPyramid(graph_, current_, frameIndex, depth, build_.occluderViewProj)) {
             build_.lastPyramid = false;  // no second test this frame: no first one either
-            dropOcclusionTest();
+            dropOcclusionTest(false);
             return false;
         }
         graph_.addPass("Occlusion Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             b.read(effects_->occlusionPyramidTexture(graph_, current_));
             b.sideEffects();  // writes the camera's indirect draws and instances
-            return [this](RGContext& c) { recordLateCulling(c.cmd); };
+            return [this](RGContext& c) {
+                recordLateCulling(c.cmd);
+                recordExtensionCulling(c.cmd, true);
+            };
         });
         lateDraws = true;
         return true;
@@ -949,11 +992,15 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         if (deferred) recordGBuffer();  // (with the occlusion culling between its passes)
         else recordOcclusion(depthTarget);
-        if (lateDraws && forwardBegin < opaqueCount) {
+        const bool lateTerrain = lateDraws && terrainVisible && !extensionCulls_.empty();
+        if ((lateDraws && forwardBegin < opaqueCount) || lateTerrain) {
             graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, normalsTarget, RGLoad::Load);
                 b.setDepth(depthTarget, RGLoad::Load, kFarDepth, true);
-                return [this, forwardBegin, opaqueCount](RGContext& c) { drawPrepass(c, forwardBegin, opaqueCount, 1); };
+                return [this, forwardBegin, opaqueCount, lateTerrain](RGContext& c) {
+                    drawPrepass(c, forwardBegin, opaqueCount, 1);
+                    if (lateTerrain) drawExtensionsDisoccluded(c, true);
+                };
             });
         }
         if (msaa) {
@@ -1057,6 +1104,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 reads(b);
                 return [this, forwardBegin, opaqueCount, late](RGContext& c) {
                     if (late) drawRange(c, forwardBegin, opaqueCount, false, 1);
+                    if (late && !extensionCulls_.empty()) drawExtensionsDisoccluded(c, false);
                     drawExtensionEffects(c);
                 };
             });
@@ -1607,7 +1655,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         build_.ringBuffer = ring.buffer.buffer;
         build_.instanceOffset = base + oInstances;
-        if ((build_.gpuLights || build_.gpuCulling) && !writeGpuDriven(frameIndex, data + oDriven, base + oDriven)) {
+        if ((build_.gpuLights || build_.gpuCulling || !extensionCulls_.empty()) && !writeGpuDriven(frameIndex, data + oDriven, base + oDriven)) {
             // (no sets left: very unlikely) the lights stay unassigned and nothing is culled: drawn as on the CPU path
             if (build_.gpuLights) {  // the camera then sees only the global lights (the clusters were never filled)
                 logWarn("light clusters: no resource set for the GPU pass this frame");
@@ -1615,7 +1663,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             }
             build_.lightSet = {};
             build_.gpuCulling = build_.occlusion = false;
-            for (ShadowDraw& d : shadowDraws_) d.cullView = -1;
+            for (ShadowDraw& d : shadowDraws_) d.cullView = d.lateView = -1;
             shadowPlanner_->clearCache();  // (the shadows drawn now have no casters)
         }
         ctx_->flush(ring.buffer.buffer, base, oDriven + drivenBytes);

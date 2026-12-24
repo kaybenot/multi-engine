@@ -3,10 +3,15 @@
 // marked in the view's bit field and counted into their batch's indirect draw.
 //
 //   csCull      frustum tests of all views. The camera's view also tests the items against the occlusion pyramid
-//               (occlusion.slang) of the last frame, with the last frame's matrix: what it hides is put aside.
+//               (occlusion.slang) of the last frame, with the last frame's matrix: what it hides is put aside. The
+//               cascades' views do the same with the pyramid of the cascade as it was drawn last: a caster behind others,
+//               seen from the light, changes nothing in the shadow map.
 //   csCullLate  the items put aside, against the pyramid of what this frame drew so far: the ones that are visible
-//               after all go into the late view (drawn right away) and into the camera's (for the passes after that).
+//               after all go into the late view (drawn right away), the camera's also into the camera's own (for the
+//               passes after that).
 //               Nothing that would show is ever left out: the first test only decides what is drawn first.
+// The patches of terrains and other parts of renderer extensions (RendererExtension.h: ExtensionCulling) go through the
+// same passes with buffers of their own, for the camera's two views.
 // Then cullemit.slang copies the marked instances, and cullcompact.slang gathers the draws that kept one.
 #include "me_cullbits.slang"
 #include "me_depth.slang"
@@ -28,10 +33,12 @@ struct CullView
 {
     float4 planes[6];   // left, right, bottom, top, near, far
     uint4 params;       // x: 1 = ignore the near plane (shadow casters behind it still cast), y: 1 = casters only,
-                        // z: 1 = test against the occlusion pyramid, w: 1 = not for csCull (the late view)
+                        // z: test against a pyramid (1: the camera's, 2: the shadow maps'), w: 1 = not for csCull (a late view)
     float4 reach;       // a local light: center and range, casters outside cannot shadow what it lights (w = 0: none)
     float4 occluder[4]; // the matrix the pyramid's depth was drawn with (columns)
-    float4 screen;      // xy: its size in pixels, z: the pyramid's mips
+    float4 screen;      // xy: its size in pixels (a texel of the pyramid's mip k covers 2^(k+1) of them), z: the pyramid's mips
+    float4 place;       // xy: where the view's part of the pyramid starts (in those pixels), z: how much nearer an item must be
+    uint4 links;        // x: which part of cullAside is this view's, y: a late view: also kept for this view (0xFFFFFFFF: no other)
 };
 
 struct CullParams
@@ -39,16 +46,19 @@ struct CullParams
     uint itemCount;
     uint viewCount;
     uint batchCount;
-    uint firstView;  // of cullViews: view i writes the outputs of view i - firstView
+    uint firstView;  // csCull: of cullViews, view i writes the outputs of view i - firstView; csCullLate: the first late view
 };
 
 [[vk::push_constant]] ConstantBuffer<CullParams> cullParams;
 [[vk::binding(0, 0)]] StructuredBuffer<CullItem> cullItems;
 [[vk::binding(1, 0)]] StructuredBuffer<CullView> cullViews;
 [[vk::binding(3, 0)]] RWStructuredBuffer<Atomic<uint>> cullArgs;  // 5 uints per (view, batch): drawIndexedIndirect
-[[vk::binding(5, 0)]] RWStructuredBuffer<Atomic<uint>> cullAside; // [0] items hidden in the end, [1 + item]: 1 = put aside
+[[vk::binding(5, 0)]] RWStructuredBuffer<Atomic<uint>> cullAside; // per tested view: [0] items hidden in the end, [1 + item]: 1 = put aside
 [[vk::binding(6, 0)]] Texture2D<float> cullPyramid;               // the farthest depth per texel (occlusion.slang)
 [[vk::binding(7, 0)]] RWStructuredBuffer<Atomic<uint>> cullVisible; // per view: a bit per item (me_cullbits.slang)
+[[vk::binding(8, 0)]] Texture2D<float> cullShadowPyramid;         // the same of the cascades, side by side, as reversed depth
+
+uint asidePart(CullView v) { return v.links.x * (cullParams.itemCount + 1); }
 
 void keep(uint view, uint item, CullItem it)
 {
@@ -76,7 +86,7 @@ bool occluded(CullItem it, CullView v)
     }
     if (any(hi <= -1.0) || any(lo >= 1.0))
         return false;  // beside the pyramid's picture: nothing known about it
-    const int2 last = int2(v.screen.xy) - 1;
+    const int2 last = int2(ceil(v.screen.xy)) - 1;
     // (a hundredth of a pixel for the rounding of the vertex shader's own transform)
     const int2 p0 = clamp(int2(floor((lo * 0.5 + 0.5) * v.screen.xy - 0.01)), 0, last);
     const int2 p1 = clamp(int2(floor((hi * 0.5 + 0.5) * v.screen.xy + 0.01)), 0, last);
@@ -85,12 +95,17 @@ bool occluded(CullItem it, CullView v)
     int mip = 0;
     while (mip < mips - 1 && any((p1 >> (mip + 1)) - (p0 >> (mip + 1)) > 3))
         ++mip;
-    const int2 t0 = p0 >> (mip + 1), t1 = p1 >> (mip + 1);
-    const float depth = nearest * (1.0 + 2e-6);  // surfaces that touch stay visible whatever the last bits say
+    const int2 place = int2(v.place.xy);  // (a multiple of the largest texel)
+    const int2 t0 = (place + p0) >> (mip + 1), t1 = (place + p1) >> (mip + 1);
+    const float depth = nearest * (1.0 + 2e-6) + v.place.z;  // surfaces that touch stay visible whatever the last bits say
+    const bool shadows = v.params.z == 2;
     for (int y = t0.y; y <= t1.y; ++y)
         for (int x = t0.x; x <= t1.x; ++x)
-            if (!meDepthInFront(cullPyramid.Load(int3(x, y, mip)), depth))
+        {
+            const float farthest = shadows ? cullShadowPyramid.Load(int3(x, y, mip)) : cullPyramid.Load(int3(x, y, mip));
+            if (!meDepthInFront(farthest, depth))
                 return false;
+        }
     return true;
 }
 
@@ -131,27 +146,32 @@ void csCull(uint3 id : SV_DispatchThreadID)
             return;
         if (v.params.z != 0 && occluded(it, v))
         {
-            cullAside[1 + item].store(1u);  // (cleared before the pass)
+            cullAside[asidePart(v) + 1 + item].store(1u);  // (cleared before the pass)
             return;
         }
     }
     keep(id.y, item, it);
 }
 
-// Views 0 (the camera) and 1 (the late view: its matrix and pyramid are this frame's).
+// The late views [firstView, firstView + viewCount): their matrices and pyramids are this frame's.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void csCullLate(uint3 id : SV_DispatchThreadID)
 {
-    const uint item = id.x;
-    if (item >= cullParams.itemCount || cullAside[1 + item].load() == 0)
+    const uint item = id.x, view = cullParams.firstView + id.y;
+    if (item >= cullParams.itemCount || id.y >= cullParams.viewCount)
+        return;
+    const CullView v = cullViews[view];
+    const uint aside = asidePart(v);
+    if (cullAside[aside + 1 + item].load() == 0)
         return;
     const CullItem it = cullItems[item];
-    if (occluded(it, cullViews[1]))
+    if (occluded(it, v))
     {
-        cullAside[0].add(1u);
+        cullAside[aside].add(1u);
         return;
     }
-    keep(0, item, it);
-    keep(1, item, it);
+    keep(view, item, it);
+    if (v.links.y != 0xFFFFFFFFu)
+        keep(v.links.y, item, it);
 }
