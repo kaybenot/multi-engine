@@ -32,7 +32,7 @@ public:
 
 struct CarveObstacle {
     uint32_t shape = 0;    // NavShape
-    Vec3 position;         // the Transform's position (cylinder: base = position - half height)
+    WorldPosition position;  // the Transform's position (cylinder: base = position - half height)
     Vec3 halfSize;         // box: half extents; cylinder: x = radius, y = half height
     float yaw = 0.0f;
 };
@@ -67,7 +67,7 @@ private:
     struct Placed {
         CarveObstacle shape;
         dtObstacleRef ref = 0;
-        float minX, maxX, minZ, maxZ;
+        double minX, maxX, minZ, maxZ;
     };
     class Process;
     bool add(EntityId e, const CarveObstacle& o);

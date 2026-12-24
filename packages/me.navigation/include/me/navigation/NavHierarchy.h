@@ -24,12 +24,12 @@ class dtQueryFilter;
 namespace me::nav {
 
 struct NavHierarchy {
-    static constexpr uint32_t kVersion = 1;
+    static constexpr uint32_t kVersion = 2;  // 2: exact positions; 1 is read too
     struct Node {
         int32_t tx = 0, tz = 0;
         uint8_t side = 0;   // Detour's side of the tile: 0 +x, 2 +z, 4 -x, 6 -z
         uint32_t part = 0;  // connected part of the tile (the same part = reachable inside the tile)
-        Vec3 position;      // the middle of its edges
+        WorldPosition position;  // the middle of its edges
         uint64_t poly = 0;  // a polygon of it (as baked: carved tiles have other references)
     };
     std::vector<Node> nodes;
@@ -60,7 +60,7 @@ public:
     enum class Result { Running, Found, NoWay };
     // Starts a plan from `start` (on polygon startPoly) to `goal`. False: the graph cannot help (the points are in
     // tiles it does not know, or in parts of them without portals, like a roof); search the mesh without it.
-    bool begin(const NavHierarchy& graph, const dtNavMesh& mesh, Vec3 start, uint64_t startPoly, Vec3 goal, uint64_t goalPoly);
+    bool begin(const NavHierarchy& graph, const dtNavMesh& mesh, const WorldPosition& start, uint64_t startPoly, const WorldPosition& goal, uint64_t goalPoly);
     // Expands at most maxNodes graph nodes (used: how many it took).
     Result update(uint32_t maxNodes, uint32_t& used);
     bool running() const { return graph_ != nullptr; }
@@ -82,7 +82,7 @@ private:
         std::push_heap(open_.begin(), open_.end(), std::greater<>());
     }
     const NavHierarchy* graph_ = nullptr;
-    Vec3 goal_;
+    WorldPosition goal_;
     uint32_t goalNode_ = 0;  // a virtual node after the graph's: reached from the goal's portals
     uint32_t generation_ = 0;
     uint32_t expanded_ = 0;
@@ -99,7 +99,7 @@ private:
 // A path over the graph from `start` (on polygon startPoly) to `goal` (on goalPoly) in one go: the positions of the
 // portals in order, then the goal. Returns false when the graph has no way there (or the points are in tiles
 // it does not know). expanded: graph nodes the search took.
-bool planOverHierarchy(const NavHierarchy& graph, const dtNavMesh& mesh, const dtNavMeshQuery& query, const dtQueryFilter& filter, Vec3 start,
-                       uint64_t startPoly, Vec3 goal, uint64_t goalPoly, std::vector<Vec3>& waypoints, uint32_t* expanded = nullptr);
+bool planOverHierarchy(const NavHierarchy& graph, const dtNavMesh& mesh, const dtNavMeshQuery& query, const dtQueryFilter& filter, const WorldPosition& start,
+                       uint64_t startPoly, const WorldPosition& goal, uint64_t goalPoly, std::vector<WorldPosition>& waypoints, uint32_t* expanded = nullptr);
 
 }  // namespace me::nav

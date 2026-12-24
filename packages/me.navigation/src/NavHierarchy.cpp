@@ -13,6 +13,7 @@
 #include <DetourNavMesh.h>
 #include <DetourNavMeshQuery.h>
 
+#include "NavDetour.h"
 #include "me/navigation/NavMeshBuild.h"
 #include "me/core/VirtualFiles.h"
 
@@ -20,16 +21,26 @@ namespace me::nav {
 
 namespace {
 
-float dist(Vec3 a, Vec3 b) {
+// A node in a file of version 1: its position in floats.
+struct NodeV1 {
+    int32_t tx, tz;
+    uint8_t side;
+    uint32_t part;
+    float position[3];
+    uint64_t poly;
+};
+static_assert(sizeof(NodeV1) == 40);
+
+float dist(const WorldPosition& a, const WorldPosition& b) {
     const Vec3 d = b - a;
     return std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
 }
 
-Vec3 centroid(const dtMeshTile* tile, const dtPoly& p) {
-    float c[3] = {0, 0, 0};
+WorldPosition centroid(const dtMeshTile* tile, const dtPoly& p) {
+    double c[3] = {0, 0, 0};
     for (int v = 0; v < p.vertCount; ++v) dtVadd(c, c, &tile->verts[p.verts[v] * 3]);
-    const float n = 1.0f / static_cast<float>(std::max<int>(p.vertCount, 1));
-    return {c[0] * n, c[1] * n, c[2] * n};
+    dtVscale(c, c, 1.0 / std::max<int>(p.vertCount, 1));
+    return fromDt(c);
 }
 
 struct TileParts {
@@ -97,7 +108,7 @@ std::pair<uint32_t, uint32_t> NavHierarchy::nodesOf(int32_t tx, int32_t tz) cons
 
 NavHierarchy buildHierarchy(const dtNavMesh& mesh, const NavigationSettings& settings) {
     NavHierarchy g;
-    g.tileSize = mesh.getParams()->tileWidth;
+    g.tileSize = static_cast<float>(mesh.getParams()->tileWidth);
     const int maxTiles = mesh.getMaxTiles();
     std::vector<TileParts> parts(static_cast<size_t>(maxTiles));
     // nodes: (tile, part, side) -> index; their edge midpoints are averaged
@@ -156,12 +167,18 @@ NavHierarchy buildHierarchy(const dtNavMesh& mesh, const NavigationSettings& set
                 } else {
                     node = found->second;
                 }
-                const float* va = &tile->verts[p.verts[l.edge] * 3];
-                const float* vb = &tile->verts[p.verts[(l.edge + 1) % p.vertCount] * 3];
+                WorldPosition middle;
+                if (l.edge < p.vertCount) {
+                    double mid[3];
+                    dtVlerp(mid, &tile->verts[p.verts[l.edge] * 3], &tile->verts[p.verts[(l.edge + 1) % p.vertCount] * 3], 0.5);
+                    middle = fromDt(mid);
+                } else {
+                    middle = centroid(tile, p);  // where a link from the other tile lands: not at an edge (0xff)
+                }
                 NavHierarchy::Node& n = g.nodes[node];
                 const float w = weight[node];
-                const Vec3 mid{(va[0] + vb[0]) * 0.5f, (va[1] + vb[1]) * 0.5f, (va[2] + vb[2]) * 0.5f};
-                n.position = (n.position * w + mid) * (1.0f / (w + 1.0f));
+                if (w == 0.0f) n.position = middle;
+                else n.position += (middle - n.position) * (1.0f / (w + 1.0f));
                 weight[node] = w + 1.0f;
                 crossings.push_back({node, l.ref});
             }
@@ -186,7 +203,7 @@ NavHierarchy buildHierarchy(const dtNavMesh& mesh, const NavigationSettings& set
     for (auto& [ti, list] : nodesByTile) {
         const dtMeshTile* tile = mesh.getTile(ti);
         const int polyCount = tile->header->polyCount;
-        std::vector<Vec3> centers(static_cast<size_t>(polyCount));
+        std::vector<WorldPosition> centers(static_cast<size_t>(polyCount));
         for (int i = 0; i < polyCount; ++i) centers[static_cast<size_t>(i)] = centroid(tile, tile->polys[i]);
         for (uint32_t a : list) {
             // Dijkstra over the tile's polygons from the portal's polygon
@@ -272,7 +289,7 @@ void portalsOf(const NavHierarchy& g, int32_t tx, int32_t tz, const Part& part, 
 }
 }  // namespace
 
-bool HierarchyPlanner::begin(const NavHierarchy& g, const dtNavMesh& mesh, Vec3 start, uint64_t startPoly, Vec3 goal, uint64_t goalPoly) {
+bool HierarchyPlanner::begin(const NavHierarchy& g, const dtNavMesh& mesh, const WorldPosition& start, uint64_t startPoly, const WorldPosition& goal, uint64_t goalPoly) {
     graph_ = nullptr;
     path_.clear();
     if (g.empty()) return false;
@@ -363,8 +380,8 @@ size_t HierarchyPlanner::bytes() const {
            path_.capacity() * 4 + seen_.capacity() + stack_.capacity() * 4;
 }
 
-bool planOverHierarchy(const NavHierarchy& g, const dtNavMesh& mesh, const dtNavMeshQuery& /*query*/, const dtQueryFilter& /*filter*/, Vec3 start,
-                       uint64_t startPoly, Vec3 goal, uint64_t goalPoly, std::vector<Vec3>& waypoints, uint32_t* expanded) {
+bool planOverHierarchy(const NavHierarchy& g, const dtNavMesh& mesh, const dtNavMeshQuery& /*query*/, const dtQueryFilter& /*filter*/, const WorldPosition& start,
+                       uint64_t startPoly, const WorldPosition& goal, uint64_t goalPoly, std::vector<WorldPosition>& waypoints, uint32_t* expanded) {
     waypoints.clear();
     HierarchyPlanner planner;
     uint32_t used = 0;
@@ -416,7 +433,7 @@ bool NavHierarchy::read(const std::filesystem::path& file, std::string* error) {
         return static_cast<bool>(in);
     };
     uint32_t header[4];
-    if (!in || !get(header, sizeof(header)) || header[0] != 0x5047454Du || header[1] != kVersion || header[2] > (1u << 26) || header[3] > (1u << 28)) {
+    if (!in || !get(header, sizeof(header)) || header[0] != 0x5047454Du || (header[1] != kVersion && header[1] != 1) || header[2] > (1u << 26) || header[3] > (1u << 28)) {
         if (error) *error = file.string() + ": not a navigation graph of this version";
         return false;
     }
@@ -425,8 +442,18 @@ bool NavHierarchy::read(const std::filesystem::path& file, std::string* error) {
     to.resize(header[3]);
     cost.resize(header[3]);
     byTile.resize(header[2]);
+    const auto getNodes = [&] {
+        if (header[1] == kVersion) return get(nodes.data(), nodes.size() * sizeof(Node));
+        std::vector<NodeV1> old(nodes.size());
+        if (!get(old.data(), old.size() * sizeof(NodeV1))) return false;
+        for (size_t i = 0; i < old.size(); ++i) {
+            const NodeV1& o = old[i];
+            nodes[i] = {o.tx, o.tz, o.side, o.part, Vec3{o.position[0], o.position[1], o.position[2]}, o.poly};
+        }
+        return true;
+    };
     uint32_t tiles = 0;
-    if (!get(&tileSize, 4) || !get(nodes.data(), nodes.size() * sizeof(Node)) || !get(first.data(), first.size() * 4) || !get(to.data(), to.size() * 4) ||
+    if (!get(&tileSize, 4) || !getNodes() || !get(first.data(), first.size() * 4) || !get(to.data(), to.size() * 4) ||
         !get(cost.data(), cost.size() * 4) || !get(byTile.data(), byTile.size() * 4) || !get(&tiles, 4) || tiles > (1u << 26)) {
         if (error) *error = file.string() + ": truncated";
         return false;

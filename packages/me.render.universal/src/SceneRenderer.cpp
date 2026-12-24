@@ -309,6 +309,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
                 in.position[0] = se.position.x;
                 in.position[1] = se.position.y;
                 in.position[2] = se.position.z;
+                d.positionRest = se.position.rest;
                 in.yaw = se.yaw;
                 in.pitch = se.pitch;
                 in.roll = se.roll;

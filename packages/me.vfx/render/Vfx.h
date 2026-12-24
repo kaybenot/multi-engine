@@ -167,8 +167,13 @@ private:
         std::vector<System> systems;
         MaterialHandle propertyMaterial = 0;
         std::string overridesKey;
-        float transform[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // rows of local -> world
-        Vec3 position;
+        float transform[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // rows of local -> world (from the anchor)
+        // Its positions on the GPU count from here (me_vfx.slang: vfxAnchor), so particles are as exact
+        // hundreds of kilometers from the origin as next to it. Zero for effects near the origin.
+        Vec3 anchor;
+        Vec3 gpuAnchor;                  // what the particles in the buffers count from
+        bool anchored = false;           // false: the next simulation picks an anchor
+        WorldPosition position;
         bool hasPosition = false;
         float time = 0.0f;               // effect time (s)
         double clock = -1.0;             // last simulation (steady clock)
@@ -177,11 +182,11 @@ private:
         bool stopped = false;
         bool started = false;
         uint32_t seed = 1;
+        uint32_t frames = 0;             // simulated since it started (with the seed: the same random numbers every time)
         uint32_t frameSeed = 0;
         bool visible = false;
         float simDt = 0.0f;              // this frame's step (s)
         std::vector<vfx::EffectEvent> pending;  // events that reached a view which did not simulate
-        Vec3 boundsMin, boundsMax;       // world space (this view)
     };
     struct Readback {
         Buffer buffer;
@@ -221,7 +226,8 @@ private:
                     rhi::ResourceSet frameSet = {}, size_t frameOffset = 0);
     void pushOutput(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t output);
     void drawOutputArgs(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t output);
-    void push(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t list);
+    // moved: what brings the particles to the effect's new anchor (Update)
+    void push(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t list, Vec3 moved = {});
     void startInstance(Instance& inst, const SceneEffect& se);
     // Position: Mesh (vfxMeshInfo in me_vfx.slang): model -> world rows, triangles, device addresses
     // (Full) or where the mesh starts in its bound buffers: vertices[0] in floats, indices[0] (Compat).
@@ -283,6 +289,7 @@ private:
     std::vector<TransparentDraw> transparent_;
     bool binLights_ = false;
     uint64_t lightsFrame_ = UINT64_MAX;  // the last frame whose simulation wrote particle lights
+    Vec3 lightsOrigin_;                  // the render origin their positions count from (another view's: csLightBin moves them)
     bool depthCopy_ = false, colorCopy_ = false;
     rhi::ResourceSet viewInputs_ = {};  // set 2 of this view's transparent draws
     Stats stats_;

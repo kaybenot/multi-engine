@@ -89,7 +89,7 @@ public partial struct VisualEffect : IComponent
 public static unsafe class VisualEffects
 {
     [DllImport("me.vfx", EntryPoint = "meVfxSendEvent")]
-    private static extern void NativeSendEvent(void* host, int isServer, uint entity, byte* name, float* position3, float* color4, float* velocity3, uint count);
+    private static extern void NativeSendEvent(void* host, int isServer, uint entity, byte* name, float* position6, float* color4, float* velocity3, uint count);
 
     [DllImport("me.vfx", EntryPoint = "meVfxSetProperty")]
     private static extern void NativeSetProperty(void* host, int isServer, uint entity, byte* name, float* value4);
@@ -98,11 +98,11 @@ public static unsafe class VisualEffects
     private static extern void NativeClearProperties(void* host, int isServer, uint entity);
 
     [DllImport("me.vfx", EntryPoint = "meVfxPlayOneShot")]
-    private static extern ulong NativePlayOneShot(void* host, int isServer, ulong asset, float* position3, float* rotation3, float scale, uint follow, uint seed,
+    private static extern ulong NativePlayOneShot(void* host, int isServer, ulong asset, float* position6, float* rotation3, float scale, uint follow, uint seed,
                                                   byte** names, float* values, int count);
 
     [DllImport("me.vfx", EntryPoint = "meVfxOneShotEvent")]
-    private static extern void NativeOneShotEvent(ulong id, byte* name, float* position3, float* color4, float* velocity3, uint count);
+    private static extern void NativeOneShotEvent(ulong id, byte* name, float* position6, float* color4, float* velocity3, uint count);
 
     [DllImport("me.vfx", EntryPoint = "meVfxStopOneShot")]
     private static extern void NativeStopOneShot(ulong id);
@@ -237,26 +237,26 @@ public static unsafe class VisualEffects
     /// <param name="color">The particles' source color (linear; null: white).</param>
     /// <param name="velocity">Their source velocity.</param>
     /// <param name="count">Particles to spawn (0: the Event context's own count).</param>
-    public static void SendEvent(EntityId entity, string name, Vector3? position = null, Vector4? color = null, Vector3? velocity = null, uint count = 0)
+    public static void SendEvent(EntityId entity, string name, WorldPosition? position = null, Vector4? color = null, Vector3? velocity = null, uint count = 0)
     {
         if (!CurrentWorld.Exists) return;
         if (CurrentWorld.IsServer)
         {
             var net = CurrentWorld.Service<VfxServerState>().Net;
-            net?.SendNearby(entity, new VfxEventMessage(entity, name, position ?? Vector3.Zero, position.HasValue, color ?? Vector4.One,
+            net?.SendNearby(entity, new VfxEventMessage(entity, name, position ?? default, position.HasValue, color ?? Vector4.One,
                                                         velocity ?? Vector3.Zero, count));
             return;
         }
         SendNative(entity, 0, name, position, color, velocity, count);
     }
 
-    internal static void SendNative(EntityId entity, ulong oneShot, string name, Vector3? position, Vector4? color, Vector3? velocity, uint count)
+    internal static void SendNative(EntityId entity, ulong oneShot, string name, WorldPosition? position, Vector4? color, Vector3? velocity, uint count)
     {
         byte* n = Utf8(name);
-        float* p = stackalloc float[3];
+        WorldPosition at = position ?? default;
+        float* p = (float*)&at;
         float* c = stackalloc float[4];
         float* v = stackalloc float[3];
-        if (position is Vector3 pp) { p[0] = pp.X; p[1] = pp.Y; p[2] = pp.Z; }
         if (color is Vector4 cc) { c[0] = cc.X; c[1] = cc.Y; c[2] = cc.Z; c[3] = cc.W; }
         if (velocity is Vector3 vv) { v[0] = vv.X; v[1] = vv.Y; v[2] = vv.Z; }
         try
@@ -284,7 +284,7 @@ public static unsafe class VisualEffects
     /// <param name="seed">0: random; another value: the same particles on every client.</param>
     /// <param name="properties">Values of exposed properties: <c>("Color", new Vector4(1, 0, 0, 1))</c>.</param>
     /// <returns>The effect on this client (invalid on the server).</returns>
-    public static VisualEffectInstance PlayOneShot(AssetRef effect, Vector3 position, Vector3 rotation = default, float scale = 1f, EntityId follow = default,
+    public static VisualEffectInstance PlayOneShot(AssetRef effect, WorldPosition position, Vector3 rotation = default, float scale = 1f, EntityId follow = default,
                                                    float range = 80f, uint seed = 0, params (string Name, Vector4 Value)[] properties)
     {
         if (!CurrentWorld.Exists || !effect.IsValid) return default;
@@ -295,12 +295,12 @@ public static unsafe class VisualEffects
             var message = new VfxOneShotMessage(effect, position, rotation, scale, follow, seed, properties.Length > 0 ? Format(properties) : "");
             var world = CurrentWorld.World;
             float range2 = range * range;
-            Vector3 at = follow.IsValid && world.IsAlive(follow) && world.Has<Transform>(follow) ? world.Get<Transform>(follow).Position + position : position;
+            WorldPosition at = follow.IsValid && world.IsAlive(follow) && world.Has<Transform>(follow) ? world.Get<Transform>(follow).Position + position : position;
             foreach (var player in state.Players)
             {
                 var viewer = net.ViewerOf(player);
                 if (viewer.IsValid && world.IsAlive(viewer) && world.Has<Transform>(viewer) &&
-                    Vector3.DistanceSquared(world.Get<Transform>(viewer).Position, at) > range2)
+                    WorldPosition.DistanceSquared(world.Get<Transform>(viewer).Position, at) > range2)
                     continue;
                 net.Send(player, message);
             }
@@ -309,7 +309,7 @@ public static unsafe class VisualEffects
         return PlayNative(effect, position, rotation, scale, follow, seed, properties);
     }
 
-    internal static VisualEffectInstance PlayNative(AssetRef effect, Vector3 position, Vector3 rotation, float scale, EntityId follow, uint seed,
+    internal static VisualEffectInstance PlayNative(AssetRef effect, WorldPosition position, Vector3 rotation, float scale, EntityId follow, uint seed,
                                                     (string Name, Vector4 Value)[] properties)
     {
         int count = properties.Length;
@@ -325,9 +325,8 @@ public static unsafe class VisualEffects
                 values[i * 4 + 2] = properties[i].Value.Z;
                 values[i * 4 + 3] = properties[i].Value.W;
             }
-            float* p = stackalloc float[3] { position.X, position.Y, position.Z };
             float* r = stackalloc float[3] { rotation.X, rotation.Y, rotation.Z };
-            return new VisualEffectInstance(NativePlayOneShot((void*)CurrentWorld.NativeHost, 0, effect.Id, p, r, scale, follow.Value, seed, names, values, count));
+            return new VisualEffectInstance(NativePlayOneShot((void*)CurrentWorld.NativeHost, 0, effect.Id, (float*)&position, r, scale, follow.Value, seed, names, values, count));
         }
         finally
         {
@@ -405,7 +404,7 @@ public readonly record struct VisualEffectInstance(ulong Id)
     /// <param name="name">The event.</param>
     /// <param name="position">Where (null: the effect's position).</param>
     /// <param name="count">Particles to spawn (0: the Event context's count).</param>
-    public void SendEvent(string name, Vector3? position = null, uint count = 0)
+    public void SendEvent(string name, WorldPosition? position = null, uint count = 0)
     {
         if (IsValid) VisualEffects.SendNative(default, Id, name, position, null, null, count);
     }

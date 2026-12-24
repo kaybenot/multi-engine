@@ -31,7 +31,7 @@ namespace me::vfx {
 struct OneShot {
     uint64_t id = 0;
     uint64_t asset = 0;
-    Vec3 position;
+    WorldPosition position;  // (an offset from `follow` when it is set)
     float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
     float scale = 1.0f;
     EntityId follow = kInvalidEntity;  // moves with this entity (it stops when the entity is gone)
