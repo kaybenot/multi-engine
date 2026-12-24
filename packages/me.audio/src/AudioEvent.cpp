@@ -1,8 +1,10 @@
 #include "me/audio/AudioEvent.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 
+#include "CurveJson.h"
 #include "me/core/Hash.h"
 #include "me/core/Json.h"
 #include "me/core/VirtualFiles.h"
@@ -126,19 +128,19 @@ AudioClip instrumentFromJson(const json& j) {
     return in;
 }
 
-json curveToJson(const AutomationCurve& c) {
-    json points = json::array();
-    for (const auto& [x, y] : c.points) points.push_back({x, y});
-    return json{{"target", c.target == AutomationTarget::Pitch ? "pitch" : "volume"}, {"parameter", c.parameter}, {"points", points}};
+json automationToJson(const AutomationCurve& c) {
+    return json{{"target", c.target == AutomationTarget::Pitch ? "pitch" : "volume"}, {"parameter", c.parameter}, {"points", curveToJson(c.curve)}};
 }
 
-AutomationCurve curveFromJson(const json& j) {
+AutomationCurve automationFromJson(const json& j) {
     AutomationCurve c;
     c.target = readValue<std::string>(j, "target", "volume") == "pitch" ? AutomationTarget::Pitch : AutomationTarget::Volume;
     jsonRead(j, "parameter", c.parameter);
-    for (const json& p : arrayOf(j, "points"))
-        if (p.is_array() && p.size() == 2 && p[0].is_number() && p[1].is_number()) c.points.emplace_back(p[0].get<float>(), p[1].get<float>());
-    c.sort();
+    if (const auto it = j.find("points"); it != j.end()) c.curve = curveOfPoints(*it, readValue<std::string>(j, "shape", ""));
+    // two points at one place are a jump that comes right after it
+    std::vector<CurveKey>& keys = c.curve.keys;
+    for (size_t i = 1; i + 1 < keys.size(); ++i)
+        if (keys[i].time <= keys[i - 1].time && keys[i].time < keys.back().time) keys[i].time = std::nextafter(keys[i - 1].time, keys.back().time);
     return c;
 }
 
@@ -330,24 +332,6 @@ AudioParameterDesc AudioParameterDesc::fromJson(const json& j) {
     return p;
 }
 
-float AutomationCurve::evaluate(float x) const {
-    if (points.empty()) return 0.0f;
-    if (x <= points.front().first) return points.front().second;
-    if (x >= points.back().first) return points.back().second;
-    for (size_t i = 1; i < points.size(); ++i) {
-        const auto& [x1, y1] = points[i];
-        if (x > x1) continue;
-        const auto& [x0, y0] = points[i - 1];
-        const float span = x1 - x0;
-        return span <= 1e-9f ? y1 : y0 + (y1 - y0) * (x - x0) / span;
-    }
-    return points.back().second;
-}
-
-void AutomationCurve::sort() {
-    std::stable_sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-}
-
 // ------------------------------------------------------------------------------------ events
 
 bool AudioEventDesc::isSimple() const {
@@ -492,7 +476,7 @@ json AudioEventDesc::toJson() const {
         if (!t.sends.empty()) tj["sends"] = sendsToJson(t.sends);
         if (!t.automation.empty()) {
             json curves = json::array();
-            for (const AutomationCurve& c : t.automation) curves.push_back(curveToJson(c));
+            for (const AutomationCurve& c : t.automation) curves.push_back(automationToJson(c));
             tj["automation"] = curves;
         }
         tracksJson.push_back(std::move(tj));
@@ -649,7 +633,7 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
             jsonRead(*it, "fade", t.layer.fade);
             t.layer.fade = std::clamp(t.layer.fade, 0.0f, 10.0f);
         }
-        for (const json& cj : arrayOf(tj, "automation")) t.automation.push_back(curveFromJson(cj));
+        for (const json& cj : arrayOf(tj, "automation")) t.automation.push_back(automationFromJson(cj));
         d.tracks.push_back(std::move(t));
     }
     // stage 1 files: {"sounds": [...], "playlist", "loop"} = one track, one instrument at 0 s

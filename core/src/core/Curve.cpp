@@ -133,12 +133,17 @@ const char* curveTangentName(CurveTangent t) { return kTangents[static_cast<size
 const char* curveWrapName(CurveWrap w) { return kWraps[static_cast<size_t>(w)]; }
 
 float Curve::evaluate(float time) const {
+    size_t segment = keys.size();
+    return evaluate(time, segment);
+}
+
+float Curve::evaluate(float time, size_t& segment) const {
     if (keys.empty()) return 0.0f;
     bool backwards = false;
     float value, slope;
     if (!wrapTime(*this, time, backwards, value, slope)) return value;
-    const size_t i = segmentAt(keys, time);
-    const CurveKey &k0 = keys[i], &k1 = keys[i + 1];
+    if (segment + 1 >= keys.size() || time < keys[segment].time || time >= keys[segment + 1].time) segment = segmentAt(keys, time);
+    const CurveKey &k0 = keys[segment], &k1 = keys[segment + 1];
     const float dt = k1.time - k0.time;
     if (dt <= 0.0f) return k1.value;
     const float s = (time - k0.time) / dt;

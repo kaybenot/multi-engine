@@ -243,8 +243,8 @@ bool eventMods32(Result& r) {
     Modulation lfo, env, time, curve, follow;
     lfo.target = eq + ".gain", lfo.source = ModSource::Lfo, lfo.depth = 3.0f, lfo.rate = 2.0f;
     env.target = "event.volume", env.source = ModSource::Envelope, env.depth = 20.0f;
-    time.target = d->tracks[0].id + ".volume", time.source = ModSource::Time, time.points = {{0.0f, 0.0f}, {2.0f, -6.0f}};
-    curve.target = "event.pitch", curve.source = ModSource::Parameter, curve.parameter = "Distance", curve.points = {{0.0f, 0.0f}, {40.0f, -1.0f}};
+    time.target = d->tracks[0].id + ".volume", time.source = ModSource::Time, time.curve = Curve::lines({{0.0f, 0.0f}, {2.0f, -6.0f}});
+    curve.target = "event.pitch", curve.source = ModSource::Parameter, curve.parameter = "Distance", curve.curve = Curve::lines({{0.0f, 0.0f}, {40.0f, -1.0f}});
     follow.target = delay + ".mix", follow.source = ModSource::Follower, follow.follow = d->tracks[0].id, follow.depth = 0.3f;
     d->modulations = {lfo, env, time, curve, follow};
     d->assignIds();
@@ -321,10 +321,10 @@ bool automation100(Result& r) {
     AutomationCurve vol;
     vol.target = AutomationTarget::Volume;
     vol.parameter = "Speed";
-    vol.points = {{0.0f, -12.0f}, {1.0f, 0.0f}};
+    vol.curve = Curve::lines({{0.0f, -12.0f}, {1.0f, 0.0f}});
     AutomationCurve pitch = vol;
     pitch.target = AutomationTarget::Pitch;
-    pitch.points = {{0.0f, -2.0f}, {1.0f, 2.0f}};
+    pitch.curve = Curve::lines({{0.0f, -2.0f}, {1.0f, 2.0f}});
     d->tracks[0].automation = {vol, pitch};
     std::vector<InstanceId> ids;
     for (int i = 0; i < 100; ++i) ids.push_back(AudioEngine::instance().play(0x500, d, at(i, 100, false)));

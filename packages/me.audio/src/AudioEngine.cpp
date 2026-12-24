@@ -995,7 +995,7 @@ struct AudioEngine::Impl {
         const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(v.track)];
         float semitones = 0.0f;
         for (const AutomationCurve& c : track.automation)
-            if (c.target == AutomationTarget::Pitch) semitones += c.evaluate(paramValue(inst, c.parameter));
+            if (c.target == AutomationTarget::Pitch) semitones += c.curve.evaluate(paramValue(inst, c.parameter));
         return semitonesToPitch(semitones) * v.pitch;
     }
 
@@ -1099,7 +1099,7 @@ struct AudioEngine::Impl {
         const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(v.track)];
         float db = track.volumeDb, semitones = 0.0f;
         for (const AutomationCurve& c : track.automation) {
-            const float y = c.evaluate(paramValue(inst, c.parameter));
+            const float y = c.curve.evaluate(paramValue(inst, c.parameter));
             if (c.target == AutomationTarget::Volume) db += y;
             else semitones += y;
         }
@@ -1214,7 +1214,7 @@ struct AudioEngine::Impl {
         float sum = 0.0f;
         const auto& mods = inst.desc->modulations;
         for (int i : t.curves)
-            if (i >= 0 && i < static_cast<int>(mods.size())) sum += mods[static_cast<size_t>(i)].evaluate(paramValue(inst, mods[static_cast<size_t>(i)].parameter));
+            if (i >= 0 && i < static_cast<int>(mods.size())) sum += mods[static_cast<size_t>(i)].curve.evaluate(paramValue(inst, mods[static_cast<size_t>(i)].parameter));
         return sum;
     }
 
@@ -1644,7 +1644,7 @@ struct AudioEngine::Impl {
         const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(v.track)];
         float db = track.volumeDb, semitones = 0.0f;
         for (const AutomationCurve& c : track.automation) {
-            const float y = c.evaluate(paramValue(inst, c.parameter));
+            const float y = c.curve.evaluate(paramValue(inst, c.parameter));
             if (c.target == AutomationTarget::Volume) db += y;
             else semitones += y;
         }
@@ -2094,7 +2094,7 @@ struct AudioEngine::Impl {
             if (s == t && !track.isInstrument()) continue;
             float db = track.volumeDb;
             for (const AutomationCurve& c : track.automation)
-                if (c.target == AutomationTarget::Volume) db += c.evaluate(paramValue(inst, c.parameter));
+                if (c.target == AutomationTarget::Volume) db += c.curve.evaluate(paramValue(inst, c.parameter));
             float gain = track.mute ? 0.0f : dbToGain(db);
             if (t < inst.layerGain.size()) gain *= inst.layerGain[t];
             if (gain != inst.sentTrackGain[s]) {
@@ -2303,7 +2303,7 @@ struct AudioEngine::Impl {
         if (track.mute) return 0.0f;
         float db = track.volumeDb;
         for (const AutomationCurve& c : track.automation)
-            if (c.target == AutomationTarget::Volume) db += c.evaluate(paramValue(inst, c.parameter));
+            if (c.target == AutomationTarget::Volume) db += c.curve.evaluate(paramValue(inst, c.parameter));
         float gain = dbToGain(db);
         if (static_cast<size_t>(t) < inst.layerGain.size()) gain *= inst.layerGain[static_cast<size_t>(t)];
         return gain;

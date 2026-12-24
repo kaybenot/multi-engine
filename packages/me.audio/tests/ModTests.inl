@@ -24,8 +24,7 @@ void testModulation() {
         lfo.bipolar = false;
         Modulation curve = modOf("fx1.band1.gain", ModSource::Parameter);
         curve.parameter = "Distance";
-        curve.points = {{0.0f, 0.0f}, {30.0f, -12.0f}};
-        curve.shape = CurveShape::Smooth;
+        curve.curve = Curve::eased({{0.0f, 0.0f}, {30.0f, -12.0f}});
         Modulation env = modOf("event.volume", ModSource::Envelope, 60.0f);
         env.attack = 0.1f;
         env.sustain = 0.5f;
@@ -44,7 +43,7 @@ void testModulation() {
         CHECK(back.modulations.size() == 4);
         CHECK(back.modulations[0].id == "m1" && back.modulations[3].id == "m4");
         CHECK(back.modulations[0].lfoShape == LfoShape::Triangle && back.modulations[0].sync == 5 && !back.modulations[0].bipolar);
-        CHECK(back.modulations[1].parameter == "Distance" && back.modulations[1].points.size() == 2 && back.modulations[1].shape == CurveShape::Smooth);
+        CHECK(back.modulations[1].parameter == "Distance" && back.modulations[1].curve == Curve::eased({{0.0f, 0.0f}, {30.0f, -12.0f}}));
         CHECK(near(back.modulations[2].attack, 0.1f) && near(back.modulations[2].sustain, 0.5f));
         CHECK(back.modulations[3].follow == "bus:Dialogue" && back.modulations[3].source == ModSource::Follower);
         CHECK(back.toJson() == j);
@@ -82,13 +81,25 @@ void testModulation() {
 
     // ---- curves, LFOs, envelopes, units
     {
-        Modulation c;
-        c.points = {{0.0f, 0.0f}, {1.0f, 10.0f}};
-        CHECK(near(c.evaluate(-1.0f), 0.0f) && near(c.evaluate(0.25f), 2.5f) && near(c.evaluate(2.0f), 10.0f));
-        c.shape = CurveShape::Step;
-        CHECK(near(c.evaluate(0.99f), 0.0f) && near(c.evaluate(1.0f), 10.0f));
-        c.shape = CurveShape::Smooth;
-        CHECK(near(c.evaluate(0.5f), 5.0f) && c.evaluate(0.25f) < 2.5f);
+        // points with one shape for all of them, as files before me::Curve have them; unsorted ones are sorted
+        const auto curveOf = [](const char* shape) {
+            return Modulation::fromJson({{"source", "parameter"}, {"shape", shape}, {"points", nlohmann::json::array({{1.0, 10.0}, {0.0, 0.0}})}}).curve;
+        };
+        const Curve line = curveOf("linear"), step = curveOf("step"), smooth = curveOf("smooth");
+        CHECK(near(line.evaluate(-1.0f), 0.0f) && near(line.evaluate(0.25f), 2.5f) && near(line.evaluate(2.0f), 10.0f));
+        CHECK(near(step.evaluate(0.99f), 0.0f) && near(step.evaluate(1.0f), 10.0f));
+        for (float t = 0.0f; t <= 1.0f; t += 0.05f) CHECK(near(smooth.evaluate(t), 10.0f * t * t * (3.0f - 2.0f * t)));
+        for (const Curve& c : {line, step, smooth}) {  // and are the same after being saved
+            Modulation m;
+            m.curve = c;
+            CHECK(Modulation::fromJson(m.toJson()).curve == c);
+        }
+        Modulation loops;  // the ends are kept too: a curve in time that repeats
+        loops.source = ModSource::Time;
+        loops.curve = Curve::lines({{0.0f, 0.0f}, {2.0f, 1.0f}});
+        loops.curve.after = CurveWrap::Loop;
+        CHECK(near(Modulation::fromJson(loops.toJson()).curve.evaluate(5.0f), 0.5f));
+        CHECK(Modulation::fromJson({{"source", "time"}, {"points", "nonsense"}}).curve.empty());
         CHECK(near(lfoValue(LfoShape::Sine, 0.25, 0.0f), 1.0f) && near(lfoValue(LfoShape::Triangle, 0.75, 0.0f), -1.0f));
         CHECK(near(lfoValue(LfoShape::Square, 0.1, 0.0f), 1.0f) && near(lfoValue(LfoShape::Square, 0.6, 0.0f), -1.0f));
         CHECK(near(lfoValue(LfoShape::SawUp, 1.5, 0.0f), 0.0f) && near(lfoValue(LfoShape::SampleAndHold, 0.3, 0.42f), 0.42f));
@@ -201,7 +212,7 @@ void testModulation() {
     {
         auto d = toneEvent(2.0f);
         Modulation t = modOf("t1.volume", ModSource::Time);
-        t.points = {{0.0f, 0.0f}, {1.0f, -40.0f}};
+        t.curve = Curve::lines({{0.0f, 0.0f}, {1.0f, -40.0f}});
         d->modulations = {t};
         d->assignIds();
         const std::vector<float> out = renderStereo(d, static_cast<uint32_t>(sr * 1.2f));
@@ -220,7 +231,7 @@ void testModulation() {
         d->parameters.push_back(amount);
         Modulation c = modOf("fx1.gain", ModSource::Parameter);
         c.parameter = "Amount";
-        c.points = {{0.0f, 0.0f}, {1.0f, 0.25f}};
+        c.curve = Curve::lines({{0.0f, 0.0f}, {1.0f, 0.25f}});
         d->modulations = {c};
         d->assignIds();
         const std::vector<float> out = renderStereo(d, static_cast<uint32_t>(sr * 0.6f), nullptr, [&](uint32_t block, InstanceId id) {
@@ -247,7 +258,7 @@ void testModulation() {
         d->parameters = {steps, state};
         Modulation c = modOf("event.volume", ModSource::Parameter);
         c.parameter = "Distance";
-        c.points = {{0.0f, 0.0f}, {100.0f, -10.0f}};
+        c.curve = Curve::lines({{0.0f, 0.0f}, {100.0f, -10.0f}});
         d->modulations = {c};
         d->assignIds();
         engine.setListener(&g_owner, Listener{});

@@ -69,7 +69,6 @@ const char* const kDrives[] = {"Soft", "Hard", "Fold", "Asymmetric", "Rectify"};
 const char* const kMaths[] = {"Subtract", "Divide", "Minimum", "Maximum", "Power", "Difference", "Greater", "Less"};
 const char* const kMaterials[] = {"Bar", "Bell", "Metal plate", "Drum skin", "Glass", "Wood", "String", "Tube"};
 const char* const kVowels[] = {"A", "E", "I", "O", "U"};
-const char* const kCurves[] = {"Straight", "Smooth", "Steps"};
 const char* const kSweeps[] = {"Exponential", "Straight"};
 
 const SoundNodeInput kGateIn[] = {{"gate", "Gate"}};
@@ -108,7 +107,7 @@ const ParamInfo kEnv[] = {number("attack", "Attack", "s", 0, 20, 0.002f, kLog), 
                           number("sustain", "Sustain", "", 0, 1, 0), number("release", "Release", "s", 0.0005f, 30, 0.2f, kLog), number("curve", "Curve", "", 0, 1, 0.7f), number("delay", "Delay", "s", 0, 30, 0)};
 const ParamInfo kSweep[] = {number("from", "From", "", -20000, 20000, 1000), number("to", "To", "", -20000, 20000, 100), number("time", "Time", "s", 0.0005f, 30, 0.3f, kLog),
                             number("delay", "Delay", "s", 0, 30, 0), choice("curve", "Curve", kSweeps, 0)};
-const ParamInfo kCurve[] = {choice("shape", "Shape", kCurves, 0), number("speed", "Speed", "x", 0, 16, 1), toggle("loop", "Repeat", false)};
+const ParamInfo kCurve[] = {number("speed", "Speed", "x", 0, 16, 1), toggle("loop", "Repeat", false)};
 const ParamInfo kLfo[] = {choice("shape", "Shape", kLfoWaves, 0), number("rate", "Rate", "Hz", 0.01f, 200, 5, kLog), number("min", "Lowest", "", -20000, 20000, -1), number("max", "Highest", "", -20000, 20000, 1),
                           number("phase", "Start phase", "", 0, 1, 0), number("fade", "Fade in", "s", 0, 20, 0)};
 const ParamInfo kHold[] = {number("rate", "Rate", "Hz", 0.05f, 2000, 8, kLog), number("glide", "Glide", "s", 0, 5, 0)};
@@ -754,40 +753,27 @@ private:
 
 class CurveKernel final : public Base {
 public:
-    CurveKernel(const SoundNode& n, const SoundKernelSetup& s) : Base(n, s), shape_(option(n, "shape", 0)), loop_(option(n, "loop", 0) != 0), points_(n.points) {
-        std::stable_sort(points_.begin(), points_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    }
+    CurveKernel(const SoundNode& n, const SoundKernelSetup& s) : Base(n, s), loop_(option(n, "loop", 0) != 0), curve_(n.curve) {}
     void reset(const SoundNote&) override {
         at_ = 0.0;
-        k_ = 0;
+        segment_ = 0;
         edge_ = Edge{};
     }
     void process(const SoundBlock& b) override {
-        const double end = points_.empty() ? 0.0 : points_.back().first;
+        const double end = curve_.empty() ? 0.0 : curve_.keys.back().time;
         for (uint32_t i = 0; i < b.frames; ++i) {
-            if (b.in[0].l && edge_.rise(b.in[0].l[i])) at_ = 0.0, k_ = 0;
-            if (loop_ && end > 0.0 && at_ >= end) at_ = std::fmod(at_, end), k_ = 0;
-            b.l[i] = value(static_cast<float>(at_));
-            at_ += b.params[1][i] / static_cast<double>(b.rate);
+            if (b.in[0].l && edge_.rise(b.in[0].l[i])) at_ = 0.0, segment_ = 0;
+            if (loop_ && end > 0.0 && at_ >= end) at_ = std::fmod(at_, end), segment_ = 0;
+            b.l[i] = curve_.evaluate(static_cast<float>(at_), segment_);
+            at_ += b.params[0][i] / static_cast<double>(b.rate);
         }
     }
 
 private:
-    float value(float t) {
-        if (points_.empty()) return 0.0f;
-        while (k_ + 1 < points_.size() && points_[k_ + 1].first <= t) ++k_;
-        const auto& a = points_[k_];
-        if (k_ + 1 >= points_.size() || t <= a.first || shape_ == 2) return a.second;
-        const auto& b = points_[k_ + 1];
-        float k = b.first > a.first ? (t - a.first) / (b.first - a.first) : 1.0f;
-        if (shape_ == 1) k = k * k * (3.0f - 2.0f * k);
-        return a.second + (b.second - a.second) * k;
-    }
-    int shape_;
     bool loop_;
-    std::vector<std::pair<float, float>> points_;
+    Curve curve_;
     double at_ = 0.0;
-    size_t k_ = 0;
+    size_t segment_ = 0;
     Edge edge_;
 };
 
@@ -1370,7 +1356,7 @@ const std::vector<SoundNodeInfo>& soundNodeTypes() {
 
         row("env", "Envelope", E, "0 to 1 and back: attack, hold, decay, sustain while the key is down, release. Multiply a sound with it.", kGateIn, kEnv, kNodeMono),
         row("sweep", "Sweep", E, "Goes from one value to another in a time: the falling pitch of a kick or a laser.", kTriggerIn, kSweep, kNodeMono),
-        row("curve", "Curve", E, "Any shape over time, drawn with points (seconds, value).", kTriggerIn, kCurve, kNodePoints | kNodeMono),
+        row("curve", "Curve", E, "Any shape over time, drawn as a curve (seconds, value).", kTriggerIn, kCurve, kNodePoints | kNodeMono),
         row("lfo", "LFO", E, "A slow wave between two values.", kTriggerIn, kLfo, kNodeMono),
         row("hold", "Random / hold", E, "A new random value at a rate, or the value wired in held at every trigger.", kHoldIn, kHold, kNodeMono),
         row("follow", "Level follower", E, "How loud a sound is, 0 to 1.", kSoundIn, kFollow, kNodeMono),

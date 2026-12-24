@@ -50,7 +50,7 @@ Every component is a section with its icon; **…** (or right-click on the heade
 
 ### Curves
 
-A [Curve](api:Curve) field shows its curve; a click opens the editor. It is the same editor everywhere: component fields, the VFX Graph, the Terrain Graph.
+A [Curve](api:Curve) field shows its curve; a click opens the editor. It is the same editor everywhere: component fields, the VFX Graph, the Terrain Graph, automation and modulation in the Audio Designer.
 
 | | |
 |---|---|

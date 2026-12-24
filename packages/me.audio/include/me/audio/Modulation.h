@@ -18,19 +18,12 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "me/audio/Plugin.h"
+#include "me/core/Curve.h"
 
 namespace me::audio {
 
 enum class ModSource : uint8_t { Parameter, Time, Lfo, Envelope, Random, Follower };
-// How a curve goes from one point to the next: a straight line, an S (smooth at both points), or it holds the first
-// point's value until the next point (steps).
-enum class CurveShape : uint8_t { Linear, Smooth, Step };
 enum class LfoShape : uint8_t { Sine, Triangle, Square, SawUp, SawDown, SampleAndHold };
-
-struct ModPoint {
-    float x = 0.0f;  // the parameter's value, or seconds on the timeline
-    float y = 0.0f;  // the offset, in the target's unit
-};
 
 struct Modulation {
     std::string id;      // stable within the event ("m1"); assignIds() gives one
@@ -44,10 +37,9 @@ struct Modulation {
     // follower moves by depth x the level (0 at `floorDb` and below, 1 at 0 dB), an envelope is `depth` lower than
     // the target's own value where the envelope is 0 and at the value where it is 1.
     float depth = 1.0f;
-    // Parameter, Time: the curve (points sorted by x; flat beyond the ends) and how it goes between points
+    // Parameter, Time: the offset (the target's unit) along the parameter's value or the seconds of the timeline
     std::string parameter;
-    std::vector<ModPoint> points;
-    CurveShape shape = CurveShape::Linear;
+    Curve curve;
     // Lfo
     LfoShape lfoShape = LfoShape::Sine;
     float rate = 1.0f;     // Hz
@@ -65,8 +57,6 @@ struct Modulation {
 
     nlohmann::json toJson() const;
     static Modulation fromJson(const nlohmann::json& j);
-    // The curve's value at x (Parameter, Time).
-    float evaluate(float x) const;
 };
 
 // Beats of each LFO sync division: "Off", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/4 dotted",
