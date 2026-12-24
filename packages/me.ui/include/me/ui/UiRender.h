@@ -42,7 +42,13 @@ public:
 private:
     std::unordered_map<AssetId, ImFont*> fonts_;
     std::unordered_map<AssetId, bool> failedFonts_;
-    std::unordered_map<uint64_t, uint64_t> textures_;  // rhi::TextureView -> ImGui texture (uiAddTexture)
+    struct Picture {
+        AssetId asset = 0;
+        render::SceneRenderer* renderer = nullptr;
+        uint64_t view = 0;     // rhi::TextureView
+        uint64_t texture = 0;  // of ImGui (uiAddTexture)
+    };
+    std::unordered_map<uint64_t, Picture> textures_;  // by GpuResources::textureSerial (handles of views are used again)
     render::SceneRenderer* renderer_ = nullptr;
 };
 

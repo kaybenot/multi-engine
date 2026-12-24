@@ -2,6 +2,7 @@
 // the incremental bake, files and the shared library of loaded meshes, gathering a world, water,
 // queries.
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -480,6 +481,169 @@ void testAreasAndLinks() {
     const auto& open = *world.get<NavAgentState>(walker);
     std::printf("    door open: status %u reason %u at z %.1f\n", open.status, open.failReason, world.get<Transform>(walker)->position.z);
     CHECK(open.status == static_cast<uint32_t>(NavStatus::Arrived) && open.failReason == 0 && world.get<Transform>(walker)->position.z < -17.0f);
+}
+
+// What game code changes while agents walk: destinations on a link, one-way links with a crowd, areas switched off
+// next to an obstacle that cuts the mesh, an agent's type, where it faces.
+void testChangesWhileWalking() {
+    std::printf("changes while walking\n");
+    navtest::BasicScene scene = navtest::basicScene();
+    nav::BakeInput& in = scene.input;
+    in.settings.areas.push_back({"Mud", 1.0f, 0});   // 4
+    in.settings.areas.push_back({"Door", 1.0f, 0});  // 5
+    nav::VolumeSource v;
+    v.shape = static_cast<uint32_t>(NavShape::Box);
+    v.center = {21.0f, 0.0f, -13.0f};
+    v.halfSize = {3.0f, 1.0f, 1.0f};  // the door: the wall's gap
+    v.area = 5;
+    v.bounds.add(v.center - v.halfSize);
+    v.bounds.add(v.center + v.halfSize);
+    v.hash = 5;
+    in.volumes.push_back(v);
+    nav::MeshSource far;  // a floor across a gap (z 28..38; the main one ends at 24)
+    nav::appendBox(far, {0.0f, -0.5f, 33.0f}, {10.0f, 0.5f, 5.0f}, Quat{});
+    nav::finishSource(far);
+    in.meshes.push_back(far);
+    in.bounds.add(far.bounds);
+    nav::LinkSource link;  // one way: from the far floor to the main one
+    link.entity = 4242;
+    link.start = {0.0f, 0.0f, 29.0f};
+    link.end = {0.0f, 0.0f, 23.0f};
+    link.width = 1.0f;
+    link.bidirectional = false;
+    link.bounds.add(link.start);
+    link.bounds.add(link.end);
+    link.hash = 4242;
+    in.links.push_back(link);
+    const Baked baked = bake(in);
+    CHECK(baked.set != nullptr);
+    if (!baked.set) return;
+    const auto status = [](const World& world, EntityId e) { return static_cast<NavStatus>(world.get<NavAgentState>(e)->status); };
+
+    // a crowd and a one-way link: down it, never up
+    for (const bool down : {true, false}) {
+        AgentWorld w;
+        World& world = *w.world;
+        NavigationSettings settings = in.settings;
+        settings.runtime.sharedTargetAgents = 6;
+        NavigationSystem system(world, settings, baked.set);
+        std::vector<EntityId> crowd;
+        for (int i = 0; i < 8; ++i) crowd.push_back(w.agent({-6.0f + static_cast<float>(i) * 1.5f, 0.0f, down ? 34.0f : 16.0f}));
+        system.update(world, 0.05f);
+        for (const EntityId e : crowd) w.go(e, {0.0f, 0.0f, down ? 12.0f : 34.0f});
+        system.update(world, 0.05f);
+        const uint32_t fromField = system.stats().fromFields;
+        for (int t = 0; t < 400; ++t) system.update(world, 0.05f);
+        int across = 0;
+        for (const EntityId e : crowd) across += (world.get<Transform>(e)->position.z > 26.0f) != down;
+        std::printf("  a crowd %s a one-way link: %u ways from the flow field, %d of 8 across\n", down ? "down" : "up", fromField, across);
+        CHECK(down ? fromField == 8 && across == 8 : across == 0);
+    }
+
+    // a new destination while it crosses: it lands first, no jump; Stop: the same
+    for (const bool stop : {false, true}) {
+        AgentWorld w;
+        World& world = *w.world;
+        NavigationSystem system(world, in.settings, baked.set);
+        const EntityId e = w.agent({0.0f, 0.0f, 34.0f});
+        w.go(e, {0.0f, 0.0f, 10.0f});
+        float longest = 0.0f;
+        bool changed = false;
+        Vec3 before = world.get<Transform>(e)->position;
+        for (int t = 0; t < 500; ++t) {
+            system.update(world, 0.05f);
+            const Vec3 now = world.get<Transform>(e)->position;
+            longest = std::max(longest, length(now - before));
+            before = now;
+            if (!changed && status(world, e) == NavStatus::OnLink && now.z < 27.0f) {
+                changed = true;
+                if (stop) {
+                    NavDestination* d = world.get<NavDestination>(e);
+                    d->mode = static_cast<uint32_t>(NavDestinationMode::Stop);
+                    ++d->version;
+                } else {
+                    w.go(e, {8.0f, 0.0f, 16.0f});
+                }
+            }
+        }
+        std::printf("  %s while crossing a link: longest step %.2f m, ends at %.1f %.1f\n", stop ? "stopped" : "sent elsewhere", longest, before.x, before.z);
+        CHECK(changed && longest < 0.5f);
+        CHECK(stop ? status(world, e) == NavStatus::Idle && before.z < 24.0f && before.z > 21.0f : status(world, e) == NavStatus::Arrived && before.x > 7.0f);
+    }
+
+    // a closed door stays closed when the tiles around it are made again
+    {
+        AgentWorld w;
+        World& world = *w.world;
+        NavigationSystem system(world, in.settings, baked.set);
+        const EntityId door = world.create();
+        Transform* dt = world.add<Transform>(door);
+        dt->position = {21.0f, 0.0f, -13.0f};
+        dt->scale = {1, 1, 1};
+        NavModifier* dm = world.add<NavModifier>(door);
+        dm->shape = static_cast<uint32_t>(NavShape::Box);
+        dm->size = {6.0f, 2.0f, 2.0f};
+        dm->area = 5;
+        system.setAreaEnabled(door, false);
+        system.update(world, 0.05f);
+        nav::NavPoint p;
+        const auto open = [&] { return system.gameplayQuery(0)->samplePosition({21.0f, 0.0f, -13.0f}, 0.4f, system.filter(0, ~0u), p); };
+        CHECK(!open());
+        const EntityId crate = world.create();
+        Transform* ct = world.add<Transform>(crate);
+        ct->position = {21.0f, 0.5f, -9.0f};
+        ct->scale = {1, 1, 1};
+        NavObstacle* co = world.add<NavObstacle>(crate);
+        co->shape = static_cast<uint32_t>(NavShape::Box);
+        co->size = {1.0f, 1.0f, 1.0f};
+        co->carve = 1;
+        uint32_t rebuilt = 0;
+        for (int t = 0; t < 30; ++t) {
+            system.update(world, 0.05f);
+            rebuilt += system.stats().tilesRebuilt;
+        }
+        CHECK(rebuilt > 0 && !open());
+        world.destroy(crate);
+        for (int t = 0; t < 30; ++t) system.update(world, 0.05f);
+        CHECK(!open());
+        system.setAreaEnabled(door, true);
+        system.update(world, 0.05f);
+        CHECK(open());
+    }
+
+    // it turns from where it faces; another type while its path is searched fails cleanly
+    {
+        AgentWorld w;
+        World& world = *w.world;
+        NavigationSettings settings = in.settings;
+        settings.runtime.nodesPerTick = 16;  // searches take many ticks
+        NavigationSystem system(world, settings, baked.set);
+        const EntityId e = w.agent({-10.0f, 0.0f, 5.0f}), other = w.agent({-10.0f, 0.0f, 8.0f});
+        const float facing = -1.5707963f;  // along +x, where it goes
+        world.get<Transform>(e)->rotation = quatFromYawPitchRoll(facing);
+        w.go(e, {10.0f, 0.0f, 5.0f});
+        float most = 0.0f;
+        for (int t = 0; t < 60; ++t) {
+            system.update(world, 0.05f);
+            most = std::max(most, std::abs(yawOf(world.get<Transform>(e)->rotation) - facing));
+        }
+        std::printf("  facing its way when it starts: turned by %.2f at most\n", most);
+        CHECK(most < 0.1f && world.get<Transform>(e)->position.x > -9.0f);
+        w.go(other, {0.0f, 0.0f, -18.0f});
+        system.update(world, 0.05f);
+        world.get<NavAgent>(other)->agentType = 7;
+        for (int t = 0; t < 20; ++t) system.update(world, 0.05f);
+        CHECK(status(world, other) == NavStatus::Failed && world.get<NavAgentState>(other)->failReason == static_cast<uint32_t>(NavFailReason::NoNavMesh));
+    }
+
+    // a ray without an end
+    nav::NavQuery q;
+    q.init(baked.set->agents[0].mesh.get());
+    nav::AreaFilter all;
+    nav::NavHit hit;
+    CHECK(q.raycast({5.0f, 50.0f, 5.0f}, {0.0f, -1.0f, 0.0f}, FLT_MAX, all, hit) && std::abs(hit.distance - 50.0f) < 0.5f);
+    CHECK(!q.raycast({5.0f, 50.0f, 5.0f}, {0.0f, 1.0f, 0.0f}, FLT_MAX, all, hit));
+    CHECK(!q.raycast({5.0f, 50.0f, 5.0f}, {1.0f, 0.0f, 0.0f}, INFINITY, all, hit));
 }
 
 // Carving obstacles: the instance's own copy of the mesh, tiles rebuilt around the obstacle, others untouched.
@@ -1335,6 +1499,7 @@ int main() {
     testSleepingCells(basic.set);
     std::printf("areas and links\n");
     testAreasAndLinks();
+    testChangesWhileWalking();
     std::printf("carving obstacles\n");
     testCarving(basic.set);
     std::printf("open worlds\n");

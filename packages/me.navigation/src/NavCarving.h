@@ -68,6 +68,7 @@ private:
         CarveObstacle shape;
         dtObstacleRef ref = 0;
         double minX, maxX, minZ, maxZ;
+        bool stale = false;  // the tile under it was replaced: placed again
     };
     class Process;
     bool add(EntityId e, const CarveObstacle& o);

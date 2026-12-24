@@ -90,6 +90,13 @@ bool readField(const FieldDesc& f, const uint8_t* p, int axis, Value& out) {
 }
 
 // Writes a value (text from an action's args) into an event field. False: it does not fit the field.
+// How many bytes of a UTF-8 text fit into `room`, no character cut in the middle.
+size_t wholeCharacters(std::string_view text, size_t room) {
+    if (text.size() <= room) return text.size();
+    while (room > 0 && (static_cast<unsigned char>(text[room]) & 0xC0) == 0x80) --room;
+    return room;
+}
+
 bool writeField(const FieldDesc& f, uint8_t* p, const Value& v) {
     auto put = [&](auto x) { std::memcpy(p, &x, sizeof(x)); };
     const double n = v.asNumber();
@@ -127,7 +134,7 @@ bool writeField(const FieldDesc& f, uint8_t* p, const Value& v) {
         case FieldKind::String: {
             const std::string s = v.asText();
             std::memset(p, 0, f.size);
-            std::memcpy(p, s.data(), std::min<size_t>(s.size(), f.size ? f.size - 1 : 0));
+            std::memcpy(p, s.data(), wholeCharacters(s, f.size ? f.size - 1 : 0));
             return true;
         }
         case FieldKind::Asset: {
@@ -156,7 +163,7 @@ const FieldDesc* findField(const ComponentDesc& layout, std::string_view name) {
 
 void copyName(char (&dst)[64], std::string_view name) {
     std::memset(dst, 0, sizeof(dst));
-    std::memcpy(dst, name.data(), std::min<size_t>(name.size(), sizeof(dst) - 1));
+    std::memcpy(dst, name.data(), wholeCharacters(name, sizeof(dst) - 1));
 }
 
 // Lookups of bindings: components of the document's source entity.

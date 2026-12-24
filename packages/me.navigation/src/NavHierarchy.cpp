@@ -420,7 +420,8 @@ bool NavHierarchy::write(const std::filesystem::path& file, std::string* error) 
     std::filesystem::rename(temp, file, ec);
     if (ec) {
         std::filesystem::copy_file(temp, file, std::filesystem::copy_options::overwrite_existing, ec);
-        std::filesystem::remove(temp);
+        std::error_code ignored;
+        std::filesystem::remove(temp, ignored);
     }
     if (ec && error) *error = "cannot write " + file.string();
     return !ec;

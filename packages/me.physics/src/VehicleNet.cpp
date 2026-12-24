@@ -136,7 +136,7 @@ bool readVehicleState(BitReader& r, VehicleSnapshot& s) {
         s.shifting[1] = s.shifting[2] = s.shifting[3] = 0.0f;
     }
     const uint64_t wheels = r.readVarUInt();
-    if (!r.ok() || wheels * 32 > r.bitsRemaining()) return false;
+    if (!r.ok() || wheels > r.bitsRemaining() / 32) return false;
     s.wheelSpeed.resize(static_cast<size_t>(wheels));
     for (float& f : s.wheelSpeed) f = r.readFloat();
     s.lean = r.readBool() ? readVec(r) : Vec3{};
@@ -436,7 +436,9 @@ void VehicleClient::reconcile(World& world) {
                 mine->simulated = true;
             }
         }
-        for (uint32_t n = step + 1; !newer(n, next_ - 1); ++n) {
+        // (no further back than the steps that are kept: an answer may be very old)
+        const uint32_t oldest = next_ - static_cast<uint32_t>(kMostSteps);
+        for (uint32_t n = newer(oldest, step) ? oldest : step + 1; !newer(n, next_ - 1); ++n) {
             std::vector<std::pair<EntityId, Step*>> again;
             for (auto& [e, own] : vehicles_)
                 if (own.simulated)

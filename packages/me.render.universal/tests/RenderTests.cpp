@@ -2736,6 +2736,28 @@ int testGpu(const std::string& outPrefix, bool validation) {
                     dry.luminance(gx, gy));
         CHECK(inLake[2] - inLake[0] > 0.03f);
         CHECK(std::abs(withLake.luminance(gx, gy) - dry.luminance(gx, gy)) < 0.03f);
+        // the last of 24 lakes, each with waves of its own, is drawn like the only one
+        waters->waters.clear();
+        for (int i = 0; i < 23; ++i) {
+            SceneWater other = lake;
+            other.surface.windSpeed = lake.surface.windSpeed + 0.5f * static_cast<float>(i + 1);
+            other.position = {-6.0f, -40.0f, 4.0f};  // under the ground
+            waters->waters.push_back(other);
+        }
+        waters->waters.push_back(lake);
+        const Image manyLakes = frame({}, 1.0f);
+        const auto passes = [&](const char* name) {
+            return std::count_if(scene.graph().passInfo().begin(), scene.graph().passInfo().end(), [&](const RGPassInfo& p) { return p.name == name && !p.culled; });
+        };
+        const auto lastLake = manyLakes.color(lx, ly);
+        std::printf("  the last of 24 lakes: rgb %.3f %.3f %.3f, %d kinds of waves\n", lastLake[0], lastLake[1], lastLake[2], static_cast<int>(passes("Water Spectrum")));
+        CHECK(passes("Water Spectrum") == 24);
+        for (int c = 0; c < 3; ++c) CHECK(std::abs(lastLake[c] - inLake[c]) < 0.02f);
+        // no waves are computed for lakes past the far plane
+        for (SceneWater& w : waters->waters) w.position.x += 1.0e5f;
+        waters->waters.push_back(lake);
+        frame({}, 1.0f);
+        CHECK(passes("Water Spectrum") == 1);
         view.lighting.extensions.erase("me.water");
         view.environment = EnvironmentSettings{};
     }

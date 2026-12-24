@@ -46,6 +46,7 @@ struct BufferRec {
     rhi::BufferUsage usage = 0;
     uint8_t* shadow = nullptr;   // Upload / Readback: what mapped() returns
     bool writeWatch = false;     // shadow from VirtualAlloc(MEM_WRITE_WATCH)
+    bool flushed = false;        // Upload: its writer says what it wrote (flush()), the rest needs no sending
     bool mapRead = false;        // Readback: the WebGPU buffer is MapRead | CopyDst (filled by copies)
     uint64_t pendingSubmit = 0;  // Readback: the submit whose copies it waits for (0: none)
     bool mapping = false;        // in a browser: mapped for a readback, the answer not read yet (no copies into it)
@@ -409,6 +410,7 @@ private:
     };
     std::vector<Scatter> scatters_;
     WGPUBindGroup clearBindGroup_ = nullptr;
+    SetRec emptySet_;  // the bind groups of groups without a set
     // the list being translated, indexed (reused: no allocation per frame once it has grown)
     struct IndexedCommand {
         rhi::cmd::Op op;

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string_view>
@@ -217,6 +218,17 @@ void testPaint() {
     CHECK(parseSoftBodyPaint(softBodyPaintJson({}), back) && back.points.empty());
     std::string error;
     CHECK(!parseSoftBodyPaint("[]", back, &error) && !error.empty() && !parseSoftBodyPaint(R"({"points": [[1, 2]]})", back));
+    // written beside the file first: what was there is replaced as a whole, and nothing else stays in the folder
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "me_softbody_paint_test";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const std::filesystem::path file = folder / "flag.softbody";
+    CHECK(writeSoftBodyPaint(file, p, &error) && writeSoftBodyPaint(file, SoftBodyPaint{{p.points[0]}}, &error));
+    CHECK(readSoftBodyPaint(file, back, &error) && back.points.size() == 1);
+    CHECK(std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator()) == 1);
+    error.clear();
+    CHECK(!writeSoftBodyPaint(folder / "missing" / "flag.softbody", p, &error) && !error.empty());
+    std::filesystem::remove_all(folder);
     // another order of the points, and one that moved a little: the nearest counts
     const std::vector<float> r = softBodyReach(p, {{0, 1.01f, 0}, {0.1f, 2.0f, -3.5f}, {0.3f, 0.01f, 0}});
     CHECK(r[0] == 0.25f && r[1] == 0.0f && r[2] == -1.0f);

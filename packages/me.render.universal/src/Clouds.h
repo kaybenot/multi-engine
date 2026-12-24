@@ -43,6 +43,7 @@ public:
         Mat4 viewProj;                   // without jitter
         float preExposure = 1.0f;
         float time = 0.0f;
+        bool reset = false;  // a jump of the camera or the render origin: the last frame's clouds are of another place
         rhi::TextureView weatherMap = {};    // volumetric clouds' weather map texture
         rhi::TextureView layerTexture = {};  // the 2D layer's texture
         const rhi::ResourceSet* frameSet = nullptr;  // read when the passes execute

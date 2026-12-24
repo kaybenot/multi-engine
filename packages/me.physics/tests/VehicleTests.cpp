@@ -539,6 +539,19 @@ static void testSnapshot() {
     CHECK(distanceSq(read.position, first.position) == 0.0f && std::abs(read.rotation.y - first.rotation.y) < 1e-4f);
     BitReader broken(w.bytes().subspan(0, w.byteCount() / 2));
     CHECK(!readVehicleState(broken, read));
+    // a number of wheels no message has room for (times 32 bits it even wraps around to 0)
+    VehicleSnapshot none = first;
+    none.wheelSpeed.clear();
+    none.lean = {};
+    BitWriter whole, zero, wrong;
+    writeVehicleState(whole, none);
+    zero.writeVarUInt(0);
+    BitReader copy(whole.bytes());
+    for (size_t left = whole.bitCount() - 1 - zero.bitCount(); left > 0; --left) wrong.writeBits(copy.readBits(1), 1);  // all before the wheels
+    wrong.writeVarUInt(uint64_t{1} << 59);
+    wrong.writeBool(false);
+    BitReader wheels(wrong.bytes());
+    CHECK(!readVehicleState(wheels, read));
 
     VehicleControls c{0.3333f, -0.5f, 2.0f, 0.5f, 0.0f, 0};
     const VehicleControls once = roundControls(c);

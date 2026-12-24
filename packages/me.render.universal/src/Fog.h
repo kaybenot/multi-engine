@@ -45,6 +45,7 @@ public:
         Mat4 viewProj;                   // without jitter (next frame's reprojection)
         float preExposure = 1.0f;
         float time = 0.0f;
+        bool reset = false;  // a jump of the camera or the render origin: the last frame's fog is of another place
         const std::vector<SceneFogVolume>* volumes = nullptr;
         // read when the passes execute (the frame set is written after the passes are declared)
         const rhi::ResourceSet* frameSet = nullptr;

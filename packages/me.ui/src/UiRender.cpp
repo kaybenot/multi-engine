@@ -154,18 +154,23 @@ ImTextureID ImGuiResources::texture(AssetId id, Vec2* size) {
     rhi::TextureView view = renderer_->textureView(id, &w, &h);
     if (!view) return ImTextureID{};
     if (size) *size = {static_cast<float>(w), static_cast<float>(h)};
-    const uint64_t key = view.value;
-    auto it = textures_.find(key);
+    const uint64_t serial = renderer_->textureSerial(id);
+    auto it = textures_.find(serial);
     if (it == textures_.end()) {
-        const uint64_t set = me::render::uiAddTexture(view);
-        it = textures_.emplace(key, set).first;
+        // the image this one replaces (a render texture of another size, a file read again) goes
+        std::erase_if(textures_, [&](const auto& t) {
+            if (t.second.asset != id || t.second.renderer != renderer_) return false;
+            me::render::uiRemoveTexture(t.second.texture);
+            return true;
+        });
+        it = textures_.emplace(serial, Picture{id, renderer_, view.value, me::render::uiAddTexture(view)}).first;
     }
-    return static_cast<ImTextureID>(it->second);
+    return static_cast<ImTextureID>(it->second.texture);
 }
 
 uint64_t ImGuiResources::textureView(ImTextureID id) const {
-    for (const auto& [view, set] : textures_)
-        if (static_cast<ImTextureID>(set) == id) return view;
+    for (const auto& [serial, picture] : textures_)
+        if (static_cast<ImTextureID>(picture.texture) == id) return picture.view;
     return renderer_ ? renderer_->uiLayerView(static_cast<uint64_t>(id)).value : 0;
 }
 
@@ -468,7 +473,7 @@ private:
             case ElementType::ProgressBar: progress(i, n, s, opacity); break;
             case ElementType::InputField: input(i, n, s, opacity); break;
             case ElementType::Dropdown: dropdown(i, n, s, opacity); break;
-            case ElementType::Chart: chart(n, s, opacity); break;
+            case ElementType::Chart: chart(i, n, s, opacity); break;
             case ElementType::Joystick: joystick(i, n, s, opacity); break;
             default:
                 box(r, s, opacity);
@@ -504,7 +509,7 @@ private:
 
     // The chart's colors: the element's style (background, grid = borderColor, labels = color, the first
     // series = fillColor) and the document's tokens chart1..chart6, chartGood / chartWarn / chartBad.
-    void chart(const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+    void chart(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
         if (!n.chart) return;
         ChartStyle cs;
         cs.font = res_.font(s.font);
@@ -529,8 +534,13 @@ private:
         const Rect r = content(n);
         if (s.background.a > 0.0f) p_.draw->AddRectFilled(pmin(n.rect), pmax(n.rect), cs.background, cs.radius);
         cs.background = 0;
-        const ImVec2 mouse = ImGui::GetIO().MousePos;
-        const bool over = ui_.hovered() >= 0 && &ui_.node(ui_.hovered()) == &n;
+        ImVec2 mouse = ImGui::GetIO().MousePos;
+        Vec2 pointer;
+        const bool over = ui_.pointer(pointer) && ui_.pointerNode() == i;
+        if (over) {  // the document's own pointer: it may be drawn into a texture, away from the mouse
+            pointer = ui_.toLocal(i, pointer);
+            mouse = pt(pointer.x, pointer.y);
+        }
         drawChart(p_.draw, pmin(r), pmax(r), d, *n.chart, cs, over || p_.hoverCharts ? &mouse : nullptr);
     }
 

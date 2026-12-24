@@ -65,10 +65,28 @@ bool readSoftBodyPaint(const std::filesystem::path& file, SoftBodyPaint& out, st
 }
 
 bool writeSoftBodyPaint(const std::filesystem::path& file, const SoftBodyPaint& paint, std::string* error) {
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out << softBodyPaintJson(paint);
-    if (out) return true;
-    if (error) *error = "cannot write " + file.string();
+    const std::string text = softBodyPaintJson(paint);
+    const auto write = [&](const std::filesystem::path& to) {
+        std::ofstream out(to, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.close();  // the last bytes go to the disk here: a full disk shows now
+        return !out.fail();
+    };
+    // Beside it first, then in its place in one step: a crash or a full disk never leaves half a painting. (A hidden name:
+    // a scan of the assets at this moment does not take it for one.)
+    std::error_code ec;
+    const std::filesystem::path target = std::filesystem::is_symlink(file, ec) ? std::filesystem::weakly_canonical(file, ec) : file;
+    const std::filesystem::path temp = target.parent_path() / (std::filesystem::path(".") += target.filename() += ".tmp");
+    if (write(temp)) {
+        std::filesystem::rename(temp, target, ec);
+        if (!ec) return true;
+    }
+    std::filesystem::remove(temp, ec);
+    // a folder that takes no new files, or a file another program has open: over the old one, if there is room for it
+    const std::filesystem::space_info space = std::filesystem::space(target.parent_path(), ec);
+    const bool full = !ec && space.available < text.size();
+    if (!full && write(target)) return true;
+    if (error) *error = "cannot write " + file.string() + (full ? " (disk full)" : "");
     return false;
 }
 

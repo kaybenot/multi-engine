@@ -461,6 +461,20 @@ void testMasks() {
     CHECK(leaked < 40);  // (only rasterizer edge pixels)
 }
 
+// Values whose steps a float cannot count from 0 to 1: the grid still ends.
+void testLargeValues() {
+    for (const float value : {-1e9f, 1e9f, -3e30f}) {
+        ChartDesc d = plain(ChartKind::Line, value, value);
+        d.grid = d.axisLabels = true;
+        ChartStyle st;
+        render("large-fixed", d, dataOf(d, {{value, value, value}}), st);
+        d.range = ChartRange::Auto;
+        render("large-auto", d, dataOf(d, {{value, value, value}}), st);
+        d.kind = ChartKind::Histogram;
+        render("large-histogram", d, dataOf(d, {{value, value, value}}), st);
+    }
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], "--images") == 0) g_images = argv[i + 1];
@@ -474,6 +488,7 @@ int main(int argc, char** argv) {
     testHistogram();
     testSparklineAndTheme();
     testLabelsAndLegend();
+    testLargeValues();
     testCost();
     testRichText();
     testMasks();

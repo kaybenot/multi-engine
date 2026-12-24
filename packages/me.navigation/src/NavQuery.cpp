@@ -187,6 +187,21 @@ bool NavQuery::raycast(const WorldPosition& origin, Vec3 direction, float maxDis
     const double d[3] = {dir.x, dir.y, dir.z};
     const double step = raycastStep(*mesh_);
     double best = maxDistance;
+    if (best > 64.0 * step) {  // "as far as it goes": only as far as there is mesh
+        double end = 0.0;
+        for (int i = 0; i < mesh_->getMaxTiles(); ++i) {
+            const dtMeshTile* tile = mesh_->getTile(i);
+            if (!tile || !tile->header) continue;
+            for (int corner = 0; corner < 8; ++corner) {
+                const double at[3] = {corner & 1 ? tile->header->bmax[0] : tile->header->bmin[0], corner & 2 ? tile->header->bmax[1] : tile->header->bmin[1],
+                                      corner & 4 ? tile->header->bmax[2] : tile->header->bmin[2]};
+                double to[3];
+                dtVsub(to, at, o);
+                end = std::max(end, dtVdot(to, d));
+            }
+        }
+        best = std::min(best, end + 1.0);
+    }
     bool found = false;
     std::vector<dtPolyRef> polys;
     PolyCollector collector;

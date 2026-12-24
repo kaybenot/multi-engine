@@ -51,7 +51,8 @@ bool replaceFile(const fs::path& from, const fs::path& to, std::string* error) {
     fs::rename(from, to, ec);
     if (ec) {  // Windows: the target may be open (a game reading it): try copying over it
         fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
-        fs::remove(from);
+        std::error_code ignored;
+        fs::remove(from, ignored);
         if (ec) {
             if (error) *error = "cannot write " + to.string() + ": " + ec.message();
             return false;

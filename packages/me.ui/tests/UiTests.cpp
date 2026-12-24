@@ -117,6 +117,10 @@ void testExpressions() {
     CHECK(eval("min(3, 1, 2)").number == 1 && eval("max(3, 1, 2)").number == 3);
     CHECK(eval("round(2.345, 2)").number == 2.35 || near(static_cast<float>(eval("round(2.345, 2)").number), 2.35f));
     CHECK(eval("upper($name)").text == "ANA");
+    CHECK(eval("upper('zażółć gęślą jaźń')").text == "ZAŻÓŁĆ GĘŚLĄ JAŹŃ" && eval("lower('ZAŻÓŁĆ GĘŚLĄ JAŹŃ')").text == "zażółć gęślą jaźń");
+    CHECK(eval("upper('straße ÷ привет ёж ολός')").text == "STRAßE ÷ ПРИВЕТ ЁЖ ΟΛΌΣ" && eval("lower('ПРИВЕТ Ÿ ×')").text == "привет ÿ ×");
+    CHECK(eval("upper('ab\xC5')").text == "AB\xC5" && eval("upper('🎮x')").text == "🎮X");  // cut in the middle, no letter
+    CHECK(eval("len('żółw')").number == 4);
     CHECK(eval("'HP ' + Health.current").text == "HP 75");
     CHECK(eval("$name == 'Ana'").number == 1);
     CHECK(eval("Missing.value + 1").number == 1);  // unknown references are 0
@@ -711,6 +715,36 @@ void testNavigationAndDropdown() {
     p.pressed = p.down = true;
     ui.processInput(p);
     CHECK(ui.openDropdown() < 0 && ui.node(ui.find("Quality")).value == 0.0f);
+    // options that fit neither below nor above it: moved up, all of them on the document
+    std::vector<std::string> many;
+    const Rect box = ui.node(ui.find("Quality")).rect;
+    const float room = std::max(box.y, 600.0f - box.bottom());
+    for (int i = 0; static_cast<float>(i) * itemH < room + 1.0f; ++i) many.push_back("Option " + std::to_string(i));
+    ui.setOptions(ui.find("Quality"), many);
+    ui.layout();
+    clickOn(ui, "Quality");
+    CHECK(ui.openDropdown() == ui.find("Quality") && ui.dropdownRect().h > room);
+    CHECK(ui.dropdownRect().y >= 0.0f && ui.dropdownRect().bottom() <= 600.0f + 0.01f);
+}
+
+// A chart is under the pointer although it takes no clicks (its values are shown there).
+void testChartPointer() {
+    TestResources res;
+    auto doc = parse(R"({
+      "scaler": {"mode": "constantSize", "scale": 1},
+      "root": {"type": "Panel", "name": "Root", "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]}, "children": [
+        {"type": "Chart", "name": "Fps", "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "position": [50, 50], "size": [200, 100]}}
+      ]}})");
+    UiInstance ui;
+    ui.load(doc, res);
+    ui.setView(800, 600);
+    ui.update(0.0f, nullptr);
+    ui.layout();
+    ui.processInput(at(100, 80));
+    Vec2 pointer;
+    CHECK(ui.pointerNode() == ui.find("Fps") && ui.pointer(pointer) && pointer == (Vec2{100, 80}));
+    ui.processInput(at(400, 80));
+    CHECK(ui.pointerNode() != ui.find("Fps"));
 }
 
 void testTemplatesAndBindings() {
@@ -1049,6 +1083,7 @@ int main() {
     testNavigationAndDropdown();
     testTemplatesAndBindings();
     testCharts();
+    testChartPointer();
     runTextTests();
     runAnimationTests();
     runListTests();

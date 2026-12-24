@@ -527,7 +527,18 @@ void NavigationSystem::carve(World& world) {
         stats_.privateMeshBytes += mesh->bytes();
     }
     // flow fields lead over polygons that may be gone
-    if (tilesChanged_) dropFields();
+    if (tilesChanged_) {
+        dropFields();
+        // areas switched off stay off: the new tiles have other polygons
+        for (auto& [volume, refs] : disabledVolumes_) {
+            std::vector<std::pair<uint32_t, uint64_t>> now;
+            if (!areaPolys(world, volume, now)) continue;  // (the volume is gone)
+            for (const auto& [type, ref] : refs) disabledPolys_[type].erase(ref);
+            refs = std::move(now);
+        }
+        for (const auto& [volume, refs] : disabledVolumes_)  // (after all of them: volumes may share polygons)
+            for (const auto& [type, ref] : refs) disabledPolys_[type].insert(ref);
+    }
     // searches on a mesh whose tiles changed start again (their nodes may point at polygons that are gone)
     for (auto& s : searches_) {
         if (!s->active || s->agentType >= typeChanged_.size() || !typeChanged_[s->agentType]) continue;
@@ -714,10 +725,22 @@ void NavigationSystem::gather(World& world) {
             f = filterOfMask_.emplace(filterKey, static_cast<uint32_t>(filters_.size())).first;
             filters_.push_back(filter(a.cfg.agentType, a.cfg.areaMask));
         }
+        if (a.filter != f->second && !a.corridor.empty()) {  // game code changed its type or its areas: planned again with them
+            a.corridor.count = 0;
+            dropPlan(*paths_, a);
+            if (a.status == static_cast<uint32_t>(NavStatus::OnLink)) a.status = static_cast<uint32_t>(NavStatus::Moving), a.link = kInvalidEntity;
+            if (a.hasDestination && (a.status == static_cast<uint32_t>(NavStatus::Moving) || a.status == static_cast<uint32_t>(NavStatus::Pending)))
+                a.wantRequest = true;
+        }
         a.filter = f->second;
         a.iTransform = locate(world, transformId_, a.entity, a.iTransform);
         a.hasTransform = a.iTransform >= 0;
-        if (a.hasTransform) a.pos = at<Transform>(world, transformId_, a.iTransform, transformStride_)->position;
+        if (a.hasTransform) {
+            const Transform* t = at<Transform>(world, transformId_, a.iTransform, transformStride_);
+            a.pos = t->position;
+            // it starts turning from where it faces: game code may have turned it while it stood
+            if (length2D(a.vel) <= 0.05f && a.status != static_cast<uint32_t>(NavStatus::OnLink)) a.yaw = yawOf(t->rotation);
+        }
         a.iDest = locate(world, destinationId_, a.entity, a.iDest);
         a.iCharacter = characterId_ == kInvalidComponent ? -1 : locate(world, characterId_, a.entity, a.iCharacter);
         a.iState = locate(world, stateId_, a.entity, a.iState);
@@ -785,6 +808,7 @@ void NavigationSystem::processCommands(World& world) {
     }
     linkCompletions_.clear();
     areasChanged_ = !areaCommands_.empty();
+    if (areasChanged_) dropFields(true);  // the ways through a door that closed or opened
     for (const AreaCommand& c : areaCommands_) applyAreaCommand(world, c);
     areaCommands_.clear();
 }
@@ -795,16 +819,26 @@ void NavigationSystem::applyAreaCommand(World& world, const AreaCommand& c) {
         if (it == disabledVolumes_.end()) return;
         for (const auto& [type, ref] : it->second) disabledPolys_[type].erase(ref);
         disabledVolumes_.erase(it);
+        for (const auto& [volume, refs] : disabledVolumes_)  // (polygons another volume keeps off)
+            for (const auto& [type, ref] : refs) disabledPolys_[type].insert(ref);
         return;
     }
     if (disabledVolumes_.count(c.volume)) return;
-    if (modifierId_ == kInvalidComponent) modifierId_ = world.registry().idOf(kNavModifierName);
-    const auto* mod = static_cast<const NavModifier*>(world.get(modifierId_, c.volume));
-    const auto* t = static_cast<const Transform*>(world.get(transformId_, c.volume));
-    if (!mod || !t) {
+    std::vector<std::pair<uint32_t, uint64_t>> refs;
+    if (!areaPolys(world, c.volume, refs)) {
         logWarn("Navigation.SetAreaEnabled: entity {} has no NavModifier (and Transform)", c.volume);
         return;
     }
+    for (const auto& [type, ref] : refs) disabledPolys_[type].insert(ref);
+    disabledVolumes_[c.volume] = std::move(refs);
+}
+
+// The polygons a NavModifier volume made, per agent type. False: the entity has no volume.
+bool NavigationSystem::areaPolys(World& world, EntityId volume, std::vector<std::pair<uint32_t, uint64_t>>& refs) {
+    if (modifierId_ == kInvalidComponent) modifierId_ = world.registry().idOf(kNavModifierName);
+    const auto* mod = static_cast<const NavModifier*>(world.get(modifierId_, volume));
+    const auto* t = static_cast<const Transform*>(world.get(transformId_, volume));
+    if (!mod || !t) return false;
     // the volume as the bake saw it (gatherBakeInput): a box turned around Y, or an upright cylinder
     const bool cylinder = mod->shape == static_cast<uint32_t>(NavShape::Cylinder);
     const Vec3 s = t->scale;
@@ -822,7 +856,6 @@ void NavigationSystem::applyAreaCommand(World& world, const AreaCommand& c) {
     const float reach = cylinder ? half.x : std::sqrt(half.x * half.x + half.z * half.z);
     const DtPos center(t->position);
     const double extents[3] = {reach, half.y + 0.5f, reach};
-    std::vector<std::pair<uint32_t, uint64_t>> refs;
     for (uint32_t type = 0; type < byAgentType_.size(); ++type) {
         if (!byAgentType_[type] || !(mod->agentTypes >> type & 1u)) continue;
         nav::NavQuery* q = agentQuery(context(0), type);
@@ -842,10 +875,9 @@ void NavigationSystem::applyAreaCommand(World& world, const AreaCommand& c) {
             dtVscale(middle, middle, 1.0 / std::max<int>(poly->vertCount, 1));
             if (!inside(middle)) continue;
             refs.emplace_back(type, found[i]);
-            disabledPolys_[type].insert(found[i]);
         }
     }
-    disabledVolumes_[c.volume] = std::move(refs);
+    return true;
 }
 
 // ---------------------------------------------------------------- 2. correction
@@ -914,7 +946,17 @@ void NavigationSystem::queueRequests() {
         Agent& a = agents_[s];
         if (a.iDest >= 0) {
             const NavDestination& d = *at<NavDestination>(world_, destinationId_, a.iDest, destinationStride_);
-            if (!a.versionSeen || d.version != a.seenVersion) {
+            // on a link: it gets off at the end first, then goes to the new destination (its corridor is on the other side
+            // already). Stop lets one that waits for CompleteLink go: it stays where it is
+            const bool onLink = a.status == static_cast<uint32_t>(NavStatus::OnLink);
+            const bool leaves = onLink && a.linkWaiting && d.mode == static_cast<uint32_t>(NavDestinationMode::Stop);
+            if ((!onLink || leaves) && (!a.versionSeen || d.version != a.seenVersion)) {
+                if (leaves) {
+                    a.corridor.count = 0;  // found again where it stands
+                    a.corridor.pos = a.pos;
+                    a.linkWaiting = false;
+                    a.link = kInvalidEntity;
+                }
                 a.versionSeen = true;
                 const bool fresh = d.version != a.seenVersion || d.version != 0;
                 a.seenVersion = d.version;
@@ -1131,9 +1173,9 @@ WorldPosition polyCenter(const dtMeshTile* tile, const dtPoly* poly) {
 }
 }  // namespace
 
-void NavigationSystem::dropFields() {
+void NavigationSystem::dropFields(bool all) {
     if (fields_)
-        std::erase_if(fields_->byKey, [&](const auto& f) { return f.second.agentType < typeChanged_.size() && typeChanged_[f.second.agentType]; });
+        std::erase_if(fields_->byKey, [&](const auto& f) { return all || (f.second.agentType < typeChanged_.size() && typeChanged_[f.second.agentType]); });
 }
 
 void NavigationSystem::serveSharedTargets(uint32_t& budget) {
@@ -1177,6 +1219,19 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
             q->detour()->findNearestPoly(t, ext, &f, &field.goal, g);
             field.goalPos = fromDt(g);
             if (field.goal) {
+                // links are walked backwards here: one-way NavLinks (a drop) by the polygon they end on
+                std::unordered_multimap<dtPolyRef, dtPolyRef> drops;
+                for (int i = 0; i < mesh->getMaxTiles(); ++i) {
+                    const dtMeshTile* tile = mesh->getTile(i);
+                    if (!tile || !tile->header) continue;
+                    for (int k = 0; k < tile->header->offMeshConCount; ++k) {
+                        const dtOffMeshConnection& con = tile->offMeshCons[k];
+                        if (con.flags & DT_OFFMESH_CON_BIDIR) continue;
+                        const dtPoly& poly = tile->polys[con.poly];
+                        for (unsigned int l = poly.firstLink; l != DT_NULL_LINK; l = tile->links[l].next)
+                            if (tile->links[l].edge == 1) drops.emplace(tile->links[l].ref, mesh->getPolyRefBase(tile) | static_cast<dtPolyRef>(con.poly));
+                    }
+                }
                 std::unordered_map<dtPolyRef, float> cost;
                 using Item = std::pair<float, dtPolyRef>;
                 std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
@@ -1185,7 +1240,8 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
                 open.push({0.0f, field.goal});
                 uint32_t expanded = 0;
                 while (!open.empty()) {
-                    const auto [c, ref] = open.top();
+                    const float c = open.top().first;
+                    const dtPolyRef ref = open.top().second;
                     open.pop();
                     if (c > cost[ref]) continue;
                     ++expanded;
@@ -1193,23 +1249,28 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
                     const dtPoly* poly = nullptr;
                     mesh->getTileAndPolyByRefUnsafe(ref, &tile, &poly);
                     const WorldPosition center = polyCenter(tile, poly);
-                    for (unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next) {
-                        const dtPolyRef other = tile->links[k].ref;
-                        if (!other) continue;
+                    const auto reach = [&](dtPolyRef other) {
                         const dtMeshTile* ot = nullptr;
                         const dtPoly* op = nullptr;
                         mesh->getTileAndPolyByRefUnsafe(other, &ot, &op);
-                        if (!f.passFilter(other, ot, op)) continue;
+                        if (!f.passFilter(other, ot, op)) return;
                         const WorldPosition oc = polyCenter(ot, op);
-                        if (distance2D(oc, field.goalPos) > radius) continue;
+                        if (distance2D(oc, field.goalPos) > radius) return;
                         const Vec3 d = oc - center;
                         const float step = std::sqrt(dot(d, d)) * settings_.areaCost(nav::areaOfDetour(op->getArea()));
                         auto found = cost.find(other);
-                        if (found != cost.end() && found->second <= c + step) continue;
+                        if (found != cost.end() && found->second <= c + step) return;
                         cost[other] = c + step;
                         field.next[other] = ref;  // from `other`, the way goes on to `ref`
                         open.push({c + step, other});
-                    }
+                    };
+                    bool oneWay = false;
+                    if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+                        if (const dtOffMeshConnection* con = mesh->getOffMeshConnectionByRef(ref)) oneWay = (con->flags & DT_OFFMESH_CON_BIDIR) == 0;
+                    for (unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
+                        if (tile->links[k].ref && !(oneWay && tile->links[k].edge == 1)) reach(tile->links[k].ref);  // (not up a drop)
+                    const auto [first, last] = drops.equal_range(ref);
+                    for (auto d = first; d != last; ++d) reach(d->second);
                 }
                 budget -= std::min(budget, expanded);
                 stats_.nodes += expanded;
@@ -1499,7 +1560,7 @@ void NavigationSystem::move(size_t begin, size_t end, ThreadContext& ctx, float)
             float d = want - a.yaw;
             while (d > 3.14159265f) d -= 6.2831853f;
             while (d < -3.14159265f) d += 6.2831853f;
-            const float step = a.cfg.angularSpeed * 3.14159265f / 180.0f * dt;
+            const float step = std::max(a.cfg.angularSpeed, 0.0f) * 3.14159265f / 180.0f * dt;
             a.yaw += std::clamp(d, -step, step);
         }
         if (a.cfg.motion == static_cast<uint32_t>(NavMotion::CharacterController)) continue;  // physics moves it (next tick)
@@ -1527,7 +1588,7 @@ void NavigationSystem::scatter(World& world) {
                 a.written = a.pos;
                 a.hasWritten = true;
             }
-            if (length2D(a.vel) > 0.05f) t->rotation = quatFromYawPitchRoll(a.yaw);
+            if (length2D(a.vel) > 0.05f || (a.status == static_cast<uint32_t>(NavStatus::OnLink) && !a.linkWaiting)) t->rotation = quatFromYawPitchRoll(a.yaw);
         } else if (a.iCharacter >= 0) {
             CharacterController* cc = at<CharacterController>(world, characterId_, a.iCharacter, characterStride_);
             if (a.teleport) at<Transform>(world, transformId_, a.iTransform, transformStride_)->position = a.pos;  // physics sees a teleport

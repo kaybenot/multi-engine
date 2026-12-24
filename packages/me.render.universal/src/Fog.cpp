@@ -358,7 +358,7 @@ bool Fog::record(const Inputs& in) {
     p.grid[1] = static_cast<float>(gy);
     p.grid[2] = static_cast<float>(slices);
     p.grid[3] = halton(jitterIndex, 2) - 0.5f;
-    const bool history = t.historyValid && f.temporalBlend > 0.0f && t.prevPreExposure > 0.0f;
+    const bool history = !in.reset && t.historyValid && f.temporalBlend > 0.0f && t.prevPreExposure > 0.0f;
     const Mat4& prev = history ? t.prevViewProj : in.viewProj;
     std::memcpy(p.prevViewProj, &prev.m[0][0], sizeof(p.prevViewProj));
     p.prevCamera[0] = t.prevCamera.x;

@@ -49,7 +49,8 @@ public:
         const QualityLevel* quality = nullptr;
         float farPlane = 1000.0f;
         bool reflections = false;  // screen-space reflections of what is above the water
-        Vec3 cameraPosition;
+        Vec3 cameraPosition;  // render space
+        Vec3 origin;          // world space = render space + origin
         uint32_t width = 0, height = 0;  // render resolution
         const rhi::ResourceSet* frameSet = nullptr;
         const size_t* frameOffset = nullptr;
