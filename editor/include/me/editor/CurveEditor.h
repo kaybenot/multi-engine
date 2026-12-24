@@ -44,6 +44,8 @@ public:
         float x = 0.0f, y = 0.0f;                 // seconds, value
         float inSlope = 0.0f, outSlope = 0.0f;    // value units per second
         bool handles = false;                     // the slopes can be edited: handles are drawn while it is selected
+        // How far along x the handles reach (weighted tangents). < 0: not told, they are drawn at one length; 0: none on that side
+        float inReach = -1.0f, outReach = -1.0f;
     };
     struct Curve {
         int track = 0, curve = 0;
@@ -66,6 +68,11 @@ public:
         float clickedX = 0.0f;
     };
 
+    // Curves that are not over a timeline from 0: where they begin, whether they are drawn beyond that and `length` (what they
+    // do before and after their keys), and where keys may go.
+    float start = 0.0f;
+    bool endless = false;
+    float low = 0.0f, high = 1e9f;
     bool normalized = false;  // every curve stretched to 0..1, to compare shapes of different sizes (call fit() after a change)
     void fit() { fit_ = true; }  // shows every value at the next draw
 
@@ -73,6 +80,8 @@ public:
     // flat there.
     Result draw(const char* id, const TimelineView& axis, float length, const std::vector<Curve>& curves, std::vector<CurveKeyRef>& selection, const Edit& edit,
                 ImVec2 origin, ImVec2 size);
+    float valueAt(float screenY) const { return fromScreenY(screenY); }  // of the last draw
+    CurveKeyRef hovered() const { return hovered_; }                     // the key under the mouse (key < 0: none)
 
 private:
     enum class Drag { None, Keys, SlopeIn, SlopeOut, Box };
@@ -102,6 +111,7 @@ private:
     std::vector<Dragged> dragged_;
     bool edited_ = false;
     int lastFrame_ = -1;
+    CurveKeyRef hovered_;
 };
 
 // A level meter, `channels` bars side by side (1 or 2): the RMS level as a solid bar, the peak as a line

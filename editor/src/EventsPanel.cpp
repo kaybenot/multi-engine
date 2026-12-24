@@ -15,6 +15,8 @@
 #include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
+#include "me/core/Curve.h"
+#include <nlohmann/json.hpp>
 #include "me/core/Log.h"
 #include "me/world/EventBus.h"
 
@@ -69,6 +71,7 @@ std::string formatField(const FieldDesc& f, const uint8_t* p) {
         case FieldKind::Asset:
             if (f.size == 8) return std::format("{:016x}", load<uint64_t>(p));
             break;
+        case FieldKind::Curve: return "curve " + curveToJson(curveOf(load<uint64_t>(p))).dump();
         case FieldKind::String:
             return "\"" + std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), f.size)) + "\"";
         default: break;

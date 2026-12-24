@@ -8,6 +8,7 @@
 
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/core/Curve.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/runtime/ProjectSettings.h"
@@ -468,6 +469,29 @@ const abi::NativeApi& nativeApi() {
             if (!assets || !assets->readText(id, text)) return -1;
             if (buffer && capacity > 0) std::memcpy(buffer, text.data(), std::min<size_t>(static_cast<size_t>(capacity), text.size()));
             return static_cast<int64_t>(text.size());
+        };
+        a.curveAdd = [](const abi::CurveKeyData* keys, int32_t count, int32_t before, int32_t after) -> uint64_t {
+            Curve c;
+            c.before = static_cast<CurveWrap>(before);
+            c.after = static_cast<CurveWrap>(after);
+            c.keys.reserve(static_cast<size_t>(std::max(count, 0)));
+            for (int32_t i = 0; keys && i < count; ++i) {
+                const abi::CurveKeyData& k = keys[i];
+                c.keys.push_back({k.time, k.value, k.inTangent, k.outTangent, k.inWeight, k.outWeight, static_cast<CurveInterpolation>(k.interpolation),
+                                  static_cast<CurveTangent>(k.tangent)});
+            }
+            return internCurve(std::move(c));
+        };
+        a.curveRead = [](uint64_t id, abi::CurveKeyData* out, int32_t capacity, int32_t* before, int32_t* after) -> int32_t {
+            const Curve& c = curveOf(id);
+            *before = static_cast<int32_t>(c.before);
+            *after = static_cast<int32_t>(c.after);
+            for (size_t i = 0; out && i < c.keys.size() && i < static_cast<size_t>(std::max(capacity, 0)); ++i) {
+                const CurveKey& k = c.keys[i];
+                out[i] = {k.time, k.value, k.inTangent, k.outTangent, k.inWeight, k.outWeight, static_cast<uint8_t>(k.interpolation),
+                          static_cast<uint8_t>(k.tangent)};
+            }
+            return static_cast<int32_t>(c.keys.size());
         };
         a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;
