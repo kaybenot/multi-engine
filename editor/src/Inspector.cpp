@@ -1,4 +1,4 @@
-// Hierarchy, Inspector, Play settings, Network and Console panels.
+// The Inspector (InspectorPanel.h) and the small helpers the panels share (EditorHelpers.h).
 #include <algorithm>
 #include <unordered_map>
 #include <cctype>
@@ -8,21 +8,35 @@
 #include <fstream>
 #include <regex>
 
+#include <imgui_internal.h>
+
+#include "AssetPicker.h"
 #include "ComponentTree.h"
-#include "EditorApp.h"
+#include "EditScene.h"
 #include "EditorHelpers.h"
-#include "me/editor/CurveField.h"
-#include "me/editor/EditorUi.h"
+#include "EditorSettings.h"
+#include "InspectorPanel.h"
+#include "MapService.h"
+#include "PlayService.h"
+#include "PrefabService.h"
+#include "SceneEditing.h"
+#include "SceneService.h"
+#include "SelectionService.h"
 #include "me/editor/Colors.h"
-#include "me/editor/Widgets.h"
-#include "LogBuffer.h"
+#include "me/editor/CurveField.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/Undo.h"
+#include "me/editor/Widgets.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/render/SceneRenderer.h"
+#include "me/render/WorldView.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 
@@ -178,150 +192,26 @@ bool staticCandidate(const World& world, EntityId e) {
     return true;
 }
 
-// ============================================================================ play settings
-
-// The simulated network of play mode: presets and the conditions (both directions). True when they changed.
-bool EditorApp::drawNetConditions(const char* id, NetConditions& c) {
-    ImGui::PushID(id);
-    struct Preset {
-        const char* name;
-        NetConditions c;
-    };
-    static const Preset kPresets[] = {
-        {"LAN", {.latencyMs = 1, .jitterMs = 0, .lossPercent = 0}},
-        {"Good (20 ms ping)", {.latencyMs = 10, .jitterMs = 3, .lossPercent = 0}},
-        {"Average (80 ms ping)", {.latencyMs = 40, .jitterMs = 10, .lossPercent = 1}},
-        {"Poor (150 ms ping)", {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2}},
-        {"Bad (250 ms ping)", {.latencyMs = 125, .jitterMs = 40, .lossPercent = 5, .duplicatePercent = 1, .reorderPercent = 5}},
-    };
-    bool changed = false;
-    if (ImGui::BeginCombo(tr("Preset"), tr("choose..."))) {
-        for (const Preset& p : kPresets)
-            if (ImGui::Selectable(tr(p.name))) {
-                c = p.c;
-                changed = true;
-            }
-        ImGui::EndCombo();
-    }
-    float latency = static_cast<float>(c.latencyMs), jitter = static_cast<float>(c.jitterMs), loss = static_cast<float>(c.lossPercent);
-    float duplicate = static_cast<float>(c.duplicatePercent), reorder = static_cast<float>(c.reorderPercent);
-    bool edited = ui::sliderFloat(tr("Latency"), &latency, 0, 500, "%.0f ms", 0, 60000, 1.0f);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("One way: the ping is twice this."));
-    edited |= ui::sliderFloat("Jitter", &jitter, 0, 200, "%.0f ms", 0, 10000, 1.0f);
-    edited |= ui::sliderFloat(tr("Packet loss"), &loss, 0, 50, "%.1f %%", 0, 100, 0.1f);
-    edited |= ui::sliderFloat(tr("Duplicates"), &duplicate, 0, 50, "%.1f %%", 0, 100, 0.1f);
-    edited |= ui::sliderFloat(tr("Reordering"), &reorder, 0, 50, "%.1f %%", 0, 100, 0.1f);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        ImGui::SetTooltip("%s", tr("Unreliable packets held back by one more latency, so later ones overtake them."));
-    float bandwidth = static_cast<float>(c.kilobytesPerSecond);
-    edited |= ui::sliderFloat(tr("Bandwidth"), &bandwidth, 0, 500, bandwidth > 0.0f ? "%.0f KB/s" : tr("no limit"), 0, FLT_MAX, 1.0f);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        ImGui::SetTooltip("%s", tr("What the connection to a client carries. More waits in a queue (up to 300 ms), then packets are lost."));
-    if (edited) {
-        c = {.latencyMs = latency, .jitterMs = jitter, .lossPercent = loss, .duplicatePercent = duplicate, .reorderPercent = reorder,
-             .kilobytesPerSecond = bandwidth};
-        changed = true;
-    }
-    ImGui::PopID();
-    return changed;
-}
-
-
-void EditorApp::drawPlaySettings() {
-    if (!ImGui::Begin(windowTitle("Play settings", "PlaySettings").c_str())) {
-        ImGui::End();
-        return;
-    }
-    undoService().bind(*playUndo_);
-    const bool running = play_.running();
-
-    // A singleplayer game: one player on a local server (an in-memory network); clients and lag are for
-    // testing what the game would do online, so they sit under "Advanced".
-    const bool singleplayer = project_.settings.player.gameType == GameType::Singleplayer;
-    ImGui::SeparatorText(tr("Session"));
-    // Server settings belong to the project (game builds use them too).
-    const NetworkSettings& net = project_.settings.get<NetworkSettings>();
-    if (singleplayer)
-        ui::hint(trf("Singleplayer: a local server, {} Hz, view distance {:.0f} m", net.local.tickRate, net.interestRadius).c_str());
-    else
-        ui::hint(trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
-    if (ui::smallButton(tr("Project Settings..."))) {
-        settingsPage_ = singleplayer ? "Player" : "Network";
-        focusWindow("ProjectSettings");
-    }
-    const bool advanced = !singleplayer || ImGui::CollapsingHeader(tr("Advanced: clients and simulated network"));
-    if (!advanced) {
-        ImGui::BeginDisabled(running);
-        drawClientStartMaps();
-        ImGui::EndDisabled();
-    } else {
-    ImGui::BeginDisabled(running);
-    ui::sliderInt(tr("Clients"), &play_.settings().clientCount, 0, 16, "%d", 0, 256);
-    drawClientStartMaps();
-    ImGui::EndDisabled();
-
-    ImGui::SeparatorText(tr("Simulated network (live)"));
-    if (drawNetConditions("all", play_.settings().network) && play_.running()) play_.session()->setNetworkConditions(play_.settings().network);
-    if (play_.running() && play_.session()->clientCount() > 0 && ImGui::TreeNode(tr("Per client"))) {
-        // a client of its own network: a 1v1v1 with three different pings
-        for (int i = 0; i < play_.session()->clientCount(); ++i) {
-            ImGui::PushID(i);
-            NetConditions own;
-            bool custom = play_.session()->clientNetworkConditions(i, own);
-            ClientHost& client = play_.session()->client(i);
-            const std::string label = trf("Client {}", i + 1);
-            if (ImGui::Checkbox(label.c_str(), &custom)) {
-                if (custom) play_.session()->setClientNetworkConditions(i, play_.settings().network);
-                else play_.session()->clearClientNetworkConditions(i);
-            }
-            if (client.clockSynced()) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", trf("clock: rtt {:.0f} ms, jitter {:.1f} ms", client.clock().rttMs(), client.clock().jitterMs()).c_str());
-            }
-            if (custom) {
-                ImGui::Indent();
-                if (drawNetConditions(label.c_str(), own)) play_.session()->setClientNetworkConditions(i, own);
-                ImGui::Unindent();
-            }
-            ImGui::PopID();
-        }
-        ImGui::TreePop();
-    }
-    }  // advanced
-    float timeScale = play_.timeScale();
-    if (ui::sliderFloat(tr("Time scale"), &timeScale, 0.1f, 4.0f, "x%.3f", 0.001f, 100.0f, 0.01f)) play_.setTimeScale(timeScale);
-    ImGui::Checkbox(tr("Streaming overlay (Game view)"), &streamingOverlay_);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-        ImGui::SetTooltip("%s", tr("Open worlds: the cells loaded around the camera, their memory and loading times."));
-
-    if (running) {
-        ImGui::SeparatorText(tr("Clients"));
-        if (ui::button(tr("+ add client"))) play_.session()->addClient();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(play_.session()->clientCount() == 0);
-        if (ui::button(tr("- remove last"))) {
-            inputClient_ = nullptr;  // re-assigned next frame
-            for (int i = 0; i < play_.session()->clientCount(); ++i) play_.session()->setScreenInput(i, nullptr);
-            play_.session()->removeClient(play_.session()->clientCount() - 1);
-            play_.view(std::min(play_.viewed(), play_.session()->clientCount()));
-        }
-        ImGui::EndDisabled();
-    }
-
-    ImGui::SeparatorText("C#");
-    ImGui::BeginDisabled(build_.scripts.job.running());
-    if (ui::button(build_.scripts.job.running() ? tr("Building...") : tr("Build scripts (Ctrl+R)"))) startScriptBuild();
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Checkbox(tr("automatically"), &settings_.autoBuildScripts)) saveSettings();
-    ui::hint(running ? tr("Playing: code changes reload live, component changes apply after Stop.")
-                     : tr("Changed components appear in the inspector after the build."));
-    ImGui::End();
+ui::Icon componentIcon(const std::string& name) {
+    using ui::Icon;
+    if (name == kTransformName) return Icon::Move;
+    if (name == kModelName) return Icon::Model;
+    if (name == kCameraName) return Icon::Camera;
+    if (name == kDirectionalLightName || name == kAmbientLightName || name == kPointLightName || name == kSpotLightName || name == kAreaLightName)
+        return Icon::Light;
+    if (name == kServerOnlyName) return Icon::Server;
+    if (name == kClientOnlyName) return Icon::Client;
+    if (name == kStaticName) return Icon::Static;
+    if (name.rfind("MultiEngine.", 0) != 0) return Icon::Script;  // the game's C#
+    return Icon::Entity;
 }
 
 // ============================================================================ inspector
 
-FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f, const uint8_t* data) {
+InspectorPanel::InspectorPanel(PanelContext& context, AssetPicker& assets, PrefabService& prefabs) : Panel(context), assets_(assets), prefabs_(prefabs) {}
+InspectorPanel::~InspectorPanel() = default;
+
+FieldWidget InspectorPanel::fieldWidget(const ComponentDesc& desc, const FieldDesc& f, const uint8_t* data) const {
     // How to show a field: core components here, package components ask their package.
     const bool isTransform = desc.name == kTransformName;
     const bool isModel = desc.name == kModelName;
@@ -350,14 +240,31 @@ FieldWidget EditorApp::fieldWidget(const ComponentDesc& desc, const FieldDesc& f
         widget.options = kProjections;
     } else if (isCamera && f.name == "clearColor") widget.kind = FieldWidget::Kind::Color;
     else if (isCamera && f.name == "priority") widget.tooltip = "With several cameras the one with the highest priority draws.";
-    else
-        for (const ActivePackage& m : editorPackages_)
-            if (!m.faulted && m.module && m.module->customizeField(desc, f, data, widget)) break;
-    applyManagedFieldHints(desc, f, widget);  // C# [Range], [Tooltip], [Header], [AssetType], ...
+    else host_.customizeField(desc, f, data, widget);
+    host_.managedFieldHints(desc, f, widget);  // C# [Range], [Tooltip], [Header], [AssetType], ...
     return widget;
 }
 
 namespace {
+fs::path scriptDeclaring(const Project& project, std::string_view typeName) {
+    // the .cs file with "struct <Name>" / "class <Name>" (Scripts/, Packages/, imported samples)
+    const std::string name(componentShortName(typeName));
+    const std::regex declaration("\\b(struct|class|record)\\s+" + name + "\\b");
+    std::error_code ec;
+    for (const fs::path& root : {project.scriptsDir(), project.packagesDir(), project.assetsDir() / "Samples"}) {
+        for (fs::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
+            if (ec) break;
+            if (it->path().extension() != ".cs") continue;
+            const std::string dir = pathToUtf8(it->path());
+            if (dir.find("/obj/") != std::string::npos || dir.find("\\obj\\") != std::string::npos) continue;
+            std::ifstream in(it->path(), std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (text.find(name) != std::string::npos && std::regex_search(text, declaration)) return it->path();
+        }
+    }
+    return {};
+}
+
 // "fieldOfView" -> "Field Of View", "castShadows" -> "Cast Shadows", "hp" -> "Hp"
 std::string niceFieldName(const std::string& name) {
     std::string out;
@@ -376,7 +283,7 @@ std::string niceFieldName(const std::string& name) {
 }
 }  // namespace
 
-bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync) {
+bool InspectorPanel::drawFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync) {
     bool changed = false;
     if (desc.fields.empty()) {
         ui::hint(desc.name == kServerOnlyName   ? tr("This entity exists only on the server (never sent to clients).")
@@ -441,9 +348,9 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
         }
         // a prefab instance's own value (an override): marked, with revert / apply on right-click
         const json* prefabValue = nullptr;
-        if (inspectorPrefab_ && !readOnly && !(desc.name == kAttachmentName && f.name == "parent") &&
-            !(inspectorPrefabRoot_ && desc.name == kTransformName && (f.name == "position" || f.name == "rotation")))
-            if (auto pc = inspectorPrefab_->find(desc.name); pc != inspectorPrefab_->end() && pc->is_object())
+        if (instancePrefab_ && !readOnly && !(desc.name == kAttachmentName && f.name == "parent") &&
+            !(instanceRoot_ && desc.name == kTransformName && (f.name == "position" || f.name == "rotation")))
+            if (auto pc = instancePrefab_->find(desc.name); pc != instancePrefab_->end() && pc->is_object())
                 if (auto pv = pc->find(f.name); pv != pc->end() && !scene::prefabValuesEqual(scene::fieldValue(f, p), *pv)) prefabValue = &*pv;
         if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
         else if (prefabValue) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Accent));
@@ -453,8 +360,8 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             ImGui::TextDisabled("%s", trf("Prefab: {}", prefabValue->dump()).c_str());
             if (ImGui::MenuItem(tr("Revert to prefab value"))) changed |= scene::setFieldValue(f, *prefabValue, p);
             if (ImGui::MenuItem(tr("Apply to prefab"))) {
-                prefabApplyComponent_ = desc.name;
-                prefabApplyField_ = f.name;
+                applyComponent_ = desc.name;
+                applyField_ = f.name;
             }
             ImGui::EndPopup();
         }
@@ -636,7 +543,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                     std::memcpy(&id, p, 8);
                     uint32_t mask = widget.assetTypes ? widget.assetTypes : f.assetTypes;
                     if (!mask) mask = assetTypesFromName(f.name);  // an untyped C# AssetRef: guess from its name
-                    if (assetField(label, id, mask, readOnly || widget.readOnly)) {
+                    if (assets_.field(label, id, mask, readOnly || widget.readOnly)) {
                         std::memcpy(p, &id, 8);
                         changed = true;
                     }
@@ -677,41 +584,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
     return changed;
 }
 
-ui::Icon EditorApp::componentIcon(const std::string& name) const {
-    using ui::Icon;
-    if (name == kTransformName) return Icon::Move;
-    if (name == kModelName) return Icon::Model;
-    if (name == kCameraName) return Icon::Camera;
-    if (name == kDirectionalLightName || name == kAmbientLightName || name == kPointLightName || name == kSpotLightName || name == kAreaLightName)
-        return Icon::Light;
-    if (name == kServerOnlyName) return Icon::Server;
-    if (name == kClientOnlyName) return Icon::Client;
-    if (name == kStaticName) return Icon::Static;
-    if (name.rfind("MultiEngine.", 0) != 0) return Icon::Script;  // the game's C#
-    return Icon::Entity;
-}
-
-fs::path EditorApp::scriptDeclaring(std::string_view typeName) const {
-    // the .cs file with "struct <Name>" / "class <Name>" (Scripts/, Packages/, imported samples)
-    if (!projectOpen_) return {};
-    const std::string name(componentShortName(typeName));
-    const std::regex declaration("\\b(struct|class|record)\\s+" + name + "\\b");
-    std::error_code ec;
-    for (const fs::path& root : {project_.scriptsDir(), project_.packagesDir(), project_.assetsDir() / "Samples"}) {
-        for (fs::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
-            if (ec) break;
-            if (it->path().extension() != ".cs") continue;
-            const std::string dir = pathToUtf8(it->path());
-            if (dir.find("/obj/") != std::string::npos || dir.find("\\obj\\") != std::string::npos) continue;
-            std::ifstream in(it->path(), std::ios::binary);
-            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            if (text.find(name) != std::string::npos && std::regex_search(text, declaration)) return it->path();
-        }
-    }
-    return {};
-}
-
-void EditorApp::drawModelProblems(const World& world, EntityId e) {
+void InspectorPanel::drawModelProblems(const World& world, EntityId e) {
     const Model* own = static_cast<const Model*>(world.get(world.registry().idOf(kModelName), e));
     if (!own) return;
     render::DeformedModel deformed;  // a cloth or a rope brings its own mesh
@@ -719,17 +592,17 @@ void EditorApp::drawModelProblems(const World& world, EntityId e) {
     // what the renderer made of it: nothing is filled in silently, so say why it looks the way it does
     if (model.mesh == 0) {
         ui::helpBox(tr("No mesh: nothing is drawn. Pick a model, or Cube (built-in) for the default."), 1);
-    } else if (const std::string why = scene_->meshError(model.mesh); !why.empty()) {
+    } else if (const std::string why = context_.editor.renderer().meshError(model.mesh); !why.empty()) {
         ui::helpBox(trf("The mesh is drawn as the error mesh: {}.", tr(why.c_str())).c_str(), 2);
     }
     if (model.material == 0) {
         ui::helpBox(tr("No material: drawn with the error material (magenta checker). Pick a material, or Default Lit (built-in)."), 2);
-    } else if (const std::string why = scene_->materialError(model.material); !why.empty()) {
+    } else if (const std::string why = context_.editor.renderer().materialError(model.material); !why.empty()) {
         ui::helpBox(trf("The material is drawn with the error material: {}.", tr(why.c_str())).c_str(), 2);
     }
 }
 
-bool EditorApp::drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove) {
+bool InspectorPanel::drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove) {
     bool changed = false;
     uint8_t* data = static_cast<uint8_t*>(world.get(desc.id, e));
     if (ImGui::MenuItem(tr("Reset values"), nullptr, false, data != nullptr)) {
@@ -752,9 +625,9 @@ bool EditorApp::drawComponentMenu(World& world, EntityId e, const ComponentDesc&
     if (desc.name.rfind("MultiEngine.", 0) != 0) {
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Edit script"))) {
-            const fs::path file = scriptDeclaring(desc.name);
+            const fs::path file = scriptDeclaring(context_.editor.project(), desc.name);
             if (file.empty()) logWarn("{}", trf("No script declares {} (Scripts/, Packages/)", desc.name));
-            else openScript(file);
+            else context_.openScript(file, 0, 0);
         }
     }
     ImGui::Separator();
@@ -762,7 +635,7 @@ bool EditorApp::drawComponentMenu(World& world, EntityId e, const ComponentDesc&
     return changed;
 }
 
-bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* missing,
+bool InspectorPanel::drawEditableComponents(World& world, EntityId e, const json* missing,
                                        const std::function<void(const std::string&)>& removeMissing) {
     bool changed = false;
     const ComponentRegistry& reg = world.registry();
@@ -800,10 +673,10 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         if (header.open) {
             ImGui::Indent(ImGui::GetStyle().IndentSpacing * 0.35f);
             bool replaced = false;
-            changed |= drawManagedInspector(world, e, desc, replaced);  // C# [CustomInspector]
-            if (!replaced) changed |= drawComponentFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false, !clientOnly);
+            changed |= host_.managedInspector(world, e, desc, replaced);  // C# [CustomInspector]
+            if (!replaced) changed |= drawFields(desc, static_cast<uint8_t*>(world.get(c, e)), nullptr, false, !clientOnly);
             if (desc.name == kModelName) drawModelProblems(world, e);
-            forEachPackage("drawComponentExtras", [&](EditorPackage& m) { changed |= m.drawComponentExtras(world, e, desc); });
+            context_.forEachPackage("drawComponentExtras", [&](EditorPackage& m) { changed |= m.drawComponentExtras(world, e, desc); });
             ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.35f);
             ImGui::Spacing();
         }
@@ -841,20 +714,20 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
     const float bw = std::min(w, ImGui::GetFontSize() * 14);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - bw) * 0.5f);
     if (ui::button(tr("Add Component"), ui::Icon::Plus, nullptr, false, bw)) {
-        assetFilter_.clear();
+        componentFilter_.clear();
         ImGui::OpenPopup("add");
     }
     if (ImGui::BeginPopup("add")) {
         char buf[64];
-        std::strncpy(buf, assetFilter_.c_str(), sizeof(buf) - 1);
+        std::strncpy(buf, componentFilter_.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = 0;
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         // Enter in the search field: the first result
         undoService().pushIgnore();  // a search
         const bool enter = ImGui::InputTextWithHint("##f", tr("search"), buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue);
         undoService().popIgnore();
-        assetFilter_ = buf;
-        const std::string fl = lower(assetFilter_);
+        componentFilter_ = buf;
+        const std::string fl = lower(componentFilter_);
         // the component types as a tree of groups (ComponentTree.h); those the entity has are left out
         const ComponentTreeNode tree = componentTree(reg, [&](const ComponentDesc& d) { return !world.has(d.id, e); });
         auto add = [&](const ComponentDesc* d) {
@@ -885,7 +758,7 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
             if (found.empty()) ImGui::TextDisabled("%s", tr("nothing found"));
         } else {
             // groups open or closed as they were last time (arrows: Left / Right, Enter adds)
-            json& open = settings_.modules["addComponent"];
+            json& open = context_.settings.modules["addComponent"];
             if (!open.is_object()) open = json::object();
             std::function<void(const ComponentTreeNode&)> draw = [&](const ComponentTreeNode& node) {
                 for (const ComponentTreeNode& g : node.groups) {
@@ -895,7 +768,7 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
                     const bool isOpen = ImGui::TreeNodeEx(label.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth);
                     if (isOpen != wasOpen) {
                         open[g.key] = isOpen;
-                        saveSettings();
+                        context_.editor.saveEditorSettings();
                     }
                     if (isOpen) {
                         draw(g);
@@ -909,36 +782,32 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         }
         ImGui::EndChild();
         ImGui::Separator();
-        if (ImGui::Selectable(tr("New C# component..."))) {
-            createKind_ = CreateKind::Script;
-            createScriptKind_ = ScriptKind::Component;
-            createFolder_ = project_.scriptsDir() / "Shared";
-            nameBuffer_[0] = 0;
-            openModal(Modal::CreateItem);
-        }
+        if (ImGui::Selectable(tr("New C# component..."))) host_.newComponent();
         ImGui::EndPopup();
     }
     return changed;
 }
 
-void EditorApp::drawInspector() {
+void InspectorPanel::draw() {
+    const SelectionService& selection = context_.selection;
     if (!ImGui::Begin(windowTitle("Inspector", "Inspector").c_str())) {
         ImGui::End();
         return;
     }
     // edits go to: the selected file's own history (its file and .meta), the scene's, or nothing (play mode's worlds)
-    if (selection_.hasFile()) undoService().bind(assetUndo(selection_.file()));
-    else if (play_.running()) undoService().bindNone();
-    else undoService().bind(*sceneUndo_);
-    if (selection_.hasFile()) drawAssetInspector();
-    else if (play_.running()) drawPlayEntityInspector();
-    else if (selection_.primary() != kInvalidEntity && edit_.world().alive(selection_.primary())) drawEditEntityInspector(selection_.primary());
+    if (selection.hasFile()) undoService().bind(host_.fileUndo(selection.file()));
+    else if (context_.play.running()) undoService().bindNone();
+    else undoService().bindShared("scene");
+    if (selection.hasFile()) drawFile();
+    else if (context_.play.running()) drawPlayEntity();
+    else if (selection.primary() != kInvalidEntity && context_.scenes.scene().world().alive(selection.primary())) drawEntity(selection.primary());
     else ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or the Scene view, or a file in the Project window."), ui::Icon::Info);
     ImGui::End();
 }
 
 // Name field, id and what kind of entity it is: the top of the entity inspector.
-void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const char* where) {
+void InspectorPanel::drawEntityHeader(World& world, EntityId e, bool editable, const char* where) {
+    EditScene& edit = context_.scenes.scene();
     const float fs = ImGui::GetFontSize();
     const ImGuiStyle& style = ImGui::GetStyle();
     // icon of its kind
@@ -958,17 +827,14 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
     char buffer[sizeof(Name::text)] = {};
     if (name) std::memcpy(buffer, name->text, sizeof(buffer));
     else if (!editable) std::strncpy(buffer, entityLabel(world, e).c_str(), sizeof(buffer) - 1);
-    if (renameEntityRequested_ && editable) {
-        ImGui::SetKeyboardFocusHere();
-        renameEntityRequested_ = false;
-    }
+    if (editable && context_.editing.takeRenameRequest()) ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(std::max(40.0f, ImGui::GetContentRegionAvail().x - idW));
     ImGui::BeginDisabled(!editable);
     ui::undoRowLabel(tr("Name"));  // the undo step: Change “Name”
     if (ImGui::InputTextWithHint("##name", tr("name"), buffer, sizeof(buffer)) && editable) {
         if (!name) name = static_cast<Name*>(world.add(world.registry().idOf(kNameName), e));
         if (name) std::memcpy(name->text, buffer, sizeof(buffer));
-        if (&world == &edit_.world()) edit_.markChanged();
+        if (&world == &edit.world()) edit.markChanged();
         else prefabChanged_ = true;
     }
     ImGui::EndDisabled();
@@ -993,10 +859,10 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
     else if (has(kClientOnlyName)) chip(tr("Client only"), ui::hueColor(ui::Hue::Teal), tr("Every client creates its own copy; the server has none."));
     else if (has(kStaticName)) chip(tr("Static"), ui::hueColor(ui::Hue::Sand), tr("Part of the level: every client loads it from the scene, the server too if it collides. Never sent."));
     else if (!where) chip(tr("Server + clients"), ui::hueColor(ui::Hue::Green), tr("Created on the server; clients that see it get its [Sync] fields."));
-    if (&world == &edit_.world() && !play_.running()) {
-        const EntityMeta& meta = edit_.meta(e);
+    if (&world == &edit.world() && !context_.play.running()) {
+        const EntityMeta& meta = edit.meta(e);
         if (meta.prefab)
-            chip(trf("Prefab: {}", assets_.displayName(meta.prefab)).c_str(), ui::assetColor(5),
+            chip(trf("Prefab: {}", context_.editor.assets().displayName(meta.prefab)).c_str(), ui::assetColor(5),
                  meta.prefabLink() ? tr("An instance of this prefab: changes to the prefab reach it, except the values it overrides.")
                                    : tr("Placed from this prefab before instances were linked (a copy: changing the prefab does not change it). Place it again to link it."));
         if (!meta.folder.empty()) chip(meta.folder.c_str(), ui::assetColor(1), tr("Folder in the Hierarchy (editor only)"));
@@ -1006,9 +872,10 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
     ImGui::Spacing();
 }
 
-void EditorApp::drawEditEntityInspector(EntityId e) {
-    World& world = edit_.world();
-    const std::vector<EntityId> chosen = selectedEntities();
+void InspectorPanel::drawEntity(EntityId e) {
+    EditScene& edit = context_.scenes.scene();
+    World& world = edit.world();
+    const std::vector<EntityId> chosen = context_.selection.entities();
     if (chosen.size() > 1) {
         ui::helpBox(trf("{} entities selected. The inspector shows the last one; delete, duplicate, move to a folder, hide and lock work on all (Hierarchy).", chosen.size()).c_str());
         ImGui::Spacing();
@@ -1016,12 +883,12 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
     drawEntityHeader(world, e, true, nullptr);
 
     // A camera on a server entity would never reach the players: cameras are client-side.
-    const ComponentId cameraId = edit_.registry().idOf(kCameraName), clientOnlyId = edit_.registry().idOf(kClientOnlyName);
+    const ComponentId cameraId = edit.registry().idOf(kCameraName), clientOnlyId = edit.registry().idOf(kClientOnlyName);
     if (cameraId != kInvalidComponent && clientOnlyId != kInvalidComponent && world.has(cameraId, e) && !world.has(clientOnlyId, e)) {
         ui::helpBox(tr("Cameras are client-side: without ClientOnly this entity is created on the server and the players never get its camera."), 1);
         if (ui::button(tr("Add ClientOnly"), ui::Icon::Client)) {
             world.add(clientOnlyId, e);
-            edit_.markChanged();
+            edit.markChanged();
         }
         ImGui::Spacing();
     }
@@ -1029,68 +896,71 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
     // Level geometry without game data: replicating it to every player who walks by costs bandwidth for nothing.
     if (staticCandidate(world, e)) {
         ui::helpBox(tr("This looks like part of the level (nothing moves it, no game data). Mark it Static: it is then loaded by every client from the scene and never sent over the network."));
-        if (ui::button(tr("Mark Static"), ui::Icon::Static)) setStatic(chosen.empty() ? std::vector<EntityId>{e} : chosen, true);
+        if (ui::button(tr("Mark Static"), ui::Icon::Static)) context_.editing.setStatic(chosen.empty() ? std::vector<EntityId>{e} : chosen, true);
         ImGui::Spacing();
     }
 
-    // an instance of a prefab: which one, its overrides; fields it overrides are marked (drawComponentFields)
+    // an instance of a prefab: which one, its overrides; fields it overrides are marked (drawFields)
     drawPrefabInstanceBar(e);
     if (!world.alive(e)) return;  // (unpacking or reverting reloads the scene)
-    const json* prefabEntity = prefabEntityOf(e);
-    inspectorPrefab_ = prefabEntity && prefabEntity->contains("components") ? &(*prefabEntity)["components"] : nullptr;
+    const json* prefabEntity = prefabs_.sourceOf(e);
+    instancePrefab_ = prefabEntity && prefabEntity->contains("components") ? &(*prefabEntity)["components"] : nullptr;
     // where it stands is its own when it is the instance's root or hangs on another entity: never marked
     const Attachment* hanging = world.get<Attachment>(e);
-    inspectorPrefabRoot_ = inspectorPrefab_ && (edit_.meta(e).prefabLink()->instance == e || (hanging && hanging->parent != kInvalidEntity));
-    bool changed = drawEditableComponents(world, e, edit_.missing(e), [this, e](const std::string& n) { edit_.removeMissing(e, n); });
-    inspectorPrefab_ = nullptr;
-    if (changed) edit_.markChanged();
-    if (!prefabApplyComponent_.empty()) {  // "Apply to prefab" on a field
-        const std::string component = std::move(prefabApplyComponent_), field = std::move(prefabApplyField_);
-        prefabApplyComponent_.clear();
-        prefabApplyField_.clear();
-        edit_.commit();  // (the value is part of the scene before it goes into the prefab)
-        applyToPrefab(e, component, field, false);
+    instanceRoot_ = instancePrefab_ && (edit.meta(e).prefabLink()->instance == e || (hanging && hanging->parent != kInvalidEntity));
+    bool changed = drawEditableComponents(world, e, edit.missing(e), [&edit, e](const std::string& n) { edit.removeMissing(e, n); });
+    instancePrefab_ = nullptr;
+    if (changed) edit.markChanged();
+    if (!applyComponent_.empty()) {  // "Apply to prefab" on a field
+        const std::string component = std::move(applyComponent_), field = std::move(applyField_);
+        applyComponent_.clear();
+        applyField_.clear();
+        edit.commit();  // (the value is part of the scene before it goes into the prefab)
+        prefabs_.applyOverrides(e, component, field, false);
     }
 }
 
-void EditorApp::drawPlayEntityInspector() {
-    World* world = play_.viewedWorld();
-    if (!world || selection_.primary() == kInvalidEntity) {
+void InspectorPanel::drawPlayEntity() {
+    PlayService& play = context_.play;
+    const SelectionService& selection = context_.selection;
+    World* world = play.viewedWorld();
+    if (!world || selection.primary() == kInvalidEntity) {
         ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or click it in the Scene view."), ui::Icon::Info);
         return;
     }
-    if (!world->alive(selection_.primary())) {
-        ui::emptyState(trf("Entity #{}", selection_.primary()).c_str(),
-                       play_.viewed() > 0 ? tr("This client does not see it (out of view range, server-only, or not arrived yet).")
-                                            : trf("does not exist in: {}", play_.viewedName()).c_str(),
+    if (!world->alive(selection.primary())) {
+        ui::emptyState(trf("Entity #{}", selection.primary()).c_str(),
+                       play.viewed() > 0 ? tr("This client does not see it (out of view range, server-only, or not arrived yet).")
+                                            : trf("does not exist in: {}", play.viewedName()).c_str(),
                        ui::Icon::EyeOff);
         return;
     }
-    const bool isServer = play_.viewsServer();
-    drawEntityHeader(*world, selection_.primary(), false, play_.viewedName().c_str());
-    ClientId owner = world->owner(selection_.primary());
+    const bool isServer = play.viewsServer();
+    drawEntityHeader(*world, selection.primary(), false, play.viewedName().c_str());
+    ClientId owner = world->owner(selection.primary());
     if (owner != kNoClient) ImGui::TextColored(ui::colorVec(ui::Role::Info), "%s", trf("owner: player {}", owner).c_str());
     if (isServer) {
         int visibleOn = 0;
-        for (int c = 0; c < play_.session()->clientCount(); ++c)
-            if (play_.viewedInstance() && play_.viewedInstance()->knows(play_.session()->client(c).id(), selection_.primary())) ++visibleOn;
-        ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, play_.session()->clientCount()).c_str());
+        for (int c = 0; c < play.session()->clientCount(); ++c)
+            if (play.viewedInstance() && play.viewedInstance()->knows(play.session()->client(c).id(), selection.primary())) ++visibleOn;
+        ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, play.session()->clientCount()).c_str());
     }
-    const bool local = !isServer && selection_.primary() >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
+    const bool local = !isServer && selection.primary() >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
     ui::hint(isServer ? tr("Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.")
              : local  ? tr("This client's own entity (ClientOnly or Static from the scene, or created by client code): changes stay on this client.")
                       : tr("Client: read only (state from the server)."));
     ImGui::Spacing();
 
-    World* server = isServer || local ? nullptr : play_.world(0);
-    for (ComponentId c : sortedComponents(*world, selection_.primary())) {
+    World* server = isServer || local ? nullptr : play.world(0);
+    for (ComponentId c : sortedComponents(*world, selection.primary())) {
         const ComponentDesc& desc = world->registry().get(c);
         if (desc.name == kNameName) continue;
         ImGui::PushID(c);
         if (ui::sectionHeader(std::string(shortName(desc.name)).c_str(), componentIcon(desc.name), nullptr, true, 0, false).open) {
-            const uint8_t* serverData = server && server->alive(selection_.primary()) ? static_cast<const uint8_t*>(server->get(c, selection_.primary())) : nullptr;
+            const bool onServer = server && server->alive(selection.primary());
+            const uint8_t* serverData = onServer ? static_cast<const uint8_t*>(server->get(c, selection.primary())) : nullptr;
             ImGui::Indent(ImGui::GetStyle().IndentSpacing * 0.35f);
-            drawComponentFields(desc, static_cast<uint8_t*>(world->get(c, selection_.primary())), serverData, !isServer && !local, !local);
+            drawFields(desc, static_cast<uint8_t*>(world->get(c, selection.primary())), serverData, !isServer && !local, !local);
             ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.35f);
             ImGui::Spacing();
         }
@@ -1098,7 +968,7 @@ void EditorApp::drawPlayEntityInspector() {
     }
 }
 
-void EditorApp::drawPrefabInspector() {
+void InspectorPanel::drawPrefabFile() {
     if (!prefabWorld_ || prefabEntity_ == kInvalidEntity) {
         ImGui::TextDisabled("%s", tr("Cannot read this prefab."));
         return;
@@ -1106,7 +976,7 @@ void EditorApp::drawPrefabInspector() {
     drawEntityHeader(*prefabWorld_, prefabEntity_, true, tr("Prefab"));
     ui::hint(tr("Changes are saved to the prefab file and reach every instance in scenes and other prefabs, except the values an instance overrides. Spawners and World.Instantiate use the new values."));
     if (ui::button(tr("Open in Scene view"), ui::Icon::Prefab, tr("Edit the whole prefab: its parts, and other prefabs placed into it (nested prefabs)")))
-        openPrefab(prefabFile_);
+        host_.openPrefab(prefabFile_);
     if (prefabData_.is_object() && prefabData_["entities"].size() > 1) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", trf("the root of {} entities", prefabData_["entities"].size()).c_str());
@@ -1117,15 +987,15 @@ void EditorApp::drawPrefabInspector() {
         prefabChanged_ = true;
 }
 
-void EditorApp::drawAssetInspector() {
-    const fs::path& path = selection_.file();
+void InspectorPanel::drawFile() {
+    const fs::path& path = context_.selection.file();
     std::error_code ec;
     const bool isDir = fs::is_directory(path, ec);
-    const AssetInfo* info = assets_.findByPath(path);
+    const AssetInfo* info = context_.editor.assets().findByPath(path);
     AssetType type = isDir ? AssetType::Folder : AssetDatabase::typeFromExtension(path);
 
     ImGui::TextUnformatted(pathToUtf8(path.filename()).c_str());
-    ImGui::TextDisabled("%s  |  %s", assetTypeLabel(type), pathToUtf8(path.lexically_relative(project_.root).generic_u8string()).c_str());
+    ImGui::TextDisabled("%s  |  %s", assetTypeLabel(type), pathToUtf8(path.lexically_relative(context_.editor.project().root).generic_u8string()).c_str());
     if (info) {
         ImGui::TextDisabled("id %s", AssetDatabase::idToString(info->id).c_str());
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
@@ -1141,43 +1011,43 @@ void EditorApp::drawAssetInspector() {
             if (!info) break;
             // import settings come from the importer (model import module)
             bool drawn = false;
-            forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            context_.forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn)
                 ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No importer for models: enable \"Model import (assimp)\" in the Package Manager."));
-            render::MeshHandle mesh = scene_->meshFor(info->id);
+            render::MeshHandle mesh = context_.editor.renderer().meshFor(info->id);
             Vec3 mn, mx;
-            scene_->meshBounds(mesh, mn, mx);
+            context_.editor.renderer().meshBounds(mesh, mn, mx);
             if (mesh == render::SceneRenderer::kMeshLoading) ImGui::TextDisabled("%s", tr("Loading..."));
-            else if (scene_->isErrorMesh(mesh)) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Not imported (see the console). Scenes show the error mesh instead."));
+            else if (context_.editor.renderer().isErrorMesh(mesh)) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Not imported (see the console). Scenes show the error mesh instead."));
             else ImGui::TextDisabled("%s", trf("Size: {:.2f} x {:.2f} x {:.2f}", mx.x - mn.x, mx.y - mn.y, mx.z - mn.z).c_str());
             ImGui::SeparatorText(tr("Use"));
-            ImGui::BeginDisabled(play_.running());
-            if (ui::button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
+            ImGui::BeginDisabled(context_.play.running());
+            if (ui::button(tr("Place in scene"))) host_.placeAsset(info->id);
             ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ui::button(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
+            if (ui::button(tr("Create prefab"))) host_.prefabFromModel(info->id);
             ui::hint(tr("Tip: drag the model into the view to place it."));
-            forEachPackage("drawAssetInspectorExtras", [&](EditorPackage& m) { m.drawAssetInspectorExtras(*info); });
+            context_.forEachPackage("drawAssetInspectorExtras", [&](EditorPackage& m) { m.drawAssetInspectorExtras(*info); });
             break;
         }
         case AssetType::Material:
         case AssetType::Texture:
         case AssetType::ShaderGraph: {
             bool drawn = false;
-            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (info) context_.forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"Shader Graph\" in the Package Manager to edit this file."));
             break;
         }
         case AssetType::Animation: {
             bool drawn = false;
-            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (info) context_.forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"Animation\" in the Package Manager to edit this file."));
             break;
         }
         case AssetType::Audio:
         case AssetType::AudioEvent: {
             bool drawn = false;
-            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (info) context_.forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"Audio\" in the Package Manager to edit and play sounds."));
             break;
         }
@@ -1185,59 +1055,56 @@ void EditorApp::drawAssetInspector() {
         case AssetType::UiStyleSheet:
         case AssetType::Font: {
             bool drawn = false;
-            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (info) context_.forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"UI\" in the Package Manager to edit UI documents."));
             break;
         }
         case AssetType::Prefab:
             if (info) {
-                ImGui::BeginDisabled(play_.running());
-                if (ui::button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
+                ImGui::BeginDisabled(context_.play.running());
+                if (ui::button(tr("Place in scene"))) host_.placeAsset(info->id);
                 ImGui::EndDisabled();
                 ImGui::Spacing();
             }
-            drawPrefabInspector();
+            drawPrefabFile();
             break;
         case AssetType::Scene: {
-            const bool current = edit_.file() == path;
-            const std::string rel = pathToUtf8(path.lexically_relative(project_.root).generic_u8string());
-            const bool startup = startupScenePath() == rel;  // the default map's first scene
+            const bool current = context_.scenes.scene().file() == path;
+            const std::string rel = pathToUtf8(path.lexically_relative(context_.editor.project().root).generic_u8string());
+            const bool startup = context_.maps.startupScene() == rel;  // the default map's first scene
             if (current) ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("This scene is open."));
             if (startup) ImGui::TextDisabled("%s", tr("Startup scene of the project."));
-            ImGui::BeginDisabled(current || play_.running());
-            if (ui::button(tr("Open"))) openPath(path);
+            ImGui::BeginDisabled(current || context_.play.running());
+            if (ui::button(tr("Open"))) context_.editor.openFile(path);
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::BeginDisabled(startup);
-            if (ui::button(tr("Set as startup scene"))) setStartupScene(rel);
+            if (ui::button(tr("Set as startup scene"))) context_.maps.setStartupScene(rel);
             ImGui::EndDisabled();
             break;
         }
         case AssetType::Map: {
-            const MapDefinition* map = info ? projectMaps().findById(info->id) : nullptr;
+            const MapDefinition* map = info ? context_.maps.registry().findById(info->id) : nullptr;
             if (!map) ImGui::TextDisabled("%s", tr("Not one of the project's maps yet (Project Settings > Maps)."));
             else {
-                if (projectMaps().defaultMap() == map) ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("Players start in this map."));
+                if (context_.maps.registry().defaultMap() == map) ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("Players start in this map."));
                 ImGui::TextUnformatted(trf("{}: {}", tr("Instances"), instancingPolicyName(map->policy)).c_str());
                 for (const std::string& scene : map->scenes) ImGui::BulletText("%s", scene.c_str());
             }
             if (ui::button(tr("Edit in Project Settings"))) {
-                settingsPage_ = "Maps";
-                mapsPage_.loaded = false;
-                if (map) mapsPage_.selected = map->name;
-                focusWindow("ProjectSettings");
+                host_.showMap(map ? map->name : std::string());
             }
             break;
         }
         case AssetType::Folder:
-            if (ui::button(tr("Open"))) contentFolder_ = path;
+            if (ui::button(tr("Open"))) host_.showFolder(path);
             break;
         default: {
             // asset types of packages (volume profiles, ...): their editor draws the inspector
             bool drawn = false;
-            if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
+            if (info) context_.forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (drawn) break;
-            if (ui::button(tr("Open"))) openPath(path);
+            if (ui::button(tr("Open"))) context_.editor.openFile(path);
             ImGui::SameLine();
             if (ui::button(tr("Show in folder"))) revealInFileManager(path);
             // preview of text files (scripts, notes, ...)
@@ -1264,6 +1131,62 @@ void EditorApp::drawAssetInspector() {
     }
 }
 
-// ============================================================================ network + console
+// ============================================================================ the prefab file
+
+void InspectorPanel::openPrefabFile(const fs::path& file) {
+    EditScene& edit = context_.scenes.scene();
+    prefabWorld_ = std::make_unique<World>(edit.registry());
+    prefabEntity_ = kInvalidEntity;
+    prefabMissing_ = json::object();
+    prefabData_ = json();
+    prefabFile_ = file;
+    prefabChanged_ = false;
+    json data;
+    std::string error;
+    if (!scene::readJson(file, data, &error)) {
+        logError("{}", error);
+        return;
+    }
+    if (!data.contains("entities") || !data["entities"].is_array()) data = json{{"version", scene::kVersion}, {"entities", json::array({data})}};
+    if (data["entities"].empty()) return;
+    prefabData_ = data;
+    json entity = data["entities"][0];  // the root: its parts and nested prefabs are edited in the Scene view (Open)
+    if (entity.contains("components") && entity["components"].is_object()) {
+        for (const auto& [name, fields] : entity["components"].items())
+            if (!edit.registry().find(name)) prefabMissing_[name] = fields;
+        for (const auto& [name, fields] : prefabMissing_.items()) entity["components"].erase(name);
+    }
+    prefabEntity_ = scene::loadEntity(*prefabWorld_, entity);
+}
+
+void InspectorPanel::savePrefabFile() {
+    if (!prefabChanged_ || !prefabWorld_ || prefabEntity_ == kInvalidEntity || prefabFile_.empty() || !prefabData_.is_object()) return;
+    prefabChanged_ = false;
+    json entity = scene::saveEntity(*prefabWorld_, prefabEntity_);
+    for (const auto& [name, fields] : prefabMissing_.items()) entity["components"][name] = fields;
+    // only the root's components change: its id, links and the other entities stay as they were
+    json data = prefabData_;
+    data["entities"][0]["components"] = entity["components"];
+    data["version"] = scene::kVersion;
+    // the root may itself be an instance of a nested prefab: what it overrides there
+    scene::updatePrefabOverrides(data, prefabs_.library().source());
+    std::string error;
+    if (!scene::writeJson(prefabFile_, data, &error)) {
+        logError("{}", error);
+        return;
+    }
+    prefabData_ = std::move(data);
+    if (const AssetInfo* info = context_.editor.assets().findByPath(prefabFile_)) prefabs_.changed({info->id});  // every instance follows
+}
+
+void InspectorPanel::releasePrefabWorld() {
+    savePrefabFile();
+    prefabWorld_.reset();
+}
+
+void InspectorPanel::closePrefabFile() {
+    releasePrefabWorld();
+    prefabFile_.clear();
+}
 
 }  // namespace me::editor

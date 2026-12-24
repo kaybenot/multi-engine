@@ -1,5 +1,5 @@
 // EditorApp: project / scene / script / asset management, play mode, menus and dialogs.
-// Panels are in EditorPanels.cpp, EditorViewport.cpp and ContentBrowser.cpp.
+// Panels are in classes of their own (PanelContext.h).
 #include "EditorApp.h"
 #include "DotNetSdk.h"
 #include "EditorHelpers.h"
@@ -118,13 +118,7 @@ std::filesystem::file_time_type newestIn(const fs::path& dir, bool scriptsOnly) 
 // ============================================================================ lifecycle
 
 EditorApp::EditorApp() {
-    // what panels ask the editor to do (PanelContext.h)
-    panels_.project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; };
-    panels_.windowOpen = [this](const std::string& id) -> bool& { return windowOpen(id); };
-    panels_.openScript = [this](const fs::path& file, int line, int column) { openScript(file, line, column); };
-    panels_.projectSettings = [this]() -> ProjectSettings& { return project_.settings; };
-    panels_.saveProjectSettings = [this] { saveProjectSettings(); };
-    panels_.componentFields = [this](const ComponentDesc& desc, uint8_t* data, bool readOnly) { return drawComponentFields(desc, data, nullptr, readOnly, false); };
+    setupPanels();
     // game code that throws in play mode stops play mode, not the editor (PlayService.h)
     play_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
     // What the scene's file operations (SceneService.h) need from the editor around them.
@@ -138,9 +132,9 @@ EditorApp::EditorApp() {
                 if (!edit_.editingCells()) assets_.ensure(edit_.file());  // cells are the map's data, not an asset
                 // a prefab edited in the Scene view: its instances in other scenes and prefabs follow
                 if (edit_.editingPrefab())
-                    if (const AssetInfo* info = assets_.findByPath(edit_.file())) prefabsChanged({info->id});
-                invalidateMaps();
-                mapsPage_.indexOf.clear();  // the cell map reads the new index
+                    if (const AssetInfo* info = assets_.findByPath(edit_.file())) prefabs_.changed({info->id});
+                maps_.invalidate();
+                maps_.cellsChanged();
                 forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneSaved); });
             },
         .ask =
@@ -155,7 +149,7 @@ EditorApp::EditorApp() {
                 }
             },
     });
-    edit_.setPrefabSource(prefabs_.source());  // prefab instances follow their prefabs (PrefabEditing.cpp)
+    edit_.setPrefabSource(prefabs_.library().source());  // prefab instances follow their prefabs (PrefabEditing.cpp)
 }
 EditorApp::~EditorApp() = default;
 
@@ -173,7 +167,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     }
     scene_ = sceneRenderer_.get();
     frame_.configure({scene_, &packages_, "Editor", true});
-    gameTarget_ = scene_->createTarget();  // the Game view draws with the same renderer (meshes, materials)
+    game_.createTarget();  // it draws with the same renderer (meshes, materials)
     options_ = options;
     // Tools for AI assistants (served by the MCP package): the editor's own, packages add theirs.
     tools_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
@@ -185,7 +179,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
                 logError("{}", trf("Package {} was switched off after an error in {}. It comes back when the project is opened again.", m.id, tr("Scene tool")));
             }
     });
-    registerTransformTools();
+    sceneView_.registerTransformTools();
     setupUndo();
     registerBuiltinTools();
     registerAgentTools();
@@ -195,9 +189,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     initAgentMode();  // the background (docs/design/agent-mode.md): frame limits, sound, no native windows
     initManagedEditor();
     // the look: a theme (Preferences > Appearance); the monitor's scale was set by the window
-    dpiScale_ = ImGui::GetStyle().FontScaleDpi > 0 ? ImGui::GetStyle().FontScaleDpi : 1.0f;
-    themes_ = ui::loadThemes(themesFolder());
-    applyThemeNamed(settings_.theme);
+    preferences_.loadTheme(ImGui::GetStyle().FontScaleDpi > 0 ? ImGui::GetStyle().FontScaleDpi : 1.0f);
 
     // Engine packages: packages/<id>/package.json, their libraries next to the editor.
     PackageCatalog::instance().scanEngine(options_.engineDir / "packages", options_.binDir);
@@ -245,7 +237,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     });
 
     // AI assistants (MCP): available from the start, also with no project open (they can open one)
-    startMcpServer();
+    aiAssistants_.startServer();
 
     // A project from the command line, the last one (if set in preferences), or the start screen.
     if (!options_.selfTest.empty() && !prepareUndoSelfTest()) {
@@ -272,7 +264,7 @@ void EditorApp::shutdown() {
     loadState_.reset();
     // pending tool calls fail first (an MCP request waiting for one would hold up stopping the server)
     tools_.shutdown();
-    stopMcpServer();  // no new requests
+    aiAssistants_.stopServer();  // no new requests
     agentTest_.reset();  // (its thread was joined when it finished)
     screenshots_.clear();
     settings_.modules["codeEditor"] = codeEditor_.settings();
@@ -280,11 +272,9 @@ void EditorApp::shutdown() {
     codeEditor_.closeProject();  // stops the C# language server
     build_.scripts.job.wait();
     build_.packages.job.wait();
-    if (registryThread_.joinable()) registryThread_.join();
-    if (registryInstall_.thread.joinable()) registryInstall_.thread.join();
+    packageManager_.wait();
     stopPlay();
-    savePrefabIfChanged();
-    prefabWorld_.reset();
+    inspector_.releasePrefabWorld();
     build_.game.job.wait();
     unloadPackages();
     git_.close();
@@ -297,8 +287,7 @@ void EditorApp::shutdown() {
     thumbnails_.reset();
     if (sceneRenderer_) {
         ctx_->waitIdle();
-        if (gameTexture_) me::render::uiRemoveTexture(gameTexture_);
-        gameTexture_ = {};
+        game_.releaseTexture();
         sceneRenderer_->shutdown();
         sceneRenderer_.reset();
         scene_ = nullptr;
@@ -437,26 +426,21 @@ std::string EditorApp::title() const {
 void EditorApp::closeProject() {
     if (projectOpen_) saveManagedWindows();
     managedWindowsRestored_ = false;
-    if (layoutCheck_.valid()) layoutCheck_.wait();  // of this project: dropped
-    layoutCheck_ = {};
+    projectLayout_.projectClosed();
     if (projectScan_.valid()) projectScan_.wait();
     projectScan_ = {};
     projectScanWanted_ = false;
     projectFilesStamp_ = 0;
-    layoutIssues_.clear();
     codeEditor_.closeProject();
     stopPlay();
     build_.scripts.job.discard();  // a build of the closing project: its result is not wanted
-    savePrefabIfChanged();
-    prefabWorld_.reset();
-    prefabFile_.clear();
+    inspector_.closePrefabFile();
     edit_.clear();
-    prefabs_.forgetAll();  // the next project's prefabs have other ids
+    prefabs_.library().forgetAll();  // the next project's prefabs have other ids
     // the next project's undo starts empty; what waits in this one's trash goes to the recycle bin
     if (projectOpen_) emptyProjectTrash();
     if (filesUndo_) filesUndo_->clear();
-    for (SnapshotUndo* s : {settingsUndo_.get(), playUndo_.get(), buildUndo_.get()})
-        if (s) s->forget();
+    for (SnapshotUndo* s : {&projectSettings_.undo(), &playSettings_.undo(), &buildSettings_.undo()}) s->forget();
     prefs_.forgetHistory();
     assetUndo_.clear();
     selection_.reset();
@@ -470,7 +454,7 @@ void EditorApp::closeProject() {
     projectOpen_ = false;
     projectLock_.release();  // another editor may open it now
     stopWatchingProjectFolder();
-    updateMcpDiscovery();
+    aiAssistants_.updateDiscovery();
 }
 
 void EditorApp::loadManagedModule() {
@@ -531,17 +515,16 @@ void EditorApp::ensureSavedIgnored() {
 }
 
 void EditorApp::rebuildTypes() {
-    savePrefabIfChanged();
-    prefabWorld_.reset();
-    prefabs_.forgetAll();  // prefabs are read with every field of the known components: the components changed
+    inspector_.releasePrefabWorld();
+    prefabs_.library().forgetAll();  // prefabs are read with every field of the known components: the components changed
 #ifdef ME_WITH_DOTNET
     edit_.rebuildTypes(managedModule_.get(), &packages_);
 #else
     edit_.rebuildTypes(nullptr, &packages_);
 #endif
-    prefabs_.forgetAll();  // (read again with the new components' fields)
+    prefabs_.library().forgetAll();  // (read again with the new components' fields)
     selection_.dropDead(edit_.world());
-    if (!prefabFile_.empty()) loadPrefabForEditing(prefabFile_);
+    inspector_.reloadPrefabFile();
 }
 
 // ============================================================================ scenes
@@ -634,8 +617,10 @@ void EditorApp::onScriptBuildFinished(bool ok) {
 
 // ============================================================================ assets
 
-bool EditorApp::inAssets(const fs::path& path) const { return projectOpen_ && isUnder(path, project_.assetsDir()); }
-bool EditorApp::inContent(const fs::path& path) const { return inAssets(path) || (projectOpen_ && isUnder(path, project_.audioDir())); }
+bool inProjectAssets(const Project& project, const fs::path& path) { return isUnder(path, project.assetsDir()); }
+bool EditorApp::inAssets(const fs::path& path) const { return projectOpen_ && inProjectAssets(project_, path); }
+bool inProjectContent(const Project& project, const fs::path& path) { return isUnder(path, project.assetsDir()) || isUnder(path, project.audioDir()); }
+bool EditorApp::inContent(const fs::path& path) const { return projectOpen_ && inProjectContent(project_, path); }
 
 void EditorApp::refreshAssets() {
     ME_PROFILE_SCOPE("Editor: refresh assets");
@@ -645,7 +630,7 @@ void EditorApp::refreshAssets() {
 
 void EditorApp::assetsRescanned() {
     invalidateFolderListings();  // the Project window reads the folders again
-    invalidateMaps();            // .map files may have been added, renamed or edited
+    maps_.invalidate();            // .map files may have been added, renamed or edited
     if (!assets_.isOpen()) return;
     // importers (model import module, ...) convert what changed
     forEachPackage("importAssets", [this](EditorPackage& m) {
@@ -653,7 +638,7 @@ void EditorApp::assetsRescanned() {
     });
     std::error_code ec;
     if (!selection_.file().empty() && !fs::exists(selection_.file(), ec)) selection_.selectFile({});
-    if (!contentFolder_.empty() && !fs::is_directory(contentFolder_, ec)) contentFolder_ = project_.assetsDir();
+    if (!content_.folder().empty() && !fs::is_directory(content_.folder(), ec)) content_.showFolder(project_.assetsDir());
 }
 
 void EditorApp::importAssetFiles(const std::vector<fs::path>& files, const fs::path& folder) {
@@ -702,17 +687,14 @@ void EditorApp::importAssetFiles(const std::vector<fs::path>& files, const fs::p
 
 void EditorApp::onFileDropped(const char* path) {
     if (!projectOpen_ || loadTask_ || !path) return;
-    importAssetFiles({pathFromUtf8(path)}, contentFolder_.empty() ? project_.assetsDir() : contentFolder_);
+    importAssetFiles({pathFromUtf8(path)}, content_.folder().empty() ? project_.assetsDir() : content_.folder());
 }
 
 void EditorApp::selectAsset(const fs::path& path) {
-    if (prefabFile_ != path) savePrefabIfChanged();
+    if (inspector_.prefabFile() != path) inspector_.savePrefabFile();
     selection_.selectFile(path);
-    if (AssetDatabase::typeFromExtension(path) == AssetType::Prefab) loadPrefabForEditing(path);
-    else {
-        prefabWorld_.reset();
-        prefabFile_.clear();
-    }
+    if (AssetDatabase::typeFromExtension(path) == AssetType::Prefab) inspector_.openPrefabFile(path);
+    else inspector_.closePrefabFile();
 }
 
 bool EditorApp::createPrefabFromEntity(EntityId e, const fs::path& folder) {
@@ -806,13 +788,13 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
     } else if (info->type == AssetType::Prefab) {
         // into a prefab edited in the Scene view: a nested prefab, unless it would contain itself
         if (edit_.editingPrefab())
-            if (const AssetInfo* self = assets_.findByPath(edit_.file()); self && prefabs_.nests(asset, self->id)) {
+            if (const AssetInfo* self = assets_.findByPath(edit_.file()); self && prefabs_.library().nests(asset, self->id)) {
                 logError("{}", trf("{} cannot be placed into {}: a prefab cannot contain itself.", pathToUtf8(info->path.filename()), pathToUtf8(edit_.file().filename())));
                 return kInvalidEntity;
             }
-        const json* resolved = prefabs_.get(asset);  // nested prefabs up to date, every entity with its stored id
+        const json* resolved = prefabs_.library().get(asset);  // nested prefabs up to date, every entity with its stored id
         if (!resolved) {
-            logError("{}", prefabs_.lastError());
+            logError("{}", prefabs_.library().lastError());
             return kInvalidEntity;
         }
         // the root, then its parts (Attachment); stored ids only link them. Every entity stays linked to the prefab.
@@ -828,7 +810,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
             fromStored[source] = x;
             created.push_back(x);
             sources.push_back(source);
-            if (x != created.front()) putInCurrentFolder(x);
+            if (x != created.front()) editing_.putInCurrentFolder(x);
         }
         scene::remapEntityReferences(edit_.world(), created, fromStored);
         if (created.empty()) return kInvalidEntity;
@@ -853,7 +835,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
     Transform* t = edit_.world().add<Transform>(e);
     t->position = position;
     updateAttachments(edit_.world());
-    putInCurrentFolder(e);
+    editing_.putInCurrentFolder(e);
     edit_.markChanged();
     selection_.select(e);
     return e;
@@ -922,7 +904,7 @@ void EditorApp::emptyProjectTrash() {
 void EditorApp::afterPathRemoved(const fs::path& path) {
     if (!edit_.file().empty() && (edit_.file() == path || isUnder(edit_.file(), path))) edit_.setFile({});
     if (selection_.file() == path || isUnder(selection_.file(), path)) selectAsset({});
-    if (contentFolder_ == path || isUnder(contentFolder_, path)) contentFolder_ = path.parent_path();
+    if (content_.folder() == path || isUnder(content_.folder(), path)) content_.showFolder(path.parent_path());
     refreshAssets();
 }
 
@@ -971,7 +953,7 @@ bool EditorApp::movePath(const fs::path& from, const fs::path& toFolder) {
     }
     if (edit_.file() == from) edit_.setFile(target);
     selection_.fileMoved(from, target);
-    if (prefabFile_ == from) prefabFile_ = target;
+    inspector_.prefabFileMoved(from, target);
     if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Move {}", pathToUtf8(from.filename())), from, target});
     refreshAssets();
     return true;
@@ -1006,8 +988,8 @@ bool EditorApp::renamePath(const fs::path& from, const std::string& newName) {
     if (target.extension() == ".cs") renameCSharpType(target, pathToUtf8(from.stem()), newName);
     if (edit_.file() == from) edit_.setFile(target);
     selection_.fileMoved(from, target);
-    if (prefabFile_ == from) prefabFile_ = target;
-    if (contentFolder_ == from) contentFolder_ = target;
+    inspector_.prefabFileMoved(from, target);
+    if (content_.folder() == from) content_.showFolder(target);
     if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Rename {}", pathToUtf8(from.filename())), from, target});
     refreshAssets();
     return true;
@@ -1033,7 +1015,7 @@ void EditorApp::duplicatePath(const fs::path& path) {
 void EditorApp::openPath(const fs::path& path) {
     std::error_code ec;
     if (fs::is_directory(path, ec)) {
-        contentFolder_ = path;
+        content_.showFolder(path);
         return;
     }
     if (const AssetInfo* info = assets_.findByPath(path)) {  // modules first: e.g. the shader graph editor
@@ -1109,7 +1091,7 @@ void EditorApp::showOpenDialog(DialogKind kind) {
             SDL_ShowOpenFolderDialog(&EditorApp::dialogCallback, request, window_, dialogDefault_.c_str(), false);
             break;
         case DialogKind::ImportFiles:
-            dialogDefault_ = pathToUtf8(contentFolder_);
+            dialogDefault_ = pathToUtf8(content_.folder());
             SDL_ShowOpenFileDialog(&EditorApp::dialogCallback, request, window_, nullptr, 0, nullptr, true);
             break;
         case DialogKind::OpenScene: {
@@ -1150,7 +1132,7 @@ void EditorApp::processDialogResults() {
             case DialogKind::ImportFiles: {
                 std::vector<fs::path> paths;
                 for (const auto& f : files) paths.push_back(pathFromUtf8(f));
-                importAssetFiles(paths, contentFolder_);
+                importAssetFiles(paths, content_.folder());
                 break;
             }
             case DialogKind::OpenScene: {
@@ -1158,58 +1140,19 @@ void EditorApp::processDialogResults() {
                 if (!play_.running()) scenes_.runOrAskToSave([this, file] { scenes_.open(file); });
                 break;
             }
-            case DialogKind::PackageFolder: addPackageFromFolder(pathFromUtf8(files[0])); break;
-            case DialogKind::InterfaceFont: chooseFontFile(render::UiFont::Interface, pathFromUtf8(files[0])); break;
-            case DialogKind::CodeFont: chooseFontFile(render::UiFont::Monospace, pathFromUtf8(files[0])); break;
+            case DialogKind::PackageFolder: packageManager_.addFromFolder(pathFromUtf8(files[0])); break;
+            case DialogKind::InterfaceFont: preferences_.chooseFontFile(render::UiFont::Interface, pathFromUtf8(files[0])); break;
+            case DialogKind::CodeFont: preferences_.chooseFontFile(render::UiFont::Monospace, pathFromUtf8(files[0])); break;
         }
     }
 }
 
-// ============================================================================ prefab inspector
-
-void EditorApp::loadPrefabForEditing(const fs::path& file) {
-    prefabWorld_ = std::make_unique<World>(edit_.registry());
-    prefabEntity_ = kInvalidEntity;
-    prefabMissing_ = json::object();
-    prefabData_ = json();
-    prefabFile_ = file;
-    prefabChanged_ = false;
-    json data;
-    std::string error;
-    if (!scene::readJson(file, data, &error)) {
-        logError("{}", error);
-        return;
-    }
-    if (!data.contains("entities") || !data["entities"].is_array()) data = json{{"version", scene::kVersion}, {"entities", json::array({data})}};
-    if (data["entities"].empty()) return;
-    prefabData_ = data;
-    json entity = data["entities"][0];  // the root: its parts and nested prefabs are edited in the Scene view (Open)
-    if (entity.contains("components") && entity["components"].is_object()) {
-        for (const auto& [name, fields] : entity["components"].items())
-            if (!edit_.registry().find(name)) prefabMissing_[name] = fields;
-        for (const auto& [name, fields] : prefabMissing_.items()) entity["components"].erase(name);
-    }
-    prefabEntity_ = scene::loadEntity(*prefabWorld_, entity);
-}
-
-void EditorApp::savePrefabIfChanged() {
-    if (!prefabChanged_ || !prefabWorld_ || prefabEntity_ == kInvalidEntity || prefabFile_.empty() || !prefabData_.is_object()) return;
-    prefabChanged_ = false;
-    json entity = scene::saveEntity(*prefabWorld_, prefabEntity_);
-    for (const auto& [name, fields] : prefabMissing_.items()) entity["components"][name] = fields;
-    // only the root's components change: its id, links and the other entities stay as they were
-    json data = prefabData_;
-    data["entities"][0]["components"] = entity["components"];
-    data["version"] = scene::kVersion;
-    // the root may itself be an instance of a nested prefab: what it overrides there
-    scene::updatePrefabOverrides(data, prefabs_.source());
-    std::string error;
-    if (!scene::writeJson(prefabFile_, data, &error)) {
-        logError("{}", error);
-        return;
-    }
-    prefabData_ = std::move(data);
-    if (const AssetInfo* info = assets_.findByPath(prefabFile_)) prefabsChanged({info->id});  // every instance follows
+void EditorApp::openPrefab(const fs::path& file) {
+    if (play_.running()) stopPlay();
+    inspector_.savePrefabFile();
+    scenes_.runOrAskToSave([this, file] {
+        if (scenes_.open(file)) logInfo("{}", tr("Editing the prefab in the Scene view: place parts and other prefabs, then save (Ctrl+S) to update its instances."));
+    });
 }
 
 // ============================================================================ play mode
@@ -1226,9 +1169,9 @@ void EditorApp::startPlay() {
         logError("{}", tr("C# is not loaded - build the engine with build.bat (it needs the .NET SDK)."));
         return;
     }
-    savePrefabIfChanged();
+    inspector_.savePrefabFile();
     edit_.commit();
-    play_.settings().maps = playMaps(play_.settings().startMap);  // players start in the map of the open scene
+    play_.settings().maps = maps_.playMaps(play_.settings().startMap);  // players start in the map of the open scene
     // A singleplayer game plays like its build: the local server's settings (Network > Local game).
     const bool localGame = project_.settings.player.gameType == GameType::Singleplayer;
     play_.settings().server = serverSettings(project_.settings, localGame);
@@ -1244,12 +1187,10 @@ void EditorApp::startPlay() {
     play_.settings().startMode = project_.settings.player.playModeStart();  // its own when set (builds: the menu, F5: the game)
     packages_.configure(project_.settings);
     if (!play_.start(*managedModule_, &packages_)) return;
-    inputClient_ = nullptr;
-    playInput_.clear();
-    gameReleased_ = false;
+    play_.setInputClient(nullptr);
+    game_.playStarted();
     // Like a real game: the Game view shows (and controls) the first client; the Scene view and the
     // Hierarchy show the same client's world (PlayService::start).
-    gameClient_ = 0;
     focusWindow("Game");
     network_.reset();
     logInfo("{}", trf("Play: server + {} client(s)", play_.settings().clientCount));
@@ -1258,7 +1199,7 @@ void EditorApp::startPlay() {
     {
         const ShaderWarmupSettings& warm = project_.settings.get<RenderingSettings>().shaderWarmup;
         playWarmup_ = std::make_unique<render::GameWarmup>();
-        playWarmup_->init({scene_, &projectMaps(), &assets_, project_.root, {}, warm, true, project_.settingsDir() / "SpawnedPrefabs.txt"});
+        playWarmup_->init({scene_, &maps_.registry(), &assets_, project_.root, {}, warm, true, project_.settingsDir() / "SpawnedPrefabs.txt"});
         playRecipes_.clear();
         {
             std::lock_guard lock(playSpawnsMutex_);
@@ -1277,12 +1218,6 @@ void EditorApp::startPlay() {
 #endif
 }
 
-void EditorApp::playDefaultsForGameType() {
-    if (project_.settings.player.gameType != GameType::Singleplayer) return;
-    play_.settings().clientCount = 1;  // the player
-    play_.settings().network = {};     // an in-memory network: no lag, no loss
-}
-
 std::mutex EditorApp::playSpawnsMutex_;
 std::vector<render::SpawnedPrefab> EditorApp::playSpawns_;
 
@@ -1297,14 +1232,9 @@ void EditorApp::recordSpawn(const World& world, AssetId prefab) {
 
 void EditorApp::stopPlay() {
     if (!play_.running()) return;
-    inputClient_ = nullptr;
+    play_.setInputClient(nullptr);
     setActiveQualityLevel(-1);  // the game's quality choice ends with it (a build starts at the default too)
-    playInput_.clear();
-    gameFocused_ = false;
-    gameReleased_ = false;
-    applyGameCursor();  // the mouse is the editor's again
-    if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
-    gameInput_.applyRumble(playInput_);  // (cleared: the motors stop)
+    game_.playStopping();
     events_.reset();
     play_.stop();
     // the pipelines the game made while it was played: the warm-up of builds replays them
@@ -1343,21 +1273,23 @@ World* EditorApp::viewedWorld() {
     return projectOpen_ ? &edit_.world() : nullptr;
 }
 
-void EditorApp::update(float dt) {
-    applyFonts();
-    if (toolWarmup_ && toolWarmup_->warmup()) {  // Project Settings > Rendering > Shader Warmup: Warm up now
-        toolWarmup_->update(nullptr, false);
-        if (!toolWarmup_->warmup()->running()) {
-            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - toolWarmupStart_).count();
-            logInfo("{}", trf("Shader warm-up done in {:.2f} s", s));
-            toolWarmup_.reset();
-        }
+void EditorApp::onSdlEvent(const SDL_Event& event) {
+    // "Listen" in the input actions window: the next control pressed anywhere in the editor
+    if (inputActions_.listening()) {
+        const char* control = render::InputCollector::pressedControl(event);
+        if (control[0]) inputActions_.heard(control);
     }
+    game_.handleEvent(event);
+}
+
+void EditorApp::update(float dt) {
+    preferences_.applyFonts();
+    projectSettings_.updateWarmup();  // Project Settings > Rendering > Shader Warmup: Warm up now
     if (loadTask_) {
         // a project is opening: only its task runs (tool calls and dialogs wait until it is open); in its
         // last step the editor is drawn under the progress screen, so packages update as usual
         pumpProjectLoad();
-        if (mcp_) mcp_->update();
+        if (mcp::McpServer* server = aiAssistants_.server()) server->update();
         if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
         editorTime_ += dt;
         if (loadTask_ && !loadEditorLive_) return;
@@ -1367,11 +1299,11 @@ void EditorApp::update(float dt) {
     }
     if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
-    updateRegistryInstall();
-    updateRevokedKeys();
+    packageManager_.updateInstall();
+    packageManager_.updateRevokedKeys();
     updatePlayWatches();
     updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
-    if (mcp_) mcp_->update();  // tells clients when the tool list changed
+    if (mcp::McpServer* server = aiAssistants_.server()) server->update();  // tells clients when the tool list changed
     if (const auto built = build_.scripts.job.takeResult()) onScriptBuildFinished(*built);
     if (const auto built = build_.packages.job.takeResult()) onPackageBuildFinished(*built);
     pollScriptChanges(dt);
@@ -1392,7 +1324,7 @@ void EditorApp::update(float dt) {
     }
     forEachPackage("update", [dt](EditorPackage& m) { m.update(dt); });
     scenes_.autosave(dt);
-    checkPrefabFiles(dt);
+    if (!loadTask_) prefabs_.checkFiles(dt);
 
     // game build + processes started from the editor
     if (const auto built = build_.game.job.takeResult()) onGameBuildFinished(*built);
@@ -1401,20 +1333,43 @@ void EditorApp::update(float dt) {
     fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
     editorTime_ += dt;
     if (!play_.running()) return;
-    updateGameInput();
+    game_.updateInput();
     if (!play_.advance(dt)) {
         logError("{}", tr("Play mode stopped after an error (see above). The edited scene is not affected."));
         stopPlay();
         return;
     }
     guard("Events", [this] { events_.update(); });
-    // what the game asked for (Input.CursorMode: mouse look, confined), while the Game view has the input
-    applyGameCursor();
-    // a text field of the game's UI has focus (package me.ui); the editor's own fields manage text input themselves
-    if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);
-    gameInput_.applyRumble(playInput_);  // what the game asked for (Input.Rumble)
-    playInput_.endFrame();
+    game_.applyRequests();  // the cursor, text input, rumble
     network_.sample(dt);
+}
+
+// ============================================================================ rendering
+
+void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
+    ME_PROFILE_SCOPE("Editor: scene view");
+    if (loadTask_ && !loadEditorLive_) return;  // a project is opening: only the progress screen is drawn
+    const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
+    scene_->setRenderPath(rs.renderPath);  // Project Settings > Rendering
+    scene_->setMaxLights(rs.maxLights);
+    scene_->setLightAssignment(rs.lightAssignment);
+    scene_->setGpuCulling(rs.gpuCulling);
+    scene_->setOcclusionCulling(rs.occlusionCulling);
+    scene_->setMeshArena(rs.meshArenaMB);
+    scene_->setMaterialBatching(rs.materialBatching);
+    scene_->setShadowSettings(rs.shadows);
+    scene_->setFeatures(rs.features);  // Renderer Features
+    scene_->setQuality(rs.quality(rs.defaultQuality));  // Project Settings > Rendering > Quality
+    sceneView_.collect();
+    // package previews (shader graph, materials) render into their own targets first
+    forEachPackage("renderOffscreen", [&](EditorPackage& m) { m.renderOffscreen(cmd, frameIndex); });
+    // game UI: soft masks (also of the UI Builder's preview) and documents in render textures, before what shows them
+    scene_->drawUiTextures(cmd, frameIndex);
+    if (thumbnails_) thumbnails_->render(cmd, frameIndex);  // content browser pictures (a few per frame)
+    // Scene view (target 0), then the Game view (its own target): only the ones on screen.
+    sceneView_.render(cmd, frameIndex);
+    game_.render(cmd, frameIndex);
+    frame_.endRender();  // C#: GraphicsSettings.LastFrame, performance statistics and the profiler's counters (both views)
 }
 
 // ============================================================================ frame + menus
@@ -1422,27 +1377,8 @@ void EditorApp::update(float dt) {
 void EditorApp::beginUiFrame() {
     agent_.recorder.beginFrame();  // an agent asked for the UI as data: this frame is recorded (AgentMode.cpp)
     ImGuizmo::BeginFrame();
-    // The scene target follows the size the viewport panel asked for last frame.
-    uint32_t w = static_cast<uint32_t>(std::max(1.0f, requestedViewportSize_.x));
-    uint32_t h = static_cast<uint32_t>(std::max(1.0f, requestedViewportSize_.y));
-    scene_->ensureTarget(w, h);
-    viewportTexture_ = app_->sceneTexture(scene_->colorView());
-    viewportSize_ = {static_cast<float>(w), static_cast<float>(h)};
-    // The Game view's target likewise; its ImGui texture is made again when the image changed.
-    scene_->setTarget(gameTarget_);
-    const uint32_t gw = static_cast<uint32_t>(std::max(1.0f, requestedGameSize_.x));
-    const uint32_t gh = static_cast<uint32_t>(std::max(1.0f, requestedGameSize_.y));
-    const bool recreated = scene_->ensureTarget(gw, gh);
-    if (recreated || scene_->colorView() != gameTextureView_ || !gameTexture_) {
-        if (gameTexture_) {
-            const uint64_t old = gameTexture_;
-            me::render::uiRemoveTexture(old);
-        }
-        gameTextureView_ = scene_->colorView();
-        gameTexture_ = gameTextureView_ ? me::render::uiAddTexture(gameTextureView_) : 0;
-    }
-    gameSize_ = {static_cast<float>(gw), static_cast<float>(gh)};
-    scene_->setTarget(0);
+    sceneView_.updateTarget(*app_);
+    game_.updateTarget();
 }
 
 void EditorApp::drawUi() {
@@ -1461,29 +1397,26 @@ void EditorApp::drawUi() {
     }
     if (projectOpen_) {
         drawDockLayout();
-        auto panel = [this](const char* id, bool byDefault, const char* what, void (EditorApp::*draw)()) {
-            if (windowOpen(id, byDefault)) guard(what, [this, draw] { (this->*draw)(); });
-        };
-        panel("PlaySettings", true, "Play settings", &EditorApp::drawPlaySettings);
-        panel("Hierarchy", true, "Hierarchy", &EditorApp::drawHierarchy);
-        panel("Inspector", true, "Inspector", &EditorApp::drawInspector);
-        guard("Scene view", [this] { drawViewport(); });  // always there: the dock space's center
-        panel("Game", true, "Game view", &EditorApp::drawGameView);
-        panel("Content", true, "Project", &EditorApp::drawContentBrowser);
-        // panels that are classes of their own
+        // panels that are classes of their own (PanelContext.h)
         auto window = [this](const char* id, bool byDefault, const char* what, Panel& p) {
             if (windowOpen(id, byDefault)) guard(what, [&p] { p.draw(); });
         };
+        window("PlaySettings", true, "Play settings", playSettings_);
+        window("Hierarchy", true, "Hierarchy", hierarchy_);
+        window("Inspector", true, "Inspector", inspector_);
+        guard("Scene view", [this] { sceneView_.draw(); });  // always there: the dock space's center
+        window("Game", true, "Game view", game_);
+        window("Content", true, "Project", content_);
         window("Network", true, "Network", network_);
         window("Console", true, "Console", console_);
         window("Prefs", false, "Prefs", prefs_);
         window("Events", false, "Events", events_);
         window("InputActions", false, "Input actions", inputActions_);
-        panel("BuildSettings", false, "Build settings", &EditorApp::drawBuildSettings);
-        panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
-        panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);
-        panel("ProjectLayout", false, "Project layout", &EditorApp::drawProjectLayoutWindow);
-        panel("Maps", false, "Maps", &EditorApp::drawMapsWindow);
+        window("BuildSettings", false, "Build settings", buildSettings_);
+        window("ProjectSettings", false, "Project settings", projectSettings_);
+        window("PackageManager", false, "Package manager", packageManager_);
+        window("ProjectLayout", false, "Project layout", projectLayout_);
+        window("Maps", false, "Maps", mapsPanel_);
         window("Instances", false, "Instances", instances_);
         if (bool& open = windowOpen("CodeEditor", false)) guard("Code editor", [this, &open] { codeEditor_.draw(&open); });
         forEachPackage("drawWindows", [](EditorPackage& m) { m.drawWindows(); });
@@ -1491,8 +1424,8 @@ void EditorApp::drawUi() {
     } else {
         guard("Start screen", [this] { drawStartScreen(); });
     }
-    if (windowOpen("Preferences", false)) guard("Preferences", [this] { drawPreferences(); });
-    if (windowOpen("AiAssistants", false)) guard("AI assistants", [this] { drawMcpWindow(); });
+    if (windowOpen("Preferences", false)) guard("Preferences", [this] { preferences_.draw(); });
+    if (windowOpen("AiAssistants", false)) guard("AI assistants", [this] { aiAssistants_.draw(); });
     if (windowOpen("UndoHistory", false)) guard("History", [this] { history_.draw(); });
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     guard("Dialogs", [this] { drawModals(); });
@@ -1511,7 +1444,7 @@ void EditorApp::drawUi() {
     for (bool down : ImGui::GetIO().MouseDown) mouseDown = mouseDown || down;
     undoService().endFrame(!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !mouseDown);
     if (selfTest_) undoSelfTestFrame();
-    if (!ImGui::IsAnyItemActive()) savePrefabIfChanged();
+    if (!ImGui::IsAnyItemActive()) inspector_.savePrefabFile();
 }
 
 // ============================================================================ modals
@@ -1688,7 +1621,7 @@ void EditorApp::drawModals() {
             } else {
                 recordFileCreated(created);
                 refreshAssets();
-                if (createKind_ == CreateKind::Folder) contentFolder_ = created;
+                if (createKind_ == CreateKind::Folder) content_.showFolder(created);
                 else selectAsset(created);
                 logInfo("{}", trf("Created {}", pathToUtf8(created.lexically_relative(project_.root).generic_u8string())));
             }
@@ -1721,7 +1654,7 @@ void EditorApp::drawModals() {
     if (ImGui::BeginPopupModal((std::string(tr("Save scene as")) + " " + ids[4]).c_str(), nullptr, flags)) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool enter = ImGui::InputText(tr("Name"), nameBuffer_, sizeof(nameBuffer_), ImGuiInputTextFlags_EnterReturnsTrue);
-        fs::path folder = inAssets(contentFolder_) ? contentFolder_ : project_.assetsDir() / "Scenes";
+        fs::path folder = inAssets(content_.folder()) ? content_.folder() : project_.assetsDir() / "Scenes";
         fs::path file = folder / (pathFromUtf8(nameBuffer_).string() + ".scene");
         ImGui::TextDisabled("%s", pathToUtf8(file.lexically_relative(project_.root).generic_u8string()).c_str());
         std::error_code ec;
@@ -1780,7 +1713,7 @@ void EditorApp::drawModals() {
         ImGui::TextWrapped("%s", tr("Cloned into Packages/ of this project. Its C# (Scripts/Shared, Server, Client) is compiled with the game, its C++ (Native/) is built against the engine's SDK."));
         ImGui::BeginDisabled(packageUrl_[0] == 0 || git_.busy());
         if (ui::button(tr("Add"), ui::Icon::None, nullptr, false, 120)) {
-            addPackageFromGit(packageUrl_);
+            packageManager_.addFromGit(packageUrl_);
             packageUrl_[0] = 0;
             ImGui::CloseCurrentPopup();
         }

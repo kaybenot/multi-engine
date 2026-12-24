@@ -8,6 +8,7 @@
 #include <future>
 #include <map>
 
+#include "BuildSettingsPanel.h"
 #include "EditorApp.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
@@ -17,6 +18,7 @@
 
 namespace me::editor {
 namespace fs = std::filesystem;
+using nlohmann::json;
 
 namespace {
 
@@ -92,7 +94,7 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
     }
     // The build takes what is on disk: save first, compile changed scripts first.
     scenes_.runOrAskToSave([this, runAfter, scriptsJustBuilt] {
-        savePrefabIfChanged();
+        inspector_.savePrefabFile();
         refreshAssets();  // imports changed models
         if (build_.scripts.job.running() || (!scriptsJustBuilt && scriptsOutdated())) {
             build_.game.afterScripts = true;
@@ -111,7 +113,7 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         input.engineManagedDir = options_.managedDir;
         input.shaderDir = options_.shaderDir;
         input.outputDir = project_.buildsDir();
-        input.startScene = startupScenePath();
+        input.startScene = maps_.startupScene();
         input.packageRequest = [this](const std::string& package, const std::string& json) { return packageRequest(package, json); };
         // the packages loaded now take part (their list does not change while a game builds)
         std::vector<EditorPackage*> builders;
@@ -270,14 +272,37 @@ void EditorApp::stopGame() {
 
 // ============================================================================ window
 
-void EditorApp::drawBuildSettings() {
+json BuildSettingsPanel::state() const {
+    BuildService& build = context_.build;
+    const EditorSettings& settings = context_.settings;
+    return json{{"target", build.game.target},
+                {"serverOnly", build.game.serverOnly},
+                {"runClients", settings.runClients},
+                {"graphics", settings.runClientGraphics}};
+}
+
+void BuildSettingsPanel::restore(const json& j) {
+    BuildService& build = context_.build;
+    EditorSettings& settings = context_.settings;
+    build.game.target = j.value("target", build.game.target);
+    build.game.serverOnly = j.value("serverOnly", build.game.serverOnly);
+    settings.runClients = j.value("runClients", settings.runClients);
+    settings.runClientGraphics = j.value("graphics", settings.runClientGraphics);
+    context_.editor.saveEditorSettings();
+}
+
+void BuildSettingsPanel::draw() {
+    BuildService& build = context_.build;
+    EditorSettings& settings = context_.settings;
+    const Project& project = context_.editor.project();
+    const NetworkSettings network = context_.editor.projectSettings().get<NetworkSettings>();
     ImGui::SetNextWindowSize(ImVec2(640, 520), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Build Settings", "BuildSettings").c_str(), &windowOpen("BuildSettings"))) {
+    if (!ImGui::Begin(windowTitle("Build Settings", "BuildSettings").c_str(), &context_.editor.windowOpen("BuildSettings"))) {
         ImGui::End();
         return;
     }
-    undoService().bind(*buildUndo_);
-    const bool building = build_.game.busy();
+    undoService().bind(undo_);
+    const bool building = build.game.busy();
     std::error_code ec;
 
     // ---- platforms (left) and their status (right)
@@ -287,12 +312,12 @@ void EditorApp::drawBuildSettings() {
         for (size_t i = 0; i < list.size(); ++i) {
             const bool host = list[i].id == hostPlatform();
             std::string label = std::string(list[i].name) + (host ? std::string("  ") + tr("(this PC)") : std::string());
-            if (ImGui::Selectable(label.c_str(), build_.game.target == static_cast<int>(i))) build_.game.target = static_cast<int>(i);
+            if (ImGui::Selectable(label.c_str(), build.game.target == static_cast<int>(i))) build.game.target = static_cast<int>(i);
         }
     }
     ImGui::EndChild();
     ImGui::SameLine();
-    const GamePlatform platform = targetPlatform(build_.game.target);
+    const GamePlatform platform = targetPlatform(build.game.target);
     const PlatformInfo& info = platformInfo(platform);
     ImGui::BeginGroup();
     ToolchainStatus status = toolchains().get(platform);
@@ -313,20 +338,20 @@ void EditorApp::drawBuildSettings() {
     ImGui::EndGroup();
 
     ImGui::SeparatorText(tr("Options"));
-    const PlayerSettings& player = project_.settings.player;
+    const PlayerSettings& player = context_.editor.projectSettings().player;
     const bool dedicated = player.hasDedicatedServer();
-    if (!dedicated) build_.game.serverOnly = false;
+    if (!dedicated) build.game.serverOnly = false;
     ImGui::BeginDisabled(!dedicated);
-    ImGui::Checkbox(tr("Dedicated server only"), &build_.game.serverOnly);
+    ImGui::Checkbox(tr("Dedicated server only"), &build.game.serverOnly);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Builds only <Game>Server (no client, no renderer): what a Linux server machine needs."));
-    ImGui::TextDisabled("%s", trf("Game name: {}  |  version {}  (Project Settings > Player)", project_.productName(), player.version).c_str());
+    ImGui::TextDisabled("%s", trf("Game name: {}  |  version {}  (Project Settings > Player)", project.productName(), player.version).c_str());
     const char* typeText = player.gameType == GameType::Singleplayer ? tr("Singleplayer: only the client, which runs the server itself.")
                            : player.gameType == GameType::Both       ? tr("Both: the client with a local server, and a dedicated server.")
                                                                      : tr("Multiplayer: a dedicated server and the client.");
     ImGui::TextDisabled("%s", typeText);
-    if (clientContainsServerCode(project_) && !build_.game.serverOnly) {
+    if (clientContainsServerCode(project) && !build.game.serverOnly) {
         ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
         ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s",
                            tr("The server's code (Game.Server.dll, the packages' server parts) goes to the players with the client: anyone can read it. "
@@ -336,35 +361,35 @@ void EditorApp::drawBuildSettings() {
 
     // ---- build
     ImGui::SeparatorText(tr("Build"));
-    GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
+    GameBuildOutput out = gameBuildPaths(project, project.buildsDir(), platform);
     const fs::path& firstExe = dedicated ? out.serverExe : out.clientExe;
-    const bool built = fs::exists(firstExe, ec) && (build_.game.serverOnly || fs::exists(out.clientExe, ec));
+    const bool built = fs::exists(firstExe, ec) && (build.game.serverOnly || fs::exists(out.clientExe, ec));
     ImGui::TextDisabled("%s", pathToUtf8(out.folder).c_str());
     ImGui::BeginDisabled(building || !status.available);
-    if (ui::button(building ? tr("Building...") : tr("Build"), ui::Icon::None, nullptr, false, 120)) startGameBuild(false);
+    if (ui::button(building ? tr("Building...") : tr("Build"), ui::Icon::None, nullptr, false, 120)) host_.buildGame(false);
     ImGui::SameLine();
     ImGui::BeginDisabled(platform != hostPlatform());
-    if (ui::button(tr("Build And Run (Ctrl+B)"))) startGameBuild(true);
+    if (ui::button(tr("Build And Run (Ctrl+B)"))) host_.buildGame(true);
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ui::button(tr("Open folder"))) {
-        fs::create_directories(project_.buildsDir(), ec);
-        revealInFileManager(built ? out.folder : project_.buildsDir());
+        fs::create_directories(project.buildsDir(), ec);
+        revealInFileManager(built ? out.folder : project.buildsDir());
     }
     if (built) ImGui::TextDisabled("%s", trf("Last build: {}", formatFileTime(fs::last_write_time(firstExe, ec))).c_str());
 
     // ---- run (this machine only)
     ImGui::SeparatorText(tr("Run on this PC"));
-    GameBuildOutput local = gameBuildPaths(project_, project_.buildsDir(), hostPlatform());
+    GameBuildOutput local = gameBuildPaths(project, project.buildsDir(), hostPlatform());
     const bool localBuilt = (!dedicated || fs::exists(local.serverExe, ec)) && fs::exists(local.clientExe, ec);
-    ImGui::TextDisabled("%s", trf("UDP port {}, {} Hz, view distance {:.0f} m (Project Settings > Network)", project_.settings.get<NetworkSettings>().port,
-                                  project_.settings.get<NetworkSettings>().tickRate, project_.settings.get<NetworkSettings>().interestRadius)
+    ImGui::TextDisabled("%s", trf("UDP port {}, {} Hz, view distance {:.0f} m (Project Settings > Network)", network.port,
+                                  network.tickRate, network.interestRadius)
                                   .c_str());
     ImGui::SetNextItemWidth(120);
-    if (ui::sliderInt(tr("Clients with Build And Run"), &settings_.runClients, 0, 8, "%d", 0, 64)) saveSettings();
+    if (ui::sliderInt(tr("Clients with Build And Run"), &settings.runClients, 0, 8, "%d", 0, 64)) context_.editor.saveEditorSettings();
     // the graphics API of each client: e.g. one on Vulkan and one on WebGPU (Direct3D 11) on the same server
-    const bool webgpuPackage = packages_.enabled("me.graphics.webgpu");
+    const bool webgpuPackage = context_.editor.packages().enabled("me.graphics.webgpu");
     auto graphicsCombo = [&](const char* id, std::string& flags) {
         bool changed = false;
         ImGui::SetNextItemWidth(220);
@@ -382,11 +407,11 @@ void EditorApp::drawBuildSettings() {
         return changed;
     };
     if (ImGui::TreeNode(tr("Graphics of the clients"))) {
-        const int shown = std::max(settings_.runClients, 1);
-        if (settings_.runClientGraphics.size() < static_cast<size_t>(shown)) settings_.runClientGraphics.resize(static_cast<size_t>(shown));
+        const int shown = std::max(settings.runClients, 1);
+        if (settings.runClientGraphics.size() < static_cast<size_t>(shown)) settings.runClientGraphics.resize(static_cast<size_t>(shown));
         for (int i = 0; i < shown; ++i) {
             ImGui::PushID(i);
-            if (graphicsCombo(trf("Client {}", i + 1).c_str(), settings_.runClientGraphics[static_cast<size_t>(i)])) saveSettings();
+            if (graphicsCombo(trf("Client {}", i + 1).c_str(), settings.runClientGraphics[static_cast<size_t>(i)])) context_.editor.saveEditorSettings();
             ImGui::PopID();
         }
         ui::hint(webgpuPackage ? tr("The flags are --rhi / --tier of the game client; F3 in a client shows what it draws with and why.")
@@ -395,25 +420,25 @@ void EditorApp::drawBuildSettings() {
     }
     ImGui::BeginDisabled(!localBuilt || building);
     ImGui::BeginDisabled(!dedicated);
-    if (ui::button(tr("Run server"))) runServer();
+    if (ui::button(tr("Run server"))) host_.runServer();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ui::button(tr("+ client"))) runClient(build_.game.addClientGraphics);
+    if (ui::button(tr("+ client"))) host_.runClient(build.game.addClientGraphics);
     ImGui::SameLine();
-    graphicsCombo("##addClientGraphics", build_.game.addClientGraphics);
+    graphicsCombo("##addClientGraphics", build.game.addClientGraphics);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(build_.running.empty());
-    if (ui::button(tr("Stop all"))) stopGame();
+    ImGui::BeginDisabled(build.running.empty());
+    if (ui::button(tr("Stop all"))) build.stopRunning();
     ImGui::EndDisabled();
-    for (size_t i = 0; i < build_.running.size(); ++i) {
+    for (size_t i = 0; i < build.running.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        ImGui::BulletText("%s", build_.running[i].label.c_str());
+        ImGui::BulletText("%s", build.running[i].label.c_str());
         ImGui::SameLine();
-        if (ui::smallButton(tr("stop"))) build_.running[i].process->terminate();
+        if (ui::smallButton(tr("stop"))) build.running[i].process->terminate();
         ImGui::PopID();
     }
-    if (build_.running.empty())
+    if (build.running.empty())
         ui::hint(dedicated ? tr("Nothing running. Clients connect to 127.0.0.1; on other PCs: <Game>.exe --connect <server IP>")
                            : tr("Nothing running. A singleplayer client runs its own server."));
     ImGui::End();

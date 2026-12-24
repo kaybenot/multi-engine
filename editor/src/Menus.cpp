@@ -66,7 +66,7 @@ void EditorApp::drawMainMenu() {
             openModal(Modal::SaveSceneAs);
         }
         if (ImGui::MenuItem(tr("Set as Startup Scene"), nullptr, false, editing && !edit_.file().empty()))
-            setStartupScene(relativePath(edit_.file()));  // the default map's first scene
+            maps_.setStartupScene(relativePath(edit_.file()));  // the default map's first scene
         ImGui::Separator();
         if (ImGui::MenuItem(tr("New Project..."))) scenes_.runOrAskToSave([this] { openModal(Modal::NewProject); });
         if (ImGui::MenuItem(tr("Open Project..."))) showOpenDialog(DialogKind::OpenProject);
@@ -103,8 +103,8 @@ void EditorApp::drawMainMenu() {
             edit_.destroy(selection_.primary());
             selection_.dropPrimary();
         }
-        if (ImGui::MenuItem(tr("Frame Selected"), "F", false, selection_.primary() != kInvalidEntity)) focusRequested_ = true;
-        if (ImGui::MenuItem(tr("Rename"), "F2", false, hasEntity)) renameEntityRequested_ = true;
+        if (ImGui::MenuItem(tr("Frame Selected"), "F", false, selection_.primary() != kInvalidEntity)) editing_.requestFocus();
+        if (ImGui::MenuItem(tr("Rename"), "F2", false, hasEntity)) editing_.requestRename();
         ImGui::Separator();
         if (ImGui::MenuItem(play_.running() ? tr("Stop") : tr("Play"), "Ctrl+P")) play_.running() ? stopPlay() : startPlay();
         if (ImGui::MenuItem(tr("Pause"), "Ctrl+Shift+P", play_.paused(), play_.running())) play_.togglePause();
@@ -141,7 +141,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Build Scripts"), "Ctrl+R", false, !build_.scripts.job.running())) startScriptBuild();
         if (ImGui::MenuItem(tr("Open C# Project"))) openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
         if (ImGui::MenuItem(tr("Check Project Layout..."))) {
-            layoutIssues_ = checkProjectLayout(project_);
+            projectLayout_.check();
             focusWindow("ProjectLayout");
         }
         ImGui::Separator();
@@ -223,9 +223,61 @@ void EditorApp::drawStartMenu() {  // no project open
     }
 }
 
+void EditorApp::beginCreate(CreateKind kind, ScriptKind script) {
+    const fs::path folder = content_.folder().empty() ? project_.assetsDir() : content_.folder();
+    createKind_ = kind;
+    createScriptKind_ = script;
+    createFolder_ = folder;
+    if (kind != CreateKind::Script && kind != CreateKind::Folder && !inAssets(folder / "x")) createFolder_ = project_.assetsDir();
+    const char* name = "NewComponent";
+    switch (kind) {
+        case CreateKind::Folder: name = "New Folder"; break;
+        case CreateKind::Scene: name = "NewScene"; break;
+        case CreateKind::Prefab: name = "NewPrefab"; break;
+        case CreateKind::Script:
+            name = script == ScriptKind::ServerSystem ? "NewServerSystem"
+                   : script == ScriptKind::ClientSystem ? "NewClientSystem"
+                   : script == ScriptKind::Message      ? "NewMessage"
+                   : script == ScriptKind::Event        ? "NewEvent"
+                   : script == ScriptKind::EditorWindow ? "NewEditorWindow"
+                   : script == ScriptKind::Inspector    ? "NewInspector"
+                                                        : "NewComponent";
+            break;
+    }
+    std::strncpy(nameBuffer_, name, sizeof(nameBuffer_) - 1);
+    openModal(Modal::CreateItem);
+}
+
+void EditorApp::drawCreateMenuItems(const fs::path& folder) {
+    auto create = [&](CreateKind kind, ScriptKind scriptKind) {
+        content_.showFolder(folder);
+        beginCreate(kind, scriptKind);
+    };
+    if (ImGui::MenuItem(tr("Folder"))) create(CreateKind::Folder, ScriptKind::Component);
+    if (ImGui::MenuItem(tr("Scene"))) create(CreateKind::Scene, ScriptKind::Component);
+    if (ImGui::MenuItem(tr("Prefab"))) create(CreateKind::Prefab, ScriptKind::Component);
+    ImGui::Separator();
+    if (ImGui::MenuItem(tr("C# Component"))) create(CreateKind::Script, ScriptKind::Component);
+    if (ImGui::MenuItem(tr("C# Server System"))) create(CreateKind::Script, ScriptKind::ServerSystem);
+    if (ImGui::MenuItem(tr("C# Client System"))) create(CreateKind::Script, ScriptKind::ClientSystem);
+    if (ImGui::MenuItem(tr("C# Message (RPC)"))) create(CreateKind::Script, ScriptKind::Message);
+    if (ImGui::MenuItem(tr("C# Event"))) create(CreateKind::Script, ScriptKind::Event);
+    ImGui::Separator();
+    if (ImGui::MenuItem(tr("C# Editor Window"))) create(CreateKind::Script, ScriptKind::EditorWindow);
+    if (ImGui::MenuItem(tr("C# Component Inspector"))) create(CreateKind::Script, ScriptKind::Inspector);
+    // modules: shader graphs, materials, audio events, ...
+    const fs::path target = inContent(folder / "x") ? folder : project_.assetsDir();
+    // what a package creates is an undo step of the Project window too: the new files of the folder
+    std::vector<fs::path> before;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(target, ec)) before.push_back(entry.path());
+    forEachPackage("drawCreateMenu", [&](EditorPackage& m) { m.drawCreateMenu(target); });
+    recordFilesCreatedIn(target, before);
+}
+
 void EditorApp::drawAssetsMenu() {
-    const fs::path folder = inAssets(contentFolder_) || contentFolder_ == project_.assetsDir() || contentFolder_.string().rfind(project_.scriptsDir().string(), 0) == 0
-                                ? contentFolder_
+    const fs::path folder = inAssets(content_.folder()) || content_.folder() == project_.assetsDir() || content_.folder().string().rfind(project_.scriptsDir().string(), 0) == 0
+                                ? content_.folder()
                                 : project_.assetsDir();
     if (ImGui::BeginMenu(tr("Create"))) {
         drawCreateMenuItems(folder);
@@ -249,7 +301,7 @@ void EditorApp::drawAssetsMenu() {
             for (AssetId id : m.importAssets(assets_, true)) assetChanged(id);
         });
     }
-    if (ImGui::MenuItem(tr("Update Prefab Instances"), nullptr, false, !play_.running())) updateAllPrefabInstances();
+    if (ImGui::MenuItem(tr("Update Prefab Instances"), nullptr, false, !play_.running())) prefabs_.updateAll();
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Assets); });
     drawManagedMenuItems("Assets");
     ImGui::Separator();
@@ -330,7 +382,7 @@ void EditorApp::drawEntityMenu() {
     const bool hasEntity = editing && selection_.hasEntity() && edit_.world().alive(selection_.primary());
     if (ImGui::MenuItem(tr("Move to View"), "Ctrl+Alt+F", false, hasEntity)) {
         if (Transform* t = edit_.world().get<Transform>(selection_.primary())) {
-            t->position = placementPoint();
+            t->position = sceneView_.placementPoint();
             edit_.markChanged();
         }
     }
@@ -553,10 +605,10 @@ void EditorApp::handleShortcuts() {
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_N)) createEntity("Entity");
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F) && selection_.hasEntity())
         if (Transform* t = edit_.world().get<Transform>(selection_.primary())) {
-            t->position = placementPoint();
+            t->position = sceneView_.placementPoint();
             edit_.markChanged();
         }
-    if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && selection_.hasEntity()) renameEntityRequested_ = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && selection_.hasEntity()) editing_.requestRename();
 }
 
 // ============================================================================ layout
@@ -590,136 +642,6 @@ void EditorApp::drawDockLayout() {
     ImGui::DockBuilderDockWindow("###Profiler", bottom);
     ImGui::DockBuilderDockWindow("###Events", bottom);
     ImGui::DockBuilderFinish(dockspace);
-}
-
-// ============================================================================ preferences
-
-void EditorApp::drawPreferences() {
-    ImGui::SetNextWindowSize(ImVec2(620, 680), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Preferences", "Preferences").c_str(), &windowOpen("Preferences"), ImGuiWindowFlags_NoDocking)) {
-        ImGui::End();
-        return;
-    }
-    undoService().bind(*preferencesUndo_);
-    bool changed = false;
-
-    drawAppearancePreferences();
-
-    ImGui::SeparatorText(tr("Language"));
-    const auto& langs = languages();
-    const LanguageInfo* current = &langs.front();
-    for (const LanguageInfo& l : langs)
-        if (l.code == language()) current = &l;
-    if (ImGui::BeginCombo(tr("Language"), current->name.c_str())) {
-        for (const LanguageInfo& l : langs) {
-            std::string label = l.code == "en" ? l.name : std::format("{} ({})", l.name, l.englishName);
-            if (ImGui::Selectable(label.c_str(), l.code == language())) {
-                setLanguage(l.code);
-                settings_.language = l.code;
-                changed = true;
-            }
-        }
-        ImGui::EndCombo();
-    }
-    // Adding a language: write a file with every text of the editor (translations kept).
-    if (ImGui::TreeNode(tr("Add or complete a translation"))) {
-        ImGui::TextWrapped("%s", tr("Creates <code>.json with every text in editor/locales and, for each package, in packages/<id>/locales. Fill in the empty values, then restart the editor (or switch the language)."));
-        static char code[16] = {};
-        static char name[64] = {};
-        ImGui::SetNextItemWidth(80);
-        ImGui::InputTextWithHint(tr("Code"), "de", code, sizeof(code));
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputTextWithHint(tr("Name"), "Deutsch", name, sizeof(name));
-        ImGui::BeginDisabled(code[0] == 0);
-        if (ui::button(tr("Create / update file"))) {
-            // every domain to its own file: the editor's sources, then each package's editor sources
-            std::vector<std::pair<fs::path, fs::path>> domains = {{options_.engineDir / "editor", options_.engineDir / "editor" / "locales"}};
-            std::error_code ec;
-            for (const auto& entry : fs::directory_iterator(options_.engineDir / "packages", ec))
-                if (fs::is_directory(entry.path() / "editor", ec)) domains.push_back({entry.path() / "editor", entry.path() / "locales"});
-            std::string lower = code;
-            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            size_t total = 0, missing = 0;
-            for (const auto& [sources, locales] : domains) {
-                std::vector<std::string> keys = collectSourceStrings({sources});
-                if (keys.empty()) continue;
-                std::string error;
-                missing += writeLanguageTemplate(locales, lower, name[0] ? name : lower, name[0] ? name : lower, keys, &error);
-                total += keys.size();
-                if (!error.empty()) logError("{}", error);
-            }
-            logInfo("{}", trf("Translation files written: {} texts, {} still to translate.", total, missing));
-            revealInFileManager(options_.engineDir / "editor" / "locales" / (lower + ".json"));
-        }
-        ImGui::EndDisabled();
-        ImGui::TreePop();
-    }
-
-    ImGui::SeparatorText(tr("Projects"));
-    changed |= ImGui::Checkbox(tr("Open the last project at start"), &settings_.openLastProject);
-    changed |= ImGui::Checkbox(tr("Sort files dropped on Assets/ into folders by kind"), &settings_.sortImportedFiles);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A model goes to Assets/Models, a texture to Assets/Textures, ... (dropping on a subfolder keeps it there)."));
-    ImGui::SetNextItemWidth(120);
-    changed |= ui::sliderInt(tr("Recovery copy of unsaved scenes"), &settings_.autosaveSeconds, 0, 600, settings_.autosaveSeconds ? "%d s" : tr("off"), 0, 86400);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A copy of the open scene with unsaved changes is written to Library/Recovery.\nAfter a crash the editor offers to restore it."));
-
-    ImGui::SeparatorText(tr("Scripts"));
-    changed |= ImGui::Checkbox(tr("Open scripts in the built-in code editor"), &settings_.builtinCodeEditor);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", tr("Window > General > Code Editor (Ctrl+2). Off: scripts open in the external editor below."));
-    bool server = codeEditor_.serverEnabled();
-    if (ImGui::Checkbox(tr("C# completion and live errors (language server)"), &server)) {
-        codeEditor_.setServerEnabled(server);
-        settings_.modules["codeEditor"] = codeEditor_.settings();
-        changed = true;
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", codeEditor_.serverStatus().c_str());
-    const char* presets[] = {"code", "cursor", "rider", ""};
-    const char* presetNames[] = {"Visual Studio Code", "Cursor", "JetBrains Rider", tr("System default app")};
-    int preset = -1;
-    for (int i = 0; i < 4; ++i)
-        if (settings_.scriptEditor == presets[i]) preset = i;
-    if (ImGui::BeginCombo(tr("External code editor"), preset >= 0 ? presetNames[preset] : settings_.scriptEditor.c_str())) {
-        for (int i = 0; i < 4; ++i)
-            if (ImGui::Selectable(presetNames[i], preset == i)) {
-                settings_.scriptEditor = presets[i];
-                changed = true;
-            }
-        ImGui::EndCombo();
-    }
-    char command[256];
-    std::strncpy(command, settings_.scriptEditor.c_str(), sizeof(command) - 1);
-    command[sizeof(command) - 1] = 0;
-    if (ImGui::InputText(tr("Command"), command, sizeof(command))) {
-        settings_.scriptEditor = command;
-        changed = true;
-    }
-    ui::hint(tr("Opened as: <command> <project folder> -g <file>:<line>"));
-    changed |= ImGui::Checkbox(tr("Build scripts automatically when they change"), &settings_.autoBuildScripts);
-
-    ImGui::SeparatorText(tr("Scene view"));
-    changed |= ImGui::Checkbox(tr("Show server-only markers"), &settings_.showServerMarkers);
-    changed |= ImGui::Checkbox(tr("Show entity icons"), &settings_.showEntityIcons);
-    ui::hint(tr("Entities that nothing renders (no Model: sounds, effects, volumes, empty entities) are an icon in the Scene view, clickable like lights."));
-    ui::hint(tr("More options: the Gizmos menu in the scene view."));
-
-    ImGui::SeparatorText(tr("Graphics"));
-    {
-        const rhi::Caps& caps = ctx_->caps();
-        ImGui::TextUnformatted(trf("Drawing with: {}, tier {}", caps.apiVersion, rhi::tierName(caps.tier)).c_str());
-        ui::hint(caps.tierReason.c_str());
-    }
-    changed |= ImGui::Checkbox(tr("Compat tier preview"), &settings_.compatPreview);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", tr("The editor draws the scene and the game view the way devices of the Compat tier do (Vulkan 1.1, WebGPU):\n"
-                                   "simpler clouds, water and fog, no ambient occlusion or screen-space reflections, at most 2 shadow cascades."));
-    if ((ctx_->caps().tier == rhi::Tier::Compat) != settings_.compatPreview) ui::hint(tr("Takes effect after the editor restarts."));
-    // the packages' own preferences (each under its heading)
-    forEachPackage("drawPreferences", [](EditorPackage& m) { m.drawPreferences(); });
-    if (changed) saveSettings();
-    ImGui::End();
 }
 
 // ============================================================================ about

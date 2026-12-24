@@ -323,8 +323,8 @@ void EditorApp::drawBuildTools() {
     for (const BuildEnvironment::Tool& t : buildEnv_.tools) {
         const ui::Role role = t.found ? ui::Role::Good : t.needed ? ui::Role::Bad : ui::Role::TextDim;
         ImGui::TextColored(ui::colorVec(role), "%s %s", t.found ? "+" : "-", t.name.c_str());
-        ImGui::SameLine(170.0f * dpiScale_);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 560.0f * dpiScale_);
+        ImGui::SameLine(170.0f * preferences_.dpiScale());
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 560.0f * preferences_.dpiScale());
         ImGui::TextDisabled("%s", t.detail.c_str());
         ImGui::PopTextWrapPos();
     }

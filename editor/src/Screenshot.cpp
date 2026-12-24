@@ -25,7 +25,7 @@ void EditorApp::updateScreenshots() {
     if (app_ && !app_->offscreen() && (SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN))) return;
     for (auto it = screenshots_.begin(); it != screenshots_.end();) {
         if (it->reply.finished()) {  // timed out
-            if (it->restoreCamera) camera_ = it->savedCamera;
+            if (it->restoreCamera) sceneView_.camera() = it->savedCamera;
             it = screenshots_.erase(it);
             continue;
         }
@@ -34,7 +34,7 @@ void EditorApp::updateScreenshots() {
             continue;
         }
         // the view is a tab behind another one: bring it to the front and give it a few frames
-        if (!it->broughtToFront && (it->game ? !gameVisible_ : !sceneVisible_)) {
+        if (!it->broughtToFront && (it->game ? !game_.visible() : !sceneView_.visible())) {
             it->broughtToFront = true;
             focusTabRequest_ = it->game ? "Game" : "Viewport";
             it->frames = 4;
@@ -43,15 +43,15 @@ void EditorApp::updateScreenshots() {
         }
         uint32_t width = 0, height = 0;
         std::string error;
-        if (it->game && !gameVisible_) error = "the Game view is not on screen (another tab is in front of it)";
-        else if (!it->game && !sceneVisible_) error = "the Scene view is not on screen (another tab is in front of it)";
-        std::string png = error.empty() ? captureView(it->game ? gameTarget_ : 0, it->maxWidth, width, height, &error) : std::string();
-        if (it->restoreCamera) camera_ = it->savedCamera;
+        if (it->game && !game_.visible()) error = "the Game view is not on screen (another tab is in front of it)";
+        else if (!it->game && !sceneView_.visible()) error = "the Scene view is not on screen (another tab is in front of it)";
+        std::string png = error.empty() ? captureView(it->game ? game_.target() : 0, it->maxWidth, width, height, &error) : std::string();
+        if (it->restoreCamera) sceneView_.camera() = it->savedCamera;
         if (png.empty()) {
             it->reply.finish(ToolResult::error("The screenshot failed: " + error));
         } else {
             std::string caption = std::to_string(width) + "x" + std::to_string(height) + (it->game ? " PNG of the Game view" : " PNG of the Scene view");
-            if (it->game && play_.running()) caption += " (play mode, client" + std::to_string(gameClient_) + "'s camera)";
+            if (it->game && play_.running()) caption += " (play mode, client" + std::to_string(game_.clientIndex()) + "'s camera)";
             else if (it->game) caption += " (edit mode: the scene's camera)";
             else if (play_.running()) caption += " (play mode, " + play_.viewedKey() + " world)";
             it->reply.finish(ToolResult::image(std::move(png), "image/png", caption));

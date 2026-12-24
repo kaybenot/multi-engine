@@ -10,7 +10,12 @@
 #include <fstream>
 #include <iterator>
 
-#include "EditorApp.h"
+#include <imgui.h>
+
+#include "FontFiles.h"
+#include "PreferencesPanel.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/I18n.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
@@ -20,7 +25,13 @@
 namespace me::editor {
 namespace fs = std::filesystem;
 
-void EditorApp::applyThemeNamed(const std::string& name) {
+void PreferencesPanel::loadTheme(float dpiScale) {
+    dpiScale_ = dpiScale;
+    themes_ = ui::loadThemes(themesFolder());
+    applyThemeNamed(context_.settings.theme);
+}
+
+void PreferencesPanel::applyThemeNamed(const std::string& name) {
     const ui::Theme* found = nullptr;
     for (const ui::Theme& t : themes_)
         if (t.name == name) found = &t;
@@ -32,7 +43,7 @@ void EditorApp::applyThemeNamed(const std::string& name) {
 
 // ---------------------------------------------------------------------------- fonts
 
-void EditorApp::applyFonts() {
+void PreferencesPanel::applyFonts() {
     ImFontAtlas& atlas = *ImGui::GetIO().Fonts;
     for (const render::UiFont which : {render::UiFont::Interface, render::UiFont::Monospace}) {
         const int i = static_cast<int>(which);
@@ -62,15 +73,15 @@ void EditorApp::applyFonts() {
     }
 }
 
-void EditorApp::chooseFont(render::UiFont which, FontChoice choice) {
+void PreferencesPanel::chooseFont(render::UiFont which, FontChoice choice) {
     fontProblem_[static_cast<int>(which)].clear();
     if (fontSetting(which) == choice) return;
     fontSetting(which) = std::move(choice);  // loaded before the next frame (applyFonts)
-    preferencesUndo_->changed(which == render::UiFont::Interface ? tr("Interface font") : tr("Code font"));
-    saveSettings();
+    undo_.changed(which == render::UiFont::Interface ? tr("Interface font") : tr("Code font"));
+    context_.editor.saveEditorSettings();
 }
 
-void EditorApp::chooseFontFile(render::UiFont which, const fs::path& file) {
+void PreferencesPanel::chooseFontFile(render::UiFont which, const fs::path& file) {
     std::vector<FontFace> faces = readFontFile(file);
     std::string& problem = fontProblem_[static_cast<int>(which)];
     if (faces.empty()) {
@@ -88,7 +99,7 @@ void EditorApp::chooseFontFile(render::UiFont which, const fs::path& file) {
     chooseFont(which, {pathToUtf8(file), face.index, face.family});
 }
 
-void EditorApp::drawFontRow(render::UiFont which, const char* label, const char* tooltip) {
+void PreferencesPanel::drawFontRow(render::UiFont which, const char* label, const char* tooltip) {
     const bool code = which == render::UiFont::Monospace;
     const FontChoice& current = fontSetting(which);
     const char* bundled = code ? "DejaVu Sans Mono" : "DejaVu Sans";
@@ -110,7 +121,7 @@ void EditorApp::drawFontRow(render::UiFont which, const char* label, const char*
             return std::search(name.begin(), name.end(), fontFilter_, fontFilter_ + std::strlen(fontFilter_), same) != name.end() || !fontFilter_[0];
         };
         if (matches(tr("Default")) && ImGui::Selectable(tr("Default"), current.file.empty())) chooseFont(which, {});
-        if (ImGui::Selectable(tr("Choose a font file..."))) showOpenDialog(code ? DialogKind::CodeFont : DialogKind::InterfaceFont);
+        if (ImGui::Selectable(tr("Choose a font file..."))) host_.askFontFile(which);
         if (matches(bundled)) {
             ImGui::SeparatorText(tr("Comes with the editor"));
             if (ImGui::Selectable(bundled, current.file == FontChoice::kBundled)) chooseFont(which, {FontChoice::kBundled, 0, bundled});
@@ -137,7 +148,7 @@ void EditorApp::drawFontRow(render::UiFont which, const char* label, const char*
     ImGui::PopID();
 }
 
-void EditorApp::drawAppearancePreferences() {
+void PreferencesPanel::drawAppearance() {
     ImGui::SeparatorText(tr("Appearance"));
     bool apply = false;
     if (ui::beginProperties("##theme")) {
@@ -150,9 +161,9 @@ void EditorApp::drawAppearancePreferences() {
                     ImGui::SeparatorText(tr("Your themes"));
                     separated = true;
                 }
-                if (ImGui::Selectable(t.name.c_str(), t.name == settings_.theme)) {
-                    settings_.theme = t.name;
-                    saveSettings();
+                if (ImGui::Selectable(t.name.c_str(), t.name == context_.settings.theme)) {
+                    context_.settings.theme = t.name;
+                    context_.editor.saveEditorSettings();
                     applyThemeNamed(t.name);
                 }
             }
@@ -286,7 +297,7 @@ void EditorApp::drawAppearancePreferences() {
             }
         }
         if (own) ImGui::SameLine();
-        if (ui::button(tr("Revert"), ui::Icon::Refresh)) applyThemeNamed(settings_.theme);
+        if (ui::button(tr("Revert"), ui::Icon::Refresh)) applyThemeNamed(context_.settings.theme);
     }
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
     ImGui::InputTextWithHint("##newName", tr("new theme name"), themeName_, sizeof(themeName_));
@@ -299,8 +310,8 @@ void EditorApp::drawAppearancePreferences() {
         std::string error;
         if (ui::saveTheme(themesFolder(), copy, &error)) {
             themes_ = ui::loadThemes(themesFolder());
-            settings_.theme = copy.name;
-            saveSettings();
+            context_.settings.theme = copy.name;
+            context_.editor.saveEditorSettings();
             applyThemeNamed(copy.name);
             themeName_[0] = 0;
             logInfo("{}", trf("Theme saved: {}", pathToUtf8(themesFolder() / (copy.name + ".json"))));
@@ -314,9 +325,9 @@ void EditorApp::drawAppearancePreferences() {
         if (ui::button(tr("Delete theme"), ui::Icon::Close)) {
             ui::deleteTheme(themesFolder(), themeDraft_.name);
             themes_ = ui::loadThemes(themesFolder());
-            settings_.theme = ui::builtinThemes().front().name;
-            saveSettings();
-            applyThemeNamed(settings_.theme);
+            context_.settings.theme = ui::builtinThemes().front().name;
+            context_.editor.saveEditorSettings();
+            applyThemeNamed(context_.settings.theme);
         }
     }
     ImGui::SameLine();
@@ -327,7 +338,7 @@ void EditorApp::drawAppearancePreferences() {
     }
     if (ui::smallButton(tr("Reload themes from disk"))) {
         themes_ = ui::loadThemes(themesFolder());
-        applyThemeNamed(settings_.theme);
+        applyThemeNamed(context_.settings.theme);
     }
 }
 

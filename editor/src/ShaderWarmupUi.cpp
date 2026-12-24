@@ -4,7 +4,14 @@
 #include <cstdio>
 #include <format>
 
-#include "EditorApp.h"
+#include <imgui.h>
+
+#include "MapService.h"
+#include "PlayService.h"
+#include "ProjectSettingsPanel.h"
+#include "me/core/Log.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/I18n.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/render/GameWarmup.h"
@@ -18,7 +25,16 @@ void help(const char* text) {  // as the other pages of Project Settings: a tool
 }
 }  // namespace
 
-bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
+void ProjectSettingsPanel::updateWarmup() {
+    if (!warmup_ || !warmup_->warmup()) return;
+    warmup_->update(nullptr, false);
+    if (warmup_->warmup()->running()) return;
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - warmupStart_).count();
+    logInfo("{}", trf("Shader warm-up done in {:.2f} s", s));
+    warmup_.reset();
+}
+
+bool ProjectSettingsPanel::drawShaderWarmup(ShaderWarmupSettings& w) {
     namespace fs = std::filesystem;
     bool changed = false;
     ImGui::SeparatorText(tr("Shader Warmup"));
@@ -48,7 +64,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
             "prefabs the game spawns from code into ProjectSettings/SpawnedPrefabs.txt (per map). Game builds warm them up too: the "
             "variants that cannot be known from the settings (depth and cull overrides), and the materials of the spawned prefabs with "
             "their maps."));
-    const fs::path keysFile = project_.settingsDir() / "PipelineKeys.txt";
+    const fs::path keysFile = context_.editor.project().settingsDir() / "PipelineKeys.txt";
     const size_t keys = render::readPipelineKeys(keysFile).size();
     ImGui::TextDisabled("%s", trf("Recorded keys: {}", keys).c_str());
     if (keys) {
@@ -58,7 +74,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
             fs::remove(keysFile, ec);
         }
     }
-    const fs::path spawnedFile = project_.settingsDir() / "SpawnedPrefabs.txt";
+    const fs::path spawnedFile = context_.editor.project().settingsDir() / "SpawnedPrefabs.txt";
     const size_t spawned = render::readSpawnedPrefabs(spawnedFile).size();
     ImGui::TextDisabled("%s", trf("Recorded spawned prefabs: {}", spawned).c_str());
     if (spawned) {
@@ -84,7 +100,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
         }
         if (ImGui::BeginDragDropTarget()) {  // an asset from the Project window
             if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ME_ASSET")) {
-                if (const AssetInfo* info = assets_.find(*static_cast<const AssetId*>(payload->Data))) {
+                if (const AssetInfo* info = context_.editor.assets().find(*static_cast<const AssetId*>(payload->Data))) {
                     w.alwaysWarm[i] = info->relative;
                     changed = true;
                 }
@@ -120,8 +136,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
             "ShaderWarmup.Progress)."));
 
     // this editor's cache (Library/ShaderCache) and pipelines
-    if (!scene_) return changed;
-    rhi::Device& device = scene_->device();
+    rhi::Device& device = context_.editor.renderer().device();
     const rhi::PipelineCacheInfo cache = device.pipelineCacheInfo();
     const rhi::PipelineStats st = device.pipelineStats();
     ImGui::Spacing();
@@ -130,14 +145,14 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
     ImGui::TextDisabled("%s", trf("Pipelines: {} made, {} during play, {} compiling; cache hits {}, misses {}", st.created, st.duringGameplay,
                                   st.pending, st.cacheHits, st.cacheMisses)
                                   .c_str());
-    ImGui::BeginDisabled(play_.running() || toolWarmup_ != nullptr);
+    ImGui::BeginDisabled(context_.play.running() || warmup_ != nullptr);
     auto startWarmup = [&](uint32_t scope, const char* label) {
-        toolWarmup_ = std::make_unique<render::GameWarmup>();
+        warmup_ = std::make_unique<render::GameWarmup>();
         ShaderWarmupSettings tool = w;
         tool.firstLaunch = tool.background = tool.onMapLoad = false;
-        toolWarmup_->init({scene_, &projectMaps(), &assets_, project_.root, keysFile, tool, true});
-        toolWarmupStart_ = std::chrono::steady_clock::now();
-        toolWarmup_->begin(scope, "", label);
+        warmup_->init({&context_.editor.renderer(), &context_.maps.registry(), &context_.editor.assets(), context_.editor.project().root, keysFile, tool, true});
+        warmupStart_ = std::chrono::steady_clock::now();
+        warmup_->begin(scope, "", label);
     };
     using render::ShaderWarmup;
     if (ui::button(tr("Clear cache"))) device.clearPipelineCache();
@@ -154,7 +169,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
     help(tr("Clears the cache, then warms up as a game's first launch does. Pipelines this editor already made are not made again; "
             "restart the editor after clearing for a true cold start."));
     ImGui::EndDisabled();
-    if (toolWarmup_) ImGui::ProgressBar(toolWarmup_->progress(), ImVec2(-1, 0), toolWarmup_->warmup() ? toolWarmup_->warmup()->status().c_str() : "");
+    if (warmup_) ImGui::ProgressBar(warmup_->progress(), ImVec2(-1, 0), warmup_->warmup() ? warmup_->warmup()->status().c_str() : "");
     return changed;
 }
 
