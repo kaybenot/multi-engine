@@ -444,6 +444,15 @@
     "How it is doing with steps: 0 held, 1 stepping, 2 fallen. Written by the server.": "Stan przy łapaniu równowagi krokami: 0 trzymany, 1 robi kroki, 2 upadł. Zapisuje go serwer.",
     "The character this limb belongs to. Nothing: this entity.": "Postać, do której należy ta kończyna. Nic: ta encja.",
     "Hash of the name of the bone the limb begins with. Usually set by game code (Animation.StartRagdollLimb).": "Hash nazwy kości, od której zaczyna się kończyna. Zwykle ustawia go kod gry (Animation.StartRagdollLimb).",
-    "Of the limb's motors. 0: hangs limp, 1: holds the animated pose with a person's strength.": "Siła silników kończyny. 0: zwisa bezwładnie, 1: trzyma pozę z animacji z siłą człowieka."
+    "Of the limb's motors. 0: hangs limp, 1: holds the animated pose with a person's strength.": "Siła silników kończyny. 0: zwisa bezwładnie, 1: trzyma pozę z animacji z siłą człowieka.",
+    "Show ragdolls": "Pokazuj ragdolle",
+    "The bodies and joints every Ragdoll in the scene would get, and those of a selected skinned model without one. Off: only of the selected Ragdoll.": "Bryły i stawy, które dostałby każdy Ragdoll na scenie, oraz zaznaczony model ze szkieletem bez tego komponentu. Wyłączone: tylko zaznaczony Ragdoll.",
+    "Needs a Model with a skeleton.": "Potrzebuje modelu (Model) ze szkieletem.",
+    "Needs the package me.physics (Package Manager).": "Potrzebuje pakietu me.physics (Menedżer pakietów).",
+    "No bone is large enough for a body: lower Min Size.": "Żadna kość nie jest dość duża na bryłę: zmniejsz Min Size.",
+    "{} bodies, {} joints": "Bryły: {}, stawy: {}",
+    "The joints turn as far as the model's rig says.": "Stawy zginają się tak, jak mówi rig modelu.",
+    "The joints turn as far as a person's.": "Stawy zginają się jak u człowieka.",
+    "The joints turn by Swing and Twist.": "Stawy zginają się według Swing i Twist."
   }
 }
