@@ -53,7 +53,7 @@ drawing), and the user had no single place to see and pick a tool.
 | Group | Tools | What it replaced |
 |---|---|---|
 | Transform | Move, Rotate, Scale (W / E / R) | the three toggles of the Scene toolbar and the editor's W / E / R |
-| Physics | Curve points (an entity with a Spline selected; a click on a point picks it) | new with Path joints; its handles are `ScenePoints` (me/editor/ScenePoints.h), shared with the terrain's Points |
+| Curves (the editor's own) | Curve points (an entity with a Spline selected; a click on a point picks it) | new with Path joints; its handles are `ScenePoints` (me/editor/ScenePoints.h). Also edits roads and rivers: the terrain's Points tool is gone |
 | Terrain | Sculpt, Paint, Holes (available when the scene has a terrain), Points (a road or river selected) | the Terrain inspector's mode toolbar (Settings stays in the inspector as a section); the always-on point handles of a selected road / river |
 | Modeler | Draw shape (one tool, the shape in its options), Cut opening, Measure, Paint, Edit mesh (Vertex / Edge / Face and the edit-mode tools in its options) | the modeler's mode toggles in the Scene toolbar, its tool strip over the view and the Tool section of the Modeler window |
 

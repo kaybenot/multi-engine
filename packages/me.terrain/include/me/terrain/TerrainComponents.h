@@ -79,8 +79,11 @@ struct TerrainVolume {
     float paintStrength = 1.0f;     // 0..1
     int32_t priority = 0;           // order: lower first, later volumes work on the result
     uint32_t ellipse = 1;           // footprint: 1 = ellipse, 0 = rectangle
-    uint32_t pointCount = 0;        // road / river: points used
-    Vec3 points[kVolumeMaxPoints];  // road / river: the spline's points (meters, relative to the Transform's position)
+    // Road / river: it follows the Spline (me/world/Spline.h) of its own entity, or of another one (a road beside rails). Scenes
+    // from before that have the points here; the editor moves them to a Spline when they are edited.
+    EntityId spline = kInvalidEntity;  // another entity with a Spline; none: this one's
+    uint32_t pointCount = 0;
+    Vec3 points[kVolumeMaxPoints];  // (meters, relative to the Transform's position; a uniform Catmull-Rom curve)
 };
 
 inline constexpr const char* kTerrainName = "MultiEngine.Terrain";

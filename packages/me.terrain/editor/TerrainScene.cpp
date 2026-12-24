@@ -17,8 +17,8 @@ constexpr float kPi = 3.14159265358979f;
 // Where a volume's marker is (clicked to select it).
 Vec3 markerOf(const PlacedVolume& pv) {
     const uint32_t s = pv.volume.shape;
-    if ((s == static_cast<uint32_t>(TerrainShape::Road) || s == static_cast<uint32_t>(TerrainShape::River)) && pv.volume.pointCount > 0)
-        return pv.position + pv.volume.points[0];
+    if (s == static_cast<uint32_t>(TerrainShape::Road) || s == static_cast<uint32_t>(TerrainShape::River))
+        if (const SplineShape path = volumePath(pv); !path.points.empty()) return path.points[0].position;
     return pv.position;
 }
 
@@ -162,21 +162,6 @@ void TerrainEditor::registerPaletteTools(ScenePalette& palette) {
         t.options = [this, mode = b.mode] { drawToolOptions(mode); };
         palette.add(std::move(t));
     }
-    PaletteTool points;
-    points.id = kSplineToolId;
-    points.group = TR_NOOP("Terrain");
-    points.label = TR_NOOP("Points");
-    points.tooltip = TR_NOOP("Edit the points of the selected road or river: drag them, Ctrl+click the ground to add one at the end, Alt+click one to remove it");
-    points.icon = ui::Icon::Link;
-    points.available = [this] { return splineSelected_ && !context_->playSession(); };
-    points.unavailableHint = TR_NOOP("Select a road or a river (a Terrain Volume).");
-    points.activate = [this] { splineActive_ = true; };
-    points.deactivate = [this] {
-        endSpline();
-        splineActive_ = false;
-    };
-    points.scene = [this](SceneToolInput& view) { sceneSpline(view); };
-    palette.add(std::move(points));
 }
 
 void TerrainEditor::syncPalette() {
@@ -206,45 +191,6 @@ EntityId TerrainEditor::toolTerrain(const World& world) const {
 void TerrainEditor::endBrush() {
     if (stroking_) endStroke();
     rampDragging_ = false;
-}
-
-void TerrainEditor::endSpline() { points_.end(*context_); }
-
-// ---- the points of a selected road / river (the Points tool)
-
-void TerrainEditor::sceneSpline(SceneToolInput& view) {
-    TerrainVolume* v = view.playing || !view.world ? nullptr : volumeComponent(*view.world, view.selected);
-    const Transform* t = v ? transformOf(*view.world, view.selected) : nullptr;
-    const auto shape = v ? static_cast<TerrainShape>(v->shape) : TerrainShape::Plateau;
-    if (!t || (shape != TerrainShape::Road && shape != TerrainShape::River) || (points_ && dragVolume_ != view.selected)) return endSpline();
-    dragVolume_ = view.selected;
-    const uint32_t count = std::min(v->pointCount, kVolumeMaxPoints);
-    std::vector<Vec3> placed(v->points, v->points + count);
-    for (Vec3& p : placed) p = p + t->position;
-    ScenePointsOptions options;
-    options.maxPoints = kVolumeMaxPoints;
-    options.ground = [&](Vec3& hit) {
-        float along = 0.0f;
-        uint32_t terrain = 0;
-        if (!raycastTerrain(*view.world, view.rayOrigin, view.rayDirection, 100000.0f, along, terrain)) return false;
-        hit = view.rayOrigin + view.rayDirection * along;
-        return true;
-    };
-    const ScenePointsEdit edit = points_.update(*context_, view, placed, options);
-    const auto i = static_cast<uint32_t>(edit.index);
-    switch (edit.kind) {
-        case ScenePointsEdit::Kind::None: break;
-        case ScenePointsEdit::Kind::Move: v->points[i] = edit.position - t->position; break;
-        case ScenePointsEdit::Kind::Insert:
-            for (uint32_t k = count; k > i; --k) v->points[k] = v->points[k - 1];
-            v->points[i] = edit.position - t->position;
-            v->pointCount = count + 1;
-            break;
-        case ScenePointsEdit::Kind::Remove:
-            for (uint32_t k = i; k + 1 < count; ++k) v->points[k] = v->points[k + 1];
-            v->pointCount = count - 1;
-            break;
-    }
 }
 
 // ---- brushes (the Sculpt, Paint and Holes tools): on every terrain under the brush
@@ -326,7 +272,7 @@ void TerrainEditor::sceneBrush(SceneToolInput& view) {
     // stamp: one click
     if (mode_ == TerrainMode::Sculpt && extra_ == SculptExtra::Stamp) {
         if (!brushOnTerrain_) return;
-        PlacedVolume pv{stamp_, brushPoint_, brush_.rotation * kPi / 180.0f, 0};
+        PlacedVolume pv{stamp_, brushPoint_, brush_.rotation * kPi / 180.0f, 0, {}};
         std::vector<Vec3> outline = volumeOutline(pv, 48);
         for (Vec3& q : outline) {
             const TerrainSample s = sampleTerrain(world, q, false);

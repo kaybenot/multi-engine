@@ -12,12 +12,12 @@
 #include "me/netcode/NetComponents.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/physics/PhysicsComponents.h"
-#include "me/physics/SplineCurve.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
 #include "me/replication/ServerHost.h"
 #include "me/testing/Check.h"
 #include "me/world/Builtins.h"
+#include "me/world/Spline.h"
 #include "me/world/World.h"
 
 namespace {

@@ -951,7 +951,7 @@ public partial struct Joint : IComponent
     /// curve nearest to it. <see cref="WithVelocityMotor"/> drives it (m/s; negative = back), <see cref="WithPositionMotor"/> takes it
     /// to a place (meters from the start), <see cref="WithLimits"/> keeps it on a stretch, and without a motor it rolls downhill.
     /// </summary>
-    /// <param name="spline">The entity with the <see cref="MultiEngine.Spline"/> (<see cref="Splines.Create(ReadOnlySpan{Vector3}, bool, bool)"/> makes one).</param>
+    /// <param name="spline">The entity with the <see cref="MultiEngine.Spline"/> (<see cref="Splines.Create(ReadOnlySpan{Vector3}, bool, bool, SplineKind)"/> makes one).</param>
     /// <param name="anchor">The point of this body that stays on the curve, in its space (its wheels, the hook above a cabin).</param>
     /// <param name="turn">How the body turns on the way.</param>
     /// <param name="connected">The body the curve moves with (a ship with rails on it); none = the world.</param>

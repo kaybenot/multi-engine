@@ -3,12 +3,12 @@
 me_add_package(
     TARGET me_physics
     SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/SoftBodySimulation.cpp src/TerrainBodies.cpp src/PlacedBodies.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
-        src/SplineCurve.cpp src/PathJoint.cpp
+        src/PathJoint.cpp
         src/Vehicles.cpp src/VehicleComponents.cpp src/VehicleNet.cpp
     PRIVATE_LINK Jolt
     RUNTIME_FACTORY createPhysicsPackage
     EDITOR_TARGET me_physics_editor
-    EDITOR_SOURCES editor/PhysicsEditor.cpp editor/ColliderEditor.cpp editor/SplineEditor.cpp editor/VehicleEditor.cpp
+    EDITOR_SOURCES editor/PhysicsEditor.cpp editor/ColliderEditor.cpp editor/PathJointEditor.cpp editor/VehicleEditor.cpp
     EDITOR_FACTORY createPhysicsEditor)
 
 if(ME_BUILD_TESTS)

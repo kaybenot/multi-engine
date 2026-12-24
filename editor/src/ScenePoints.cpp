@@ -43,7 +43,7 @@ ScenePointsEdit ScenePoints::update(EditorContext& context, SceneToolInput& view
         const float dx = at.x - view.mouse.x, dy = at.y - view.mouse.y;
         return view.hovered && dx * dx + dy * dy < radius * radius;
     };
-    const bool full = options.maxPoints != 0 && points.size() >= options.maxPoints;
+    const bool full = options.fixed || options.maxPoints != 0 && points.size() >= options.maxPoints;
     int hovered = -1, between = -1;
     Vec3 betweenAt;
     for (int i = 0; i < count; ++i) {
@@ -67,8 +67,8 @@ ScenePointsEdit ScenePoints::update(EditorContext& context, SceneToolInput& view
     for (int i = 0; i < count; ++i) {
         ImVec2 s;
         if (!view.project(points[i], s)) continue;
-        view.draw->AddCircleFilled(s, 6.0f, i == dragged_ || i == hovered ? ui::color(ui::Role::PictureMark) : ui::accentColor());
-        view.draw->AddCircle(s, i == picked_ ? 8.0f : 6.0f, i == picked_ ? ui::color(ui::Role::PictureMark) : ui::color(ui::Role::PictureBack, 0.63f), 0, 1.5f);
+        view.draw->AddCircleFilled(s, 6.0f, i == dragged_ || i == hovered ? ui::color(ui::Role::PictureMark) : options.color ? options.color : ui::accentColor());
+        view.draw->AddCircle(s, i == picked_ && !options.fixed ? 8.0f : 6.0f, i == picked_ && !options.fixed ? ui::color(ui::Role::PictureMark) : ui::color(ui::Role::PictureBack, 0.63f), 0, 1.5f);
     }
 
     Vec3 ground;
@@ -85,7 +85,7 @@ ScenePointsEdit ScenePoints::update(EditorContext& context, SceneToolInput& view
     };
 
     if (view.hovered && dragged_ < 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        if (hovered >= 0 && io.KeyAlt) {
+        if (hovered >= 0 && io.KeyAlt && !options.fixed) {
             if (points.size() > options.minPoints) {
                 edit = {ScenePointsEdit::Kind::Remove, static_cast<size_t>(hovered), points[hovered]};
                 picked_ = -1;

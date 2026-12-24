@@ -4,6 +4,7 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "me/world/Spline.h"
 #include "me/world/World.h"
 
 namespace me {
@@ -28,12 +29,24 @@ void registerBuiltins(ComponentRegistry& registry, const PositionEncoding& posit
                                                   ME_FIELD_Q(Attachment, localRotation, Quat, Reliable, 16, 0.0f, 0.0f),  // (finer than a pose: long parts of a building)
                                                   ME_FIELD(Attachment, bone, String, Reliable),
                                               });
+    // The curve goes to clients once (they draw rails along it, Splines.Place): what rides on it moves like any other body.
+    registry.add<Spline>(kSplineName, {
+                                          ME_FIELD(Spline, count, UInt, Reliable),
+                                          ME_FIELD(Spline, closed, UInt, Reliable),
+                                          ME_FIELD(Spline, carryUp, UInt, Reliable),
+                                          ME_FIELD_ENTITY(Spline, next, Reliable),
+                                          ME_FIELD(Spline, points, Raw, Reliable),
+                                          ME_FIELD(Spline, kind, UInt, Reliable),
+                                          ME_FIELD(Spline, handles, Raw, Reliable),
+                                      });
+    registry.setServerStatic(kSplineName);  // static ones are loaded by the server too: things ride on them there
     registry.setCrowdLook(kTransformName);
     registry.setCrowdLook(kAttachmentName);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kTransformName, "Core");
     registry.setCategory(kNameName, "Core");
     registry.setCategory(kAttachmentName, "Core");
+    registry.setCategory(kSplineName, "Core");
 }
 
 namespace {

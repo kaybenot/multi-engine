@@ -16,6 +16,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/world/World.cpp
     src/world/EventBus.cpp
     src/world/Builtins.cpp
+    src/world/Spline.cpp
     src/runtime/Project.cpp
     src/runtime/ProjectSettings.cpp
     src/runtime/StaticColliders.cpp

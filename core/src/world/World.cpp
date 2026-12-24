@@ -4,12 +4,13 @@
 #include <cstring>
 
 #include "me/core/Log.h"
+#include "me/world/Spline.h"
 
 namespace me {
 
 const std::vector<EntityId> World::kEmpty;
 
-World::World(const ComponentRegistry& registry) : registry_(registry) {
+World::World(const ComponentRegistry& registry) : registry_(registry), splines_(std::make_shared<SplineCache>()) {
     if (!registry.finalized()) logError("World created with a registry that is not finalized");
     pools_.resize(registry.count());
     for (size_t i = 0; i < registry.count(); ++i) pools_[i].stride = registry.get(static_cast<ComponentId>(i)).stride;

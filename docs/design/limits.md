@@ -42,5 +42,5 @@ going past it: a co-op game with cheap logic may want a hundred friends on one h
 | 4 sun shadow cascades, 256 lights per cluster on the GPU, 31 particle lights per cluster | shader data layouts; lights assigned on the CPU have no per-cluster limit | Light assignment: CPU |
 | 4 million particles per system, 8 outputs per system, 4 systems spawned by one | 65535 dispatch groups is what every GPU can do; layout of the counters and bindings | several systems per effect |
 | 65535 nodes in one path search | Detour's node index | long paths go in parts already |
-| 4 animator layers, 4 bones in an action's aim, 16 points per terrain spline | fields of fixed-size components, kept small because they are replicated or saved per entity | several terrain volumes |
+| 4 animator layers, 4 bones in an action's aim | fields of fixed-size components, kept small because they are replicated or saved per entity | several terrain volumes |
 | 60 Hz movement commands and prediction | client and server must step characters in the same way whatever the tick rate | the server's tick rate is free |

@@ -48,6 +48,7 @@ refuse such places.
   (`Camera.FindActive(World)`, `Transform.LookAt`). Keep its state (orbit angles, distance) in a component on it.
 - A value over time, distance or level: a `Curve` field (`Curve.Lines((0, 40), (60, 10))`, `.Evaluate(x)`), edited in the
   inspector. A curve never changes: assign another one. In scenes and tools it is `[[x, y], ...]`.
+- A way through the world (rails, a patrol, a camera's move): an entity with `Spline`, `Splines.Place(spline, meters)`.
 - Units: metres, Y is up, angles in radians.
 - Inspector: `[AssetType(AssetKind.Prefab)]` on an `AssetRef` field limits what it takes; `[Range]`, `[Tooltip]`, `[Header]`
   shape how the field is shown.
