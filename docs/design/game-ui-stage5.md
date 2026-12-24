@@ -74,6 +74,5 @@ through* do not count.
 
 ## Open questions
 
-- The pointer uses the mesh's UVs: materials that change them (tiling, scrolling) are not followed.
-- Foliage never blocks, and neither do the trees of `me.vegetation` (it registers no `raycast` yet). Trees made of `Model`
-  entities do.
+- Materials that change the UVs and the trees of `me.vegetation` came with [stage 6](game-ui-stage6.md).
+- Foliage never blocks.

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -38,10 +39,12 @@
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
 #endif
+#include "me/render/SurfaceUv.h"
 #include "me/render/WorldView.h"
 #include "me/render/ClientFrame.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingAssets.h"
+#include "me/rendering/ShaderTrace.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/world/Builtins.h"
 #include "CodeGen.h"
@@ -494,6 +497,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 
 #include "ssgi_test.inl"
 #include "compile_graph.inl"
+#include "surface_uv_test.inl"
 #include "deferred_test.inl"
 #include "terrain_test.inl"
 #include "vegetation_test.inl"
@@ -1841,6 +1845,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_uiOnly) {
             testUiTextures(app, scene, outPrefix);
             testUiLayers(app, scene, outPrefix);
+            testSurfaceUv(app, scene, outPrefix);
         }
         if (g_deformedOnly) testDeformedMeshes(app, scene, outPrefix);
         if (g_drivenOnly) {
@@ -2959,6 +2964,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testLocalPlayerViews(app, scene, outPrefix);
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
+    testSurfaceUv(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);
     testTerrainStreaming(app, scene, outPrefix);
@@ -3598,6 +3604,46 @@ void testShaderVariants() {
     CHECK(full > 0 && full == compat);
 }
 
+// The CPU's shader interpreter (me/rendering/ShaderTrace.h) takes the renderer's own fragment shaders, and damaged ones
+// without reading past anything (the sanitizer build looks on). What it works out is tested by surface_uv_test.inl.
+void testShaderTrace() {
+    std::printf("shaders on the CPU\n");
+    namespace fs = std::filesystem;
+    ShaderTraceInput in;
+    in.varyings.fill({0.3f, 0.4f, 0.5f, 1.0f});
+    const std::vector<uint8_t> frame(4096, 0x3E), material(256, 0x3F);
+    in.frame = frame;
+    in.material = material;
+    uint32_t random = 1;
+    const auto next = [&](size_t below) { return (random = random * 1664525u + 1013904223u) / 7u % static_cast<uint32_t>(below); };
+    int read = 0, damaged = 0;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(ME_SHADER_DIR, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.find(".ps") == std::string::npos || !name.ends_with(".compat.spv")) continue;
+        std::vector<uint32_t> code(static_cast<size_t>(fs::file_size(entry.path())) / 4);
+        std::ifstream(entry.path(), std::ios::binary).read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size() * 4));
+        std::string error;
+        const bool made = ShaderTrace::make(code, &error) != nullptr;
+        if (!made) std::printf("  %s: %s\n", name.c_str(), error.c_str());
+        CHECK(made);
+        ++read;
+        for (int i = 0; i < 4 && code.size() > 20; ++i) {
+            std::vector<uint32_t> broken = code;
+            for (int k = 0; k < 2; ++k) broken[5 + next(broken.size() - 5)] = k ? next(600) : broken[5 + next(broken.size() - 5)];
+            if (i == 3) broken.resize(5 + next(broken.size() - 5));
+            float uv[2];
+            if (const auto t = ShaderTrace::make(broken)) {
+                t->sampledAt(~0u, in, uv);
+                ++damaged;
+            }
+        }
+    }
+    std::printf("  %d fragment shaders, %d damaged ones run\n", read, damaged);
+    CHECK(read > 30);
+    CHECK(!ShaderTrace::make({}) && !ShaderTrace::make(std::vector<uint32_t>{0x07230203u, 0x00010300u, 0, 10, 0}));
+}
+
 int main(int argc, char** argv) {
     std::string gpuOut, vfxDir;
     bool validation = false;
@@ -3632,6 +3678,7 @@ int main(int argc, char** argv) {
     testVolumes();
     testSunTransmittance();
     testShaderVariants();
+    testShaderTrace();
     // what the packages register when they are loaded: terrains, water, effects
     registerTerrainRendering();
     registerVegetationRendering();

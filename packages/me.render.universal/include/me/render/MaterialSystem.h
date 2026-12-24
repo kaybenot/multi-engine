@@ -13,6 +13,8 @@
 
 namespace me::render {
 
+class SurfaceUv;
+
 class MaterialSystem : public PipelineCache {
 public:
     // The error material (error.slang: a magenta checker, unlit): what materialFor() gives for 0 and for broken
@@ -59,6 +61,10 @@ public:
     // Whether one of the material's texture slots has this texture (its own value or its shader's default).
     // `twoSided`: it also draws the back of triangles.
     bool materialShows(MaterialHandle material, uint64_t textureAsset, bool* twoSided = nullptr) const;
+    /// Where the material shows this texture on a mesh drawn with `instance` (world space) and the entity's own `values`
+    /// (their textures: pass texturedMaterial()'s). nullptr when it does not have the texture, or its shader cannot be
+    /// followed (me/render/SurfaceUv.h).
+    std::shared_ptr<const SurfaceUv> surfaceUv(MaterialHandle material, uint64_t texture, const SceneInstance& instance, const MaterialValues* values = nullptr);
     // Pipeline of a material for the given targets (cached). For full-screen materials `depth` is
     // ignored. depthTest / depthWrite / cull: -1 = the material's. samples: of the targets (MSAA).
     rhi::Pipeline pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest = -1, int depthWrite = -1, int cull = -1,

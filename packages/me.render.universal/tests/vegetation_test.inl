@@ -154,6 +154,34 @@ void testVegetation(AppWindow& app, SceneRenderer& scene, const std::string& out
     std::printf("  near the camera: %zu trees, %zu stones\n", trees, stones);
     CHECK(trees > 1000 && stones > 200 && farTrees == 0 && farStones == 0 && floating == 0);
 
+    // what is in the way to a place behind a tree: that tree, and none of those beside it
+    const ExtensionType* type = RendererExtensionRegistry::instance().find("me.vegetation");
+    CHECK(type && type->solids);
+    const auto inTheWay = [&](Vec3 to) {
+        std::vector<ExtensionSolid> out;
+        if (type && type->solids) type->solids(world, scene, view.position, to, out);
+        return out;
+    };
+    int asked = 0, hidden = 0;
+    size_t most = 0;
+    for (size_t i = 0; i < near.size(); i += 37) {
+        const Vec3 tree{near[i].instance.position[0], near[i].instance.position[1], near[i].instance.position[2]};
+        const Vec3 way = tree - view.position;
+        const float distance = std::sqrt(lengthSq(way));
+        const std::vector<ExtensionSolid> found = inTheWay(tree + way * (10.0f / distance)), before = inTheWay(tree - way * (10.0f / distance));
+        const auto has = [&](const std::vector<ExtensionSolid>& in) {
+            return std::any_of(in.begin(), in.end(), [&](const ExtensionSolid& s) {
+                return distanceSq(s.pose.position, tree) < 1e-4f && scene.meshFor(s.model.mesh) == near[i].mesh && std::fabs(s.pose.scale.x - near[i].instance.scale[0]) < 1e-4f;
+            });
+        };
+        ++asked;
+        hidden += has(found) && !has(before);
+        most = std::max(most, found.size());
+    }
+    std::printf("  behind %d plants: %d in the way, at most %zu at once\n", asked, hidden, most);
+    CHECK(asked > 30 && hidden == asked && most < 100);
+    CHECK(inTheWay(view.position + Vec3{0, 300, 1}).empty());
+
     // far trees as flat pictures: hardly any triangles, and the forest looks the same
     set.plants[0].impostorDistance = 0.0f;
     CHECK(set.save(root / "Assets" / "flat.vegetation", &error));
