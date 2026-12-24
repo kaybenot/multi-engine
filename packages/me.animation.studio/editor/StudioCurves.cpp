@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "ClipCurves.h"
 #include "StudioRigFiles.h"
 #include "StudioWindow.h"
 #include "me/animation/AnimationSystem.h"
@@ -72,6 +73,17 @@ void StudioWindow::afterKeyEdit(const char* step) {
 
 void StudioWindow::applyPreset(EasePreset preset) {
     if (!hasClip_) return;
+    if (curvesView_ && !curveKeys_.empty()) {  // only the keys selected in the curve editor
+        std::vector<ui::CurveKeyRef> keys = curveKeys_;
+        // the last ones first: Settle adds keys after its own
+        std::sort(keys.begin(), keys.end(), [](const ui::CurveKeyRef& a, const ui::CurveKeyRef& b) { return a.key > b.key; });
+        for (const ui::CurveKeyRef& k : keys) {
+            SourceTrack& track = clip_.tracks[static_cast<size_t>(k.track)];
+            if (!track.locked) applyEase(track.curves[static_cast<size_t>(k.curve)], k.key, preset);
+        }
+        afterKeyEdit("Ease");
+        return;
+    }
     const float snap = 0.5f / std::max(clip_.sampleRate, 1.0f);
     const std::vector<float> times = editTimes();
     for (int t : editTracks())
@@ -109,8 +121,8 @@ void StudioWindow::drawEaseMenu() {
 void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, float x0, float width, float length) {
     const float fps = std::max(clip_.sampleRate, 1.0f);
     const float rulerHeight = 20.0f, rowHeight = 18.0f;
-    auto timeToX = [&](float time) { return x0 + time / length * width; };
-    auto xToTime = [&](float x) { return std::clamp((x - x0) / width * length, 0.0f, length); };
+    auto timeToX = [&](float time) { return axis_.x(time); };
+    auto xToTime = [&](float x) { return std::clamp(static_cast<float>(axis_.time(x)), 0.0f, length); };
     const float tolerance = 0.5f / fps;
 
     // rows: every key, then each bone of the selection (a row's tracks)
@@ -132,7 +144,9 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
         }
     }
     const ImGuiIO& io = ImGui::GetIO();
-    const bool hoveredArea = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && io.MousePos.y > origin.y + rulerHeight;
+    const bool hoveredArea = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && io.MousePos.y > origin.y + rulerHeight &&
+                             io.MousePos.y < origin.y + avail.y;
+    const bool overKeys = hoveredArea && io.MousePos.x >= x0 - 6 && io.MousePos.x <= x0 + width + 6;  // keys scrolled out of the lanes are not there
     bool clickedKey = false;
     float y = origin.y + rulerHeight + 2;
     for (size_t r = 0; r < rows.size() && y + rowHeight < origin.y + avail.y; ++r) {
@@ -146,6 +160,7 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
         std::sort(keys.begin(), keys.end());
         keys.erase(std::unique(keys.begin(), keys.end(), [&](float a, float b) { return std::fabs(a - b) < tolerance * 0.5f; }), keys.end());
         const float cy = y + rowHeight * 0.5f, s = 4.5f;
+        dl->PushClipRect(ImVec2(x0 - 6, y), ImVec2(x0 + width + 6, y + rowHeight), true);
         for (float k : keys) {
             const bool sel = containsTime(selectedTimes_, k, tolerance);
             const float shown = sel && keyDragging_ ? k + keyDragOffset_ : k;
@@ -154,7 +169,7 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
             const ImU32 fill = sel ? ui::color(ui::Role::Selection) : atCursor ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::Handle);
             dl->AddQuadFilled(ImVec2(x, cy - s), ImVec2(x + s, cy), ImVec2(x, cy + s), ImVec2(x - s, cy), fill);
             // click: select the column (Shift adds), then a drag moves the selected columns of this row's tracks
-            if (hoveredArea && !keyDragging_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && std::fabs(io.MousePos.x - x) <= s + 2 &&
+            if (overKeys && !keyDragging_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && std::fabs(io.MousePos.x - x) <= s + 2 &&
                 std::fabs(io.MousePos.y - cy) <= s + 2) {
                 clickedKey = true;
                 if (io.KeyShift) {
@@ -171,12 +186,13 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
                 keyDragOffset_ = 0.0f;
                 keyDragTracks_ = rows[r].tracks;
             }
-            if (hoveredArea && std::fabs(io.MousePos.x - x) <= s + 2 && std::fabs(io.MousePos.y - cy) <= s + 2 &&
+            if (overKeys && std::fabs(io.MousePos.x - x) <= s + 2 && std::fabs(io.MousePos.y - cy) <= s + 2 &&
                 ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
                 if (!sel) selectedTimes_ = {k};
                 ImGui::OpenPopup("##keyMenu");
             }
         }
+        dl->PopClipRect();
         y += rowHeight;
     }
     // dragging key columns: snapped to frames, applied on release
@@ -220,18 +236,17 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
 
 // ============================================================================ curve editor
 
-void StudioWindow::drawCurveEditor(ImDrawList* dl, ImVec2 min, ImVec2 max, float x0, float width, float length) {
+void StudioWindow::fitTimeline() { wholeClip_ = wholeCurves_ = true; }
+
+void StudioWindow::deleteCurveKeys() {
+    if (deleteClipKeys(clip_, curveKeys_)) afterKeyEdit("Delete keys");
+}
+
+void StudioWindow::drawCurveEditor(ImVec2 min, ImVec2 max, float x0) {
     const float fps = std::max(clip_.sampleRate, 1.0f);
-    auto timeToX = [&](float time) { return x0 + time / length * width; };
-    auto xToTime = [&](float x) { return (x - x0) / width * length; };
-    // the curves: rotation (Euler) and position of the selected bone
-    struct Shown {
-        int track, curve;
-        ImU32 color;
-        const char* label;
-    };
-    std::vector<Shown> shown;
-    const ui::Hue hues[3] = {ui::Hue::Red, ui::Hue::Green, ui::Hue::Blue};
+    // the curves of the selected bone: rotation (Euler), position, scale
+    std::vector<ui::CurveView::Curve> shown;
+    std::vector<std::string> names;
     const char* axes[3] = {"X", "Y", "Z"};
     bool quaternion = false;
     if (selectedBone_ >= 0) {
@@ -239,154 +254,85 @@ void StudioWindow::drawCurveEditor(ImDrawList* dl, ImVec2 min, ImVec2 max, float
         for (size_t t = 0; t < clip_.tracks.size(); ++t) {
             const SourceTrack& track = clip_.tracks[t];
             if (track.bone != name || track.hidden) continue;
-            if (track.channel == BoneChannel::Rotation && track.rotation == RotationMode::Quaternion) {
+            const bool rotation = track.channel == BoneChannel::Rotation;
+            if (rotation && track.rotation == RotationMode::Quaternion) {
                 quaternion = true;
                 continue;
             }
-            for (int c = 0; c < 3 && c < static_cast<int>(track.curves.size()); ++c)
-                if (!track.curves[static_cast<size_t>(c)].empty())
-                    shown.push_back({static_cast<int>(t), c, ui::hueColor(hues[c], track.channel == BoneChannel::Rotation ? 1.0f : 0.6f), axes[c]});
+            for (int c = 0; c < 3 && c < static_cast<int>(track.curves.size()); ++c) {
+                if (track.curves[static_cast<size_t>(c)].empty()) continue;
+                shown.push_back(clipCurve(track, static_cast<int>(t), c, blocking_));  // as the clip plays: held keys in the blocking view
+                shown.back().color = clipCurveColor(c, rotation ? 1.0f : 0.6f);
+                names.push_back(std::string(rotation ? tr("rotation") : track.channel == BoneChannel::Position ? tr("position") : tr("scale")) + " " + axes[c]);
+            }
         }
     }
-    dl->AddRectFilled(ImVec2(x0, min.y), ImVec2(x0 + width, max.y), ui::color(ui::Role::Canvas));
+    if (curvesBone_ != selectedBone_) {
+        curvesBone_ = selectedBone_;
+        curveKeys_.clear();
+        wholeCurves_ = true;
+    }
+    pruneClipKeys(clip_, curveKeys_);
+    std::erase_if(curveKeys_, [&](const ui::CurveKeyRef& k) {  // hidden by now, or another rotation mode
+        return std::none_of(shown.begin(), shown.end(), [&](const ui::CurveView::Curve& c) { return c.track == k.track && c.curve == k.curve; });
+    });
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     if (shown.empty()) {
+        curvesActive_ = false;
+        dl->AddRectFilled(ImVec2(x0 - 6, min.y), ImVec2(max.x + 6, max.y), ui::color(ui::Role::Canvas));
         const char* text = selectedBone_ < 0 ? tr("Select a bone to see its curves.")
                            : quaternion       ? tr("Quaternion rotation: switch the bone to Euler in the inspector to edit its curves.")
                                               : tr("This bone has no keys yet.");
         dl->AddText(ImVec2(x0 + 8, min.y + 6), ui::color(ui::Role::TextDim), text);
         return;
     }
-    // the value range (kept while dragging so the view does not run away)
-    if (curveDragPart_ == 0) {
-        float lo = 1e30f, hi = -1e30f;
-        for (const Shown& s : shown)
-            for (const CurveKey& k : clip_.tracks[static_cast<size_t>(s.track)].curves[static_cast<size_t>(s.curve)].keys) lo = std::min(lo, k.value), hi = std::max(hi, k.value);
-        for (const Shown& s : shown) {
-            const Curve& c = clip_.tracks[static_cast<size_t>(s.track)].curves[static_cast<size_t>(s.curve)];
-            for (int i = 0; i <= 64; ++i) {
-                const float v = c.evaluate(length * static_cast<float>(i) / 64.0f);
-                lo = std::min(lo, v), hi = std::max(hi, v);
-            }
-        }
-        if (hi - lo < 1e-3f) lo -= 1.0f, hi += 1.0f;
-        const float pad = (hi - lo) * 0.12f;
-        curveMin_ = lo - pad;
-        curveMax_ = hi + pad;
-    }
-    const float top = min.y + 4, bottom = max.y - 4;
-    auto valueToY = [&](float v) { return bottom - (v - curveMin_) / (curveMax_ - curveMin_) * (bottom - top); };
-    auto yToValue = [&](float y) { return curveMin_ + (bottom - y) / (bottom - top) * (curveMax_ - curveMin_); };
-    // zero line and labels
-    if (curveMin_ < 0 && curveMax_ > 0) dl->AddLine(ImVec2(x0, valueToY(0)), ImVec2(x0 + width, valueToY(0)), ui::color(ui::Role::GridMajor));
-    char label[32];
-    std::snprintf(label, sizeof label, "%.1f", curveMax_);
-    dl->AddText(ImVec2(min.x + 4, top), ui::color(ui::Role::TextDim), label);
-    std::snprintf(label, sizeof label, "%.1f", curveMin_);
-    dl->AddText(ImVec2(min.x + 4, bottom - ImGui::GetTextLineHeight()), ui::color(ui::Role::TextDim), label);
-    // legend
-    float lx = min.x + 4, ly = top + ImGui::GetTextLineHeight() * 1.5f;
-    for (const Shown& s : shown) {
-        const SourceTrack& track = clip_.tracks[static_cast<size_t>(s.track)];
-        const std::string text = std::string(track.channel == BoneChannel::Rotation ? tr("rotation") : tr("position")) + " " + s.label;
-        dl->AddText(ImVec2(lx, ly), s.color, text.c_str());
-        ly += ImGui::GetTextLineHeight();
-    }
+    float ly = min.y + 4;
+    for (size_t i = 0; i < shown.size(); ++i, ly += ImGui::GetTextLineHeight()) dl->AddText(ImVec2(min.x + 4, ly), shown[i].color, names[i].c_str());
 
+    ui::CurveView::Edit edit = clipCurveEdit(clip_, [fps](float time) { return std::round(time * fps) / fps; });
+    edit.move = [move = std::move(edit.move)](const ui::CurveKeyRef& k, float time, float value) {
+        move(k, time, ImGui::GetIO().KeyCtrl ? std::round(value) : value);  // whole degrees
+    };
+    if (wholeCurves_ && !curvesActive_) curves_.fit();
+    curves_.high = clip_.length;  // keys stay in the clip; those that are after its end already may stay there
+    for (const ui::CurveView::Curve& c : shown) curves_.high = std::max(curves_.high, c.key(c.keyCount - 1).x);
+    const ui::CurveView::Result r = curves_.draw("##curveCanvas", axis_, clip_.length, shown, curveKeys_, edit,
+                                                    ImVec2(x0 - 6, min.y), ImVec2(max.x + 12 - x0, max.y - min.y));  // room for keys at the ends
+    curvesActive_ = ImGui::IsItemActive();
     const ImGuiIO& io = ImGui::GetIO();
-    const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && io.MousePos.x >= x0 && io.MousePos.y >= min.y && io.MousePos.y <= max.y;
-    bool hit = false;
-    for (const Shown& s : shown) {
-        const Curve& c = clip_.tracks[static_cast<size_t>(s.track)].curves[static_cast<size_t>(s.curve)];
-        // the curve, as the clip plays (held keys in blocking view)
-        ImVec2 points[257];
-        const int n = 256;
-        for (int i = 0; i <= n; ++i) {
-            const float t = length * static_cast<float>(i) / n;
-            float v = c.evaluate(t);
-            if (blocking_) {
-                const int k = c.keyAt(t);
-                v = k >= 0 ? c.keys[static_cast<size_t>(k)].value : v;
-            }
-            points[i] = ImVec2(timeToX(t), valueToY(v));
-        }
-        dl->AddPolyline(points, n + 1, s.color, 1.5f);
-        for (size_t k = 0; k < c.keys.size(); ++k) {
-            const CurveKey& key = c.keys[k];
-            const ImVec2 p(timeToX(key.time), valueToY(key.value));
-            const bool sel = curveKey_.track == s.track && curveKey_.curve == s.curve && curveKey_.key == static_cast<int>(k);
-            dl->AddRectFilled(ImVec2(p.x - 3.5f, p.y - 3.5f), ImVec2(p.x + 3.5f, p.y + 3.5f), sel ? ui::color(ui::Role::Selection) : s.color);
-            if (hovered && curveDragPart_ == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && std::fabs(io.MousePos.x - p.x) < 6 && std::fabs(io.MousePos.y - p.y) < 6) {
-                curveKey_ = {s.track, s.curve, static_cast<int>(k)};
-                curveDragPart_ = 1;
-                hit = true;
-            }
-        }
+    const bool zoomed = (io.MouseWheel != 0.0f && !io.KeyCtrl && !io.KeyShift) || ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0);
+    if (zoomed && ImGui::IsItemHovered()) wholeCurves_ = false;
+    if (r.moved || r.turned) {
+        unkeyed_.clear();
+        recompile();
+        samplePose();
     }
-    // the selected key's handles (cubic segments only)
-    if (curveKey_.valid() && static_cast<size_t>(curveKey_.track) < clip_.tracks.size()) {
-        SourceTrack& track = clip_.tracks[static_cast<size_t>(curveKey_.track)];
-        if (static_cast<size_t>(curveKey_.curve) < track.curves.size() && static_cast<size_t>(curveKey_.key) < track.curves[static_cast<size_t>(curveKey_.curve)].keys.size()) {
-            Curve& c = track.curves[static_cast<size_t>(curveKey_.curve)];
-            const size_t k = static_cast<size_t>(curveKey_.key);
-            CurveKey& key = c.keys[k];
-            const ImVec2 p(timeToX(key.time), valueToY(key.value));
-            ImVec2 handles[2];
-            bool has[2] = {k > 0 && c.keys[k - 1].interpolation == Interpolation::Cubic, k + 1 < c.keys.size() && key.interpolation == Interpolation::Cubic};
-            if (has[0]) {
-                const float dt = (key.time - c.keys[k - 1].time) * key.inWeight;
-                handles[0] = ImVec2(timeToX(key.time - dt), valueToY(key.value - key.inTangent * dt));
-            }
-            if (has[1]) {
-                const float dt = (c.keys[k + 1].time - key.time) * key.outWeight;
-                handles[1] = ImVec2(timeToX(key.time + dt), valueToY(key.value + key.outTangent * dt));
-            }
-            for (int h = 0; h < 2; ++h) {
-                if (!has[h]) continue;
-                dl->AddLine(p, handles[h], ui::color(ui::Role::Handle));
-                dl->AddCircleFilled(handles[h], 3.5f, ui::color(ui::Role::Highlight));
-                if (hovered && !hit && curveDragPart_ == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                    std::fabs(io.MousePos.x - handles[h].x) < 6 && std::fabs(io.MousePos.y - handles[h].y) < 6) {
-                    curveDragPart_ = 2 + h;
-                    hit = true;
-                }
-            }
-            // dragging: the key up and down (its time moves on the key rows), a handle sets the tangent
-            if (curveDragPart_ != 0) {
-                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                    if (curveDragPart_ == 1 && !track.locked) {
-                        float v = yToValue(io.MousePos.y);
-                        if (io.KeyCtrl) v = std::round(v);  // whole degrees / centimetres feel
-                        key.value = v;
-                        c.updateTangents();
-                    } else if (curveDragPart_ >= 2 && !track.locked) {
-                        const bool in = curveDragPart_ == 2;
-                        const float dx = xToTime(io.MousePos.x) - key.time;
-                        if ((in && dx < -1e-4f) || (!in && dx > 1e-4f)) {
-                            const float tangent = (yToValue(io.MousePos.y) - key.value) / dx;
-                            if (io.KeyAlt) {  // Alt: break the tangent, this side only
-                                key.tangent = TangentMode::Broken;
-                                (in ? key.inTangent : key.outTangent) = tangent;
-                            } else {
-                                if (key.tangent != TangentMode::Broken) key.tangent = TangentMode::Free;
-                                if (key.tangent == TangentMode::Free) key.inTangent = key.outTangent = tangent;
-                                else (in ? key.inTangent : key.outTangent) = tangent;
-                            }
-                        }
-                    }
-                    recompile();
-                    samplePose();
-                } else {
-                    curveDragPart_ = 0;
-                    afterKeyEdit("Edit curve");
-                }
-            }
-        } else {
-            curveKey_ = {};
-            curveDragPart_ = 0;
-        }
+    if (r.finished) {
+        const std::vector<ui::CurveKeyRef> keys = curveKeys_;  // the same keys, elsewhere
+        afterKeyEdit("Edit curve");
+        curveKeys_ = keys;
     }
-    if (hovered && !hit && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) curveKey_ = {};
-    (void)fps;
+    if (const ui::CurveKeyRef key = curves_.hovered(); ImGui::IsItemClicked(ImGuiMouseButton_Right) && key.key >= 0 &&
+                                                       std::find(curveKeys_.begin(), curveKeys_.end(), key) == curveKeys_.end())
+        curveKeys_ = {key};  // the menu is about the key it is opened on
+    if (ImGui::BeginPopupContextItem("##curveMenu")) {
+        ImGui::BeginDisabled(curveKeys_.empty());
+        if (ImGui::BeginMenu(tr("Ease"))) {
+            drawEaseMenu();
+            ImGui::EndMenu();
+        }
+        ImGui::EndDisabled();
+        if (const char* step = clipCurveMenu(clip_, curveKeys_)) {
+            const std::vector<ui::CurveKeyRef> keys = curveKeys_;
+            afterKeyEdit(step);
+            curveKeys_ = keys;
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Fit the view"), "F")) fitTimeline();
+        if (ImGui::MenuItem(tr("Normalize"), nullptr, curves_.normalized)) curves_.normalized = !curves_.normalized, wholeCurves_ = true;
+        if (ImGui::MenuItem(tr("Delete keys"), "Del", false, !curveKeys_.empty())) deleteCurveKeys();
+        ImGui::EndPopup();
+    }
 }
 
 // ============================================================================ inspector: rotation mode
@@ -532,7 +478,7 @@ void StudioWindow::replaceFromTake() {
     fresh.region = clip_.region.locked ? clip_.region : ClipRegion{};
     clip_ = std::move(fresh);
     selectedTimes_.clear();
-    curveKey_ = {};
+    curveKeys_.clear();
     afterKeyEdit("Replace with the imported take");
 }
 

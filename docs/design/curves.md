@@ -83,6 +83,15 @@ The limit of 16 points is gone, and the terrain's own Points tool with it: the e
 - Fades of clips stay a choice from a list: four names are quicker than drawing, and each has a meaning (equal power).
 - `ui::curveEditor`, the box of points these curves had, is gone. In the automation lane, where there is no room, `CurveOptions::compact` puts what is under the canvas into the right button's menu.
 
+## Animation clips: one editor in both windows
+
+The Animation window and Animation Studio edit the same `.clip` curves. Since the Animation window moved to `ui::CurveView`, the Studio still had a curve editor of its own: one key at a time, only up and down, no zoom.
+
+- `ClipCurves.h` in the editor library of `me.animation` describes a clip's curves to the view and holds the edits of keys (moving, tangents, interpolation, deleting), and both windows use it. What only the Studio has stays there: the blocking view, whole numbers with Ctrl, ease presets on the selected keys, a view that keeps showing everything until it is zoomed.
+- Clips do not change: files, compiling and playback are the same code as before. `clip_curves_tests` opens every clip that comes with the packages in the view and compares it before and after.
+- The view snapped a dragged key to a frame even when only its value was dragged. Keys of imported animations often lie between frames, so now a key keeps its exact time until it is dragged to another frame.
+- Handles reach as far as their weights say, in the Animation window too. On keys at every frame they are shorter than the key, so a key wins over its own handles under the mouse.
+
 ## Next stage
 
 5. **Tools along a spline**: objects placed along it, meshes swept along it, cameras.

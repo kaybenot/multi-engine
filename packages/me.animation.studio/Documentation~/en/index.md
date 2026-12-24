@@ -25,7 +25,7 @@ The run-time parts (skeletons, rigs, joint limits, the IK solvers, posing operat
 
 Mouse in the viewport: left click selects a bone and left drag poses it; right drag or **Alt** + left drag orbits, middle drag moves the camera up and down, the wheel zooms.
 
-Shortcuts: **Q** / **W** / **E** / **R** tools, **X** symmetry, **K** key, **P** pin, **Delete** removes keys at the current frame (the selected capsule with the Capsules tool), **Space** play, **,** / **.** previous and next frame.
+Shortcuts: **Q** / **W** / **E** / **R** tools, **X** symmetry, **K** key, **P** pin, **F** the whole clip in the timeline, **Delete** removes keys at the current frame (the selected keys in the curve editor, the selected capsule with the Capsules tool), **Space** play, **,** / **.** previous and next frame.
 
 ## Rigs and joint limits
 
@@ -80,7 +80,8 @@ The **Props** section adds models the character holds or puts down: a sword, a c
 - **Ease presets** (**Ease** above the timeline, or the key menu) shape the motion around the selected keys (or the keys at the cursor) of the selected bones: *Smooth*, *Linear*, *Ease in*, *Ease out*, *Ease in and out*, *Stepped*, *Overshoot* (arrives past the pose and comes back), *Settle* (overshoots and wobbles to rest; adds two keys), *Match previous / next key*. A preset only sets tangents and interpolation, so the clip plays the same way everywhere.
 - **Blocking** (toolbar) shows every key held until the next one, the usual way to block out poses first. The clip itself does not change; **To spline** turns the keys of the selected bones (none selected: all) into smooth splines.
 - **Breakdown**: set the *tween* slider (0 % = the previous pose, 100 % = the next, beyond: overshoot) and **Insert** to key an in-between pose at the cursor on the selected bones.
-- **Curves** switches the timeline to the curves of the selected bone (rotation X / Y / Z in degrees and position). Drag a key up and down (**Ctrl**: whole numbers) and drag its tangent handles; **Alt** on a handle breaks the tangent so the two sides differ.
+- **Curves** switches the timeline to the curves of the selected bone (rotation X / Y / Z in degrees, position and scale), in the same editor as the Animation window. Click a key to select it (**Shift** adds) or drag a box around several, then drag them up and down and in time (snapped to frames; a key you only drag up or down keeps its time). **Ctrl** while dragging gives whole numbers. Selected keys show their tangent handles: a handle turns both sides, with **Alt** only its own. Right-click for ease presets, interpolation and tangents of the selected keys, **Normalize** (every curve stretched to the full height, to compare their shapes) and **Delete keys** (**Delete**).
+- **Zoom**: **Ctrl** + wheel zooms the time of the key rows and curves, **Shift** + wheel or the middle button moves along it; the wheel over the curves zooms their values. **F** shows the whole clip and every value again.
 - **Rotation interpolation** (inspector, per bone): *Euler curves* (three editable curves; **Euler filter** removes 360° jumps) or *Quaternion (slerp)*: the shortest turn between keys with no gimbal flips, smooth through the neighbours (squad), at the cost of editable curves.
 
 ## The clip panel
