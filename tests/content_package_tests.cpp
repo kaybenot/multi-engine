@@ -315,7 +315,7 @@ void testDownloaded(const fs::path& root) {
     missing.clear();
     AssetRef<Wall> ref = am.load<Wall>(0xd1);  // asked for before it is there
     for (int i = 0; i < 500 && ref.state() == AssetState::Loading; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    CHECK(ref.state() == AssetState::Failed && std::count(missing.begin(), missing.end(), wall) >= 1);
+    CHECK(ref.state() == AssetState::Failed && !missing.empty() && missing[0].filename() == wall.filename());  // (the database's root has links resolved)
 
     CHECK(!ContentPackage::openMemory(inMemory(bytes.substr(0, bytes.size() / 2)), bytes.size() / 2, game / "Map.Second.mepak", &error) && !error.empty());
     auto package = ContentPackage::openMemory(inMemory(bytes), bytes.size(), game / "Map.Second.mepak", &error);

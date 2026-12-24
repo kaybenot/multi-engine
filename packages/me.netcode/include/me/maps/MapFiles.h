@@ -1,7 +1,7 @@
 #pragma once
 // Getting the files of a map ahead of time, for games that do not have all of them on the computer: a web game downloads
 // what only one map uses when the player goes there (docs/design/web-builds.md, "Content per map"). The game's code can ask
-// earlier (C#: MapFiles.Prepare). Everywhere else every map is there.
+// earlier. Everywhere else every map is there.
 #include <string>
 
 namespace me {
