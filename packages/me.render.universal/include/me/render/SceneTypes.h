@@ -37,7 +37,8 @@ struct SceneInstance {
     float color[4];  // tint (sRGB), multiplied with vertex colors
     float roll;
     float highlight;  // 0..1, selection glow
-    float pad[2];     // pad[0]: set by the renderer (the item's MaterialValues: first float4 of them + 1)
+    float pad[1];     // set by the renderer (the item's MaterialValues: first float4 of them + 1)
+    float wind;       // how much the wind moves it (0: not at all, 1: like a tree), bent from its position up
 };
 static_assert(sizeof(SceneInstance) == 64);
 
@@ -66,6 +67,8 @@ struct DrawItem {
     // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;
+    // Which of the mesh's simplified copies is drawn (0: the full mesh). The renderer chooses it for every view.
+    uint32_t lod = 0;
     // The entity it comes from (0 = none): its last frame's transform gives motion vectors
     // (temporal anti-aliasing, motion blur). Items without one are treated as static.
     uint32_t entity = 0;

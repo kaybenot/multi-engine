@@ -7,9 +7,10 @@
 #   scripts/docker/smoke.sh <engine folder> <image tag> [--client]
 #
 # <engine folder>: the one the image was built from (build.sh). Needs docker, python3 and the .NET SDK; --client also
-# Xvfb and a Vulkan driver (Mesa's CPU driver is enough: apt install xvfb mesa-vulkan-drivers).
+# Xvfb and a Vulkan driver (Mesa's CPU driver is enough: apt install xvfb mesa-vulkan-drivers), and an engine folder with
+# the client (one from arm-engine.sh has none).
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '7,10s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '7,11s/^# \{0,1\}//p' "$0"; exit 2; }
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 ENGINE="$(cd "$1" && pwd)"
 IMAGE="$2"
@@ -79,6 +80,10 @@ mkdir -p "$WORK/server/Managed/Database/runtimes/win-x64/native"
 cp "$ENGINE/bin/managed/Database/"*.* "$WORK/server/Managed/Database/"
 touch "$WORK/server/Managed/Database/runtimes/win-x64/native/e_sqlite3.dll"
 touch "$WORK/server/WebSmokeServer.exe" "$WORK/server/me.physics.dll" "$WORK/server/vcruntime140.dll" "$WORK/server/custom.dll"
+# the renderer comes with a Windows build that has terrain or water; the ARM image has none, and nothing to warn about
+touch "$WORK/server/me.graphics.dll" "$WORK/server/SDL3.dll"
+# C++ of the game's own package, for a processor the image is not for (s390x: only the ELF header matters)
+printf '\177ELF\2\2\1\0\0\0\0\0\0\0\0\0\0\3\0\26' > "$WORK/server/libother.so"
 VERSION=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")
 set_version() {
     python3 - "$WORK/server/game.json" "$1" <<'PY'
@@ -104,7 +109,8 @@ wait_for "server listening on UDP port 7777" 60
 wait_for "web smoke: server started" 10
 wait_for "server smoke: start 1" 10
 grep -q 'custom.dll is for Windows' "$WORK/server.log" || fail "no warning about a Windows-only library"
-! grep -q 'me.physics.dll is for Windows' "$WORK/server.log" || fail "a warning about a library the image has"
+! grep -qE '(me\.[a-z]+|SDL3)\.dll is for Windows' "$WORK/server.log" || fail "a warning about a library of the engine"
+grep -q 'libother.so is for another processor' "$WORK/server.log" || fail "no warning about a library for another processor"
 KEY=$(docker exec "$NAME" cat /data/server.pub)
 
 if [ "$CLIENT" = --client ]; then

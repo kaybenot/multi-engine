@@ -12,6 +12,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/core/Curve.h"
+
 namespace me::terraingraph {
 
 using NodeId = uint32_t;
@@ -25,12 +27,9 @@ enum class PortType : uint8_t { Field, Mask, Curve };
 bool canConnect(PortType from, PortType to);
 const char* portTypeName(PortType type);
 
-// A piecewise linear curve over sorted points (x, y); flat beyond the ends.
-struct Curve {
-    std::vector<std::pair<float, float>> points{{0.0f, 0.0f}, {1.0f, 1.0f}};
-    float evaluate(float x) const;
-    void sort();
-};
+// The engine's curve; one without keys leaves values as they are.
+using me::Curve;
+inline float evaluateCurve(const Curve& curve, float x) { return curve.empty() ? x : curve.evaluate(x); }
 
 struct Link {
     NodeId fromNode = kNoNode;
@@ -46,7 +45,7 @@ struct Node {
     // Parameters and the values of unconnected inputs, by name (choices: their index).
     std::map<std::string, float> values;
     std::map<std::string, std::string> texts;  // text parameters (mask names, files)
-    Curve curve;                               // curve nodes
+    Curve curve = Curve::lines({{0.0f, 0.0f}, {1.0f, 1.0f}});  // curve nodes
     bool thumbnail = true;                     // the preview image on the node
 };
 

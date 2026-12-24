@@ -185,7 +185,7 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
             }
             Image img = readback(app.device(), scene.colorImage(), W * scale, H * scale);
             CHECK(scene.activeRenderPath() == path);
-            CHECK(scene.lastCulledOnGpu() == (culling == GpuWork::On && app.device().caps().indirectFirstInstance));
+            CHECK(scene.lastCulledOnGpu() == (culling == GpuWork::On));
             draws = scene.stats().drawCalls;
             CHECK((scene.lightingPathItems() > 0) == (path == RenderPath::Deferred));
             app.device().waitIdle();

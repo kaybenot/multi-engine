@@ -80,10 +80,8 @@ void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t sampl
     if (!post_) return;
     for (const char* e : {"screenpyramid.csDepthPyramid0", "screenpyramid.csDepthPyramid1", "screenhistory.csColorHistory0", "screenhistory.csColorHistory1"})
         screenPipeline(e);
-    if (ctx_->caps().indirectFirstInstance) {
-        screenPipeline("occlusion.csOcclusionPyramid");
-        if (samples > 1) screenPipeline("occlusion.csOcclusionPyramidMS");  // (the first mips only)
-    }
+    screenPipeline("occlusion.csOcclusionPyramid");
+    if (samples > 1) screenPipeline("occlusion.csOcclusionPyramidMS");  // (the first mips only)
     for (const char* e : {"screenfx.csGTAO", "screenfx.csAOBlur", "screenfx.csSSR", "shadowfx.csDepthRange", "shadowfx.csContactShadows"})
         post_->computePipeline(e);
     post_->graphicsPipeline("screenfx.psDepthOfField", color);
@@ -136,14 +134,17 @@ bool ScreenEffects::init(rhi::Device& context, PostProcess* post, std::string* e
         screenLayout_ = screenSetLayout_ ? ctx_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(&screenSetLayout_, 1), {}})
                                          : rhi::PipelineLayout{};
     }
-    if (!screenLayout_ || !ensure(dummyStorage_, "Screen effects: dummy storage", 1, 1, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) {
+    constexpr rhi::TextureUsage dummyUsage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
+    constexpr uint32_t dummySize = 1u << (kScreenStorage - 1);  // as many mips as bindings
+    if (!screenLayout_ || !ensure(dummyStorage_[0], "Screen effects: dummy storage", dummySize, dummySize, rhi::Format::RGBA16Float, dummyUsage) ||
+        !ensure(dummyStorage_[1], "Screen effects: dummy depth storage", dummySize, dummySize, rhi::Format::R32Float, dummyUsage)) {
         if (error) *error = "screen pass layout";
         return false;
     }
-    const rhi::Texture dummy = dummyStorage_.image;  // storage images are bound in GENERAL
-    ctx_->immediate([&](rhi::CommandList& cmd) {
-        rhi::imageBarrier(cmd, dummy, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::General, rhi::stage::None, 0,
-                          rhi::stage::AllCommands, rhi::access::ShaderStorageWrite);
+    ctx_->immediate([&](rhi::CommandList& cmd) {  // storage images are bound in GENERAL
+        for (const MipImage& dummy : dummyStorage_)
+            rhi::imageBarrier(cmd, dummy.image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::General, rhi::stage::None, 0,
+                              rhi::stage::AllCommands, rhi::access::ShaderStorageWrite);
     });
     ready_ = true;
     return true;
@@ -194,9 +195,10 @@ rhi::ResourceSet ScreenEffects::screenSet(uint32_t frameIndex, const ScreenBindi
     for (uint32_t i = 0; i < kScreenTextures; ++i)
         w[1 + i] = rhi::textureWrite(1 + i, ResourceType::SampledTexture, b.textures[i] ? b.textures[i] : white_.view,
                                      b.textures[i] && b.layouts[i] != rhi::Layout::Undefined ? b.layouts[i] : rhi::Layout::ShaderReadOnly);
+    const MipImage& dummy = dummyStorage_[b.storageFormat == rhi::Format::R32Float ? 1 : 0];
     for (uint32_t i = 0; i < kScreenStorage; ++i)
         w[1 + kScreenTextures + i] = rhi::textureWrite(3 + kScreenTextures + i, ResourceType::StorageTexture,
-                                                       b.storage[i] ? b.storage[i] : dummyStorage_.view, rhi::Layout::General);
+                                                       b.storage[i] ? b.storage[i] : dummy.mips[i], rhi::Layout::General);
     ctx_->updateSet(set, w);
     return set;
 }
@@ -325,6 +327,7 @@ RGTexture ScreenEffects::recordDepthPyramid(RenderGraph& g, uint32_t target, uin
             s0.uniform = ub0;
             s0.uniformOffset = uo0;
             s0.uniformSize = sizeof(PyramidParams);
+            s0.storageFormat = rhi::Format::R32Float;
             s0.textures[0] = c.view(depth);
             for (uint32_t m = 0; m < 4; ++m) s0.storage[m] = m < mips ? img.mips[m] : rhi::TextureView{};
             self->screenDispatch(c.cmd, first, self->screenSet(frameIndex, s0), (d.width + 15) / 16, (d.height + 15) / 16);
@@ -339,6 +342,7 @@ RGTexture ScreenEffects::recordDepthPyramid(RenderGraph& g, uint32_t target, uin
             s1.uniform = ub1;
             s1.uniformOffset = uo1;
             s1.uniformSize = sizeof(PyramidParams);
+            s1.storageFormat = rhi::Format::R32Float;
             s1.textures[0] = img.mips[3];
             s1.layouts[0] = rhi::Layout::General;
             for (uint32_t m = 0; m < 4; ++m) s1.storage[m] = 4 + m < mips ? img.mips[4 + m] : rhi::TextureView{};
@@ -421,6 +425,7 @@ bool ScreenEffects::recordOcclusionPyramid(RenderGraph& g, uint32_t target, uint
                 s.uniform = steps[i].buffer;
                 s.uniformOffset = steps[i].offset;
                 s.uniformSize = 16;
+                s.storageFormat = rhi::Format::R32Float;
                 if (i > 0) {
                     s.textures[0] = img.mips[i * 4 - 1];
                     s.layouts[0] = rhi::Layout::General;
@@ -574,11 +579,12 @@ void ScreenEffects::shutdown() {
     screenLayout_ = {};
     screenSetLayout_ = {};
     linearMip_ = pointMip_ = {};
-    for (Image* i : {&white_, &black_, &dummyStorage_}) {
+    for (Image* i : {&white_, &black_}) {
         if (i->view) device.destroyView(i->view);
         if (i->image) device.destroyTexture(i->image);
         *i = Image{};
     }
+    for (MipImage& i : dummyStorage_) destroy(i);
     ready_ = false;
     post_ = nullptr;
     ctx_ = nullptr;

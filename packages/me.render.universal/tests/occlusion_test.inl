@@ -30,7 +30,6 @@ void testOcclusionCulling(AppWindow& app, SceneRenderer& scene, const std::strin
     shadows.fitToDepth = false;
     scene.setShadowSettings(shadows);
     scene.setGpuCulling(GpuWork::On);
-    const bool possible = app.device().caps().indirectFirstInstance;
 
     struct Case {
         const char* name;
@@ -80,7 +79,7 @@ void testOcclusionCulling(AppWindow& app, SceneRenderer& scene, const std::strin
                     scene.ensureTarget(W, H);
                     scene.setOcclusionCulling(t == 0 ? GpuWork::Off : GpuWork::On);
                     scene.render(cmd, frameIndex, view, frameItems);
-                    CHECK(scene.lastOcclusionCulled() == (t == 1 && possible));
+                    CHECK(scene.lastOcclusionCulled() == (t == 1));
                     if (t == 0) CHECK(scene.stats().occluded == 0);
                 }
             });
@@ -104,7 +103,7 @@ void testOcclusionCulling(AppWindow& app, SceneRenderer& scene, const std::strin
         }
         std::printf("  %-16s %u pixels differ at most (max %d), %u-%u of %zu objects hidden\n", c.name, worst, worstDiff, fewestHidden, mostHidden, items.size());
         CHECK(worst < W * H / 5000);  // (surfaces that meet at the same depth may come out in another order)
-        if (possible) CHECK(fewestHidden > 100 && mostHidden < items.size());
+        CHECK(fewestHidden > 100 && mostHidden < items.size());
         app.device().waitIdle();
         scene.setTarget(0);
         for (const SceneRenderer::TargetHandle t : targets) scene.destroyTarget(t);

@@ -232,7 +232,7 @@ void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
             constexpr size_t kInstanceBytes = offsetof(SceneInstance, roll) + sizeof(float);
             uint64_t words[(kInstanceBytes + 7) / 8 + 2] = {};
             words[0] = uint64_t{item.mesh} << 32 | item.material;
-            words[1] = uint64_t{shader} << 32 | item.firstIndex;
+            words[1] = uint64_t{shader} << 32 | itemIndices(item).first;  // (the part, and which copy of it)
             std::memcpy(words + 2, &item.instance, kInstanceBytes);
             uint64_t h = 0x9E3779B97F4A7C15ull;
             for (const uint64_t w : words) {
@@ -240,7 +240,7 @@ void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
                 h ^= h >> 31;
             }
             // moving vertices (wind, a pose): another picture every frame
-            if (shaders_[shader].meta->state.vertexOffset || skinnedItem(i)) h ^= (frame + 1) * 0x94D049BB133111EBull;
+            if (shaders_[shader].meta->state.vertexOffset || item.instance.wind > 0.0f || skinnedItem(i)) h ^= (frame + 1) * 0x94D049BB133111EBull;
             c.content = h | 1;  // (0: not a caster)
         }
     });
@@ -304,8 +304,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
                 bindMaterial(cmd, pipeline, mat, casterSet, d.frameOffset, bound);
                 const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
                 const GpuMesh& mesh = meshes_[h];
-                const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
-                const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+                const auto [firstIndex, indexCount] = itemIndices(head);
                 const int32_t firstVertex = bindMesh(cmd, shadowCasters_[k], mesh, mat, boundMesh);
                 if (cmd.capturing()) tagDraw(cmd, h, mat, k, last, shadowCasters_.data());
                 cmd.drawIndexed(indexCount, last - k, mesh.firstIndex + firstIndex, firstVertex, k);

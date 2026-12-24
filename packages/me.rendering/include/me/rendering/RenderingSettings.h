@@ -139,6 +139,9 @@ struct QualityLevel {
     /// Screen-space global illumination (when the map turns it on): 0 off (GTAO and the sky's ambient light),
     /// 1 low (quarter resolution), 2 medium (half resolution, one direction), 3 high (half resolution, two directions).
     uint32_t ssgiQuality = 3;
+    /// Simplified copies of models (docs/design/mesh-lod.md): a model is drawn with the simplest copy whose error is
+    /// smaller than this many pixels. 0: always the full model.
+    float lodPixelError = 1.0f;
     // visual effects (package me.vfx)
     float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
     float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)
@@ -190,7 +193,7 @@ struct RenderingSettings {
     // Lights -> clusters on the GPU (compute; Auto: from 128 lights in view) or the CPU.
     GpuWork lightAssignment = GpuWork::Auto;
     // Culling of the camera, the shadow cascades and the local lights' shadows on the GPU, drawn with (multi-)draw indirect
-    // (Auto: from 256 opaque objects, on devices with indirect first instance: Vulkan).
+    // (Auto: from 256 opaque objects).
     GpuWork gpuCulling = GpuWork::Auto;
     // Objects hidden behind others are not drawn (needs culling on the GPU; the picture is the same).
     // Auto: from 1024 opaque objects; On: whenever the GPU culls.

@@ -210,6 +210,38 @@ int collectAcousticGeometry(const World& world, const AssetDatabase& assets, con
     return missing;
 }
 
+void collectAcousticProbePoints(const World& world, const std::function<bool(EntityId, Transform&)>& worldTransform, std::vector<AcousticProbePoint>& probes) {
+    const ComponentId id = world.registry().idOf(kAcousticProbeName);
+    if (id == kInvalidComponent) return;
+    for (EntityId e : world.entitiesWith(id)) {
+        const auto* p = static_cast<const AcousticProbe*>(world.get(id, e));
+        Transform t;
+        if (p && p->radius > 0.0f && worldTransform(e, t)) probes.push_back({t.position, p->radius});
+    }
+}
+
+void collectBakedSounds(const World& world, const std::function<bool(EntityId, Transform&)>& worldTransform,
+                        const std::function<std::shared_ptr<const AudioEventDesc>(AssetId)>& eventOf, AcousticBakeInput& input) {
+    const ComponentId id = world.registry().idOf(kAudioEmitterName);
+    if (id == kInvalidComponent) return;
+    // the listener uses probes this far from it: those just beyond the sound's reach count as well
+    float reach = input.floorProbes ? input.volume.spacing : 0.0f;
+    for (const AcousticProbePoint& p : input.probes) reach = std::max(reach, p.radius);
+    for (EntityId e : world.entitiesWith(id)) {
+        const auto* em = static_cast<const AudioEmitter*>(world.get(id, e));
+        Transform t;
+        if (!em || !(em->flags & kAudioEmitterBakeReflections) || !worldTransform(e, t)) continue;
+        // (an emitter without an event gets one in game code: heard as far as an event by default)
+        std::shared_ptr<const AudioEventDesc> event = em->event ? eventOf(em->event) : nullptr;
+        const AudioEventDesc byDefault;
+        const float heard = (event ? *event : byDefault).effectiveCullDistance();
+        const float radius = heard > 0.0f ? heard + reach : 1e6f;  // (no rolloff: heard everywhere)
+        const auto same = std::find_if(input.sounds.begin(), input.sounds.end(), [&](const AcousticSoundPoint& s) { return lengthSq(s.position - t.position) < 1e-4f; });
+        if (same == input.sounds.end()) input.sounds.push_back({t.position, radius});
+        else same->radius = std::max(same->radius, radius);
+    }
+}
+
 namespace {
 std::atomic<uint64_t> g_probeGeneration{1};
 }

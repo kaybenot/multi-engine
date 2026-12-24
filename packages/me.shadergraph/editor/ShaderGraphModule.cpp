@@ -226,10 +226,11 @@ public:
         }
         std::vector<const ShaderProperty*> props;
         for (const ShaderProperty& p : shader->properties)
-            if (p.exposed && p.type != ShaderPropertyType::Texture2D) props.push_back(&p);
+            if (p.exposed) props.push_back(&p);
         bool changed = false;
         char* names[MaterialValues::kSlots] = {values->property0, values->property1, values->property2, values->property3};
         float* vals[MaterialValues::kSlots] = {values->value0, values->value1, values->value2, values->value3};
+        uint64_t* textures[MaterialValues::kSlots] = {&values->texture0, &values->texture1, &values->texture2, &values->texture3};
         for (int i = 0; i < MaterialValues::kSlots; ++i) {
             ImGui::PushID(i);
             const ShaderProperty* current = nullptr;
@@ -240,12 +241,14 @@ public:
             if (ImGui::BeginCombo("##property", label.c_str())) {
                 if (ImGui::Selectable(tr("(none)"), !names[i][0])) {
                     names[i][0] = 0;
+                    *textures[i] = 0;
                     changed = true;
                 }
                 for (const ShaderProperty* p : props)
                     if (ImGui::Selectable(p->name.c_str(), p == current)) {
                         std::snprintf(names[i], 64, "%s", p->reference.c_str());
                         std::memcpy(vals[i], p->value.data(), sizeof(float) * 4);  // starts from the material's default
+                        *textures[i] = 0;
                         changed = true;
                     }
                 ImGui::EndCombo();
@@ -255,6 +258,7 @@ public:
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(-1);
                 switch (current->type) {
+                    case ShaderPropertyType::Texture2D: changed |= textureCombo("##value", *textures[i], tr("(the material's)")); break;
                     case ShaderPropertyType::Color: changed |= ImGui::ColorEdit4("##value", vals[i], current->hdr ? ImGuiColorEditFlags_HDR : 0); break;
                     case ShaderPropertyType::Bool: {
                         bool b = vals[i][0] != 0.0f;
@@ -272,7 +276,7 @@ public:
             }
             ImGui::PopID();
         }
-        ui::hint(tr("Entities with different values are still drawn together. Textures cannot be changed here."));
+        ui::hint(tr("Entities with different values are still drawn together."));
         return changed;
     }
 
@@ -286,6 +290,29 @@ public:
     }
 
 private:
+    // A texture picked from a list or dropped on it; `none`: how the list calls no texture.
+    bool textureCombo(const char* id, AssetId& texture, const char* none) {
+        bool changed = false;
+        const std::string label = texture ? context_->assets().displayName(texture) : std::string(none);
+        if (ImGui::BeginCombo(id, label.c_str())) {
+            if (ImGui::Selectable(none, texture == 0)) texture = 0, changed = true;
+            for (const AssetInfo* info : context_->assets().all())
+                // a render texture too: what a camera draws (mirrors, monitors)
+                if ((info->type == AssetType::Texture || info->type == AssetType::RenderTexture) && ImGui::Selectable(info->relative.c_str(), info->id == texture))
+                    texture = info->id, changed = true;
+            ImGui::EndCombo();
+        }
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ME_ASSET")) {
+                const AssetId dropped = *static_cast<const AssetId*>(payload->Data);
+                const AssetInfo* info = context_->assets().find(dropped);
+                if (info && (info->type == AssetType::Texture || info->type == AssetType::RenderTexture)) texture = dropped, changed = true;
+            }
+            ImGui::EndDragDropTarget();
+        }
+        return changed;
+    }
+
     void rescanNodes() {
         if (!context_) return;
         std::vector<std::string> problems;
@@ -459,26 +486,8 @@ private:
                 const bool overridden = material_.values.count(p.reference) || material_.textures.count(p.reference);
                 if (p.type == ShaderPropertyType::Texture2D) {
                     AssetId t = material_.textures.count(p.reference) ? material_.textures[p.reference] : p.texture;
-                    const std::string label = t ? context_->assets().displayName(t) : std::string(tr("(none)"));
                     ImGui::SetNextItemWidth(ImGui::CalcItemWidth());
-                    if (ImGui::BeginCombo("##tex", label.c_str())) {
-                        if (ImGui::Selectable(tr("(none)"), t == 0)) material_.textures[p.reference] = 0, write = true;
-                        for (const AssetInfo* info : context_->assets().all())
-                            // a render texture too: what a camera draws (mirrors, monitors)
-                            if ((info->type == AssetType::Texture || info->type == AssetType::RenderTexture) &&
-                                ImGui::Selectable(info->relative.c_str(), info->id == t))
-                                material_.textures[p.reference] = info->id, write = true;
-                        ImGui::EndCombo();
-                    }
-                    if (ImGui::BeginDragDropTarget()) {
-                        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ME_ASSET")) {
-                            const AssetId id = *static_cast<const AssetId*>(payload->Data);
-                            const AssetInfo* info = context_->assets().find(id);
-                            if (info && (info->type == AssetType::Texture || info->type == AssetType::RenderTexture))
-                                material_.textures[p.reference] = id, write = true;
-                        }
-                        ImGui::EndDragDropTarget();
-                    }
+                    if (textureCombo("##tex", t, tr("(none)"))) material_.textures[p.reference] = t, write = true;
                     ImGui::SameLine();
                     ImGui::TextUnformatted(p.name.c_str());
                 } else {

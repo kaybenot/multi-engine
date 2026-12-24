@@ -53,6 +53,9 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
             if (f.quantBits && (f.quantBits < 6 || f.quantBits > 20)) return bad("Quat takes 6 to 20 bits per component");
             if (f.flags & kFieldAngle) return bad("Quat takes no angle flag");  // [Transient] is fine
             break;
+        case FieldKind::Curve:
+            if (f.size != 8) return bad("Curve must be 8 bytes (CurveId)");
+            break;
         default: return bad("unknown field kind");
     }
     if (f.quantBits > 32) return bad("quantBits must be <= 32");

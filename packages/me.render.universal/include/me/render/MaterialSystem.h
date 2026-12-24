@@ -43,12 +43,19 @@ public:
     // The material must have been prepared this frame (useMaterial).
     bool appendValueBlock(MaterialHandle material, const MaterialValues& values, std::vector<float>& out) const;
 
+    /// The material an entity is drawn with: the given one, or one like it with the textures of the entity's values
+    /// (MaterialValues) in its slots, shared by all entities with the same textures. A texture that is still being read
+    /// counts as not set. Made on first use, dropped when nothing used it for a while (dropUnusedTextured).
+    MaterialHandle texturedMaterial(MaterialHandle material, const MaterialValues& values);
+    size_t texturedMaterials() const { return textured_.size(); }  ///< how many of them there are
+
     // A built-in full-screen effect as a material (FullScreenPass "effect"), and its shader (for
     // materials of one's own with other values).
     MaterialHandle builtinEffect(BuiltinEffect effect) const;
     ShaderHandle builtinEffectShader(BuiltinEffect effect) const { return builtinShaders_[static_cast<size_t>(effect)]; }
     bool isFullScreen(MaterialHandle material) const;   // a Full Screen shader (renderer features only)
     bool isTransparent(MaterialHandle material) const;  // blends with what is behind it
+    bool isTwoSided(MaterialHandle material) const;     // also draws the back of triangles
     // Whether one of the material's texture slots has this texture (its own value or its shader's default).
     // `twoSided`: it also draws the back of triangles.
     bool materialShows(MaterialHandle material, uint64_t textureAsset, bool* twoSided = nullptr) const;
@@ -87,13 +94,17 @@ protected:
         uint64_t textureKey = 0;          // of textures
         std::vector<uint32_t> places;     // its textures in the texture table
         uint64_t asset = 0;               // 0: default or transient
+        uint64_t version = 0;             // of its values: another number whenever they are set
         bool alive = false;
         bool dirty = true;                // descriptor set / block to (re)build
     };
     MaterialHandle allocMaterial();
     void prepareMaterial(GpuMaterial& material);
     void dropAssetMaterials();
-    void freeSetLater(rhi::ResourceSet set);
+    void dropTextured();
+    void dropUnusedTextured();  // once a frame
+    rhi::ResourceSet allocateTextureSet(rhi::ResourceSetPool& pool);
+    void freeSetLater(rhi::ResourceSetPool pool, rhi::ResourceSet set);
     void releaseTextures(GpuMaterial& material);
     // One draw can cover several materials when they have the same key: the same shader, reading its values per instance,
     // and the same resource sets (docs/design/draw-call-batching.md). 0: only itself.
@@ -108,12 +119,31 @@ protected:
 
     struct TextureSet {
         rhi::ResourceSet set;
+        rhi::ResourceSetPool pool;
         uint32_t uses = 0;
     };
+    // The materials of texturedMaterial(), by what they were made from.
+    struct TexturedKey {
+        MaterialHandle material = 0;
+        std::array<uint32_t, 4> properties{};  // of the shader, + 1 (0: unused)
+        std::array<uint64_t, 4> textures{};
+        bool operator==(const TexturedKey&) const = default;
+    };
+    struct TexturedKeyHash {
+        size_t operator()(const TexturedKey& k) const;
+    };
+    struct Textured {
+        MaterialHandle material = 0;
+        uint64_t version = 0;  // of the original's values
+        uint64_t frame = 0;    // when it was used last
+    };
+    std::unordered_map<TexturedKey, Textured, TexturedKeyHash> textured_;
+    uint64_t texturedSwept_ = 0;
+    uint64_t materialVersions_ = 0;
     std::unordered_map<uint64_t, TextureSet> textureSets_;  // by their textures and samplers
     rhi::ResourceSetLayout textureTableLayout_ = {};
-    rhi::ResourceSetPool descriptorPool_ = {};
-    std::shared_ptr<rhi::ResourceSetPool> poolRef_;  // shared with deferred frees
+    std::shared_ptr<std::vector<rhi::ResourceSetPool>> texturePools_;  // of textureSets_; shared with deferred frees
+    uint32_t setsPerTexturePool_ = 4;
     MaterialHandle errorMaterial_ = 0;
     MaterialHandle ghostMaterial_ = 0;
     std::vector<GpuMaterial> materials_;                 // index = MaterialHandle (0 = default)

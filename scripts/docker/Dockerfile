@@ -8,14 +8,16 @@ FROM mcr.microsoft.com/dotnet/runtime:${DOTNET_VERSION} AS dotnet
 
 # The engine's files a server needs: everything but the editor's libraries, the shaders and client-only audio
 FROM ubuntu:24.04 AS engine
+ARG TARGETARCH
 COPY . /in
 RUN set -eu; \
+    case "$TARGETARCH" in amd64) rid=linux-x64 ;; arm64) rid=linux-arm64 ;; *) echo "no server for $TARGETARCH"; exit 1 ;; esac; \
     mkdir -p /out/Managed /out/licenses; \
     cd /in/bin; \
     cp -a GameServer lib*.so* /out/; \
     rm -f /out/*.editor.so /out/libme.editor.so /out/libphonon.so* /out/libme.audio.steamaudio.so; \
     cp -r managed/Database /out/Managed/Database; \
-    find /out/Managed/Database/runtimes -mindepth 1 -maxdepth 1 ! -name linux-x64 -exec rm -r {} +; \
+    find /out/Managed/Database/runtimes -mindepth 1 -maxdepth 1 ! -name "$rid" -exec rm -r {} +; \
     find /out -name '*.pdb' -delete; \
     cp -r /in/LICENSE /in/THIRD_PARTY_NOTICES.md /in/licenses/. /out/licenses/; \
     if ldd /out/GameServer /out/*.so | grep 'not found'; then echo "a library the server needs is missing"; exit 1; fi

@@ -130,11 +130,11 @@ void SceneRenderer::planMotionDraws() {
         draw.first = k;
         draw.mesh = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
         const GpuMesh& mesh = meshes_[draw.mesh];
-        const bool part = draw.mesh == item.mesh && item.indexCount > 0 && uint64_t{item.firstIndex} + item.indexCount <= mesh.indexCount;
+        const IndexRange indices = itemIndices(item);
         draw.buffers = buffersOf(i, draw.mesh, kNoMaterial);
-        draw.args[0] = part ? item.indexCount : mesh.indexCount;
+        draw.args[0] = indices.count;
         draw.args[1] = last - k;
-        draw.args[2] = mesh.firstIndex + (part ? item.firstIndex : 0);
+        draw.args[2] = mesh.firstIndex + indices.first;
         draw.args[3] = skinnedItem(i) ? skinnedOffset_[i] / static_cast<uint32_t>(sizeof(MeshVertex)) : mesh.firstVertex;
         draw.args[4] = k;
         motionDraws_.push_back(draw);
@@ -367,7 +367,7 @@ bool SceneRenderer::sameDraw(size_t a, size_t b) const {
     const DrawItem& x = sorted_[a];
     const DrawItem& y = sorted_[b];
     return !skinnedItem(a) && !skinnedItem(b) && x.mesh == y.mesh && batchMaterial_[x.material] == batchMaterial_[y.material] && x.firstIndex == y.firstIndex &&
-           x.indexCount == y.indexCount;
+           x.indexCount == y.indexCount && x.lod == y.lod;
 }
 
 bool SceneRenderer::readsBindPose(MaterialHandle material) const {
@@ -418,8 +418,7 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
         const GpuMesh& mesh = meshes_[h];
         const uint32_t count = static_cast<uint32_t>(last - first);
         const DrawItem& head = sorted_[first];
-        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
-        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        const auto [firstIndex, indexCount] = itemIndices(head);
         (void)transparentPass;
         if (materials_[mat].textures) {
             const rhi::Pipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
@@ -499,8 +498,7 @@ void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
         const GpuMesh& mesh = meshes_[h];
         const uint32_t count = static_cast<uint32_t>(last - first);
         const DrawItem& head = sorted_[first];
-        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
-        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        const auto [firstIndex, indexCount] = itemIndices(head);
         const rhi::Pipeline pipeline =
             materials_[mat].textures ? gbufferPipelineFor(materials_[mat].shader, formats, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
         // SkipUntilReady: not drawn while its pipeline compiles, like the forward pass
@@ -514,6 +512,62 @@ void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
         }
         ++stats_.drawCalls;
         first = last;
+    }
+}
+
+// ================================================================================== pictures of surfaces
+
+bool SceneRenderer::recordSurfaces(SurfacePicture& picture) {
+    if (picture.items.empty() || picture.views.empty() || picture.width == 0 || picture.height == 0) return false;
+    for (const DrawItem& item : picture.items) {
+        if (item.mesh >= meshes_.size() || !meshes_[item.mesh].indexCount || item.material >= materials_.size() || !materials_[item.material].alive) return false;
+        const ShaderHandle shader = materials_[item.material].shader;
+        if (!shaders_[shader].alive || !gbufferEligible(*shaders_[shader].meta)) return false;
+        if (!gbufferPipelineFor(shader, kSurfaceFormats, false)) return false;
+    }
+    static const char* const kNames[3] = {"Surface Color", "Surface Normal", "Surface Emission"};
+    for (uint32_t i = 0; i < 3; ++i) picture.targets[i] = graph_.createTexture(kNames[i], {picture.width, picture.height, kSurfaceFormats[i]});
+    picture.depth = graph_.createTexture("Surface Depth", {picture.width, picture.height, kDepthFormat});
+    for (DrawItem& item : picture.items) {
+        useMaterial(item.material);
+        item.instance.wind = 0.0f;
+        item.bones = nullptr;
+        item.values = nullptr;
+    }
+    const size_t index = surfaceJobs_.size();
+    surfaceJobs_.push_back({picture.items, picture.views, 0, {}});
+    graph_.addPass("Surfaces", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+        for (uint32_t i = 0; i < 3; ++i) b.setColor(i, picture.targets[i], RGLoad::Clear, {0, 0, 0, 0});
+        b.setDepth(picture.depth, RGLoad::Clear, kFarDepth, true);
+        return [this, index](RGContext& c) { drawSurfaces(c, surfaceJobs_[index]); };
+    });
+    return true;
+}
+
+void SceneRenderer::drawSurfaces(RGContext& c, const SurfaceJob& job) {
+    rhi::CommandList& cmd = c.cmd;
+    const rhi::Buffer instances = build_.ringBuffer;
+    cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instances, 1), std::span<const uint64_t>(&job.instanceOffset, 1));
+    const std::span<const rhi::Format> formats(c.colorFormats, c.colorCount);
+    for (size_t v = 0; v < job.frameOffsets.size(); ++v) {
+        const SurfacePicture::View& view = job.views[v];
+        cmd.setViewport({static_cast<float>(view.x), static_cast<float>(view.y), static_cast<float>(view.width), static_cast<float>(view.height), 0.0f, 1.0f});
+        cmd.setScissor({static_cast<int32_t>(view.x), static_cast<int32_t>(view.y), view.width, view.height});
+        BoundMaterial bound;
+        for (size_t i = 0; i < job.items.size(); ++i) {
+            const DrawItem& item = job.items[i];
+            const rhi::Pipeline pipeline = materials_[item.material].textures ? gbufferPipelineFor(materials_[item.material].shader, formats, false) : rhi::Pipeline{};
+            if (!pipeline) continue;
+            bindMaterial(cmd, pipeline, item.material, build_.casterSet, job.frameOffsets[v], bound);
+            const GpuMesh& mesh = meshes_[item.mesh];
+            const rhi::Buffer vertices = meshVertices(mesh);
+            cmd.bindVertexBuffer(0, vertices);
+            cmd.bindVertexBuffer(2, vertices);  // (the bind pose)
+            cmd.bindIndexBuffer(meshIndices(mesh), 0, rhi::IndexType::Uint32);
+            const auto [firstIndex, indexCount] = itemIndices(item);
+            cmd.drawIndexed(indexCount, 1, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(i));
+            ++stats_.drawCalls;
+        }
     }
 }
 
@@ -652,7 +706,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
         const MaterialHandle mat = overridden ? settings.overrideMaterial : sorted_[first].material;
         size_t last = first + 1;
         while (!skinnedItem(first) && last < end && !skinnedItem(last) && passes(sorted_[last]) && sorted_[last].mesh == sorted_[first].mesh &&
-               sorted_[last].firstIndex == sorted_[first].firstIndex && sorted_[last].indexCount == sorted_[first].indexCount &&
+               sorted_[last].firstIndex == sorted_[first].firstIndex && sorted_[last].indexCount == sorted_[first].indexCount && sorted_[last].lod == sorted_[first].lod &&
                (overridden || batchMaterial_[sorted_[last].material] == batchMaterial_[sorted_[first].material]))
             ++last;
         const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
@@ -663,8 +717,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
         if (pipeline) {
             bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound, overridden);
             const DrawItem& head = sorted_[first];
-            const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
-            const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+            const auto [firstIndex, indexCount] = itemIndices(head);
             const int32_t firstVertex = bindMesh(cmd, first, mesh, mat, boundMesh);
             cmd.drawIndexed(indexCount, static_cast<uint32_t>(last - first), mesh.firstIndex + firstIndex, firstVertex, static_cast<uint32_t>(first));
             ++stats_.drawCalls;

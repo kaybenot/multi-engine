@@ -3,6 +3,7 @@
 # finds, loads and switches packages. Everything else is a package (packages/).
 add_library(me_core ${ME_LIBRARY_TYPE}
     src/core/Log.cpp
+    src/core/Curve.cpp
     src/core/InputControls.cpp
     src/core/Profiler.cpp
     src/core/Performance.cpp
@@ -17,6 +18,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/world/Builtins.cpp
     src/runtime/Project.cpp
     src/runtime/ProjectSettings.cpp
+    src/runtime/StaticColliders.cpp
     src/runtime/WorldHost.cpp
     src/packages/Package.cpp
     src/packages/PackageRegistry.cpp

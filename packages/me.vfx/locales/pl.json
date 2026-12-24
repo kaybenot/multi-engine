@@ -27,7 +27,6 @@
     "Aura": "Aura",
     "Back to the effect's default value.": "Powrót do domyślnej wartości efektu.",
     "Back to the particle's value.": "Powrót do wartości cząsteczki.",
-    "Bell": "Dzwon",
     "Bigger preview": "Większy podgląd",
     "Blackboard": "Tablica",
     "Block in {}": "Blok w {}",
@@ -43,7 +42,6 @@
     "Click to pick, or drag an asset here from the Project panel. Right-click: clear.": "Kliknij, aby wybrać, albo przeciągnij tu asset z panelu Projekt. Prawy przycisk: wyczyść.",
     "Color": "Kolor",
     "compiling...": "kompilowanie...",
-    "Constant": "Stała",
     "Contexts": "Konteksty",
     "Copy": "Kopiuj",
     "Default": "Domyślnie",
@@ -54,7 +52,6 @@
     "Disconnect all": "Rozłącz wszystko",
     "Don't save": "Nie zapisuj",
     "Double-click to edit.": "Kliknij dwukrotnie, aby edytować.",
-    "Drag keys; double-click adds one, right-click removes it. X: life (0..1).": "Przeciągaj klucze; dwuklik dodaje, prawy przycisk usuwa. X: życie (0..1).",
     "Drag onto the canvas to use it.": "Przeciągnij na płótno, aby jej użyć.",
     "Drifting snowflakes in world space that settle on the ground.": "Płatki śniegu dryfujące w world space i osiadające na ziemi.",
     "Duplicate": "Duplikuj",
@@ -73,8 +70,6 @@
     "Events": "Zdarzenia",
     "Explosion (one-shot)": "Wybuch (jednorazowy)",
     "Exposed": "Eksponowana",
-    "Fade in": "Pojawianie",
-    "Fade out": "Zanikanie",
     "File": "Plik",
     "Fire": "Ogień",
     "Fireflies": "Świetliki",
@@ -88,7 +83,6 @@
     "HDR colors are linear and may be brighter than 1 (glowing particles).": "Kolory HDR są liniowe i mogą być jaśniejsze niż 1 (świecące cząsteczki).",
     "Hot sparks stretched along their velocity, bouncing on the ground, each a tiny light.": "Gorące iskry rozciągnięte wzdłuż prędkości, odbijające się od podłoża, każda jest małym światłem.",
     "How it works": "Jak to działa",
-    "In and out": "Pojaw i zniknij",
     "Insert block above...": "Wstaw blok powyżej...",
     "Lays the graph out: a column per particle system, operators on the left of what they feed.": "Układa graf: kolumna na każdy system cząsteczek, operatory na lewo od tego, co zasilają.",
     "Like VisualEffects.SendEvent in C#: starts Spawn contexts listening to it or spawns into Initialize.": "Jak VisualEffects.SendEvent w C#: uruchamia konteksty Spawn, które go słuchają, albo spawnuje do Initialize.",
@@ -116,7 +110,6 @@
     "Paused": "Wstrzymany",
     "Play": "Odtwórz",
     "Play it with a Visual Effect component, or from C#: VisualEffects.PlayOneShot(effect, position).": "Odtwarzaj go komponentem Visual Effect albo z C#: VisualEffects.PlayOneShot(effect, position).",
-    "Pop": "Wyskok",
     "Portal": "Portal",
     "Preview": "Podgląd",
     "Properties": "Właściwości",
@@ -178,6 +171,7 @@
     "world space": "world space",
     "{} errors": "błędy: {}",
     "{} is saved but has errors: the scene keeps playing the last working version.": "{} jest zapisany, ale ma błędy: scena odtwarza ostatnią działającą wersję.",
-    "{} particles alive, {} particle lights": "żywe cząsteczki: {}, światła cząsteczek: {}"
+    "{} particles alive, {} particle lights": "żywe cząsteczki: {}, światła cząsteczek: {}",
+    "Life": "Życie"
   }
 }

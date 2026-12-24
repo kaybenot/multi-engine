@@ -98,6 +98,7 @@ internal static partial class Program
         Test("camera: ScreenPointToRay matches the projection (perspective, orthographic, limits)", CameraScreenRay);
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);
         Test("performance: statistics, history, spikes and metrics without allocations", PerformanceWithoutAllocations);
+        Test("curves: values as in C++, JSON, no allocations", Curves);
         Test("Color32: packing, hex, lerp", ColorValues);
         Test("project settings: the game's sections, settings pages, server-only keys", ProjectSettingsAccess);
         Test("assets: ids in JSON, the game's data files without the engine", AssetRefsInJson);

@@ -51,7 +51,7 @@ rhi::Buffer GpuResources::meshIndices(const GpuMesh& mesh) const {
 
 void GpuResources::releaseMeshBuffers(GpuMesh& mesh) {
     if (mesh.arenaPage != kNoArenaPage && arena_)
-        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertices.buffer ? 0u : mesh.vertexCount, mesh.firstIndex, mesh.indexCount});
+        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertices.buffer ? 0u : mesh.vertexCount, mesh.firstIndex, mesh.allIndices});
     mesh.arenaPage = kNoArenaPage;
     mesh.firstVertex = mesh.firstIndex = 0;
     destroyBufferLater(mesh.vertices);
@@ -63,7 +63,9 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     GpuMesh gpu;
     const bool skinned = mesh.skinned() && skinPipeline_;
     const size_t vbytes = mesh.vertices.size() * sizeof(MeshVertex);
-    const size_t ibytes = mesh.indices.size() * sizeof(uint32_t);
+    size_t allIndices = mesh.indices.size();  // the full mesh's, then those of its simplified copies
+    for (const MeshLod& lod : mesh.lods) allIndices += lod.indices.size();
+    const size_t ibytes = allIndices * sizeof(uint32_t);
     const size_t sbytes = skinned ? mesh.skin.size() * sizeof(SkinVertex) : 0;
     // skinned meshes: the compute pass reads the vertices as a storage buffer
     // device addresses: visual effects read vertices / indices directly (Position: Mesh); the Compat
@@ -82,7 +84,7 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         if (compat) pageBytes = std::min<uint64_t>(pageBytes, 128u << 20);  // effects bind a page as one storage buffer: every device can do 128 MB
         arena_->setPageBytes(pageBytes);
         MeshArena::Range range;
-        if (arena_->allocate(skinned ? 0u : static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()), range)) {
+        if (arena_->allocate(skinned ? 0u : static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(allIndices), range)) {
             gpu.arenaPage = range.page;
             gpu.firstVertex = range.firstVertex;
             gpu.firstIndex = range.firstIndex;
@@ -91,6 +93,7 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     const bool own = gpu.arenaPage == kNoArenaPage;
     gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
     gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
+    gpu.allIndices = static_cast<uint32_t>(allIndices);
     if (vbytes == 0 || ibytes == 0 || ((own || skinned) && !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false)) ||
         (own && !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false)) ||
         (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
@@ -101,7 +104,17 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         return 0;
     }
     std::memcpy(staging.mapped, mesh.vertices.data(), vbytes);
-    std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes, mesh.indices.data(), ibytes);
+    auto* stagedIndices = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(staging.mapped) + vbytes);
+    std::memcpy(stagedIndices, mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t));
+    uint32_t lodFirst = gpu.indexCount;
+    for (const MeshLod& lod : mesh.lods) {
+        std::memcpy(stagedIndices + lodFirst, lod.indices.data(), lod.indices.size() * sizeof(uint32_t));
+        GpuMesh::Lod& out = gpu.lods.emplace_back();
+        out.error = lod.error;
+        out.indices = {lodFirst, static_cast<uint32_t>(lod.indices.size())};
+        for (const SubMesh& part : lod.parts) out.parts.push_back({lodFirst + part.firstIndex, part.indexCount});
+        lodFirst += out.indices.count;
+    }
     if (skinned) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes, mesh.skin.data(), sbytes);
     ctx_->flush(staging.buffer, 0, vbytes + ibytes + sbytes);
     rhi::Buffer src = staging.buffer, vb = meshVertices(gpu), ib = meshIndices(gpu), sb = gpu.skin.buffer;
@@ -343,6 +356,21 @@ void GpuResources::invalidateAllMeshes() {
 const std::vector<SubMesh>& GpuResources::submeshes(MeshHandle mesh) const {
     static const std::vector<SubMesh> none;
     return mesh < meshes_.size() && meshes_[mesh].indexCount ? meshes_[mesh].submeshes : none;
+}
+
+GpuResources::IndexRange GpuResources::itemIndices(const DrawItem& item, uint32_t lod) const {
+    const bool known = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount;
+    const GpuMesh& mesh = meshes_[known ? item.mesh : 0];
+    const bool part = known && item.indexCount > 0 && uint64_t{item.firstIndex} + item.indexCount <= mesh.indexCount;
+    if (known && lod > 0 && lod <= mesh.lods.size()) {
+        const GpuMesh::Lod& copy = mesh.lods[lod - 1];
+        if (!part) return copy.indices;
+        for (size_t p = 0; p < mesh.submeshes.size() && p < copy.parts.size(); ++p)
+            if (mesh.submeshes[p].firstIndex == item.firstIndex && mesh.submeshes[p].indexCount == item.indexCount) return copy.parts[p];
+        // (a range that is no part of the mesh: only the full mesh has it)
+    }
+    if (part) return {item.firstIndex, item.indexCount};
+    return {0, mesh.indexCount};
 }
 
 bool GpuResources::meshBuffers(MeshHandle mesh, MeshBuffers& out) const {
@@ -655,6 +683,7 @@ MaterialHandle MaterialSystem::materialFor(uint64_t assetId) {
         m.missingPipeline = file.missingPipeline;
         m.values = std::move(file);
         m.asset = assetId;
+        m.version = ++materialVersions_;
         m.alive = true;
     }
     if (handle == 0) {
@@ -672,6 +701,12 @@ std::string MaterialSystem::materialError(uint64_t assetId) const {
     if (assetId == 0) return "no material";
     auto it = materialErrors_.find(assetId);
     return it == materialErrors_.end() ? std::string() : it->second;
+}
+
+bool MaterialSystem::isTwoSided(MaterialHandle handle) const {
+    if (handle >= materials_.size() || !materials_[handle].alive) return false;
+    const uint32_t shader = materials_[handle].shader;
+    return shader < shaders_.size() && shaders_[shader].meta && shaders_[shader].meta->state.cull != CullMode::Back;
 }
 
 bool MaterialSystem::materialShows(MaterialHandle handle, uint64_t textureAsset, bool* twoSided) const {
@@ -692,6 +727,7 @@ MaterialHandle MaterialSystem::createMaterial(ShaderHandle shader, const Materia
     m = GpuMaterial{};
     m.shader = shader < shaders_.size() && shaders_[shader].alive ? shader : 0;
     m.values = values;
+    m.version = ++materialVersions_;
     m.alive = true;
     return handle;
 }
@@ -699,17 +735,31 @@ MaterialHandle MaterialSystem::createMaterial(ShaderHandle shader, const Materia
 void MaterialSystem::updateMaterial(MaterialHandle handle, const MaterialFile& values) {
     if (handle == 0 || handle == errorMaterial_ || handle >= materials_.size() || !materials_[handle].alive) return;  // shared: never edited
     materials_[handle].values = values;
+    materials_[handle].version = ++materialVersions_;
     materials_[handle].dirty = true;
 }
 
-void MaterialSystem::freeSetLater(rhi::ResourceSet set) {
+void MaterialSystem::freeSetLater(rhi::ResourceSetPool pool, rhi::ResourceSet set) {
     if (!set) return;
-    // The pool may be gone by the time this runs (shutdown): the shared handle says so.
+    // The pools may be gone by the time this runs (shutdown): the shared list is empty then.
     rhi::Device* device = ctx_;
-    std::shared_ptr<rhi::ResourceSetPool> pool = poolRef_;
-    ctx_->defer([device, pool, set] {
-        if (*pool) device->freeSet(*pool, set);
+    ctx_->defer([device, pools = texturePools_, pool, set] {
+        if (!pools->empty()) device->freeSet(pool, set);
     });
+}
+
+rhi::ResourceSet MaterialSystem::allocateTextureSet(rhi::ResourceSetPool& pool) {
+    std::vector<rhi::ResourceSetPool>& pools = *texturePools_;
+    for (const rhi::ResourceSetPool p : pools)
+        if (const rhi::ResourceSet set = ctx_->allocateSet(p, textureSetLayout_)) {
+            pool = p;
+            return set;
+        }
+    const rhi::PoolSize size{rhi::ResourceType::CombinedTextureSampler, setsPerTexturePool_ * kMaxMaterialTextures};
+    pool = ctx_->createSetPool(setsPerTexturePool_, std::span<const rhi::PoolSize>(&size, 1), true);
+    if (!pool) return {};
+    pools.push_back(pool);
+    return ctx_->allocateSet(pool, textureSetLayout_);
 }
 
 rhi::ResourceSet MaterialSystem::textureTable() const { return textureTable_ ? textureTable_->set() : rhi::ResourceSet{}; }
@@ -719,7 +769,7 @@ void MaterialSystem::releaseTextures(GpuMaterial& m) {
         for (const uint32_t place : m.places) textureTable_->release(place);
     m.places.clear();
     if (const auto it = textureSets_.find(m.textureKey); m.textures && it != textureSets_.end() && --it->second.uses == 0) {
-        freeSetLater(it->second.set);
+        freeSetLater(it->second.pool, it->second.set);
         textureSets_.erase(it);
     }
     m.textures = {};
@@ -779,7 +829,67 @@ void MaterialSystem::destroyMaterial(MaterialHandle handle) {
     m = GpuMaterial{};
 }
 
+size_t MaterialSystem::TexturedKeyHash::operator()(const TexturedKey& k) const {
+    uint64_t h = k.material;
+    for (size_t i = 0; i < k.properties.size(); ++i) h = hashCombine(hashCombine(h, k.properties[i]), k.textures[i]);
+    return static_cast<size_t>(h);
+}
+
+MaterialHandle MaterialSystem::texturedMaterial(MaterialHandle handle, const MaterialValues& values) {
+    static_assert(MaterialValues::kSlots == std::tuple_size_v<decltype(TexturedKey::textures)>);
+    if (!(values.texture0 | values.texture1 | values.texture2 | values.texture3) || handle >= materials_.size() || !materials_[handle].alive) return handle;
+    const CompiledShader& shader = *shaders_[materials_[handle].shader].meta;
+    // the texture of every property, in the shader's order (so that the slots' order makes no other material)
+    TexturedKey key;
+    key.material = handle;
+    size_t count = 0;
+    for (uint32_t k = 0; k < shader.properties.size() && count < key.textures.size(); ++k) {
+        const ShaderProperty& p = shader.properties[k];
+        if (p.type != ShaderPropertyType::Texture2D) continue;
+        uint64_t texture = 0;
+        for (int i = 0; i < MaterialValues::kSlots; ++i)
+            if (values.texture(i) && p.reference == values.property(i)) texture = values.texture(i);
+        if (!texture || (textureFor(texture) == 0 && !texturesByAsset_.contains(texture))) continue;  // not set, or still being read
+        key.properties[count] = k + 1;
+        key.textures[count++] = texture;
+    }
+    if (count == 0) return handle;
+    const uint64_t frame = ctx_->frameNumber();
+    if (const auto it = textured_.find(key); it != textured_.end()) {
+        Textured& t = it->second;
+        t.frame = frame;
+        if (t.version == materials_[handle].version && materials_[t.material].shader == materials_[handle].shader) return t.material;
+        destroyMaterial(t.material);
+        textured_.erase(it);
+    }
+    MaterialFile file = materials_[handle].values;
+    for (size_t i = 0; i < count; ++i) file.textures[shader.properties[key.properties[i] - 1].reference] = key.textures[i];
+    const MaterialHandle made = createMaterial(materials_[handle].shader, file);
+    materials_[made].missingPipeline = materials_[handle].missingPipeline;
+    materials_[made].asset = materials_[handle].asset;  // (what the Frame Debugger names)
+    textured_[key] = {made, materials_[handle].version, frame};
+    return made;
+}
+
+void MaterialSystem::dropTextured() {
+    for (const auto& [key, t] : textured_) destroyMaterial(t.material);
+    textured_.clear();
+}
+
+void MaterialSystem::dropUnusedTextured() {
+    constexpr uint64_t kKeptFrames = 240;  // an entity that leaves the view and comes back finds its material
+    const uint64_t frame = ctx_->frameNumber();
+    if (textured_.empty() || frame < texturedSwept_ + kKeptFrames / 4) return;
+    texturedSwept_ = frame;
+    std::erase_if(textured_, [&](const auto& entry) {
+        if (frame <= entry.second.frame + kKeptFrames) return false;
+        destroyMaterial(entry.second.material);
+        return true;
+    });
+}
+
 void MaterialSystem::dropAssetMaterials() {
+    dropTextured();
     for (MaterialHandle i = 1; i < materials_.size(); ++i) {
         if (!materials_[i].alive) continue;
         if (materials_[i].asset) destroyMaterial(i);
@@ -892,7 +1002,7 @@ void MaterialSystem::prepareMaterial(GpuMaterial& m) {
     uint64_t key = 0x5445ull;
     for (const TextureTable::Entry& e : images) key = hashCombine(hashCombine(key, e.serial), e.sampler.value);
     TextureSet& shared = textureSets_[key];
-    if (!shared.set) shared.set = ctx_->allocateSet(descriptorPool_, textureSetLayout_);
+    if (!shared.set) shared.set = allocateTextureSet(shared.pool);
     if (!shared.set) {
         logError("out of material descriptor sets");
         textureSets_.erase(key);

@@ -72,16 +72,19 @@ Colors are packed sRGB `0xAABBGGRR` (red in the lowest byte), the format the GPU
 
 ## Per-entity material values
 
-A **MaterialValues** component changes up to four properties of the entity's material for that entity only, without a material per entity: team colors, a hit flash, a dissolve amount. In the Inspector pick the properties from the material's list and set their values. From code:
+A **MaterialValues** component changes up to four properties of the entity's material for that entity only, without a material per entity: team colors, a hit flash, a dissolve amount, a poster with its own picture. In the Inspector pick the properties from the material's list and set their values. From code:
 
 ```csharp
 var values = new MaterialValues();
 values.Set("_BaseColor", new Color32(255, 40, 40, 255)); // the property's reference, as in the graph's blackboard
 values.Set("_Dissolve", 0.3f);
+values.Set("_BaseMap", skin); // an AssetRef: a texture, or the render texture a camera draws into
 World.Add(enemy, values);
 ```
 
-Values are written as in .mat files (colors in sRGB) and replicate like any component. Entities with different values are still drawn together: instancing and GPU culling keep working, because each entity's instance points to its own copy of the material's values. Only shader graph materials (a .mat or a .shadergraph) read them, and only numbers, vectors, colors and booleans: textures cannot be changed this way, and a property the material does not have is ignored. A renderer feature that draws the entity with another material uses that material's own values.
+Values are written as in .mat files (colors in sRGB) and replicate like any component. Entities with different values are still drawn together: instancing and GPU culling keep working, because each entity's instance points to its own copy of the material's values. Only shader graph materials (a .mat or a .shadergraph) read them, and a property the material does not have is ignored. A renderer feature that draws the entity with another material uses that material's own values.
+
+A texture property takes a texture or a render texture; an empty one means the material's own, and so does one that is still being loaded. Entities with the same textures share them, however many there are. On the Full tier entities with different textures are still drawn together; on the Compat tier and in browsers every set of textures is a draw of its own, so prefer a few textures for many entities there. In-world UI follows the pointer only on screens whose own material shows the UI's texture, not on ones that get it through MaterialValues.
 
 ## Rendering layers
 

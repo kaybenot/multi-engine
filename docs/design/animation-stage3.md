@@ -132,7 +132,8 @@ gain. Hand-keyed clips with holds and still channels shrink much more.
 
 ## 7. Open
 
-- Hit capsules authored in the rig (override shapes, merged bones), and drawing them in the editor's Scene view.
+- Done 2026-12-24: hit capsules authored in the rig (override shapes, merged bones), and drawing them in the editor's
+  Scene view ([rig-hit-capsules.md](rig-hit-capsules.md)).
 - Winding back across a clip or state change (needs a short history of what played; today the clip playing now is
   taken at its start).
 - Pose LOD by view frustum and a per-frame budget; lower LOD for shadows-only models.

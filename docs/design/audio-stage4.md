@@ -82,6 +82,6 @@ through a door across their border. `audio_tests`: splitting, the file, and `Aud
 
 ## 6. Open
 
-- Probes placed by hand or along the navigation mesh.
-- Baked reflections for sounds that never move (Steam Audio's static source layer): no tracing for them.
+- Probes along the navigation mesh. (Probes placed by hand and baked reflections for sounds that never move:
+  [audio-stage5.md](audio-stage5.md).)
 - The new settings and the tile grid in the Scene view were not tried by hand.

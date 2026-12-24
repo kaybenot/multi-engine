@@ -91,14 +91,13 @@ bool SceneRenderer::createGpuDriven(const std::string& shaderDirectory) {
     lightClusterPipeline_ = pipeline("lightclusters", "csLightClusters", lightClusterPipelineLayout_, "light clusters");
     cullPipeline_ = pipeline("culling", "csCull", cullPipelineLayout_, "culling");
     if (!lightClusterPipeline_ || !cullPipeline_) return false;
-    if (device.caps().indirectFirstInstance) {  // (where the GPU culls at all)
-        cullEmitPipeline_ = pipeline("cullemit", "csCullEmit", cullPipelineLayout_, "culling (instances)");
-        if (!cullEmitPipeline_) return false;
-        // (without these it does a little less)
-        cullLatePipeline_ = pipeline("culling", "csCullLate", cullPipelineLayout_, "culling (late)");
-        if (device.caps().drawIndirectCount) compactMarkPipeline_ = pipeline("cullcompactmark", "csCompactMark", compactPipelineLayout_, "culling (compaction marks)");
-        if (compactMarkPipeline_) compactPipeline_ = pipeline("cullcompact", "csCompact", compactPipelineLayout_, "culling (compaction)");
-    }
+    cullEmitPipeline_ = pipeline("cullemit", "csCullEmit", cullPipelineLayout_, "culling (instances)");
+    if (!cullEmitPipeline_) return false;
+    // (without these it does a little less)
+    cullLatePipeline_ = pipeline("culling", "csCullLate", cullPipelineLayout_, "culling (late)");
+    if (device.caps().drawIndirectCount && device.caps().indirectFirstInstance)
+        compactMarkPipeline_ = pipeline("cullcompactmark", "csCompactMark", compactPipelineLayout_, "culling (compaction marks)");
+    if (compactMarkPipeline_) compactPipeline_ = pipeline("cullcompact", "csCompact", compactPipelineLayout_, "culling (compaction)");
     return true;
 }
 
@@ -143,7 +142,7 @@ bool SceneRenderer::gpuLightsWanted(const SceneView& view) const {
 }
 
 bool SceneRenderer::gpuCullingWanted(size_t opaqueCount) const {
-    if (gpuCulling_ == GpuWork::Off || !cullPipeline_ || !ctx_->caps().indirectFirstInstance || opaqueCount == 0) return false;
+    if (gpuCulling_ == GpuWork::Off || !cullPipeline_ || opaqueCount == 0) return false;
     if (gpuCulling_ == GpuWork::On || opaqueCount >= kGpuCullingFrom) return true;
     // (posed objects are a draw each on the CPU path, in every pass and shadow map)
     size_t posed = 0;
@@ -166,12 +165,12 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
         const DrawItem& head = sorted_[first];
         const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
         const GpuMesh& mesh = meshes_[h];
-        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+        const IndexRange indices = itemIndices(head);
         CullBatch b;
         b.first = static_cast<uint32_t>(first);
         b.count = static_cast<uint32_t>(last - first);
-        b.indexCount = part ? head.indexCount : mesh.indexCount;
-        b.firstIndex = mesh.firstIndex + (part ? head.firstIndex : 0);
+        b.indexCount = indices.count;
+        b.firstIndex = mesh.firstIndex + indices.first;
         // (as bindMesh() binds them)
         b.firstVertex = !skinnedItem(first) ? mesh.firstVertex : readsBindPose(head.material) ? 0u : skinnedOffset_[first] / static_cast<uint32_t>(sizeof(MeshVertex));
         b.mesh = h;
@@ -344,6 +343,8 @@ bool SceneRenderer::reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount) {
         }
     }
     if (bytes == 0) return true;
+    // (the instances of all views are the largest part, and one binding of the culling passes)
+    if (build_.gpuCulling && (build_.cameraViews + ShadowPlanner::kMaxCascades) * opaqueCount * sizeof(SceneInstance) > ctx_->caps().maxStorageBufferRange) return false;
     size_t start = 0;
     if (!reserveDriven(frameIndex, bytes, build_.drivenBuffer, start)) return false;
     for (uint64_t* offset : {&build_.clusterOffset, &build_.indexOffset, &build_.argsOffset, &build_.culledOffset, &build_.asideOffset,
@@ -539,13 +540,15 @@ bool SceneRenderer::writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t ba
         std::memcpy(data + oViews, cullViews_.data(), viewBytes);
         std::memcpy(data + oBuckets, batchBuckets_.data(), bucketBytes);
         // every view's draws start as these, with no instances: csCull counts them
+        // (without first instances in indirect draws they start at instance 0 of what drawCulled() binds)
+        const bool firstInstances = ctx_->caps().indirectFirstInstance;
         auto* args = reinterpret_cast<uint32_t*>(data + oArgs);
         for (const CullBatch& b : cullBatches_) {
             args[0] = b.indexCount;
             args[1] = 0;
             args[2] = b.firstIndex;
             args[3] = b.firstVertex;
-            args[4] = b.first;
+            args[4] = firstInstances ? b.first : 0;
             args += 5;
         }
         build_.cullInputOffset = base + oArgs;
@@ -723,6 +726,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
     const uint64_t instances = (tile ? build_.tileInstancesOffset : build_.culledOffset) + slot * build_.opaqueCount * sizeof(SceneInstance);
     const uint64_t draws = (build_.compactDraws ? (tile ? build_.tileCompactOffset : build_.compactOffset) : (tile ? build_.tileArgsOffset : build_.argsOffset)) +
                            slot * batches * kArgsStride;
+    const bool firstInstances = ctx_->caps().indirectFirstInstance;
     const uint64_t counts = (tile ? build_.tileCountsOffset : build_.countsOffset) + slot * batches * 4;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&buffer, 1), std::span<const uint64_t>(&instances, 1));
     const bool shadow = pass == CulledPass::Shadow;
@@ -768,15 +772,26 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
                     for (uint32_t i = 0; i < cullBatches_[b].count; ++i) items.push_back(cullBatches_[b].first + i);
             tagDraw(cmd, batch.mesh, mat, 0, items.size(), items.data(), bucket.meshes);
         }
+        uint32_t calls = ctx_->caps().multiDrawIndirect ? 1 : bucket.records;
         if (build_.compactDraws)
             cmd.drawIndexedIndirectCount(buffer, draws + uint64_t{bucket.first} * kArgsStride, buffer, counts + k * 4, bucket.records, kArgsStride);
-        else cmd.drawIndexedIndirect(buffer, draws + uint64_t{bucket.first} * kArgsStride, bucket.records, kArgsStride);
+        else if (!firstInstances) {
+            // a call per batch, with its instances bound where they start (WebGPU, which has no multi-draw either)
+            calls = 0;
+            for (uint32_t b = bucket.first; b < bucket.first + bucket.records; ++b) {
+                if (shadow && !cullBatches_[b].casters) continue;
+                ++calls;
+                const uint64_t own = instances + uint64_t{cullBatches_[b].first} * sizeof(SceneInstance);
+                cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&buffer, 1), std::span<const uint64_t>(&own, 1));
+                cmd.drawIndexedIndirect(buffer, draws + uint64_t{b} * kArgsStride, 1, kArgsStride);
+            }
+        } else cmd.drawIndexedIndirect(buffer, draws + uint64_t{bucket.first} * kArgsStride, bucket.records, kArgsStride);
         // (what was submitted: how many instances the GPU kept is known only on the GPU)
         if (shadow) {
-            ++stats_.shadowDrawCalls;
+            stats_.shadowDrawCalls += calls;
             stats_.shadowTriangles += bucket.triangles;
         } else if (pass == CulledPass::Camera || pass == CulledPass::GBuffer) {
-            ++stats_.drawCalls;
+            stats_.drawCalls += calls;
             if (view == 0) {  // (the late view's are among them)
                 stats_.instances += bucket.instances;
                 stats_.triangles += bucket.triangles;

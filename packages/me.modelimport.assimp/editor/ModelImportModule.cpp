@@ -105,6 +105,21 @@ public:
                 ImGui::SetTooltip("%s", tr("On: each take becomes an editable .clip in \"<Model> Animations\" and the model plays those clips "
                                            "(edits survive reimports). Off: the takes play as imported (large motion capture libraries)."));
         }
+        changed |= ImGui::Checkbox(tr("Simplified copies"), &settings.lods.enabled);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Copies of the model with fewer triangles, drawn when it is far away (Project Settings > Rendering > Model detail "
+                                       "says how soon). Physics and navigation keep the full model."));
+        if (settings.lods.enabled) {
+            int count = static_cast<int>(settings.lods.count);
+            if (ImGui::InputInt(tr("Copies"), &count) && count >= 1) {
+                settings.lods.count = static_cast<uint32_t>(count);
+                changed = true;
+            }
+            ui::dragFloat(tr("Triangles kept by each"), &settings.lods.reduction, 0.005f, 0.05f, 0.95f, "%.2f");
+            changed |= ImGui::IsItemDeactivatedAfterEdit();
+            ui::dragFloat(tr("Largest error (share of the size)"), &settings.lods.maxError, 0.001f, 0.0f, 1.0f, "%.3f");
+            changed |= ImGui::IsItemDeactivatedAfterEdit();
+        }
         if (info.path.extension() == ".bvh" || info.path.extension() == ".BVH") {  // motion capture: which frame is the rest pose
             int rest = settings.restFrame;
             ImGui::SetNextItemWidth(120);
@@ -209,6 +224,7 @@ public:
                          .number("rotateY", "New rotation around Y in degrees (0, 90, 180, 270): Mixamo / glTF characters face +Z, the engine's forward is -Z, so 180")
                          .boolean("convertUnits", "Convert the file's unit to meters (default on; FBX in centimeters)")
                          .boolean("convertClips", "Convert the takes to editable Studio clips in '<Model> Animations' (default on)")
+                         .boolean("lods", "Make simplified copies, drawn when the model is far away (default on)")
                          .choice("rootMotion", "inPlace (default: walks stay on their entity, their speed is kept as rootSpeed) or keep", {"inPlace", "keep"})
                          .stringArray("excludeNodes", "Nodes whose meshes are left out, by name (* and ? match): packs that put every weapon / helmet variant in one file. [] = none. The result lists meshNodes"),
             .timeoutSeconds = 120,
@@ -230,6 +246,7 @@ public:
                     if (args.has("rotateY")) settings.rotateY = static_cast<float>(args.number("rotateY")), changed = true;
                     if (args.has("convertUnits")) settings.convertUnits = args.boolean("convertUnits", true), changed = true;
                     if (args.has("convertClips")) settings.convertClips = args.boolean("convertClips", true), changed = true;
+                    if (args.has("lods")) settings.lods.enabled = args.boolean("lods", true), changed = true;
                     if (args.has("excludeNodes")) {
                         settings.excludeNodes.clear();
                         for (const auto& name : args.get("excludeNodes"))
@@ -264,6 +281,11 @@ public:
                                        {"rotateY", settings.rotateY},
                                        {"vertices", mesh.vertices.size()},
                                        {"triangles", mesh.indices.size() / 3}};
+                    if (!mesh.lods.empty()) {
+                        nlohmann::json lods = nlohmann::json::array();
+                        for (const MeshLod& lod : mesh.lods) lods.push_back({{"triangles", lod.indices.size() / 3}, {"error", lod.error}});
+                        out["lods"] = std::move(lods);
+                    }
                     if (!model.materials.empty()) {
                         nlohmann::json mats = nlohmann::json::array();
                         for (size_t i = 0; i < model.materials.size(); ++i) {

@@ -112,4 +112,7 @@ public enum UiFlags : uint
     /// <summary>Shown only while the player uses the touch screen (<see cref="Input.LastDevice"/>): on-screen sticks and
     /// buttons, which a keyboard, mouse or gamepad player does not need to see.</summary>
     TouchOnly = 1u << 6,
+    /// <summary>With a <see cref="UiDocument.TargetTexture"/>: the mouse and fingers reach the document also where a wall or
+    /// another object is in front of its screen. Without it only what the player sees can be pressed.</summary>
+    ThroughObjects = 1u << 7,
 }
