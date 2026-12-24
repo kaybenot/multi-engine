@@ -14,6 +14,10 @@
 
 #include "me/render/GpuResources.h"
 
+namespace me {
+class ShaderTrace;
+}
+
 namespace me::render {
 
 class PipelineCache : public GpuResources {
@@ -92,6 +96,9 @@ protected:
         bool gbufferFailed = false;
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
+        // its fragment stage for the CPU, made when first asked for (MaterialSystem::surfaceUv); nullptr then: it has none
+        std::shared_ptr<const ShaderTrace> trace;
+        bool traced = false;
     };
     // Pipeline creation: what the pipeline draws into and how.
     struct PipelineDesc {
