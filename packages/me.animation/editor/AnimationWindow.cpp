@@ -109,6 +109,11 @@ AnimationWindow::AnimationWindow(EditorContext& context) : context_(context), pr
                 return true;
             },
     });
+    // a double-click may open the clip in Animation Studio: this window opens its own
+    doc_.recoverable("Animation", [this] { return loaded_ ? path_ : fs::path(); }, [this](const fs::path& file, const json&) {
+        context_.windowOpen("Animation") = true;
+        open(file);
+    });
 }
 
 AnimationWindow::~AnimationWindow() { preview_.end(); }

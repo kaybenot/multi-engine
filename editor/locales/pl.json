@@ -80,7 +80,6 @@
     "A built-in theme cannot be changed: save your changes as a new theme.": "Wbudowanego motywu nie można zmienić: zapisz zmiany jako nowy motyw.",
     "A client system runs on each client: presentation, input, effects.": "System klienta działa na każdym kliencie: wygląd, sterowanie, efekty.",
     "A component is data attached to entities. Fields with [Sync] are sent to clients. Put it in Scripts/Server if only the server needs it.": "Komponent to dane dołączone do encji. Pola z [Sync] są wysyłane do klientów. Umieść go w Scripts/Server, jeśli potrzebuje go tylko serwer.",
-    "A copy of the open scene with unsaved changes is written to Library/Recovery.\nAfter a crash the editor offers to restore it.": "Kopia otwartej sceny z niezapisanymi zmianami trafia do Library/Recovery.\nPo awarii edytor zaproponuje jej przywrócenie.",
     "A copy of the scene \"{}\" with unsaved changes was kept ({}).": "Zachowano kopię sceny \"{}\" z niezapisanymi zmianami ({}).",
     "A dedicated server started with --admin-port N. Its token is in admin.token next to the server (or the ME_ADMIN_TOKEN environment variable it was started with).": "Serwer dedykowany uruchomiony z --admin-port N. Jego token jest w pliku admin.token obok serwera (albo w zmiennej środowiskowej ME_ADMIN_TOKEN, z którą go uruchomiono).",
     "A difference to the server smaller than this is ignored.": "Mniejsza różnica względem serwera jest ignorowana.",
@@ -950,7 +949,6 @@
     "Recent Projects": "Ostatnie projekty",
     "Record": "Nagrywaj",
     "Recover unsaved changes": "Odzyskaj niezapisane zmiany",
-    "Recovery copy of unsaved scenes": "Kopia awaryjna niezapisanych scen",
     "Rectangle": "Prostokąt",
     "Redo": "Ponów",
     "Redo {}": "Ponów: {}",
@@ -1767,6 +1765,12 @@
     "Web builds": "Buildy na web",
     "Threads in the browser": "Wątki w przeglądarce",
     "On: the site also gets a build of the engine with threads: physics, animation and loading use several processor cores. Browsers allow it only when the web server sends the headers Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp; without them the game plays the build without threads. Building takes about twice as long, players download one of the two.": "Włączone: strona dostaje też wersję silnika z wątkami: fizyka, animacje i wczytywanie korzystają z kilku rdzeni procesora. Przeglądarki pozwalają na to tylko wtedy, gdy serwer WWW wysyła nagłówki Cross-Origin-Opener-Policy: same-origin i Cross-Origin-Embedder-Policy: require-corp; bez nich gra używa wersji bez wątków. Budowanie trwa około dwa razy dłużej, gracze pobierają jedną z dwóch wersji.",
-    "Web: threads need a server that sends the COOP and COEP headers. To try them: python scripts/serve_web.py <folder> (in the engine's folder).": "Web: wątki wymagają serwera, który wysyła nagłówki COOP i COEP. Żeby je wypróbować: python scripts/serve_web.py <folder> (w folderze silnika)."
+    "Web: threads need a server that sends the COOP and COEP headers. To try them: python scripts/serve_web.py <folder> (in the engine's folder).": "Web: wątki wymagają serwera, który wysyła nagłówki COOP i COEP. Żeby je wypróbować: python scripts/serve_web.py <folder> (w folderze silnika).",
+    "Recovery copy of unsaved changes": "Kopia awaryjna niezapisanych zmian",
+    "Copies of the scene and of the files open in other windows (graphs, animations, sounds, UI) are written to Library/Recovery while they have unsaved changes.\nAfter a crash the editor offers to restore them.": "Kopie sceny i plików otwartych w innych oknach (grafy, animacje, dźwięki, UI) trafiają do Library/Recovery, dopóki mają niezapisane zmiany.\nPo awarii edytor zaproponuje ich przywrócenie.",
+    "Unsaved changes of these files were kept:": "Zachowano niezapisane zmiany tych plików:",
+    "Restore unsaved changes": "Przywrócenie niezapisanych zmian",
+    "Unsaved changes restored: {}. Save the file to keep them.": "Przywrócono niezapisane zmiany: {}. Zapisz plik, żeby je zachować.",
+    "The unsaved changes of {} could not be restored; they are in {}": "Nie udało się przywrócić niezapisanych zmian pliku {}; są w {}"
   }
 }

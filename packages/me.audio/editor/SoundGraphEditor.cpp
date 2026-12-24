@@ -67,6 +67,7 @@ SoundGraphEditor::SoundGraphEditor() {
             return true;
         },
     });
+    doc_.recoverable("SoundGraph", [this] { return loaded_ ? path_ : std::filesystem::path(); });
 }
 
 SoundGraphEditor::~SoundGraphEditor() { stopPreview(); }

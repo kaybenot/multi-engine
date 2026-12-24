@@ -25,6 +25,7 @@ class EditorContext;
 class AudioMixerWindow {
 public:
     AudioMixerWindow();
+    std::function<void()> onRecover;  // unsaved changes come back after a crash: show the window
     void drawWindow(EditorContext& context, bool& open);
     // Mixer.json changed on disk: taken unless there are unsaved changes here.
     void filesChanged(EditorContext& context);

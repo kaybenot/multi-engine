@@ -156,8 +156,8 @@ void PreferencesPanel::draw() {
     changed |= ImGui::Checkbox(tr("Sort files dropped on Assets/ into folders by kind"), &settings.sortImportedFiles);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A model goes to Assets/Models, a texture to Assets/Textures, ... (dropping on a subfolder keeps it there)."));
     ImGui::SetNextItemWidth(120);
-    changed |= ui::sliderInt(tr("Recovery copy of unsaved scenes"), &settings.autosaveSeconds, 0, 600, settings.autosaveSeconds ? "%d s" : tr("off"), 0, 86400);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A copy of the open scene with unsaved changes is written to Library/Recovery.\nAfter a crash the editor offers to restore it."));
+    changed |= ui::sliderInt(tr("Recovery copy of unsaved changes"), &settings.autosaveSeconds, 0, 600, settings.autosaveSeconds ? "%d s" : tr("off"), 0, 86400);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Copies of the scene and of the files open in other windows (graphs, animations, sounds, UI) are written to Library/Recovery while they have unsaved changes.\nAfter a crash the editor offers to restore them."));
 
     ImGui::SeparatorText(tr("Engine updates"));
     changed |= ImGui::Checkbox(tr("Look for a new engine version at start"), &settings.checkEngineUpdates);

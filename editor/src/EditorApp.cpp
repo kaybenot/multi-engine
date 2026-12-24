@@ -124,6 +124,11 @@ EditorApp::EditorApp() {
     // game code that throws in play mode stops play mode, not the editor (PlayService.h)
     play_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
     // What the scene's file operations (SceneService.h) need from the editor around them.
+    recovery_.setHost({
+        .projectFolder = [this] { return projectOpen_ ? project_.root : fs::path(); },
+        .autosaveSeconds = [this] { return settings_.autosaveSeconds; },
+        .openFile = [this](const fs::path& file) { openFile(file); },
+    });
     scenes_.setHost({
         .project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; },
         .playing = [this] { return play_.running(); },
@@ -281,6 +286,7 @@ void EditorApp::shutdown() {
     stopPlay();
     inspector_.releasePrefabWorld();
     build_.game.job.wait();
+    recovery_.removeCopies();  // what is unsaved now was given up (quitting asks)
     unloadPackages();
     git_.close();
     std::error_code ec;
@@ -452,6 +458,7 @@ void EditorApp::closeProject() {
     unloadPackages();
     std::error_code ec;
     scenes_.removeRecoveryCopy();
+    recovery_.removeCopies();
     scene_->invalidateAllAssets();  // first: meshes / textures being read in the background use assets_
     setActiveAssets(nullptr);
     assets_.close();
@@ -1342,6 +1349,7 @@ void EditorApp::update(float dt) {
     }
     forEachPackage("update", [dt](EditorPackage& m) { m.update(dt); });
     scenes_.autosave(dt);
+    if (projectOpen_ && !loadTask_) recovery_.update(dt);
     if (!loadTask_) prefabs_.checkFiles(dt);
 
     // game build + processes started from the editor
@@ -1805,16 +1813,24 @@ void EditorApp::drawModals() {
     if (ImGui::BeginPopupModal((std::string(tr("Recover unsaved changes")) + " " + ids[9]).c_str(), nullptr, flags)) {
         std::error_code ec;
         ImGui::TextUnformatted(tr("The editor did not close normally last time."));
-        ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", scenes_.displayName(),
-                                   formatFileTime(fs::last_write_time(scenes_.recoveryCandidate(), ec)))
-                                   .c_str());
+        if (!scenes_.recoveryCandidate().empty())
+            ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", scenes_.displayName(),
+                                       formatFileTime(fs::last_write_time(scenes_.recoveryCandidate(), ec)))
+                                       .c_str());
+        if (!recovery_.found().empty()) {
+            ImGui::TextUnformatted(tr("Unsaved changes of these files were kept:"));
+            for (const DocumentRecovery::Copy& c : recovery_.found())
+                ImGui::BulletText("%s", (pathToUtf8(c.file.filename()) + "  (" + c.window + ")").c_str());
+        }
         if (ui::button(tr("Restore"), ui::Icon::None, nullptr, false, 160)) {
-            scenes_.restoreRecovery();
+            if (!scenes_.recoveryCandidate().empty()) scenes_.restoreRecovery();
+            recovery_.restore();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ui::button(tr("Discard"), ui::Icon::None, nullptr, false, 160)) {
-            scenes_.discardRecovery();
+            if (!scenes_.recoveryCandidate().empty()) scenes_.discardRecovery();
+            recovery_.discard();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

@@ -93,6 +93,7 @@ TerrainGraphEditor::TerrainGraphEditor(editor::EditorContext& context, AssetId a
     document_.bind({.snapshot = [this] { return toJson(graph_); },
                     .restore = [this](const nlohmann::json& j) { restore(j); },
                     .save = [this](std::string* error) { return write(error); }});
+    document_.recoverable("TerrainGraph", [this] { return path_; });
     if (const AssetInfo* info = context_.assets().find(asset)) {
         path_ = info->path;
         name_ = editor::pathToUtf8(info->path.stem());

@@ -117,6 +117,7 @@ UiBuilder::UiBuilder(EditorContext& context)
                             if (j.is_string()) restore(j.get<std::string>());
                         },
                     .save = [this](std::string* error) { return write(error); }});
+    document_.recoverable("UiBuilder", [this] { return file_; });
 }
 
 UiBuilder::~UiBuilder() = default;

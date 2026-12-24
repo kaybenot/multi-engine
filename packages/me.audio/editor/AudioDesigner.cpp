@@ -79,6 +79,7 @@ AudioDesigner::AudioDesigner() {
             return true;
         },
     });
+    doc_.recoverable("AudioDesigner", [this] { return loaded_ ? path_ : std::filesystem::path(); });
 }
 
 void AudioDesigner::drawWindow(EditorContext& context, bool& open, bool focus) {

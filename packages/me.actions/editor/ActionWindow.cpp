@@ -66,6 +66,7 @@ ActionWindow::ActionWindow(EditorContext& context) : context_(context) {
                             reparse();
                         },
                     .save = [this](std::string* error) { return write(error); }});
+    document_.recoverable("Action", [this] { return file_; });
 }
 
 ActionWindow::~ActionWindow() { stopPreview(); }

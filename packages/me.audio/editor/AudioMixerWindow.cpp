@@ -58,6 +58,10 @@ AudioMixerWindow::AudioMixerWindow() {
             return true;
         },
     });
+    doc_.recoverable("AudioMixer", [this] { return loaded_ ? file_ : std::filesystem::path(); },
+                     [this](const std::filesystem::path&, const nlohmann::json&) {
+                         if (onRecover) onRecover();  // it reads the mixer when it is drawn
+                     });
 }
 
 void AudioMixerWindow::load(EditorContext& context) {

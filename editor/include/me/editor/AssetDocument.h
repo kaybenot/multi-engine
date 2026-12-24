@@ -16,11 +16,13 @@
 //   doc_.bind({.snapshot = [this] { return c_.toJson(); },
 //              .restore = [this](const json& j) { AnimatorController::fromJson(j, c_); },
 //              .save = [this](std::string* e) { return writeAnimatorController(path_, c_, e); }});
+//   doc_.recoverable("Animator", [this] { return path_; });  // unsaved changes survive a crash of the editor
 //   doc_.opened();                          // after loading a file
 //   if (edited) doc_.changed();             // after an edit made by code (widgets are noticed by themselves)
 //   ImGui::Begin(doc_.title(tr("Animator"), "Animator").c_str(), &open);
 //   doc_.handleShortcuts();                 // inside the window, before its widgets
 //   doc_.endFrame();  doc_.drawGuard();     // once per frame
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -49,6 +51,19 @@ public:
         std::function<bool(std::string* error)> save;        // write the file
     };
     void bind(Binding binding) { binding_ = std::move(binding); }
+
+    // Unsaved changes are kept in recovery copies and offered back after a crash. `kind` tells the kinds of documents
+    // apart (not translated); `file`: the file shown now (empty: none). After a crash the file is opened as a double-click
+    // would, or by `open` (with the snapshot that comes back next) for a window a double-click may not lead to.
+    void recoverable(std::string kind, std::function<std::filesystem::path()> file,
+                     std::function<void(const std::filesystem::path& file, const nlohmann::json& snapshot)> open = {});
+    // For the recovery copies: the document's kind and file (empty: takes no part), what it shows, putting a copy back as
+    // an unsaved step.
+    const std::string& recoveryKind() const;
+    std::filesystem::path recoveryFile() const;
+    nlohmann::json copy() const { return binding_.snapshot ? binding_.snapshot() : nlohmann::json(); }
+    bool openForRecovery(const std::filesystem::path& file, const nlohmann::json& snapshot);  // false: it has no `open`
+    void restoreCopy(const nlohmann::json& snapshot, const std::string& step);
 
     // A file was (re)loaded: the history starts here and nothing is unsaved.
     void opened();
