@@ -135,12 +135,14 @@ void test(const fs::path& root) {
     }
     VegetationSet set;
     Plant& tree = set.add(PlantKind::Model, "Tree");
+    tree.id = 1475906090;  // the id decides where plants stand: the same forest in every run, with nothing in front of the tree below
     tree.spacing = 12.0f;
     tree.slopeMax = 90.0f;
     tree.collision = true;
     tree.collisionRadius = 0.5f;
     tree.collisionHeight = 6.0f;
     Plant& fern = set.add(PlantKind::Model, "Fern");  // nothing to bump into
+    fern.id = 2;
     fern.spacing = 2.0f;
     fern.collision = false;
     CHECK(set.save(root / "Assets" / "forest.vegetation", &error));
