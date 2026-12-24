@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -73,20 +74,40 @@ uint64_t packRotation(Quat q) {
     }
     return bits;
 }
-Quat unpackRotation(uint64_t bits) {
-    const uint32_t largest = static_cast<uint32_t>(bits & 3u);
-    float c[4] = {};
-    float sum = 0.0f;
-    int shift = 2;
-    for (uint32_t i = 0; i < 4; ++i) {
-        if (i == largest) continue;
-        const auto n = static_cast<float>((bits >> shift) & ((1u << kRotationBits) - 1));
-        c[i] = n / kRotationSteps * 2.0f * kSmallest - kSmallest;
-        sum += c[i] * c[i];
-        shift += static_cast<int>(kRotationBits);
-    }
-    c[largest] = std::sqrt(std::max(0.0f, 1.0f - sum));
-    return normalize(Quat{c[0], c[1], c[2], c[3]});
+// A packed rotation as it is stored: the three kept components and the dropped one (never negative).
+struct SmallestThree {
+    float x, y, z, dropped;
+    uint32_t largest;  // which component was dropped
+};
+SmallestThree unpackSmallest(uint64_t bits) {
+    constexpr uint64_t kMask = (1u << kRotationBits) - 1;
+    constexpr float kScale = 2.0f * kSmallest / kRotationSteps;
+    auto part = [&](uint32_t i) { return static_cast<float>(static_cast<int32_t>((bits >> (2 + i * kRotationBits)) & kMask)) * kScale - kSmallest; };
+    const float x = part(0), y = part(1), z = part(2);
+    return {x, y, z, std::sqrt(std::max(0.0f, 1.0f - (x * x + y * y + z * z))), static_cast<uint32_t>(bits & 3u)};
+}
+// Each component in its place (a table: what is dropped is as good as random, a branch on it would be mispredicted).
+Quat placeSmallest(const SmallestThree& s) {
+    static constexpr uint8_t kPlace[4][3] = {{1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 1, 2}};
+    float c[4];
+    c[kPlace[s.largest][0]] = s.x;
+    c[kPlace[s.largest][1]] = s.y;
+    c[kPlace[s.largest][2]] = s.z;
+    c[s.largest] = s.dropped;
+    return Quat{c[0], c[1], c[2], c[3]};
+}
+Quat unpackRotation(uint64_t bits) { return normalize(placeSmallest(unpackSmallest(bits))); }
+// nlerp of two packed rotations. Keys next to each other nearly always dropped the same component: they are blended as
+// they are stored, and the result is put in place once.
+Quat blendPacked(uint64_t a, uint64_t b, float t) {
+    const SmallestThree p = unpackSmallest(a), q = unpackSmallest(b);
+    if (p.largest != q.largest) return nlerp(placeSmallest(p), placeSmallest(q), t);
+    const float sign = p.x * q.x + p.y * q.y + p.z * q.z + p.dropped * q.dropped < 0.0f ? -1.0f : 1.0f;
+    const float u = 1.0f - t, v = t * sign;
+    SmallestThree m{p.x * u + q.x * v, p.y * u + q.y * v, p.z * u + q.z * v, p.dropped * u + q.dropped * v, p.largest};
+    const float scale = 1.0f / std::sqrt(m.x * m.x + m.y * m.y + m.z * m.z + m.dropped * m.dropped);
+    m.x *= scale, m.y *= scale, m.z *= scale, m.dropped *= scale;
+    return placeSmallest(m);
 }
 
 // How far apart two keys of a channel are, in the unit of its tolerance.
@@ -213,7 +234,37 @@ void writeVectors(Writer& w, const std::vector<Vec3>& keys, bool enabled, float 
     stats.writtenBytes += w.size() - before;
 }
 
-bool readRotations(Reader& r, uint32_t frameCount, std::vector<Quat>& out) {
+// A reduced channel's frames and keys, as they are in the file, for sampling in place.
+int32_t packChannel(const std::vector<uint32_t>& frames, uint32_t frameCount, PackedKeys& packed) {
+    PackedKeys::Channel c;
+    c.blocks = static_cast<uint32_t>(packed.blocks.size());
+    c.keys = static_cast<uint32_t>(packed.keys.size());
+    packed.blocks.resize(packed.blocks.size() + (frameCount + 31) / 32);
+    PackedKeys::Block* blocks = packed.blocks.data() + c.blocks;
+    for (uint32_t f : frames) blocks[f / 32].kept |= 1u << (f % 32);
+    uint32_t before = 0;
+    for (uint32_t i = 0; i < (frameCount + 31) / 32; ++i) {
+        blocks[i].before = before;
+        before += static_cast<uint32_t>(std::popcount(blocks[i].kept));
+    }
+    packed.channels.push_back(c);
+    return static_cast<int32_t>(packed.channels.size()) - 1;
+}
+bool validFrames(const std::vector<uint32_t>& frames, uint32_t frameCount) {
+    for (size_t i = 1; i < frames.size(); ++i)
+        if (frames[i] <= frames[i - 1] || frames[i] >= frameCount) return false;
+    return frames.size() >= 2 && frames.back() + 1 == frameCount;
+}
+bool readKeyWords(Reader& r, size_t keys, PackedKeys& packed) {
+    const size_t at = packed.keys.size();
+    if (keys * 3 * sizeof(uint16_t) > r.remaining()) return false;
+    packed.keys.resize(at + keys * 3);
+    r.raw(packed.keys.data() + at, keys * 3 * sizeof(uint16_t));
+    return r.ok();
+}
+
+// `packed`: keep a reduced channel compressed there (its index in `channel`) instead of a key per frame in `out`.
+bool readRotations(Reader& r, uint32_t frameCount, std::vector<Quat>& out, PackedKeys* packed, int32_t& channel) {
     const uint8_t encoding = r.u8();
     if (encoding == kRawKeys) {
         out.resize(frameCount);
@@ -222,6 +273,11 @@ bool readRotations(Reader& r, uint32_t frameCount, std::vector<Quat>& out) {
     }
     std::vector<uint32_t> frames;
     if (encoding != kReducedKeys || !readFrames(r, frameCount, frames)) return false;
+    if (packed) {
+        if (!validFrames(frames, frameCount)) return false;
+        channel = packChannel(frames, frameCount, *packed);
+        return readKeyWords(r, frames.size(), *packed);
+    }
     std::vector<Quat> keys(frames.size());
     for (Quat& q : keys) {
         const uint64_t a = r.u16(), b = r.u16(), c = r.u16();
@@ -230,7 +286,7 @@ bool readRotations(Reader& r, uint32_t frameCount, std::vector<Quat>& out) {
     return r.ok() && expandKeys(frames, keys, frameCount, out);
 }
 
-bool readVectors(Reader& r, uint32_t frameCount, std::vector<Vec3>& out) {
+bool readVectors(Reader& r, uint32_t frameCount, std::vector<Vec3>& out, PackedKeys* packed, int32_t& channel) {
     const uint8_t encoding = r.u8();
     if (encoding == kRawKeys) {
         out.resize(frameCount);
@@ -240,12 +296,77 @@ bool readVectors(Reader& r, uint32_t frameCount, std::vector<Vec3>& out) {
     std::vector<uint32_t> frames;
     if (encoding != kReducedKeys || !readFrames(r, frameCount, frames)) return false;
     const Vec3 lo = r.vec3(), step = r.vec3();
+    if (packed) {
+        if (!validFrames(frames, frameCount)) return false;
+        channel = packChannel(frames, frameCount, *packed);
+        packed->channels.back().lo = lo;
+        packed->channels.back().step = step;
+        return readKeyWords(r, frames.size(), *packed);
+    }
     std::vector<Vec3> keys(frames.size());
     for (Vec3& v : keys) {
         const float x = r.u16(), y = r.u16(), z = r.u16();
         v = {lo.x + x * step.x, lo.y + y * step.y, lo.z + z * step.z};
     }
     return r.ok() && expandKeys(frames, keys, frameCount, out);
+}
+
+// Where a moment (frame `f.i0` and `f.a` of the way to the next) falls between a packed channel's keys: the words of
+// the key before it and of the key after it, and the way between them.
+struct PackedSpan {
+    const uint16_t* a = nullptr;
+    const uint16_t* b = nullptr;
+    float t = 0.0f;
+};
+// (std::popcount is a call into the compiler's library where the instruction cannot be assumed)
+inline uint32_t bitsSet(uint32_t v) {
+    v -= (v >> 1) & 0x55555555u;
+    v = (v & 0x33333333u) + ((v >> 2) & 0x33333333u);
+    return (((v + (v >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24;
+}
+inline PackedSpan packedSpan(const PackedKeys& packed, const PackedKeys::Channel& c, const ClipFrame& f) {
+    const PackedKeys::Block* blocks = packed.blocks.data() + c.blocks;
+    uint32_t w = f.i0 / 32;
+    const uint32_t upTo = 0xFFFFFFFFu >> (31 - f.i0 % 32);  // the frames of the block up to i0
+    uint32_t bits = blocks[w].kept & upTo;
+    PackedSpan s;
+    s.a = packed.keys.data() + c.keys + size_t{blocks[w].before + bitsSet(bits) - 1} * 3;
+    s.b = s.a;
+    if (f.i1 == f.i0) return s;  // the last frame: it always has a key
+    uint32_t from = w;
+    while (bits == 0) bits = blocks[--from].kept;  // (the first frame always has a key)
+    const uint32_t f0 = from * 32 + 31 - static_cast<uint32_t>(std::countl_zero(bits));
+    bits = blocks[w].kept & ~upTo;
+    while (bits == 0) bits = blocks[++w].kept;  // (and so has the last one)
+    const uint32_t f1 = w * 32 + static_cast<uint32_t>(std::countr_zero(bits));
+    s.b = s.a + 3;
+    s.t = (static_cast<float>(f.i0 - f0) + f.a) / static_cast<float>(f1 - f0);
+    return s;
+}
+Quat packedRotation(const PackedKeys& packed, int32_t channel, const ClipFrame& f) {
+    const PackedSpan s = packedSpan(packed, packed.channels[static_cast<size_t>(channel)], f);
+    auto bits = [](const uint16_t* w) { return w[0] | (uint64_t{w[1]} << 16) | (uint64_t{w[2]} << 32); };
+    return s.t > 0.0f ? blendPacked(bits(s.a), bits(s.b), s.t) : unpackRotation(bits(s.a));
+}
+Vec3 packedVector(const PackedKeys& packed, int32_t channel, const ClipFrame& f) {
+    const PackedKeys::Channel& c = packed.channels[static_cast<size_t>(channel)];
+    const PackedSpan s = packedSpan(packed, c, f);
+    // (blended before scaling: the range is the same for both keys)
+    auto axis = [&](int i, float lo, float step) {
+        const float a = s.a[i], b = s.b[i];
+        return lo + (a + (b - a) * s.t) * step;
+    };
+    return {axis(0, c.lo.x, c.step.x), axis(1, c.lo.y, c.step.y), axis(2, c.lo.z, c.step.z)};
+}
+
+// The channels a track has, at a moment, into a bone's transform (the others stay as they are).
+void sampleTrack(const AnimationClip& clip, const AnimationTrack& tr, const ClipFrame& f, BoneTransform& out) {
+    if (tr.packedTranslations >= 0) out.translation = packedVector(clip.packed, tr.packedTranslations, f);
+    else if (!tr.translations.empty()) out.translation = lerp(key(tr.translations, f.i0), key(tr.translations, f.i1), f.a);
+    if (tr.packedRotations >= 0) out.rotation = packedRotation(clip.packed, tr.packedRotations, f);
+    else if (!tr.rotations.empty()) out.rotation = nlerp(key(tr.rotations, f.i0), key(tr.rotations, f.i1), f.a);
+    if (tr.packedScales >= 0) out.scale = packedVector(clip.packed, tr.packedScales, f);
+    else if (!tr.scales.empty()) out.scale = lerp(key(tr.scales, f.i0), key(tr.scales, f.i1), f.a);
 }
 }  // namespace
 
@@ -507,18 +628,20 @@ bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoa
         AnimationClip& c = set.clips[i];
         r.seek(static_cast<size_t>(boneOffsets[i]));
         c.tracks.resize(trackCounts[i]);
+        PackedKeys* packed = load == ClipLoad::Sampling ? &c.packed : nullptr;
         for (AnimationTrack& t : c.tracks) {
             t.bone = r.str();
             t.boneHash = nameHash(t.bone);
             const uint8_t bits = r.u8();
             if (!r.ok()) break;
-            t.translations.resize((bits & kAbsentT) ? 0 : (bits & kAnimatedT) ? c.frameCount : 1);
-            t.rotations.resize((bits & kAbsentR) ? 0 : (bits & kAnimatedR) ? c.frameCount : 1);
-            t.scales.resize((bits & kAbsentS) ? 0 : (bits & kAnimatedS) ? c.frameCount : 1);
+            const uint32_t animated = version >= 6 ? 0 : c.frameCount;  // (version 6: sized by how it is stored)
+            t.translations.resize((bits & kAbsentT) ? 0 : (bits & kAnimatedT) ? animated : 1);
+            t.rotations.resize((bits & kAbsentR) ? 0 : (bits & kAnimatedR) ? animated : 1);
+            t.scales.resize((bits & kAbsentS) ? 0 : (bits & kAnimatedS) ? animated : 1);
             if (version >= 6) {  // animated channels say how they are stored
-                bool ok = (bits & kAnimatedT) ? readVectors(r, c.frameCount, t.translations) : (r.raw(t.translations.data(), t.translations.size() * sizeof(Vec3)), r.ok());
-                ok = ok && ((bits & kAnimatedR) ? readRotations(r, c.frameCount, t.rotations) : (r.raw(t.rotations.data(), t.rotations.size() * sizeof(Quat)), r.ok()));
-                ok = ok && ((bits & kAnimatedS) ? readVectors(r, c.frameCount, t.scales) : (r.raw(t.scales.data(), t.scales.size() * sizeof(Vec3)), r.ok()));
+                bool ok = (bits & kAnimatedT) ? readVectors(r, c.frameCount, t.translations, packed, t.packedTranslations) : (r.raw(t.translations.data(), t.translations.size() * sizeof(Vec3)), r.ok());
+                ok = ok && ((bits & kAnimatedR) ? readRotations(r, c.frameCount, t.rotations, packed, t.packedRotations) : (r.raw(t.rotations.data(), t.rotations.size() * sizeof(Quat)), r.ok()));
+                ok = ok && ((bits & kAnimatedS) ? readVectors(r, c.frameCount, t.scales, packed, t.packedScales) : (r.raw(t.scales.data(), t.scales.size() * sizeof(Vec3)), r.ok()));
                 if (!ok) return r.fail("broken bone keys in .anim file: ", path, error);
                 continue;
             }
@@ -527,6 +650,7 @@ bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoa
             r.raw(t.scales.data(), t.scales.size() * sizeof(Vec3));
         }
         if (!r.ok()) return r.fail("truncated .anim file: ", path, error);
+        c.packed.channels.shrink_to_fit(), c.packed.blocks.shrink_to_fit(), c.packed.keys.shrink_to_fit();  // kept as long as the clip
     }
     return true;
 }
@@ -570,11 +694,7 @@ void sampleClipOver(const AnimationClip& clip, const std::vector<int>& trackToBo
     for (size_t k = 0; k < tracks; ++k) {
         const int bone = trackToBone[k];
         if (bone < 0 || static_cast<size_t>(bone) >= pose.size()) continue;
-        const AnimationTrack& tr = clip.tracks[k];
-        BoneTransform& out = pose[static_cast<size_t>(bone)];
-        if (!tr.translations.empty()) out.translation = lerp(key(tr.translations, f.i0), key(tr.translations, f.i1), f.a);
-        if (!tr.rotations.empty()) out.rotation = nlerp(key(tr.rotations, f.i0), key(tr.rotations, f.i1), f.a);
-        if (!tr.scales.empty()) out.scale = lerp(key(tr.scales, f.i0), key(tr.scales, f.i1), f.a);
+        sampleTrack(clip, clip.tracks[k], f, pose[static_cast<size_t>(bone)]);
     }
 }
 
@@ -612,18 +732,11 @@ void sampleClip(const AnimationClip& clip, const std::vector<int>& trackToBone, 
     }
     if (clip.frameCount == 0) return;
     const ClipFrame f = clipFrame(clip, time, loop);
-    const uint32_t i0 = f.i0, i1 = f.i1;
-    const float a = f.a;
-
     const size_t tracks = std::min(clip.tracks.size(), trackToBone.size());
     for (size_t k = 0; k < tracks; ++k) {
         const int bone = trackToBone[k];
         if (bone < 0 || static_cast<size_t>(bone) >= n) continue;
-        const AnimationTrack& tr = clip.tracks[k];
-        BoneTransform& out = pose[static_cast<size_t>(bone)];
-        if (!tr.translations.empty()) out.translation = lerp(key(tr.translations, i0), key(tr.translations, i1), a);
-        if (!tr.rotations.empty()) out.rotation = nlerp(key(tr.rotations, i0), key(tr.rotations, i1), a);
-        if (!tr.scales.empty()) out.scale = lerp(key(tr.scales, i0), key(tr.scales, i1), a);
+        sampleTrack(clip, clip.tracks[k], f, pose[static_cast<size_t>(bone)]);
     }
     if (additive && !asDelta)  // shown on its own: on the rest pose
         for (size_t i = 0; i < n; ++i) pose[i] = addPose(skeleton.bones[i].rest, pose[i], 1.0f);

@@ -565,8 +565,9 @@ public static unsafe class Animation
     /// The nearest bone of an entity's skinned model that a ray (or, with <paramref name="radius"/>, a sphere moving
     /// along it) hits: a head shot, a hand. Every bone that moves vertices has a capsule made from the model, no setup
     /// needed. The server poses the bones only now, on demand, with what plays at <paramref name="time"/>: pass a
-    /// lag-compensated hit's <see cref="PastHit.Time"/> and the clips are wound back to what the shooter saw (the
-    /// entity's place comes from its history). A client tests the pose it shows (cosmetic hits, aiming help).
+    /// lag-compensated hit's <see cref="PastHit.Time"/> and the bones are where the shooter saw them, also when the clip
+    /// or the animator state has changed since (for entities with a <see cref="HistoryShape"/>; for others the clips
+    /// playing now are wound back). A client tests the pose it shows (cosmetic hits, aiming help).
     /// </summary>
     /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
     /// <param name="origin">Where the ray starts, world space.</param>

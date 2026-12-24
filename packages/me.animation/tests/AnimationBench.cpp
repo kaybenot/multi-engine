@@ -10,6 +10,7 @@
 //   animator/N      the same through an animator controller: the base layer only, then with an override
 //                   layer on half the bones and an additive layer on all of them
 //   properties/N    N entities without a skeleton playing a .clip with 4 float tracks (client and server)
+//   sampling        a pose of a clip with compressed keys against one key per frame, and the memory of both
 //   curves          evaluating source curves (Hermite) against sampled tracks, per channel
 // Run it in Release (build\Release\bin\animation_bench.exe).
 #include <algorithm>
@@ -27,6 +28,7 @@
 #include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
 #include "me/animation/ClipSource.h"
+#include "me/animation/PlayHistory.h"
 #include "me/animation/Skeleton.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/rendering/RenderComponents.h"
@@ -264,6 +266,69 @@ void curvesBench(const AnimationClip& compiled, const ClipSource& source) {
     if (sink == 12345.0f) std::printf(" ");
 }
 
+// Sampling clips whose keys stay compressed (ClipLoad::Sampling, what plays) against one key per frame (ClipLoad::All,
+// what tools read): one clip over and over, and 64 clips in turn (a crowd: the keys do not all fit the caches).
+void samplingBench(const fs::path& folder) {
+    const Skeleton skeleton = makeSkeleton();
+    AnimationClipSet set;
+    for (int i = 0; i < 64; ++i) {
+        AnimationClip c = makeClip(("Clip" + std::to_string(i)).c_str(), 1.0f);
+        c.frameCount = 301, c.duration = 10.0f;
+        for (size_t b = 0; b < c.tracks.size(); ++b) {
+            c.tracks[b].rotations.clear();
+            for (uint32_t f = 0; f < c.frameCount; ++f) {
+                const float t = static_cast<float>(f) / 30.0f, p = static_cast<float>(b) + static_cast<float>(i) * 0.37f;
+                const float a = std::sin(t * 6.283f + p) * 0.4f + std::sin(t * 14.1f + p * 1.7f) * 0.1f;
+                c.tracks[b].rotations.push_back(axisAngle(normalize(Vec3{0.3f, 1, 0.2f}), a));
+            }
+        }
+        c.tracks[0].translations.clear();
+        for (uint32_t f = 0; f < c.frameCount; ++f) c.tracks[0].translations.push_back({0, 1.0f + 0.03f * std::sin(static_cast<float>(f) * 0.42f), 0});
+        set.clips.push_back(std::move(c));
+    }
+    const fs::path file = folder / "sampling.anim";
+    std::string error;
+    if (!writeClips(file, set, &error)) return;
+    std::printf("\n| sampling a pose (60 bones, 10 s clips) | one clip, us | 64 clips in turn, us | keys of a clip, KB | reading a clip, us |\n|---|---:|---:|---:|---:|\n");
+    float sink = 0;
+    for (ClipLoad load : {ClipLoad::All, ClipLoad::Sampling}) {
+        AnimationClipSet read;
+        const double loadStart = nowMs();
+        for (int i = 0; i < 5; ++i)
+            if (!readClips(file, read, load, &error)) return;
+        const double loading = (nowMs() - loadStart) * 1000.0 / (5.0 * 64.0);
+        size_t bytes = 0;
+        for (const AnimationClip& c : read.clips) {
+            bytes += c.packed.channels.size() * sizeof(PackedKeys::Channel) + c.packed.blocks.size() * sizeof(PackedKeys::Block) + c.packed.keys.size() * 2;
+            for (const AnimationTrack& t : c.tracks) bytes += t.translations.size() * sizeof(Vec3) + t.rotations.size() * sizeof(Quat) + t.scales.size() * sizeof(Vec3);
+        }
+        const std::vector<int> map = mapTracks(read.clips[0], skeleton);
+        std::vector<BoneTransform> pose;
+        double us[2] = {};
+        constexpr int kPoses = 200000;
+        for (int many = 0; many < 2; ++many) {
+            const double start = nowMs();
+            for (int i = 0; i < kPoses; ++i) {
+                sampleClip(read.clips[many ? static_cast<size_t>(i % 64) : 0], map, skeleton, static_cast<float>(i % 9973) * 0.00131f, true, pose);
+                sink += pose[7].rotation.x;
+            }
+            us[many] = (nowMs() - start) * 1000.0 / kPoses;
+        }
+        std::printf("| %s | %.2f | %.2f | %.0f | %.0f |\n", load == ClipLoad::All ? "a key per frame" : "compressed", us[0], us[1],
+                    static_cast<double>(bytes) / 64.0 / 1024.0, loading);
+    }
+    // what the server's history of a recorded character costs a tick
+    std::vector<PlayHistory> histories(1000);
+    const std::vector<PlayedLayer> layers(2);
+    for (PlayHistory& h : histories) h.record(0, layers, 62);
+    const double start = nowMs();
+    for (Tick t = 1; t <= 1000; ++t)
+        for (PlayHistory& h : histories) h.record(t, layers, 62);
+    std::printf("\nhistory of what played, 2 layers: %.1f ns a tick and character, %.1f KB for 1 s at 60 Hz\n", nowMs() - start,
+                static_cast<double>(histories[0].bytes()) / 1024.0);
+    if (sink == 12345.0f) std::printf(" ");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -339,5 +404,6 @@ int main(int argc, char** argv) {
     AnimationClip compiled;
     compileClip(lightClip(), compiled);
     curvesBench(compiled, lightClip());
+    samplingBench(project.root);
     return 0;
 }
