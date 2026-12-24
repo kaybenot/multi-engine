@@ -8,6 +8,7 @@
 //                      free slot, one whose sound is over, or that of a sound much quieter than it.
 //   reflection thread  simulate(): the impulse response of every slot in use, a few times a second and at once when a
 //                      sound got a slot (under the lock of the simulation: the scene must not change meanwhile).
+//                      A sound at a place whose reflections were baked gets them from the probes around the listener: no rays.
 //   audio thread       voices write their sound into their slot's ring; mixBlock() runs the effects, once a block, so an
 //                      echo rings on when the sound and its voice are gone.
 //
@@ -133,6 +134,7 @@ public:
                 iplSourceRelease(&s->source);
             }
         }
+        for (IPLProbeBatch b : probes_) iplSimulatorRemoveProbeBatch(simulator_, b);
         if (decode_) iplAmbisonicsDecodeEffectRelease(&decode_);
         if (simulator_) iplSimulatorRelease(&simulator_);
     }
@@ -144,6 +146,18 @@ public:
         iplSimulatorSetScene(simulator_, scene);
         iplSimulatorCommit(simulator_);
         hasScene_ = scene != nullptr;
+    }
+
+    // Baked probes with reflections of sounds in them (main thread, the simulation idle; the batch stays the caller's).
+    void addProbes(IPLProbeBatch batch) {
+        iplSimulatorAddProbeBatch(simulator_, batch);
+        iplSimulatorCommit(simulator_);
+        probes_.push_back(batch);
+    }
+    void removeProbes(IPLProbeBatch batch) {
+        if (std::erase(probes_, batch) == 0) return;
+        iplSimulatorRemoveProbeBatch(simulator_, batch);
+        iplSimulatorCommit(simulator_);
     }
 
     // ---- main thread
@@ -200,10 +214,16 @@ public:
         return n;
     }
 
+    // How many of them have baked ones (any thread).
+    int baked() const { return baked_.load(std::memory_order_relaxed); }
+
     // ---- reflection thread (or any, the simulation locked)
-    void simulate(const IPLCoordinateSpace3& listener) {
-        if (!hasScene_) return;
+    // `bakedAt(position, layer)`: the baked reflections of a sound there, for this listener. Where there are none the sound
+    // is traced, if there is something to trace (`geometry`).
+    template <class BakedAt>
+    void simulate(const IPLCoordinateSpace3& listener, bool geometry, const BakedAt& bakedAt) {
         bool any = false;
+        int bakedSounds = 0;
         simulated_.assign(slots_.size(), 0);
         for (size_t i = 0; i < slots_.size(); ++i) {
             Slot& s = *slots_[i];
@@ -214,6 +234,11 @@ public:
                 // (a sound that ended before its response was there still gets one: its echoes are to come)
                 if (s.used || s.ready.load(std::memory_order_relaxed) != generation) simulated_[i] = generation;
                 in.source = space(s.position, s.forward);
+                if (simulated_[i]) {
+                    if (bakedAt(s.position, in.bakedDataIdentifier)) in.baked = IPL_TRUE;
+                    else if (!geometry || !hasScene_) simulated_[i] = 0;
+                }
+                if (in.baked && s.used) ++bakedSounds;
             }
             in.flags = simulated_[i] ? IPL_SIMULATIONFLAGS_REFLECTIONS : static_cast<IPLSimulationFlags>(0);
             in.distanceAttenuationModel.type = IPL_DISTANCEATTENUATIONTYPE_DEFAULT;
@@ -222,6 +247,7 @@ public:
             iplSourceSetInputs(s.source, IPL_SIMULATIONFLAGS_REFLECTIONS, &in);
             any = any || simulated_[i];
         }
+        baked_.store(bakedSounds, std::memory_order_relaxed);
         if (!any) return;
         IPLSimulationSharedInputs shared{};
         shared.listener = listener;
@@ -378,6 +404,8 @@ private:
     IPLSimulator simulator_ = nullptr;
     IPLAmbisonicsDecodeEffect decode_ = nullptr;
     bool hasScene_ = false;
+    std::vector<IPLProbeBatch> probes_;
+    std::atomic<int> baked_{0};
     std::vector<std::unique_ptr<Slot>> slots_;
     std::vector<uint32_t> simulated_;  // simulate(): the generation each slot is simulated for (0: not)
     std::vector<float> in_, out_, sum_, stereo_;

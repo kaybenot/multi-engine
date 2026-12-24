@@ -1,7 +1,8 @@
 // Steam Audio tests (no sound card: the engine mixes into memory): a tone left, right, ahead and
 // far away through the binaural (HRTF) and the panning path of the spatializer; acoustics: a wall
 // between the source and the listener (occlusion, transmission), and the reverb of a closed room; baked probes
-// (SteamAudioProbeTests.inl); reflections per sound (SteamAudioReflectionTests.inl).
+// (SteamAudioProbeTests.inl); reflections per sound (SteamAudioReflectionTests.inl); probes placed by
+// hand and baked reflections (SteamAudioStaticTests.inl).
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -93,6 +94,7 @@ void listen(AssetId event, Vec3 position, double& left, double& right, int settl
 
 #include "SteamAudioProbeTests.inl"
 #include "SteamAudioReflectionTests.inl"
+#include "SteamAudioStaticTests.inl"
 
 int main() {
     auto package = createSteamAudioPackage();  // registers itself as the spatializer
@@ -270,6 +272,12 @@ int main() {
 
     if (tone) testProbes(assets, root, tone);
     if (noise) testReflections(root, noise);
+    if (tone) {
+        const AssetInfo* dry = assets.findByPath(root / "Audio" / "Events" / "Dry.audioevent");  // (written by testProbes)
+        CHECK(dry != nullptr);
+        if (dry) testProbesByHand(tone, dry->id);
+    }
+    if (noise) testBakedReflections(root, noise);
 
     package.reset();
     CHECK(spatializer() == nullptr);
