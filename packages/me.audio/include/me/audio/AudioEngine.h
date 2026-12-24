@@ -254,6 +254,10 @@ public:
     void setPosition(InstanceId id, Vec3 position, Vec3 forward);
     void setVolume(InstanceId id, float volume);
     void setPitch(InstanceId id, float pitch);
+    // A key of an instrument pressed (velocity 1..127) or let go (0) now, heard with the next block: the editor's
+    // keyboard. `strip`: a track, or a note clip with effects of its own (AudioEventDesc::stripOf). Key 255 with
+    // velocity 0 lets every key go.
+    void note(InstanceId id, int strip, int key, int velocity);
     // Lets an event play to its end: its loop region stops looping, looping instruments end after
     // their current round.
     void release(InstanceId id);
@@ -318,7 +322,8 @@ public:
     // stunned): until the mixer is loaded again. An active snapshot that moves the same parameter wins. False when
     // the bus, the element or the parameter is not there.
     bool setBusEffectParameter(std::string_view bus, const std::string& elementId, const std::string& paramId, float value);
-    // The same for an effect of a playing instance: of a track's chain (track >= 0) or of the event's (-1).
+    // The same for an effect of a playing instance: of a track's chain (track >= 0; a clip's own effects by its strip,
+    // AudioEventDesc::stripOf) or of the event's (-1).
     float readout(InstanceId id, int track, const std::string& elementId, int index);
     // A plugin is unregistered: every chain that has it is made again without it (PluginRegistry calls it).
     void pluginRemoved(const char* id);
@@ -326,7 +331,8 @@ public:
     // ---- meters of an instance's tracks (the editor's preview; off by default, they cost a little in the mix)
     void setTrackMetering(InstanceId id, bool on);
     // The highest sample of each track's two channels since the last call (linear, 1 = full scale), after the
-    // track's volume and before the event's. Empty while the instance is not mixed.
+    // track's volume and before the event's; then of each clip with effects of its own (AudioEventDesc::lanes). Empty
+    // while the instance is not mixed.
     std::vector<std::array<float, 2>> takeTrackPeaks(InstanceId id);
 
     // ---- snapshots of Mixer.json: blend in / out with their fades

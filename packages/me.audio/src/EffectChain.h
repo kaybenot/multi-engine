@@ -1,6 +1,7 @@
 #pragma once
-// A chain of effects as it runs: the plugins of a track's, an event's or a bus's chain (me/audio/Plugin.h), in
-// order, with their parameters ramped per block, bypass with a short crossfade, elements whose plugin is missing
+// A chain of effects as it runs: the plugins of a clip's, a track's, an event's or a bus's chain
+// (me/audio/Plugin.h), in order or wired as a graph (me/audio/ChainGraph.h: branches that split and mix, lined up for
+// their latency), with their parameters ramped per block, bypass with a short crossfade, elements whose plugin is missing
 // (they pass the sound through), protection from a plugin that outputs NaN or infinity (it is replaced by its input
 // and reported once), and the two elements the engine places itself: the fader (the event's volume and fades, from
 // a gain curve the owner computes) and the spatializer (a plugin with kPluginSpatial: 1 or 2 channels in, stereo
@@ -37,6 +38,7 @@ public:
         uint32_t sampleRate = 48000;
         uint32_t maxFrames = 4096;
         uint32_t channels = 2;    // in
+        uint32_t outChannels = 0; // out: 0 = what the last element gives (a track's chain hands the mix on in the mix's channels)
         bool fader = false;       // an implicit fader before the first element when the chain has none
         // the spatial plugin of an implicit spatializer after the last element (an event with 3D and no explicit
         // spatializer); empty: none
@@ -106,6 +108,7 @@ public:
     // Audio thread: when the chain is only the fader and one effect that processes interleaved buffers (a 3D event
     // without effects: fader + spatializer), runs it without the planar copies; false when it cannot (the caller
     // then calls process()). `io` already has the fader's gain applied.
+    bool direct() const { return !graph_ && elements_.size() == 2; }
     bool processDirect(const float* io, float* out, uint32_t frames, const SpatialParams* spatial);
 
     // Audio thread. `io`: interleaved, channels() in; out: interleaved, outChannels() (may be `io` when they are
@@ -115,13 +118,40 @@ public:
                  const SpatialParams* spatial = nullptr, const Transport* transport = nullptr, uint32_t keyChannels = 2);
 
 private:
+    // One input of an element of a graph (or of its output): whose sound, how loud, how much later so that it lines up
+    // with the inputs that took longer.
+    struct Link {
+        int from = -1;              // an element, -1: the chain's input
+        std::string to;             // the element of the description it is read from, and which of its links
+        int index = -1;
+        size_t value = 0;           // its gain in the values
+        float now = 1.0f;           // audio thread: where the gain is
+        uint32_t delay = 0, at = 0; // frames, the position in `line`
+        std::vector<float> line;    // planar, 2 x delay
+    };
     void copyValues(const std::vector<EffectElement>& elements, std::vector<float>& values, std::vector<uint8_t>& bypass) const;
+    static std::string shapeOf(const std::vector<EffectElement>& elements);
+    void takeValues();  // audio thread: the values the control thread wrote
+    // Audio thread: element k works on `cur` (ch channels, planar); its output is in `cur` after it (`next` is the other
+    // buffer). Returns the channels of the output.
+    uint32_t runElement(size_t k, float*& cur, float*& next, uint32_t ch, uint32_t frames, const float* fader, const float* const* sidechain, const SpatialParams* spatial,
+                        const Transport* transport, uint32_t keyChannels);
+    // Audio thread: the sum of `links` into `dst` (planar), as `ch` channels.
+    void gather(std::vector<Link>& links, float* dst, uint32_t ch, uint32_t frames);
 
     uint32_t rate_ = 48000;
     uint32_t maxFrames_ = 4096;
     uint32_t channels_ = 2, outChannels_ = 2;
     uint32_t tail_ = 0, latency_ = 0;
     std::vector<std::unique_ptr<Element>> elements_;
+    std::string shape_;  // of the elements it was made from (sameShape)
+    bool graph_ = false;
+    std::vector<size_t> order_;                 // graph: the elements as they run
+    std::vector<std::vector<Link>> links_;      // graph: per element its inputs
+    std::vector<uint32_t> inputChannels_;       // graph: per element the channels its inputs are summed in
+    std::vector<Link> outLinks_;
+    std::vector<std::vector<float>> outputs_;   // graph: per element what it gave this block (planar)
+    std::vector<float> input_;                  // graph: what the chain got (planar)
     // planar buffers: two of 2 x maxFrames (ping-pong) and the dry copy for crossfades
     std::vector<float> a_, b_, dry_, key_[2];
     std::vector<float> zeros_;

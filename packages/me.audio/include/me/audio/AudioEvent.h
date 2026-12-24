@@ -82,7 +82,13 @@ struct AudioParameterDesc {
     static AudioParameterDesc fromJson(const nlohmann::json& j);
 };
 
-// An element of an effect chain (of a track, of an event, of a bus): which plugin (me/audio/Plugin.h), its
+// A link into an effect element of a graph (ChainGraph.h): which element's sound comes in, and how loud.
+struct EffectLink {
+    std::string from;  // an element of the same chain, or "in": what the chain gets
+    float gainDb = 0.0f;
+};
+
+// An element of an effect chain (of a clip, of a track, of an event, of a bus): which plugin (me/audio/Plugin.h), its
 // parameters by id, its own state, and what keys it. A plugin that is not registered (its package is off) keeps
 // everything as it was read and passes the sound through.
 struct EffectElement {
@@ -93,6 +99,10 @@ struct EffectElement {
     nlohmann::json state;  // the plugin's own settings (AudioEffect::saveState), null when none
     // What keys it (a compressor's sidechain): on a bus, another bus; on an event's track, another track's id.
     std::string sidechain;
+    // A chain can be a graph (ChainGraph.h): a wired element takes the sum of `inputs` instead of the element before it.
+    bool wired = false;
+    std::vector<EffectLink> inputs;
+    float x = 0.0f, y = 0.0f;  // its place on the editor's canvas
 
     float param(std::string_view id, float fallback) const;
     void setParam(std::string_view id, float value);
@@ -180,6 +190,10 @@ struct AudioClip {
     std::string conditionParameter;
     float conditionMin = 0.0f;
     float conditionMax = 1.0f;
+    // Effects on this clip's sound alone, before it joins the track (a chain or a graph, ChainGraph.h). Its own fades
+    // and gain come before them, the track's volume after them, so an echo of the clip rings on after its end. Not for
+    // nested events (their events have chains of their own).
+    std::vector<EffectElement> chain;
 
     float end() const { return start + length; }
 };
@@ -310,6 +324,15 @@ struct AudioEventDesc {
     // (clips without a length count as `soundLength`).
     float timelineLength(float soundLength = 0.0f) const;
     const AudioParameterDesc* findParameter(const std::string& name) const;
+    // The clips with a chain of their own, (track, clip) in order. The engine runs each as a strip of its own next to the
+    // tracks: strip `tracks.size() + n` is lane n.
+    std::vector<std::pair<int, int>> lanes() const;
+    // The strip a clip plays into: its lane, or its track.
+    int stripOf(int track, int clip) const;
+    // What a lane's sound goes through: the track's instrument for a note clip, then the clip's chain.
+    std::vector<EffectElement> laneElements(int track, int clip) const;
+    // The same by strip: a track's (AudioTrack::elements), a lane's, or (-1) the event's chain.
+    std::vector<EffectElement> stripElements(int strip) const;
     // Every sound the event can play (its own clips; not the sounds of nested events, see nestedEvents()).
     std::vector<AssetId> allSounds() const;
     // The events its clips nest (AudioClip::event), each once.
