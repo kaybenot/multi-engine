@@ -1,0 +1,129 @@
+{
+  "version": 3,
+  "entities": [
+    {
+      "components": {
+        "MultiEngine.Camera": {
+          "clearColor": 4280557340,
+          "farClip": 2000,
+          "fieldOfView": 60,
+          "nearClip": 0.1,
+          "orthographicSize": 5,
+          "priority": 0,
+          "projection": 0
+        },
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Arena Camera"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            10
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "id": 1
+    },
+    {
+      "id": 2,
+      "components": {
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Wall"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "mesh": "3eb50c0000000201"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "components": {
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Hum"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            9
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.AudioEmitter": {
+          "event": "3eb50c0000000013"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "components": {
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Light"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.AmbientLight": {}
+      }
+    }
+  ]
+}

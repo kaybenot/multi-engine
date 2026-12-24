@@ -201,7 +201,7 @@ public:
                 files.push_back(relative);
                 files.push_back(relative + ".meta");
             }
-            packs.push_back({{"file", bank.pack}, {"mount", "Content/Audio"}, {"files", std::move(files)}});
+            packs.push_back({{"file", bank.pack}, {"mount", "Content/Audio"}, {"files", std::move(files)}, {"map", bank.name}});
         }
         if (!writeJsonFile(audioOut / kSoundBanksFile, written.toJson(), error)) return false;
         ++build.files;

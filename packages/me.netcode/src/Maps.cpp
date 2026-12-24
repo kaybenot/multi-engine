@@ -1,4 +1,5 @@
 #include "me/maps/Maps.h"
+#include "me/maps/MapFiles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -201,6 +202,13 @@ const MapDefinition* MapRegistry::find(std::string_view name) const {
         if (m.name == name) return &m;
     return nullptr;
 }
+
+namespace {
+IMapFiles* g_mapFiles = nullptr;
+}
+
+IMapFiles* mapFiles() { return g_mapFiles; }
+void setMapFiles(IMapFiles* files) { g_mapFiles = files; }
 
 const MapDefinition* MapRegistry::findById(AssetId id) const {
     if (!id) return nullptr;

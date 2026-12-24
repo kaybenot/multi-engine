@@ -141,8 +141,15 @@ public:
     // A streaming map's loader also gives the client its cell streamer (setCellStreamer).
     using MapLoader = std::function<std::vector<EntityId>(ClientHost& client, const std::string& map)>;
     void setMapLoader(MapLoader loader) { mapLoader_ = std::move(loader); }
+    // Whether everything `map` needs is on this computer, asked before a map is loaded; false starts getting it (a web game
+    // downloads the packages of a map when it is first needed). The client stays where it is meanwhile and asks again
+    // every frame; the server waits for it as for one that takes long to load. Null: always there.
+    using MapGate = std::function<bool(const std::string& map)>;
+    void setMapGate(MapGate gate) { mapGate_ = std::move(gate); }
+    // The map the server sent this client to and whose files it is waiting for ("" none).
+    const std::string& awaitedMap() const { return awaited_.map; }
     // Loads `map` before connecting (so its camera exists when game code starts). When the server
-    // puts the client in that map, nothing is loaded again.
+    // puts the client in that map, nothing is loaded again. Nothing happens while its files are not there (MapGate).
     void preloadMap(const std::string& map);
     const std::string& map() const { return map_; }  // the map the server put this client in ("" before)
     // The maps this client knows (a game build's, the editor's play session): what packages need to find
@@ -158,9 +165,9 @@ public:
     // Where the streamer centers: the active camera (the highest Camera priority), else the own character.
     Vec3 streamingCenter() const;
 
-    // False from a map change until the first state of the new instance arrives, or a second has
-    // passed (an instance may have nothing to send): the time for a loading screen.
-    bool mapReady() const { return mapReady_ || time_ - mapChangedAt_ > 1.0; }
+    // False from a map change (and while its files are awaited) until the first state of the new instance arrives, or a
+    // second has passed (an instance may have nothing to send): the time for a loading screen.
+    bool mapReady() const { return awaited_.map.empty() && (mapReady_ || time_ - mapChangedAt_ > 1.0); }
 
     void sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliable = true);
     // Asks the server to pause or resume (C#: Session.RequestPause); the server decides (a local game:
@@ -373,6 +380,7 @@ private:
     void runOffline(float dt);  // the game's code without a server (the login screen)
     bool readSpawn(BitReader& r);
     void changeMap(BitReader& r);
+    void enterMap();  // the rest of changeMap(), once the files of awaited_ are there
     bool readComponentInto(BitReader& r, EntityId e, Tick baseline, ComponentId* outId, uint64_t* outMask);
     bool applySnapshot(BitReader& r, bool withCrowd);
     bool applyCrowd(BitReader& r, Tick tick, bool apply);  // the far members of crowds in a CrowdSnapshot
@@ -397,6 +405,12 @@ private:
     World world_;
     std::unique_ptr<IClientListener> listener_;
     MapLoader mapLoader_;
+    MapGate mapGate_;
+    struct Awaited {  // the map change under way: ChangeMap came, its map is not loaded yet
+        std::string map;
+        uint32_t epoch = 0;
+        uint32_t instance = 0;
+    } awaited_;
     const MapRegistry* maps_ = nullptr;
     std::unique_ptr<CellStreamer> streamer_;
     Vec3 lastCenter_;

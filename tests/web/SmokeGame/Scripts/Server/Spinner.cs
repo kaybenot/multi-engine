@@ -16,5 +16,19 @@ public sealed class Spinner : ServerSystem
         World.SetOwner(_box, player);
         Net.SetViewer(player, _box);  // the player sees the world from the box
     }
-    public override void OnTick(float dt) { ref var s = ref World.Get<Spin>(_box); s.Angle += dt; }
+    public override void OnPlayerArrived(Player player, EntityId entity)
+    {
+        World.Destroy(_box);
+        _box = entity;  // the player's own box travelled along
+        Log.Info($"web smoke: a player arrived in {Maps.Current.Map}");
+    }
+    [Handler] void OnTravel(Player from, Travel msg)
+    {
+        if (msg.Traveller == _box) Maps.Transfer(from, "Arena");
+    }
+    public override void OnTick(float dt)
+    {
+        if (!World.IsAlive(_box)) return;  // its player went to the other map
+        ref var s = ref World.Get<Spin>(_box); s.Angle += dt;
+    }
 }

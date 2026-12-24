@@ -2,12 +2,14 @@ using MultiEngine;
 namespace WebSmoke;
 // The client: reads the replicated angle and shows it as the camera's background (run-smoke.sh checks the log lines).
 // It plays streamed music and a beep twice a second (smoke.cjs listens to what the page plays).
+// T takes the player to the map Arena, whose mesh and sound the page downloads only then.
 public sealed class Watcher : ClientSystem
 {
     static readonly AssetRef Beep = new(0x3eb50c0000000011), Music = new(0x3eb50c0000000012);
     int _frames;
     float _untilBeep;
     public override void OnStart() => Audio.PlayOneShot(Music);
+    [Handler] void OnMapChanged(in MapChanged e) => Log.Info($"web smoke: in the map {e.Map}");
     public override void OnTick(float dt)
     {
         ++_frames;
@@ -17,7 +19,11 @@ public sealed class Watcher : ClientSystem
             Audio.PlayOneShot(Beep);
         }
         float angle = -1;
-        foreach (var e in World.Query<Spin>()) angle = World.Get<Spin>(e).Angle;
+        foreach (var e in World.Query<Spin>())
+        {
+            angle = World.Get<Spin>(e).Angle;
+            if (Input.WasPressed(Key.T)) Net.Send(new Travel(e));
+        }
         // proof on screen: the camera's background turns from dark to a green that pulses with the server's spin
         foreach (var c in World.Query<Camera>())
         {
