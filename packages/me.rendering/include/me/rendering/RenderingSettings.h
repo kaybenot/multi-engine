@@ -190,7 +190,7 @@ struct RenderingSettings {
     // Lights -> clusters on the GPU (compute; Auto: from 128 lights in view) or the CPU.
     GpuWork lightAssignment = GpuWork::Auto;
     // Culling of the camera, the shadow cascades and the local lights' shadows on the GPU, drawn with (multi-)draw indirect
-    // (Auto: from 256 opaque objects, on devices with indirect first instance: Vulkan).
+    // (Auto: from 256 opaque objects).
     GpuWork gpuCulling = GpuWork::Auto;
     // Objects hidden behind others are not drawn (needs culling on the GPU; the picture is the same).
     // Auto: from 1024 opaque objects; On: whenever the GPU culls.

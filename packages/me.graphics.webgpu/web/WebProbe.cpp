@@ -209,7 +209,9 @@ void frame(void* user) {
             emscripten_cancel_main_loop();
             return;
         }
-        if (urlFlag("cpuculling")) p.renderer.setGpuCulling(GpuWork::Off);  // to compare with culling on the GPU
+        // ?cpuculling, ?gpuculling: to compare them (else as the size of the scene decides)
+        if (urlFlag("cpuculling")) p.renderer.setGpuCulling(GpuWork::Off);
+        if (urlFlag("gpuculling")) p.renderer.setGpuCulling(GpuWork::On);
         p.started = true;
     }
     SDL_Event e;
@@ -298,7 +300,7 @@ void frame(void* user) {
     } else {
         ImGui::Render();
     }
-    if (++p.frames % 10 == 0)
+    if (++p.frames < 10 || p.frames % 10 == 0)
         publishStats(p.frames, p.frameMs.value, p.renderMs.value, p.translateMs.value, p.gpuMs.value, static_cast<int>(p.device.errorCount()), p.current,
                      static_cast<int>(p.renderer.stats().drawCalls));
 }

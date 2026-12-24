@@ -66,8 +66,9 @@ WebGPU has neither multi-draw nor, without an optional feature, a first instance
 - Every batch is a `drawIndexedIndirect` of its own. Its arguments start at instance 0, and the view's instance buffer is
   bound where the batch's instances start. That needs no feature, so it works in every browser. The feature
   `indirect-first-instance` would save the binding, but not the call, and implementations pay for it with a copy of the arguments.
-- The CPU leaves out batches whose bounds are outside the view (`drawCulled`), as before: the CPU path tests nothing for the camera, so
-  there are never more calls than on it.
+- The CPU leaves out batches whose bounds are outside the view (`drawCulled`), as before. With occlusion culling (Auto: from 1024
+  objects) the camera draws every batch twice, before and after the test, and without multi-draw those are two calls: the
+  `many` scene has 98 instead of 49. `Occlusion culling: Off` is worth trying in a browser game with many batches that hide little.
 - WebGPU refuses a buffer that is written and an indirect source in one pass, so the backend copies the arguments before a render
   pass. It was a copy per draw; now arguments that lie close together are one copy per pass (`copyDrawArguments`).
 - Occlusion culling works too. The number of hidden objects is read back when the browser has mapped the buffer, so the
