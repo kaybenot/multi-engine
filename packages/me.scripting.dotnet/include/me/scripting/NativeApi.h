@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 31;  // v31: curves in components
+inline constexpr uint32_t kApiVersion = 32;  // v32: splines
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -272,6 +272,11 @@ struct NativeApi {
     // capacity copied.
     uint64_t (*curveAdd)(const CurveKeyData* keys, int32_t count, int32_t before, int32_t after);
     int32_t (*curveRead)(uint64_t id, CurveKeyData* out, int32_t capacity, int32_t* before, int32_t* after);
+    // v32: the curve of an entity's Spline (me/world/Spline.h), in world space and meters along it. splineLength: 0 = no curve.
+    // splinePlace: position xyz, rotation xyzw (looking along the curve), tangent xyz; 1 = found. splineClosest: 0 = no curve.
+    float (*splineLength)(void* world, uint32_t entity);
+    int32_t (*splinePlace)(void* world, uint32_t entity, float distance, float* outPlace10);
+    float (*splineClosest)(void* world, uint32_t entity, const float* point3);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

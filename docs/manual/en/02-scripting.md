@@ -59,6 +59,29 @@ float damage = World.Get<Gun>(gun).DamageOverDistance.Evaluate(distance);
 
 A curve never changes; assign the field another one. It has any number of keys, reading it allocates nothing, and copying it costs as much as copying a number, because equal curves are kept once per process. They stay there until the process ends, so do not make thousands of different curves while playing: scale the time or the value instead. A curve cannot be in a message or inside another struct of a component; send what the curve is read with (the distance, the time).
 
+### Curves in space
+
+A [Spline](api:Spline) is a curve through points in the world: rails that bodies ride on, the way of a camera, a cable, a road. **Entity → Spline** makes one; its points are edited in the scene view with the **Curve points** tool, or in the inspector. [Splines](api:Splines) makes curves in code and finds places along them, on the server and on clients. Distances are in meters along the curve:
+
+```csharp
+var way = Splines.Create([new(0, 2, 0), new(10, 3, -5), new(20, 2, 0)]);
+var place = Splines.Place(way, 4f);            // position, rotation (looking along it) and direction, 4 m from the start
+float length = Splines.Length(way);
+float at = Splines.Closest(way, hero);         // how far along the nearest place to a position is
+```
+
+Its [Kind](api:SplineKind) says how it goes from point to point:
+
+| Kind | The curve |
+|---|---|
+| `CatmullRom` (Smooth) | through every point, smooth by itself; the one to start with |
+| `Bezier` (With handles) | through every point; each has two handles that say which way and how far it swings. A point's handles are worked out by themselves, in one line, or each their own way for a corner |
+| `BSpline` (Smoothest) | near the points, only through the first and the last one: its bend never changes suddenly, for cameras and fast tracks |
+| `Linear` (Straight) | straight from point to point |
+| `UniformCatmullRom` (Even shares) | through every point, swinging wider where they are unevenly far apart: what roads and rivers of terrains are |
+
+A curve has any number of points: a component holds 32 and `Next` leads to an entity with more, which `Splines` and the editor take care of. The points are in the entity's space, so moving the entity moves the curve.
+
 ### Groups in the editor
 
 **Add Component** in the inspector (and the **Component** menu) shows the components as a tree: first **Game (C#)** with the game's groups, then the engine's groups (Rendering, Rendering / Lights, Physics, Navigation, Audio, …). A game component's group is the `Category` of its attribute, path parts separated by `/`:

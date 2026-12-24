@@ -421,6 +421,7 @@ private:
     // then each package, then the warnings.
     std::vector<std::string> beginLoadPackages();
     void loadEditorPackage(const std::string& id);
+    void addEditorPackage(const std::string& id, const std::function<std::unique_ptr<EditorPackage>()>& create);
     void endLoadPackages();
     void unloadPackages();
     void reloadPackages();  // after enabling / disabling one (stops play mode)

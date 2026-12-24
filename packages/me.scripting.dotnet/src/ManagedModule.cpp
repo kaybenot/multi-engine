@@ -16,6 +16,7 @@
 #include "me/runtime/Session.h"
 #include "me/scripting/DotNetHost.h"
 #include "me/world/Builtins.h"
+#include "me/world/Spline.h"
 #include "ManagedAuth.h"
 
 namespace me {
@@ -492,6 +493,23 @@ const abi::NativeApi& nativeApi() {
                           static_cast<uint8_t>(k.tangent)};
             }
             return static_cast<int32_t>(c.keys.size());
+        };
+        a.splineLength = [](void* world, uint32_t entity) -> float {
+            const PlacedSpline spline = placedSpline(*static_cast<const World*>(world), entity);
+            return spline ? spline.curve->length() : 0.0f;
+        };
+        a.splinePlace = [](void* world, uint32_t entity, float distance, float* out) -> int32_t {
+            const PlacedSpline spline = placedSpline(*static_cast<const World*>(world), entity);
+            if (!spline) return 0;
+            const SplinePlace p = spline.at(distance);
+            const Quat r = p.rotation();
+            const float values[10] = {p.position.x, p.position.y, p.position.z, r.x, r.y, r.z, r.w, p.tangent.x, p.tangent.y, p.tangent.z};
+            std::memcpy(out, values, sizeof(values));
+            return 1;
+        };
+        a.splineClosest = [](void* world, uint32_t entity, const float* p) -> float {
+            const PlacedSpline spline = placedSpline(*static_cast<const World*>(world), entity);
+            return spline ? spline.closest({p[0], p[1], p[2]}) : 0.0f;
         };
         a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;

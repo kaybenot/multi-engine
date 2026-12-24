@@ -241,24 +241,6 @@ struct Joint {
     float torque = 0.0f;                // written by the server: N·m
 };
 
-// A smooth curve through points: what a Path joint moves along. Points are in the entity's space (its Transform, scale
-// included), so moving the entity moves the whole curve. SplineCurve (me/physics/SplineCurve.h) evaluates it.
-struct SplinePoint {
-    Vec3 position;
-    float roll = 0.0f;  // rad: how the curve banks here, to the right when looking along it
-};
-inline constexpr uint32_t kSplinePoints = 32;  // points in one component; `next` adds more, without a limit
-struct Spline {
-    uint32_t count = 2;                 // points used
-    uint32_t closed = 0;                // 1 = the last point is joined to the first
-    // Which way is up along the curve. 0: as close to the entity's Y as the curve allows (rails, roads, cables). 1: carried along
-    // the curve without twisting, so it goes over the top of a loop upside down (roller coasters).
-    uint32_t carryUp = 0;
-    EntityId next = kInvalidEntity;     // another Spline whose points continue this one (in this entity's space; its other fields are not used)
-    SplinePoint points[kSplinePoints] = {{{0.0f, 0.0f, 0.0f}, 0.0f}, {{0.0f, 0.0f, -10.0f}, 0.0f}};
-};
-inline constexpr const char* kSplineName = "MultiEngine.Spline";
-
 // A joint broke (Joint.breakForce / breakTorque exceeded), on the server's EventBus after the physics step.
 struct JointBroken {
     EntityId entity = kInvalidEntity;     // the entity with the Joint

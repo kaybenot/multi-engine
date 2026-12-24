@@ -27,7 +27,7 @@
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
 
-#include "SplineEditor.h"
+#include "PathJointEditor.h"
 
 namespace me::editor {
 
@@ -43,16 +43,13 @@ class PhysicsEditor final : public EditorPackage {
 public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
-        splines_.attach(context);
+        paths_.attach(context);
         outlines_.emplace(context);
         tool_.emplace(context, [this](EntityId body) { addTo_ = body; });
     }
     void registerPaletteTools(ScenePalette& palette) override {
         tool_->registerTool(palette);
-        splines_.registerPaletteTool(palette);
     }
-    void sceneTool(SceneToolInput& view) override { splines_.sceneTool(view); }
-    void onPlayStarted() override { splines_.end(); }
 
     bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) override {
         if (f.name == "layer" && (c.name == kColliderName || c.name == kCharacterControllerName)) {
@@ -67,7 +64,6 @@ public:
             out.tooltip = TR_NOOP("Collision layer (Project Settings > Physics > Collision layers): which other layers it collides with, and which queries find it.");
             return true;
         }
-        if (c.name == kSplineName) return splines_.customizeSplineField(f, out);
         if (c.name == kColliderName) {
             const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
             if (f.name == "shape") {
@@ -518,7 +514,7 @@ public:
             ImGui::TextWrapped("%s", tr("Both bodies need a Hinge joint of their own: the gear turns with them."));
         if (type == JointKind::RackAndPinion)
             ImGui::TextWrapped("%s", tr("One body needs a Hinge joint of its own, the other a Slider: turning one moves the other."));
-        if (type == JointKind::Path) changed |= splines_.drawPathExtras(world, e, *joint);
+        if (type == JointKind::Path) changed |= paths_.drawPathExtras(world, e, *joint);
         const bool toWorld = joint->connected == kInvalidEntity;
         const std::string current = toWorld ? std::string(tr("The world")) : world.alive(joint->connected) ? entityLabel(world, joint->connected)
                                                                                                              : trf("Entity {} (missing)", joint->connected);
@@ -556,7 +552,6 @@ public:
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
         if (c.name == kJointName) return drawJointExtras(world, e);
         if (c.name == kVehicleName || c.name == kVehicleWheelName) return drawVehicleExtras(*context_, world, e, c);
-        if (c.name == kSplineName) return splines_.drawInspector(world, e);
         if (c.name == kRigidBodyName && !world.get<Collider>(e)) {
             if (shapesOfBody(world, e).empty()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
             drawShapes(world, e, e);
@@ -863,7 +858,6 @@ public:
         registerColliderTool(tools);
         registerJointTool(tools);
         registerVehicleTool(*context_, tools);
-        splines_.registerTools(tools);
     }
 
     static const std::vector<std::string>& shapeNames() {  // in the order of ColliderShape
@@ -936,7 +930,7 @@ public:
                 "angularMin/Max or freeAxes (scene_update_entity) open it, 'gear' makes two hinged bodies turn together (each needs a "
                 "hinge of its own: give the gear an empty entity and body), 'pulley' runs a rope from anchor over pulleyPoint and "
                 "connectedPulleyPoint (world) to connectedAnchor, 'rack' makes a hinged and a sliding body move together (ratio = the "
-                "gear's radius; an empty entity and body, like a gear), 'path' keeps anchor on the curve of spline (physics_set_spline makes one): "
+                "gear's radius; an empty entity and body, like a gear), 'path' keeps anchor on the curve of spline (spline_set makes one): "
                 "mine carts, lifts, cable cars; pathTurn says how the body turns on the way, limits and a position motor's target are meters from the "
                 "curve's first point, and with normal the body is turned to have axis along the curve and normal up. Several joints on one body: put each extra joint on an entity of its "
                 "own (scene_create_entity) and pass body. The pose in the scene is angle / position 0. Limits: radians for hinges and cone "
@@ -1006,7 +1000,7 @@ public:
                     if (path) {
                         joint.spline = static_cast<EntityId>(args.integer("spline"));
                         if (!world.alive(joint.spline) || !world.get<Spline>(joint.spline))
-                            throw ToolError("Entity " + std::to_string(joint.spline) + " has no Spline (physics_set_spline makes one).");
+                            throw ToolError("Entity " + std::to_string(joint.spline) + " has no Spline (spline_set makes one).");
                         const std::vector<std::string> turns{"follow", "free", "keep", "roll", "yaw", "pitch"};
                         const auto turn = std::find(turns.begin(), turns.end(), args.string("pathTurn", "follow"));
                         if (turn == turns.end()) throw ToolError("Unknown pathTurn '" + args.string("pathTurn", "") + "'.");
@@ -1059,11 +1053,6 @@ public:
     }
 
     void drawMenu(Menu menu) override {
-        if (menu == Menu::Entity) {
-            if (ImGui::MenuItem(tr("Spline"), nullptr, false, context_->playSession() == nullptr)) splines_.createSpline();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A curve for bodies to ride on (a Path joint): rails, a cable, a lift's shaft."));
-            return;
-        }
         if (menu != Menu::Gizmos) return;
         bool all = showAll();
         if (ImGui::MenuItem(tr("Show all colliders"), nullptr, &all)) {
@@ -1208,7 +1197,7 @@ public:
     }
 
 private:
-    SplineEditor splines_;
+    PathJointEditor paths_;
     std::optional<ColliderOutlines> outlines_;
     std::optional<ColliderTool> tool_;
     EntityId addTo_ = kInvalidEntity, select_ = kInvalidEntity;  // done in update(): the inspector holds pointers into the world
@@ -1309,7 +1298,6 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     };
 
     drawVehicles(view, viewer, showAll());
-    splines_.drawCurves(view, showAll());
     // joints: the selected entity's, and every joint while all colliders are shown
     if (const ComponentId jointId = reg.idOf(kJointName); jointId != kInvalidComponent) {
         if (showAll()) {
@@ -1423,7 +1411,7 @@ void PhysicsEditor::drawJoint(const SceneOverlay& view, World& world, EntityId e
         view.line(anchor, anchor + u * 0.3f, color, 2.0f);
         view.line(anchor, anchor + v * 0.2f, color);
     } else if (type == JointKind::Path) {
-        splines_.drawPath(view, world, *joint, anchor, color);
+        paths_.drawPath(view, world, *joint, anchor, color);
     } else if (type == JointKind::Pulley) {
         // the rope: up from the anchor over the two pulleys and down to the connected anchor
         view.line(anchor, joint->pulleyPoint, color, 2.0f);

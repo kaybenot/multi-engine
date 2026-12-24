@@ -48,9 +48,28 @@ C# has `MultiEngine.Curve`, a readonly struct of the same 8 bytes. It evaluates 
 
 A handle that reaches further than a third has no short formula in a shader (time is a cubic too), so the VFX Graph writes such a segment as 12 plain ones.
 
+## Stage 2: curves in space
+
+`Spline` moved from me.physics to the core (`me/world/Spline.h`) under the same name, with the same first fields, so scenes and games read it as before. Nothing about it needed Jolt.
+
+- **Kinds.** Every kind only says which cubic piece goes between two points: centripetal Catmull-Rom (the default, what it was), Bézier, uniform cubic B-spline, straight, uniform Catmull-Rom (the roads'). `SplineCurve` measures the pieces in meters as before, so joints, `Splines` in C# and the scene view do not know the kind.
+- **Handles** are a second list in the component (`in`, `out`, mode for each point). A point whose mode is Auto has the tangents of the default kind, so switching a curve to Bézier changes nothing until a handle is dragged. Considered: control points in the one list, three per point (as SVG has them). Every reader of points would have to know the kind, and 32 points would become 10.
+- **Size.** The component grew from 528 to 1428 bytes. On the wire, raw fields longer than 32 bytes now go without the zeros at their end, so three points take about 110 bytes with handles where they took over 500 without.
+- **Corners** (straight pieces, free handles): the samples lie at most 5 cm apart there, so the curve and its direction turn within that length. A body on a joint needs a direction everywhere.
+- **Splitting.** A new point on a Bézier piece with handles of its own keeps the shape (de Casteljau).
+- A world keeps the measured curves (`World::splines()`), so C# works without the physics package.
+- The editor's part is an `EditorPackage` object that the editor itself adds (`SplineEditor`), not a second set of hooks. Handles in the scene view are `ScenePoints` that only move.
+
+## Stage 3: roads and rivers
+
+A road or river of a terrain (`TerrainVolume`) follows the `Spline` of its entity or of another one. What stays exactly as it was:
+
+- The uniform kind is evaluated by the roads' own formula (`splineLine`), so the ground does not change by a bit. Checked with 60 random roads and rivers on the code before and after: heights, paint, bounds and grade are identical.
+- Volumes of older scenes keep their points in the volume and are read from there. They get a `Spline` when their points are edited, as one undo step; opening a scene changes nothing in it.
+
+The limit of 16 points is gone, and the terrain's own Points tool with it: the editor's tool drags the points of roads over the ground (`EditorPackage::splineOnGround`), and those of any curve when its option says so.
+
 ## Next stages
 
-2. **`Spline` in the core** with a choice of kind: Bézier with handles, Catmull-Rom (what it is now), B-spline, straight segments, and the uniform Catmull-Rom of the terrain's roads.
-3. **Roads and rivers** take their points from a `Spline`. The ground of existing scenes must not change.
-4. **Audio Designer**: automation and modulation curves on `me::Curve`, after its redesign.
+4. **Audio Designer**: automation and modulation curves on `me::Curve`.
 5. **Tools along a spline**: objects placed along it, meshes swept along it, cameras.

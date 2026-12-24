@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 31;  // v31: curves in components
+    public const uint CurrentVersion = 32;  // v32: splines
 
     public uint StructSize;
     public uint Version;
@@ -194,6 +194,10 @@ internal unsafe struct NativeApi
     // v31: the keys behind Curve fields (me/core/Curve.h)
     public delegate* unmanaged<CurveKey*, int, int, int, ulong> CurveAdd;
     public delegate* unmanaged<ulong, CurveKey*, int, int*, int*, int> CurveRead;
+    // v32: the curve of an entity's Spline (me/world/Spline.h)
+    public delegate* unmanaged<void*, uint, float> SplineLength;
+    public delegate* unmanaged<void*, uint, float, float*, int> SplinePlace;
+    public delegate* unmanaged<void*, uint, float*, float> SplineClosest;
 }
 
 /// <summary>Mirrors me::abi::LocalPlayerInfo.</summary>

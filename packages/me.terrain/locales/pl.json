@@ -268,15 +268,10 @@
     "Shape the ground with brushes, a ramp or a stamp ([ and ]: brush size)": "Kształtuj grunt pędzlami, rampą albo stemplem ([ i ]: rozmiar pędzla)",
     "Paint layers over the material's rules (Shift: removes them)": "Maluj warstwy ponad regułami materiału (Shift: usuwa je)",
     "Create a terrain first (Entity > Terrain).": "Najpierw utwórz teren (Encja > Teren).",
-    "Points": "Punkty",
-    "Edit the points of the selected road or river: drag them, Ctrl+click the ground to add one at the end, Alt+click one to remove it": "Edytuj punkty zaznaczonej drogi albo rzeki: przeciągaj je, Ctrl+klik na gruncie dodaje punkt na końcu, Alt+klik na punkcie go usuwa",
-    "Select a road or a river (a Terrain Volume).": "Zaznacz drogę albo rzekę (wolumen terenu).",
     "Sculpt, paint and cut holes with the terrain tools of the palette on the left of the Scene view; their options show at the view's top right.": "Rzeźb, maluj i wycinaj dziury narzędziami terenu z palety po lewej stronie widoku sceny; ich opcje są w prawym górnym rogu widoku.",
     "size, resolution, import and export, neighbors": "rozmiar, rozdzielczość, import i eksport, sąsiedzi",
     "Edit it on a Terrain entity with the terrain tools of the Scene view's palette (Sculpt, Paint, Holes).": "Edytuj go na encji z Terrain narzędziami terenu z palety widoku sceny (Rzeźbienie, Malowanie, Dziury).",
     "Edit Points": "Edytuj punkty",
-    "The Points tool of the Scene view's palette (Esc: back to moving entities)": "Narzędzie Punkty z palety widoku sceny (Esc: powrót do przesuwania encji)",
-    "With the Points tool: drag the points in the scene view. Ctrl+click on the ground adds a point at the end, Alt+click a point removes it, a click on a segment's middle inserts one.": "Z narzędziem Punkty: przeciągaj punkty w widoku sceny. Ctrl+klik na gruncie dodaje punkt na końcu, Alt+klik na punkcie go usuwa, klik w środek odcinka wstawia nowy.",
     "A world may have any number of terrains side by side: those around the camera are loaded in full, those farther away from coarser copies of their data.": "Świat może mieć dowolnie wiele terenów obok siebie: te wokół kamery są wczytane w całości, dalsze z uproszczonych kopii danych.",
     "Full detail distance": "Zasięg pełnych szczegółów",
     "Within this distance a terrain is drawn from all of its data; twice as far from a copy with half the samples a side, and so on. A terrain's Detail multiplies it. 0: always all of the data.": "Do tej odległości teren jest rysowany ze wszystkich danych; dwa razy dalej z kopii o połowie próbek na bok i tak dalej. Mnoży ją ustawienie Szczegółowość terenu. 0: zawsze wszystkie dane.",
@@ -284,6 +279,12 @@
     "Terrain data nothing uses right now stays in memory up to this much, so that going back does not load it again. 0: no limit.": "Dane terenu, których nic teraz nie używa, zostają w pamięci do tej ilości, żeby powrót nie wczytywał ich ponownie. 0: bez limitu.",
     "Upload per frame": "Wysyłanie na klatkę",
     "How much terrain data goes to the graphics card in one frame while terrains come closer. Less: smoother frames; more: details are there sooner.": "Ile danych terenu trafia na kartę graficzną w jednej klatce, gdy tereny się zbliżają. Mniej: płynniejsze klatki; więcej: szczegóły są wcześniej.",
-    "terrain: collision and distance data made for {} terrains": "teren: utworzono dane kolizji i dalekiego widoku dla {} terenów"
+    "terrain: collision and distance data made for {} terrains": "teren: utworzono dane kolizji i dalekiego widoku dla {} terenów",
+    "It follows the curve of another entity (Follows above): select that one to edit the points.": "Biegnie po krzywej innej encji (Biegnie po powyżej): zaznacz ją, by edytować punkty.",
+    "The Curve points tool of the Scene view's palette (Esc: back to moving entities)": "Narzędzie Punkty krzywej z palety widoku sceny (Esc: powrót do przesuwania encji)",
+    "With the Curve points tool: drag the points in the scene view. Ctrl+click on the ground adds a point at the end, Alt+click a point removes it, a drag of a diamond between two makes one.": "Z narzędziem Punkty krzywej: przeciągaj punkty w widoku sceny. Ctrl+klik na ziemi dodaje punkt na końcu, Alt+klik na punkcie usuwa go, a przeciągnięcie rombu między dwoma tworzy nowy.",
+    "Follows": "Biegnie po",
+    "The curve (Spline) it goes along: its own, or another entity's (a road beside rails).": "Krzywa (Spline), wzdłuż której biegnie: własna albo innej encji (droga obok torów).",
+    "Its own curve": "Własna krzywa"
   }
 }

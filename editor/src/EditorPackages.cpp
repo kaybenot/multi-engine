@@ -7,6 +7,7 @@
 
 #include "CrashHandler.h"
 #include "EditorApp.h"
+#include "SplineEditor.h"
 #include "me/assets/Scene.h"
 #include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
@@ -74,6 +75,18 @@ std::vector<std::string> EditorApp::beginLoadPackages() {
     useRevokedKeys();
     packages_.load(project_.settings, kContextServer | kContextClient, &packageWarnings_);
     warnRevokedPackages();
+    addEditorPackage("core", [this] {  // the editor's own, always there
+        return std::make_unique<SplineEditor>(
+            [this](Vec3 origin, Vec3 direction, float& along) {
+                EntityId hit = kInvalidEntity;
+                return packageRaycast(origin, direction, along, hit);
+            },
+            [this](EntityId e) {
+                bool stays = false;
+                forEachPackage("splineOnGround", [&](EditorPackage& m) { stays = stays || m.splineOnGround(edit_.world(), e); });
+                return stays;
+            });
+    });
     return packages_.enabledIds();
 }
 
@@ -94,10 +107,14 @@ void EditorApp::loadEditorPackage(const std::string& id) {
         return;
     }
     if (!entry->create) return;
+    addEditorPackage(id, entry->create);
+}
+
+void EditorApp::addEditorPackage(const std::string& id, const std::function<std::unique_ptr<EditorPackage>()>& create) {
     ActivePackage active;
     active.id = id;
     if (!guard("Package", [&] {
-            active.module = entry->create();
+            active.module = create();
             if (active.module) active.module->attach(*this);
         }))
         return;

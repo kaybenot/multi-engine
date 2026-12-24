@@ -7,7 +7,6 @@
 #include "me/packages/Package.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/physics/PhysicsSettings.h"
-#include "me/physics/SplineCurve.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/ComponentRegistry.h"
 
@@ -70,8 +69,6 @@ public:
     SoftBodies& softBodies();
     size_t vehicleCount() const;  // vehicles that are simulated here
     size_t jointCount() const;  // joints that are simulated now (both bodies exist, not broken)
-    // The curve of an entity's Spline in a world of this physics (kept until it changes); null: none. Any thread.
-    std::shared_ptr<const SplineCurve> splineCurve(const World& world, EntityId spline);
 
 private:
     struct Impl;

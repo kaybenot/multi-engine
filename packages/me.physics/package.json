@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Simulation",
-  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider (boxes, spheres, capsules, cylinders, cones, convex hulls, meshes, planes; several on one body), RigidBody (continuous collision detection, locked axes, forces and torques), PhysicsSurface (friction, conveyor belts, one-way platforms), vehicles that players drive with prediction (Vehicle, VehicleWheel), CharacterController, Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths) and Spline components, zones (trigger events), collision events, collision layers, queries (raycast, overlaps, casts of any shape; the first hit or all) and client-side prediction of the player's character.",
+  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider (boxes, spheres, capsules, cylinders, cones, convex hulls, meshes, planes; several on one body), RigidBody (continuous collision detection, locked axes, forces and torques), PhysicsSurface (friction, conveyor belts, one-way platforms), vehicles that players drive with prediction (Vehicle, VehicleWheel), CharacterController and Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths), zones (trigger events), collision events, collision layers, queries (raycast, overlaps, casts of any shape; the first hit or all) and client-side prediction of the player's character.",
   "author": "Multi Engine",
   "license": "MIT",
   "url": "https://github.com/jrouwe/JoltPhysics",

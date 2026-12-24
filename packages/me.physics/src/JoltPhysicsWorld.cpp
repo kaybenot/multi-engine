@@ -56,7 +56,7 @@
 
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
-#include "me/physics/SplineCurve.h"
+#include "me/world/Spline.h"
 #include "me/world/World.h"
 
 #include "BodySettings.h"
@@ -408,7 +408,6 @@ struct JoltPhysicsWorld::Impl {
     std::vector<ColliderPart> shapes;                               // of the body being synced (kept: no allocation per body)
     std::map<EntityId, TriggerRec> triggers;  // ordered: events come out in entity order
     std::map<EntityId, JointRec> joints;      // ordered: JointBroken comes out in entity order
-    SplineCache splines;                      // what Path joints ride on, and the curves C# asks about
     bool jointPairsDirty = false;
     int32_t jointBrokenType = -1;
     std::unique_ptr<SoftBodies> soft;         // made by the first softBodies() (after `system`: gone before it)
@@ -998,7 +997,7 @@ struct JoltPhysicsWorld::Impl {
 
     // The curve as it is now. True: another one than the constraint has, or in another place (it is made again there).
     bool refreshPath(World& world, const Joint& joint, JointRec& j, const Transform* tb, const Transform& ts) {
-        std::shared_ptr<const SplineCurve> curve = splines.curve(world, joint.spline);
+        std::shared_ptr<const SplineCurve> curve = world.splines().curve(world, joint.spline);
         Vec3 position;  // of the spline as the connected body sees it: its own spline never moves
         Quat rotation;
         if (!tb) {
@@ -1780,7 +1779,6 @@ SoftBodies& JoltPhysicsWorld::softBodies() { return impl_->softBodies(); }
 PhysicsWorld::Role JoltPhysicsWorld::role() const { return impl_->role; }
 size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size() + impl_->terrains.loaded(); }
 size_t JoltPhysicsWorld::characterCount() const { return impl_->characters.size(); }
-std::shared_ptr<const SplineCurve> JoltPhysicsWorld::splineCurve(const World& world, EntityId spline) { return impl_->splines.curve(world, spline); }
 
 size_t JoltPhysicsWorld::jointCount() const {
     size_t n = 0;
@@ -1911,7 +1909,6 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     im.syncSurfaces(world, ids, pose);
 
     // Joints last: both of their bodies are where the components say (made, moved or made again above).
-    im.splines.dropMissing(world);
     im.syncJoints(world, transformId, ids.joint.id, dt);
     im.vehicles->sync(world, [&im](EntityId e) {
         const auto it = im.bodies.find(e);

@@ -225,6 +225,9 @@ public:
         return false;
     }
 
+    // The points of this entity's Spline belong on the ground (a road): the Curve points tool drags them over it.
+    virtual bool splineOnGround(const World& /*world*/, EntityId /*entity*/) const { return false; }
+
     // ---- preferences of the user (Edit > Preferences): the package's own section at the end
     // (a SeparatorText heading and its widgets; stored with packageSettings)
     virtual void drawPreferences() {}

@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "me/terrain/TerrainMaterial.h"
+#include "me/world/Builtins.h"
 
 namespace me {
 namespace {
@@ -76,27 +77,14 @@ float edgeNoise(const TerrainVolume& v, float x, float z) {
 }
 
 // ---- splines (roads, rivers)
-std::vector<Vec3> splinePoints(const PlacedVolume& pv, float spacing) {
-    const TerrainVolume& v = pv.volume;
-    const uint32_t n = std::min(v.pointCount, kVolumeMaxPoints);
+std::vector<Vec3> splinePoints(const PlacedVolume& pv, float spacing) { return splineLine(volumePath(pv), std::max(spacing, 0.25f)); }
+
+// Points that say how far the curve goes: its own, or places along it where handles take it elsewhere.
+std::vector<Vec3> extentOf(const PlacedVolume& pv) {
+    const SplineShape path = volumePath(pv);
+    if (path.kind == SplineKind::Bezier) return splineLine(path, 2.0f);
     std::vector<Vec3> out;
-    if (n < 2) return out;
-    auto P = [&](int i) {
-        i = std::clamp(i, 0, static_cast<int>(n) - 1);
-        return pv.position + v.points[i];
-    };
-    spacing = std::max(spacing, 0.25f);
-    for (uint32_t i = 0; i + 1 < n; ++i) {
-        const Vec3 p0 = P(static_cast<int>(i) - 1), p1 = P(static_cast<int>(i)), p2 = P(static_cast<int>(i) + 1), p3 = P(static_cast<int>(i) + 2);
-        const float len = std::sqrt(distanceSq(p1, p2));
-        const int steps = std::clamp(static_cast<int>(std::ceil(len / spacing)), 1, 512);
-        for (int k = 0; k < steps; ++k) {
-            const float t = static_cast<float>(k) / static_cast<float>(steps), t2 = t * t, t3 = t2 * t;
-            // Catmull-Rom (uniform)
-            out.push_back((p1 * 2.0f + (p2 - p0) * t + (p0 * 2.0f - p1 * 5.0f + p2 * 4.0f - p3) * t2 + (p1 * 3.0f - p0 - p2 * 3.0f + p3) * t3) * 0.5f);
-        }
-    }
-    out.push_back(P(static_cast<int>(n) - 1));
+    for (const SplinePoint& p : path.points) out.push_back(p.position);
     return out;
 }
 
@@ -120,10 +108,11 @@ float embankmentReach(const PlacedVolume& pv, float groundMin, float groundMax) 
         lo = std::min(lo, pv.position.y + v.size.y * (shape == TerrainShape::River ? -1.0f : 1.0f));
         hi = std::max(hi, pv.position.y + v.size.y);
     }
-    for (uint32_t i = 0; i < std::min(v.pointCount, kVolumeMaxPoints) && isSpline(shape); ++i) {
-        lo = std::min(lo, pv.position.y + v.points[i].y - std::abs(v.size.y));
-        hi = std::max(hi, pv.position.y + v.points[i].y);
-    }
+    if (isSpline(shape))
+        for (const Vec3 p : extentOf(pv)) {
+            lo = std::min(lo, p.y - std::abs(v.size.y));
+            hi = std::max(hi, p.y);
+        }
     const float span = std::max(hi - std::min(groundMin, lo), std::max(groundMax, hi) - lo) + 2.0f;
     return std::max(v.falloff, 0.0f) + std::min(span / tanSlope(v), 600.0f);
 }
@@ -405,6 +394,35 @@ void applyPaint(const TerrainData& data, Vec3 origin, const PlacedVolume& pv, co
 
 // ================================================================================ public
 
+EntityId volumeSplineEntity(const World& world, EntityId entity) {
+    const ComponentId volumes = world.registry().idOf(kTerrainVolumeName);
+    const auto* v = volumes == kInvalidComponent ? nullptr : static_cast<const TerrainVolume*>(world.get(volumes, entity));
+    if (!v || !isSpline(shapeOf(*v))) return kInvalidEntity;
+    for (const EntityId e : {v->spline, entity})
+        if (e != kInvalidEntity && world.get<Spline>(e)) return e;
+    return kInvalidEntity;
+}
+
+bool placeVolume(const World& world, EntityId entity, PlacedVolume& out) {
+    const ComponentId volumes = world.registry().idOf(kTerrainVolumeName);
+    const auto* v = volumes == kInvalidComponent ? nullptr : static_cast<const TerrainVolume*>(world.get(volumes, entity));
+    const Transform* t = world.get<Transform>(entity);
+    if (!v || !t) return false;
+    out = {*v, t->position, yawOf(t->rotation), entity, {}};
+    if (const EntityId spline = volumeSplineEntity(world, entity); spline != kInvalidEntity) out.path = placedSplineShape(world, spline);
+    return true;
+}
+
+SplineShape volumePath(const PlacedVolume& pv) {
+    if (!pv.path.points.empty()) return pv.path;
+    SplineShape path;
+    path.kind = SplineKind::UniformCatmullRom;
+    const uint32_t n = std::min(pv.volume.pointCount, kVolumeMaxPoints);
+    path.points.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) path.points.push_back({pv.position + pv.volume.points[i], 0.0f});
+    return path;
+}
+
 VolumeBounds volumeBounds(const PlacedVolume& pv, float groundMin, float groundMax) {
     const TerrainVolume& v = pv.volume;
     const TerrainShape shape = shapeOf(v);
@@ -417,10 +435,9 @@ VolumeBounds volumeBounds(const PlacedVolume& pv, float groundMin, float groundM
     if (isSpline(shape)) {
         b.minX = b.minZ = kInf;
         b.maxX = b.maxZ = -kInf;
-        const uint32_t n = std::min(v.pointCount, kVolumeMaxPoints);
-        if (n == 0) return {pv.position.x, pv.position.z, pv.position.x, pv.position.z};
-        for (uint32_t i = 0; i < n; ++i) {
-            const Vec3 p = pv.position + v.points[i];
+        const std::vector<Vec3> extent = extentOf(pv);
+        if (extent.empty()) return {pv.position.x, pv.position.z, pv.position.x, pv.position.z};
+        for (const Vec3 p : extent) {
             b.minX = std::min(b.minX, p.x);
             b.maxX = std::max(b.maxX, p.x);
             b.minZ = std::min(b.minZ, p.z);

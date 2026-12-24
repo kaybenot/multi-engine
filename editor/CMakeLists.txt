@@ -75,6 +75,7 @@ add_library(me_editor SHARED
     src/CurveEditor.cpp
     src/CurveField.cpp
     src/ScenePoints.cpp
+    src/SplineEditor.cpp
     src/StandardLit.cpp
     src/Controls.cpp
     src/AssetDocument.cpp

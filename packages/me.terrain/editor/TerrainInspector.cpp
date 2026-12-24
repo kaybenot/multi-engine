@@ -8,6 +8,7 @@
 #include "me/assets/Material.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/SplineShapes.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
 #include "me/terrain/TerrainHeightmap.h"
@@ -126,7 +127,7 @@ bool TerrainEditor::customizeField(const ComponentDesc& c, const FieldDesc& f, c
         } else if (f.name == "ellipse") {
             out.kind = isSplineShape(shape) ? FieldWidget::Kind::Hidden : FieldWidget::Kind::Checkbox;
             out.tooltip = "Round footprint (off: rectangle).";
-        } else if (f.name == "paintLayer" || f.name == "points" || f.name == "pointCount") {
+        } else if (f.name == "spline" || f.name == "paintLayer" || f.name == "points" || f.name == "pointCount") {
             out.kind = FieldWidget::Kind::Hidden;  // drawn by drawVolumeInspector / edited in the scene view
         } else if (f.name == "priority") {
             out.tooltip = "Order: lower first; later volumes shape what earlier ones made (a road over a plateau: higher priority).";
@@ -665,7 +666,8 @@ bool TerrainEditor::drawVolumeInspector(World& world, EntityId entity) {
     const Transform* t = transformOf(world, entity);
     if (!v || !t) return false;
     bool changed = false;
-    const PlacedVolume pv{*v, t->position, yawOf(t->rotation), entity};
+    PlacedVolume pv;
+    if (!placeVolume(world, entity, pv)) return false;
     const auto shape = static_cast<TerrainShape>(v->shape);
     const float grade = volumeGrade(pv);
     if (shape == TerrainShape::Ramp || shape == TerrainShape::Road) {
@@ -692,36 +694,71 @@ bool TerrainEditor::drawVolumeInspector(World& world, EntityId entity) {
     }
     if (shape == TerrainShape::Road || shape == TerrainShape::River) {
         ScenePalette* palette = context_->scenePalette();
-        const bool editing = palette && palette->isActive(kSplineToolId);
-        if (palette && ui::button(tr("Edit Points"), ui::Icon::Move, tr("The Points tool of the Scene view's palette (Esc: back to moving entities)"), editing, -1.0f))
-            editing ? palette->activateDefault() : static_cast<void>(palette->activate(kSplineToolId));
-        ui::hint(tr("With the Points tool: drag the points in the scene view. Ctrl+click on the ground adds a point at the end, Alt+click a point "
-                    "removes it, a click on a segment's middle inserts one."));
-        if (ui::button(tr("Snap Points to Ground"), ui::Icon::ChevronDown, nullptr, false, -1.0f)) {
-            for (uint32_t i = 0; i < std::min(v->pointCount, kVolumeMaxPoints); ++i) {
-                const TerrainSample s = sampleTerrain(world, t->position + v->points[i], false);
-                if (s.found) v->points[i].y = s.height - t->position.y;
+        if (ui::beginProperties("##volumeSpline")) {  // whose curve
+            ui::propertyRow(tr("Follows"), tr("The curve (Spline) it goes along: its own, or another entity's (a road beside rails)."));
+            const auto label = [&](EntityId e) {
+                if (e == kInvalidEntity) return std::string(tr("Its own curve"));
+                const Name* name = world.alive(e) ? world.get<Name>(e) : nullptr;
+                return name && name->text[0] ? std::string(name->text) : std::to_string(e);
+            };
+            if (ImGui::BeginCombo("##spline", label(v->spline).c_str(), ImGuiComboFlags_HeightLarge)) {
+                if (ImGui::Selectable(tr("Its own curve"), v->spline == kInvalidEntity)) v->spline = kInvalidEntity, changed = true;
+                for (EntityId e : world.entitiesWith(world.registry().idOf(kSplineName))) {
+                    if (e == entity) continue;
+                    ImGui::PushID(static_cast<int>(e));
+                    if (ImGui::Selectable(label(e).c_str(), v->spline == e)) v->spline = e, changed = true;
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
             }
+            ui::endProperties();
+        }
+        const EntityId spline = volumeSplineEntity(world, entity);
+        const bool elsewhere = spline != kInvalidEntity && spline != entity;
+        const bool editing = palette && !elsewhere && palette->isActive(kSplineToolId);
+        if (elsewhere) {
+            ui::hint(tr("It follows the curve of another entity (Follows above): select that one to edit the points."));
+        } else if (palette && ui::button(tr("Edit Points"), ui::Icon::Move, tr("The Curve points tool of the Scene view's palette (Esc: back to moving entities)"),
+                                         editing, -1.0f)) {
+            if (editing) palette->activateDefault();
+            else {
+                changed |= spline == kInvalidEntity;  // an old scene: the points move to a Spline
+                splineOfRoad(world, entity);
+                palette->activate(kSplineToolId);
+            }
+        }
+        if (!elsewhere)
+            ui::hint(tr("With the Curve points tool: drag the points in the scene view. Ctrl+click on the ground adds a point at the end, Alt+click a point "
+                        "removes it, a drag of a diamond between two makes one."));
+        ImGui::BeginDisabled(elsewhere);
+        if (ui::button(tr("Snap Points to Ground"), ui::Icon::ChevronDown, nullptr, false, -1.0f)) {
+            snapToGround(world, splineOfRoad(world, entity));
             changed = true;
         }
-        if (ui::button(tr("Even Out Grade"), ui::Icon::None, tr("Heights of the inner points on a straight line between the ends"), false, -1.0f) &&
-            v->pointCount >= 3) {
+        if (ui::button(tr("Even Out Grade"), ui::Icon::None, tr("Heights of the inner points on a straight line between the ends"), false, -1.0f)) {
+            const EntityId own = splineOfRoad(world, entity);
+            SplineShape path = splineShape(world, own);
+            const size_t count = path.points.size();
             float total = 0.0f;
-            std::vector<float> along(v->pointCount, 0.0f);
-            for (uint32_t i = 1; i < v->pointCount; ++i) {
-                const Vec3 d = v->points[i] - v->points[i - 1];
+            std::vector<float> along(count, 0.0f);
+            for (size_t i = 1; i < count; ++i) {
+                const Vec3 d = path.points[i].position - path.points[i - 1].position;
                 total += std::sqrt(d.x * d.x + d.z * d.z);
                 along[i] = total;
             }
-            const float y0 = v->points[0].y, y1 = v->points[v->pointCount - 1].y;
-            for (uint32_t i = 1; i + 1 < v->pointCount; ++i) v->points[i].y = y0 + (y1 - y0) * (total > 0 ? along[i] / total : 0.0f);
+            for (size_t i = 1; i + 1 < count; ++i) {
+                const float y0 = path.points.front().position.y, y1 = path.points.back().position.y;
+                path.points[i].position.y = y0 + (y1 - y0) * (total > 0 ? along[i] / total : 0.0f);
+            }
+            setSplineShape(*context_, world, own, path);
             changed = true;
         }
-        if (ui::button(tr("Reverse"), ui::Icon::Refresh, nullptr, false, -1.0f)) {
-            std::reverse(v->points, v->points + std::min(v->pointCount, kVolumeMaxPoints));
-            changed = true;
-        }
+        ImGui::EndDisabled();
     }
+    return changed | drawVolumeBake(world, entity, pv);
+}
+
+bool TerrainEditor::drawVolumeBake(World& world, EntityId entity, const PlacedVolume& pv) {
     if (ui::button(tr("Bake Into Terrain"), ui::Icon::Check, tr("Makes the shape part of the sculpted ground and removes the volume (undo brings it back)"),
                    false, -1.0f)) {
         for (const TerrainInstance& ti : editableTerrains(world, volumeBounds(pv, pv.position.y - 10000.0f, pv.position.y + 10000.0f))) {
@@ -734,7 +771,7 @@ bool TerrainEditor::drawVolumeInspector(World& world, EntityId entity) {
         context_->markSceneChanged();
         return true;
     }
-    return changed;
+    return false;
 }
 
 // ============================================================================ assets

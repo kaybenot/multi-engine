@@ -19,6 +19,8 @@
 #include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainData.h"
 #include "me/terrain/TerrainMaterial.h"
+#include "me/world/Spline.h"
+#include "me/world/World.h"
 
 namespace me {
 
@@ -28,7 +30,14 @@ struct PlacedVolume {
     Vec3 position;     // world (the Transform's)
     float yaw = 0.0f;  // radians
     uint64_t id = 0;   // the entity (same priority: lower id first)
+    SplineShape path;  // road / river: the curve it follows, in world space. No points: the volume's own (old scenes)
 };
+// The volume of an entity with the curve it follows. False: the entity has no volume or no Transform.
+ME_EXPORT bool placeVolume(const World& world, EntityId entity, PlacedVolume& out);
+// The curve a road or river follows, in world space.
+ME_EXPORT SplineShape volumePath(const PlacedVolume& volume);
+// The entity whose Spline it is; kInvalidEntity: the volume has its points itself (old scenes).
+ME_EXPORT EntityId volumeSplineEntity(const World& world, EntityId entity);
 
 // World x / z the volume can change, embankments included: they may have to reach from the
 // shape's own heights down / up to anywhere between groundMin and groundMax (world y).
