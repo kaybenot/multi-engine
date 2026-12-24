@@ -214,6 +214,13 @@ public:
         return n;
     }
 
+    // How many of them have no response yet (main thread): their echoes are still to come.
+    int waiting() const {
+        int n = 0;
+        for (const auto& s : slots_) n += s->ringing.load(std::memory_order_acquire) && s->ready.load(std::memory_order_acquire) != s->generation.load(std::memory_order_acquire) ? 1 : 0;
+        return n;
+    }
+
     // How many of them have baked ones (any thread).
     int baked() const { return baked_.load(std::memory_order_relaxed); }
 

@@ -78,12 +78,12 @@ void testProbesByHand(AssetId tone, AssetId dry) {
     Listener corner;
     corner.position = {-3.5f, 0, -3.5f};
     engine.setListener(&g_owner, corner);
-    runFrames(60);
-    CHECK(engine.stats().acoustics.find("baked ") == std::string::npos);
+    CHECK(waitUntilGone("baked "));
     engine.setListener(&g_owner, Listener{});
     // the sound in the other room, through the door
     engine.setGeometry(&g_owner, twoRooms());
     engine.setProbes(&g_owner, {});
+    CHECK(waitForStatus("7 boxes") && waitUntilGone(" probes"));
     runFrames(40);
     const double occluded = hear(dry, {8, 0, -2});
     engine.setProbes(&g_owner, {data});
@@ -118,10 +118,12 @@ bool usesBaked(AssetId noise, Vec3 position, bool* none = nullptr) {
     const InstanceId id = engine.play(0x5162, std::make_shared<AudioEventDesc>(loop), p);
     CHECK(id != 0);
     bool own = false, baked = false;
-    for (int i = 0; i < 100 && !baked; ++i) {  // (up to a second when they are not baked, more on a busy machine)
+    bool answered = false;
+    for (int i = 0; i < (own ? 1000 : 200) && !answered; ++i) {
         runFrames(1);
         own = own || engine.stats().acoustics.find("own reflections") != std::string::npos;
         baked = engine.stats().acoustics.find("baked)") != std::string::npos;
+        answered = own && engine.stats().acoustics.find(" waiting") == std::string::npos;
     }
     engine.stop(id, true);
     if (none) *none = !own;
@@ -153,16 +155,17 @@ void testBakedReflections(const fs::path& root, AssetId noise) {
         bool none = false;
         CHECK(usesBaked(noise, radio, &none) == (run > 0) && !none);
         // (its response is there before the first block is mixed, however busy the machine is)
-        level[run] = sum(echoes(noise, radio, 1.0f, 16, nullptr, 500), 4, 16);
+        level[run] = sum(echoes(noise, radio, 1.0f, 16, nullptr, 0), 4, 16);
         if (run == 2) {
             // elsewhere there is nothing to trace: no echoes; a hand's breadth away is the same place
             runFrames(60);
             CHECK(!usesBaked(noise, {1, 0, 1}, &none) && none);
             CHECK(sum(echoes(noise, {1, 0, 1}, 1.0f, 16), 4, 16) < level[2] * 1e-3);
-            CHECK(sum(echoes(noise, radio + Vec3{0.05f, 0, 0}, 1.0f, 16, nullptr, 500), 4, 16) > level[2] * 0.3);
+            CHECK(sum(echoes(noise, radio + Vec3{0.05f, 0, 0}, 1.0f, 16, nullptr, 0), 4, 16) > level[2] * 0.3);
             runFrames(60);
             // the probes leave while a sound plays: it falls silent, and nothing hangs
             engine.setProbes(&g_owner, {});
+            CHECK(waitUntilGone(" probes"));
             runFrames(60);
             CHECK(sum(echoes(noise, radio, 1.0f, 16), 4, 16) < level[2] * 1e-3);
         }
@@ -183,7 +186,7 @@ void testBakedReflections(const fs::path& root, AssetId noise) {
         engine.setProbes(&g_owner, {enough ? second : data});
         CHECK(waitForStatus(" probes"));
         CHECK(usesBaked(noise, radio) == enough);
-        const double e = sum(echoes(noise, radio, 1.0f, 16, nullptr, 500), 4, 16);
+        const double e = sum(echoes(noise, radio, 1.0f, 16, nullptr, 0), 4, 16);
         CHECK(e > level[0] * 0.3 && e < level[0] * 3.0);
         stopWorld();
     }

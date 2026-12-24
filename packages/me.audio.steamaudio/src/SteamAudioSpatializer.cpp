@@ -1439,7 +1439,10 @@ public:
         }
         if (a->pathingActive.load()) s += ", pathing";
         if (const int own = a->sounds ? a->sounds->inUse() : 0; own > 0) s += ", " + std::to_string(own) + (own == 1 ? " sound" : " sounds") + " with own reflections";
-        if (const int own = a->sounds ? a->sounds->baked() : 0; own > 0) s += " (" + std::to_string(own) + " baked)";
+        const int waiting = a->sounds ? a->sounds->waiting() : 0, bakedSounds = a->sounds ? a->sounds->baked() : 0;
+        if (waiting > 0 && bakedSounds > 0) s += " (" + std::to_string(waiting) + " waiting, " + std::to_string(bakedSounds) + " baked)";
+        else if (waiting > 0) s += " (" + std::to_string(waiting) + " waiting)";
+        else if (bakedSounds > 0) s += " (" + std::to_string(bakedSounds) + " baked)";
         return s;
     }
 
