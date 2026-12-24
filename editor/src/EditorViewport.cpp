@@ -911,6 +911,8 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     render::SceneView view = frameViewValid_ ? frameView_ : currentSceneView();
     frameViewValid_ = false;
     lastViewProj_ = view.viewProj();
+    // what packages add near the camera (trees): not entities, so nothing to pick
+    if (const World* world = viewedWorld(); world && sceneVisible_) render::collectExtensionItems(*world, *scene_, {render::itemView(view)}, drawItems_);
     // module previews (shader graph, materials) render into their own targets first
     forEachPackage("renderOffscreen", [&](EditorPackage& m) { m.renderOffscreen(cmd, frameIndex); });
     // game UI: soft masks (also of the UI Builder's preview) and documents in render textures, before what shows them

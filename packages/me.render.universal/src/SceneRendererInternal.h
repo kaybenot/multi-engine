@@ -97,8 +97,10 @@ struct FrameData {
     float screenShadows[4]; // x = 1 contact shadows of the main light (binding 20)
     float reserved0[4];     // always 0 (where shaders compiled with the removed probe GI read their "GI on" flag)
     float ssgi[4];          // x = 1 screen-space global illumination (bindings 21-23), y = intensity, zw = its resolution
+    float wind[4];          // xy = where the wind blows to (x, z), z = m/s, w = gusts 0..1 (me_wind.slang)
+    float wind2[4];         // x = 2 pi / size of the gusts, y = their phase
 };
-static_assert(sizeof(FrameData) == 1344);
+static_assert(sizeof(FrameData) == 1376);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {

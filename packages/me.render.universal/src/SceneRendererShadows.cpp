@@ -240,7 +240,7 @@ void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
                 h ^= h >> 31;
             }
             // moving vertices (wind, a pose): another picture every frame
-            if (shaders_[shader].meta->state.vertexOffset || skinnedItem(i)) h ^= (frame + 1) * 0x94D049BB133111EBull;
+            if (shaders_[shader].meta->state.vertexOffset || item.instance.wind > 0.0f || skinnedItem(i)) h ^= (frame + 1) * 0x94D049BB133111EBull;
             c.content = h | 1;  // (0: not a caster)
         }
     });

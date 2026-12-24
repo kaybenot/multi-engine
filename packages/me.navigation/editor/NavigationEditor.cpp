@@ -461,6 +461,7 @@ private:
             for (auto& v : part.volumes) in.volumes.push_back(v);
             for (auto& l : part.links) in.links.push_back(l);
             for (auto& w : part.waters) in.waters.push_back(w);
+            for (auto& p : part.placed) in.placed.push_back(std::move(p));
             in.bounds.add(part.bounds);
             in.skippedNotStatic += part.skippedNotStatic;
         }

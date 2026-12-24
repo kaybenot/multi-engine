@@ -776,7 +776,7 @@ private:
             for (const auto& v : m.GetVertices()) fastest = std::max(fastest, v.mVelocity.LengthSq());
             box.ExpandBy(JPH::Vec3::sReplicate(kMirrorMargin + m.GetVertexRadius() + 2.0f * dt * std::sqrt(fastest)));
             const JPH::AABox world = box.Transformed(soft->GetCenterOfMassTransform());
-            const auto reading = host_.ground ? host_.ground(world) : std::shared_lock<std::shared_mutex>();
+            const auto reading = host_.ground ? host_.ground(world) : physics::GroundBodies::Reading{};
             found_.clear();
             struct Collect final : JPH::CollideShapeBodyCollector {
                 explicit Collect(std::vector<JPH::BodyID>& o) : out(o) {}

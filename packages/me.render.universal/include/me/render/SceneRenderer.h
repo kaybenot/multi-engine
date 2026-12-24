@@ -286,6 +286,26 @@ public:
     size_t materialBlockOffset(MaterialHandle material) const {
         return material < materialOffsets_.size() && materialOffsets_[material] != SIZE_MAX ? materialOffsets_[material] : 0;
     }
+    /// Pictures of what models look like, without light: their surface (base color, normal, smoothness, ...) seen by cameras
+    /// of their own, as the G-buffer stage of their shaders writes it (shaders/lib/me_gbuffer.slang), e.g. to make an image
+    /// that stands for a model far away. For renderer extensions, in prepare().
+    struct SurfacePicture {
+        struct View {
+            Mat4 view, projection;  // (its depth as perspective() / orthographic() make it: 0 near)
+            float nearPlane = 0.0f, farPlane = 1.0f;
+            uint32_t x = 0, y = 0, width = 0, height = 0;  // its part of the picture
+        };
+        std::vector<DrawItem> items;  // drawn in every view; not skinned, no wind
+        std::vector<View> views;
+        uint32_t width = 0, height = 0;
+        // out: temporary textures of this render()'s graph
+        RGTexture targets[3];         // MEGBufferOutput: kSurfaceFormats; target 2 alpha 0 = nothing there
+        RGTexture depth;              // reversed: 0 = nothing there
+    };
+    static constexpr rhi::Format kSurfaceFormats[3] = {rhi::Format::RGBA8Unorm, rhi::Format::RGBA16Float, rhi::Format::RGBA16Float};
+    /// Records the pass that draws them. False: an item cannot be drawn like this (still loading, a transparent or unlit material).
+    bool recordSurfaces(SurfacePicture& picture);
+
     /// This render()'s items in the order they are drawn, in render space.
     std::span<const DrawItem> frameItems() const { return sorted_; }
     /// The vertices of a skinned or deformed item of frameItems() as this frame draws them (false: as stored).
@@ -295,7 +315,7 @@ public:
     rhi::TextureView depthView() const { return targets_[current_].depth.view; }
     rhi::Texture colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
     /// The current target's depth as the last render() left it, e.g. to copy it (it can be a transfer source):
-    /// D32Float, 1 where nothing was drawn, at the render resolution (render scale), in `state`'s layout.
+    /// D32Float, 0 where nothing was drawn (1 = near), at the render resolution (render scale), in `state`'s layout.
     struct DepthImage {
         rhi::Texture image;
         uint32_t width = 0, height = 0;
@@ -393,6 +413,15 @@ private:
         uint64_t tileArgsOffset = 0, tileCompactOffset = 0, tileCountsOffset = 0, tileInstancesOffset = 0, tileVisibleOffset = 0, tilePlacesOffset = 0;
         rhi::ResourceSet tileCullSet = {}, tileCompactSet = {};
     };
+    // recordSurfaces(): its items follow the shadow casters' in the instance buffer, its views the shadow views' frame data.
+    struct SurfaceJob {
+        std::vector<DrawItem> items;
+        std::vector<SurfacePicture::View> views;
+        uint64_t instanceOffset = 0;       // of its first item, in the ring
+        std::vector<size_t> frameOffsets;  // per view
+    };
+    std::vector<SurfaceJob> surfaceJobs_;
+    void drawSurfaces(RGContext& c, const SurfaceJob& job);
     // One skinned item of this render(): its palette rows in the frame ring, its output vertices.
     struct SkinJob {
         uint32_t item = 0;        // index into sorted_

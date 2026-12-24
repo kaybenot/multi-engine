@@ -47,6 +47,10 @@ public enum AssetKind
     RenderTexture = 23,
     /// <summary>Soft body painting (.softbody: which points of a model are held, how far others may move; package me.softbody).</summary>
     SoftBody = 24,
+    /// <summary>Vegetation (.vegetation: the plants that cover terrains and their rules; package me.vegetation).</summary>
+    Vegetation = 25,
+    /// <summary>Vegetation maps (.vegmap: what was painted onto the vegetation of one terrain; package me.vegetation).</summary>
+    VegetationMap = 26,
 }
 
 /// <summary>

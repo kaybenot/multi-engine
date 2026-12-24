@@ -1,6 +1,8 @@
 #include "me/render/WorldView.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <unordered_map>
@@ -145,6 +147,20 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         applyDeformedOrPose(world, e, deformed, item);
         appendModelItems(renderer, item, model, out);
     }
+}
+
+ItemView itemView(const SceneView& view) {
+    ItemView v;
+    v.position = view.cameraPosition;
+    v.farPlane = view.farPlane;
+    if (!view.orthographic) v.lodScale = 0.57735f / std::max(std::tan(view.fovY * 0.5f), 1e-3f);
+    return v;
+}
+
+void collectExtensionItems(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& out) {
+    if (views.empty()) return;
+    for (const ExtensionType& type : RendererExtensionRegistry::instance().types())
+        if (type.items) type.items(world, renderer, views, out);
 }
 
 void collectLighting(const World& world, SceneLighting& out, const ClientHost* client) {
