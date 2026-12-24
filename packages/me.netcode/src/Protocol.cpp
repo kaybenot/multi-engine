@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "me/core/Curve.h"
+
 namespace me::proto {
 
 namespace {
@@ -92,6 +94,53 @@ void readQuat(BitReader& r, const FieldDesc& f, uint8_t* p) {
     for (float& c : q) c /= len;
     std::memcpy(p, q, 16);
 }
+// A curve goes with its keys (its number is of this process only): what follows from the others is left out.
+void writeCurve(BitWriter& w, const Curve& c) {
+    w.writeVarUInt(c.keys.size());
+    if (c.keys.empty()) return;
+    w.writeBits(static_cast<uint64_t>(c.before), 2);
+    w.writeBits(static_cast<uint64_t>(c.after), 2);
+    for (const CurveKey& k : c.keys) {
+        w.writeFloat(k.time);
+        w.writeFloat(k.value);
+        w.writeBits(static_cast<uint64_t>(k.interpolation), 2);
+        w.writeBits(static_cast<uint64_t>(k.tangent), 2);
+        if (k.tangent != CurveTangent::Free && k.tangent != CurveTangent::Broken) continue;
+        w.writeFloat(k.inTangent);
+        w.writeFloat(k.outTangent);
+        w.writeFloat(k.inWeight);
+        w.writeFloat(k.outWeight);
+    }
+}
+
+bool readCurve(BitReader& r, uint8_t* p) {
+    constexpr size_t kSmallestKey = 68;  // bits
+    const uint64_t count = r.readVarUInt();
+    if (!r.ok() || count > r.bitsRemaining() / kSmallestKey) {
+        r.fail();
+        return false;
+    }
+    Curve c;
+    if (count > 0) {
+        c.before = static_cast<CurveWrap>(r.readBits(2));
+        c.after = static_cast<CurveWrap>(r.readBits(2));
+    }
+    c.keys.resize(static_cast<size_t>(count));
+    for (CurveKey& k : c.keys) {
+        k.time = r.readFloat();
+        k.value = r.readFloat();
+        k.interpolation = static_cast<CurveInterpolation>(r.readBits(2));
+        k.tangent = static_cast<CurveTangent>(r.readBits(2));
+        if (k.tangent != CurveTangent::Free && k.tangent != CurveTangent::Broken) continue;
+        k.inTangent = r.readFloat();
+        k.outTangent = r.readFloat();
+        k.inWeight = r.readFloat();
+        k.outWeight = r.readFloat();
+    }
+    if (!r.ok()) return false;
+    storeInt(p, 8, internCurve(std::move(c)));
+    return true;
+}
 }  // namespace
 
 void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, uint64_t mask) {
@@ -117,6 +166,7 @@ void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, u
                 w.writeString(std::string_view(reinterpret_cast<const char*>(p), len));
                 break;
             }
+            case FieldKind::Curve: writeCurve(w, curveOf(loadUnsigned(p, 8))); break;
             case FieldKind::Raw:
             default: w.writeBytes(p, f.size); break;
         }
@@ -147,6 +197,7 @@ bool readFields(BitReader& r, const ComponentDesc& desc, uint8_t* data, uint64_t
                 std::memcpy(p, text.data(), text.size());
                 break;
             }
+            case FieldKind::Curve: readCurve(r, p); break;
             case FieldKind::Raw:
             default: r.readBytes(p, f.size); break;
         }

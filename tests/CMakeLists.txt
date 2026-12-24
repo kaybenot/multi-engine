@@ -74,6 +74,13 @@ target_link_libraries(prefab_tests PRIVATE me_core)
 me_warnings(prefab_tests)
 add_test(NAME prefab_tests COMMAND prefab_tests)
 
+# Curves of keys (docs/design/curves.md): the type, JSON, fields of components in scenes and over the network.
+add_executable(curve_tests curve_tests.cpp)
+target_link_libraries(curve_tests PRIVATE me_core me_netcode)
+target_compile_definitions(curve_tests PRIVATE ME_CURVE_SAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/curves.json")
+me_warnings(curve_tests)
+add_test(NAME curve_tests COMMAND curve_tests)
+
 # Content packages (.mepak) and the virtual file system (docs/design/content-packages.md): the core only.
 add_executable(content_package_tests content_package_tests.cpp)
 target_link_libraries(content_package_tests PRIVATE me_core)

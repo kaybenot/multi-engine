@@ -8,6 +8,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
+#include "me/editor/CurveField.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -609,54 +610,11 @@ void TerrainGraphEditor::drawNodeSettings(Node& node) {
     if (node.type == "input.curve" || node.type == "math.curve") {
         ImGui::SeparatorText(tr("Curve"));
         if (node.type == "math.curve" && graph_.linkTo(node.id, 1)) editor::ui::hint(tr("The connected Curve is used instead."));
-        c |= drawCurve(node.curve);
+        editor::ui::CurveOptions options;
+        options.emptyText = tr("No keys: values stay as they are. Double-click adds one.");
+        c |= editor::ui::curveEdit("curve", node.curve, options);
     }
     if (c) changed();
-}
-
-bool TerrainGraphEditor::drawCurve(Curve& curve) {
-    bool c = false;
-    // the plot
-    const float w = std::min(ImGui::GetContentRegionAvail().x, 280.0f), h = w * 0.6f;
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(at, ImVec2(at.x + w, at.y + h), editor::ui::color(editor::ui::Role::Canvas), ::me::editor::ui::rounding(::me::editor::ui::Shape::Card));
-    float lo = 0.0f, hi = 1.0f, x0 = 0.0f, x1 = 1.0f;
-    for (const auto& [x, y] : curve.points) lo = std::min(lo, y), hi = std::max(hi, y), x0 = std::min(x0, x), x1 = std::max(x1, x);
-    auto toScreen = [&](float x, float y) {
-        return ImVec2(at.x + 6 + (x - x0) / std::max(x1 - x0, 1e-6f) * (w - 12), at.y + h - 6 - (y - lo) / std::max(hi - lo, 1e-6f) * (h - 12));
-    };
-    for (int k = 0; k < 64; ++k) {
-        const float a = x0 + (x1 - x0) * static_cast<float>(k) / 64.0f, b = x0 + (x1 - x0) * static_cast<float>(k + 1) / 64.0f;
-        dl->AddLine(toScreen(a, curve.evaluate(a)), toScreen(b, curve.evaluate(b)), editor::ui::portColor(editor::ui::Port::Curve), 2.0f);
-    }
-    for (const auto& [x, y] : curve.points) dl->AddCircleFilled(toScreen(x, y), 3.5f, editor::ui::color(editor::ui::Role::Handle));
-    ImGui::Dummy(ImVec2(w, h));
-    // the points
-    int remove = -1;
-    for (size_t i = 0; i < curve.points.size(); ++i) {
-        ImGui::PushID(static_cast<int>(i));
-        float p[2] = {curve.points[i].first, curve.points[i].second};
-        ImGui::SetNextItemWidth(w - 30.0f);
-        if (ImGui::DragFloat2("##p", p, 0.005f)) {
-            curve.points[i] = {p[0], p[1]};
-            c = true;
-        }
-        ImGui::SameLine();
-        if (curve.points.size() > 2 && me::editor::ui::smallButton("x")) remove = static_cast<int>(i);
-        ImGui::PopID();
-    }
-    if (remove >= 0) {
-        curve.points.erase(curve.points.begin() + remove);
-        c = true;
-    }
-    if (me::editor::ui::button(tr("Add Point"))) {
-        const float x = curve.points.empty() ? 0.5f : (curve.points[curve.points.size() / 2].first + curve.points[(curve.points.size() - 1) / 2].first) * 0.5f;
-        curve.points.emplace_back(x + 0.05f, curve.evaluate(x + 0.05f));
-        c = true;
-    }
-    if (c && !ImGui::IsItemActive()) curve.sort();
-    return c;
 }
 
 void TerrainGraphEditor::drawSearchPopup() {

@@ -213,7 +213,11 @@ bool Evaluator::evaluate(const Graph& g, const EvalRequest& req, EvalResult& res
         uint64_t key = hashString(14695981039346656037ull, n.type);
         for (const auto& [k, v] : n.values) key = hashValue(hashString(key, k), v);
         for (const auto& [k, v] : n.texts) key = hashString(hashString(key, k), v);
-        for (const auto& [x, y] : n.curve.points) key = hashValue(hashValue(key, x), y);
+        key = hashValue(hashValue(key, n.curve.before), n.curve.after);
+        for (const CurveKey& k : n.curve.keys) {
+            key = hashValue(hashValue(hashValue(hashValue(key, k.time), k.value), k.inTangent), k.outTangent);
+            key = hashValue(hashValue(hashValue(key, k.inWeight), k.outWeight), k.interpolation);
+        }
         key = hashValue(hashValue(hashValue(hashValue(key, req.seed), n.id), lattice.cell), lattice.phaseX);
         key = hashValue(hashValue(hashValue(key, lattice.phaseZ), region.x0), region.z0);
         key = hashValue(hashValue(hashValue(key, region.x1), region.z1), terrain.originY);
