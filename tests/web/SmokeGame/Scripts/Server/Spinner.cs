@@ -6,13 +6,18 @@ public sealed class Spinner : ServerSystem
     EntityId _box;
     public override void OnStart()
     {
+        MakeBox();
+        Log.Info("web smoke: server started");
+    }
+    void MakeBox()
+    {
         _box = World.Create();
         World.Add(_box, new Transform { Position = new System.Numerics.Vector3(0, 0, 0), Rotation = System.Numerics.Quaternion.Identity, Scale = System.Numerics.Vector3.One });
         World.Add(_box, new Spin());
-        Log.Info("web smoke: server started");
     }
     public override void OnPlayerConnected(Player player)
     {
+        if (!World.IsAlive(_box)) MakeBox();  // the last player took it to the other map
         World.SetOwner(_box, player);
         Net.SetViewer(player, _box);  // the player sees the world from the box
     }
