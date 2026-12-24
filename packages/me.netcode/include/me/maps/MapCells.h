@@ -89,8 +89,12 @@ nlohmann::json loadGlobalCell(const std::filesystem::path& folder, std::string* 
 
 // Writes a split scene: the global part, every cell in `loaded` (rewritten, or deleted when it has no
 // entities left; region == null: every cell of the folder counts as loaded), entities that moved into
-// cells that were not loaded are added to those files. Then index.json.
+// cells that were not loaded are added to those files. Then index.json. A cell that is there and cannot be read is never
+// overwritten: the save fails.
+// moved: what the last save of the same open scene added to cells that were not loaded; its entities are taken out of
+// their files again before today's are added (they are still in the scene, so every save would add them once more).
+using MovedEntities = std::map<CellCoord, std::vector<nlohmann::json>>;
 bool saveCells(const std::filesystem::path& folder, const CellSplit& split, float cellSize, const CellRegion* region,
-               std::string* error = nullptr);
+               std::string* error = nullptr, MovedEntities* moved = nullptr);
 
 }  // namespace me

@@ -55,7 +55,8 @@ refuse such places.
 
 ## Working with the editor's tools
 
-1. `project_info` once. `components_list` before creating or changing entities.
+1. `project_info` once (`engineUpdate` in it: a newer engine exists; `engine_updates` says what changed, updating is
+   the user's decision). `components_list` before creating or changing entities.
 2. Reading code: `csharp_outline` (members with line numbers), `csharp_find` (declaration and uses),
    `files_search`; then `file_read` with `startLine` / `maxLines` for just the part you need.
 3. Changing code: `file_edit` (only the changed text) rather than rewriting whole files. After every change

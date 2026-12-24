@@ -1,6 +1,7 @@
 // Bodies (continuous collision detection, locked axes, center of mass, pushes, sleep), surfaces (friction, bounce, belts, one-way
 // platforms), collision events and the queries that return everything they hit. docs/design/physics-bodies.md
 //   physics_tests [--only TEXT]
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -666,6 +667,16 @@ void testQueries() {
     CHECK(s.physics.raycastAll({0, 1, 0}, {1, 0, 0}, 50, hits, 2) == 2 && hits[1].entity == row[1]);  // room for the nearest two
     CHECK(s.physics.raycastAll({0, 1, 0}, {1, 0, 0}, 50, hits, 8, row[2], 1u << 0) == 1 && hits[0].entity == row[0]);
     CHECK(s.physics.raycastAll({0, 1, 0}, {1, 0, 0}, 5, hits, 8) == 1);
+    // without an end, as games ask for it
+    for (const float everything : {INFINITY, FLT_MAX}) {
+        RaycastHit first;
+        CHECK(s.physics.raycastAll({0, 1, 0}, {1, 0, 0}, everything, hits, 8) == n && hits[0].entity == row[2]);
+        CHECK(s.physics.raycast({0, 1, 0}, {1, 0, 0}, everything, first) && first.entity == row[2]);
+        CHECK_NEAR(first.distance, hits[0].distance, 1e-3);
+        CHECK(s.physics.sphereCast({0, 1, 0}, 0.25f, {1, 0, 0}, everything, first) && first.entity == row[2]);
+        CHECK(first.distance > 0.0f && first.distance < hits[0].distance);
+    }
+    CHECK(!s.physics.raycast({0, 1, 0}, {NAN, 0, 0}, 5, hits[0]) && !s.physics.raycast({0, 1, 0}, {1, 0, 0}, NAN, hits[0]));
     CHECK(s.physics.raycastAll({0, 1, 0}, {0, 0, 0}, 5, hits, 8) == 0 && s.physics.raycastAll({0, 1, 0}, {1, 0, 0}, 5, nullptr, 0) == 0);
 
     // a door-sized box moved along: its center stands where the entity's would

@@ -29,6 +29,9 @@ inline Tick timeToTick(NetTime time, uint32_t tickRate) {
 }
 inline NetTime secondsToNetTime(double seconds) { return static_cast<NetTime>(std::llround(seconds * 1e6)); }
 inline double netTimeToSeconds(NetTime t) { return static_cast<double>(t) * 1e-6; }
+// A time another machine claims, no further from `now` than an hour: whatever it sent, sums and differences of times
+// cannot overflow. (What is plausible is up to the caller; an honest time is never near these limits.)
+inline NetTime saneNetTime(NetTime claimed, NetTime now) { return std::clamp(claimed, now - 3600 * kNetSecond, now + 3600 * kNetSecond); }
 inline NetTime msToNetTime(double ms) { return static_cast<NetTime>(std::llround(ms * 1e3)); }
 
 // A client's estimate of the server's clock. The client sends TimeRequest(t0) now and then; the server answers with

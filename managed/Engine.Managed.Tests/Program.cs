@@ -80,6 +80,7 @@ internal static partial class Program
         Test("display settings: stored choice, resolutions", () => DisplayPrefs(root));
         Test("prefs: another player of the screen", () => PrefsOfOthers(root));
         Test("local players: layout of NativeLocalPlayer, screen parts", LocalPlayerTypes);
+        Test("prefs: several worlds of a server share a file", () => PrefsShared(root));
         Test("prefs: damaged file falls back to the backup", () => PrefsBackup(root));
         Test("await: continues on the world's thread, not after Close", AwaitContinuations);
         Test("query translation", () => Translation());
@@ -97,6 +98,7 @@ internal static partial class Program
         Test("transform: places far from the origin", PlacesFarAway);
         Test("attachment: keeping place, following the parent", AttachmentPlacement);
         Test("camera: ScreenPointToRay matches the projection (perspective, orthographic, limits)", CameraScreenRay);
+        Test("world: adding a copy of another entity's component", AddACopyOfAnotherComponent);
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);
         Test("performance: statistics, history, spikes and metrics without allocations", PerformanceWithoutAllocations);
         Test("curves: values as in C++, JSON, no allocations", Curves);
@@ -301,6 +303,43 @@ internal static partial class Program
         Equal(0.5f, second.Get("volume", 1.0f), "deleted: the first player's again");
     }
 
+    // Two maps of a server change their prefs at the same time: neither loses what the other saved.
+    private static void PrefsShared(string root)
+    {
+        string file = Path.Combine(root, "shared", "prefs.json");
+        new Prefs(file).Set("start", 1);
+        var town = new Prefs(file);
+        town.Set("old", 1);
+        town.Save();
+        var forest = new Prefs(file);
+        var mine = forest.Section<GraphicsSettings>("forest");
+        mine.Width = 640;
+        town.Set("town", 1);
+        town.Delete("old");
+        town.Save();
+        forest.Set("forest.count", 2);
+        forest.Save();
+        var read = new Prefs(file);
+        Equal("forest,forest.count,town", string.Join(",", read.Keys), "what each changed");
+        Check(ReferenceEquals(mine, forest.Section<GraphicsSettings>("forest")), "a section nobody else changed stays the same object");
+
+        // many at once, on the threads of their maps
+        var worlds = Enumerable.Range(0, 8).Select(_ => new Prefs(file)).ToArray();
+        Parallel.For(0, worlds.Length, i =>
+        {
+            for (int k = 0; k < 5; k++)
+            {
+                worlds[i].Set($"w{i}.{k}", k);
+                worlds[i].Save();
+            }
+        });
+        Equal(8 * 5 + 3, new Prefs(file).Keys.Count, "all of them are there");
+        read = new Prefs(file);
+        read.DeleteAll();
+        read.Save();
+        Equal(0, new Prefs(file).Keys.Count, "delete all");
+    }
+
     private static unsafe void LocalPlayerTypes()
     {
         Equal(40, sizeof(MultiEngine.Interop.NativeLocalPlayer), "as LocalPlayerInfo in NativeApi.h");
@@ -409,7 +448,7 @@ internal static partial class Program
         Equal("(\"Name\" IN (@p0, @p1)) | a,b", Sql(sqlite, p => names.Contains(p.Name)), "list contains");
         Equal("(json_extract(\"_data\", '$.\"Title\"') IS NULL) | ", Sql(sqlite, p => p.Title == null), "null");
         Equal("(\"Name\" LIKE @p0 ESCAPE '!') | 50!%%", Sql(sqlite, p => p.Name.StartsWith("50%")), "like escaped");
-        Equal("(NOT (json_extract(\"_data\", '$.\"Online\"') = @p0)) | True", Sql(sqlite, p => !p.Online), "bool member");
+        Equal("(NOT COALESCE((json_extract(\"_data\", '$.\"Online\"') = @p0), FALSE)) | True", Sql(sqlite, p => !p.Online), "bool member");
         Check(Sql(new PostgresDialect(), p => p.Stats.Speed > 2).Contains("::numeric"), "postgres casts numbers");
         Check(Sql(new MySqlDialect(), p => p.Online).Contains("= 'true'"), "mysql bool");
         try
@@ -498,6 +537,21 @@ internal static partial class Program
         Equal("Bjorn,Dax,Finn", Names(await q.Where(p => !p.Online).OrderBy(p => p.Level).ToListAsync()), "not bool");
         Equal("Dax", Names(await q.Where(p => p.Title == null).ToListAsync()), "null");
         Equal(6, await q.Where(p => p.Title != null).CountAsync(), "not null");
+        // a missing value counts as in C#: different from every value, and what is not true is false
+        Equal(6, await q.Where(p => p.Title != "T0").CountAsync(), "!= keeps the rows without a value");
+        Equal(6, await q.Where(p => !(p.Title == "T0")).CountAsync(), "! keeps the rows without a value");
+        Equal(6, await q.Where(p => !p.Title!.StartsWith("T0")).CountAsync(), "! of a text condition too");
+        Equal(7, await q.Where(p => p.Title != p.Name).CountAsync(), "two different members");
+        var titles = new List<string?> { "T1", null };
+        Equal("Bjorn,Dax", Names(await q.Where(p => titles.Contains(p.Title)).OrderBy(p => p.Level).ToListAsync()), "null in the list");
+        Equal(5, await q.Where(p => !titles.Contains(p.Title)).CountAsync(), "not in a list with null");
+        // enums are saved by name and compared by value
+        Equal("Bjorn,Cleo,Eve,Finn", Names(await q.Where(p => p.Class >= CharClass.Mage).OrderBy(p => p.Level).ToListAsync()), "enum order");
+        Equal(0, await q.Where(p => p.Class > CharClass.Rogue).CountAsync(), "past the last enum value");
+        Equal("Aria", Names(await q.Where(p => p.Name.Equals("aRIA", StringComparison.OrdinalIgnoreCase)).ToListAsync()), "equals, any case");
+        Equal("Aria", Names(await q.Where(p => string.Equals(p.Name, "ARIA", StringComparison.OrdinalIgnoreCase)).ToListAsync()), "static equals, any case");
+        Equal(0, await q.Where(p => p.Name.Equals("aria", StringComparison.Ordinal)).CountAsync(), "equals, exact");
+        Equal("Cleo", Names(await q.Where(p => p.Name.Contains("LEO", StringComparison.OrdinalIgnoreCase)).ToListAsync()), "contains, any case");
         Equal("100% Gus", Names(await q.Where(p => p.Name.StartsWith("100%")).ToListAsync()), "starts with (escaped %)");
         Equal("Cleo", Names(await q.Where(p => p.Name.ToLower().Contains("le")).ToListAsync()), "contains + lower");
         var wanted = new List<string> { "Aria", "Finn" };

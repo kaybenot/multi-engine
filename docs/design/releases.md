@@ -83,6 +83,23 @@ it does not know. `schema` changes only when a change would break existing hubs.
 - The hub finds the release list at `GET https://api.github.com/repos/kaybenot/multi-engine/releases` (public,
   no token; a token only raises the rate limit) and downloads `browser_download_url` of the assets.
 
+## The editor's note about a newer release
+
+The editor asks for the same release list when it starts (`editor/src/EngineUpdate.h`), so a person or an AI assistant
+learns about a release without opening the hub and can judge whether it is worth it.
+
+- It only tells. Installing stays with the hub (versions side by side) or git: an editor that replaced itself would
+  break the rule that a project belongs to one engine version.
+- A release counts when it has the manifest, is no draft or preview, is newer than `kEngineVersion` and, for an
+  installed engine, has an archive for this platform. The changes are the release's notes; the .NET SDK and package
+  ABI it needs come from its `engine-release.json`.
+- People see a button in the menu bar and one Console line, not a dialog at start. AI assistants see `engineUpdate` in
+  `project_info` and read the changes with `engine_updates`.
+- The answer is kept for an hour in the user's folder (`engine-releases.json`): GitHub answers 60 requests an hour
+  without a token, and agents start editors often. A failed request is silent and the last answer stays.
+- `ME_ENGINE_RELEASES=<url>` reads `<url>/releases.json` and `<url>/v<version>/engine-release.json` instead of GitHub
+  (tests, `file://` works).
+
 ## The hub
 
 - C++20, SDL3 + Dear ImGui (the editor's stack and look), one executable that needs nothing installed; HTTPS

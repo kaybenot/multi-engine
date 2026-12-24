@@ -167,7 +167,8 @@ int FrameReader::next(Message& out, std::string& error) {
             error = "a control frame that is too long or fragmented";
             return -1;
         }
-        if (!control && size + partial_.size() > maxMessage_) {
+        // (compared without adding: the length is the sender's, up to 2^64 - 1)
+        if (!control && (size > maxMessage_ || partial_.size() > maxMessage_ - size)) {
             error = "a message bigger than " + std::to_string(maxMessage_) + " bytes";
             return -1;
         }

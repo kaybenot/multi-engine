@@ -147,7 +147,7 @@ public sealed class OidcProvider : IAuthProvider
         if (context.Store.LoadText(RefreshKey) is { } refresh)
         {
             try { return Keep(context, settings, await RefreshAsync(settings, refresh, cancel)); }
-            catch (AuthException ex) when (ex.Code != RejectCodes.AuthNotConfigured)
+            catch (AuthException ex) when (ex.Code is not (RejectCodes.AuthNotConfigured or RejectCodes.AuthUnavailable))  // (a service that is down: the sign-in stays)
             {
                 Log.Info($"auth: oidc: the stored sign-in no longer works ({ex.Message})");
                 context.Store.Delete(RefreshKey);
@@ -396,9 +396,39 @@ internal sealed class LoopbackRedirect : IDisposable
     /// <summary>The query of the first request to /callback.</summary>
     public async Task<Dictionary<string, string>> WaitAsync(CancellationToken cancel)
     {
-        while (true)
+        // Every connection on its own: browsers open some in advance and send nothing on them.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        var answer = new TaskCompletionSource<Dictionary<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancelled = cancel.Register(() => answer.TrySetCanceled(cancel));
+        _ = AcceptAsync();
+        try { return await answer.Task; }
+        finally { stop.Cancel(); }
+
+        async Task AcceptAsync()
         {
-            using var client = await _listener.AcceptTcpClientAsync(cancel);
+            try
+            {
+                while (true) _ = ServeAsync(await _listener.AcceptTcpClientAsync(stop.Token));
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { answer.TrySetException(ex); }
+        }
+
+        async Task ServeAsync(TcpClient client)
+        {
+            try
+            {
+                if (await ReadAsync(client, stop.Token) is { } query) answer.TrySetResult(query);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException or UriFormatException) { }
+        }
+    }
+
+    // One connection: the query of a request to /callback, null for anything else.
+    private static async Task<Dictionary<string, string>?> ReadAsync(TcpClient client, CancellationToken cancel)
+    {
+        using (client)
+        {
             using var stream = client.GetStream();
             var buffer = new byte[8192];
             int length = 0;
@@ -413,8 +443,8 @@ internal sealed class LoopbackRedirect : IDisposable
             string target = request.Split(' ').ElementAtOrDefault(1) ?? "";
             if (!target.StartsWith("/callback", StringComparison.Ordinal))
             {
-                await Reply(stream, "404 Not Found", "", cancel);  // a favicon, a probe
-                continue;
+                if (target.Length > 0) await Reply(stream, "404 Not Found", "", cancel);  // a favicon, a probe
+                return null;
             }
             var query = new Dictionary<string, string>(StringComparer.Ordinal);
             int q = target.IndexOf('?');

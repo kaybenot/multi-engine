@@ -248,7 +248,7 @@ internal sealed class DatabaseService : IDisposable
                 if (failures > 0) Log.Info($"database: connection restored, {batch.Length} waiting write(s) saved");
                 failures = 0;
             }
-            catch (Exception ex) when (ex is DbException or InvalidOperationException or IOException or TimeoutException or System.Net.Sockets.SocketException)
+            catch (Exception ex)  // (any: an exception that left this thread would end the server)
             {
                 if (Reachable())
                 {
@@ -260,7 +260,7 @@ internal sealed class DatabaseService : IDisposable
                         failures = 0;
                         continue;
                     }
-                    catch (Exception again) when (again is DbException or InvalidOperationException or IOException or TimeoutException)
+                    catch (Exception again)
                     {
                         ex = again;
                     }
@@ -286,21 +286,30 @@ internal sealed class DatabaseService : IDisposable
 
     private void WriteOneByOne(IReadOnlyList<WriteOp> batch)
     {
-        using var connection = Open();
-        foreach (var op in batch)
+        DbConnection? connection = null;
+        try
         {
-            try
+            foreach (var op in batch)
             {
-                Ensure(connection, op.Schema);
-                Write(connection, null, op);
+                connection ??= Open();
+                try
+                {
+                    Ensure(connection, op.Schema);
+                    Write(connection, null, op);
+                }
+                catch (Exception ex)  // the database's, or the driver's own (a value it cannot send)
+                {
+                    if (!Reachable()) throw;  // the connection went away: not this write's fault
+                    Reject(op, ex.Message);
+                    connection.Dispose();  // some drivers cannot go on with it
+                    connection = null;
+                }
                 Done(new[] { op });
             }
-            catch (DbException ex)
-            {
-                if (!Reachable()) throw;  // the connection went away: not this write's fault
-                Reject(op, ex.Message);
-                Done(new[] { op });
-            }
+        }
+        finally
+        {
+            connection?.Dispose();
         }
     }
 

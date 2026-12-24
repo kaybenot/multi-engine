@@ -2,6 +2,7 @@
 // saw it: every entity with history at the time the shooter's client showed it, the physics world as it is now.
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "me/replication/MapInstance.h"
 
@@ -86,24 +87,32 @@ bool MapInstance::raycastPast(const PastRay& ray, PastHit& out) const {
 
     // the physics world as it is now stops the shot; bodies of entities with history are passed (their past counts)
     if (physics_ && ray.worldLayers != 0) {
-        WorldPosition from = ray.origin;
-        float travelled = 0.0f;
-        for (int pass = 0; pass < 16 && travelled < limit; ++pass) {
-            RaycastHit hit;
-            if (!physics_->raycast(from, dir, limit - travelled, hit, ray.ignore, ray.worldLayers)) break;
-            if (hit.entity != kInvalidEntity && (history_.recording(hit.entity) || hit.entity == ray.ignore)) {
-                constexpr float kStep = 0.01f;  // past this body
-                travelled += hit.distance + kStep;
-                from = ray.origin + dir * travelled;
-                continue;
+        const auto passes = [&](const RaycastHit& h) { return h.entity != kInvalidEntity && (history_.recording(h.entity) || h.entity == ray.ignore); };
+        RaycastHit hit;
+        bool wall = physics_->raycast(ray.origin, dir, limit, hit, ray.ignore, ray.worldLayers);
+        if (wall && passes(hit)) {  // a player or an enemy in front: everything on the ray, nearest first
+            wall = false;
+            std::vector<RaycastHit> hits(16);
+            for (;;) {
+                const size_t count = physics_->raycastAll(ray.origin, dir, limit, hits.data(), hits.size(), ray.ignore, ray.worldLayers);
+                const auto end = hits.begin() + static_cast<std::ptrdiff_t>(count);
+                const auto first = std::find_if_not(hits.begin(), end, passes);
+                if (first != end) {
+                    hit = *first;
+                    wall = true;
+                    break;
+                }
+                if (count < hits.size()) break;
+                hits.resize(hits.size() * 4);
             }
-            limit = travelled + hit.distance;
+        }
+        if (wall) {
+            limit = hit.distance;
             out.entity = hit.entity;
             out.point = hit.point;
             out.distance = limit;
             out.world = true;
             out.time = shot;
-            break;
         }
     }
 

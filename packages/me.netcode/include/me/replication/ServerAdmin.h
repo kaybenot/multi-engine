@@ -85,6 +85,7 @@ private:
     std::string token_;
     std::mutex mutex_;
     std::deque<std::shared_ptr<Pending>> pending_;
+    bool stopping_ = false;  // commands are refused at once (under mutex_)
 };
 
 // The admin token: the environment variable ME_ADMIN_TOKEN, else the first line of `file`; when

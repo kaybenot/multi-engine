@@ -38,6 +38,7 @@ json PreferencesPanel::state() {
     j["showServerMarkers"] = settings.showServerMarkers;
     j["showEntityIcons"] = settings.showEntityIcons;
     j["openLastProject"] = settings.openLastProject;
+    j["checkEngineUpdates"] = settings.checkEngineUpdates;
     j["autosaveSeconds"] = settings.autosaveSeconds;
     j["compatPreview"] = settings.compatPreview;
     j["sortImportedFiles"] = settings.sortImportedFiles;
@@ -63,6 +64,7 @@ void PreferencesPanel::restore(const json& j) {
     settings.showServerMarkers = j.value("showServerMarkers", settings.showServerMarkers);
     settings.showEntityIcons = j.value("showEntityIcons", settings.showEntityIcons);
     settings.openLastProject = j.value("openLastProject", settings.openLastProject);
+    settings.checkEngineUpdates = j.value("checkEngineUpdates", settings.checkEngineUpdates);
     settings.autosaveSeconds = j.value("autosaveSeconds", settings.autosaveSeconds);
     settings.compatPreview = j.value("compatPreview", settings.compatPreview);
     settings.sortImportedFiles = j.value("sortImportedFiles", settings.sortImportedFiles);
@@ -156,6 +158,10 @@ void PreferencesPanel::draw() {
     ImGui::SetNextItemWidth(120);
     changed |= ui::sliderInt(tr("Recovery copy of unsaved scenes"), &settings.autosaveSeconds, 0, 600, settings.autosaveSeconds ? "%d s" : tr("off"), 0, 86400);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A copy of the open scene with unsaved changes is written to Library/Recovery.\nAfter a crash the editor offers to restore it."));
+
+    ImGui::SeparatorText(tr("Engine updates"));
+    changed |= ImGui::Checkbox(tr("Look for a new engine version at start"), &settings.checkEngineUpdates);
+    ui::hint(tr("Asks GitHub for the list of releases and shows a note in the menu bar when there is a newer one. Nothing is installed by itself."));
 
     ImGui::SeparatorText(tr("Scripts"));
     changed |= ImGui::Checkbox(tr("Open scripts in the built-in code editor"), &settings.builtinCodeEditor);

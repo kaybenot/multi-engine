@@ -214,6 +214,7 @@ void EditorApp::registerBuiltinTools() {
     registerSceneTools();
     registerAssetTools();
     registerProjectTools();
+    registerEngineUpdateTools();
     registerBuildTools();
     registerPlayTools();
     registerServerTools();

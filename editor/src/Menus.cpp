@@ -175,6 +175,7 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("AI Assistants (MCP)"))) openDocumentation("manual/ai-assistants.html");
         if (ImGui::MenuItem(tr("Engine Guide"))) openScript(options_.engineDir / "docs" / "engine-guide.md");
         ImGui::Separator();
+        if (ImGui::MenuItem(tr("Check for Engine Updates..."))) openEngineUpdates();
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);
         if (ImGui::MenuItem(tr("Show Engine Folder"))) revealInFileManager(options_.engineDir);
         if (ImGui::MenuItem(tr("Show Editor Logs and Crash Reports"))) revealInFileManager(options_.userDir);
@@ -217,6 +218,7 @@ void EditorApp::drawStartMenu() {  // no project open
     if (ImGui::BeginMenu(tr("Help"))) {
         if (ImGui::MenuItem(tr("Documentation"))) openDocumentation();
         if (ImGui::MenuItem(tr("Tutorials (first steps)"))) openDocumentation("tutorials/start.html");
+        if (ImGui::MenuItem(tr("Check for Engine Updates..."))) openEngineUpdates();
         if (ImGui::MenuItem(tr("About Multi Engine"))) openModal(Modal::About);
         if (ImGui::MenuItem(tr("Show Engine Folder"))) revealInFileManager(options_.engineDir);
         ImGui::EndMenu();
@@ -548,9 +550,16 @@ void EditorApp::drawStatus() {
         build = build.empty() ? ai : ai + "  " + build;
         if (!build_.scripts.job.running() && !build_.game.job.running() && !build_.scripts.lastFailed) buildColor = ui::colorVec(ui::Role::Info);
     }
+    const EngineRelease* update = engineUpdateNews();
+    const std::string updateLabel = update ? trf("Engine {} available", update->version.toString()) : std::string();
+    const float updateWidth = update ? ImGui::CalcTextSize(updateLabel.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f + 16.0f : 0.0f;
     float buildWidth = build.empty() ? 0.0f : ImGui::CalcTextSize(build.c_str()).x + 16.0f;
     float textWidth = ImGui::CalcTextSize(right.c_str()).x;
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - textWidth - buildWidth - 16.0f));
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowWidth() - textWidth - buildWidth - updateWidth - 16.0f));
+    if (update) {
+        if (ui::smallButton(updateLabel.c_str(), tr("A newer version of the engine: what changed and how to update."))) openModal(Modal::EngineUpdate);
+        ImGui::SameLine(0, 16.0f);
+    }
     if (!build.empty()) {
         ImGui::TextColored(buildColor, "%s", build.c_str());
         if (ImGui::IsItemClicked()) focusWindow(ai.empty() ? "Console" : "AiAssistants");

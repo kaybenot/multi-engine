@@ -21,6 +21,7 @@
 #include "DotNetSdk.h"
 #include "EditScene.h"
 #include "EditorSettings.h"
+#include "EngineUpdate.h"
 #include "FontFiles.h"
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
@@ -29,6 +30,7 @@
 #include "ProjectTools.h"
 #include "ScenePalette.h"
 #include "ToolRegistryImpl.h"
+#include "code/LspClient.h"
 #include "mcp/McpServer.h"
 #include "me/editor/AssetDocument.h"
 #include "me/runtime/ProjectSettings.h"
@@ -1598,6 +1600,85 @@ void testDotNetSdks() {
     CHECK(enough.newest == "11.0.100-rc.1" && enough.enough());
 }
 
+// Newer engine releases: GitHub's answer, what counts as newer, the list of changes, the answer kept in a file.
+void testEngineUpdates() {
+    const json answer = json::parse(R"([
+        {"tag_name": "v0.8.0", "draft": false, "prerelease": false, "published_at": "2027-01-10T12:00:00Z", "body": "- Two\r\n- Three",
+         "assets": [{"name": "engine-release.json"}, {"name": "MultiEngine-0.8.0-windows-x64.zip"}, {"name": "MultiEngine-0.8.0-linux-x64.tar.gz"}]},
+        {"tag_name": "v0.10.0", "draft": false, "prerelease": false, "published_at": "2027-02-01T12:00:00Z", "body": null,
+         "assets": [{"name": "engine-release.json"}, {"name": "MultiEngine-0.10.0-windows-x64.zip"}]},
+        {"tag_name": "v0.7.0", "body": "- One", "assets": [{"name": "engine-release.json"}]},
+        {"tag_name": "v0.11.0", "draft": true, "assets": [{"name": "engine-release.json"}]},
+        {"tag_name": "v0.12.0", "prerelease": true, "assets": [{"name": "engine-release.json"}]},
+        {"tag_name": "v0.13.0", "assets": []},
+        {"tag_name": "nightly", "assets": [{"name": "engine-release.json"}]},
+        {"tag_name": 5}, "text", null
+    ])");
+    const std::vector<EngineRelease> releases = parseEngineReleases(answer);
+    CHECK(releases.size() == 3);
+    if (releases.size() != 3) return;
+    CHECK(releases[0].version.toString() == "0.10.0" && releases[1].version.toString() == "0.8.0" && releases[2].version.toString() == "0.7.0");
+    CHECK(releases[1].date == "2027-01-10" && releases[1].builtFor("linux-x64") && !releases[0].builtFor("linux-x64"));
+    CHECK(releases[1].url == "https://github.com/kaybenot/multi-engine/releases/tag/v0.8.0");
+    CHECK(parseEngineReleases(json::parse(R"({"message": "API rate limit exceeded"})")).empty());
+
+    CHECK(newerReleases(releases, {0, 7, 0}, "").size() == 2);
+    const std::vector<EngineRelease> onLinux = newerReleases(releases, {0, 7, 0}, "linux-x64");  // 0.10.0 has no archive for it
+    CHECK(onLinux.size() == 1 && onLinux[0].version.toString() == "0.8.0");
+    CHECK(newerReleases(releases, {0, 10, 0}, "").empty());
+
+    const std::vector<std::string> changes = releaseChanges("## Changes\r\n\n- One that\n  goes on\n* Two\nA sentence.\n");
+    CHECK((changes == std::vector<std::string>{"Changes", "One that goes on", "Two", "A sentence."}));
+    CHECK(releaseChanges("").empty());
+
+    EngineReleaseList list{"https://example.com/releases", 1234, releases, parseEngineRequirements(json::parse(R"({"packageAbi": 60, "requirements": {"dotnet": "12.0"}})"))};
+    const EngineReleaseList read = EngineReleaseList::fromJson(json::parse(list.toJson().dump()));
+    CHECK(read.source == list.source && read.checkedAt == 1234 && read.releases.size() == 3);
+    CHECK(read.requirements.dotnet == "12.0" && read.requirements.packageAbi == 60);
+    if (read.releases.size() == 3)
+        CHECK(read.releases[1].platforms == releases[1].platforms && read.releases[1].notes == releases[1].notes && read.releases[1].date == releases[1].date);
+    CHECK(EngineReleaseList::fromJson(json::parse(R"({"checkedAt": "x", "releases": 3, "manifest": []})")).checkedAt == 0);
+}
+
+// The whole check with files in place of GitHub (curl reads file:// URLs), then without them.
+void testEngineUpdateCheck() {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "me_engine_update_test";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    scene::writeJson(dir / "releases.json", json::parse(R"([{"tag_name": "v999.0.0", "published_at": "2030-01-01T00:00:00Z", "body": "- New", "assets":
+        [{"name": "engine-release.json"}]}])"));
+    scene::writeJson(dir / "v999.0.0" / "engine-release.json", json::parse(R"({"packageAbi": 999, "requirements": {"dotnet": "20.0"}})"));
+    const std::string url = pathToUri(dir);
+#ifdef _WIN32
+    _putenv_s("ME_ENGINE_RELEASES", url.c_str());
+#else
+    setenv("ME_ENGINE_RELEASES", url.c_str(), 1);
+#endif
+    const auto finish = [](EngineUpdateCheck& check) {
+        for (int i = 0; i < 3000; ++i) {
+            if (check.update()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    const std::filesystem::path kept = dir / "user" / "engine-releases.json";
+    EngineUpdateCheck first;
+    bool told = false;
+    first.start(kept, std::chrono::hours(1));
+    first.whenDone([&] { told = true; });
+    CHECK(finish(first) && told && first.error().empty());
+    CHECK(first.newer().size() == 1 && first.list().requirements.dotnet == "20.0" && first.list().requirements.packageAbi == 999);
+    CHECK(!first.update());
+
+    std::filesystem::remove(dir / "releases.json", ec);
+    EngineUpdateCheck second;  // the kept answer is new enough: nothing is read
+    second.start(kept, std::chrono::hours(1));
+    CHECK(!second.running() && second.update() && second.newer().size() == 1);
+    second.start(kept, std::chrono::seconds(0));  // asked again, without an answer: the last one stays
+    CHECK(finish(second) && !second.error().empty() && second.newer().size() == 1);
+    std::filesystem::remove_all(dir, ec);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -1628,6 +1709,8 @@ int main() {
                           {"font files: families, fixed width, damaged files, the list", testFontFiles},
                           {"Standard Lit graph of a project", testStandardLit},
                           {".NET SDKs on this computer", testDotNetSdks},
+                          {"engine updates", testEngineUpdates},
+                          {"engine update check", testEngineUpdateCheck},
                           {"scripts of a project from an older engine", testScriptsFramework}};
     for (const Test& t : tests) {
         const int before = g_failures;

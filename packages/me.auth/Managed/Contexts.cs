@@ -199,8 +199,14 @@ public sealed class ReplayCache
         if (Interlocked.Increment(ref _uses) % 256 == 0)
             foreach (var (key, until) in _seen)
                 if (until < now) _seen.TryRemove(key, out _);
-        if (_seen.TryGetValue(id, out var existing) && existing >= now) return false;
-        _seen[id] = expires + TimeSpan.FromMinutes(2);
+        // Two handshakes with the same credential can be verified at the same time: exactly one of them gets it.
+        DateTimeOffset keep = expires + TimeSpan.FromMinutes(2);
+        while (!_seen.TryAdd(id, keep))
+        {
+            if (!_seen.TryGetValue(id, out var existing)) continue; // forgotten just now
+            if (existing >= now) return false;
+            if (_seen.TryUpdate(id, keep, existing)) return true;
+        }
         return true;
     }
 

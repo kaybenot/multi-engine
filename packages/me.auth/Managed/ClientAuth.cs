@@ -193,13 +193,13 @@ internal sealed class ClientAuth
                 PendingName = credential.DisplayName;
             }
         }
-        catch (Exception ex) when (ex is AuthException or OperationCanceledException or HttpRequestException)
+        catch (Exception ex)
         {
             var error = ex switch
             {
                 AuthException a => new AuthError(a.Code, a.Message),
-                HttpRequestException h => new AuthError(RejectCodes.AuthUnavailable, h.Message),
-                _ => new AuthError("cancelled", "the sign-in was cancelled"),
+                OperationCanceledException => new AuthError("cancelled", "the sign-in was cancelled"),
+                _ => new AuthError(RejectCodes.AuthUnavailable, ex.Message),
             };
             lock (_lock)
             {
@@ -250,12 +250,12 @@ internal sealed class ClientAuth
             if (cancel.IsCancellationRequested) return;
             Credential? credential = null;
             try { credential = await AcquireAsync(id, interactive: false, EmptyParameters, cancel); }
-            catch (Exception ex) when (ex is AuthException or HttpRequestException)
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return; }
+            catch (Exception ex)  // (whatever it is: an attempt that ends without a trace would start again every frame)
             {
                 Log.Info($"auth: {id}: {ex.Message}");
                 lock (_lock) LastError = ex is AuthException a ? new AuthError(a.Code, a.Message) : new AuthError(RejectCodes.AuthUnavailable, ex.Message);
             }
-            catch (OperationCanceledException) { return; }
             if (credential is null) continue;
             lock (_lock)
             {

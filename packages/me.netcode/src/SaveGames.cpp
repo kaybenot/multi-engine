@@ -3,12 +3,15 @@
 #include "me/core/EngineVersion.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <format>
 #include <fstream>
 #include <future>
+#include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 
@@ -99,6 +102,9 @@ bool writeSaveGame(std::string_view slot, const json& header, const json& state,
         if (error) *error = "no folder for saved games";
         return false;
     }
+    // One write at a time: every save of a slot goes through the same .tmp file.
+    static std::mutex writing;
+    std::lock_guard lock(writing);
     std::error_code ec;
     fs::create_directories(saveGameFolder(), ec);
     const fs::path file = saveGamePath(slot);
@@ -109,7 +115,9 @@ bool writeSaveGame(std::string_view slot, const json& header, const json& state,
             if (error) *error = "cannot write " + temp.string();
             return false;
         }
-        out << header.dump() << '\n' << state.dump() << '\n';
+        // (replace: a text field may hold bytes that are not UTF-8; the save must not fail because of it)
+        const auto text = [](const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); };
+        out << text(header) << '\n' << text(state) << '\n';
         out.flush();
         if (!out) {
             if (error) *error = "cannot write " + temp.string() + " (disk full?)";
@@ -156,6 +164,20 @@ bool deleteSaveGame(std::string_view slot) {
     const bool removed = fs::remove(file, ec);
     fs::remove(bakPath(file), ec);
     return removed;
+}
+
+fs::path setAsideSaveGame(std::string_view slot) {
+    if (!isValidSlotName(slot)) return {};
+    std::error_code ec;
+    fs::path kept;
+    for (const fs::path& file : {saveGamePath(slot), bakPath(saveGamePath(slot))}) {
+        if (!fs::exists(file, ec)) continue;
+        fs::path aside = fs::path(file.native() + fs::path(".unreadable").native());
+        for (int n = 2; fs::exists(aside, ec); ++n) aside = fs::path(file.native() + fs::path(".unreadable" + std::to_string(n)).native());
+        fs::rename(file, aside, ec);
+        if (!ec && kept.empty()) kept = aside;
+    }
+    return kept;
 }
 
 std::vector<SaveGameInfo> listSaveGames() {
@@ -431,9 +453,18 @@ struct ServerHost::Job {
 void ServerHost::startSave(std::shared_ptr<Job> job) {
     job->state = captureState();
     job->header = saveHeader(job->slot, job->header);
-    job->work = runAsync([job] {
+    // Saves of one slot asked for shortly after each other are written on worker threads that may finish in any order: one
+    // whose newer save is written already leaves it alone (that one has everything this one would).
+    static std::atomic<uint64_t> saves{0};
+    job->work = runAsync([job, order = ++saves] {
+        static std::mutex mutex;
+        static std::map<fs::path, uint64_t> written;
         std::string error;
-        return writeSaveGame(job->slot, job->header, job->state, &error) ? std::string() : error;
+        std::lock_guard lock(mutex);
+        uint64_t& newest = written[saveGamePath(job->slot)];
+        if (newest > order) return error;
+        if (writeSaveGame(job->slot, job->header, job->state, &error)) newest = order;
+        return error;
     });
 }
 

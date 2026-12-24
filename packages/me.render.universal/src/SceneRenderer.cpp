@@ -155,7 +155,7 @@ void SceneRenderer::findMovingItems(Target& target, bool temporal, bool cameraCu
     for (size_t i = 0; i < sorted_.size(); ++i) {
         const DrawItem& item = sorted_[i];
         if (item.entity == 0) continue;
-        const uint64_t key = (uint64_t{item.entity} << 32) | ((uint64_t{item.mesh} << 20) ^ item.firstIndex);
+        const uint64_t key = (uint64_t{item.entity} << 32) | (item.mesh * 0x9E3779B1u ^ item.firstIndex);  // (32 bits: the entity's stay its own)
         now.push_back({key, item.instance});
         if (cameraCut || last.empty()) continue;
         if (next >= last.size() || last[next].key != key) {

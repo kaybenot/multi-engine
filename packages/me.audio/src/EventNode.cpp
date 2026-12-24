@@ -334,6 +334,13 @@ void EventNode::note(int track, Frame frame, int key, int velocity) {
     push(c);
 }
 
+void EventNode::dropNotes(Frame from) {
+    Command c;
+    c.op = Op::DropNotes;
+    c.frame = from;
+    push(c);
+}
+
 void EventNode::click(Frame frame, bool accent) {
     Command c;
     c.op = Op::Click;
@@ -502,6 +509,9 @@ void EventNode::apply(const Command& c, Frame now) {
             break;
         case Op::Note:
             if (notes_.size() < notes_.capacity()) notes_.push_back({c.frame, c.slot, static_cast<uint8_t>(std::clamp(c.send, 0, 255)), static_cast<uint8_t>(std::clamp(static_cast<int>(c.value), 0, 127))});
+            break;
+        case Op::DropNotes:
+            std::erase_if(notes_, [&](const PendingNote& n) { return n.frame >= c.frame && n.velocity > 0; });
             break;
         case Op::Click:
             for (Click& k : clicks_)

@@ -2158,7 +2158,8 @@ void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterS
 bool JoltPhysicsWorld::raycast(const WorldPosition& origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore, uint32_t layerMask) const {
     ME_PROFILE_SCOPE("Physics: raycast");
     float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
-    if (len < 1e-6f || maxDistance <= 0.0f) return false;
+    if (!(len > 1e-6f) || !std::isfinite(len) || !(maxDistance > 0.0f)) return false;
+    maxDistance = physics::farthest(maxDistance);
     JPH::Vec3 dir = toJ(direction) / len;
     JPH::RRayCast ray{toJR(origin), dir * maxDistance};
     JPH::RayCastResult result;
@@ -2233,7 +2234,8 @@ size_t JoltPhysicsWorld::overlapBox(const WorldPosition& center, Vec3 halfExtent
 bool JoltPhysicsWorld::sphereCast(const WorldPosition& origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore,
                                   uint32_t layerMask) const {
     const float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
-    if (len < 1e-6f || !(maxDistance > 0.0f) || !(radius > 0.0f)) return false;
+    if (!(len > 1e-6f) || !std::isfinite(len) || !(maxDistance > 0.0f) || !(radius > 0.0f) || !std::isfinite(radius)) return false;
+    maxDistance = physics::farthest(maxDistance);
     JPH::SphereShape sphere(radius);
     sphere.SetEmbedded();
     const JPH::Vec3 dir = toJ(direction) / len;
@@ -2265,7 +2267,7 @@ size_t JoltPhysicsWorld::raycastAll(const WorldPosition& origin, Vec3 direction,
                                     uint32_t layerMask) const {
     if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
         const JPH::Vec3 from = toJ(origin);
-        impl_->ground.needSweep(from, from + toJ(direction).Normalized() * maxDistance, JPH::Vec3::sZero());
+        impl_->ground.needSweep(from, from + toJ(direction).Normalized() * physics::farthest(maxDistance), JPH::Vec3::sZero());
     }
     const auto reading = impl_->ground.reading();
     return physics::rayHits(impl_->system, origin, direction, maxDistance, LayerMaskFilter(layerMask), IgnoreEntityFilter(ignore, impl_->jointContacts.ignored),
@@ -2278,7 +2280,7 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosit
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
         const JPH::AABox box = shape->GetWorldSpaceBounds(start, JPH::Vec3::sReplicate(1.0f));
-        impl_->ground.needSweep(box.GetCenter(), box.GetCenter() + toJ(direction).Normalized() * maxDistance, box.GetExtent());
+        impl_->ground.needSweep(box.GetCenter(), box.GetCenter() + toJ(direction).Normalized() * physics::farthest(maxDistance), box.GetExtent());
     }
     const auto reading = impl_->ground.reading();
     return physics::castHits(impl_->system, *shape, start, direction, maxDistance, LayerMaskFilter(layerMask),
