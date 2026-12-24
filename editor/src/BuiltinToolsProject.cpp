@@ -14,10 +14,12 @@
 #include <thread>
 
 #include <SDL3/SDL_video.h>
+#include <imgui_internal.h>  // FindWindowByName
 
 #include "EditorApp.h"
 #include "ProjectLayout.h"
 #include "LogBuffer.h"
+#include "me/editor/AssetDocument.h"
 #include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
 #include "me/replication/ClientHost.h"
@@ -477,7 +479,7 @@ void EditorApp::registerProjectTools() {
                        "Takes a few seconds (C# is loaded, scripts may build).",
         .input = ToolSchema()
                      .string("folder", "Project folder (absolute path)", true)
-                     .choice("unsaved", "If the open scene has unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
+                     .choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
         .destructive = true,
         .timeoutSeconds = 180,
         .handler =
@@ -485,14 +487,7 @@ void EditorApp::registerProjectTools() {
                 const fs::path folder = pathFromUtf8(args.string("folder"));
                 std::error_code ec;
                 if (!fs::exists(folder, ec)) throw ToolError("The folder does not exist.");
-                if (projectOpen_ && edit_.dirty()) {
-                    const std::string unsaved = args.string("unsaved", "fail");
-                    if (unsaved == "save") {
-                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
-                    } else if (unsaved != "discard") {
-                        throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
-                    }
-                }
+                saveOrRefuseUnsaved(args.string("unsaved", "fail"));
                 if (play_.running()) stopPlay();
                 // opening takes many frames (progress screen): the answer comes when it is open
                 ToolReply reply = call.defer();
@@ -517,19 +512,12 @@ void EditorApp::registerProjectTools() {
                      .string("parent", "Folder the project folder goes into (absolute path)", true)
                      .choice("gameType", "multiplayer (default), singleplayer or both", {"multiplayer", "singleplayer", "both"})
                      .boolean("git", "Create a git repository with a first commit (default true)")
-                     .choice("unsaved", "If the open scene has unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
+                     .choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
         .destructive = true,
         .timeoutSeconds = 300,
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
-                if (projectOpen_ && edit_.dirty()) {
-                    const std::string unsaved = args.string("unsaved", "fail");
-                    if (unsaved == "save") {
-                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
-                    } else if (unsaved != "discard") {
-                        throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
-                    }
-                }
+                saveOrRefuseUnsaved(args.string("unsaved", "fail"));
                 const std::string type = args.string("gameType", "multiplayer");
                 const GameType gameType = type == "singleplayer" ? GameType::Singleplayer : type == "both" ? GameType::Both : GameType::Multiplayer;
                 Project created;
@@ -558,17 +546,16 @@ void EditorApp::registerProjectTools() {
         .title = "Close the editor",
         .description = "Closes the editor normally (like File > Exit): play mode stops, settings are saved and the next start shows "
                        "no 'did not close normally' recovery. Use it instead of killing the process, e.g. before rebuilding the engine. "
-                       "Unsaved changes (the scene, scripts open in the code editor) need unsaved = 'save' or 'discard'.",
+                       "Unsaved changes (the scene, scripts open in the code editor, windows that edit a file) need unsaved = 'save' or 'discard'.",
         .input = ToolSchema().choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
         .destructive = true,
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 const std::string unsaved = args.string("unsaved", "fail");
-                const bool sceneDirty = projectOpen_ && edit_.dirty();
-                const bool scriptsDirty = codeEditor_.hasUnsaved();
+                const bool anyUnsaved = (projectOpen_ && edit_.dirty()) || codeEditor_.hasUnsaved() || !AssetDocument::allUnsaved().empty();
                 saveOrDiscardBeforeQuit(unsaved);
                 quitAfter_ = 0.3f;  // the answer goes out first
-                return ToolResult::json({{"closing", true}, {"saved", unsaved == "save" && (sceneDirty || scriptsDirty)}});
+                return ToolResult::json({{"closing", true}, {"saved", unsaved == "save" && anyUnsaved}});
             },
     });
 
@@ -849,6 +836,8 @@ void EditorApp::registerProjectTools() {
                 json all = project_.settings.toJson();
                 for (const auto& [name, value] : all.items())
                     if (lowerCase(name) == lowerCase(section)) section = name;
+                if (!ProjectSettings::validSectionName(section))
+                    throw ToolError("A section is a file of its name in ProjectSettings/: no folders or characters file names cannot have.");
                 if (section == "Packages") throw ToolError("Use packages_set_enabled for packages.");
                 json merged = all.contains(section) ? all[section] : json::object();
                 merged.merge_patch(values);  // null removes a key
@@ -1547,6 +1536,8 @@ void EditorApp::registerPlayTools() {
                     if (edit_.file().empty()) throw ToolError("The scene is unsaved and has no file: scene_save with a path first.");
                     if (!scenes_.save()) throw ToolError("The scene could not be saved.");
                 }
+                for (AssetDocument* d : AssetDocument::allUnsaved())
+                    if (!d->save()) throw ToolError("The window " + d->name() + " has unsaved changes and could not be saved (see console_read).");
                 build_.game.inBackground = args.boolean("background", options_.background);
                 startGameBuild(args.boolean("run", false));
                 if (!build_.game.busy()) throw ToolError("The build did not start (see console_read).");
@@ -1587,7 +1578,15 @@ void EditorApp::registerPlayTools() {
             [this](const ToolArgs& args, ToolCall&) {
                 const std::string id = args.string("id");
                 if (id.empty() || id.size() > 64) throw ToolError("Give a window id, e.g. 'Inspector'.");
-                if (id != "Viewport") windowOpen(id) = true;  // the Scene view is always there
+                // Every window asks whether it is open, so the ones there are are known; a document's own window (a shader
+                // graph) is only there while it is open.
+                const bool document = !settings_.windows.contains(id) && ImGui::FindWindowByName(("###" + id).c_str());
+                if (id != "Viewport" && !document && !settings_.windows.contains(id)) {
+                    std::string known = "Viewport";
+                    for (const auto& [name, open] : settings_.windows) known += ", " + name;
+                    throw ToolError("No window '" + id + "'. Windows: " + known);
+                }
+                if (id != "Viewport" && !document) windowOpen(id) = true;  // the Scene view is always there
                 focusTabRequest_ = id;
                 return ToolResult::text("Window " + id + " is shown from the next frame.");
             },

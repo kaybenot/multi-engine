@@ -29,6 +29,7 @@ public:
         std::function<void()> askUrl;     // the dialog "Package from git URL"; the answer: addFromGit()
         std::function<void()> askFolder;  // the system's folder dialog; the answer: addFromFolder()
         std::function<void(const std::string& id, bool enabled)> setEnabled;
+        std::function<void(std::function<void()> then)> closeWindows;  // asks about unsaved changes in windows, then goes on
         std::function<void()> reload;       // the project's packages are loaded again now
         std::function<void()> reloadLater;  // ... at the start of the next frame
         std::function<void()> reloadAndBuildLater;  // ... and then the scripts are built

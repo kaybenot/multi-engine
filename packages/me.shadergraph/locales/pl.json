@@ -177,6 +177,11 @@
     "Wait (compile at once)": "Czekaj (kompiluj od razu)",
     "Skip until ready": "Pomiń do czasu gotowości",
     "Missing pipeline": "Brakujący pipeline",
-    "What happens when this material's pipeline is not compiled yet during gameplay (a new graphics card or driver after the shader warm-up missed it): wait for it (a possible stutter) or skip drawing it for a few frames. Project Settings > Rendering > Shader Warmup has the default.": "Co się dzieje, gdy pipeline tego materiału nie jest jeszcze skompilowany w trakcie gry (nowa karta lub sterownik, a rozgrzewanie go pominęło): czekaj na niego (możliwa przycinka) albo nie rysuj go przez kilka klatek. Domyślne ustawienie jest w Project Settings > Rendering > Shader Warmup."
+    "What happens when this material's pipeline is not compiled yet during gameplay (a new graphics card or driver after the shader warm-up missed it): wait for it (a possible stutter) or skip drawing it for a few frames. Project Settings > Rendering > Shader Warmup has the default.": "Co się dzieje, gdy pipeline tego materiału nie jest jeszcze skompilowany w trakcie gry (nowa karta lub sterownik, a rozgrzewanie go pominęło): czekaj na niego (możliwa przycinka) albo nie rysuj go przez kilka klatek. Domyślne ustawienie jest w Project Settings > Rendering > Shader Warmup.",
+    "Full Screen Shader Graph": "Shader Graph pełnoekranowy",
+    "Full Screen": "Pełny ekran",
+    "Lit: the engine lights the surface (sun + ambient). Unlit: Base Color is the final color. Full Screen: an effect over the whole image for renderer features (Project Settings > Rendering > Renderer Features > Full Screen Pass); read the image with Blit Source and the depth with Scene Depth.": "Lit: silnik oświetla powierzchnię (słońce + otoczenie). Unlit: Base Color to kolor końcowy. Pełny ekran: efekt na całym obrazie dla renderer features (Ustawienia projektu > Rendering > Renderer Features > Full Screen Pass); obraz odczytasz węzłem Blit Source, a głębię węzłem Scene Depth.",
+    "Replace: Base Color becomes the image. Blend: mixed over it by Alpha.": "Replace: Base Color staje się obrazem. Blend: nakładany na obraz według Alpha.",
+    "UV is the position on screen (0..1 from the top left). Blit Source and Scene Depth are in Input > Full Screen.": "UV to pozycja na ekranie (0..1 od lewego górnego rogu). Blit Source i Scene Depth są w Input > Full Screen."
   }
 }

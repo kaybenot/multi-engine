@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "GameBuild.h"
 #include "me/editor/Platform.h"
 
 namespace me {
@@ -87,7 +88,8 @@ public:
         std::string error;          // why the last build failed
         bool runAfter = false;      // Build And Run: start the server and the clients when it is built
         bool afterScripts = false;  // waits for the script build that runs now
-        int target = 0;             // index into gamePlatforms()
+        int target = hostPlatformIndex();  // index into gamePlatforms()
+        int built = 0;              // the target of the running / last build (Build Settings may choose another meanwhile)
         bool serverOnly = false;
         bool inBackground = false;  // game_build(background): the next Run starts the game without windows
         std::string addClientGraphics;  // Build Settings: the graphics of the next "+ client"

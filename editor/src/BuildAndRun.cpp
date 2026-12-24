@@ -92,8 +92,9 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         logWarn("{}", trf("Build And Run starts games only for this machine; the {} build is only built.", platformInfo(platform).name));
         runAfter = false;
     }
-    // The build takes what is on disk: save first, compile changed scripts first.
-    scenes_.runOrAskToSave([this, runAfter, scriptsJustBuilt] {
+    // The build takes what is on disk: save first (the windows that edit a file, then the scene), compile changed scripts first.
+    if (codeEditor_.hasUnsaved()) logWarn("{}", tr("Scripts with unsaved changes in the code editor are built as they were saved last."));
+    auto build = [this, runAfter, scriptsJustBuilt] {
         inspector_.savePrefabFile();
         refreshAssets();  // imports changed models
         if (build_.scripts.job.running() || (!scriptsJustBuilt && scriptsOutdated())) {
@@ -105,7 +106,8 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         }
         GameBuildInput input;
         input.project = project_;
-        input.platform = targetPlatform(build_.game.target);
+        build_.game.built = build_.game.target;
+        input.platform = targetPlatform(build_.game.built);
         input.serverOnly = build_.game.serverOnly;
         input.engineDir = options_.engineDir;
         input.toolchain = toolchains().get(input.platform);
@@ -144,7 +146,8 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
             build_.game.error = error;  // read after the job's result was taken
             return ok;
         });
-    });
+    };
+    runOrAskToSaveDocuments([this, build = std::move(build)] { scenes_.runOrAskToSave(build); });
 }
 
 void EditorApp::onGameBuildFinished(bool ok) {
@@ -158,7 +161,7 @@ void EditorApp::onGameBuildFinished(bool ok) {
         build_.game.runAfter = false;
         return;
     }
-    const GamePlatform platform = targetPlatform(build_.game.target);
+    const GamePlatform platform = targetPlatform(build_.game.built);
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
     logInfo("{}", trf("Game built: {}", pathToUtf8(out.folder)));
     if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows)

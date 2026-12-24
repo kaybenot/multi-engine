@@ -322,7 +322,16 @@ void PreferencesPanel::drawAppearance() {
     ImGui::EndDisabled();
     if (own) {
         ImGui::SameLine();
-        if (ui::button(tr("Delete theme"), ui::Icon::Close)) {
+        if (ui::button(tr("Delete theme..."), ui::Icon::Close)) ImGui::OpenPopup("##deleteTheme");
+        bool confirmed = false;
+        if (ImGui::BeginPopup("##deleteTheme")) {  // its file goes, and Ctrl+Z does not bring it back
+            ImGui::TextUnformatted(trf("Delete the theme \"{}\"?", themeDraft_.name).c_str());
+            confirmed = ui::button(tr("Delete"));
+            ImGui::SameLine();
+            if (ui::button(tr("Cancel")) || confirmed) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        if (confirmed) {
             ui::deleteTheme(themesFolder(), themeDraft_.name);
             themes_ = ui::loadThemes(themesFolder());
             context_.settings.theme = ui::builtinThemes().front().name;

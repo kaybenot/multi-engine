@@ -1,7 +1,9 @@
 #include "ToolRegistryImpl.h"
 
 #include <algorithm>
+#include <cctype>
 #include <utility>
+#include <vector>
 
 #include "me/core/Log.h"
 
@@ -157,17 +159,77 @@ void EditorToolRegistry::call(const std::string& name, json arguments, std::stri
     workers_.push_back({std::move(thread), finished, tool->package});
 }
 
+namespace {
+
+std::string joined(const std::vector<std::string>& names) {
+    std::string out;
+    for (const std::string& n : names) out += (out.empty() ? "" : ", ") + n;
+    return out;
+}
+
+// A value of a property with a fixed list: the list's spelling, whatever the case. Throws when it is not on the list.
+void checkChoice(const std::string& name, const json& property, json& value) {
+    if (property.is_object() && value.is_array() && property.contains("items")) {
+        for (json& item : value) checkChoice(name, property["items"], item);
+        return;
+    }
+    if (!property.is_object() || !property.contains("enum") || !property["enum"].is_array() || !value.is_string()) return;
+    const std::string given = value.get<std::string>();
+    if (given.empty()) return;  // clients that send every argument: the same as leaving it out
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    std::vector<std::string> choices;
+    for (const json& choice : property["enum"]) {
+        if (!choice.is_string()) return;
+        choices.push_back(choice.get<std::string>());
+        if (choices.back() == given) return;
+    }
+    for (const std::string& choice : choices)
+        if (lower(choice) == lower(given)) {
+            value = choice;
+            return;
+        }
+    throw ToolError("argument '" + name + "' cannot be '" + given + "'; it takes: " + joined(choices));
+}
+
+// Checks a call against the tool's schema, so that a misspelled argument or choice is told and not silently replaced by a
+// default. Returns a note about arguments the tool does not have (empty: none).
+std::string checkArguments(const json& schema, json& arguments) {
+    if (!schema.is_object() || !arguments.is_object()) return {};
+    const json properties = schema.value("properties", json::object());
+    for (const json& name : schema.value("required", json::array()))
+        if (name.is_string() && (!arguments.contains(name.get<std::string>()) || arguments[name.get<std::string>()].is_null()))
+            throw ToolError("missing argument '" + name.get<std::string>() + "'");
+    std::vector<std::string> unknown, known;
+    for (auto& [name, value] : arguments.items()) {
+        if (auto p = properties.find(name); p != properties.end()) checkChoice(name, *p, value);
+        else unknown.push_back(name);
+    }
+    if (unknown.empty() || schema.contains("additionalProperties")) return {};
+    for (auto& [name, property] : properties.items()) known.push_back(name);
+    return "Note: this tool has no argument " + joined(unknown) + " (ignored). It takes: " + (known.empty() ? "no arguments" : joined(known)) + ".";
+}
+
+}  // namespace
+
 void EditorToolRegistry::run(const ToolDesc& tool, const json& arguments, const std::string& caller, const ToolReply& reply, bool mainThread) {
     ToolCall call(tool.name, caller, reply);
     ToolResult result;
+    std::string note;
     bool produced = false;
     auto body = [&] {
         try {
-            result = tool.handler(ToolArgs(arguments), call);
+            json checked = arguments;
+            note = checkArguments(tool.input.schema(), checked);
+            result = tool.handler(ToolArgs(std::move(checked)), call);
         } catch (const ToolError& e) {
             result = ToolResult::error(e.what());
         } catch (const json::exception& e) {
-            result = ToolResult::error(std::string("Invalid arguments: ") + e.what());
+            std::string why = e.what();  // "[json.exception.type_error.302] type must be number, but is null"
+            if (const size_t end = why.find("] "); why.starts_with('[') && end != std::string::npos) why.erase(0, end + 2);
+            result = ToolResult::error("Invalid arguments: " + why);
         } catch (const std::exception& e) {
             result = ToolResult::error(std::string("The tool failed: ") + e.what());
         }
@@ -194,6 +256,7 @@ void EditorToolRegistry::run(const ToolDesc& tool, const json& arguments, const 
         }
     }
     // A deferred call answers later, unless the handler failed before it could.
+    if (!note.empty() && (!call.deferred() || result.isError)) result.addText(note);
     if (!call.deferred() || result.isError) reply.finish(std::move(result));
 }
 

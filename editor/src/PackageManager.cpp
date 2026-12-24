@@ -870,8 +870,22 @@ void PackageManagerPanel::draw() {
                     ImGui::EndDisabled();
                     ImGui::SameLine();
                 }
-                if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) remove(m.id);
+                if (ui::button(tr("Remove..."), ui::Icon::None, nullptr, false, 140)) ImGui::OpenPopup("##removePackage");
+                bool confirmed = false;
+                if (ImGui::BeginPopup("##removePackage")) {  // the package's folder goes too, and Ctrl+Z does not bring it back
+                    ImGui::TextUnformatted(trf("Remove {}? Its folder is moved to the recycle bin.", m.displayName).c_str());
+                    confirmed = ui::button(tr("Remove"));
+                    ImGui::SameLine();
+                    if (ui::button(tr("Cancel")) || confirmed) ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
                 ImGui::EndDisabled();
+                if (confirmed) {
+                    host_.closeWindows([this, removed = m.id] { remove(removed); });
+                    ImGui::EndChild();
+                    ImGui::End();
+                    return;  // the manifest may be gone now
+                }
             }
             if (!m.required) ui::hint(tr("Disabled packages cost nothing: no components, no code running. Scene data of their components is kept."));
         }

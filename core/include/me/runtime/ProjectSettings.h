@@ -139,6 +139,8 @@ struct ProjectSettings {
     // A section as JSON (created empty on first use). Changing it through this reference is
     // seen by get<T>() too.
     nlohmann::json& section(const std::string& name);
+    // A section is a file of its name in ProjectSettings/: no folders, nothing a file system refuses.
+    static bool validSectionName(std::string_view name);
     const nlohmann::json* findSection(const std::string& name) const;
 
     // A package's typed section (see the top of this file). Parsed on first use and again after

@@ -74,6 +74,7 @@ bool StudioWindow::saveFiles(std::string* error) {
         const int models = rebakeModelsUsing(context_.assets(), rigId_);
         if (models > 0) logInfo("Animation Studio: the rig's joint limits and hit capsules are in {} model skeleton(s)", models);
     }
+    rememberFiles();
     context_.refreshAssets();  // compiles the clip: previews and playing worlds pick it up
     return true;
 }
@@ -88,14 +89,14 @@ void StudioWindow::changed(const char* step) {
 
 void StudioWindow::showModel(uint64_t model) {
     if (model == model_ && imported_) return;
-    model_ = model;
-    imported_ = AnimationAssets::instance().skeleton(model);
-    selectedBone_ = -1;
-    selectedSet_ = -1;
-    pins_.clear();
-    unkeyed_.clear();
-    framed_ = false;
-    doc_.guard([this] {
+    doc_.guard([this, model] {
+        model_ = model;
+        imported_ = AnimationAssets::instance().skeleton(model);
+        selectedBone_ = -1;
+        selectedSet_ = -1;
+        pins_.clear();
+        unkeyed_.clear();
+        framed_ = false;
         hasRig_ = false;
         rigPath_.clear();
         rigId_ = 0;
@@ -104,6 +105,7 @@ void StudioWindow::showModel(uint64_t model) {
         recompile();
         samplePose();
         doc_.opened();
+        rememberFiles();
     });
 }
 
@@ -146,6 +148,7 @@ void StudioWindow::openRig(const fs::path& file) {
         recompile();
         samplePose();
         doc_.opened();
+        rememberFiles();
     });
 }
 
@@ -167,10 +170,49 @@ void StudioWindow::openClip(const fs::path& file) {
         recompile();
         samplePose();
         doc_.opened();
+        rememberFiles();
     });
 }
 
+void StudioWindow::rememberFiles() {
+    std::error_code ec;
+    if (hasClip_) clipTime_ = fs::last_write_time(clipPath_, ec);
+    if (hasRig_) rigTime_ = fs::last_write_time(rigPath_, ec);
+}
+
+void StudioWindow::reloadChanged() {
+    if (doc_.dirty() || !unkeyed_.empty()) return;
+    std::error_code clipError, rigError;
+    const auto clipTime = hasClip_ ? fs::last_write_time(clipPath_, clipError) : clipTime_;
+    const auto rigTime = hasRig_ ? fs::last_write_time(rigPath_, rigError) : rigTime_;
+    const bool readClip = hasClip_ && !clipError && clipTime != clipTime_, readRigFile = hasRig_ && !rigError && rigTime != rigTime_;
+    if (!readClip && !readRigFile) return;
+    ClipSource clip;
+    Rig rig;
+    if (readClip && !readClipSource(clipPath_, clip)) return;  // being written: the next look reads it
+    if (readRigFile && !readRig(rigPath_, rig)) return;
+    if (readClip) {
+        clip_ = std::move(clip);
+        clipTime_ = clipTime;
+        time_ = std::min(time_, std::max(clip_.length, 0.0f));
+        curveKeys_.clear();
+        sequenceDirty_ = true;
+    }
+    if (readRigFile) {
+        rig_ = std::move(rig);
+        rigTime_ = rigTime;
+        applyRigToSkeleton();
+    }
+    recompile();
+    samplePose();
+    doc_.opened();
+}
+
 void StudioWindow::newClip() {
+    if (doc_.unsaved()) {  // asked about before the file is made
+        doc_.guard([this] { newClip(); });
+        return;
+    }
     const AssetInfo* info = context_.assets().find(model_);
     if (!info) return;
     const fs::path file = uniqueFile(info->path.parent_path(), pathToUtf8(info->path.stem()) + " Clip", ".clip");
@@ -366,8 +408,12 @@ void StudioWindow::drawWindow(bool& open) {
             samplePose();
         }
     }
-    // playback
     const double t = nowSeconds();
+    if (t >= nextFileCheck_) {
+        nextFileCheck_ = t + 1.0;
+        reloadChanged();
+    }
+    // playback
     if (!playing_) leadFollow_ = -1;
     if (playing_ && hasClip_) {
         const float dt = lastFrame_ > 0 ? static_cast<float>(t - lastFrame_) : 0.0f;
@@ -424,6 +470,10 @@ void StudioWindow::drawWindow(bool& open) {
         drawTimeline(timelineHeight);
     }
     ImGui::End();
+    if (!open && doc_.dirty()) {  // closing with unsaved changes: ask first (the window stays meanwhile)
+        open = true;
+        doc_.guard([&open] { open = false; });
+    }
     doc_.endFrame();
     doc_.drawGuard();
 }

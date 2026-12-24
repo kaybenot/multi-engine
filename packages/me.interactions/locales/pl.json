@@ -13,7 +13,6 @@
     "Priority": "Priorytet",
     "Input window": "Okno wejść",
     "The judge's inputs the resolver gets: from this long before the moment it saw the contact.": "Wejścia sędziującego, które dostaje resolver: od tylu przed chwilą, w której zobaczył kontakt.",
-    "Remove type": "Usuń typ",
     "+ interaction type": "+ typ interakcji",
     "Projectile types": "Typy pocisków",
     "Kinds of projectiles (package me.projectiles): ProjectileTypes.<Name>.": "Rodzaje pocisków (pakiet me.projectiles): ProjectileTypes.<Nazwa>.",
@@ -49,6 +48,8 @@
     "waiting": "czeka",
     "requested": "zgłoszone",
     "resolved": "rozstrzygnięte",
-    "resolved at the limit": "rozstrzygnięte na limicie"
+    "resolved at the limit": "rozstrzygnięte na limicie",
+    "Remove type...": "Usuń typ...",
+    "Remove the interaction type \"{}\"?": "Usunąć typ interakcji „{}”?"
   }
 }

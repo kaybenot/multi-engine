@@ -180,7 +180,7 @@ public:
     // Every SDL event of the editor window (keys, mouse, gamepads): the Game view's input and
     // "Listen" when assigning input bindings.
     void onSdlEvent(const SDL_Event& event);
-    void requestQuit();  // asks to save first (scripts, then the scene)
+    void requestQuit();  // asks to save first (scripts, the windows that edit a file, the scene)
     bool wantsQuit() const { return quit_; }
     int exitCode() const { return exitCode_; }
     void onFocusGained();  // looks for files changed outside the editor, on a worker (pollProjectScan)
@@ -350,7 +350,7 @@ private:
     std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
     std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
 
-    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools, DotNetSdk, EngineUpdate };
+    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools, DotNetSdk, UnsavedDocuments, EngineUpdate };
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder, InterfaceFont, CodeFont };
     static constexpr int kDialogKinds = 7;
@@ -409,6 +409,9 @@ private:
     // ---- scenes (SceneService.h: new, open, save, the unsaved-changes question, the recovery copy)
     // Unsaved scripts in the code editor too (quit, switching projects, rebuilding the editor).
     void runOrAskToSaveAll(std::function<void()> action);
+    // The windows of packages that edit a file (AssetDocument.h): graphs, clips, sounds, UI documents.
+    void runOrAskToSaveDocuments(std::function<void()> action);
+    std::function<void()> afterDocuments_;  // what waits for that question
 
     // ---- scripts
     void startScriptBuild();
@@ -638,6 +641,8 @@ private:
     void rebuildEngine(const std::string& config);  // closes the editor, builds, starts it again with the project
     void readEngineRebuildResult();
     nlohmann::json engineRebuildJson() const;
+    // 'fail' / 'save' / 'discard' of the tools that leave the project: saves, or throws a ToolError naming what is unsaved.
+    void saveOrRefuseUnsaved(const std::string& unsaved);
     void saveOrDiscardBeforeQuit(const std::string& unsaved);  // 'fail' / 'save' / 'discard' of editor_quit and engine_rebuild
     void drawBuildTools();
     void registerBuildTools();
@@ -759,6 +764,7 @@ private:
     // ui
     bool layoutBuilt_ = false;
     bool forceLayout_ = false;
+    int frontTabsIn_ = 0;  // frames until the default layout's front tabs are chosen (0: nothing to do)
     bool showDemo_ = false;
 
     // ---- panels that are classes of their own (PanelContext.h): they get the services, not the editor

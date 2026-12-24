@@ -32,6 +32,8 @@
 #include "ToolRegistryImpl.h"
 #include "code/LspClient.h"
 #include "mcp/McpServer.h"
+#include "me/editor/AssetDocument.h"
+#include "me/runtime/ProjectSettings.h"
 #include "me/editor/CurveEditor.h"
 #include "me/editor/EditorTask.h"
 #include "me/editor/Undo.h"
@@ -128,6 +130,29 @@ void testRegistry() {
 
     r = callPumping(reg, "fails", json::object());
     CHECK(r.isError && r.joinedText() == "bad input");
+
+    // an argument the tool does not have is told, not silently ignored
+    r = callPumping(reg, "math_add", {{"a", 2}, {"b", 3}, {"c", 4}});
+    CHECK(!r.isError && r.structured.value("sum", 0.0) == 5.0 && r.joinedText().find("no argument c") != std::string::npos);
+
+    // names that would leave ProjectSettings/ or that a file cannot have
+    CHECK(ProjectSettings::validSectionName("Game") && ProjectSettings::validSectionName("My Game 2"));
+    CHECK(!ProjectSettings::validSectionName("") && !ProjectSettings::validSectionName("../Game") && !ProjectSettings::validSectionName("a\\b") &&
+          !ProjectSettings::validSectionName("..") && !ProjectSettings::validSectionName("a?"));
+
+    // a choice: any case, but only from the list
+    EditorToolRegistry choices;
+    choices.add({
+        .name = "shape",
+        .description = "a choice",
+        .input = ToolSchema().property("shape", {{"type", "string"}, {"enum", {"Box", "Sphere"}}}).integer("count", "how many"),
+        .handler = [](const ToolArgs& args, ToolCall&) { return ToolResult::text(args.string("shape", "none") + std::to_string(args.integer("count", 1))); },
+    });
+    CHECK(callPumping(choices, "shape", {{"shape", "sphere"}}).joinedText() == "Sphere1");
+    CHECK(callPumping(choices, "shape", json::object()).joinedText() == "none1");
+    r = callPumping(choices, "shape", {{"shape", "Spere"}});
+    CHECK(r.isError && r.joinedText().find("Box, Sphere") != std::string::npos);
+    CHECK(callPumping(choices, "shape", {{"count", 1e300}}).isError);
 
     r = callPumping(reg, "nope", json::object());
     CHECK(r.isError && r.joinedText().find("Unknown tool") != std::string::npos);
@@ -1313,6 +1338,79 @@ static void testUndoStacks() {
     CHECK(scene.undoName() == tr("Create Entity"));
 }
 
+// A window with a document: a button that changes its data without telling anyone still makes an undo step; one that
+// changes nothing (and a file chosen in a combo box) leaves nothing unsaved, so no question comes for nothing.
+static void testClicksInDocuments() {
+    using nlohmann::json;
+    ImGuiContext* before = ImGui::GetCurrentContext();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280, 720);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    {
+        json types = {"Hit", "Parry", "Dodge"};
+        json saved;
+        AssetDocument document;
+        document.bind({.snapshot = [&] { return types; }, .restore = [&](const json& j) { types = j; }, .save = [&](std::string*) {
+                           saved = types;
+                           return true;
+                       }});
+        document.opened();
+        ImVec2 remove, look;
+        const auto frame = [&](ImVec2 mouse, bool down) {
+            io.AddMousePosEvent(mouse.x, mouse.y);
+            io.AddMouseButtonEvent(0, down);
+            ImGui::NewFrame();
+            undoService().beginFrame();
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::Begin(document.title("Types", "TypesTest").c_str());
+            document.handleShortcuts();
+            if (ImGui::Button("Remove type...")) types.erase(1);
+            remove = ImVec2((ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f, (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+            ImGui::Button("Look");
+            look = ImVec2((ImGui::GetItemRectMin().x + ImGui::GetItemRectMax().x) * 0.5f, (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f);
+            ImGui::End();
+            undoService().endFrame(!ImGui::IsAnyItemActive());
+            ImGui::EndFrame();
+        };
+        const auto click = [&](ImVec2 at) {
+            frame(at, false);
+            frame(at, false);
+            frame(at, true);
+            frame(at, false);
+        };
+        frame(ImVec2(-1, -1), false);
+        frame(ImVec2(-1, -1), false);
+
+        click(look);
+        CHECK(!document.canUndo() && !document.unsaved());
+        click(remove);
+        CHECK(types == json({"Hit", "Dodge"}) && document.undoStack().undoCount() == 1 && document.undoStack().undoName() == "Remove type");
+        CHECK(document.name() == "Types");
+        std::vector<AssetDocument*> unsaved = AssetDocument::allUnsaved();
+        CHECK(std::find(unsaved.begin(), unsaved.end(), &document) != unsaved.end());
+        CHECK(document.undo() && types == json({"Hit", "Parry", "Dodge"}));
+        CHECK(document.redo() && document.save() && saved == json({"Hit", "Dodge"}) && !document.unsaved());
+
+        // a widget that was used and changed nothing: the question is not asked
+        document.undoStack().edited("Clip");
+        bool ran = false;
+        document.guard([&] { ran = true; });
+        CHECK(ran && !document.dirty());
+        // a change: it waits for the answer
+        types.push_back("Block");
+        document.changed();
+        ran = false;
+        document.guard([&] { ran = true; });
+        CHECK(!ran && document.dirty());
+    }
+    CHECK(AssetDocument::all().empty());  // a closed document is forgotten
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(before);
+}
+
 static void testComponentTree() {
     struct Weapon {
         int damage;
@@ -1603,6 +1701,7 @@ int main() {
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
                           {"undo stacks", testUndoStacks},
+                          {"undo of clicks, unsaved documents", testClicksInDocuments},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},

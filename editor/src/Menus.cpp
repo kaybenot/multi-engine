@@ -68,9 +68,9 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Set as Startup Scene"), nullptr, false, editing && !edit_.file().empty()))
             maps_.setStartupScene(relativePath(edit_.file()));  // the default map's first scene
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("New Project..."))) scenes_.runOrAskToSave([this] { openModal(Modal::NewProject); });
+        if (ImGui::MenuItem(tr("New Project..."))) runOrAskToSaveAll([this] { openModal(Modal::NewProject); });
         if (ImGui::MenuItem(tr("Open Project..."))) showOpenDialog(DialogKind::OpenProject);
-        if (ImGui::MenuItem(tr("Clone Project from Git..."))) scenes_.runOrAskToSave([this] { openModal(Modal::CloneProject); });
+        if (ImGui::MenuItem(tr("Clone Project from Git..."))) runOrAskToSaveAll([this] { openModal(Modal::CloneProject); });
         if (ImGui::BeginMenu(tr("Recent Projects"), settings_.recentProjects.size() > 1)) {
             for (const auto& p : settings_.recentProjects) {
                 if (pathFromUtf8(p) == project_.root) continue;
@@ -624,6 +624,11 @@ void EditorApp::handleShortcuts() {
 
 void EditorApp::drawDockLayout() {
     ImGuiID dockspace = ImGui::DockSpaceOverViewport(ImGui::GetID("MainDock"), ImGui::GetMainViewport());
+    if (frontTabsIn_ > 0 && --frontTabsIn_ == 0) {  // every window has been drawn: the one that came last is in front of its dock
+        ImGui::SetWindowFocus("###Inspector");
+        ImGui::SetWindowFocus("###Content");
+        ImGui::SetWindowFocus("###Viewport");
+    }
     if (layoutBuilt_) return;
     layoutBuilt_ = true;
     // Default layout only when there is no saved one (layout.ini), or on "Reset Window Layout".
@@ -651,6 +656,7 @@ void EditorApp::drawDockLayout() {
     ImGui::DockBuilderDockWindow("###Profiler", bottom);
     ImGui::DockBuilderDockWindow("###Events", bottom);
     ImGui::DockBuilderFinish(dockspace);
+    frontTabsIn_ = 3;
 }
 
 // ============================================================================ about

@@ -54,6 +54,7 @@
     "new": "nowy",
     "new branch name": "nazwa nowej gałęzi",
     "none": "żadne",
-    "renamed": "przemianowany"
+    "renamed": "przemianowany",
+    "Discard: this cannot be undone": "Odrzuć: tego nie da się cofnąć"
   }
 }

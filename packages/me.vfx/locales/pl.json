@@ -172,6 +172,10 @@
     "{} errors": "błędy: {}",
     "{} is saved but has errors: the scene keeps playing the last working version.": "{} jest zapisany, ale ma błędy: scena odtwarza ostatnią działającą wersję.",
     "{} particles alive, {} particle lights": "żywe cząsteczki: {}, światła cząsteczek: {}",
-    "Life": "Życie"
+    "Life": "Życie",
+    "{}: up to {} particles, {} outputs{}": "{}: do {} cząsteczek, wyjścia: {}{}",
+    "capacity {}, {} B per particle, {}": "pojemność {}, {} B na cząsteczkę, {}",
+    "{} output{}{}": "{}: wyjście{}{}",
+    "spawned by GPU events of {}": "tworzone przez zdarzenia GPU z {}"
   }
 }

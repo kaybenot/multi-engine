@@ -40,6 +40,7 @@ struct PlatformInfo {
     const char* exeSuffix;  // ".exe" or ""
 };
 const std::vector<PlatformInfo>& gamePlatforms();
+int hostPlatformIndex();  // this computer's, in gamePlatforms()
 const PlatformInfo& platformInfo(GamePlatform platform);
 GamePlatform hostPlatform();
 

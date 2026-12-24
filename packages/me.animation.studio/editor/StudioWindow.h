@@ -69,6 +69,10 @@ private:
     void keyAll();                                 // every bone that differs from the clip (K)
     void deleteKeysAt(const std::vector<int>& bones);
     void newClip();
+    // Clip and rig files changed by something else (an AI tool, the Animation window, git) are read again; unsaved edits
+    // win. drawWindow() looks once a second.
+    void reloadChanged();
+    void rememberFiles();  // the files are as read or written now
     std::vector<int> selectedSet() const;  // the selected bone, or every bone of the selected set
     bool canPose() const;
     void poseEdited(const std::vector<int>& changed);  // after a drag / an inspector edit: auto-key or remember
@@ -268,6 +272,8 @@ private:
 
     // the Sequence view: the chain of clips the follows links make, played with the game's transitions
     bool sequenceView_ = false;
+    std::filesystem::file_time_type clipTime_{}, rigTime_{};  // of the files as last read or written
+    double nextFileCheck_ = 0;
     bool sequenceDirty_ = true;
     std::vector<anim::SequenceStep> sequence_;
     float sequenceTime_ = 0.0f;
