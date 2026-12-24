@@ -2,6 +2,7 @@
 // (me_gbuffer.slang): psPack the full size, psShrink each smaller copy from the one before.
 #include "me_screen.slang"  // meOctDecode
 #include "impostor_views.slang"
+#include "me_tier.slang"    // ME_LOAD
 
 static const int kTile = 128;  // pixels of one picture (ImpostorRenderer.cpp too)
 
@@ -26,7 +27,7 @@ PackOutput psPack(float4 position : SV_Position)
 {
     int2 at = int2(position.xy);
     PackOutput o;
-    bool there = third.Load(int3(at, 0)).a >= 0.5;
+    bool there = ME_LOAD(third, int3(at, 0)).a >= 0.5;
     int2 from = at, tile = at / kTile;
     if (!there)
     {
@@ -39,7 +40,7 @@ PackOutput psPack(float4 position : SV_Position)
                 int2 p = at + kWays[i] * step;
                 if (any(p < tile * kTile) || any(p >= (tile + 1) * kTile))
                     continue;
-                if (third.Load(int3(p, 0)).a >= 0.5)
+                if (ME_LOAD(third, int3(p, 0)).a >= 0.5)
                 {
                     from = p;
                     found = true;
@@ -52,7 +53,7 @@ PackOutput psPack(float4 position : SV_Position)
             return o;
         }
     }
-    float4 color = first.Load(int3(from, 0)), normal = second.Load(int3(from, 0));
+    float4 color = ME_LOAD(first, int3(from, 0)), normal = ME_LOAD(second, int3(from, 0));
     o.color = float4(color.rgb, there ? 1.0 : 0.0);
     o.normal = float4(packPictureNormal(meOctDecode(normal.xy), float2(tile)), normal.z, color.a);
     return o;
@@ -69,10 +70,10 @@ PackOutput psShrink(float4 position : SV_Position)
     for (int i = 0; i < 4; ++i)
     {
         int3 p = int3(at + int2(i & 1, i >> 1), 0);
-        float4 c = first.Load(p);
+        float4 c = ME_LOAD(first, p);
         float w = c.a + 0.001;
         o.color += c * w;
-        o.normal += second.Load(p) * w;
+        o.normal += ME_LOAD(second, p) * w;
         sum += w;
         there += c.a;
     }
