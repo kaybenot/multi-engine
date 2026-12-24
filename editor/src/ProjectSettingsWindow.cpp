@@ -766,8 +766,8 @@ void ProjectSettingsPanel::draw() {
                 r.occlusionCulling = static_cast<GpuWork>(occlusion);
                 changed = true;
             }
-            help(tr("Objects hidden behind others (walls, buildings, terrain) are not drawn; the picture stays the same. Works where "
-                    "the GPU culls. Auto uses it from 1024 objects; in open scenes, where little is hidden, it can cost more than it saves."));
+            help(tr("Objects and terrain hidden behind others (walls, buildings, hills) are not drawn, and what the sun cannot see is left out "
+                    "of its shadows; the picture stays the same. Works where the GPU culls. Auto uses it from 1024 objects; in open scenes, where little is hidden, it can cost more than it saves."));
             int arena = static_cast<int>(std::min<uint32_t>(r.meshArenaMB, INT_MAX));
             if (ui::sliderInt(tr("Mesh arena"), &arena, 0, 512, "%d MB", 0)) {
                 r.meshArenaMB = static_cast<uint32_t>(arena);
