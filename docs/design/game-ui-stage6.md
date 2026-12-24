@@ -79,6 +79,9 @@ as it does on a `Model`. Grass lets the pointer through. Only plants that are dr
 - `render_tests`: the interpreter reads every fragment shader of the renderer, and damaged copies of them.
 - `ui_tests`: tiling, scrolling under a held press, the three wrap modes, a bent screen both ways, a screen of two materials.
 - `render_tests --gpu`: plants in the way to a place behind them, and not to one before them.
+- By hand in the editor's play mode on Linux with a software renderer: two screens with one material that shifts and turns
+  the UI, the second with its own document through `MaterialValues`. The mouse and `ui_interact` reach every button where it
+  is seen, also in the texture's second copy. Not tried: a real graphics card, a touch screen, a browser.
 
 ## Open questions
 
