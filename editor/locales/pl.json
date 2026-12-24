@@ -1725,6 +1725,10 @@
     "Reverse": "Odwróć kierunek",
     "The curve goes the other way: the last point becomes the first.": "Krzywa biegnie w drugą stronę: ostatni punkt staje się pierwszym.",
     "Spline": "Krzywa (Spline)",
-    "A curve in space: rails, a cable, a road, the way of a camera.": "Krzywa w przestrzeni: tory, lina, droga, ruch kamery."
+    "A curve in space: rails, a cable, a road, the way of a camera.": "Krzywa w przestrzeni: tory, lina, droga, ruch kamery.",
+    "Web builds": "Buildy na web",
+    "Threads in the browser": "Wątki w przeglądarce",
+    "On: the site also gets a build of the engine with threads: physics, animation and loading use several processor cores. Browsers allow it only when the web server sends the headers Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp; without them the game plays the build without threads. Building takes about twice as long, players download one of the two.": "Włączone: strona dostaje też wersję silnika z wątkami: fizyka, animacje i wczytywanie korzystają z kilku rdzeni procesora. Przeglądarki pozwalają na to tylko wtedy, gdy serwer WWW wysyła nagłówki Cross-Origin-Opener-Policy: same-origin i Cross-Origin-Embedder-Policy: require-corp; bez nich gra używa wersji bez wątków. Budowanie trwa około dwa razy dłużej, gracze pobierają jedną z dwóch wersji.",
+    "Web: threads need a server that sends the COOP and COEP headers. To try them: python scripts/serve_web.py <folder> (in the engine's folder).": "Web: wątki wymagają serwera, który wysyła nagłówki COOP i COEP. Żeby je wypróbować: python scripts/serve_web.py <folder> (w folderze silnika)."
   }
 }

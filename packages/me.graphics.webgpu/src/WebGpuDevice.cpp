@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 #include <SDL3/SDL.h>
 
@@ -14,6 +15,13 @@
 #endif
 
 #include "me/core/Profiler.h"
+#ifdef __EMSCRIPTEN_PTHREADS__
+#include <emscripten/em_js.h>
+#include <emscripten/threading.h>
+#include <pthread.h>
+
+#include "me/core/WebPage.h"
+#endif
 #include "me/core/Log.h"
 #include "me/render/WebGpuBackend.h"
 
@@ -303,7 +311,33 @@ void requestBrowserDevice() {
 }
 #endif
 
+
 }  // namespace
+
+#ifdef __EMSCRIPTEN_PTHREADS__
+// With threads the engine runs in a worker (WebPage.h), which can only draw into a canvas the page has handed over. SDL
+// still needs one on the page, for its size and the input: the page gets a second one of the same size under #canvas,
+// and hands that over. In the worker "#canvas" then means the one to draw into.
+EM_JS_DEPS(me_picture, "$PThread,$specialHTMLTargets");
+EM_JS(void, meAwaitPicture, (), {
+    self.addEventListener('message', (e) => {
+        if (!e.data || !e.data.mePicture) return;
+        e.stopImmediatePropagation();
+        specialHTMLTargets['#canvas'] = e.data.mePicture;
+    }, true);
+});
+EM_JS(int, meHavePicture, (), { return specialHTMLTargets['#canvas'] ? 1 : 0; });
+EM_JS(void, meSendPicture, (pthread_t thread), {
+    const canvas = document.getElementById('canvas');
+    const picture = document.createElement('canvas');
+    picture.id = 'picture';
+    picture.style.cssText = 'display: block; position: absolute; inset: 0; width: 100%; height: 100%;';
+    canvas.style.position = 'relative';
+    canvas.before(picture);
+    const drawnInto = picture.transferControlToOffscreen();
+    PThread.pthreads[thread].postMessage({ mePicture: drawnInto }, [drawnInto]);
+});
+#endif
 
 WGPUTextureFormat toWgpu(rhi::Format f) {
     switch (f) {
@@ -2211,6 +2245,17 @@ BrowserDeviceState prepareBrowserDevice(bool allowCpu, std::string* error) {
         }
     }
     if (b.state == BrowserDeviceState::Failed && error) *error = b.error;
+#ifdef __EMSCRIPTEN_PTHREADS__
+    if (!emscripten_is_main_runtime_thread()) {
+        static bool asked = false;
+        if (!std::exchange(asked, true)) {
+            webgpu::meAwaitPicture();
+            const pthread_t self = pthread_self();
+            onPage([self] { webgpu::meSendPicture(self); });
+        }
+        if (b.state == BrowserDeviceState::Ready && !webgpu::meHavePicture()) return BrowserDeviceState::Pending;
+    }
+#endif
     return b.state;
 #else
     (void)allowCpu;

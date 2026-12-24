@@ -13,7 +13,8 @@ const { readFile } = require('node:fs/promises');
 const { extname, join } = require('node:path');
 const { chromium } = require('playwright');
 
-const root = process.argv[2];
+// smoke.cjs <site> [--threads]: with the headers that let the page use the engine's build with threads
+const root = process.argv[2], isolated = process.argv.includes('--threads');
 const kBeep = 440, kMusic = 1000, kHum = 2500;  // Hz (make_game.py)
 const kListen = 8;                 // seconds: longer than what a stream reads ahead, and past the music's loop
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
@@ -25,7 +26,8 @@ const server = createServer(async (req, res) => {
   try {
     const file = join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
     const body = await readFile(file);
-    res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' });
+    res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream', ...(isolated ? {
+      'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' } : {}) });
     res.end(body);
   } catch { res.writeHead(404); res.end(); }
 });
@@ -188,6 +190,7 @@ async function main() {
   if (passed && !errors.length) await listen(page, errors);
   if (passed && !errors.length) await travel(page, errors, seen);
   if (passed && !errors.length) {
+    if (askedFor('threads/_framework/dotnet.native') > 0 !== isolated) errors.push(isolated ? 'the build with threads was not used' : 'the build with threads on a page without the headers');
     if (!askedFor('dotnet.native') || requests.some((path) => /dotnet\.native.*\.wasm\.(br|gz)$/.test(path)) === false)
       errors.push('the runtime was not downloaded compressed');
     requests.length = 0;

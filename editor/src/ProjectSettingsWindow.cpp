@@ -331,6 +331,12 @@ void ProjectSettingsPanel::draw() {
             changed |= ImGui::SliderInt(tr("Compression"), &s.player.contentCompression, 1, 19);
             help(tr("1: fast builds, larger files. 19: the smallest files, slow builds. The game unpacks every level equally fast."));
         }
+        ImGui::SeparatorText(tr("Web builds"));
+        changed |= ImGui::Checkbox(tr("Threads in the browser"), &s.player.webThreads);
+        help(tr("On: the site also gets a build of the engine with threads: physics, animation and loading use several processor cores. "
+                "Browsers allow it only when the web server sends the headers Cross-Origin-Opener-Policy: same-origin and "
+                "Cross-Origin-Embedder-Policy: require-corp; without them the game plays the build without threads. "
+                "Building takes about twice as long, players download one of the two."));
         ImGui::SeparatorText(tr("Diagnostics"));
         changed |= ImGui::Checkbox(tr("Name and FPS in builds"), &s.player.infoLineInBuilds);
         help(tr("A line in the top-left corner of a game build: the game's name, where it plays and the frames per second. "
