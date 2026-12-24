@@ -10,6 +10,18 @@
 
 namespace me::editor {
 
+// A font of the editor's own UI. Empty file: the default one; kBundled: DejaVu, which comes with the editor.
+struct FontChoice {
+    static constexpr const char* kBundled = "bundled";
+    std::string file;  // UTF-8
+    int face = 0;      // in a collection (.ttc)
+    std::string name;  // the family, to show without reading the file
+
+    bool operator==(const FontChoice&) const = default;
+    nlohmann::json toJson() const;
+    static FontChoice fromJson(const nlohmann::json& j);  // anything else than a saved choice: the default font
+};
+
 struct EditorSettings {
     std::string language;                     // code ("en", "pl", ...); empty = the system's
     std::vector<std::string> recentProjects;  // most recent first (project folders)
@@ -24,9 +36,10 @@ struct EditorSettings {
     // own choice), "--rhi=vulkan", "--rhi=vulkan --tier=compat", "--rhi=webgpu", "--rhi=webgpu-d3d11", ...
     std::vector<std::string> runClientGraphics;
     int autosaveSeconds = 60;                 // recovery copy of an unsaved scene (0 = off)
-    std::string theme = "Multi";
+    std::string theme = "Multi";              // Preferences > Appearance (built-in or <settings>/Themes/<name>.json)
+    FontChoice interfaceFont, codeFont;       // not part of a theme: a shared theme would name fonts others do not have
     bool compatPreview = false;               // Preferences > Graphics: the editor draws with the Compat tier (after a restart)
-    bool sortImportedFiles = true;            // files dropped on Assets/ go into Assets/Models, Textures, ... by kind         // Preferences > Appearance (built-in or <settings>/Themes/<name>.json)
+    bool sortImportedFiles = true;            // files dropped on Assets/ go into Assets/Models, Textures, ... by kind
     std::map<std::string, bool> windows;      // window id -> open (Window menu)
     nlohmann::json modules = nlohmann::json::object();  // module id -> that module's editor preferences
 

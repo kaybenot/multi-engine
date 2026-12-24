@@ -7,6 +7,21 @@
 
 namespace me::editor {
 
+nlohmann::json FontChoice::toJson() const {
+    if (file.empty()) return nlohmann::json::object();
+    return {{"file", file}, {"face", face}, {"name", name}};
+}
+
+FontChoice FontChoice::fromJson(const nlohmann::json& j) {
+    FontChoice c;
+    if (!j.is_object()) return c;
+    if (auto it = j.find("file"); it != j.end() && it->is_string()) c.file = it->get<std::string>();
+    if (c.file.empty()) return c;
+    if (auto it = j.find("face"); it != j.end() && it->is_number_integer()) c.face = std::max(it->get<int>(), 0);
+    if (auto it = j.find("name"); it != j.end() && it->is_string()) c.name = it->get<std::string>();
+    return c;
+}
+
 bool EditorSettings::load(const std::filesystem::path& file) {
     nlohmann::json j;
     if (!scene::readJson(file, j) || !j.is_object()) return false;
@@ -24,6 +39,8 @@ bool EditorSettings::load(const std::filesystem::path& file) {
         for (const auto& g : *it) runClientGraphics.push_back(g.is_string() ? g.get<std::string>() : std::string());
     autosaveSeconds = j.value("autosaveSeconds", autosaveSeconds);
     theme = j.value("theme", theme);
+    interfaceFont = FontChoice::fromJson(j.value("interfaceFont", nlohmann::json()));
+    codeFont = FontChoice::fromJson(j.value("codeFont", nlohmann::json()));
     sortImportedFiles = j.value("sortImportedFiles", sortImportedFiles);
     recentProjects.clear();
     if (auto it = j.find("recentProjects"); it != j.end() && it->is_array())
@@ -51,6 +68,8 @@ void EditorSettings::save(const std::filesystem::path& file) const {
     j["runClientGraphics"] = runClientGraphics;
     j["autosaveSeconds"] = autosaveSeconds;
     j["theme"] = theme;
+    j["interfaceFont"] = interfaceFont.toJson();
+    j["codeFont"] = codeFont.toJson();
     j["sortImportedFiles"] = sortImportedFiles;
     j["recentProjects"] = recentProjects;
     j["windows"] = windows;
