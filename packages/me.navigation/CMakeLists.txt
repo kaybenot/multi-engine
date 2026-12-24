@@ -30,7 +30,7 @@ me_add_package(
 # Detour lays a tile's data out in steps of 4 bytes and keeps 64-bit references in it (dtLink), so its links are not
 # aligned to 8 bytes. These files walk them the way Detour does; the processors the engine runs on read them fine.
 if(ME_SANITIZE STREQUAL "address")
-    set_source_files_properties(src/NavHierarchy.cpp src/NavigationSystem.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=alignment)
+    set_source_files_properties(src/NavHierarchy.cpp src/NavWalkable.cpp src/NavigationSystem.cpp PROPERTIES COMPILE_OPTIONS -fno-sanitize=alignment)
 endif()
 
 if(ME_BUILD_TESTS)
