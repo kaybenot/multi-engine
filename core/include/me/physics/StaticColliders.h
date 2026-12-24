@@ -1,5 +1,6 @@
 #pragma once
-// Things to bump into that are neither entities nor worth keeping in memory everywhere: the trunks of a forest. A package
+// Things to bump into that are neither entities nor worth keeping in memory everywhere: the trunks of a forest, the posts
+// of a fence. A package
 // that knows where they stand registers a source; the physics package asks it for those near bodies, characters and
 // queries and makes static bodies of them. Neither knows the other.
 #include <cstdint>
@@ -16,12 +17,14 @@ namespace me {
 
 class World;
 
-// A capsule standing on its lower end.
+// A capsule standing on its lower end, or a box standing on its lower side.
 struct StaticCapsule {
     EntityId entity = kInvalidEntity;  // whom a hit names (the terrain a tree grows on)
     Vec3 foot;                         // world space
     Quat rotation;
     float radius = 0.3f, height = 2.0f;  // m, the height with both round ends
+    Vec3 box;                            // m, half of a box's size (its Y is up from `foot`); y = 0: a capsule
+    bool walkable = false;               // boxes: navigation meshes lead over it (a bridge), not only around it
 };
 
 struct StaticColliderRect {

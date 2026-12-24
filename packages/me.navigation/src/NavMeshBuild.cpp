@@ -744,7 +744,7 @@ uint64_t tileInputHash(const BakeInput& in, const TileIndex& ix, const AgentConf
         for (int z = sz0; z <= sz1; ++z)
             h = hashBytes(hf.field->heights.data() + static_cast<size_t>(z) * hf.field->samples + sx0, static_cast<size_t>(sx1 - sx0 + 1) * sizeof(float), h);
     }
-    for (const StaticCapsule& c : placedIn(in, box)) h = hashValue(c.foot, hashValue(c.rotation, hashValue(c.radius, hashValue(c.height, h))));
+    for (const StaticCapsule& c : placedIn(in, box)) h = hashValue(c.foot, hashValue(c.rotation, hashValue(c.radius, hashValue(c.height, hashValue(c.box, hashValue(c.walkable, h))))));
     for (uint32_t i : sourcesOf(ix.volumes, key))
         if (in.volumes[i].agentTypes >> a.index & 1u) h = hashValue(in.volumes[i].hash, h);
     for (uint32_t i : sourcesOf(ix.links, key))
@@ -998,16 +998,25 @@ bool buildTile(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, i
     }
     if (tris.empty()) return false;
     std::vector<MeshSource> trunks;
-    const size_t ground = areas.size();
-    for (const StaticCapsule& c : placedIn(in, box)) {
+    std::vector<StaticCapsule> placed = placedIn(in, box);
+    const auto obstacles = std::stable_partition(placed.begin(), placed.end(), [](const StaticCapsule& c) { return c.walkable; });
+    size_t ground = areas.size();
+    for (auto it = placed.begin(); it != placed.end(); ++it) {
+        const StaticCapsule& c = *it;
+        if (it == obstacles) ground = areas.size();
         MeshSource& m = trunks.emplace_back();
-        const float half = std::max(0.5f * c.height, c.radius);
-        appendCapsule(m, c.foot + rotate(c.rotation, Vec3{0.0f, half, 0.0f}), c.radius, half - c.radius, c.rotation);
+        if (c.box.y > 0.0f) {
+            appendBox(m, c.foot + rotate(c.rotation, Vec3{0.0f, c.box.y, 0.0f}), c.box, c.rotation);
+        } else {
+            const float half = std::max(0.5f * c.height, c.radius);
+            appendCapsule(m, c.foot + rotate(c.rotation, Vec3{0.0f, half, 0.0f}), c.radius, half - c.radius, c.rotation);
+        }
         finishSource(m);
         for (size_t t = 0; t + 2 < m.triangles.size(); t += 3)
             addTri(&m.vertices[3 * static_cast<size_t>(m.triangles[t])], &m.vertices[3 * static_cast<size_t>(m.triangles[t + 1])],
                    &m.vertices[3 * static_cast<size_t>(m.triangles[t + 2])]);
     }
+    if (obstacles == placed.end()) ground = areas.size();
     std::fill(areas.begin() + static_cast<std::ptrdiff_t>(ground), areas.end(), static_cast<unsigned char>(RC_NULL_AREA));  // nobody walks on top of a tree
     // the tile's height range from what is in it
     float ymin = 1e30f, ymax = -1e30f;
