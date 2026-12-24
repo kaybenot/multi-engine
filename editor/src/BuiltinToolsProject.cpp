@@ -390,7 +390,7 @@ void EditorApp::registerProjectTools() {
         .title = "Project and editor state",
         .description =
             "Where things stand: the engine (version, folder, editorBuild: Debug or Release - a Debug editor is several times slower; "
-            "engineRebuild: the result of the engine_rebuild that restarted this editor), "
+            "engineRebuild: the result of the engine_rebuild that restarted this editor; engineUpdate: a newer release exists), "
             "the open project (name, folder, startup scene, maps, game type: multiplayer / singleplayer / both, "
             "start mode), the scene being edited (file, unsaved changes, "
             "entity count, selection), play mode, the C# script build, enabled packages and the game build. Call it first.",
@@ -403,6 +403,7 @@ void EditorApp::registerProjectTools() {
                 out["editorBuild"] = buildConfig();
                 // the editor came back from engine_rebuild / Tools > Build Tools: how that build went
                 if (lastRebuild_.happened) out["engineRebuild"] = engineRebuildJson();
+                if (json update = engineUpdateJson(); !update.is_null()) out["engineUpdate"] = std::move(update);
                 out["editorLanguage"] = language();
                 if (!projectOpen_) {
                     out["projectOpen"] = false;

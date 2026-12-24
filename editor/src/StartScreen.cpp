@@ -13,10 +13,6 @@
 namespace me::editor {
 namespace fs = std::filesystem;
 
-namespace {
-constexpr const char* kHubUrl = "https://github.com/kaybenot/multi-engine-hub/releases/latest";
-}
-
 void EditorApp::drawStartScreen() {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
@@ -32,6 +28,11 @@ void EditorApp::drawStartScreen() {
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::TextDisabled("%s", kEngineVersion);
+    if (const EngineRelease* update = engineUpdateNews()) {
+        ImGui::SameLine();
+        if (ui::smallButton(trf("Engine {} available", update->version.toString()).c_str(), tr("A newer version of the engine: what changed and how to update.")))
+            openModal(Modal::EngineUpdate);
+    }
     ImGui::PushTextWrapPos(vp->WorkSize.x - margin);
     ImGui::TextUnformatted(tr("No project is open."));
     ui::hint(tr("Multi Engine Hub keeps the list of your projects, installs engine versions and opens every project with its own version. "
