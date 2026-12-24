@@ -54,6 +54,7 @@ enum UiDocumentFlags : uint32_t {
     kUiPassThrough = 1u << 4,    // never takes the mouse from the game (HUDs that only show)
     kUiModal = 1u << 5,          // while shown, the game gets no mouse, keyboard or gamepad (pause menus)
     kUiTouchOnly = 1u << 6,      // shown only while the player uses the touch screen (on-screen sticks and buttons)
+    kUiThroughObjects = 1u << 7, // with a targetTexture: the pointer reaches it also behind walls and other objects
 };
 
 // A button was clicked (or a toggle / dropdown activated with it).

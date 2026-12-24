@@ -49,6 +49,7 @@ public:
     ShaderHandle builtinEffectShader(BuiltinEffect effect) const { return builtinShaders_[static_cast<size_t>(effect)]; }
     bool isFullScreen(MaterialHandle material) const;   // a Full Screen shader (renderer features only)
     bool isTransparent(MaterialHandle material) const;  // blends with what is behind it
+    bool isTwoSided(MaterialHandle material) const;     // also draws the back of triangles
     // Whether one of the material's texture slots has this texture (its own value or its shader's default).
     // `twoSided`: it also draws the back of triangles.
     bool materialShows(MaterialHandle material, uint64_t textureAsset, bool* twoSided = nullptr) const;

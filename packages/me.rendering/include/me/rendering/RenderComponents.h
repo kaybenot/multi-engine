@@ -52,6 +52,7 @@ static_assert(sizeof(MaterialValues) == 320);
 // Model::flags bits. Zero is the common case, so a new model casts shadows.
 enum ModelFlags : uint32_t {
     kModelNoShadowCasting = 1u << 0,  // not drawn into shadow maps (small props, effects, the sky)
+    kModelPointerPasses = 1u << 1,    // the pointer reaches in-game screens behind it (the player's own hands or weapon)
 };
 
 // Light units are physical: the sun and the ambient light in lux, local lights in

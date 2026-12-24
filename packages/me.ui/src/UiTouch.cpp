@@ -10,17 +10,27 @@ UiTouches::Finger* UiTouches::find(uint32_t id) {
     return nullptr;
 }
 
+const UiTouches::Pointer* UiTouches::pointerOf(uint32_t document) const {
+    for (const auto& [id, pointer] : documents_)
+        if (id == document) return &pointer;
+    return nullptr;
+}
+
 UiTouches::Pointer UiTouches::update(InputState& in, UiTouchTarget& target) {
     Pointer out;
     const uint32_t count = std::min(in.touchCount, static_cast<uint32_t>(InputState::kMaxTouches));
     for (Finger& f : fingers_) f.seen = false;
+    documents_.clear();
     for (uint32_t i = 0; i < count; ++i) {
         const InputState::Touch& t = in.touches[i];
         Finger* f = find(t.id);
         if (!f) {
             // (one that was down before the UI looked, e.g. while a map loaded, stays the game's)
             const bool began = (t.phase & kTouchBegan) != 0;
-            fingers_.push_back({t.id, began ? target.land(t.id, {t.x, t.y}) : UiTouchOwner::Game, false});
+            const UiTouchLanding landing = began ? target.land(t.id, {t.x, t.y}) : UiTouchLanding(UiTouchOwner::Game);
+            // (a second finger on the same document does nothing)
+            const bool first = landing.owner == UiTouchOwner::Pointer && std::none_of(fingers_.begin(), fingers_.end(), [&](const Finger& o) { return o.document == landing.document; });
+            fingers_.push_back({t.id, landing.owner, false, first ? landing.document : 0});
             f = &fingers_.back();
             if (began && mouse_ == 0) mouse_ = t.id;
             // the pointer: a finger on the UI goes before one on the game, which only clicks beside everything
@@ -53,7 +63,18 @@ UiTouches::Pointer UiTouches::update(InputState& in, UiTouchTarget& target) {
             out.down = !ended;
             out.released = ended;
         }
-        if (find(t.id)->owner == UiTouchOwner::Game) in.touches[kept++] = t;
+        const Finger& f = *find(t.id);
+        if (f.document != 0) {
+            Pointer own;
+            own.touching = own.present = true;
+            own.position = {t.x, t.y};
+            own.down = !ended;
+            own.pressed = (t.phase & kTouchBegan) != 0;
+            own.released = ended;
+            own.shared = t.id == pointer_;
+            documents_.emplace_back(f.document, own);
+        }
+        if (f.owner == UiTouchOwner::Game) in.touches[kept++] = t;
         if (!ended) continue;
         if (t.id == pointer_) pointer_ = 0;
         if (t.id == mouse_) mouse_ = 0;

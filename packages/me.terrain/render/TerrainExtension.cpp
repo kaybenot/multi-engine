@@ -93,6 +93,10 @@ void registerTerrainRendering() {
     type.order = 0;
     type.create = [] { return std::make_unique<TerrainExtension>(); };
     type.collect = collect;
+    type.raycast = [](const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance) {
+        uint32_t entity = 0;
+        return raycastTerrain(world, origin, direction, maxDistance, distance, entity);
+    };
     type.tier = rhi::Tier::Compat;  // per-material resources, no device addresses
     RendererExtensionRegistry::instance().add(std::move(type));
 }

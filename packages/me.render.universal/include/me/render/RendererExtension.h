@@ -211,6 +211,9 @@ struct ExtensionType {
     // `client`: the client world's host (interpolated transforms, the server's clock: me/runtime/WorldHost.h)
     // or nullptr. An extension needs nothing of the network to place what it draws.
     std::function<void(const World& world, const WorldHost* client, SceneLighting& lighting, std::shared_ptr<void>& out)> collect;
+    // The nearest solid surface the type draws along a ray (unit direction), within maxDistance: what it draws is no
+    // Model, and it hides what is behind it from the pointer of in-game screens (package me.ui). nullptr: nothing solid.
+    std::function<bool(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance)> raycast;
     // Functions of the package the renderer calls (a type the two agree on).
     std::shared_ptr<const void> services;
     /// The lowest renderer tier it runs on (docs/design/rhi.md): Compat (every device) or Full

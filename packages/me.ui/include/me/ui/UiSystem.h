@@ -97,6 +97,7 @@ public:
         float scale = 1.0f;
         Vec2 drawnSize;                  // document units
         UiSurface surface;               // drawn into a render texture: where the pointer reaches it (UiSurface.h)
+        UiSurfaceHold hold;              // ...and the press that holds on to it
         struct TexturePicture {          // what its render texture shows (UiDocument::renderInterval)
             AssetId texture = 0;         // 0: nothing of this document yet
             Vec2 size;                   // the texture's pixels
@@ -145,6 +146,9 @@ public:
     // Where a point of a document shows in the view, in the pointer's units (InputState's mouse), for tools that click an
     // element: over the screen, or on a mesh that shows its render texture. False: no camera sees that point.
     bool pointerAt(const Doc& doc, Vec2 point, float& x, float& y) const;
+    // Whether something in front of an in-game screen (an object, another screen, a document over the screen) takes the
+    // pointer there (pointerAt's x, y). False for documents over the screen.
+    bool pointerBlocked(const Doc& doc, float x, float y) const;
     uint64_t nextFrame() { return ++frame_; }  // frames drawn (UiDocument::renderInterval counts them)
     float viewWidth() const { return viewWidth_; }
     float inputScale() const { return inputScale_; }
@@ -171,11 +175,12 @@ private:
     friend class DocHost;
     void load(Doc& doc, const UiDocument& component);
     void subscribeReactions();
+    // The document in a render texture that shows at a point of the view, nothing in front of it (null: none), and where
+    // the pointer's ray meets it.
+    const Doc* frontSurface(float px, float py, UiSurfaceHit& hit) const;
     // The view's point (view units) in a document's units. False: the pointer's ray meets no mesh that shows it.
     static bool toDocument(const Doc& doc, float px, float py, Vec2& local);
     static bool inDocument(const Doc& doc, float px, float py, Vec2& local);  // ...and on the document
-    // Documents in render textures: the one whose surface is in front there (whatever their order), and the point on it.
-    const Doc* frontSurface(float px, float py, Vec2& local) const;
     friend class DocTouches;
     void onEvent(int32_t type, const void* data);
     void emitSignal(Doc& doc, SignalKind kind, int node);
@@ -206,13 +211,25 @@ private:
     float viewWidth_ = 0.0f, viewHeight_ = 0.0f, inputScale_ = 1.0f;
     UiNavigation navigation_;  // menu navigation per local player (split screen)
     UiTouches touches_;          // whose finger is whose
-    std::vector<std::pair<uint32_t, EntityId>> controlFingers_;  // the document whose control a finger holds
+    struct ControlFinger {       // a finger that holds a control
+        uint32_t finger = 0;
+        EntityId document = kInvalidEntity;
+        Vec2 position;           // view units
+        UiSurfaceHold hold;      // in a render texture: the mesh it holds on to
+    };
+    std::vector<ControlFinger> controlFingers_;
     std::vector<UiInstance::ControlValue> controlValues_;        // (scratch)
     bool touchUsed_ = false;     // the player used the touch screen last (kUiTouchOnly)
+    bool mouseRests_ = false;    // the last finger was lifted at restingMouse_: there is no pointer until the mouse moves
+    Vec2 restingMouse_;
     UiPointerHold pointerHold_;  // the left button while the UI keeps it from the game
     std::deque<SignalRecord> signalLog_;
     uint64_t signalSeq_ = 0;
 };
+
+// Whether something solid stands between the camera and the place a pointer hits on an in-game screen: a model (without
+// kModelPointerPasses), terrain (UiOcclusion.cpp).
+bool surfaceBlocked(World& world, const ClientHost* client, const UiSurfaceHit& hit);
 
 // The HostSystem a client world gets (package me.ui).
 class UiSystem final : public HostSystem {

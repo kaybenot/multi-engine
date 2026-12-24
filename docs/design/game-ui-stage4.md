@@ -78,8 +78,7 @@ only the drawing waits.
 
 ## Open questions
 
-- Walls and objects in front of an in-game screen do not block the pointer; game code has to decide.
+Objects in front of a screen and touch on it came with [stage 5](game-ui-stage5.md).
+
 - The pointer uses the mesh's UVs: materials that change them (tiling, scrolling) are not followed.
-- A large mesh that shows a UI texture is tested triangle by triangle (after its bounding box). Fine for monitors; a UI
-  on a mesh with hundreds of thousands of triangles would want a tree.
 - With `renderInterval` above 1 a camera's render texture shown inside the document updates only when the document draws.
