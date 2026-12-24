@@ -6138,7 +6138,7 @@ static void testPerformance() {
     const fs::path bench = fs::temp_directory_path() / "me_perf_bench.csv";
     fs::path benchSummary = bench;
     benchSummary.replace_extension(".summary.csv");
-    perf::startBenchmark(0.05, bench);
+    perf::startBenchmark(0.5, bench);  // (long enough for 20 frames on a busy machine)
     CHECK(perf::benchmarkRunning() && !perf::benchmarkFinished());
     int frames = 0;
     while (!perf::benchmarkFinished() && frames < 10000) {
