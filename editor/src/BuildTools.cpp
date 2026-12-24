@@ -21,6 +21,7 @@
 #include "DotNetSdk.h"
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
+#include "me/editor/AssetDocument.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Platform.h"
 
@@ -297,18 +298,28 @@ json EditorApp::engineRebuildJson() const {
     return out;
 }
 
-void EditorApp::saveOrDiscardBeforeQuit(const std::string& unsaved) {
+void EditorApp::saveOrRefuseUnsaved(const std::string& unsaved) {
     const bool sceneDirty = projectOpen_ && edit_.dirty();
     const bool scriptsDirty = codeEditor_.hasUnsaved();
-    if ((sceneDirty || scriptsDirty) && unsaved != "save" && unsaved != "discard")
-        throw ToolError(std::string("Unsaved changes (") + (sceneDirty ? "the scene" : "") + (sceneDirty && scriptsDirty ? ", " : "") +
-                        (scriptsDirty ? "scripts in the code editor" : "") + "): call again with unsaved = 'save' or 'discard'.");
+    const std::vector<AssetDocument*> documents = AssetDocument::allUnsaved();
+    if ((sceneDirty || scriptsDirty || !documents.empty()) && unsaved != "save" && unsaved != "discard") {
+        std::string what = sceneDirty ? "the scene" : "";
+        auto add = [&](const std::string& name) { what += (what.empty() ? "" : ", ") + name; };
+        if (scriptsDirty) add("scripts in the code editor");
+        for (const AssetDocument* d : documents) add("the window " + d->name());
+        throw ToolError("Unsaved changes (" + what + "): call again with unsaved = 'save' or 'discard'.");
+    }
     if (unsaved == "save") {
         if (sceneDirty && (edit_.file().empty() || !scenes_.save())) throw ToolError("The scene could not be saved: save it with scene_save first.");
         if (scriptsDirty && !codeEditor_.saveAll()) throw ToolError("Scripts in the code editor could not be saved.");
-    } else if (sceneDirty) {
-        edit_.resetHistory();  // discarded: nothing to recover next time
+        for (AssetDocument* d : documents)
+            if (!d->save()) throw ToolError("The window " + d->name() + " could not be saved (see console_read).");
     }
+}
+
+void EditorApp::saveOrDiscardBeforeQuit(const std::string& unsaved) {
+    saveOrRefuseUnsaved(unsaved);
+    if (projectOpen_ && edit_.dirty()) edit_.resetHistory();  // discarded: nothing to recover next time
     if (play_.running()) stopPlay();
 }
 

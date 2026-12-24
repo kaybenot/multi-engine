@@ -96,7 +96,8 @@
     "Pitch min / max (up +)": "Pochylenie min / max (w górę +)",
     "Yaw min / max (left +)": "Obrót min / max (w lewo +)",
     "Range##aim": "Zakres##aim",
-    "Blend in / out": "Wejście / wyjście"
+    "Blend in / out": "Wejście / wyjście",
+    "Body mask": "Maska ciała"
   },
   "Body mask": "Maska ciała",
   "Whole body": "Całe ciało",

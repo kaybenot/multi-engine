@@ -1730,6 +1730,17 @@
     "Reverse": "Odwróć kierunek",
     "The curve goes the other way: the last point becomes the first.": "Krzywa biegnie w drugą stronę: ostatni punkt staje się pierwszym.",
     "Spline": "Krzywa (Spline)",
-    "A curve in space: rails, a cable, a road, the way of a camera.": "Krzywa w przestrzeni: tory, lina, droga, ruch kamery."
+    "A curve in space: rails, a cable, a road, the way of a camera.": "Krzywa w przestrzeni: tory, lina, droga, ruch kamery.",
+    "Required": "Wymagana",
+    "Cameras": "Kamery",
+    "Server only": "Tylko serwer",
+    "Show all": "Pokaż wszystko",
+    "Field of view": "Pole widzenia",
+    "Nothing found": "Nic nie znaleziono",
+    "These windows have unsaved changes:": "Te okna mają niezapisane zmiany:",
+    "Extra passes of the render pipeline: post-processing, outlines, objects seen through walls, your own effects. They run at their injection point in list order. Packages and C# scripts (classes deriving from MultiEngine.Rendering.RendererFeature) add more types.": "Dodatkowe przebiegi potoku renderowania: post-processing, obrysy, obiekty widoczne przez ściany, własne efekty. Działają w swoim punkcie wpięcia, w kolejności z listy. Paczki i skrypty C# (klasy dziedziczące po MultiEngine.Rendering.RendererFeature) dodają kolejne typy.",
+    "Scripts with unsaved changes in the code editor are built as they were saved last.": "Skrypty z niezapisanymi zmianami w edytorze kodu są budowane w ostatnio zapisanej wersji.",
+    "Remove...": "Usuń...",
+    "Remove {}? Its folder is moved to the recycle bin.": "Usunąć {}? Folder paczki trafi do kosza."
   }
 }

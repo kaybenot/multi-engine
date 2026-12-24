@@ -41,6 +41,16 @@ bool focusable(const ImGuiWindow* w) {
     return !startsWith(w->Name, "##MainMenuBar") && !startsWith(w->Name, "WindowOverViewport");
 }
 
+// The item that was active at the end of the frame before (any item: a button, a menu item, a canvas), and the label
+// ImGui knows of the active one.
+struct LastActive {
+    ImGuiID id = 0;
+    ImGuiWindow* window = nullptr;
+    std::string label;
+};
+LastActive lastActive;
+std::string activeLabel;
+
 std::string rowLabel;  // ui::propertyRow's label: names edits of widgets with a hidden label ("##value")
 
 }  // namespace
@@ -305,6 +315,16 @@ void UndoService::endFrame(bool idle) {
         const uint32_t id = stillActive ? g.ActiveId : g.ActiveIdPreviousFrame;
         if (window && id != 0 && t.id == id && t.value && !t.ignored && !t.reported) valueEdited(window, t.stepName);
     }
+    // A click that ended may have changed the window's data without a widget that edits a value: a button that adds or
+    // removes a list's row, a menu item. The stack compares its data and makes a step only when it differs.
+    if (lastActive.id != 0 && lastActive.id != g.ActiveId && lastActive.window && lastActive.id != lastActive.window->MoveId &&
+        !(previous_.id == lastActive.id && previous_.ignored)) {
+        const WindowInfo* w = window(ownerOf(lastActive.window)->ID);
+        if (w && w->stack && w->boundFrame >= frame_ - 1)
+            if (auto* snapshots = dynamic_cast<SnapshotUndo*>(w->stack)) snapshots->edited(lastActive.label);
+    }
+    lastActive = {g.ActiveId, g.ActiveId ? g.ActiveIdWindow : nullptr, g.ActiveId ? std::move(activeLabel) : std::string()};
+    activeLabel.clear();
     previous_ = active_.id == g.ActiveId && g.ActiveId != 0 ? active_ : Tracked{};
     active_ = Tracked{};
     if (!idle) return;
@@ -354,7 +374,10 @@ void UndoService::itemInfo(ImGuiWindow* window, uint32_t id, const char* label, 
             w.editables.push_back(std::move(e));
         }
     }
-    if (id == g.ActiveId && id != 0) {  // for endFrame(): the active widget's name, kind and scope
+    if (id == g.ActiveId && id != 0) {
+        activeLabel = label ? ui::visibleLabel(label) : std::string();
+        if (activeLabel.ends_with("...")) activeLabel.resize(activeLabel.size() - 3);
+        // for endFrame(): the active widget's name, kind and scope
         if (active_.id != id) active_ = Tracked{id, undoStepName(label), window};
         active_.value = active_.value || value;
         active_.ignored = active_.ignored || ignore_ > 0;

@@ -68,9 +68,9 @@ void EditorApp::drawMainMenu() {
         if (ImGui::MenuItem(tr("Set as Startup Scene"), nullptr, false, editing && !edit_.file().empty()))
             maps_.setStartupScene(relativePath(edit_.file()));  // the default map's first scene
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("New Project..."))) scenes_.runOrAskToSave([this] { openModal(Modal::NewProject); });
+        if (ImGui::MenuItem(tr("New Project..."))) runOrAskToSaveAll([this] { openModal(Modal::NewProject); });
         if (ImGui::MenuItem(tr("Open Project..."))) showOpenDialog(DialogKind::OpenProject);
-        if (ImGui::MenuItem(tr("Clone Project from Git..."))) scenes_.runOrAskToSave([this] { openModal(Modal::CloneProject); });
+        if (ImGui::MenuItem(tr("Clone Project from Git..."))) runOrAskToSaveAll([this] { openModal(Modal::CloneProject); });
         if (ImGui::BeginMenu(tr("Recent Projects"), settings_.recentProjects.size() > 1)) {
             for (const auto& p : settings_.recentProjects) {
                 if (pathFromUtf8(p) == project_.root) continue;

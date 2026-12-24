@@ -173,6 +173,8 @@ In the Project window, renaming, moving, creating, duplicating and deleting file
 
 Windows that only show or run things (Console, Game view, Network, Events, Instances of a running server, Profiler, Package Manager, Version control, Database) have no history: what they do is not undone.
 
+**Unsaved changes.** Quitting, opening, creating or closing a project, rebuilding the editor and disabling or removing a package ask first when the scene, a script or a document window (a shader graph, an animator, a UI document, an animation, an audio event, ...) has changes that are not saved: **Save all**, **Don't save** or **Cancel**. A game build asks too, because it is made from the files on disk.
+
 ## Themes
 
 **Edit → Preferences → Appearance**: the theme (the default **Multi**: dark, a blue accent, square everywhere; and Multi Dark, Graphite, Midnight, High Contrast, Light, Classic), font size, interface scale, accent color, rounding, spacing, the inspector's name column and every color. **Corner rounding** sets all corners at once (0 = square everywhere), **Corners** each kind on its own: windows, fields and buttons, tabs, menus / popups / tooltips, slider grabs, scrollbars, chips and badges (e.g. "Server + clients"), graph nodes (Shader Graph, VFX, Terrain Graph, Animator, Audio Designer) and cards and pictures (thumbnails in the Project window, previews). Changes apply at once; **Save as new theme** keeps them as your own theme: a JSON file in the editor's settings folder (`Themes/`, the folder button opens it). Copy such a file to share a theme.
@@ -370,7 +372,7 @@ Game builds carry every section to the server and the client. The client's copy 
 
 A package's editor library (`EditorPackage`, see Packages) has the same possibilities in C++: menus, windows, inspector widgets (`customizeField`, `drawComponentExtras`), scene drawing, tools of the Scene view's palette (`registerPaletteTools`, `me/editor/SceneTools.h`: an id, a group, an icon, when it is available, activate / deactivate, the per-frame scene call and its options panel) and asset importers. `me/editor/EditorUi.h` has the editor's building blocks (icons, toolbars, property grid, section headers, help boxes, themes), so a package's windows look like the editor's.
 
-**Undo.** `me/editor/Undo.h`: the editor's undo service (`EditorContext::undo()`) handles Ctrl+Z / Ctrl+Y for every window, so a package never checks those keys itself. A window binds an undo stack while it draws (between `ImGui::Begin` and `ImGui::End`, before its widgets); edits of any widget in it (ImGui's, `ui::`'s) are noticed by themselves and become one step when the interaction ends. The simplest stack only captures and restores the window's data:
+**Undo.** `me/editor/Undo.h`: the editor's undo service (`EditorContext::undo()`) handles Ctrl+Z / Ctrl+Y for every window, so a package never checks those keys itself. A window binds an undo stack while it draws (between `ImGui::Begin` and `ImGui::End`, before its widgets); edits of any widget in it (ImGui's, `ui::`'s) are noticed by themselves and become one step when the interaction ends. A clicked button or menu item that changed the window's data becomes a step too, named after its label; `changed("...")` gives a step a better name. The simplest stack only captures and restores the window's data:
 
 ```cpp
 #include "me/editor/Undo.h"

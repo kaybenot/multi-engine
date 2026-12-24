@@ -318,9 +318,11 @@ internal sealed partial class DocGenerator
         if (target.StartsWith("http", StringComparison.Ordinal) || target.StartsWith('#') || target.StartsWith("mailto:", StringComparison.Ordinal)) return null;
         if (repositoryFile != null)
         {
-            // the engine guide's links point into the repository: open the files themselves
-            string full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(repositoryFile)!, target.Split('#')[0]));
-            return new Uri(full).AbsoluteUri;
+            // the engine guide's links point into the repository: pages of the site, else the files themselves
+            string[] parts = target.Split('#', 2);
+            string full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(repositoryFile)!, parts[0]));
+            string anchor = parts.Length > 1 ? "#" + parts[1] : "";
+            return SitePage(full) is { } page ? Up(from) + page + anchor : SourceUrl(full) + anchor;
         }
         var m = Regex.Match(target, @"^(?:\./)?(?:\d+[-_.])?([\w\-]+)\.md(#.*)?$");
         if (m.Success)
@@ -647,6 +649,27 @@ internal sealed partial class DocGenerator
         return sb.Append("</dl>").ToString();
     }
 
+    /// <summary>The site's page made from a file of the repository (docs/manual, docs/tutorials, a package's
+    /// documentation), relative to the language's folder; null when it has none.</summary>
+    private string? SitePage(string file)
+    {
+        string relative = Path.GetRelativePath(_engineDir, file).Replace('\\', '/');
+        var m = Regex.Match(relative, @"^docs/(manual|tutorials)/en/(?:\d+[-_.])?([\w\-]+)\.md$");
+        if (m.Success) return $"{m.Groups[1].Value}/{m.Groups[2].Value}.html";
+        m = Regex.Match(relative, @"^packages/([\w.\-]+)/Documentation~/en/(?:\d+[-_.])?([\w\-]+)\.md$");
+        return m.Success && FindPackage(m.Groups[1].Value) != null ? $"packages/{m.Groups[1].Value}/{m.Groups[2].Value}.html" : null;
+    }
+
+    /// <summary>Where a file of the repository opens: on this computer, or in a release (ME_DOCS_SOURCE, set by
+    /// release.yml) on GitHub at the release's tag, as the archive has no sources and was built elsewhere.</summary>
+    private string SourceUrl(string file, int line = 0)
+    {
+        string? source = Environment.GetEnvironmentVariable("ME_DOCS_SOURCE");
+        if (string.IsNullOrEmpty(source)) return new Uri(file).AbsoluteUri;
+        string relative = Path.GetRelativePath(_engineDir, file).Replace('\\', '/');
+        return $"{source.TrimEnd('/')}/{Uri.EscapeDataString(relative).Replace("%2F", "/")}{(line > 0 ? $"#L{line}" : "")}";
+    }
+
     private IEnumerable<string> Badges(INamedTypeSymbol type, Strings s)
     {
         if (Features.EngineFacts.Describe(type, s.Lang) is { } fact) yield return $"<p class=\"fact\">{InlineMarkdown(fact)}</p>";
@@ -658,7 +681,7 @@ internal sealed partial class DocGenerator
         if (location?.SourceTree == null) return "";
         var line = location.GetLineSpan().StartLinePosition.Line + 1;
         string relative = Path.GetRelativePath(_engineDir, location.SourceTree.FilePath).Replace('\\', '/');
-        return $" <a class=\"source\" href=\"{new Uri(location.SourceTree.FilePath).AbsoluteUri}\" title=\"{Enc(relative)}:{line}\">{s["source"]}</a>";
+        return $" <a class=\"source\" href=\"{SourceUrl(location.SourceTree.FilePath, line)}\" title=\"{Enc(relative)}:{line}\">{s["source"]}</a>";
     }
 
     // ------------------------------------------------------------------ rules

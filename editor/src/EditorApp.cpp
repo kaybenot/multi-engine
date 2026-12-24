@@ -4,6 +4,7 @@
 #include "DotNetSdk.h"
 #include "EditorHelpers.h"
 #include "ProjectLayout.h"
+#include "me/editor/AssetDocument.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 
@@ -16,6 +17,7 @@
 #include <iterator>
 #include <regex>
 #include <sstream>
+#include <utility>
 
 #include <SDL3/SDL_dialog.h>
 #include <SDL3/SDL_video.h>
@@ -530,7 +532,18 @@ void EditorApp::rebuildTypes() {
 // ============================================================================ scenes
 
 void EditorApp::runOrAskToSaveAll(std::function<void()> action) {
-    codeEditor_.runOrAskToSave([this, action = std::move(action)]() mutable { scenes_.runOrAskToSave(std::move(action)); });
+    codeEditor_.runOrAskToSave([this, action = std::move(action)]() mutable {
+        runOrAskToSaveDocuments([this, action = std::move(action)]() mutable { scenes_.runOrAskToSave(std::move(action)); });
+    });
+}
+
+void EditorApp::runOrAskToSaveDocuments(std::function<void()> action) {
+    if (AssetDocument::allUnsaved().empty()) {
+        action();
+        return;
+    }
+    afterDocuments_ = std::move(action);
+    openModal(Modal::UnsavedDocuments);
 }
 
 // ============================================================================ scripts
@@ -1452,7 +1465,7 @@ void EditorApp::drawUi() {
 void EditorApp::drawModals() {
     static const char* ids[] = {"",          "###mNewProject", "###mCreate",     "###mDelete", "###mSaveAs",
                                 "###mUnsaved", "###mClone",      "###mAddPackage", "###mAbout",  "###mRecovery",
-                                "###mBuildTools", "###mDotNetSdk"};
+                                "###mBuildTools", "###mDotNetSdk", "###mUnsavedDocuments"};
     if (requestedModal_ != Modal::None && !loadTask_) {  // the loading screen would close it
         ImGui::OpenPopup(ids[static_cast<int>(requestedModal_)]);
         requestedModal_ = Modal::None;
@@ -1700,6 +1713,30 @@ void EditorApp::drawModals() {
             scenes_.cancelAfterSave();
             ImGui::CloseCurrentPopup();
         }
+        ImGui::EndPopup();
+    }
+
+    // ---- unsaved changes in the windows that edit a file (graphs, clips, sounds, UI documents)
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + " " + ids[12]).c_str(), nullptr, flags)) {
+        ImGui::TextUnformatted(tr("These windows have unsaved changes:"));
+        const std::vector<AssetDocument*> documents = AssetDocument::allUnsaved();
+        for (const AssetDocument* d : documents) ImGui::BulletText("%s", d->name().c_str());
+        ImGui::Spacing();
+        auto finish = [&](bool proceed) {
+            const std::function<void()> then = std::exchange(afterDocuments_, nullptr);
+            ImGui::CloseCurrentPopup();
+            if (proceed && then) then();
+        };
+        if (ui::button(tr("Save all"), ui::Icon::None, nullptr, false, 120)) {
+            bool ok = true;
+            for (AssetDocument* d : documents) ok = d->save() && ok;
+            if (ok) finish(true);  // else: the Console says why, the question stays
+        }
+        ImGui::SameLine();
+        if (ui::button(tr("Don't save"), ui::Icon::None, nullptr, false, 120)) finish(true);
+        ImGui::SameLine();
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) finish(false);
         ImGui::EndPopup();
     }
 

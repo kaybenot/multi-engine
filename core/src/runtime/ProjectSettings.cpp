@@ -175,6 +175,13 @@ bool ProjectSettings::load(const fs::path& folder, std::string* error) {
     return true;
 }
 
+bool ProjectSettings::validSectionName(std::string_view name) {
+    if (name.empty() || name.size() > 100 || name.front() == '.' || name.back() == '.' || name.back() == ' ') return false;
+    return std::none_of(name.begin(), name.end(), [](char c) {
+        return static_cast<unsigned char>(c) < 32 || std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos;
+    });
+}
+
 bool ProjectSettings::save(const fs::path& folder, std::string* error) const {
     std::error_code ec;
     fs::create_directories(folder, ec);
@@ -184,8 +191,15 @@ bool ProjectSettings::save(const fs::path& folder, std::string* error) const {
     }
     bool ok = true;
     for (const Section& s : kSections) ok &= scene::writeJson(folder / (std::string(s.name) + ".json"), s.save(*this), error);
-    for (const auto& [name, j] : sections)
-        if (!j.is_null()) ok &= scene::writeJson(folder / (name + ".json"), j, error);
+    for (const auto& [name, j] : sections) {
+        if (j.is_null()) continue;
+        if (!validSectionName(name)) {
+            if (error) *error = "not a name for a settings section: " + name;
+            ok = false;
+        } else {
+            ok &= scene::writeJson(folder / (name + ".json"), j, error);
+        }
+    }
     return ok;
 }
 

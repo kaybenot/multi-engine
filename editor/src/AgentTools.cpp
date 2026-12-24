@@ -11,6 +11,7 @@
 
 #include "EditorApp.h"
 #include "LogBuffer.h"
+#include "me/editor/AssetDocument.h"
 #include "me/core/Log.h"
 #include "me/net/HttpServer.h"
 
@@ -150,6 +151,10 @@ json EditorApp::editorState(const UiRecording& rec) {
                    {"unsavedChanges", edit_.dirty()},
                    {"entities", edit_.world().entityCount()}};
         out["scene"] = std::move(scene);
+        json documents = json::array();
+        for (const AssetDocument* d : AssetDocument::all())
+            if (d->dirty()) documents.push_back(d->name());
+        if (!documents.empty()) out["unsavedWindows"] = std::move(documents);
         json selection = json::object();
         if (!selection_.showsFile()) {
             json entities = json::array();
@@ -390,7 +395,7 @@ void EditorApp::registerAgentTools() {
         .description =
             "What the editor shows and does right now, as JSON - use it instead of a screenshot of the desktop to find out what "
             "is going on: the window and mode (background or on screen), the project and the open scene (file, unsaved "
-            "changes), the selection, play mode, the editor's windows ('window' is the id other tools take; onTop = false: a "
+            "changes), windows with unsaved changes of their file (unsavedWindows), the selection, play mode, the editor's windows ('window' is the id other tools take; onTop = false: a "
             "tab behind another one), open popups and dialogs with their title, text, buttons and fields (e.g. an 'Unsaved "
             "changes' question: answer it with editor_ui_action click on a button's path), running tasks with progress "
             "(opening the project, script / game builds, shader compiles), the last warnings and errors of the console and "

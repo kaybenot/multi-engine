@@ -161,6 +161,8 @@ bool readImpl(const fs::path& path, Bytes& out, std::string* error) {
         if (f.file) return f.mount->package->read(*f.file, out, error);
         if (f.mount) return fail(error, utf8(path) + " is a folder");
     }
+    std::error_code ec;
+    if (fs::is_directory(path, ec)) return fail(error, utf8(path) + " is a folder");  // opens on Linux, with a nonsense size
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return fail(error, "cannot open " + utf8(path));
     const std::streamoff size = in.tellg();
@@ -312,6 +314,8 @@ std::unique_ptr<File> open(const fs::path& path, std::string* error) {
         }
         if (f.mount) return failOpen(error, utf8(path) + " is a folder");
     }
+    std::error_code ec;
+    if (fs::is_directory(path, ec)) return failOpen(error, utf8(path) + " is a folder");
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return failOpen(error, "cannot open " + utf8(path));
     const std::streamoff size = in.tellg();

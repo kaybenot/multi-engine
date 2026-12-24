@@ -195,7 +195,7 @@ The coins run out. Make a `CoinSpawner` component (the coin prefab and a countdo
 
 ## More
 
-[ServerRpcAttribute](api:ServerRpcAttribute), [ClientRpcAttribute](api:ClientRpcAttribute), [HandlerAttribute](api:HandlerAttribute), [ServerNet.SendNearby](api:ServerNet.SendNearby), [EventBus](api:EventBus), [ClientSystem.OnComponentChanged](api:ClientSystem.OnComponentChanged), engine guide: [Events (Event Bus)](engine.md#zdarzenia-event-bus).
+[ServerRpcAttribute](api:ServerRpcAttribute), [ClientRpcAttribute](api:ClientRpcAttribute), [HandlerAttribute](api:HandlerAttribute), [ServerNet.SendNearby](api:ServerNet.SendNearby), [EventBus](api:EventBus), [ClientSystem.OnComponentChanged](api:ClientSystem.OnComponentChanged), engine guide: [Events (Event Bus)](engine.md#events-event-bus).
 
 ## Next
 

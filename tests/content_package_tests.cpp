@@ -179,6 +179,7 @@ void testMounting(const fs::path& root) {
     std::string text;
     CHECK(vfs::read(content / "Assets/tiny.txt", text) && text == "patched");  // the later package wins
     CHECK(vfs::read(content / "Assets/New/added.txt", text) && text == "new file");
+    CHECK(!vfs::read(game / "Saved", text, &error) && error.find("is a folder") != std::string::npos);  // a folder on the disk
     CHECK(vfs::read(content / "Assets/Maps/Town.scene", text) && text == repetitive(300000));
     CHECK(vfs::read(game / "Saved/prefs.json", text) && text == "{}");
     CHECK(!vfs::read(content / "Assets", text, &error));  // a folder

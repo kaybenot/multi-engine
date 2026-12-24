@@ -10,8 +10,9 @@
 //
 // A window that edits data binds its stack while it draws (between ImGui::Begin and ImGui::End, before its
 // widgets). Edits of widgets in it (ImGui's or ui::'s, from C++ or C#) are noticed by themselves: the stack's step
-// ends when the interaction does (a slider released, a field confirmed). The simplest stack only needs to know how
-// to capture the window's data and how to restore it:
+// ends when the interaction does (a slider released, a field confirmed). After a click on anything else in the window
+// (a button that removes a row, a menu item) a SnapshotUndo compares the data, so those need no call either. The
+// simplest stack only needs to know how to capture the window's data and how to restore it:
 //
 //   SnapshotUndo undo_{tr("Mixer"), [this] { return mixer_.toJson(); }, [this](const json& j) { load(j); save(); }};
 //

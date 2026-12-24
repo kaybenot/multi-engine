@@ -55,6 +55,8 @@ jobs:
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      # links to sources in the documentation (bin/docs): the archive has none
+      ME_DOCS_SOURCE: https://github.com/${{ github.repository }}/blob/v${{ needs.plan.outputs.version }}
       CMAKE_C_COMPILER_LAUNCHER: sccache
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
       SCCACHE_DIR: ${{ github.workspace }}\.sccache
@@ -107,6 +109,8 @@ jobs:
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      # links to sources in the documentation (bin/docs): the archive has none
+      ME_DOCS_SOURCE: https://github.com/${{ github.repository }}/blob/v${{ needs.plan.outputs.version }}
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -163,6 +167,8 @@ jobs:
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      # links to sources in the documentation (bin/docs): the archive has none
+      ME_DOCS_SOURCE: https://github.com/${{ github.repository }}/blob/v${{ needs.plan.outputs.version }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache

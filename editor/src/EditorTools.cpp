@@ -108,7 +108,10 @@ int64_t ToolArgs::integer(const char* name, int64_t fallback) const {
     if (v.is_null()) return fallback;
     if (v.is_number_integer()) return v.get<int64_t>();
     if (v.is_number_unsigned()) return static_cast<int64_t>(v.get<uint64_t>());
-    if (v.is_number_float()) return static_cast<int64_t>(v.get<double>());
+    if (v.is_number_float()) {
+        const double d = v.get<double>();
+        if (d >= -9.0e18 && d <= 9.0e18) return static_cast<int64_t>(d);  // outside: a cast has no defined value
+    }
     if (v.is_string()) {  // "42" from clients that send everything as text
         try {
             return std::stoll(v.get<std::string>());

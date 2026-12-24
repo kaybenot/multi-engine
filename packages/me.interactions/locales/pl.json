@@ -49,6 +49,8 @@
     "waiting": "czeka",
     "requested": "zgłoszone",
     "resolved": "rozstrzygnięte",
-    "resolved at the limit": "rozstrzygnięte na limicie"
+    "resolved at the limit": "rozstrzygnięte na limicie",
+    "Remove type...": "Usuń typ...",
+    "Remove the interaction type \"{}\"?": "Usunąć typ interakcji „{}”?"
   }
 }

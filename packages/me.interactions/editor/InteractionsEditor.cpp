@@ -189,7 +189,20 @@ public:
             changed |= ImGui::DragInt(tr("Priority"), &t.priority);
             changed |= ui::sliderFloat(tr("Input window"), &t.inputWindowMs, 0.0f, 1000.0f, "%.0f ms", 0.0f, 2000.0f, 1.0f);
             ui::hint(tr("The judge's inputs the resolver gets: from this long before the moment it saw the contact."));
-            if (ui::smallButton(tr("Remove type"))) {
+            // asked first: the page saves at once, and the game's code uses the type by its name
+            if (ui::smallButton(tr("Remove type..."))) ImGui::OpenPopup("##remove");
+            bool removed = false;
+            if (ImGui::BeginPopup("##remove")) {
+                ImGui::TextUnformatted(trf("Remove the interaction type \"{}\"?", t.name.empty() ? tr("(unnamed)") : t.name.c_str()).c_str());
+                if (ui::button(tr("Remove"))) {
+                    removed = true;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ui::button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+            if (removed) {
                 s.types.erase(s.types.begin() + static_cast<long>(i));
                 changed = true;
                 ImGui::PopID();

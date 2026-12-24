@@ -65,7 +65,9 @@ const Transform* transformOf(const World& world, EntityId entity) {
 
 namespace {
 
-fs::path uniqueFile(const fs::path& folder, const std::string& base, const char* extension) {
+fs::path uniqueFile(const fs::path& folder, std::string base, const char* extension) {
+    for (char& c : base)  // an entity's name may have anything in it
+        if (static_cast<unsigned char>(c) < 32 || std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos) c = '_';
     std::error_code ec;
     for (int i = 1;; ++i) {
         const fs::path p = folder / (base + (i == 1 ? std::string() : " " + std::to_string(i)) + extension);

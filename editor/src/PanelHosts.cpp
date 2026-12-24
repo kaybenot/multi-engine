@@ -138,7 +138,11 @@ void EditorApp::setupPanels() {
     packageManager_.setHost({
         .askUrl = [this] { openModal(Modal::AddPackage); },
         .askFolder = [this] { showOpenDialog(DialogKind::PackageFolder); },
-        .setEnabled = [this](const std::string& id, bool enabled) { setPackageEnabled(id, enabled); },
+        .setEnabled = [this](const std::string& id, bool enabled) {
+            if (enabled) setPackageEnabled(id, true);
+            else runOrAskToSaveDocuments([this, id] { setPackageEnabled(id, false); });  // its windows close with it
+        },
+        .closeWindows = [this](std::function<void()> then) { runOrAskToSaveDocuments(std::move(then)); },
         .reload = [this] { reloadPackages(); },
         .reloadLater = [this] { packagesDirty_ = true; },
         .openDocumentation = [this](const std::string& page) { openDocumentation(page); },

@@ -11,6 +11,31 @@
 
 namespace me::editor {
 
+namespace {
+std::vector<AssetDocument*>& documents() {
+    static auto* list = new std::vector<AssetDocument*>();  // never destroyed: windows of packages may outlive the editor
+    return *list;
+}
+}  // namespace
+
+AssetDocument::AssetDocument() { documents().push_back(this); }
+
+AssetDocument::~AssetDocument() { std::erase(documents(), this); }
+
+const std::vector<AssetDocument*>& AssetDocument::all() { return documents(); }
+
+std::vector<AssetDocument*> AssetDocument::allUnsaved() {
+    std::vector<AssetDocument*> out;
+    for (AssetDocument* d : documents())
+        if (d->unsaved()) out.push_back(d);
+    return out;
+}
+
+bool AssetDocument::unsaved() {
+    undo_.commit();
+    return dirty();
+}
+
 void AssetDocument::opened() {
     undo_.reset();
     savedRevision_ = undo_.revision();
@@ -47,7 +72,7 @@ void AssetDocument::handleShortcuts() {
 }
 
 void AssetDocument::guard(std::function<void()> then) {
-    if (!dirty()) {
+    if (!unsaved()) {
         if (then) then();
         return;
     }

@@ -7,7 +7,8 @@
 //   - the unsaved-changes marker (title() adds " *") and Ctrl+S while the window is focused (handleShortcuts(), which
 //     also binds the document's undo stack to the window: Ctrl+Z / Ctrl+Y reach it through the editor's undo service);
 //   - a question before unsaved changes are lost (another file opened, the window closed):
-//     guard(then) runs `then` at once when there is nothing to lose, else after Save / Don't save.
+//     guard(then) runs `then` at once when there is nothing to lose, else after Save / Don't save. The editor asks the
+//     same about every document (all()) before it closes or opens another project.
 //
 // The window keeps its own data; the document only needs a snapshot of it, a way to load a snapshot
 // back and a way to write the file:
@@ -22,6 +23,7 @@
 //   doc_.endFrame();  doc_.drawGuard();     // once per frame
 #include <functional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -31,6 +33,16 @@ namespace me::editor {
 
 class AssetDocument {
 public:
+    AssetDocument();
+    ~AssetDocument();
+    AssetDocument(const AssetDocument&) = delete;
+    AssetDocument& operator=(const AssetDocument&) = delete;
+
+    // Every document of the editor and its packages, in creation order.
+    static const std::vector<AssetDocument*>& all();
+    // Those with changes that would be lost now.
+    static std::vector<AssetDocument*> allUnsaved();
+
     struct Binding {
         std::function<nlohmann::json()> snapshot;            // the document now
         std::function<void(const nlohmann::json&)> restore;  // load a snapshot (undo / redo)
@@ -46,6 +58,11 @@ public:
     void endFrame() {}
 
     bool dirty() const { return dirty_ || undo_.pending() || undo_.revision() != savedRevision_; }
+    // dirty() after the edit in progress ended: a widget that was used but changed nothing (another file chosen in a list)
+    // leaves nothing unsaved.
+    bool unsaved();
+    // What the document is called in questions and lists: its window's title.
+    const std::string& name() const { return undo_.title(); }
     bool save();  // false (and logged) when writing failed
     bool undo() { return undo_.undo(); }
     bool redo() { return undo_.redo(); }
