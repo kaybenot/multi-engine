@@ -12,6 +12,7 @@ me_add_package(
         src/NavMeshStreamer.cpp
         src/NavHierarchy.cpp
         src/NavQuery.cpp
+        src/NavWalkable.cpp
         src/NavCorridor.cpp
         src/NavCarving.cpp
         src/NavLive.cpp

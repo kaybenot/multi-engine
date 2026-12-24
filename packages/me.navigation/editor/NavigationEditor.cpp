@@ -39,6 +39,7 @@
 #include "me/navigation/NavMeshBuild.h"
 #include "me/navigation/NavMeshFiles.h"
 #include "me/navigation/NavQuery.h"
+#include "me/navigation/NavWalkable.h"
 #include "me/navigation/NavigationClient.h"
 #include "me/navigation/NavigationComponents.h"
 #include "me/navigation/NavigationSettings.h"
@@ -49,6 +50,7 @@
 #include "me/runtime/PlaySession.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/Builtins.h"
+#include "me/world/WalkableGround.h"
 #include "me/world/World.h"
 
 namespace me::editor {
@@ -74,7 +76,20 @@ struct Target {
 class NavigationEditor final : public EditorPackage {
 public:
     ~NavigationEditor() override { cancelBake(); }
-    void detach() override { cancelBake(); }
+    void attach(EditorContext& context) override {
+        EditorPackage::attach(context);
+        // packages that place something where characters can walk (acoustic probes)
+        setWalkableGroundSource([this] {
+            refreshTarget();  // (another scene may have been opened in this frame)
+            const int64_t stamp = target_.folder.empty() ? 0 : nav::navMeshStamp(target_.folder);
+            if (stamp != loadedStamp_ || target_.folder != loadedFolder_) loadFromDisk(stamp);
+            return WalkableGrounds{nav::walkableGrounds(display_), !stale_.empty()};
+        });
+    }
+    void detach() override {
+        setWalkableGroundSource({});
+        cancelBake();
+    }
 
     // ---------------------------------------------------------------- frame
     void update(float) override {
