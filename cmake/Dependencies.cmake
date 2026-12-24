@@ -94,8 +94,8 @@ set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF CACHE BOOL "" FORCE)
 foreach(fmt FBX OBJ GLTF COLLADA 3DS PLY STL)
     set(ASSIMP_BUILD_${fmt}_IMPORTER ON CACHE BOOL "" FORCE)
 endforeach()
-# assimp would put its own ccache in front of every compiler call (a global launch rule) and adds /Zi (a shared
-# PDB) to its flags, which a compiler cache can't store: it is built without the launcher (CI's sccache).
+# assimp would put its own ccache in front of every compiler call (a global launch rule): switched off. With MSVC it adds
+# /Zi (a shared PDB) to its flags, which a compiler cache can't store: there it is built without the launcher (CI's sccache).
 set(ASSIMP_BUILD_USE_CCACHE OFF CACHE BOOL "" FORCE)
 # With a launcher the debug info format comes from CMAKE_MSVC_DEBUG_INFORMATION_FORMAT (CMakeLists.txt), which
 # assimp's older policies ignore: it builds without debug info, so there is no .pdb for its install rule.
@@ -104,8 +104,10 @@ if(CMAKE_CXX_COMPILER_LAUNCHER)
 endif()
 set(_me_c_launcher "${CMAKE_C_COMPILER_LAUNCHER}")
 set(_me_cxx_launcher "${CMAKE_CXX_COMPILER_LAUNCHER}")
-set(CMAKE_C_COMPILER_LAUNCHER "")
-set(CMAKE_CXX_COMPILER_LAUNCHER "")
+if(MSVC)
+    set(CMAKE_C_COMPILER_LAUNCHER "")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "")
+endif()
 FetchContent_MakeAvailable(assimp)
 # assimp's own /Zi stays: no second debug info format from CMAKE_MSVC_DEBUG_INFORMATION_FORMAT (D9025 on every file)
 if(TARGET assimp)

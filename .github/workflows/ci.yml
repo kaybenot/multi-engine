@@ -8,6 +8,10 @@
 #            ThreadSanitizer (scripts/sanitize.sh, docs/design/sanitizers.md).
 #   web:     ./build.sh web test and tests/web/run-smoke.sh: a C# game in headless Chromium (docs/design/web-builds.md).
 #   macos:   ./build.sh test on Apple Silicon (Vulkan through MoltenVK), without the GPU and desktop parts.
+#
+# GitHub keeps 10 GB of caches for a repository and drops the oldest. Every job's compiler cache is main's, plus what the
+# pull request adds to it (scripts/ci/compiler_cache.py). What CMake downloads (build/*/_deps, about 1 GB per platform)
+# is not cached: it pushed the compiler caches out and saved 15 seconds (docs/design/build-speed.md).
 name: CI
 
 on:
@@ -31,7 +35,7 @@ jobs:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       # Compiler cache: CMake takes the launcher from these variables, CMakeLists.txt then puts the debug info into
-      # the objects (/Z7), which sccache can cache. Kept between runs by the two cache steps around the build.
+      # the objects (/Z7), which sccache can cache. Kept between runs by .github/actions/compiler-cache.
       CMAKE_C_COMPILER_LAUNCHER: sccache
       CMAKE_CXX_COMPILER_LAUNCHER: sccache
       SCCACHE_DIR: ${{ github.workspace }}\.sccache
@@ -41,43 +45,35 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 11.0.x  # the engine's .NET (global.json)
-      # Third-party sources and prebuilt libraries CMake downloads (cmake/Dependencies*.cmake pin the versions).
-      - uses: actions/cache@v5
-        with:
-          path: build/Debug/_deps
-          key: deps-windows-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
       - uses: mozilla-actions/sccache-action@v0.0.11
-      # Newest compiler cache of this branch or of main; every run saves its own (GitHub drops the oldest).
-      - uses: actions/cache/restore@v5
+      - uses: ./.github/actions/compiler-cache/restore
         with:
+          name: windows
           path: .sccache
-          key: sccache-windows-${{ github.run_id }}
-          restore-keys: sccache-windows-
       # The log goes to the job's output live (Ninja's [n/N] lines show the progress) and to build-test.log.
       - name: Build and test
+        id: build
         shell: pwsh
         run: |
           cmd /c "call build.bat test 2>&1" | Tee-Object -FilePath build-test.log
           exit $LASTEXITCODE
-      - name: Compiler cache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
-      - uses: actions/cache/save@v5
+      - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
+          name: windows
           path: .sccache
-          key: sccache-windows-${{ github.run_id }}
+          complete: ${{ steps.build.outcome == 'success' }}
       # build.bat can end with exit code 0 after a test that failed or crashed without a word, so the log decides:
-      # no failed check, and the run reached its last step.
+      # no failed check, and the run reached its end.
       - name: Verify the log
+        if: success() || failure()
         shell: pwsh
         run: |
           $log = Get-Content build-test.log
           $bad = $log | Select-String -Pattern '^\s*FAILED[: ]', '^\[ FAIL \]', '^ERROR: ', 'checks, [1-9]\d* (failed|failures)', ': (fatal )?error (C|LNK)\d+'
           if ($bad) { $bad | ForEach-Object { Write-Host "::error::$($_.Line)" }; exit 1 }
-          if (-not ($log | Select-String -SimpleMatch 'tutorial snippets: ok')) {
-            Write-Host '::error::the test run did not reach its last step (tutorial snippets)'; exit 1
+          if (-not ($log | Select-String -SimpleMatch '=== All tests passed ===')) {
+            Write-Host '::error::the test run did not reach its end'; exit 1
           }
           # a test that died without a word leaves its "[ RUN  ]" line without an "[  OK  ]" after it
           $run = @($log | Select-String -Pattern '^\[ RUN  \]')
@@ -114,28 +110,24 @@ jobs:
           sudo apt-get install -y ninja-build ccache build-essential libx11-dev libxext-dev libxrandr-dev \
             libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev \
             xvfb mesa-vulkan-drivers
-      - uses: actions/cache@v5
+      - uses: ./.github/actions/compiler-cache/restore
         with:
-          path: build/linux-debug/_deps
-          key: deps-linux-debug-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
-      - uses: actions/cache/restore@v5
-        with:
+          name: linux-debug
           path: .ccache
-          key: ccache-linux-debug-${{ github.run_id }}
-          restore-keys: ccache-linux-debug-
       # the editor's self-tests (undo in every window, the background agent mode) run on a virtual screen with Mesa's
       # CPU Vulkan driver (lavapipe): the editor really starts on Linux in every run
       - name: Build and test
+        id: build
+        shell: bash  # with pipefail: the build's exit code
         run: xvfb-run -a -s "-screen 0 1920x1080x24" bash ./build.sh test 2>&1 | tee build-test.log
-      - name: Compiler cache stats
-        if: always()
-        run: ccache --show-stats
-      - uses: actions/cache/save@v5
+      - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
+          name: linux-debug
           path: .ccache
-          key: ccache-linux-debug-${{ github.run_id }}
+          complete: ${{ steps.build.outcome == 'success' }}
       - name: Verify the log
+        if: success() || failure()
         run: bash ./scripts/ci/verify-test-log.sh build-test.log
       - uses: actions/upload-artifact@v6
         if: always()
@@ -174,30 +166,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache clang-18 libclang-rt-18-dev llvm-18 libx11-dev libxext-dev libxrandr-dev \
             libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
-      - uses: actions/cache@v5
+      - uses: ./.github/actions/compiler-cache/restore
         with:
-          path: build/${{ matrix.dir }}/_deps
-          key: deps-${{ matrix.dir }}-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
-      - uses: actions/cache/restore@v5
-        with:
+          name: ${{ matrix.dir }}
           path: .ccache
-          key: ccache-${{ matrix.dir }}-${{ github.run_id }}
-          restore-keys: ccache-${{ matrix.dir }}-
       - name: Build and test
+        id: build
         env:
           CC: clang-18
           CXX: clang++-18
         run: |
           set -o pipefail
           bash ./scripts/sanitize.sh ${{ matrix.kind }} 2>&1 | tee sanitizer.log
-      - name: Compiler cache stats
-        if: always()
-        run: ccache --show-stats
-      - uses: actions/cache/save@v5
+      - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
+          name: ${{ matrix.dir }}
           path: .ccache
-          key: ccache-${{ matrix.dir }}-${{ github.run_id }}
+          complete: ${{ steps.build.outcome == 'success' }}
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -228,26 +214,22 @@ jobs:
         run: |
           brew install ninja ccache
           clang++ --version
-      - uses: actions/cache@v5
+      - uses: ./.github/actions/compiler-cache/restore
         with:
-          path: build/macos-debug/_deps
-          key: deps-macos-debug-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
-      - uses: actions/cache/restore@v5
-        with:
+          name: macos-debug
           path: .ccache
-          key: ccache-macos-debug-${{ github.run_id }}
-          restore-keys: ccache-macos-debug-
       - name: Build and test
+        id: build
+        shell: bash  # with pipefail: the build's exit code
         run: bash ./build.sh test 2>&1 | tee build-test.log
-      - name: Compiler cache stats
-        if: always()
-        run: ccache --show-stats
-      - uses: actions/cache/save@v5
+      - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
+          name: macos-debug
           path: .ccache
-          key: ccache-macos-debug-${{ github.run_id }}
+          complete: ${{ steps.build.outcome == 'success' }}
       - name: Verify the log
+        if: success() || failure()
         run: bash ./scripts/ci/verify-test-log.sh build-test.log
       - uses: actions/upload-artifact@v6
         if: always()
@@ -275,30 +257,26 @@ jobs:
           python3 scripts/release/release.py check
       - name: Package registry's check
         run: python3 tools/package-registry/scripts/test_validate.py
+      - name: Compiler cache scripts
+        run: python3 scripts/ci/test_compiler_cache.py
       - name: Discord news
         run: python3 .github/actions/discord/test_discord.py
-      - uses: actions/cache@v5
+      - uses: ./.github/actions/compiler-cache/restore
         with:
-          path: build/linux-release/_deps
-          key: deps-linux-server-${{ hashFiles('cmake/DependenciesCore.cmake', 'packages/*/CMakeLists.txt') }}
-      - uses: actions/cache/restore@v5
-        with:
+          name: linux-server
           path: .ccache
-          key: ccache-linux-server-${{ github.run_id }}
-          restore-keys: ccache-linux-server-
       - name: Build the dedicated server
+        id: build
         run: bash ./build.sh release server
       # joining a co-op host through NATs and firewalls made of network namespaces (half a minute)
       - name: Host co-op through simulated routers
         run: sudo python3 tests/nat/nat_lab.py build/linux-release/bin/MultiEngineRendezvous
-      - name: Compiler cache stats
-        if: always()
-        run: ccache --show-stats
-      - uses: actions/cache/save@v5
+      - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
+          name: linux-server
           path: .ccache
-          key: ccache-linux-server-${{ github.run_id }}
+          complete: ${{ steps.build.outcome == 'success' }}
 
   web:
     runs-on: ubuntu-24.04
@@ -324,24 +302,21 @@ jobs:
           "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.2
           mkdir -p "$RUNNER_TEMP/playwright" && cd "$RUNNER_TEMP/playwright"
           npm init -y > /dev/null && npm install playwright && npx playwright install --with-deps chromium
-      - uses: actions/cache@v5
+      - uses: ./.github/actions/compiler-cache/restore
         with:
-          path: build/web/_deps
-          key: deps-web-${{ hashFiles('cmake/Dependencies*.cmake', 'cmake/Web.cmake', 'packages/*/CMakeLists.txt') }}
-      - uses: actions/cache/restore@v5
-        with:
+          name: web
           path: .ccache
-          key: ccache-web-${{ github.run_id }}
-          restore-keys: ccache-web-
       - name: Build the engine for the browser, its tests in Node.js
+        id: build
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           bash ./build.sh web test
-      - uses: actions/cache/save@v5
+      - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
+          name: web
           path: .ccache
-          key: ccache-web-${{ github.run_id }}
+          complete: ${{ steps.build.outcome == 'success' }}
       - name: A C# game in Chromium
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"

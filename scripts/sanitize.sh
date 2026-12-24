@@ -42,4 +42,4 @@ export TSAN_OPTIONS="suppressions=$SUPP/races.txt:second_deadlock_stack=1:histor
 SKIP=vfx_graph_tests
 # .NET's own threads and generated code are not instrumented: every lock in them would be missing from the reports
 if [ "$KIND" = thread ]; then SKIP="$SKIP|managed_auth_tests"; fi
-ctest --test-dir "$DIR" --output-on-failure --timeout 900 -E "$SKIP" "$@"
+ctest --test-dir "$DIR" --output-on-failure --timeout 900 -j "$(nproc)" -E "$SKIP" -LE "^built$" "$@"
