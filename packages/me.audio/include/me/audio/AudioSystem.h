@@ -51,6 +51,13 @@ AcousticProbeVolume acousticProbeVolumeOf(const AcousticProbes& p, const Transfo
 int collectAcousticGeometry(const World& world, const AssetDatabase& assets, const std::function<bool(EntityId, Transform&)>& worldTransform,
                             std::vector<AcousticBox>& boxes, std::vector<AcousticMesh>& meshes);
 
+// The probes placed by hand (AcousticProbe) and the places of the emitters whose reflections are to be baked
+// (kAudioEmitterBakeReflections; several at one place are one), added to a bake's input. A sound's radius is how far its
+// event is heard and what the probes there reach: call it when `input` has all its probes, for every world of the bake.
+void collectAcousticProbePoints(const World& world, const std::function<bool(EntityId, Transform&)>& worldTransform, std::vector<AcousticProbePoint>& probes);
+void collectBakedSounds(const World& world, const std::function<bool(EntityId, Transform&)>& worldTransform,
+                        const std::function<std::shared_ptr<const AudioEventDesc>(AssetId)>& eventOf, AcousticBakeInput& input);
+
 // The tiles of baked probe files (AcousticProbes::data) are read once and kept while the listener is near: after baking one again, the editor calls this
 // so that every world reads them again.
 void acousticProbesChanged();

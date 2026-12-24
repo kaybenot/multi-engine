@@ -40,10 +40,7 @@ uint64_t hexId(const std::string& s) {
     }
     return v;
 }
-const char* const kInterpolations[] = {"constant", "linear", "cubic"};
-const char* const kTangents[] = {"clamped", "auto", "free", "broken"};
 const char* const kChannels[] = {"position", "rotation", "scale"};
-constexpr float kThird = 1.0f / 3.0f;
 constexpr float kDegToRad = 0.01745329252f;
 
 template <size_t N>
@@ -53,62 +50,15 @@ int indexOf(const std::string& s, const char* const (&names)[N], int fallback) {
     return fallback;
 }
 
-// The cubic Bézier between two keys at the share s (0..1) of the segment.
-float cubicSegment(const CurveKey& k0, const CurveKey& k1, float s) {
-    const float dt = k1.time - k0.time;
-    const float w0 = std::clamp(k0.outWeight, 0.0f, 1.0f), w1 = std::clamp(k1.inWeight, 0.0f, 1.0f);
-    const float y0 = k0.value, y1 = k0.value + k0.outTangent * w0 * dt, y2 = k1.value - k1.inTangent * w1 * dt, y3 = k1.value;
-    float u = s;
-    if (std::fabs(w0 - kThird) > 1e-4f || std::fabs(w1 - kThird) > 1e-4f) {
-        // weighted: the time axis is a Bézier too (x0 0, x1 w0, x2 1 - w1, x3 1): find u with x(u) = s
-        const float x1 = w0, x2 = 1.0f - w1;
-        auto x = [&](float v) {
-            const float m = 1.0f - v;
-            return 3 * m * m * v * x1 + 3 * m * v * v * x2 + v * v * v;
-        };
-        float lo = 0.0f, hi = 1.0f;
-        for (int i = 0; i < 8; ++i) {  // Newton, kept inside a shrinking bracket
-            const float m = 1.0f - u;
-            const float fx = x(u) - s;
-            if (std::fabs(fx) < 1e-6f) break;
-            if (fx > 0) hi = u;
-            else lo = u;
-            const float d = 3 * m * m * x1 + 6 * m * u * (x2 - x1) + 3 * u * u * (1.0f - x2);
-            float next = d > 1e-6f ? u - fx / d : (lo + hi) * 0.5f;
-            if (next <= lo || next >= hi) next = (lo + hi) * 0.5f;
-            u = next;
-        }
-    }
-    const float m = 1.0f - u;
-    return m * m * m * y0 + 3 * m * m * u * y1 + 3 * m * u * u * y2 + u * u * u * y3;
-}
-
 json keyToJson(const CurveKey& k, bool asset) {
-    json j{{"t", k.time}};
+    json j = curveKeyToJson(k);
     if (asset) j["v"] = AssetDatabase::idToString(k.asset);
-    else j["v"] = k.value;
-    if (k.interpolation != Interpolation::Cubic) j["interp"] = kInterpolations[static_cast<size_t>(k.interpolation)];
-    if (k.tangent != TangentMode::Clamped) j["tangent"] = kTangents[static_cast<size_t>(k.tangent)];
-    if (k.tangent == TangentMode::Free || k.tangent == TangentMode::Broken) {
-        j["in"] = k.inTangent;
-        j["out"] = k.outTangent;
-    }
-    if (std::fabs(k.inWeight - kThird) > 1e-4f) j["inWeight"] = k.inWeight;
-    if (std::fabs(k.outWeight - kThird) > 1e-4f) j["outWeight"] = k.outWeight;
     return j;
 }
 
 CurveKey keyFromJson(const json& j, bool asset) {
-    CurveKey k;
-    k.time = j.value("t", 0.0f);
+    CurveKey k = curveKeyFromJson(j);
     if (asset) k.asset = AssetDatabase::idFromString(j.value("v", std::string()));
-    else k.value = j.contains("v") && j["v"].is_number() ? j["v"].get<float>() : j.contains("v") && j["v"].is_boolean() ? (j["v"].get<bool>() ? 1.0f : 0.0f) : 0.0f;
-    k.interpolation = static_cast<Interpolation>(indexOf(j.value("interp", std::string("cubic")), kInterpolations, 2));
-    k.tangent = static_cast<TangentMode>(indexOf(j.value("tangent", std::string("clamped")), kTangents, 0));
-    k.inTangent = j.value("in", 0.0f);
-    k.outTangent = j.value("out", 0.0f);
-    k.inWeight = j.value("inWeight", kThird);
-    k.outWeight = j.value("outWeight", kThird);
     return k;
 }
 
@@ -120,87 +70,7 @@ const char* const kForbiddenComponents[] = {
 };
 }  // namespace
 
-const char* interpolationName(Interpolation i) { return kInterpolations[static_cast<size_t>(i)]; }
-const char* tangentModeName(TangentMode m) { return kTangents[static_cast<size_t>(m)]; }
 const char* boneChannelName(BoneChannel c) { return kChannels[static_cast<size_t>(c)]; }
-
-// ------------------------------------------------------------------ curves
-
-float Curve::evaluate(float time) const {
-    if (keys.empty()) return 0.0f;
-    if (time <= keys.front().time) return keys.front().value;
-    if (time >= keys.back().time) return keys.back().value;
-    // the segment: binary search (curves of mocap may have thousands of keys)
-    const auto it = std::upper_bound(keys.begin(), keys.end(), time, [](float t, const CurveKey& k) { return t < k.time; });
-    const CurveKey& k1 = *it;
-    const CurveKey& k0 = *(it - 1);
-    const float dt = k1.time - k0.time;
-    if (dt <= 0.0f) return k1.value;
-    const float s = (time - k0.time) / dt;
-    switch (k0.interpolation) {
-        case Interpolation::Constant: return k0.value;
-        case Interpolation::Linear: return k0.value + (k1.value - k0.value) * s;
-        case Interpolation::Cubic:
-        default: return cubicSegment(k0, k1, s);
-    }
-}
-
-int Curve::keyAt(float time) const {
-    int k = -1;
-    for (size_t i = 0; i < keys.size() && keys[i].time <= time + 1e-6f; ++i) k = static_cast<int>(i);
-    return keys.empty() ? -1 : std::max(k, 0);
-}
-
-void Curve::updateTangents() {
-    const size_t n = keys.size();
-    for (size_t i = 0; i < n; ++i) {
-        CurveKey& k = keys[i];
-        if (k.tangent == TangentMode::Free || k.tangent == TangentMode::Broken) continue;
-        k.inWeight = k.outWeight = kThird;
-        float slope = 0.0f;
-        if (n >= 2) {
-            const bool first = i == 0, last = i + 1 == n;
-            auto secant = [&](size_t a, size_t b) {
-                const float dt = keys[b].time - keys[a].time;
-                return dt > 1e-6f ? (keys[b].value - keys[a].value) / dt : 0.0f;
-            };
-            if (first || last) {
-                slope = k.tangent == TangentMode::Auto ? (first ? secant(0, 1) : secant(n - 2, n - 1)) : 0.0f;
-            } else {
-                const float prev = secant(i - 1, i), next = secant(i, i + 1), across = secant(i - 1, i + 1);
-                if (k.tangent == TangentMode::Auto) {
-                    slope = across;
-                } else if (prev * next > 0.0f) {  // clamped: monotone through the key, never past its neighbours
-                    slope = std::copysign(std::min(std::fabs(across), 3.0f * std::min(std::fabs(prev), std::fabs(next))), across);
-                }
-            }
-        }
-        k.inTangent = k.outTangent = slope;
-    }
-}
-
-int Curve::setKey(float time, float value, float snap) {
-    for (size_t i = 0; i < keys.size(); ++i)
-        if (std::fabs(keys[i].time - time) <= snap) {
-            keys[i].value = value;
-            updateTangents();
-            return static_cast<int>(i);
-        }
-    CurveKey k;
-    k.time = time;
-    k.value = value;
-    const auto it = std::upper_bound(keys.begin(), keys.end(), time, [](float t, const CurveKey& key) { return t < key.time; });
-    // a key between two linear / constant keys keeps their interpolation
-    if (it != keys.begin()) k.interpolation = (it - 1)->interpolation;
-    const int index = static_cast<int>(it - keys.begin());
-    keys.insert(it, k);
-    updateTangents();
-    return index;
-}
-
-void Curve::sort() {
-    std::stable_sort(keys.begin(), keys.end(), [](const CurveKey& a, const CurveKey& b) { return a.time < b.time; });
-}
 
 // ------------------------------------------------------------------ tracks
 

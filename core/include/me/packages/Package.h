@@ -161,7 +161,7 @@ const PackageEntry* staticEntry(std::string_view id);
 bool staticPackages();
 // "me.physics" -> "me.physics.dll" (Windows) / "libme.physics.so" (Linux) / "libme.physics.dylib"
 std::string libraryFileName(std::string_view base);
-// "windows-x64", "linux-x64", "macos-arm64": the Plugins/<platform> folder of prebuilt packages
+// "windows-x64", "linux-x64", "linux-arm64", "macos-arm64": the Plugins/<platform> folder of prebuilt packages
 const char* platformName();
 // The platform's family, as package.json "platforms" names it: "windows", "linux", "macos" or "web".
 const char* platformFamily();

@@ -3,32 +3,101 @@
 #include <algorithm>
 #include <cmath>
 
+#include "me/animation/AnimationClip.h"
+
 namespace me::anim {
 
-std::vector<BoneCapsule> hitCapsules(const Skeleton& skeleton, float minRadius) {
+namespace {
+// The largest axis scale of a matrix.
+float scaleOf(const Mat34& m) {
+    return std::max({std::sqrt(m.m[0][0] * m.m[0][0] + m.m[1][0] * m.m[1][0] + m.m[2][0] * m.m[2][0]),
+                     std::sqrt(m.m[0][1] * m.m[0][1] + m.m[1][1] * m.m[1][1] + m.m[2][1] * m.m[2][1]),
+                     std::sqrt(m.m[0][2] * m.m[0][2] + m.m[1][2] * m.m[1][2] + m.m[2][2] * m.m[2][2])});
+}
+
+BoneCapsule capsuleInBox(int bone, Vec3 low, Vec3 high) {
+    const Vec3 center = (low + high) * 0.5f;
+    const float half[3] = {(high.x - low.x) * 0.5f, (high.y - low.y) * 0.5f, (high.z - low.z) * 0.5f};
+    int axis = 0;
+    for (int k = 1; k < 3; ++k)
+        if (half[k] > half[axis]) axis = k;
+    const float radius = (half[(axis + 1) % 3] + half[(axis + 2) % 3]) * 0.5f;
+    const float reach = std::max(0.0f, half[axis] - radius);
+    Vec3 dir;
+    (&dir.x)[axis] = 1.0f;
+    return {bone, center - dir * reach, center + dir * reach, radius};
+}
+
+std::vector<Mat34> restModel(const Skeleton& skeleton) {
+    std::vector<BoneTransform> local(skeleton.bones.size());
+    for (size_t i = 0; i < local.size(); ++i) local[i] = skeleton.bones[i].rest;
+    std::vector<Mat34> model;
+    localToModel(skeleton, local, model);
+    return model;
+}
+}  // namespace
+
+std::vector<BoneCapsule> boxCapsules(const Skeleton& skeleton, float minRadius) {
     std::vector<BoneCapsule> out;
     for (size_t i = 0; i < skeleton.bones.size(); ++i) {
         const Bone& bone = skeleton.bones[i];
         if (!bone.hasBounds()) continue;
-        const Vec3 center = (bone.boundsMin + bone.boundsMax) * 0.5f;
-        const float half[3] = {(bone.boundsMax.x - bone.boundsMin.x) * 0.5f, (bone.boundsMax.y - bone.boundsMin.y) * 0.5f,
-                               (bone.boundsMax.z - bone.boundsMin.z) * 0.5f};
-        int axis = 0;
-        for (int k = 1; k < 3; ++k)
-            if (half[k] > half[axis]) axis = k;
-        const float radius = (half[(axis + 1) % 3] + half[(axis + 2) % 3]) * 0.5f;
-        if (radius < minRadius) continue;
-        const float reach = std::max(0.0f, half[axis] - radius);
-        Vec3 dir;
-        (&dir.x)[axis] = 1.0f;
-        BoneCapsule c;
-        c.bone = static_cast<int>(i);
-        c.a = center - dir * reach;
-        c.b = center + dir * reach;
-        c.radius = radius;
-        out.push_back(c);
+        const BoneCapsule c = capsuleInBox(static_cast<int>(i), bone.boundsMin, bone.boundsMax);
+        if (c.radius >= minRadius) out.push_back(c);
     }
     return out;
+}
+
+std::vector<BoneCapsule> hitCapsules(const Skeleton& skeleton, float minRadius) {
+    std::vector<BoneCapsule> out;
+    if (skeleton.autoCapsules) out = boxCapsules(skeleton, minRadius);
+    if (skeleton.capsules.empty()) return out;
+    std::vector<char> set(skeleton.bones.size(), 0);
+    for (const BoneCapsule& c : skeleton.capsules)
+        if (c.bone >= 0 && static_cast<size_t>(c.bone) < set.size()) set[static_cast<size_t>(c.bone)] = 1;
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const BoneCapsule& c) { return set[static_cast<size_t>(c.bone)] != 0; }), out.end());
+    for (const BoneCapsule& c : skeleton.capsules)
+        if (c.bone >= 0 && static_cast<size_t>(c.bone) < set.size() && c.radius > 0.0f) out.push_back(c);
+    std::stable_sort(out.begin(), out.end(), [](const BoneCapsule& x, const BoneCapsule& y) { return x.bone < y.bone; });
+    return out;
+}
+
+bool coverCapsule(const Skeleton& skeleton, int bone, BoneCapsule& out) {
+    if (bone < 0 || static_cast<size_t>(bone) >= skeleton.bones.size()) return false;
+    const std::vector<Mat34> model = restModel(skeleton);
+    const Mat34 toBone = inverse(model[static_cast<size_t>(bone)]);
+    std::vector<char> covered(skeleton.bones.size(), 0);
+    Vec3 low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
+    bool any = false;
+    for (size_t i = static_cast<size_t>(bone); i < skeleton.bones.size(); ++i) {
+        const Bone& b = skeleton.bones[i];
+        covered[i] = static_cast<int>(i) == bone || (b.parent >= 0 && covered[static_cast<size_t>(b.parent)]);
+        if (!covered[i] || !b.hasBounds()) continue;
+        const Mat34 m = toBone * model[i];
+        for (int k = 0; k < 8; ++k) {
+            const Vec3 p = m.point({k & 1 ? b.boundsMax.x : b.boundsMin.x, k & 2 ? b.boundsMax.y : b.boundsMin.y, k & 4 ? b.boundsMax.z : b.boundsMin.z});
+            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+        }
+        any = true;
+    }
+    if (any) out = capsuleInBox(bone, low, high);
+    return any && out.radius > 0.0f;
+}
+
+BoneCapsule mirrorCapsule(const Skeleton& skeleton, const BoneCapsule& capsule, int partner) {
+    const size_t n = skeleton.bones.size();
+    if (capsule.bone < 0 || partner < 0 || static_cast<size_t>(capsule.bone) >= n || static_cast<size_t>(partner) >= n) return capsule;
+    const std::vector<Mat34> model = restModel(skeleton);
+    const Mat34& from = model[static_cast<size_t>(capsule.bone)];
+    const Mat34& to = model[static_cast<size_t>(partner)];
+    const Mat34 toPartner = inverse(to);
+    const auto across = [&](Vec3 p) {
+        p = from.point(p);
+        return toPartner.point({-p.x, p.y, p.z});
+    };
+    const float scale = scaleOf(to);
+    return {partner, across(capsule.a), across(capsule.b), scale > 0.0f ? capsule.radius * scaleOf(from) / scale : capsule.radius};
 }
 
 void placeCapsules(const std::vector<BoneCapsule>& capsules, const std::vector<Mat34>& model, Vec3 position, Quat rotation, Vec3 scale,
@@ -41,9 +110,7 @@ void placeCapsules(const std::vector<BoneCapsule>& capsules, const std::vector<M
         if (c.bone < 0 || static_cast<size_t>(c.bone) >= model.size()) continue;
         const Mat34& m = model[static_cast<size_t>(c.bone)];
         // a bone's matrix may scale (a clip that scales a bone): the radius follows its largest axis
-        const float s = std::max({std::sqrt(m.m[0][0] * m.m[0][0] + m.m[1][0] * m.m[1][0] + m.m[2][0] * m.m[2][0]),
-                                  std::sqrt(m.m[0][1] * m.m[0][1] + m.m[1][1] * m.m[1][1] + m.m[2][1] * m.m[2][1]),
-                                  std::sqrt(m.m[0][2] * m.m[0][2] + m.m[1][2] * m.m[1][2] + m.m[2][2] * m.m[2][2])});
+        const float s = scaleOf(m);
         PlacedCapsule p;
         p.bone = c.bone;
         p.a = place(m.point(c.a));

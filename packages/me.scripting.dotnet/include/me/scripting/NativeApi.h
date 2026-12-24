@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 30;  // v30: InputState with rumble, on-screen controls and the device used last
+inline constexpr uint32_t kApiVersion = 31;  // v31: curves in components
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -35,6 +35,14 @@ struct NativeInstanceInfo {
     int32_t locked;
     char map[64];    // UTF-8, zero terminated
 };
+
+// A key of a curve (me::CurveKey without the asset). Mirrors MultiEngine.CurveKey.
+struct CurveKeyData {
+    float time, value, inTangent, outTangent, inWeight, outWeight;
+    uint8_t interpolation, tangent;
+    uint8_t unused[2] = {};
+};
+static_assert(sizeof(CurveKeyData) == 28);
 
 // One of the people on a client's screen (me::LocalPlayer). Mirrors NativeLocalPlayer.
 struct LocalPlayerInfo {
@@ -260,6 +268,10 @@ struct NativeApi {
     int32_t (*localPlayerRemove)(void* client, int32_t number);
     int32_t (*localPlayerSet)(void* client, const LocalPlayerInfo* info);
     int32_t (*localPlayerLayout)(void* client, int32_t layout);
+    // v31: the keys behind Curve fields (me/core/Curve.h: internCurve, curveOf). curveRead returns the number of keys, up to
+    // capacity copied.
+    uint64_t (*curveAdd)(const CurveKeyData* keys, int32_t count, int32_t before, int32_t after);
+    int32_t (*curveRead)(uint64_t id, CurveKeyData* out, int32_t capacity, int32_t* before, int32_t* after);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

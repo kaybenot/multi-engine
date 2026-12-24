@@ -32,7 +32,6 @@
     "Thumbnail": "Miniatura",
     "Curve": "Krzywa",
     "The connected Curve is used instead.": "Zamiast niej używana jest podłączona krzywa.",
-    "Add Point": "Dodaj punkt",
     "The value when nothing is connected": "Wartość, gdy nic nie jest podłączone",
     "(pick a .raw / .r16 / .png file)": "(wybierz plik .raw / .r16 / .png)",
     "Unknown node type: {}": "Nieznany typ node'a: {}",
@@ -45,6 +44,7 @@
     "terrain graph: {}: {}": "graf terenu: {}: {}",
     "Generates terrains: pick it in a terrain's Settings > Generator (or Use on Selected Terrain in the graph's window), then Generate.": "Generuje tereny: wybierz go w Settings > Generator terenu (albo „Użyj na zaznaczonym terenie” w oknie grafu), potem Generuj.",
     "No terrain of the scene uses it.": "Żaden teren sceny go nie używa.",
-    "Used by: {}": "Używają go: {}"
+    "Used by: {}": "Używają go: {}",
+    "No keys: values stay as they are. Double-click adds one.": "Brak kluczy: wartości pozostają bez zmian. Dwuklik dodaje klucz."
   }
 }

@@ -183,6 +183,11 @@ void PosePreview::draw(ImVec2 size) {
     imageMin_ = ImGui::GetCursorScreenPos();
     imageSize_ = ImVec2(static_cast<float>(w), static_cast<float>(h));
     ImGui::Image(ImTextureRef(static_cast<ImTextureID>(texture_)), imageSize_);
+    // a button over the picture takes the left mouse button: a drag in it would move a floating window along
+    ImGui::SetCursorScreenPos(imageMin_);
+    ImGui::PushID(this);
+    ImGui::InvisibleButton("##preview", imageSize_);
+    ImGui::PopID();
     hovered_ = ImGui::IsItemHovered();
     if (hovered_) {
         const ImGuiIO& io = ImGui::GetIO();

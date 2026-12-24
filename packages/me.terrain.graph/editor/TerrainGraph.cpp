@@ -21,24 +21,6 @@ const char* portTypeName(PortType type) {
     }
 }
 
-// ================================================================================ curve
-
-float Curve::evaluate(float x) const {
-    if (points.empty()) return x;
-    if (x <= points.front().first) return points.front().second;
-    if (x >= points.back().first) return points.back().second;
-    for (size_t i = 1; i < points.size(); ++i)
-        if (x <= points[i].first) {
-            const auto& [x0, y0] = points[i - 1];
-            const auto& [x1, y1] = points[i];
-            const float t = x1 > x0 ? (x - x0) / (x1 - x0) : 0.0f;
-            return y0 + (y1 - y0) * t;
-        }
-    return points.back().second;
-}
-
-void Curve::sort() { std::stable_sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.first < b.first; }); }
-
 // ================================================================================ graph
 
 Node* Graph::find(NodeId id) {
@@ -148,9 +130,7 @@ json toJson(const Graph& g) {
         if (const NodeDef* def = NodeLibrary::instance().find(n.type); def && std::any_of(def->outputs.begin(), def->outputs.end(), [](const PortDef& p) {
                 return p.type == PortType::Curve;
             })) {
-            json points = json::array();
-            for (const auto& [x, y] : n.curve.points) points.push_back({x, y});
-            node["curve"] = points;
+            node["curve"] = curveToJson(n.curve);
         }
         nodes.push_back(std::move(node));
     }
@@ -186,12 +166,7 @@ bool fromJson(const json& j, Graph& out, std::string* error) {
             if (auto ts = nj.find("texts"); ts != nj.end() && ts->is_object())
                 for (auto it = ts->begin(); it != ts->end(); ++it)
                     if (it->is_string()) n.texts[it.key()] = it->get<std::string>();
-            if (auto cs = nj.find("curve"); cs != nj.end() && cs->is_array()) {
-                n.curve.points.clear();
-                for (const json& p : *cs)
-                    if (p.is_array() && p.size() == 2) n.curve.points.emplace_back(p[0].get<float>(), p[1].get<float>());
-                n.curve.sort();
-            }
+            if (auto cs = nj.find("curve"); cs != nj.end()) curveFromJson(*cs, n.curve);
             if (n.id == kNoNode || n.type.empty() || g.find(n.id)) continue;
             g.nextId = std::max(g.nextId, n.id + 1);
             g.nodes.push_back(std::move(n));

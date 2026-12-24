@@ -158,10 +158,49 @@ int main(int argc, char** argv) {
     // ---- curves and gradients
     {
         const auto keys = parseCurve("0:0, 0.5:1, 1:0");
-        check(keys.size() == 3, "curve keys");
-        check(std::abs(evaluateCurve(keys, 0.5f, false) - 1.0f) < 1e-4f, "curve value");
-        check(std::abs(evaluateCurve(keys, 0.25f, false) - 0.5f) < 1e-4f, "curve linear");
-        check(parseCurve(formatCurve(keys)).size() == 3, "curve round trip");
+        check(keys.keys.size() == 3, "curve keys");
+        check(std::abs(keys.evaluate(0.5f) - 1.0f) < 1e-4f, "curve value");
+        check(std::abs(keys.evaluate(0.125f) - 0.15625f) < 1e-4f, "a curve written as pairs eases (smoothstep)");
+        check(formatCurve(keys) == "0:0, 0.5:1, 1:0", "an easing curve stays pairs");
+        check(formatCurve(parseCurve("0:0.1, 0.333:1.2")) == "0:0.1, 0.333:1.2", "short numbers");
+        check(curveFunction("f", keys).find("return vfxCurveSegment(t, 0.5, 1.0, 1.0, 0.0, 1);") != std::string::npos, "an easing curve's code");
+        check(parseCurve("nonsense").evaluate(0.3f) == 1.0f && parseCurve("[]").evaluate(0.3f) == 1.0f, "no keys: 1");
+        Curve any = Curve::lines({{0, 1}, {0.5f, 0}, {1, 2}});
+        check(parseCurve(formatCurve(any)) == any, "lines round trip");
+        any.after = CurveWrap::PingPong;
+        any.keys[1].interpolation = CurveInterpolation::Cubic;
+        any.keys[1].tangent = CurveTangent::Broken;
+        any.keys[1].outTangent = 3.0f;
+        any.keys[1].outWeight = 0.7f;
+        check(parseCurve(formatCurve(any)) == any, "any curve round trip");
+
+        // files from before curves knew how they go between their keys: an "Interpolation" option stood beside them
+        VfxDocument doc = makeTemplate(Template::Simple);
+        const NodeId update = contextOfKind(doc, ContextKind::Update);
+        const NodeId smooth = doc.addBlock(update, "vfx.life.size"), linear = doc.addBlock(update, "vfx.life.size"), untouched = doc.addBlock(update, "vfx.life.size");
+        doc.graph.find(smooth)->texts["Curve"] = doc.graph.find(linear)->texts["Curve"] = "0:0, 0.5:1, 1:0";
+        doc.graph.find(smooth)->choices["Interpolation"] = 0;
+        doc.graph.find(linear)->choices["Interpolation"] = doc.graph.find(untouched)->choices["Interpolation"] = 1;
+        doc.graph.find(untouched)->texts.erase("Curve");
+        VfxDocument back;
+        check(fromJson(toJson(doc), back), "an old file loads");
+        check(back.graph.find(smooth)->texts["Curve"] == "0:0, 0.5:1, 1:0", "a smooth curve stays as it was");
+        check(parseCurve(back.graph.find(linear)->texts["Curve"]) == Curve::lines({{0, 0}, {0.5f, 1}, {1, 0}}), "a linear curve becomes straight lines");
+        check(parseCurve(back.graph.find(untouched)->texts["Curve"]) == Curve::lines({{0, 0}, {0.15f, 1}, {1, 0.6f}}), "the option's default too");
+        check(!back.graph.find(linear)->choices.count("Interpolation"), "the old option is gone");
+
+        // every kind of piece and end compiles
+        Curve all = Curve::lines({{0, 0}, {0.2f, 1}, {0.4f, 0.5f}, {0.6f, 2}, {1, 1}});
+        all.keys[1].interpolation = CurveInterpolation::Constant;
+        all.keys[2].interpolation = all.keys[3].interpolation = CurveInterpolation::Cubic;
+        all.keys[3].tangent = CurveTangent::Free;
+        all.keys[3].inTangent = all.keys[3].outTangent = 4.0f;
+        all.keys[3].outWeight = 0.8f;
+        for (int wrap = 0; wrap < 4; ++wrap) {
+            all.before = all.after = static_cast<CurveWrap>(wrap);
+            back.graph.find(linear)->texts["Curve"] = formatCurve(all);
+            build("curve_" + std::string(curveWrapName(all.after)), back);
+        }
         const auto g = parseGradient("0:1 0 0 1, 1:0 0 1 0");
         float c[4];
         evaluateGradient(g, 0.5f, c);

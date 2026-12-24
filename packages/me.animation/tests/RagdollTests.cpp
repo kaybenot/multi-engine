@@ -95,6 +95,29 @@ void testPlan() {
     CHECK(chain.size() >= 3 && chain[1].axis == 2 && chain[1].limit.type == JointType::Ball && near(chain[1].limit.swing[0], 0.6f));
     CHECK(ragdollBodies(Skeleton{}, {}).empty());
 
+    // where the server would make them: a character of twice the size that stands somewhere else, one forearm bent
+    {
+        std::vector<Mat34> posed = restOf(s);
+        const Transform where{{5, 1, -2}, axisAngle({0, 1, 0}, 0.7f), {2, 2, 2}};
+        const Quat bend = axisAngle({0, 1, 0}, 0.9f);
+        const auto forearm = static_cast<size_t>(s.find("LeftForeArm"));
+        applyRagdollPose(s, {{static_cast<int>(forearm), posed[forearm].translation(), bend, false}}, posed);
+        const std::vector<PlacedRagdollBody> placed = placeRagdoll(bodies, posed, where, 60.0f);
+        CHECK(placed.size() == bodies.size());
+        float mass = 0.0f;
+        for (const PlacedRagdollBody& p : placed) mass += p.mass;
+        CHECK(near(mass, 60.0f, 0.01f) && placed[0].mass > placed[static_cast<size_t>(of("LeftHand"))].mass);
+        const PlacedRagdollBody &lower = placed[static_cast<size_t>(of("LeftForeArm"))], &upper = placed[static_cast<size_t>(of("LeftArm"))];
+        const Vec3 elbow = where.position + rotate(where.rotation, posed[forearm].translation() * 2.0f);
+        CHECK(near(lower.joint.x, elbow.x) && near(lower.joint.y, elbow.y) && near(lower.joint.z, elbow.z));
+        const RagdollBody& plan = bodies[static_cast<size_t>(of("LeftForeArm"))];
+        CHECK(near(length(lower.b - lower.a), 4.0f * plan.half) && near(lower.radius, 2.0f * plan.radius));
+        // the joints count from the rest pose: what is left between it and the bone is the bend
+        const auto turned = [](Quat a, Quat b) { return 2.0f * std::acos(std::min(1.0f, std::fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w))); };
+        CHECK(near(turned(lower.rest, lower.rotation), 0.9f, 0.01f) && near(turned(upper.rest, upper.rotation), 0.0f, 0.01f));
+        CHECK(near(placeRagdoll(bodies, posed, where, 0.0f)[0].mass, placed[0].mass * 75.0f / 60.0f, 0.01f) && placeRagdoll({}, posed, where, 1.0f).empty());
+    }
+
     // the alignment turns +Y to the axis; a part's Transform and the bone it stands for are the same pose
     CHECK(near(rotate(ragdollAlign(0), {0, 1, 0}).x, 1.0f) && near(rotate(ragdollAlign(2), {0, 1, 0}).z, 1.0f));
     std::vector<Mat34> model = restOf(s);

@@ -330,6 +330,13 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
         }
     }
 
+    // what stands on the ground without being an entity: trees (package me.vegetation)
+    for (const auto& [id, source] : staticColliderSources())
+        if (std::shared_ptr<const StaticColliderField> field = source(world, nullptr)) {
+            if (std::shared_ptr<const StaticColliderField> saved = field->saved()) field = std::move(saved);
+            in.placed.push_back(std::move(field));
+        }
+
     // area volumes
     if (modifierId != kInvalidComponent) {
         std::vector<EntityId> entities(world.entitiesWith(modifierId).begin(), world.entitiesWith(modifierId).end());
@@ -528,6 +535,9 @@ uint64_t bakeInputStamp(const World& world, const NavigationSettings& settings, 
         stamp = hashValue(sum, stamp);
     }
 
+    for (const auto& [id, source] : staticColliderSources())
+        if (const std::shared_ptr<const StaticColliderField> field = source(world, nullptr)) stamp = hashValue(field->savedStamp(), stamp);
+
     // area volumes and links
     if (modifierId != kInvalidComponent) {
         uint64_t sum = 0;
@@ -710,6 +720,16 @@ TileBox tileBox(const AgentConfig& a, int32_t tx, int32_t tz, const Bounds& all)
     return b;
 }
 
+// The trunks that reach into a tile, with its border.
+std::vector<StaticCapsule> placedIn(const BakeInput& in, const TileBox& box) {
+    std::vector<StaticCapsule> out;
+    for (const auto& field : in.placed) {
+        const float reach = field->reach();
+        field->collect({box.emin[0] - reach, box.emin[2] - reach, box.emax[0] + reach, box.emax[2] + reach}, out);
+    }
+    return out;
+}
+
 uint64_t tileInputHash(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, int32_t tx, int32_t tz, const TileBox& box) {
     const uint64_t key = tileKey(tx, tz);
     uint64_t h = a.settingsHash;
@@ -724,6 +744,7 @@ uint64_t tileInputHash(const BakeInput& in, const TileIndex& ix, const AgentConf
         for (int z = sz0; z <= sz1; ++z)
             h = hashBytes(hf.field->heights.data() + static_cast<size_t>(z) * hf.field->samples + sx0, static_cast<size_t>(sx1 - sx0 + 1) * sizeof(float), h);
     }
+    for (const StaticCapsule& c : placedIn(in, box)) h = hashValue(c.foot, hashValue(c.rotation, hashValue(c.radius, hashValue(c.height, h))));
     for (uint32_t i : sourcesOf(ix.volumes, key))
         if (in.volumes[i].agentTypes >> a.index & 1u) h = hashValue(in.volumes[i].hash, h);
     for (uint32_t i : sourcesOf(ix.links, key))
@@ -976,6 +997,18 @@ bool buildTile(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, i
             }
     }
     if (tris.empty()) return false;
+    std::vector<MeshSource> trunks;
+    const size_t ground = areas.size();
+    for (const StaticCapsule& c : placedIn(in, box)) {
+        MeshSource& m = trunks.emplace_back();
+        const float half = std::max(0.5f * c.height, c.radius);
+        appendCapsule(m, c.foot + rotate(c.rotation, Vec3{0.0f, half, 0.0f}), c.radius, half - c.radius, c.rotation);
+        finishSource(m);
+        for (size_t t = 0; t + 2 < m.triangles.size(); t += 3)
+            addTri(&m.vertices[3 * static_cast<size_t>(m.triangles[t])], &m.vertices[3 * static_cast<size_t>(m.triangles[t + 1])],
+                   &m.vertices[3 * static_cast<size_t>(m.triangles[t + 2])]);
+    }
+    std::fill(areas.begin() + static_cast<std::ptrdiff_t>(ground), areas.end(), static_cast<unsigned char>(RC_NULL_AREA));  // nobody walks on top of a tree
     // the tile's height range from what is in it
     float ymin = 1e30f, ymax = -1e30f;
     for (size_t i = 1; i < verts.size(); i += 3) {
@@ -1000,6 +1033,7 @@ bool buildTile(const BakeInput& in, const TileIndex& ix, const AgentConfig& a, i
     }
     for (uint32_t i : sourcesOf(ix.meshes, key))
         if (in.meshes[i].solid) fillSolid(in.meshes[i], ctx, *solid.p);
+    for (const MeshSource& m : trunks) fillSolid(m, ctx, *solid.p);
     rcFilterLowHangingWalkableObstacles(&ctx, cfg.walkableClimb, *solid.p);
     rcFilterLedgeSpans(&ctx, cfg.walkableHeight, cfg.walkableClimb, *solid.p);
     rcFilterWalkableLowHeightSpans(&ctx, cfg.walkableHeight, *solid.p);
@@ -1213,10 +1247,7 @@ bool bakeNavMesh(const BakeInput& in, const NavMeshBake* previous, NavMeshBake& 
             for (int32_t z = tz0; z <= tz1; ++z)
                 for (int32_t x = tx0; x <= tx1; ++x) {
                     if (!tileHasGeometry(indexes[ai], x, z)) continue;
-                    TileJob job{ai, x, z, tileInputHash(in, indexes[ai], a, x, z, tileBox(a, x, z, in.bounds)), nullptr};
-                    if (before && before->settingsHash == a.settingsHash)
-                        if (const TileData* old = before->find(x, z); old && old->hash == job.hash) job.keep = old;
-                    jobs.push_back(job);
+                    jobs.push_back({ai, x, z, 0, before && before->settingsHash == a.settingsHash ? before->find(x, z) : nullptr});
                 }
         }
     if (progress) {
@@ -1234,7 +1265,9 @@ bool bakeNavMesh(const BakeInput& in, const NavMeshBake* previous, NavMeshBake& 
     auto worker = [&] {
         for (size_t i = next.fetch_add(1); i < jobs.size(); i = next.fetch_add(1)) {
             if (progress && progress->cancel) return;
-            const TileJob& job = jobs[i];
+            TileJob& job = jobs[i];
+            job.hash = tileInputHash(in, indexes[job.agent], configs[job.agent], job.x, job.z, tileBox(configs[job.agent], job.x, job.z, in.bounds));
+            if (job.keep && job.keep->hash != job.hash) job.keep = nullptr;
             if (job.keep) {
                 results[i] = *job.keep;
                 present[i] = 1;

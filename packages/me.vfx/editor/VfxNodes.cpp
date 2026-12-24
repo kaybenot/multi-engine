@@ -4,8 +4,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <sstream>
+#include <utility>
+
+#include <nlohmann/json.hpp>
 
 #include "CodeGen.h"
 #include "VfxCodeGen.h"
@@ -769,11 +773,11 @@ void registerCollisionBlocks(NodeLibrary& lib) {
 void registerLifeBlocks(NodeLibrary& lib) {
     const uint8_t where = kUpdateBlock | kOutputBlock;
     auto curveOptions = [](const std::string& curve) {
-        return std::vector<OptionDef>{choice("Composition", {"Set", "Multiply"}), text("Curve", curve), choice("Interpolation", {"Smooth", "Linear"})};
+        return std::vector<OptionDef>{choice("Composition", {"Set", "Multiply"}), text("Curve", curve)};
     };
     auto curveCall = [](EmitContext& c) {
         const std::string fn = "vfxCurve" + std::to_string(c.node().id);
-        c.global(fn, curveFunction(fn, parseCurve(c.text("Curve")), c.choice("Interpolation") == 0));
+        c.global(fn, curveFunction(fn, parseCurve(c.text("Curve"))));
         return fn + "(" + kAge01 + ")";
     };
     {
@@ -822,8 +826,7 @@ void registerLifeBlocks(NodeLibrary& lib) {
     }
     {
         NodeDef d = def("vfx.life.attribute", "Attribute over Life", "Block/Life", "Any attribute from a curve over life times Value (speed, mass, texture index, ...).");
-        d.options = {choice("Attribute", attributeLabels(true), 6), choice("Composition", {"Set", "Multiply", "Add"}), text("Curve", "0:1, 1:0"),
-                     choice("Interpolation", {"Smooth", "Linear"})};
+        d.options = {choice("Attribute", attributeLabels(true), 6), choice("Composition", {"Set", "Multiply", "Add"}), text("Curve", "0:1, 1:0")};
         d.ports = [](const Node& n, const Graph*, std::vector<PortDef>& ins, std::vector<PortDef>& outs) {
             auto it = n.choices.find("Attribute");
             const Attribute& a = attributeAt(it == n.choices.end() ? 6 : it->second, true);
@@ -842,7 +845,7 @@ void registerLifeBlocks(NodeLibrary& lib) {
         NodeDef d = def("vfx.life.speed", "Speed over Life", "Block/Life",
                         "Scales how fast particles fly from a curve over their life (in Update: towards Speed x curve along their direction).");
         d.inputs = {in("Speed", F, {5, 0, 0, 0})};
-        d.options = {text("Curve", "0:1, 1:0.1"), choice("Interpolation", {"Smooth", "Linear"})};
+        d.options = {text("Curve", "0:1, 1:0.1")};
         d.emit = [curveCall](EmitContext& c) {
             c.line("{ float s = length(P.velocity); if (s > 1e-6) P.velocity *= (" + c.input(0) + " * " + curveCall(c) + ") / s; }");
         };
@@ -1059,10 +1062,10 @@ void registerOperators(NodeLibrary& lib) {
         NodeDef d = def("vfx.op.curve", "Sample Curve", "VFX/Curves", "A curve's value at T (unconnected: the particle's age over its lifetime).");
         d.inputs = {in("T", F)};
         d.outputs = {out("Out", F)};
-        d.options = {text("Curve", "0:0, 0.5:1, 1:0"), choice("Interpolation", {"Smooth", "Linear"})};
+        d.options = {text("Curve", "0:0, 0.5:1, 1:0")};
         d.emit = [](EmitContext& c) {
             const std::string fn = "vfxCurve" + std::to_string(c.node().id);
-            c.global(fn, curveFunction(fn, parseCurve(c.text("Curve")), c.choice("Interpolation") == 0));
+            c.global(fn, curveFunction(fn, parseCurve(c.text("Curve"))));
             c.line(c.output(0) + " = " + fn + "(" + (c.connected(0) ? c.input(0) : std::string(kAge01)) + ");");
         };
         d.keywords = {"animation curve", "over life", "graph"};
@@ -1289,28 +1292,40 @@ bool isNumericOption(const OptionDef& o) {
 
 // ------------------------------------------------------------------------------------ curves
 
-std::vector<CurveKey> parseCurve(const std::string& text) {
-    std::vector<CurveKey> keys;
-    std::stringstream ss(text);
-    std::string item;
-    while (std::getline(ss, item, ',')) {
-        CurveKey k;
-        if (std::sscanf(item.c_str(), " %f : %f", &k.t, &k.v) == 2) keys.push_back(k);
+Curve parseCurve(const std::string& text) {
+    Curve curve;
+    const size_t first = text.find_first_not_of(" \t\r\n");
+    if (first != std::string::npos && (text[first] == '[' || text[first] == '{')) {
+        curveFromJson(nlohmann::json::parse(text, nullptr, false), curve);
+    } else {
+        std::vector<std::pair<float, float>> points;
+        std::stringstream ss(text);
+        std::string item;
+        while (std::getline(ss, item, ',')) {
+            float t = 0, v = 0;
+            if (std::sscanf(item.c_str(), " %f : %f", &t, &v) == 2) points.emplace_back(t, v);
+        }
+        curve = Curve::eased(points);
     }
-    std::stable_sort(keys.begin(), keys.end(), [](const CurveKey& a, const CurveKey& b) { return a.t < b.t; });
-    if (keys.empty()) keys.push_back({0, 1});
-    return keys;
+    if (curve.empty()) curve = Curve::eased({{0.0f, 1.0f}});
+    return curve;
 }
 
-std::string formatCurve(const std::vector<CurveKey>& keys) {
+std::string formatCurve(const Curve& curve) {
+    const auto shortest = [](float v) {  // the fewest digits that read back as the same number
+        char buf[32];
+        for (int digits = 6; digits <= 9; ++digits) {
+            std::snprintf(buf, sizeof(buf), "%.*g", digits, static_cast<double>(v));
+            if (std::strtof(buf, nullptr) == v) break;
+        }
+        return std::string(buf);
+    };
     std::string s;
-    for (const CurveKey& k : keys) {
+    for (const CurveKey& k : curve.keys) {
         if (!s.empty()) s += ", ";
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%g:%g", static_cast<double>(k.t), static_cast<double>(k.v));
-        s += buf;
+        s += shortest(k.time) + ":" + shortest(k.value);
     }
-    return s;
+    return parseCurve(s) == curve ? s : curveToJson(curve).dump();
 }
 
 std::vector<GradientKey> parseGradient(const std::string& text) {
@@ -1342,18 +1357,6 @@ std::string formatGradient(const std::vector<GradientKey>& keys) {
     return s;
 }
 
-float evaluateCurve(const std::vector<CurveKey>& keys, float t, bool smooth) {
-    if (keys.empty()) return 0.0f;
-    if (t <= keys.front().t) return keys.front().v;
-    for (size_t i = 1; i < keys.size(); ++i)
-        if (t <= keys[i].t) {
-            float u = (t - keys[i - 1].t) / std::max(keys[i].t - keys[i - 1].t, 1e-6f);
-            if (smooth) u = u * u * (3.0f - 2.0f * u);
-            return keys[i - 1].v + (keys[i].v - keys[i - 1].v) * u;
-        }
-    return keys.back().v;
-}
-
 void evaluateGradient(const std::vector<GradientKey>& keys, float t, float out[4]) {
     if (keys.empty()) {
         for (int i = 0; i < 4; ++i) out[i] = 1.0f;
@@ -1375,14 +1378,52 @@ void evaluateGradient(const std::vector<GradientKey>& keys, float t, float out[4
     for (int i = 0; i < 4; ++i) out[i] = a->c[i] + (b->c[i] - a->c[i]) * u;
 }
 
-std::string curveFunction(const std::string& name, const std::vector<CurveKey>& keys, bool smooth) {
+std::string curveFunction(const std::string& name, const Curve& curve) {
     std::string s = "float " + name + "(float t)\n{\n";
+    const std::vector<CurveKey>& keys = curve.keys;
     if (keys.empty()) return s + "    return 0.0;\n}\n";
-    s += "    if (t <= " + number(keys.front().t) + ") return " + number(keys.front().v) + ";\n";
-    for (size_t i = 1; i < keys.size(); ++i)
-        s += "    if (t <= " + number(keys[i].t) + ") return vfxCurveSegment(t, " + number(keys[i - 1].t) + ", " + number(keys[i - 1].v) + ", " + number(keys[i].t) +
-             ", " + number(keys[i].v) + ", " + (smooth ? "1" : "0") + ");\n";
-    s += "    return " + number(keys.back().v) + ";\n}\n";
+    const CurveKey &first = keys.front(), &last = keys.back();
+    if (last.time > first.time) {
+        const auto outside = [&](CurveWrap wrap, const char* where, const CurveKey& end) {
+            const std::string when = std::string("    if (t ") + where + " " + number(end.time) + ") ";
+            if (wrap == CurveWrap::Extend) s += when + "return " + number(end.value) + " + " + number(curve.slope(end.time)) + " * (t - " + number(end.time) + ");\n";
+            else if (wrap != CurveWrap::Hold)
+                s += when + "t = " + (wrap == CurveWrap::Loop ? "vfxCurveLoop" : "vfxCurvePingPong") + "(t, " + number(first.time) + ", " + number(last.time) + ");\n";
+        };
+        outside(curve.before, "<", first);
+        outside(curve.after, ">", last);
+    }
+    // a piece that starts and ends with a slope
+    const auto cubic = [&](float t0, float v0, float m0, float t1, float v1, float m1) {
+        s += "    if (t <= " + number(t1) + ") return vfxCurveCubic(t, " + number(t0) + ", " + number(v0) + ", " + number(m0) + ", " + number(t1) + ", " + number(v1) + ", " +
+             number(m1) + ");\n";
+    };
+    s += "    if (t <= " + number(first.time) + ") return " + number(first.value) + ";\n";
+    for (size_t i = 1; i < keys.size(); ++i) {
+        const CurveKey &a = keys[i - 1], &b = keys[i];
+        const auto plain = [](float weight) { return std::fabs(weight - 1.0f / 3.0f) < 1e-4f; };
+        const bool even = plain(a.outWeight) && plain(b.inWeight);
+        if (a.interpolation == CurveInterpolation::Constant) {
+            s += "    if (t < " + number(b.time) + ") return " + number(a.value) + ";\n";
+        } else if (a.interpolation == CurveInterpolation::Linear || (even && a.outTangent == 0.0f && b.inTangent == 0.0f)) {
+            s += "    if (t <= " + number(b.time) + ") return vfxCurveSegment(t, " + number(a.time) + ", " + number(a.value) + ", " + number(b.time) + ", " + number(b.value) +
+                 ", " + (a.interpolation == CurveInterpolation::Linear ? "0" : "1") + ");\n";
+        } else if (even || b.time <= a.time) {
+            cubic(a.time, a.value, a.outTangent, b.time, b.value, b.inTangent);
+        } else {  // handles that reach further or less: in pieces, closer together at the ends where it bends most
+            constexpr int kPieces = 12;
+            float t0 = a.time, v0 = a.value, m0 = a.outTangent;
+            for (int p = 1; p <= kPieces; ++p) {
+                const float u = static_cast<float>(p) / kPieces;
+                const bool end = p == kPieces;
+                const float t1 = end ? b.time : a.time + (b.time - a.time) * u * u * (3.0f - 2.0f * u);
+                const float v1 = end ? b.value : curve.evaluate(t1), m1 = end ? b.inTangent : curve.slope(t1);
+                cubic(t0, v0, m0, t1, v1, m1);
+                t0 = t1, v0 = v1, m0 = m1;
+            }
+        }
+    }
+    s += "    return " + number(last.value) + ";\n}\n";
     return s;
 }
 
