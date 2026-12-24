@@ -65,6 +65,15 @@ public:
         if (system && system->pose(entity, out)) return true;
         return anim::PoseOverrides::instance().pose(world, entity, out);  // the editor's previews
     }
+    bool capsules(const World& world, EntityId entity, std::vector<PosedCapsule>& out) const override {
+        out.clear();
+        anim::AnimationSystem* system = anim::AnimationSystem::forWorld(world);
+        std::vector<anim::PlacedCapsule> placed;
+        if (!system || !system->hitCapsules(entity, placed)) return false;
+        out.reserve(placed.size());
+        for (const anim::PlacedCapsule& c : placed) out.push_back({c.a, c.b, c.radius});
+        return !out.empty();
+    }
 
 private:
     anim::AnimationSettings settings_;

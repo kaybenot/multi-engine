@@ -79,7 +79,7 @@ std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawIte
         } else {
             // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
             uint32_t page = kNoArenaPage >> 1;
-            if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet ? 0x80000000u : 0u);
+            if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet || item.vertices ? 0x80000000u : 0u);
             k.words[0] = queue << 32 | shader;
             k.words[1] = uint64_t{batchMaterial_[itemMaterials_[i]]} << 32 | page;
             k.words[2] = uint64_t{item.mesh} << 32 | item.firstIndex;
@@ -429,7 +429,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     findMovingItems(target, temporal, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     for (const DrawItem& item : sorted_) useMaterial(item.material);
-    planSkinning(frameIndex);  // which items the compute pass deforms, where their vertices go
+    planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
     planMotionDraws();
     // --- renderer extensions (terrains, water, effects, ...): what they need of this view
     ExtensionFrame extensionFrame;
@@ -592,6 +592,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     if (anyExtension) useMaterial(0);  // its block fills the material binding of extensions' set 0 (terrains)
     const bool terrainVisible = anyExtension;  // something to draw in the camera's opaque / prepass passes
+    if (!deformJobs_.empty()) {
+        graph_.addPass("Deformed Meshes", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+            b.sideEffects();  // (the same vertex buffer)
+            return [this](RGContext& c) { recordDeformed(c.cmd); };
+        });
+    }
     if (!skinJobs_.empty()) {
         graph_.addPass("Skinning", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes vertex buffers the graph does not track
@@ -1233,7 +1239,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t oShadowViews = alignUp(oIndices + indexBytes, alignment_);
     const size_t oInstances = alignUp(oShadowViews + shadowViewBytes, alignment_);
     const size_t oPalettes = alignUp(oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), alignment_);
-    const size_t oPrevInstances = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
+    const size_t oDeformed = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
+    const size_t oPrevInstances = alignUp(oDeformed + deformBytes_, alignment_);
     const size_t prevInstanceBytes = std::max<size_t>(prevInstances.size(), 1) * sizeof(SceneInstance);
     const size_t oMotionArgs = alignUp(oPrevInstances + prevInstanceBytes, alignment_), motionArgsBytes = sizeof(MotionDraw::args);
     const size_t oDriven = alignUp(oMotionArgs + motionDraws_.size() * (motionArgsBytes + sizeof(uint32_t)), alignment_);  // inputs of the GPU-driven passes
@@ -1468,6 +1475,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             const DrawItem& item = sorted_[job.item];
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
         }
+        for (const DeformJob& job : deformJobs_) std::memcpy(data + oDeformed + job.uploadByte, sorted_[job.item].vertices, job.bytes);
+        build_.deformOffset = base + oDeformed;
+        if (!deformJobs_.empty()) build_.skinnedBuffer = ring.skinned.buffer;
         if (!prevInstances.empty()) std::memcpy(data + oPrevInstances, prevInstances.data(), prevInstances.size() * sizeof(SceneInstance));
         for (size_t i = 0; i < motionDraws_.size(); ++i) {
             std::memcpy(data + oMotionArgs + i * motionArgsBytes, motionDraws_[i].args, motionArgsBytes);
@@ -1554,7 +1564,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     graph_.compile();
     graph_.execute(cmd);
     target.depthState = graph_.finalState(build_.depth);  // where the last pass left it (depthImage())
-    stats_.terrains = stats_.terrainPatches = 0;
+    stats_.terrains = stats_.terrainPatches = stats_.terrainsLoading = 0;
+    stats_.terrainBytes = 0;
     for (const ExtensionSlot& s : extensions_)
         if (s.active) s.extension->addStats(stats_);
     target.prevViewProj = viewProjNoJitter;

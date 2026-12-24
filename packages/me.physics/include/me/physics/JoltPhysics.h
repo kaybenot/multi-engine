@@ -13,6 +13,8 @@
 
 namespace me {
 
+class SoftBodies;
+
 // Collider, RigidBody, PhysicsSurface, CharacterController, Joint (and their replication rules).
 void registerPhysicsComponents(ComponentRegistry& registry);
 // Vehicle, VehicleWheel, VehicleState (called by the one above).
@@ -64,6 +66,8 @@ public:
     void showVehicles(World& world, float dt, const PoseSource& pose, float alpha) override;
     size_t bodyCount() const override;
     size_t characterCount() const override;
+    // Cloth, ropes, jelly (me/physics/SoftBodies.h), made at the first call: package me.softbody drives them.
+    SoftBodies& softBodies();
     size_t vehicleCount() const;  // vehicles that are simulated here
     size_t jointCount() const;  // joints that are simulated now (both bodies exist, not broken)
     // The curve of an entity's Spline in a world of this physics (kept until it changes); null: none. Any thread.

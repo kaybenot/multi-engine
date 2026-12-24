@@ -58,6 +58,11 @@ struct DrawItem {
     const float* bones = nullptr;
     uint32_t boneCount = 0;
     Vec3 boundsMin, boundsMax;
+    // A mesh whose vertices are somewhere else this frame (cloth and other soft bodies: me/rendering/DeformedMesh.h): all of
+    // them, as many and in the same order as it is stored with, in model space; must stay valid until render()
+    // returns. boundsMin / boundsMax are theirs. Null: as stored. With them `bones` is ignored.
+    const MeshVertex* vertices = nullptr;
+    uint32_t vertexCount = 0;
     // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;
@@ -92,6 +97,8 @@ struct RenderStats {
     // terrains (package me.terrain): patches the camera drew (also counted in drawCalls / triangles)
     uint32_t terrains = 0;
     uint32_t terrainPatches = 0;
+    uint32_t terrainsLoading = 0;  // drawn from a coarser copy than they should be, or not yet at all
+    uint64_t terrainBytes = 0;     // of their maps on the GPU
 };
 
 // Visual effects (package me.vfx): what the last render() drew (SceneRenderer::effectStats).

@@ -617,11 +617,20 @@ std::vector<std::string> resolveEnabledPackages(const PackageCatalog& catalog, c
         order.push_back(id);
     };
 
+    // A package that is only on by default does not bring back one the project switched off: it goes with it.
+    const auto needsOff = [&](const auto& self, const PackageManifest& m, size_t depth) -> bool {
+        return depth <= catalog.packages().size() && std::any_of(m.dependencies.begin(), m.dependencies.end(), [&](const PackageDependency& dep) {
+            const PackageManifest* d = dep.optional ? nullptr : catalog.find(dep.id);
+            if (!d || d->required) return false;
+            const auto it = settings.packages.enabled.find(dep.id);
+            return it != settings.packages.enabled.end() ? !it->second : self(self, *d, depth + 1);
+        });
+    };
     // Optional dependencies only order packages (a package comes after the ones it can use).
     std::vector<const PackageManifest*> wanted;
     for (const PackageManifest& m : catalog.packages()) {
         auto it = settings.packages.enabled.find(m.id);
-        const bool on = m.required || (it != settings.packages.enabled.end() ? it->second : m.enabledByDefault);
+        const bool on = m.required || (it != settings.packages.enabled.end() ? it->second : m.enabledByDefault && !needsOff(needsOff, m, 0));
         if (on) wanted.push_back(&m);
     }
     auto isWanted = [&](const std::string& id) {

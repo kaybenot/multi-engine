@@ -37,6 +37,20 @@ CDLOD: a min / max height quadtree picks 32 × 32 grid patches for every view; f
 
 Gizmos → Terrain View shows: slope (green walkable < 35°, orange < 50°, red too steep for characters), levels of detail, layers and the wireframe.
 
+## Large worlds
+
+A world is as many terrains side by side as you like: there is no limit to their number or to the size of the world they make. Memory and time follow what is near the camera, not how large the world is.
+
+- **Far terrains are drawn from coarser copies** of their data, with half the samples a side per step. The copies are files the editor writes when a terrain is saved (`Library/Imported`, also in game builds) and they have the same heights where they have samples, so terrains meet whatever copy each one uses. Within *Full detail distance* (1000 m) a terrain is drawn from all of its data, twice as far from the next copy, and so on.
+- **They load in the background** as the camera moves and go to the graphics card in slices, a few megabytes per frame. Until the right copy is there the nearest one is drawn: there are no holes.
+- **Collision is there where it is needed.** When the collision of all terrains of a map takes more than *Terrain collision memory* (Project Settings → Physics, 256 MB), physics keeps only the terrains around characters and moving bodies, and those that rays and overlaps reach. Game code does not have to know: every query answers as if everything were loaded.
+- `Terrain.Sample` and `Terrain.SampleHeight` find the terrain under a point just as fast in a world of thousands, and load it when it is not in memory. The next terrain is read ahead near an edge.
+- The first question about a terrain far from everything waits until its file is read (some 15 ms for a terrain of 1025 samples a side). Before code asks about a whole area at once (filling it with objects, a teleport), call `Terrain.Load(position, reach)` every tick until it returns true: the terrains are read in the background.
+
+Project Settings → **Terrain** has the full detail distance, how much unused terrain data stays in memory and how much goes to the graphics card per frame. The camera's **Far Clip** (2000 m by default) decides how far the ground is seen at all.
+
+In the editor only the terrains around the camera and those you edit are in memory. A project fresh from version control has no copies and collision files yet: they are made in the background when a scene is opened.
+
 ## Material
 
 Up to 16 layers in a stack. Each has textures (albedo, normal map, mask map: R metallic, G occlusion, B height, A smoothness), a tint, tiling in meters and a **rule**: the product of masks on height (with a jittered border - a natural snow line), slope, curvature (ridges vs gullies) and noise. The top layer takes what its rule wants, the next one what is left, and layer 0 (the ground) the rest. Painting overrides the rules where painted; the Restore Rules brush brings them back.

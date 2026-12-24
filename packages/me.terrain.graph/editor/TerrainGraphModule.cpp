@@ -143,11 +143,10 @@ public:
                 context_->markSceneChanged();
                 if (!host->generate(entity)) throw ToolError("Generating failed (see the console log: editor_log).");
                 float lo = 0.0f, hi = 0.0f;
-                for (const GeneratedTerrain& g : host->terrains(info->id))
-                    if (g.entity == entity && g.request.current && !g.request.current->empty()) {
-                        lo = *std::min_element(g.request.current->begin(), g.request.current->end());
-                        hi = *std::max_element(g.request.current->begin(), g.request.current->end());
-                    }
+                if (const std::vector<float>* heights = host->generatedLayer(entity); heights && !heights->empty()) {
+                    lo = *std::min_element(heights->begin(), heights->end());
+                    hi = *std::max_element(heights->begin(), heights->end());
+                }
                 return ToolResult::json({{"terrain", entity}, {"generatedMin", lo}, {"generatedMax", hi}});
             },
         });

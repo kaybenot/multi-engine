@@ -63,23 +63,27 @@ uint32_t sideOf(size_t values) { return static_cast<uint32_t>(std::lround(std::s
 std::vector<GeneratedTerrain> TerrainEditor::terrains(uint64_t asset) {
     std::vector<GeneratedTerrain> out;
     if (context_->playSession()) return out;
-    for (const TerrainInstance& t : terrainsIn(context_->editWorld())) {
-        if (t.data->runtimeOnly() || (asset && t.terrain.generatorAsset != asset)) continue;
+    for (const TerrainTile& t : terrainTiles(context_->editWorld())) {
+        if (asset && t.terrain.generatorAsset != asset) continue;
         GeneratedTerrain g;
         g.entity = t.entity;
         g.name = context_->assets().displayName(t.terrain.data);
         g.request.asset = t.terrain.generatorAsset;
         g.request.seed = t.terrain.generatorSeed;
         g.request.origin = t.origin;
-        g.request.size = t.data->size();
-        g.request.resolution = t.data->resolution();
-        g.request.maskResolution = t.data->paintResolution();
-        // during a live preview: what it had before (not the preview itself)
-        auto preview = previews_.find(t.entity);
-        g.request.current = preview != previews_.end() ? &preview->second.generated : &t.data->generatedHeights();
+        g.request.size = t.info.size;
+        g.request.resolution = t.info.resolution;
         out.push_back(std::move(g));
     }
     return out;
+}
+
+const std::vector<float>* TerrainEditor::generatedLayer(uint32_t entity) {
+    if (context_->playSession()) return nullptr;
+    // during a live preview: what it had before (not the preview itself)
+    if (const auto preview = previews_.find(entity); preview != previews_.end()) return &preview->second.generated;
+    const std::optional<TerrainInstance> t = editableTerrain(context_->editWorld(), entity);
+    return t ? &t->data->generatedHeights() : nullptr;  // (the store holds on to it while editing)
 }
 
 uint32_t TerrainEditor::selectedTerrain() { return context_->playSession() ? 0u : terrainOf(context_->editWorld(), context_->selectedEntity()); }
@@ -87,8 +91,8 @@ uint32_t TerrainEditor::selectedTerrain() { return context_->playSession() ? 0u 
 bool TerrainEditor::generate(uint32_t entity) {
     endPreview(entity);
     World& world = context_->editWorld();
-    for (const TerrainInstance& t : terrainsIn(world)) {
-        if (t.entity != entity || t.data->runtimeOnly()) continue;
+    if (const std::optional<TerrainInstance> found = editableTerrain(world, entity)) {
+        const TerrainInstance& t = *found;
         const std::string type = generatorType(t.terrain);
         TerrainGenerator* generator = TerrainGenerators::instance().find(type);
         if (!generator) {
@@ -100,8 +104,13 @@ bool TerrainEditor::generate(uint32_t entity) {
             return false;
         }
         TerrainGeneratorRequest request;
-        for (const GeneratedTerrain& g : terrains(0))
-            if (g.entity == entity) request = g.request;
+        request.asset = t.terrain.generatorAsset;
+        request.seed = t.terrain.generatorSeed;
+        request.origin = t.origin;
+        request.size = t.data->size();
+        request.resolution = t.data->resolution();
+        request.maskResolution = t.data->paintResolution();
+        request.current = generatedLayer(entity);
         TerrainGeneratorResult result;
         const auto start = std::chrono::steady_clock::now();
         if (!generator->generate(request, result) || result.heights.size() != size_t{request.resolution} * request.resolution) {
@@ -127,9 +136,8 @@ bool TerrainEditor::generate(uint32_t entity) {
 void TerrainEditor::preview(uint32_t entity, const TerrainGeneratorResult& result, uint32_t resolution) {
     if (context_->playSession() || stroking_ || resolution < 2 || result.heights.size() != size_t{resolution} * resolution) return;
     World& world = context_->editWorld();
-    for (const TerrainInstance& t : terrainsIn(world)) {
-        if (t.entity != entity || t.data->runtimeOnly()) continue;
-        TerrainData& d = *t.data;
+    if (const std::optional<TerrainInstance> t = editableTerrain(world, entity)) {
+        TerrainData& d = *t->data;
         if (!previews_.count(entity)) previews_[entity] = {d.baseHeights(), d.generatedHeights(), d.masks(), d.dirty()};
         std::vector<float> heights(d.generatedHeights().size());
         resampleSquare(result.heights, resolution, d.resolution(), [&](size_t i, float v) { heights[i] = v; });
@@ -155,10 +163,9 @@ void TerrainEditor::endPreview(uint32_t entity) {
     Preview saved = std::move(it->second);
     previews_.erase(it);
     World& world = context_->editWorld();
-    for (const TerrainInstance& t : terrainsIn(world)) {
-        if (t.entity != entity || t.data->runtimeOnly()) continue;
-        TerrainData& d = *t.data;
-        if (saved.base.size() != d.baseHeights().size()) continue;  // resampled meanwhile: keep what is there
+    if (const std::optional<TerrainInstance> t = editableTerrain(world, entity)) {
+        TerrainData& d = *t->data;
+        if (saved.base.size() != d.baseHeights().size()) return;  // resampled meanwhile: keep what is there
         d.baseHeights() = std::move(saved.base);
         d.generatedHeights() = std::move(saved.generated);
         d.setMasks(std::move(saved.masks));
@@ -173,8 +180,8 @@ void TerrainEditor::endPreviews() {
 
 void TerrainEditor::sourceSaved(uint64_t asset) {
     if (!asset || context_->playSession()) return;
-    for (const TerrainInstance& t : terrainsIn(context_->editWorld()))
-        if (t.terrain.generatorAsset == asset && t.terrain.generatorAuto && !t.data->runtimeOnly()) generate(t.entity);
+    for (const TerrainTile& t : terrainTiles(context_->editWorld()))
+        if (t.terrain.generatorAsset == asset && t.terrain.generatorAuto) generate(t.entity);
 }
 
 // ============================================================================ inspector

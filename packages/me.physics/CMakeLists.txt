@@ -2,7 +2,7 @@
 # client prediction support; collider tools in the editor.
 me_add_package(
     TARGET me_physics
-    SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
+    SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/SoftBodySimulation.cpp src/TerrainBodies.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
         src/SplineCurve.cpp src/PathJoint.cpp
         src/Vehicles.cpp src/VehicleComponents.cpp src/VehicleNet.cpp
     PRIVATE_LINK Jolt
@@ -21,6 +21,13 @@ if(ME_BUILD_TESTS)
         me_web_node_executable(physics_tests)  # (its add_test: tests/CMakeLists.txt)
     else()
         add_test(NAME physics_tests COMMAND physics_tests)
+    endif()
+    # A world of terrains whose collision is in memory only where it is needed
+    if(NOT ME_PLATFORM_WEB)
+        add_executable(terrain_bodies_tests tests/TerrainBodiesTests.cpp)
+        target_link_libraries(terrain_bodies_tests PRIVATE me_core me_physics)
+        me_warnings(terrain_bodies_tests)
+        add_test(NAME terrain_bodies_tests COMMAND terrain_bodies_tests)
     endif()
     add_executable(path_joint_tests tests/PathJointTests.cpp)
     target_link_libraries(path_joint_tests PRIVATE me_physics me_netcode me_core)

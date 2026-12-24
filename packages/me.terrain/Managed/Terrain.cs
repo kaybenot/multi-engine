@@ -72,6 +72,9 @@ public unsafe partial struct Terrain : IComponent
     [DllImport("me.terrain", EntryPoint = "meTerrainSample")]
     private static extern int NativeSample(void* host, int isServer, float* position, int withLayers, float* result, uint* info);
 
+    [DllImport("me.terrain", EntryPoint = "meTerrainLoad")]
+    private static extern int NativeLoad(void* host, int isServer, float* position, float reach);
+
     [DllImport("me.terrain", EntryPoint = "meTerrainWeights")]
     private static extern int NativeWeights(void* host, int isServer, float* position, float* weights);
 
@@ -106,6 +109,20 @@ public unsafe partial struct Terrain : IComponent
     /// <returns>The ground's world Y.</returns>
     public static float SampleHeight(Vector3 position, float fallback = float.NegativeInfinity) =>
         Sample(position, out var s, layers: false) ? s.Height : fallback;
+
+    /// <summary>
+    /// Starts loading the ground around a point in the background, several terrains at a time. In a large world the first
+    /// question about a terrain that is not in memory waits until it is read: ask for a place before code there needs it
+    /// (a spawn point, a teleport target, an area that is filled with objects).
+    /// </summary>
+    /// <param name="position">A world point (its Y does not matter).</param>
+    /// <param name="reach">How far around it, in meters (along the ground).</param>
+    /// <returns>True when all of it is in memory: call it every tick until then.</returns>
+    public static bool Load(Vector3 position, float reach)
+    {
+        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        return NativeLoad((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, p, reach) != 0;
+    }
 
     /// <summary>The weight (0..1) of every layer of the terrain's material at a point: blend footstep or tire sounds by them.</summary>
     /// <param name="position">A world point (its Y does not matter).</param>

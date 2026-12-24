@@ -57,7 +57,8 @@ bool isContent(AssetType t) {
         case AssetType::Map:
         case AssetType::Foliage:
         case AssetType::Action:
-        case AssetType::RenderTexture: return true;
+        case AssetType::RenderTexture:
+        case AssetType::SoftBody: return true;
         default: return false;
     }
 }
@@ -123,6 +124,7 @@ const char* assetFolderFor(AssetType type) {
         case AssetType::Model: return "Models";
         case AssetType::Texture:
         case AssetType::RenderTexture: return "Textures";
+        case AssetType::SoftBody: return "Models";
         case AssetType::Scene: return "Scenes";
         case AssetType::Prefab: return "Prefabs";
         case AssetType::ShaderGraph: return "Shaders";

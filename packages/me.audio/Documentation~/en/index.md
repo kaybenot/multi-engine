@@ -147,6 +147,10 @@ that comes in with `Intensity`).
 
 ### Instruments and notes
 
+The quickest start: open the **Notes** tab and press **New note clip**. It adds an instrument track with the synthesizer
+when the event has none, puts a clip of one bar on it and opens its piano roll. No MIDI file is needed: importing one is
+optional.
+
 *Add track > Instrument track* adds a track that plays notes with an instrument: the synthesizer or the sampler of
 [Audio: Music](package:me.audio.music), or an instrument of your own (a plugin of kind Instrument, `me/audio/Plugin.h`).
 Double-click its lane for a **note clip**: a clip that plays a **pattern** (notes in beats), repeated over the clip's

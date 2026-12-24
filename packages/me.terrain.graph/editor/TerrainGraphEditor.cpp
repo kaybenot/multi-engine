@@ -719,7 +719,7 @@ TerrainGraphEditor::Target TerrainGraphEditor::target() const {
             t.request.origin = found->request.origin;
             t.request.size = found->request.size;
             t.request.seed = found->request.seed;
-            t.current = found->request.current;
+            t.current = host->generatedLayer(found->entity);
             t.request.currentResolution = found->request.resolution;
         }
     }

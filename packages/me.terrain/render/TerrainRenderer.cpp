@@ -292,11 +292,9 @@ bool TerrainRenderer::init(SceneRenderer& renderer, PostProcess* post, rhi::Reso
 void TerrainRenderer::shutdown() {
     if (!ctx_) return;
     rhi::Device& device = *ctx_;
-    for (auto& [id, g] : data_) {
-        destroyImage(g->heights);
-        destroyImage(g->derived);
-        destroyImage(g->paint);
-    }
+    for (auto& [id, tile] : data_)
+        for (std::unique_ptr<GpuData>& g : tile.copies)
+            if (g) destroyImages(*g);
     data_.clear();
     for (auto& [id, m] : materials_) {
         destroyImage(m->albedo);
@@ -308,6 +306,7 @@ void TerrainRenderer::shutdown() {
         for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
         destroyBuffer(f.instances);
         destroyBuffer(f.staging);
+        destroyBuffer(f.slices);
         f = Frame{};
     }
     destroyBuffer(gridVertices_);
@@ -335,37 +334,173 @@ void TerrainRenderer::invalidateTexture(uint64_t asset) {
 
 // ================================================================================ data -> GPU
 
-TerrainRenderer::GpuData* TerrainRenderer::dataFor(uint64_t asset, const std::shared_ptr<TerrainData>& data) {
-    auto& slot = data_[asset];
+void TerrainRenderer::destroyImages(GpuData& g) {
+    destroyImage(g.heights);
+    destroyImage(g.derived);
+    destroyImage(g.paint);
+    g.resolution = g.paintResolution = g.planes = 0;
+    g.complete = false;
+    g.version = 0;
+    g.part = g.row = 0;
+    for (bool& w : g.written) w = false;
+}
+
+// The images of g.data's size (kept when they fit).
+bool TerrainRenderer::createImages(GpuData& g) {
+    const TerrainData& d = *g.data;
+    const uint32_t n = d.resolution(), pn = d.paintResolution(), planes = d.paintPlanes();
+    if (g.heights.image && g.resolution == n && g.paintResolution == pn && g.planes == planes) return true;
+    destroyImages(g);
+    if (!createImage(g.heights, "Terrain: heights", kHeightFormat, n, n, 1, 1, false) || !createImage(g.derived, "Terrain: derived", kRgba, n, n, 1, 1, false) ||
+        (planes && !createImage(g.paint, "Terrain: paint", kRgba, pn, pn, planes, 1, true))) {
+        logError("terrain: out of GPU memory ({}x{} heightmap)", n, n);
+        destroyImages(g);
+        return false;
+    }
+    g.resolution = n;
+    g.paintResolution = pn;
+    g.planes = planes;
+    return true;
+}
+
+TerrainRenderer::GpuData* TerrainRenderer::copyFor(uint64_t asset, uint32_t level, const std::shared_ptr<const TerrainData>& data, bool slices) {
+    auto& slot = data_[asset].copies[level];
     if (!slot) slot = std::make_unique<GpuData>();
     GpuData& g = *slot;
-    if (g.data != data) {  // replaced (reloaded, recreated): everything again
+    if (g.data != data) {
+        // The data was let go of while nobody saw the terrain, and is back: what was copied is still right if it is
+        // the same object, or (in a game, where nothing edits it) was read again from the same file.
+        const TerrainStore& store = TerrainStore::instance();
+        const bool same = !g.data && (g.copied.lock() == data || (!store.editing() && g.complete && g.generation == store.generation() && g.version == data->version() &&
+                                                                  g.resolution == data->resolution()));
         g.data = data;
-        g.version = 0;
+        g.copied = data;
+        g.generation = store.generation();
+        if (!same) {  // replaced (reloaded, recreated): everything again
+            g.version = 0;
+            g.complete = false;
+            g.part = g.row = 0;
+        }
     }
     g.lastUsed = ctx_->frameNumber();
-    if (!upload(g)) return nullptr;
+    if (!createImages(g)) return nullptr;
+    if (slices && !g.complete) uploadSlices(g);
+    else if (!upload(g)) return nullptr;
     return &g;
 }
 
+TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, const TerrainInfo& info, float distance, float lodScale) {
+    TerrainStore& store = TerrainStore::instance();
+    const uint64_t asset = t.terrain.data;
+    auto whole = [&]() -> GpuData* {
+        // (no coarser copies, as in a project whose copies are still being made: a view full of such terrains comes over some frames)
+        const std::shared_ptr<TerrainData> data = std::chrono::steady_clock::now() > waitUntil_ ? store.request(asset) : store.data(asset);
+        if (!data) ++stats_.waiting;
+        GpuData* g = data && data->valid() && data->treeLevels() ? copyFor(asset, 0, data, false) : nullptr;
+        return g && g->complete ? g : nullptr;
+    };
+    const uint32_t count = std::min(info.lods, kMaxCopies);
+    const float detail = std::clamp(t.terrain.detail, 0.25f, 8.0f);
+    if (count <= 1 || settings_.fullDetailDistance <= 0.0f) return whole();
+    // Copy l is good from first * 2^(l - 1) m on. Never where the geometry still needs finer samples: there the
+    // patches of copy l would be coarser than those of a neighbor with all its samples (a crack between them).
+    const float cell = info.size / static_cast<float>(info.resolution - 1);
+    const float finest = static_cast<float>(TerrainData::kLeafCells) * cell * 2.4f * std::max(1.0f, detail * lodScale);
+    const float first = std::max(settings_.fullDetailDistance * detail, finest * 1.1f);
+    uint32_t level = 0;
+    while (level + 1 < count && distance >= first * static_cast<float>(1u << level)) ++level;
+    GpuTile& tile = data_[asset];
+    auto ready = [&](uint32_t l) { return tile.copies[l] && tile.copies[l]->complete && tile.copies[l]->data; };
+    // a little farther with the finer copy that is there, so that walking back and forth does not load again
+    if (level > 0 && ready(level - 1) && distance < first * static_cast<float>(1u << (level - 1)) * 1.15f) --level;
+
+    const std::shared_ptr<const TerrainData> data = level == 0 ? std::shared_ptr<const TerrainData>(store.request(asset)) : store.lod(asset, level);
+    bool any = false;
+    for (uint32_t l = 0; l < count; ++l) any |= ready(l);
+    // (the coarsest one, and nothing to show meanwhile: at once, below)
+    if (data && data->valid() && (any || level + 1 < count)) copyFor(asset, level, data, true);
+    if (ready(level)) return tile.copies[level].get();
+    ++stats_.waiting;
+    for (uint32_t d = 1; d < count; ++d) {  // the nearest copy that is there, finer ones first
+        for (const uint32_t l : {level - d, level + d})
+            if (l < count && ready(l)) {
+                tile.copies[l]->lastUsed = ctx_->frameNumber();
+                return tile.copies[l].get();
+            }
+    }
+    // Nothing yet: the coarsest one now (a small file, a fraction of a millisecond): a hole in the world is worse
+    // than a long frame. Only when there are hundreds at once (a map that starts) the farthest come in the next frames.
+    if (std::chrono::steady_clock::now() > waitUntil_ && distance > first) {
+        store.lod(asset, count - 1);
+        return nullptr;
+    }
+    const std::shared_ptr<const TerrainData> coarsest = store.lod(asset, count - 1, true);
+    if (!coarsest || !coarsest->valid()) return whole();
+    GpuData* g = copyFor(asset, count - 1, coarsest, false);
+    return g && g->complete ? g : nullptr;
+}
+
+// The next rows of a copy, as many as this frame may still copy.
+void TerrainRenderer::uploadSlices(GpuData& g) {
+    const TerrainData& d = *g.data;
+    Frame& f = frames_[frameIndex_];
+    const uint64_t budget = uint64_t{settings_.uploadMegabytes} << 20;
+    if (g.part == 0 && g.row == 0) g.version = d.version();
+    g.slicedFrame = ctx_->frameNumber();
+    while (g.part < 2 + g.planes) {
+        const bool paint = g.part >= 2;
+        const uint32_t side = paint ? g.paintResolution : g.resolution, layer = paint ? g.part - 2 : 0;
+        const uint8_t* src = g.part == 0 ? reinterpret_cast<const uint8_t*>(d.heights().data()) : g.part == 1 ? d.derived().data() : d.paint(true, layer);
+        const uint64_t rowBytes = uint64_t{side} * 4;
+        const uint64_t base = (f.slicesUsed + 15) & ~uint64_t{15};
+        const uint64_t room = base < budget ? (budget - base) / rowBytes : 0;
+        if (room == 0) return;
+        if (!f.slices.buffer || f.slices.size < budget) {
+            destroyBuffer(f.slices);  // (nothing in it yet this frame, or the setting changed)
+            if (!createBuffer(f.slices, "Terrain: slices", budget, rhi::buffer_usage::TransferSrc, true)) return;
+        }
+        const uint32_t rows = static_cast<uint32_t>(std::min<uint64_t>(room, side - g.row));
+        if (src) {
+            std::memcpy(static_cast<uint8_t*>(f.slices.mapped) + base, src + g.row * rowBytes, rows * rowBytes);
+            ctx_->flush(f.slices.buffer, base, rows * rowBytes);
+        } else {  // a plane between painted ones
+            std::memset(static_cast<uint8_t*>(f.slices.mapped) + base, 0, rows * rowBytes);
+            ctx_->flush(f.slices.buffer, base, rows * rowBytes);
+        }
+        f.slicesUsed = base + rows * rowBytes;
+        rhi::BufferTextureCopy c{};
+        c.bufferOffset = base;
+        c.texture.aspect = rhi::aspect::Color;
+        c.texture.baseLayer = layer;
+        c.texture.layerCount = 1;
+        c.texture.y = static_cast<int32_t>(g.row);
+        c.texture.width = side;
+        c.texture.height = rows;
+        c.texture.depth = 1;
+        const uint32_t which = std::min(g.part, 2u);
+        const rhi::Texture image = which == 0 ? g.heights.image : which == 1 ? g.derived.image : g.paint.image;
+        auto it = std::find_if(uploads_.begin(), uploads_.end(), [&](const Upload& u) { return u.image == image && u.from == f.slices.buffer; });
+        if (it == uploads_.end()) {
+            uploads_.push_back({image, f.slices.buffer, {}, which == 2 ? g.planes : 1u, !g.written[which]});
+            it = uploads_.end() - 1;
+        }
+        it->copies.push_back(c);
+        g.written[which] = true;
+        g.row += rows;
+        if (g.row >= side) {
+            g.row = 0;
+            ++g.part;
+        }
+    }
+    g.complete = true;
+}
+
+// All of it, or what a brush changed.
 bool TerrainRenderer::upload(GpuData& g) {
     const TerrainData& d = *g.data;
-    const uint32_t n = d.resolution(), pn = d.paintResolution();
-    if (g.resolution != n || g.paintResolution != pn || !g.heights.image) {
-        destroyImage(g.heights);
-        destroyImage(g.derived);
-        destroyImage(g.paint);
-        if (!createImage(g.heights, "Terrain: heights", kHeightFormat, n, n, 1, 1, false) || !createImage(g.derived, "Terrain: derived", kRgba, n, n, 1, 1, false) ||
-            !createImage(g.paint, "Terrain: paint", kRgba, pn, pn, TerrainData::kPlanes, 1, true)) {
-            logError("terrain: out of GPU memory ({}x{} heightmap)", n, n);
-            destroyImage(g.heights);
-            destroyImage(g.derived);
-            destroyImage(g.paint);
-            g.resolution = g.paintResolution = 0;
-            return false;
-        }
-        g.resolution = n;
-        g.paintResolution = pn;
+    const uint32_t n = g.resolution, pn = g.paintResolution;
+    if (!g.complete) {
+        if (g.slicedFrame == ctx_->frameNumber()) return true;  // (part of it is on its way in this frame's commands: the next frame)
         g.version = 0;
     }
     if (g.version == d.version()) return true;
@@ -375,7 +510,6 @@ bool TerrainRenderer::upload(GpuData& g) {
         h = {0, 0, static_cast<int>(n), static_cast<int>(n)};
         p = {0, 0, static_cast<int>(pn), static_cast<int>(pn)};
     }
-    const bool initialized = g.version != 0;
     const uint64_t newVersion = d.version();
     if (h.empty() && p.empty()) {
         g.version = newVersion;
@@ -383,7 +517,7 @@ bool TerrainRenderer::upload(GpuData& g) {
     }
     const uint64_t heightBytes = h.empty() ? 0 : uint64_t(h.width()) * h.height() * 4;
     const uint64_t paintBytes = p.empty() ? 0 : uint64_t(p.width()) * p.height() * 4;
-    const uint64_t total = heightBytes * 2 + paintBytes * TerrainData::kPlanes + 64;
+    const uint64_t total = heightBytes * 2 + paintBytes * g.planes + 64;
     const bool immediate = full || total > kRingUploadBytes;
     Frame& f = frames_[frameIndex_];
     Buffer temp;
@@ -406,6 +540,7 @@ bool TerrainRenderer::upload(GpuData& g) {
     auto* bytes = static_cast<uint8_t*>(staging->mapped) + base;
     uint64_t offset = 0;
     std::vector<Upload> local;
+    std::vector<uint8_t> zeros;
     auto rows = [&](const void* src, size_t stride, size_t texel, const TerrainRect& r, rhi::Texture image, uint32_t layer) {
         rhi::BufferTextureCopy c{};
         c.bufferOffset = base + offset;
@@ -429,17 +564,19 @@ bool TerrainRenderer::upload(GpuData& g) {
                 u.copies.push_back(c);
                 return;
             }
-        local.push_back({image, {c}, image == g.paint.image ? TerrainData::kPlanes : 1u});
+        bool& written = g.written[image == g.heights.image ? 0 : image == g.derived.image ? 1 : 2];
+        local.push_back({image, staging->buffer, {c}, image == g.paint.image ? g.planes : 1u, !written});
+        written = true;
     };
     if (!h.empty()) {
         rows(d.heights().data(), n, 4, h, g.heights.image, 0);
         rows(d.derived().data(), n, 4, h, g.derived.image, 0);
     }
     if (!p.empty())
-        for (uint32_t plane = 0; plane < TerrainData::kPlanes; ++plane) {
+        for (uint32_t plane = 0; plane < g.planes; ++plane) {
             const uint8_t* src = d.paint(true, plane);
-            if (!src) continue;
-            rows(src, pn, 4, p, g.paint.image, plane);
+            if (!src) zeros.resize(size_t{pn} * pn * 4);  // a plane between painted ones
+            rows(src ? src : zeros.data(), pn, 4, p, g.paint.image, plane);
         }
     ctx_->flush(staging->buffer, 0, UINT64_MAX);
     if (immediate) {
@@ -447,7 +584,7 @@ bool TerrainRenderer::upload(GpuData& g) {
         ctx_->immediate([&](rhi::CommandList& cmd) {
             std::vector<rhi::TextureBarrier> barriers;
             for (const Upload& u : local)
-                barriers.push_back(imageBarrier(u.image, initialized ? rhi::Layout::ShaderReadOnly : rhi::Layout::Undefined,
+                barriers.push_back(imageBarrier(u.image, u.fresh ? rhi::Layout::Undefined : rhi::Layout::ShaderReadOnly,
                                                 rhi::Layout::TransferDst, 1, u.layers, true));
                         cmd.barrier(std::span<const rhi::TextureBarrier>(barriers.data(), static_cast<uint32_t>(barriers.size())), {}, {});
             for (const Upload& u : local)
@@ -462,6 +599,7 @@ bool TerrainRenderer::upload(GpuData& g) {
         for (Upload& u : local) uploads_.push_back(std::move(u));
     }
     g.version = newVersion;
+    g.complete = true;
     return true;
 }
 
@@ -669,7 +807,10 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
         f.pool = 0;
         f.stagingUsed = 0;
+        f.slicesUsed = 0;
         f.instancesUsed = 0;
+        settings_ = TerrainStore::instance().settings();
+        waitUntil_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
     }
     post_->beginFrame(in.frameIndex);
     TerrainStore& store = TerrainStore::instance();
@@ -677,14 +818,41 @@ bool TerrainRenderer::prepare(const Inputs& in) {
     const Frustum cameraFrustum = Frustum::fromViewProj(in.viewProj);
     std::vector<Patch> lists[5];
 
+    // Nearest first: they get what this frame may load. Terrains nobody sees are left out, but those around the
+    // camera are kept ready for when it turns.
+    struct Tile {
+        const SceneTerrain* terrain;
+        TerrainInfo info;
+        float distance;
+    };
+    std::vector<Tile> tiles;
     for (const SceneTerrain& st : *in.terrains) {
-        if (draws_.size() >= 64) break;
-        const std::shared_ptr<TerrainData> data = store.data(st.terrain.data);
-        if (!data || !data->valid() || data->treeLevels() == 0) continue;
-        GpuData* g = dataFor(st.terrain.data, data);
+        const TerrainInfo info = store.info(st.terrain.data);
+        if (!info.valid()) continue;
+        const Vec3 mn = st.position + Vec3{0.0f, info.minHeight - 0.5f, 0.0f}, mx = st.position + Vec3{info.size, info.maxHeight + 0.5f, info.size};
+        const float distance = std::sqrt(boxDistanceSq(mn, mx, in.camera));
+        bool seen = boxInFrustum(cameraFrustum.planes, mn, mx, false);
+        if (!seen && st.terrain.castShadows && in.cascades)
+            for (const ShadowCascade& cascade : *in.cascades) seen |= boxInFrustum(cascade.frustum.planes, mn, mx, true);
+        if (!seen && distance > std::min(in.farPlane, settings_.fullDetailDistance)) {
+            if (distance < in.farPlane && info.lods > 1) store.lod(st.terrain.data, info.lods - 1);  // (in memory when the camera turns)
+            continue;
+        }
+        tiles.push_back({&st, info, distance});
+    }
+    std::stable_sort(tiles.begin(), tiles.end(), [](const Tile& a, const Tile& b) { return a.distance < b.distance; });
+
+    for (const Tile& tile : tiles) {
+        const SceneTerrain& st = *tile.terrain;
+        GpuData* g = residentCopy(st, tile.info, tile.distance, in.lodScale);
+        if (!g) {
+            ++stats_.skipped;
+            continue;
+        }
         const std::shared_ptr<TerrainMaterial> material = store.material(st.terrain.material);
-        GpuMaterial* gm = g && material ? materialFor(st.terrain.material, *material) : nullptr;
-        if (!g || !gm) continue;
+        GpuMaterial* gm = material ? materialFor(st.terrain.material, *material) : nullptr;
+        if (!gm) continue;
+        const std::shared_ptr<const TerrainData>& data = g->data;
         const TerrainData& d = *data;
         const uint32_t levels = std::min(d.treeLevels(), kMaxLevels);
         // ranges double per level; at least 2.4 leaves wide (the morph needs that much room)
@@ -713,7 +881,7 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         // ---- uniforms
         ParamsGpu p{};
         set4(p.origin, st.position.x, st.position.y, st.position.z, d.size());
-        set4(p.grid, static_cast<float>(d.resolution()), d.cellSize(), static_cast<float>(kGridQuads), static_cast<float>(d.paintResolution()));
+        set4(p.grid, static_cast<float>(d.resolution()), d.cellSize(), static_cast<float>(kGridQuads), static_cast<float>(g->planes));
         set4(p.camera, in.camera.x, in.camera.y, in.camera.z, static_cast<float>(static_cast<int>(debug)));
         set4(p.material0, std::clamp(material->heightBlend, 0.0f, 1.0f), material->triplanarSlope, std::clamp(material->distanceTiling, 0.0f, 1.0f),
              std::max(material->distanceStart, 1.0f));
@@ -728,6 +896,8 @@ bool TerrainRenderer::prepare(const Inputs& in) {
             const float start = prev + (ranges[l] - prev) * 0.75f, end = ranges[l] * 0.98f;
             set4(p.morph[l], start, 1.0f / std::max(end - start, 1e-3f));
         }
+        // (the level view: levels of the whole terrain, whichever copy is drawn)
+        p.morph[0][2] = std::round(std::log2(static_cast<float>(tile.info.resolution - 1) / static_cast<float>(d.resolution() - 1)));
         LayersGpu lg{};
         for (size_t i = 0; i < material->layers.size() && i < TerrainMaterial::kMaxLayers; ++i) {
             const TerrainLayer& l = material->layers[i];
@@ -748,20 +918,21 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         if (!post_->uploadParams(in.frameIndex, &p, sizeof(p), pb, po) || !post_->uploadParams(in.frameIndex, &lg, sizeof(lg), lb, lo)) continue;
 
         // ---- set 1
-        if (f.pool == f.pools.size()) {
-            const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool * 2},
-                                           {rhi::ResourceType::SampledTexture, kSetsPerPool},
-                                           {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool * 4}};
-            const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
-            if (!pool) continue;
-            f.pools.push_back(pool);
-        }
         rhi::ResourceSet set = {};
-        while (f.pool < f.pools.size()) {
-            if ((set = ctx_->allocateSet(f.pools[f.pool], setLayout_))) break;
-            ++f.pool;
+        while (!set) {
+            if (f.pool == f.pools.size()) {
+                const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool * 2},
+                                               {rhi::ResourceType::SampledTexture, kSetsPerPool},
+                                               {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool * 4}};
+                const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
+                if (!pool) break;
+                f.pools.push_back(pool);
+                if (!(set = ctx_->allocateSet(pool, setLayout_))) break;
+            } else if (!(set = ctx_->allocateSet(f.pools[f.pool], setLayout_))) {
+                ++f.pool;
+            }
         }
-        if (!set) continue;  // the next terrain makes a new pool
+        if (!set) continue;
         using rhi::ResourceType;
         const rhi::ResourceWrite w[7] = {
             rhi::bufferWrite(0, ResourceType::UniformBuffer, pb, po, sizeof(ParamsGpu)),
@@ -799,22 +970,21 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         instanceBase_ = base;
     }
 
-    // ---- what brushes changed this frame, before anything draws terrains
+    // ---- what brushes changed and what comes closer, before anything draws terrains
     if (!uploads_.empty()) {
-        const rhi::Buffer staging = f.staging.buffer;
         RGGroup group(*in.graph, "Terrain");
         in.graph->addPass("Terrain Upload", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes images the graph does not track
             std::vector<Upload> uploads = uploads_;
-            return [uploads, staging](RGContext& c) {
+            return [uploads](RGContext& c) {
                 std::vector<rhi::TextureBarrier> barriers;
                 for (const Upload& u : uploads)
-                    barriers.push_back(imageBarrier(u.image, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferDst, 1, u.layers, true));
+                    barriers.push_back(imageBarrier(u.image, u.fresh ? rhi::Layout::Undefined : rhi::Layout::ShaderReadOnly, rhi::Layout::TransferDst, 1, u.layers, true));
                                 c.cmd.barrier(std::span<const rhi::TextureBarrier>(barriers.data(), static_cast<uint32_t>(barriers.size())), {}, {});
                 uint32_t index = 0;
                 for (const Upload& u : uploads) {
-                    rhi::ScopedLabel label(c.cmd, "Brush change", index++, 0u);
-                    c.cmd.copyBufferToTexture(staging, u.image, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(u.copies.data(), u.copies.size()));
+                    rhi::ScopedLabel label(c.cmd, "Terrain change", index++, 0u);
+                    c.cmd.copyBufferToTexture(u.from, u.image, rhi::Layout::TransferDst, std::span<const rhi::BufferTextureCopy>(u.copies.data(), u.copies.size()));
                 }
                 barriers.clear();
                 for (const Upload& u : uploads)
@@ -826,14 +996,21 @@ bool TerrainRenderer::prepare(const Inputs& in) {
 
     // ---- forget what was not seen for a while
     for (auto it = data_.begin(); it != data_.end();) {
-        if (frameNumber > it->second->lastUsed + 600) {
-            destroyImage(it->second->heights);
-            destroyImage(it->second->derived);
-            destroyImage(it->second->paint);
-            it = data_.erase(it);
-        } else {
-            ++it;
+        bool any = false;
+        for (std::unique_ptr<GpuData>& g : it->second.copies) {
+            if (!g) continue;
+            if (frameNumber > g->lastUsed + 600) {
+                destroyImages(*g);
+                g.reset();
+                continue;
+            }
+            // the images stay for when the camera turns back; how long the data stays is up to the memory limit
+            if (frameNumber > g->lastUsed + 2) g->data.reset();
+            any = true;
+            ++stats_.copies;
+            stats_.gpuBytes += g->bytes();
         }
+        it = any ? std::next(it) : data_.erase(it);
     }
     for (auto it = materials_.begin(); it != materials_.end();) {
         if (frameNumber > it->second->lastUsed + 600) {

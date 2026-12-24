@@ -242,8 +242,8 @@ private:
 };
 
 // Which packages a project uses: required ones, the ones it switched on, the ones on by default
-// that it did not switch off, project packages, plus everything those depend on (in dependency
-// order). Version ranges of dependencies are checked; problems go to `warnings`.
+// that it did not switch off (nor anything they need), project packages, plus everything those depend on (in
+// dependency order). Version ranges of dependencies are checked; problems go to `warnings`.
 std::vector<std::string> resolveEnabledPackages(const PackageCatalog& catalog, const ProjectSettings& settings,
                                                 std::vector<std::string>* warnings = nullptr);
 

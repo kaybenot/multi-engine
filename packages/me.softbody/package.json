@@ -1,0 +1,34 @@
+{
+  "id": "me.softbody",
+  "displayName": "Cloth, Ropes and Soft Bodies",
+  "version": "0.1.0",
+  "engine": "0.4.0",
+  "category": "Simulation",
+  "description": "Flags, curtains, capes, ropes, jelly and balloons on Jolt's soft bodies: the SoftBody component makes a sheet of cloth, a rope, or turns the entity's Model soft; Wind blows on them. Held by their entity, by another one or where they are painted, capes follow a character's bones and lie on its body. Simulated on every client for looks, or on the server as a part of the game.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.physics": "^0.4.0",
+    "me.rendering": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.SoftBody"
+  ],
+  "samples": [
+    {
+      "displayName": "Cloth and Ropes",
+      "description": "A flag on a pole in the wind, a curtain that boxes fall through, a rope between two posts, a lamp on a swinging rope, and jelly and a balloon that the server simulates. A blast every few seconds pushes all of them. Press Play after importing.",
+      "path": "Samples~/ClothAndRopes"
+    }
+  ]
+}

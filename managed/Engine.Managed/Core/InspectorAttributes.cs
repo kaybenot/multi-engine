@@ -45,6 +45,8 @@ public enum AssetKind
     Action = 22,
     /// <summary>Render textures (.rendertexture: what a camera with a target texture draws into; package me.rendering).</summary>
     RenderTexture = 23,
+    /// <summary>Soft body painting (.softbody: which points of a model are held, how far others may move; package me.softbody).</summary>
+    SoftBody = 24,
 }
 
 /// <summary>

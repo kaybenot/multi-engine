@@ -78,6 +78,15 @@ enum class BuiltinMesh : uint64_t {
 bool builtinMesh(uint64_t assetId, MeshData& out);
 const char* builtinMeshName(uint64_t assetId);  // "Sphere", ...; nullptr when it is not one
 
+// Generated meshes: made on the fly from their id like the built-in ones. They are what cloth and ropes are drawn with
+// (package me.softbody moves their vertices, me/rendering/DeformedMesh.h).
+//  - A grid of columns x rows squares, 1 x 1 m around the origin, facing +Z, (columns + 1) * (rows + 1) vertices row by row from
+//    the top left. Unless it is one-sided the same vertices follow once more, facing -Z.
+//  - A tube 1 m long around the Y axis from y = 0 down, 1 m wide: segments + 1 rings of sides + 1 vertices, then the two
+//    ends (each: its center, then sides + 1 vertices around).
+uint64_t gridMeshId(uint32_t columns, uint32_t rows, bool oneSided = false);
+uint64_t tubeMeshId(uint32_t segments, uint32_t sides);
+
 inline uint32_t packColor(float r, float g, float b, float a = 1.0f) {
     auto c = [](float v) { return static_cast<uint32_t>(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); };
     return c(r) | (c(g) << 8) | (c(b) << 16) | (c(a) << 24);
