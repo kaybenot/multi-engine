@@ -318,6 +318,11 @@ jobs:
           complete: ${{ steps.build.outcome == 'success' }}
 
   web:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [web, web-threads]  # the engine without threads and with them (docs/design/web-builds.md)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -343,21 +348,21 @@ jobs:
           npm init -y > /dev/null && npm install playwright && npx playwright install --with-deps chromium
       - uses: ./.github/actions/compiler-cache/restore
         with:
-          name: web
+          name: ${{ matrix.target }}
           path: .ccache
       - name: Build the engine for the browser, its tests in Node.js
         id: build
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          bash ./build.sh web test
+          bash ./build.sh ${{ matrix.target }} test
       - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
-          name: web
+          name: ${{ matrix.target }}
           path: .ccache
           complete: ${{ steps.build.outcome == 'success' }}
       - name: A C# game in Chromium
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           dotnet build managed/MultiEngine.sln -c Release -nologo -v:minimal
-          NODE_PATH="$RUNNER_TEMP/playwright/node_modules" bash tests/web/run-smoke.sh
+          ME_WEB_THREADS=${{ matrix.target == 'web-threads' && '1' || '' }} NODE_PATH="$RUNNER_TEMP/playwright/node_modules" bash tests/web/run-smoke.sh

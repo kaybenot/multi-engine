@@ -514,6 +514,11 @@ ClientRun runClient(int argc, char** argv) {
         };
     }
     setup.localServer = serverSettings(project, true);
+#ifdef __EMSCRIPTEN__
+    // .NET runs C# only on its own threads in a browser: the local server ticks on this one
+    if (setup.serverLoop == LocalServerLoop::Thread) setup.serverLoop = LocalServerLoop::Frame;
+    setup.localServer.instanceThreads = 1;
+#endif
     setup.localClient = clientSettings(project, true);
     setup.remoteClient = clientSettings(project);
     setup.serverScenes = [&game, content](const std::string& name, const LocalServer::SceneLoader& load) {

@@ -1,9 +1,13 @@
 #include "WebOutput.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include <emscripten/em_js.h>
 #include <emscripten/eventloop.h>
+
+#include "me/core/JobSystem.h"  // kThreads
+#include "me/core/WebPage.h"
 
 namespace me::audio {
 namespace {
@@ -145,33 +149,49 @@ EM_JS(double, meWebAudioBurst, (), { return globalThis.meAudioOutput.context.bas
 
 uint32_t WebOutput::open(uint32_t sampleRate, uint32_t blockFrames, float maxLeadSeconds, void (*timer)(void*), void* user) {
     close();
-    rate_ = static_cast<uint32_t>(meWebAudioOpen(static_cast<int>(sampleRate), kProcessor));
+    rate_ = static_cast<uint32_t>(onPage([&] { return meWebAudioOpen(static_cast<int>(sampleRate), kProcessor); }));
     if (!rate_) return 0;
-    minLead_ = 2.0 * blockFrames / rate_ + meWebAudioBurst();
+    minLead_ = 2.0 * blockFrames / rate_ + onPage([&] { return meWebAudioBurst(); });
     maxLead_ = std::max(minLead_, static_cast<double>(maxLeadSeconds));
     lead_ = std::min(maxLead_, minLead_ + kTimer);
     lastFeed_ = -1.0;
     missed_ = 0;
     missedFrames_ = 0;
-    interval_ = emscripten_set_interval(timer, kTimer * 1000.0, user);
+    if constexpr (kThreads) {
+        // a thread of its own, so a long frame of the game does not break the sound off
+        quit_.store(false);
+        feeder_ = std::thread([this, timer, user] {
+            while (!quit_.load(std::memory_order_acquire)) {
+                timer(user);
+                std::this_thread::sleep_for(std::chrono::duration<double>(kTimer));
+            }
+        });
+    } else {
+        interval_ = emscripten_set_interval(timer, kTimer * 1000.0, user);
+    }
     return rate_;
 }
 
 void WebOutput::close() {
     if (!rate_) return;
-    emscripten_clear_interval(interval_);
-    meWebAudioClose();
+    if (feeder_.joinable()) {
+        quit_.store(true, std::memory_order_release);
+        feeder_.join();
+    } else {
+        emscripten_clear_interval(interval_);
+    }
+    onPage([&] { return meWebAudioClose(); });
     rate_ = 0;
 }
 
 WebOutput::State WebOutput::state() const {
     if (!rate_) return State::Locked;
-    const int s = meWebAudioState();
+    const int s = onPage([&] { return meWebAudioState(); });
     return s == 1 ? State::Playing : s == 2 ? State::Stopped : State::Locked;
 }
 
 void WebOutput::pause(bool paused) {
-    if (rate_) meWebAudioPause(paused ? 1 : 0);
+    if (rate_) onPage([&] { return meWebAudioPause(paused ? 1 : 0); });
 }
 
 uint32_t WebOutput::wanted(double now) {
@@ -180,18 +200,18 @@ uint32_t WebOutput::wanted(double now) {
     lead_ = std::max(minLead_, lead_ - lead_ * kLeadDecay * gap);
     // a gap no lead covers (loading a map) says nothing about the next ones
     if (gap < maxLead_) lead_ = std::max(lead_, minLead_ + 1.25 * gap);
-    if (const int missed = meWebAudioMissed(); missed != missedFrames_) {
+    if (const int missed = onPage([&] { return meWebAudioMissed(); }); missed != missedFrames_) {
         missedFrames_ = missed;
         ++missed_;
         if (gap < maxLead_) lead_ *= 1.25;
     }
     lead_ = std::min(lead_, maxLead_);
-    const double want = lead_ * rate_ - meWebAudioQueued();
+    const double want = lead_ * rate_ - onPage([&] { return meWebAudioQueued(); });
     return want > 0.0 ? static_cast<uint32_t>(want) : 0;
 }
 
-void WebOutput::write(const float* stereo, uint32_t frames) { meWebAudioWrite(stereo, static_cast<int>(frames)); }
+void WebOutput::write(const float* stereo, uint32_t frames) { onPage([&] { return meWebAudioWrite(stereo, static_cast<int>(frames)); }); }
 
-double WebOutput::latency() const { return rate_ ? meWebAudioQueued() / rate_ + meWebAudioDeviceLatency() : 0.0; }
+double WebOutput::latency() const { return rate_ ? onPage([&] { return meWebAudioQueued(); }) / rate_ + onPage([&] { return meWebAudioDeviceLatency(); }) : 0.0; }
 
 }  // namespace me::audio
