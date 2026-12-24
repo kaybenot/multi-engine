@@ -35,6 +35,12 @@ rem  Visual Studio 2026" with the C++ component; Visual Studio 2022 works too, w
 rem  Ninja is used when available (the VS Build Tools include it).
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
+rem Everything runs in :main, and its exit code is given back here: "exit /b 1" deep in a block ends the script, but
+rem "cmd /c build.bat" and "call build.bat || ..." got 0 from it, so a failed build or test looked like a good one.
+call :main %*
+exit /b !errorlevel!
+
+:main
 
 set "CONFIG="
 set "ACTION=build"

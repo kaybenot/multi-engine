@@ -306,6 +306,7 @@ void VersionControlModule::pushCurrentBranch() {
 // ============================================================================ panel
 
 void VersionControlModule::drawPanel(bool& open) {
+    ImGui::SetNextWindowSize(ImVec2(480, 640), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Version control", "Git").c_str(), &open)) {
         ImGui::End();
         return;
@@ -332,8 +333,11 @@ void VersionControlModule::drawPanel(bool& open) {
     ImGui::SameLine();
     if (!g.upstream.empty()) ImGui::TextDisabled("-> %s  ^%d v%d", g.upstream.c_str(), g.ahead, g.behind);
     else ImGui::TextDisabled("%s", g.remoteUrl.empty() ? tr("(local only)") : tr("(not pushed yet)"));
-    if (g.top != context_->project().root && !g.top.empty())
-        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", trf("The repository is {} (above the project).", pathToUtf8(g.top)).c_str());
+    if (g.top != context_->project().root && !g.top.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Warn));
+        ImGui::TextWrapped("%s", trf("The repository is {} (above the project).", pathToUtf8(g.top)).c_str());
+        ImGui::PopStyleColor();
+    }
 
     const bool busy = git_.busy();
     ImGui::BeginDisabled(busy);

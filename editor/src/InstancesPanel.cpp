@@ -30,6 +30,7 @@ std::string megabytes(size_t bytes) { return std::format("{:.1f} MB", static_cas
 
 void InstancesPanel::draw() {
     PlayService& play = context_.play;
+    ImGui::SetNextWindowSize(ImVec2(560, 460), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Instances", "Instances").c_str(), &context_.editor.windowOpen("Instances"))) {
         ImGui::End();
         return;

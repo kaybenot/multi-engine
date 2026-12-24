@@ -36,6 +36,10 @@ namespace me {
 // The registry the Package Manager and the hub use when a project names none.
 inline constexpr const char* kDefaultPackageRegistry = "https://raw.githubusercontent.com/kaybenot/multi-engine-packages/main/index.json";
 
+// The tar that packs and unpacks package archives, for a command line. On Windows the system's own: a GNU tar earlier in PATH
+// (Git Bash) takes D:\path for a file on a computer named D.
+std::string tarCommand();
+
 struct RegistryVersion {
     std::string version;
     std::string engine;  // version range of the engine ("^0.5.0", ">=0.5.0"; a bare version means "or newer"); empty: any

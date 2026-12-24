@@ -37,6 +37,7 @@
 #include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
 #include "me/core/Sha256.h"
+#include "me/packages/PackageRegistry.h"
 #include "me/packages/PackageSigning.h"
 
 namespace me::editor {
@@ -264,9 +265,48 @@ void PackageManagerPanel::importSample(const PackageManifest& m, const PackageSa
         fs::remove_all(to / "Audio", ec);
         logInfo("{}", trf("The sample's sounds and audio events are in Audio/ ({} files).", moved));
     }
+    // ... and what it needs in the project's settings is added to them (names of actions, tags, ...); what the project has stays
+    if (fs::is_directory(to / ProjectSettings::kFolder, ec)) {
+        ProjectSettings& settings = context_.editor.projectSettings();
+        std::string sections;
+        for (const auto& entry : fs::directory_iterator(to / ProjectSettings::kFolder, ec)) {
+            if (entry.path().extension() != ".json") continue;
+            std::ifstream in(entry.path(), std::ios::binary);
+            const json wanted = json::parse(in, nullptr, false, true);
+            if (!wanted.is_object()) {
+                logWarn("{}", trf("The sample's settings cannot be read: {}", pathToUtf8(entry.path().filename())));
+                continue;
+            }
+            const std::string name = pathToUtf8(entry.path().stem());
+            json& section = settings.section(name);
+            const json before = section;
+            addMissingSettings(section, wanted);
+            if (section != before) sections += (sections.empty() ? "" : ", ") + name;
+        }
+        ec.clear();
+        fs::remove_all(to / ProjectSettings::kFolder, ec);
+        if (!sections.empty()) {
+            context_.editor.saveProjectSettings();
+            logInfo("{}", trf("Added what the sample needs to Project Settings: {}", sections));
+        }
+    }
     logInfo("{}", trf("Sample imported: {}", pathToUtf8(to.lexically_relative(project.root))));
     context_.editor.refreshAssets();
-    context_.editor.buildScripts();  // samples may bring scripts
+    // its scripts compile with the game: without the packages they use, the whole game would stop compiling
+    std::vector<std::string> uses = sample.packages;
+    uses.insert(uses.begin(), m.id);
+    bool enabled = false;
+    for (const std::string& id : uses) {
+        if (context_.editor.packages().enabled(id)) continue;
+        if (!PackageCatalog::instance().find(id)) {
+            logWarn("{}", trf("The sample needs the package {}, which is not installed.", id));
+            continue;
+        }
+        host_.setEnabled(id, true);
+        enabled = true;
+    }
+    if (enabled) host_.reloadAndBuildLater();
+    else context_.editor.buildScripts();
     host_.showFolder(to);
 }
 
@@ -444,13 +484,13 @@ bool PackageManagerPanel::installFromRegistry(const std::string& id, const std::
         const std::string actual = sha256File(archive);
         if (actual != sha) return done(false, trf("The download of {} does not match the registry (SHA-256 {}, expected {}): not installed.", j.id, actual, sha));
         // no links in the archive: they could point outside the folder (tar refuses absolute paths and '..' itself)
-        if (GitClient::exec("tar -tvzf " + GitClient::quote(pathToUtf8(archive)), out) != 0) return done(false, "tar: " + out.substr(0, 300));
+        if (GitClient::exec(tarCommand() + " -tvzf " + GitClient::quote(pathToUtf8(archive)), out) != 0) return done(false, "tar: " + out.substr(0, 300));
         for (size_t line = 0; line < out.size();) {
             const size_t end = std::min(out.find('\n', line), out.size());
             if (end > line && (out[line] == 'l' || out[line] == 'h')) return done(false, trf("The archive of {} contains links: not installed.", j.id));
             line = end + 1;
         }
-        if (GitClient::exec("tar -xzf " + GitClient::quote(pathToUtf8(archive)) + " -C " + GitClient::quote(pathToUtf8(j.work / "unpacked")), out) != 0)
+        if (GitClient::exec(tarCommand() + " -xzf " + GitClient::quote(pathToUtf8(archive)) + " -C " + GitClient::quote(pathToUtf8(j.work / "unpacked")), out) != 0)
             return done(false, "tar: " + out.substr(0, 300));
         fs::path folder = j.work / "unpacked";
         if (!fs::exists(folder / "package.json", ec)) {  // or in one top folder

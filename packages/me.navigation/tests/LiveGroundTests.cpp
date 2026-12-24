@@ -147,7 +147,8 @@ public:
             if (widest) *widest = std::max(*widest, std::abs(world.get<Transform>(e)->position.z - line));
             if (s.status == static_cast<uint32_t>(NavStatus::Arrived)) return s.failReason == 0;
             if (s.status == static_cast<uint32_t>(NavStatus::Failed)) return false;
-            if (navigation.stats().liveWaiting) std::this_thread::sleep_for(std::chrono::milliseconds(10));  // (a tick of a game takes longer)
+            // as long as a tick of a game: an agent waits a number of ticks for its ground, and a busy machine needs that time to make it
+            if (navigation.stats().liveWaiting) std::this_thread::sleep_for(std::chrono::duration<float>(kDt));
         }
         return false;
     }

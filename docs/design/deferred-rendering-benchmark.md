@@ -65,6 +65,22 @@ What this says:
 
 The first measurements found that the G-buffer pass did not use the GPU's culling: it drew the whole CPU list. In `forest` the pass took 0.551 ms; drawn from the culled list it takes 0.195 ms.
 
+## MSAA, time
+
+RTX 3070, 1920 × 1080, Full tier, 200 frames after 60 of warm-up, two runs agree (`render_bench --render-path deferred --msaa 4`). Median GPU time of a frame in ms:
+
+| scene | forward | deferred | forward, MSAA 4x | deferred, MSAA 4x |
+|---|---|---|---|---|
+| simple | 0.77 | 0.91 | 0.69 | 1.63 |
+| outdoor | 3.05 | 3.10 | 3.33 | 3.55 |
+| interior | 1.30 | 1.48 | 1.32 | 2.58 |
+| forest | 1.77 | 1.88 | 1.97 | 3.23 |
+| crowd | 2.36 | 2.40 | 2.61 | 3.78 |
+| city | 2.14 | 2.30 | 1.81 | 2.99 |
+| **layers** | 9.49 | 2.41 | 9.5 | 3.49 |
+
+With MSAA the deferred path pays for a G-buffer of four samples: 0.2 to 1.4 ms more than forward in every scene but `layers`. A game that wants MSAA should stay with clustered forward; deferred goes with TAA, SMAA or FXAA.
+
 ## MSAA, picture
 
 `render_tests --gpu` on Mesa's CPU driver (lavapipe), 640 × 360, 4 samples, against a picture without MSAA at 4 × 4 the resolution, averaged. The mean difference per channel in 8-bit steps, and the pixels that differ by more than 4:

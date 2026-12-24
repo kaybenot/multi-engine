@@ -1325,6 +1325,7 @@ void EditorApp::update(float dt) {
     if (packagesDirty_) {
         packagesDirty_ = false;
         reloadPackages();
+        if (std::exchange(scriptsAfterReload_, false)) startScriptBuild();
     }
     forEachPackage("update", [dt](EditorPackage& m) { m.update(dt); });
     scenes_.autosave(dt);

@@ -75,6 +75,7 @@ struct PackageSample {
     std::string name;
     std::string description;
     std::string path;       // relative to the package folder, e.g. "Samples~/Basics"
+    std::vector<std::string> packages;  // what it uses besides its package and what that depends on: importing it switches them on
 };
 
 struct PackageManifest {

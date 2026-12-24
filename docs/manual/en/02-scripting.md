@@ -136,7 +136,13 @@ Vector3 way = World.Get<Transform>(player).Position - home;   // the difference 
 float distance = WorldPosition.Distance(home, World.Get<Transform>(player).Position);
 ```
 
-`Vector3 p = transform.Position` still compiles and rounds to the nearest float. `WorldPosition.FromDoubles` and `ToDoubles` are for your own maths and files. A component field of type `WorldPosition` is saved and replicated like any other. How far out positions are sent over the network is Project Settings → Network → World size (16 km by default).
+`Vector3 p = transform.Position` still compiles and rounds to the nearest float. Only a condition that mixes the two types needs help, because the compiler cannot choose between them (error CS0172, for example in a project from engine 0.7). Give both sides the same type:
+
+```csharp
+var at = World.IsAlive(target) ? World.Get<Transform>(target).Position : WorldPosition.Zero;    // not Vector3.Zero
+```
+
+`WorldPosition.FromDoubles` and `ToDoubles` are for your own maths and files. A component field of type `WorldPosition` is saved and replicated like any other. How far out positions are sent over the network is Project Settings → Network → World size (16 km by default).
 
 ## Messages (RPC)
 

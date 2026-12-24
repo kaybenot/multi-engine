@@ -1,6 +1,7 @@
 // Collision of a large world of terrains: only what is needed is in memory (PhysicsSettings::terrainCollisionMemory),
 // and everything collides and answers as if all of it were. docs/design/terrain-streaming.md
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -361,18 +362,24 @@ void testChanged(const AssetDatabase& assets) {
     }
 }
 
-// Cloth that falls far from everything else: the ground under it is there, on the map and in a client's own simulation.
-void testSoftBodies() {
-    constexpr int kPoints = 6;
+// A square cloth of kPoints x kPoints particles, 20 cm apart.
+std::shared_ptr<SoftBodyShape> clothShape(int kPoints) {
     auto shape = std::make_shared<SoftBodyShape>();
     shape->id = 1;
     for (int z = 0; z < kPoints; ++z)
         for (int x = 0; x < kPoints; ++x) shape->particles.push_back({static_cast<float>(x) * 0.2f, 0.0f, static_cast<float>(z) * 0.2f});
-    for (uint32_t z = 0; z + 1 < kPoints; ++z)
-        for (uint32_t x = 0; x + 1 < kPoints; ++x) {
-            const uint32_t a = z * kPoints + x, b = a + 1, c = a + kPoints, d = c + 1;
+    const auto side = static_cast<uint32_t>(kPoints);
+    for (uint32_t z = 0; z + 1 < side; ++z)
+        for (uint32_t x = 0; x + 1 < side; ++x) {
+            const uint32_t a = z * side + x, b = a + 1, c = a + side, d = c + 1;
             for (const uint32_t i : {a, c, b, b, c, d}) shape->triangles.push_back(i);
         }
+    return shape;
+}
+
+// Cloth that falls far from everything else: the ground under it is there, on the map and in a client's own simulation.
+void testSoftBodies() {
+    const auto shape = clothShape(6);
     for (const PhysicsWorld::Role role : {PhysicsWorld::Role::Server, PhysicsWorld::Role::Client}) {
         Scene s(1, role);
         const Vec3 start{2811.0f, ground(2811.0f, 1290.0f) + 4.0f, 1290.0f};
@@ -393,6 +400,51 @@ void testSoftBodies() {
         std::printf("  cloth on the %s: at most %.3f m from the ground\n", role == PhysicsWorld::Role::Server ? "map" : "client", worst);
         CHECK(worst < 0.25f);
     }
+}
+
+// Cloth high over a valley, but lower than the hills around it: its particles do not search the ground far below them, so it
+// takes about as long as cloth near the ground. A round valley: all of its ground is about as far away, the most to search.
+void testSoftBodiesFarAbove(const AssetDatabase& assets) {
+    constexpr uint64_t kValley = 900;
+    constexpr float kRadius = 150.0f, kHigh = 130.0f;
+    HeightFieldCollision hf;
+    hf.samples = kSamples;
+    hf.cellSize = kCell;
+    for (uint32_t z = 0; z < kSamples; ++z)
+        for (uint32_t x = 0; x < kSamples; ++x) {
+            const float dx = static_cast<float>(x) * kCell - 0.5f * kSize, dz = static_cast<float>(z) * kCell - 0.5f * kSize;
+            hf.heights.push_back(kRadius - std::sqrt(std::max(0.0f, kRadius * kRadius - dx * dx - dz * dz)));
+        }
+    std::string error;
+    CHECK(writeHeightFieldCollision(assets.importedPath(kValley, ".hcol"), hf, &error));
+    const auto fastestStep = [&](float y) {
+        World world(registry());
+        JoltPhysicsWorld physics(PhysicsWorld::Role::Client, Scene::settings(64));
+        const EntityId terrain = world.create();
+        world.add<Transform>(terrain);
+        world.add<Terrain>(terrain)->data = kValley;
+        const EntityId e = world.create();
+        const Vec3 at{kSize * 0.5f, y, kSize * 0.5f};
+        world.add<Transform>(e)->position = at;
+        SoftBodyDesc desc;
+        desc.shape = clothShape(16);
+        desc.tuning.gravityScale = 0.0f;
+        SoftBodies& soft = physics.softBodies();
+        CHECK(soft.put(e, desc, at, Quat{}));
+        double best = 1e9;
+        for (int i = 0; i < 20; ++i) {
+            physics.sync(world, kDt);
+            soft.addImpulse(e, {0.01f, 0, 0});  // (or it falls asleep)
+            const auto start = std::chrono::steady_clock::now();
+            soft.step(kDt);
+            best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        CHECK(!soft.sleeping(e));
+        return best;
+    };
+    const double near = fastestStep(2.0f), far = fastestStep(kHigh);
+    std::printf("  a step of cloth 2 m above the ground: %.3f ms, %.0f m above it: %.3f ms\n", near, kHigh, far);
+    CHECK(far < near * 3.0);
 }
 
 }  // namespace
@@ -416,6 +468,7 @@ int main() {
         testScattered();
         std::printf("bodies\n");
         testSoftBodies();
+        testSoftBodiesFarAbove(assets);
         std::printf("soft bodies\n");
         testSleepers();
         std::printf("sleeping bodies\n");

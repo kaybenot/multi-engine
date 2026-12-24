@@ -209,7 +209,7 @@ int pack(const std::vector<std::string>& args) {
     int status = 1;
     if (problem.empty() && check.status != me::PackageSignatureStatus::Invalid) {
         // tar ships with Windows 10+, Linux and macOS; the package's files are at the archive's root
-        command = "tar -czf \"" + archive.string() + "\" -C \"" + staged.string() + "\" .";
+        command = me::tarCommand() + " -czf \"" + archive.string() + "\" -C \"" + staged.string() + "\" .";
         status = std::system(command.c_str());
     }
     fs::remove_all(staged, ec);

@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
     {
         const std::string text =
             "#include \"me_nodes.slang\"\n"
+            "// Functions marked \"@node Category/Name\" are nodes.\n"
             "// @node Effects/Dissolve: Burns the surface away.\n"
             "float4 Dissolve(float4 Color, float Noise, float Amount /*= 0.5*/, out float Mask)\n"
             "{\n    Mask = step(Amount, Noise);\n    return Color * Mask;\n}\n"
@@ -145,6 +146,7 @@ int main(int argc, char** argv) {
         std::vector<NodeDef> defs = parseNodeLibrary(text, file.generic_string(), "custom.test.", &problems);
         for (const std::string& p : problems) std::cerr << "problem: " << p << "\n";
         check(defs.size() == 2, "node library: two @node functions");
+        check(problems.empty(), "node library: a comment about @node is no marker");
         if (defs.size() == 2) {
             check(defs[0].inputs.size() == 3 && defs[0].outputs.size() == 2 && defs[0].category == "Custom/Effects", "Dissolve ports");
             check(defs[0].inputs[2].value[0] == 0.5f, "Dissolve default value");

@@ -1,6 +1,7 @@
 #include "me/packages/PackageRegistry.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <set>
 
 #include <nlohmann/json.hpp>
@@ -158,6 +159,15 @@ bool PackageRegistryIndex::parse(const json& j, PackageRegistryIndex& out, std::
         out.packages.push_back(std::move(p));
     }
     return true;
+}
+
+std::string tarCommand() {
+#ifdef _WIN32
+    char system[260] = {};
+    size_t size = 0;
+    if (getenv_s(&size, system, sizeof(system), "SystemRoot") == 0 && size > 1) return std::string(system) + "\\System32\\tar.exe";
+#endif
+    return "tar";
 }
 
 std::vector<std::string> validatePackageRegistry(const json& j) {

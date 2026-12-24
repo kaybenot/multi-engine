@@ -191,6 +191,55 @@ if(NOT _pool_code MATCHES "Multi Engine: drop the finished jobs")  # (once, as a
     file(WRITE "${_pool}.cpp" "${_pool_fixed}")
 endif()
 
+# A soft body looks for the triangle of a terrain or mesh nearest to each of its particles, however far away it is: a flag 50 m
+# above hilly ground went through thousands of triangles per particle, 20 ms a step. Only what the body can reach in the step
+# matters (the bounds with which the broad phase looks for the shapes it may touch). (softbody_tests: far above a terrain)
+set(_near "${jolt_SOURCE_DIR}/Jolt/Physics/Collision/CollideSoftBodyVert")
+file(READ "${_near}exIterator.h" _near_iterator)
+file(READ "${_near}icesVsTriangles.h" _near_triangles)
+file(READ "${_soft}" _near_soft)
+if(NOT _near_iterator MATCHES "Multi Engine: only what is near")  # (once, as above)
+    string(REPLACE [[
+	/// Update penetration of the current vertex
+]] [[
+	// Multi Engine: only what is near (cmake/DependenciesCore.cmake)
+	float							mMaxDistance = FLT_MAX;
+
+	/// Update penetration of the current vertex
+]] _near_iterator_fixed "${_near_iterator}")
+    string(REPLACE "mClosestDistanceSq = FLT_MAX;" "mMaxDistanceSq = inVertex.mMaxDistance < 1.0e18f? Square(inVertex.mMaxDistance) : FLT_MAX;\n\t\tmClosestDistanceSq = mMaxDistanceSq;"
+           _near_triangles_fixed "${_near_triangles}")
+    string(REPLACE "if (mClosestDistanceSq < FLT_MAX)" "if (mClosestDistanceSq < mMaxDistanceSq)" _near_triangles_fixed "${_near_triangles_fixed}")
+    string(REPLACE "	float				mClosestDistanceSq;\n" "	float				mClosestDistanceSq;\n	float				mMaxDistanceSq;\n" _near_triangles_fixed "${_near_triangles_fixed}")
+    string(REPLACE [[
+	// Generate collision planes
+	for (const CollidingShape &cs : mCollidingShapes)
+		for (const LeafShape &shape : cs.mShapes)
+			shape.mShape->CollideSoftBodyVertices(shape.mTransform, shape.mScale, CollideSoftBodyVertexIterator(mVertices.data() + inVertexStart), inNumVertices, int(&cs - mCollidingShapes.data()));
+]] [[
+	// Multi Engine: only what is near (cmake/DependenciesCore.cmake)
+	AABox me_reach = mLocalBounds;
+	me_reach.Encapsulate(mLocalPredictedBounds);
+	CollideSoftBodyVertexIterator me_vertices(mVertices.data() + inVertexStart);
+	me_vertices.mMaxDistance = me_reach.GetSize().Length() + mVertexRadius + CollideSoftBodyVerticesVsTriangles::sTriangleThickness;
+
+	// Generate collision planes
+	for (const CollidingShape &cs : mCollidingShapes)
+		for (const LeafShape &shape : cs.mShapes)
+			shape.mShape->CollideSoftBodyVertices(shape.mTransform, shape.mScale, me_vertices, inNumVertices, int(&cs - mCollidingShapes.data()));
+]] _near_soft_fixed "${_near_soft}")
+    string(REPLACE "#include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>\n"
+           "#include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>\n#include <Jolt/Physics/Collision/Shape/ScaleHelpers.h>\n#include <Jolt/Physics/Collision/CollideSoftBodyVerticesVsTriangles.h>\n" _near_soft_fixed "${_near_soft_fixed}")
+    if(_near_iterator_fixed STREQUAL _near_iterator OR NOT _near_triangles_fixed MATCHES "inVertex.mMaxDistance"
+       OR NOT _near_triangles_fixed MATCHES "mClosestDistanceSq < mMaxDistanceSq" OR NOT _near_triangles_fixed MATCHES "float				mMaxDistanceSq"
+       OR NOT _near_soft_fixed MATCHES "me_reach" OR NOT _near_soft_fixed MATCHES "CollideSoftBodyVerticesVsTriangles.h")
+        message(FATAL_ERROR "Jolt's soft body collisions changed: check whether they still need the fix in cmake/DependenciesCore.cmake")
+    endif()
+    file(WRITE "${_near}exIterator.h" "${_near_iterator_fixed}")
+    file(WRITE "${_near}icesVsTriangles.h" "${_near_triangles_fixed}")
+    file(WRITE "${_soft}" "${_near_soft_fixed}")
+endif()
+
 # --- Recast & Detour: navigation meshes (package me.navigation; server, client and editor) -------
 # zlib license. Recast builds the meshes (the editor's bake, tile rebuilds of dynamic obstacles),
 # Detour holds them and answers queries (paths, nearest points, rays), DetourTileCache rebuilds tiles

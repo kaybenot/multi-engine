@@ -335,6 +335,7 @@ bool MapService::buildHlods(const MapDefinition& map) {
 // ============================================================================ the page
 
 void MapsPanel::draw() {
+    ImGui::SetNextWindowSize(ImVec2(860, 560), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("Maps", "Maps").c_str(), &context_.editor.windowOpen("Maps"))) {
         ImGui::End();
         return;

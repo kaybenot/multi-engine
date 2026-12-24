@@ -690,7 +690,9 @@ void testCameraEffects(AppWindow& app, SceneRenderer& scene, const std::string& 
         CHECK(low.passes.size() < medium.passes.size() && medium.passes.size() < full.passes.size());
         CHECK(!low.has("Opaque (MSAA)") && low.has("Opaque") && full.has("Opaque (MSAA)") == (aa != AntiAliasing::TAA));
         // the shadow maps are shared: a camera with sun shadows makes the screen draw all of its cascades again, one without does not
-        CHECK(full.screen.shadowCascadesCached == 0 && low.screen.shadowCascadesCached > 0);
+        // (the two nearest are drawn every frame, and the Compat tier has no others)
+        CHECK(full.screen.shadowCascadesCached == 0);
+        CHECK(low.screen.shadowCascadesCached == full.screen.shadowCascades - 2);
         CHECK(low.screen.shadowCascades > 0 && low.screen.shadowViews == 0 && low.screen.shadowViewsCached == 6);
         // the same scene without its shadows: brighter, not black
         CHECK(brightness(low.picture) > brightness(full.picture) && brightness(full.picture) > 5.0);

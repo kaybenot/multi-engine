@@ -35,7 +35,9 @@ fs::path g_reportDir;
 std::function<void()> g_emergency;
 fs::path g_lastReport;
 std::atomic<bool> g_quiet{false};
+#ifndef _WIN32
 std::atomic<bool> g_crashing{false};
+#endif
 
 std::string stamp() {
     std::time_t t = std::time(nullptr);
@@ -163,8 +165,21 @@ void showCrashMessage(const fs::path& report) {
     MessageBoxW(nullptr, text.c_str(), L"Multi Engine", MB_ICONERROR | MB_OK | MB_TOPMOST);
 }
 
+// True for the first thread that crashes: it writes the report. A mistake in a job often crashes several threads at the same
+// moment; the others wait here, because returning would end the process with the report half written. False: the report itself
+// crashed.
+bool firstToCrash() {
+    static std::atomic<DWORD> reporting{0};
+    DWORD none = 0;
+    if (reporting.compare_exchange_strong(none, GetCurrentThreadId())) return true;
+    if (none == GetCurrentThreadId()) return false;
+    Sleep(60 * 1000);  // (the process ends long before, unless its message box is open)
+    while (!g_quiet) Sleep(1000);
+    return false;
+}
+
 LONG WINAPI unhandledFilter(EXCEPTION_POINTERS* ep) {
-    if (g_crashing.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
+    if (!firstToCrash()) return EXCEPTION_CONTINUE_SEARCH;
     fs::path report = writeReport(ep, "crash");
     runEmergency();
     showCrashMessage(report);
@@ -172,7 +187,7 @@ LONG WINAPI unhandledFilter(EXCEPTION_POINTERS* ep) {
 }
 
 void onAbort(int) {
-    if (g_crashing.exchange(true)) return;
+    if (!firstToCrash()) return;
     fs::path report = writeReport(nullptr, "abort (assertion or fatal error)");
     runEmergency();
     showCrashMessage(report);
@@ -216,7 +231,7 @@ void onSignal(int sig) {
 
 void onTerminate() {
 #ifdef _WIN32
-    if (!g_crashing.exchange(true)) {
+    if (firstToCrash()) {
         fs::path report = writeReport(nullptr, "std::terminate (an exception nobody caught)");
         runEmergency();
         showCrashMessage(report);

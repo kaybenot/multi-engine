@@ -667,6 +667,7 @@ private:
     std::vector<ActivePackage> editorPackages_;
     std::vector<std::string> packageWarnings_;
     bool packagesDirty_ = false;  // reload requested (applied between frames)
+    bool scriptsAfterReload_ = false;  // ... and the scripts built after it
 
     // the built-in code editor (+ the C# language server it runs for the project)
     CodeEditor codeEditor_;

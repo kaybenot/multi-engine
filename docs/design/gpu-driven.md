@@ -288,12 +288,24 @@ lamps of which 16 have shadows at a time, people walking under some of them.
 - The stable order costs 0.02 ms of the GPU frame in the forest (1.845 to 1.861) and 0.05 ms in the city (5.928 to 5.975), medians of 8 runs. The
   culling passes take about 0.01 to 0.02 ms of it; the city's shadow pass is 0.07 ms slower for a reason not found yet.
 
-**Shadow casters** (city, on a software renderer, 4 CPU cores, so only the ratio means something; **not measured on a graphics card yet**): 24,020 of the casters
+**Shadow casters** (city, on a software renderer, 4 CPU cores, so only the ratio means something; on a graphics card: below): 24,020 of the casters
 of the four cascades are hidden from the sun, and the "Shadows" pass takes 152 ms instead of 1712, the frame 228 instead of 1776. The new passes: pyramid 2.0,
 second test 3.7, second draw 0.3 ms. Of the 152 ms about 60 are the tiles of lamps (3.9 ms each). Where nothing is hidden the new passes
 cost 1.7 to 1.9 ms of 440 (`outdoor`) and 2560 (`many`). The threshold of 64 terrain patches is an estimate.
 
 "Shadow triangles" in the statistics are the submitted ones: higher with tiles on the GPU, as the CPU does not know what was culled.
+
+**Shadow casters on a graphics card** (RTX 3070, Windows, 1920 × 1080, Full tier, 200 frames after 60 of warm-up; the median GPU time of a frame in ms, two runs agree):
+
+| scene | casters culled | off |
+|---|---|---|
+| **city** (24,023 casters hidden) | 2.13 | 5.02 |
+| outdoor | 3.03 | 3.04 |
+| crowd | 2.36 | 2.36 |
+| many | 5.73 | 5.62 |
+| forest | 1.77 | 1.64 |
+
+Where buildings hide casters the frame takes less than half the time. Where nothing is hidden the test costs about 0.1 ms, which does not call for another threshold of Auto.
 
 ## 8. Follow-ups
 
@@ -302,6 +314,6 @@ cost 1.7 to 1.9 ms of 440 (`outdoor`) and 2560 (`many`). The threshold of 64 ter
 - (Done) Occlusion culling of the sun's shadow casters and of terrain patches.
 - The same for the tiles of local lights (now the larger part of the shadow pass while things move under lamps), and for terrain in the cascades.
 - Occlusion culling of skinned meshes before they are skinned, grass and trees drawn by `me.vegetation` itself, and effects.
-- Measurements of the shadow casters and terrain patches on a graphics card, and the thresholds of Auto from them.
+- Measurements of the terrain patches on a graphics card.
 - (Done) Culling on WebGPU, textures in `MaterialValues`.
 - (Done) The pointer on in-world UI whose texture comes from `MaterialValues`: [game-ui-stage6.md](game-ui-stage6.md).

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "GraphEvaluator.h"
@@ -38,11 +39,11 @@ public:
     const char* displayName() const override { return "Terrain Graph"; }
     const char* assetExtension() const override { return kExtension; }
     bool generate(const TerrainGeneratorRequest& request, TerrainGeneratorResult& out) override;
-    Evaluator& evaluator() { return evaluator_; }
+    SharedEvaluator& evaluator() { return evaluator_; }
 
 private:
     TerrainGraphModule& module_;
-    Evaluator evaluator_;  // keeps its cache: generating the same terrain again is quicker
+    SharedEvaluator evaluator_;  // play mode generates terrains on several threads at once
 };
 
 class TerrainGraphModule final : public EditorPackage {
@@ -148,13 +149,15 @@ public:
         });
     }
 
-    // The graph of a source: the open window's, or the file's.
+    // The graph of a source: the open window's, or the file's. A playing game always gets the file's: it generates on other
+    // threads, and all its terrains must come from the same graph.
     bool graphOf(uint64_t asset, Graph& out, std::string& error) {
-        for (auto& w : windows_)
-            if (w->asset() == asset) {
-                out = w->graph();
-                return true;
-            }
+        if (std::this_thread::get_id() == uiThread_ && !context_->playSession())
+            for (auto& w : windows_)
+                if (w->asset() == asset) {
+                    out = w->graph();
+                    return true;
+                }
         const AssetInfo* info = context_ ? context_->assets().find(asset) : nullptr;
         if (!info) {
             error = "the terrain graph file is missing";
@@ -180,6 +183,7 @@ private:
     }
 
     GraphGenerator generator_{*this};
+    const std::thread::id uiThread_ = std::this_thread::get_id();
     std::vector<std::unique_ptr<TerrainGraphEditor>> windows_;
 };
 

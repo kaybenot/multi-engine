@@ -27,7 +27,8 @@
     {
       "displayName": "Login Screen",
       "description": "A login screen made with me.ui: sign in with an email and a password (the engine's account service, needs me.auth.ticket), create an account, a forgotten password, Steam, the browser (OpenID Connect) or a guest; errors of the handshake shown in Polish or English. Buttons of providers the project does not use are hidden.",
-      "path": "Samples~/LoginScreen"
+      "path": "Samples~/LoginScreen",
+      "packages": ["me.auth.ticket"]
     }
   ]
 }

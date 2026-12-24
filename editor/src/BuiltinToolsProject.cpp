@@ -784,6 +784,7 @@ void EditorApp::registerProjectTools() {
         .title = "Import a package sample",
         .description = "Imports a sample of a package like Package Manager > package > Samples > Import: a copy under "
                        "Assets/Samples/<package>/<sample> (scenes, assets, and scripts that compile with the game; change it freely). "
+                       "The packages the sample uses are switched on, and what it needs in Project Settings is added. "
                        "packages_list lists the packages; without 'sample' this lists the package's samples.",
         .input = ToolSchema().string("id", "Package id, e.g. 'me.netcode'", true).string("sample", "The sample's name, e.g. 'Chat'"),
         .handler =
@@ -1686,6 +1687,7 @@ void EditorApp::registerPlayTools() {
                 if (job.game && moves) throw ToolError("position / lookAt / entity move the Scene view's camera: the Game view shows the scene's camera entity.");
                 if (moves) {
                     job.restoreCamera = true;
+                    job.frames = 20;  // clouds, SSGI, TAA gather over frames: at a new place the first ones are streaky and noisy
                     job.savedCamera = sceneView_.camera();
                     if (args.has("entity")) {
                         const auto e = static_cast<EntityId>(args.integer("entity"));

@@ -377,7 +377,7 @@ bool PlaySession::connect(ClientHost& client, const std::string& address, std::s
     states_[at].mode = SessionMode::Remote;
     // a local game is running: the client joins it, as a friend does (host co-op)
     if (settings_.gameType == GameType::Both && hostIndex_ < 0) local_->server().setLocal(false);
-    logInfo("play: client {} connects to {} (the play server stands in for it)", states_[at].index, address);
+    logInfo("play: client {} connects to {} (the play server stands in for it)", states_[at].index, address.empty() ? "the server" : address);
     return true;
 }
 

@@ -180,4 +180,8 @@ private:
     mutable std::map<std::string, Cached> cache_;
 };
 
+// Adds to a settings section what it lacks of `wanted` and changes nothing that is there: keys of objects, elements of lists
+// (an object with a "name" goes into the one of the same name). What a package's sample needs is put into a project this way.
+void addMissingSettings(nlohmann::json& section, const nlohmann::json& wanted);
+
 }  // namespace me
