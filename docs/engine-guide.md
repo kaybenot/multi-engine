@@ -97,7 +97,7 @@ The recipient unpacks the .zip and runs `MultiEngine.bat`, which checks for the 
 
 A Linux build compiles the engine in WSL (`./build.sh release server|runtime`) and assembles the folders `Builds/Linux/<Game>Server` and `Builds/Linux/<Game>`. C# is portable, so the game scripts are the same. The server needs the .NET 11 runtime.
 
-Without WSL: the Docker image `ghcr.io/kaybenot/multi-engine-server:<version>` runs the server folder of a Windows build on Linux, .NET included ([A game server in Docker](manual/en/16-server-in-docker.md)).
+Without WSL: the Docker image `ghcr.io/kaybenot/multi-engine-server:<version>` runs the server folder of a Windows build on Linux (x64 and ARM), .NET included ([A game server in Docker](manual/en/16-server-in-docker.md)).
 
 ## Game projects
 
