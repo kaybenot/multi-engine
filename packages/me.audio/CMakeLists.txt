@@ -152,6 +152,7 @@ if(ME_BUILD_TESTS)
         me_web_node_executable(audio_tests)  # in Node.js, without a device (its add_test: tests/CMakeLists.txt)
     else()
         add_test(NAME audio_tests COMMAND audio_tests)
+        set_tests_properties(audio_tests PROPERTIES RUN_SERIAL ON)  # it measures when sounds start
     endif()
     # the audio thread's and the control thread's time in the workstation's scenes (run it in Release;
     # docs/design/audio-workstation-benchmark.md)
