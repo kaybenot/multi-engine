@@ -91,16 +91,16 @@ namespace me::nav {
 struct DebugPolygon {
     uint32_t area = 0;
     uint32_t count = 0;
-    Vec3 verts[6];
+    WorldPosition verts[6];
     uint8_t boundary = 0;  // bit j: edge j (verts[j] -> verts[j + 1]) has no neighbor
 };
 struct DebugTile {
     int32_t x = 0, z = 0;
-    float bmin[3] = {}, bmax[3] = {};
+    WorldPosition bmin, bmax;
     uint32_t polygons = 0;
 };
 struct DebugLink {
-    Vec3 start, end;
+    WorldPosition start, end;
     float radius = 0.0f;
     bool bidirectional = true;
     uint32_t area = 0;

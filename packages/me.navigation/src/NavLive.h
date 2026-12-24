@@ -56,10 +56,10 @@ public:
     // Once per tick. `changed`: per agent type, the tiles (tileKey) that are different now are added.
     void update(const World& world, const std::vector<Vec3>& players, std::vector<std::vector<uint64_t>>& changed);
     // The tiles around a place are made again from what is there now.
-    void rebuild(Vec3 center, float radius);
+    void rebuild(const WorldPosition& center, float radius);
 
     // Is there no mesh at a place yet, but will be?
-    bool pending(Vec3 position) const;
+    bool pending(const WorldPosition& position) const;
 
     // A tile that is not the baked one: null when it is.
     std::shared_ptr<const TileData> tile(uint32_t agentType, uint64_t key) const;
@@ -80,7 +80,7 @@ private:
         uint64_t asset = 0;     // the one with changes, or `original`
         uint64_t original = 0;  // whose file the heights are in
         uint64_t version = 0;   // of the changes (0: there are none)
-        Vec3 origin;
+        WorldPosition origin;
         bool generated = false;
         bool seen = false;
         AssetRef<GroundInfo> info;
@@ -88,8 +88,9 @@ private:
         float size = 0.0f;                     // m a side (0: not known yet)
         float cellSize = 1.0f, minHeight = 0.0f, maxHeight = 0.0f;
         uint32_t samples = 0;
-        bool touches(float x0, float z0, float x1, float z1) const {
-            return size > 0.0f && origin.x < x1 && origin.x + size > x0 && origin.z < z1 && origin.z + size > z0;
+        bool touches(double x0, double z0, double x1, double z1) const {
+            const double x = origin.exactX(), z = origin.exactZ();
+            return size > 0.0f && x < x1 && x + size > x0 && z < z1 && z + size > z0;
         }
     };
     struct Tile {
@@ -117,10 +118,10 @@ private:
     std::shared_ptr<const NavMeshSet> baked_;
     const AssetDatabase* assets_ = nullptr;
     std::shared_ptr<NavMeshSet> set_;
-    float tileSize_ = 32.0f, border_ = 0.0f;
+    double tileSize_ = 32.0, border_ = 0.0;  // (doubles: exact tiles far from the origin)
     std::unordered_map<EntityId, Ground> grounds_;
     std::unordered_map<uint64_t, Tile> tiles_;
-    std::vector<Vec3> points_;  // players and anchors
+    std::vector<WorldPosition> points_;  // players and anchors
     std::vector<std::shared_ptr<Job>> jobs_;
     CollisionMeshes collisions_;
     uint64_t clock_ = 0;

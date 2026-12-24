@@ -12,6 +12,9 @@
 // same detail on screen whatever the camera) and Terrain::detail. The shadow cascades draw the
 // patches the camera chose that fall inside them.
 //
+// Patches hidden behind hills and buildings: the camera's patches go to the renderer's occlusion culling with their
+// bounds (ExtensionCulling), and the GPU draws those the camera can see. The cascades draw theirs directly.
+//
 // Far away a terrain is drawn from a coarser copy of its data (TerrainStore::lod: half the samples a side per
 // level): what is on the GPU depends on what is near, not on how large the world is. The copies have the same
 // heights where they have samples and are used only where the geometry's level of detail is at least as coarse,
@@ -32,6 +35,7 @@
 #include <vector>
 
 #include "me/render/PostProcess.h"
+#include "me/render/RendererExtension.h"
 #include "me/render/Shadows.h"
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
@@ -66,6 +70,7 @@ public:
         float lodScale = 1.0f;                             // view resolution / field of view
         float farPlane = 1000.0f;
         const std::vector<ShadowCascade>* cascades = nullptr;  // main light cascades drawn this frame
+        ExtensionCulling* culling = nullptr;                   // takes the camera's patches (null: all of them are drawn)
     };
     // Uploads what changed, chooses the patches of the camera and the cascades. False: nothing to draw.
     bool prepare(const Inputs& in);
@@ -74,6 +79,8 @@ public:
     // Inside the renderer's passes (set 0 bound by these with the given dynamic offsets).
     void drawOpaque(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
     void drawPrepass(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
+    // The patches of the camera that were found visible after the first draw (ExtensionCulling).
+    void drawDisoccluded(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, bool prepass);
     void drawShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, uint32_t frameOffset, uint32_t materialOffset, int cascade, rhi::Format depth,
                      bool depthClamp);
 
@@ -129,6 +136,9 @@ private:
     struct Patch {
         float x, z, size, level;
     };
+    struct PatchBounds {
+        Vec3 min, max;  // render space
+    };
     // The draws of one terrain in one view: instances per quarter kind (0 = whole, 1..4 = quarters).
     struct ViewDraw {
         uint32_t first[5] = {}, count[5] = {};
@@ -139,6 +149,7 @@ private:
         rhi::ResourceSet set = {};
         bool castShadows = true;
         ViewDraw camera;
+        uint32_t firstBatch = 0;  // of the camera's patches in the occlusion culling, a batch per quarter kind that has any
         std::vector<ViewDraw> cascades;
     };
     struct Upload {
@@ -165,10 +176,11 @@ private:
     GpuMaterial* materialFor(uint64_t asset, const TerrainMaterial& m);
     bool buildArrays(GpuMaterial& g, const TerrainMaterial& m);
     void select(const TerrainData& data, Vec3 origin, const float* ranges, uint32_t levels, const float planes[6][4], bool skipNear,
-                std::vector<Patch> (&out)[5]) const;
+                std::vector<Patch> (&out)[5], std::vector<PatchBounds> (*bounds)[5] = nullptr) const;
     ViewDraw emit(std::vector<Patch> (&lists)[5]);
     rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp);
     void drawView(rhi::CommandList& cmd, const Draw& d, const ViewDraw& v, bool shadow);
+    void drawCamera(RGContext& c, rhi::Pipeline p, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, bool count, bool disoccluded);
     void bindCommon(rhi::CommandList& cmd, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, const Draw& d);
 
     SceneRenderer* renderer_ = nullptr;
@@ -195,6 +207,11 @@ private:
     std::vector<Draw> draws_;
     std::vector<Patch> instances_;
     std::vector<Upload> uploads_;
+    std::vector<ExtensionCulling::Batch> batches_;  // the camera's patches for the occlusion culling
+    std::vector<ExtensionCulling::Part> parts_;
+    std::vector<Patch> partInstances_;
+    ExtensionCulling* culling_ = nullptr;
+    uint32_t culled_ = ExtensionCulling::kNone;
     uint32_t frameIndex_ = 0;
     uint64_t instanceBase_ = 0;  // where this render's instances start in the frame's buffer
     TerrainSettings settings_;

@@ -299,3 +299,274 @@ void testCullingOrder(AppWindow& app, SceneRenderer& scene, const std::string& o
     scene.setQuality(QualityLevel{});
     scene.setShadowSettings(ShadowSettings{});
 }
+
+// The sun's shadows without the casters the sun cannot see: a yard of boxes and balls under a roof, which opens in the
+// middle, while the camera walks and the sun moves. The same frames are drawn with and without the test, one after the
+// other: the shadow maps belong to one target at a time (kept cascades would be drawn again all the time).
+void testShadowCasterOcclusion(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("occlusion culling of shadow casters\n");
+    const uint32_t W = 500, H = 270;
+    std::vector<DrawItem> items = {box({0, -0.1f, 0}, {120, 0.1f, 120}, 0.7f, 0.7f, 0.7f)};
+    const MeshHandle sphere = scene.addMesh(makeSphereMesh(0.5f, 12, 8));
+    for (int i = 0; i < 4; ++i) items.push_back(box({-15.0f + 10.0f * static_cast<float>(i), 3.5f, -8}, {9.7f, 0.2f, 18}, 0.8f, 0.6f, 0.5f));  // light falls through the gaps
+    const size_t openRoof = 1 + 1;
+    for (int z = 0; z < 24; ++z)
+        for (int x = 0; x < 50; ++x) {
+            DrawItem item = box({(static_cast<float>(x) - 24.5f) * 0.9f, 0, 2.0f - static_cast<float>(z) * 0.9f}, {0.5f, 0.6f + 0.1f * static_cast<float>((x * 5 + z * 3) % 7), 0.5f},
+                                0.2f + 0.015f * static_cast<float>(x), 0.9f - 0.03f * static_cast<float>(z), 0.3f + 0.1f * static_cast<float>((x + z) % 7));
+            if ((x + z) % 3 == 0) item.mesh = sphere;
+            items.push_back(item);
+        }
+    scene.setGpuCulling(GpuWork::On);
+    scene.setOcclusionCulling(GpuWork::On);
+
+    struct Case {
+        const char* name;
+        CascadeUpdate update;
+        ShadowPrecision precision;
+        uint32_t cascades, resolution;
+        bool fit;
+    };
+    const Case cases[] = {
+        {"every_frame", CascadeUpdate::EveryFrame, ShadowPrecision::Depth32, 4, 1024, false},
+        {"staggered", CascadeUpdate::Staggered, ShadowPrecision::Depth32, 4, 1024, true},
+        {"depth16", CascadeUpdate::EveryFrame, ShadowPrecision::Depth16, 3, 1024, false},
+        {"one_cascade", CascadeUpdate::EveryFrame, ShadowPrecision::Depth32, 1, 1000, false},  // (no power of two)
+    };
+    // (the staggered cascades take turns of three, except where all are drawn, the first frame and the sun's jump: with a
+    // multiple of three left, every run starts with the same one)
+    constexpr int kFrames = 14;
+    for (const Case& c : cases) {
+        QualityLevel quality;
+        quality.antiAliasing = AntiAliasing::None;
+        scene.setQuality(quality);
+        ShadowSettings shadows;
+        shadows.cascadeUpdate = c.update;
+        shadows.precision = c.precision;
+        shadows.cascadeCount = c.cascades;
+        shadows.cascadeResolution = c.resolution;
+        shadows.fitToDepth = c.fit;
+        shadows.distance = 60.0f;
+        scene.setShadowSettings(shadows);
+        std::vector<Image> pictures[3];  // without the test, with it, and without any shadows
+        uint32_t fewestHidden = UINT32_MAX, mostHidden = 0;
+        for (int run = 0; run < 3; ++run) {
+            scene.setCasterOcclusionCulling(run == 1);
+            const SceneRenderer::TargetHandle target = scene.createTarget();
+            scene.setTarget(target);
+            scene.ensureTarget(W, H);
+            for (int f = 0; f < kFrames; ++f) {
+                SceneView view;
+                const float x = -1.0f + 0.35f * static_cast<float>(f);
+                view.cameraPosition = {x, 6.0f, 14};
+                view.view = lookAt(view.cameraPosition, {x + (f >= 9 ? 2.0f : 0.0f), 1.0f, -2}, {0, 1, 0});
+                view.fovY = 1.0472f;
+                view.nearPlane = 0.1f;
+                view.farPlane = 200.0f;
+                view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+                view.drawGrid = false;
+                view.lighting.sunIntensity = 60000.0f;
+                view.lighting.ambientIntensity = 20000.0f;
+                view.lighting.sunCastShadows = run != 2;
+                // a slow sun, and a jump (every cascade is drawn anew then)
+                const float sun = 0.005f * static_cast<float>(f) + (f >= 11 ? 0.5f : 0.0f);
+                view.lighting.sunDirection = normalize(Vec3{0.3f + sun, 1.0f, 0.25f});
+                view.time = static_cast<float>(f) / 60.0f;
+                view.deltaTime = 1.0f / 60.0f;
+                view.cut = f == 0;
+                std::vector<DrawItem> frameItems = items;
+                if (f >= 5) frameItems.erase(frameItems.begin() + openRoof);  // the light falls on what is under it at once
+                if (f >= 7) frameItems[frameItems.size() / 2].instance.position[1] += 6.0f;  // one flies above the roof
+                windowFrame(app, [&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, frameItems); });
+                CHECK(scene.lastCastersOcclusionCulled() == (run == 1));
+                if (run != 1) CHECK(scene.stats().occludedCasters == 0);
+                else if (f >= 3) {
+                    fewestHidden = std::min(fewestHidden, scene.stats().occludedCasters);
+                    mostHidden = std::max(mostHidden, scene.stats().occludedCasters);
+                }
+                pictures[run].push_back(readback(app.device(), scene.colorImage(), W, H));
+            }
+            app.device().waitIdle();
+            scene.setTarget(0);
+            scene.destroyTarget(target);
+        }
+        uint32_t worst = 0, fewestShadowed = UINT32_MAX;
+        for (int f = 0; f < kFrames; ++f) {
+            int maxDiff = 0;
+            const uint32_t off = differingPixels(pictures[0][f], pictures[1][f], maxDiff);
+            fewestShadowed = std::min(fewestShadowed, differingPixels(pictures[0][f], pictures[2][f], maxDiff));
+            if (off > 0 && off >= worst) {
+                std::printf("  %s, frame %d: %u pixels differ\n", c.name, f, off);
+                pictures[0][f].writePpm(outPrefix + "_casters_" + c.name + "_off.ppm");
+                pictures[1][f].writePpm(outPrefix + "_casters_" + c.name + "_on.ppm");
+            }
+            worst = std::max(worst, off);
+        }
+        pictures[1][6].writePpm(outPrefix + "_casters_" + c.name + ".ppm");
+        std::printf("  %-12s %u pixels differ at most, %u-%u casters hidden (all cascades), %u pixels in shadow at least\n", c.name, worst, fewestHidden, mostHidden,
+                    fewestShadowed);
+        CHECK(worst == 0);
+        CHECK(fewestHidden > 50);
+        CHECK(fewestShadowed > W * H / 50);
+    }
+    scene.setCasterOcclusionCulling(true);
+    scene.setOcclusionCulling(GpuWork::Auto);
+    scene.setGpuCulling(GpuWork::Auto);
+    scene.setQuality(QualityLevel{});
+    scene.setShadowSettings(ShadowSettings{});
+}
+
+// Patches of a terrain behind its hills and behind a wall: the picture of drawing all of them, whatever the camera does.
+void testTerrainOcclusion(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("occlusion culling of terrain patches\n");
+    namespace fs = std::filesystem;
+    constexpr uint32_t kSamples = 513;
+    constexpr float kSize = 1024.0f;
+    const uint32_t W = 500, H = 270;
+    const fs::path root = fs::temp_directory_path() / ("me_terrain_occlusion_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root / "Assets");
+    AssetDatabase assets;
+    std::string error;
+    CHECK(assets.open(root, &error));
+    AssetDatabase* before = activeAssets();
+    setActiveAssets(&assets);
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerTerrainComponents(reg);
+    reg.finalize();
+    World world(reg);
+    auto ground = [](float x, float z) { return 45.0f * std::sin(x * 0.021f) * std::cos(z * 0.027f) + 6.0f * std::sin(x * 0.07f + z * 0.05f); };
+    CHECK(TerrainMaterial::defaultMaterial().save(root / "Assets" / "ground.terrainmat", &error));
+    const uint64_t material = assets.ensure(root / "Assets" / "ground.terrainmat");
+    for (int tile = 0; tile < 2; ++tile) {  // (a batch per terrain and kind of patch)
+        const float ox = -512.0f, oz = -static_cast<float>(tile + 1) * kSize + 200.0f;
+        TerrainData data;
+        data.create(kSamples, kSize, 0.0f);
+        for (uint32_t z = 0; z < kSamples; ++z)
+            for (uint32_t x = 0; x < kSamples; ++x)
+                data.baseHeights()[z * kSamples + x] = ground(ox + static_cast<float>(x) * data.cellSize(), oz + static_cast<float>(z) * data.cellSize());
+        data.copyBaseToFinal({0, 0, static_cast<int>(kSamples), static_cast<int>(kSamples)});
+        data.finalChangedAll();
+        const fs::path file = root / "Assets" / ("t" + std::to_string(tile) + ".terrain");
+        CHECK(data.save(file, &error));
+        const EntityId e = world.create();
+        world.add<Transform>(e)->position = {ox, 0, oz};
+        Terrain* t = world.add<Terrain>(e);
+        *t = Terrain{};
+        t->data = assets.ensure(file);
+        t->material = material;
+        t->detail = 4.0f;
+    }
+    SceneLighting lighting;
+    lighting.sunIntensity = 60000.0f;
+    lighting.ambientIntensity = 20000.0f;
+    if (const ExtensionType* type = RendererExtensionRegistry::instance().find("me.terrain")) type->collect(world, nullptr, lighting, lighting.extensions[type->id]);
+    CHECK(lighting.extensions.count("me.terrain") == 1);
+
+    struct Case {
+        const char* name;
+        AntiAliasing aa;
+        bool prepass;
+        RenderPath path;
+        bool objects;  // false: a terrain with nothing on it
+        GpuWork gpuCulling;
+    };
+    const Case cases[] = {
+        {"forward", AntiAliasing::None, false, RenderPath::ClusteredForward, true, GpuWork::On},
+        {"alone", AntiAliasing::None, false, RenderPath::ClusteredForward, false, GpuWork::Auto},
+        {"few_objects", AntiAliasing::None, true, RenderPath::ClusteredForward, true, GpuWork::Auto},  // (the objects are culled on the CPU)
+        {"prepass", AntiAliasing::None, true, RenderPath::ClusteredForward, true, GpuWork::On},
+        {"msaa", AntiAliasing::MSAA4, false, RenderPath::ClusteredForward, true, GpuWork::On},
+        {"msaa_prepass", AntiAliasing::MSAA4, true, RenderPath::ClusteredForward, true, GpuWork::On},
+        {"deferred", AntiAliasing::None, false, RenderPath::Deferred, true, GpuWork::On},
+        {"deferred_prepass", AntiAliasing::None, true, RenderPath::Deferred, true, GpuWork::On},
+        {"deferred_msaa", AntiAliasing::MSAA4, false, RenderPath::Deferred, true, GpuWork::On},
+    };
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;
+    scene.setShadowSettings(shadows);
+    for (const Case& c : cases) {
+        QualityLevel quality;
+        quality.antiAliasing = c.aa;
+        scene.setQuality(quality);
+        scene.setRenderPath(c.path);
+        scene.setGpuCulling(c.gpuCulling);
+        const SceneRenderer::TargetHandle targets[2] = {scene.createTarget(), scene.createTarget()};
+        uint32_t worst = 0, fewestHidden = UINT32_MAX, mostHidden = 0, patches = 0;
+        constexpr int kFrames = 10;
+        for (int f = 0; f < kFrames; ++f) {
+            SceneView view;
+            const float x = -75.0f + 3.0f * static_cast<float>(f) + (f >= 7 ? 90.0f : 0.0f);  // in a valley, a hill in front
+            view.cameraPosition = {x, ground(x, 0) + 3.0f, 0};
+            view.view = lookAt(view.cameraPosition, view.cameraPosition + Vec3{f >= 5 ? 4.0f : 0.0f, 0.4f, -10}, {0, 1, 0});
+            view.fovY = 1.0472f;
+            view.nearPlane = 0.1f;
+            view.farPlane = 3000.0f;
+            view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+            view.drawGrid = false;
+            view.lighting = lighting;
+            view.environment.ambientOcclusion.intensity = c.prepass ? 1.0f : 0.0f;
+            view.time = static_cast<float>(f) / 60.0f;
+            view.deltaTime = 1.0f / 60.0f;
+            view.cut = f == 0;
+            std::vector<DrawItem> items;
+            if (c.objects) {
+                for (int i = 0; i < 60; ++i) {
+                    const float bx = static_cast<float>(i % 10) * 12.0f - 130.0f, bz = -20.0f - static_cast<float>(i / 10) * 40.0f;
+                    items.push_back(box({bx, ground(bx, bz), bz}, {2, 4, 2}, 0.8f, 0.4f, 0.3f));
+                }
+                if (f < 4) items.push_back(box({x, ground(x, 0) - 4, -8}, {9, 16, 0.5f}, 0.8f, 0.8f, 0.7f));  // a wall across much of the view, gone at once
+            }
+            Image pictures[2];
+            windowFrame(app, [&](rhi::CommandList& cmd, uint32_t frameIndex) {
+                for (int t = 0; t < 2; ++t) {
+                    scene.setTarget(targets[t]);
+                    scene.ensureTarget(W, H);
+                    scene.setOcclusionCulling(t == 0 ? GpuWork::Off : GpuWork::On);
+                    scene.render(cmd, frameIndex, view, items);
+                    if (f > 0) CHECK(scene.lastOcclusionCulled() == (t == 1));  // (whether there are patches is known from the frame before)
+                    if (t == 0) CHECK(scene.stats().occludedParts == 0);
+                }
+            });
+            patches = std::max(patches, scene.stats().terrainPatches);
+            if (f >= 4) {
+                fewestHidden = std::min(fewestHidden, scene.stats().occludedParts);
+                mostHidden = std::max(mostHidden, scene.stats().occludedParts);
+            }
+            for (int t = 0; t < 2; ++t) {
+                scene.setTarget(targets[t]);
+                pictures[t] = readback(app.device(), scene.colorImage(), W, H);
+            }
+            int maxDiff = 0;
+            const uint32_t off = differingPixels(pictures[0], pictures[1], maxDiff);
+            if (off > 0) {
+                std::printf("  %s, frame %d: %u pixels differ (max %d)\n", c.name, f, off, maxDiff);
+                pictures[0].writePpm(outPrefix + "_patches_" + c.name + "_off.ppm");
+                pictures[1].writePpm(outPrefix + "_patches_" + c.name + "_on.ppm");
+            } else if (f == 5) pictures[1].writePpm(outPrefix + "_patches_" + c.name + ".ppm");
+            worst = std::max(worst, off);
+        }
+        std::printf("  %-16s %u pixels differ at most, %u-%u of at most %u patches hidden\n", c.name, worst, fewestHidden, mostHidden, patches);
+        CHECK(worst == 0);
+        // (the deferred path draws terrains after its G-buffer: without a prepass only the objects hide patches)
+        const bool hills = c.path != RenderPath::Deferred || (c.prepass && scene.quality().ambientOcclusion);
+        CHECK(mostHidden > (hills ? 15u : 2u) && mostHidden < patches);
+        app.device().waitIdle();
+        scene.setTarget(0);
+        for (const SceneRenderer::TargetHandle t : targets) scene.destroyTarget(t);
+    }
+    scene.setOcclusionCulling(GpuWork::Auto);
+    scene.setGpuCulling(GpuWork::Auto);
+    scene.setRenderPath(RenderPath::ClusteredForward);
+    scene.setQuality(QualityLevel{});
+    scene.setShadowSettings(ShadowSettings{});
+    TerrainStore::instance().clear();
+    AssetManager::instance().waitIdle();
+    AssetManager::instance().invalidateAll<TerrainData>(true);
+    setActiveAssets(before);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}

@@ -348,7 +348,7 @@ rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<c
 }
 
 void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView) {
-    if (begin >= end) return;
+    if (begin >= end || (cullView > 0 && !build_.gpuCulling)) return;
     rhi::CommandList& cmd = c.cmd;
     if (build_.gpuCulling && (begin == 0 || begin == build_.gbufferCount) && end == build_.opaqueCount) {  // the camera's culled draws (as the opaque pass)
         drawCulled(cmd, cullView, CulledPass::Prepass, begin, end, {}, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);

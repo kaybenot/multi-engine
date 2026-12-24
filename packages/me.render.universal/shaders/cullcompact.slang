@@ -8,7 +8,7 @@ struct CompactParams
     uint batchCount;
     uint viewCount;
     uint cameraViews;  // the first views use the camera's buckets, the others the shadows'
-    uint pad;
+    uint firstView;    // the views of this dispatch: [firstView, firstView + viewCount)
 };
 struct CompactBatch
 {
@@ -26,8 +26,8 @@ struct CompactBatch
 [numthreads(64, 1, 1)]
 void csCompact(uint3 id : SV_DispatchThreadID)
 {
-    const uint batch = id.x, view = id.y, count = compactParams.batchCount;
-    if (batch >= count || view >= compactParams.viewCount)
+    const uint batch = id.x, view = compactParams.firstView + id.y, count = compactParams.batchCount;
+    if (batch >= count || id.y >= compactParams.viewCount)
         return;
     const uint src = (view * count + batch) * 5;
     if (compactArgs[src + 1] == 0)

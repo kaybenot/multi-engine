@@ -393,7 +393,7 @@ int32_t SceneRenderer::bindMesh(rhi::CommandList& cmd, size_t item, const GpuMes
 }
 
 void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass, uint32_t cullView) {
-    if (begin >= end) return;
+    if (begin >= end || (cullView > 0 && !build_.gpuCulling)) return;
     rhi::CommandList& cmd = c.cmd;
     const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
     // culled on the GPU: indirect draws (all opaque items, or those a lighting path left to the forward pass)
@@ -475,7 +475,7 @@ void SceneRenderer::shutdownLightingPath() {
 
 void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
     const size_t end = std::min(build_.gbufferCount, build_.opaqueCount);
-    if (end == 0 || !lightingPath_) return;
+    if (end == 0 || !lightingPath_ || (cullView > 0 && !build_.gpuCulling)) return;
     rhi::CommandList& cmd = c.cmd;
     const std::span<const rhi::Format> formats(c.colorFormats, c.colorCount);
     if (build_.gpuCulling) {  // the camera's culled draws, like the forward pass and the prepass
@@ -659,6 +659,15 @@ void SceneRenderer::drawExtensionsPrepass(RGContext& c) {
         if (s.active) {
             rhi::ScopedLabel label(c.cmd, s.id);
             s.extension->drawPrepass(c, d);
+        }
+}
+
+void SceneRenderer::drawExtensionsDisoccluded(RGContext& c, bool prepass) {
+    const ExtensionDraw d = extensionDraw();
+    for (ExtensionSlot& s : extensions_)
+        if (s.active) {
+            rhi::ScopedLabel label(c.cmd, s.id);
+            s.extension->drawDisoccluded(c, d, prepass);
         }
 }
 

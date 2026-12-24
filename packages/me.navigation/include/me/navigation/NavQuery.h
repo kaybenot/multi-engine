@@ -16,13 +16,13 @@ namespace me::nav {
 
 // A point on the mesh.
 struct NavPoint {
-    Vec3 position;
+    WorldPosition position;
     uint64_t poly = 0;
     uint32_t area = 0;     // area index
 };
 
 struct NavHit {
-    Vec3 position;
+    WorldPosition position;
     Vec3 normal;          // Raycast: the surface's normal; Linecast: the edge's normal (horizontal)
     uint64_t poly = 0;
     uint32_t area = 0;
@@ -68,21 +68,21 @@ public:
 
     // The nearest point of the mesh within maxDistance (horizontally; vertically twice as far, at
     // least 2 m: a point slightly above the ground finds it).
-    bool samplePosition(Vec3 position, float maxDistance, const AreaFilter& filter, NavPoint& out) const;
+    bool samplePosition(const WorldPosition& position, float maxDistance, const AreaFilter& filter, NavPoint& out) const;
     // A random point on the mesh connected to the polygon at `center`, about within `radius`.
-    bool randomPointInRadius(Vec3 center, float radius, const AreaFilter& filter, uint32_t& rngState, NavPoint& out) const;
+    bool randomPointInRadius(const WorldPosition& center, float radius, const AreaFilter& filter, uint32_t& rngState, NavPoint& out) const;
     // A 3D ray (e.g. through the cursor) against the triangles of the mesh's surface: the nearest hit.
-    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, const AreaFilter& filter, NavHit& out) const;
+    bool raycast(const WorldPosition& origin, Vec3 direction, float maxDistance, const AreaFilter& filter, NavHit& out) const;
     // Walks a straight line along the surface from a towards b. True when an edge stops it (out: where).
     // False when it gets to b (out.position = b on the mesh) or a is not on the mesh (out.poly = 0).
-    bool linecast(Vec3 a, Vec3 b, const AreaFilter& filter, NavHit& out) const;
+    bool linecast(const WorldPosition& a, const WorldPosition& b, const AreaFilter& filter, NavHit& out) const;
     // A path's corners from a to b (a first, b — or the closest reachable point — last). Returns how
     // many were written (0: no path).
-    int findPath(Vec3 a, Vec3 b, const AreaFilter& filter, Vec3* corners, int maxCorners, PathResult* result = nullptr);
+    int findPath(const WorldPosition& a, const WorldPosition& b, const AreaFilter& filter, WorldPosition* corners, int maxCorners, PathResult* result = nullptr);
     // Whether b can be reached from a (a complete path exists within the node pool).
-    bool isReachable(Vec3 a, Vec3 b, const AreaFilter& filter);
+    bool isReachable(const WorldPosition& a, const WorldPosition& b, const AreaFilter& filter);
     // The height of the mesh's detail surface on a polygon at (x, z); false if (x, z) is outside it.
-    bool polyHeight(uint64_t poly, Vec3 position, float& height) const;
+    bool polyHeight(uint64_t poly, const WorldPosition& position, double& height) const;
     uint32_t areaOf(uint64_t poly) const;
 
 private:

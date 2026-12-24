@@ -33,30 +33,31 @@ struct CollisionMesh;
 namespace nav {
 
 struct Bounds {
-    float min[3] = {1e30f, 1e30f, 1e30f};
-    float max[3] = {-1e30f, -1e30f, -1e30f};
+    double min[3] = {1e30, 1e30, 1e30};
+    double max[3] = {-1e30, -1e30, -1e30};
     bool empty() const { return min[0] > max[0]; }
-    void add(Vec3 p) {
-        min[0] = p.x < min[0] ? p.x : min[0];
-        min[1] = p.y < min[1] ? p.y : min[1];
-        min[2] = p.z < min[2] ? p.z : min[2];
-        max[0] = p.x > max[0] ? p.x : max[0];
-        max[1] = p.y > max[1] ? p.y : max[1];
-        max[2] = p.z > max[2] ? p.z : max[2];
+    void add(double x, double y, double z) {
+        const double p[3] = {x, y, z};
+        for (int i = 0; i < 3; ++i) {
+            min[i] = p[i] < min[i] ? p[i] : min[i];
+            max[i] = p[i] > max[i] ? p[i] : max[i];
+        }
     }
+    void add(const WorldPosition& p) { add(p.exactX(), p.exactY(), p.exactZ()); }
     void add(const Bounds& b) {
         if (b.empty()) return;
-        add(Vec3{b.min[0], b.min[1], b.min[2]});
-        add(Vec3{b.max[0], b.max[1], b.max[2]});
+        add(b.min[0], b.min[1], b.min[2]);
+        add(b.max[0], b.max[1], b.max[2]);
     }
-    bool overlapsXZ(const float bmin[3], const float bmax[3]) const {
+    bool overlapsXZ(const double bmin[3], const double bmax[3]) const {
         return !(min[0] > bmax[0] || max[0] < bmin[0] || min[2] > bmax[2] || max[2] < bmin[2]);
     }
 };
 
-// Triangles in world space (one collider).
+// Triangles of one collider, around a place of their own: far from the world's origin floats cannot hold them.
 struct MeshSource {
-    std::vector<float> vertices;    // x, y, z
+    WorldPosition origin;
+    std::vector<float> vertices;    // x, y, z from `origin`
     std::vector<int32_t> triangles;  // three indices each
     Bounds bounds;
     uint64_t hash = 0;              // what it is and where (the tile hashes are made from it)
@@ -69,7 +70,7 @@ struct MeshSource {
 // A terrain: heights above `origin`, samples x right, z down the rows (me/physics/HeightFieldCollision.h).
 struct HeightFieldSource {
     std::shared_ptr<const HeightFieldCollision> field;
-    Vec3 origin;
+    WorldPosition origin;
     Bounds bounds;
     uint64_t hash = 0;  // the asset and the position (the samples are hashed per tile)
 };
@@ -77,7 +78,7 @@ struct HeightFieldSource {
 // A NavModifier volume (also NavObstacle with carve, at run time).
 struct VolumeSource {
     uint32_t shape = 0;    // NavShape
-    Vec3 center;           // world
+    WorldPosition center;  // world
     Vec3 halfSize;         // box: half extents (local axes); cylinder: x = radius, y = half height
     float yaw = 0.0f;      // box: radians around Y (other rotations are ignored)
     uint32_t area = 0;     // area index; kNavAreaNotWalkable = cut
@@ -88,7 +89,7 @@ struct VolumeSource {
 
 struct LinkSource {
     EntityId entity = kInvalidEntity;  // the NavLink entity (its scene id: the server finds it by that id)
-    Vec3 start, end;                   // world
+    WorldPosition start, end;          // world
     float width = 0.0f;
     bool bidirectional = true;
     uint32_t area = kNavAreaJump;
@@ -101,7 +102,7 @@ struct LinkSource {
 struct WaterSource {
     bool ocean = true;
     float height = 0.0f;   // world Y of the surface
-    Vec3 center;           // box: the surface's center
+    WorldPosition center;  // box: the surface's center
     float halfX = 0.0f, halfZ = 0.0f, depth = 0.0f;
     float yaw = 0.0f;
     Bounds bounds;         // ocean: unbounded on XZ
@@ -153,8 +154,8 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
 // editor gathers a big scene's triangles again only when the stamp changes).
 uint64_t bakeInputStamp(const World& world, const NavigationSettings& settings, const AssetDatabase* assets);
 
-// The world-space triangles of a box / sphere / capsule (tests, the benchmark, gatherBakeInput).
-void appendBox(MeshSource& out, Vec3 center, Vec3 halfSize, const Quat& rotation);
+// The triangles of a box (tests, the benchmark, gatherBakeInput). The first one in a source gives it its origin.
+void appendBox(MeshSource& out, const WorldPosition& center, Vec3 halfSize, const Quat& rotation);
 void finishSource(MeshSource& m);  // bounds and hash from the triangles
 
 // ---- results

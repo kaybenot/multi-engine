@@ -1074,8 +1074,8 @@ void NavigationEditor::drawMesh(const SceneOverlay& view, const nav::DebugMesh& 
     const bool tiles = pref("showTiles", false);
     const float ts = display_ ? display_->tileSize : 32.0f;
     auto rect = [&](int32_t x, int32_t z, float y, ImU32 color, float thickness) {
-        const Vec3 c0{static_cast<float>(x) * ts, y, static_cast<float>(z) * ts};
-        const Vec3 c1 = c0 + Vec3{ts, 0, 0}, c2 = c0 + Vec3{ts, 0, ts}, c3 = c0 + Vec3{0, 0, ts};
+        const WorldPosition c0 = WorldPosition::at(static_cast<double>(x) * ts, y, static_cast<double>(z) * ts);
+        const WorldPosition c1 = c0 + Vec3{ts, 0, 0}, c2 = c0 + Vec3{ts, 0, ts}, c3 = c0 + Vec3{0, 0, ts};
         view.line(c0, c1, color, thickness);
         view.line(c1, c2, color, thickness);
         view.line(c2, c3, color, thickness);
@@ -1083,10 +1083,10 @@ void NavigationEditor::drawMesh(const SceneOverlay& view, const nav::DebugMesh& 
     };
     std::unordered_map<uint64_t, float> tileY;
     for (const nav::DebugTile& t : mesh.tiles) {
-        tileY[nav::tileKey(t.x, t.z)] = t.bmin[1];
-        const Vec3 c{(static_cast<float>(t.x) + 0.5f) * ts, 0.0f, (static_cast<float>(t.z) + 0.5f) * ts};
+        tileY[nav::tileKey(t.x, t.z)] = t.bmin.y;
+        const WorldPosition c = WorldPosition::at((static_cast<double>(t.x) + 0.5) * ts, 0.0, (static_cast<double>(t.z) + 0.5) * ts);
         const Vec3 d = c - eye;
-        if (tiles && d.x * d.x + d.z * d.z < range2 * 2.0f) rect(t.x, t.z, t.bmin[1], ui::color(ui::Role::PictureMark, 0.24f), 1.0f);
+        if (tiles && d.x * d.x + d.z * d.z < range2 * 2.0f) rect(t.x, t.z, t.bmin.y, ui::color(ui::Role::PictureMark, 0.24f), 1.0f);
     }
     if (stale)
         for (const auto& [x, z] : *stale) {
@@ -1167,7 +1167,7 @@ void NavigationEditor::drawAgents(const SceneOverlay& view, const NavigationSyst
     if (view.selected == kInvalidEntity || !system.debugAgent(view.selected, dbg)) return;
     const Vec3 up{0.0f, 0.15f, 0.0f};
     Vec3 prev = dbg.position + up;
-    for (const Vec3& c : dbg.corners) {
+    for (const WorldPosition& c : dbg.corners) {
         view.line(prev, c + up, ui::color(ui::Role::PictureMark, 0.9f), 2.0f);
         ImVec2 sc;
         if (view.project(c + up, sc)) view.draw->AddCircleFilled(sc, 3.5f, ui::color(ui::Role::PictureMark, 0.9f));
@@ -1245,7 +1245,7 @@ void NavigationEditor::registerTools(ToolRegistry& tools) {
                 q.init(mesh->mesh.get());
                 nav::AreaFilter filter;
                 filter.setAreas(context_->projectSettings().get<NavigationSettings>(), ~0u);
-                Vec3 corners[256];
+                WorldPosition corners[256];
                 nav::PathResult result = nav::PathResult::None;
                 const int n = q.findPath(args.vec3("from"), args.vec3("to"), filter, corners, 256, &result);
                 if (n == 0) return ToolResult::json({{"found", false}, {"reason", "a point is not on (or near) the mesh"}});

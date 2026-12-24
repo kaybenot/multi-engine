@@ -84,6 +84,10 @@ json NetworkSettings::write() const {
               {"simplifiedInterval", crowd.simplifiedInterval},
               {"simplifiedPrecision", crowd.simplifiedPrecision},
               {"lookComponents", crowd.lookComponents}}},
+            {"spawns",
+             {{"spread", spawns.spread},
+              {"startKilobytesPerSecond", spawns.startKilobytesPerSecond},
+              {"maxKilobytesPerSecond", spawns.maxKilobytesPerSecond}}},
             {"local",
              {{"tickRate", local.tickRate},
               {"maxFriends", local.maxFriends},
@@ -175,6 +179,13 @@ void NetworkSettings::read(const json& j) {
     crowd.simplifiedInterval = std::max<uint32_t>(1, crowd.simplifiedInterval);
     crowd.simplifiedPrecision = std::max(0.001f, crowd.simplifiedPrecision);
     for (auto& [component, priority] : crowd.priorities) priority = std::isfinite(priority) ? std::max(priority, 0.0001f) : 1.0f;
+    if (auto it = j.find("spawns"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "spread", spawns.spread);
+        jsonRead(*it, "startKilobytesPerSecond", spawns.startKilobytesPerSecond);
+        jsonRead(*it, "maxKilobytesPerSecond", spawns.maxKilobytesPerSecond);
+    }
+    spawns.startKilobytesPerSecond = std::max(1.0f, spawns.startKilobytesPerSecond);
+    spawns.maxKilobytesPerSecond = std::max(0.0f, spawns.maxKilobytesPerSecond);
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
         jsonRead(*it, "maxFriends", local.maxFriends);
@@ -272,6 +283,7 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.crowd.simplifiedPrecision = network.crowd.simplifiedPrecision;
     s.crowd.lookComponents = network.crowd.lookComponents;
     s.adaptiveBudget = {network.adaptiveBudget.enabled, network.adaptiveBudget.minKilobytesPerSecond, network.adaptiveBudget.maxKilobytesPerSecond};
+    s.spawns = {network.spawns.spread, network.spawns.startKilobytesPerSecond, network.spawns.maxKilobytesPerSecond};
     s.limits.rpcsPerSecond = network.security.rpcsPerSecond;
     s.limits.rpcBurst = network.security.rpcBurst;
     s.limits.bytesPerSecond = network.security.kilobytesPerSecond * 1024.0f;

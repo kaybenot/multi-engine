@@ -10,7 +10,7 @@ namespace MultiEngine.Generators
 {
     /// <summary>
     /// The engine's linter: gameplay code that compiles but would fail or misbehave at run time
-    /// (rules ME101-ME109, see <see cref="Rules"/>). Runs wherever the generator runs: the
+    /// (rules ME101-ME110, see <see cref="Rules"/>). Runs wherever the generator runs: the
     /// editor's code editor (as you type), dotnet build, and any IDE.
     /// </summary>
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
@@ -18,7 +18,7 @@ namespace MultiEngine.Generators
     {
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } = ImmutableArray.Create(
             Rules.HandlerSignature, Rules.HandlerDirection, Rules.SendDirection, Rules.HandlerOutsideSystem, Rules.SystemConstructor,
-            Rules.TooEarly, Rules.StateInSystem, Rules.SyncOutsideComponent, Rules.AsyncInSystem);
+            Rules.TooEarly, Rules.StateInSystem, Rules.SyncOutsideComponent, Rules.AsyncInSystem, Rules.UnquantizedSync);
 
         public override void Initialize(AnalysisContext context)
         {
@@ -41,7 +41,7 @@ namespace MultiEngine.Generators
         {
             public INamedTypeSymbol GameSystem = null!, ServerSystem = null!, ClientSystem = null!, Player = null!;
             public INamedTypeSymbol Handler = null!, ServerRpc = null!, ClientRpc = null!, Event = null!, Component = null!;
-            public INamedTypeSymbol? Sync, Quantize, Angle, ServerNet, ClientNet, IEvent;
+            public INamedTypeSymbol? Sync, Quantize, Angle, Predicted, ServerNet, ClientNet, IEvent;
 
             public static EngineTypes? From(Compilation c)
             {
@@ -62,6 +62,7 @@ namespace MultiEngine.Generators
                 t.GameSystem = gameSystem; t.ServerSystem = server; t.ClientSystem = client; t.Player = player; t.Handler = handler;
                 t.ServerRpc = serverRpc; t.ClientRpc = clientRpc; t.Event = ev; t.Component = component;
                 t.Sync = T("SyncAttribute"); t.Quantize = T("QuantizeAttribute"); t.Angle = T("AngleAttribute");
+                t.Predicted = T("PredictedAttribute");
                 t.ServerNet = T("ServerNet"); t.ClientNet = T("ClientNet"); t.IEvent = T("IEvent");
                 return t;
             }
@@ -184,9 +185,30 @@ namespace MultiEngine.Generators
                     EngineTypes.Has(field, engine.Sync) ? "Sync" : "Quantize", field.Name, owner.Name));
             }
 
+            // ME110: a float that changes often (Unreliable) and is sent in full
+            if (owner.TypeKind == TypeKind.Struct && !field.IsStatic && EngineTypes.Has(owner, engine.Component) && !EngineTypes.Has(owner, engine.Predicted) &&
+                IsUnreliable(field, engine) && !EngineTypes.Has(field, engine.Quantize) && !EngineTypes.Has(field, engine.Angle) && FloatBytes(field.Type) is int bytes)
+                context.ReportDiagnostic(Diagnostic.Create(Rules.UnquantizedSync, location, field.Name, bytes));
+
             // ME107: mutable instance state in a system
             if (!field.IsStatic && !field.IsReadOnly && !field.IsConst && owner.TypeKind == TypeKind.Class && engine.IsSystem(owner) && !owner.IsAbstract)
                 context.ReportDiagnostic(Diagnostic.Create(Rules.StateInSystem, location, field.Name, owner.Name));
+        }
+
+        /// <summary>[Sync] without a mode, or with SyncMode.Unreliable (1).</summary>
+        private static bool IsUnreliable(IFieldSymbol field, EngineTypes engine)
+        {
+            var sync = field.GetAttributes().FirstOrDefault(a => engine.Sync != null && SymbolEqualityComparer.Default.Equals(a.AttributeClass, engine.Sync));
+            if (sync == null) return false;
+            return sync.ConstructorArguments.Length == 0 || sync.ConstructorArguments[0].Value is not { } mode ||
+                   System.Convert.ToInt32(mode, System.Globalization.CultureInfo.InvariantCulture) == 1;
+        }
+
+        /// <summary>What a type [Quantize] can shorten takes on the wire without it; null for other types.</summary>
+        private static int? FloatBytes(ITypeSymbol type)
+        {
+            if (type.SpecialType == SpecialType.System_Single) return 4;
+            return type.ToDisplayString() switch { "System.Numerics.Vector3" => 12, "MultiEngine.WorldPosition" => 24, _ => null };
         }
 
         // ---------------------------------------------------------------- sending

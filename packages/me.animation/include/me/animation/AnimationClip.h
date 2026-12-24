@@ -29,6 +29,27 @@ struct AnimationTrack {
     std::vector<Vec3> translations;
     std::vector<Quat> rotations;
     std::vector<Vec3> scales;
+    // Clips read for sampling only (ClipLoad::Sampling): the channel stays compressed (an index into
+    // AnimationClip::packed.channels) and the vector above is empty. -1: not packed.
+    int32_t packedTranslations = -1, packedRotations = -1, packedScales = -1;
+};
+
+// Bone keys as an .anim file stores them (quantized, only the frames linear interpolation needs), laid out so any
+// moment is found without searching: 16-bit words of every channel in one array, and a bit per frame that says which
+// frames have a key.
+struct PackedKeys {
+    struct Channel {
+        uint32_t blocks = 0;  // its first block
+        uint32_t keys = 0;    // its first word: three a key
+        Vec3 lo, step;        // translations and scales: value = lo + step * word (rotations: "smallest three")
+    };
+    struct Block {  // 32 frames
+        uint32_t kept = 0;    // bit f: frame f of the block has a key
+        uint32_t before = 0;  // the channel's keys in the blocks before this one
+    };
+    std::vector<Channel> channels;
+    std::vector<Block> blocks;
+    std::vector<uint16_t> keys;
 };
 
 enum ClipFlags : uint32_t {
@@ -127,7 +148,8 @@ struct AnimationClip {
     std::vector<ClipEvent> events;    // by time
     std::vector<ClipMarker> markers;  // by time
     std::vector<PropertyTrack> properties;  // addresses always; samples unless only the metadata was read
-    std::vector<AnimationTrack> tracks;     // bones; empty unless everything was read
+    std::vector<AnimationTrack> tracks;     // bones; empty unless their keys were read
+    PackedKeys packed;                      // the tracks' keys when they stay compressed (ClipLoad::Sampling)
     // The part of the body the clip is about (a .clip's "region", file version 4): a humanoid preset of
     // kAnimationMaskPresets and / or bones (each with the bones below it), minus excluded ones. Empty: the whole body.
     // An animator layer without a mask of its own, and an action's clip over a machine, take only these bones.
@@ -147,7 +169,8 @@ struct AnimationClipSet {
 enum class ClipLoad : uint8_t {
     Metadata,    // names, lengths, flags, events, markers, property addresses (no keys)
     Properties,  // + property keys (the server: fields it computes)
-    All,         // + bone keys (clients, the editor)
+    All,         // + bone keys, one per frame (tools: they read and change keys)
+    Sampling,    // + bone keys as the file stores them, compressed (what plays: sampleClip reads them in place)
 };
 
 // 2: rootVelocity. 3: events, markers, property tracks, channels a clip leaves alone. 4: the clip's region. 5: entry
@@ -157,7 +180,8 @@ inline constexpr uint32_t kClipFileVersion = 6;
 // How writeClips stores bone keys (docs/design/animation-stage3.md, clip compression). Compressed: rotations as 48-bit
 // "smallest three", translations and scales as 16 bits an axis within the channel's range, and only the frames that
 // linear interpolation between the kept ones does not reproduce within the tolerances (measured on the bone's own
-// transform). readClips rebuilds one key per frame, so sampling and every tool see the same clip as before.
+// transform). readClips rebuilds one key per frame for tools (ClipLoad::All) and keeps the compressed keys for what
+// plays (ClipLoad::Sampling); sampleClip reads both, with the same result within the tolerances.
 struct ClipCompression {
     bool enabled = true;
     float rotation = 0.0005f;     // radians a key may turn away from the original (0.03 degrees)

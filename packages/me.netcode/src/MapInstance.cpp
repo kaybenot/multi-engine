@@ -62,6 +62,10 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
     for (const auto& [component, priority] : settings.crowd.priorities)
         if (const ComponentId id = components.idOf(component); id != kInvalidComponent)
             priorities_[id] = std::isfinite(priority) ? std::max(priority, 0.0001f) : 1.0f;
+    entityFields_.resize(components.count());
+    for (size_t i = 0; i < components.count(); ++i)
+        for (const FieldDesc& f : components.get(static_cast<ComponentId>(i)).fields)
+            if ((f.flags & kFieldEntity) && f.mode != SyncMode::None) entityFields_[i].push_back(f.offset);
     look_.resize(components.count());
     for (size_t i = 0; i < components.count(); ++i) look_[i] = components.get(static_cast<ComponentId>(i)).crowdLook;
     for (const std::string& component : settings.crowd.lookComponents)
@@ -539,6 +543,7 @@ void MapInstance::applyAck(Member& c, Tick tick) {
     if (snap.tick != tick || snap.acked) return;
     snap.acked = true;
     c.budget.acked(tick, tick_);
+    c.spawnPacer.acked(tick, tick_);
     for (const proto::CrowdEntry& entry : snap.crowd) {
         auto view = c.known.find(entry.entity);
         if (view == c.known.end() || !view->second.simplified || tick <= view->second.crowdAckedTick) continue;
@@ -649,11 +654,13 @@ void MapInstance::writeComponentFull(BitWriter& w, const ComponentDesc& desc, co
 
 void MapInstance::writeSpawn(BitWriter& w, Member& c, EntityId e, bool simplified) {
     const bool isOwner = world_.owner(e) == c.id;
+    ++stats_.spawns;
     EntityView& view = c.known[e];
     view = EntityView{};
     view.spawnTick = tick_;
     view.isOwner = isOwner;
     view.simplified = simplified;
+    c.simplifiedCount += simplified;
     if (simplified) {  // the spawn brings the exact place; sheets go on from there
         const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
         view.crowdAcked = view.crowdLast = proto::crowdPose(t->position, t->rotation, settings_.crowd.simplifiedPrecision);
@@ -861,13 +868,16 @@ void MapInstance::replicate() {
         std::vector<CrowdDue> crowdPoses;  // far members of crowds whose place is due
         if (c.crowdInterval == 0) c.crowdInterval = std::max<uint32_t>(1, settings_.crowd.simplifiedInterval);
         c.simplifiedCount = 0;
+        const bool spread = crowd && settings_.spawns.spread;
+        std::vector<Arrival> arrivals;
 
         for (const auto& [e, d2] : relevant) {
             auto known = c.known.find(e);
             const bool simplified = crowd && simplifiedFor(c, e, d2, known != c.known.end() && known->second.simplified);
-            c.simplifiedCount += simplified;
             if (known == c.known.end()) {
-                writeSpawn(reliable, c, e, simplified);
+                // its own, global ones and members of groups at once (the distance of the first two is 0)
+                if (spread && d2 > 0.0f && (!groups_ || groups_->groupOf(e) == 0)) arrivals.push_back({e, d2, simplified});
+                else writeSpawn(reliable, c, e, simplified);
                 continue;
             }
             EntityView& view = known->second;
@@ -881,6 +891,7 @@ void MapInstance::replicate() {
                 writeSpawn(reliable, c, e, simplified);
                 continue;
             }
+            c.simplifiedCount += simplified;
             if (view.simplified != simplified) {
                 // The loops below take away or add the components that are not its look. Coming closer, the place goes again in
                 // full with them (reliable: an entity that stands still would keep its rounded one).
@@ -952,6 +963,8 @@ void MapInstance::replicate() {
             candidates.push_back(std::move(cand));
         }
 
+        spawnArrivals(c, arrivals, relevant, reliable);
+
         // --- unreliable snapshot: members of high-fidelity groups first (their positions matter most), then by the
         // priority of what changed times the ticks it has waited (a low priority entity still comes once it waited
         // long enough), then closest, until the budget is used
@@ -979,7 +992,8 @@ void MapInstance::replicate() {
         record = SentSnapshot{};
         record.tick = tick_;
         bool snapshot = false, limited = false;
-        if (!candidates.empty() || !sheets.empty()) {
+        // (an empty one while entities wait: its confirmation tells how the connection takes them)
+        if (!candidates.empty() || !sheets.empty() || !c.waiting.empty()) {
             snapshot = true;
             proto::writeMsg(unreliable, sheets.empty() ? Msg::Snapshot : Msg::CrowdSnapshot);
             unreliable.writeU32(tick_);
@@ -1098,7 +1112,10 @@ void MapInstance::replicate() {
             proto::writeMsg(packet, Msg::End);
             host_.send(c.id, Channel::Unreliable, packet.bytes());
             stats_.unreliableBytes += packet.byteCount();
-            if (snapshot) c.budget.sent(tick_, packet.byteCount(), limited);
+            if (snapshot) {
+                c.budget.sent(tick_, packet.byteCount(), limited);
+                c.spawnPacer.sent(tick_);
+            }
         }
     }
 }
