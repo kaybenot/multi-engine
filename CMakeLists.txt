@@ -214,8 +214,8 @@ endif()
 
 # ME_FAST_DEBUG (above)
 if(ME_FAST_DEBUG)
-    foreach(t Jolt me_core me_physics me_softbody me_terrain_heightmap me_terrain me_terrain_graph_core
-              softbody_tests terrain_tests terrain_bodies_tests terrain_graph_tests)
+    foreach(t Jolt me_core me_physics me_softbody me_terrain_heightmap me_terrain me_terrain_graph_core me_audio
+              softbody_tests terrain_tests terrain_bodies_tests terrain_graph_tests audio_tests)
         if(TARGET ${t})
             target_compile_options(${t} PRIVATE $<$<CONFIG:Debug>:$<IF:$<BOOL:${MSVC}>,/O1,-O1>>)
         endif()

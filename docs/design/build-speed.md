@@ -100,7 +100,7 @@ What changed:
    The sanitizer jobs run their tests the same way. Tests that `build.bat test` had left out (soft bodies, WebSocket,
    fonts, `render_tests` without a GPU...) are included now.
 5. CI's Debug builds on Windows, Linux and macOS use `ME_FAST_DEBUG` (an environment variable or a CMake option): light
-   optimization of Jolt, the core, physics, soft bodies and terrain, with the assertions, the checked iterators and the
+   optimization of Jolt, the core, physics, soft bodies, terrain and audio, with the assertions, the checked iterators and the
    debug runtime of a Debug build. `softbody_tests` took 5 to 8 minutes in CI and `terrain_tests` 3.5 to 4.5, so running
    tests side by side alone gained nothing; with it, all tests after `engine_tests` took 2 minutes on Windows and macOS
    and 5 on Linux (the editor's undo test on a software renderer). Optimizing everything was tried and made compiling
