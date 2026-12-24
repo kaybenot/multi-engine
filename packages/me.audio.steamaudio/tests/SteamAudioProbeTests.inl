@@ -49,6 +49,17 @@ bool waitForStatus(const char* text) {
     return false;
 }
 
+// The same for something that has to leave the status.
+bool waitUntilGone(const char* text) {
+    AudioEngine& engine = AudioEngine::instance();
+    for (int i = 0; i < 100; ++i) {
+        engine.update();
+        if (engine.stats().acoustics.find(text) == std::string::npos) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+}
+
 // Energy of a sound at `position` after the simulation (direct, reflections, paths) had time to follow it.
 double hear(AssetId event, Vec3 position) {
     AudioEngine& engine = AudioEngine::instance();

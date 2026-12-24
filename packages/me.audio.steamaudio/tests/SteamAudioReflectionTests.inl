@@ -3,11 +3,23 @@
 
 namespace {
 
+// Until every sound that has a slot has its response too.
+bool waitForEchoes() {
+    AudioEngine& engine = AudioEngine::instance();
+    for (int i = 0; i < 1000; ++i) {
+        engine.update();
+        const std::string status = engine.stats().acoustics;
+        if (status.find("own reflections") != std::string::npos && status.find(" waiting") == std::string::npos) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
 // Energy per 50 ms block of a 0.1 s sound at `position` with this level of own reflections (no room reverb), in real time
-// (the reflections are traced on a thread of their own). `mixLate`: milliseconds between the sound's start and its first
-// block, more than the tracing takes.
+// (the reflections are traced on a thread of their own). `answerBefore`: the block before which its response has to be
+// there, however long a busy machine takes to trace it (-1: none is expected).
 std::vector<double> echoes(AssetId noise, Vec3 position, float reflections, int blocks = 16, std::string* status = nullptr,
-                           int mixLate = 0) {
+                           int answerBefore = -1) {
     AudioEngine& engine = AudioEngine::instance();
     AudioEventDesc d;
     d.simpleInstrument().sounds = {{noise, 1.0f}};
@@ -24,7 +36,7 @@ std::vector<double> echoes(AssetId noise, Vec3 position, float reflections, int 
     std::vector<double> out;
     for (int b = 0; b < blocks; ++b) {
         engine.update();
-        if (b == 0 && mixLate > 0) std::this_thread::sleep_for(std::chrono::milliseconds(mixLate));
+        if (b == answerBefore) CHECK(waitForEchoes());
         engine.readFrames(buffer.data(), 2400);
         double e = 0.0;
         for (float s : buffer) e += s * s;
@@ -74,9 +86,9 @@ void testReflections(const fs::path& root, AssetId noise) {
     engine.setGeometry(&g_owner, hall);
     CHECK(waitForStatus("5 boxes"));
     const std::vector<double> dry = echoes(noise, inside, 0.0f);
-    echoes(noise, inside, 1.0f, 4);  // the first sound that asks starts the simulation
+    echoes(noise, inside, 1.0f, 4, nullptr, 0);  // the first sound that asks starts the simulation
     std::string status;
-    const std::vector<double> wet = echoes(noise, inside, 1.0f, 16, &status);
+    const std::vector<double> wet = echoes(noise, inside, 1.0f, 16, &status, 3);  // (it is over by then)
     std::printf("  own reflections: dry %.5f then %.7f; with echoes %.5f, 0.2..0.8 s %.5f (%s)\n", sum(dry, 0, 3), sum(dry, 4, 16), sum(wet, 0, 3),
                 sum(wet, 4, 16), status.c_str());
     CHECK(sum(dry, 0, 3) > 1e-4 && sum(dry, 4, 16) < sum(dry, 0, 3) * 1e-4);
@@ -84,7 +96,7 @@ void testReflections(const fs::path& root, AssetId noise) {
     CHECK(sum(wet, 0, 16) < sum(dry, 0, 3) * 30.0);  // and does not drown it
     CHECK(status.find("1 sound with own reflections") != std::string::npos);
     // the level is the event's
-    const std::vector<double> quiet = echoes(noise, inside, 0.25f);
+    const std::vector<double> quiet = echoes(noise, inside, 0.25f, 16, nullptr, 3);
     std::printf("  at a quarter of the level: %.6f\n", sum(quiet, 4, 16));
     CHECK(sum(quiet, 4, 16) < sum(wet, 4, 16) * 0.3 && sum(quiet, 4, 16) > 0.0);
     // the ring ends, and its slot is free again
@@ -122,6 +134,7 @@ void testReflections(const fs::path& root, AssetId noise) {
     CHECK(std::isfinite(finite) && finite > 0.0);
     // the geometry goes while they play: back to nothing (open air), no echoes
     engine.setGeometry(&g_owner, {});
+    CHECK(waitForStatus("no acoustic geometry"));
     for (int i = 0; i < 80; ++i) {
         engine.update();
         engine.readFrames(buffer.data(), 2400);
@@ -141,8 +154,8 @@ void testReflections(const fs::path& root, AssetId noise) {
     engine.setListener(&g_owner, Listener{});
     engine.setGeometry(&g_owner, hall);
     CHECK(waitForStatus("5 boxes"));
-    echoes(noise, inside, 1.0f, 4);
-    const std::vector<double> late = echoes(noise, inside, 1.0f, 16, nullptr, 500);
+    echoes(noise, inside, 1.0f, 4, nullptr, 0);
+    const std::vector<double> late = echoes(noise, inside, 1.0f, 16, nullptr, 0);
     std::printf("  a response before the first block: %.5f, 0.2..0.8 s %.5f\n", sum(late, 0, 3), sum(late, 4, 16));
     CHECK(sum(late, 4, 16) > sum(wet, 4, 16) * 0.4 && sum(late, 4, 16) < sum(wet, 4, 16) * 2.5);
     engine.removeWorld(&g_owner);

@@ -30,10 +30,11 @@
 // the listener (the room's reverb) and the pathing of every sound. Structural changes (the scene, probes, adding /
 // removing sources) need the simulator idle: they wait (try_lock, next frame) while that thread runs.
 //
-// Baked probes (setProbes(), files of AcousticProbes the editor baked with bake()): where the listener is inside a
+// Baked probes (setProbes(), files of AcousticProbes the editor baked with bake()): where the listener is near a probe of a
 // volume baked with reverb, the reverb comes from its probes (no ray tracing, and no geometry needed); with
 // pathing, every sound also reaches the listener along the shortest baked path (through a door, around a corner),
-// spatialized from the direction the path arrives from. Without geometry and probes there is neither occlusion nor
+// spatialized from the direction the path arrives from. A sound with reflections of its own at a place they were baked
+// for gets them from the probes around the listener instead of rays. Without geometry and probes there is neither occlusion nor
 // reverb (open air).
 #include <algorithm>
 #include <atomic>
@@ -53,6 +54,7 @@
 #include <nlohmann/json.hpp>
 #include <phonon.h>
 
+#include "me/audio/AcousticTiles.h"
 #include "me/audio/Plugin.h"
 #include "me/audio/SpatialEffect.h"
 #include "me/audio/Spatializer.h"
@@ -183,22 +185,19 @@ IPLBakedDataIdentifier reverbLayer() {
     id.variation = IPL_BAKEDDATAVARIATION_REVERB;
     return id;
 }
+// The reflections of a sound at a fixed place (the same floats in the bake and in the game: layers are told apart by them)
+IPLBakedDataIdentifier soundLayer(const AcousticSoundPoint& s) {
+    IPLBakedDataIdentifier id{};
+    id.type = IPL_BAKEDDATATYPE_REFLECTIONS;
+    id.variation = IPL_BAKEDDATAVARIATION_STATICSOURCE;
+    id.endpointInfluence = {ipl(s.position), s.radius};
+    return id;
+}
 IPLBakedDataIdentifier pathingLayer() {
     IPLBakedDataIdentifier id{};
     id.type = IPL_BAKEDDATATYPE_PATHING;
     id.variation = IPL_BAKEDDATAVARIATION_DYNAMIC;
     return id;
-}
-
-// Is `p` inside the probe volume (its box)?
-bool insideVolume(const AcousticProbeVolume& v, Vec3 p) {
-    const Vec3 d = p - v.center;
-    for (const Vec3& axis : v.axes) {
-        const float l2 = lengthSq(axis);
-        if (l2 < 1e-8f) return false;
-        if (std::fabs(dot(d, axis)) > l2) return false;  // |d . a| / |a| > |a|
-    }
-    return true;
 }
 
 // How far inside the volume `p` is from its nearest wall (meters, not counting floor and ceiling).
@@ -220,7 +219,23 @@ using ProbeData = std::shared_ptr<const std::vector<uint8_t>>;
 struct ProbeSet {
     ProbeData data;
     AcousticProbeInfo info;
+    AcousticProbeDetails details;  // (empty: baked before files had them)
+    float largest = 0.0f;          // the radius of its largest probe
     IPLProbeBatch batch = nullptr;
+
+    // A probe of it reaches the point.
+    bool reaches(Vec3 p) const {
+        return std::any_of(details.probes.begin(), details.probes.end(),
+                           [&](const AcousticProbePoint& probe) { return lengthSq(p - probe.position) <= probe.radius * probe.radius; });
+    }
+    // It is the one for a listener there: inside the volume, near one of its probes (a few placed by hand leave gaps).
+    bool covers(Vec3 p) const { return insideVolume(info.volume, p) && (details.probes.empty() || reaches(p)); }
+    // It has the reflections of the sound for a listener there: a probe that reaches the listener is within the sound's radius.
+    bool hears(const AcousticSoundPoint& sound, Vec3 p) const {
+        return insideVolume(info.volume, p) && std::any_of(details.probes.begin(), details.probes.end(), [&](const AcousticProbePoint& probe) {
+                   return lengthSq(p - probe.position) <= probe.radius * probe.radius && lengthSq(probe.position - sound.position) <= sound.radius * sound.radius;
+               });
+    }
 };
 
 // A batch being read on a background job (it keeps the context it is made in; what nobody takes is released).
@@ -266,6 +281,8 @@ void LoadedProbes::load() {
         iplProbeBatchCommit(set.batch);
     }
     if (object) iplSerializedObjectRelease(&object);
+    readAcousticProbeDetails(*data, set.details);
+    for (const AcousticProbePoint& p : set.details.probes) set.largest = std::max(set.largest, p.radius);
 }
 
 // What the reflection thread needs of a voice: its source and where the sound is (set by the main thread).
@@ -327,7 +344,8 @@ struct Acoustics {
     std::vector<LoadingProbes> loading;
     std::set<const void*> brokenProbes;  // could not be loaded: said once
     std::set<SteamAudioVoice*> voices;  // added to the simulator
-    // guarded by `simulation`: what the reflection thread works with
+    // guarded by `simulation`: what the reflection thread works with (only the main thread changes it, and reads it
+    // without the lock)
     std::vector<std::shared_ptr<VoiceSim>> simVoices;
     std::vector<ProbeSet> probeSets;  // in the simulator
 
@@ -383,13 +401,13 @@ struct Acoustics {
         std::lock_guard lock(listenerAudio);
         return listenerSpace;
     }
-    // The probe set (with `reverb` or `pathing`) whose volume has the point, or null: the finest where several have it,
+    // The probe set (with `reverb` or `pathing`) that covers the point, or null: the finest where several have it,
     // and of tiles that overlap the one the point is deepest in. Under `simulation`.
     const ProbeSet* probeSetAt(Vec3 p, bool wantPathing) const {
         const ProbeSet* best = nullptr;
         float bestDepth = 0.0f;
         for (const ProbeSet& set : probeSets) {
-            if (!(wantPathing ? set.info.pathing : set.info.reverb) || !insideVolume(set.info.volume, p)) continue;
+            if (!(wantPathing ? set.info.pathing : set.info.reverb) || !set.covers(p)) continue;
             const float depth = depthInVolume(set.info.volume, p);
             const float finer = best ? best->info.volume.spacing - set.info.volume.spacing : 1.0f;
             if (finer < -1e-3f || (finer <= 1e-3f && depth <= bestDepth)) continue;
@@ -402,8 +420,23 @@ struct Acoustics {
     int bakedOrderAt(Vec3 p) const {
         int lowest = order;
         for (const ProbeSet& set : probeSets)
-            if (set.info.reverb && insideVolume(set.info.volume, p)) lowest = std::min(lowest, set.info.order);
+            if (set.info.reverb && (insideVolume(set.info.volume, p) || set.reaches(p))) lowest = std::min(lowest, set.info.order);
         return std::max(1, lowest);
+    }
+    // The baked reflections of a sound at `source` for a listener at `ear`. False: none were baked for that place, no probe
+    // of theirs is near the listener, or they have a lower ambisonic order than the project plays (a response holds no more
+    // channels than its probes): they are traced. Main thread, or under `simulation`.
+    bool bakedSoundAt(Vec3 source, Vec3 ear, IPLBakedDataIdentifier* layer = nullptr) const {
+        constexpr float kSamePlace = 0.1f;  // meters
+        const AcousticProbeDetails::Sound* found = nullptr;
+        for (const ProbeSet& set : probeSets)
+            for (const AcousticProbeDetails::Sound& s : set.details.sounds) {
+                if (lengthSq(s.position - source) > kSamePlace * kSamePlace) continue;
+                if (s.order < reflections.order) return false;
+                if (!found && set.hears(s, ear)) found = &s;
+            }
+        if (found && layer) *layer = soundLayer(*found);
+        return found != nullptr;
     }
 };
 
@@ -494,7 +527,9 @@ public:
         if (!a || !a->ownReflections) return;
         const float score = p.reflections * std::clamp(p.spatialBlend, 0.0f, 1.0f) * p.distanceGain * p.volume;
         const bool has = reflections_.handle.load(std::memory_order_relaxed) != 0;
-        if (!(p.reflections > 0.0f) || !a->hasGeometry.load()) {
+        const bool here = p.reflections > 0.0f && (a->hasGeometry.load() || a->bakedSoundAt(p.source, p.listener));
+        reflectionsHere_.store(here, std::memory_order_release);
+        if (!here) {
             // (it keeps the slot until the audio thread has gone back to the room's reverb)
             if (has && ownShare_.load(std::memory_order_acquire) <= 0.0f) a->sounds->release(reflections_);
             return;
@@ -559,7 +594,7 @@ private:
         const float blend = std::clamp(p.spatialBlend, 0.0f, 1.0f);
         SoundReflections* sounds = a->soundsReady.load(std::memory_order_acquire);
         SoundReflections::Slot* slot = sounds ? sounds->sending(reflections_, s.cursor) : nullptr;
-        const bool own = slot && p.reflections > 0.0f && a->hasGeometry.load(std::memory_order_relaxed);
+        const bool own = slot && p.reflections > 0.0f && reflectionsHere_.load(std::memory_order_acquire);
         // a little louder than the direct sound far away (reverb fills the room)
         const bool room = s.effect && p.reverb && blend > 0.0f && a->reverbValid.load(std::memory_order_acquire);
         const float roomGain = room ? std::sqrt(std::max(0.0f, p.distanceGain)) * a->reverbGain * blend : 0.0f;
@@ -707,6 +742,7 @@ private:
     // the sound's own reflections: its slot, how much of the sound goes there (0: all into the room's reverb), its gain
     SoundReflections::Client reflections_;
     std::atomic<float> ownShare_{0.0f};
+    std::atomic<bool> reflectionsHere_{false};  // there is geometry to trace them in, or they are baked
     float ownGain_ = 0.0f;  // audio thread
     bool sent_ = false;     // audio thread
     std::vector<float> in_[2], mono_, out_[2], path_[2];  // one block, deinterleaved
@@ -732,12 +768,22 @@ struct BakeProgress {
     float from = 0.0f, share = 1.0f;
     std::atomic<bool>* cancelled = nullptr;
     bool pathing = false;
+    std::mutex mutex;  // (Steam Audio may call from its threads)
+    float last = 0.0f, reported = 0.0f;
 };
 
 void IPLCALL bakeProgress(IPLfloat32 progress, void* user) {
     auto* state = static_cast<BakeProgress*>(user);
     if (!state->progress || !*state->progress || state->cancelled->load()) return;
-    if (!(*state->progress)(std::clamp(state->from + progress * state->share, 0.0f, 1.0f))) {
+    std::lock_guard lock(state->mutex);
+    // the paths are baked in passes that count from 0 again: each gets half of what is left, so the bar never goes back
+    if (state->pathing && progress < state->last) {
+        state->from = state->reported;
+        state->share = (1.0f - state->from) * 0.5f;
+    }
+    state->last = progress;
+    state->reported = std::max(state->reported, std::clamp(state->from + progress * state->share, 0.0f, 1.0f));
+    if (!(*state->progress)(state->reported)) {
         state->cancelled->store(true);
         if (state->pathing) iplPathBakerCancelBake(state->context);
         else iplReflectionsBakerCancelBake(state->context);
@@ -980,7 +1026,8 @@ public:
             // the sounds' own reflections first: one that just started waits for its echoes
             if (SoundReflections* sounds = a.soundsReady.load(); sounds && (now || clock::now() >= soundsDue)) {
                 std::lock_guard sim(a.simulation);
-                if (a.hasGeometry.load()) sounds->simulate(coordinates(l.position, l.forward, l.up));
+                sounds->simulate(coordinates(l.position, l.forward, l.up), a.hasGeometry.load(),
+                                 [&](Vec3 source, IPLBakedDataIdentifier& layer) { return a.bakedSoundAt(source, l.position, &layer); });
                 soundsDue = after(std::max(0.005f, a.reflections.interval));
             }
             if (clock::now() >= roomDue) {
@@ -1048,7 +1095,7 @@ public:
             in.pathingProbes = paths ? paths->batch : nullptr;
             in.visRadius = 0.5f;
             in.visThreshold = 0.1f;
-            in.visRange = paths ? paths->info.volume.spacing * 4.0f + 10.0f : 0.0f;
+            in.visRange = paths ? std::max(paths->info.volume.spacing, paths->largest) * 4.0f + 10.0f : 0.0f;
             in.pathingOrder = paths ? std::min(paths->info.order, a.order) : 1;
             in.enableValidation = IPL_FALSE;
             in.findAlternatePaths = IPL_FALSE;
@@ -1156,6 +1203,7 @@ public:
                 v->pathReady.store(false);
             }
             iplSimulatorRemoveProbeBatch(a.simulator, it->batch);
+            if (a.sounds && !it->details.sounds.empty()) a.sounds->removeProbes(it->batch);
             iplProbeBatchRelease(&it->batch);
             it = a.probeSets.erase(it);
         }
@@ -1169,6 +1217,7 @@ public:
                 // the listener went elsewhere meanwhile
             } else if (loaded.set.batch) {
                 iplSimulatorAddProbeBatch(a.simulator, loaded.set.batch);
+                if (a.sounds && !loaded.set.details.sounds.empty()) a.sounds->addProbes(loaded.set.batch);
                 a.probeSets.push_back(loaded.set);
                 loaded.set.batch = nullptr;  // ours now
             } else {
@@ -1330,6 +1379,9 @@ public:
                 a->soundsFailed = !a->sounds;
                 if (!a->sounds) logWarn("steam audio: the reflections of sounds cannot start: they get the room's reverb");
                 else if (a->scene) a->sounds->setScene(a->scene);
+                if (a->sounds)
+                    for (const ProbeSet& set : a->probeSets)
+                        if (!set.details.sounds.empty()) a->sounds->addProbes(set.batch);
                 a->soundsReady.store(a->sounds.get(), std::memory_order_release);
             }
             a->pendingRemove.clear();
@@ -1387,6 +1439,10 @@ public:
         }
         if (a->pathingActive.load()) s += ", pathing";
         if (const int own = a->sounds ? a->sounds->inUse() : 0; own > 0) s += ", " + std::to_string(own) + (own == 1 ? " sound" : " sounds") + " with own reflections";
+        const int waiting = a->sounds ? a->sounds->waiting() : 0, bakedSounds = a->sounds ? a->sounds->baked() : 0;
+        if (waiting > 0 && bakedSounds > 0) s += " (" + std::to_string(waiting) + " waiting, " + std::to_string(bakedSounds) + " baked)";
+        else if (waiting > 0) s += " (" + std::to_string(waiting) + " waiting)";
+        else if (bakedSounds > 0) s += " (" + std::to_string(bakedSounds) + " baked)";
         return s;
     }
 
@@ -1409,8 +1465,8 @@ public:
     bool bake(const AcousticBakeInput& input, AcousticBakeResult& result, const std::function<bool(float)>& progress, std::string* error) override {
         std::lock_guard bakeLock(bakeMutex_);  // Steam Audio bakes one thing at a time
         const AcousticBakeSettings& bs = input.settings;
-        if (!bs.reverb && !bs.pathing) {
-            if (error) *error = "nothing to bake: neither reverb nor pathing is on";
+        if (!bs.reverb && !bs.pathing && input.sounds.empty()) {
+            if (error) *error = "nothing to bake: neither reverb nor pathing is on, and no sound has its reflections baked";
             return false;
         }
         struct Resources {
@@ -1463,39 +1519,67 @@ public:
             gp.transform.elements[3][c] = c == 3 ? 1.0f : 0.0f;
         }
         if (iplProbeArrayCreate(r.context, &r.array) != IPL_STATUS_SUCCESS) return fail("iplProbeArrayCreate failed");
-        iplProbeArrayGenerateProbes(r.array, r.scene, &gp);
-        const int probes = iplProbeArrayGetNumProbes(r.array);
+        if (input.floorProbes) iplProbeArrayGenerateProbes(r.array, r.scene, &gp);
+        AcousticProbeDetails details;
+        for (IPLint32 i = 0; i < iplProbeArrayGetNumProbes(r.array); ++i) {
+            const IPLSphere s = iplProbeArrayGetProbe(r.array, i);
+            details.probes.push_back({{s.center.x, s.center.y, s.center.z}, s.radius});
+        }
+        const size_t floor = details.probes.size();
+        for (const AcousticProbePoint& p : input.probes)  // placed by hand
+            if (p.radius > 0.0f && insideVolume(v, p.position)) details.probes.push_back(p);
+        const int probes = static_cast<int>(details.probes.size());
         result.empty = probes <= 0;
-        if (probes <= 0) return fail("no probe could be placed: the volume has no floor (acoustic geometry) inside it");
+        if (probes <= 0)
+            return fail(input.floorProbes ? "no probe could be placed: the volume has no floor (acoustic geometry) inside it"
+                                          : "no probe placed by hand (Acoustic Probe) is inside the volume");
         if (iplProbeBatchCreate(r.context, &r.batch) != IPL_STATUS_SUCCESS) return fail("iplProbeBatchCreate failed");
-        iplProbeBatchAddProbeArray(r.batch, r.array);
+        if (floor > 0) iplProbeBatchAddProbeArray(r.batch, r.array);
+        for (size_t i = floor; i < details.probes.size(); ++i) iplProbeBatchAddProbe(r.batch, {ipl(details.probes[i].position), details.probes[i].radius});
+        // the sounds some probe here is near enough to
+        const int soundOrder = std::clamp(bs.soundOrder, 1, 3);
+        for (const AcousticSoundPoint& s : input.sounds) {
+            const bool heard = std::any_of(details.probes.begin(), details.probes.end(),
+                                           [&](const AcousticProbePoint& p) { return lengthSq(p.position - s.position) <= s.radius * s.radius; });
+            if (heard) details.sounds.push_back({s, soundOrder});
+        }
         iplProbeBatchCommit(r.batch);
 
         const int threads = bs.threads > 0 ? bs.threads : std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1);
         const int order = std::clamp(bs.order, 1, 3);
         cancelled_ = false;
-        BakeProgress state{&progress, r.context, 0.0f, 1.0f, &cancelled_, false};
-        const float reverbShare = bs.reverb && bs.pathing ? 0.7f : 1.0f;
-        if (bs.reverb) {
+        BakeProgress state{&progress, r.context, 0.0f, 1.0f, &cancelled_, false, {}, 0.0f, 0.0f};
+        // (the reverb and each sound take about as long: the same rays from every probe)
+        const float reflectionBakes = (bs.reverb ? 1.0f : 0.0f) + static_cast<float>(details.sounds.size());
+        const float bakeShare = 1.0f / (reflectionBakes + (bs.pathing ? 0.4f : 0.0f) + 1e-6f);
+        const auto bakeReflections = [&](const IPLBakedDataIdentifier& layer, int flags, float simulated, float saved, int layerOrder) {
             IPLReflectionsBakeParams rp{};
             rp.scene = r.scene;
             rp.probeBatch = r.batch;
             rp.sceneType = IPL_SCENETYPE_DEFAULT;
-            rp.identifier = reverbLayer();
-            rp.bakeFlags = static_cast<IPLReflectionsBakeFlags>(IPL_REFLECTIONSBAKEFLAGS_BAKECONVOLUTION | IPL_REFLECTIONSBAKEFLAGS_BAKEPARAMETRIC);
+            rp.identifier = layer;
+            rp.bakeFlags = static_cast<IPLReflectionsBakeFlags>(flags);
             rp.numRays = std::clamp(bs.rays, 256, 65536);
             rp.numDiffuseSamples = 32;
             rp.numBounces = std::clamp(bs.bounces, 1, 128);
-            rp.simulatedDuration = std::clamp(bs.duration * 2.0f, 0.5f, 10.0f);  // the decay is estimated from a longer response
-            rp.savedDuration = std::clamp(bs.duration, 0.1f, 4.0f);
-            rp.order = order;
+            rp.simulatedDuration = simulated;
+            rp.savedDuration = saved;
+            rp.order = layerOrder;
             rp.numThreads = threads;
             rp.irradianceMinDistance = 1.0f;
             rp.bakeBatchSize = 1;
-            state.share = reverbShare;
+            state.share = bakeShare;
             iplReflectionsBakerBake(r.context, &rp, bakeProgress, &state);
-            if (cancelled_) return fail("the bake was cancelled");
-        }
+            state.from += bakeShare;
+            return !cancelled_.load();
+        };
+        if (bs.reverb && !bakeReflections(reverbLayer(), IPL_REFLECTIONSBAKEFLAGS_BAKECONVOLUTION | IPL_REFLECTIONSBAKEFLAGS_BAKEPARAMETRIC,
+                                          std::clamp(bs.duration * 2.0f, 0.5f, 10.0f),  // the decay is estimated from a longer response
+                                          std::clamp(bs.duration, 0.1f, 4.0f), order))
+            return fail("the bake was cancelled");
+        const float echoes = std::max(0.05f, bs.soundDuration);
+        for (const AcousticProbeDetails::Sound& s : details.sounds)
+            if (!bakeReflections(soundLayer(s), IPL_REFLECTIONSBAKEFLAGS_BAKECONVOLUTION, echoes, echoes, soundOrder)) return fail("the bake was cancelled");
         if (bs.pathing) {
             IPLPathBakeParams pp{};
             pp.scene = r.scene;
@@ -1507,8 +1591,8 @@ public:
             pp.visRange = std::max(1.0f, bs.visibilityRange);
             pp.pathRange = std::max(pp.visRange, bs.pathRange);
             pp.numThreads = threads;
-            state.from = bs.reverb ? reverbShare : 0.0f;
-            state.share = 1.0f - state.from;
+            state.share = (1.0f - state.from) * 0.5f;
+            state.last = 0.0f;
             state.pathing = true;
             iplPathBakerBake(r.context, &pp, bakeProgress, &state);
             if (cancelled_) return fail("the bake was cancelled");
@@ -1520,25 +1604,23 @@ public:
         const IPLbyte* bytes = iplSerializedObjectGetData(r.object);
         if (!size || !bytes) return fail("the baked probes could not be saved");
 
-        // me.audio's header (readAcousticProbeInfo), the batch's size and the batch
+        // me.audio's header (readAcousticProbeInfo), the batch's size and the batch, and what is in it
         std::vector<uint8_t>& out = result.data;
         out.clear();
         out.reserve(kProbeHeader + 8 + size);
         auto put = [&](const void* data, size_t n) { out.insert(out.end(), static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + n); };
         put("MEAC", 4);
-        const uint32_t header[4] = {kProbeFileVersion, (bs.reverb ? 1u : 0u) | (bs.pathing ? 2u : 0u), static_cast<uint32_t>(order), static_cast<uint32_t>(probes)};
+        const uint32_t header[4] = {kProbeFileVersion, (bs.reverb ? 1u : 0u) | (bs.pathing ? 2u : 0u) | static_cast<uint32_t>(details.sounds.size()) << 8,
+                                    static_cast<uint32_t>(order), static_cast<uint32_t>(probes)};
         put(header, sizeof(header));
         const float volume[14] = {v.center.x,  v.center.y,  v.center.z,  v.axes[0].x, v.axes[0].y, v.axes[0].z, v.axes[1].x,
                                   v.axes[1].y, v.axes[1].z, v.axes[2].x, v.axes[2].y, v.axes[2].z, gp.spacing, gp.height};
         put(volume, sizeof(volume));
         put(&size, 8);
         put(bytes, static_cast<size_t>(size));
+        appendAcousticProbeDetails(out, details);
         result.probes = probes;
-        char line[160];
-        std::snprintf(line, sizeof(line), "%d probes, %s, %.1f MB", probes,
-                      bs.reverb && bs.pathing ? "reverb + pathing" : bs.reverb ? "reverb" : "pathing",
-                      static_cast<double>(out.size()) / (1024.0 * 1024.0));
-        result.summary = line;
+        result.summary = std::to_string(probes) + " probes" + acousticBakeContents(bs, details.sounds.size(), out.size());
         if (progress) progress(1.0f);
         return true;
     }
