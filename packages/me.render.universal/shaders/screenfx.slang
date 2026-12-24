@@ -8,6 +8,7 @@
 //   psDepthOfField     gather depth of field (Gaussian ranges or a physical lens)
 //   psMotionBlur       blur along the motion vectors
 #include "me_tier.slang"
+#include "me_depth.slang"
 struct FxParams
 {
     float4 invViewProj[4];   // this frame (jittered: what drew the depth)
@@ -65,7 +66,7 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
         return;
     float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
     float depth = fxDepth(uv);
-    if (depth >= 1.0)
+    if (meDepthIsFar(depth))
     {
         outImage.Store(id.xy, float4(1, 1, 1, 1));
         return;
@@ -111,7 +112,7 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
                 float t = (float(i) + frac(noise * 3.7 + i * 0.618)) / float(kSteps);
                 float2 suv = uv + d * t * t * radiusPx * fx.source.zw;
                 float sd = fxDepth(suv);
-                if (sd >= 1.0)
+                if (meDepthIsFar(sd))
                     continue;
                 float3 S = mul(view, float4(fxWorld(suv, sd), 1.0)).xyz;
                 float3 delta = S - P;
@@ -185,7 +186,7 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 float fxViewDepth(float2 uv, out bool sky)
 {
     float d = fxDepth(uv);
-    sky = d >= 1.0;
+    sky = meDepthIsFar(d);
     return mul(fxColumns(fx.viewProj), float4(fxWorld(uv, d), 1.0)).w;
 }
 
@@ -198,7 +199,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
     float depth = fxDepth(uv);
     float3 nw = fxNormal(uv);
-    if (depth >= 1.0 || length(nw) < 0.5)
+    if (meDepthIsFar(depth) || length(nw) < 0.5)
     {
         outImage.Store(id.xy, 0);
         return;
@@ -341,7 +342,7 @@ float fxCoc(float distance)
 float fxViewDistance(float2 uv)
 {
     float d = fxDepth(uv);
-    if (d >= 1.0)
+    if (meDepthIsFar(d))
         return 1.0e6;
     return length(fxWorld(uv, d) - fx.camera.xyz);
 }

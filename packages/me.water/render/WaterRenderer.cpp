@@ -494,7 +494,7 @@ rhi::Pipeline Water::surfacePipeline(rhi::Format color, rhi::Format depth) {
         pci.samples = 1;
         pci.depthTest = true;
         pci.depthWrite = true;
-        pci.depthCompare = rhi::CompareOp::LessOrEqual;
+        pci.depthCompare = rhi::CompareOp::GreaterOrEqual;  // (reversed depth)
         rhi::BlendState blend;
         blend.writeMask = 0xF;
         pci.blend = std::span<const rhi::BlendState>(&blend, 1);
@@ -584,7 +584,7 @@ void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
             b.read(d.spectrum->frameDerivatives);
         }
         b.setColor(0, color, RGLoad::Load);
-        b.setDepth(depth, RGLoad::Load, 1.0f, true);
+        b.setDepth(depth, RGLoad::Load, kFarDepth, true);
         std::vector<std::pair<RGTexture, RGTexture>> maps;
         for (const Draw& d : draws) maps.emplace_back(d.spectrum->frameDisplacement, d.spectrum->frameDerivatives);
         return [=](RGContext& c) {

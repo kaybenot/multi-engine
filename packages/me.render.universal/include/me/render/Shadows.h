@@ -35,7 +35,7 @@ struct Sphere {
 struct Frustum {
     enum Plane { Left, Right, Bottom, Top, Near, Far };
     float planes[6][4] = {};
-    static Frustum fromViewProj(const Mat4& m);
+    static Frustum fromViewProj(const Mat4& m, bool reversed = false);  // reversed: depth 1 near, 0 far (cameras)
     // skipNear: casters between the light and its near plane still cast (depth clamp).
     bool intersects(const Sphere& s, bool skipNear) const;
     bool intersectsBox(Vec3 boxMin, Vec3 boxMax, bool skipNear) const;

@@ -46,7 +46,7 @@ float4 psShadowDebug(MEFullscreenVaryings v) : SV_Target
     float4 scene = meSampleBlitSourceRaw(v.uv);
     float depth = meSampleSceneDepth(v.uv);
     uint view = uint(meMaterial.p[0].x + 0.5);
-    if (depth >= 1.0)
+    if (meDepthIsFar(depth))
         return scene;
     float3 p = meWorldPositionFromDepth(v.uv, depth);
     float3 n = normalize(cross(ddx(p), ddy(p)));

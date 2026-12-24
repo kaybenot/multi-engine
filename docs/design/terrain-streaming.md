@@ -114,5 +114,4 @@ On a GeForce RTX 3070, flying over the terrains: median frame 6.1 ms, 99th perce
 
 ## Open
 
-- The depth buffer: with a far clip of tens of kilometers distant surfaces flicker (standard depth). Reversed depth comes next.
 - The navigation mesh is baked for the whole map and loaded whole on the server.

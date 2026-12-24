@@ -166,17 +166,17 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     float waterDepth = v.position.z;
     float2 uvR = clamp(uv + n.xz * water.looks.y * 0.06 * saturate(4.0 / max(viewDistance, 1.0)) * 4.0, 0.0, 1.0);
     float behind = sceneDepth.SampleLevel(uvR, 0).r;
-    if (behind < waterDepth)  // something in front of the water there: no distortion
+    if (meDepthInFront(behind, waterDepth))  // something in front of the water there: no distortion
     {
         uvR = uv;
         behind = sceneDepth.SampleLevel(uvR, 0).r;
     }
     float3 behindWS = waterWorldFromDepth(uvR, behind);
-    float thickness = behind >= 1.0 ? 1000.0 : length(behindWS - v.positionWS);
+    float thickness = meDepthIsFar(behind) ? 1000.0 : length(behindWS - v.positionWS);
     float3 transmittance = exp(-thickness * extinction);
     float3 refracted = sceneColor.SampleLevel(uvR, 0).rgb;
     // caustics: the waves focus the sunlight on what is under the water
-    if (water.misc.x > 0.0 && behind < 1.0)
+    if (water.misc.x > 0.0 && !meDepthIsFar(behind))
     {
         float below = max(water.transform.y - behindWS.y, 0.0);
         float2 focusUv = (waterIsOcean() ? behindWS.xz : v.waveUv) + l.xz / max(l.y, 0.2) * below;
@@ -213,7 +213,7 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
                 if (any(sp.xy < 0.0) || any(sp.xy > 1.0))
                     break;
                 float d = sceneDepth.SampleLevel(sp.xy, 0).r;
-                if (d >= 1.0)
+                if (meDepthIsFar(d))
                     continue;
                 float4 sc = mul(viewProj, float4(waterWorldFromDepth(sp.xy, d), 1.0));
                 float behindBy = 1.0 / sp.z - sc.w;
@@ -271,7 +271,7 @@ UnderwaterVaryings vsUnderwater(uint vertexId : SV_VulkanVertexID)
 float4 psUnderwater(UnderwaterVaryings v) : SV_Target
 {
     float depth = ME_LOAD(sceneDepth, int3(int2(v.position.xy), 0)).r;
-    float distance = depth >= 1.0 ? 1000.0 : length(waterWorldFromDepth(v.uv, depth) - meFrame.cameraPos.xyz);
+    float distance = meDepthIsFar(depth) ? 1000.0 : length(waterWorldFromDepth(v.uv, depth) - meFrame.cameraPos.xyz);
     float3 t = exp(-distance * waterExtinction());
     // darker with depth below the surface
     float below = max(water.transform.y - meFrame.cameraPos.y, 0.0);

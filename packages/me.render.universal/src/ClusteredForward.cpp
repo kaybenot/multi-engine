@@ -68,7 +68,7 @@ void ClusteredLights::buildClusterBounds(const SceneView& view) {
     boundsProjection_ = view.projection;
     boundsNear_ = n;
     boundsFar_ = f;
-    const Mat4 invProj = inverse(view.projection);
+    const Mat4 invProj = inverse(view.depthProjection());
     for (uint32_t z = 0; z < kZ; ++z) {
         const float d0 = n * std::pow(f / n, static_cast<float>(z) / kZ);
         const float d1 = n * std::pow(f / n, static_cast<float>(z + 1) / kZ);
@@ -79,7 +79,7 @@ void ClusteredLights::buildClusterBounds(const SceneView& view) {
                     const float nx = static_cast<float>(x + (corner & 1)) / kX * 2.0f - 1.0f;
                     const float ny = static_cast<float>(y + (corner >> 1)) / kY * 2.0f - 1.0f;
                     // the ray through this NDC point (near plane -> far plane), cut at the slice depths
-                    const Vec3 a = unproject(invProj, nx, ny, 0.0f), b = unproject(invProj, nx, ny, 1.0f);
+                    const Vec3 a = unproject(invProj, nx, ny, 1.0f), b = unproject(invProj, nx, ny, 0.0f);
                     const float da = -a.z, db = -b.z;
                     for (float d : {d0, d1}) {
                         const float t = std::abs(db - da) > 1e-9f ? (d - da) / (db - da) : 0.0f;

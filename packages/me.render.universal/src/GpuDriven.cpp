@@ -438,7 +438,7 @@ void SceneRenderer::planCulling(const SceneView& view, const Mat4& viewProj, siz
         cullViewBounds_.push_back(bounds);
         return *reinterpret_cast<CullViewGpu*>(cullViews_.data() + at);
     };
-    const Frustum camera = Frustum::fromViewProj(viewProj);
+    const Frustum camera = Frustum::fromViewProj(viewProj, true);
     CullViewGpu& first = addView(camera, nullptr, false);
     if (build_.occlusion) {
         const ScreenEffects::OcclusionPyramid pyramid = effects_->occlusionPyramid(current_);

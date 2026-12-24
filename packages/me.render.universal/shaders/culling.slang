@@ -9,6 +9,7 @@
 //               Nothing that would show is ever left out: the first test only decides what is drawn first.
 // Then cullemit.slang copies the marked instances, and cullcompact.slang gathers the draws that kept one.
 #include "me_cullbits.slang"
+#include "me_depth.slang"
 
 // One opaque draw item (SceneRenderer's sorted items, in order): its bounds in render space and the
 // batch (instanced draw) it belongs to.
@@ -62,16 +63,16 @@ void keep(uint view, uint item, CullItem it)
 bool occluded(CullItem it, CullView v)
 {
     float2 lo = 1e30, hi = -1e30;
-    float nearest = 1e30;
+    float nearest = 0.0;
     for (uint c = 0; c < 8; ++c)
     {
         const float3 corner = it.sphere.xyz + it.extent.xyz * float3((c & 1) != 0 ? 1.0 : -1.0, (c & 2) != 0 ? 1.0 : -1.0, (c & 4) != 0 ? 1.0 : -1.0);
         const float4 p = v.occluder[0] * corner.x + v.occluder[1] * corner.y + v.occluder[2] * corner.z + v.occluder[3];
-        if (p.w <= 1e-5 || p.z <= 0.0)
+        if (p.w <= 1e-5 || p.z >= p.w)
             return false;  // reaches the camera's plane: no rectangle
         lo = min(lo, p.xy / p.w);
         hi = max(hi, p.xy / p.w);
-        nearest = min(nearest, p.z / p.w);
+        nearest = meDepthNearer(nearest, p.z / p.w);
     }
     if (any(hi <= -1.0) || any(lo >= 1.0))
         return false;  // beside the pyramid's picture: nothing known about it
@@ -85,10 +86,10 @@ bool occluded(CullItem it, CullView v)
     while (mip < mips - 1 && any((p1 >> (mip + 1)) - (p0 >> (mip + 1)) > 3))
         ++mip;
     const int2 t0 = p0 >> (mip + 1), t1 = p1 >> (mip + 1);
-    const float depth = nearest - 2e-7;  // surfaces that touch stay visible whatever the last bit says
+    const float depth = nearest * (1.0 + 2e-6);  // surfaces that touch stay visible whatever the last bits say
     for (int y = t0.y; y <= t1.y; ++y)
         for (int x = t0.x; x <= t1.x; ++x)
-            if (depth <= cullPyramid.Load(int3(x, y, mip)))
+            if (!meDepthInFront(cullPyramid.Load(int3(x, y, mip)), depth))
                 return false;
     return true;
 }

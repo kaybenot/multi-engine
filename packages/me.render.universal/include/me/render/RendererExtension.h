@@ -89,7 +89,7 @@ struct ExtensionFrame {
     const void* data = nullptr;  // what collect() stored for this extension (nullptr: nothing)
     Vec3 origin;                 // render space = world space - origin (positions in `data` are world space)
     Vec3 camera;                 // render space
-    Mat4 viewProj;               // without jitter (culling)
+    Mat4 viewProj;               // without jitter, reversed depth: Frustum::fromViewProj(viewProj, true)
     float lodScale = 1.0f;       // view resolution / field of view (1080 lines at 60 degrees = 1)
     uint32_t width = 0, height = 0;
     double time = 0.0;           // SceneView::time

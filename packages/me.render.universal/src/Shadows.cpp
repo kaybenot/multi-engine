@@ -31,7 +31,7 @@ uint32_t ceilPowerOfTwo(float v) {
 
 // ================================================================================== math
 
-Frustum Frustum::fromViewProj(const Mat4& m) {
+Frustum Frustum::fromViewProj(const Mat4& m, bool reversed) {
     auto row = [&](int r, float out[4]) {
         for (int c = 0; c < 4; ++c) out[c] = m.m[c][r];
     };
@@ -46,8 +46,8 @@ Frustum Frustum::fromViewProj(const Mat4& m) {
         f.planes[Right][i] = r3[i] - r0[i];
         f.planes[Bottom][i] = r3[i] + r1[i];
         f.planes[Top][i] = r3[i] - r1[i];
-        f.planes[Near][i] = r2[i];  // Vulkan: 0 <= z
-        f.planes[Far][i] = r3[i] - r2[i];
+        f.planes[reversed ? Far : Near][i] = r2[i];  // Vulkan: 0 <= z
+        f.planes[reversed ? Near : Far][i] = r3[i] - r2[i];
     }
     for (auto& p : f.planes) {
         const float len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
@@ -217,13 +217,13 @@ void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s,
     }
 
     // the camera's four corner rays (view space), cut at each split depth
-    const Mat4 invProj = inverse(view.projection);
+    const Mat4 invProj = inverse(view.depthProjection());  // (reversed: a far plane kilometers away is still exact)
     const Mat4 invView = inverse(view.view);
     Vec3 nearCorner[4], farCorner[4];
     for (int c = 0; c < 4; ++c) {
         const float x = (c & 1) ? 1.0f : -1.0f, y = (c & 2) ? 1.0f : -1.0f;
-        nearCorner[c] = unproject(invProj, x, y, 0.0f);
-        farCorner[c] = unproject(invProj, x, y, 1.0f);
+        nearCorner[c] = unproject(invProj, x, y, 1.0f);
+        farCorner[c] = unproject(invProj, x, y, 0.0f);
     }
     auto at = [&](int c, float depth) {
         const Vec3 a = nearCorner[c], b = farCorner[c];

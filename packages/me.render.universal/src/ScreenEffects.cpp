@@ -357,7 +357,7 @@ bool ScreenEffects::prepareOcclusionPyramid(uint32_t target, uint32_t width, uin
     TargetState& t = targets_[target];
     // powers of two, so that a texel of every mip covers whole texels of the one before it
     const uint32_t w = std::bit_ceil((width + 1) / 2), h = std::bit_ceil((height + 1) / 2);
-    if (!ensure(t.occlusion, "Occlusion Pyramid", w, h, rhi::Format::R32Float, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::VisualizeHint::Depth,
+    if (!ensure(t.occlusion, "Occlusion Pyramid", w, h, rhi::Format::R32Float, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::VisualizeHint::DepthReversed,
                 kMaxMipViews)) {
         destroy(t.occlusion);
         return false;
@@ -770,10 +770,10 @@ DepthFit ScreenEffects::depthRange(uint32_t target, uint32_t frameIndex) {
     std::memcpy(fit.bins, bits + 2, sizeof(fit.bins));
     fit.binNear = slot.binNear;
     fit.binFar = slot.binFar;
-    float nearRaw, farRaw;
-    const uint32_t farBits = ~bits[1];
-    std::memcpy(&nearRaw, &bits[0], 4);
-    std::memcpy(&farRaw, &farBits, 4);
+    float nearRaw, farRaw;  // (reversed: the nearest depth is the largest)
+    const uint32_t nearBits = ~bits[1];
+    std::memcpy(&nearRaw, &nearBits, 4);
+    std::memcpy(&farRaw, &bits[0], 4);
     float e[4];
     depthToEye(slot.invProj, e);
     auto eye = [&](float d) { return -(e[0] * d + e[1]) / (e[2] * d + e[3]); };
@@ -1075,7 +1075,7 @@ void ScreenEffects::recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex
         b.read(msDepth);
         b.read(msNormals);
         b.setColor(0, normals, RGLoad::DontCare);
-        b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
+        b.setDepth(depth, RGLoad::DontCare, kFarDepth, true);
         return [=](RGContext& c) {
             rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
@@ -1107,7 +1107,7 @@ void ScreenEffects::recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTe
     g.addPass("MSAA Far Depth", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
         b.read(msDepth);
         b.setColor(0, background, RGLoad::Clear, clear);
-        b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
+        b.setDepth(depth, RGLoad::DontCare, kFarDepth, true);
         return [=](RGContext& c) {
             rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
@@ -1140,7 +1140,7 @@ void ScreenEffects::recordMsaaResolve(RenderGraph& g, uint32_t frameIndex, RGTex
         b.read(msDepth);
         b.read(background);
         b.setColor(0, color, RGLoad::DontCare);
-        b.setDepth(depth, RGLoad::DontCare, 1.0f, true);
+        b.setDepth(depth, RGLoad::DontCare, kFarDepth, true);
         return [=](RGContext& c) {
             rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;

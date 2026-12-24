@@ -3,6 +3,7 @@
 // map, ambient light, clustered lights), blended with last frame's (reprojected); then every
 // column is integrated from the camera. Set 0 is the scene's frame set, set 1 the fog's.
 #include "me_tier.slang"
+#include "me_depth.slang"
 #include "me_fog.slang"
 #include "me_fog_params.slang"
 
@@ -122,8 +123,8 @@ float3 fogRay(float2 cell, out float3 origin)
 {
     float2 screenUv = cell / fog.grid.xy / meFrame.fog3.xy;
     float2 ndc = screenUv * 2.0 - 1.0;
-    float4 far = mul(meInvViewProjMatrix(), float4(ndc, 1.0, 1.0));
-    float4 near = mul(meInvViewProjMatrix(), float4(ndc, 0.0, 1.0));
+    float4 far = mul(meInvViewProjMatrix(), float4(ndc, ME_DEPTH_FAR, 1.0));
+    float4 near = mul(meInvViewProjMatrix(), float4(ndc, ME_DEPTH_NEAR, 1.0));
     float3 farP = far.xyz / far.w, nearP = near.xyz / near.w;
     origin = meFogRayOrigin(nearP);
     return normalize(farP - nearP);
