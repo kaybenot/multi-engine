@@ -20,6 +20,8 @@
 #include "ComponentTree.h"
 #include "DotNetSdk.h"
 #include "EditScene.h"
+#include "EditorSettings.h"
+#include "FontFiles.h"
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
@@ -1074,6 +1076,56 @@ static void testCanvasZoomLayout() {
     ImGui::SetCurrentContext(before);
 }
 
+// Fonts of the editor's own UI (Preferences > Appearance): what a font file has inside, the list of a folder, damaged
+// files, the saved choice.
+static void testFontFiles() {
+    namespace fs = std::filesystem;
+    const fs::path fonts = fs::path(ME_SOURCE_DIR) / "packages" / "me.graphics" / "fonts";
+    const std::vector<FontFace> sans = readFontFile(fonts / "DejaVuSans.ttf"), mono = readFontFile(fonts / "DejaVuSansMono.ttf");
+    CHECK(sans.size() == 1 && sans[0].family == "DejaVu Sans" && !sans[0].monospace && !sans[0].bold && !sans[0].italic && sans[0].weight == 400);
+    CHECK(mono.size() == 1 && mono[0].family == "DejaVu Sans Mono" && mono[0].monospace);
+
+    std::ifstream in(fonts / "DejaVuSans.ttf", std::ios::binary);
+    const std::string data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const fs::path folder = fs::temp_directory_path() / "me_editor_tests_fonts";
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder / "sub");
+    const auto write = [&](const fs::path& name, const std::string& bytes) { std::ofstream(folder / name, std::ios::binary) << bytes; };
+    const auto number = [](uint32_t v) { return std::string{static_cast<char>(v >> 24), static_cast<char>(v >> 16), static_cast<char>(v >> 8), static_cast<char>(v)}; };
+    write("sub/Sans.TTF", data);
+    write("copy.ttf", data);
+    write("cut.ttf", data.substr(0, data.size() / 2));
+    write("text.ttf", "not a font");
+    write("empty.otf", "");
+    write("huge.ttc", "ttcf" + number(0x00010000) + number(0xFFFFFFFF) + number(0xFFFFFFF0));
+    write("readme.txt", data);
+    CHECK(readFontFile(folder / "cut.ttf").empty() && readFontFile(folder / "text.ttf").empty() && readFontFile(folder / "empty.otf").empty());
+    CHECK(readFontFile(folder / "huge.ttc").empty() && readFontFile(folder / "missing.ttf").empty());
+    for (size_t at = 0; at < 12 + 16 * 20; ++at) {  // damaged headers: refused or read, never out of bounds (sanitizers)
+        std::string broken = data;
+        broken[at] = static_cast<char>(broken[at] ^ 0xFF);
+        write("broken.ttf", broken);
+        readFontFile(folder / "broken.ttf");
+    }
+    fs::remove(folder / "broken.ttf");
+    fs::copy_file(fonts / "DejaVuSansMono.ttf", folder / "sub" / "Mono.ttf");
+    const std::vector<FontFace> list = listFonts({folder, folder / "nothing here"});
+    CHECK(list.size() == 2 && list[0].family == "DejaVu Sans" && list[1].family == "DejaVu Sans Mono");  // a family once, by name
+    fs::remove_all(folder, ec);
+
+    std::vector<FontFace> faces(3);
+    faces[0].bold = true, faces[0].weight = 700;
+    faces[1].weight = 300;
+    faces[2].weight = 400, faces[2].index = 2;
+    CHECK(regularFace(faces)->index == 2 && regularFace({}) == nullptr);
+    CHECK(!systemFontFolders().empty());
+
+    const FontChoice choice{"C:/Fonts/a.ttc", 3, "A"};
+    CHECK(FontChoice::fromJson(choice.toJson()) == choice);
+    CHECK(FontChoice::fromJson(FontChoice{}.toJson()) == FontChoice{} && FontChoice::fromJson("Arial") == FontChoice{});
+}
+
 // The curves of a timeline (ui::CurveView) with a mouse: selecting, moving keys between their neighbours, tangents, a
 // box, a normalized curve that keeps its scale while a key is dragged.
 static void testCurveView() {
@@ -1542,6 +1594,7 @@ int main() {
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},
                           {"curve view: selecting, moving keys, tangents", testCurveView},
+                          {"font files: families, fixed width, damaged files, the list", testFontFiles},
                           {"Standard Lit graph of a project", testStandardLit},
                           {".NET SDKs on this computer", testDotNetSdks},
                           {"scripts of a project from an older engine", testScriptsFramework}};

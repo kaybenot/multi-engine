@@ -38,19 +38,27 @@ public:
         ma_node_graph* graph = nullptr;
         uint32_t channels = 2;     // of the mix inside: 1 when every sound is mono and the event goes through a 3D voice
         uint32_t tracks = 1;
-        uint32_t streamInputs = 0; // input buses (one per track) for streamed sounds; 0: none
+        // Lanes: clips with a chain of their own (AudioEventDesc::lanes), each the track it plays into. A lane is a strip
+        // like a track, numbered on from the tracks (strip `tracks + n`): voices, notes, chains, modulation, meters and
+        // alignment take strips. It is processed before the tracks and mixed into its track at the track's volume
+        // (setTrackGain of the lane), before the track's chain.
+        std::vector<int> lanes;
+        uint32_t streamInputs = 0; // input buses (one per strip) for streamed sounds; 0: none
         uint32_t maxVoices = 16;   // voice slots
         uint32_t maxFrames = 512;  // the largest processing call (readEngine reads the graph in pieces of 512)
         uint32_t sampleRate = 48000;
         // the event's chain (fader, effects, spatializer): null for a 2D event without effects (the gain and fade are
         // applied directly, a mono mix is doubled to stereo)
         std::unique_ptr<EffectChain> chain;
-        std::vector<std::unique_ptr<EffectChain>> trackChains;  // per track, null for none
+        std::vector<std::unique_ptr<EffectChain>> trackChains;  // per strip, null for none
         // per track: the outputs (1..) it sends to, with their gain
         std::vector<std::vector<std::pair<int, float>>> sends;
         uint32_t outputs = 1;  // 1 + the buses tracks send to
         // frames each track is delayed by so that tracks whose chains have less latency line up with the latest
         std::vector<uint32_t> trackDelays;
+        // frames the sounds that play straight into a track wait for its lanes (the lanes' trackDelays line the lanes up
+        // with each other)
+        std::vector<uint32_t> directDelays;
         // the event's modulations (null: none)
         std::unique_ptr<ModProgram> mods;
     };
@@ -141,8 +149,8 @@ public:
     void click(Frame frame, bool accent);
     // A note for a track's instrument at `frame`: on (velocity 1..127), off (velocity 0), or every note off (key 255).
     void note(int track, Frame frame, int key, int velocity);
-    // The gain of an instrument track's instrument (its volume, automation, mute and layer): ramps over one block; the
-    // first one given is taken at once.
+    // The gain of an instrument track's instrument, or of a lane on its way into its track (the track's volume,
+    // automation, mute and layer): ramps over one block; the first one given is taken at once.
     void setTrackGain(int track, float gain);
     // Any thread: something of the event still sounds though nothing plays into it (a tail of its effects).
     bool ringing() const { return ringing_.load(std::memory_order_relaxed); }
@@ -228,7 +236,10 @@ private:
     ma_node_graph* graph_ = nullptr;
     bool valid_ = false;
     uint32_t channels_ = 2;
-    uint32_t tracks_ = 1;
+    uint32_t tracks_ = 1;  // strips: the tracks, then the lanes
+    uint32_t mainTracks_ = 1;
+    std::vector<int> parents_;       // per strip: the track a lane plays into, -1 for a track
+    std::vector<uint32_t> stripOrder_;  // lanes first
     uint32_t streamInputs_ = 0;
     uint32_t maxFrames_ = 512;
     uint32_t outputs_ = 1;
@@ -259,7 +270,8 @@ private:
         std::vector<float> line;
         uint32_t frames = 0, at = 0;
     };
-    std::vector<Align> align_;
+    std::vector<Align> align_, direct_;
+    void delay(Align& line, float* buffer, uint32_t frames);
     // modulation: programs owned here (control thread), the audio thread runs `audioMods_`
     std::vector<std::unique_ptr<ModProgram>> ownedMods_;
     ModProgram* mods_ = nullptr;

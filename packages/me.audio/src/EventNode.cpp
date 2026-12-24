@@ -42,7 +42,8 @@ bool seqDone(uint32_t applied, uint32_t seq) { return static_cast<int32_t>(appli
 EventNode::EventNode(Setup setup)
     : graph_(setup.graph),
       channels_(std::clamp<uint32_t>(setup.channels, 1, 2)),
-      tracks_(std::max<uint32_t>(1, setup.tracks)),
+      tracks_(std::max<uint32_t>(1, setup.tracks) + static_cast<uint32_t>(setup.lanes.size())),
+      mainTracks_(std::max<uint32_t>(1, setup.tracks)),
       streamInputs_(setup.streamInputs),
       maxFrames_(std::max<uint32_t>(64, setup.maxFrames)),
       outputs_(std::max<uint32_t>(1, setup.outputs)),
@@ -50,8 +51,12 @@ EventNode::EventNode(Setup setup)
       ring_(kRing),
       voices_(std::max<uint32_t>(1, setup.maxVoices)),
       endedFlags_(std::max<uint32_t>(1, setup.maxVoices)),
-      trackPeaks_(static_cast<size_t>(std::max<uint32_t>(1, setup.tracks)) * 2),
+      trackPeaks_((static_cast<size_t>(std::max<uint32_t>(1, setup.tracks)) + setup.lanes.size()) * 2),
       slots_(std::max<uint32_t>(1, setup.maxVoices)) {
+    parents_.assign(mainTracks_, -1);
+    for (int parent : setup.lanes) parents_.push_back(std::clamp(parent, 0, static_cast<int>(mainTracks_) - 1));
+    for (uint32_t t = mainTracks_; t < tracks_; ++t) stripOrder_.push_back(t);
+    for (uint32_t t = 0; t < mainTracks_; ++t) stripOrder_.push_back(t);
     trackCostNs_ = std::make_unique<std::atomic<uint64_t>[]>(tracks_);
     std::memset(&base_, 0, sizeof(base_));
     for (auto& f : endedFlags_) f.store(0, std::memory_order_relaxed);
@@ -97,12 +102,15 @@ EventNode::EventNode(Setup setup)
         mods_ = audioMods_ = setup.mods.get();
         ownedMods_.push_back(std::move(setup.mods));
     }
-    align_.resize(tracks_);
-    for (uint32_t t = 0; t < tracks_ && t < setup.trackDelays.size(); ++t)
-        if (setup.trackDelays[t] > 0) {
-            align_[t].frames = setup.trackDelays[t];
-            align_[t].line.assign(static_cast<size_t>(setup.trackDelays[t]) * 2, 0.0f);
+    auto lines = [&](std::vector<Align>& out, const std::vector<uint32_t>& delays) {
+        out.resize(tracks_);
+        for (uint32_t t = 0; t < tracks_ && t < delays.size(); ++t) {
+            out[t].frames = delays[t];
+            out[t].line.assign(static_cast<size_t>(delays[t]) * 2, 0.0f);
         }
+    };
+    lines(align_, setup.trackDelays);
+    lines(direct_, setup.directDelays);
     swapIn_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
     swapOut_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
     out2_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
@@ -590,11 +598,16 @@ void EventNode::runMods(Frame now, uint32_t frames) {
             case ModTargetKind::Param: {
                 EffectChain* c = t.track < 0 ? audioChain_ : (t.track < static_cast<int>(audioTracks_.size()) ? audioTracks_[static_cast<size_t>(t.track)] : nullptr);
                 if (c) c->setMod(t.element, t.param, t.value, t.unit, t.min, t.max);
+                // the track's instrument: the note clips with effects of their own play a copy of it
+                if (c && c->instrument() && t.element == 0 && t.track < static_cast<int>(mainTracks_))
+                    for (uint32_t l = mainTracks_; l < tracks_; ++l)
+                        if (parents_[l] == t.track && audioTracks_[l] && audioTracks_[l]->instrument()) audioTracks_[l]->setMod(0, t.param, t.value, t.unit, t.min, t.max);
                 break;
             }
             default: break;
         }
     }
+    for (uint32_t l = mainTracks_; l < tracks_; ++l) trackRate_[l] = trackRate_[static_cast<size_t>(parents_[l])];
     if (!modsPrimed_) {
         trackGainNow_ = trackGainTo_;  // (same size: no allocation)
         eventGainNow_ = eventGainTo_;
@@ -688,6 +701,14 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     costBlocks_.fetch_add(1, std::memory_order_relaxed);
 }
 
+void EventNode::delay(Align& a, float* buffer, uint32_t frames) {
+    const uint32_t ch = channels_;
+    for (uint32_t k = 0; k < frames; ++k) {
+        for (uint32_t c = 0; c < ch; ++c) std::swap(a.line[static_cast<size_t>(a.at) * 2 + c], buffer[k * ch + c]);
+        if (++a.at >= a.frames) a.at = 0;
+    }
+}
+
 void EventNode::processBlock(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
     const uint32_t frames = std::min<uint32_t>(*frameCountOut, maxFrames_);
     const Frame now = static_cast<Frame>(ma_node_graph_get_time(graph_));
@@ -733,8 +754,24 @@ void EventNode::processBlock(const float** framesIn, ma_uint32* frameCountIn, fl
             std::erase_if(notes, [&](const PendingNote& n) { return n.frame < end; });
         }
     } notesDone{notes_, now + frames};
-    for (uint32_t t = 0; t < (split ? tracks_ : 1u); ++t) {
+    for (uint32_t n = 0; n < (split ? tracks_ : 1u); ++n) {
+        const uint32_t t = split ? stripOrder_[n] : 0u;
+        const bool lane = parents_[t] >= 0;
         float* tb = split ? trackMix_.data() + t * stride : mix;
+        // (sounds that play straight into a track wait for the latency of its lanes)
+        if (!lane && direct_[t].frames > 0) delay(direct_[t], tb, frames);
+        if (!lane && tracks_ > mainTracks_)
+            for (uint32_t l = mainTracks_; l < tracks_; ++l) {
+                if (parents_[l] != static_cast<int>(t)) continue;
+                const float* from = trackMix_.data() + l * stride;
+                const float step = (instGainTo_[l] - std::max(0.0f, instGainNow_[l])) / static_cast<float>(std::max<uint32_t>(1, frames));
+                float g = std::max(0.0f, instGainNow_[l]);
+                for (uint32_t k = 0; k < frames; ++k) {
+                    g += step;
+                    for (uint32_t c = 0; c < channels_; ++c) tb[k * channels_ + c] += from[k * channels_ + c] * g;
+                }
+                instGainNow_[l] = instGainTo_[l];
+            }
         // the track's modulated volume (before its chain, where the track's own volume is)
         if (modsActive_ && (trackGainNow_[t] != 1.0f || trackGainTo_[t] != 1.0f)) {
             const float from = trackGainNow_[t], step = (trackGainTo_[t] - from) / static_cast<float>(std::max<uint32_t>(1, frames));
@@ -759,7 +796,7 @@ void EventNode::processBlock(const float** framesIn, ma_uint32* frameCountIn, fl
             std::stable_sort(blockNotes_.begin(), blockNotes_.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.offset < b.offset; });
             audioTracks_[t]->setNotes(blockNotes_.data(), static_cast<uint32_t>(blockNotes_.size()));
         }
-        if (split && audioTracks_[t] && audioTracks_[t]->instrument()) {  // its volume, mute, layer and modulated volume
+        if (split && !lane && audioTracks_[t] && audioTracks_[t]->instrument()) {  // its volume, mute, layer and modulated volume
             const float from = std::max(0.0f, instGainNow_[t]) * trackGainNow_[t], to = instGainTo_[t] * trackGainTo_[t];
             audioTracks_[t]->setInstrumentGain(instGainNow_[t] < 0.0f ? to : from, to);
             instGainNow_[t] = instGainTo_[t];
@@ -773,18 +810,7 @@ void EventNode::processBlock(const float** framesIn, ma_uint32* frameCountIn, fl
             trackLevels_[t] = std::sqrt(sum / static_cast<float>(std::max<size_t>(1, samples)));
         }
         // a track whose chain has less latency than another's waits for it
-        if (Align& a = align_[t]; a.frames > 0) {
-            const uint32_t ch = channels_;
-            for (uint32_t k = 0; k < frames; ++k) {
-                for (uint32_t c = 0; c < ch; ++c) {
-                    float& slot = a.line[static_cast<size_t>(a.at) * 2 + c];
-                    const float delayed = slot;
-                    slot = tb[k * ch + c];
-                    tb[k * ch + c] = delayed;
-                }
-                if (++a.at >= a.frames) a.at = 0;
-            }
-        }
+        if (align_[t].frames > 0) delay(align_[t], tb, frames);
         // what the track sends to buses (outputs 1..), after its chain
         if (split)
             for (const auto& [output, gain] : sends_[t]) {
@@ -804,7 +830,7 @@ void EventNode::processBlock(const float** framesIn, ma_uint32* frameCountIn, fl
                 if (peak[c] > p.load(std::memory_order_relaxed)) p.store(peak[c], std::memory_order_relaxed);
             }
         }
-        if (split)
+        if (split && !lane)
             for (size_t k = 0; k < samples; ++k) mix[k] += tb[k];
     }
     // the event's gain (ramped) and fade (linear, as a sound group's fader): the fader's curve for this block
@@ -816,7 +842,7 @@ void EventNode::processBlock(const float** framesIn, ma_uint32* frameCountIn, fl
     const float modFrom = eventGainNow_, modStep = (eventGainTo_ - eventGainNow_) / static_cast<float>(std::max<uint32_t>(1, frames));
     // a chain that is only the fader and the spatializer (a 3D event without effects) runs directly: the gain is
     // applied here as for a 2D event
-    const bool direct = audioChain_ && !fades_[0].old && audioChain_->hasFader() && audioChain_->count() == 2;
+    const bool direct = audioChain_ && !fades_[0].old && audioChain_->hasFader() && audioChain_->direct();
     const bool chained = (audioChain_ || fades_[0].old) && !direct;
     for (uint32_t k = 0; k < frames; ++k, gain += gainStep) {
         float g = gain;

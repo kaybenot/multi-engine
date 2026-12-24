@@ -82,6 +82,7 @@ json Modulation::toJson() const {
             j["floorDb"] = floorDb;
             break;
     }
+    if (x != 0.0f || y != 0.0f) j["pos"] = {x, y};
     return j;
 }
 
@@ -127,6 +128,7 @@ Modulation Modulation::fromJson(const json& j) {
     jsonRead(j, "follow", m.follow);
     jsonRead(j, "floorDb", m.floorDb);
     m.floorDb = std::clamp(m.floorDb, -120.0f, -1.0f);
+    if (const auto it = j.find("pos"); it != j.end() && it->is_array() && it->size() == 2 && (*it)[0].is_number() && (*it)[1].is_number()) m.x = (*it)[0].get<float>(), m.y = (*it)[1].get<float>();
     return m;
 }
 
@@ -237,6 +239,14 @@ ModTarget resolveModTarget(const AudioEventDesc& event, std::string_view address
         else param(track.elements(), rest, static_cast<int>(k));
         return t;
     }
+    // a clip's own effects: "c1.fx1.<parameter>"
+    for (size_t k = 0; k < event.tracks.size(); ++k)
+        for (size_t c = 0; c < event.tracks[k].clips.size(); ++c) {
+            const AudioClip& clip = event.tracks[k].clips[c];
+            if (clip.id != head || clip.chain.empty() || clip.event) continue;
+            param(clip.chain, rest, event.stripOf(static_cast<int>(k), static_cast<int>(c)));
+            return t;
+        }
     param(event.chain, address, -1);
     return t;
 }

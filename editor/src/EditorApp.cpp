@@ -1090,7 +1090,9 @@ void EditorApp::showOpenDialog(DialogKind kind) {
                                         "the native 'project location' folder dialog: use the tool project_create with the folder",
                                         "the native 'import files' dialog: copy the files with file tools, then assets_refresh",
                                         "the native 'open scene' dialog: use the tool scene_open with the path",
-                                        "the native 'package folder' dialog: type the folder into the field instead"};
+                                        "the native 'package folder' dialog: type the folder into the field instead",
+                                        "the native 'font file' dialog: choose an installed font instead",
+                                        "the native 'font file' dialog: choose an installed font instead"};
         blockedAction(instead[static_cast<int>(kind)]);
         return;
     }
@@ -1120,6 +1122,12 @@ void EditorApp::showOpenDialog(DialogKind kind) {
             dialogDefault_ = pathToUtf8(project_.root.parent_path());
             SDL_ShowOpenFolderDialog(&EditorApp::dialogCallback, request, window_, dialogDefault_.c_str(), false);
             break;
+        case DialogKind::InterfaceFont:
+        case DialogKind::CodeFont: {
+            static const SDL_DialogFileFilter filter{"TrueType, OpenType", "ttf;otf;ttc;otc"};
+            SDL_ShowOpenFileDialog(&EditorApp::dialogCallback, request, window_, &filter, 1, nullptr, false);
+            break;
+        }
     }
 }
 
@@ -1151,6 +1159,8 @@ void EditorApp::processDialogResults() {
                 break;
             }
             case DialogKind::PackageFolder: addPackageFromFolder(pathFromUtf8(files[0])); break;
+            case DialogKind::InterfaceFont: chooseFontFile(render::UiFont::Interface, pathFromUtf8(files[0])); break;
+            case DialogKind::CodeFont: chooseFontFile(render::UiFont::Monospace, pathFromUtf8(files[0])); break;
         }
     }
 }
@@ -1334,6 +1344,7 @@ World* EditorApp::viewedWorld() {
 }
 
 void EditorApp::update(float dt) {
+    applyFonts();
     if (toolWarmup_ && toolWarmup_->warmup()) {  // Project Settings > Rendering > Shader Warmup: Warm up now
         toolWarmup_->update(nullptr, false);
         if (!toolWarmup_->warmup()->running()) {

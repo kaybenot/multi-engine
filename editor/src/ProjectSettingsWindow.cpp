@@ -272,13 +272,16 @@ void EditorApp::drawProjectSettings() {
             help(tr("1: fast builds, larger files. 19: the smallest files, slow builds. The game unpacks every level equally fast."));
         }
         ImGui::SeparatorText(tr("Diagnostics"));
+        changed |= ImGui::Checkbox(tr("Name and FPS in builds"), &s.player.infoLineInBuilds);
+        help(tr("A line in the top-left corner of a game build: the game's name, where it plays and the frames per second. "
+                "Off: only while the debug overlay is open (F3 in the game)."));
         changed |= ImGui::Checkbox(tr("Debug HUD in builds"), &s.player.debugHudInBuilds);
+        help(tr("The debug HUD (C# DebugHud) and overlays built on it, such as a performance overlay players open with a key to "
+                "report a problem with numbers. The editor always has it; off, a game build shows it only when started with --debug-hud."));
         changed |= ImGui::Checkbox(tr("Remote profiler in builds"), &s.player.remoteProfiler);
         help(tr("The editor's Profiler (Remote) can record a running game client or dedicated server and read its performance "
                 "statistics: HTTP on this computer only, with a token the game prints at start. Off: only with --remote-profiler."));
         if (s.player.remoteProfiler) changed |= ImGui::DragInt(tr("Remote profiler port"), &s.player.remoteProfilerPort, 1.0f, 1024, 65535);
-        help(tr("The debug HUD (C# DebugHud) and overlays built on it, such as a performance overlay players open with a key to "
-                "report a problem with numbers. The editor always has it; off, a game build shows it only when started with --debug-hud."));
     } else if (settingsPage_ == "Maps") {
         drawMapsSettings();  // writes the .map files and this section itself
     } else if (settingsPage_ == "Input") {

@@ -1,5 +1,5 @@
 // The editor's audio tools for C# editor code (MultiEngine.Editor.AudioDesign in the package's C# assembly): one
-// entry point that runs the package's tool (audio_event, audio_render, audio_plugins, audio_mixer, audio_status) on
+// entry point that runs the package's tool (audio_event, audio_sound_graph, audio_render, ...) on
 // the editor's main thread, as the MCP server would, and answers with JSON. C# calls it from editor windows, menu
 // items and [EditorTool] methods (all on the main thread).
 #include <cstring>

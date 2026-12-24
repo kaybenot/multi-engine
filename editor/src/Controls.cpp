@@ -176,7 +176,7 @@ bool knob(const char* label, float* value, const ValueSpec& spec, float size, fl
     const ImGuiID id = ImGui::GetID("##knob");
     const char* labelEnd = std::strstr(label, "##");
     const std::string shown(label, labelEnd ? labelEnd : label + std::strlen(label));
-    const float width = std::max(size, ImGui::CalcTextSize(shown.c_str()).x);
+    const float width = std::max({size, fs * 4.2f, ImGui::CalcTextSize(shown.c_str()).x});
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImGui::BeginGroup();
     ImGui::InvisibleButton("##knob", ImVec2(width, size), ImGuiButtonFlags_MouseButtonLeft);

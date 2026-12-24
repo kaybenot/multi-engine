@@ -473,6 +473,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cai.commandBufferCount = 1;
         vkAllocateCommandBuffers(device_, &cai, &f.cmd);
+        vkAllocateCommandBuffers(device_, &cai, &f.targetCmd);
         VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         vkCreateFence(device_, &fci, nullptr, &f.inFlight);
@@ -780,19 +781,23 @@ void swapchainBarrier(bool sync2, VkCommandBuffer cmd, VkImage image, VkImageLay
 }
 }  // namespace
 
-void VulkanContext::endFrame(const Frame& frame) {
+void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkCommandBuffer)>& drawTarget) {
     FrameData& f = frames_[frame.frameIndex];
     vkResetCommandBuffer(f.cmd, 0);
+    vkResetCommandBuffer(f.targetCmd, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(f.cmd, &bi);
-    swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                     VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     const auto translateStart = std::chrono::steady_clock::now();
     {
         ME_PROFILE_SCOPE("Translate commands (Vulkan)");
         record(f.cmd, f.commands);
+        vkEndCommandBuffer(f.cmd);
+        vkBeginCommandBuffer(f.targetCmd, &bi);
+        swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        drawTarget(f.targetCmd);
     }
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
     frameTimes_.translateMs = lastTranslateMs_;
@@ -801,13 +806,14 @@ void VulkanContext::endFrame(const Frame& frame) {
     ME_PROFILE_SCOPE("Submit");
     if (offscreen_) {
         // kept for readOffscreen(): ready to be copied
-        swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                          VK_ACCESS_2_TRANSFER_READ_BIT);
-        vkEndCommandBuffer(f.cmd);
+        vkEndCommandBuffer(f.targetCmd);
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};  // nothing acquired, nothing presented: no semaphores
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &f.cmd;
+        const VkCommandBuffer commands[] = {f.cmd, f.targetCmd};
+        si.commandBufferCount = 2;
+        si.pCommandBuffers = commands;
         if (const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight); s != VK_SUCCESS) {
             logError("Vulkan: frame submit failed: {}", resultName(s));
             checkLost(s, "submitting a frame");
@@ -820,44 +826,51 @@ void VulkanContext::endFrame(const Frame& frame) {
         maybeSavePipelineCache();
         return;
     }
-    swapchainBarrier(useSync2_, f.cmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
-    vkEndCommandBuffer(f.cmd);
+    vkEndCommandBuffer(f.targetCmd);
 
+    // Two batches of one submission: a semaphore holds back everything in its batch, so the frame's commands go first
+    // without it. (In one batch the first color pass may stand still until the display gives the image back, and
+    // the frame's GPU time then changes with the moment the frame was sent, not with the work in it.)
+    VkResult submitted;
     if (!useSync2_) {  // Vulkan 1.1
         const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.waitSemaphoreCount = 1;
-        si.pWaitSemaphores = &f.imageAcquired;
-        si.pWaitDstStageMask = &waitStage;
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &f.cmd;
-        si.signalSemaphoreCount = 1;
-        si.pSignalSemaphores = &renderFinished_[imageIndex_];
-        if (const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight); s != VK_SUCCESS) {
-        logError("Vulkan: frame submit failed: {}", resultName(s));
-        checkLost(s, "submitting a frame");
-    }
+        VkSubmitInfo si[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SUBMIT_INFO}};
+        si[0].commandBufferCount = 1;
+        si[0].pCommandBuffers = &f.cmd;
+        si[1].waitSemaphoreCount = 1;
+        si[1].pWaitSemaphores = &f.imageAcquired;
+        si[1].pWaitDstStageMask = &waitStage;
+        si[1].commandBufferCount = 1;
+        si[1].pCommandBuffers = &f.targetCmd;
+        si[1].signalSemaphoreCount = 1;
+        si[1].pSignalSemaphores = &renderFinished_[imageIndex_];
+        submitted = vkQueueSubmit(queue_, 2, si, f.inFlight);
     } else {
-    VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    wait.semaphore = f.imageAcquired;
-    wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    signal.semaphore = renderFinished_[imageIndex_];
-    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cmdInfo.commandBuffer = f.cmd;
-    VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    submit.waitSemaphoreInfoCount = 1;
-    submit.pWaitSemaphoreInfos = &wait;
-    submit.commandBufferInfoCount = 1;
-    submit.pCommandBufferInfos = &cmdInfo;
-    submit.signalSemaphoreInfoCount = 1;
-    submit.pSignalSemaphoreInfos = &signal;
-    if (const VkResult s = vkQueueSubmit2(queue_, 1, &submit, f.inFlight); s != VK_SUCCESS) {
-        logError("Vulkan: frame submit failed: {}", resultName(s));
-        checkLost(s, "submitting a frame");
+        VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        wait.semaphore = f.imageAcquired;
+        wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        signal.semaphore = renderFinished_[imageIndex_];
+        signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        VkCommandBufferSubmitInfo commands[2] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
+        commands[0].commandBuffer = f.cmd;
+        commands[1].commandBuffer = f.targetCmd;
+        VkSubmitInfo2 submits[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO_2}, {VK_STRUCTURE_TYPE_SUBMIT_INFO_2}};
+        submits[0].commandBufferInfoCount = 1;
+        submits[0].pCommandBufferInfos = &commands[0];
+        submits[1].waitSemaphoreInfoCount = 1;
+        submits[1].pWaitSemaphoreInfos = &wait;
+        submits[1].commandBufferInfoCount = 1;
+        submits[1].pCommandBufferInfos = &commands[1];
+        submits[1].signalSemaphoreInfoCount = 1;
+        submits[1].pSignalSemaphoreInfos = &signal;
+        submitted = vkQueueSubmit2(queue_, 2, submits, f.inFlight);
     }
+    if (submitted != VK_SUCCESS) {
+        logError("Vulkan: frame submit failed: {}", resultName(submitted));
+        checkLost(submitted, "submitting a frame");
     }
 
     frameTimes_.submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();

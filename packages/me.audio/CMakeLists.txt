@@ -74,6 +74,7 @@ me_add_package(
         src/AudioEngine.cpp
         src/EventNode.cpp
         src/EffectChain.cpp
+        src/ChainGraph.cpp
         src/BuiltinEffects.cpp
         src/EffectsLibrary.cpp
         src/Modulation.cpp
@@ -87,6 +88,12 @@ me_add_package(
         src/OfflineRender.cpp
         src/SoundCache.cpp
         src/SoundFile.cpp
+        src/Formula.cpp
+        src/SoundNodes.cpp
+        src/SoundGraph.cpp
+        src/SoundGraphPresets.cpp
+        src/SoundAnalysis.cpp
+        src/GraphInstrument.cpp
         src/AudioFiles.cpp
         src/BusStrip.cpp
         src/Panner.cpp
@@ -101,6 +108,11 @@ me_add_package(
         editor/AudioEditorApi.cpp
         editor/AudioUi.cpp
         editor/EffectsUi.cpp
+        editor/AudioDesignerWindows.cpp
+        editor/ChainGraphUi.cpp
+        editor/KeyboardUi.cpp
+        editor/LiveKeys.cpp
+        editor/SoundGraphEditor.cpp
         editor/ModulationUi.cpp
         editor/NotesUi.cpp
         editor/AudioDesigner.cpp

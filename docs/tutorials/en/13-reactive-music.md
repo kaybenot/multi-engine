@@ -22,7 +22,7 @@ something pulse in time. The **Adaptive Music** sample of the Audio package is t
 
 ## Transitions
 
-The **Transitions** tab: *+ Transition* from `Explore` to `Combat`, **Next bar**, *Crossfade* over 0.3 s. Another
+**Transitions** (toolbar): *+ Transition* from `Explore` to `Combat`, **Next bar**, *Crossfade* over 0.3 s. Another
 one from `Combat` to `Explore`, **Section end**, *Crossfade* 1.5 s: the fight's four bars finish
 before the calm comes back.
 
