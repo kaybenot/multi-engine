@@ -10,6 +10,8 @@ add_library(me_editor SHARED
     src/PlayService.cpp
     src/BuildService.cpp
     src/DotNetSdk.cpp
+    src/EngineUpdate.cpp
+    src/EngineUpdateUi.cpp
     src/AgentService.cpp
     src/EditorTask.cpp
     src/Undo.cpp

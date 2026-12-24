@@ -30,6 +30,7 @@
 #include "EditorCamera.h"
 #include "EditorOptions.h"
 #include "EditorSettings.h"
+#include "EngineUpdate.h"
 #include "EventsPanel.h"
 #include "FontFiles.h"
 #include "GameBuild.h"
@@ -349,7 +350,7 @@ private:
     std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
     std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
 
-    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools, DotNetSdk };
+    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools, DotNetSdk, EngineUpdate };
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder, InterfaceFont, CodeFont };
     static constexpr int kDialogKinds = 7;
@@ -464,6 +465,17 @@ private:
     void handleShortcuts();
     void drawDockLayout();
     void drawAbout();
+    // ---- newer releases of the engine (EngineUpdateUi.cpp)
+    static constexpr std::chrono::seconds kEngineUpdateAge = std::chrono::hours(1);  // GitHub is asked again after this
+    EngineUpdateCheck engineUpdates_;
+    std::string engineUpdateLogged_;  // the version the Console told about
+    void checkEngineUpdates(std::chrono::seconds maxAge);
+    void pollEngineUpdates();
+    const EngineRelease* engineUpdateNews() const;  // the newest release to tell about (null: none, or the user dismissed it)
+    void openEngineUpdates();  // the dialog, with a new check
+    void drawEngineUpdate();
+    nlohmann::json engineUpdateJson() const;  // for project_info; null: nothing newer
+    std::vector<std::string> projectNativePackages() const;
 
     // ---- panels
     void drawStartScreen();
@@ -512,6 +524,7 @@ private:
     void registerSceneTools();
     void registerAssetTools();
     void registerProjectTools();
+    void registerEngineUpdateTools();  // EngineUpdateUi.cpp
     void registerPlayTools();
     void applyNetworkArgs(const ToolArgs& args);  // play_start / play_control: latencyMs, jitterMs, lossPercent
     void registerManagedTools();  // [EditorTool] methods of C# (after every script build)

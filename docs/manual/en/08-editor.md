@@ -10,6 +10,12 @@ A new project can also be made from the command line, which is what Multi Engine
 
 The scene's first pictures do not stall frames either: meshes and textures are read in the background and appear when they are ready (an object whose mesh is still loading is simply not drawn; a texture shows its property's default until it is there).
 
+## New versions of the engine
+
+When the editor starts, it asks GitHub whether there is a newer release of the engine. If there is, the menu bar (and the start screen) shows **Engine <version> available** and the Console has one line about it. A click opens a dialog with the changes of every release since yours, what the new one needs (a newer .NET SDK, a new build of the project's C++ packages) and how to get it. Nothing is downloaded or installed by itself: install the release in Multi Engine Hub, next to the version you have, and open the project with it when you want to. An engine built from source is updated with git.
+
+**Help → Check for Engine Updates...** asks again at any time. **Do not remind me of this version** hides the note until the next release, and **Edit → Preferences → Engine updates** switches the check at start off. The answer is kept for an hour, and without a network the editor says nothing. AI assistants get the same news ([AI assistants](06-ai-assistants.md)).
+
 ## Hierarchy
 
 A scene of a networked game is flat: entities with components, no parent/child transforms (the server moves every entity on its own). So the Hierarchy organizes entities **in the editor only**; nothing of it reaches the game.
