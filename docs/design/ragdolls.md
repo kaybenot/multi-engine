@@ -2,7 +2,7 @@
 
 A model with a skeleton becomes a ragdoll in one step, and the joints of a ragdoll have motors, so a character can stagger
 from a hit and keep its feet (ROADMAP item 3). Packages `me.physics` (motors) and `me.animation` (the ragdoll).
-Status: **implemented 2026-12-23**; the editor side was syntax-checked in a container, not yet tried by hand.
+Status: **implemented 2026-12-23**; the bodies are drawn in the Scene view since 2026-12-24.
 
 ## What was missing
 
@@ -53,6 +53,20 @@ change). `RagdollSimulation` runs on the server at the end of the animation syst
   0.1 s blend in and `fade` out. The server's bones on demand (hit capsules, `TryGetBone`) follow the bodies too.
 - **After a fall** the entity follows its body (`kRagdollFollow`), so it gets up where it lies.
 - **Saved games** keep the parts; a new simulation takes them over by owner and bone.
+
+## The plan in the Scene view (2026-12-24)
+
+- The editor draws what `ragdollBodies` and `placeRagdoll` return, the functions the server makes its bodies with, so the picture
+  cannot differ from the game. `RagdollOverlay` (package me.animation) keeps a plan per entity until its model, rig or settings
+  change.
+- **Pose.** In play mode the animation's, before that the pose a clip preview shows, else the rest pose. The range of a
+  joint counts from the rest pose, so a bent elbow lies inside its fan.
+- **When.** The selected `Ragdoll` or `RagdollLimb` always, like the selected collider; all of them with Gizmos > Show ragdolls. A limb's
+  bodies are drawn strong, the animated rest of the character faint. Once a ragdoll is active the plan disappears: its
+  bodies are entities with colliders, which the physics package draws.
+- The Inspector says how many bodies and joints there are and where the limits come from, or why there would be none.
+- Not chosen: preview entities in the edited scene. They would have to be kept out of saving, undo and picking, for lines that
+  the overlay draws just as well.
 
 ## What changed during implementation: shaking motors
 
