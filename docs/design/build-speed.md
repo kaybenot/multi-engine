@@ -99,11 +99,13 @@ What changed:
 4. `build.bat test` and `./build.sh test` run `engine_tests` and then everything else with `ctest`, several at a time.
    The sanitizer jobs run their tests the same way. Tests that `build.bat test` had left out (soft bodies, WebSocket,
    fonts, `render_tests` without a GPU...) are included now.
-5. CI's Debug builds on Windows, Linux and macOS are compiled with `ME_FAST_DEBUG` (an environment variable or a CMake
-   option): light optimization, with the assertions, the checked iterators and the debug runtime of a Debug build.
-   `softbody_tests` took 5 to 8 minutes in CI and `terrain_tests` 3.5 to 4.5, so running tests side by side alone gained
-   nothing. On a 4-core Linux machine they take 12 and 17 seconds with it. It is off by default: a debugger shows less.
-   With MSVC it drops `/RTC1`, which does not go with optimization; the address sanitizer job looks for such errors.
+5. CI's Debug builds on Windows, Linux and macOS use `ME_FAST_DEBUG` (an environment variable or a CMake option): light
+   optimization of Jolt, the core, physics, soft bodies and terrain, with the assertions, the checked iterators and the
+   debug runtime of a Debug build. `softbody_tests` took 5 to 8 minutes in CI and `terrain_tests` 3.5 to 4.5, so running
+   tests side by side alone gained nothing; with it, all tests after `engine_tests` took 2 minutes on Windows and macOS
+   and 5 on Linux (the editor's undo test on a software renderer). Optimizing everything was tried and made compiling
+   from nothing about half as long again. It is off by default: a debugger shows less. With MSVC it drops `/RTC1`, which
+   does not go with optimization; the address sanitizer job looks for such errors.
 6. The web job does not link the benchmarks into WebAssembly.
 
 Skipping the build for pull requests that change only documentation was considered: one of the last sixty was of that
