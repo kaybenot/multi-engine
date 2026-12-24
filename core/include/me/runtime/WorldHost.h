@@ -40,6 +40,9 @@ public:
     // The Transform an entity is shown with: a client interpolates and follows attachments, a server has the
     // component. False when the entity has none.
     virtual bool hostTransform(EntityId e, Transform& out) const = 0;
+    // A system of a client's world writes this entity's Transform every frame: it is shown there, not where the server last
+    // put it; `drives` false: as the server says again. (A server: nothing to do.)
+    virtual void hostDrivesTransform(EntityId /*e*/, bool /*drives*/) {}
     // The world's physics (null: package me.physics is off).
     virtual PhysicsWorld* hostPhysics() const = 0;
 
