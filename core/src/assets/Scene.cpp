@@ -342,13 +342,30 @@ bool readJson(const fs::path& path, json& out, std::string* error) {
 bool writeJson(const fs::path& path, const json& data, std::string* error) {
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::trunc);
-    if (!out) {
-        if (error) *error = "cannot write " + path.string();
-        return false;
+    // (replace: bytes in a text that are not UTF-8 must not lose the rest of the file)
+    const std::string text = data.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+    const auto write = [&](const fs::path& file) {
+        std::ofstream out(file, std::ios::trunc);
+        out << text;
+        out.close();  // the last bytes go to the disk here: a full disk shows now
+        return !out.fail();
+    };
+    // Beside it first, then in its place in one step: a crash or a full disk never leaves half a scene. (A hidden name: a
+    // scan of the assets at this moment does not take it for one.)
+    const fs::path target = fs::is_symlink(path, ec) ? fs::weakly_canonical(path, ec) : path;
+    const fs::path temp = target.parent_path() / (fs::path(".") += target.filename() += ".tmp");
+    if (write(temp)) {
+        if (const fs::file_status old = fs::status(target, ec); fs::exists(old)) fs::permissions(temp, old.permissions(), ec);
+        fs::rename(temp, target, ec);
+        if (!ec) return true;
     }
-    out << data.dump(2) << "\n";
-    return static_cast<bool>(out);
+    fs::remove(temp, ec);
+    // a folder that takes no new files, or a file another program has open: over the old one, if there is room for it
+    const fs::space_info space = fs::space(target.parent_path(), ec);
+    const bool full = !ec && space.available < text.size();
+    if (!full && write(target)) return true;
+    if (error) *error = "cannot write " + path.string() + (full ? " (disk full)" : "");
+    return false;
 }
 
 void remapEntityReferences(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored) {

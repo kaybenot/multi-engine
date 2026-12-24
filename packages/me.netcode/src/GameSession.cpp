@@ -193,6 +193,15 @@ void GameSession::closeToNetwork() {
 }
 
 void GameSession::apply() {
+    awaitedMap_.clear();
+    if (request_ == Request::Local && setup_.mapReady) {
+        const MapDefinition* start = requestedGame_.map.empty() ? setup_.maps.find(defaultMap_) : setup_.maps.find(requestedGame_.map);
+        if (!start) start = setup_.maps.defaultMap();
+        if (start && !setup_.mapReady(start->name)) {
+            awaitedMap_ = start->name;
+            return;  // the request stays: asked again with the next update
+        }
+    }
     const Request request = std::exchange(request_, Request::None);
     if (request == Request::None) return;
     // A client that has started connecting cannot go elsewhere: a new one (fresh game code). An
@@ -253,7 +262,10 @@ bool GameSession::startLocalServer(std::string* error) {
         std::string why;
         std::vector<std::string> warnings;
         if (!readSaveGame(game_.save, &header, &state, &why) || !local_->server().restoreState(state, &warnings)) {
-            logError("saved game {}: {} - a new game instead", game_.save, why.empty() && !warnings.empty() ? warnings.front() : why);
+            // the new game is saved into this slot: what is there may still be loaded by another version of the game
+            const std::filesystem::path kept = setAsideSaveGame(game_.save);
+            logError("saved game {}: {} - a new game instead{}", game_.save, why.empty() && !warnings.empty() ? warnings.front() : why,
+                     kept.empty() ? std::string() : " (the old one is kept as " + kept.filename().string() + ")");
             ServerHost& server = local_->server();
             const MapDefinition* start = setup_.maps.defaultMap();
             if (server.instances().empty()) server.createInstance(start ? start->name : std::string("Main"));
@@ -310,6 +322,7 @@ void GameSession::createClient(Seat& seat) {
         if (setup_.input) client.setInput(players_.inputOf(*player));
     }
     notifyClientCreated(setup_.packages, client);
+    client.setMapGate(setup_.mapReady);
     if (setup_.prepareClient) setup_.prepareClient(client);
     // Before the game code starts: the start map's camera is there in OnStart (also behind a menu).
     const MapDefinition* start = !game_.map.empty() && mode_ == SessionMode::Local ? setup_.maps.find(game_.map) : setup_.maps.defaultMap();
@@ -373,6 +386,7 @@ void GameSession::end() {
 }
 
 std::string GameSession::status() const {
+    if (!awaitedMap_.empty()) return "getting the map " + awaitedMap_;
     const std::string where = mode_ == SessionMode::Local ? std::string("local game") : address_;
     const ClientHost* client = first().client.get();
     if (!client) {

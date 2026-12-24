@@ -62,15 +62,157 @@
     </ItemGroup>
   </Target>
 
-  <!-- the game's files next to the page (main.js puts them into the page's file system) -->
+  <!-- 4. calls through function pointers: how C# talks to the engine (NativeApi.cs), and its packages and games may too.
+       .NET's interpreter can only call native functions of the shapes ("two ints and a float, returns a long") that the
+       build made a bridge for, and it makes them for [DllImport] methods alone. So here is one for each shape found in
+       the assemblies: a signature in their metadata (ECMA-335 II.23.2.3) that is not a managed one. -->
+  <UsingTask TaskName="MeWriteCallShapes" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Assemblies ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Output ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var shapes = new SortedSet<string>(System.StringComparer.Ordinal);
+        foreach (var assembly in Assemblies)
+        {
+            byte[] b = File.ReadAllBytes(assembly.ItemSpec);
+            int at = 0;
+            System.Func<int> compressed = () =>  // a number of 1, 2 or 4 bytes
+            {
+                int first = b[at++];
+                if ((first & 0x80) == 0) return first;
+                if ((first & 0x40) == 0) return (first & 0x3F) << 8 | b[at++];
+                at += 3;
+                return (first & 0x1F) << 24 | b[at - 3] << 16 | b[at - 2] << 8 | b[at - 1];
+            };
+            System.Action skipType = null, skipSignature = null;
+            skipSignature = () =>
+            {
+                ++at;
+                for (int types = compressed() + 1; types > 0; --types) skipType();
+            };
+            skipType = () =>
+            {
+                int type = b[at++];
+                if (type == 0x0F || type == 0x10 || type == 0x1D) skipType();                       // pointer, ref, array
+                else if (type == 0x11 || type == 0x12) compressed();                                 // struct, class
+                else if (type == 0x1B) skipSignature();                                              // function pointer
+                else if (type == 0x1F || type == 0x20) { compressed(); skipType(); }                 // modifier
+                else if (type == 0 || type > 0x1C || type >= 0x13 && type <= 0x17) throw new InvalidDataException();
+            };
+            System.Func<char> letter = () =>
+            {
+                while (b[at] == 0x1F || b[at] == 0x20) { ++at; compressed(); }
+                int type = b[at], start = at;
+                skipType();
+                if (type == 0x01) return 'V';
+                if (type >= 0x02 && type <= 0x09 || type == 0x0F || type == 0x18 || type == 0x19) return 'I';
+                if (type == 0x1B) return 'X';  // the interpreter does not know it
+                if (type == 0x0A || type == 0x0B) return 'L';
+                if (type == 0x0C) return 'F';
+                if (type == 0x0D) return 'D';
+                throw new InvalidDataException();  // a struct by value: use a pointer
+            };
+
+            int root = 0;
+            while (root + 4 <= b.Length && !(b[root] == 'B' && b[root + 1] == 'S' && b[root + 2] == 'J' && b[root + 3] == 'B')) ++root;
+            if (root + 20 > b.Length) continue;  // not a .NET assembly
+            at = root + 16 + System.BitConverter.ToInt32(b, root + 12) + 2;
+            int streams = System.BitConverter.ToInt16(b, at), blobs = 0, blobsEnd = 0;
+            at += 2;
+            for (; streams > 0; --streams)
+            {
+                int offset = System.BitConverter.ToInt32(b, at), size = System.BitConverter.ToInt32(b, at + 4), name = at += 8;
+                while (b[at] != 0) ++at;
+                if (Encoding.ASCII.GetString(b, name, at - name) == "#Blob") { blobs = root + offset; blobsEnd = blobs + size; }
+                at = name + (at - name) / 4 * 4 + 4;
+            }
+            // (every blob is tried: one of another kind that reads like a signature only adds a bridge nobody uses)
+            for (int next = blobs; next < blobsEnd;)
+            {
+                at = next;
+                int size = compressed(), start = at;
+                next = at + size;
+                if (size < 3 || next > blobsEnd || b[at] != 1 && b[at] != 2 && b[at] != 9) continue;  // cdecl, stdcall, unmanaged
+                ++at;
+                try
+                {
+                    int types = compressed() + 1;
+                    var shape = new StringBuilder();
+                    for (; types > 0 && at < next; --types) shape.Append(letter());
+                    if (types == 0 && at == next && shape.ToString().IndexOf('V', 1) < 0)
+                    {
+                        if (shape.ToString().IndexOf('X') < 0) shapes.Add(shape.ToString());
+                        else Log.LogWarning(assembly.ItemSpec + ": a native function (a function pointer's type) takes or returns a function pointer. " +
+                                            "Calling it ends the game in a browser: make that a void*.");
+                    }
+                }
+                catch (InvalidDataException) { }
+                catch (System.IndexOutOfRangeException) { }
+            }
+        }
+        var names = new Dictionary<char, string> { { 'V', "void" }, { 'I', "int" }, { 'L', "long" }, { 'F', "float" }, { 'D', "double" } };
+        var code = new StringBuilder("// generated by WebRuntime.targets: never called, see there\nstatic class CallShapes\n{\n");
+        foreach (string shape in shapes)
+            code.Append("    [System.Runtime.InteropServices.DllImport(\"call.shapes\")] static extern ").Append(names[shape[0]]).Append(" ").Append(shape).Append("(")
+                .Append(string.Join(", ", shape.Skip(1).Select((c, i) => names[c] + " a" + i))).Append(");\n");
+        string text = code.Append("}\n").ToString();
+        if (!File.Exists(Output) || File.ReadAllText(Output) != text) File.WriteAllText(Output, text);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="MeCallShapes" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_MeShapeAssembly Include="$(MeGame)/Managed/*.dll" />
+    </ItemGroup>
+    <MeWriteCallShapes Assemblies="@(_MeShapeAssembly)" Output="$(IntermediateOutputPath)CallShapes.g.cs" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)CallShapes.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)CallShapes.g.cs" />
+    </ItemGroup>
+  </Target>
+
+  <!-- the game's files next to the page and their list, game/files.json (main.js downloads them):
+       [{path, size, hash, late}], late: the packages of single maps, which MapPackages.txt names (me/runtime/GameContent.h) -->
+  <UsingTask TaskName="MeWriteFileList" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Folder ParameterType="System.String" Required="true" />
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        string maps = Path.Combine(Folder, "MapPackages.txt");
+        var late = File.Exists(maps) ? File.ReadAllLines(maps).Select(line => line.Split('\t')[0]).ToList() : new System.Collections.Generic.List<string>();
+        var list = new StringBuilder("[");
+        foreach (string path in Files.Select(f => f.GetMetadata("RecursiveDir") + f.GetMetadata("Filename") + f.GetMetadata("Extension")).OrderBy(p => p, System.StringComparer.Ordinal))
+        {
+            string file = Path.Combine(Folder, path), hash;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(file))
+                hash = System.BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            list.Append(list.Length > 1 ? ",\n" : "").Append("{\"path\":\"");
+            foreach (char c in path.Replace('\\', '/')) list.Append(c == '"' || c < ' ' ? "\\u" + ((int)c).ToString("x4") : c.ToString());
+            list.Append("\",\"size\":").Append(new FileInfo(file).Length).Append(",\"hash\":\"").Append(hash)
+                .Append("\",\"late\":").Append(late.Contains(path) ? "true" : "false").Append("}");
+        }
+        File.WriteAllText(Path.Combine(Folder, "files.json"), list.Append("]\n").ToString());
+      ]]></Code>
+    </Task>
+  </UsingTask>
   <Target Name="MeGameFiles" AfterTargets="Publish">
     <ItemGroup>
-      <_MeGameFile Include="$(MeGame)/**/*" Exclude="$(MeGame)/Managed/**;$(MeGame)/Saved/**;$(MeGame)/**/*.d" />
+      <_MeGameFile Include="$(MeGame)/**/*" Exclude="$(MeGame)/Managed/**;$(MeGame)/Saved/**;$(MeGame)/**/*.d;$(MeGame)/files.json" />
     </ItemGroup>
-    <Copy SourceFiles="@(_MeGameFile)" DestinationFiles="@(_MeGameFile->'$(PublishDir)wwwroot/game/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
-    <PropertyGroup>
-      <_MeFileList>@(_MeGameFile->'&quot;%(RecursiveDir)%(Filename)%(Extension)&quot;', ',')</_MeFileList>
-    </PropertyGroup>
-    <WriteLinesToFile File="$(PublishDir)wwwroot/game/files.json" Overwrite="true" Lines="[$(_MeFileList.Replace('\', '/'))]" />
+    <MeWriteFileList Folder="$(MeGame)" Files="@(_MeGameFile)" />
+    <Copy SourceFiles="@(_MeGameFile);$(MeGame)/files.json" DestinationFiles="@(_MeGameFile->'$(PublishDir)wwwroot/game/%(RecursiveDir)%(Filename)%(Extension)');$(PublishDir)wwwroot/game/files.json" SkipUnchangedFiles="true" />
   </Target>
 </Project>

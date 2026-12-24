@@ -71,6 +71,7 @@ struct AssetSlot {
     std::atomic<uint64_t> lastUsed{0};  // trim() clock
     std::atomic<uint64_t> lastTick{0};  // use clock (budgets)
     std::atomic<bool> reloading{false};
+    std::atomic<bool> claimed{false};  // somebody reads it for the first time (its job, or who needed it before the job came to it)
     size_t bytes = 0;
     bool pinned = false;  // put() of an asset without a file: stays until its type is cleared
     bool byFile = false;  // asked for by file, not by id
@@ -270,6 +271,9 @@ public:
     // The same check now and on this thread, done when it returns (tests, tools, the editor before it starts
     // the game). Nothing when hot reload is off.
     void refresh();
+    // Reads the assets that could not be loaded again, in the background: files that were not there may have come (a web
+    // game mounted the package of another map). Whoever holds an AssetRef sees them. Also with hot reload off.
+    void retryFailed();
     // Read everything again at the next use (the editor after it imported files, a tool that wrote assets).
     void invalidate(AssetId id);
     void invalidateAll();
@@ -351,7 +355,7 @@ private:
     std::shared_ptr<detail::AssetSlot> peek(std::type_index type, AssetId id) const;
     void read(const std::shared_ptr<detail::AssetSlot>& slot, const Loader& loader, bool reload);
     void loaded(std::type_index type);
-    void checkFiles(bool now);
+    void checkFiles(bool now, bool onlyFailed = false);
     void putValue(std::type_index type, AssetId id, std::shared_ptr<void> value);
     bool isPinned(std::type_index type, AssetId id) const;
     void invalidateType(std::type_index type, bool alsoPut);

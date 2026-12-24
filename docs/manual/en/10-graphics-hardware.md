@@ -79,4 +79,26 @@ Both give the same picture as the CPU. The Profiler shows them as the passes "Li
 
 ## Browsers and mobile devices
 
-A game runs in browsers with WebGPU: Build Settings → **Web** makes a site with the whole game (`docs/design/web-builds.md`). Android and iOS: not yet; an estimate of the work is in `docs/design/rhi.md`, chapter "Platformy".
+A game runs in browsers with WebGPU: Build Settings → **Web** makes a site with the whole game (`docs/design/web-builds.md`).
+
+What players download: the engine and .NET (about 5.4 MB), then the game's content. In a game with several maps (Project Settings → Maps), meshes, textures and sounds that **only one map uses** are downloaded when a player goes to that map; the loading screen waits for them. The build finds this out by itself, and the build log lists the package of each map. To keep the start small:
+
+- make a light map (a menu, a hub) the default map: what it uses is part of the first download;
+- refer to assets from scenes and prefabs. An asset a script names (its id, path or name) is downloaded at the start, because any map may ask for it. An id the script puts together while the game runs cannot be seen by the build: such an asset arrives late, with a warning in the browser's console.
+
+Put the site on a server as it is. Packages are kept in the browser's cache, so a returning player downloads only what changed.
+
+**Threads.** By default a game in a browser runs on one processor core. With Project Settings → Player → **Threads in the browser** the site gets a second build of the engine, in which physics, animation and loading use several cores. Browsers allow it only when the web server sends two headers with every file:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+- Without them the same site works too: the page takes the build without threads. Nothing has to be changed in the game.
+- Netlify and Cloudflare Pages read the headers from the file `_headers` the build puts into the site. Other servers need them in their configuration. GitHub Pages cannot send them. On itch.io it is an option of the game's page (SharedArrayBuffer support).
+- On such a page, files from other sites (ads, analytics, pictures) load only if those sites allow it.
+- To try it on your computer: `python scripts/serve_web.py <Builds/Web/Game>` in the engine's folder. `?threads=0` in the address turns threads off, to compare.
+- A Web build takes about twice as long with this on.
+
+Android and iOS: not yet; an estimate of the work is in `docs/design/rhi.md`, chapter "Platformy".

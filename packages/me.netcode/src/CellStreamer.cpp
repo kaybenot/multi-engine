@@ -137,13 +137,16 @@ void CellStreamer::update(World& world, Vec3 center) {
     // budget (estimated from the cells loaded so far) allows. Cells on their way are left alone: a
     // level no longer wanted is corrected when they arrive.
     std::vector<std::tuple<float, CellCoord, CellLevel>> loads;
-    size_t loadedBytes = 0, loadedCells = 0;
+    size_t loadedBytes = 0, loadedCells = 0, coming = 0;
     for (auto& [c, cell] : cells_) {
         if (cell.level != CellLevel::None) {
             loadedBytes += cell.bytes;
             ++loadedCells;
         }
-        if (cell.pending) continue;
+        if (cell.pending) {
+            if (cell.level == CellLevel::None) ++coming;
+            continue;
+        }
         const CellLevel want = wanted(c, cell, center);
         if (want == cell.level) continue;
         if (want == CellLevel::None) {
@@ -156,12 +159,30 @@ void CellStreamer::update(World& world, Vec3 center) {
     }
     std::sort(loads.begin(), loads.end(), [](const auto& a, const auto& b) { return std::get<0>(a) < std::get<0>(b); });
     const size_t perCell = loadedCells > 0 ? loadedBytes / loadedCells : 0;
-    size_t projected = loadedBytes;
+    size_t projected = loadedBytes + coming * perCell;
+    // Room for a cell: loaded cells clearly farther than it make way (half a cell: two at about the same distance do not
+    // push each other out in turns).
+    auto makeRoom = [&](size_t bytes, float distance) {
+        while (projected + bytes > settings_.memoryBudget) {
+            Cell* farthest = nullptr;
+            float at = distance + index_.cellSize * 0.5f;
+            for (auto& [c, cell] : cells_) {
+                if (cell.level == CellLevel::None || cell.pending) continue;
+                if (const float d = distanceToCell(center, c, index_.cellSize); d > at) at = d, farthest = &cell;
+            }
+            if (!farthest) return false;
+            projected -= std::min(projected, farthest->bytes);
+            unload(world, {}, *farthest);
+        }
+        return true;
+    };
     for (const auto& [d, c, want] : loads) {
         Cell& cell = cells_[c];
-        if (perCell > 0 && want > cell.level && projected + perCell > settings_.memoryBudget) break;  // the rest would not fit
+        const size_t estimate = cell.knownBytes ? cell.knownBytes : perCell;
+        // (a single cell larger than the budget is loaded all the same: better than nothing around the camera)
+        if (estimate > 0 && want > cell.level && projected > cell.bytes && !makeRoom(estimate - std::min(estimate, cell.bytes), d)) break;  // the rest would not fit
         cell.pending = true;
-        if (want > cell.level) projected += perCell;
+        if (want > cell.level) projected += estimate - std::min(estimate, cell.bytes);
         request(c, want, cell.hlod, d);
     }
 
@@ -201,7 +222,7 @@ void CellStreamer::update(World& world, Vec3 center) {
         --stats_.unloads;  // a swap, not an unload
         cell.entities = std::move(r.made);
         cell.level = r.level;
-        cell.bytes = r.bytes;
+        cell.bytes = cell.knownBytes = r.bytes;
         cell.pending = false;
         stats_.entities += cell.entities.size();
         stats_.lastLoadMs = r.ms;
@@ -218,6 +239,7 @@ void CellStreamer::update(World& world, Vec3 center) {
         for (const auto& [c, cell] : cells_)
             if (cell.level != CellLevel::None) loaded.emplace_back(distanceToCell(center, c, index_.cellSize), c);
         std::sort(loaded.begin(), loaded.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        if (!loaded.empty()) loaded.pop_back();  // the nearest stays, whatever it takes
         for (const auto& [d, c] : loaded) {
             if (bytes <= settings_.memoryBudget) break;
             Cell& cell = cells_[c];

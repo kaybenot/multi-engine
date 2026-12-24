@@ -870,11 +870,15 @@ void ServerHost::setTimeScale(float scale) {
 }
 
 void ServerHost::sendSimulationState(ConnectionId connection) {
+    // The tick of the player's own map instance: instances count their own (opened later, ticking slower while empty).
+    // 0: in none yet; ChangeMap brings the tick of the one it goes to.
+    const auto c = connections_.find(connection);
+    const MapInstance* at = c != connections_.end() && !c->second.inTransit ? instance(c->second.instance) : nullptr;
     BitWriter w;
     proto::writeMsg(w, Msg::SimulationState);
     w.writeU8(paused_ ? 1 : 0);
     w.writeFloat(timeScale_);
-    w.writeU32(tick_);
+    w.writeU32(at ? at->currentTick() : 0);
     proto::writeMsg(w, Msg::End);
     transport_.send(connection, Channel::Reliable, w.bytes());
 }

@@ -116,8 +116,9 @@ public sealed unsafe class World
     /// <returns>A reference to the component in the world.</returns>
     public ref T Add<T>(EntityId entity, in T value) where T : unmanaged, IComponent
     {
+        T copy = value;  // `value` may be a component of this world (Add(clone, World.Get<T>(e))): adding one can move them all
         ref T component = ref Add<T>(entity);
-        component = value;
+        component = copy;
         return ref component;
     }
 

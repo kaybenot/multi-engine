@@ -20,6 +20,7 @@
 #include "me/editor/Platform.h"
 #include "me/packages/Package.h"
 #include "me/netcode/NetworkSettings.h"
+#include "me/runtime/GameContent.h"
 #include "me/runtime/GameRuntime.h"
 #if ME_WITH_DOTNET
 #include "me/scripting/DotNetHost.h"
@@ -465,83 +466,6 @@ GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir
     return out;
 }
 
-bool packGameContent(const fs::path& sideDir, int level, const std::function<void(const std::string&)>& log, std::string* error) {
-    std::error_code ec;
-    struct Pack {
-        fs::path folder;
-        std::string mount;
-        std::string file;
-        bool storeSounds;
-        std::vector<std::string> only;  // a package of chosen files (Packs.json); empty: the whole folder
-    };
-    std::vector<Pack> packs;
-    // packages of chosen files first (Content/Packs.json, written by packages' build steps: a map's sounds): what
-    // they take is not in the folder's own package
-    const fs::path packsFile = sideDir / "Content" / "Packs.json";
-    if (fs::is_regular_file(packsFile, ec)) {
-        nlohmann::json j;
-        std::ifstream in(packsFile);
-        j = nlohmann::json::parse(in, nullptr, false);
-        in.close();
-        fs::remove(packsFile, ec);
-        if (j.is_object() && j.contains("packs") && j["packs"].is_array())
-            for (const nlohmann::json& e : j["packs"]) {
-                if (!e.is_object() || !e.contains("files") || !e["files"].is_array()) continue;
-                const std::string mount = e.value("mount", std::string()), file = e.value("file", std::string());
-                // only below this side's folder, into a package next to the others
-                if (mount.empty() || file.empty() || file.find_first_of("/\\") != std::string::npos || mount.find("..") != std::string::npos) continue;
-                Pack pack{sideDir / pathFromUtf8(mount), mount, file, true, {}};
-                for (const nlohmann::json& f : e["files"])
-                    if (f.is_string() && f.get<std::string>().find("..") == std::string::npos) pack.only.push_back(f.get<std::string>());
-                if (!pack.only.empty()) packs.push_back(std::move(pack));
-            }
-    }
-    packs.push_back({sideDir / "Content" / "Audio", "Content/Audio", "Audio.mepak", true, {}});
-    packs.push_back({sideDir / "Content", "Content", "Content.mepak", false, {}});
-    packs.push_back({sideDir / "shaders", "shaders", "Shaders.mepak", false, {}});
-    for (const Pack& pack : packs) {
-        if (!fs::is_directory(pack.folder, ec)) continue;
-        ContentPackageInput input;
-        input.mountFolder = pack.mount;
-        input.level = level;
-        const auto add = [&](const fs::path& path) {
-            std::string ext = pathToUtf8(path.extension());
-            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            const bool sound = ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".mp3";
-            input.files.push_back({path, pathToUtf8(path.lexically_relative(pack.folder)), !(pack.storeSounds && sound)});
-        };
-        if (pack.only.empty()) {
-            for (auto it = fs::recursive_directory_iterator(pack.folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-                if (it->is_regular_file(ec)) add(it->path());
-        } else {
-            for (const std::string& name : pack.only) {
-                std::error_code missing;  // a file that is not there is left out
-                if (const fs::path path = pack.folder / pathFromUtf8(name); fs::is_regular_file(path, missing)) add(path);
-            }
-        }
-        if (ec) {
-            if (error) *error = "cannot list " + pathToUtf8(pack.folder) + ": " + ec.message();
-            return false;
-        }
-        if (input.files.empty()) continue;
-        ContentPackageStats stats;
-        if (!writeContentPackage(input, sideDir / pathFromUtf8(pack.file), &stats, error)) return false;
-        if (pack.only.empty()) {
-            fs::remove_all(pack.folder, ec);
-        } else {
-            for (const ContentPackageInput::File& f : input.files) fs::remove(f.source, ec);
-        }
-        if (ec) {
-            if (error) *error = "cannot remove " + pathToUtf8(pack.folder) + " after packing it: " + ec.message();
-            return false;
-        }
-        const auto mb = [](uint64_t bytes) { return std::format("{:.1f} MB", static_cast<double>(bytes) / (1024.0 * 1024.0)); };
-        log(std::format("build:   {}: {} files, {} -> {} ({} compressed)", pack.file, stats.files, mb(stats.bytes), mb(stats.packedBytes),
-                        stats.compressed));
-    }
-    return true;
-}
-
 bool clientContainsServerCode(const Project& project) { return project.settings.player.hasLocalServer(); }
 
 namespace {
@@ -563,24 +487,28 @@ bool buildRuntimesInWsl(const GameBuildInput& in, fs::path& binDir, const std::f
     return true;
 }
 
+// The engine for the browser, with threads or without.
+fs::path webEngineBin(const GameBuildInput& in, bool threads) { return in.engineDir / "build" / (threads ? "web-threads" : "web") / "bin"; }
+
 // Web: the engine for the browser (build/web: MultiEngineWeb.o and the WGSL shaders), built with build.bat web /
-// ./build.sh web when it is not there yet (the first web build of an engine takes a while).
-bool buildEngineForWeb(const GameBuildInput& in, const std::function<void(const std::string&)>& log, std::string* error) {
+// ./build.sh web when it is not there yet (the first web build of an engine takes a while). With threads: web-threads.
+bool buildEngineForWeb(const GameBuildInput& in, bool threads, const std::function<void(const std::string&)>& log, std::string* error) {
     std::error_code ec;
-    const fs::path bin = in.engineDir / "build" / "web" / "bin";
+    const fs::path bin = webEngineBin(in, threads);
+    const std::string target = threads ? "web-threads" : "web";
     if (fs::exists(bin / "MultiEngineWeb.o", ec)) return true;
 #ifdef _WIN32
     const fs::path script = in.engineDir / "build.bat";
-    const std::string command = "cd /d " + quoted(in.engineDir) + " && build.bat web";
+    const std::string command = "cd /d " + quoted(in.engineDir) + " && build.bat " + target;
 #else
     const fs::path script = in.engineDir / "build.sh";
-    const std::string command = "cd " + quoted(in.engineDir) + " && ./build.sh web";
+    const std::string command = "cd " + quoted(in.engineDir) + " && ./build.sh " + target;
 #endif
     if (!fs::exists(script, ec)) {
         if (error) *error = "the engine for the browser is not built (" + pathToUtf8(bin / "MultiEngineWeb.o") + "), and this engine has no sources to build it";
         return false;
     }
-    log("build: the engine for the browser (" + pathToUtf8(script.filename()) + " web; once per engine version)");
+    log("build: the engine for the browser (" + pathToUtf8(script.filename()) + " " + target + "; once per engine version)");
     const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
         if (!line.empty()) log("[web] " + std::string(line));
     });
@@ -592,12 +520,12 @@ bool buildEngineForWeb(const GameBuildInput& in, const std::function<void(const 
 }
 
 // Web: the game's client folder (gameDir) linked into a site: templates/web published with dotnet (the runtime, C#
-// and the engine in one WebAssembly module), its wwwroot copied to `site`.
-bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs::path& site, const std::function<void(const std::string&)>& log,
+// and the engine in one WebAssembly module). Returns its wwwroot.
+bool publishWebProject(const GameBuildInput& in, bool threads, const fs::path& gameDir, fs::path& wwwroot, const std::function<void(const std::string&)>& log,
                     std::string* error) {
     std::error_code ec;
     const fs::path work = in.project.libraryDir() / "WebBuild";
-    const fs::path project = work / "project", publish = work / "publish";
+    const fs::path project = work / (threads ? "project-threads" : "project"), publish = work / (threads ? "publish-threads" : "publish");
     const fs::path templ = in.engineDir / "templates" / "web";
     if (!fs::exists(templ / "Game.Web.csproj", ec)) {
         if (error) *error = "the web project template is missing (" + pathToUtf8(templ) + ")";
@@ -612,8 +540,8 @@ bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs:
     }
     fs::remove_all(publish, ec);
     const std::string command = "dotnet publish " + quoted(project / "Game.Web.csproj") + " -c Release -nologo -o " + quoted(publish) +
-                                " -p:MeGame=" + quoted(gameDir) + " -p:MeEngineWeb=" + quoted(in.engineDir / "build" / "web" / "bin");
-    log("build: linking C# and the engine for the browser (dotnet publish, a few minutes the first time)");
+                                " -p:MeGame=" + quoted(gameDir) + " -p:MeEngineWeb=" + quoted(webEngineBin(in, threads)) + (threads ? " -p:MeThreads=true" : "");
+    log(std::string("build: linking C# and the engine for the browser") + (threads ? ", with threads" : "") + " (dotnet publish, a few minutes the first time)");
     const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
         if (line.find("error") != std::string_view::npos || line.find("warning") != std::string_view::npos) log("[web] " + std::string(line));
     });
@@ -621,8 +549,29 @@ bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs:
         if (error) *error = "the web project did not build (dotnet publish " + std::to_string(rc) + ", see the console)";
         return false;
     }
+    wwwroot = publish / "wwwroot";
+    return true;
+}
+
+// The game's site: the published page, with the build with threads beside it when the project wants one
+// (threads/_framework; main.js takes it on pages that may use threads).
+bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs::path& site, const std::function<void(const std::string&)>& log,
+                    std::string* error) {
+    std::error_code ec;
+    const bool threads = in.project.settings.player.webThreads;
+    fs::path page, threaded;
+    if (!publishWebProject(in, false, gameDir, page, log, error)) return false;
+    if (threads && !publishWebProject(in, true, gameDir, threaded, log, error)) return false;
     fs::create_directories(site, ec);
-    fs::copy(publish / "wwwroot", site, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    fs::remove_all(site / "threads", ec);
+    fs::remove(site / "_headers", ec);
+    fs::copy(page, site, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (!ec && threads) {
+        fs::create_directories(site / "threads", ec);
+        fs::copy(threaded / "_framework", site / "threads" / "_framework", fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        // Netlify and Cloudflare Pages read the headers from this file; other servers need them in their configuration
+        std::ofstream(site / "_headers", std::ios::binary) << "/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n";
+    }
     if (ec) {
         if (error) *error = "cannot copy the site to " + pathToUtf8(site) + ": " + ec.message();
         return false;
@@ -684,8 +633,9 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             return false;
         }
         if (web) {
-            if (!buildEngineForWeb(in, log, error)) return false;
-            binDir = in.engineDir / "build" / "web" / "bin";
+            if (!buildEngineForWeb(in, false, log, error)) return false;
+            if (p.settings.player.webThreads && !buildEngineForWeb(in, true, log, error)) return false;
+            binDir = webEngineBin(in, false);
         } else if (!buildRuntimesInWsl(in, binDir, log, error)) {
             return false;
         }
@@ -922,13 +872,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     // last: the finished content of every side into packages (Player > Pack content)
     const auto packSides = [&] {
         if (!p.settings.player.packContent) return true;
-        if (web) {  // the page downloads the files one by one (game/files.json): packages are a later stage
-            log("build: Web: content is not packed (Player > Pack content applies to Windows and Linux builds)");
-            return true;
-        }
         for (const fs::path& dir : dirs) {
+            if (web && dir != clientDir) continue;  // (the site, still empty)
             log("build: packing the content of " + pathToUtf8(dir.filename()));
-            if (!packGameContent(dir, p.settings.player.contentCompression, log, error)) return false;
+            // (a web game's players download it: what only one map needs comes with that map)
+            if (!packGameContent(dir, {.level = p.settings.player.contentCompression, .perMap = web}, log, error)) return false;
         }
         return true;
     };

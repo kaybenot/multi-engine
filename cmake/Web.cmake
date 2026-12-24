@@ -44,6 +44,11 @@ set(USE_WASM_SIMD ON CACHE BOOL "" FORCE)
 # WebAssembly exceptions (the standard instructions, as .NET 11: a browser refuses a module that mixes them with the
 # older ones, Emscripten's default) and setjmp / longjmp, SIMD.
 set(ME_WEB_FLAGS -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -sSUPPORT_LONGJMP=wasm -msimd128)
+# ME_WEB_THREADS: the engine with threads (me::kThreads), for pages with COOP / COEP headers (./build.sh web-threads)
+option(ME_WEB_THREADS "The web build with threads (shared memory)" OFF)
+if(ME_WEB_THREADS)
+    list(APPEND ME_WEB_FLAGS -pthread)
+endif()
 add_compile_options(${ME_WEB_FLAGS})
 add_link_options(${ME_WEB_FLAGS})
 # Executables: a growing memory. GROWABLE_ARRAYBUFFERS=0: Emscripten 6's growable views break TextDecoder in
@@ -62,4 +67,7 @@ endif()
 # they read the engine's packages/ and write temporary folders like on the desktop.
 function(me_web_node_executable target)
     target_link_options(${target} PRIVATE -sNODERAWFS=1 -sENVIRONMENT=node -sEXIT_RUNTIME=1 -sEXCEPTION_STACK_TRACES=1 --profiling-funcs)
+    if(ME_WEB_THREADS)  # main() on a thread of its own, as in the page: file access of every thread goes through the first one, which must not be busy
+        target_link_options(${target} PRIVATE -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=8)
+    endif()
 endfunction()

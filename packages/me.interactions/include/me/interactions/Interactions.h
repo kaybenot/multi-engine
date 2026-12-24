@@ -156,6 +156,11 @@ public:
     void setResolver(uint32_t type, Resolver resolver);
     // The runner of managed resolvers: the interactions that are ready now (their contexts), then their results.
     void takeReady(std::vector<InteractionContext>& out);
+    bool waiting(uint64_t id) const {  // asked for and not resolved yet
+        for (const Pending& p : pending_)
+            if (p.ctx.id == id) return true;
+        return false;
+    }
     void submit(uint64_t id, const InteractionResult& result);
 
     size_t pending() const { return pending_.size(); }

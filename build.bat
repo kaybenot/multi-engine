@@ -15,6 +15,7 @@ rem    build.bat clean            deletes build\ and bin\
 rem    build.bat web [test]       the engine for the browser (Emscripten 6.0.2: the EMSDK variable or emcc in PATH):
 rem                               build\web\bin with MultiEngineWeb.o, what a game's web build links (docs\design\web-builds.md),
 rem                               and me_web_probe.html; "web test" also builds the engine tests and runs them in Node.js
+rem    build.bat web-threads [test]  the same with threads, in build\web-threads: for sites that allow them
 rem
 rem  Every build installs the engine's SDK into build\<Config>\sdk (cmake --install): headers, libraries and
 rem  find_package(MultiEngine). The editor builds projects' C++ packages against it, and package authors can build
@@ -40,6 +41,8 @@ set "ACTION=build"
 set "FORCE=0"
 set "WEB=0"
 set "WEBTEST=0"
+set "WEBTHREADS=OFF"
+set "WEBDIR=build\web"
 set "EDITORARGS="
 :args
 if "%~1"=="" goto args_done
@@ -48,6 +51,7 @@ if /i "%~1"=="debug"   ( set "CONFIG=Debug"   & shift & goto args )
 if /i "%~1"=="test"    ( set "ACTION=test"    & shift & goto args )
 if /i "%~1"=="clean"   ( set "ACTION=clean"   & shift & goto args )
 if /i "%~1"=="web"     ( set "WEB=1"          & shift & goto args )
+if /i "%~1"=="web-threads" ( set "WEB=1" & set "WEBTHREADS=ON" & set "WEBDIR=build\web-threads" & shift & goto args )
 if /i "%~1"=="force"   ( set "FORCE=1"        & shift & goto args )
 if /i "%~1"=="editor"  ( set "ACTION=editor"  & shift & goto collect_editor )
 echo Unknown argument: %~1
@@ -202,11 +206,11 @@ if defined EMSDK if exist "%EMSDK%\emsdk_env.bat" call "%EMSDK%\emsdk_env.bat" >
 where emcc >nul 2>nul || ( echo ERROR: Emscripten not found: set EMSDK to the emsdk folder ^(e.g. set EMSDK=D:\Apps\emsdk^) or add emcc to PATH. & exit /b 1 )
 set "WEBTESTS=OFF"
 if /i "%WEBTEST%"=="1" set "WEBTESTS=ON"
-call emcmake cmake -S . -B build\web -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=%WEBTESTS% || exit /b 1
-if "%WEBTESTS%"=="ON" ( cmake --build build\web || exit /b 1 ) else ( cmake --build build\web --target MultiEngineWeb me_web_probe || exit /b 1 )
+call emcmake cmake -S . -B %WEBDIR% -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=%WEBTESTS% -DME_WEB_THREADS=%WEBTHREADS% || exit /b 1
+if "%WEBTESTS%"=="ON" ( cmake --build %WEBDIR% || exit /b 1 ) else ( cmake --build %WEBDIR% --target MultiEngineWeb me_web_probe me_pack_game || exit /b 1 )
 echo.
-echo Done: build\web\bin (MultiEngineWeb.o for game builds; me_web_probe.html: serve the folder over http and open it in a browser with WebGPU)
-if "%WEBTESTS%"=="ON" ( ctest --test-dir build\web --output-on-failure || exit /b 1 )
+echo Done: %WEBDIR%\bin (MultiEngineWeb.o for game builds; me_web_probe.html: serve the folder over http and open it in a browser with WebGPU)
+if "%WEBTESTS%"=="ON" ( ctest --test-dir %WEBDIR% --output-on-failure || exit /b 1 )
 exit /b 0
 
 rem ---------------------------------------------------------------- helpers

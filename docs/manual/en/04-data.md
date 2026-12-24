@@ -31,7 +31,7 @@ var graphics = Prefs.Section<GraphicsSettings>();
 graphics.Fullscreen = true;
 ```
 
-A value can be anything JSON can hold: numbers, strings, enums, `Vector3`, lists, your own classes. Changes are saved by themselves about a second after the last one and when the game closes ([Save](api:Prefs.Save) writes at once). Writes are atomic and the previous version is kept as `prefs.json.bak`, so a crash in the middle of a write never damages the file.
+A value can be anything JSON can hold: numbers, strings, enums, `Vector3`, lists, your own classes. Changes are saved by themselves about a second after the last one and when the game closes ([Save](api:Prefs.Save) writes at once). Writes are atomic and the previous version is kept as `prefs.json.bak`, so a crash in the middle of a write never damages the file. On a server with several map instances each has its own [Prefs](api:Prefs) on the same file: a save writes only the keys that map changed, and the others see them within a few seconds.
 
 | Who | Where |
 |---|---|

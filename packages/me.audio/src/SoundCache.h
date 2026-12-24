@@ -13,6 +13,7 @@
 //
 // One thread calls the cache (the audio engine, under its lock); the loader thread is internal.
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -86,7 +87,11 @@ private:
         bool known = false;  // frames / channels valid (also after its samples were dropped)
         uint64_t lastUsed = 0;
         int pins = 0;
+        // decoded for a voice that has not taken it yet: until then (at most a moment) the budget does not drop it
+        bool waiting = false;
+        std::chrono::steady_clock::time_point arrived{};
         uint64_t generation = 0;  // results of an older request are thrown away
+        uint32_t failedAt = 0;  // Failed: vfs::generation() then
         float stretch = 1.0f;     // a stretched version of a sound
         std::filesystem::path file;  // (to forget stretched versions with their file)
     };

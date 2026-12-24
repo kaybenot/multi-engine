@@ -9,6 +9,7 @@ import json
 import math
 import os
 import shutil
+import struct
 import sys
 import wave
 
@@ -21,7 +22,8 @@ packages = [json.load(open(f)) for f in sorted(glob.glob(os.path.join(engine, 'p
 if side == 'server':  # the packages this native build has (a server build without graphics leaves some out)
     packages = [p for p in packages if 'runtime' not in p.get('native', []) or os.path.exists(os.path.join(native, 'lib%s.so' % p['id']))]
 settings = {'Player': {'gameType': gametype, 'startMode': 'auto', 'productName': 'Web Smoke'},
-            'Network': {'webSocket': {'enabled': True, 'port': 7778}}}
+            'Network': {'webSocket': {'enabled': True, 'port': 7778}},
+            'Maps': {'maps': ['3eb50c0000000111', '3eb50c0000000112'], 'defaultMap': '3eb50c0000000111'}}
 json.dump({'name': 'WebSmoke', 'startupScene': 'Assets/Scenes/Main.scene', 'settings': settings, 'packages': packages},
           open(os.path.join(out, 'game.json'), 'w'), indent=1)
 shutil.copytree(os.path.join(game, 'Assets'), os.path.join(out, 'Content', 'Assets'))
@@ -39,6 +41,22 @@ def tone(name, hz, seconds):  # a sine a quarter of full scale (a whole number o
 shutil.copytree(os.path.join(game, 'Audio'), os.path.join(out, 'Content', 'Audio'))
 tone('beep.wav', 440, 0.25)
 tone('music.wav', 1000, 5)
+tone('hum.wav', 2500, 5)  # only in the map Arena
+
+
+def wall(id, size):  # a red square looking at +Z, as the model importer writes meshes (packages/me.rendering/src/Mesh.cpp)
+    folder = os.path.join(out, 'Content', 'Library', 'Imported')
+    os.makedirs(folder, exist_ok=True)
+    corners = ((-size, -size), (size, -size), (size, size), (-size, size))
+    with open(os.path.join(folder, id + '.mesh'), 'wb') as f:
+        f.write(struct.pack('<4s3I6f2I', b'MEMH', 4, 4, 6, -size, -size, 0, size, size, 0, 0, 0))
+        for x, y in corners:
+            f.write(struct.pack('<6fI2f', x, y, 0, 0, 0, 1, 0xFF0000FF, x / size, y / size))
+        f.write(struct.pack('<6I', 0, 1, 2, 0, 2, 3))
+        f.write(struct.pack('<3IQI', 1, 0, 6, 0, 0))  # one part with the engine's material, no simplified copies
+
+
+wall('3eb50c0000000201', 20)  # only in the map Arena
 
 if side == 'client':
     os.makedirs(os.path.join(out, 'shaders'))

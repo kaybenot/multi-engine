@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The web smoke test (docs/design/web-builds.md): a small game (SmokeGame/) built for the browser the way the editor's
 # Web build does it, then played in headless Chromium. Passes when the server's C# system runs, its component reaches
-# the client's C# system and the page shows no error.
+# the client's C# system, the page shows no error and downloads the second map's files when the player goes there.
 #
 #   ./build.sh web            (the engine for the browser: build/web/bin/MultiEngineWeb.o and the .wgsl shaders)
 #   ./build.sh release        (bin/managed: Engine.Managed and the packages' assemblies; or dotnet build managed/MultiEngine.sln)
@@ -11,14 +11,17 @@
 # (./build.sh release server: build/linux-release/bin) also as multiplayer: the dedicated server with WebSocket on, the
 # page joining it over WebSocket (package me.net.websocket), encrypted, with the server's key pinned in client.json.
 #
+# With ME_WEB_THREADS=1: the build with threads (./build.sh web-threads), on a page with the headers it needs.
+#
 # Needs: emsdk 6.0.2 active (source emsdk_env.sh), the .NET 11 SDK with the wasm-tools workload, python3, and Node.js
 # with Playwright and its Chromium (npm i playwright && npx playwright install chromium) for the browser part.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ENGINE="$(cd "$HERE/../.." && pwd)"
 GAME="$HERE/SmokeGame"
-WEB="${ME_WEB_BUILD:-$ENGINE/build/web}"   # ME_WEB_BUILD: another build folder of ./build.sh web
-[ -f "$WEB/bin/MultiEngineWeb.o" ] || { echo "ERROR: $WEB/bin/MultiEngineWeb.o not found: ./build.sh web first"; exit 1; }
+THREADS="${ME_WEB_THREADS:-}"
+WEB="${ME_WEB_BUILD:-$ENGINE/build/web${THREADS:+-threads}}"   # ME_WEB_BUILD: another build folder of ./build.sh web
+[ -f "$WEB/bin/MultiEngineWeb.o" ] || { echo "ERROR: $WEB/bin/MultiEngineWeb.o not found: ./build.sh web${THREADS:+-threads} first"; exit 1; }
 [ -f "$ENGINE/bin/managed/Engine.Managed.dll" ] || { echo "ERROR: bin/managed not built: ./build.sh release (or dotnet build managed/MultiEngine.sln -c Release)"; exit 1; }
 NATIVE=""
 if [ -n "${ME_NATIVE_BUILD:-}" ]; then
@@ -31,19 +34,22 @@ for side in Shared Server Client; do dotnet build "$GAME/Scripts/$side/Game.$sid
 
 make_game() {  # side, game type, folder
     python3 "$HERE/make_game.py" "$ENGINE" "$GAME" "$WEB" "$1" "$2" "$3" "$NATIVE"
+    if [ "$1" = client ]; then node "$WEB/bin/me_pack_game.js" "$3" --per-map; fi  # content packages, a map's own apart
 }
 
 publish() {  # the client folder -> the site (templates/web, as the editor's Web build)
     rm -rf "$GAME/Web" && cp -r "$ENGINE/templates/web" "$GAME/Web"
-    dotnet publish "$GAME/Web/Game.Web.csproj" -c Release -nologo -v:quiet -o "$GAME/Web/out" -p:MeGame="$1" -p:MeEngineWeb="$WEB/bin"
+    dotnet publish "$GAME/Web/Game.Web.csproj" -c Release -nologo -v:quiet -o "$GAME/Web/out" -p:MeGame="$1" -p:MeEngineWeb="$WEB/bin" ${THREADS:+-p:MeThreads=true}
     rm -rf "$2" && cp -r "$GAME/Web/out/wwwroot" "$2"
+    # where main.js looks for the build with threads; it has no other here, so the page fails if it does not take it
+    if [ -n "$THREADS" ]; then mkdir "$2/threads" && mv "$2/_framework" "$2/threads/_framework"; fi
 }
 
 echo "=== singleplayer: the client folder and the site ==="
 make_game client singleplayer "$GAME/Build/game"
 publish "$GAME/Build/game" "$GAME/Build/site"
 echo "=== singleplayer in Chromium ==="
-node "$HERE/smoke.cjs" "$GAME/Build/site"
+node "$HERE/smoke.cjs" "$GAME/Build/site" ${THREADS:+--threads}
 
 if [ -z "$NATIVE" ]; then
     echo "(ME_NATIVE_BUILD not set: the multiplayer part over WebSocket is skipped)"
@@ -69,6 +75,6 @@ make_game client multiplayer "$GAME/Build/game-mp"
 printf '{"server": "127.0.0.1:7777", "serverKey": "%s"}\n' "$(tr -d '[:space:]' < "$GAME/Build/server/server.pub")" > "$GAME/Build/game-mp/client.json"
 publish "$GAME/Build/game-mp" "$GAME/Build/site-mp"
 echo "=== multiplayer in Chromium ==="
-node "$HERE/smoke.cjs" "$GAME/Build/site-mp"
+node "$HERE/smoke.cjs" "$GAME/Build/site-mp" ${THREADS:+--threads}
 grep -q "web smoke: server started" "$SERVER_LOG" || { cat "$SERVER_LOG"; echo "ERROR: the server's C# did not run"; exit 1; }
 echo "web smoke test (multiplayer over WebSocket) passed"

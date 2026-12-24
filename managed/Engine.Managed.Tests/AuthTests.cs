@@ -39,6 +39,20 @@ internal static partial class Program
         public void Save(IReadOnlyList<Ban> bans) => Saved = bans.ToList();
     }
 
+    // The first saves take the longest: written side by side, the oldest list would come last.
+    private sealed class SlowBans : IBanStore
+    {
+        public int Saves;
+        public IReadOnlyList<Ban> Saved = [];
+        public IReadOnlyList<Ban> Load() => [];
+        public void Save(IReadOnlyList<Ban> bans)
+        {
+            Thread.Sleep(Math.Max(0, 20 - bans.Count) * 3);
+            Saved = bans;
+            Interlocked.Increment(ref Saves);
+        }
+    }
+
     private sealed class Verdicts
     {
         public readonly ConcurrentDictionary<uint, Decision> Got = new();
@@ -110,6 +124,14 @@ internal static partial class Program
             var ok = tickets.Verify(ticket, replay);
             Check(ok.Accepted && ok.Account!.AccountId == "steam:1" && ok.Account.DisplayName == "Ala" && ok.Account.Claim("steam.vacBanned") == "false", "a ticket gives the account back");
             Check(tickets.Verify(ticket, replay).Code == RejectCodes.AuthExpired, "a ticket works once");
+            // the same ticket sent by several connections at the same moment
+            for (int round = 0; round < 50; round++)
+            {
+                int accepted = 0;
+                string id = $"ticket:{round}";
+                Parallel.For(0, 8, _ => { if (replay.TryUse(id, AuthClock.Now.AddMinutes(1))) Interlocked.Increment(ref accepted); });
+                if (accepted != 1) Check(false, $"{accepted} connections got in with one ticket");
+            }
 
             var other = new SessionTickets("key-1", "my-game", TimeSpan.FromMinutes(10));
             Check(other.Verify(tickets.Issue(account), replay).Accepted, "another server with the same key takes it");
@@ -237,6 +259,27 @@ internal static partial class Program
         v4.Wait(1);
         rejectNew.Begin(2, "dev", Dev(1));
         Check(v4.Wait(2).Code == RejectCodes.DuplicateLogin && v4.Kicked.IsEmpty, "reject-new keeps the old connection");
+
+        // Many sign-ins of one account verified at the same moment: one of them plays.
+        foreach (string policy in new[] { "reject-new", "kick-old" })
+        {
+            var (server, verdicts) = Server(Config("{\"editor\":{\"providers\":[\"slow\"]},\"admission\":{\"duplicateLogin\":\"" + policy + "\"}}"));
+            SlowProvider.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            for (uint c = 1; c <= 16; c++) server.Begin(c, "slow", Encoding.UTF8.GetBytes("twin"));
+            SlowProvider.Gate.SetResult();
+            int accepted = 0;
+            for (uint c = 1; c <= 16; c++) accepted += verdicts.Wait(c).Accepted ? 1 : 0;
+            Check(server.Players.Count == 1, $"{policy}: an account plays once, however many sign in at once ({server.Players.Count})");
+            Check(accepted - verdicts.Kicked.Count == 1, $"{policy}: the others are refused or kicked");
+        }
+
+        // Bans one right after another: the file has them all in the end.
+        var store = new SlowBans();
+        var bans = new BanList(store);
+        for (int i = 0; i < 20; i++) bans.Add($"dev:{i}", "spam");
+        var until = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref store.Saves) < 20 && DateTime.UtcNow < until) Thread.Sleep(5);
+        Check(store.Saved.Count == 20, $"every ban is saved ({store.Saved.Count} of 20)");
     }
 
     private static async Task AuthClientSignIn(string root)
