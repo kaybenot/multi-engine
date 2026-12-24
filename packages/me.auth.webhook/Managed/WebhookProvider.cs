@@ -61,7 +61,12 @@ public sealed class WebhookProvider : IAuthProvider
             try
             {
                 Verdict verdict = playfab ? await PlayFabAsync(context, token, timeout.Token) : await AskAsync(context, token, timeout.Token);
-                if (verdict.Accepted && cacheSeconds > 0) s_cache[cacheKey] = (verdict, AuthClock.Now.AddSeconds(cacheSeconds));
+                if (verdict.Accepted && cacheSeconds > 0)
+                {
+                    foreach (var (key, old) in s_cache)  // (as many as players signed in within cacheSeconds)
+                        if (old.Until <= AuthClock.Now) s_cache.TryRemove(key, out _);
+                    s_cache[cacheKey] = (verdict, AuthClock.Now.AddSeconds(cacheSeconds));
+                }
                 return verdict;
             }
             catch (Exception ex) when (attempt < retries && !cancel.IsCancellationRequested

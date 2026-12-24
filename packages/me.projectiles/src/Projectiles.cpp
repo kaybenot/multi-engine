@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #include <nlohmann/json.hpp>
 
@@ -209,6 +210,9 @@ bool ProjectilesServer::redirect(uint32_t id, Vec3 velocity, EntityId owner, Net
     // a new course: hits are checked again from there
     std::erase_if(checked_, [&](const auto& kv) { return static_cast<uint32_t>(kv.first >> 32) == id; });
     p->ended = false;
+    p->stopReason = 0;
+    p->request = 0;
+    p->holdUntil = 0;
     ++stats_.redirected;
     broadcast(*p, kSegment);
     return true;
@@ -216,7 +220,7 @@ bool ProjectilesServer::redirect(uint32_t id, Vec3 velocity, EntityId owner, Net
 
 void ProjectilesServer::remove(uint32_t id) {
     if (Projectile* p = pool_.find(id); p && !p->ended) {
-        const NetTime now = instance_.netNow();
+        const NetTime now = p->stopReason ? p->stopTime : instance_.netNow();
         end(instance_.world(), *p, now, p->position(now), kInvalidEntity, 4);
     }
 }
@@ -239,15 +243,20 @@ void ProjectilesServer::broadcast(const Projectile& p, uint8_t record, uint32_t 
         writeSegment(w, p.segments[p.segmentCount - 1]);
     }
     (void)shooter;
-    // everyone in the instance who could see it: within the view distance of its course now
-    const WorldPosition at = p.segments[p.segmentCount - 1].origin;
+    // everyone in the instance who could see it: within the view distance of its course, from here to its end (it is sent
+    // only now: a player far from the shooter may be where it flies to)
+    constexpr int kPieces = 8;
+    WorldPosition course[kPieces + 1];
+    const NetTime start = p.segments[p.segmentCount - 1].start;
+    for (int i = 0; i <= kPieces; ++i) course[i] = p.position(start + std::max<NetTime>(p.end - start, 0) * i / kPieces);
     const float radius = instance_.settings().interestRadius * 1.2f;
     for (ClientId c : instance_.clients()) {
         const EntityId viewer = instance_.viewerOf(c);
         const auto* t = viewer != kInvalidEntity ? instance_.world().get<Transform>(viewer) : nullptr;
         if (t) {
-            const Vec3 d = t->position - at;
-            if (dot(d, d) > radius * radius) continue;
+            bool near = false;
+            for (int i = 0; i < kPieces && !near; ++i) near = segmentDistance(t->position, t->position, course[i], course[i + 1]) <= radius;
+            if (!near) continue;
         }
         instance_.sendExtension(c, kExtensionId, w.bytes(), true);
         stats_.bytes += w.byteCount();
@@ -277,8 +286,7 @@ void ProjectilesServer::end(World& world, Projectile& p, NetTime t, const WorldP
     }
 }
 
-bool ProjectilesServer::hitsWorld(const Projectile& p, const WorldPosition& a, const WorldPosition& b, WorldPosition& at) const {
-    float fraction = 0.0f;
+bool ProjectilesServer::hitsWorld(const Projectile& p, const WorldPosition& a, const WorldPosition& b, WorldPosition& at, float& fraction) const {
     return castWorld(instance_.physics(), instance_.world(), characterId_, fidelityId_, a, b, p.segments[p.segmentCount - 1].owner, at, fraction);
 }
 
@@ -318,20 +326,25 @@ void ProjectilesServer::update(World& world, float) {
     for (Projectile& p : pool_.all()) {
         if (p.ended) continue;
         const NetTime t0 = std::max(from, p.segments[p.segmentCount - 1].start);
-        const NetTime t1 = std::min(now, p.end);
+        NetTime t1 = std::min(now, p.end);
         // the static world: the same colliders on every machine
-        if (t1 > t0) {
+        if (!p.stopReason) {
             WorldPosition at;
-            if (hitsWorld(p, p.position(t0), p.position(t1), at)) {
-                end(world, p, t1, at, kInvalidEntity, 1);
-                continue;
+            float fraction = 0.0f;
+            if (t1 > t0 && hitsWorld(p, p.position(t0), p.position(t1), at, fraction)) {
+                p.stopTime = t0 + static_cast<NetTime>(static_cast<double>(t1 - t0) * std::clamp(fraction, 0.0f, 1.0f));
+                p.stopPlace = at;
+                p.stopReason = 1;
+            } else if (now >= p.end) {
+                p.stopPlace = p.position(p.end);
+                p.stopTime = p.end;
+                p.stopReason = 3;
             }
         }
-        if (now >= p.end) {
-            end(world, p, p.end, p.position(p.end), kInvalidEntity, 3);
-            continue;
-        }
-        if (targets_.empty()) continue;
+        if (p.stopReason) t1 = std::min(t1, p.stopTime);  // nothing is hit behind the wall
+        // It ends once every player near the last part of its way was checked up to there: their own time is behind the
+        // server's, and somebody in front of a wall is hit before the wall is.
+        bool waiting = false;
         const EntityId owner = p.segments[p.segmentCount - 1].owner;
         const uint32_t ownerGroup = owner != kInvalidEntity ? instance_.groupOf(owner) : 0;
         const NetTime segmentStart = p.segments[p.segmentCount - 1].start;
@@ -369,6 +382,7 @@ void ProjectilesServer::update(World& world, float) {
             const uint64_t key = pairKey(p.id, e);
             auto it = checked_.find(key);
             if (it != checked_.end()) checkedTo = it->second;
+            if (upTo < t1 && checkedTo < t1) waiting = true;
             if (upTo <= checkedTo) continue;
             // in steps of a tick: the projectile's segment against the target's capsule at the end of the step
             for (NetTime a = checkedTo; a < upTo && !hitSomething; a += step) {
@@ -381,13 +395,19 @@ void ProjectilesServer::update(World& world, float) {
                 hitSomething = true;
                 const uint8_t payload[4] = {static_cast<uint8_t>(p.id), static_cast<uint8_t>(p.id >> 8), static_cast<uint8_t>(p.id >> 16),
                                             static_cast<uint8_t>(p.id >> 24)};
-                judge->request(owner, e, p.interaction, b, payload);
+                p.request = judge->request(owner, e, p.interaction, b, payload);
                 // the game decides in its resolver / handler: end it, deflect it (Redirect), let it pass; it stops
                 // checking this target either way
             }
-            if (it != checked_.end()) it->second = upTo;
-            else checked_.emplace(key, upTo);
+            // (a hit: not checked against this target again, however slowly it passes through)
+            const NetTime done = hitSomething ? std::numeric_limits<NetTime>::max() : upTo;
+            if (it != checked_.end()) it->second = done;
+            else checked_.emplace(key, done);
         }
+        // a hit that is still judged: its result may turn the projectile away before the wall (Redirect needs it; a few ticks
+        // for the game's handler)
+        if (p.request && judge->waiting(p.request)) p.holdUntil = now + 3 * step;
+        if (p.stopReason && now >= p.holdUntil && (!waiting || now >= p.stopTime + lookback)) end(world, p, p.stopTime, p.stopPlace, kInvalidEntity, p.stopReason);
     }
     // ended ones go (their end went out)
     bool removed = false;

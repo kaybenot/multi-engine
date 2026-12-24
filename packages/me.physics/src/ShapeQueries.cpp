@@ -17,10 +17,11 @@ namespace me::physics {
 
 namespace {
 
-// A direction of length 1 (false: none, or no distance to look).
-bool unit(Vec3 direction, float maxDistance, JPH::Vec3& out) {
+// A direction of length 1 (false: none, or no distance to look), and a distance Jolt can count with.
+bool unit(Vec3 direction, float& maxDistance, JPH::Vec3& out) {
+    maxDistance = farthest(maxDistance);
     const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
-    if (!(length > 1e-6f) || !std::isfinite(length) || !(maxDistance > 0.0f) || !std::isfinite(maxDistance)) return false;
+    if (!(length > 1e-6f) || !std::isfinite(length) || !(maxDistance > 0.0f)) return false;
     out = JPH::Vec3(direction.x, direction.y, direction.z) / length;
     return true;
 }

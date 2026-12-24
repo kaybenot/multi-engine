@@ -241,10 +241,8 @@ public static unsafe class History
     /// <returns>How many there are (may be more than fit).</returns>
     public static int Overlap(WorldPosition a, WorldPosition b, float radius, long time, HistoryAxis axis, EntityId ignore, Span<EntityId> output)
     {
-        uint* buffer = stackalloc uint[64];
-        uint n = NativeOverlap(Host, (float*)&a, (float*)&b, radius, time, (int)axis, ignore.Value, buffer, 64);
-        for (int i = 0; i < Math.Min((int)n, Math.Min(64, output.Length)); i++) output[i] = new EntityId(buffer[i]);
-        return (int)n;
+        fixed (EntityId* found = output)
+            return (int)NativeOverlap(Host, (float*)&a, (float*)&b, radius, time, (int)axis, ignore.Value, (uint*)found, (uint)output.Length);
     }
 
     /// <summary>The first entity a moving sphere touched at <paramref name="time"/>.</summary>

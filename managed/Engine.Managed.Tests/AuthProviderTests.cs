@@ -173,7 +173,7 @@ internal static partial class Program
         using var k2 = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var jwk1 = JwtKey.FromPem(k1.ExportSubjectPublicKeyInfoPem(), "k1").ToJwk();
         var jwk2 = JwtKey.FromPem(k2.ExportSubjectPublicKeyInfoPem(), "k2").ToJwk();
-        bool rotated = false;
+        bool rotated = false, down = false;
         string? challenge = null;
         TestHttpServer? idp = null;
         idp = new TestHttpServer(r => r.Path switch
@@ -188,6 +188,7 @@ internal static partial class Program
                 Base64Url.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(r.Form["code_verifier"]))) == challenge && r.Form["code"] == "c0de"
                     ? TestHttpServer.Json(new JsonObject { ["id_token"] = IdToken("u-7", k1, "k1", idp!.Url), ["refresh_token"] = "rt" })
                     : TestHttpServer.Json(new JsonObject { ["error"] = "invalid_grant" }, 400),
+            "/token" when down => (503, "{}"),
             "/token" when r.Form.GetValueOrDefault("grant_type") == "refresh_token" && r.Form["refresh_token"] == "rt" =>
                 TestHttpServer.Json(new JsonObject { ["id_token"] = IdToken("u-7", k1, "k1", idp!.Url), ["refresh_token"] = "rt" }),
             "/device" => TestHttpServer.Json(new JsonObject { ["device_code"] = "dev", ["user_code"] = "ABCD-1234", ["verification_uri"] = idp!.Url + "/activate", ["interval"] = 0.05, ["expires_in"] = 60 }),
@@ -264,6 +265,8 @@ internal static partial class Program
             var query = uri.Query.TrimStart('?').Split('&').Select(p => p.Split('=', 2)).ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
             challenge = query["code_challenge"];
             Check(query["code_challenge_method"] == "S256" && query["client_id"] == "client-1", "PKCE parameters");
+            using var ahead = new System.Net.Sockets.TcpClient();  // browsers open connections in advance and send nothing on them
+            await ahead.ConnectAsync("127.0.0.1", new Uri(query["redirect_uri"]).Port);
             using var http = new HttpClient();
             await http.GetAsync($"{query["redirect_uri"]}?code=c0de&state={Uri.EscapeDataString(query["state"])}");
         };
@@ -272,6 +275,14 @@ internal static partial class Program
               "signed in in the browser");
         Check(store.LoadText("refresh") == "rt", "the refresh token is kept");
         Check(await provider.AcquireAsync(Acquire(provider, settings, store, false), default) is not null, "next start: silently");
+        down = true;
+        try
+        {
+            await provider.AcquireAsync(Acquire(provider, settings, store, false), default);
+            Check(false, "a service that is down signs nobody in");
+        }
+        catch (AuthException ex) { Check(ex.Code == RejectCodes.AuthUnavailable && store.LoadText("refresh") == "rt", "a service that is down: the stored sign-in stays"); }
+        down = false;
         await provider.SignOutAsync(Acquire(provider, settings, store, false));
         Check(await provider.AcquireAsync(Acquire(provider, settings, store, false), default) is null, "after signing out: the login screen");
         Check(await provider.AcquireAsync(Acquire(provider, settings, store, false, new() { ["token"] = "from-sdk" }), default) is { } passed

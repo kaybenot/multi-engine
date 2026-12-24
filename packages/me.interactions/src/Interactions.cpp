@@ -297,9 +297,10 @@ void InteractionsServer::update(World& world, float) {
             continue;
         }
         if (!p.taken) complete(p);
+        const InteractionContext ctx = p.ctx;  // (a resolver may ask for more interactions: pending_ grows, `p` is gone)
         InteractionResult r;
-        if (auto it = resolvers_.find(p.ctx.type); it != resolvers_.end()) r = it->second(p.ctx);
-        done_.push_back({p.ctx, r});
+        if (auto it = resolvers_.find(ctx.type); it != resolvers_.end()) r = it->second(ctx);
+        done_.push_back({ctx, r});
         pending_.erase(pending_.begin() + static_cast<long>(i));
     }
     if (!done_.empty()) apply(world);

@@ -149,6 +149,7 @@ public:
     void click(Frame frame, bool accent);
     // A note for a track's instrument at `frame`: on (velocity 1..127), off (velocity 0), or every note off (key 255).
     void note(int track, Frame frame, int key, int velocity);
+    void dropNotes(Frame from);  // notes sent ahead that start at `from` or later do not play (the timeline moved)
     // The gain of an instrument track's instrument, or of a lane on its way into its track (the track's volume,
     // automation, mute and layer): ramps over one block; the first one given is taken at once.
     void setTrackGain(int track, float gain);
@@ -178,7 +179,7 @@ public:
     void process(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut);
 
 private:
-    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release, Click, Note, TrackGain };
+    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release, Click, Note, DropNotes, TrackGain };
     struct Command {
         Op op = Op::Start;
         uint32_t seq = 0;

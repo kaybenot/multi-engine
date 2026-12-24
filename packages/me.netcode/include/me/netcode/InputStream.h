@@ -187,7 +187,7 @@ public:
     // Reads one InputStream record. now: the server's time; limits: how far the client's times may be from it.
     // False: malformed (the reader failed).
     bool read(BitReader& r, NetTime now, const InputTimeLimits& limits) {
-        const NetTime covered = r.readVarInt();
+        const NetTime covered = saneNetTime(r.readVarInt(), now);
         const uint32_t first = static_cast<uint32_t>(r.readVarUInt());
         const uint32_t count = static_cast<uint32_t>(r.readVarUInt());
         if (!r.ok() || count > 64) {
@@ -207,7 +207,7 @@ public:
             advance();  // events after the gap may already be here (an older packet arrived late)
         }
         for (uint32_t i = 0; i < count; ++i) {
-            const NetTime back = static_cast<NetTime>(r.readVarUInt());
+            const NetTime back = static_cast<NetTime>(std::min<uint64_t>(r.readVarUInt(), 3600 * kNetSecond));
             const uint16_t channel = static_cast<uint16_t>(r.readVarUInt());
             const uint8_t size = r.readU8();
             if (!r.ok() || size > kInputEventBytes) {

@@ -194,7 +194,7 @@ nlohmann::json loadCells(const fs::path& folder, const CellRegion* region, std::
     return out;
 }
 
-bool saveCells(const fs::path& folder, const CellSplit& split, float cellSize, const CellRegion* region, std::string* error) {
+bool saveCells(const fs::path& folder, const CellSplit& split, float cellSize, const CellRegion* region, std::string* error, MovedEntities* moved) {
     std::error_code ec;
     fs::create_directories(folder, ec);
     if (!scene::writeJson(folder / kGlobalCellFile, split.global, error)) return false;
@@ -205,24 +205,59 @@ bool saveCells(const fs::path& folder, const CellSplit& split, float cellSize, c
     for (const auto& e : index.cells) entries[e.cell] = e;
     auto isLoaded = [&](CellCoord c) { return !region || region->contains(c); };
 
-    // Loaded cells without entities now: their files go.
-    for (CellCoord c : cellFiles(folder))
-        if (isLoaded(c) && !split.cells.count(c)) {
-            fs::remove(folder / cellFileName(c), ec);
-            entries.erase(c);
+    // Moved into cells that were not loaded: added to what is there, in place of what the last save added.
+    std::map<CellCoord, nlohmann::json> contents;
+    MovedEntities now;
+    auto unloaded = [&](CellCoord c) -> nlohmann::json* {
+        auto [it, first] = contents.try_emplace(c);
+        if (!first) return &it->second;
+        std::string problem;
+        it->second = loadCell(folder, c, &problem);
+        if (!problem.empty()) {
+            if (error) *error = problem;
+            return nullptr;
+        }
+        if (auto list = it->second.find("entities"); list == it->second.end() || !list->is_array()) it->second["entities"] = nlohmann::json::array();
+        return &it->second;
+    };
+    if (moved)
+        for (const auto& [c, entities] : *moved) {
+            nlohmann::json* cell = unloaded(c);
+            if (!cell) return false;
+            nlohmann::json& list = (*cell)["entities"];
+            for (const nlohmann::json& e : entities)
+                if (auto it = std::find(list.begin(), list.end(), e); it != list.end()) list.erase(it);
         }
     for (const auto& [c, cellScene] : split.cells) {
-        nlohmann::json content = cellScene;
-        if (!isLoaded(c)) {  // moved into a cell that was not loaded: added to what is there
-            nlohmann::json existing = loadCell(folder, c);
-            for (const auto& e : cellScene["entities"]) existing["entities"].push_back(e);
-            content = std::move(existing);
+        if (isLoaded(c)) {
+            contents[c] = cellScene;
+            continue;
+        }
+        nlohmann::json* cell = unloaded(c);
+        if (!cell) return false;
+        for (const auto& e : cellScene["entities"]) {
+            (*cell)["entities"].push_back(e);
+            now[c].push_back(e);
+        }
+    }
+    for (const auto& [c, content] : contents) {
+        if (!isLoaded(c) && content["entities"].empty()) {  // what was moved there is gone again, and there was nothing else
+            fs::remove(folder / cellFileName(c), ec);
+            entries.erase(c);
+            continue;
         }
         if (!scene::writeJson(folder / cellFileName(c), content, error)) return false;
         const uint64_t hlod = entries.count(c) ? entries[c].hlod : 0;  // kept (rebuilt with Build HLODs)
         entries[c] = describe(c, content);
         entries[c].hlod = hlod;
     }
+    // Loaded cells without entities now: their files go (last: what was in them is written elsewhere by now).
+    for (CellCoord c : cellFiles(folder))
+        if (isLoaded(c) && !split.cells.count(c)) {
+            fs::remove(folder / cellFileName(c), ec);
+            entries.erase(c);
+        }
+    if (moved) *moved = std::move(now);
     index.cells.clear();
     for (const auto& [c, e] : entries) index.cells.push_back(e);
     return index.write(folder, error);

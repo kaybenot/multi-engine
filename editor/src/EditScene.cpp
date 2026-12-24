@@ -189,7 +189,7 @@ bool EditScene::loadCells(const fs::path& folder, float cellSize, const CellRegi
     for (const auto& w : warnings)
         if (w.rfind("unknown component", 0) != 0) logWarn("cells: {}", w);
     file_ = folder;
-    cells_ = {true, cellSize > 0.0f ? cellSize : 256.0f, region != nullptr, region ? *region : CellRegion{}, std::move(loaded)};
+    cells_ = {true, cellSize > 0.0f ? cellSize : 256.0f, region != nullptr, region ? *region : CellRegion{}, std::move(loaded), {}};
     prefabRoot_ = kInvalidEntity;
     resetHistory();
     if (data != read) markChanged(tr("Update Prefab Instances"));
@@ -199,7 +199,7 @@ bool EditScene::loadCells(const fs::path& folder, float cellSize, const CellRegi
 bool EditScene::saveFile(const fs::path& file, std::string* error) {
     if (cells_.active && file == file_) {  // a streaming map: back into its cells
         const CellSplit split = splitIntoCells(save(), cells_.cellSize, registry_.get());
-        if (!saveCells(file_, split, cells_.cellSize, cellRegion(), error)) return false;
+        if (!saveCells(file_, split, cells_.cellSize, cellRegion(), error, &cells_.moved)) return false;
         cells_.loaded.clear();
         for (const auto& [c, s] : split.cells)
             if (!cells_.hasRegion || cells_.region.contains(c)) cells_.loaded.push_back(c);

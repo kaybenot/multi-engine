@@ -172,6 +172,7 @@ private:
         bool hasRegion = false;
         CellRegion region;
         std::vector<CellCoord> loaded;
+        MovedEntities moved;  // what the last save put into cells outside the region
     } cells_;
 
     std::vector<std::string> undo_, redo_;

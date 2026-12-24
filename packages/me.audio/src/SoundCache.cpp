@@ -1,7 +1,6 @@
 #include "SoundCache.h"
 
 #include <algorithm>
-#include <chrono>
 
 #include "Stretch.h"
 #include "me/core/VirtualFiles.h"
@@ -48,6 +47,8 @@ void SoundCache::finish(Entry& e, std::shared_ptr<SoundData> data) {
     e.lastUsed = ++clock_;
     bytes_ += data->bytes();
     e.data = std::move(data);
+    e.waiting = true;
+    e.arrived = std::chrono::steady_clock::now();
 }
 
 void SoundCache::queue(AssetId id, const fs::path& file, Entry& e) {
@@ -63,7 +64,6 @@ void SoundCache::queue(AssetId id, const fs::path& file, Entry& e) {
     if (!async_) {
         ++counters_.decodedByCaller;
         finish(e, decode(file, rate_, stretch));
-        trim();
         return;
     }
     ++loading_;
@@ -112,7 +112,12 @@ std::shared_ptr<const SoundData> SoundCache::get(AssetId id, const fs::path& fil
         queue(id, file, e);
     if (e.state != State::Ready) return nullptr;
     e.lastUsed = ++clock_;
-    return e.data;
+    std::shared_ptr<const SoundData> data = e.data;  // (in use now: trim() keeps it, also when it alone is over the budget)
+    if (e.waiting) {
+        e.waiting = false;
+        trim();
+    }
+    return data;
 }
 
 void SoundCache::request(AssetId id, const fs::path& file, float stretch) { (void)get(id, file, stretch); }
@@ -190,9 +195,13 @@ std::vector<AssetId> SoundCache::ready() {
 
 void SoundCache::trim() {
     if (bytes_ <= budget_) return;
+    // A sound that has just been decoded is wanted by a voice that takes it at the next tick. Dropped before that, one
+    // larger than what is left of the budget would be decoded again and again and never play.
+    const auto now = std::chrono::steady_clock::now();
+    auto expected = [&](const Entry& e) { return e.waiting && now - e.arrived < std::chrono::seconds(1); };
     std::vector<std::pair<uint64_t, AssetId>> unused;
     for (const auto& [id, e] : entries_)
-        if (e.data && e.pins == 0 && e.data.use_count() == 1) unused.emplace_back(e.lastUsed, id);
+        if (!expected(e) && e.data && e.pins == 0 && e.data.use_count() == 1) unused.emplace_back(e.lastUsed, id);
     std::sort(unused.begin(), unused.end());
     for (const auto& [used, id] : unused) {
         if (bytes_ <= budget_) break;
