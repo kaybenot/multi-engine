@@ -79,8 +79,11 @@ set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)  # the engine uses RTTI and derives
 # Double precision positions (JPH_DOUBLE_PRECISION) for worlds of any size: with me::WorldPosition in
 # Transform, physics is as exact 1000 km from the origin as at it (docs/design/far-worlds.md). Off: bodies far away move
 # in the steps of a float; for a build of your own that only makes small maps. It changes Jolt's ABI: rebuild everything.
-option(ME_PHYSICS_DOUBLE_PRECISION "Jolt Physics with double precision positions (JPH_DOUBLE_PRECISION)" ON)
-set(DOUBLE_PRECISION ${ME_PHYSICS_DOUBLE_PRECISION} CACHE BOOL "" FORCE)
+# (Until 0.7.0 the option was ME_PHYSICS_DOUBLE_PRECISION, off by default: build folders remember that value, so the new
+# default has a name of its own.)
+option(ME_PHYSICS_EXACT_POSITIONS "Jolt Physics with double precision positions (JPH_DOUBLE_PRECISION)" ON)
+unset(ME_PHYSICS_DOUBLE_PRECISION CACHE)
+set(DOUBLE_PRECISION ${ME_PHYSICS_EXACT_POSITIONS} CACHE BOOL "" FORCE)
 FetchContent_Declare(jolt
     URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.6.0.tar.gz
     SOURCE_SUBDIR Build)

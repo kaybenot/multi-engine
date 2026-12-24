@@ -27,7 +27,7 @@ subtracted the camera's place, but from positions that were already rounded.
   calculations: they happen relative to something near (the body, the blast, the camera, the terrain's corner).
 - Code may write `x` on its own. A `rest` longer than half a step of the float cannot belong to it and counts as zero.
   What this cannot see: writing another `x` of the same size leaves the old rest, at most half a step (what a float would be off by).
-- **Physics** is Jolt with double precision positions (`ME_PHYSICS_DOUBLE_PRECISION`, on by default).
+- **Physics** is Jolt with double precision positions (`ME_PHYSICS_EXACT_POSITIONS`, on by default).
 - **Network:** positions are quantized from the exact value, with up to 48 bits per axis. World size and precision are still
   project settings, and the defaults still take 24 bits. Snapshots, history, interpolation and prediction keep the exact place.
 - **Scenes** write a longer number only where the rest matters (0.01 mm), so existing files do not change.
