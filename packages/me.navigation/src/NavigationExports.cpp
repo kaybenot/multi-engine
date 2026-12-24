@@ -165,6 +165,15 @@ extern "C" ME_EXPORT int32_t meNavSetAreaEnabled(void* host, uint32_t volume, in
     return 1;
 }
 
+// Server: the mesh around a place is made again from what is there now, in the background.
+extern "C" ME_EXPORT int32_t meNavRebuild(void* host, const float* center3, float radius) {
+    if (!host) return -1;
+    auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
+    if (!system) return -1;
+    system->rebuild(read3(center3), radius);
+    return 1;
+}
+
 extern "C" ME_EXPORT int32_t meNavIsAreaEnabled(void* host, uint32_t volume) {
     if (!host) return -1;
     auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();

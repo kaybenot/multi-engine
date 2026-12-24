@@ -62,6 +62,8 @@ private:
 // for at least this many tiles (streaming clients add more later), 0 = as many as there are.
 NavMeshPtr createNavMesh(const AgentMesh& agent, float tileSize, uint32_t maxTiles, uint32_t* polygons = nullptr, uint64_t* bytes = nullptr,
                          uint32_t* maxPolys = nullptr, std::string* error = nullptr);
+// A copy with room for maxTiles (at least as many as `from` has): the same references to tiles and polygons.
+NavMeshPtr copyNavMesh(const dtNavMesh& from, int maxTiles);
 // Builds a set from a bake in memory (tests, the benchmark, the editor's preview).
 std::shared_ptr<NavMeshSet> createNavMeshSet(const NavMeshBake& bake, std::string* error = nullptr);
 

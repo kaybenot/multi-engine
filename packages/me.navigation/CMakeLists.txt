@@ -14,6 +14,7 @@ me_add_package(
         src/NavQuery.cpp
         src/NavCorridor.cpp
         src/NavCarving.cpp
+        src/NavLive.cpp
         src/NavAvoidance.cpp
         src/NavigationSystem.cpp
         src/NavigationClient.cpp
@@ -36,6 +37,13 @@ if(ME_BUILD_TESTS)
     target_link_libraries(navigation_tests PRIVATE me_navigation me_recast me_physics $<$<PLATFORM_ID:Windows>:dbghelp>)
     me_warnings(navigation_tests)
     add_test(NAME navigation_tests COMMAND navigation_tests)
+    # meshes made while playing, on terrain that is generated and dug up
+    if(TARGET me_terrain)
+        add_executable(live_ground_tests tests/LiveGroundTests.cpp)
+        target_link_libraries(live_ground_tests PRIVATE me_navigation me_recast me_terrain me_physics)
+        me_warnings(live_ground_tests)
+        add_test(NAME live_ground_tests COMMAND live_ground_tests)
+    endif()
 endif()
 
 # The benchmark (docs/design/navigation-benchmark.md): not part of build.bat test (minutes in Release).

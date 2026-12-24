@@ -28,7 +28,7 @@
     },
     {
       "displayName": "Endless Digging",
-      "description": "A world without an end, generated around the players from a small graph, and a shovel: the server checks who may dig where and changes the ground with Terrain.Lower and Terrain.Raise. Needs package Physics. Press Play after importing, walk with WASD, dig with the left mouse button and put the ground back with the right one.",
+      "description": "A world without an end, generated around the players from a small graph, and a shovel: the server checks who may dig where and changes the ground with Terrain.Lower and Terrain.Raise. A companion follows the player and finds its way around the holes. Needs packages Physics and Navigation. Press Play after importing, walk with WASD, dig with the left mouse button and put the ground back with the right one.",
       "path": "Samples~/EndlessDigging"
     }
   ]

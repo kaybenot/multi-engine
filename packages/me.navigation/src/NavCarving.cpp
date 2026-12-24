@@ -61,8 +61,8 @@ CarvedMesh::~CarvedMesh() {
 }
 
 bool CarvedMesh::init(const NavMeshSet& set, const LoadedAgentMesh& shared, std::shared_ptr<const std::vector<TileData>> layers, const NavAgentType& type,
-                      uint32_t maxObstacles, std::string* error) {
-    if (!layers || layers->empty()) {
+                      uint32_t maxObstacles, std::string* error, uint32_t spareTiles) {
+    if (!layers || (layers->empty() && !spareTiles)) {
         if (error) *error = "the map's navigation mesh has no tile cache layers (bake it again)";
         return false;
     }
@@ -70,39 +70,19 @@ bool CarvedMesh::init(const NavMeshSet& set, const LoadedAgentMesh& shared, std:
     layers_ = std::move(layers);
     tileSize_ = set.tileSize;
     // the private mesh: room for every layer of every tile as its own tile (rebuilt tiles are per layer)
-    size_t layerCount = 0;
+    size_t layerCount = spareTiles;
     for (const TileData& t : *layers_) layerCount += t.layers.size();
-    const dtNavMeshParams* sp = shared_->getParams();
-    dtNavMeshParams params = *sp;
-    params.maxTiles = static_cast<int>(std::max<size_t>(static_cast<size_t>(sp->maxTiles) + layerCount, 1));
-    mesh_.reset(dtAllocNavMesh());
-    if (!mesh_ || dtStatusFailed(mesh_->init(&params))) {
+    // every tile where the shared mesh has it (the same tile indices and salts: polygon references stay valid)
+    mesh_ = copyNavMesh(*shared_, static_cast<int>(static_cast<size_t>(shared_->getMaxTiles()) + layerCount));
+    if (!mesh_) {
         if (error) *error = "cannot make the instance's copy of the navigation mesh";
         return false;
     }
-    // every tile, in the shared mesh's order (the same tile indices and salts: polygon references stay valid)
+    const dtNavMeshParams& params = *mesh_->getParams();
+    // the links of every tile, for when it is rebuilt from layers
     for (int i = 0; i < shared_->getMaxTiles(); ++i) {
         const dtMeshTile* tile = shared_->getTile(i);
-        if (!tile || !tile->header) {
-            // keep the index sequence: an empty slot in the shared mesh is skipped there too (none after a fresh load)
-            continue;
-        }
-        auto* data = static_cast<unsigned char*>(dtAlloc(tile->dataSize, DT_ALLOC_PERM));
-        std::memcpy(data, tile->data, static_cast<size_t>(tile->dataSize));
-        if (dtStatusFailed(mesh_->addTile(data, tile->dataSize, DT_TILE_FREE_DATA, 0, nullptr))) dtFree(data);
-        // its links, for when it is rebuilt from layers
-        const dtMeshHeader& h = *tile->header;
-        if (h.offMeshConCount == 0) continue;
-        Process::Links& l = process_->byTile[tileKey(h.x, h.y)];
-        for (int c = 0; c < h.offMeshConCount; ++c) {
-            const dtOffMeshConnection& con = tile->offMeshCons[c];
-            l.verts.insert(l.verts.end(), con.pos, con.pos + 6);
-            l.radii.push_back(con.rad);
-            l.flags.push_back(kPolyFlagWalk);
-            l.areas.push_back(tile->polys[con.poly].getArea());
-            l.dirs.push_back((con.flags & DT_OFFMESH_CON_BIDIR) ? DT_OFFMESH_CON_BIDIR : 0);
-            l.ids.push_back(con.userId);
-        }
+        if (tile && tile->header) readLinks(*tile);
     }
     dtTileCacheParams tcp{};
     tcp.orig[0] = params.orig[0];
@@ -126,6 +106,58 @@ bool CarvedMesh::init(const NavMeshSet& set, const LoadedAgentMesh& shared, std:
     for (const TileData& t : *layers_)
         for (const auto& layer : t.layers)
             cache_->addTile(const_cast<unsigned char*>(layer.data()), static_cast<int>(layer.size()), 0, nullptr);
+    return true;
+}
+
+void CarvedMesh::readLinks(const dtMeshTile& tile) {
+    const dtMeshHeader& h = *tile.header;
+    if (h.offMeshConCount == 0) return;
+    Process::Links& l = process_->byTile[tileKey(h.x, h.y)];
+    for (int c = 0; c < h.offMeshConCount; ++c) {
+        const dtOffMeshConnection& con = tile.offMeshCons[c];
+        l.verts.insert(l.verts.end(), con.pos, con.pos + 6);
+        l.radii.push_back(con.rad);
+        l.flags.push_back(kPolyFlagWalk);
+        l.areas.push_back(tile.polys[con.poly].getArea());
+        l.dirs.push_back((con.flags & DT_OFFMESH_CON_BIDIR) ? DT_OFFMESH_CON_BIDIR : 0);
+        l.ids.push_back(con.userId);
+    }
+}
+
+bool CarvedMesh::replace(int32_t x, int32_t z, std::shared_ptr<const TileData> tile) {
+    const uint64_t key = tileKey(x, z);
+    // what is there now, rebuilt around obstacles or not
+    dtMeshTile const* old[32];
+    const int count = static_cast<const dtNavMesh&>(*mesh_).getTilesAt(x, z, old, 32);
+    for (int i = 0; i < count; ++i) mesh_->removeTile(mesh_->getTileRef(old[i]), nullptr, nullptr);
+    dtCompressedTileRef layers[32];
+    const int layerCount = cache_->getTilesAt(x, z, layers, 32);
+    for (int i = 0; i < layerCount; ++i) cache_->removeTile(layers[i], nullptr, nullptr);
+    process_->byTile.erase(key);
+    replaced_[key] = tile;
+    if (tile)
+        for (const auto& layer : tile->layers)
+            if (dtStatusFailed(cache_->addTile(const_cast<unsigned char*>(layer.data()), static_cast<int>(layer.size()), 0, nullptr))) return false;
+    if (const dtMeshTile* now = shared_->getTileAt(x, z, 0); now && now->header) {
+        auto* data = static_cast<unsigned char*>(dtAlloc(now->dataSize, DT_ALLOC_PERM));
+        if (!data) return false;
+        std::memcpy(data, now->data, static_cast<size_t>(now->dataSize));
+        if (dtStatusFailed(mesh_->addTile(data, now->dataSize, DT_TILE_FREE_DATA, 0, nullptr))) {
+            dtFree(data);
+            return false;
+        }
+        readLinks(*now);
+    }
+    // obstacles know the layers they cut by reference: those here are placed again (the next sync() adds them)
+    std::vector<EntityId> here;
+    for (const auto& [e, p] : placed_) {
+        std::set<uint64_t> tiles;
+        tilesOf(p, tiles);
+        if (tiles.count(key)) here.push_back(e);
+    }
+    std::sort(here.begin(), here.end());
+    for (const EntityId e : here) remove(e);
+    if (here.empty()) touched_.erase(key);
     return true;
 }
 

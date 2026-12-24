@@ -18,6 +18,8 @@
 #include "me/core/Types.h"
 #include "me/navigation/NavMesh.h"
 
+struct dtMeshTile;
+
 namespace me::nav {
 
 // The tile cache's compressor: layers are stored as they are (see the bake).
@@ -44,7 +46,11 @@ public:
 
     // The private copy of `shared` and its tile cache. False (error) when the mesh has no layers.
     bool init(const NavMeshSet& set, const LoadedAgentMesh& shared, std::shared_ptr<const std::vector<TileData>> layers, const NavAgentType& type,
-              uint32_t maxObstacles, std::string* error);
+              uint32_t maxObstacles, std::string* error, uint32_t spareTiles = 0);
+    // `shared` has another tile at a place now (spareTiles: how many layers may be added this way). tile: its layers, null:
+    // none. False: there is no room for it; the caller makes a new copy.
+    bool replace(int32_t x, int32_t z, std::shared_ptr<const TileData> tile);
+    void setShared(const dtNavMesh* shared) { shared_ = shared; }  // (it moved to make room)
     dtNavMesh* mesh() const { return mesh_.get(); }
 
     // Obstacles of this tick by entity: new ones are added, moved ones (beyond `moveThreshold`) moved, missing
@@ -75,6 +81,8 @@ private:
     std::unique_ptr<Process> process_;
     const dtNavMesh* shared_ = nullptr;
     std::shared_ptr<const std::vector<TileData>> layers_;  // kept alive: the tile cache reads them in place
+    std::unordered_map<uint64_t, std::shared_ptr<const TileData>> replaced_;  // (as above)
+    void readLinks(const dtMeshTile& tile);
     float tileSize_ = 32.0f;
     std::unordered_map<EntityId, Placed> placed_;
     std::set<uint64_t> touched_;   // tiles obstacles touched (rebuilt from layers), restored when free again

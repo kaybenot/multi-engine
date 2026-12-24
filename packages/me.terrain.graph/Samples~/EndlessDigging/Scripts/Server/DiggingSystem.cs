@@ -9,12 +9,15 @@ namespace Samples.EndlessDigging;
 //
 // Press Play and walk (WASD, Space jumps): the ground is generated around you from Hills.terraingraph, without an end.
 // The left mouse button digs, the right one puts the ground back where you look. Double-click Hills.terraingraph to change
-// what the world is like. Holes are part of a saved game, the world around them is not: it is made again from the graph.
+// what the world is like. A companion walks after you: dig a ditch around it, and it has to find another way (the navigation
+// mesh is made while you play). Holes are part of a saved game, the world around them is not: it is made again from the graph.
 public sealed class DiggingSystem : ServerSystem
 {
     static readonly AssetRef Hills = new(0x1a7e5a0d00000040UL);  // Hills.terraingraph (its .meta file)
     const float Reach = 7f, EveryDig = 0.12f;
     readonly List<Player> _waiting = [];
+    readonly List<EntityId> _gone = [];
+    float _follow;
 
     public override void OnStart()
     {
@@ -51,7 +54,25 @@ public sealed class DiggingSystem : ServerSystem
             World.Add(hero, new Digger());
             World.SetOwner(hero, player);
             Net.SetViewer(player, hero);
+
+            var companion = World.Create();
+            World.Add(companion, new Transform { Position = at with { X = at.X - 4, Y = ground.Height + 0.1f }, Scale = new Vector3(0.5f, 1.3f, 0.5f) });
+            World.Add(companion, new Model { Tint = new Color32(90, 150, 230) });
+            World.Add(companion, new NavAgent { Speed = 4.5f, StoppingDistance = 2.5f });
+            World.Add(companion, new Companion { Of = hero });
         }
+
+        _follow -= dt;
+        if (_follow > 0) return;
+        _follow = 0.5f;
+        foreach (var companion in World.Query<Companion>())
+        {
+            var hero = World.Get<Companion>(companion).Of;
+            if (!World.IsAlive(hero)) _gone.Add(companion);
+            else Navigation.SetDestination(companion, World.Get<Transform>(hero).Position);
+        }
+        foreach (var companion in _gone) World.Destroy(companion);
+        _gone.Clear();
     }
 
     public override void OnPlayerConnected(Player player) => _waiting.Add(player);

@@ -100,6 +100,28 @@ struct LiveTerrains::Impl final : LiveHeightFields {
                 if (!d.holes()[from]) out.heights[static_cast<size_t>(z - rect.z0) * out.width + static_cast<size_t>(x - rect.x0)] = d.heights()[from];
             }
     }
+    bool read(uint64_t asset, HeightFieldPatch& out) const override {
+        const std::shared_ptr<Live> l = get(asset);
+        if (!l) return false;
+        std::shared_lock lock(l->mutex);
+        const TerrainData& d = *l->data;
+        out.heights.assign(size_t{out.width} * out.height, kHeightFieldHole);
+        for (uint32_t z = 0; z < out.height && out.z + z < d.resolution(); ++z)
+            for (uint32_t x = 0; x < out.width && out.x + x < d.resolution(); ++x) {
+                const size_t from = size_t{out.z + z} * d.resolution() + out.x + x;
+                if (!d.holes()[from]) out.heights[size_t{z} * out.width + x] = d.heights()[from];
+            }
+        return true;
+    }
+    bool touched(uint64_t asset, uint32_t x, uint32_t z, uint32_t width, uint32_t height) const override {
+        const std::shared_ptr<Live> l = get(asset);
+        if (!l || width == 0 || height == 0) return false;
+        std::shared_lock lock(l->mutex);
+        for (uint32_t pz = z / kSamples; pz <= (z + height - 1) / kSamples; ++pz)
+            for (uint32_t px = x / kSamples; px <= (x + width - 1) / kSamples; ++px)
+                if (l->under.count(patchKey(static_cast<int>(px), static_cast<int>(pz)))) return true;
+        return false;
+    }
 };
 
 LiveTerrains::LiveTerrains() : impl_(std::make_unique<Impl>()) { setLiveHeightFields(impl_.get()); }
