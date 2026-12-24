@@ -581,6 +581,7 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     caps_.maxTimestampQueries = kMaxQueriesPerSet - 1;  // createTimestampPool adds a spare one
     caps_.uniformOffsetAlignment = limits_.minUniformBufferOffsetAlignment;
     caps_.storageOffsetAlignment = limits_.minStorageBufferOffsetAlignment;
+    caps_.maxStorageBufferRange = limits_.maxStorageBufferBindingSize;
     caps_.maxAnisotropy = 16.0f;
     caps_.msaaSampleCounts = 1u | 4u;  // 1 and 4 samples
     // debug groups and markers (labels of objects are given at creation)

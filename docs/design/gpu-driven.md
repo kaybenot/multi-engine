@@ -47,9 +47,9 @@ instances to the view's output. Draws then use `drawIndexedIndirect` with severa
   are never culled on the GPU (flag 2): their bounds are not known there.
 - Local light shadow tiles that have to be drawn again are culled the same way, see [section 6](#6-shadows-of-local-lights).
 - Stats count submitted instances (the CPU does not read back how many survived).
-- Needs `drawIndirectFirstInstance` (instance data is found through `firstInstance`) and `multiDrawIndirect` (else one
-  call per record). New caps `indirectFirstInstance` / `multiDrawIndirect`; WebGPU has no first-instance in indirect
-  draws, so it keeps CPU culling.
+- With `drawIndirectFirstInstance` instance data is found through `firstInstance`, and with `multiDrawIndirect` one call
+  covers many batches (else one call per record): caps `indirectFirstInstance` / `multiDrawIndirect`. Where they are missing
+  (WebGPU), see below.
 - `RenderingSettings::gpuCulling` (Auto / Off / On). Auto: from `kGpuCullingFrom = 256` items, when the device can.
 
 - The deferred path's G-buffer pass ([deferred-rendering.md](deferred-rendering.md)) draws from the same batches: those of its
@@ -57,6 +57,26 @@ instances to the view's output. Draws then use `drawIndexedIndirect` with severa
 
 **Memory.** Inputs (item spheres, views, the argument template) go into the frame ring; outputs into `FrameRing::driven`
 (Storage | Indirect | Vertex), reserved per `render()` call, at least 8 MB, doubling when a frame needs more.
+
+### WebGPU
+
+WebGPU has neither multi-draw nor, without an optional feature, a first instance in indirect draws. The passes are the same
+(the same shaders as WGSL); only drawing differs:
+
+- Every batch is a `drawIndexedIndirect` of its own. Its arguments start at instance 0, and the view's instance buffer is
+  bound where the batch's instances start. That needs no feature, so it works in every browser. The feature
+  `indirect-first-instance` would save the binding, but not the call, and implementations pay for it with a copy of the arguments.
+- The CPU leaves out batches whose bounds are outside the view (`drawCulled`), as before: the CPU path tests nothing for the camera, so
+  there are never more calls than on it.
+- WebGPU refuses a buffer that is written and an indirect source in one pass, so the backend copies the arguments before a render
+  pass. It was a copy per draw; now arguments that lie close together are one copy per pass (`copyDrawArguments`).
+- Occlusion culling works too. The number of hidden objects is read back when the browser has mapped the buffer, so the
+  statistic may be a few frames older.
+- The last dispatch of a depth or occlusion pyramid has fewer mips than bindings. The placeholder in the rest must have the
+  shader's format, and no image may be written through two bindings: `ScreenEffects` has one per format, with a mip per binding.
+- A binding has a largest size (`Caps::maxStorageBufferRange`, at least 128 MB: about 350,000 objects). Scenes over it are culled
+  on the CPU.
+- The mesh arena stays off: without multi-draw it would only save binding buffers.
 
 ## 3. Subgraphs in Shader Graph
 
@@ -92,8 +112,22 @@ values, and GPU culling copies the whole instance, so it keeps working too.
   bound material's.
 - The first block of the buffer stays zero so that `meProperty` can read without a branch (`select`), which keeps the
   WGSL uniformity analysis happy around texture sampling.
-- Textures cannot be changed (they are in the material's descriptor set). Only shader graph materials read the values:
-  the built-in shaders have no properties.
+- Only shader graph materials read the values: the built-in shaders have no properties.
+
+**Textures.** A slot that names a texture property takes its texture (`texture0`..`texture3`). A texture is not a value in the block:
+without a texture table it is in the material's resource set. So entities with textures of their own are drawn with a
+*material made from theirs* (`MaterialSystem::texturedMaterial`): the same shader and values, other textures.
+
+- They are shared by what they differ in (material, properties, textures), not per entity: 1000 entities with 10 pictures are 10 materials.
+- Everything after that is what materials do already. With the texture table (Vulkan, Full tier) materials of one shader are one
+  multi-draw, so entities with different textures still are; elsewhere a set of textures is a draw. The entity's other values
+  are a copy of the made material's block.
+- They are made again when the original changes, dropped with the assets, and dropped after 240 frames without use.
+- A texture that is still being read counts as not set: the entity shows the material's own until then, not white.
+- Texture sets now come from as many pools as needed, since entities can want more of them than there are materials.
+
+Considered: only writing another place of the texture table into the entity's block. Cheaper with the table, but Compat
+and WebGPU would need the made materials anyway, and two ways of doing it would have to give the same picture.
 
 Considered: a material per distinct set of values (Unity's material instances). Rejected: every entity with its own
 color would be its own batch and its own descriptor set.
@@ -166,7 +200,8 @@ mode of the materials) covers a tile or a cascade.
   cascades every frame) compares CPU, GPU lights, GPU culling and both: 0 pixels differ on lavapipe, 1 draw call
   instead of 555. `testMaterialValues` builds a shader graph, compiles it with slangc and draws four boxes of one
   material, three with values (one for a property the material does not have): each shows its color, with and
-  without GPU culling. Both pass with Vulkan validation on, on the Full and the Compat tier
+  without GPU culling. `testMaterialBatching` gives 240 entities textures of their own: the same pixels as with a material made by
+  hand for each. Both pass with Vulkan validation on, on the Full and the Compat tier
   (`--driven-only` runs only these). A new renderer whose very first frame assigns its lights on the GPU is a case of its
   own: it used to crash, because the CPU's cluster lists were copied before they were ever allocated.
 - `shadergraph_tests`: subgraphs (ports, JSON, nested, textures through inputs, live constants, the preview of a
@@ -212,5 +247,5 @@ lamps of which 16 have shadows at a time, people walking under some of them.
 - (Done) Local light shadow tiles culled on the GPU, occlusion culling.
 - Occlusion culling of shadow casters: what no visible surface could be shadowed by.
 - Occlusion culling of terrain tiles, skinned meshes before they are skinned, and effects.
-- WebGPU: culling via per-batch indirect draws without first-instance (instance data through a storage buffer).
-- Textures in `MaterialValues` (bindless or per-entity descriptor sets).
+- (Done) Culling on WebGPU, textures in `MaterialValues`.
+- The pointer on in-world UI whose texture comes from `MaterialValues`.

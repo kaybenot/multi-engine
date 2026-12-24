@@ -29,9 +29,11 @@ struct Model {
 // An entity's own values for properties of its Model's material, without a material per entity:
 // team colors, a hit flash, a dissolve amount. Up to four properties, named by their reference
 // ("_BaseColor", as in the shader graph's blackboard); an empty name is an unused slot, a name the
-// material does not have is ignored. Values are written as in .mat files (colors in sRGB). Textures
-// cannot be changed this way. Entities with different values are still drawn together (instancing
-// and GPU culling keep working): each gets a copy of the material's values with these changed.
+// material does not have is ignored. Values are written as in .mat files (colors in sRGB). A slot that
+// names a texture of the material takes its texture (a texture or render texture asset; 0: the
+// material's own). Entities with different values are still drawn together (instancing and GPU
+// culling keep working): each gets a copy of the material's values with these changed. Those with
+// different textures are too where the device has texture tables (rhi::Caps::resourceTables).
 // Only shader graph materials read them (the built-in Default Lit has no properties: use Model::tint).
 struct MaterialValues {
     char property0[64] = {};
@@ -42,12 +44,17 @@ struct MaterialValues {
     float value2[4] = {0, 0, 0, 0};
     char property3[64] = {};
     float value3[4] = {0, 0, 0, 0};
+    uint64_t texture0 = 0;  // AssetId, when property0 is a texture
+    uint64_t texture1 = 0;
+    uint64_t texture2 = 0;
+    uint64_t texture3 = 0;
 
     static constexpr int kSlots = 4;
     const char* property(int i) const { return i == 0 ? property0 : i == 1 ? property1 : i == 2 ? property2 : property3; }
     const float* value(int i) const { return i == 0 ? value0 : i == 1 ? value1 : i == 2 ? value2 : value3; }
+    uint64_t texture(int i) const { return i == 0 ? texture0 : i == 1 ? texture1 : i == 2 ? texture2 : texture3; }
 };
-static_assert(sizeof(MaterialValues) == 320);
+static_assert(sizeof(MaterialValues) == 352);
 
 // Model::flags bits. Zero is the common case, so a new model casts shadows.
 enum ModelFlags : uint32_t {

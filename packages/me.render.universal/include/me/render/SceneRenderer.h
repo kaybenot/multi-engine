@@ -128,8 +128,8 @@ public:
     /// docs/design/gpu-culling.md). Auto: the GPU from kGpuLightsFrom lights in the view.
     void setLightAssignment(GpuWork mode) { lightAssignment_ = mode; }
     /// Culling of the camera and the shadow cascades on the GPU, drawn with (multi-)draw indirect (Project
-    /// Settings > Rendering). Auto: from kGpuCullingFrom opaque items, or kGpuCullingFromSkinned animated ones. Only where the device has
-    /// rhi::Caps::indirectFirstInstance (Vulkan); the CPU path (no camera culling) otherwise.
+    /// Settings > Rendering). Auto: from kGpuCullingFrom opaque items, or kGpuCullingFromSkinned animated ones. Without
+    /// rhi::Caps::multiDrawIndirect (WebGPU) every batch that may show is a call of its own.
     void setGpuCulling(GpuWork mode) { gpuCulling_ = mode; }
     /// Objects hidden behind others are not drawn (Project Settings > Rendering): needs culling on the GPU. The picture
     /// is the same. Auto: from kOcclusionFrom opaque items; On: whenever the GPU culls.
