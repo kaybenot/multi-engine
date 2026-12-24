@@ -9,7 +9,10 @@ bool buildGameView(const GameViewParams& p, SceneView& view) {
     view.deltaTime = p.deltaTime;
     if (!p.world) return false;
     const EntityId camera = p.camera != kInvalidEntity ? p.camera : findActiveCamera(*p.world);
-    if (!cameraView(*p.world, camera, p.aspect, view, p.client)) return false;
+    const bool seen = cameraView(*p.world, camera, p.aspect, view, p.client);
+    view.time = p.time;  // (cameraView makes a new view)
+    view.deltaTime = p.deltaTime;
+    if (!seen) return false;
     collectLighting(*p.world, view.lighting, p.client);
     collectEnvironment(*p.world, camera, view.cameraPosition, p.defaultVolumeProfile, view.environment, p.client);
     return true;

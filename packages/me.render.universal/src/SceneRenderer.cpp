@@ -381,7 +381,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (timed) {
         ring.timed = true;
         cmd.resetQueries(timestamps_, q, kTimestampsPerFrame);
-        cmd.writeTimestamp(rhi::stage::TopOfPipe, timestamps_, q);
+        // (AllCommands: when the frames before are done, not when this one reaches the front of the GPU's queue)
+        cmd.writeTimestamp(rhi::stage::AllCommands, timestamps_, q);
     }
 
     // --- sort: opaque by (queue, shader, materials that share draws, mesh) for instancing, then transparent back to front

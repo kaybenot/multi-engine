@@ -40,6 +40,7 @@ json playerJson(const PlayerSettings& s) {
     json j = {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
               {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
               {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder}, {"debugHudInBuilds", s.debugHudInBuilds},
+              {"infoLineInBuilds", s.infoLineInBuilds},
               {"remoteProfiler", s.remoteProfiler}, {"remoteProfilerPort", s.remoteProfilerPort},
               {"packContent", s.packContent}, {"contentCompression", s.contentCompression},
               {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)},
@@ -57,6 +58,7 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "vsync", s.vsync);
     jsonRead(j, "prefsInGameFolder", s.prefsInGameFolder);
     jsonRead(j, "debugHudInBuilds", s.debugHudInBuilds);
+    jsonRead(j, "infoLineInBuilds", s.infoLineInBuilds);
     jsonRead(j, "remoteProfiler", s.remoteProfiler);
     jsonRead(j, "remoteProfilerPort", s.remoteProfilerPort);
     jsonRead(j, "packContent", s.packContent);
