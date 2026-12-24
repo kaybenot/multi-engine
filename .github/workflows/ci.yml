@@ -3,7 +3,8 @@
 #            Debugger coverage). The build itself checks package manifests against #include (tests/dependency_tests.cpp).
 #   linux:   ./build.sh test (the engine, the editor and the tests, Debug) with the editor's self-tests on Xvfb and
 #            Mesa's CPU Vulkan driver, without the GPU tests; and the dedicated server alone, without the graphics
-#            libraries (./build.sh release server: what a server machine builds).
+#            libraries (./build.sh release server: what a server machine builds). The server on ARM64 too, with the
+#            tests of what a server uses (docs/design/server-image.md).
 #   sanitizers: the C++ tests on Linux once with AddressSanitizer + UndefinedBehaviorSanitizer and once with
 #            ThreadSanitizer (scripts/sanitize.sh, docs/design/sanitizers.md).
 #   web:     ./build.sh web test and tests/web/run-smoke.sh: a C# game in headless Chromium (docs/design/web-builds.md).
@@ -299,6 +300,42 @@ jobs:
         with:
           path: .ccache
           key: ccache-linux-server-${{ github.run_id }}
+
+  linux-server-arm:
+    # The dedicated server on ARM64 (server-image.yml makes the ARM half of its Docker image from the release's tag) and
+    # the C++ tests of what it runs.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+      TESTS: engine_tests prefab_tests content_package_tests physics_tests path_joint_tests vehicle_tests softbody_tests
+        terrain_bodies_tests animation_tests navigation_tests water_tests websocket_tests realtime_tests
+    steps:
+      - uses: actions/checkout@v6
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-linux-server-arm-${{ github.run_id }}
+          restore-keys: ccache-linux-server-arm-
+      - name: Build the dedicated server and its tests
+        run: |
+          cmake -S . -B build/linux-arm -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_GRAPHICS=OFF
+          cmake --build build/linux-arm --target GameServer MultiEngineRendezvous $TESTS
+      - name: Test
+        run: ctest --test-dir build/linux-arm --output-on-failure --no-tests=error -R "^(${TESTS// /|})$"
+      - name: Compiler cache stats
+        if: always()
+        run: ccache --show-stats
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-linux-server-arm-${{ github.run_id }}
 
   web:
     runs-on: ubuntu-24.04

@@ -29,6 +29,10 @@ endif()
 if(NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
+# Linux on ARM64 (the dedicated server): plain char is unsigned there, signed on every other platform of the engine.
+if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_compile_options(-fsigned-char)
+endif()
 
 # Sanitizers (docs/design/sanitizers.md): the whole build, third-party sources included, checks itself while the tests
 # run. "address" = memory errors, leaks and undefined behaviour; "thread" = data races. ./build.sh sanitize ... uses it.

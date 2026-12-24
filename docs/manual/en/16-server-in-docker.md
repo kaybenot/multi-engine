@@ -1,6 +1,6 @@
 # A game server in Docker
 
-Every engine release comes with a ready image of the dedicated server: `ghcr.io/kaybenot/multi-engine-server`. It holds the Linux server, the engine's libraries and .NET; your game is a folder you give it. So a game built on Windows runs on any Linux machine with Docker, without WSL, compilers or .NET installed there.
+Every engine release comes with a ready image of the dedicated server: `ghcr.io/kaybenot/multi-engine-server`. It holds the Linux server, the engine's libraries and .NET; your game is a folder you give it. So a game built on Windows runs on any Linux machine with Docker, on Intel, AMD and ARM processors alike, without WSL, compilers or .NET installed there.
 
 ## Start it
 
@@ -80,8 +80,8 @@ Put `DB_PASSWORD=...` in a file named `.env` next to it and run `docker compose 
 
 ## Good to know
 
-- **C++ of your own packages** has to be there for Linux as well: a package built only on Windows brings a `.dll` the image cannot use, and the server's log names it at the start. Ship the package with its Linux library in `Plugins/linux-x64` (see [Packages](packages.md)) and put that `lib<package>.so` next to `game.json`. The engine's own packages are all in the image, and C# needs nothing.
-- **64-bit Intel and AMD machines** (`linux/amd64`) only, for now; not ARM servers.
+- **C++ of your own packages** has to be there for Linux as well: a package built only on Windows brings a `.dll` the image cannot use, and the server's log names it at the start. Ship the package with its Linux library in `Plugins/linux-x64` (see [Packages](packages.md)) and put that `lib<package>.so` next to `game.json`. An ARM server needs the library compiled for ARM64 there. The engine's own packages are all in the image, and C# needs nothing.
+- **ARM servers** (`linux/arm64`: AWS Graviton, Oracle Ampere, a Raspberry Pi 4 or 5 with a 64-bit system) run the same tag and the same game folder: Docker takes the half of the image that fits the machine. ARM came after engine 0.7.0; `docker buildx imagetools inspect ghcr.io/kaybenot/multi-engine-server:<version>` lists what a version has.
 - **Docker Desktop** (Windows, macOS) can pass every player on with one and the same address, and Project Settings → Network limits the connections of one address. It is fine for trying the server out; host it on Linux.
 - **A read-only container** (`--read-only`) also needs `--tmpfs /server:exec,uid=1654 --tmpfs /tmp`.
-- **An engine built from source:** `cmake --install build/linux-release --prefix dist/engine`, then `scripts/docker/build.sh dist/engine my-server:dev` makes the same image from it.
+- **An engine built from source:** `cmake --install build/linux-release --prefix dist/engine`, then `scripts/docker/build.sh dist/engine my-server:dev` makes the same image from it. For ARM, `scripts/docker/arm-engine.sh` makes the engine folder on an ARM64 machine.
