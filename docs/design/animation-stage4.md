@@ -95,12 +95,12 @@ Channels stored as raw floats (a root that travels far) and files older than ver
 |---|---|
 | Poses asked for 10 ticks later vs the poses then, across changes of clip, state, action and blend tree parameters (animation_tests) | 0.04° at most (the precision of the comparison) |
 | The same without a history (stage 3) | up to 130° |
-| Recording, 2 layers | about 15 ns a tick and character; 8 KB for 1 s at 60 Hz |
+| Recording, 2 layers | 15 to 20 ns a tick and character; 8 KB for 1 s at 60 Hz |
 | Camera 12 m away, turned from the character (animation_tests) | 29 of 110 frames posed; posed in the frame it turned back |
 | 10 s clip, 60 bones all moving: keys in memory | 287 KB → 112 KB |
 | Reading that clip | 1.1 ms → 0.1 ms |
-| Sampling a pose, 64 such clips in turn | 2.1 µs → 2.3 µs |
-| Sampling a pose, one clip over and over (all in the cache) | 0.45 µs → 1.5 µs |
+| Sampling a pose, 64 such clips in turn | 2.1 µs → 2.3 to 2.8 µs (three runs) |
+| Sampling a pose, one clip over and over (all in the cache) | 0.45 µs → 1.6 µs |
 
 `animation_bench` prints the last four.
 
