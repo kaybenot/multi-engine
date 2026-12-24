@@ -78,6 +78,9 @@ std::string fieldTypeName(const FieldDesc& f) {
         case FieldKind::Quat: return "rotation: quaternion [x, y, z, w], or {\"yaw\": deg, \"pitch\": deg, \"roll\": deg}";
         case FieldKind::Asset: return "asset (id as 16 hex digits, or a project path like Assets/Models/Tree.fbx)";
         case FieldKind::String: return "string (at most " + std::to_string(f.size - 1) + " bytes)";
+        case FieldKind::Curve:
+            return "curve: [[x, y], ...] for straight lines, or keys {\"t\", \"v\", \"interp\": constant|linear|cubic, \"tangent\": clamped|auto|free|broken, "
+                   "\"in\", \"out\" (slopes)}; {\"before\"/\"after\": hold|loop|pingPong|extend, \"keys\": [...]} sets what it does outside its keys";
         case FieldKind::Raw:
         default: return "raw (" + std::to_string(f.size) + " bytes as hex)";
     }

@@ -255,7 +255,7 @@ std::vector<AssetId> followReferences(std::vector<AssetId>& found, const AssetDa
         if (!seen.insert(id).second) continue;
         const AssetInfo* info = assets.find(id);
         if (!info) continue;
-        if (info->type == AssetType::Prefab) {
+        if (info->type == AssetType::Prefab || info->type == AssetType::Vegetation) {  // (what grows: its models and materials)
             vfs::IStream in(info->path);
             const nlohmann::json prefab = nlohmann::json::parse(in, nullptr, false);
             if (!prefab.is_discarded()) collectIds(prefab, assets, found);

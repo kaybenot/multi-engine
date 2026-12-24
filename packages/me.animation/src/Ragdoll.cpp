@@ -24,6 +24,7 @@ namespace {
 
 constexpr float kPi = 3.14159265f;
 constexpr float kGravity = 9.81f;  // (only sizes the default strengths)
+constexpr float kPersonMass = 75.0f;  // kg, for a Ragdoll::mass that is not above 0
 
 Vec3 axisVector(uint32_t axis) { return axis == 0 ? Vec3{1, 0, 0} : axis == 2 ? Vec3{0, 0, 1} : Vec3{0, 1, 0}; }
 float component(Vec3 v, uint32_t axis) { return axis == 0 ? v.x : axis == 1 ? v.y : v.z; }
@@ -239,6 +240,36 @@ std::vector<RagdollBody> ragdollBodies(const Skeleton& skeleton, const RagdollOp
         bodies.push_back(body);
     }
     return bodies;
+}
+
+RagdollOptions ragdollOptions(const Ragdoll& settings) {
+    RagdollOptions options;
+    options.minSize = settings.minSize;
+    options.swing = settings.swing;
+    options.twist = settings.twist;
+    options.allBones = (settings.flags & kRagdollAllBones) != 0;
+    return options;
+}
+
+std::vector<PlacedRagdollBody> placeRagdoll(const std::vector<RagdollBody>& bodies, const std::vector<Mat34>& model, const Transform& at, float mass) {
+    std::vector<PlacedRagdollBody> out;
+    if (bodies.empty()) return out;
+    out.reserve(bodies.size());
+    const std::vector<float> shares = massShares(bodies);
+    const float scale = uniform(at.scale), total = mass > 0.0f ? mass : kPersonMass;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const RagdollBody& b = bodies[i];
+        PlacedRagdollBody p;
+        placeBone(at, model[static_cast<size_t>(b.bone)], p.joint, p.rotation);
+        p.rest = b.parent < 0 ? p.rotation : normalize(out[static_cast<size_t>(b.parent)].rotation * b.rest);
+        const Vec3 along = axisVector(b.axis) * b.half;
+        p.a = p.joint + rotate(p.rotation, b.center - along) * scale;
+        p.b = p.joint + rotate(p.rotation, b.center + along) * scale;
+        p.radius = b.radius * scale;
+        p.mass = total * shares[i];
+        out.push_back(p);
+    }
+    return out;
 }
 
 std::vector<std::pair<int, int>> ragdollTouching(const std::vector<RagdollBody>& bodies, const std::vector<Mat34>& model) {
@@ -463,12 +494,7 @@ RagdollSimulation::Record* RagdollSimulation::build(EntityId owner) {
         if (skeleton || !known) logWarn("animation: Ragdoll on entity {}: it has no skinned model", owner);
         return nullptr;
     }
-    RagdollOptions options;
-    options.minSize = settings.minSize;
-    options.swing = settings.swing;
-    options.twist = settings.twist;
-    options.allBones = (settings.flags & kRagdollAllBones) != 0;
-    record.bodies = ragdollBodies(*skeleton, options, &record.size);
+    record.bodies = ragdollBodies(*skeleton, ragdollOptions(settings), &record.size);
     if (record.bodies.empty()) {
         logWarn("animation: Ragdoll on entity {}: no bone is large enough for a body (Ragdoll.MinSize)", owner);
         return nullptr;
@@ -547,7 +573,7 @@ void RagdollSimulation::create(EntityId owner, const Ragdoll& settings, Record& 
                         animated_(owner, tickToTime(instance_->currentTick(), instance_->tickRate()), before_, atBefore) && before_.size() == model.size();
 
     const std::vector<float> shares = massShares(record.bodies);
-    const float mass = settings.mass > 0.0f ? settings.mass : 75.0f;
+    const float mass = settings.mass > 0.0f ? settings.mass : kPersonMass;
 
     // interest management: the parts are seen from as far as their entity
     std::vector<ComponentId> relevance;
@@ -723,7 +749,7 @@ void RagdollSimulation::drive(EntityId owner, const Ragdoll& settings, Record& r
     const bool fallen = settings.state == static_cast<uint32_t>(RagdollState::Fallen);
     const float weaker = fallen ? std::max(settings.fallStrength, 0.0f) : 1.0f;
     const float balance = std::isfinite(settings.balance) && !fallen ? std::max(settings.balance, 0.0f) : 0.0f;
-    const float mass = settings.mass > 0.0f ? settings.mass : 75.0f;
+    const float mass = settings.mass > 0.0f ? settings.mass : kPersonMass;
     // enough for a person to hold a leg out straight: a quarter of the weight at the end of the body's length
     const float torque = settings.torque > 0.0f ? settings.torque : 0.25f * mass * kGravity * record.size;
     const float force = settings.force > 0.0f ? settings.force : 4.0f * mass * kGravity;

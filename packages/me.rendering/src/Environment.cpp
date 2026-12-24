@@ -34,7 +34,7 @@ enum EffectIndex : uint16_t {
     kExposure, kTonemapping, kBloom, kColorAdjustments, kWhiteBalance, kLiftGammaGain, kShadowsMidtonesHighlights,
     kSplitToning, kVignette, kChromaticAberration, kLensDistortion, kFilmGrain,
     kSky, kGradientSky, kCubemapSky, kPhysicalSky, kFog, kClouds, kCloudLayer,
-    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi,
+    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi, kWind,
 };
 
 #define ME_ENV_OFFSET(path) static_cast<uint32_t>(offsetof(EnvironmentSettings, path))
@@ -69,6 +69,7 @@ const std::vector<EnvironmentEffect> kEffects = {
      "Light bounced off what is on screen (a red wall tints the floor, rooms darker than the yard), every frame, no baking: follows a "
      "moving sun and lamps. Directions nothing on screen covers get the sky / AmbientLight. Replaces Ambient Occlusion while on. "
      "Quality per level (Quality > Screen space GI)."},
+    {"wind", "Wind", "Wind", "The wind near the ground: grass and trees move with it, gusts cross the land. Clouds and water have a wind of their own."},
 };
 
 using K = EnvParamKind;
@@ -278,6 +279,10 @@ std::vector<EnvironmentParam> makeParams() {
         "Light from the screen (and every further bounce through it). Below 1: less light piling up in closed bright rooms.");
     add(kSsgi, "fallbackIntensity", "Sky Intensity", K::Float, ME_ENV_OFFSET(ssgi.fallbackIntensity), 0, 2,
         "The sky / AmbientLight in the directions nothing on screen covers.");
+    add(kWind, "speed", "Speed (km/h)", K::Float, ME_ENV_OFFSET(wind.speed), 0, 100);
+    add(kWind, "direction", "Direction", K::Float, ME_ENV_OFFSET(wind.direction), 0, 360, "Where it blows to: 0 = +X, 90 = +Z.");
+    add(kWind, "gusts", "Gusts", K::Float, ME_ENV_OFFSET(wind.gusts), 0, 1, "How much stronger and weaker it gets.");
+    add(kWind, "gustSize", "Gust Size (m)", K::Float, ME_ENV_OFFSET(wind.gustSize), 5, 300);
     return p;
 }
 

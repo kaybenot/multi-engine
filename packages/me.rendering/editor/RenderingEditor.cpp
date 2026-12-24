@@ -484,6 +484,10 @@ public:
                     l.contactShadowSteps = static_cast<uint32_t>(contactSteps);
                     changed = true;
                 }
+                ui::propertyRow(tr("Model detail (pixels)"),
+                                tr("Far models are drawn with fewer triangles, as long as their shape changes by less than this many pixels. "
+                                   "Higher: faster. 0: always the full model."));
+                if (ui::sliderFloat("##lodError", &l.lodPixelError, 0.0f, 8.0f, "%.2f", 0.0f)) changed = true;
                 ui::propertyRow(tr("Effect particles"), tr("Visual effects spawn this share of their particles (fewer on weaker machines; above 1: more)."));
                 if (ui::sliderFloat("##vfxSpawn", &l.vfxSpawnScale, 0.1f, 1.0f, "%.2f", 0.0f)) changed = true;
                 ui::propertyRow(tr("Effect distance"), tr("Multiplies the effects' LOD Distance: how far away they still spawn all their particles."));

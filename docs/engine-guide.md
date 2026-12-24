@@ -696,6 +696,7 @@ The engine is a small **core** (`core/`, the `me.core` library: the world and co
 | `me.auth.steam` | everywhere | Steam accounts (Web API tickets; the developer provides the Steamworks SDK) | `MultiEngine.Auth.Steam` |
 | `me.profiler` | everywhere | recording (zones, GPU, C++ sampling), the Profiler and Frame Debugger windows, the remote profiler | |
 | `me.shadergraph` | editor | Shader Graph, materials, texture import | |
+| `me.vegetation` | everywhere | plants on terrains without an entity for any: a `.vegetation` file with rules (layers, slope, height, patches), a brush on top, the same plants on the server and every client, worked out near cameras and near what moves; levels of detail, shadows, collision with trunks; `Vegetation.Near` | `MultiEngine.Vegetation` |
 | `me.terrain.graph` | editor | terrain graphs (`.terraingraph`): noise, shapes, maths, filters, hydraulic and thermal erosion, masks; computed in world space, multithreaded and deterministic (neighbouring terrains without seams), live preview; when disabled, terrains keep what was generated | |
 | `me.modelimport.assimp` | editor | importing FBX / glTF / OBJ / ... to `.mesh` (+ skeleton `.skel` and clips `.anim`) | |
 | `me.modeler` | editor | modelling and graybox in the editor: shapes drawn in the scene view, editing vertices / edges / faces, boolean operations, editable copies of imported models; `.polymesh` files compiled to `.mesh` and `.col` collision meshes | |

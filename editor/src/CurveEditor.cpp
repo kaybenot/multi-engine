@@ -135,7 +135,7 @@ void CurveView::measure(const std::vector<Curve>& curves, float length) {
     for (const Curve& c : curves) {
         float low = 1e30f, high = -1e30f;
         for (int i = 0; i <= 64; ++i) {
-            const float v = c.evaluate(length * static_cast<float>(i) / 64.0f);
+            const float v = c.evaluate(start + (length - start) * static_cast<float>(i) / 64.0f);
             low = std::min(low, v), high = std::max(high, v);
         }
         for (int k = 0; k < c.keyCount; ++k) {
@@ -185,13 +185,14 @@ void CurveView::moveKeys(const std::vector<Curve>& curves, const Edit& edit, flo
         const Curve* c = findCurve(curves, d.ref);
         if (!c || c->locked) continue;
         const bool afterDragged = previous.track == d.ref.track && previous.curve == d.ref.curve && previous.key + 1 == d.ref.key;
-        float low = 0.0f, high = 1e9f;
+        float low = this->low, high = this->high;
         if (afterDragged) low = previousX + kKeyGap;
         else if (d.ref.key > 0) low = c->key(d.ref.key - 1).x + kKeyGap;
         // the next key that stays, with room for the dragged ones before it
         int next = d.ref.key + 1;
         for (size_t j = i + 1; j < dragged_.size() && dragged_[j].ref == CurveKeyRef{d.ref.track, d.ref.curve, next}; ++j) ++next;
-        if (next < c->keyCount) high = c->key(next).x - kKeyGap * static_cast<float>(next - d.ref.key);
+        if (next == c->keyCount) high -= kKeyGap * static_cast<float>(next - d.ref.key - 1);
+        else high = c->key(next).x - kKeyGap * static_cast<float>(next - d.ref.key);
         const float x = std::clamp(edit.snap ? edit.snap(d.x + dx) : d.x + dx, low, std::max(low, high));
         float scale = 1.0f;
         if (const Range* r = normalized ? rangeOf(d.ref.track, d.ref.curve) : nullptr; r && r->high - r->low > 1e-6f) scale = r->high - r->low;
@@ -243,7 +244,8 @@ CurveView::Result CurveView::draw(const char* id, const TimelineView& axis, floa
     draw->AddRectFilled(origin_, end, color(Role::Canvas));
     draw->PushClipRect(origin_, end, true);
     drawGrid(draw);
-    draw->AddRectFilled(ImVec2(axis.x(length), origin_.y), end, color(Role::Shade));
+    draw->AddRectFilled(ImVec2(std::max(axis.x(length), origin_.x), origin_.y), end, color(Role::Shade));
+    if (endless) draw->AddRectFilled(origin_, ImVec2(std::min(axis.x(start), end.x), end.y), color(Role::Shade));
     CurveKeyRef hit;
     int hitSide = 0;  // -1: the handle before the key, 1: the one after it
     const auto touched = [&](ImVec2 p) { return std::fabs(mouse.x - p.x) < kKeyReach && std::fabs(mouse.y - p.y) < kKeyReach; };
@@ -251,7 +253,7 @@ CurveView::Result CurveView::draw(const char* id, const TimelineView& axis, floa
     for (const Curve& c : curves) {
         line.clear();
         for (float x = origin_.x; x <= end.x; x += 2.0f)
-            line.emplace_back(x, toScreenY(shown(c, c.evaluate(std::clamp(static_cast<float>(axis.time(x)), 0.0f, length)))));
+            line.emplace_back(x, toScreenY(shown(c, c.evaluate(endless ? static_cast<float>(axis.time(x)) : std::clamp(static_cast<float>(axis.time(x)), 0.0f, length)))));
         draw->AddPolyline(line.data(), static_cast<int>(line.size()), c.color, 1.5f);
         for (int k = 0; k < c.keyCount; ++k) {
             const Key key = c.key(k);
@@ -264,7 +266,9 @@ CurveView::Result CurveView::draw(const char* id, const TimelineView& axis, floa
             for (int side : {-1, 1}) {
                 const float dx = axis.pxPerSecond;
                 const float dy = -(side < 0 ? key.inSlope : key.outSlope) * (size_.y - 2.0f * kCurvePad) / (yMax_ - yMin_);
-                const float reach = static_cast<float>(side) * kHandleLength / std::sqrt(dx * dx + dy * dy);
+                const float told = side < 0 ? key.inReach : key.outReach;
+                if (told == 0.0f) continue;
+                const float reach = static_cast<float>(side) * (told > 0.0f ? told : kHandleLength / std::sqrt(dx * dx + dy * dy));
                 const ImVec2 handle(at.x + dx * reach, at.y + dy * reach);
                 draw->AddLine(at, handle, color(Role::Handle, 0.6f));
                 draw->AddCircle(handle, 4.0f, color(Role::Handle));
@@ -273,6 +277,7 @@ CurveView::Result CurveView::draw(const char* id, const TimelineView& axis, floa
         }
     }
     draw->PopClipRect();
+    hovered_ = hitSide == 0 ? hit : CurveKeyRef{};
 
     if (ImGui::IsItemActivated()) {
         dragStart_ = mouse;

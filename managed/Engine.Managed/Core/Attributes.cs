@@ -21,6 +21,8 @@ public enum FieldKind : byte
     String = 7,
     /// <summary>A Quaternion (rotation): "smallest three", 32 bits.</summary>
     Quat = 8,
+    /// <summary>A <see cref="MultiEngine.Curve"/>: its keys are sent.</summary>
+    Curve = 9,
 }
 
 /// <summary>How, and to whom, a component field is replicated. Must match me::SyncMode (C++).</summary>
