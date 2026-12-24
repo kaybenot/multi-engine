@@ -68,6 +68,9 @@ through* do not count.
 
 - `ui_tests`: holds (past the edge, a turned camera, repeated textures, a screen that is gone), blocking meshes (order,
   backs, two-sided, deformed, a mesh of 1600 triangles through its runs), pointers per document.
+- By hand on Linux with a software renderer: the mouse in the editor's play mode, and SDL finger events in a built game (a
+  tap on a wall in front of a button, two fingers on two screens, a slider dragged past the edge and behind the wall).
+  Not tried: a real touch screen, a browser, terrain and characters in front of a screen.
 
 ## Open questions
 
