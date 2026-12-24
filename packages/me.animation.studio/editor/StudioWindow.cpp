@@ -71,7 +71,7 @@ bool StudioWindow::saveFiles(std::string* error) {
     if (hasRig_) {
         if (!writeRig(rigPath_, rig_, error)) return false;
         const int models = rebakeModelsUsing(context_.assets(), rigId_);
-        if (models > 0) logInfo("Animation Studio: the rig's joint limits are in {} model skeleton(s)", models);
+        if (models > 0) logInfo("Animation Studio: the rig's joint limits and hit capsules are in {} model skeleton(s)", models);
     }
     context_.refreshAssets();  // compiles the clip: previews and playing worlds pick it up
     return true;

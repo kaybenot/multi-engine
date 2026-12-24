@@ -2,7 +2,8 @@
 // The skeleton of a skinned model: Library/Imported/<id>.skel, written by the model importer
 // next to the model's .mesh (whose SkinVertex::joints index these bones). Version 2 adds what the bones are
 // (the humanoid profile and named chains) and their joint limits, baked from the model's settings and rig
-// (docs/design/animation-studio.md): one kind of skeleton, the profile only turns on presets.
+// (docs/design/animation-studio.md): one kind of skeleton, the profile only turns on presets. Version 3 adds the hit
+// capsules set in the rig (docs/design/rig-hit-capsules.md) and the direction a ball joint's cone is measured towards.
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -29,12 +30,23 @@ struct Bone {
     bool hasBounds() const { return boundsMin.x <= boundsMax.x; }
 };
 
+// A capsule fixed to a bone: a segment in the bone's space and a radius (HitCapsules.h).
+struct BoneCapsule {
+    int bone = -1;
+    Vec3 a, b;
+    float radius = 0.0f;
+};
+
 struct Skeleton {
     std::vector<Bone> bones;  // parents before children
     // The humanoid profile: the bone of each HumanBone (-1: none). All -1: not a humanoid.
     std::array<int32_t, kHumanBones> humanoid = emptyHumanoid();
     std::vector<BoneChainDef> chains;  // named chains (tails, tentacles, a quadruped's legs)
     std::vector<JointLimit> limits;    // empty, or one per bone (from the model's rig)
+    // Hit capsules set in the model's rig, instead of the one made from the bone's box: any number per bone; radius 0:
+    // that bone has none. Bones without an entry keep their automatic one, or have none when autoCapsules is false.
+    std::vector<BoneCapsule> capsules;
+    bool autoCapsules = true;
 
     int find(std::string_view name) const;  // -1 when missing
     int findHash(uint32_t hash) const;
@@ -51,9 +63,12 @@ struct Skeleton {
     }
 };
 
-// 2: the humanoid profile, chains and joint limits (version 1 files are still read: no profile, no limits).
-inline constexpr uint32_t kSkeletonFileVersion = 2;
+// 3: hit capsules from the rig, JointLimit::swingAxis. 2: the humanoid profile, chains and joint limits. Older files are
+// still read (without what they lack).
+inline constexpr uint32_t kSkeletonFileVersion = 3;
 bool writeSkeleton(const std::filesystem::path& path, const Skeleton& skeleton, std::string* error = nullptr);
 bool readSkeleton(const std::filesystem::path& path, Skeleton& skeleton, std::string* error = nullptr);
+// The format version of a .skel file (0: missing or not one): the model importer makes older ones again.
+uint32_t skeletonFileVersion(const std::filesystem::path& path);
 
 }  // namespace me::anim
