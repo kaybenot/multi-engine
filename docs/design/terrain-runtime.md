@@ -83,6 +83,28 @@ changes it.
 
 Not done: an event when the ground changes, removing single plants.
 
+## Navigation
+
+`LiveNavMesh` (`packages/me.navigation/src/NavLive.h`), one per map instance, made when the world has a `TerrainWorld` or its baked ground changes.
+
+- The instance gets meshes of its own: copies of the baked ones with the same references, so agents keep their paths, and room for more tiles.
+  Everything else (searches, areas switched off, carving obstacles) works on them as on baked ones.
+- Which tiles: on generated terrain those within 100 m of players and anchors (a setting), nearest first. On changed ground those that touch a patch.
+  A tile remembers which terrains it was made from; a neighbor that appears later has it made again.
+- A tile needs the heights around it, the `Static` colliders there, trunks of a forest, volumes, links and water. The colliders and the like are gathered on the
+  instance's thread for up to four neighboring tiles at once, changed heights are copied when the job starts. The physics package
+  and this one read changed ground through the same interface (`LiveHeightFields`).
+- A tile that comes out as it was is not put in: nobody plans again because of it.
+- An agent whose way ends where tiles are still missing goes as far as it can and looks again.
+- Measured on 4 cores (`live_ground_tests`, -O1): 10 ms per tile and agent type in the background, 0.1 to 0.6 ms of the tick that gathers or puts tiles
+  in; 43 tiles for one player.
+
+Approaches not taken: the tile cache's layers alone cannot be used, because they are made from the same heights that changed. One mesh shared by the instances of a map
+does not work, because each has its own changes.
+
+Not done: noticing by itself that a `Static` entity was spawned (`Navigation.Rebuild` says so), a mesh of generated ground on clients, long ways
+beyond the tiles around players.
+
 ## Parts, each its own pull request
 
 1. **Graphs in games.** The evaluation moves out of the editor library into one for games. A Terrain component with a
@@ -91,7 +113,7 @@ Not done: an event when the ground changes, removing single plants.
    removed around players and cameras.
 3. **Changing the ground.** C# on the server: `Terrain.Raise`, `Lower`, `Flatten`, `Smooth`, `Paint`, `SetHole`, `Restore`.
 4. **Saving.** Comes with the entities.
-5. **Navigation.** Tiles of the navigation mesh made in the background around players and where the ground changed.
+5. **Navigation.** Tiles of the navigation mesh made in the background around players and where the ground changed. Done.
 
 ## Open
 

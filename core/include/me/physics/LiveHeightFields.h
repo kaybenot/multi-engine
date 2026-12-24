@@ -22,7 +22,7 @@ struct HeightFieldPatch {
     std::vector<float> heights;
 };
 
-// Called at a sync of a physics world and by queries that load a ground: any thread.
+// Called at a sync of a physics world, by queries that load a ground and by work in the background: any thread.
 class LiveHeightFields {
 public:
     virtual ~LiveHeightFields() = default;
@@ -31,6 +31,11 @@ public:
     // What changed after `since` (0: everything that differs from the original), in a rectangle whose corner and size are
     // multiples of `align` (samples beyond the ground: holes).
     virtual void changes(uint64_t asset, uint64_t since, uint32_t align, HeightFieldPatch& out) const = 0;
+    // The heights now in the rectangle out.x, z, width, height (filled in by the caller; samples beyond the ground: holes).
+    // False: the asset is no changed ground (any more).
+    virtual bool read(uint64_t asset, HeightFieldPatch& out) const = 0;
+    // Whether anything in the rectangle was ever changed. Quick, and may say yes for samples right next to it.
+    virtual bool touched(uint64_t asset, uint32_t x, uint32_t z, uint32_t width, uint32_t height) const = 0;
 };
 
 ME_EXPORT void setLiveHeightFields(const LiveHeightFields* fields);  // nullptr: there are none (any more)

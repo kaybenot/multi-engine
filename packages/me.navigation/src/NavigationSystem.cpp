@@ -20,6 +20,7 @@
 #include "NavAvoidance.h"
 #include "NavCarving.h"
 #include "NavCorridor.h"
+#include "NavLive.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
@@ -55,6 +56,7 @@ constexpr float kOptimizeRangeRadii = 30.0f;  // visibility shortcuts look this 
 constexpr uint32_t kVisibilityEvery = 4;       // ticks between visibility optimizations of an agent
 constexpr uint32_t kTopologyEvery = 40;         // ticks between topology optimizations
 constexpr int kContinueAtPolys = 6;             // an unfinished corridor is planned further when this few polygons are left
+constexpr uint32_t kWaitForGround = 200;        // ticks an agent waits for a mesh that is being made
 constexpr float kLookaheadTiles = 2.5f;         // long ways: the exact search goes this many tiles along the graph's plan
 
 }  // namespace
@@ -87,6 +89,7 @@ struct NavigationSystem::Agent {
     Vec3 target;              // what game code asked for
     Corridor corridor;
     bool partial = false;     // the corridor stops before the goal: planned further on the way (long paths)
+    bool growing = false;     // partial because the mesh is still being made around it
     bool unreachable = false; // the goal cannot be reached: walks as close as it can
     // long ways over the hierarchical graph: how far the goal was at the last plan, and plans that got no closer
     float planDistance = 0.0f;
@@ -97,6 +100,7 @@ struct NavigationSystem::Agent {
     bool planComplete = false;  // the goal follows its last portal (not cut at the block size)
     uint8_t request = kNoRequest;
     bool wantRequest = false;
+    uint32_t waited = 0;      // ticks for the mesh at its start or its goal (made while playing)
     uint64_t queuedAt = 0;
     float remaining = 0.0f;
     bool arrivedNow = false, failedNow = false;
@@ -191,6 +195,70 @@ NavigationSystem::NavigationSystem(World& world, const NavigationSettings& setti
 
 NavigationSystem::~NavigationSystem() = default;
 
+// ---------------------------------------------------------------- ground made while playing
+
+void NavigationSystem::startLive() {
+    if (ground_) return;
+    ground_ = std::make_unique<nav::LiveNavMesh>(settings_, meshes_, activeAssets());
+    meshes_ = ground_->meshes();
+    // the hierarchical graphs stay: a portal that is gone is a waypoint that cannot be reached (planned again)
+    byAgentType_.assign(settings_.agentTypes.size(), nullptr);
+    for (size_t i = 0; i < byAgentType_.size(); ++i) byAgentType_[i] = &meshes_->agents[i];
+    loadError_.clear();
+    if (carving_)  // (searches and queries take the new meshes by themselves; copies of the old ones are made again)
+        for (size_t i = 0; i < carving_->meshes.size(); ++i) {
+            carving_->meshes[i].reset();
+            carving_->failed[i] = 0;
+        }
+    typeChanged_.assign(byAgentType_.size(), 1);
+    tilesChanged_ = true;
+    logInfo("{}: tiles of the navigation mesh are made while playing (the ground is generated or changes)", instance_ ? instance_->name() : std::string("navigation"));
+}
+
+void NavigationSystem::rebuild(Vec3 center, float radius) { rebuilds_.push_back({center, radius}); }
+
+void NavigationSystem::updateLive(World& world) {
+    stats_.msLive = 0.0f;
+    if (!ground_ && rebuilds_.empty() && (!settings_.runtime.liveTiles || tick_ % 4 != 1 || !nav::LiveNavMesh::needed(world, meshes_ != nullptr))) return;
+    const auto t0 = Clock::now();
+    startLive();
+    for (const RebuildCommand& r : rebuilds_) ground_->rebuild(r.center, r.radius);
+    rebuilds_.clear();
+    std::vector<Vec3> players;
+    if (instance_) instance_->hostPlayers(players);
+    for (auto& list : liveChanged_) list.clear();
+    ground_->update(world, players, liveChanged_);
+    bool any = false;
+    for (uint32_t type = 0; type < byAgentType_.size() && type < liveChanged_.size(); ++type) {
+        if (liveChanged_[type].empty()) continue;
+        any = true;
+        typeChanged_[type] = 1;
+        tilesChanged_ = true;
+        // the instance's carved copy gets the new tiles too
+        if (!carving_ || type >= carving_->meshes.size() || !carving_->meshes[type]) continue;
+        nav::CarvedMesh& carved = *carving_->meshes[type];
+        carved.setShared(byAgentType_[type]->mesh.get());
+        for (const uint64_t key : liveChanged_[type]) {
+            const auto x = static_cast<int32_t>(static_cast<uint32_t>(key >> 32)), z = static_cast<int32_t>(static_cast<uint32_t>(key));
+            if (carved.replace(x, z, ground_->tile(type, key))) continue;
+            carving_->meshes[type].reset();  // no room: carve() makes a larger one; its references mean other polygons
+            for (Agent& a : agents_)
+                if (a.alive && a.cfg.agentType == type) a.corridor.count = 0, a.wantRequest = a.hasDestination && a.status == static_cast<uint32_t>(NavStatus::Moving);
+            break;
+        }
+    }
+    if (any)  // volumes that game code switched off: their polygons in the new tiles too
+        for (const auto& [volume, enabled] : areaState_)
+            if (!enabled && disabledVolumes_.count(volume)) {
+                applyAreaCommand(world, {volume, true});
+                applyAreaCommand(world, {volume, false});
+            }
+    stats_.liveTiles = ground_->stats().tiles;
+    stats_.liveWaiting = ground_->stats().waiting;
+    stats_.msPerLiveTile = ground_->stats().msPerTile;
+    stats_.msLive = msBetween(t0, Clock::now());
+}
+
 void NavigationSystem::bindMeshes() {
     byAgentType_.assign(settings_.agentTypes.size(), nullptr);
     disabledPolys_.resize(settings_.agentTypes.size());  // never resized again: filters point into it
@@ -235,6 +303,8 @@ const nav::LoadedAgentMesh* NavigationSystem::agentMesh(uint32_t agentType) cons
 }
 
 nav::NavQuery* NavigationSystem::gameplayQuery(uint32_t agentType) {
+    // (game code that asks before the first update: an empty mesh is no error, the ground is on its way)
+    if (!ground_ && !agentMesh(agentType) && settings_.runtime.liveTiles && nav::LiveNavMesh::needed(world_, meshes_ != nullptr)) startLive();
     const dtNavMesh* mesh = activeMesh(agentType);
     if (!mesh) return nullptr;
     if (gameplayQueries_.size() < byAgentType_.size()) gameplayQueries_.resize(byAgentType_.size());
@@ -323,6 +393,9 @@ void NavigationSystem::update(World& world, float dt) {
         c.msSteer = c.msAvoid = c.msMove = 0.0f;
     }
     gather(world);
+    tilesChanged_ = false;
+    typeChanged_.assign(byAgentType_.size(), 0);
+    updateLive(world);
     for (Agent& a : agents_)
         if (a.alive) a.stepDt = a.active ? dt * (a.lod == static_cast<uint8_t>(SimulationLod::Far) && cells_ ? static_cast<float>(cells_->settings().farTickInterval) : 1.0f) : 0.0f;
     processCommands(world);
@@ -379,6 +452,11 @@ void NavigationSystem::describe(nlohmann::json& out) const {
     values.push_back({"waiting for a path", stats_.queued + stats_.searching});
     values.push_back({"ms per tick", std::round(stats_.msAverage * 1000.0f) / 1000.0f});
     if (stats_.obstacles) values.push_back({"carving obstacles", stats_.obstacles});
+    if (ground_) {
+        values.push_back({"tiles made while playing", stats_.liveTiles});
+        values.push_back({"tiles being made", stats_.liveWaiting});
+        values.push_back({"ms per tile (background)", std::round(stats_.msPerLiveTile * 100.0f) / 100.0f});
+    }
     if (stats_.privateMeshBytes) values.push_back({"own mesh (MB)", std::round(static_cast<double>(stats_.privateMeshBytes) / 10485.76) / 100.0});
     if (!loadError_.empty() && !meshes_) values.push_back({"no navigation mesh", 1});
     out["navigation"] = {{"title", "Navigation"}, {"values", std::move(values)}};
@@ -388,8 +466,6 @@ void NavigationSystem::describe(nlohmann::json& out) const {
 
 void NavigationSystem::carve(World& world) {
     const auto c0 = Clock::now();
-    tilesChanged_ = false;
-    typeChanged_.assign(byAgentType_.size(), 0);
     stats_.tilesRebuilt = stats_.obstacles = 0;
     stats_.privateMeshBytes = 0;
     if (obstacleId_ == kInvalidComponent) obstacleId_ = world.registry().idOf(kNavObstacleName);
@@ -427,7 +503,8 @@ void NavigationSystem::carve(World& world) {
             // the first carving obstacle: a private copy of the mesh for this instance (the map's stays shared)
             mesh = std::make_unique<nav::CarvedMesh>();
             std::string error;
-            if (!mesh->init(*meshes_, *shared, meshes_->layersOf(shared->type.name), settings_.agentTypes[type], 1024, &error)) {
+            if (!mesh->init(*meshes_, *shared, ground_ ? ground_->layers(type) : meshes_->layersOf(shared->type.name), settings_.agentTypes[type], 1024, &error,
+                            ground_ ? 1024 + ground_->stats().tiles : 0)) {
                 logWarn("navigation: carving obstacles for {}: {}", shared->type.name, error);
                 c.failed[type] = 1;
                 mesh.reset();
@@ -447,6 +524,8 @@ void NavigationSystem::carve(World& world) {
         stats_.obstacles += static_cast<uint32_t>(mesh->obstacleCount());
         stats_.privateMeshBytes += mesh->bytes();
     }
+    // flow fields lead over polygons that may be gone
+    if (tilesChanged_) dropFields();
     // searches on a mesh whose tiles changed start again (their nodes may point at polygons that are gone)
     for (auto& s : searches_) {
         if (!s->active || s->agentType >= typeChanged_.size() || !typeChanged_[s->agentType]) continue;
@@ -848,6 +927,8 @@ void NavigationSystem::queueRequests() {
                     if (a.request == kQueued) a.request = kNoRequest;
                 } else if (fresh) {
                     a.target = d.target;
+                    a.waited = 0;
+                    a.growing = false;
                     a.stalls = 0;
                     a.planDistance = 0.0f;
                     dropPlan(*paths_, a);
@@ -859,8 +940,10 @@ void NavigationSystem::queueRequests() {
             }
         }
         // an unfinished corridor (search limit): planned further before its end
-        if (a.status == static_cast<uint32_t>(NavStatus::Moving) && a.partial && a.corridor.count <= kContinueAtPolys && a.request == kNoRequest)
-            a.wantRequest = true;
+        if (a.status == static_cast<uint32_t>(NavStatus::Moving) && a.partial && a.corridor.count <= kContinueAtPolys && a.request == kNoRequest) {
+            if (a.growing) ++a.waited;
+            a.wantRequest = !a.growing || a.waited % 5 == 0 || a.waited >= kWaitForGround;
+        }
         if (!a.wantRequest) continue;
         if (!agentMesh(a.cfg.agentType)) {
             fail(a, static_cast<uint32_t>(NavFailReason::NoNavMesh));
@@ -917,6 +1000,14 @@ void NavigationSystem::runSearches() {
                     const float p[3] = {a.pos.x, a.pos.y, a.pos.z};
                     s.query->findNearestPoly(p, ext, &f, &startRef, start);
                 }
+                const auto waits = [&](Vec3 at) {  // for ground that gets its mesh in a moment
+                    if (!ground_ || a.waited >= kWaitForGround || !ground_->pending(at)) return false;
+                    ++a.waited;
+                    a.request = kNoRequest;
+                    a.wantRequest = true;
+                    return true;
+                };
+                if (!startRef && waits(a.pos)) continue;
                 if (!startRef) {
                     fail(a, static_cast<uint32_t>(NavFailReason::StartOffMesh));
                     a.request = kNoRequest;
@@ -926,6 +1017,7 @@ void NavigationSystem::runSearches() {
                 float goal[3];
                 dtPolyRef goalRef = 0;
                 s.query->findNearestPoly(t, ext, &f, &goalRef, goal);
+                if (!goalRef && waits(a.target)) continue;
                 if (!goalRef) {
                     fail(a, static_cast<uint32_t>(NavFailReason::TargetOffMesh));
                     a.request = kNoRequest;
@@ -1036,6 +1128,11 @@ Vec3 polyCenter(const dtMeshTile* tile, const dtPoly* poly) {
 }
 }  // namespace
 
+void NavigationSystem::dropFields() {
+    if (fields_)
+        std::erase_if(fields_->byKey, [&](const auto& f) { return f.second.agentType < typeChanged_.size() && typeChanged_[f.second.agentType]; });
+}
+
 void NavigationSystem::serveSharedTargets(uint32_t& budget) {
     const uint32_t threshold = settings_.runtime.sharedTargetAgents;
     if (threshold == 0 || queue_.size() < threshold) return;
@@ -1129,6 +1226,7 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
         const Vec3 now = a.corridor.pos;
         nav::corridorSet(*paths_, a.corridor, field.goalPos, path, n);
         a.corridor.pos = now;
+        a.growing = false;
         a.partial = path[n - 1] != field.goal;  // a very long way through the field: planned further on the way
         a.unreachable = false;
         a.status = static_cast<uint32_t>(NavStatus::Moving);
@@ -1253,6 +1351,9 @@ void NavigationSystem::finishSearch(Search& s) {
     } else {
         a.partial = !reached && limited;
         a.unreachable = !reached && !limited;
+        // tiles of the mesh are still being made: the rest of the way may be in one of them
+        a.growing = a.unreachable && ground_ && ground_->stats().waiting > 0 && a.waited < kWaitForGround;
+        if (a.growing) a.partial = true, a.unreachable = false;
     }
     // the search started where the agent was; it may have walked on since
     Corridor& c = a.corridor;

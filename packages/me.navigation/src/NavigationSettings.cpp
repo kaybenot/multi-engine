@@ -74,6 +74,8 @@ json NavigationSettings::write() const {
               {"sharedTargetAgents", r.sharedTargetAgents},
               {"flowFieldRadius", r.flowFieldRadius},
               {"longPathDistance", r.longPathDistance},
+              {"liveTiles", r.liveTiles},
+              {"liveDistance", r.liveDistance},
               {"clientNavMesh", r.clientNavMesh}}}};
 }
 
@@ -136,7 +138,10 @@ void NavigationSettings::read(const json& j) {
         jsonRead(*it, "sharedTargetAgents", r.sharedTargetAgents);
         jsonRead(*it, "flowFieldRadius", r.flowFieldRadius);
         jsonRead(*it, "longPathDistance", r.longPathDistance);
+        jsonRead(*it, "liveTiles", r.liveTiles);
+        jsonRead(*it, "liveDistance", r.liveDistance);
         jsonRead(*it, "clientNavMesh", r.clientNavMesh);
+        r.liveDistance = std::max(r.liveDistance, 0.0f);
         r.nodesPerTick = std::max<uint32_t>(r.nodesPerTick, 64);
         r.querySlots = std::max<uint32_t>(r.querySlots, 1);
         r.maxSearchNodes = std::clamp<uint32_t>(r.maxSearchNodes, 128, 65535);  // Detour numbers a search's nodes with 16 bits

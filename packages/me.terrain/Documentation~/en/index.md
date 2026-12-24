@@ -132,7 +132,7 @@ Terrain.Restore(point, 10);                                    // as it was made
 - Collision, plants and `Terrain.Sample` follow at once. Bodies that lie on the ground fall or are lifted; plants stand on the new height, and vanish where their rules no longer allow them (too steep, another layer).
 - Players are sent changes within *Project Settings → Terrain → Changed ground visible from* (500 m).
 - The first change to a terrain makes a copy of its data in memory (about 16 MB and 15 ms for 1025 x 1025 samples), later ones take a fraction of a millisecond.
-- The navigation mesh baked in the editor does not know about changed ground.
+- With package Navigation, NPCs walk around what was dug and over what was filled: the server makes the tiles of the navigation mesh there again.
 
 Characters and bodies collide with terrains without any code (package Physics, `Collision` on the component). AI assistants in the editor get the tools `terrain_create`, `terrain_create_world`, `terrain_add_volume`, `terrain_sculpt`, `terrain_sample`, `terrain_view` and `terrain_save` (and `terrain_generate_from_graph` with the Terrain Graph package).
 

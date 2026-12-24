@@ -56,6 +56,8 @@ struct NavRuntimeSettings {
     uint32_t sharedTargetAgents = 8;   // this many agents going to one place share a flow field (0: never)
     float flowFieldRadius = 200.0f;    // m around the shared target the flow field covers
     float longPathDistance = 200.0f;   // m (straight line): longer paths are planned over the hierarchical graph first (0: never)
+    bool liveTiles = true;             // the server makes tiles while playing: where terrain is generated, and where the ground changes
+    float liveDistance = 100.0f;       // m around players (and TerrainAnchors) that generated terrain gets a mesh
     bool clientNavMesh = false;        // clients load the mesh too (queries in client code, debugging)
 };
 

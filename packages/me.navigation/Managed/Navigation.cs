@@ -160,6 +160,32 @@ public static unsafe class Navigation
         if (NativeSetAreaEnabled(Host, volume.Value, enabled ? 1 : 0) < 0) throw new InvalidOperationException("Navigation.SetAreaEnabled: the navigation package is not running in this map instance");
     }
 
+    [DllImport("me.navigation", EntryPoint = "meNavRebuild")]
+    private static extern int NativeRebuild(void* host, float* center, float radius);
+
+    /// <summary>
+    /// Makes the navigation mesh around a place again from what is there now (server): call it after something
+    /// that belongs to the level was built or torn down while playing (<c>Static</c> entities with a Collider).
+    /// It happens in the background, in this map instance only: agents walk on the old mesh until the new
+    /// tiles are ready, usually a few ticks. Ground that is generated, or changed with <c>Terrain.Raise</c> and the
+    /// others, needs no call. For things that come and go often a <see cref="NavObstacle"/> with
+    /// <see cref="NavObstacle.Carve"/> is cheaper.
+    /// </summary>
+    /// <param name="center">The middle of what changed.</param>
+    /// <param name="radius">How far it reaches (m).</param>
+    /// <example>
+    /// <code>
+    /// EntityId wall = World.Current.Instantiate(prefab, position);
+    /// Navigation.Rebuild(position, 6f);
+    /// </code>
+    /// </example>
+    public static void Rebuild(Vector3 center, float radius)
+    {
+        if (!CurrentWorld.IsServer) throw new InvalidOperationException("Navigation.Rebuild: the server makes the mesh");
+        float* p = stackalloc float[3] { center.X, center.Y, center.Z };
+        if (NativeRebuild(Host, p, radius) < 0) throw new InvalidOperationException("Navigation.Rebuild: the navigation package is not running in this map instance");
+    }
+
     /// <summary>Whether a <see cref="NavModifier"/> volume is switched on (<see cref="SetAreaEnabled"/>; server).</summary>
     /// <param name="volume">An entity with a <see cref="NavModifier"/>.</param>
     /// <returns>True unless it was switched off.</returns>

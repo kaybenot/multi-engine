@@ -926,6 +926,14 @@ bool NavigationEditor::drawSettings(NavigationSettings& s) {
     changed |= ui::dragFloat(tr("Long path distance (m)"), &r.longPathDistance, 1.0f, 0.0f, 100000.0f, "%.0f");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Longer paths (straight line) are planned over the graph of tiles first, then searched exactly a few tiles at a time (0: never)."));
+    changed |= ImGui::Checkbox(tr("Make tiles while playing"), &r.liveTiles);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("The server makes the mesh in the background where terrain is generated around players, and again where game code changes the ground."));
+    ImGui::BeginDisabled(!r.liveTiles);
+    changed |= ui::dragFloat(tr("Mesh around players (m)"), &r.liveDistance, 1.0f, 0.0f, 100000.0f, "%.0f");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", tr("On generated terrain: how far around players and Terrain Anchors there is a mesh. Four times as many tiles for twice the distance."));
+    ImGui::EndDisabled();
     changed |= ImGui::Checkbox(tr("Navigation mesh on clients"), &r.clientNavMesh);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Clients load the mesh too: Navigation queries in client code (a path preview), debugging. Agents always run on the server."));
