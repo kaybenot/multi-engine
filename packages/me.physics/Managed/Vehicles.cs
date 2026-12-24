@@ -301,7 +301,7 @@ public partial struct VehicleWheel : IComponent
     /// <summary>1 while it touches the ground; see <see cref="IsGrounded"/>.</summary>
     public uint Grounded;
     /// <summary>Where it touches the ground, in world space, while <see cref="IsGrounded"/>.</summary>
-    public Vector3 Contact;
+    public WorldPosition Contact;
 
     /// <summary>True while it touches the ground.</summary>
     public readonly bool IsGrounded => Grounded != 0;
