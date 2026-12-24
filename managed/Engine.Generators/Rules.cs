@@ -31,12 +31,12 @@ namespace MultiEngine.Generators
         public static readonly DiagnosticDescriptor BadComponentField = new DiagnosticDescriptor(
             "ME003", "Unsupported component field", "Field '{0}' of type '{1}' cannot be in a component or an event: they may contain only unmanaged data such as numbers, bool, Vector3, EntityId, FixedString64, enums or unmanaged structs",
             Category, DiagnosticSeverity.Error, true,
-            "Component and event data lives in native memory owned by the C++ world, so it cannot hold references to managed objects (string, arrays, classes). Use FixedString64 for short text, EntityId to point at another entity, AssetRef for assets.");
+            "Component and event data lives in native memory owned by the C++ world, so it cannot hold references to managed objects (string, arrays, classes). Use FixedString64 for short text, EntityId to point at another entity, AssetRef for assets. A Curve can be a field of the component itself, not of a struct inside it.");
 
         public static readonly DiagnosticDescriptor BadMessageParameter = new DiagnosticDescriptor(
             "ME004", "Unsupported message parameter", "Parameter '{0}' of type '{1}' is not supported in messages (use numbers, bool, string, Vector3, EntityId, enums, unmanaged structs or arrays of those)",
             Category, DiagnosticSeverity.Error, true,
-            "Messages are serialized by generated code that knows how to write numbers, bool, string, Vector3, EntityId, AssetRef, enums, unmanaged structs and arrays of those.");
+            "Messages are serialized by generated code that knows how to write numbers, bool, string, Vector3, EntityId, AssetRef, enums, unmanaged structs and arrays of those. A Curve does not fit into a message: keep it in a component.");
 
         public static readonly DiagnosticDescriptor NoPrimaryConstructor = new DiagnosticDescriptor(
             "ME005", "Message needs parameters", "'{0}' must be declared with a parameter list, for example partial record {0}(EntityId Target)",

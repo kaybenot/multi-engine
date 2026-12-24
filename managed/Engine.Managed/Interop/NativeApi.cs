@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 30;  // v30: InputState with rumble, on-screen controls and the device used last
+    public const uint CurrentVersion = 31;  // v31: curves in components
 
     public uint StructSize;
     public uint Version;
@@ -191,6 +191,9 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, int, int> LocalPlayerRemove;
     public delegate* unmanaged<void*, NativeLocalPlayer*, int> LocalPlayerSet;
     public delegate* unmanaged<void*, int, int> LocalPlayerLayout;
+    // v31: the keys behind Curve fields (me/core/Curve.h)
+    public delegate* unmanaged<CurveKey*, int, int, int, ulong> CurveAdd;
+    public delegate* unmanaged<ulong, CurveKey*, int, int*, int*, int> CurveRead;
 }
 
 /// <summary>Mirrors me::abi::LocalPlayerInfo.</summary>

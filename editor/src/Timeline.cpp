@@ -48,6 +48,14 @@ void TimelineView::fit(double from, double to) {
     origin = std::max(0.0, from - 12.0 / pxPerSecond);
 }
 
+void TimelineView::place(ImVec2 min, ImVec2 max, double from, double to) {
+    min_ = min;
+    max_ = ImVec2(std::max(max.x, min.x + 1.0f), max.y);
+    origin = from;
+    pxPerSecond = static_cast<float>(static_cast<double>(width()) / std::max(to - from, 1e-6));
+    hovered_ = false;
+}
+
 double TimelineView::snap(double t, const std::vector<double>* edges) const {
     if (!snapping || ImGui::GetIO().KeyShift) return t;
     double best = snapStep > 0.0 ? std::round(t / snapStep) * snapStep : t;
