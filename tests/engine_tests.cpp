@@ -5884,6 +5884,7 @@ static void testPerformance() {
     CHECK(profiling::sink() == nullptr);
     const perf::MetricId watched = perf::watch("Test watched zone");
     CHECK(watched != perf::kNoMetric && profiling::sink() != nullptr);
+    const auto watchedFrom = std::chrono::steady_clock::now();
     {
         ME_PROFILE_SCOPE("Test watched zone");
         busyWait(1.0);
@@ -5895,9 +5896,12 @@ static void testPerformance() {
         busyWait(1.0);
     });
     other.join();
+    const float watchedAtMost = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - watchedFrom).count();
     perf::frame();
     const float watchedMs = perf::value(watched);
-    CHECK(watchedMs >= 3.4f && watchedMs < 10.0f);  // 2.5 ms on this thread + 1 ms on the other
+    // 2.5 ms on this thread + 1 ms on the other, one after the other: never more than went by, however busy the computer is
+    if (watchedMs < 3.4f || watchedMs > watchedAtMost + 0.01f) std::printf("  watched zone: %.2f ms of %.2f\n", watchedMs, watchedAtMost);
+    CHECK(watchedMs >= 3.4f && watchedMs <= watchedAtMost + 0.01f);
     // spikes: a frame over the threshold, with the watched zone that made it long
     perf::setSpikeThreshold(20.0f);
     const uint64_t spikesBefore = perf::spikeCount();

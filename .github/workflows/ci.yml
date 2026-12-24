@@ -309,7 +309,7 @@ jobs:
           cmake -S . -B build/linux-arm -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_GRAPHICS=OFF
           cmake --build build/linux-arm --target GameServer MultiEngineRendezvous $TESTS
       - name: Test
-        run: ctest --test-dir build/linux-arm --output-on-failure --no-tests=error -R "^(${TESTS// /|})$"
+        run: ctest --test-dir build/linux-arm --output-on-failure --no-tests=error -R "^(${TESTS// /|}|softbody_(copy|free)_tests)$"
       - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:

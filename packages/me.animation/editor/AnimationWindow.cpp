@@ -8,6 +8,7 @@
 #include <ImGuizmo.h>
 #include <nlohmann/json.hpp>
 
+#include "ClipCurves.h"
 #include "ClipTool.h"
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/AnimationSystem.h"
@@ -42,11 +43,6 @@ constexpr float kLaneHeight = 18.0f;
 constexpr float kSideWidth = 270.0f;
 constexpr float kKeyRadius = 5.0f;
 
-// The curves of a track: x, y, z, w.
-ImU32 curveColor(int curve) {
-    static const ui::Hue kHues[] = {ui::Hue::Red, ui::Hue::Green, ui::Hue::Blue, ui::Hue::Gray};
-    return ui::hueColor(kHues[std::clamp(curve, 0, 3)]);
-}
 const char* const kAxisNames[] = {"x", "y", "z", "w"};
 
 double nowSeconds() {
@@ -604,15 +600,7 @@ void AnimationWindow::deleteSelection() {
         return;
     }
     if (selection_.empty()) return;
-    std::sort(selection_.begin(), selection_.end(), [](const KeyRef& a, const KeyRef& b) { return a.key > b.key; });  // from the back
-    for (const KeyRef& k : selection_) {
-        SourceTrack& t = clip_.tracks[static_cast<size_t>(k.track)];
-        if (t.locked) continue;
-        Curve& c = t.curves[static_cast<size_t>(k.curve)];
-        if (k.key >= 0 && k.key < static_cast<int>(c.keys.size())) c.keys.erase(c.keys.begin() + k.key);
-    }
-    for (SourceTrack& t : clip_.tracks)
-        for (Curve& c : t.curves) c.updateTangents();
+    deleteClipKeys(clip_, selection_);
     selection_.clear();
     changed("Delete Keys");
 }
@@ -1035,7 +1023,7 @@ void AnimationWindow::drawRows(float width) {
         bool missing = false;
         if (isTrack && !t->isBone() && root_ != kInvalidEntity && findTarget(world, root_, t->target) == kInvalidEntity) missing = true, text = ui::color(ui::Role::Warn);
         if (isTrack && t->muted) text = ui::color(ui::Role::TextDim);
-        if (row.curve >= 0) text = curveColor(row.curve);
+        if (row.curve >= 0) text = clipCurveColor(row.curve);
         dl->PushClipRect(p, ImVec2(p.x + nameWidth_ - 50, p.y + kRowHeight), true);
         dl->AddText(ImVec2(p.x + indent + 8, p.y + 3), text, row.label.c_str());
         dl->PopClipRect();
@@ -1305,41 +1293,11 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
         const SourceTrack& track = clip_.tracks[static_cast<size_t>(t)];
         if (track.hidden) continue;
         for (size_t c = 0; c < track.curves.size(); ++c) {
-            const Curve& curve = track.curves[c];
-            if (curve.empty()) continue;
-            ui::CurveView::Curve v;
-            v.track = t;
-            v.curve = static_cast<int>(c);
-            v.color = curveColor(v.curve);
-            v.locked = track.locked;
-            v.keyCount = static_cast<int>(curve.keys.size());
-            v.key = [&curve](int k) {
-                const CurveKey& key = curve.keys[static_cast<size_t>(k)];
-                return ui::CurveView::Key{key.time, key.value, key.inTangent, key.outTangent, key.interpolation == Interpolation::Cubic};
-            };
-            v.evaluate = [&curve](float time) { return curve.evaluate(time); };
-            shown.push_back(std::move(v));
+            if (track.curves[c].empty()) continue;
+            shown.push_back(clipCurve(track, t, static_cast<int>(c)));
         }
     }
-    const auto curveOf = [this](const KeyRef& k) -> Curve& { return clip_.tracks[static_cast<size_t>(k.track)].curves[static_cast<size_t>(k.curve)]; };
-    ui::CurveView::Edit edit;
-    edit.move = [&](const KeyRef& k, float time, float value) {
-        Curve& c = curveOf(k);
-        CurveKey& key = c.keys[static_cast<size_t>(k.key)];
-        key.time = time;
-        key.value = value;
-        c.updateTangents();
-    };
-    edit.turn = [&](const KeyRef& k, bool in, float slope) {
-        CurveKey& key = curveOf(k).keys[static_cast<size_t>(k.key)];
-        if (key.tangent != TangentMode::Broken) {
-            key.tangent = TangentMode::Free;
-            key.inTangent = key.outTangent = slope;
-        } else {
-            (in ? key.inTangent : key.outTangent) = slope;
-        }
-    };
-    edit.snap = [this](float time) { return snapTime(time); };
+    const ui::CurveView::Edit edit = clipCurveEdit(clip_, [this](float time) { return snapTime(time); });
     const ui::CurveView::Result r = curves_.draw("##curveCanvas", axis_, clip_.length, shown, selection_, edit, o, size);
     if (r.moved || r.turned) {
         preview_.setClip(clip_);
@@ -1354,27 +1312,7 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
         ImGui::GetWindowDrawList()->AddText(ImVec2(o.x + 12, o.y + 12), ui::color(ui::Role::TextDim),
                                             tr("Select tracks on the left to see their curves (F: fit, Tab: dopesheet)."));
     if (ImGui::BeginPopupContextItem("##curveMenu")) {
-        if (ImGui::BeginMenu(tr("Interpolation"), !selection_.empty())) {
-            for (int i = 0; i < 3; ++i)
-                if (ImGui::MenuItem(tr(interpolationName(static_cast<Interpolation>(i))))) {
-                    for (const KeyRef& k : selection_)
-                        clip_.tracks[static_cast<size_t>(k.track)].curves[static_cast<size_t>(k.curve)].keys[static_cast<size_t>(k.key)].interpolation = static_cast<Interpolation>(i);
-                    changed("Interpolation");
-                }
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu(tr("Tangents"), !selection_.empty())) {
-            for (int i = 0; i < 4; ++i)
-                if (ImGui::MenuItem(tr(tangentModeName(static_cast<TangentMode>(i))))) {
-                    for (const KeyRef& k : selection_) {
-                        Curve& c = clip_.tracks[static_cast<size_t>(k.track)].curves[static_cast<size_t>(k.curve)];
-                        c.keys[static_cast<size_t>(k.key)].tangent = static_cast<TangentMode>(i);
-                        c.updateTangents();
-                    }
-                    changed("Tangents");
-                }
-            ImGui::EndMenu();
-        }
+        if (const char* step = clipCurveMenu(clip_, selection_)) changed(step);
         if (ImGui::MenuItem(tr("Fit the view"), "F")) curves_.fit();
         if (ImGui::MenuItem(tr("Normalize"), nullptr, curves_.normalized)) curves_.normalized = !curves_.normalized, curves_.fit();
         if (ImGui::MenuItem(tr("Delete keys"), "Del", false, !selection_.empty())) deleteSelection();

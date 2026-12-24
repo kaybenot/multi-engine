@@ -90,7 +90,8 @@ enum class AcousticShape : uint32_t { Box = 0, Mesh = 1, Terrain = 2 };
 // A volume larger than `tileSize` is baked in tiles (me/audio/AcousticTiles.h), and a client only has the tiles within
 // `loadDistance` of its listener in memory: one volume can cover a whole streaming map. The component is always
 // relevant (it belongs to the map's global part, not to the cell its center is in), so the volume is known everywhere.
-// Entities with an AcousticProbe inside the volume add probes placed by hand.
+// Entities with an AcousticProbe inside the volume add probes placed by hand. With kAcousticProbesNavigation the probes
+// are only where characters can walk (the scene's baked navigation mesh, package me.navigation).
 struct AcousticProbes {
     Vec3 size{20.0f, 4.0f, 20.0f};
     float spacing = 2.0f;           // meters between probes
@@ -108,6 +109,7 @@ enum AcousticProbeFlags : uint32_t {
     kAcousticProbesReverb = 1u << 0,   // the room's reverb at every probe
     kAcousticProbesPathing = 1u << 1,  // paths between the probes (sound around corners)
     kAcousticProbesByHand = 1u << 2,   // no probes on the floors: only those placed by hand (AcousticProbe)
+    kAcousticProbesNavigation = 1u << 3,  // on the navigation mesh instead of on every floor (AcousticGround.h); not with ByHand
 };
 
 // A probe placed by hand, at the entity's position: baked with the AcousticProbes volumes it is inside of. For places

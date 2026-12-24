@@ -55,6 +55,12 @@ uint32_t groundLevel(float distance, const TerrainInfo& info) {
     return static_cast<uint32_t>(std::clamp(std::floor(std::log2(std::max(distance, 1.0f) / (256.0f * std::max(cell, 1e-3f)))), 0.0f, 31.0f));
 }
 
+// How many of the plants are drawn at a distance (PlantInstance::order below it): sparser over the last third of the way;
+// the ones that stay are the same for every camera.
+float shareDrawn(float density, float reach, float distance) {
+    return std::isinf(reach) ? density : density * std::clamp((reach - distance) / (reach * 0.3333f), 0.0f, 1.0f);
+}
+
 constexpr float kPixelsAtOneMeter = 935.3f;  // of a thing 1 m big, with 1080 lines at 60 degrees (ItemView::lodScale 1)
 
 // Few triangles are no more work than a picture.
@@ -102,8 +108,7 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
             parts.clear();
             appendModelItems(renderer, makeDrawItem(renderer, Transform{}, &model), &model, parts);
 
-            // sparser over the last third of the way; the ones that stay are the same for every camera
-            const auto share = [&](float distance) { return settings.density * std::clamp((reach - distance) / (reach * 0.3333f), 0.0f, 1.0f); };
+            const auto share = [&](float distance) { return shareDrawn(settings.density, reach, distance); };
             // from how far a flat picture of it stands for the model: where it is as big on the screen as in the picture
             float flat = INFINITY, flatPerScale = 0.0f;  // m at lodScale 1, for all sizes or times the plant's scale
             ImpostorRenderer::Group group;
@@ -196,6 +201,65 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
     if (impostors) impostors->setScene(std::move(far));
 }
 
+// The models in the way from one point to another, for the pointer of in-game screens: those drawn for a camera at `from`,
+// as models or as pictures of them. Cells that are not made yet are not on the screen either.
+void solids(const World& world, SceneRenderer& renderer, Vec3 from, Vec3 to, std::vector<ExtensionSolid>& out) {
+    VegetationStore& store = VegetationStore::instance();
+    const VegetationSettings settings = store.settings();
+    const Vec3 along = to - from;
+    const float length2 = lengthSq(along);
+    const auto toWay2 = [&](Vec3 p, bool flat) {  // squared distance to the way (flat: seen from above)
+        Vec3 off = p - from, way = along;
+        if (flat) off.y = way.y = 0.0f;
+        const float l2 = flat ? lengthSq(way) : length2;
+        return lengthSq(off - way * (l2 > 0.0f ? std::clamp(dot(off, way) / l2, 0.0f, 1.0f) : 0.0f));
+    };
+    for (const VegetationTile& tile : vegetationIn(world)) {
+        const Vec3 origin = tile.terrain.origin;
+        const float size = tile.terrain.info.size;
+        for (uint32_t i = 0; i < tile.set->plants.size(); ++i) {
+            const Plant& plant = tile.set->plants[i];
+            if (!plant.enabled || plant.kind != PlantKind::Model || plant.mesh == 0) continue;
+            const float reach = plant.drawDistance > 0.0f ? plant.drawDistance * tile.vegetation.distance * settings.distance : INFINITY;
+            const MeshHandle mesh = renderer.meshFor(plant.mesh);
+            if (mesh == SceneRenderer::kMeshLoading || mesh == SceneRenderer::kMeshNone || renderer.isErrorMesh(mesh)) continue;
+            Vec3 lo, hi;
+            renderer.meshBounds(mesh, lo, hi);
+            const float radius = std::sqrt(std::max(lo.x * lo.x, hi.x * hi.x) + std::max(lo.y * lo.y, hi.y * hi.y) + std::max(lo.z * lo.z, hi.z * hi.z));
+
+            const uint32_t side = VegetationStore::cellsPerSide(size, plant);
+            const float cell = size / static_cast<float>(side), around = radius * plant.scaleMax;
+            const auto index = [&](float at) { return static_cast<uint32_t>(std::clamp(std::floor(at / cell), 0.0f, static_cast<float>(side - 1))); };
+            const float x0 = std::min(from.x, to.x) - origin.x - around, x1 = std::max(from.x, to.x) - origin.x + around;
+            const float z0 = std::min(from.z, to.z) - origin.z - around, z1 = std::max(from.z, to.z) - origin.z + around;
+            if (x1 < 0.0f || z1 < 0.0f || x0 > size || z0 > size) continue;
+            for (uint32_t z = index(z0); z <= index(z1); ++z)
+                for (uint32_t x = index(x0); x <= index(x1); ++x) {
+                    const float cx = origin.x + static_cast<float>(x) * cell, cz = origin.z + static_cast<float>(z) * cell;
+                    const float near = around + cell * 0.7072f;  // (half the square's diagonal)
+                    if (toWay2({cx + cell * 0.5f, 0.0f, cz + cell * 0.5f}, true) > near * near) continue;
+                    const float dx = std::max({cx - from.x, from.x - cx - cell, 0.0f}), dz = std::max({cz - from.z, from.z - cz - cell, 0.0f});
+                    const float nearest = std::sqrt(dx * dx + dz * dz);
+                    if (nearest >= reach) continue;
+                    const std::shared_ptr<const PlantCell> plants = store.cell(tile, i, x, z, groundLevel(nearest, tile.terrain.info));
+                    if (!plants) continue;
+                    for (const PlantInstance& p : plants->plants) {
+                        if (p.order >= settings.density) break;  // (they are ordered by it)
+                        const WorldPosition at = WorldPosition(origin) + p.position;
+                        const float r = radius * p.scale;
+                        if (toWay2(at, false) > r * r || p.order >= shareDrawn(settings.density, reach, std::sqrt(distanceSq(at, from)))) continue;
+                        ExtensionSolid& solid = out.emplace_back();
+                        solid.model.mesh = plant.mesh;
+                        if (plant.material) solid.model.material = plant.material;
+                        solid.pose.position = at;
+                        solid.pose.rotation = p.rotation;
+                        solid.pose.scale = {p.scale, p.scale, p.scale};
+                    }
+                }
+        }
+    }
+}
+
 // What the extension gets of a world.
 struct Plants {
     const World* world = nullptr;
@@ -269,6 +333,7 @@ void registerVegetationRendering() {
     type.create = [] { return std::make_unique<VegetationExtension>(); };
     type.collect = collect;
     type.items = items;
+    type.solids = solids;
     type.tier = rhi::Tier::Compat;
     RendererExtensionRegistry::instance().add(std::move(type));
 }
