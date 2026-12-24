@@ -52,6 +52,8 @@ public:
     void begin(ImVec2 min, ImVec2 max, double length);
     // Shows [from, to] in the lanes' width.
     void fit(double from, double to);
+    // An axis without the view's own input: exactly [from, to] between the two edges.
+    void place(ImVec2 min, ImVec2 max, double from, double to);
     // The time under an x of the screen, and back.
     double time(float screenX) const { return origin + static_cast<double>(screenX - min_.x) / pxPerSecond; }
     float x(double t) const { return min_.x + static_cast<float>((t - origin) * pxPerSecond); }

@@ -14,44 +14,19 @@
 
 #include "me/animation/AnimationClip.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/core/Curve.h"
 #include "me/world/ComponentRegistry.h"
 
 namespace me::anim {
 
-enum class Interpolation : uint8_t { Constant, Linear, Cubic };
-// How a key's tangents are set: Clamped (default: smooth, no overshoot, flat at extremes and at the
-// ends), Auto (smooth through the neighbours), Free (one tangent, set by hand), Broken (in and out
-// set separately).
-enum class TangentMode : uint8_t { Clamped, Auto, Free, Broken };
-const char* interpolationName(Interpolation i);
-const char* tangentModeName(TangentMode m);
-
-struct CurveKey {
-    float time = 0.0f;   // seconds
-    float value = 0.0f;  // stepped curves: Bool 0 / 1, Int / UInt whole numbers
-    float inTangent = 0.0f, outTangent = 0.0f;  // value units per second
-    // How far the handles reach into the segment (share of its length, 0..1). 1/3 each: a plain
-    // Hermite curve; other values bend it (weighted tangents).
-    float inWeight = 1.0f / 3.0f, outWeight = 1.0f / 3.0f;
-    Interpolation interpolation = Interpolation::Cubic;  // of the segment that starts at this key
-    TangentMode tangent = TangentMode::Clamped;
-    uint64_t asset = 0;  // Asset curves: the asset id (value unused)
-};
-
-struct Curve {
-    std::vector<CurveKey> keys;  // by time
-
-    bool empty() const { return keys.empty(); }
-    // The value at a time (before the first key: its value; after the last: the last value).
-    float evaluate(float time) const;
-    // Asset / stepped curves: the key in effect at a time (-1: none).
-    int keyAt(float time) const;
-    // Auto / Clamped keys take their tangents from their neighbours (call after keys change).
-    void updateTangents();
-    // Adds a key or replaces the one at (almost) the same time; returns its index. Tangents updated.
-    int setKey(float time, float value, float snap = 1e-4f);
-    void sort();
-};
+// Keys and curves are the engine's (me/core/Curve.h). Time is in seconds; stepped curves hold Bool 0 / 1 and whole Int / UInt
+// numbers, Asset curves the asset id of each key.
+using Interpolation = CurveInterpolation;
+using TangentMode = CurveTangent;
+using me::Curve;
+using me::CurveKey;
+inline const char* interpolationName(Interpolation i) { return curveInterpolationName(i); }
+inline const char* tangentModeName(TangentMode m) { return curveTangentName(m); }
 
 enum class BoneChannel : uint8_t { Position, Rotation, Scale };
 // How a track of a correction layer (a clip with a base) changes the base: Additive adds to it (rotations
