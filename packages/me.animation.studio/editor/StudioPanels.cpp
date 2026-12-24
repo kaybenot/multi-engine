@@ -493,7 +493,7 @@ void StudioWindow::drawTimeline(float height) {
     // the ruler and the key rows: the clip (every key), then each bone of the selection
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    ImVec2 avail = ImGui::GetContentRegionAvail();
     const float nameWidth = 150.0f, rulerHeight = 20.0f;
     const float x0 = origin.x + nameWidth, width = std::max(10.0f, avail.x - nameWidth - 8.0f);
     if (hasClip_ && sequenceView_) {
@@ -501,29 +501,50 @@ void StudioWindow::drawTimeline(float height) {
         ImGui::EndChild();
         return;
     }
-    auto timeToX = [&](float time) { return x0 + time / length * width; };
-    ImGui::InvisibleButton("##ruler", ImVec2(avail.x, std::max(rulerHeight, avail.y)));
+    // the time axis: the whole clip until Ctrl + wheel zooms in, and again when it is zoomed out to that
+    const ImVec2 axisMin(x0, origin.y), axisMax(x0 + width, origin.y + avail.y);
+    const float wholeZoom = width / length;
+    if (wholeClip_) {
+        axis_.place(axisMin, axisMax, 0.0, length);
+        const ImGuiIO& io = ImGui::GetIO();
+        wholeClip_ = !(io.KeyCtrl && io.MouseWheel > 0.0f && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                       ImGui::IsMouseHoveringRect(axisMin, axisMax));
+    }
+    if (!wholeClip_) {
+        axis_.begin(axisMin, axisMax, length);
+        if (axis_.pxPerSecond <= wholeZoom) wholeClip_ = true, axis_.place(axisMin, axisMax, 0.0, length);
+    }
+    if (!wholeClip_) {
+        ImGui::SetCursorScreenPos(ImVec2(x0, origin.y + avail.y - ImGui::GetStyle().ScrollbarSize * 0.8f));
+        if (axis_.scrollbar("##scroll", width, length)) avail.y -= ImGui::GetStyle().ScrollbarSize * 0.8f + 2.0f;
+        ImGui::SetCursorScreenPos(origin);
+    }
+    const auto timeToX = [&](float time) { return axis_.x(time); };
+    // over the key rows too: a drag there must not move the window. The curve editor has an item of its own.
+    ImGui::InvisibleButton("##ruler", ImVec2(avail.x, curvesView_ && hasClip_ ? rulerHeight : std::max(rulerHeight, avail.y)));
     const bool active = ImGui::IsItemActive();
     if (ImGui::IsItemActivated()) scrubbing_ = ImGui::GetIO().MousePos.y <= origin.y + rulerHeight;
     dl->AddRectFilled(ImVec2(x0, origin.y), ImVec2(x0 + width, origin.y + rulerHeight), ui::color(ui::Role::Canvas));
     const int frames = static_cast<int>(std::ceil(length * fps));
-    const int step = std::max(1, static_cast<int>(std::ceil(frames / (width / 40.0f))));
-    for (int f = 0; f <= frames; f += step) {
+    const int step = std::max(1, static_cast<int>(std::ceil(40.0f * fps / axis_.pxPerSecond)));
+    dl->PushClipRect(ImVec2(x0 - 6, origin.y), ImVec2(x0 + width + 8, origin.y + avail.y), true);
+    for (int f = std::max(0, static_cast<int>(axis_.origin * fps) / step * step); f <= frames; f += step) {
         const float x = timeToX(static_cast<float>(f) / fps);
         dl->AddLine(ImVec2(x, origin.y + rulerHeight - 6), ImVec2(x, origin.y + rulerHeight), ui::color(ui::Role::GridMajor));
         char label[16];
         std::snprintf(label, sizeof label, "%d", f);
+        if (x > x0 + width) break;
         dl->AddText(ImVec2(x + 2, origin.y + 2), ui::color(ui::Role::TextDim), label);
     }
-    drawExitPoses(dl, x0, width, length, origin.y, avail.y);
+    dl->PopClipRect();
     if (hasClip_) {
-        if (curvesView_) drawCurveEditor(dl, ImVec2(origin.x, origin.y + rulerHeight + 2), ImVec2(origin.x + avail.x, origin.y + avail.y), x0, width, length);
+        if (curvesView_) drawCurveEditor(ImVec2(origin.x, origin.y + rulerHeight + 2), ImVec2(x0 + width, origin.y + avail.y), x0);
         else drawKeyRows(dl, origin, avail, x0, width, length);
     }
     if (!hasClip_) dl->AddText(ImVec2(x0 + 8, origin.y + rulerHeight + 6), ui::color(ui::Role::TextDim), tr("Open or create a clip in the toolbar to key poses."));
     // scrubbing (snapped to frames)
     if (active && scrubbing_ && ImGui::GetIO().MousePos.x >= x0 - 4) {
-        const float clicked = std::clamp((ImGui::GetIO().MousePos.x - x0) / width * length, 0.0f, length);
+        const float clicked = std::clamp(static_cast<float>(axis_.time(ImGui::GetIO().MousePos.x)), 0.0f, length);
         const float snapped = std::round(clicked * fps) / fps;
         if (std::fabs(snapped - time_) > 1e-5f) {
             time_ = snapped;
@@ -531,8 +552,11 @@ void StudioWindow::drawTimeline(float height) {
             samplePose();
         }
     }
+    dl->PushClipRect(ImVec2(x0 - 6, origin.y), ImVec2(x0 + width + 6, origin.y + avail.y), true);  // over the curves
+    drawExitPoses(dl, origin.y, avail.y);
     const float px = timeToX(time_);
     dl->AddLine(ImVec2(px, origin.y), ImVec2(px, origin.y + avail.y), ui::color(ui::Role::Playhead), 2.0f);
+    dl->PopClipRect();
     ImGui::EndChild();
 }
 
@@ -549,9 +573,11 @@ void StudioWindow::handleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_R, false)) tool_ = Tool::Capsules;
     if (ImGui::IsKeyPressed(ImGuiKey_X, false)) symmetry_ = !symmetry_;
     if (ImGui::IsKeyPressed(ImGuiKey_K, false)) keyAll();
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) fitTimeline();
     if (ImGui::IsKeyPressed(ImGuiKey_P, false) && selectedBone_ >= 0) togglePin(selectedBone_);
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
         if (tool_ == Tool::Capsules) removeCapsule();
+        else if (curvesView_ && !sequenceView_ && !curveKeys_.empty()) deleteCurveKeys();
         else deleteKeysAt(selectedSet());
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
