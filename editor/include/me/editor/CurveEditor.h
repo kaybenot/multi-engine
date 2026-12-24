@@ -1,9 +1,6 @@
 #pragma once
-// Widgets for values that change: a curve of points edited in a box, curves with keys and tangents over a timeline,
-// a level meter and a fader.
-//
-// curveEditor: points (x, y), straight lines in between, flat beyond the ends. Click empty space to add a
-// point, drag a point to move it, right-click a point to delete it. The points stay sorted by x.
+// Widgets for values that change: curves with keys and tangents over a timeline, a level meter and a fader. One curve on
+// its own is edited with ui::curveField and ui::curveEdit (CurveField.h).
 //
 // CurveView: the curve editor of a document with a timeline (animation clips). The window keeps its data and describes
 // the curves to the view every frame; the view draws them and handles the mouse: selecting keys (click, Ctrl / Shift
@@ -22,15 +19,6 @@
 #include "me/editor/Timeline.h"
 
 namespace me::editor::ui {
-
-struct CurveRange {
-    float xMin = 0.0f, xMax = 1.0f;
-    float yMin = 0.0f, yMax = 1.0f;
-};
-
-// `marker`: a vertical line at an x (the value the curve is read at now; NaN = none). `zeroLine`: a line at
-// y = 0 when the range crosses it. Returns true when the points changed.
-bool curveEditor(const char* id, std::vector<std::pair<float, float>>& points, const CurveRange& range, float marker, ImVec2 size, bool zeroLine = true);
 
 // A key of a CurveView: `track` and `curve` are the window's own numbers, `key` the place in the curve.
 struct CurveKeyRef {
@@ -73,6 +61,7 @@ public:
     float start = 0.0f;
     bool endless = false;
     float low = 0.0f, high = 1e9f;
+    float showLow = 0.0f, showHigh = 0.0f;  // values that a fitted view shows at least (low < high)
     bool normalized = false;  // every curve stretched to 0..1, to compare shapes of different sizes (call fit() after a change)
     void fit() { fit_ = true; }  // shows every value at the next draw
 

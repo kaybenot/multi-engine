@@ -160,7 +160,7 @@ int main() {
     open.target = d->tracks[2].id + ".inst.cutoff";
     open.source = ModSource::Parameter;
     open.parameter = "Intensity";
-    open.points = {{0.0f, 0.0f}, {1.0f, 2.0f}};
+    open.curve = Curve::lines({{0.0f, 0.0f}, {1.0f, 2.0f}});
     d->modulations = {open};
     d->assignIds();
 

@@ -112,7 +112,7 @@ nodes and ready-made graphs; `audio_analyze` gives the same numbers for any soun
 |---|---|---|---|
 | Envelope | `env` | 0 to 1 and back: attack, hold, decay, sustain while the key is down, release. Multiply a sound with it. | `attack`, `hold`, `decay`, `sustain`, `release`, `curve`, `delay` |
 | Sweep | `sweep` | Goes from one value to another in a time: the falling pitch of a kick or a laser. | `from`, `to`, `time`, `delay`, `curve` |
-| Curve | `curve` | Any shape over time, drawn with points (seconds, value). | `shape`, `speed`, `loop` |
+| Curve | `curve` | Any shape over time, drawn as a curve (seconds, value). | `speed`, `loop` |
 | LFO | `lfo` | A slow wave between two values. | `shape`, `rate`, `min`, `max`, `phase`, `fade` |
 | Random / hold | `hold` | A new random value at a rate, or the value wired in held at every trigger. | `rate`, `glide` |
 | Level follower | `follow` | How loud a sound is, 0 to 1. | `attack`, `release` |

@@ -203,6 +203,129 @@ void drawAxis(ImDrawList* draw, const State& s, ImVec2 origin, ImVec2 size) {
     }
 }
 
+// ---- under the canvas, or in the menu of a compact editor: the ends and ready-made shapes, the clipboard, the selected key
+
+bool drawTools(State& s, Curve& curve, const CurveOptions& options, float width) {
+    bool changed = false;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    ImGui::BeginDisabled(options.readOnly);
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    const bool narrow = width < ImGui::GetFontSize() * 24;  // a side panel: two rows instead of one
+    if (options.wrap) {
+        const float field = narrow ? width : (width - spacing) / 2;
+        undoRowLabel(tr("Before the first key"));
+        changed |= enumCombo("##before", curve.before, 4, wrapLabel, field, TR_NOOP("Before: {}"));
+        ImGui::SetItemTooltip("%s", tr("Before the first key"));
+        if (!narrow) ImGui::SameLine(0, spacing);
+        undoRowLabel(tr("After the last key"));
+        changed |= enumCombo("##after", curve.after, 4, wrapLabel, field, TR_NOOP("After: {}"));
+        ImGui::SetItemTooltip("%s", tr("After the last key"));
+    }
+    const size_t perRow = narrow ? (shapes().size() + 1) / 2 : shapes().size();
+    const float tile = std::floor((width - spacing * static_cast<float>(perRow - 1)) / static_cast<float>(perRow));
+    for (size_t i = 0; i < shapes().size(); ++i) {
+        const ReadyShape& shape = shapes()[i];
+        if (i % perRow != 0) ImGui::SameLine(0, spacing);
+        ImGui::PushID(static_cast<int>(i));
+        const ImVec2 at = ImGui::GetCursorScreenPos(), end(at.x + tile, at.y + ImGui::GetFrameHeight() * 1.2f);
+        if (ImGui::InvisibleButton("##shape", ImVec2(tile, end.y - at.y))) {
+            applyShape(curve, shape.curve, options);
+            s.selection.clear();
+            changed = true;
+        }
+        draw->AddRectFilled(at, end, ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), rounding(Shape::Frame));
+        CurveOptions plain;
+        plain.xMax = 1.0f;
+        curvePlot(draw, ImVec2(at.x + 3, at.y), ImVec2(end.x - 3, end.y), shape.curve, plain);
+        logItemText(tr(shape.name));
+        ImGui::SetItemTooltip("%s", tr(shape.name));
+        ImGui::PopID();
+    }
+    ImGui::EndDisabled();
+    return changed;
+}
+
+bool drawClipboard(State& s, Curve& curve, const CurveOptions& options) {
+    bool changed = false;
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    if (smallButton(tr("Copy"), tr("Copies the curve as text: paste it into any other curve"))) ImGui::SetClipboardText(curveToJson(curve).dump().c_str());
+    ImGui::SameLine(0, spacing);
+    ImGui::BeginDisabled(options.readOnly);
+    if (smallButton(tr("Paste"))) {
+        const char* text = ImGui::GetClipboardText();
+        Curve pasted;
+        if (curveFromJson(nlohmann::json::parse(text ? text : "", nullptr, false), pasted)) {
+            for (CurveKey& k : pasted.keys) {
+                if (limitedX(options)) k.time = std::clamp(k.time, options.xMin, options.xMax);
+                if (limitedY(options)) k.value = std::clamp(k.value, options.yMin, options.yMax);
+            }
+            if (!options.wrap) pasted.before = pasted.after = CurveWrap::Hold;
+            tidyCurve(pasted);
+            curve = std::move(pasted);
+            showAll(s, curve, options);
+            s.selection.clear();
+            changed = true;
+        }
+    }
+    ImGui::EndDisabled();
+    return changed;
+}
+
+bool drawKey(State& s, Curve& curve, const CurveOptions& options, float width) {
+    bool changed = false;
+    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+    const bool narrow = width < ImGui::GetFontSize() * 24;
+    ImGui::BeginDisabled(options.readOnly);
+    const std::vector<int> keys = selectedKeys(s, curve);
+    if (keys.size() == 1) {
+        const size_t i = static_cast<size_t>(keys[0]);
+        CurveKey& k = curve.keys[i];
+        const float field = narrow ? (width - spacing) / 2 : (width - 3 * spacing) / 4;
+        float xy[2] = {k.time, k.value};
+        ImGui::SetNextItemWidth(field * 2 + (narrow ? spacing : 0.0f));
+        undoRowLabel(tr("Key"));
+        const float speed = static_cast<float>(std::max((s.to - s.from) / 400.0, 1e-5));
+        if (ImGui::DragFloat2("##key", xy, speed, 0.0f, 0.0f, "%.4g")) {
+            const float low = i > 0 ? curve.keys[i - 1].time + kGap : s.view.low, high = i + 1 < curve.keys.size() ? curve.keys[i + 1].time - kGap : s.view.high;
+            k.time = std::clamp(xy[0], low, std::max(low, high));
+            k.value = limitedY(options) ? std::clamp(xy[1], options.yMin, options.yMax) : xy[1];
+            curve.updateTangents();
+            changed = true;
+        }
+        ImGui::SetItemTooltip("%s", tr("Where the key is and its value"));
+        if (!narrow) ImGui::SameLine(0, spacing);
+        undoRowLabel(tr("To the next key"));
+        changed |= enumCombo("##interpolation", k.interpolation, 3, interpolationLabel, field);
+        ImGui::SetItemTooltip("%s", tr("How the curve goes to the next key"));
+        ImGui::SameLine(0, spacing);
+        undoRowLabel(tr("Tangents"));
+        if (enumCombo("##tangent", k.tangent, 4, tangentLabel, field)) {
+            curve.updateTangents();
+            changed = true;
+        }
+        ImGui::SetItemTooltip("%s", tr("How the slope at the key is set"));
+        if (k.tangent == CurveTangent::Free || k.tangent == CurveTangent::Broken) {
+            undoRowLabel(tr("Slope"));
+            ImGui::SetNextItemWidth(field * 2 + (narrow ? spacing : 0.0f));
+            const bool broken = k.tangent == CurveTangent::Broken;
+            if (broken ? ImGui::DragFloat2("##slope", &k.inTangent, 0.01f, 0.0f, 0.0f, "%.4g") : ImGui::DragFloat("##slope", &k.inTangent, 0.01f, 0.0f, 0.0f, "%.4g")) {
+                if (!broken) k.outTangent = k.inTangent;
+                changed = true;
+            }
+            ImGui::SetItemTooltip("%s", broken ? tr("Slope before and after the key") : tr("Slope at the key"));
+            if (!narrow) ImGui::SameLine(0, spacing);
+            undoRowLabel(tr("Reach of the handles"));
+            ImGui::SetNextItemWidth(field * 2 + spacing);
+            changed |= ImGui::SliderFloat2("##weight", &k.inWeight, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("%s", tr("How far the handles before and after the key reach (share of the way to the next key)"));
+        }
+    } else {
+        hint(keys.empty() ? tr("Double-click: a new key. Right-click: more.") : trf("{} keys selected", keys.size()).c_str());
+    }
+    ImGui::EndDisabled();
+    return changed;
+}
+
 }  // namespace
 
 void curvePlot(ImDrawList* draw, ImVec2 min, ImVec2 max, const Curve& curve, const CurveOptions& options) {
@@ -301,6 +424,7 @@ bool curveEdit(const char* id, Curve& curve, const CurveOptions& options) {
         (in ? k.inWeight : k.outWeight) = std::clamp((in ? k.time - mouse : mouse - k.time) / std::max(span, 1e-6f), 0.02f, 1.0f);
     };
     s.view.endless = true;
+    s.view.showLow = options.yShownMin, s.view.showHigh = options.yShownMax;
     s.view.start = limitedX(options) ? options.xMin : curve.empty() ? 0.0f : curve.keys.front().time;
     s.view.low = limitedX(options) ? options.xMin : -1e9f;
     s.view.high = limitedX(options) ? options.xMax : 1e9f;
@@ -377,111 +501,22 @@ bool curveEdit(const char* id, Curve& curve, const CurveOptions& options) {
             if (ImGui::MenuItem(tr("Mirror horizontally"), nullptr, false, curve.keys.size() > 1)) mirror(curve, true), s.selection.clear(), changed = true;
             if (ImGui::MenuItem(tr("Mirror vertically"), nullptr, false, curve.keys.size() > 1)) mirror(curve, false), changed = true;
             if (ImGui::MenuItem(tr("Fit the view"), "F")) showAll(s, curve, options);
+            if (options.compact) {
+                ImGui::Separator();
+                const float wide = fs * 22;
+                changed |= drawTools(s, curve, options, wide);
+                changed |= drawClipboard(s, curve, options);
+                changed |= drawKey(s, curve, options, wide);
+            }
             ImGui::EndPopup();
         }
     }
 
-    // ---- under it: the ends, shapes, the clipboard and, last because it comes and goes, the selected key
-    ImGui::BeginDisabled(options.readOnly);
-    const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
-    const bool narrow = width < fs * 24;  // a side panel: two rows instead of one
-    if (options.wrap) {
-        const float field = narrow ? width : (width - spacing) / 2;
-        undoRowLabel(tr("Before the first key"));
-        changed |= enumCombo("##before", curve.before, 4, wrapLabel, field, TR_NOOP("Before: {}"));
-        ImGui::SetItemTooltip("%s", tr("Before the first key"));
-        if (!narrow) ImGui::SameLine(0, spacing);
-        undoRowLabel(tr("After the last key"));
-        changed |= enumCombo("##after", curve.after, 4, wrapLabel, field, TR_NOOP("After: {}"));
-        ImGui::SetItemTooltip("%s", tr("After the last key"));
+    if (!options.compact) {
+        changed |= drawTools(s, curve, options, width);
+        changed |= drawClipboard(s, curve, options);
+        changed |= drawKey(s, curve, options, width);
     }
-    const size_t perRow = narrow ? (shapes().size() + 1) / 2 : shapes().size();
-    const float tile = std::floor((width - spacing * static_cast<float>(perRow - 1)) / static_cast<float>(perRow));
-    for (size_t i = 0; i < shapes().size(); ++i) {
-        const ReadyShape& shape = shapes()[i];
-        if (i % perRow != 0) ImGui::SameLine(0, spacing);
-        ImGui::PushID(static_cast<int>(i));
-        const ImVec2 at = ImGui::GetCursorScreenPos(), end(at.x + tile, at.y + ImGui::GetFrameHeight() * 1.2f);
-        if (ImGui::InvisibleButton("##shape", ImVec2(tile, end.y - at.y))) {
-            applyShape(curve, shape.curve, options);
-            s.selection.clear();
-            changed = true;
-        }
-        draw->AddRectFilled(at, end, ImGui::GetColorU32(ImGui::IsItemHovered() ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), rounding(Shape::Frame));
-        CurveOptions plain;
-        plain.xMax = 1.0f;
-        curvePlot(draw, ImVec2(at.x + 3, at.y), ImVec2(end.x - 3, end.y), shape.curve, plain);
-        logItemText(tr(shape.name));
-        ImGui::SetItemTooltip("%s", tr(shape.name));
-        ImGui::PopID();
-    }
-    ImGui::EndDisabled();
-    if (smallButton(tr("Copy"), tr("Copies the curve as text: paste it into any other curve"))) ImGui::SetClipboardText(curveToJson(curve).dump().c_str());
-    ImGui::SameLine(0, spacing);
-    ImGui::BeginDisabled(options.readOnly);
-    if (smallButton(tr("Paste"))) {
-        const char* text = ImGui::GetClipboardText();
-        Curve pasted;
-        if (curveFromJson(nlohmann::json::parse(text ? text : "", nullptr, false), pasted)) {
-            for (CurveKey& k : pasted.keys) {
-                if (limitedX(options)) k.time = std::clamp(k.time, options.xMin, options.xMax);
-                if (limitedY(options)) k.value = std::clamp(k.value, options.yMin, options.yMax);
-            }
-            if (!options.wrap) pasted.before = pasted.after = CurveWrap::Hold;
-            tidyCurve(pasted);
-            curve = std::move(pasted);
-            showAll(s, curve, options);
-            s.selection.clear();
-            changed = true;
-        }
-    }
-    const std::vector<int> keys = selectedKeys(s, curve);
-    if (keys.size() == 1) {
-        const size_t i = static_cast<size_t>(keys[0]);
-        CurveKey& k = curve.keys[i];
-        const float field = narrow ? (width - spacing) / 2 : (width - 3 * spacing) / 4;
-        float xy[2] = {k.time, k.value};
-        ImGui::SetNextItemWidth(field * 2 + (narrow ? spacing : 0.0f));
-        undoRowLabel(tr("Key"));
-        const float speed = static_cast<float>(std::max((s.to - s.from) / 400.0, 1e-5));
-        if (ImGui::DragFloat2("##key", xy, speed, 0.0f, 0.0f, "%.4g")) {
-            const float low = i > 0 ? curve.keys[i - 1].time + kGap : s.view.low, high = i + 1 < curve.keys.size() ? curve.keys[i + 1].time - kGap : s.view.high;
-            k.time = std::clamp(xy[0], low, std::max(low, high));
-            k.value = limitedY(options) ? std::clamp(xy[1], options.yMin, options.yMax) : xy[1];
-            curve.updateTangents();
-            changed = true;
-        }
-        ImGui::SetItemTooltip("%s", tr("Where the key is and its value"));
-        if (!narrow) ImGui::SameLine(0, spacing);
-        undoRowLabel(tr("To the next key"));
-        changed |= enumCombo("##interpolation", k.interpolation, 3, interpolationLabel, field);
-        ImGui::SetItemTooltip("%s", tr("How the curve goes to the next key"));
-        ImGui::SameLine(0, spacing);
-        undoRowLabel(tr("Tangents"));
-        if (enumCombo("##tangent", k.tangent, 4, tangentLabel, field)) {
-            curve.updateTangents();
-            changed = true;
-        }
-        ImGui::SetItemTooltip("%s", tr("How the slope at the key is set"));
-        if (k.tangent == CurveTangent::Free || k.tangent == CurveTangent::Broken) {
-            undoRowLabel(tr("Slope"));
-            ImGui::SetNextItemWidth(field * 2 + (narrow ? spacing : 0.0f));
-            const bool broken = k.tangent == CurveTangent::Broken;
-            if (broken ? ImGui::DragFloat2("##slope", &k.inTangent, 0.01f, 0.0f, 0.0f, "%.4g") : ImGui::DragFloat("##slope", &k.inTangent, 0.01f, 0.0f, 0.0f, "%.4g")) {
-                if (!broken) k.outTangent = k.inTangent;
-                changed = true;
-            }
-            ImGui::SetItemTooltip("%s", broken ? tr("Slope before and after the key") : tr("Slope at the key"));
-            if (!narrow) ImGui::SameLine(0, spacing);
-            undoRowLabel(tr("Reach of the handles"));
-            ImGui::SetNextItemWidth(field * 2 + spacing);
-            changed |= ImGui::SliderFloat2("##weight", &k.inWeight, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SetItemTooltip("%s", tr("How far the handles before and after the key reach (share of the way to the next key)"));
-        }
-    } else {
-        hint(keys.empty() ? tr("Double-click: a new key. Right-click: more.") : trf("{} keys selected", keys.size()).c_str());
-    }
-    ImGui::EndDisabled();
     ImGui::PopID();
     return changed;
 }

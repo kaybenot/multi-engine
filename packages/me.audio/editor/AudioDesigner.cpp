@@ -24,6 +24,7 @@
 #include "me/editor/Colors.h"
 #include "me/editor/Controls.h"
 #include "me/editor/CurveEditor.h"
+#include "me/editor/CurveField.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
@@ -2003,7 +2004,7 @@ void AudioDesigner::drawAutomationLane(EditorContext& context, int ti, ImVec2 or
         if (ui::button(tr("New curve"), ui::Icon::Plus)) {
             AutomationCurve c;
             c.parameter = params.front().name;
-            c.points = {{params.front().min, 0.0f}, {params.front().max, 0.0f}};
+            c.curve = Curve::lines({{params.front().min, 0.0f}, {params.front().max, 0.0f}});
             track.automation.push_back(c);
             shown = static_cast<int>(track.automation.size()) - 1;
             changed = true;
@@ -2031,18 +2032,22 @@ void AudioDesigner::drawAutomationLane(EditorContext& context, int ti, ImVec2 or
         AutomationCurve& c = track.automation[static_cast<size_t>(shown)];
         const AudioParameterDesc* p = audioui::findParameter(params, c.parameter);
         const bool pitch = c.target == AutomationTarget::Pitch;
-        ui::CurveRange range;
-        range.xMin = p ? p->min : 0.0f;
-        range.xMax = p ? p->max : 1.0f;
-        range.yMin = pitch ? -24.0f : -40.0f;
-        range.yMax = pitch ? 24.0f : 12.0f;
-        float marker = NAN;
-        if (preview_ && AudioEngine::instance().playing(preview_)) marker = AudioEngine::instance().parameter(preview_, c.parameter);
-        else if (auto it = previewParams_.find(c.parameter); it != previewParams_.end()) marker = it->second;
+        ui::CurveOptions options;
+        options.xMin = p ? p->min : 0.0f;
+        options.xMax = p ? p->max : 1.0f;
+        options.yShownMin = pitch ? -24.0f : -40.0f;
+        options.yShownMax = pitch ? 24.0f : 12.0f;
+        options.wrap = false;  // a parameter stays between its ends
+        options.compact = true;
+        options.size = ImVec2(laneW, laneH - fs - 8);
+        if (preview_ && AudioEngine::instance().playing(preview_)) options.marker = AudioEngine::instance().parameter(preview_, c.parameter);
+        else if (auto it = previewParams_.find(c.parameter); it != previewParams_.end()) options.marker = it->second;
         ImGui::SetCursorScreenPos(ImVec2(origin.x + headerW, origin.y + 2));
-        if (ui::curveEditor("curve", c.points, range, marker, ImVec2(laneW, laneH - fs - 8))) changed = true;
+        ImGui::PushID(shown);  // (each curve its own view and selection)
+        if (ui::curveEdit("curve", c.curve, options)) changed = true;
+        ImGui::PopID();
         ImGui::SetCursorScreenPos(ImVec2(origin.x + headerW, origin.y + laneH - fs - 4));
-        ImGui::TextDisabled("%s", trf("across: {} {:g} .. {:g}   up: {}", c.parameter, range.xMin, range.xMax, pitch ? tr("pitch -24 .. +24 semitones") : tr("volume -40 .. +12 dB")).c_str());
+        ImGui::TextDisabled("%s", trf("across: {} {:g} .. {:g}   up: {}", c.parameter, options.xMin, options.xMax, pitch ? tr("pitch in semitones") : tr("volume in dB")).c_str());
     }
     ImGui::PopID();
 }

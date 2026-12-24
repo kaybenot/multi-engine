@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "CurveJson.h"
 #include "me/audio/AudioEvent.h"
 #include "me/core/Json.h"
 
@@ -18,7 +19,6 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 
 const char* const kSourceNames[] = {"parameter", "time", "lfo", "envelope", "random", "follower"};
-const char* const kShapeNames[] = {"linear", "smooth", "step"};
 const char* const kLfoNames[] = {"sine", "triangle", "square", "sawUp", "sawDown", "sampleAndHold"};
 
 const char* const kSyncNames[] = {"Off", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/4 dotted", "1/8 dotted", "1/4 triplet", "1/8 triplet"};
@@ -47,10 +47,7 @@ json Modulation::toJson() const {
         case ModSource::Parameter:
         case ModSource::Time: {
             if (source == ModSource::Parameter) j["parameter"] = parameter;
-            json pts = json::array();
-            for (const ModPoint& p : points) pts.push_back(json::array({p.x, p.y}));
-            j["points"] = pts;
-            if (shape != CurveShape::Linear) j["shape"] = kShapeNames[static_cast<int>(shape)];
+            j["points"] = curveToJson(curve);
             break;
         }
         case ModSource::Lfo:
@@ -97,13 +94,9 @@ Modulation Modulation::fromJson(const json& j) {
     jsonRead(j, "enabled", m.enabled);
     jsonRead(j, "depth", m.depth);
     jsonRead(j, "parameter", m.parameter);
-    if (auto it = j.find("points"); it != j.end() && it->is_array())
-        for (const json& p : *it)
-            if (p.is_array() && p.size() >= 2 && p[0].is_number() && p[1].is_number()) m.points.push_back({p[0].get<float>(), p[1].get<float>()});
-    std::sort(m.points.begin(), m.points.end(), [](const ModPoint& a, const ModPoint& b) { return a.x < b.x; });
     s.clear();
     jsonRead(j, "shape", s);
-    m.shape = static_cast<CurveShape>(indexOf(kShapeNames, s, 0));
+    if (const auto it = j.find("points"); it != j.end()) m.curve = curveOfPoints(*it, s);
     s.clear();
     jsonRead(j, "lfoShape", s);
     m.lfoShape = static_cast<LfoShape>(indexOf(kLfoNames, s, 0));
@@ -130,19 +123,6 @@ Modulation Modulation::fromJson(const json& j) {
     m.floorDb = std::clamp(m.floorDb, -120.0f, -1.0f);
     if (const auto it = j.find("pos"); it != j.end() && it->is_array() && it->size() == 2 && (*it)[0].is_number() && (*it)[1].is_number()) m.x = (*it)[0].get<float>(), m.y = (*it)[1].get<float>();
     return m;
-}
-
-float Modulation::evaluate(float x) const {
-    if (points.empty()) return 0.0f;
-    if (x <= points.front().x) return points.front().y;
-    if (x >= points.back().x) return points.back().y;
-    const auto it = std::upper_bound(points.begin(), points.end(), x, [](float v, const ModPoint& p) { return v < p.x; });
-    const ModPoint& b = *it;
-    const ModPoint& a = *(it - 1);
-    if (shape == CurveShape::Step) return a.y;
-    float t = b.x > a.x ? (x - a.x) / (b.x - a.x) : 1.0f;
-    if (shape == CurveShape::Smooth) t = t * t * (3.0f - 2.0f * t);
-    return a.y + (b.y - a.y) * t;
 }
 
 float lfoValue(LfoShape shape, double phase, float held) {

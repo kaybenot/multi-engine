@@ -36,7 +36,7 @@ C# has `MultiEngine.Curve`, a readonly struct of the same 8 bytes. It evaluates 
 
 ### The editor
 
-`ui::curveField` (a small plot that opens the editor) and `ui::curveEdit` (`me/editor/CurveField.h`) work on a `me::Curve` and stand on the `CurveView` of the Animation window. The inspector, the VFX Graph and the Terrain Graph use them; editor libraries of packages can too.
+`ui::curveField` (a small plot that opens the editor) and `ui::curveEdit` (`me/editor/CurveField.h`) work on a `me::Curve` and stand on the `CurveView` of the Animation window. The inspector, the VFX Graph, the Terrain Graph and the Audio Designer use them; editor libraries of packages can too.
 
 ### Systems moved
 
@@ -69,7 +69,20 @@ A road or river of a terrain (`TerrainVolume`) follows the `Spline` of its entit
 
 The limit of 16 points is gone, and the terrain's own Points tool with it: the editor's tool drags the points of roads over the ground (`EditorPackage::splineOnGround`), and those of any curve when its option says so.
 
-## Next stages
+## Stage 4: audio
 
-4. **Audio Designer**: automation and modulation curves on `me::Curve`.
+| Curve | Before | Files (`points`) |
+|---|---|---|
+| Automation of a track | pairs, straight lines | the same |
+| Modulation by a parameter or in time | pairs and one shape for all of them | plain pairs are straight; `shape` beside them (*smooth*, *step*) is still read, and saved as keys |
+| Curve node of a sound graph | pairs and a parameter `shape` | the same; `shape` is no longer a parameter of the node |
+
+- `AutomationCurve::curve`, `Modulation::curve` and `SoundNode::curve` replace the lists of points. Assistants may keep writing plain pairs with a shape: it is the short way to say the common cases.
+- A sound reads its curve for every sample in order, so `Curve::evaluate` has a form that remembers the segment.
+- Checked against the code before: the 34 ready-made sounds differ by at most 0.00003 of full scale (-91 dB: the last bit of a float in a curve that sets a frequency), random automation, modulation and node curves by rounding only. Two points at one place, a jump, are kept as a jump right after it.
+- Fades of clips stay a choice from a list: four names are quicker than drawing, and each has a meaning (equal power).
+- `ui::curveEditor`, the box of points these curves had, is gone. In the automation lane, where there is no room, `CurveOptions::compact` puts what is under the canvas into the right button's menu.
+
+## Next stage
+
 5. **Tools along a spline**: objects placed along it, meshes swept along it, cameras.

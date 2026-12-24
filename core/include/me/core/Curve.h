@@ -49,6 +49,8 @@ struct Curve {
     bool empty() const { return keys.empty(); }
     // The value at a time (no keys: 0).
     float evaluate(float time) const;
+    // The same, faster for times read in order (samples of a sound): `segment` is kept between the calls, 0 at first.
+    float evaluate(float time, size_t& segment) const;
     // How fast the value changes there (per unit of time; a held segment: 0).
     float slope(float time) const;
     // Asset / stepped curves: the key in effect at a time (-1: none).

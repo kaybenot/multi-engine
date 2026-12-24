@@ -9,7 +9,6 @@
 
 #include "me/audio/Bake.h"
 #include "me/core/Log.h"
-#include "me/editor/CurveEditor.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
@@ -617,15 +616,6 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
     changed |= ui::sliderFloat(tr("Fade in (s)"), &d.fadeIn, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
     changed |= ui::sliderFloat(tr("Fade out (s)"), &d.fadeOut, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
     return changed;
-}
-
-bool curveEditor(const char* id, AutomationCurve& curve, float xMin, float xMax, float yMin, float yMax, float marker, ImVec2 size) {
-    ui::CurveRange range;
-    range.xMin = xMin;
-    range.xMax = xMax;
-    range.yMin = yMin;
-    range.yMax = yMax;
-    return ui::curveEditor(id, curve.points, range, marker, size);
 }
 
 }  // namespace me::editor::audioui
