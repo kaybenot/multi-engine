@@ -4,7 +4,7 @@
 //
 //   1. gatherBakeInput(world): a copy of what the mesh is made from: Static entities with a
 //      Collider (primitives as triangles, Mesh colliders from their .col files) on the layers of
-//      the bake settings, terrains (.hcol height fields), NavModifier volumes, NavLinks and water
+//      the bake settings, terrains (.hcol height fields), plants with collision, NavModifier volumes, NavLinks and water
 //      surfaces. Fast (main thread); nothing of the world is used afterwards.
 //   2. bakeNavMesh(input, previous): tiles of every agent type (Recast), in parallel. A tile whose
 //      input hash (the geometry around it and the settings) is the same as in `previous` is kept
@@ -21,6 +21,7 @@
 #include "me/navigation/NavHierarchy.h"
 #include "me/navigation/NavigationSettings.h"
 #include "me/physics/HeightFieldCollision.h"
+#include "me/physics/StaticColliders.h"
 
 namespace me {
 
@@ -112,6 +113,8 @@ struct BakeInput {
     std::vector<VolumeSource> volumes;
     std::vector<LinkSource> links;
     std::vector<WaterSource> waters;
+    // Things that stand on the ground and are no entities (trees of a vegetation package): each tile asks for its own.
+    std::vector<std::shared_ptr<const StaticColliderField>> placed;
     Bounds bounds;  // of the walkable geometry (meshes and terrains)
     // Streaming maps: tiles are grouped into files per map cell of this size (0: one file).
     float mapCellSize = 0.0f;

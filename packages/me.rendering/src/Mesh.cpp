@@ -25,6 +25,12 @@ struct SkinHeader {
     uint32_t skinCount;  // 0 or vertexCount
     uint32_t boneCount;
 };
+// Each simplified copy, from version 4 on: its indices and its parts follow.
+struct LodHeader {
+    float error;
+    uint32_t indexCount;
+    uint32_t partCount;
+};
 }  // namespace
 
 void computeBounds(MeshData& mesh) {
@@ -60,6 +66,14 @@ bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::str
     const uint32_t parts = static_cast<uint32_t>(mesh.submeshes.size());
     out.write(reinterpret_cast<const char*>(&parts), sizeof(parts));
     out.write(reinterpret_cast<const char*>(mesh.submeshes.data()), static_cast<std::streamsize>(parts * sizeof(SubMesh)));
+    const uint32_t lods = static_cast<uint32_t>(mesh.lods.size());
+    out.write(reinterpret_cast<const char*>(&lods), sizeof(lods));
+    for (const MeshLod& lod : mesh.lods) {
+        const LodHeader lh{lod.error, static_cast<uint32_t>(lod.indices.size()), static_cast<uint32_t>(lod.parts.size())};
+        out.write(reinterpret_cast<const char*>(&lh), sizeof(lh));
+        out.write(reinterpret_cast<const char*>(lod.indices.data()), static_cast<std::streamsize>(lod.indices.size() * sizeof(uint32_t)));
+        out.write(reinterpret_cast<const char*>(lod.parts.data()), static_cast<std::streamsize>(lod.parts.size() * sizeof(SubMesh)));
+    }
     return static_cast<bool>(out);
 }
 
@@ -110,6 +124,32 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
                 if (error) *error = "submesh out of range in " + path.string();
                 return false;
             }
+    }
+    mesh.lods.clear();
+    if (h.version >= 4) {
+        uint32_t lods = 0;
+        in.read(reinterpret_cast<char*>(&lods), sizeof(lods));
+        for (uint32_t l = 0; in && l < lods; ++l) {
+            LodHeader lh{};
+            in.read(reinterpret_cast<char*>(&lh), sizeof(lh));
+            // (a copy never has more triangles than the mesh; the parts are the mesh's)
+            bool ok = in && lh.indexCount <= h.indexCount && lh.partCount == std::max<size_t>(mesh.submeshes.size(), 1) && lh.error >= 0.0f;
+            if (ok) {
+                MeshLod& lod = mesh.lods.emplace_back();
+                lod.error = lh.error;
+                lod.indices.resize(lh.indexCount);
+                lod.parts.resize(lh.partCount);
+                in.read(reinterpret_cast<char*>(lod.indices.data()), static_cast<std::streamsize>(lh.indexCount * sizeof(uint32_t)));
+                in.read(reinterpret_cast<char*>(lod.parts.data()), static_cast<std::streamsize>(lh.partCount * sizeof(SubMesh)));
+                ok = static_cast<bool>(in);
+                for (const SubMesh& s : lod.parts) ok = ok && uint64_t{s.firstIndex} + s.indexCount <= lh.indexCount;
+                for (uint32_t i : lod.indices) ok = ok && i < h.vertexCount;
+            }
+            if (!ok) {
+                if (error) *error = "invalid simplified copy in " + path.string();
+                return false;
+            }
+        }
     }
     if (!in) {
         if (error) *error = "truncated .mesh file: " + path.string();

@@ -58,6 +58,36 @@ void SceneRenderer::useMaterial(MaterialHandle m) {
     build_.used.push_back(m);
 }
 
+// Which copy of its mesh every item is drawn with (docs/design/mesh-lod.md): the simplest one whose error, seen from where
+// the item is nearest to the camera, is smaller than QualityLevel::lodPixelError. `pixelsPerMeter`: how many pixels a meter
+// has 1 m away (at any distance for an orthographic view).
+void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter) {
+    ME_PROFILE_SCOPE("Render: model detail");
+    const float allowed = quality_.lodPixelError;
+    itemLods_.assign(items.size(), 0);
+    if (!(allowed > 0.0f)) return;
+    JobSystem::instance().parallelFor(items.size(), 2048, [&](size_t begin, size_t end, unsigned) {
+        for (size_t i = begin; i < end; ++i) {
+            const DrawItem& item = items[i];
+            if (item.mesh >= meshes_.size() || meshes_[item.mesh].lods.empty()) continue;
+            const GpuMesh& mesh = meshes_[item.mesh];
+            const bool posed = item.bones && item.boneCount && item.boneCount == mesh.boneCount;
+            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax);
+            const float* scale = item.instance.scale;
+            float pixels = pixelsPerMeter * std::max({std::abs(scale[0]), std::abs(scale[1]), std::abs(scale[2])});  // of 1 m of the mesh
+            if (!view.orthographic) {
+                const float distance = std::sqrt(lengthSq(s.center - view.cameraPosition)) - s.radius;
+                if (distance <= 0.0f) continue;
+                pixels /= distance;
+            }
+            for (const GpuMesh::Lod& lod : mesh.lods) {  // (errors grow from copy to copy)
+                if (lod.error * pixels > allowed) break;
+                ++itemLods_[i];
+            }
+        }
+    });
+}
+
 // The order of the draws: opaque items by (queue, shader, materials that share draws, mesh, part), then transparent ones by
 // queue, the farthest first. Keys and places are sorted, not the items: they are big, and there can be tens of thousands.
 std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawItem> items, const Vec3& eye) {
@@ -82,7 +112,7 @@ std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawIte
             if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet || item.vertices ? 0x80000000u : 0u);
             k.words[0] = queue << 32 | shader;
             k.words[1] = uint64_t{batchMaterial_[itemMaterials_[i]]} << 32 | page;
-            k.words[2] = uint64_t{item.mesh} << 32 | item.firstIndex;
+            k.words[2] = uint64_t{item.mesh} << 32 | itemIndices(item, itemLods_[i]).first;  // (the part, and which copy of it)
             ++opaque;
         }
     }
@@ -103,6 +133,7 @@ std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawIte
     for (uint32_t i = 0; i < count; ++i) {
         sorted_[i] = items[sortOrder_[i]];
         sorted_[i].material = itemMaterials_[sortOrder_[i]];
+        sorted_[i].lod = itemLods_[sortOrder_[i]];
     }
     return sorted_.begin() + opaque;
 }
@@ -396,6 +427,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     itemMaterials_.resize(items.size());
     for (size_t i = 0; i < items.size(); ++i) itemMaterials_[i] = validMaterial(items[i].material);
     planMaterialBatches(itemMaterials_);
+    chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
     const auto firstTransparent = sortItems(items, view.cameraPosition);
     auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
     // a lighting path (Render path in Project Settings > Rendering, LightingPath.h): the opaque items it can draw go
@@ -430,6 +462,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     std::vector<SceneInstance> prevInstances;
     findMovingItems(target, temporal, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
+    surfaceJobs_.clear();
     for (const DrawItem& item : sorted_) useMaterial(item.material);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
     planMotionDraws();
@@ -1219,6 +1252,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         for (size_t k = 0; k < build_.used.size(); ++k)
             if (shaders_[materials_[build_.used[k]].shader].meta->state.instancedMaterials)
                 blockOf[build_.used[k]] = static_cast<float>(k * blockStride / 16 + 1);
+        for (SurfaceJob& job : surfaceJobs_)
+            for (DrawItem& item : job.items) item.instance.pad[0] = blockOf[item.material];
         for (DrawItem& item : sorted_) {
             item.instance.pad[0] = blockOf[item.material];
             if (!item.values) continue;
@@ -1232,9 +1267,15 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t clusterBytes = clustered && !build_.gpuLights ? cl.clusters().size() * sizeof(uint32_t) : 16;
     const size_t indexBytes = std::max<size_t>(cl.indices().size() * sizeof(uint32_t), 16);
     const size_t shadowViewBytes = std::max<size_t>(planner.views().size(), 1) * sizeof(ShadowViewGpu);
-    const size_t instanceBytes = (sorted_.size() + shadowCasters_.size()) * sizeof(SceneInstance);
+    size_t surfaceViews = 0, surfaceItems = 0;
+    for (const SurfaceJob& job : surfaceJobs_) {
+        surfaceViews += job.views.size();
+        surfaceItems += job.items.size();
+    }
+    const size_t instanceBytes = (sorted_.size() + shadowCasters_.size() + surfaceItems) * sizeof(SceneInstance);
     const size_t oCasterFrames = frameBytes;
-    const size_t oMaterials = oCasterFrames + shadowDraws_.size() * frameBytes;
+    const size_t oSurfaceFrames = oCasterFrames + shadowDraws_.size() * frameBytes;
+    const size_t oMaterials = oSurfaceFrames + surfaceViews * frameBytes;
     const size_t oLights = alignUp(oMaterials + materialBytes, alignment_);
     const size_t oClusters = alignUp(oLights + lightBytes, alignment_);
     const size_t oIndices = alignUp(oClusters + clusterBytes, alignment_);
@@ -1250,8 +1291,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     size_t base = 0;
     uint8_t* data = reserve(frameIndex, oDriven + drivenBytes, base);
     rhi::ResourceSet frameSet = data ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
-    rhi::ResourceSet casterSet = frameSet && !shadowDraws_.empty() ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
-    if (!data || !frameSet || (!shadowDraws_.empty() && !casterSet)) return;
+    const bool casters = !shadowDraws_.empty() || !surfaceJobs_.empty();
+    rhi::ResourceSet casterSet = frameSet && casters ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
+    if (!data || !frameSet || (casters && !casterSet)) return;
     ExtensionLights extensionLights;  // lights the extensions' effects emit (bindings 18, 19)
     for (const ExtensionSlot& s : extensions_)
         if (s.extension->lights(extensionLights)) break;
@@ -1310,6 +1352,18 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const EnvironmentSettings& env = view.environment;
         if (fogRecorded) std::memcpy(fd.fog, fog_->frameData(), sizeof(fd.fog));
         if (cloudsRecorded) std::memcpy(fd.clouds, clouds_->frameData(), sizeof(fd.clouds));
+        {
+            const WindSettings& wind = env.wind;
+            constexpr double kTurn = 6.283185307179586;
+            const float angle = wind.direction * static_cast<float>(kTurn / 360.0), speed = std::max(wind.speed, 0.0f) / 3.6f;
+            const double size = std::max(static_cast<double>(wind.gustSize), 1.0);
+            fd.wind[0] = std::cos(angle);
+            fd.wind[1] = std::sin(angle);
+            fd.wind[2] = speed;
+            fd.wind[3] = std::clamp(wind.gusts, 0.0f, 1.0f);
+            fd.wind2[0] = static_cast<float>(kTurn / size);
+            fd.wind2[1] = static_cast<float>(std::fmod(static_cast<double>(view.time) * speed / size * kTurn, kTurn));
+        }
         fd.origin[0] = view.renderOrigin.x;
         fd.origin[1] = view.renderOrigin.y;
         fd.origin[2] = view.renderOrigin.z;
@@ -1436,6 +1490,30 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             std::memcpy(data + offset, &cf, sizeof(cf));
             draw.frameOffset = base + offset;
         }
+        // of each view of a surface picture: a camera of its own, no wind
+        size_t surfaceOffset = oSurfaceFrames;
+        for (SurfaceJob& job : surfaceJobs_)
+            for (const SurfacePicture::View& s : job.views) {
+                FrameData cf = fd;
+                const Mat4 p = reversedDepth(s.projection, s.nearPlane, s.farPlane), vp = p * s.view, inv = inverse(s.view);
+                copyMatrix(s.view, cf.view);
+                copyMatrix(p, cf.proj);
+                copyMatrix(vp, cf.viewProj);
+                copyMatrix(inv, cf.invView);
+                copyMatrix(inverse(p), cf.invProj);
+                copyMatrix(inverse(vp), cf.invViewProj);
+                const Vec3 dir = normalize(Vec3{-inv.m[2][0], -inv.m[2][1], -inv.m[2][2]});
+                const float eye[4] = {inv.m[3][0], inv.m[3][1], inv.m[3][2], s.projection.m[3][3] != 0.0f ? 1.0f : 0.0f};
+                std::memcpy(cf.cameraPos, eye, sizeof(eye));
+                cf.cameraDir[0] = dir.x;
+                cf.cameraDir[1] = dir.y;
+                cf.cameraDir[2] = dir.z;
+                cf.wind[2] = 0.0f;
+                cf.shadowMain[0] = 0.0f;
+                std::memcpy(data + surfaceOffset, &cf, sizeof(cf));
+                job.frameOffsets.push_back(base + surfaceOffset);
+                surfaceOffset += frameBytes;
+            }
 
         size_t offset = oMaterials;
         for (MaterialHandle m : build_.used) {
@@ -1473,6 +1551,14 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         for (size_t i = 0; i < shadowCasters_.size(); ++i)
             std::memcpy(data + oInstances + (sorted_.size() + i) * sizeof(SceneInstance), &sorted_[shadowCasters_[i]].instance,
                         sizeof(SceneInstance));
+        size_t surfaceInstance = oInstances + (sorted_.size() + shadowCasters_.size()) * sizeof(SceneInstance);
+        for (SurfaceJob& job : surfaceJobs_) {
+            job.instanceOffset = base + surfaceInstance;
+            for (const DrawItem& item : job.items) {
+                std::memcpy(data + surfaceInstance, &item.instance, sizeof(SceneInstance));
+                surfaceInstance += sizeof(SceneInstance);
+            }
+        }
         for (const SkinJob& job : skinJobs_) {
             const DrawItem& item = sorted_[job.item];
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));

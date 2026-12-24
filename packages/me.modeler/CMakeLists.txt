@@ -14,7 +14,7 @@ me_add_package(
         editor/ModelerScene.cpp
         editor/ModelerPanels.cpp
         editor/ModelerTools.cpp
-    EDITOR_LINK me_modeler_geometry
+    EDITOR_LINK me_modeler_geometry me_mesh_lods
     EDITOR_FACTORY createModelerEditor)
 
 if(ME_BUILD_TESTS)

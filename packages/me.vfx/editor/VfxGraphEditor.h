@@ -123,7 +123,7 @@ private:
     void pushDownOverlaps();
     bool drawOption(Node& node, const OptionDef& o, float width, bool full);
     bool drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width);
-    bool curveWidget(const char* id, std::string& text, ImVec2 size);
+    bool curveWidget(const char* id, std::string& text, ImVec2 size, bool overLife);
     bool gradientWidget(const char* id, std::string& text, ImVec2 size);
     bool assetPicker(const char* id, AssetType type, uint64_t& asset, float width);
     void drawSearchPopup();
@@ -169,7 +169,7 @@ private:
     // inspector
     enum class InspectorTab { Effect, Node, Property } inspectorTab_ = InspectorTab::Effect;
     // curve / gradient editors
-    int curveKey_ = -1, gradientKey_ = 0;
+    int gradientKey_ = 0;
 
     // compile + preview
     VfxBackgroundCompiler compiler_;

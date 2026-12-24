@@ -364,8 +364,7 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t
         const GpuMesh& mesh = meshes_[h];
         const uint32_t count = static_cast<uint32_t>(last - first);
         const DrawItem& head = sorted_[first];
-        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
-        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        const auto [firstIndex, indexCount] = itemIndices(head);
         const rhi::Pipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
         if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
             bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);

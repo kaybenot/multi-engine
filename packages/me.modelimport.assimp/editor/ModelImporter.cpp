@@ -609,6 +609,14 @@ ImportSettings readImportSettings(const fs::path& modelFile) {
         s.rootMotion = j.value("rootMotion", std::string("inPlace")) == "keep" ? RootMotion::Keep : RootMotion::InPlace;
         s.restFrame = j.value("restFrame", -1);
         s.convertClips = anim::convertsTakes(j);
+        if (const auto it = j.find("lods"); it != j.end() && it->is_object()) {
+            const nlohmann::json& l = *it;
+            s.lods.enabled = l.value("enabled", s.lods.enabled);
+            s.lods.count = l.value("count", s.lods.count);
+            s.lods.reduction = l.value("reduction", s.lods.reduction);
+            s.lods.minTriangles = l.value("minTriangles", s.lods.minTriangles);
+            s.lods.maxError = l.value("maxError", s.lods.maxError);
+        }
         if (const auto it = j.find("excludeNodes"); it != j.end() && it->is_array())
             for (const auto& name : *it)
                 if (name.is_string() && !name.get<std::string>().empty()) s.excludeNodes.push_back(name.get<std::string>());
@@ -628,6 +636,15 @@ void writeImportSettings(const fs::path& modelFile, const ImportSettings& settin
     else j.erase("restFrame");
     if (settings.excludeNodes.empty()) j.erase("excludeNodes");
     else j["excludeNodes"] = settings.excludeNodes;
+    const MeshLodSettings usual;
+    nlohmann::json lods = nlohmann::json::object();
+    if (settings.lods.enabled != usual.enabled) lods["enabled"] = settings.lods.enabled;
+    if (settings.lods.count != usual.count) lods["count"] = settings.lods.count;
+    if (settings.lods.reduction != usual.reduction) lods["reduction"] = settings.lods.reduction;
+    if (settings.lods.minTriangles != usual.minTriangles) lods["minTriangles"] = settings.lods.minTriangles;
+    if (settings.lods.maxError != usual.maxError) lods["maxError"] = settings.lods.maxError;
+    if (lods.empty()) j.erase("lods");
+    else j["lods"] = std::move(lods);
     if (settings.convertClips) {
         if (j.contains("animation") && j["animation"].is_object()) {
             j["animation"].erase("convert");
@@ -732,6 +749,7 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
     bool bones = false;
     for (unsigned m = 0; m < scene->mNumMeshes; ++m) bones = bones || scene->mMeshes[m]->HasBones();
     out = ModelImport{};
+    out.lods = settings.lods;
     const std::vector<bool> used = excludeNodes(scene, settings, out);
     if (std::find(used.begin(), used.end(), true) == used.end() && scene->mNumAnimations == 0) {
         if (error) *error = "every mesh of the file is excluded (excludeNodes)";
@@ -825,6 +843,7 @@ bool takeCreatedAssets() {
 bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std::string* error) {
     if (const AssetInfo* info = assets.find(id))
         if (!writeMaterials(assets, info->path, model, error)) return false;
+    buildMeshLods(model.mesh, model.lods);
     if (!writeMesh(assets.importedPath(id, ".mesh"), model.mesh, error)) return false;
     const fs::path skel = assets.importedPath(id, ".skel"), clips = assets.importedPath(id, ".anim");
     const fs::path collision = assets.importedPath(id, ".col");

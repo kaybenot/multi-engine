@@ -38,7 +38,7 @@ The canvas works like the Shader Graph's: right-click or Space adds a node (drop
 | Terrain Size | meters per side of the terrain being generated |
 | Existing Heightmap | a heightmap file of the project (.raw / .r16 / .png) stretched over the terrain: Min / Max Height, Flip X / Z |
 | Current Generated | the terrain's generated heights as they are (refine an imported heightmap) |
-| Curve | a curve edited in the inspector, for Curve Remap |
+| Curve | a curve drawn in the inspector with the engine's [curve editor](editor.md#curves), for Curve Remap |
 
 **Generators** (all have *Seed*: another pattern of the same settings)
 

@@ -7,6 +7,7 @@
 
 #include "VfxEditorUi.h"
 #include "VfxGraphEditor.h"
+#include "me/editor/CurveField.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
@@ -111,7 +112,7 @@ bool VfxGraphEditor::drawOption(Node& node, const OptionDef& o, float width, boo
     auto it = node.texts.find(o.name);
     if (it == node.texts.end()) it = node.texts.emplace(o.name, o.defaultText).first;
     std::string& text = it->second;
-    if (o.name == "Curve") return curveWidget("curve", text, ImVec2(width, full ? 60.0f : ImGui::GetFrameHeight()));
+    if (o.name == "Curve") return curveWidget("curve", text, ImVec2(width, full ? 60.0f : ImGui::GetFrameHeight()), node.type != "vfx.op.curve");
     if (o.name == "Gradient") return gradientWidget("gradient", text, ImVec2(width, full ? 24.0f : ImGui::GetFrameHeight()));
     if (o.name == "Mesh") {
         uint64_t asset = AssetDatabase::idFromString(text);
@@ -146,121 +147,33 @@ bool VfxGraphEditor::drawOption(Node& node, const OptionDef& o, float width, boo
 }
 
 // A curve (time 0..1 -> value): a small plot; click to edit the keys.
-bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size) {
-    bool c = false;
+bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size, bool overLife) {
     ImGui::PushID(id);
-    std::vector<CurveKey> keys = parseCurve(text);
-    float lo = 0.0f, hi = 1.0f;
-    for (const CurveKey& k : keys) lo = std::min(lo, k.v), hi = std::max(hi, k.v);
+    Curve curve = parseCurve(text);
+    eui::CurveOptions options;
+    if (overLife) {
+        options.xMin = 0.0f, options.xMax = 1.0f;
+        options.xLabel = tr("Life");
+        options.wrap = false;
+    }
     const ImVec2 a = ImGui::GetCursorScreenPos();
     const ImVec2 b(a.x + size.x, a.y + size.y);
-    ImGui::InvisibleButton("##plot", size);
-    const bool open = ImGui::IsItemClicked();
+    const bool open = ImGui::InvisibleButton("##plot", size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, b, eui::color(eui::Role::Canvas), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
-    auto plot = [&](ImVec2 min, ImVec2 max, float t, float v) {
-        return ImVec2(min.x + t * (max.x - min.x), max.y - (v - lo) / std::max(hi - lo, 1e-4f) * (max.y - min.y));
-    };
-    const ImVec2 pa(a.x + 2, a.y + 2), pb(b.x - 2, b.y - 2);
-    ImVec2 prev = plot(pa, pb, 0, evaluateCurve(keys, 0, true));
-    for (int i = 1; i <= 32; ++i) {
-        const float t = static_cast<float>(i) / 32.0f;
-        const ImVec2 p = plot(pa, pb, t, evaluateCurve(keys, t, true));
-        dl->AddLine(prev, p, eui::color(eui::Role::Accent), 1.5f);
-        prev = p;
-    }
-    dl->AddRect(a, b, eui::color(eui::Role::GridMajor), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
+    dl->AddRectFilled(a, b, eui::color(eui::Role::Canvas), eui::rounding(eui::Shape::Frame));
+    eui::curvePlot(dl, ImVec2(a.x + 2, a.y), ImVec2(b.x - 2, b.y), curve, options);
+    dl->AddRect(a, b, eui::color(eui::Role::GridMajor), eui::rounding(eui::Shape::Frame));
     ImGui::SetItemTooltip("%s", tr("Click to edit the curve."));
-    if (open) {
-        ImGui::OpenPopup("curveEditor");
-        curveKey_ = -1;
-    }
+    if (open) ImGui::OpenPopup("curveEditor");
+    bool c = false;
     if (ImGui::BeginPopup("curveEditor")) {
-        pushNormalUi();
-        ImGui::TextDisabled("%s", tr("Drag keys; double-click adds one, right-click removes it. X: life (0..1)."));
-        const ImVec2 size2(380, 200);
-        const ImVec2 ea = ImGui::GetCursorScreenPos(), eb(ea.x + size2.x, ea.y + size2.y);
-        ImGui::InvisibleButton("##editor", size2);
-        const bool hovered = ImGui::IsItemHovered();
-        ImDrawList* pl = ImGui::GetWindowDrawList();
-        pl->AddRectFilled(ea, eb, eui::color(eui::Role::Canvas));
-        for (int i = 1; i < 4; ++i) {
-            const float x = ea.x + size2.x * static_cast<float>(i) / 4.0f, y = ea.y + size2.y * static_cast<float>(i) / 4.0f;
-            pl->AddLine(ImVec2(x, ea.y), ImVec2(x, eb.y), eui::color(eui::Role::Grid));
-            pl->AddLine(ImVec2(ea.x, y), ImVec2(eb.x, y), eui::color(eui::Role::Grid));
-        }
-        // a stable range while dragging
-        const float rlo = std::min(0.0f, lo), rhi = std::max(1.0f, hi) + (hi > 1.0f ? (hi - rlo) * 0.15f : 0.0f);
-        auto toScreenK = [&](float t, float v) { return ImVec2(ea.x + t * size2.x, eb.y - (v - rlo) / std::max(rhi - rlo, 1e-4f) * size2.y); };
-        auto fromScreen = [&](ImVec2 p, float& t, float& v) {
-            t = std::clamp((p.x - ea.x) / size2.x, 0.0f, 1.0f);
-            v = rlo + (eb.y - p.y) / size2.y * (rhi - rlo);
-        };
-        ImVec2 last = toScreenK(0, evaluateCurve(keys, 0, true));
-        for (int i = 1; i <= 96; ++i) {
-            const float t = static_cast<float>(i) / 96.0f;
-            const ImVec2 p = toScreenK(t, evaluateCurve(keys, t, true));
-            pl->AddLine(last, p, eui::color(eui::Role::Accent), 2.0f);
-            last = p;
-        }
-        const ImVec2 mouse = ImGui::GetIO().MousePos;
-        int hot = -1;
-        for (size_t i = 0; i < keys.size(); ++i) {
-            const ImVec2 p = toScreenK(keys[i].t, keys[i].v);
-            const bool near = (p.x - mouse.x) * (p.x - mouse.x) + (p.y - mouse.y) * (p.y - mouse.y) < 64.0f;
-            if (near) hot = static_cast<int>(i);
-            pl->AddCircleFilled(p, near || curveKey_ == static_cast<int>(i) ? 6.0f : 4.5f, eui::color(eui::Role::Highlight));
-        }
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) curveKey_ = hot;
-        if (curveKey_ >= 0 && curveKey_ < static_cast<int>(keys.size()) && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0) && ImGui::IsItemActive()) {
-            fromScreen(mouse, keys[static_cast<size_t>(curveKey_)].t, keys[static_cast<size_t>(curveKey_)].v);
-            c = true;
-        }
-        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hot < 0) {
-            CurveKey k;
-            fromScreen(mouse, k.t, k.v);
-            keys.push_back(k);
-            c = true;
-        }
-        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && hot >= 0 && keys.size() > 1) {
-            keys.erase(keys.begin() + hot);
-            curveKey_ = -1;
-            c = true;
-        }
-        char range[64];
-        std::snprintf(range, sizeof range, "%.2g .. %.2g", static_cast<double>(rlo), static_cast<double>(rhi));
-        pl->AddText(ImVec2(ea.x + 4, ea.y + 2), eui::color(eui::Role::TextDim), range);
-        if (curveKey_ >= 0 && curveKey_ < static_cast<int>(keys.size())) {
-            ImGui::SetNextItemWidth(size2.x);
-            c |= ImGui::DragFloat2("##key", &keys[static_cast<size_t>(curveKey_)].t, 0.005f, 0.0f, 0.0f, "%.3f");
-        }
-        // presets
-        struct Preset {
-            const char* name;
-            const char* text;
-        };
-        static const Preset presets[] = {{"Fade out", "0:1, 1:0"},     {"Fade in", "0:0, 1:1"},          {"In and out", "0:0, 0.2:1, 0.8:1, 1:0"},
-                                         {"Pop", "0:0, 0.1:1.2, 0.25:1, 1:0.6"}, {"Bell", "0:0, 0.5:1, 1:0"}, {"Constant", "0:1, 1:1"}};
-        for (const Preset& p : presets) {
-            if (&p != presets) ImGui::SameLine();
-            if (me::editor::ui::smallButton(tr(p.name))) {
-                keys = parseCurve(p.text);
-                c = true;
-            }
-        }
-        std::string raw = c ? formatCurve(keys) : text;
-        ImGui::SetNextItemWidth(size2.x);
-        if (inputString("##raw", raw, false, ImVec2(0, 0), ImGuiInputTextFlags_EnterReturnsTrue)) {
-            text = formatCurve(parseCurve(raw));
-            popNormalUi();
-            ImGui::EndPopup();
-            ImGui::PopID();
-            return true;
-        }
+        pushNormalUi();  // the canvas may be zoomed
+        options.size.x = ImGui::GetFontSize() * 30;
+        c = eui::curveEdit("edit", curve, options);
         popNormalUi();
         ImGui::EndPopup();
     }
-    if (c) text = formatCurve(keys);
+    if (c) text = formatCurve(curve);
     ImGui::PopID();
     return c;
 }
