@@ -99,7 +99,8 @@ private:
     struct Own {
         std::deque<Step> steps;
         bool simulated = false;  // from the server's first answer on
-        Vec3 previousPosition, position, offset;  // offset: what is left of a correction
+        WorldPosition previousPosition, position;
+        Vec3 offset;  // offset: what is left of a correction
         Quat previousRotation, rotation, turned;
         bool seen = false;
     };

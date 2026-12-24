@@ -12,7 +12,7 @@ namespace me {
 int PositionEncoding::bits() const {
     const double steps = 2.0 * static_cast<double>(range) / static_cast<double>(precision);
     if (!(steps > 1.0)) return 1;
-    return static_cast<int>(std::clamp(std::ceil(std::log2(steps + 1.0)), 1.0, 32.0));
+    return static_cast<int>(std::clamp(std::ceil(std::log2(steps + 1.0)), 1.0, 48.0));
 }
 
 void registerBuiltins(ComponentRegistry& registry, const PositionEncoding& positions) {

@@ -69,7 +69,7 @@ Entity → Terrain → **Endless Terrain** makes ground that is generated while 
 - Each terrain is an entity of its own that looks and collides like the Terrain component of the world's entity and gets a copy of its **Vegetation**, so forests and grass cover the endless ground too. On the server these entities are server-only.
 - `Terrain.Sample` finds nothing where nobody is. A **Terrain Anchor** component keeps the ground around an entity on the server without a player: a caravan, a base that is attacked while nobody is there.
 
-The edit scene shows nothing of it: look at the shape in the graph's preview, and at the world in play mode. Terrain files placed by hand and an endless terrain can be in one scene, but nothing joins their edges. Positions are 32-bit floats and replicated within *Network → World size* (16 km from the origin by default): a game that lets players go farther raises that setting.
+The edit scene shows nothing of it: look at the shape in the graph's preview, and at the world in play mode. Terrain files placed by hand and an endless terrain can be in one scene, but nothing joins their edges. Positions are exact at any distance, but replicated within *Network → World size* (16 km from the origin by default): a game that lets players go farther raises that setting.
 
 ## Material
 

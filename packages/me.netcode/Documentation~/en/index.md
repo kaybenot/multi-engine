@@ -199,7 +199,7 @@ To try a slow connection, set **Bandwidth** under Play settings → Simulated ne
 
 The settings start with values that fit most games and can be set to any number: players, friends in host co-op, tick rate, view distance, snapshot budget (0: no limit) and its limits per player, how rarely far entities are sent, message size. Two of them are about the world itself (Project Settings → Network):
 
-- **World size:** positions are sent within ±16 km of the origin by default. A game with a bigger world sets a bigger one; each doubling costs one bit per axis.
+- **World size:** positions are sent within ±16 km of the origin by default. A game with a bigger world sets a bigger one; each doubling costs one bit per axis (1000 km at 2 mm: 30 bits instead of 24). `Transform.Position` is exact at any distance, on the server, in physics and on the screen.
 - **Position precision:** 2 mm by default.
 
 What stays fixed, and why, is listed in the design note `docs/design/limits.md`.

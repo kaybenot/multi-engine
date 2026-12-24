@@ -241,7 +241,7 @@ namespace MultiEngine.Generators
             string? integer = IntegerKind(type.SpecialType);
             if (integer != null) return integer;
             string display = type.ToDisplayString();
-            if (display == "System.Numerics.Vector3") return "Vec3";
+            if (display == "System.Numerics.Vector3" || display == "MultiEngine.WorldPosition") return "Vec3";
             if (display == "System.Numerics.Quaternion") return "Quat";
             if (display == "MultiEngine.EntityId") return "UInt";
             if (display == "MultiEngine.UiId") return "UInt";  // package me.ui: an element of a UI document

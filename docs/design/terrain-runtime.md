@@ -2,7 +2,7 @@
 
 Stage 3 of [endless terrain](terrain-streaming.md): a world that is generated around the players, ground that game code digs, raises and
 paints, and saves that hold only what the players changed. Packages `me.terrain`, `me.terrain.graph`, `me.physics`, `me.navigation`,
-`me.vegetation`. Status: **in progress 2026-12-24**: parts 1 to 4 (graphs in games, terrains around players, changing the ground, saving).
+`me.vegetation`. Status: **implemented 2026-12-24**.
 
 ## What is missing
 

@@ -269,7 +269,7 @@ float waterEdgeFade(const WaterSurface& s, float localX, float localZ) {
     return std::clamp(inside / 3.0f, 0.0f, 1.0f);
 }
 
-WaterSample sampleWater(const World& world, Vec3 p, double time) {
+WaterSample sampleWater(const World& world, const WorldPosition& p, double time) {
     WaterSample out;
     struct Components {  // asked for every floating body every tick: resolved once per registry
         Components() = default;

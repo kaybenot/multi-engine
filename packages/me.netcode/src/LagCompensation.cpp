@@ -9,9 +9,10 @@ namespace me {
 
 namespace {
 
-// The distance along a ray (dir normalized) to the first point within `r` of the segment a-b; < 0: none. 0 if the
-// origin is inside already.
-float rayCapsule(Vec3 origin, Vec3 dir, Vec3 a, Vec3 b, float r) {
+// The distance along a ray (dir normalized) to the first point within `r` of the segment a-b, both ends as seen from
+// where the ray starts; < 0: none. 0 if it starts inside.
+float rayCapsule(Vec3 dir, Vec3 a, Vec3 b, float r) {
+    const Vec3 origin{};
     if (segmentDistance(origin, origin, a, b) <= r) return 0.0f;
     auto sphere = [&](Vec3 center) -> float {
         const Vec3 oc = origin - center;
@@ -85,7 +86,7 @@ bool MapInstance::raycastPast(const PastRay& ray, PastHit& out) const {
 
     // the physics world as it is now stops the shot; bodies of entities with history are passed (their past counts)
     if (physics_ && ray.worldLayers != 0) {
-        Vec3 from = ray.origin;
+        WorldPosition from = ray.origin;
         float travelled = 0.0f;
         for (int pass = 0; pass < 16 && travelled < limit; ++pass) {
             RaycastHit hit;
@@ -113,7 +114,7 @@ bool MapInstance::raycastPast(const PastRay& ray, PastHit& out) const {
         HistoryCapsule capsule;
         const NetTime t = pastTimeFor(ray, e);
         if (!history_.capsuleAt(e, t, HistoryAxis::Server, capsule)) return;
-        const float d = rayCapsule(ray.origin, dir, capsule.a, capsule.b, capsule.radius + std::max(0.0f, ray.radius));
+        const float d = rayCapsule(dir, capsule.a - ray.origin, capsule.b - ray.origin, capsule.radius + std::max(0.0f, ray.radius));
         if (d < 0.0f || d > limit) return;                          // missed, or behind a wall
         if (found && !out.world && d >= out.distance) return;       // behind an entity hit already
         limit = d;

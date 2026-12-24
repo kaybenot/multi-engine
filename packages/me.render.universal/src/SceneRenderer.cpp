@@ -336,14 +336,31 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
     shift.m[3][0] = origin.x;
     shift.m[3][2] = origin.z;
     view.view = world.view * shift;
+    // The view matrix came in floats of world space, which lose centimeters far away. When it is the camera's rotation at
+    // cameraPosition (it always is, but for matrices made by hand), its last column is made again from the exact place.
+    {
+        Mat4& m = view.view;
+        const Vec3 eye = view.cameraPosition, at = world.cameraPosition;
+        const float slack = 1e-3f + 1e-6f * (std::abs(at.x) + std::abs(at.y) + std::abs(at.z));
+        float column[3];
+        bool camera = true;
+        for (int row = 0; row < 3; ++row) {
+            column[row] = -(m.m[0][row] * eye.x + m.m[1][row] * eye.y + m.m[2][row] * eye.z);
+            camera = camera && std::abs(column[row] - m.m[3][row]) <= slack;
+        }
+        if (camera)
+            for (int row = 0; row < 3; ++row) m.m[3][row] = column[row];
+    }
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
     for (SceneFogVolume& f : view.lighting.fogVolumes) f.position = f.position - origin;
     // (view.lighting.effects and the extensions' data stay in world space: ExtensionFrame::origin)
     std::vector<DrawItem>& items = rebased_;
     items.assign(worldItems.begin(), worldItems.end());
     for (DrawItem& item : items) {
-        item.instance.position[0] -= origin.x;
-        item.instance.position[2] -= origin.z;
+        const Vec3& rest = item.positionRest;
+        item.instance.position[0] = item.instance.position[0] - origin.x + rest.x;
+        item.instance.position[1] += rest.y;
+        item.instance.position[2] = item.instance.position[2] - origin.z + rest.z;
     }
     renderView(cmd, frameIndex, view, items);
 }

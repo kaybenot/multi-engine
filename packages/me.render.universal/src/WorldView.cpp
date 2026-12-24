@@ -169,7 +169,8 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
     out.lights.clear();
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
-        Vec3 position, forward{0, 0, -1}, right{1, 0, 0}, up{0, 1, 0};
+        WorldPosition position;
+        Vec3 forward{0, 0, -1}, right{1, 0, 0}, up{0, 1, 0};
         Vec3 scale{1, 1, 1};
     };
     auto frameOf = [&](EntityId e) {

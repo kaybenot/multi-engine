@@ -32,7 +32,7 @@ enum class HistoryAxis : uint8_t {
 
 struct HistoryState {
     NetTime time = 0;
-    Vec3 position;
+    WorldPosition position;
     Quat rotation;
     uint32_t flags = 0;  // game flags (History.SetFlags)
     bool exact = false;  // a recorded sample (not interpolated between two)
@@ -46,7 +46,7 @@ struct HistoryEvent {
 
 // A segment with a radius (capsule) or a point with a radius (sphere: a == b).
 struct HistoryCapsule {
-    Vec3 a, b;
+    WorldPosition a, b;
     float radius = 0.0f;
 };
 
@@ -60,7 +60,7 @@ public:
 
     // Recording (the map instance, every tick for the entities in groups): `time` the server's time of the state,
     // `ownerTime` the owner's time it reflects (kNoNetTime: not moved by a player).
-    void record(EntityId e, NetTime time, NetTime ownerTime, const Vec3& position, const Quat& rotation, uint32_t flags);
+    void record(EntityId e, NetTime time, NetTime ownerTime, const WorldPosition& position, const Quat& rotation, uint32_t flags);
     void addEvent(EntityId e, NetTime time, uint32_t kind, uint64_t data);
     // Stops keeping an entity (it left its group long enough ago, or is gone).
     void forget(EntityId e);
@@ -96,7 +96,7 @@ public:
     // Entities whose capsule at `time` touches the query capsule (sphere: a == b), into `out` (cleared).
     void overlap(const HistoryCapsule& query, NetTime time, HistoryAxis axis, std::vector<EntityId>& out, EntityId ignore = kInvalidEntity) const;
     // The first entity a moving sphere (from -> to, radius) touches at `time` (false: none); t: 0..1 along the way.
-    bool sweep(Vec3 from, Vec3 to, float radius, NetTime time, HistoryAxis axis, EntityId& hit, float& t, EntityId ignore = kInvalidEntity) const;
+    bool sweep(const WorldPosition& from, const WorldPosition& to, float radius, NetTime time, HistoryAxis axis, EntityId& hit, float& t, EntityId ignore = kInvalidEntity) const;
 
     // Bytes the history takes (statistics).
     size_t bytes() const;
@@ -106,7 +106,7 @@ private:
     struct Sample {
         NetTime time = 0;
         NetTime ownerTime = kNoNetTime;
-        Vec3 position;
+        WorldPosition position;
         Quat rotation;
         uint32_t flags = 0;
     };
@@ -131,6 +131,6 @@ private:
 };
 
 // Geometry of the queries (exposed for tests and other packages).
-float segmentDistance(Vec3 p1, Vec3 q1, Vec3 p2, Vec3 q2);  // the shortest distance between two segments
+float segmentDistance(const WorldPosition& p1, const WorldPosition& q1, const WorldPosition& p2, const WorldPosition& q2);  // the shortest distance between two segments
 
 }  // namespace me

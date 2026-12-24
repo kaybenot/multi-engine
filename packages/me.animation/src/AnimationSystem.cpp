@@ -1148,7 +1148,7 @@ void AnimationSystem::gatherFeet(World& world, Instance& inst, const Transform& 
         for (int i = 0; i < 2; ++i) {
             const Vec3 foot = inst.model[static_cast<size_t>(inst.foot.foot[i])].translation();
             const Vec3 from{foot.x, up / sy, foot.z};  // above the character's ground, under the foot
-            const Vec3 origin = t.position + rotate(q, Vec3{from.x * t.scale.x, from.y * t.scale.y, from.z * t.scale.z});
+            const WorldPosition origin = t.position + rotate(q, Vec3{from.x * t.scale.x, from.y * t.scale.y, from.z * t.scale.z});
             RaycastHit hit;
             if (!physics->raycast(origin, rotate(q, Vec3{0, -1, 0}), up + down, hit, inst.entity, fp->layers)) continue;
             const Vec3 v = rotate(inverse, hit.point - t.position);

@@ -25,7 +25,7 @@ namespace me::render {
 // A water surface in the world.
 struct SceneWater {
     WaterSurface surface;
-    Vec3 position;  // the Transform's (y = rest height)
+    WorldPosition position;  // the Transform's (y = rest height)
     float yaw = 0.0f;
     uint32_t entity = 0;
 };

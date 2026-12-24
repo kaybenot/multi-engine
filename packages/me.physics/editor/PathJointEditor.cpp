@@ -31,15 +31,15 @@ void PathJointEditor::drawPath(const SceneOverlay& view, World& world, const Joi
             last = p;
         }
         for (float end : {lo, hi}) {
-            const SplinePlace p = path.at(end);
+            const PlacedSplinePlace p = path.at(end);
             view.line(p.position - p.up * 0.25f, p.position + p.up * 0.25f, color, 3.0f);
         }
     }
-    const SplinePlace place = path.at(path.closest(anchor));
+    const PlacedSplinePlace place = path.at(path.closest(anchor));
     view.line(anchor, place.position, color, 1.5f);
     view.line(place.position, place.position + place.tangent * 0.6f, color, 2.5f);
     if (static_cast<JointMotor>(joint.motor) == JointMotor::Position) {  // where the motor takes it
-        const SplinePlace target = path.at(joint.motorTarget);
+        const PlacedSplinePlace target = path.at(joint.motorTarget);
         const Vec3 side = cross(target.tangent, target.up) * 0.35f;
         view.line(target.position - side, target.position + side, color, 3.0f);
         view.line(target.position, target.position + target.up * 0.7f, color, 2.0f);
@@ -51,7 +51,7 @@ void PathJointEditor::putOnPath(World& world, EntityId body, const Joint& joint,
     if (!t) return;
     const Vec3 anchor = scaledBy(joint.anchor, t->scale);
     const Quat own = normalize(t->rotation);
-    const SplinePlace to = path.at(along);
+    const PlacedSplinePlace to = path.at(along);
     Quat rotation = own;
     if (turn) {
         SplinePlace frame;  // what looks along the curve and what is up, in the body's space
@@ -62,7 +62,7 @@ void PathJointEditor::putOnPath(World& world, EntityId body, const Joint& joint,
         }
         rotation = to.rotation() * conjugate(frame.rotation());
     } else if (static_cast<PathTurn>(joint.pathTurn) != PathTurn::Keep && static_cast<PathTurn>(joint.pathTurn) != PathTurn::Free) {
-        const SplinePlace from = path.at(path.closest(t->position + rotate(own, anchor)));
+        const PlacedSplinePlace from = path.at(path.closest(t->position + rotate(own, anchor)));
         rotation = to.rotation() * conjugate(from.rotation()) * own;
     }
     t->rotation = normalize(rotation);

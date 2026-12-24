@@ -340,7 +340,7 @@ AudioSystem::~AudioSystem() {
     AudioEngine::instance().removeWorld(owner());  // its sounds stop, and everything the engine kept for it goes
 }
 
-bool AudioSystem::worldPose(World& /*world*/, EntityId e, Vec3& position, Vec3& forward, Vec3* up) const {
+bool AudioSystem::worldPose(World& /*world*/, EntityId e, WorldPosition& position, Vec3& forward, Vec3* up) const {
     Transform t;
     if (!client_.hostTransform(e, t)) return false;  // where it is shown (interpolated), else its component
     Vec3 u;
@@ -407,7 +407,8 @@ void AudioSystem::updateEmitters(World& world) {
             s.flags = em->flags;
             std::erase_if(s.instances, [&](InstanceId id) { return !engine.playing(id); });
             const bool stopped = (em->flags & kAudioEmitterStopped) != 0;
-            Vec3 position, forward{0, 0, -1};
+            WorldPosition position;
+            Vec3 forward{0, 0, -1};
             const bool posed = worldPose(world, e, position, forward);
             auto start = [&](float from) {
                 if (!em->event) return;
@@ -716,7 +717,8 @@ void AudioSystem::update(World& world, float /*dt*/) {
     updateBank();
     emitMusicEvents(world);
     for (auto it = attached_.begin(); it != attached_.end();) {
-        Vec3 position, forward;
+        WorldPosition position;
+        Vec3 forward;
         if (!engine.playing(it->first)) {
             it = attached_.erase(it);
         } else if (!world.alive(it->second) || !worldPose(world, it->second, position, forward)) {

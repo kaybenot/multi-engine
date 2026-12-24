@@ -60,7 +60,7 @@ std::string formatField(const FieldDesc& f, const uint8_t* p) {
             if (f.size == 8) return std::format("{:.6g}", load<double>(p));
             break;
         case FieldKind::Vec3:
-            if (f.size == 12) return std::format("({:.2f}, {:.2f}, {:.2f})", load<float>(p), load<float>(p + 4), load<float>(p + 8));
+            if (f.size == 12 || isWorldPosition(f)) return std::format("({:.2f}, {:.2f}, {:.2f})", load<float>(p), load<float>(p + 4), load<float>(p + 8));
             break;
         case FieldKind::Quat:
             if (f.size == 16) {

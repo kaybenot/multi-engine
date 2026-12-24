@@ -34,6 +34,9 @@ void store(uint8_t* p, T v) {
     std::memcpy(p, &v, sizeof(T));
 }
 
+// Below this (m) what a WorldPosition keeps next to its floats is not worth writing down.
+constexpr double kPositionRest = 1e-5;
+
 json fieldToJson(const FieldDesc& f, const uint8_t* p) {
     switch (f.kind) {
         case FieldKind::Bool: return *p != 0;
@@ -52,7 +55,14 @@ json fieldToJson(const FieldDesc& f, const uint8_t* p) {
                 default: return load<uint64_t>(p);
             }
         case FieldKind::Float: return f.size == 8 ? json(load<double>(p)) : json(load<float>(p));
-        case FieldKind::Vec3: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8)});
+        case FieldKind::Vec3:
+            if (isWorldPosition(f)) {
+                // the rest only where it is worth a file's digits: near the origin positions are written as floats
+                const auto at = load<WorldPosition>(p);
+                auto axis = [](float v, double exact) { return std::abs(exact - v) > kPositionRest ? json(exact) : json(v); };
+                return json::array({axis(at.x, at.exactX()), axis(at.y, at.exactY()), axis(at.z, at.exactZ())});
+            }
+            return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8)});
         case FieldKind::Quat: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8), load<float>(p + 12)});
         case FieldKind::Asset: return AssetDatabase::idToString(originalAsset(load<uint64_t>(p)));
         case FieldKind::String: return std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), f.size));
@@ -96,6 +106,13 @@ bool jsonToField(const FieldDesc& f, const json& v, uint8_t* p) {
                 return true;
             case FieldKind::Vec3:
                 if (!v.is_array() || v.size() != 3) return false;
+                if (isWorldPosition(f)) {
+                    WorldPosition at = WorldPosition::at(v[0].get<double>(), v[1].get<double>(), v[2].get<double>());
+                    for (float* r : {&at.rest.x, &at.rest.y, &at.rest.z})
+                        if (std::abs(*r) <= kPositionRest) *r = 0;
+                    store(p, at);
+                    return true;
+                }
                 for (int i = 0; i < 3; ++i) store(p + i * 4, v[i].get<float>());
                 return true;
             case FieldKind::Quat: {
@@ -413,7 +430,7 @@ void ensurePrefabLoader() {
 }
 }  // namespace
 
-EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation, std::string* error) {
+EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, const WorldPosition& position, Quat rotation, std::string* error) {
     const AssetInfo* info = assets.find(prefab);
     if (!info || info->type != AssetType::Prefab) {
         if (error) *error = "prefab " + AssetDatabase::idToString(prefab) + " not found";

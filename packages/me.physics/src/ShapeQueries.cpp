@@ -27,7 +27,7 @@ bool unit(Vec3 direction, float maxDistance, JPH::Vec3& out) {
 
 Vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 #ifdef JPH_DOUBLE_PRECISION
-Vec3 fromJolt(JPH::RVec3Arg v) { return {float(v.GetX()), float(v.GetY()), float(v.GetZ())}; }
+WorldPosition fromJolt(JPH::RVec3Arg v) { return WorldPosition::at(v.GetX(), v.GetY(), v.GetZ()); }
 #endif
 
 // Each entity's nearest hit, nearest first.
@@ -47,11 +47,11 @@ size_t keepNearest(std::vector<RaycastHit>& hits, RaycastHit* out, size_t capaci
 
 }  // namespace
 
-size_t rayHits(const JPH::PhysicsSystem& system, Vec3 origin, Vec3 direction, float maxDistance, const JPH::ObjectLayerFilter& layers,
+size_t rayHits(const JPH::PhysicsSystem& system, const WorldPosition& origin, Vec3 direction, float maxDistance, const JPH::ObjectLayerFilter& layers,
                const JPH::BodyFilter& bodies, RaycastHit* out, size_t capacity) {
     JPH::Vec3 dir;
     if (!out || !capacity || !unit(direction, maxDistance, dir)) return 0;
-    const JPH::RRayCast ray{JPH::RVec3(origin.x, origin.y, origin.z), dir * maxDistance};
+    const JPH::RRayCast ray{JPH::RVec3(JPH::Real(origin.exactX()), JPH::Real(origin.exactY()), JPH::Real(origin.exactZ())), dir * maxDistance};
     JPH::RayCastSettings settings;  // (from outside: the back faces of meshes do not count)
     JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
     system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, layers, bodies);
@@ -78,16 +78,16 @@ size_t castHits(const JPH::PhysicsSystem& system, const JPH::Shape& shape, JPH::
     const auto add = [&](const JPH::ShapeCastResult& r) {
         JPH::BodyLockRead lock(system.GetBodyLockInterface(), r.mBodyID2);
         if (!lock.Succeeded()) return;
-        hits.push_back({entityOf(lock.GetBody()), fromJolt(r.mContactPointOn2), fromJolt((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY())),
+        hits.push_back({entityOf(lock.GetBody()), fromJolt(start.GetTranslation() + r.mContactPointOn2), fromJolt((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY())),
                         r.mFraction * maxDistance, partOf(lock.GetBody(), r.mSubShapeID2)});
     };
     if (capacity == 1) {  // only the first: Jolt stops looking further than that
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> closest;
-        system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), closest, {}, layers, bodies);
+        system.GetNarrowPhaseQuery().CastShape(cast, settings, start.GetTranslation(), closest, {}, layers, bodies);
         if (closest.HadHit()) add(closest.mHit);
     } else {
         JPH::AllHitCollisionCollector<JPH::CastShapeCollector> collector;
-        system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector, {}, layers, bodies);
+        system.GetNarrowPhaseQuery().CastShape(cast, settings, start.GetTranslation(), collector, {}, layers, bodies);
         hits.reserve(collector.mHits.size());
         for (const JPH::ShapeCastResult& r : collector.mHits) add(r);
     }

@@ -236,7 +236,7 @@ public:
     CharacterState characterState(EntityId) const override { return {}; }
     void setCharacterState(EntityId, const CharacterState&) override {}
     void writeCharacter(World&, EntityId, const CharacterState&, Vec3) override {}
-    bool raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId, uint32_t) const override {
+    bool raycast(const WorldPosition& origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId, uint32_t) const override {
         ++rays;
         if (direction.y > -0.9f) return false;
         const float ground = origin.x > 3.0f ? 0.2f : 0.0f;
@@ -246,9 +246,9 @@ public:
         hit.distance = origin.y - ground;
         return true;
     }
-    size_t overlapSphere(Vec3, float, EntityId*, size_t, EntityId, uint32_t) const override { return 0; }
-    size_t overlapBox(Vec3, Vec3, Quat, EntityId*, size_t, EntityId, uint32_t) const override { return 0; }
-    bool sphereCast(Vec3, float, Vec3, float, RaycastHit&, EntityId, uint32_t) const override { return false; }
+    size_t overlapSphere(const WorldPosition&, float, EntityId*, size_t, EntityId, uint32_t) const override { return 0; }
+    size_t overlapBox(const WorldPosition&, Vec3, Quat, EntityId*, size_t, EntityId, uint32_t) const override { return 0; }
+    bool sphereCast(const WorldPosition&, float, Vec3, float, RaycastHit&, EntityId, uint32_t) const override { return false; }
     void addImpulse(EntityId, Vec3) override {}
     size_t bodyCount() const override { return 0; }
     size_t characterCount() const override { return 0; }

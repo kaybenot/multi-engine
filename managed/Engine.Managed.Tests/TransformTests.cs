@@ -37,6 +37,31 @@ internal static partial class Program
         Check(Near(cam.Forward, Vector3.Normalize(-cam.Position)) && Near(cam.Roll, 0), "LookAt faces the target, no roll");
     }
 
+    private static void PlacesFarAway()
+    {
+        // half a millimeter at a time, 1000 km away, where a float has steps of 6 cm
+        var start = WorldPosition.FromDoubles(1_000_000.25, 2, -3_000_000.125);
+        var t = new Transform { Position = start };
+        for (int i = 0; i < 2000; i++) t.Position += new Vector3(0.0005f, 0, -0.0005f);
+        Check(Near(t.Position - start, new Vector3(1, 0, -1)), "small steps far away add up");
+        Check(Near(WorldPosition.Distance(t.Position, start), MathF.Sqrt(2)), "Distance is exact");
+        Check(Near(WorldPosition.Lerp(start, t.Position, 0.5f) - start, new Vector3(0.5f, 0, -0.5f)), "Lerp is exact");
+
+        // it reads and assigns like a Vector3
+        Vector3 rounded = t.Position;
+        Check(rounded.X == (float)t.Position.ToDoubles().X, "a Vector3 of it is the nearest one");
+        t.Position.X = 5;
+        Check(t.Position.ToDoubles().X == 5.0, "writing X means exactly that X");
+        t.Position = new Vector3(7, 8, 9);
+        // what games write with a Vector3 compiles and means the same
+        Vector3 other = new(1, 2, 3);
+        Check(t.Position != Vector3.Zero && Vector3.Zero != t.Position && !(t.Position == other), "compares with a Vector3");
+        Check(2f * t.Position == new Vector3(14, 16, 18) && t.Position * other == new Vector3(7, 16, 27) && t.Position / 2f == new Vector3(3.5f, 4, 4.5f), "scales");
+        Check(Vector3.Dot(t.Position, Vector3.UnitY) == 8 && (other - t.Position) == new Vector3(-6, -6, -6) && t.Position + other == new Vector3(8, 10, 12), "mixes");
+        Check(-t.Position == new Vector3(-7, -8, -9) && t.Position.Equals(new Vector3(7, 8, 9)) && (true ? t.Position : other) == new Vector3(7, 8, 9), "negates, chooses");
+        Check(t.Position == new Vector3(7, 8, 9) && t.Position.ToDoubles() == (7.0, 8.0, 9.0), "a Vector3 assigns");
+    }
+
     private static void AttachmentPlacement()
     {
         var parent = new Transform { Position = new Vector3(10, 0, 0), Yaw = MathF.PI / 2 };  // faces -X

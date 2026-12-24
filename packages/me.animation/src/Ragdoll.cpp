@@ -73,7 +73,7 @@ std::vector<Mat34> restModel(const Skeleton& skeleton) {
 }
 
 // A bone in the world: the model's space placed by the entity's Transform.
-void placeBone(const Transform& at, const Mat34& bone, Vec3& position, Quat& rotation) {
+void placeBone(const Transform& at, const Mat34& bone, WorldPosition& position, Quat& rotation) {
     const Quat q = normalize(at.rotation);
     position = at.position + rotate(q, scaled(bone.translation(), at.scale));
     rotation = normalize(q * rotationOf(bone));
@@ -595,7 +595,7 @@ void RagdollSimulation::create(EntityId owner, const Ragdoll& settings, Record& 
     for (const RagdollBody& b : record.bodies) {
         const Bone& bone = record.skeleton->bones[static_cast<size_t>(b.bone)];
         const Quat align = ragdollAlign(b.axis), unalign = conjugate(align);
-        Vec3 position;
+        WorldPosition position;
         Quat rotation;
         placeBone(at, model[static_cast<size_t>(b.bone)], position, rotation);
 
@@ -629,7 +629,7 @@ void RagdollSimulation::create(EntityId owner, const Ragdoll& settings, Record& 
         body.angularDamping = 0.2f;
         body.velocity = velocity;
         if (moving) {
-            Vec3 was;
+            WorldPosition was;
             Quat turned;
             placeBone(at, before_[static_cast<size_t>(b.bone)], was, turned);
             const Vec3 swing = ((position + rotate(rotation, b.center) * s) - (was + rotate(turned, b.center) * s)) * (1.0f / tick);
@@ -764,7 +764,7 @@ void RagdollSimulation::drive(EntityId owner, const Ragdoll& settings, Record& r
         for (size_t i = 0; i < record.bodies.size(); ++i) {
             auto* t = record.simulated[i] ? nullptr : get<Transform>(transform_, record.parts[i]);
             if (!t) continue;
-            Vec3 where;
+            WorldPosition where;
             Quat rotation;
             placeBone(at, model_[static_cast<size_t>(record.bodies[i].bone)], where, rotation);
             const Vec3 moved = where - t->position;
@@ -784,12 +784,12 @@ void RagdollSimulation::drive(EntityId owner, const Ragdoll& settings, Record& r
     auto* hold = whole ? get<Joint>(joint_, record.hold) : nullptr;
     if (hold && balance > 0.0f && posed) {
         const RagdollBody& root = record.bodies[0];
-        Vec3 where;
+        WorldPosition where;
         Quat rotation;
         placeBone(at, model_[static_cast<size_t>(root.bone)], where, rotation);
         // after its steps: what else moves the entity (a character's capsule that does not fit where the hips are) does not
         // jerk the body, which would throw it off balance again
-        const Vec3 animated = where;
+        const WorldPosition animated = where;
         if (record.landed) record.rest = record.lastRoot - animated;
         record.landed = false;
         if (lengthSq(record.rest) > record.size * record.size) record.rest = {};
@@ -853,7 +853,7 @@ void RagdollSimulation::drive(EntityId owner, const Ragdoll& settings, Record& r
 }
 
 // `where`: the hips in the animation, moving at `reference`.
-bool RagdollSimulation::step(EntityId owner, Record& record, Transform& at, Vec3 where, Vec3 reference, float force, float dt, Vec3& target, Vec3& velocity) {
+bool RagdollSimulation::step(EntityId owner, Record& record, Transform& at, const WorldPosition& where, Vec3 reference, float force, float dt, WorldPosition& target, Vec3& velocity) {
     auto* settings = get<Ragdoll>(ragdoll_, owner);
     const auto* hipsBody = get<Transform>(transform_, record.parts[0]);
     const RagdollLegs& legs = record.legs;
@@ -872,7 +872,9 @@ bool RagdollSimulation::step(EntityId owner, Record& record, Transform& at, Vec3
         record.stepping = false;
         return false;
     }
-    const Vec3 hips = hipsBody->position;
+    // the steps are planned near the place where they began: exact in a world of any size
+    if (!record.stepping) record.stepsFrom = {hipsBody->position.x, 0.0f, hipsBody->position.z};
+    const Vec3 base = record.stepsFrom, hips = hipsBody->position - base;
 
     // how much faster than expected the body moves: the momentum of all but the legs, which swing on their own
     const Vec3 expected = record.stepping ? record.steps.velocity() : reference;
@@ -891,7 +893,7 @@ bool RagdollSimulation::step(EntityId owner, Record& record, Transform& at, Vec3
     const float leg = legs.length * record.scale, ankle = legs.ankle * record.scale;
 
     if (!record.stepping) {
-        const Vec3 off = record.hasLast ? hips - record.lastRoot : Vec3{};
+        const Vec3 off = record.hasLast ? hipsBody->position - record.lastRoot : Vec3{};
         const float fast = std::sqrt(leg / kGravity);  // an inverted pendulum: how far a speed carries it
         const Vec3 capture{off.x + pushed.x * fast, 0, off.z + pushed.z * fast};
         if (lengthSq(capture) < sole * sole) return false;  // the feet hold that
@@ -903,7 +905,7 @@ bool RagdollSimulation::step(EntityId owner, Record& record, Transform& at, Vec3
         s.lift = settings->stepHeight > 0.0f ? settings->stepHeight : 0.1f * leg;
         s.gravity = kGravity;
         const Quat facing = normalize(at.rotation);
-        const Vec3 ankles[2] = {feet[0]->position, feet[1]->position};
+        const Vec3 ankles[2] = {feet[0]->position - base, feet[1]->position - base};
         const Vec3 stance[2] = {rotate(facing, legs.stance[0]) * record.scale, rotate(facing, legs.stance[1]) * record.scale};
         record.steps.start(s, hips, expected + pushed, ankles, stance);
         record.stepping = true;
@@ -921,15 +923,15 @@ bool RagdollSimulation::step(EntityId owner, Record& record, Transform& at, Vec3
         // a wall between the hips and the place above the foot: beside it, as far along it as wanted
         const Vec3 over = to + Vec3{0, 0.35f * leg, 0}, way = over - from;
         const float distance = std::sqrt(lengthSq(way));
-        if (distance > 1e-3f && physics->raycast(from, way * (1.0f / distance), distance, hit, owner) && hit.normal.y < 0.5f) {
+        if (distance > 1e-3f && physics->raycast(base + from, way * (1.0f / distance), distance, hit, owner) && hit.normal.y < 0.5f) {
             const Vec3 side{hit.normal.x, 0, hit.normal.z};
             if (lengthSq(side) < 1e-8f) return false;
-            const Vec3 away = normalize(side), into = to - hit.point;
+            const Vec3 away = normalize(side), into = to - (hit.point - base);
             const Vec3 back = away * std::max(sole - (into.x * away.x + into.z * away.z), 0.0f);
             to.x += back.x, to.z += back.z;
         }
-        if (!physics->raycast({to.x, to.y - ankle + 0.5f * leg, to.z}, {0, -1, 0}, leg, hit, owner) || hit.normal.y < 0.5f) return false;
-        found = hit.point + Vec3{0, ankle, 0};
+        if (!physics->raycast(base + Vec3{to.x, to.y - ankle + 0.5f * leg, to.z}, {0, -1, 0}, leg, hit, owner) || hit.normal.y < 0.5f) return false;
+        found = (hit.point - base) + Vec3{0, ankle, 0};
         return true;
     };
     StepBalance::Phase phase = record.steps.update(dt, ground);
@@ -944,11 +946,11 @@ bool RagdollSimulation::step(EntityId owner, Record& record, Transform& at, Vec3
 
     // the entity goes along: its animation has the hips where they are now
     const Vec3 planned = record.steps.hips();
-    const Vec3 stood = at.position;
-    at.position = {planned.x - (where.x - stood.x), record.steps.groundHeight() - ankle, planned.z - (where.z - stood.z)};
+    const Vec3 above = where - at.position;
+    at.position = base + Vec3{planned.x - above.x, record.steps.groundHeight() - ankle, planned.z - above.z};
     place->position = at.position;
     if (auto* character = get<CharacterController>(character_, owner)) character->velocity = {};
-    target = {planned.x, std::min(planned.y, at.position.y + (where.y - stood.y)), planned.z};
+    target = base + Vec3{planned.x, std::min(planned.y, at.position.y + above.y), planned.z};
     velocity = record.steps.velocity();
 
     // the legs reach the feet's places from where the hips really are
@@ -986,7 +988,9 @@ void RagdollSimulation::follow(EntityId owner, Record& record) {
         const Vec3 middle = part->position + rotate(q, rotate(conjugate(ragdollAlign(b.axis)), b.center)) * record.scale;
         lowest = std::min(lowest, middle.y - (std::fabs(rotate(q, Vec3{0, 1, 0}).y) * b.half + b.radius) * record.scale);
     }
-    t->position = {root->position.x, lowest, root->position.z};
+    t->position = root->position;
+    t->position.y = lowest;
+    t->position.rest.y = 0.0f;
     if (auto* character = get<CharacterController>(character_, owner)) character->velocity = {};
 }
 

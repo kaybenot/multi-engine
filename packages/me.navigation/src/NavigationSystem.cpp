@@ -50,6 +50,17 @@ float length2D(Vec3 v) { return std::sqrt(v.x * v.x + v.z * v.z); }
 float distance2D(Vec3 a, Vec3 b) { return length2D(b - a); }
 Vec3 fromDt(const float* p) { return {p[0], p[1], p[2]}; }
 
+// Where an agent stands on the mesh. The mesh is in floats, whose steps far from the origin are as long as those of an agent
+// (6 cm at 1000 km): an exact place holds as long as the mesh agrees with it within such a step.
+WorldPosition onMesh(const WorldPosition& exact, Vec3 mesh) {
+    const float slack = 2.4e-7f * std::max({std::abs(mesh.x), std::abs(mesh.z), 1.0f});
+    if (length2D(exact - mesh) > slack) return mesh;
+    WorldPosition at = exact;
+    at.y = mesh.y;
+    at.rest.y = 0.0f;
+    return at;
+}
+
 enum Request : uint8_t { kNoRequest = 0, kQueued = 1, kSearching = 2 };
 
 constexpr float kOptimizeRangeRadii = 30.0f;  // visibility shortcuts look this many agent radii ahead
@@ -73,8 +84,8 @@ struct NavigationSystem::Agent {
     float radius = 0.4f, height = 1.8f;
     bool hasTransform = false;
 
-    Vec3 pos;                 // where it is (gathered)
-    Vec3 written;             // where the system put it last tick (Direct): a different Transform = moved by game code
+    WorldPosition pos;        // where it is (gathered)
+    WorldPosition written;    // where the system put it last tick (Direct): a different Transform = moved by game code
     bool hasWritten = false;
     Vec3 vel, desired, planned;  // velocity; what steering wants; after avoidance
     float yaw = 0.0f;
@@ -556,8 +567,8 @@ void NavigationSystem::avoid(size_t begin, size_t end, ThreadContext& ctx) {
         if (!a.active || a.status != static_cast<uint32_t>(NavStatus::Moving) || a.cfg.quality == static_cast<uint8_t>(NavQuality::None)) continue;
         const float speed = std::max(a.cfg.speed, 0.0f);
         const float range = std::max(a.radius * 6.0f, speed * params.timeHorizon + a.radius * 2.0f);
-        const Vec3 p = a.corridor.count ? a.corridor.pos : a.pos;
-        const int n = hash_->query(neighbors_, p.x, p.z, p.y, a.height, range, a.entity, ctx.neighbors, 10);
+        const WorldPosition p = a.corridor.count ? onMesh(a.pos, a.corridor.pos) : a.pos;
+        const int n = hash_->query(neighbors_, p.exactX(), p.exactZ(), p.y, a.height, range, a.entity, ctx.neighbors, 10);
         if (n == 0) continue;
         // full avoidance near players; far away (and for Separation) only keeping apart
         if (a.cfg.quality == static_cast<uint8_t>(NavQuality::Avoidance) && a.lod == static_cast<uint8_t>(SimulationLod::Near)) {
@@ -566,12 +577,12 @@ void NavigationSystem::avoid(size_t begin, size_t end, ThreadContext& ctx) {
             Vec3 dv = a.desired - a.vel;
             const float maxDv = std::max(a.cfg.acceleration, 0.1f) * a.stepDt, l = length2D(dv);
             if (l > maxDv && l > 0.0f) dv = dv * (maxDv / l);
-            a.planned = nav::orcaVelocity(p.x, p.z, a.vel, a.radius, avoidanceWeight(a.cfg.avoidancePriority), a.vel + dv, speed, neighbors_, ctx.neighbors,
+            a.planned = nav::orcaVelocity(p.exactX(), p.exactZ(), a.vel, a.radius, avoidanceWeight(a.cfg.avoidancePriority), a.vel + dv, speed, neighbors_, ctx.neighbors,
                                           n, params);
             a.avoided = true;
         }
         else
-            a.planned = nav::separationVelocity(p.x, p.z, a.radius, a.desired, speed, neighbors_, ctx.neighbors, n);
+            a.planned = nav::separationVelocity(p.exactX(), p.exactZ(), a.radius, a.desired, speed, neighbors_, ctx.neighbors, n);
     }
 }
 
@@ -580,12 +591,12 @@ void NavigationSystem::buildNeighbors(World& world) {
     for (uint32_t s : order_) {
         const Agent& a = agents_[s];
         if (!a.hasTransform) continue;
-        const Vec3 p = a.corridor.count && a.cfg.motion != static_cast<uint32_t>(NavMotion::CharacterController) ? a.corridor.pos : a.pos;
+        const WorldPosition p = a.corridor.count && a.cfg.motion != static_cast<uint32_t>(NavMotion::CharacterController) ? onMesh(a.pos, a.corridor.pos) : a.pos;
         // an agent that does not avoid this tick (standing, asleep, without avoidance) does none of the work:
         // to the others it is an obstacle
         const bool avoids = a.active && a.status == static_cast<uint32_t>(NavStatus::Moving) && a.cfg.quality == static_cast<uint8_t>(NavQuality::Avoidance) &&
                             a.lod == static_cast<uint8_t>(SimulationLod::Near);
-        neighbors_.push_back({p.x, p.z, a.vel.x, a.vel.z, p.y, a.radius, avoids ? avoidanceWeight(a.cfg.avoidancePriority) : 0.0f, a.entity});
+        neighbors_.push_back({p.exactX(), p.exactZ(), a.vel.x, a.vel.z, p.y, a.radius, avoids ? avoidanceWeight(a.cfg.avoidancePriority) : 0.0f, a.entity});
     }
     // obstacles that are only avoided (carving ones are cut out of the mesh): circles that never give way
     if (obstacleId_ == kInvalidComponent) obstacleId_ = world.registry().idOf(kNavObstacleName);
@@ -597,7 +608,7 @@ void NavigationSystem::buildNeighbors(World& world) {
         if (!t) return;
         const float sx = std::abs(o->size.x * t->scale.x), sz = std::abs(o->size.z * t->scale.z);
         const float r = o->shape == static_cast<uint32_t>(NavShape::Cylinder) ? 0.5f * sx : 0.5f * std::sqrt(sx * sx + sz * sz);
-        neighbors_.push_back({t->position.x, t->position.z, 0.0f, 0.0f, t->position.y, r, 0.0f, e});
+        neighbors_.push_back({t->position.exactX(), t->position.exactZ(), 0.0f, 0.0f, t->position.y, r, 0.0f, e});
     });
 }
 
@@ -882,7 +893,7 @@ void NavigationSystem::correct(size_t begin, size_t end, ThreadContext& ctx) {
         }
         // moved by physics (CharacterController) or by game code (Transform of a Direct agent changed)
         const bool character = a.cfg.motion == static_cast<uint32_t>(NavMotion::CharacterController);
-        const bool moved = character || !a.hasWritten || distance2D(a.pos, a.written) > 1e-3f;
+        const bool moved = character || !a.hasWritten || length2D(a.pos - a.written) > 1e-3f;
         if (!moved) continue;
         const Vec3 wanted = a.pos;
         if (!nav::corridorMovePosition(*paths_, a.corridor, wanted, *q->detour(), f) ||
@@ -1357,7 +1368,7 @@ void NavigationSystem::finishSearch(Search& s) {
     }
     // the search started where the agent was; it may have walked on since
     Corridor& c = a.corridor;
-    const Vec3 now = c.count ? c.pos : a.pos;
+    const Vec3 now = c.count ? c.pos : static_cast<Vec3>(a.pos);
     nav::corridorSet(*paths_, c, end, path, n);
     c.pos = s.start;
     if (distance2D(now, s.start) > 1e-3f) {
@@ -1503,8 +1514,9 @@ void NavigationSystem::move(size_t begin, size_t end, ThreadContext& ctx, float)
         if (speed < 1e-4f) continue;
         nav::NavQuery* q = agentQuery(ctx, a.cfg.agentType);
         if (!q) continue;
-        const Vec3 next = a.corridor.pos + a.vel * dt;
-        if (nav::corridorMovePosition(*paths_, a.corridor, next, *q->detour(), filters_[a.filter].detour())) a.pos = a.corridor.pos;
+        WorldPosition next = onMesh(a.pos, a.corridor.pos) + a.vel * dt;
+        if (!nav::corridorMovePosition(*paths_, a.corridor, next, *q->detour(), filters_[a.filter].detour())) continue;
+        a.pos = onMesh(next, a.corridor.pos);
     }
 }
 
@@ -1571,7 +1583,7 @@ bool NavigationSystem::debugAgent(EntityId e, AgentDebug& out) const {
     const Agent& a = agents_[it->second];
     out = AgentDebug{};
     out.status = a.status;
-    out.position = a.corridor.count ? a.corridor.pos : a.pos;
+    out.position = a.corridor.count ? WorldPosition(a.corridor.pos) : a.pos;
     out.target = a.corridor.target;
     out.desiredVelocity = a.desired;
     out.velocity = a.vel;

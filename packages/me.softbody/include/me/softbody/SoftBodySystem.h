@@ -30,10 +30,10 @@ struct SoftBodySettings {
 };
 
 // The wind at a point: the sum of the Wind components of the world. `time`: the world's clock.
-Vec3 windAt(const World& world, Vec3 position, double time);
+Vec3 windAt(const World& world, const WorldPosition& position, double time);
 // What moving air does to particles in `dt` seconds, added to `out` (one speed per particle).
-void applyAir(const SoftBodyShape& shape, const std::vector<Vec3>& positions, const std::vector<Vec3>& velocities, const std::vector<float>& masses, float ropeRadius, bool closed, float drag,
-              const std::function<Vec3(Vec3)>& wind, float dt, std::vector<Vec3>& out);
+void applyAir(const SoftBodyShape& shape, const std::vector<WorldPosition>& positions, const std::vector<Vec3>& velocities, const std::vector<float>& masses, float ropeRadius, bool closed, float drag,
+              const std::function<Vec3(const WorldPosition&)>& wind, float dt, std::vector<Vec3>& out);
 
 class SoftBodySystem final : public HostSystem {
 public:
@@ -52,9 +52,9 @@ public:
     // ---- for game code (C#: SoftBodies)
     void addImpulse(EntityId e, Vec3 impulse);
     // Pushes the particles within `radius` of a point away from it: `speed` m/s in the middle, none at the edge.
-    void push(Vec3 center, float radius, float speed);
+    void push(const WorldPosition& center, float radius, float speed);
     // The particles in the world, along a rope from its start, along a cloth row by row; empty: no such soft body.
-    const std::vector<Vec3>& particles(EntityId e);
+    const std::vector<WorldPosition>& particles(EntityId e);
 
     // The system of a running world (null: none; the editor's scene).
     static SoftBodySystem* forWorld(const World& world);
@@ -100,7 +100,8 @@ private:
     std::unordered_map<uint64_t, std::weak_ptr<const SoftBodyModel>> models_;  // the same flag twice is one
     float left_ = 0.0f;  // clients: seconds not simulated yet
     uint32_t frame_ = 0;
-    std::vector<Vec3> targets_, positions_, velocities_, blow_, local_;
+    std::vector<WorldPosition> targets_, positions_;
+    std::vector<Vec3> velocities_, blow_, local_;
     std::vector<float> masses_;
 };
 

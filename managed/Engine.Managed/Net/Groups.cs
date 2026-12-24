@@ -54,13 +54,13 @@ public enum HistoryAxis
 }
 
 /// <summary>An entity's state at a moment in the past (<see cref="History.TryGetState"/>).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 48)]
+[StructLayout(LayoutKind.Sequential, Size = 56)]
 public struct HistoryState
 {
     /// <summary>The network time asked for.</summary>
     public long Time;
     /// <summary>Position.</summary>
-    public Vector3 Position;
+    public WorldPosition Position;
     /// <summary>Rotation.</summary>
     public Quaternion Rotation;
     /// <summary>Game flags recorded with it.</summary>
@@ -70,12 +70,12 @@ public struct HistoryState
 }
 
 /// <summary>What a lag-compensated shot hit (<see cref="History.Raycast"/>).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 32)]
+[StructLayout(LayoutKind.Sequential, Size = 48)]
 public struct PastHit
 {
     private uint _entity;
     /// <summary>Where the shot hit.</summary>
-    public Vector3 Point;
+    public WorldPosition Point;
     /// <summary>How far from the origin.</summary>
     public float Distance;
     private int _world;
@@ -239,7 +239,7 @@ public static unsafe class History
     /// <param name="ignore">An entity to leave out (the one asking).</param>
     /// <param name="output">Where to write them (sorted by id).</param>
     /// <returns>How many there are (may be more than fit).</returns>
-    public static int Overlap(Vector3 a, Vector3 b, float radius, long time, HistoryAxis axis, EntityId ignore, Span<EntityId> output)
+    public static int Overlap(WorldPosition a, WorldPosition b, float radius, long time, HistoryAxis axis, EntityId ignore, Span<EntityId> output)
     {
         uint* buffer = stackalloc uint[64];
         uint n = NativeOverlap(Host, (float*)&a, (float*)&b, radius, time, (int)axis, ignore.Value, buffer, 64);
@@ -256,7 +256,7 @@ public static unsafe class History
     /// <param name="ignore">An entity to leave out.</param>
     /// <param name="hit">The entity.</param>
     /// <param name="fraction">How far along (0..1).</param>
-    public static bool Sweep(Vector3 from, Vector3 to, float radius, long time, HistoryAxis axis, EntityId ignore, out EntityId hit, out float fraction)
+    public static bool Sweep(WorldPosition from, WorldPosition to, float radius, long time, HistoryAxis axis, EntityId ignore, out EntityId hit, out float fraction)
     {
         uint e;
         float t;
@@ -293,7 +293,7 @@ public static unsafe class History
     ///     Damage(hit.Entity, 25);
     /// </code>
     /// </example>
-    public static bool Raycast(Player shooter, long shotTime, long viewTime, Vector3 origin, Vector3 direction, float maxDistance, out PastHit hit,
+    public static bool Raycast(Player shooter, long shotTime, long viewTime, WorldPosition origin, Vector3 direction, float maxDistance, out PastHit hit,
                                EntityId ignore = default, float radius = 0f, uint worldLayers = uint.MaxValue)
     {
         hit = default;

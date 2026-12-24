@@ -36,7 +36,7 @@ public:
         const double time = instance_.hostTime();
         // every body that floats: the entities with all three components (the forces of entities do not depend on each other)
         world.view(c.buoyancy, c.transform, c.body).each([&](EntityId e, Buoyancy& b, Transform& t, RigidBody& body) {
-            const Vec3 p = t.position + b.offset;
+            const WorldPosition p = t.position + b.offset;
             const WaterSample w = sampleWater(world, p, time);
             if (!w.found) return;
             const float height = std::max(b.height, 0.01f);

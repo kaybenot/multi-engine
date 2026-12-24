@@ -20,7 +20,7 @@ public partial struct ActionState : IComponent
     /// <summary>Network time it ends: start + length, or when it was interrupted.</summary>
     [Sync(SyncMode.Reliable)] public long End;
     /// <summary>Where the entity was at the start (volumes and root motion are relative to it).</summary>
-    [Sync(SyncMode.Reliable)] public Vector3 Origin;
+    [Sync(SyncMode.Reliable)] public WorldPosition Origin;
     /// <summary>The entity's rotation around +Y at the start (radians).</summary>
     [Sync(SyncMode.Reliable)] public float Yaw;
     /// <summary>The seed given to the start (randomness both sides agree on).</summary>
@@ -66,7 +66,7 @@ public partial struct ActionEvent : IEvent
 }
 
 /// <summary>One run of an action on an entity, as the timeline keeps it (<see cref="Actions.RunAt"/>).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 56)]
+[StructLayout(LayoutKind.Sequential, Size = 72)]
 public struct ActionRun
 {
     /// <summary>The .action.</summary>
@@ -76,7 +76,7 @@ public struct ActionRun
     /// <summary>Network time it ends (or ended: interrupted).</summary>
     public long End;
     /// <summary>Where the entity was at the start.</summary>
-    public Vector3 Origin;
+    public WorldPosition Origin;
     /// <summary>Its rotation around +Y at the start (radians).</summary>
     public float Yaw;
     /// <summary>The seed.</summary>
@@ -99,7 +99,7 @@ public struct ActionRun
 /// <param name="A">One end.</param>
 /// <param name="B">The other end.</param>
 /// <param name="Radius">Radius.</param>
-public readonly record struct ActionCapsule(Vector3 A, Vector3 B, float Radius);
+public readonly record struct ActionCapsule(WorldPosition A, WorldPosition B, float Radius);
 
 /// <summary>
 /// Timed actions (package me.actions): .action assets with a length, ranges of the project's tags (Project Settings &gt;
@@ -397,7 +397,7 @@ public static unsafe class Actions
         knownTo = from - 1;
         if (Host == 0) return 0;
         var name = Encoding.UTF8.GetBytes(volume + "\0");
-        float* values = stackalloc float[7 * 64];
+        float* values = stackalloc float[13 * 64];
         long* times = stackalloc long[64];
         uint max = (uint)Math.Min(output.Length, 64);
         uint n;
@@ -406,8 +406,8 @@ public static unsafe class Actions
         knownTo = known;
         for (int i = 0; i < Math.Min((int)n, (int)max); i++)
         {
-            float* c = values + i * 7;
-            output[i] = new ActionCapsule(new Vector3(c[0], c[1], c[2]), new Vector3(c[3], c[4], c[5]), c[6]);
+            float* c = values + i * 13;
+            output[i] = new ActionCapsule(*(WorldPosition*)c, *(WorldPosition*)(c + 6), c[12]);
             if (i < phases.Length) phases[i] = times[i];
         }
         return (int)n;

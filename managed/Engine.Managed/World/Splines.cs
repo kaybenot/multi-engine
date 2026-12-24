@@ -123,7 +123,7 @@ public partial struct Spline : IComponent
 /// <param name="Position">Where it is.</param>
 /// <param name="Rotation">Looking along the curve (-Z) with the curve's up as Y: what a rail, a sleeper or a cart there is turned to.</param>
 /// <param name="Tangent">The direction the curve goes, unit length.</param>
-public readonly record struct SplinePlace(Vector3 Position, Quaternion Rotation, Vector3 Tangent);
+public readonly record struct SplinePlace(WorldPosition Position, Quaternion Rotation, Vector3 Tangent);
 
 /// <summary>
 /// Making curves and finding places along them: rails and pylons along a track, a camera on a dolly, how far a cart is from its
@@ -275,22 +275,22 @@ public static unsafe class Splines
     /// </example>
     public static SplinePlace Place(EntityId spline, float distance)
     {
-        float* p = stackalloc float[10];
+        float* p = stackalloc float[13];
         if (Native.Api->SplinePlace(CurrentWorld.World.Handle, spline.Value, distance, p) == 0)
         {
             var world = CurrentWorld.World;
             var t = world.IsAlive(spline) && world.Has<Transform>(spline) ? world.Get<Transform>(spline) : new Transform();
             return new SplinePlace(t.Position, t.Rotation, Vector3.Transform(-Vector3.UnitZ, t.Rotation));
         }
-        return new SplinePlace(new Vector3(p[0], p[1], p[2]), new Quaternion(p[3], p[4], p[5], p[6]), new Vector3(p[7], p[8], p[9]));
+        return new SplinePlace(*(WorldPosition*)p, new Quaternion(p[6], p[7], p[8], p[9]), new Vector3(p[10], p[11], p[12]));
     }
 
     /// <summary>How far along a curve the place nearest to a position is, in meters from its first point.</summary>
     /// <param name="spline">The entity with the <see cref="Spline"/>.</param>
     /// <param name="position">A position in world space.</param>
-    public static float Closest(EntityId spline, Vector3 position)
+    public static float Closest(EntityId spline, WorldPosition position)
     {
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         return Native.Api->SplineClosest(CurrentWorld.World.Handle, spline.Value, p);
     }
 

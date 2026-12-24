@@ -30,8 +30,9 @@ struct Components {
     ComponentId relevance = kInvalidComponent;  // package me.netcode
 };
 
-float distanceTo(Vec3 origin, float size, Vec3 p) {
-    const float dx = std::max({origin.x - p.x, 0.0f, p.x - origin.x - size}), dz = std::max({origin.z - p.z, 0.0f, p.z - origin.z - size});
+float distanceTo(const WorldPosition& origin, float size, const WorldPosition& p) {
+    const Vec3 at = p - origin;
+    const float dx = std::max({-at.x, 0.0f, at.x - size}), dz = std::max({-at.z, 0.0f, at.z - size});
     return std::sqrt(dx * dx + dz * dz);
 }
 
@@ -63,13 +64,14 @@ size_t TerrainChanges::KeyHash::operator()(const Key& k) const {
     return static_cast<size_t>(hashCombine(hashCombine(static_cast<uint64_t>(k.x), static_cast<uint64_t>(k.z)), k.cell));
 }
 
-TerrainChanges::Key TerrainChanges::keyOf(Vec3 corner, float cell) {
-    return {std::llround(static_cast<double>(corner.x) / cell), std::llround(static_cast<double>(corner.z) / cell), static_cast<uint32_t>(std::lround(cell * 1000.0f))};
+TerrainChanges::Key TerrainChanges::keyOf(const WorldPosition& corner, float cell) {
+    return {std::llround(corner.exactX() / cell), std::llround(corner.exactZ() / cell), static_cast<uint32_t>(std::lround(cell * 1000.0f))};
 }
 
-bool TerrainChanges::over(const Tile& t, Vec3 corner, float cell, int& px, int& pz) {
+bool TerrainChanges::over(const Tile& t, const WorldPosition& corner, float cell, int& px, int& pz) {
     if (t.samples == 0 || !(std::abs(t.cell - cell) <= cell * 1e-3f)) return false;
-    const float x = (corner.x - t.origin.x) / t.cell / static_cast<float>(kSamples), z = (corner.z - t.origin.z) / t.cell / static_cast<float>(kSamples);
+    const Vec3 from = corner - t.origin;
+    const float x = from.x / t.cell / static_cast<float>(kSamples), z = from.z / t.cell / static_cast<float>(kSamples);
     const float last = static_cast<float>(t.samples - 1) / static_cast<float>(kSamples) + 0.02f;  // (its last samples are the first ones of the next patch)
     if (!(x > -0.5f && z > -0.5f && x <= last && z <= last)) return false;
     px = static_cast<int>(std::lround(x));
@@ -89,8 +91,8 @@ void TerrainChanges::scan(World& world) {
         if (!transform || !terrain->data) return;
         Tile& t = tiles_[e];
         t.seen = true;
-        const Vec3 at = transform->position;
-        const bool moved = t.origin.x != at.x || t.origin.z != at.z;
+        const WorldPosition at = transform->position;
+        const bool moved = t.origin.exactX() != at.exactX() || t.origin.exactZ() != at.exactZ();
         if (t.live && terrain->data == t.original) terrain->data = t.live;  // (written by replication, which sends the original)
         if ((t.live ? t.live : t.original) == terrain->data && !moved && t.samples) {
             t.origin = at;
@@ -130,7 +132,7 @@ bool TerrainChanges::copy(World& world, EntityId e, Tile& t, bool wait) {
 }
 
 // On every terrain under it. False: one of them is not in memory yet; it is `fresh` again.
-bool TerrainChanges::layOver(World& world, Vec3 corner, float cell, const TerrainPatch* patch) {
+bool TerrainChanges::layOver(World& world, const WorldPosition& corner, float cell, const TerrainPatch* patch) {
     bool all = true;
     for (auto& [e, t] : tiles_) {
         int px = 0, pz = 0;
@@ -211,7 +213,7 @@ void TerrainChanges::refresh(World& world) {
 float TerrainChanges::edit(World& world, const TerrainEdit& edit) {
     const Components& c = resolvedComponents<Components>(world.registry());
     if (!host_.hostIsServer() || !c.patch || !c.terrain || !c.transform) return 0.0f;
-    const Vec3 middle = edit.position;
+    const WorldPosition middle = edit.position;
     if (!std::isfinite(middle.x) || !std::isfinite(middle.y) || !std::isfinite(middle.z) || !(edit.radius > 0.0f) || !std::isfinite(edit.radius) || !std::isfinite(edit.amount)) return 0.0f;
     ME_PROFILE_SCOPE("Terrain: change the ground");
     refresh(world);  // (what came since the last tick)
@@ -220,7 +222,7 @@ float TerrainChanges::edit(World& world, const TerrainEdit& edit) {
     const bool heights = edit.kind == Kind::Raise || edit.kind == Kind::Flatten || edit.kind == Kind::Smooth || edit.kind == Kind::Restore;
 
     struct Work {
-        Vec3 corner;
+        WorldPosition corner;
         float cell = 1.0f;
         TerrainPatch patch;
         EntityId entity = kInvalidEntity;
@@ -239,13 +241,14 @@ float TerrainChanges::edit(World& world, const TerrainEdit& edit) {
         Tile& t = tiles_[e];
         if (!copy(world, e, t, true)) continue;
         const std::shared_ptr<TerrainData> data = live.data(t.live);
-        const float cx = middle.x - t.origin.x, cz = middle.z - t.origin.z;
+        const Vec3 center = middle - t.origin;
+        const float cx = center.x, cz = center.z;
         const auto sample = [&](float m, bool up) { return static_cast<int>(std::clamp(up ? std::ceil(m / t.cell) : std::floor(m / t.cell), 0.0f, static_cast<float>(t.samples - 1))); };
         const int x0 = sample(cx - edit.radius, true), x1 = sample(cx + edit.radius, false), z0 = sample(cz - edit.radius, true), z1 = sample(cz + edit.radius, false);
         for (int pz = z0 / kSamples; pz <= z1 / kSamples; ++pz)
             for (int px = x0 / kSamples; px <= x1 / kSamples; ++px) {
                 const float side = t.cell * static_cast<float>(kSamples);
-                const Vec3 corner{t.origin.x + static_cast<float>(px) * side, t.origin.y, t.origin.z + static_cast<float>(pz) * side};
+                const WorldPosition corner = t.origin + Vec3{static_cast<float>(px) * side, 0.0f, static_cast<float>(pz) * side};
                 const Key key = keyOf(corner, t.cell);
                 Work* w = nullptr;
                 for (int z = std::max(z0, pz * kSamples); z <= std::min(z1, pz * kSamples + kSamples - 1); ++z)
@@ -275,7 +278,7 @@ float TerrainChanges::edit(World& world, const TerrainEdit& edit) {
                         float to = was;
                         switch (edit.kind) {
                             case Kind::Raise: to = was + edit.amount * part; break;
-                            case Kind::Flatten: to = was + (middle.y - t.origin.y - now) * share * part; break;
+                            case Kind::Flatten: to = was + (center.y - now) * share * part; break;
                             case Kind::Smooth: {
                                 float sum = 0.0f;
                                 for (int oz = -1; oz <= 1; ++oz)

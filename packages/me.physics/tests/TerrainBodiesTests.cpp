@@ -386,7 +386,7 @@ void testSoftBodies() {
             s.tick();
             soft.step(kDt);
         }
-        std::vector<Vec3> p;
+        std::vector<WorldPosition> p;
         CHECK(soft.positions(e, p) && p.size() == shape->particles.size());
         float worst = 0.0f;
         for (const Vec3& at : p) worst = std::max(worst, std::abs(at.y - ground(at.x, at.z)));

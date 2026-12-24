@@ -58,10 +58,10 @@ std::vector<RagdollBody> ragdollBodies(const Skeleton& skeleton, const RagdollOp
 
 // A body where the server would make it for an entity that stands at a Transform, with its bones at a pose.
 struct PlacedRagdollBody {
-    Vec3 joint;           // the bone's origin: what it turns about
+    WorldPosition joint;  // the bone's origin: what it turns about
     Quat rotation;        // of the bone
     Quat rest;            // of the bone in the rest pose of its joint, as the parent body stands now: its limit counts from here
-    Vec3 a, b;            // the capsule's segment (the same point twice: a ball)
+    WorldPosition a, b;   // the capsule's segment (the same point twice: a ball)
     float radius = 0.0f;
     float mass = 0.0f;    // kg
 };
@@ -131,11 +131,12 @@ private:
         RagdollLegs legs;
         bool stepping = false;
         StepBalance steps;
+        Vec3 stepsFrom;        // what `steps` counts its places from
         Vec3 startVelocity;  // of the character when it became a ragdoll
         EntityId hold = kInvalidEntity;  // the joint that holds the root body up (Ragdoll::balance)
         float size = 1.0f;   // of the model, in the world
         float scale = 1.0f;
-        Vec3 lastRoot;       // where the animation had the root body a tick ago
+        WorldPosition lastRoot;       // where the animation had the root body a tick ago
         bool hasLast = false;
         bool landed = false;  // its steps ended in the last tick
         Vec3 rest;            // how far from there the body still stands since
@@ -156,7 +157,7 @@ private:
     void simulate(EntityId owner, const Ragdoll& settings, Record& record, size_t body, bool on);
     EntityId helper(EntityId owner, const Joint& joint);
     // Catching itself (kRagdollStep): the hips' target and velocity, the legs of model_. False: the animation leads.
-    bool step(EntityId owner, Record& record, Transform& at, Vec3 where, Vec3 reference, float force, float dt, Vec3& target, Vec3& velocity);
+    bool step(EntityId owner, Record& record, Transform& at, const WorldPosition& where, Vec3 reference, float force, float dt, WorldPosition& target, Vec3& velocity);
     Record* build(EntityId owner);
     bool adopt(EntityId owner, Record& record);
     void create(EntityId owner, const Ragdoll& settings, Record& record, const Transform& at, const std::vector<Mat34>& model);

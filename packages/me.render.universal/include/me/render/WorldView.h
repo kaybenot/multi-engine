@@ -28,6 +28,7 @@ inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const 
     in.position[0] = t.position.x;
     in.position[1] = t.position.y;
     in.position[2] = t.position.z;
+    item.positionRest = t.position.rest;
     toYawPitchRoll(t.rotation, in.yaw, in.pitch, in.roll);
     in.scale[0] = t.scale.x;
     in.scale[1] = t.scale.y;

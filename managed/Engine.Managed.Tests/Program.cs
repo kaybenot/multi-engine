@@ -94,6 +94,7 @@ internal static partial class Program
         Test("input: disabled maps, focus, unknown actions, rebinding", InputMapsAndRebinding);
         Test("maps: [OnMaps] patterns, instance names", MapPatterns);
         Test("transform: rotation, yaw / pitch / roll, forward, LookAt", TransformRotation);
+        Test("transform: places far from the origin", PlacesFarAway);
         Test("attachment: keeping place, following the parent", AttachmentPlacement);
         Test("camera: ScreenPointToRay matches the projection (perspective, orthographic, limits)", CameraScreenRay);
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);

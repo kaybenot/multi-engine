@@ -257,10 +257,10 @@ JoltGlobals& jolt() {
 // ---------------------------------------------------------------- conversions
 
 JPH::Vec3 toJ(Vec3 v) { return JPH::Vec3(v.x, v.y, v.z); }
-JPH::RVec3 toJR(Vec3 v) { return JPH::RVec3(v.x, v.y, v.z); }
+JPH::RVec3 toJR(const WorldPosition& v) { return JPH::RVec3(JPH::Real(v.exactX()), JPH::Real(v.exactY()), JPH::Real(v.exactZ())); }
 Vec3 fromJ(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 #ifdef JPH_DOUBLE_PRECISION
-Vec3 fromJ(JPH::RVec3Arg v) { return {float(v.GetX()), float(v.GetY()), float(v.GetZ())}; }
+WorldPosition fromJ(JPH::RVec3Arg v) { return WorldPosition::at(v.GetX(), v.GetY(), v.GetZ()); }
 #endif
 
 // Transform.rotation <-> Jolt (both x, y, z, w). A zero quaternion (default-initialized) is no rotation.
@@ -276,8 +276,9 @@ bool sameRotation(const Quat& a, const Quat& b) { return a.x == b.x && a.y == b.
 
 Vec3 finiteOr0(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) ? v : Vec3{}; }
 
-bool nearlyEqual(Vec3 a, Vec3 b, float eps = 1e-5f) {
-    return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
+bool nearlyEqual(const WorldPosition& a, const WorldPosition& b, float eps = 1e-5f) {
+    const Vec3 d = a - b;
+    return std::abs(d.x) <= eps && std::abs(d.y) <= eps && std::abs(d.z) <= eps;
 }
 
 
@@ -322,7 +323,7 @@ struct JoltPhysicsWorld::Impl {
         JPH::Ref<JPH::MutableCompoundShape> movable;  // once its parts moved
         JPH::EMotionType motion = JPH::EMotionType::Static;
         bool lockRotation = false;
-        Vec3 position;  // what physics last wrote / was told, to notice changes made by game code
+        WorldPosition position;  // what physics last wrote / was told, to notice changes made by game code
         Quat rotation;
         Vec3 velocity, angularVelocity;
         uint64_t mass = 0, tuning = 0;  // the settings it was last given (BodySettings.h)
@@ -338,14 +339,15 @@ struct JoltPhysicsWorld::Impl {
         EntityId entity = kInvalidEntity;
         BodyPush kind = BodyPush::Force;
         bool atPoint = false;
-        Vec3 value, point;
+        Vec3 value;
+        WorldPosition point;
     };
     struct CharRec {
         JPH::Ref<JPH::CharacterVirtual> character;
         float radius = 0, height = 0;
         uint32_t layer = 0;
         float yaw = 0;
-        Vec3 position;  // last written into the Transform
+        WorldPosition position;  // last written into the Transform
         Vec3 velocity;  // last written into CharacterController.velocity
         bool seen = false;
     };
@@ -354,7 +356,7 @@ struct JoltPhysicsWorld::Impl {
     struct TriggerRec {
         JPH::RefConst<JPH::Shape> shape;
         uint64_t key = 0;
-        Vec3 position;
+        WorldPosition position;
         Quat rotation;
         uint32_t layer = 0;
         std::vector<EntityId> inside;  // sorted
@@ -370,7 +372,8 @@ struct JoltPhysicsWorld::Impl {
         uint64_t tuning = 0; // the limits, motor, spring and friction last given to the constraint
         bool framed = false;
         Vec3 pointA, axisA, normalA;  // in the entity's space (scaled)
-        Vec3 pointB, axisB, normalB;  // in the connected entity's space (world space for the world)
+        WorldPosition pointB;
+        Vec3 axisB, normalB;   // in the connected entity's space (world space for the world)
         float length = 0.0f;          // Distance, Pulley: when first joined
         JointKind type = JointKind::Hinge;
         // Gear: the hinges of the connected body and of its own; RackAndPinion: the pinion's hinge and the rack's slider
@@ -798,7 +801,7 @@ struct JoltPhysicsWorld::Impl {
         for (EntityId v : predictedVehicles) {
             const auto it = bodies.find(v);
             if (it == bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) continue;
-            const Vec3 at = fromJ(bi().GetPosition(it->second.id));
+            const WorldPosition at = fromJ(bi().GetPosition(it->second.id));
             const float reach = kAround + kSeconds * bi().GetLinearVelocity(it->second.id).Length();
             for (auto& [e, rec] : bodies)
                 if (rec.simulated && rec.motion == JPH::EMotionType::Kinematic && lengthSq(rec.position - at) < reach * reach) borrowed.insert(e);
@@ -972,10 +975,10 @@ struct JoltPhysicsWorld::Impl {
         const Vec3 across = joint.normal - axis * dot(joint.normal, axis);
         j.normalA = lengthSq(across) > 1e-8f ? me::normalize(across) : perpendicular(axis);
         const bool toPoint = j.type == JointKind::Distance || j.type == JointKind::Pulley;  // connectedAnchor given
-        const Vec3 point = ta.position + rotate(ra, j.pointA);
+        const WorldPosition point = ta.position + rotate(ra, j.pointA);
         const Quat zero = !joint.hasReference ? ra : tb ? me::normalize(me::normalize(tb->rotation) * me::normalize(joint.reference)) : me::normalize(joint.reference);
         const Vec3 axisW = rotate(zero, j.axisA), normalW = rotate(zero, j.normalA);
-        Vec3 pointB;
+        WorldPosition pointB;
         if (tb) {
             const Quat inv = conjugate(me::normalize(tb->rotation));
             j.pointB = toPoint ? scaled(joint.connectedAnchor, tb->scale) : rotate(inv, point - tb->position);
@@ -983,10 +986,10 @@ struct JoltPhysicsWorld::Impl {
             j.normalB = rotate(inv, normalW);
             pointB = tb->position + rotate(me::normalize(tb->rotation), j.pointB);
         } else {
-            j.pointB = toPoint ? joint.connectedAnchor : point;
+            j.pointB = toPoint ? WorldPosition(joint.connectedAnchor) : point;
             j.axisB = axisW;
             j.normalB = normalW;
-            pointB = j.pointB;
+            pointB = toPoint ? WorldPosition(joint.connectedAnchor) : point;
         }
         j.length = std::sqrt(distanceSq(point, pointB));
         if (j.type == JointKind::Pulley)
@@ -1025,7 +1028,7 @@ struct JoltPhysicsWorld::Impl {
     }
     // Where the body's anchor is, in the space of the curve.
     static Vec3 onPath(const JointRec& j, const Transform& ta, const Transform* tb) {
-        Vec3 p = ta.position + rotate(me::normalize(ta.rotation), j.pointA);
+        WorldPosition p = ta.position + rotate(me::normalize(ta.rotation), j.pointA);
         if (tb) p = rotate(conjugate(me::normalize(tb->rotation)), p - tb->position);
         return rotate(conjugate(j.path.rotation), p - j.path.position);
     }
@@ -1130,7 +1133,7 @@ struct JoltPhysicsWorld::Impl {
         JPH::RVec3 point;
         JPH::Vec3 axis, normal;
     };
-    static WorldFrame worldFrame(const Transform* t, Vec3 point, Vec3 axis, Vec3 normal) {
+    static WorldFrame worldFrame(const Transform* t, const WorldPosition& point, Vec3 axis, Vec3 normal) {
         if (!t) return {toJR(point), toJ(axis), toJ(normal)};
         const Quat r = me::normalize(t->rotation);
         return {toJR(t->position + rotate(r, point)), toJ(rotate(r, axis)).NormalizedOr(JPH::Vec3::sAxisY()),
@@ -1450,7 +1453,8 @@ struct JoltPhysicsWorld::Impl {
             j.type = kind;
             j.collide = joint.collideConnected != 0;
             if (couples(kind)) {  // the frames are the axes of the two joints, as they are now
-                j.pointA = j.pointB = {};
+                j.pointA = {};
+                j.pointB = {};
                 j.axisA = jointAxisIn(*ownJoint, a);
                 j.axisB = jointAxisIn(*otherJoint, b);
                 j.ownRack = ownRack;
@@ -1740,7 +1744,7 @@ struct JoltPhysicsWorld::Impl {
             const ZoneObjects objects(pairs, rec.layer);
             JPH::CollideShapeSettings collide;
             collide.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
-            system.GetNarrowPhaseQuery().CollideShape(rec.shape, JPH::Vec3::sReplicate(1.0f), com, collide, JPH::RVec3::sZero(), hits, broadPhase, objects);
+            system.GetNarrowPhaseQuery().CollideShape(rec.shape, JPH::Vec3::sReplicate(1.0f), com, collide, com.GetTranslation(), hits, broadPhase, objects);
             now.clear();
             const JPH::BodyLockInterface& locks = system.GetBodyLockInterfaceNoLock();
             for (const JPH::BodyID& id : hits.bodies) {
@@ -1751,8 +1755,8 @@ struct JoltPhysicsWorld::Impl {
             }
             if (own && pairs.collides(rec.layer, ownLayer)) {  // not a body on clients: shape against shape
                 JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
-                JPH::CollisionDispatch::sCollideShapeVsShape(rec.shape, own->GetShape(), JPH::Vec3::sReplicate(1.0f), JPH::Vec3::sReplicate(1.0f), JPH::Mat44(com),
-                                                            JPH::Mat44(own->GetCenterOfMassTransform()), JPH::SubShapeIDCreator(), JPH::SubShapeIDCreator(),
+                JPH::CollisionDispatch::sCollideShapeVsShape(rec.shape, own->GetShape(), JPH::Vec3::sReplicate(1.0f), JPH::Vec3::sReplicate(1.0f), com.PostTranslated(-com.GetTranslation()).ToMat44(),
+                                                            own->GetCenterOfMassTransform().PostTranslated(-com.GetTranslation()).ToMat44(), JPH::SubShapeIDCreator(), JPH::SubShapeIDCreator(),
                                                             collide, hit);
                 if (hit.HadHit()) now.push_back(predicted);
             }
@@ -2027,7 +2031,7 @@ void JoltPhysicsWorld::endVehicleSteps() {
 }
 
 void JoltPhysicsWorld::showVehicles(World& world, float dt, const PoseSource& pose, float alpha) {
-    impl_->vehicles->show(world, dt, pose, alpha, [this](Vec3 origin, Vec3 direction, float distance, EntityId ignore, Vec3& point) {
+    impl_->vehicles->show(world, dt, pose, alpha, [this](const WorldPosition& origin, Vec3 direction, float distance, EntityId ignore, WorldPosition& point) {
         RaycastHit hit;
         if (!raycast(origin, direction, distance, hit, ignore)) return false;
         point = hit.point;
@@ -2151,7 +2155,7 @@ void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterS
     it->second.velocity = state.velocity;
 }
 
-bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore, uint32_t layerMask) const {
+bool JoltPhysicsWorld::raycast(const WorldPosition& origin, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore, uint32_t layerMask) const {
     ME_PROFILE_SCOPE("Physics: raycast");
     float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
     if (len < 1e-6f || maxDistance <= 0.0f) return false;
@@ -2196,7 +2200,7 @@ size_t overlapShape(const JPH::PhysicsSystem& system, physics::GroundBodies& gro
     const IgnoreEntityFilter filter(ignore, ignored);
     if (ground.partial()) ground.needBox(shape.GetWorldSpaceBounds(com, JPH::Vec3::sReplicate(1.0f)));
     const auto reading = ground.reading();
-    system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), com, settings, JPH::RVec3::sZero(), hits, {}, layers, filter);
+    system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), com, settings, com.GetTranslation(), hits, {}, layers, filter);
     for (const JPH::BodyID& id : hits.bodies) {
         JPH::BodyLockRead lock(system.GetBodyLockInterface(), id);
         if (lock.Succeeded()) found.push_back(static_cast<EntityId>(lock.GetBody().GetUserData()));
@@ -2210,7 +2214,7 @@ size_t overlapShape(const JPH::PhysicsSystem& system, physics::GroundBodies& gro
 
 }  // namespace
 
-size_t JoltPhysicsWorld::overlapSphere(Vec3 center, float radius, EntityId* out, size_t capacity, EntityId ignore, uint32_t layerMask) const {
+size_t JoltPhysicsWorld::overlapSphere(const WorldPosition& center, float radius, EntityId* out, size_t capacity, EntityId ignore, uint32_t layerMask) const {
     ME_PROFILE_SCOPE("Physics: overlap");
     if (!(radius > 0.0f) || !std::isfinite(radius)) return 0;
     JPH::SphereShape sphere(radius);
@@ -2218,7 +2222,7 @@ size_t JoltPhysicsWorld::overlapSphere(Vec3 center, float radius, EntityId* out,
     return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, sphere, JPH::RMat44::sTranslation(toJR(center)), out, capacity, ignore, layerMask);
 }
 
-size_t JoltPhysicsWorld::overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
+size_t JoltPhysicsWorld::overlapBox(const WorldPosition& center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
                                     uint32_t layerMask) const {
     const JPH::Vec3 half(std::max(std::abs(halfExtents.x), 1e-3f), std::max(std::abs(halfExtents.y), 1e-3f), std::max(std::abs(halfExtents.z), 1e-3f));
     JPH::BoxShape box(half, std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin()));
@@ -2226,7 +2230,7 @@ size_t JoltPhysicsWorld::overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation
     return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, box, JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(center)), out, capacity, ignore, layerMask);
 }
 
-bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore,
+bool JoltPhysicsWorld::sphereCast(const WorldPosition& origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore,
                                   uint32_t layerMask) const {
     const float len = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
     if (len < 1e-6f || !(maxDistance > 0.0f) || !(radius > 0.0f)) return false;
@@ -2241,7 +2245,7 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
     const IgnoreEntityFilter filter(ignore, impl_->jointContacts.ignored);
     const JPH::Vec3 from = toJ(origin);
     impl_->ground.nearest(from, from + dir * maxDistance, JPH::Vec3::sReplicate(radius), [&] {
-        impl_->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), closest, {}, layers, filter);
+        impl_->system.GetNarrowPhaseQuery().CastShape(cast, settings, toJR(origin), closest, {}, layers, filter);
         return closest.HadHit() ? closest.mHit.mFraction : 2.0f;
     });
     if (!closest.HadHit()) return false;
@@ -2250,14 +2254,14 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), r.mBodyID2);
     if (!lock.Succeeded()) return false;
     hit.entity = static_cast<EntityId>(lock.GetBody().GetUserData());
-    hit.point = fromJ(r.mContactPointOn2);
+    hit.point = fromJ(toJR(origin) + r.mContactPointOn2);
     hit.normal = fromJ((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY()));
     hit.distance = r.mFraction * maxDistance;
     hit.part = physics::partOf(lock.GetBody(), r.mSubShapeID2);
     return true;
 }
 
-size_t JoltPhysicsWorld::raycastAll(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity, EntityId ignore,
+size_t JoltPhysicsWorld::raycastAll(const WorldPosition& origin, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity, EntityId ignore,
                                     uint32_t layerMask) const {
     if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
         const JPH::Vec3 from = toJ(origin);
@@ -2268,7 +2272,7 @@ size_t JoltPhysicsWorld::raycastAll(Vec3 origin, Vec3 direction, float maxDistan
                             out, capacity);
 }
 
-size_t JoltPhysicsWorld::castCollider(const Collider& collider, Vec3 position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out,
+size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosition& position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out,
                                       size_t capacity, EntityId ignore, uint32_t layerMask) const {
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
@@ -2281,7 +2285,7 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, Vec3 position, Q
                              IgnoreEntityFilter(ignore, impl_->jointContacts.ignored), out, capacity);
 }
 
-size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, Vec3 position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
+size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, const WorldPosition& position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
                                          uint32_t layerMask) const {
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
@@ -2290,7 +2294,7 @@ size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, Vec3 position
 
 void JoltPhysicsWorld::addImpulse(EntityId e, Vec3 impulse) { push(e, BodyPush::Impulse, impulse); }
 
-void JoltPhysicsWorld::push(EntityId e, BodyPush kind, Vec3 value, const Vec3* point) {
+void JoltPhysicsWorld::push(EntityId e, BodyPush kind, Vec3 value, const WorldPosition* point) {
     const auto finite = [](Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
     if (impl_->role != Role::Server || !finite(value) || (point && !finite(*point))) return;
     Impl::Push p;
@@ -2310,7 +2314,7 @@ void JoltPhysicsWorld::setSleeping(EntityId e, bool sleeping) {
     impl_->queue(p);
 }
 
-void JoltPhysicsWorld::explode(Vec3 center, float radius, float impulse, float lift, EntityId ignore, uint32_t layerMask) {
+void JoltPhysicsWorld::explode(const WorldPosition& center, float radius, float impulse, float lift, EntityId ignore, uint32_t layerMask) {
     if (impl_->role != Role::Server || !(radius > 0.0f) || !std::isfinite(radius) || !std::isfinite(impulse)) return;
     std::vector<EntityId> found(64);
     size_t n = 0;
@@ -2318,26 +2322,26 @@ void JoltPhysicsWorld::explode(Vec3 center, float radius, float impulse, float l
     lift = std::isfinite(lift) ? std::clamp(lift, 0.0f, 1.0f) : 0.0f;
     for (size_t i = 0; i < n; ++i) {
         const auto it = impl_->bodies.find(found[i]);
-        JPH::AABox box;
-        JPH::Vec3 middle;
-        Vec3 low, high;
+        JPH::AABox box;  // from the blast's center
+        JPH::Vec3 out;
+        WorldPosition low, high;
         if (it == impl_->bodies.end() && impl_->soft && impl_->soft->bounds(found[i], low, high)) {
-            box = JPH::AABox(toJ(low), toJ(high));
-            middle = box.GetCenter();
+            box = JPH::AABox(toJ(low - center), toJ(high - center));
+            out = box.GetCenter();
         } else {
             if (it == impl_->bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) continue;
             JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), it->second.id);
             if (!lock.Succeeded()) continue;
-            box = lock.GetBody().GetWorldSpaceBounds();
-            middle = JPH::Vec3(lock.GetBody().GetCenterOfMassPosition());
+            const JPH::RMat44 place = lock.GetBody().GetCenterOfMassTransform();
+            out = JPH::Vec3(place.GetTranslation() - toJR(center));
+            box = lock.GetBody().GetShape()->GetWorldSpaceBounds(JPH::Mat44::sRotationTranslation(lock.GetBody().GetRotation(), out), JPH::Vec3::sOne());
         }
         // where the blast reaches the body first: pushed there it turns too, unless hit head-on
-        const JPH::Vec3 out = middle - toJ(center);
         const JPH::Vec3 away = (out.NormalizedOr(JPH::Vec3::sAxisY()) * (1.0f - lift) + JPH::Vec3::sAxisY() * lift).NormalizedOr(JPH::Vec3::sAxisY());
-        const JPH::Vec3 nearest = box.GetClosestPoint(toJ(center));
-        const float distance = (nearest - toJ(center)).Length();
+        const JPH::Vec3 nearest = box.GetClosestPoint(JPH::Vec3::sZero());
+        const float distance = nearest.Length();
         if (distance >= radius) continue;
-        const Vec3 at = fromJ(nearest);
+        const WorldPosition at = center + fromJ(nearest);
         push(found[i], BodyPush::Impulse, fromJ(away) * (impulse * (1.0f - distance / radius)), distance > 0.0f ? &at : nullptr);
     }
 }

@@ -46,7 +46,7 @@ using InstanceId = uint64_t;  // 0 = none
 using Owner = const void*;
 
 struct Listener {
-    Vec3 position;
+    WorldPosition position;
     Vec3 forward{0, 0, -1};
     Vec3 up{0, 1, 0};
 };
@@ -54,7 +54,7 @@ struct Listener {
 struct PlayParams {
     Owner owner = nullptr;
     bool positioned = false;  // false: at the listener (heard as 2D, whatever the event says)
-    Vec3 position;
+    WorldPosition position;
     Vec3 forward{0, 0, -1};
     float volume = 1.0f;  // multiplies the event's volume
     float pitch = 1.0f;   // multiplies the event's pitch
@@ -149,7 +149,7 @@ struct InstanceInfo {
     AssetId event = 0;
     Owner owner = nullptr;
     bool positioned = false;
-    Vec3 position;
+    WorldPosition position;
     float distance = 0.0f;    // to its owner's listener
     float audibility = 0.0f;  // linear loudness it is heard with (volume x distance attenuation)
     float minDistance = 0.0f, maxDistance = 0.0f, cullDistance = 0.0f;
@@ -251,7 +251,7 @@ public:
     void stopOwner(Owner owner, bool immediate = false);
     void stopAll(bool immediate = true);
     bool playing(InstanceId id) const;
-    void setPosition(InstanceId id, Vec3 position, Vec3 forward);
+    void setPosition(InstanceId id, const WorldPosition& position, Vec3 forward);
     void setVolume(InstanceId id, float volume);
     void setPitch(InstanceId id, float pitch);
     // A key of an instrument pressed (velocity 1..127) or let go (0) now, heard with the next block: the editor's

@@ -136,7 +136,7 @@ void testLockedAxes() {
     const EntityId flat = s.box({0, 3, 0}, {1, 1, 1});
     s.body(flat, 10).lockAxes = 1u << 2 | 1u << 3 | 1u << 4;
     s.tick();
-    const Vec3 corner = s.position(flat) + Vec3{0.5f, 0.5f, 0.5f};
+    const WorldPosition corner = s.position(flat) + Vec3{0.5f, 0.5f, 0.5f};
     s.physics.push(flat, BodyPush::Impulse, {20, 10, 30}, &corner);
     s.tick();
     const Vec3 spin = s.at<RigidBody>(flat).angularVelocity;
@@ -171,7 +171,7 @@ void testLockedAxes() {
     const EntityId upright = s.box({-10, 1, 0}, {0.5f, 2, 0.5f});
     s.body(upright, 20).lockRotation = 1;
     s.run(0.5f);
-    const Vec3 top = s.position(upright) + Vec3{0, 1, 0};
+    const WorldPosition top = s.position(upright) + Vec3{0, 1, 0};
     s.physics.push(upright, BodyPush::Impulse, {60, 0, 0}, &top);
     s.run(2);
     CHECK(rotate(s.at<Transform>(upright).rotation, {0, 1, 0}).y > 0.999f);
@@ -245,7 +245,7 @@ void testPushes() {
         s.tick();  // nothing pushes it any more
         CHECK_NEAR(s.at<RigidBody>(a).velocity.y, 2, 0.01);
         // at a point: it turns too
-        const Vec3 side = s.position(b) + Vec3{0, 0, 0.5f};
+        const WorldPosition side = s.position(b) + Vec3{0, 0, 0.5f};
         s.physics.push(b, BodyPush::Impulse, {6, 0, 0}, &side);
         s.tick();
         CHECK_NEAR(s.at<RigidBody>(b).velocity.x, 3, 0.01);
@@ -803,6 +803,71 @@ void testSettings() {
     CHECK(s.physics.bodyCount() == 6001);
 }
 
+// The same scene at the origin and far away: bodies fall, slide, roll and join, a character walks slowly, rays hit. What
+// happens relative to the scene's middle is the same to a fraction of a millimeter (docs/design/far-worlds.md).
+void testFarFromOrigin() {
+    struct Result {
+        std::vector<Vec3> places;
+        float distance = 0;
+        Vec3 hit;
+    };
+    const auto play = [](const WorldPosition& middle) {
+        Scene s;
+        const auto place = [&](EntityId e) {
+            auto& t = s.at<Transform>(e);
+            t.position = middle + static_cast<Vec3>(t.position);
+            return e;
+        };
+        place(s.floor());
+        std::vector<EntityId> shown;
+        shown.push_back(place(s.box({0, 4, 0}, {1, 1, 1})));
+        s.body(shown.back(), 10);
+        shown.push_back(place(s.box({5, 0.5f, 0}, {1, 1, 1})));
+        s.body(shown.back(), 10).velocity = {3, 0, 1};
+        shown.push_back(place(s.ball({-5, 0.5f, 0}, 0.5f)));
+        s.body(shown.back(), 5).velocity = {0, 0, 0.3f};
+        shown.push_back(place(s.box({0, 6, 8}, {0.5f, 0.5f, 0.5f})));  // a pendulum on a point of the world
+        s.body(shown.back(), 5).velocity = {2, 0, 0};
+        Joint joint;
+        joint.anchor = {0, 2, 0};
+        *s.world.add<Joint>(shown.back()) = joint;
+
+        const EntityId walker = s.world.create();
+        s.world.add<Transform>(walker)->position = middle + Vec3{0, 0, -10};
+        s.world.add<CharacterController>(walker);
+        s.tick();
+        MoveIntent slow;
+        slow.x = 0.05f;  // a quarter of a meter per second
+        for (int i = 0; i < 90; ++i) {
+            const CharacterState state = s.physics.moveCharacter(walker, s.at<CharacterController>(walker), slow, kDt);
+            s.physics.writeCharacter(s.world, walker, state, {slow.x, 0, 0});
+            s.tick();
+        }
+        Result r;
+        for (EntityId e : shown) r.places.push_back(s.at<Transform>(e).position - middle);
+        r.places.push_back(s.at<Transform>(walker).position - middle);
+        RaycastHit hit;
+        CHECK(s.physics.raycast(middle + Vec3{0.4f, 3, 0.3f}, {0.01f, -1, 0}, 10, hit));
+        r.distance = hit.distance;
+        r.hit = hit.point - middle;
+        CHECK(s.physics.sphereCast(middle + Vec3{20, 3, 20}, 0.25f, {0, -1, 0}, 10, hit));
+        CHECK_NEAR(hit.distance, 2.75, 1e-3);
+        CHECK_NEAR((hit.point - middle).x, 20, 1e-3);
+        return r;
+    };
+    const Result home = play({});
+    CHECK(home.places.back().x > 0.3f);
+    for (const Vec3 middle : {Vec3{100000, 0, -50000}, Vec3{1000000, 0, 2000000}, Vec3{-10000000, 0, 10000000}}) {
+        const Result far = play(middle);
+        float worst = 0;
+        for (size_t i = 0; i < home.places.size(); ++i) worst = std::max(worst, length(far.places[i] - home.places[i]));
+        std::printf("  %.0f km away: at most %.3f mm off\n", length(middle) / 1000.0f, worst * 1000.0f);
+        CHECK(worst < 0.002f);
+        CHECK_NEAR(far.distance, home.distance, 1e-3);
+        CHECK(length(far.hit - home.hit) < 1e-3f);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -826,6 +891,7 @@ int main(int argc, char** argv) {
         {"queries that return every hit", testQueries},
         {"bodies of several colliders", testParts},
         {"settings", testSettings},
+        {"far from the origin", testFarFromOrigin},
     };
     for (const Test& test : tests) {
         if (!only.empty() && std::string_view(test.name).find(only) == std::string_view::npos) continue;

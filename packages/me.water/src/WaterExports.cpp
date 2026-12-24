@@ -14,11 +14,11 @@ extern "C" ME_EXPORT double meWaterTime(void* host, int32_t isServer) {
 }
 
 // out9: height, normal xyz, current xyz, depth, entity (as float bits). 1 = water found.
-extern "C" ME_EXPORT int32_t meWaterSample(void* host, int32_t isServer, const float* position3, double time, float* out8, uint32_t* outEntity) {
+extern "C" ME_EXPORT int32_t meWaterSample(void* host, int32_t isServer, const float* position6, double time, float* out8, uint32_t* outEntity) {
     if (!host) return 0;
     World& world = worldHostOf(host)->hostWorld();
     if (time < 0.0) time = meWaterTime(host, isServer);
-    const WaterSample s = sampleWater(world, {position3[0], position3[1], position3[2]}, time);
+    const WaterSample s = sampleWater(world, worldPosition(position6), time);
     if (!s.found) return 0;
     const float values[8] = {s.height, s.normal.x, s.normal.y, s.normal.z, s.current.x, s.current.y, s.current.z, s.depth};
     std::memcpy(out8, values, sizeof(values));

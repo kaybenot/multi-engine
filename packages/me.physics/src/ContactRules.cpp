@@ -23,7 +23,7 @@ constexpr float kOneWayCos = 0.5f;
 
 Vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 #ifdef JPH_DOUBLE_PRECISION
-Vec3 fromJolt(JPH::RVec3Arg v) { return {float(v.GetX()), float(v.GetY()), float(v.GetZ())}; }
+WorldPosition fromJolt(JPH::RVec3Arg v) { return WorldPosition::at(v.GetX(), v.GetY(), v.GetZ()); }
 #endif
 
 JPH::Vec3 finite(Vec3 v) {
@@ -52,7 +52,7 @@ void ContactRules::beginSurfaces() {
     anyOneWay_ = anyPart_ = false;
 }
 
-void ContactRules::setSurface(EntityId e, const PhysicsSurface& s, Vec3 position, const Quat& rotation, EntityId partOf) {
+void ContactRules::setSurface(EntityId e, const PhysicsSurface& s, const WorldPosition& position, const Quat& rotation, EntityId partOf) {
     Surface out;
     out.body = partOf;
     out.friction = combineOf(s.frictionCombine);
@@ -62,7 +62,7 @@ void ContactRules::setSurface(EntityId e, const PhysicsSurface& s, Vec3 position
     out.velocity = turn * finite(s.velocity);
     out.spin = turn * finite(s.spin);
     out.oneWay = (turn * finite(s.oneWay)).NormalizedOr(JPH::Vec3::sZero());
-    out.origin = JPH::RVec3(position.x, position.y, position.z);
+    out.origin = JPH::RVec3(JPH::Real(position.exactX()), JPH::Real(position.exactY()), JPH::Real(position.exactZ()));
     const bool oneWay = out.oneWay != JPH::Vec3::sZero();
     if (partOf == kInvalidEntity && !oneWay && out.velocity == JPH::Vec3::sZero() && out.spin == JPH::Vec3::sZero() && out.friction == SurfaceCombine::Default &&
         out.restitution == SurfaceCombine::Default)

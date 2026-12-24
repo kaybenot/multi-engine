@@ -156,14 +156,22 @@ private:
     size_t tidyAt_ = 64;  // entries, before those whose splines are gone are dropped
 };
 
+// One place on a curve in world space, exact at any distance from the origin.
+struct PlacedSplinePlace {
+    WorldPosition position;
+    Vec3 tangent{0.0f, 0.0f, -1.0f};
+    Vec3 up{0.0f, 1.0f, 0.0f};
+    Quat rotation() const { return SplinePlace{{}, tangent, up}.rotation(); }
+};
+
 // The curve of an entity where the entity is: places in world space.
 struct PlacedSpline {
     std::shared_ptr<const SplineCurve> curve;
-    Vec3 position;
+    WorldPosition position;
     Quat rotation;
     explicit operator bool() const { return curve != nullptr; }
-    SplinePlace at(float distance) const;
-    float closest(Vec3 point) const;
+    PlacedSplinePlace at(float distance) const;
+    float closest(const WorldPosition& point) const;
 };
 PlacedSpline placedSpline(const World& world, EntityId spline);
 

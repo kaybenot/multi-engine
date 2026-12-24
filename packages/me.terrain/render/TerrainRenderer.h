@@ -46,7 +46,7 @@ namespace me::render {
 // A terrain in the world (what the extension collects for a view, in world space).
 struct SceneTerrain {
     Terrain terrain;
-    Vec3 position;  // the Transform's: the heightmap's corner
+    WorldPosition position;  // the Transform's: the heightmap's corner
     uint32_t entity = 0;
 };
 

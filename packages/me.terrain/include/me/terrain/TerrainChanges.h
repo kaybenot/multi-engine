@@ -28,7 +28,7 @@ struct TerrainEdit {
         Restore = 6,  // `amount` (0..1) of the way back to how it was
     };
     Kind kind = Kind::Raise;
-    Vec3 position;          // the middle; y matters for Flatten only
+    WorldPosition position; // the middle; y matters for Flatten only
     float radius = 3.0f;    // m
     float softness = 0.5f;  // 0..1: the outer part of the radius that fades out
     float amount = 1.0f;
@@ -54,14 +54,14 @@ private:
     struct Tile {  // a terrain of the world
         uint64_t original = 0;
         uint64_t live = 0;  // its changed copy (0: nothing was changed there)
-        Vec3 origin;
+        WorldPosition origin;
         float size = 0.0f, cell = 0.0f;
         int samples = 0;
         bool fresh = true;  // patches are to be looked for
         bool seen = false;
     };
     struct Patch {
-        Vec3 corner;
+        WorldPosition corner;
         float cell = 0.0f;
         uint32_t version = 0;
         bool seen = false;
@@ -74,15 +74,15 @@ private:
     struct KeyHash {
         size_t operator()(const Key& k) const;
     };
-    static Key keyOf(Vec3 corner, float cell);
+    static Key keyOf(const WorldPosition& corner, float cell);
     // Whether a patch lies over a terrain, and as which of its patches.
-    static bool over(const Tile& t, Vec3 corner, float cell, int& px, int& pz);
+    static bool over(const Tile& t, const WorldPosition& corner, float cell, int& px, int& pz);
 
     void refresh(World& world);
     void scan(World& world);
     // The changed copy of a terrain. False: not in memory yet (without wait).
     bool copy(World& world, EntityId e, Tile& t, bool wait);
-    bool layOver(World& world, Vec3 corner, float cell, const TerrainPatch* patch);
+    bool layOver(World& world, const WorldPosition& corner, float cell, const TerrainPatch* patch);
 
     WorldHost& host_;
     std::unordered_map<EntityId, Tile> tiles_;

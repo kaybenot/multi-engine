@@ -19,7 +19,7 @@ Quat nlerpQ(const Quat& a, Quat b, float t) {
 double fraction(NetTime t0, NetTime t1, NetTime t) { return t1 > t0 ? static_cast<double>(t - t0) / static_cast<double>(t1 - t0) : 0.0; }
 }  // namespace
 
-float segmentDistance(Vec3 p1, Vec3 q1, Vec3 p2, Vec3 q2) {
+float segmentDistance(const WorldPosition& p1, const WorldPosition& q1, const WorldPosition& p2, const WorldPosition& q2) {
     // closest points of two segments (Real-Time Collision Detection, 5.1.9)
     const Vec3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
     const float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
@@ -45,8 +45,7 @@ float segmentDistance(Vec3 p1, Vec3 q1, Vec3 p2, Vec3 q2) {
             }
         }
     }
-    const Vec3 c1 = p1 + d1 * s, c2 = p2 + d2 * t;
-    const Vec3 d = c1 - c2;
+    const Vec3 d = r + d1 * s - d2 * t;
     return std::sqrt(dot(d, d));
 }
 
@@ -84,7 +83,7 @@ uint32_t StateHistory::slotOf(EntityId e) {
     return slot;
 }
 
-void StateHistory::record(EntityId e, NetTime time, NetTime ownerTime, const Vec3& position, const Quat& rotation, uint32_t flags) {
+void StateHistory::record(EntityId e, NetTime time, NetTime ownerTime, const WorldPosition& position, const Quat& rotation, uint32_t flags) {
     Slot& s = slots_[slotOf(e)];
     if (s.count > 0) {
         Sample& last = samples_[s.first + (s.count - 1) % capacity_];
@@ -170,7 +169,7 @@ bool StateHistory::capsuleAt(EntityId e, NetTime time, HistoryAxis axis, History
     HistoryState st;
     if (!tryGet(e, time, axis, st)) return false;
     const HistoryShape& sh = slots_[it->second].shape;
-    const Vec3 bottom = st.position + sh.offset;
+    const WorldPosition bottom = st.position + sh.offset;
     const float r = sh.radius;
     const float h = std::max(0.0f, sh.height - 2.0f * r);
     out.a = bottom + Vec3{0, r, 0};
@@ -189,7 +188,7 @@ void StateHistory::overlap(const HistoryCapsule& query, NetTime time, HistoryAxi
     std::sort(out.begin(), out.end());  // deterministic order
 }
 
-bool StateHistory::sweep(Vec3 from, Vec3 to, float radius, NetTime time, HistoryAxis axis, EntityId& hit, float& t, EntityId ignore) const {
+bool StateHistory::sweep(const WorldPosition& from, const WorldPosition& to, float radius, NetTime time, HistoryAxis axis, EntityId& hit, float& t, EntityId ignore) const {
     // conservative: step along the way in pieces no longer than the radius and take the first touch
     const Vec3 d = to - from;
     const float length = std::sqrt(dot(d, d));
@@ -203,7 +202,7 @@ bool StateHistory::sweep(Vec3 from, Vec3 to, float radius, NetTime time, History
         if (segmentDistance(from, to, c.a, c.b) > radius + c.radius) continue;
         for (int i = 0; i <= steps; ++i) {
             const float u = static_cast<float>(i) / static_cast<float>(steps);
-            const Vec3 p = from + d * u;
+            const WorldPosition p = from + d * u;
             if (segmentDistance(p, p, c.a, c.b) <= radius + c.radius) {
                 if (u < best || (u == best && e < bestEntity)) {
                     best = u;

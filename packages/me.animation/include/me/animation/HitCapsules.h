@@ -29,29 +29,30 @@ BoneCapsule mirrorCapsule(const Skeleton& skeleton, const BoneCapsule& capsule, 
 // A capsule in the world (or in the model's space with an identity placement).
 struct PlacedCapsule {
     int bone = -1;
-    Vec3 a, b;
+    WorldPosition a, b;
     float radius = 0.0f;
 };
 
 // The capsules moved by a pose (model-space bone matrices, localToModel) and by the entity's placement (its Transform:
 // position, rotation, scale; a non-uniform scale makes the radius follow the largest axis).
-void placeCapsules(const std::vector<BoneCapsule>& capsules, const std::vector<Mat34>& model, Vec3 position, Quat rotation, Vec3 scale,
+void placeCapsules(const std::vector<BoneCapsule>& capsules, const std::vector<Mat34>& model, const WorldPosition& position, Quat rotation, Vec3 scale,
                    std::vector<PlacedCapsule>& out);
 
 struct CapsuleHit {
     int bone = -1;
     int capsule = -1;  // index into the placed capsules
     float distance = 0.0f;
-    Vec3 point, normal;
+    WorldPosition point;
+    Vec3 normal;
 };
 
 // Where a ray (radius > 0: a sphere moving along it) first touches a capsule, within maxDistance. A ray that starts
 // inside a capsule hits it at distance 0.
 bool rayCapsule(Vec3 origin, Vec3 direction, float maxDistance, Vec3 a, Vec3 b, float radius, float& distance);
 // The nearest capsule a ray (or a sphere, radius > 0) hits. `direction` need not be normalized.
-bool raycastCapsules(const std::vector<PlacedCapsule>& capsules, Vec3 origin, Vec3 direction, float maxDistance, float radius, CapsuleHit& out);
+bool raycastCapsules(const std::vector<PlacedCapsule>& capsules, const WorldPosition& origin, Vec3 direction, float maxDistance, float radius, CapsuleHit& out);
 // The capsule nearest to a sphere's center among those it touches (a blade's tip, an explosion's core): false when it
 // touches none.
-bool overlapCapsules(const std::vector<PlacedCapsule>& capsules, Vec3 center, float radius, CapsuleHit& out);
+bool overlapCapsules(const std::vector<PlacedCapsule>& capsules, const WorldPosition& center, float radius, CapsuleHit& out);
 
 }  // namespace me::anim

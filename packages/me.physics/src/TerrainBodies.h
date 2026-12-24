@@ -61,7 +61,7 @@ public:
     // At the entity's position, never rotated (terrains tile). `wake`: called with a body that is about to go
     // away or to change (what lies on it falls).
     template <class Wake>
-    void sync(EntityId e, uint64_t asset, Vec3 position, float friction, Wake&& wake) {
+    void sync(EntityId e, uint64_t asset, const WorldPosition& position, float friction, Wake&& wake) {
         LiveHeightField live;
         const LiveHeightFields* changed = liveHeightFields();
         const bool isLive = changed && changed->find(asset, live);
@@ -123,7 +123,7 @@ private:
     struct Tile {
         EntityId entity = kInvalidEntity;
         uint64_t asset = 0;
-        Vec3 position;
+        WorldPosition position;
         float friction = 0.0f;
         uint32_t samples = 0;  // a side
         float size = 0.0f, minHeight = 0.0f, maxHeight = 0.0f;
@@ -139,7 +139,7 @@ private:
         std::atomic<double> used{0.0};  // clock_ when it was last needed
     };
 
-    JPH::BodyID update(EntityId e, uint64_t asset, Vec3 position, float friction);
+    JPH::BodyID update(EntityId e, uint64_t asset, const WorldPosition& position, float friction);
     // The ground was changed while the game runs (live: 0, it is as in its file).
     void updateLive(EntityId e, uint64_t live, const LiveHeightField& field);
     // The shape of a tile with what changed since `since`; nothing changed: `shape` itself. `changed`: where (local space).

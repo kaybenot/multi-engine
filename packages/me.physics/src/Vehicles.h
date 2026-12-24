@@ -57,7 +57,7 @@ public:
     void restore(EntityId e, const VehicleSnapshot& state);
 
     // Client: turns, steers and springs the wheels as shown (PhysicsWorld::showVehicles).
-    using Raycast = std::function<bool(Vec3 origin, Vec3 direction, float distance, EntityId ignore, Vec3& point)>;
+    using Raycast = std::function<bool(const WorldPosition& origin, Vec3 direction, float distance, EntityId ignore, WorldPosition& point)>;
     void show(World& world, float dt, const PhysicsWorld::PoseSource& pose, float alpha, const Raycast& raycast);
 
     // ---- contacts (called by the simulation's threads)
@@ -105,7 +105,7 @@ private:
     };
     // A wheel as this client shows it, when the vehicle is not simulated here.
     struct Shown {
-        Vec3 position;  // of the vehicle, a frame ago
+        WorldPosition position;  // of the vehicle, a frame ago
         Quat rotation;
         float steer = 0.0f;
         float speed = 0.0f;  // smoothed

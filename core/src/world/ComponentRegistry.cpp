@@ -40,7 +40,7 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
             if (f.size == 8 && f.quantBits) return bad("only 32-bit floats can be quantized");
             break;
         case FieldKind::Vec3:
-            if (f.size != 12) return bad("Vec3 must be 3 x float32");
+            if (f.size != 12 && f.size != sizeof(WorldPosition)) return bad("Vec3 must be 3 x float32 (or a WorldPosition)");
             break;
         case FieldKind::Asset:
             if (f.size != 8) return bad("Asset must be 8 bytes (uint64 asset id)");
@@ -58,7 +58,7 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
             break;
         default: return bad("unknown field kind");
     }
-    if (f.quantBits > 32) return bad("quantBits must be <= 32");
+    if (f.quantBits > (isWorldPosition(f) ? 48 : 32)) return bad("quantBits must be <= 32 (a WorldPosition: 48)");
     if (f.quantBits && f.kind != FieldKind::Quat && !(f.quantMax > f.quantMin)) return bad("quantMax must be > quantMin");
     if ((f.flags & kFieldAngle) && !f.quantBits) return bad("an angle field must be quantized");
     if (f.flags & ~(kFieldAngle | kFieldTransient | kFieldUniqueOnCopy | kFieldEntity)) return bad("unknown field flags");
