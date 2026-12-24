@@ -75,3 +75,38 @@ and the configuration: an empty `./build.sh release server` takes 0.03 s.
   still include the full json, because they hold JSON values by value. Moving those out costs more than it saves.
 - Building only some packages (an option with a list of packages) for work on one area.
 - Linux CI keeps ccache without precompiled headers: they did not shorten a GCC build.
+
+## 6. Pull request checks
+
+Measured on eleven runs of 2026-12-23: a run took 21 to 40 minutes, the two with a warm compiler cache 12 and 14.
+
+- **The compiler caches did not survive.** GitHub keeps 10 GB per repository. Every run saved about 2.5 GB of compiler
+  caches, and `build/<config>/_deps` (sources, prebuilt libraries and their objects) took another 1 GB per platform and
+  was stored again whenever any package's `CMakeLists.txt` changed. Two runs filled the space: runs on `main` often
+  found no cache at all, and pull requests start from `main`'s.
+- **Caching the downloads did not pay.** Configuring took 35 s with `_deps` restored and 50 s without on Linux, and
+  storing it took up to 50 s on Windows.
+- **Tests ran one after another:** 5 to 10 minutes on a 4-core machine, most of it in a few long ones (undo in the
+  editor's windows, the terrain, the tutorials' code).
+
+What changed:
+
+1. `.github/actions/compiler-cache` with `scripts/ci/compiler_cache.py`: `main` saves the whole cache, without what its
+   last build did not use. A pull request starts from it and saves only the files `main` does not have, which its next
+   run gets on top.
+2. `_deps` is not cached.
+3. Assimp goes through the compiler cache on Linux and macOS (about 45 s per job; with MSVC its `/Zi` prevents it).
+4. `build.bat test` and `./build.sh test` run `engine_tests` and then everything else with `ctest`, several at a time.
+   The sanitizer jobs run their tests the same way. Tests that `build.bat test` had left out (soft bodies, WebSocket,
+   fonts, `render_tests` without a GPU...) are included now.
+5. CI's Debug builds on Windows, Linux and macOS use `ME_FAST_DEBUG` (an environment variable or a CMake option): light
+   optimization of Jolt, the core, physics, soft bodies, terrain and audio, with the assertions, the checked iterators and the
+   debug runtime of a Debug build. `softbody_tests` took 5 to 8 minutes in CI and `terrain_tests` 3.5 to 4.5, so running
+   tests side by side alone gained nothing; with it, all tests after `engine_tests` took 2 minutes on Windows and macOS
+   and 5 on Linux (the editor's undo test on a software renderer). Optimizing everything was tried and made compiling
+   from nothing about half as long again. It is off by default: a debugger shows less. With MSVC it drops `/RTC1`, which
+   does not go with optimization; the address sanitizer job looks for such errors.
+6. The web job does not link the benchmarks into WebAssembly.
+
+Skipping the build for pull requests that change only documentation was considered: one of the last sixty was of that
+kind, and the documentation's code is compiled by the tests, so it would save nothing in practice.

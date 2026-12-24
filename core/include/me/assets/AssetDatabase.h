@@ -33,6 +33,8 @@ enum class AssetType : uint8_t {
     Action,        // .action: a timed action (ranges, events, root motion, volumes; package me.actions)
     RenderTexture, // .rendertexture: a texture a camera draws into (mirrors, monitors, minimaps; package me.rendering)
     SoftBody,      // .softbody: which points of a model are held and how far others may move (package me.softbody)
+    Vegetation,    // .vegetation: the plants that cover terrains and their rules (package me.vegetation)
+    VegetationMap, // .vegmap: what was painted onto the vegetation of one terrain (package me.vegetation)
 };
 
 struct AssetInfo {

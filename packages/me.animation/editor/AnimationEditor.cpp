@@ -16,6 +16,7 @@
 #include "InspectorPreview.h"
 #include "PreviewWindow.h"
 #include "PoseLibraryWindow.h"
+#include "RagdollOverlay.h"
 #include "RetargetWindow.h"
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
@@ -159,6 +160,7 @@ public:
         retarget_ = std::make_unique<RetargetWindow>(context);
         poseLibrary_ = std::make_unique<PoseLibraryWindow>(context, *animation_);
         hitCapsules_ = std::make_unique<HitCapsuleOverlay>(context);
+        ragdolls_ = std::make_unique<RagdollOverlay>(context);
     }
     void detach() override {  // the edit world gets its own values back
         setAnimationEditorContext(nullptr);
@@ -169,6 +171,7 @@ public:
         previewWindow_.reset();
         inspectorPreview_.reset();
         retarget_.reset();
+        ragdolls_.reset();
     }
     // the previews render only when they were drawn this frame (a hidden window costs nothing)
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override {
@@ -338,12 +341,20 @@ public:
         if (clips) animation_->drawWindow(clips);
         else animation_->stopPreview();  // closed: the scene shows its own values
     }
+    void drawMenu(Menu menu) override {
+        if (menu == Menu::Gizmos) {
+            hitCapsules_->drawMenu();
+            ragdolls_->drawMenuItem();
+        }
+    }
+    bool drawComponentExtras(World& world, EntityId entity, const ComponentDesc& component) override {
+        if (component.name == kRagdollName || component.name == kRagdollLimbName) ragdolls_->drawInspector(world, entity);
+        return false;
+    }
     void drawSceneOverlay(const SceneOverlay& view) override {
         hitCapsules_->draw(view);
         animation_->sceneOverlay(view);
-    }
-    void drawMenu(Menu menu) override {
-        if (menu == Menu::Gizmos) hitCapsules_->drawMenu();
+        ragdolls_->draw(view);
     }
     void registerPaletteTools(ScenePalette& palette) override { animation_->registerPaletteTools(palette); }
     void sceneTool(SceneToolInput& view) override { animation_->sceneTool(view); }
@@ -1071,6 +1082,7 @@ private:
     std::unique_ptr<RetargetWindow> retarget_;
     std::unique_ptr<PoseLibraryWindow> poseLibrary_;
     std::unique_ptr<HitCapsuleOverlay> hitCapsules_;
+    std::unique_ptr<RagdollOverlay> ragdolls_;  // the planned bodies in the Scene view
     fs::path controllerPath_;
     fs::file_time_type controllerStamp_{};
     anim::AnimatorController controller_;

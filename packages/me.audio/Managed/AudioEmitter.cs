@@ -18,7 +18,7 @@ public partial struct AudioEmitter : IComponent
     /// <summary>Multiplies the event's pitch (2 = an octave up).</summary>
     [Sync(SyncMode.Reliable)] public float Pitch;
     /// <summary>A combination of the Flag... constants: <see cref="FlagPlayOnStart"/>, <see cref="FlagStopped"/>,
-    /// <see cref="FlagFinishOnDestroy"/>.</summary>
+    /// <see cref="FlagFinishOnDestroy"/>, <see cref="FlagBakeReflections"/>.</summary>
     [Sync(SyncMode.Reliable)] public uint Flags;
     /// <summary>Changed by <see cref="Audio.Play(EntityId, AssetRef, float)"/> each time, so playing again restarts (looping
     /// events) or adds another sound (one-shots).</summary>
@@ -34,6 +34,9 @@ public partial struct AudioEmitter : IComponent
     public const uint FlagStopped = 1u << 1;
     /// <summary>Flags bit: when the entity goes away its sounds play to their end (default: they fade out).</summary>
     public const uint FlagFinishOnDestroy = 1u << 2;
+    /// <summary>Flags bit: the entity never moves, so the editor bakes the reflections of its sounds (events with <i>Own
+    /// reflections</i>) into the <see cref="AcousticProbes"/> volumes around it, and none are traced while the game runs.</summary>
+    public const uint FlagBakeReflections = 1u << 3;
 
     /// <summary>No event yet, volume and pitch as designed, plays on start.</summary>
     public AudioEmitter()

@@ -352,6 +352,17 @@ float vfxCurveSegment(float t, float t0, float v0, float t1, float v1, int smoot
         u = u * u * (3.0 - 2.0 * u);
     return lerp(v0, v1, u);
 }
+// A piece with a slope at each end (m0, m1: value per unit of time).
+float vfxCurveCubic(float t, float t0, float v0, float m0, float t1, float v1, float m1)
+{
+    float dt = max(t1 - t0, 1e-6);
+    float u = saturate((t - t0) / dt);
+    float w = 1.0 - u;
+    return w * w * (1.0 + 2.0 * u) * v0 + u * u * (3.0 - 2.0 * u) * v1 + u * w * dt * (w * m0 - u * m1);
+}
+// A time outside t0..t1 taken into it: again and again, or back and forth.
+float vfxCurveLoop(float t, float t0, float t1) { return t0 + frac((t - t0) / (t1 - t0)) * (t1 - t0); }
+float vfxCurvePingPong(float t, float t0, float t1) { return t0 + (1.0 - abs(frac((t - t0) / (t1 - t0) * 0.5) * 2.0 - 1.0)) * (t1 - t0); }
 
 // ------------------------------------------------------------------------------ scene depth
 // Linear view depth of a raw depth value (current projection).

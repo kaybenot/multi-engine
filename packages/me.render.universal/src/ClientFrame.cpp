@@ -302,6 +302,11 @@ void ClientFrame::collectGameItems() {
     if (!input_.world || !config_.renderer) return;
     if ((!hasCamera_ || !drawn(input_.part)) && textureViews_.empty()) return;
     collectDrawItems(*input_.world, *config_.renderer, input_.client && input_.interpolate ? input_.client : nullptr, items_);
+    itemViews_.clear();
+    if (drawScreen_) itemViews_.push_back(itemView(view_));
+    for (const CameraView& v : overlayViews_) itemViews_.push_back(itemView(v.view));
+    for (const CameraView& v : textureViews_) itemViews_.push_back(itemView(v.view));
+    collectExtensionItems(*input_.world, *config_.renderer, itemViews_, items_);
 }
 
 void ClientFrame::forgetTargets() {

@@ -48,6 +48,20 @@ Scene files still contain every entity in full, with the link next to the entity
 
 Every component is a section with its icon; **…** (or right-click on the header) has *Reset values*, *Copy / Paste values*, *Edit script* (C# components) and *Remove component*. Fields are in two columns, names left. The colored bar in front of a name says how the field reaches clients (green: reliable, blue: unreliable, yellow: only the owner, grey: server only); hover the name for details.
 
+### Curves
+
+A [Curve](api:Curve) field shows its curve; a click opens the editor. It is the same editor everywhere: component fields, the VFX Graph, the Terrain Graph.
+
+| | |
+|---|---|
+| Double-click | a new key |
+| Drag a key, or a selected key's handles | moves it, sets its slope (Shift: also how far the handle reaches) |
+| Delete | removes the selected keys |
+| Right-click | a key on the curve without changing its shape, how the curve goes to the next key (hold, straight line, smooth), tangents, mirroring |
+| Wheel, middle button, F | zoom (Ctrl: the time only), move, fit |
+
+Under the curve are the selected key's numbers, what the curve does before its first and after its last key (hold, repeat, back and forth, straight on) and ready-made shapes. **Copy** and **Paste** carry a curve as text, so it goes from any curve field to any other, or into a message to a friend.
+
 ### Asset fields
 
 A field holding an `AssetRef` takes only the kinds of files it is meant for. The picker (click the field or the magnifier) shows only those, with pictures (models, prefabs, materials, textures); dropping another kind of file is refused with a red outline. Double-click the field to find the file in the Project window.
@@ -71,6 +85,7 @@ Without `[AssetType]` the editor guesses from the field's name (`enemyPrefab` ta
 |---|---|
 | `[AssetType(AssetKind.Prefab, ...)]` | the kinds of files an `AssetRef` takes |
 | `[Range(min, max)]` | a slider (`Slider = false`: a number field limited to the range) |
+| `[Range(min, max)]` on a `Curve` | the values its keys may have |
 | `[Tooltip("...")]` | text when the mouse is over the name |
 | `[Header("...")]` | a group title above the field |
 | `[Label("...")]` | the shown name |

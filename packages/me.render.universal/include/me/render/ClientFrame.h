@@ -179,6 +179,7 @@ private:
     SceneView view_;
     ViewCuts cuts_;
     std::vector<DrawItem> items_;
+    std::vector<ItemView> itemViews_;  // collectGameItems(): the cameras of this frame
     bool hasCamera_ = false;
     Camera screenSettings_;    // the screen's camera: what it leaves out (cameraQuality)
     bool drawScreen_ = false;  // a camera fills the screen (view_ is drawn into the caller's target)
