@@ -56,7 +56,7 @@ void csLightClusters(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThrea
     {
         const float nx = float(x + (corner & 1)) / float(kClustersX) * 2.0 - 1.0;
         const float ny = float(y + (corner >> 1)) / float(kClustersY) * 2.0 - 1.0;
-        const float3 a = unprojectPoint(nx, ny, 0.0), b = unprojectPoint(nx, ny, 1.0);
+        const float3 a = unprojectPoint(nx, ny, 1.0), b = unprojectPoint(nx, ny, 0.0);
         const float da = -a.z, db = -b.z;
         for (uint k = 0; k < 2; ++k)
         {

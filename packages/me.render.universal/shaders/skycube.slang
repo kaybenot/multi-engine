@@ -4,6 +4,7 @@
 // Also the aerial perspective volume: in-scattering and transmittance from the camera to 32
 // distances (slices) per screen cell, applied to everything drawn (sky.slang has the LUTs).
 #include "me_tier.slang"
+#include "me_depth.slang"
 #include "me_sky_params.slang"
 
 [[vk::binding(1, 0)]] Sampler2D tex0;    // transmittance
@@ -210,8 +211,8 @@ void csAerialPerspective(uint3 id : SV_DispatchThreadID)
     if (id.x >= size || id.y >= size)
         return;
     float2 uv = (float2(id.xy) + 0.5) / size;
-    float4 far = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(uv * 2.0 - 1.0, 1.0, 1.0));
-    float4 near = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(uv * 2.0 - 1.0, 0.0, 1.0));
+    float4 far = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(uv * 2.0 - 1.0, ME_DEPTH_FAR, 1.0));
+    float4 near = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(uv * 2.0 - 1.0, ME_DEPTH_NEAR, 1.0));
     float3 d = normalize(far.xyz / far.w - near.xyz / near.w);
     MEAtmosphere a = sky.atmosphere;
     float3 p = sky.camera.xyz;

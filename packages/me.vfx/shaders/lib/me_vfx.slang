@@ -371,7 +371,7 @@ bool vfxSceneDepthAt(float3 positionWS, out float2 uv, out float distance)
     if (any(uv < 0.0) || any(uv > 1.0))
         return false;
     float sceneRaw = vfxSceneDepth.SampleLevel(uv, 0).r;
-    if (sceneRaw >= 1.0)
+    if (meDepthIsFar(sceneRaw))
         return false;
     distance = vfxLinearDepth(sceneRaw) - vfxLinearDepth(ndc.z);
     return true;

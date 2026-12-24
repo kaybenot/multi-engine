@@ -443,7 +443,7 @@ void registerInputNodes(NodeLibrary& lib) {
     }
     {
         NodeDef d = node("input.scenedepth", "Scene Depth", "Input/Full Screen",
-                         "The camera depth under the pixel. Raw: 0..1 as stored; Eye: distance from the camera plane in meters; "
+                         "The camera depth under the pixel. Raw: as stored, 1 near and 0 far or nothing there; Eye: distance from the camera plane in meters; "
                          "World Position: where that surface is. Only in Full Screen graphs.");
         d.options = {choice("Mode", {"Eye", "Raw", "Linear 01"})};
         d.inputs = {inBound("UV", V2, Binding::UV0)};

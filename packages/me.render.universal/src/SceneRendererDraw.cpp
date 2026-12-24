@@ -72,7 +72,7 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
     p.cull = rhi::CullMode::None;
     p.depthTest = true;
     p.depthWrite = false;
-    p.depthCompare = rhi::CompareOp::LessOrEqual;
+    p.depthCompare = compareOp(DepthTest::LessEqual);
     const rhi::Format colorFormat = kHdrFormat;  // the motion vector texture (RGBA16F, xy used)
     rhi::BlendState blend;
     blend.writeMask = 0x3;  // r, g

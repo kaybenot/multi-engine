@@ -5,6 +5,7 @@
 // Four mips per dispatch: mips 0-3 from the depth buffer, then four at a time from the last one written.
 // Screen pass layout (ScreenEffects::screenSet): binding 0 parameters, 1-8 textures, 11-14 storage images.
 #include "me_tier.slang"
+#include "me_depth.slang"
 
 struct OcclusionParams
 {
@@ -22,7 +23,7 @@ groupshared float gsFarthest[8][8];
 
 float farthest4(uint2 s)
 {
-    return max(max(gsFarthest[s.y][s.x], gsFarthest[s.y][s.x + 1]), max(gsFarthest[s.y + 1][s.x], gsFarthest[s.y + 1][s.x + 1]));
+    return meDepthFarther(meDepthFarther(gsFarthest[s.y][s.x], gsFarthest[s.y][s.x + 1]), meDepthFarther(gsFarthest[s.y + 1][s.x], gsFarthest[s.y + 1][s.x + 1]));
 }
 
 // One group: 16 x 16 texels of the source -> 8 x 8, 4 x 4, 2 x 2 and 1 texel of the four mips. `v`: the thread's 2 x 2.
@@ -60,9 +61,9 @@ void csOcclusionPyramid(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadI
 {
     const int2 last = int2(op.size.xy) - 1;
     const int2 base = int2(group.xy * 16 + thread.xy * 2);
-    float v = 0.0;
+    float v = ME_DEPTH_NEAR;
     for (int i = 0; i < 4; ++i)
-        v = max(v, source.Load(int3(min(base + int2(i & 1, i >> 1), last), 0)).r);
+        v = meDepthFarther(v, source.Load(int3(min(base + int2(i & 1, i >> 1), last), 0)).r);
     reduceFarthest(group.xy, thread.xy, v);
 }
 
@@ -74,9 +75,9 @@ void csOcclusionPyramidMS(uint3 group : SV_GroupID, uint3 thread : SV_GroupThrea
     const int2 last = int2(op.size.xy) - 1;
     const int2 base = int2(group.xy * 16 + thread.xy * 2);
     const int samples = int(op.size.z);
-    float v = 0.0;
+    float v = ME_DEPTH_NEAR;
     for (int i = 0; i < 4; ++i)
         for (int s = 0; s < samples; ++s)
-            v = max(v, sourceMS.Load(min(base + int2(i & 1, i >> 1), last), s).r);
+            v = meDepthFarther(v, sourceMS.Load(min(base + int2(i & 1, i >> 1), last), s).r);
     reduceFarthest(group.xy, thread.xy, v);
 }

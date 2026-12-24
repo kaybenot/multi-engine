@@ -4,6 +4,7 @@
 // history fetch, depth-dilated motion, luminance weighting against flicker, optional sharpening.
 // The output may be larger than the input (render scale < 1): temporal upscaling.
 #include "me_tier.slang"
+#include "me_depth.slang"
 struct TaaParams
 {
     float4 invViewProj[4];  // this frame, jittered (what drew the depth)
@@ -101,7 +102,7 @@ void csTaa(uint3 id : SV_DispatchThreadID)
     float3 m1 = 0, m2 = 0;
     float3 center = 0;
     float3 blur = 0;
-    float closest = 1.0;
+    float closest = ME_DEPTH_FAR;
     float2 closestUv = uv;
     [unroll]
     for (int y = -1; y <= 1; ++y)
@@ -118,7 +119,7 @@ void csTaa(uint3 id : SV_DispatchThreadID)
             if (x == 0 && y == 0)
                 center = c;
             float d = tex3.SampleLevel(uv + o, 0).r;
-            if (d < closest)  // nearest surface in the neighborhood: its motion (sharp edges of moving objects)
+            if (meDepthInFront(d, closest))  // nearest surface in the neighborhood: its motion (sharp edges of moving objects)
             {
                 closest = d;
                 closestUv = uv + o;

@@ -4,6 +4,7 @@
 // #include them in your own .slang files too (custom function nodes).
 #pragma once
 #include "me_tier.slang"
+#include "me_depth.slang"
 
 // ------------------------------------------------------------------------------ frame data
 // set 0, binding 0. Everything is float4, matrices are 4 columns.
@@ -186,7 +187,7 @@ float3 meCameraPosition() { return meFrame.cameraPos.xyz; }
 // in the world, e.g. for textures or noise that must not move when the render origin does.
 float3 meAbsoluteWorld(float3 positionWS) { return positionWS + meFrame.origin.xyz; }
 
-// Depth buffer values (0 = near plane, 1 = far plane) -> distance from the camera plane in world units for a raw depth.
+// Depth buffer values (1 = near plane, 0 = far plane: me_depth.slang) -> distance from the camera plane in world units for a raw depth.
 float meLinearEyeDepth(float rawDepth)
 {
     float4 v = mul(meInvProjMatrix(), float4(0, 0, rawDepth, 1));

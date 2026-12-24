@@ -7,6 +7,7 @@
 // Screen pass layout (ScreenEffects::screenSet): binding 0 parameters, 1-8 textures, 9-10 samplers,
 // 11-14 storage images.
 #include "me_tier.slang"
+#include "me_depth.slang"
 #include "me_screen.slang"
 
 struct PyramidParams
@@ -37,7 +38,7 @@ void reduce(uint2 group, uint2 thread, bool fromRaw)
         float v = source.Load(int3(min(p, sourceSize - 1), 0)).r;
         if (fromRaw)
         {
-            v = v >= 1.0 ? ME_SCREEN_SKY_DEPTH : min(meScreenEyeDepth(v, pp.depthToEye), ME_SCREEN_SKY_DEPTH);
+            v = meDepthIsFar(v) ? ME_SCREEN_SKY_DEPTH : min(meScreenEyeDepth(v, pp.depthToEye), ME_SCREEN_SKY_DEPTH);
             if (all(p < sourceSize))
                 outMip0.Store(uint2(p), v);
         }

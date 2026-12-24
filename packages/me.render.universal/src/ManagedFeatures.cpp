@@ -142,7 +142,8 @@ extern "C" ME_EXPORT uint32_t meRenderCreateTexture(void* c, const char* name, u
 extern "C" ME_EXPORT void meRenderCamera(void* c, float* view16, float* projection16, float* position3, float* time2) {
     const SceneView& v = ctxOf(c).view();
     std::memcpy(view16, &v.view.m[0][0], sizeof(float) * 16);
-    std::memcpy(projection16, &v.projection.m[0][0], sizeof(float) * 16);
+    const Mat4 projection = v.depthProjection();  // what the camera depth is drawn with
+    std::memcpy(projection16, &projection.m[0][0], sizeof(float) * 16);
     position3[0] = v.cameraPosition.x;
     position3[1] = v.cameraPosition.y;
     position3[2] = v.cameraPosition.z;

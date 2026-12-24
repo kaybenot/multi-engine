@@ -10,6 +10,7 @@
 //                     background; depth: the nearest sample (what fog, water and transparents
 //                     are tested against)
 #include "me_tier.slang"
+#include "me_depth.slang"
 
 [[vk::binding(1, 0)]] ME_MS_TEXTURE(float4) msColor;   // tex0
 [[vk::binding(2, 0)]] ME_MS_TEXTURE(float) msDepth;    // tex1
@@ -44,8 +45,8 @@ float psFarDepth(float4 position : SV_Position) : SV_Depth
 {
     const int2 p = int2(position.xy);
     const uint n = msaaSampleCount();
-    float d = 0.0;
-    for (uint s = 0; s < n; ++s) d = max(d, msDepth.Load(p, int(s)));
+    float d = ME_DEPTH_NEAR;
+    for (uint s = 0; s < n; ++s) d = meDepthFarther(d, msDepth.Load(p, int(s)));
     return d;
 }
 
@@ -63,11 +64,11 @@ ColorDepth psResolve(float4 position : SV_Position)
     const float4 sky = ME_LOAD(background, int3(p, 0));
     float4 sum = 0.0;
     float weights = 0.0;
-    float nearest = 1.0;
+    float nearest = ME_DEPTH_FAR;
     for (uint s = 0; s < n; ++s) {
         const float d = msDepth.Load(p, int(s));
-        nearest = min(nearest, d);
-        const float4 c = d >= 1.0 ? sky : msColor.Load(p, int(s));
+        nearest = meDepthNearer(nearest, d);
+        const float4 c = meDepthIsFar(d) ? sky : msColor.Load(p, int(s));
         const float w = 1.0 / (1.0 + max(dot(max(c.rgb, 0.0), float3(0.2126, 0.7152, 0.0722)), 0.0));
         sum += c * w;
         weights += w;
