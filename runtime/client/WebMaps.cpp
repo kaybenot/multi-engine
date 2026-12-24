@@ -17,6 +17,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// (MAIN_THREAD_: the page has the packages; with threads the engine runs in a worker)
+
 // "a<tab>b" on every line
 std::vector<std::pair<std::string, std::string>> readPairs(const fs::path& file) {
     std::vector<std::pair<std::string, std::string>> out;
@@ -29,9 +31,9 @@ std::vector<std::pair<std::string, std::string>> readPairs(const fs::path& file)
 }
 
 // globalThis.meContent (main.js): the page's side
-void request(const std::string& package) { EM_ASM({ globalThis.meContent.request(UTF8ToString($0)); }, package.c_str()); }
-double downloaded(const std::string& package) { return EM_ASM_DOUBLE({ return globalThis.meContent.progress(UTF8ToString($0)); }, package.c_str()); }
-double sizeOf(const std::string& package) { return EM_ASM_DOUBLE({ return globalThis.meContent.size(UTF8ToString($0)); }, package.c_str()); }
+void request(const std::string& package) { MAIN_THREAD_EM_ASM({ globalThis.meContent.request(UTF8ToString($0)); }, package.c_str()); }
+double downloaded(const std::string& package) { return MAIN_THREAD_EM_ASM_DOUBLE({ return globalThis.meContent.progress(UTF8ToString($0)); }, package.c_str()); }
+double sizeOf(const std::string& package) { return MAIN_THREAD_EM_ASM_DOUBLE({ return globalThis.meContent.size(UTF8ToString($0)); }, package.c_str()); }
 
 }  // namespace
 
@@ -45,12 +47,12 @@ WebMaps::~WebMaps() {
 bool WebMaps::start(const fs::path& gameDir, std::string* error) {
     dir_ = gameDir;
     // sorted as vfs::mountAll does: a patch package after the one it changes
-    const int count = EM_ASM_INT({ return globalThis.meContent.arrived().length; });
+    const int count = MAIN_THREAD_EM_ASM_INT({ return globalThis.meContent.arrived().length; });
     std::vector<std::string> packages;
     for (int i = 0; i < count; ++i) {
         std::string& name = packages.emplace_back();
-        name.resize(static_cast<size_t>(EM_ASM_INT({ return new TextEncoder().encode(globalThis.meContent.arrived()[$0]).length; }, i)));
-        EM_ASM({ HEAPU8.set(new TextEncoder().encode(globalThis.meContent.arrived()[$0]), $1); }, i, name.data());
+        name.resize(static_cast<size_t>(MAIN_THREAD_EM_ASM_INT({ return new TextEncoder().encode(globalThis.meContent.arrived()[$0]).length; }, i)));
+        MAIN_THREAD_EM_ASM({ HEAPU8.set(new TextEncoder().encode(globalThis.meContent.arrived()[$0]), $1); }, i, name.data());
     }
     std::sort(packages.begin(), packages.end());
     for (const std::string& package : packages)
@@ -76,7 +78,7 @@ bool WebMaps::mountDownloaded(const std::string& package, std::string* error) {
         if (error) *error = package + ": not enough memory";
         return false;
     }
-    EM_ASM({ HEAPU8.set(globalThis.meContent.take(UTF8ToString($0)), $1); }, package.c_str(), bytes);
+    MAIN_THREAD_EM_ASM({ HEAPU8.set(globalThis.meContent.take(UTF8ToString($0)), $1); }, package.c_str(), bytes);
     auto opened = ContentPackage::openMemory(bytes, size, dir_ / package, error);
     return opened && vfs::mount(std::move(opened));
 }
@@ -99,7 +101,7 @@ void WebMaps::update() {
     bool mounted = false;
     for (auto it = requested_.begin(); it != requested_.end();) {
         const std::string package = *it;
-        if (EM_ASM_INT({ return globalThis.meContent.ready(UTF8ToString($0)) ? 1 : 0; }, package.c_str()) == 0) {
+        if (MAIN_THREAD_EM_ASM_INT({ return globalThis.meContent.ready(UTF8ToString($0)) ? 1 : 0; }, package.c_str()) == 0) {
             ++it;
             continue;
         }

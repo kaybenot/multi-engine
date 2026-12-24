@@ -2524,8 +2524,8 @@ struct AudioEngine::Impl {
     }
 
     void webTimer() {
-        std::lock_guard lock(mutex);
-        feedWeb(false);
+        const std::unique_lock lock(mutex, std::try_to_lock);  // (busy: the next call is 10 ms away; WebOutput::close() waits for this one)
+        if (lock.owns_lock()) feedWeb(false);
     }
 #endif
 
@@ -2763,8 +2763,12 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         else logWarn("audio: {}", readError);
     }
     m.noDevice = options.noDevice || m.offline;
-    // without threads (the web build) feedWeb() ticks, or update() for an engine without a device
+    // in a browser feedWeb() ticks, or update() for an engine without a device and without threads
+#ifdef __EMSCRIPTEN__
+    m.threaded = kThreads && m.noDevice && options.controlThread;
+#else
     m.threaded = kThreads && (!m.noDevice || options.controlThread);
+#endif
     m.enginePaused = false;
     std::string why;
     if (!m.openOutput(&why)) {
