@@ -107,6 +107,26 @@ void testLoading(const fs::path& root, AssetId shortId, AssetId highId, AssetId 
     CHECK(writeJsonFile(root / "Audio" / "audio.project.json", settings.toJson()));
     CHECK(engine.start(options));
     CHECK(engine.stats().cacheBudget == 8u * 1024u * 1024u);
+
+    // a sound that alone is larger than the budget plays all the same, decoded once
+    const fs::path longFile = root / "Audio" / "Sources" / "long.wav";
+    std::vector<float> samples(48000 * 50);  // 50 s: 9 MB decoded
+    for (size_t i = 0; i < samples.size(); ++i) samples[i] = 0.3f * std::sin(static_cast<float>(i % 48000) * 0.05f);
+    CHECK(writeWavFile(longFile, samples.data(), samples.size(), 1, 48000, 16));
+    activeAssets()->refresh();
+    if (const AssetInfo* longSound = activeAssets()->findByPath(longFile)) {
+        auto big = timelineEvent();
+        big->tracks[0].clips.push_back(instrument(longSound->id, 0.0f, 0.0f));
+        const InstanceId played = engine.play(0x9002, big, p);
+        CHECK(played != 0 && waitFor([&] { return engine.stats().voices == 1; }));
+        CHECK(engine.stats().decoded == 1);
+        engine.stop(played, true);
+    } else {
+        CHECK(false);
+    }
+    fs::remove(longFile, ec);
+    fs::remove(root / "Audio" / "Sources" / "long.wav.meta", ec);
+    activeAssets()->refresh();
 }
 
 void testVoices(const fs::path& root, AssetId toneId, AssetId shortId) {

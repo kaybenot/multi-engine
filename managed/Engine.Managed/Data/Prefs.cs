@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
@@ -25,6 +26,8 @@ namespace MultiEngine;
 /// <item>the other people on a game client's screen (<see cref="LocalPlayers"/>): <c>prefs-player2.json</c>, <c>prefs-player3.json</c>, ...
 /// next to the first player's. What they never set reads as the first player's value.</item>
 /// </list>
+/// <para>Several worlds can use one file: the map instances of a server all have the server's. Each saves only the keys it
+/// changed, and sees what the others saved within a few seconds.</para>
 /// <para>Changes are written automatically about a second after the last change and when the game
 /// stops; <see cref="Save"/> writes them at once. Files are replaced atomically and the previous
 /// version is kept as <c>prefs.json.bak</c>, so a crash or power loss in the middle of a write
@@ -56,11 +59,20 @@ public sealed class Prefs
     private long _lastCheck;
     private DateTime _fileTime;
     private bool _reportedError;
+    // What this world changed since its last save. The rest of the file may have been changed by others meanwhile.
+    private readonly HashSet<string> _changed = new(StringComparer.Ordinal);
+    private bool _cleared;  // DeleteAll: nothing of the file stays
+    // One writer per file. The times of files are too coarse to tell two writes a few milliseconds apart: they are counted.
+    private sealed class SharedFile { public int Writes; }
+    private static readonly ConcurrentDictionary<string, SharedFile> s_files = new(StringComparer.Ordinal);
+    private readonly SharedFile _file;
+    private int _seenWrites;
     private readonly Prefs? _fallback;  // the first player's of the screen: values this player never set
 
     internal Prefs(string file, Prefs? fallback = null)
     {
         FilePath = file;
+        _file = s_files.GetOrAdd(Path.GetFullPath(file), _ => new SharedFile());
         _fallback = fallback;
         Reload();
     }
@@ -116,7 +128,7 @@ public sealed class Prefs
         {
             if (_values.TryGetPropertyValue(key, out var old) && JsonNode.DeepEquals(old, node)) return;
             _values[key] = node;
-            MarkDirty();
+            MarkDirty(key);
         }
     }
 
@@ -134,7 +146,7 @@ public sealed class Prefs
         lock (_lock)
         {
             bool removed = _sections.Remove(key) | _values.Remove(key);
-            if (removed) MarkDirty();
+            if (removed) MarkDirty(key);
             return removed;
         }
     }
@@ -147,6 +159,8 @@ public sealed class Prefs
             _sections.Clear();
             if (_values.Count == 0) return;
             _values = new JsonObject();
+            _changed.Clear();
+            _cleared = true;
             MarkDirty();
         }
     }
@@ -188,25 +202,40 @@ public sealed class Prefs
     /// <summary>Writes the file now (only if something changed). Normally not needed: changes are saved automatically.</summary>
     public void Save()
     {
-        string text;
-        lock (_lock)
+        lock (_file)
         {
-            SyncSections();
-            if (!_dirty) return;
-            text = _values.ToJsonString(EngineJson.Indented);
-            _dirty = false;
-        }
-        try
-        {
-            AtomicFile.Write(FilePath, text);
-            _fileTime = File.GetLastWriteTimeUtc(FilePath);
-            _reportedError = false;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            lock (_lock) MarkDirty();  // try again later
-            if (!_reportedError) Log.Error($"prefs: cannot write {FilePath}: {ex.Message}");
-            _reportedError = true;
+            string text;
+            string[] changed;
+            bool cleared;
+            lock (_lock)
+            {
+                SyncSections();
+                if (!_dirty) return;
+                MergeFile();
+                text = _values.ToJsonString(EngineJson.Indented);
+                changed = _changed.ToArray();
+                cleared = _cleared;
+                _changed.Clear();
+                _cleared = _dirty = false;
+            }
+            try
+            {
+                AtomicFile.Write(FilePath, text);
+                _fileTime = File.GetLastWriteTimeUtc(FilePath);
+                _seenWrites = ++_file.Writes;
+                _reportedError = false;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                lock (_lock)  // try again later
+                {
+                    _changed.UnionWith(changed);
+                    _cleared |= cleared;
+                    MarkDirty();
+                }
+                if (!_reportedError) Log.Error($"prefs: cannot write {FilePath}: {ex.Message}");
+                _reportedError = true;
+            }
         }
     }
 
@@ -222,7 +251,7 @@ public sealed class Prefs
                 _lastCheck = now;
                 SyncSections();
                 _fallback?.Update();
-                if (!_dirty && File.Exists(FilePath) && File.GetLastWriteTimeUtc(FilePath) != _fileTime) Reload();
+                if (!_dirty && FileChanged()) Reload();
             }
             save = _dirty && now - _changedAt >= AutoSaveDelayMs;
         }
@@ -246,8 +275,33 @@ public sealed class Prefs
         lock (_lock) _sections.Clear();
     }
 
-    private void MarkDirty()
+    // Somebody else wrote the file since it was read (another map of the server, the editor's Prefs window): their values
+    // stay, except for the keys changed here.
+    private void MergeFile()
     {
+        if (_cleared || !FileChanged()) return;
+        if (Read(FilePath) is not { } file) return;
+        foreach (string key in _changed)
+        {
+            if (_values.TryGetPropertyValue(key, out var mine)) file[key] = mine?.DeepClone();
+            else file.Remove(key);
+        }
+        Take(file);
+    }
+
+    private bool FileChanged() => File.Exists(FilePath) && (Volatile.Read(ref _file.Writes) != _seenWrites || File.GetLastWriteTimeUtc(FilePath) != _fileTime);
+
+    // The values are these from now on. A section somebody else changed is made again by the next Section<T>().
+    private void Take(JsonObject values)
+    {
+        foreach (string key in _sections.Keys.ToArray())
+            if (!JsonNode.DeepEquals(_values[key], values[key])) _sections.Remove(key);
+        _values = values;
+    }
+
+    private void MarkDirty(string? key = null)
+    {
+        if (key is not null) _changed.Add(key);
         _dirty = true;
         _changedAt = Environment.TickCount64;
     }
@@ -276,14 +330,14 @@ public sealed class Prefs
         }
         if (JsonNode.DeepEquals(Stored(key), node)) return;  // (also: still the first player's, nothing of their own)
         _values[key] = node;
-        MarkDirty();
+        MarkDirty(key);
     }
 
     private void Reload()
     {
-        _values = Read(FilePath) ?? Read(FilePath + ".bak", restored: true) ?? new JsonObject();
-        _sections.Clear();
         _fileTime = File.Exists(FilePath) ? File.GetLastWriteTimeUtc(FilePath) : default;
+        _seenWrites = Volatile.Read(ref _file.Writes);  // (before reading: what is written meanwhile is read next time)
+        Take(Read(FilePath) ?? Read(FilePath + ".bak", restored: true) ?? new JsonObject());
     }
 
     private static JsonObject? Read(string file, bool restored = false)

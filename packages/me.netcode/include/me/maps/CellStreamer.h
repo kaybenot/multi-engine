@@ -87,7 +87,8 @@ private:
         bool pending = false;
         std::vector<EntityId> entities;
         size_t bytes = 0;
-        uint64_t hlod = 0;  // baked mesh (0: none)
+        size_t knownBytes = 0;  // what it took when it was loaded last (0: never was)
+        uint64_t hlod = 0;      // baked mesh (0: none)
     };
     struct Request {
         CellCoord cell;

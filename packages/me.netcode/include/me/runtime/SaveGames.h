@@ -54,6 +54,9 @@ bool writeSaveGame(std::string_view slot, const nlohmann::json& header, const nl
 bool readSaveGame(std::string_view slot, nlohmann::json* header, nlohmann::json* state, std::string* error);
 bool saveGameExists(std::string_view slot);
 bool deleteSaveGame(std::string_view slot);  // the file and its .bak
+// Moves a slot's files that cannot be loaded out of the way, so that saving into the slot does not replace them: they stay
+// in the folder as <slot><extension>.unreadable (.unreadable2, ...). The new file, empty when there was nothing to move.
+std::filesystem::path setAsideSaveGame(std::string_view slot);
 std::vector<SaveGameInfo> listSaveGames();   // newest first
 std::string latestSaveGame();                // the newest slot, "" if none
 

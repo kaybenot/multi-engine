@@ -46,7 +46,7 @@ internal sealed class QueryTranslator
             case BinaryExpression { NodeType: ExpressionType.OrElse } b:
                 return $"({Condition(b.Left, p)} OR {Condition(b.Right, p)})";
             case UnaryExpression { NodeType: ExpressionType.Not } u:
-                return $"(NOT {Condition(u.Operand, p)})";
+                return Negate(Condition(u.Operand, p));
             case BinaryExpression b when Comparison(b.NodeType) is { } op:
                 return Compare(b, op, p);
             case MethodCallExpression call:
@@ -74,6 +74,17 @@ internal sealed class QueryTranslator
         _ => null,
     };
 
+    private static bool Holds(int comparison, string op) => op switch { "<" => comparison < 0, "<=" => comparison <= 0, ">" => comparison > 0, _ => comparison >= 0 };
+
+    // The text a condition compares: in lower case on both sides when the call says "ignore the case".
+    private static (Operand Member, string? Text) Cased(MethodCallExpression call, Operand member, string? text)
+    {
+        var argument = call.Arguments.FirstOrDefault(a => a.Type == typeof(StringComparison));
+        if (argument is null || Evaluate(argument) is not (StringComparison.OrdinalIgnoreCase or StringComparison.InvariantCultureIgnoreCase or StringComparison.CurrentCultureIgnoreCase))
+            return (member, text);
+        return (member with { Sql = $"LOWER({member.Sql})" }, text?.ToLowerInvariant());
+    }
+
     private static string Flip(string op) => op switch { "<" => ">", "<=" => ">=", ">" => "<", ">=" => "<=", _ => op };
 
     private string Compare(BinaryExpression b, string op, ParameterExpression p)
@@ -86,7 +97,12 @@ internal sealed class QueryTranslator
         }
         bool leftMember = TryMember(StripConvert(b.Left), p, out var left);
         bool rightMember = TryMember(StripConvert(b.Right), p, out var right);
-        if (leftMember && rightMember) return $"({left!.Sql} {op} {right!.Sql})";
+        if (leftMember && rightMember)
+        {
+            if (op is not ("=" or "<>")) return $"({left!.Sql} {op} {right!.Sql})";
+            string same = $"({left!.Sql} = {right!.Sql} OR ({IsNull(left)} AND {IsNull(right)}))";
+            return op == "=" ? same : Negate(same);
+        }
         if (!leftMember && !rightMember)
         {
             if (References(b, p)) throw Unsupported(b);
@@ -107,6 +123,14 @@ internal sealed class QueryTranslator
         var memberType = Nullable.GetUnderlyingType(member.ClrType) ?? member.ClrType;
         if (memberType.IsEnum && value.GetType() != memberType) value = Enum.ToObject(memberType, value);
         if (memberType == typeof(char) && value is int code) value = (char)code;
+        if (memberType.IsEnum && op is not ("=" or "<>"))
+        {
+            // saved by name: the order of the names is not that of the values
+            var names = Enum.GetValues(memberType).Cast<object>().Where(v => Holds(((IComparable)v).CompareTo(value), op)).Distinct()
+                .Select(v => Parameter(RecordBinding.ColumnValue(v, member.Kind))).ToList();
+            return names.Count == 0 ? "(1 = 0)" : $"({member.Sql} IN ({string.Join(", ", names)}))";
+        }
+        if (op == "<>") return $"({member.Sql} <> {Parameter(RecordBinding.ColumnValue(value, member.Kind))} OR {IsNull(member)})";
         return $"({member.Sql} {op} {Parameter(RecordBinding.ColumnValue(value, member.Kind))})";
     }
 
@@ -118,7 +142,8 @@ internal sealed class QueryTranslator
             method.Name is "StartsWith" or "EndsWith" or "Contains" && call.Arguments[0].Type == typeof(string))
         {
             if (!TryMember(call.Object, p, out var target) || References(call.Arguments[0], p)) throw Unsupported(call);
-            string text = (string?)Evaluate(call.Arguments[0]) ?? "";
+            (target, string? cased) = Cased(call, target, (string?)Evaluate(call.Arguments[0]));
+            string text = cased ?? "";
             string escaped = text.Replace("!", "!!").Replace("%", "!%").Replace("_", "!_");
             string pattern = method.Name switch { "StartsWith" => escaped + "%", "EndsWith" => "%" + escaped, _ => "%" + escaped + "%" };
             return $"({target.Sql} LIKE {Parameter(pattern)} ESCAPE '!')";
@@ -138,14 +163,25 @@ internal sealed class QueryTranslator
             if (collection != null && item != null && !References(collection, p) && TryMember(StripConvert(item), p, out var target))
             {
                 var values = ((IEnumerable?)Evaluate(collection))?.Cast<object?>().ToList() ?? new List<object?>();
-                if (values.Count == 0) return "(1 = 0)";
+                bool orNull = values.RemoveAll(v => v is null) > 0;  // (NULL IN (NULL) is not true)
+                if (values.Count == 0) return orNull ? IsNull(target) : "(1 = 0)";
                 var memberType = Nullable.GetUnderlyingType(target.ClrType) ?? target.ClrType;
-                var names = values.Select(v => v is null ? "NULL"
-                    : Parameter(RecordBinding.ColumnValue(memberType.IsEnum && v.GetType() != memberType ? Enum.ToObject(memberType, v) : v, target.Kind)));
-                return $"({target.Sql} IN ({string.Join(", ", names)}))";
+                var names = values.Select(v =>
+                    Parameter(RecordBinding.ColumnValue(memberType.IsEnum && v!.GetType() != memberType ? Enum.ToObject(memberType, v) : v, target.Kind)));
+                string among = $"({target.Sql} IN ({string.Join(", ", names)}))";
+                return orNull ? $"({among} OR {IsNull(target)})" : among;
             }
         }
-        if (method.Name == "Equals" && call.Arguments.Count is 1 or 2)
+        // p.Name.Equals("x", StringComparison.OrdinalIgnoreCase), string.Equals(p.Name, "x", ...)
+        if (method.Name == "Equals" && method.DeclaringType == typeof(string) && call.Arguments.Count > 1 && call.Arguments[^1].Type == typeof(StringComparison))
+        {
+            var (a, c) = method.IsStatic ? (call.Arguments[0], call.Arguments[1]) : (call.Object!, call.Arguments[0]);
+            if (!TryMember(a, p, out var target)) (a, c) = (c, a);
+            if ((target is null && !TryMember(a, p, out target)) || References(c, p)) throw Unsupported(call);
+            (target, string? text) = Cased(call, target, (string?)Evaluate(c));
+            return text is null ? IsNull(target) : $"({target.Sql} = {Parameter(text)})";
+        }
+        if (method.Name == "Equals" && call.Arguments.Count == (method.IsStatic ? 2 : 1))
         {
             var (a, c) = method.IsStatic ? (call.Arguments[0], call.Arguments[1]) : (call.Object!, call.Arguments[0]);
             return Compare(Expression.Equal(a, c), "=", p);
@@ -205,7 +241,8 @@ internal sealed class QueryTranslator
     private string IsNull(Operand member) =>
         member.Path is { } path ? $"({_dialect.JsonIsNull(path)})" : $"({member.Sql} IS NULL)";
 
-    private static string Negate(string condition) => $"(NOT {condition})";
+    // In SQL a comparison with NULL is neither true nor false, and neither is its opposite: as in C#, what is not true is false.
+    private static string Negate(string condition) => $"(NOT COALESCE({condition}, FALSE))";
 
     private string Parameter(object? value)
     {

@@ -501,8 +501,10 @@ private:
     struct CompShadow {
         std::vector<uint8_t> acked;         // unreliable fields: what the client confirmed
         Tick ackedTick = 0;
-        std::vector<uint8_t> reliableSent;  // reliable fields: what we already sent (delivery is guaranteed)
+        // reliable fields: what we already sent (delivery is guaranteed); unreliable ones: the value sent last
+        std::vector<uint8_t> reliableSent;
         std::vector<Tick> fieldTicks;       // per field: the snapshot tick whose value `acked` holds (0: none; delta baselines)
+        std::vector<Tick> sentSince;        // per field: the first snapshot with the value sent last, 0 once it is confirmed
     };
     struct EntityView {
         Tick spawnTick = 0;
@@ -536,6 +538,10 @@ private:
         int64_t lastStep = -1;  // the last step run
         bool ackDue = false;    // the owner gets the state after it
     };
+    // Movement commands of a player waiting on the server at most, and how many it can have saved up (late ones catch up).
+    static constexpr size_t kMaxQueuedCommands = 32;
+    static constexpr double kCommandRateSlack = 1.05;  // clocks differ a little: this much faster than real time is fine
+
     // A player in this instance and what it was sent.
     struct Member {
         ClientId id = kNoClient;
@@ -554,6 +560,7 @@ private:
         std::deque<proto::MoveCommand> commands;
         uint32_t lastQueuedCommand = 0;
         uint32_t lastProcessedCommand = 0;
+        double commandAllowance = kMaxQueuedCommands;  // steps it may still take now (earned in real time)
         // the input stream (created by the first packet: a game that does not use it pays nothing)
         std::unique_ptr<InputBuffer> inputs;
         std::vector<InputEvent> newInputs;  // completed in this tick's receive
@@ -602,6 +609,7 @@ private:
     PredictedComponents predicted_;
     std::vector<uint8_t> predictionScratch_;
     double simulationTime_ = 0.0;
+    double commandClock_ = 0.0;  // seconds up to which players earned movement commands (0: not started)
     bool restored_ = false;
     const nlohmann::json* restoredWorld_ = nullptr;
     void writeSpawn(BitWriter& w, Member& m, EntityId e, bool simplified);

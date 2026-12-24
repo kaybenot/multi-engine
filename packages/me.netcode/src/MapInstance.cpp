@@ -306,6 +306,7 @@ void MapInstance::handleInput(ClientId client, BitReader& r) {
         if (cmd.buttons & proto::kButtonFacing) cmd.facing = r.readU16();
         cmd.time = r.readVarInt();
         if (!r.ok()) return;
+        if (cmd.time != 0) cmd.time = saneNetTime(cmd.time, netNow());
         // Commands are sent several times; packets may arrive out of order: keep each one once, in order, also when
         // an older packet comes after a newer one (it fills a gap the newer one left).
         if (cmd.sequence <= c.lastProcessedCommand) continue;
@@ -316,7 +317,7 @@ void MapInstance::handleInput(ClientId client, BitReader& r) {
         c.lastQueuedCommand = std::max(c.lastQueuedCommand, cmd.sequence);
     }
     // A client cannot bank commands to move faster later: keep only the newest ones.
-    while (c.commands.size() > 32) c.commands.pop_front();
+    while (c.commands.size() > kMaxQueuedCommands) c.commands.pop_front();
 }
 
 void MapInstance::handleTimeRequest(ClientId client, BitReader& r) {
@@ -398,13 +399,20 @@ EntityId MapInstance::controlledCharacter(const Member& c) {
 void MapInstance::moveCharacters() {
     if (!physics_ || characterId_ == kInvalidComponent) return;
     const float tickDt = tickInterval();
-    // Players: their commands, at most as many per tick as real time allows (+ a little slack
-    // for jitter). Extra ones wait for the next tick, so a hacked client cannot run faster.
+    // Players: their commands, a few more per tick than real time allows, so that late ones catch up. Over time only as
+    // many as real time allows (Member::commandAllowance): a hacked client that sends more cannot run faster.
     const size_t perTick = static_cast<size_t>(std::ceil(kCommandRate * tickDt)) + 2;
+    // real time: by the clock (a server that cannot keep its tick rate must not slow its players down), at least a tick
+    // (tests that run faster than real time)
+    const double clock = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const double before = commandClock_;
+    commandClock_ = before == 0.0 ? clock : std::max(before + tickDt, clock);
+    const double earned = before == 0.0 ? 0.0 : (commandClock_ - before) * kCommandRate * kCommandRateSlack;
     const NetTime now = netNow();
     const NetTime future = msToNetTime(settings_.inputFutureMs);
     std::vector<EntityId> playerControlled;
     for (auto& [cid, c] : members_) {
+        c.commandAllowance = std::min(c.commandAllowance + earned, static_cast<double>(kMaxQueuedCommands));
         EntityId e = controlledCharacter(c);
         if (e == kInvalidEntity) {
             c.commands.clear();
@@ -431,7 +439,7 @@ void MapInstance::moveCharacters() {
             }
         size_t processed = 0;
         bool final = false;  // game code had seen every input up to the last command's time (MoveDriveQuery::confirmedFinal)
-        for (size_t n = 0; n < perTick && !c.commands.empty(); ++n) {
+        for (size_t n = 0; n < perTick && !c.commands.empty() && c.commandAllowance >= 1.0; ++n) {
             // A command missing in front (its packets were overtaken): the next packets repeat it, wait a little;
             // with more queued than that (it is lost for good), go on without it.
             if (c.lastProcessedCommand != 0 && c.commands.front().sequence != c.lastProcessedCommand + 1 && c.commands.size() < 6) break;
@@ -445,6 +453,7 @@ void MapInstance::moveCharacters() {
             final = inputsSeen;
             proto::MoveCommand cmd = next;
             c.commands.pop_front();
+            c.commandAllowance -= 1.0;
             const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
             MoveIntent intent{proto::axisValue(cmd.x), proto::axisValue(cmd.z), (cmd.buttons & proto::kButtonJump) != 0};
             if (cmd.buttons & proto::kButtonFacing) intent.hasFacing = true, intent.facing = proto::yawValue(cmd.facing);
@@ -563,8 +572,12 @@ void MapInstance::applyAck(Member& c, Tick tick) {
         // the client has these values of this tick (proto::DeltaHistory): baselines of later differences
         std::vector<Tick>& fieldTicks = shadow->second.fieldTicks;
         if (fieldTicks.size() != desc.fields.size()) fieldTicks.assign(desc.fields.size(), 0);
-        for (size_t i = 0; i < desc.fields.size(); ++i)
-            if (entry.mask & (uint64_t{1} << i)) fieldTicks[i] = tick;
+        std::vector<Tick>& sentSince = shadow->second.sentSince;
+        for (size_t i = 0; i < desc.fields.size(); ++i) {
+            if (!(entry.mask & (uint64_t{1} << i))) continue;
+            fieldTicks[i] = tick;
+            if (i < sentSince.size() && sentSince[i] <= tick) sentSince[i] = 0;  // the value sent last arrived
+        }
     }
     snap.entries.clear();
 }
@@ -947,8 +960,13 @@ void MapInstance::replicate() {
                     if (!driven) crowdDue(c, e, view, d2, crowdPoses);
                     continue;
                 }
-                if (uint64_t mask = proto::diffFields(desc, data, shadow.acked.data(), desc.unreliableMask & ~driven))
-                    cand.comps.emplace_back(id, mask);
+                // What differs from the value the client confirmed, and what was sent since and is not confirmed: a value that
+                // went back to the confirmed one goes again too, the client may have the one in between (its confirmation lost).
+                const uint64_t unreliableFields = desc.unreliableMask & ~driven;
+                uint64_t mask = proto::diffFields(desc, data, shadow.acked.data(), unreliableFields);
+                for (size_t i = 0; i < shadow.sentSince.size(); ++i)
+                    if (shadow.sentSince[i] != 0) mask |= (uint64_t{1} << i) & unreliableFields;
+                if (mask) cand.comps.emplace_back(id, mask);
             }
             if (cand.comps.empty()) continue;
             for (auto [id, mask] : cand.comps) cand.priority = std::max(cand.priority, priorities_[id]);
@@ -1037,6 +1055,14 @@ void MapInstance::replicate() {
                 stats_.deltaFields += deltaFields;
                 for (auto [id, mask] : cand.comps) {
                     const auto* data = static_cast<const uint8_t*>(world_.get(id, cand.entity));
+                    const ComponentDesc& desc = components_.get(id);
+                    CompShadow& shadow = view.comps[id];
+                    if (shadow.sentSince.size() != desc.fields.size()) shadow.sentSince.assign(desc.fields.size(), 0);
+                    // (reliableSent: unreliable fields have the value sent last there)
+                    const uint64_t changed = proto::diffFields(desc, data, shadow.reliableSent.data(), mask);
+                    for (size_t i = 0; i < desc.fields.size(); ++i)
+                        if ((mask >> i & 1) && ((changed >> i & 1) || shadow.sentSince[i] == 0)) shadow.sentSince[i] = tick_;
+                    proto::copyFields(desc, shadow.reliableSent.data(), data, mask);
                     record.entries.push_back(
                         SentEntry{cand.entity, id, mask, std::vector<uint8_t>(data, data + components_.get(id).size)});
                 }

@@ -981,12 +981,27 @@ struct AudioEngine::Impl {
         realVoices = 0;
     }
 
+    // Moves an instance in the engine's time: it was paused for `shift` frames, or the engine's time starts again.
     void shiftInstance(Instance& inst, Frame shift) {
+        auto move = [shift](Frame& f) {
+            if (f != INT64_MIN) f += shift;  // INT64_MIN: not set yet
+        };
         inst.baseFrame += shift;
+        // music: a jump keeps its place on the beat, and the clock does not tell what was heard before again
+        if (inst.jump.pending) inst.jump.frame += shift;
+        if (inst.previous.on) {
+            inst.previous.until += shift;
+            inst.previous.baseFrame += shift;
+        }
+        move(inst.clockFrame);
+        for (Frame& f : inst.clockLastFrame) move(f);
+        move(inst.metronomeFrame);
+        if (inst.stopFrame) inst.stopFrame += shift;
         if (inst.stopping) inst.stopAt += shift;
         if (inst.paused) inst.pausedAt += shift;
         for (auto& v : inst.voices) {
             v->startFrame += shift;
+            if (v->pendingStop) v->pendingStop += shift;
             if (v->lengthStop) v->lengthStop += shift;
             if (v->stopFrame) v->stopFrame += shift;
         }
@@ -1486,6 +1501,7 @@ struct AudioEngine::Impl {
         switch (in.playlist) {
             case Playlist::Sequential: pick = p.next % n; p.next = (pick + 1) % n; break;
             case Playlist::Shuffle: {
+                std::erase_if(p.order, [n](int i) { return i >= n; });  // the event was edited: it has fewer sounds now
                 if (p.order.empty()) {
                     for (int i = 0; i < n; ++i) p.order.push_back(i);
                     std::shuffle(p.order.begin(), p.order.end(), rng);
@@ -2532,7 +2548,7 @@ struct AudioEngine::Impl {
                     pc.noAutoStart = MA_TRUE;
                     if (ma_engine_init(&pc, &probe) == MA_SUCCESS) {  // a device is there again
                         ma_engine_uninit(&probe);
-                        reopenOutput();
+                        if (!reopenOutput()) return;
                     }
                 }
             } else if (g_deviceStopped.exchange(false)) {
@@ -3285,6 +3301,14 @@ void AudioEngine::seek(InstanceId id, float seconds) {
     for (auto& v : inst.voices) m.unrealizeVoice(inst, *v);
     inst.voices.clear();
     double tau = std::max(0.0f, seconds);
+    if (!inst.desc->sections.empty()) inst.loop = Impl::loopFor(*inst.desc, tau);  // the looping section it lands in or reaches next
+    inst.previous.on = false;
+    if (inst.node && !inst.desc->patterns.empty()) {  // the notes that sound, and those sent ahead, belong to the place it leaves
+        inst.node->dropNotes(nowFrame);
+        for (size_t t = 0; t < inst.desc->tracks.size(); ++t)
+            if (inst.desc->tracks[t].isInstrument()) m.notesOff(inst, static_cast<int>(t), nowFrame);
+    }
+    inst.noteFrame = INT64_MIN;
     if (inst.loop.on && tau >= inst.loop.end && inst.releasedPass == INT_MAX) {
         const double r = inst.loop.end - inst.loop.start;
         tau = Impl::linearTime(inst.loop, inst.loop.start + std::fmod(tau - inst.loop.start, r), 1);

@@ -29,6 +29,7 @@ internal sealed class ServerAuth
 {
     private readonly ConcurrentDictionary<uint, CancellationTokenSource> _pending = new();
     private readonly ConcurrentDictionary<uint, Account> _players = new();
+    private readonly object _admit = new();  // who is verified and who plays change together
     private volatile bool _stopped;
 
     public ServerAuth(AuthConfig config, Action<uint, Decision> complete, Action<uint, string, string> reject, BanList bans)
@@ -103,10 +104,22 @@ internal sealed class ServerAuth
                 Log.Error($"auth: verifying player {client} ({provider}) failed: {ex}");
                 decision = Decision.Reject(RejectCodes.AuthUnavailable, "the server could not verify the sign-in");
             }
-            // Gone meanwhile (left, timed out, the server stopped): nobody waits for the verdict.
-            if (!_pending.TryRemove(new KeyValuePair<uint, CancellationTokenSource>(client, cancel)) || _stopped) return;
+            var replaced = new List<uint>();
+            lock (_admit)
+            {
+                // Gone meanwhile (left, timed out, the server stopped): nobody waits for the verdict.
+                if (!_pending.TryRemove(new KeyValuePair<uint, CancellationTokenSource>(client, cancel)) || _stopped) return;
+                // Asked again, now that nobody else can come in between: two sign-ins of one account may be verified at once.
+                if (decision.Accepted && Refusal(client, decision.Account!, replaced) is { } refused) decision = refused;
+                if (decision.Accepted)
+                {
+                    foreach (uint old in replaced) _players.TryRemove(old, out _);
+                    _players[client] = decision.Account!;
+                }
+            }
             cancel.Dispose();
-            if (decision.Accepted) _players[client] = decision.Account!;
+            if (decision.Accepted)
+                foreach (uint old in replaced) RejectPlayer(old, RejectCodes.DuplicateLogin, "this account signed in somewhere else");
             else Log.Info($"auth: player {client} refused ({provider}): {decision.Reason} [{decision.Code}]");
             Complete(client, decision);
             if (decision.Accepted) AuthServer.RaiseAuthenticated(new Player(client), decision.Account!);
@@ -141,9 +154,7 @@ internal sealed class ServerAuth
             return Decision.Reject(RejectCodes.Banned, BanText(ban), new JsonObject { ["until"] = ban.Until?.ToString("O") });
         if (Config.Whitelist.Count > 0 && !Config.Whitelist.Contains(account.AccountId))
             return Decision.Reject(RejectCodes.NotWhitelisted, "this server is only for invited players");
-        var others = _players.Where(p => p.Key != client && p.Value.AccountId == account.AccountId).Select(p => p.Key).ToList();
-        if (Config.MaxAccounts > 0 && _players.Count - others.Count >= Config.MaxAccounts)
-            return Decision.Reject(RejectCodes.ServerFull, "the server is full");
+        if (Refusal(client, account, []) is { } refused) return refused;  // (before the game's rules, which may take long)
 
         var admissionContext = new AdmissionContext(new Player(client), provider, _players.Count, Config.Game);
         foreach (var rule in AuthRegistry.Current.Admissions)
@@ -153,22 +164,19 @@ internal sealed class ServerAuth
                 return Decision.Reject(admission.Code.Length > 0 ? admission.Code : RejectCodes.Rejected, admission.Reason);
         }
 
-        if (others.Count > 0)
-        {
-            switch (Config.DuplicateLogin)
-            {
-                case DuplicateLogin.RejectNew:
-                    return Decision.Reject(RejectCodes.DuplicateLogin, "this account is already playing");
-                case DuplicateLogin.KickOld:
-                    foreach (uint old in others)
-                    {
-                        _players.TryRemove(old, out _);
-                        RejectPlayer(old, RejectCodes.DuplicateLogin, "this account signed in somewhere else");
-                    }
-                    break;
-            }
-        }
         return Decision.Accept(account, Tickets.Issue(account));
+    }
+
+    /// <summary>Why the account may not play now (the server is full, it plays already), or null. <paramref name="replaced"/>: whom it throws out.</summary>
+    private Decision? Refusal(uint client, Account account, List<uint> replaced)
+    {
+        var others = _players.Where(p => p.Key != client && p.Value.AccountId == account.AccountId).Select(p => p.Key).ToList();
+        if (Config.MaxAccounts > 0 && _players.Count - others.Count >= Config.MaxAccounts)
+            return Decision.Reject(RejectCodes.ServerFull, "the server is full");
+        if (others.Count > 0 && Config.DuplicateLogin == DuplicateLogin.RejectNew)
+            return Decision.Reject(RejectCodes.DuplicateLogin, "this account is already playing");
+        if (Config.DuplicateLogin == DuplicateLogin.KickOld) replaced.AddRange(others);
+        return null;
     }
 
     internal static string BanText(Ban ban) =>
@@ -176,10 +184,19 @@ internal sealed class ServerAuth
 
     public void Cancel(uint client)
     {
-        if (_pending.TryRemove(client, out var cancel)) cancel.Cancel();
+        CancellationTokenSource? cancel;
+        lock (_admit)
+        {
+            _pending.TryRemove(client, out cancel);
+            _players.TryRemove(client, out _);  // left after the verdict, before the netcode read it
+        }
+        cancel?.Cancel();
     }
 
-    public void Ended(uint client) => _players.TryRemove(client, out _);
+    public void Ended(uint client)
+    {
+        lock (_admit) _players.TryRemove(client, out _);
+    }
 
     public void Stop()
     {

@@ -170,6 +170,51 @@ void testMusic() {
         MusicPosition pos;
         CHECK(!engine.musicPosition(id, pos));  // it has stopped
     }
+    // ---- the same with a pause of 80 blocks: the clock waits with the music, and tells no beat twice
+    {
+        auto d = std::make_shared<AudioEventDesc>();
+        d->tracks.resize(1);
+        d->tempo = 120.0f;
+        d->sections = {{"Loop", 0.0f, 2.0f, true}};
+        d->tracks[0].clips = {clipOf(p.tone, 0.0f, 0.1f)};
+        d->tracks[0].mute = true;
+        d->assignIds();
+        engine.takeMusicEvents();
+        InstanceId id = 0;
+        const uint32_t pausedFrom = static_cast<uint32_t>(1.3f * sr / 512.0f), pausedTo = pausedFrom + 80;
+        renderStereo(d, static_cast<uint32_t>(sr * 4.2f) + 80 * 512, &id, [&](uint32_t block, InstanceId i) {
+            if (block == pausedFrom || block == pausedTo) engine.pause(i, block == pausedFrom);
+        });
+        int beats = 0;
+        double lastBeat = -1.0;
+        bool increasing = true;
+        for (const MusicEvent& e : engine.takeMusicEvents()) {
+            if (e.instance != id || e.kind != MusicEvent::Kind::Beat) continue;
+            ++beats;
+            if (e.audioTime <= lastBeat + 0.4) increasing = false;
+            lastBeat = e.audioTime;
+        }
+        std::printf("  music: clock over a pause: %d beats in 4.2 s of music (9 expected), %s\n", beats, increasing ? "in order" : "some twice");
+        CHECK(beats == 9 && increasing);
+    }
+    // ---- a transition that waits for its bar when the music is paused still lands on that bar
+    {
+        const uint32_t pausedFrom = static_cast<uint32_t>(1.2f * sr / 512.0f), pausedTo = pausedFrom + 100;
+        const std::vector<float> out = renderStereo(song(TransitionKind::Cut), static_cast<uint32_t>(sr * 4.0f), nullptr, [&](uint32_t block, InstanceId id) {
+            if (block == static_cast<uint32_t>(0.7f * sr / 512.0f)) CHECK(engine.transitionTo(id, "B"));
+            if (block == pausedFrom || block == pausedTo) engine.pause(id, block == pausedFrom);
+        });
+        const size_t onset = firstSound(out), expected = 96000 + 100 * 512;
+        std::printf("  music: transition over a pause: frame %zu (%zu expected)\n", onset, expected);
+        CHECK(onset != SIZE_MAX && onset >= expected && onset <= expected + 2);
+    }
+    // ---- seeking past a section that loops: it plays there
+    {
+        const std::vector<float> out = renderStereo(song(TransitionKind::Cut), static_cast<uint32_t>(sr * 1.0f), nullptr, [&](uint32_t block, InstanceId id) {
+            if (block == 20) engine.seek(id, 5.0f);
+        });
+        CHECK(firstSound(out) != SIZE_MAX && firstSound(out) < 24 * 512);
+    }
     // ---- a stinger asked for at 0.7 s starts on the next bar of the music: 2 s
     {
         auto music = std::make_shared<AudioEventDesc>();
