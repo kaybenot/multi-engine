@@ -91,8 +91,8 @@ void testScatter() {
     shape(right, 0.0f, 0.0f);
     const TerrainMaterial material = TerrainMaterial::defaultMaterial();
     VegetationSet set;
-    set.add(PlantKind::Model, "Tree");
-    set.add(PlantKind::Model, "Bush");
+    set.add(PlantKind::Model, "Tree").id = 1475906090;  // (the same places in every run)
+    set.add(PlantKind::Model, "Bush").id = 2;
     Plant& tree = set.plants[0];
     Plant& bush = set.plants[1];
     tree.spacing = 5.0f;
@@ -219,10 +219,12 @@ void testCells(const fs::path& dir) {
 
     VegetationSet made;
     Plant& tree = made.add(PlantKind::Model, "Tree");
+    tree.id = 1475906090;  // the id decides where plants stand: the same forest in every run, no two trees side by side
     tree.spacing = 6.0f;
     tree.slopeMax = 90.0f;
     tree.collision = true;
     Plant& fern = made.add(PlantKind::Model, "Fern");
+    fern.id = 2;
     fern.spacing = 1.0f;
     fern.slopeMax = 90.0f;
     CHECK(made.save(root / "Assets" / "forest.vegetation", &error));
