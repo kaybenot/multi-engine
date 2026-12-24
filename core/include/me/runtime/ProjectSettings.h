@@ -67,6 +67,9 @@ struct PlayerSettings {
     // built on it, e.g. a performance overlay players open with a key to report a problem with numbers.
     // Off: only a client started with --debug-hud shows it.
     bool debugHudInBuilds = false;
+    // The game client's info line in the top-left corner of a game build: the game's name, where it plays and the FPS.
+    // Off: only while the player has the debug overlay (F3) open.
+    bool infoLineInBuilds = false;
     // The editor's Profiler > Remote may record game builds (client and dedicated server) on this computer:
     // HTTP on remoteProfilerPort with a token printed at start. Off: only with --remote-profiler.
     bool remoteProfiler = false;
