@@ -12,6 +12,7 @@
 // (CurrentWorld.NativeHost): it is the WorldHost (worldHostOf()).
 #include <memory>
 #include <string_view>
+#include <vector>
 
 #include "me/core/Types.h"
 #include "me/runtime/HostSystem.h"
@@ -41,6 +42,10 @@ public:
     virtual bool hostTransform(EntityId e, Transform& out) const = 0;
     // The world's physics (null: package me.physics is off).
     virtual PhysicsWorld* hostPhysics() const = 0;
+
+    // Where the people of this world are, added to `out`: a server's connected players (the entities they see through),
+    // a client's own character. What is made or kept around players (terrain) follows these.
+    virtual void hostPlayers(std::vector<Vec3>& /*out*/) const {}
 
     // Systems of packages (HostSystem.h).
     virtual void addHostSystem(std::unique_ptr<HostSystem> system) = 0;

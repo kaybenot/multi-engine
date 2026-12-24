@@ -12,6 +12,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/core/ContentPackage.cpp
     src/core/VirtualFiles.cpp
     src/core/Sha256.cpp
+    src/core/UserFolders.cpp
     src/world/ComponentRegistry.cpp
     src/world/World.cpp
     src/world/EventBus.cpp
@@ -25,6 +26,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/packages/PackageSigning.cpp
     src/assets/AssetDatabase.cpp
     src/assets/AssetManager.cpp
+    src/assets/GeneratedAssets.cpp
     src/assets/Scene.cpp
     src/assets/PrefabInstances.cpp
 )

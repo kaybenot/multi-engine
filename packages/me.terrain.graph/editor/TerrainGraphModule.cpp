@@ -49,11 +49,7 @@ class TerrainGraphModule final : public EditorPackage {
 public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
-        AssetDatabase* assets = &context.assets();
-        generator_.evaluator().setFileResolver([assets](const std::string& id) {
-            const AssetInfo* info = assets->find(AssetDatabase::idFromString(id));
-            return info ? info->path : fs::path();
-        });
+        generator_.evaluator().setHeightmapReader(projectHeightmaps(context.assets()));
         TerrainGenerators::instance().add(&generator_);
     }
 

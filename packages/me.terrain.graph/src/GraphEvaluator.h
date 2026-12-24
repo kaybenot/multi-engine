@@ -67,8 +67,10 @@ class Evaluator {
 public:
     explicit Evaluator(unsigned threads = 0);
 
-    // Files (Existing Heightmap): asset id (hex) -> path. Read once and kept.
-    void setFileResolver(std::function<std::filesystem::path(const std::string& assetId)> resolver);
+    // Reads the file of Existing Heightmap: asset id (hex) -> heightmap. Each is read once and kept. The editor sets it; games
+    // have no heightmap files, so there the node says that it cannot be read.
+    using HeightmapReader = std::function<bool(const std::string& assetId, Heightmap& out)>;
+    void setHeightmapReader(HeightmapReader reader);
     void clearFiles();  // a heightmap file changed
 
     bool evaluate(const Graph& graph, const EvalRequest& request, EvalResult& result);
@@ -92,7 +94,7 @@ private:
     std::map<NodeId, Cached> cache_;
     Region core_;
     size_t computed_ = 0;
-    std::function<std::filesystem::path(const std::string&)> resolver_;
+    HeightmapReader reader_;
     std::map<std::string, std::unique_ptr<Heightmap>> files_;
     std::mutex filesMutex_;
 };

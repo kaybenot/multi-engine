@@ -5,6 +5,8 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetManager.h"
+#include "me/assets/GeneratedAssets.h"
+#include "me/core/UserFolders.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
@@ -134,6 +136,11 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     }
     if (!assets_.open(gameDir / "Content", error)) return false;
     setActiveAssets(&assets_);
+    {  // what is made while playing: the player's cache folder, or the game's own where there is none
+        std::filesystem::path cache = config_.settings.player.prefsInGameFolder ? std::filesystem::path() : userCacheFolder(config_.settings.player.company, config_.productName());
+        if (cache.empty()) cache = gameDir / "Saved";
+        GeneratedAssets::instance().setFolder(cache / "Generated");
+    }
 
     // The game's packages (game.json), their libraries next to the executable.
     PackageCatalog& catalog = PackageCatalog::instance();

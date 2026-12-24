@@ -1,4 +1,5 @@
 #include "me/terrain/TerrainStore.h"
+#include "me/terrain/GeneratedTerrain.h"
 #include "me/terrain/TerrainTiles.h"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
+#include "me/assets/GeneratedAssets.h"
 #include "me/core/Json.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
@@ -104,12 +106,13 @@ void TerrainSettings::read(const nlohmann::json& j) {
     jsonRead(j, "fullDetailDistance", fullDetailDistance);
     jsonRead(j, "memoryMegabytes", memoryMegabytes);
     jsonRead(j, "uploadMegabytes", uploadMegabytes);
+    jsonRead(j, "cacheMegabytes", cacheMegabytes);
     fullDetailDistance = std::max(0.0f, fullDetailDistance);
     uploadMegabytes = std::max(1u, uploadMegabytes);
 }
 
 nlohmann::json TerrainSettings::write() const {
-    return {{"fullDetailDistance", fullDetailDistance}, {"memoryMegabytes", memoryMegabytes}, {"uploadMegabytes", uploadMegabytes}};
+    return {{"fullDetailDistance", fullDetailDistance}, {"memoryMegabytes", memoryMegabytes}, {"uploadMegabytes", uploadMegabytes}, {"cacheMegabytes", cacheMegabytes}};
 }
 
 void TerrainStore::configure(const TerrainSettings& settings) {
@@ -120,6 +123,7 @@ void TerrainStore::configure(const TerrainSettings& settings) {
     terrainLoaders().ensure();
     AssetManager::instance().setBudget<TerrainData>(size_t{settings.memoryMegabytes} << 20);
     AssetManager::instance().setBudget<TerrainLod>(size_t{settings.memoryMegabytes} << 19);
+    GeneratedAssets::instance().setLimit(uint64_t{settings.cacheMegabytes} << 20);
 }
 
 TerrainSettings TerrainStore::settings() const {
@@ -171,6 +175,7 @@ std::shared_ptr<const TerrainData> TerrainStore::lod(uint64_t asset, uint32_t le
 
 TerrainInfo TerrainStore::info(uint64_t asset) {
     if (!asset) return {};
+    if (TerrainInfo generated; generatedTerrainInfo(asset, generated)) return generated;
     AssetManager& manager = AssetManager::instance();
     const AssetDatabase* assets = activeAssets();
     const AssetInfo* known = assets ? assets->find(asset) : nullptr;

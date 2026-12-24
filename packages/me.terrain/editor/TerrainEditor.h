@@ -84,13 +84,15 @@ public:
     void endPreview(uint32_t entity) override;
     void sourceSaved(uint64_t asset) override;
     void endPreviews();  // every live preview (before saving, undo, strokes, play)
-    bool drawGenerator(EntityId entity, Terrain& terrain, TerrainData& data);
+    bool drawGenerator(EntityId entity, Terrain& terrain, TerrainData* data);  // data null: a TerrainWorld's
 
     // ---- shared by the files
     // A new terrain entity with its data and material files (Assets/Terrains/). Returns the entity.
     EntityId createTerrain(const char* name, uint32_t resolution, float size, Vec3 position, uint64_t material = 0, const TerrainData* edgeFrom = nullptr,
                            int edgeSide = -1);
     EntityId createVolume(TerrainShape shape, Vec3 position);
+    // A world generated around the players (TerrainWorld), from the first source of a generator that the project has.
+    EntityId createTerrainWorld(const char* name, uint64_t source, uint32_t seed);
     uint64_t createMaterialFile(const fs::path& folder, const char* name);
     bool saveAll(std::string* error = nullptr);
 

@@ -53,8 +53,9 @@ struct HydraulicMaps {
 };
 
 // Runs the drops over the grid. They stop at the edges of `bounds` (samples; drops never leave it).
+// core: when only the samples of a rectangle matter, drops end as soon as they cannot get there any more.
 ME_EXPORT void erodeHydraulic(const ErosionGrid& grid, const TerrainRect& bounds, const std::vector<ErosionDrop>& drops,
-                              const HydraulicSettings& settings, HydraulicMaps* maps = nullptr);
+                              const HydraulicSettings& settings, HydraulicMaps* maps = nullptr, const TerrainRect* core = nullptr);
 
 // `iterations` passes of thermal erosion over the samples of `rect` (nothing moves across its edge:
 // no material is lost). amount(x, z): 0..0.25 of the excess moved per pass towards each lower

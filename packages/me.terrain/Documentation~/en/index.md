@@ -47,9 +47,29 @@ A world is as many terrains side by side as you like: there is no limit to their
 - `Terrain.Sample` and `Terrain.SampleHeight` find the terrain under a point just as fast in a world of thousands, and load it when it is not in memory. The next terrain is read ahead near an edge.
 - The first question about a terrain far from everything waits until its file is read (some 15 ms for a terrain of 1025 samples a side). Before code asks about a whole area at once (filling it with objects, a teleport), call `Terrain.Load(position, reach)` every tick until it returns true: the terrains are read in the background.
 
-Project Settings → **Terrain** has the full detail distance, how much unused terrain data stays in memory and how much goes to the graphics card per frame. The camera's **Far Clip** (2000 m by default) decides how far the ground is seen at all.
+Project Settings → **Terrain** has the full detail distance, how much unused terrain data stays in memory, how much disk space generated terrains take and how much goes to the graphics card per frame. The camera's **Far Clip** (2000 m by default) decides how far the ground is seen at all.
 
 In the editor only the terrains around the camera and those you edit are in memory. A project fresh from version control has no copies and collision files yet: they are made in the background when a scene is opened.
+
+## Endless terrain
+
+Entity → Terrain → **Endless Terrain** makes ground that is generated while the game runs, around the players, without an end. The entity has two components: a **Terrain** without data whose generator (a [terrain graph](package:me.terrain.graph)), source and seed say what the ground is like, and a **Terrain World** that says how it is cut up:
+
+| Field | What it is |
+|---|---|
+| Terrain Size, Resolution | one terrain: 1024 m with 1025 samples a side by default. The world is as many of them as somebody needs |
+| Min Height, Max Height | the range heights are kept in (65536 steps, so 2000 m are steps of 3 cm); what the graph makes beyond it is cut off |
+| Server Distance | how far around players the server has ground (collision, `Terrain.Sample`, plants) |
+| Client Distance | how far around cameras clients have it to draw |
+| Extent | how far the world reaches from the entity to each side; 0: no end |
+
+- **Every computer makes the same ground.** The server and all clients compute it from the graph and the seed, bit for bit the same on Windows, Linux, macOS and in browsers, so nothing of it is sent. Another seed (`Terrain.GeneratorSeed`, also changed by game code) is another world.
+- **Terrains are made in the background**, the nearest first, and appear when they are ready. Only the ground right under a player is waited for, so nobody falls through a place that is not there yet: the first moment at a new place takes as long as one terrain does, which depends on the graph (erosion is by far the slowest node).
+- **Once made, a terrain is a file** in the player's cache folder, and coming back reads it. Project Settings → Terrain has the disk space for them (4 GB). The files can be deleted at any time.
+- Each terrain is an entity of its own that looks and collides like the Terrain component of the world's entity and gets a copy of its **Vegetation**, so forests and grass cover the endless ground too. On the server these entities are server-only.
+- `Terrain.Sample` finds nothing where nobody is. A **Terrain Anchor** component keeps the ground around an entity on the server without a player: a caravan, a base that is attacked while nobody is there.
+
+The edit scene shows nothing of it: look at the shape in the graph's preview, and at the world in play mode. Terrain files placed by hand and an endless terrain can be in one scene, but nothing joins their edges. Positions are 32-bit floats and replicated within *Network → World size* (16 km from the origin by default): a game that lets players go farther raises that setting.
 
 ## Material
 
@@ -91,8 +111,10 @@ if (Terrain.Sample(position, out var ground))
 float y = Terrain.SampleHeight(new Vector3(100, 0, 40), fallback: 0);
 ```
 
-Characters and bodies collide with terrains without any code (package Physics, `Collision` on the component). AI assistants in the editor get the tools `terrain_create`, `terrain_add_volume`, `terrain_sculpt`, `terrain_sample`, `terrain_view` and `terrain_save` (and `terrain_generate_from_graph` with the Terrain Graph package).
+Characters and bodies collide with terrains without any code (package Physics, `Collision` on the component). AI assistants in the editor get the tools `terrain_create`, `terrain_create_world`, `terrain_add_volume`, `terrain_sculpt`, `terrain_sample`, `terrain_view` and `terrain_save` (and `terrain_generate_from_graph` with the Terrain Graph package).
 
 ## Generators in C++
 
 A package adds a generator by implementing `me::TerrainGenerator` (`me/terrain/TerrainGenerator.h`) and registering it with `TerrainGenerators::instance().add()` while it is on: it gets where the terrain is (corner, size, resolution, paint resolution, seed, its current generated layer) and returns heights and named masks. The terrain editor is the host (`TerrainGenerators::instance().host()`): it generates terrains as one undo step, shows live previews without keeping them and regenerates terrains when their source is saved.
+
+With a runtime library the generator also works in games (Terrain World): `generate()` is then called on any thread, for several terrains at a time, and must give the same heights on every platform (`me/core/PortableMath.h` has the functions of the C library that differ between them). `version()` goes up when the same source gives other heights than before, so that files made earlier are not used.

@@ -17,6 +17,7 @@
 #include "me/core/EngineVersion.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
+#include "me/assets/GeneratedAssets.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Version.h"
@@ -148,6 +149,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
             if (!load.packagesBegun) {
                 load.packagesBegun = true;
                 setActiveAssets(&assets_);
+                GeneratedAssets::instance().setFolder(assets_.libraryDir() / "Generated");
                 scene_->invalidateAllAssets();
                 if (thumbnails_) thumbnails_->setAssets(&assets_);
                 projectOpen_ = true;

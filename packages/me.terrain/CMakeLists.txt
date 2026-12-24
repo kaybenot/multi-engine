@@ -17,7 +17,7 @@ endif()
 me_add_package(
     TARGET me_terrain
     SOURCES src/TerrainData.cpp src/TerrainMaterial.cpp src/TerrainVolumes.cpp src/TerrainBrushes.cpp src/TerrainErosion.cpp src/TerrainStore.cpp
-            src/TerrainComponents.cpp src/TerrainExports.cpp src/TerrainPackage.cpp
+            src/TerrainComponents.cpp src/TerrainGenerators.cpp src/GeneratedTerrain.cpp src/TerrainWorldSystem.cpp src/TerrainExports.cpp src/TerrainPackage.cpp
     RUNTIME_FACTORY createTerrainPackage
     EDITOR_TARGET me_terrain_editor
     EDITOR_SOURCES editor/TerrainEditor.cpp editor/TerrainInspector.cpp editor/TerrainScene.cpp editor/TerrainGenerators.cpp
@@ -30,7 +30,7 @@ me_add_package_rendering(
     SHADERS terrain:vsTerrain:vertex terrain:psTerrain:fragment terrain:psTerrainPrepass:fragment terrain:psTerrainShadow:fragment)
 
 if(ME_BUILD_TESTS AND TARGET me_terrain_heightmap)
-    add_executable(terrain_tests tests/TerrainTests.cpp)
+    add_executable(terrain_tests tests/TerrainTests.cpp tests/GeneratedTerrainTests.cpp)
     target_link_libraries(terrain_tests PRIVATE me_terrain me_terrain_heightmap)
     me_warnings(terrain_tests)
     add_test(NAME terrain_tests COMMAND terrain_tests)

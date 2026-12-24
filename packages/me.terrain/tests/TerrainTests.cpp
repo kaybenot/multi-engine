@@ -225,6 +225,8 @@ void testTiles(const std::filesystem::path& dir) {
 
 }  // namespace
 
+void testGeneratedTerrains(const std::filesystem::path& dir);  // GeneratedTerrainTests.cpp
+
 int main() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "me_terrain_tests";
     std::filesystem::create_directories(dir);
@@ -660,6 +662,7 @@ int main() {
     testLods(dir);
     std::printf("worlds of terrains\n");
     testTiles(dir);
+    testGeneratedTerrains(dir);
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

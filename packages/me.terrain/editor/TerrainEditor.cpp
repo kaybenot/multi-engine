@@ -13,6 +13,7 @@
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
 #include "me/netcode/NetComponents.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/World.h"
@@ -188,11 +189,13 @@ bool TerrainEditor::drawSettingsPage(const std::string& page, ProjectSettings& s
     if (ui::beginProperties("##terrain")) {
         ui::propertyRow(tr("Full detail distance"), tr("Within this distance a terrain is drawn from all of its data; twice as far from a copy with half the samples a side, and so on. A terrain's Detail multiplies it. 0: always all of the data."));
         changed |= ImGui::DragFloat("##full", &s.fullDetailDistance, 10.0f, 0.0f, 1.0e6f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
-        int memory = static_cast<int>(s.memoryMegabytes), upload = static_cast<int>(s.uploadMegabytes);
+        int memory = static_cast<int>(s.memoryMegabytes), upload = static_cast<int>(s.uploadMegabytes), cache = static_cast<int>(std::min<uint32_t>(s.cacheMegabytes, 1u << 30));
         ui::propertyRow(tr("Memory for unused terrains"), tr("Terrain data nothing uses right now stays in memory up to this much, so that going back does not load it again. 0: no limit."));
         if (ImGui::DragInt("##memory", &memory, 8.0f, 0, 1 << 20, "%d MB", ImGuiSliderFlags_AlwaysClamp)) s.memoryMegabytes = static_cast<uint32_t>(memory), changed = true;
         ui::propertyRow(tr("Upload per frame"), tr("How much terrain data goes to the graphics card in one frame while terrains come closer. Less: smoother frames; more: details are there sooner."));
         if (ImGui::DragInt("##upload", &upload, 0.2f, 1, 1024, "%d MB", ImGuiSliderFlags_AlwaysClamp)) s.uploadMegabytes = static_cast<uint32_t>(upload), changed = true;
+        ui::propertyRow(tr("Disk space for generated terrains"), tr("Terrains made while playing (Terrain World) are kept in the player's cache folder up to this much, so that coming back does not make them again. 0: no limit."));
+        if (ImGui::DragInt("##cache", &cache, 16.0f, 0, 1 << 30, "%d MB", ImGuiSliderFlags_AlwaysClamp)) s.cacheMegabytes = static_cast<uint32_t>(cache), changed = true;
         ui::endProperties();
     }
     if (changed) settings.set(s);
@@ -302,6 +305,32 @@ EntityId TerrainEditor::createTerrain(const char* name, uint32_t resolution, flo
     return e;
 }
 
+EntityId TerrainEditor::createTerrainWorld(const char* name, uint64_t source, uint32_t seed) {
+    TerrainGenerator* generator = nullptr;
+    for (TerrainGenerator* g : TerrainGenerators::instance().all())
+        for (const AssetInfo* a : context_->assets().all())
+            if (!generator && a->path.extension() == g->assetExtension() && (!source || a->id == source)) {
+                generator = g;
+                source = a->id;
+            }
+    const EntityId e = context_->createEntity(name);
+    World& world = context_->editWorld();
+    const ComponentRegistry& reg = context_->registry();
+    if (auto* t = static_cast<Transform*>(world.get(reg.idOf(kTransformName), e))) *t = Transform{};
+    if (auto* t = static_cast<Terrain*>(world.add(reg.idOf(kTerrainName), e))) {
+        *t = Terrain{};
+        if (generator) {
+            std::strncpy(t->generator, generator->type(), sizeof(t->generator) - 1);
+            t->generatorAsset = source;
+        }
+        t->generatorSeed = seed;
+        t->material = createMaterialFile(context_->assets().assetsDir() / "Terrains", name);
+    }
+    if (auto* g = static_cast<TerrainWorld*>(world.add(reg.idOf(kTerrainWorldName), e))) *g = TerrainWorld{};
+    context_->markSceneChanged();
+    return e;
+}
+
 EntityId TerrainEditor::createVolume(TerrainShape shape, Vec3 position) {
     const EntityId e = context_->createEntity(terrainShapeName(shape));
     World& world = context_->editWorld();
@@ -335,6 +364,8 @@ void TerrainEditor::drawMenu(Menu menu) {
         if (ImGui::MenuItem(tr("Terrain (1 km, 1 m detail)"))) createTerrain("Terrain", 1025, 1024.0f, {-512.0f, 0.0f, -512.0f});
         if (ImGui::MenuItem(tr("Large Terrain (4 km, 2 m detail)"))) createTerrain("Terrain", 2049, 4096.0f, {-2048.0f, 0.0f, -2048.0f});
         if (ImGui::MenuItem(tr("Small Terrain (256 m, 0.5 m detail)"))) createTerrain("Terrain", 513, 256.0f, {-128.0f, 0.0f, -128.0f});
+        if (ImGui::MenuItem(tr("Endless Terrain (generated while playing)"))) createTerrainWorld("Terrain World", 0, 1);
+        ImGui::SetItemTooltip("%s", tr("Ground without an end, made around the players from a terrain graph while the game runs"));
         ImGui::Separator();
         if (ImGui::BeginMenu(tr("Terrain Volume"))) {
             static const TerrainShape kShapes[] = {TerrainShape::Plateau, TerrainShape::Ramp,   TerrainShape::Road,    TerrainShape::River,
@@ -862,6 +893,32 @@ void TerrainEditor::registerTools(ToolRegistry& tools) {
             const EntityId e = createTerrain(name.c_str(), res, size, pos);
             if (!e) throw ToolError("The terrain could not be created (see the console).");
             return ToolResult::json({{"entity", e}});
+        },
+    });
+    tools.add({
+        .name = "terrain_create_world",
+        .title = "Create an endless generated terrain",
+        .description =
+            "Creates an entity (Terrain + TerrainWorld) whose ground is generated around the players while the game runs, without an end: the "
+            "server and every client make the same terrains from a terrain graph (.terraingraph) and a seed. Nothing is there in the edit scene; "
+            "start play mode to see it. Sizes, height range and distances are fields of MultiEngine.TerrainWorld. Returns the entity id.",
+        .input = ToolSchema()
+                     .string("graph", "The graph file, relative to the project (default: the first one of the project)")
+                     .integer("seed", "Another seed is another world (default 1)")
+                     .string("name", "Entity name (default Terrain World)"),
+        .handler = [this, requireEdit](const ToolArgs& args, ToolCall&) {
+            requireEdit();
+            uint64_t source = 0;
+            if (args.has("graph")) {
+                const AssetInfo* info = context_->assets().findByPath(context_->assets().root() / pathFromUtf8(args.string("graph")));
+                if (!info) throw ToolError("No file at " + args.string("graph"));
+                source = info->id;
+            }
+            const std::string name = args.string("name", "Terrain World");
+            const EntityId e = createTerrainWorld(name.c_str(), source, static_cast<uint32_t>(args.integer("seed", 1)));
+            const Terrain* t = terrainComponent(context_->editWorld(), e);
+            if (!t || !t->generatorAsset) throw ToolError("Entity " + std::to_string(e) + " was created without a source: the project has no terrain graph, or package me.terrain.graph is off.");
+            return ToolResult::json({{"entity", e}, {"graph", context_->assets().displayName(t->generatorAsset)}});
         },
     });
     std::vector<std::string> shapes;

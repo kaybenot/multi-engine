@@ -44,12 +44,12 @@ public unsafe partial struct Terrain : IComponent
     [Sync(SyncMode.Reliable)] public float Friction;
     /// <summary>Rendering layers (a bit mask, layer 0 = 1).</summary>
     [Sync(SyncMode.Reliable)] public uint Layers;
-    /// <summary>Editor only: the type of generator that makes the heights (e.g. "me.terrain.graph"); empty: none.</summary>
-    public FixedString64 Generator;
-    /// <summary>Editor only: the generator's source (e.g. a .terraingraph file).</summary>
-    public AssetRef GeneratorAsset;
-    /// <summary>Editor only: the generator's seed.</summary>
-    public uint GeneratorSeed;
+    /// <summary>The type of generator that makes the heights (e.g. "me.terrain.graph"); empty: none. Used in the editor, and in games together with <see cref="TerrainWorld"/>.</summary>
+    [Sync(SyncMode.Reliable)] public FixedString64 Generator;
+    /// <summary>The generator's source (e.g. a .terraingraph file).</summary>
+    [Sync(SyncMode.Reliable)] public AssetRef GeneratorAsset;
+    /// <summary>The generator's seed: another one is another world from the same source.</summary>
+    [Sync(SyncMode.Reliable)] public uint GeneratorSeed;
     /// <summary>Editor only: 1 = generated again whenever the generator's source is saved.</summary>
     public uint GeneratorAuto;
 
@@ -170,6 +170,65 @@ public unsafe partial struct Terrain : IComponent
         terrain = new EntityId(e);
         return true;
     }
+}
+
+/// <summary>
+/// Ground without an end, generated around the players while the game runs (C++: me::TerrainWorld, package me.terrain).
+/// On an entity together with a <see cref="Terrain"/> that has a generator and no data: every terrain that is made looks and
+/// collides like that one. The entity's position is the corner of the terrain in the middle.
+/// </summary>
+/// <remarks>
+/// The server and every client make the same ground from the same graph and seed; none of it is sent. The ground right under
+/// a player is always there. <see cref="Terrain.Sample"/> finds nothing where no player, camera or <see cref="TerrainAnchor"/>
+/// is near: spawn things where somebody is, or put an anchor there and wait until the ground is found.
+/// </remarks>
+/// <example>
+/// <code>
+/// // a new game: another world from the same graph
+/// ref var terrain = ref world.Get&lt;Terrain&gt;(ground);
+/// terrain.GeneratorSeed = (uint)Random.Shared.Next(1, int.MaxValue);
+/// </code>
+/// </example>
+[Component("MultiEngine.TerrainWorld")]
+public partial struct TerrainWorld : IComponent
+{
+    /// <summary>Meters per side of one terrain.</summary>
+    [Sync(SyncMode.Reliable)] public float Size;
+    /// <summary>Height samples per side of one terrain (129, 257, 513, 1025, ...).</summary>
+    [Sync(SyncMode.Reliable)] public uint Resolution;
+    /// <summary>The lowest the ground can be, in meters from the entity.</summary>
+    [Sync(SyncMode.Reliable)] public float MinHeight;
+    /// <summary>The highest the ground can be, in meters from the entity.</summary>
+    [Sync(SyncMode.Reliable)] public float MaxHeight;
+    /// <summary>Meters around players in which the server has ground.</summary>
+    public float ServerDistance;
+    /// <summary>Meters around cameras in which clients draw it.</summary>
+    [Sync(SyncMode.Reliable)] public float ClientDistance;
+    /// <summary>Meters from the entity to each side the world reaches; 0: no end.</summary>
+    [Sync(SyncMode.Reliable)] public float Extent;
+
+    /// <summary>Terrains of 1024 m with a sample per meter, 1 km around players and 4 km around cameras, without an end.</summary>
+    public TerrainWorld()
+    {
+        Size = 1024;
+        Resolution = 1025;
+        MinHeight = -500;
+        MaxHeight = 1500;
+        ServerDistance = 1000;
+        ClientDistance = 4000;
+        Extent = 0;
+    }
+}
+
+/// <summary>
+/// The server keeps the ground of a <see cref="TerrainWorld"/> around this entity, also when no player is near: a caravan on
+/// its way, a base that is attacked while nobody is there.
+/// </summary>
+[Component("MultiEngine.TerrainAnchor")]
+public partial struct TerrainAnchor : IComponent
+{
+    /// <summary>Meters around the entity; 0: the world's <see cref="TerrainWorld.ServerDistance"/>.</summary>
+    public float Radius;
 }
 
 /// <summary>The ground at a point (<see cref="Terrain.Sample"/>).</summary>

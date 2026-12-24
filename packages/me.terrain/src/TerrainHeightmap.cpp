@@ -115,12 +115,6 @@ std::vector<uint8_t> encodePng16(const Heightmap& map) {
     return png;
 }
 
-float valueAt(const Heightmap& m, int x, int y) {
-    x = std::clamp(x, 0, static_cast<int>(m.width) - 1);
-    y = std::clamp(y, 0, static_cast<int>(m.height) - 1);
-    return static_cast<float>(m.values[static_cast<size_t>(y) * m.width + static_cast<size_t>(x)]);
-}
-
 }  // namespace
 
 bool readHeightmap(const fs::path& file, Heightmap& out, std::string* error) {
@@ -173,18 +167,6 @@ bool writeHeightmap(const fs::path& file, const Heightmap& map, std::string* err
         return false;
     }
     return true;
-}
-
-float sampleHeightmap(const Heightmap& m, float u, float v, const HeightmapSettings& s) {
-    if (m.width == 0 || m.height == 0) return s.minHeight;
-    if (s.flipX) u = 1.0f - u;
-    if (s.flipZ) v = 1.0f - v;
-    const float x = std::clamp(u, 0.0f, 1.0f) * static_cast<float>(m.width - 1), y = std::clamp(v, 0.0f, 1.0f) * static_cast<float>(m.height - 1);
-    const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
-    const float tx = x - static_cast<float>(x0), ty = y - static_cast<float>(y0);
-    const float top = valueAt(m, x0, y0) + (valueAt(m, x0 + 1, y0) - valueAt(m, x0, y0)) * tx;
-    const float bottom = valueAt(m, x0, y0 + 1) + (valueAt(m, x0 + 1, y0 + 1) - valueAt(m, x0, y0 + 1)) * tx;
-    return s.minHeight + (top + (bottom - top) * ty) / 65535.0f * (s.maxHeight - s.minHeight);
 }
 
 std::vector<float> heightmapToHeights(const Heightmap& map, uint32_t resolution, const HeightmapSettings& settings) {

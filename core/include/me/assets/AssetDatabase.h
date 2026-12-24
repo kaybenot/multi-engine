@@ -72,6 +72,7 @@ public:
     void apply(Scan scan);
     uint64_t revision() const { return revision_; }  // grows with every change of the index
 
+    // (also the assets made while the game runs, me/assets/GeneratedAssets.h)
     const AssetInfo* find(AssetId id) const;
     const AssetInfo* findByPath(const std::filesystem::path& absolutePath) const;
     // Registers a file (creating its .meta if needed) and returns its id.

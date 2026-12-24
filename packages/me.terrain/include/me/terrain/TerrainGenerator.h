@@ -1,5 +1,5 @@
 #pragma once
-// Terrain generators (editor): where the generated layer of a terrain's heights (TerrainData.h)
+// Terrain generators: where the generated layer of a terrain's heights (TerrainData.h)
 // and its masks come from. A generator lives in an optional package (me.terrain.graph: node
 // graphs) and registers itself here while that package is on; the Terrain component only keeps a
 // generic reference (Terrain::generator, generatorAsset, generatorSeed). Without the package the
@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include "me/core/Export.h"
 #include "me/core/Math.h"
 #include "me/terrain/TerrainData.h"
 
@@ -48,7 +49,9 @@ public:
     virtual const char* type() const = 0;         // stored in Terrain::generator, e.g. "me.terrain.graph"
     virtual const char* displayName() const = 0;  // English (the editor translates it)
     virtual const char* assetExtension() const = 0;  // files it generates from, e.g. ".terraingraph"
-    // Fills `out`; false (with out.error) when it cannot.
+    // Grows when the same source gives other heights than before: what games generated earlier is made again.
+    virtual uint32_t version() const { return 1; }
+    // Fills `out`; false (with out.error) when it cannot. In games on any thread, several at a time.
     virtual bool generate(const TerrainGeneratorRequest& request, TerrainGeneratorResult& out) = 0;
 };
 
@@ -81,7 +84,7 @@ public:
 };
 
 // The generators of the packages that are on, and the host (the terrain editor).
-class TerrainGenerators {
+class ME_EXPORT TerrainGenerators {
 public:
     static TerrainGenerators& instance();
     void add(TerrainGenerator* generator);

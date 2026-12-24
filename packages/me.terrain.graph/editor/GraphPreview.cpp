@@ -87,10 +87,17 @@ PreviewWorker::~PreviewWorker() {
     jobs_.wait();
 }
 
-void PreviewWorker::setFileResolver(std::function<std::filesystem::path(const std::string&)> resolver) {
+Evaluator::HeightmapReader projectHeightmaps(AssetDatabase& assets) {
+    return [&assets](const std::string& id, Heightmap& out) {
+        const AssetInfo* info = assets.find(AssetDatabase::idFromString(id));
+        return info && readHeightmap(info->path, out);
+    };
+}
+
+void PreviewWorker::setHeightmapReader(Evaluator::HeightmapReader reader) {
     std::lock_guard<std::mutex> lock(mutex_);
-    resolver_ = std::move(resolver);
-    resolverChanged_ = true;
+    reader_ = std::move(reader);
+    readerChanged_ = true;
 }
 
 void PreviewWorker::clearFiles() {
@@ -124,9 +131,9 @@ void PreviewWorker::run() {
             if (!job_.has_value()) return;  // a newer request replaced it and was evaluated already
             job = std::move(*job_);
             job_.reset();
-            if (resolverChanged_) evaluator.setFileResolver(resolver_);
+            if (readerChanged_) evaluator.setHeightmapReader(reader_);
             if (clearFiles_) evaluator.clearFiles();
-            resolverChanged_ = clearFiles_ = false;
+            readerChanged_ = clearFiles_ = false;
         }
         if (!job.current.empty()) job.request.current = &job.current;
         job.request.allNodes = true;  // every node's thumbnail

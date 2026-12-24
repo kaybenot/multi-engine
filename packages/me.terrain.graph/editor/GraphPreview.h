@@ -19,6 +19,7 @@
 #include <imgui.h>
 
 #include "GraphEvaluator.h"
+#include "me/assets/AssetDatabase.h"
 #include "me/core/SerialJobs.h"
 
 struct ImTextureData;
@@ -67,11 +68,14 @@ struct PreviewOutput {
     size_t computed = 0;     // nodes computed (the rest came from the cache)
 };
 
+// Reads the heightmap files of a project (Existing Heightmap).
+Evaluator::HeightmapReader projectHeightmaps(AssetDatabase& assets);
+
 class PreviewWorker {
 public:
     PreviewWorker();
     ~PreviewWorker();
-    void setFileResolver(std::function<std::filesystem::path(const std::string&)> resolver);
+    void setHeightmapReader(Evaluator::HeightmapReader reader);
     void clearFiles();
     void request(PreviewJob job);  // replaces a job that has not started
     bool poll(PreviewOutput& out);  // a finished one
@@ -82,8 +86,8 @@ private:
     std::mutex mutex_;
     std::optional<PreviewJob> job_;
     std::optional<PreviewOutput> done_;
-    std::function<std::filesystem::path(const std::string&)> resolver_;
-    bool resolverChanged_ = false, clearFiles_ = false;
+    Evaluator::HeightmapReader reader_;
+    bool readerChanged_ = false, clearFiles_ = false;
     std::atomic<bool> busy_{false};
     std::unique_ptr<Evaluator> evaluator_;  // only the pieces of jobs_ use it; its cache lives as long as the window
     SerialJobs jobs_;  // (the last member: destroyed first, after the evaluation that runs)
