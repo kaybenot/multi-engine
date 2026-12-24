@@ -1,0 +1,31 @@
+{
+  "id": "me.splines",
+  "displayName": "Tools Along Splines",
+  "version": "0.1.0",
+  "engine": "0.7.0",
+  "category": "World",
+  "description": "Things along a curve (Spline): models placed every few meters (posts, lamps, trees by a road) without an entity for any, a model repeated and bent along it (rails, guard rails, pipes, walls, bridges), and entities that move along it (platforms, trains, cameras). What is placed or bent can be bumped into on the server and the clients.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.rendering": "^0.4.0"
+  },
+  "optionalDependencies": {
+    "me.graphics": "^0.4.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Splines"
+  ],
+  "libraries": ["me.render.universal", "me.graphics", "SDL3", "imgui"]
+}

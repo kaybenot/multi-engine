@@ -128,6 +128,7 @@ public:
     double hostTime() const override { return renderTime(); }
     bool hostPaused() const override { return serverPaused_; }
     bool hostTransform(EntityId e, Transform& out) const override;
+    void hostDrivesTransform(EntityId e, bool drives) override { setTransformDriven(e, drives ? 3 : 0); }
     PhysicsWorld* hostPhysics() const override { return physics_.get(); }
     std::string_view hostMap() const override { return map_; }
     void hostPlayers(std::vector<Vec3>& out) const override;

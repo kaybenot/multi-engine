@@ -82,7 +82,7 @@ Its [Kind](api:SplineKind) says how it goes from point to point:
 | `Linear` (Straight) | straight from point to point |
 | `UniformCatmullRom` (Even shares) | through every point, swinging wider where they are unevenly far apart: what roads and rivers of terrains are |
 
-A curve has any number of points: a component holds 32 and `Next` leads to an entity with more, which `Splines` and the editor take care of. The points are in the entity's space, so moving the entity moves the curve.
+A curve has any number of points: a component holds 32 and `Next` leads to an entity with more, which `Splines` and the editor take care of. The points are in the entity's space, so moving the entity moves the curve. [Tools along a curve](package:me.splines) places models along one, bends a model to it and moves entities on it.
 
 ### Groups in the editor
 

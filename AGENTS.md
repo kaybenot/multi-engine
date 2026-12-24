@@ -22,6 +22,7 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI with C#)
   me.physics/              Jolt Physics, physics editor tools, MultiEngine.Physics (C#)
   me.softbody/             cloth, ropes, jelly and balloons on me.physics, painting what is held, MultiEngine.SoftBody (C#)
+  me.splines/              models placed and bent along a Spline, entities that follow it, MultiEngine.Splines (C#)
   me.rendering/            Model, lights, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
   me.graphics/             RHI (me/rhi) + Vulkan backend, RenderGraph, AppWindow (SDL3 + ImGui), API choice at startup
   me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP; in a browser emdawnwebgpu), web/: the renderer probe
