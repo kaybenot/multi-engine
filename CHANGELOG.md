@@ -4,6 +4,46 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.8.0] - 2026-12-24
+
+- Faster pull request checks: compiler caches that last, tests in parallel (#92)
+- Models are drawn with fewer triangles when they are far away (#95)
+- Curves: one type and one editor for components, effects and terrain graphs (#93)
+- Forests, grass and wind on terrains of any size (me.vegetation) (#104)
+- Show a ragdoll's planned bodies and joints in the Scene view (#97)
+- Dedicated server image for ARM servers (#96)
+- Audio: acoustic probes placed by hand and baked reflections for sounds that never move (#98)
+- Hit capsules set in the rig and drawn in the editor (#99)
+- In-game screens: touch, and objects in front of them block the pointer (#102)
+- Games in browsers cull on the GPU, and entities can have textures of their own (#101)
+- Deferred rendering: MSAA, and screen effects that reuse the G-buffer (#100)
+- Snapshot budgets that follow each player's connection, simplified far crowds (CrowdMember) (#105)
+- Splines with Bézier handles and other kinds, for rails, roads and rivers (#106)
+- Endless worlds: terrain graphs make the ground around players while playing (#107)
+- Audio Designer: automation, modulation and sound graph curves with the engine's curve editor (#108)
+- Every editor window is a class of its own (#109)
+- Games can dig, raise and paint the ground while playing, and only the changes are saved (#110)
+- Navigation follows ground made or dug while playing (#112)
+- Positions are exact hundreds of kilometers from the origin (#113)
+- Place, bend and move things along a curve (#111)
+- Existing build folders get exact physics positions too (#115)
+- Animation Studio's curves use the shared curve editor (#116)
+- Acoustic probes along the navigation mesh (#120)
+- In-game screens are pressed where they are seen, also with scrolling or bent materials (#117)
+- Jolt Physics 5.7: fixes a rare memory error in the physics threads (#114)
+- Particles and navigation stay exact hundreds of kilometers from the origin (#121)
+- Crowds appear over several ticks, component priority in C#, a hint for costly [Sync] floats (#119)
+- Animation: exact bone hits across clip changes, fewer poses out of view, clips compressed in memory (#118)
+- Shadows skip what the sun cannot see, terrain behind hills is not drawn (#122)
+- Browser games: half the download, and content downloaded per map (#123)
+- Browser games can use several processor cores where the web server allows it (#125)
+- Fixes from a review of the runtime: saves, networking, projectiles, database queries, streaming (#126)
+- The editor tells you and AI assistants about newer engine releases (#124)
+- Fixes from the second part of the runtime review: vehicles, navigation, soft bodies, water, game UI, WebGPU (#129)
+- Fixes from using the engine on a real PC: terrain graphs in play mode, soft bodies, samples (#128)
+- Editor asks before unsaved windows are lost, more undo steps, stricter AI tools (#127)
+- Unsaved changes in every editor window survive a crash (#130)
+
 ## [0.7.0] - 2026-12-24
 
 - Net.IsHost: tell the host from friends in co-op, and let only the host pause by default (#45)
