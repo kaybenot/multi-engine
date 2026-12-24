@@ -7,7 +7,7 @@ struct CompactParams
     uint batchCount;
     uint viewCount;
     uint cameraViews;
-    uint pad;
+    uint firstView;    // the views of this dispatch: [firstView, firstView + viewCount)
 };
 struct CompactBatch  // (as in cullcompact.slang)
 {
@@ -23,8 +23,8 @@ struct CompactBatch  // (as in cullcompact.slang)
 [numthreads(64, 1, 1)]
 void csCompactMark(uint3 id : SV_DispatchThreadID)
 {
-    const uint batch = id.x, view = id.y, count = markParams.batchCount;
-    if (batch >= count || view >= markParams.viewCount)
+    const uint batch = id.x, view = markParams.firstView + id.y, count = markParams.batchCount;
+    if (batch >= count || id.y >= markParams.viewCount)
         return;
     if (markArgs[(view * count + batch) * 5 + 1] == 0)
         return;

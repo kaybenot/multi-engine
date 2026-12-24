@@ -132,7 +132,10 @@ public:
     /// rhi::Caps::multiDrawIndirect (WebGPU) every batch that may show is a call of its own.
     void setGpuCulling(GpuWork mode) { gpuCulling_ = mode; }
     /// Objects hidden behind others are not drawn (Project Settings > Rendering): needs culling on the GPU. The picture
-    /// is the same. Auto: from kOcclusionFrom opaque items; On: whenever the GPU culls.
+    /// is the same. Auto: from kOcclusionFrom opaque items, or from
+    /// kOcclusionFromParts terrain patches in the camera's view; On: whenever the GPU culls. Then casters hidden behind others,
+    /// seen from the sun, are left out of its shadow maps too (on devices without multi-draw only with On: every batch would
+    /// be two calls per cascade).
     void setOcclusionCulling(GpuWork mode) { occlusionCulling_ = mode; }
     /// Materials of one shader graph share draws (docs/design/draw-call-batching.md; Project Settings > Rendering): on by
     /// default. Off: every material is drawn by itself (the picture is the same).
@@ -141,6 +144,10 @@ public:
     static constexpr uint32_t kGpuCullingFrom = 256;
     static constexpr uint32_t kGpuCullingFromSkinned = 64;
     static constexpr uint32_t kOcclusionFrom = 1024;
+    static constexpr uint32_t kOcclusionFromParts = 64;
+    /// Occlusion culling of the sun's shadow casters by itself (tests, measurements).
+    void setCasterOcclusionCulling(bool on) { casterOcclusion_ = on; }
+    bool lastCastersOcclusionCulled() const { return lastCasterOcclusion_; }
     /// What the last render() ran on the GPU (tests, statistics).
     bool lastLightsOnGpu() const { return lastLightsOnGpu_; }
     bool lastCulledOnGpu() const { return lastCulledOnGpu_; }
@@ -405,8 +412,15 @@ private:
         Mat4 occluderViewProj;               // what this frame's depth is drawn with
         uint32_t cameraViews = 1;            // 1, or 2 with the late view
         uint64_t visibleOffset = 0, placesOffset = 0;  // bit fields (shaders/lib/me_cullbits.slang): items (view x item), draws (view x batch)
-        uint64_t asideOffset = 0;            // what the first test put aside: a count, then a flag per item
+        uint64_t asideOffset = 0;            // what the first test put aside, per tested view: a count, then a flag per item
+        uint32_t asideParts = 0;             // the camera's, then one per cascade
         rhi::ResourceSet cullLateSet = {};
+        // Occlusion culling of the cascades' casters, seen from the light: the same two steps, with late views of their own
+        bool casterOcclusion = false;
+        bool lastShadowPyramid = false;      // some cascade's part of the pyramid was filled before
+        uint32_t cascadeViews = 0;           // cascades culled on the GPU: views [cameraViews, + cascadeViews), then their late views
+        uint32_t lateCascades() const { return cameraViews + cascadeViews; }  // the first late view
+        rhi::ResourceSet cullLateShadowSet = {};
         // Tiles of local lights culled on the GPU: chunks of tilesPerChunk of them share this region, one chunk after another
         uint32_t tiles = 0, tilesPerChunk = 0;
         rhi::Buffer tileBuffer = {};
@@ -504,6 +518,27 @@ private:
         float reachRadius = -1.0f;  // < 0: not a local light
         bool shadow = false;
     };
+    // Parts of renderer extensions culled like the items, for the camera's views alone (ExtensionCulling): one per add().
+    struct ExtensionCull {
+        std::vector<uint8_t> items;      // CullItem per part
+        std::vector<uint8_t> instances;
+        std::vector<uint32_t> args;      // the draws' initial arguments
+        std::vector<uint32_t> firsts;    // per batch: its first part
+        uint32_t parts = 0, batches = 0, stride = 0;
+        rhi::Buffer buffer = {};         // the results: device memory (FrameRing::driven)
+        uint64_t argsOffset = 0, instancesOffset = 0, visibleOffset = 0, asideOffset = 0;
+        uint64_t inputArgs = 0;          // in the ring
+        rhi::ResourceSet set = {}, lateSet = {};
+    };
+    std::vector<ExtensionCull> extensionCulls_;
+    struct ExtensionCuller final : ExtensionCulling {
+        explicit ExtensionCuller(SceneRenderer& r) : renderer(r) {}
+        uint32_t add(std::span<const Batch> batches, std::span<const Part> parts, const void* instances, uint32_t stride) override;
+        void draw(rhi::CommandList& cmd, uint32_t added, uint32_t batch, bool disoccluded) const override;
+        SceneRenderer& renderer;
+    } extensionCuller_{*this};
+    void recordExtensionCulling(rhi::CommandList& cmd, bool late);
+    void drawExtensionsDisoccluded(RGContext& c, bool prepass);
     enum class CulledPass : uint8_t { Camera, GBuffer, Prepass, Shadow };
     bool createGpuDriven(const std::string& shaderDirectory);
     void destroyGpuDriven();
@@ -518,17 +553,24 @@ private:
     void recordCulling(rhi::CommandList& cmd);
     // After the occlusion pyramid of what the camera drew so far: the late view.
     void recordLateCulling(rhi::CommandList& cmd);
+    // After the pyramid of the cascades drawn so far: their late views.
+    void recordLateShadowCulling(rhi::CommandList& cmd);
+    void recordLateShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet);
+    // Copies `count` numbers of the culling's results for the statistics, to `slot` of HiddenCount.
+    void readBackHidden(rhi::CommandList& cmd, rhi::Buffer from, std::span<const uint64_t> offsets, uint32_t slot);
     // Culls the tiles [first, first + count) of the GPU-culled ones into the shared region (before their draws).
     void recordTileCulling(rhi::CommandList& cmd, uint32_t first, uint32_t count);
     // The region for the culling of `tiles` atlas tiles (false: no memory, they are culled on the CPU).
     bool reserveTileCulling(uint32_t frameIndex, size_t opaqueCount, uint32_t tiles);
     void planBuckets();
-    void emitInstances(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t views);
-    void dropOcclusionTest();  // of the camera's view, before the culling's inputs are uploaded
+    void emitInstances(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t firstView, uint32_t views, size_t items, uint32_t stride);
+    void dropOcclusionTest(bool cascades);  // of the camera's view or the cascades', before the culling's inputs are uploaded
     bool occlusionWanted(size_t opaqueCount) const;
-    void compactDraws(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t views, uint32_t cameraViews);
+    bool partsOcclusionWanted(uint32_t parts) const;
+    bool casterOcclusionWanted(const SceneView& view, size_t opaqueCount) const;
+    void compactDraws(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t firstView, uint32_t views, uint32_t cameraViews);
     // The batches as the GPU culled them for one view (0: the camera, 1: its late view with occlusion culling, then the
-    // cascades drawn this frame, then the atlas tiles).
+    // cascades drawn this frame, their late views, then the atlas tiles).
     // The batches of the opaque items [begin, end) (whole batches: no batch crosses build_.gbufferCount, its items
     // share a material). colorFormats: of the pass's color targets (one, or a lighting path's G-buffer).
     void drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, size_t begin, size_t end, std::span<const rhi::Format> colorFormats,
@@ -538,14 +580,15 @@ private:
     bool reserveDriven(uint32_t frameIndex, size_t bytes, rhi::Buffer& buffer, size_t& start);
     GpuWork lightAssignment_ = GpuWork::Auto;
     GpuWork gpuCulling_ = GpuWork::Auto, occlusionCulling_ = GpuWork::Auto;
-    bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false, lastOcclusion_ = false;
+    bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false, lastOcclusion_ = false, lastCasterOcclusion_ = false;
+    bool casterOcclusion_ = true;
     rhi::ResourceSetLayout lightClusterLayout_ = {}, cullLayout_ = {};
     rhi::ResourceSetLayout compactLayout_ = {};
     rhi::PipelineLayout lightClusterPipelineLayout_ = {}, cullPipelineLayout_ = {}, compactPipelineLayout_ = {};
     rhi::Pipeline lightClusterPipeline_ = {}, cullPipeline_ = {}, cullLatePipeline_ = {}, compactPipeline_ = {}, cullEmitPipeline_ = {}, compactMarkPipeline_ = {};
     std::vector<CullBatch> cullBatches_;
     std::vector<uint8_t> cullItems_;   // CullItem per opaque item (shaders/culling.slang)
-    std::vector<uint8_t> cullViews_;   // CullView per view: the camera's, the cascades', then the atlas tiles'
+    std::vector<uint8_t> cullViews_;   // CullView per view, in the order drawCulled() has them
     std::vector<CullViewBounds> cullViewBounds_;
     uint32_t cullViewCount_ = 0;       // without the tiles
     std::vector<CullBucket> cameraBuckets_, shadowBuckets_;
@@ -661,13 +704,17 @@ private:
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
         std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order they were drawn
-        // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics)
+        // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics):
+        // of the camera, then per cascade, then per ExtensionCull
         struct HiddenCount {
+            static constexpr uint32_t kCascades = 1, kParts = 5, kSlots = 16;
             rhi::Buffer buffer = {};
             const void* mapped = nullptr;
+            uint32_t written = 0;         // a bit per slot
             uint64_t frame = UINT64_MAX;  // rhi::Device::frameNumber() that wrote it
         };
         HiddenCount hidden[rhi::Device::kFramesInFlight];
+        uint32_t extensionParts = 0;  // what extensions offered for occlusion culling in the last frame
         Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
     };
     void destroyHiddenCounts(Target& target);

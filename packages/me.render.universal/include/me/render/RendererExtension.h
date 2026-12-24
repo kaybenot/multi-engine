@@ -12,6 +12,8 @@
 //   record()           after the sky and fog: compute passes of its own (waves)
 //   drawPrepass()      inside the camera's depth + normals prepass
 //   drawOpaque()       inside the camera's opaque pass
+//   drawDisoccluded()  with occlusion culling: what the first of the two draws of the camera's depth left out by mistake
+//                      (ExtensionCulling, for extensions that give their parts to it in prepare())
 //   drawShadows()      inside each cascade of the main light
 //   recordAfterSky()   passes after the opaque objects and the sky (water surfaces)
 //   cameraInside()     the camera is inside it (under water): aerial perspective and fog are skipped,
@@ -42,6 +44,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -83,6 +86,31 @@ struct ExtensionInit {
     uint32_t lightClusters = 0;                    // clusters of the light grid (frame set binding 3; ExtensionLights::bins)
 };
 
+/// Occlusion culling of what an extension draws with its own shaders (docs/design/gpu-driven.md, section 5): the patches of
+/// a terrain. A part is an instance of a draw, with its bounds. The GPU leaves out the parts hidden behind what the camera
+/// drew, exactly like the scene's objects, and the extension draws the rest with draw() in place of its own drawIndexed.
+class ExtensionCulling {
+public:
+    /// One instanced draw: the parts [first, first + count).
+    struct Batch {
+        uint32_t first = 0, count = 0;
+        uint32_t indexCount = 0, firstIndex = 0;
+        int32_t vertexOffset = 0;
+    };
+    struct Part {
+        Vec3 boundsMin, boundsMax;  // render space; everything its vertices can reach
+        uint32_t batch = 0;
+    };
+    static constexpr uint32_t kNone = UINT32_MAX;
+    virtual ~ExtensionCulling() = default;
+    /// In prepare(): the parts in the camera's frustum and their instance data (`stride` bytes each, a multiple of 16).
+    /// Returns what draw() wants, or kNone: no occlusion culling in this view, the extension draws them itself.
+    virtual uint32_t add(std::span<const Batch> batches, std::span<const Part> parts, const void* instances, uint32_t stride) = 0;
+    /// In drawPrepass(), drawOpaque() and drawDisoccluded(): a batch without its hidden parts. Binds the instances to vertex
+    /// buffer 1; pipeline, sets, vertices and indices are the extension's.
+    virtual void draw(rhi::CommandList& cmd, uint32_t added, uint32_t batch, bool disoccluded = false) const = 0;
+};
+
 // One view of render().
 struct ExtensionFrame {
     RenderGraph* graph = nullptr;  // (beginView: not begun yet, no passes there)
@@ -100,6 +128,7 @@ struct ExtensionFrame {
     const QualityLevel* quality = nullptr;
     bool reflections = false;    // screen-space reflections are on in this view
     const std::vector<ShadowCascade>* cascades = nullptr;  // main light cascades drawn this frame (or nullptr)
+    ExtensionCulling* culling = nullptr;  // prepare(): takes parts for occlusion culling; stays valid for the draws of this view
     // The camera's descriptor set and frame data offset: filled later in render(), read in passes.
     const rhi::ResourceSet* frameSet = nullptr;
     const size_t* frameOffset = nullptr;
@@ -176,6 +205,8 @@ public:
     virtual bool record(const ExtensionFrame& /*frame*/) { return true; }
     virtual void drawPrepass(RGContext& /*c*/, const ExtensionDraw& /*d*/) {}
     virtual void drawOpaque(RGContext& /*c*/, const ExtensionDraw& /*d*/) {}
+    /// The parts ExtensionCulling found visible after all, drawn right after the test: into the prepass or the opaque pass.
+    virtual void drawDisoccluded(RGContext& /*c*/, const ExtensionDraw& /*d*/, bool /*prepass*/) {}
     virtual void drawShadows(const ExtensionShadowDraw& /*d*/) {}
     virtual void recordAfterSky(RenderGraph& /*graph*/, RGTexture /*color*/, RGTexture /*depth*/) {}
     virtual bool cameraInside() const { return false; }

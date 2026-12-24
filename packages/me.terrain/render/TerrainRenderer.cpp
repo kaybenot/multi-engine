@@ -61,6 +61,14 @@ float boxDistanceSq(Vec3 mn, Vec3 mx, Vec3 p) {
     return dx * dx + dy * dy + dz * dz;
 }
 
+// How far the vertices on a terrain's edge are moved outward against gaps between neighbors (vsTerrain in shaders/terrain.slang:
+// 0.005 m + 0.0005 of the distance), at most, for a patch with these bounds.
+float edgeReach(Vec3 mn, Vec3 mx, Vec3 eye) {
+    const Vec3 far{std::max(std::abs(mn.x - eye.x), std::abs(mx.x - eye.x)), std::max(std::abs(mn.y - eye.y), std::abs(mx.y - eye.y)),
+                   std::max(std::abs(mn.z - eye.z), std::abs(mx.z - eye.z))};
+    return 0.01f + 0.0006f * std::sqrt(lengthSq(far));
+}
+
 // Bilinear resample of an RGBA8 image (from the source mip closest above the target size).
 std::vector<uint8_t> resample(const TextureData& t, uint32_t size) {
     std::vector<uint8_t> out(size_t{size} * size * 4, 255);
@@ -752,7 +760,7 @@ bool TerrainRenderer::buildArrays(GpuMaterial& g, const TerrainMaterial& m) {
 // ================================================================================ level of detail
 
 void TerrainRenderer::select(const TerrainData& data, Vec3 origin, const float* ranges, uint32_t levels, const float planes[6][4], bool skipNear,
-                             std::vector<Patch> (&out)[5]) const {
+                             std::vector<Patch> (&out)[5], std::vector<PatchBounds> (*bounds)[5]) const {
     const float cell = data.cellSize();
     const Vec3 eye = frameCamera_;
     struct Ctx {
@@ -764,7 +772,8 @@ void TerrainRenderer::select(const TerrainData& data, Vec3 origin, const float* 
         const float (*planes)[4];
         bool skipNear;
         std::vector<Patch> (&out)[5];
-    } c{data, origin, eye, cell, ranges, levels - 1, planes, skipNear, out};
+        std::vector<PatchBounds> (*bounds)[5];
+    } c{data, origin, eye, cell, ranges, levels - 1, planes, skipNear, out, bounds};
     struct Walk {
         static void box(const Ctx& c, uint32_t level, uint32_t nx, uint32_t nz, Vec3& mn, Vec3& mx) {
             const float size = static_cast<float>(TerrainData::kLeafCells << level) * c.cell;
@@ -773,9 +782,10 @@ void TerrainRenderer::select(const TerrainData& data, Vec3 origin, const float* 
             mn = c.origin + Vec3{static_cast<float>(nx) * size, lo - 0.5f, static_cast<float>(nz) * size};
             mx = c.origin + Vec3{static_cast<float>(nx + 1) * size, hi + 0.5f, static_cast<float>(nz + 1) * size};
         }
-        static void add(const Ctx& c, uint32_t level, uint32_t nx, uint32_t nz, int quarter) {
+        static void add(const Ctx& c, uint32_t level, uint32_t nx, uint32_t nz, int quarter, Vec3 mn, Vec3 mx) {
             const float size = static_cast<float>(TerrainData::kLeafCells << level) * c.cell;
             c.out[quarter + 1].push_back({static_cast<float>(nx) * size, static_cast<float>(nz) * size, size, static_cast<float>(level)});
+            if (c.bounds) (*c.bounds)[quarter + 1].push_back({mn, mx});
         }
         static bool visit(const Ctx& c, uint32_t level, uint32_t nx, uint32_t nz) {
             Vec3 mn, mx;
@@ -784,7 +794,7 @@ void TerrainRenderer::select(const TerrainData& data, Vec3 origin, const float* 
             if (level != c.top && d2 > c.ranges[level] * c.ranges[level]) return false;  // the parent draws it
             if (!boxInFrustum(c.planes, mn, mx, c.skipNear)) return true;
             if (level == 0 || d2 > c.ranges[level - 1] * c.ranges[level - 1]) {
-                add(c, level, nx, nz, -1);
+                add(c, level, nx, nz, -1, mn, mx);
                 return true;
             }
             for (int q = 0; q < 4; ++q) {
@@ -792,7 +802,7 @@ void TerrainRenderer::select(const TerrainData& data, Vec3 origin, const float* 
                 if (visit(c, level - 1, cx, cz)) continue;
                 Vec3 cmn, cmx;
                 box(c, level - 1, cx, cz, cmn, cmx);
-                if (boxInFrustum(c.planes, cmn, cmx, c.skipNear)) add(c, level, nx, nz, q);
+                if (boxInFrustum(c.planes, cmn, cmx, c.skipNear)) add(c, level, nx, nz, q, cmn, cmx);
             }
             return true;
         }
@@ -840,6 +850,12 @@ bool TerrainRenderer::prepare(const Inputs& in) {
     const TerrainDebugView debug = store.debugView();
     const Frustum cameraFrustum = Frustum::fromViewProj(in.viewProj, true);
     std::vector<Patch> lists[5];
+    std::vector<PatchBounds> bounds[5];
+    batches_.clear();
+    parts_.clear();
+    partInstances_.clear();
+    culling_ = in.culling;
+    culled_ = ExtensionCulling::kNone;
 
     // Nearest first: they get what this frame may load. Terrains nobody sees are left out, but those around the
     // camera are kept ready for when it turns.
@@ -884,10 +900,11 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         ranges[0] = leaf * 2.4f * std::max(1.0f, std::clamp(st.terrain.detail, 0.25f, 8.0f) * in.lodScale);
         for (uint32_t l = 1; l < levels; ++l) ranges[l] = ranges[l - 1] * 2.0f;
         Draw draw;
+        for (std::vector<PatchBounds>& b : bounds) b.clear();
         draw.data = g;
         draw.material = gm;
         draw.castShadows = st.terrain.castShadows != 0;
-        select(d, st.position, ranges, levels, cameraFrustum.planes, false, lists);
+        select(d, st.position, ranges, levels, cameraFrustum.planes, false, lists, &bounds);
         draw.camera = emit(lists);
         if (draw.castShadows && in.cascades)
             for (const ShadowCascade& cascade : *in.cascades) {
@@ -968,6 +985,19 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         };
         ctx_->updateSet(set, w);
         draw.set = set;
+        draw.firstBatch = static_cast<uint32_t>(batches_.size());
+        for (uint32_t k = 0; k < 5; ++k) {
+            const uint32_t count = draw.camera.count[k];
+            if (count == 0) continue;
+            const auto batch = static_cast<uint32_t>(batches_.size());
+            batches_.push_back({static_cast<uint32_t>(parts_.size()), count, k == 0 ? quarterIndices_ * 4 : quarterIndices_, k == 0 ? 0 : (k - 1) * quarterIndices_, 0});
+            for (const PatchBounds& b : bounds[k]) {
+                const Vec3 edge = Vec3{1.0f, 0.0f, 1.0f} * edgeReach(b.min, b.max, in.camera);
+                parts_.push_back({b.min - edge, b.max + edge, batch});
+            }
+            const auto first = instances_.begin() + draw.camera.first[k];
+            partInstances_.insert(partInstances_.end(), first, first + count);
+        }
         draws_.push_back(std::move(draw));
         ++stats_.terrains;
         stats_.patches += cameraPatches;
@@ -992,6 +1022,8 @@ bool TerrainRenderer::prepare(const Inputs& in) {
         f.instancesUsed = base + bytes;
         instanceBase_ = base;
     }
+
+    if (culling_ && !parts_.empty()) culled_ = culling_->add(batches_, parts_, partInstances_.data(), sizeof(Patch));
 
     // ---- what brushes changed and what comes closer, before anything draws terrains
     if (!uploads_.empty()) {
@@ -1117,40 +1149,47 @@ void TerrainRenderer::drawView(rhi::CommandList& cmd, const Draw& d, const ViewD
     }
 }
 
-void TerrainRenderer::drawOpaque(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
-    if (draws_.empty() || !frameSet) return;
-    const rhi::Pipeline p = pipeline(0, c.colorFormats[0], c.depthFormat, c.samples, false);
-    if (!p) return;
+// The camera's patches: without the hidden ones when the occlusion culling took them.
+void TerrainRenderer::drawCamera(RGContext& c, rhi::Pipeline p, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, bool count,
+                                 bool disoccluded) {
     Frame& f = frames_[frameIndex_];
-    c.cmd.bindPipeline( rhi::BindPoint::Graphics, p);
+    c.cmd.bindPipeline(rhi::BindPoint::Graphics, p);
     const rhi::Buffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
     const uint64_t vo[2] = {0, instanceBase_};
     c.cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(vb, 2), std::span<const uint64_t>(vo, 2));
     c.cmd.bindIndexBuffer(gridIndices_.buffer, 0, rhi::IndexType::Uint16);
     for (const Draw& d : draws_) {
         bindCommon(c.cmd, frameSet, frameOffset, materialOffset, d);
-        drawView(c.cmd, d, d.camera, false);
+        if (c.cmd.capturing()) c.cmd.objectTag(0, 0, {}, "terrain");
+        uint32_t batch = d.firstBatch;
+        for (uint32_t k = 0; k < 5; ++k) {
+            if (!d.camera.count[k]) continue;
+            const uint32_t indices = k == 0 ? quarterIndices_ * 4 : quarterIndices_, first = k == 0 ? 0 : (k - 1) * quarterIndices_;
+            if (culled_ != ExtensionCulling::kNone) culling_->draw(c.cmd, culled_, batch++, disoccluded);
+            else c.cmd.drawIndexed(indices, d.camera.count[k], first, 0, d.camera.first[k]);
+            if (!count) continue;
+            ++stats_.drawCalls;  // (the triangles before the test: what the GPU left out is RenderStats::occludedParts)
+            stats_.triangles += uint64_t{indices / 3} * d.camera.count[k];
+        }
     }
+}
+
+void TerrainRenderer::drawOpaque(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
+    if (draws_.empty() || !frameSet) return;
+    const rhi::Pipeline p = pipeline(0, c.colorFormats[0], c.depthFormat, c.samples, false);
+    if (p) drawCamera(c, p, frameSet, frameOffset, materialOffset, true, false);
 }
 
 void TerrainRenderer::drawPrepass(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
     if (draws_.empty() || !frameSet) return;
     const rhi::Pipeline p = pipeline(1, c.colorFormats[0], c.depthFormat, c.samples, false);
-    if (!p) return;
-    Frame& f = frames_[frameIndex_];
-    c.cmd.bindPipeline( rhi::BindPoint::Graphics, p);
-    const rhi::Buffer vb[2] = {gridVertices_.buffer, f.instances.buffer};
-    const uint64_t vo[2] = {0, instanceBase_};
-    c.cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(vb, 2), std::span<const uint64_t>(vo, 2));
-    c.cmd.bindIndexBuffer(gridIndices_.buffer, 0, rhi::IndexType::Uint16);
-    for (const Draw& d : draws_) {
-        bindCommon(c.cmd, frameSet, frameOffset, materialOffset, d);
-        for (uint32_t k = 0; k < 5; ++k) {
-            if (!d.camera.count[k]) continue;
-            c.cmd.drawIndexed(k == 0 ? quarterIndices_ * 4 : quarterIndices_, d.camera.count[k], k == 0 ? 0 : (k - 1) * quarterIndices_, 0,
-                             d.camera.first[k]);
-        }
-    }
+    if (p) drawCamera(c, p, frameSet, frameOffset, materialOffset, false, false);
+}
+
+void TerrainRenderer::drawDisoccluded(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, bool prepass) {
+    if (draws_.empty() || !frameSet || culled_ == ExtensionCulling::kNone) return;
+    const rhi::Pipeline p = pipeline(prepass ? 1 : 0, c.colorFormats[0], c.depthFormat, c.samples, false);
+    if (p) drawCamera(c, p, frameSet, frameOffset, materialOffset, false, true);
 }
 
 void TerrainRenderer::drawShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, uint32_t frameOffset, uint32_t materialOffset, int cascade,

@@ -134,8 +134,7 @@ gain. Hand-keyed clips with holds and still channels shrink much more.
 
 - Done 2026-12-24: hit capsules authored in the rig (override shapes, merged bones), and drawing them in the editor's
   Scene view ([rig-hit-capsules.md](rig-hit-capsules.md)).
-- Winding back across a clip or state change (needs a short history of what played; today the clip playing now is
-  taken at its start).
-- Pose LOD by view frustum and a per-frame budget; lower LOD for shadows-only models.
-- ACL-style compressed sampling in memory; tolerances in Project Settings (fixed today).
+- Done 2026-12-24 ([animation-stage4.md](animation-stage4.md)): winding back across a clip or state change, pose LOD by
+  view frustum, compressed sampling in memory.
+- A budget of poses per frame; lower LOD for shadows-only models; tolerances in Project Settings (fixed today).
 - Foot placement: foot roll with toes, a predicted ground under the next step, and the hips' tilt on slopes.

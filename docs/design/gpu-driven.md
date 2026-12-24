@@ -173,6 +173,48 @@ Considered:
 - *A coarse depth of chosen occluders* drawn on the CPU or the GPU: needs occluder meshes from the artists.
 - *Hardware occlusion queries*: a draw per object, and results a frame late.
 
+### Shadow casters of the sun
+
+**Goal.** With the camera's objects tested, the shadow pass was 75% of the city's GPU frame: the cascades drew the furniture under every
+roof, which the sun cannot see.
+
+**Decision.** The same two steps, seen from the sun. A caster that lies behind others in a cascade changes nothing in the shadow map,
+so leaving it out keeps the map the same to the last bit, whatever reads it later (surfaces, fog, transparent objects, a cascade
+kept for the next frames).
+
+1. "GPU Culling" tests the casters of the cascades drawn this frame against the pyramid of the shadow maps as they were last drawn.
+2. After the "Shadows" pass "Shadow Occlusion Pyramid" builds the pyramid of these cascades again, "Shadow Caster Culling" tests what was
+   put aside, and "Shadows (Disoccluded)" draws what the sun sees after all.
+
+- **The pyramid** (`ScreenEffects::recordShadowPyramid`) is one R32F texture with a square part per cascade. A texel of its finest mip is
+  4 x 4 texels of the shadow map, a quarter of the work of the camera's 2 x 2, and the depth is stored reversed, so both use one test.
+  Cascades that are kept keep their part.
+- The test needs a caster to be nearer than the pyramid's depth by `1e-5` of the cascade's depth range before it counts as visible for
+  sure, against the rounding of the vertex shader's own transform. Materials that move vertices are never put aside.
+- It is on wherever occlusion culling of the camera's objects is. Without multi-draw indirect (WebGPU) only with `On`, as it doubles the
+  calls of the cascades there. `SceneRenderer::setCasterOcclusionCulling` turns it off alone, for tests and measurements.
+- Terrains draw their cascade patches as before: they hide casters, and are not tested themselves.
+
+Considered: *casters whose shadow nothing visible receives* (a mask of what the camera sees, in the light's view). It could leave out more,
+such as shadows that fall behind a house. But it needs the camera's depth before the shadows are drawn, a cascade kept for later frames would
+miss casters, and fog and transparent surfaces receive shadows without being in the depth. The picture would no longer be the same.
+
+### Terrain patches, and other parts of renderer extensions
+
+A renderer extension draws with its own shaders, so its geometry is not among the scene's items. `ExtensionCulling` (`RendererExtension.h`,
+`ExtensionFrame::culling`) lets it take part: in `prepare()` it hands over the parts it chose for the camera (bounds, 16 bytes or more of
+instance data, the instanced draw they belong to), and calls `draw()` instead of its own `drawIndexed`. The parts go through the shaders and
+the two steps of the scene's items, with buffers of their own, in the extension's order. What shows after all is drawn in the
+new `drawDisoccluded()`.
+
+- `me.terrain` hands over the patches its level of detail chose. Their boxes come from the terrain's min / max tree, plus the hair by which
+  the edge of a terrain reaches over its neighbor.
+- The test works without culling of the scene's items on the GPU too: a landscape with a few objects on it. Auto: from
+  `kOcclusionFromParts = 64` parts in the target's last frame (or when the objects are tested anyway).
+- The deferred path draws terrains after its G-buffer. Without a prepass (no ambient occlusion, reflections or contact shadows) only
+  objects hide patches there, hills do not.
+- `RenderStats::occludedCasters` and `occludedParts` ("Occluded shadow casters", "Occluded terrain patches") count what stayed hidden.
+
 ## 6. Shadows of local lights
 
 **Before.** For every tile of the atlas (one per spot light, six per point light) the CPU went through every object of the scene,
@@ -214,6 +256,12 @@ mode of the materials) covers a tile or a cascade.
   prepass, TAA, MSAA): every frame has the same pixels as without occlusion culling (on a software renderer). Lamps over 16,000 boxes: tiles culled on
   the GPU have the same pixels as those culled on the CPU (in several chunks), and kept tiles are drawn again exactly when a
   box in them moves, goes or comes back. On the Full and the Compat tier, with Vulkan validation.
+- `testShadowCasterOcclusion` (also with `--occlusion-only`): 1200 boxes and balls under roofs with gaps, a slow sun that jumps once, a roof that
+  opens, a box that rises above it, 14 frames each with cascades drawn every frame and in turns, 16 and 32 bit maps, one cascade of an
+  odd size: 0 pixels differ. `testTerrainOcclusion`: hills with a few objects and a wall that disappears, forward and deferred, with and without
+  the prepass and MSAA, a terrain alone, and objects culled on the CPU: 0 pixels differ. Both on the Full and the Compat tier, with validation.
+- Mesa's lavapipe (25.2 at least) has a bug these tests ran into: a `vkCmdDrawIndexedIndirect` after a `vkCmdDrawIndexedIndirectCount` still takes the
+  earlier call's count. `ExtensionCuller::draw` always gives a count where the device can.
 - `testCullingOrder` (also with `--occlusion-only`): 1200 places with six boxes of other colors at exactly the same depth, as instances and
   as draws of their own. Every frame has the CPU's pixels, with occlusion culling on and off. Places from atomic counters got
   up to 58,000 pixels wrong.
@@ -240,13 +288,20 @@ lamps of which 16 have shadows at a time, people walking under some of them.
 - The stable order costs 0.02 ms of the GPU frame in the forest (1.845 to 1.861) and 0.05 ms in the city (5.928 to 5.975), medians of 8 runs. The
   culling passes take about 0.01 to 0.02 ms of it; the city's shadow pass is 0.07 ms slower for a reason not found yet.
 
+**Shadow casters** (city, on a software renderer, 4 CPU cores, so only the ratio means something; **not measured on a graphics card yet**): 24,020 of the casters
+of the four cascades are hidden from the sun, and the "Shadows" pass takes 152 ms instead of 1712, the frame 228 instead of 1776. The new passes: pyramid 2.0,
+second test 3.7, second draw 0.3 ms. Of the 152 ms about 60 are the tiles of lamps (3.9 ms each). Where nothing is hidden the new passes
+cost 1.7 to 1.9 ms of 440 (`outdoor`) and 2560 (`many`). The threshold of 64 terrain patches is an estimate.
+
 "Shadow triangles" in the statistics are the submitted ones: higher with tiles on the GPU, as the CPU does not know what was culled.
 
 ## 8. Follow-ups
 
 - (Done) A shared mesh arena, so that multi-draw covers different meshes: [mesh-arena.md](mesh-arena.md).
 - (Done) Local light shadow tiles culled on the GPU, occlusion culling.
-- Occlusion culling of shadow casters: what no visible surface could be shadowed by.
-- Occlusion culling of terrain tiles, skinned meshes before they are skinned, and effects.
+- (Done) Occlusion culling of the sun's shadow casters and of terrain patches.
+- The same for the tiles of local lights (now the larger part of the shadow pass while things move under lamps), and for terrain in the cascades.
+- Occlusion culling of skinned meshes before they are skinned, grass and trees drawn by `me.vegetation` itself, and effects.
+- Measurements of the shadow casters and terrain patches on a graphics card, and the thresholds of Auto from them.
 - (Done) Culling on WebGPU, textures in `MaterialValues`.
 - (Done) The pointer on in-world UI whose texture comes from `MaterialValues`: [game-ui-stage6.md](game-ui-stage6.md).

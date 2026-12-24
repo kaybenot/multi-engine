@@ -52,7 +52,12 @@ public:
         }
     }
 
-    bool heightAt(uint64_t polygon, Vec3 at, float& y) const override { return query_.polyHeight(polygon, at, y); }
+    bool heightAt(uint64_t polygon, Vec3 at, float& y) const override {
+        double height = 0.0;
+        if (!query_.polyHeight(polygon, at, height)) return false;
+        y = static_cast<float>(height);
+        return true;
+    }
 
     bool straight(uint64_t polygon, Vec3 from, Vec3 to) const override {
         const Real a[3] = {from.x, from.y, from.z}, b[3] = {to.x, to.y, to.z};
@@ -68,8 +73,8 @@ public:
             last = path[count - 1];
         }
         // there, or on a floor above or below it
-        float y = 0.0f;
-        return !query_.polyHeight(last, to, y) || std::fabs(y - to.y) < std::min(0.5f, 0.5f * height());
+        double y = 0.0;
+        return !query_.polyHeight(last, to, y) || std::fabs(y - to.y) < static_cast<double>(std::min(0.5f, 0.5f * height()));
     }
 
 private:

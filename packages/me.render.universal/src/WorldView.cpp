@@ -157,6 +157,21 @@ ItemView itemView(const SceneView& view) {
     return v;
 }
 
+SkinPoseView skinPoseView(const SceneView& view, EntityId camera) {
+    SkinPoseView v;
+    v.camera = camera;
+    v.position = view.cameraPosition;
+    float r[3][3];
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col) r[row][col] = view.view.m[row][col];  // (the view matrix holds the inverse, stored by columns)
+    v.rotation = quatFromMatrix(r);
+    v.fovY = view.fovY;
+    const float x = std::fabs(view.projection.m[0][0]), y = std::fabs(view.projection.m[1][1]);
+    v.aspect = x > 0.0f ? y / x : 1.0f;
+    if (view.orthographic && y > 0.0f) v.orthographicSize = 1.0f / y;
+    return v;
+}
+
 void collectExtensionItems(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& out) {
     if (views.empty()) return;
     for (const ExtensionType& type : RendererExtensionRegistry::instance().types())

@@ -74,6 +74,9 @@ public:
         for (const anim::PlacedCapsule& c : placed) out.push_back({c.a, c.b, c.radius});
         return !out.empty();
     }
+    void viewed(const World& world, const SkinPoseView* views, size_t count) override {
+        if (anim::AnimationSystem* system = anim::AnimationSystem::forWorld(world)) system->viewed(views, count);
+    }
 
 private:
     anim::AnimationSettings settings_;

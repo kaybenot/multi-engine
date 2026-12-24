@@ -99,7 +99,7 @@ void csSortKeys(uint3 id : SV_DispatchThreadID)
         float3 p = vfxParticles[index * vfxPush.seeds.y].xyz;
         if ((vfxPush.seeds.z & 1u) == 0)
             p = vfxLocalToWorld(p);
-        p -= meFrame.origin.xyz;  // world -> render space
+        p = vfxToRender(p);
         float d = meFrame.cameraPos.w > 0.5 ? dot(p - meFrame.cameraPos.xyz, meFrame.cameraDir.xyz) : length(p - meFrame.cameraPos.xyz);
         entry = uint2(asuint(max(d, 1e-6)), index);
     }
@@ -128,7 +128,8 @@ void csBitonicStep(uint3 id : SV_DispatchThreadID)
 }
 
 // One thread per particle light: the clusters its sphere reaches (screen rectangle x depth slices,
-// the same grid as meClusterIndex in me_lighting.slang).
+// the same grid as meClusterIndex in me_lighting.slang). eventPos: from the render origin of the view
+// that wrote the lights to this view's.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void csLightBin(uint3 id : SV_DispatchThreadID)
@@ -137,6 +138,11 @@ void csLightBin(uint3 id : SV_DispatchThreadID)
     if (id.x >= count)
         return;
     float4 pr = vfxLightsOut[id.x * 6];
+    if (any(vfxPush.eventPos.xyz != 0.0))
+    {
+        pr.xyz += vfxPush.eventPos.xyz;
+        vfxLightsOut[id.x * 6] = pr;
+    }
     float r = pr.w;
     float3 c = meWorldToView(pr.xyz);
     float depth = -c.z;

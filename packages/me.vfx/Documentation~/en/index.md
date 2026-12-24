@@ -60,6 +60,10 @@ Outputs: quads (facing the camera, along the velocity, horizontal, vertical, at 
 - **Instance pool**: finished one-shots and effects that left the view are parked and reused by the next effect of the same asset (no GPU allocations during combat).
 - Off-screen effects are not simulated (their bounds decide); the renderer statistics show alive, parked and reused instances and the budget scale.
 
+## Far from the origin
+
+Effects look the same hundreds of kilometers from the origin: particles and trails are kept relative to a point near the effect. Two things to know in very large worlds: a position that a graph reads or calculates in **World** space is a plain float (steps of 8 mm at 100 km), so prefer **Local** space there, and noise repeats every 8192 m.
+
 ## C#
 
 ```csharp

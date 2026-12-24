@@ -28,7 +28,7 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [Monocypher](https://github.com/LoupVaillant/Monocypher) | 4.0.3 | BSD-2-Clause OR CC0-1.0 | connection encryption (`me.netcode`: SecureChannel, used by `me.net.enet` and `me.net.websocket`), signed packages (`me.core`, with its optional Ed25519) |
 | [zstd](https://github.com/facebook/zstd) | 1.5.7 | BSD-3-Clause (dual-licensed with GPL-2.0; used under BSD) | `.mepak` content packages (core) |
 | [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | 5.7.0 | MIT | `me.physics` |
-| [Recast & Detour](https://github.com/recastnavigation/recastnavigation) | 1.6.0 | Zlib | `me.navigation` |
+| [Recast & Detour](https://github.com/recastnavigation/recastnavigation) | 1.6.0 (Detour altered by the build: calculates in `double`) | Zlib | `me.navigation` |
 | [Open Asset Import Library (assimp)](https://github.com/assimp/assimp) | 6.0.5 | BSD-3-Clause | model import (editor only) |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | simplified copies of models at import (editor only) |
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.26 | Unlicense OR MIT-0 | `me.audio` |

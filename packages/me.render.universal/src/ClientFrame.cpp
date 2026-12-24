@@ -307,6 +307,13 @@ void ClientFrame::collectGameItems() {
     for (const CameraView& v : overlayViews_) itemViews_.push_back(itemView(v.view));
     for (const CameraView& v : textureViews_) itemViews_.push_back(itemView(v.view));
     collectExtensionItems(*input_.world, *config_.renderer, itemViews_, items_);
+    if (SkinPoseSource* source = skinPoseSource()) {
+        std::vector<SkinPoseView> views;
+        if (drawScreen_) views.push_back(skinPoseView(view_, plan_.screen));
+        for (const CameraView& v : overlayViews_) views.push_back(skinPoseView(v.view, v.camera));
+        for (const CameraView& v : textureViews_) views.push_back(skinPoseView(v.view, v.camera));
+        source->viewed(*input_.world, views.data(), views.size());
+    }
 }
 
 void ClientFrame::forgetTargets() {

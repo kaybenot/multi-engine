@@ -99,6 +99,43 @@ void testCompression() {
     CHECK(writeClips(dir / "tiny.anim", tiny, &error));
     AnimationClipSet tinyRead;
     CHECK(readClips(dir / "tiny.anim", tinyRead, ClipLoad::All, &error) && tinyRead.clips[0].tracks[0].rotations.size() == 2);
+    // kept compressed for playing (ClipLoad::Sampling): the same poses as the expanded keys, looped, clamped and backwards
+    {
+        for (const char* file : {"packed.anim", "raw.anim", "far.anim", "tiny.anim"}) {
+            AnimationClipSet expanded, compressed;
+            CHECK(readClips(dir / file, expanded, ClipLoad::All, &error) && readClips(dir / file, compressed, ClipLoad::Sampling, &error));
+            const AnimationClip &e = expanded.clips[0], &c = compressed.clips[0];
+            Skeleton s;
+            for (const AnimationTrack& t : e.tracks) {
+                Bone b;
+                b.name = t.bone, b.nameHash = t.boneHash;
+                s.bones.push_back(b);
+            }
+            const std::vector<int> map = mapTracks(e, s);
+            CHECK(map == mapTracks(c, s));
+            std::vector<BoneTransform> p, q;
+            float r = 0.0f, t = 0.0f;
+            const int steps = 4000;
+            for (int i = 0; i <= steps; ++i) {
+                const float time = e.duration * (-0.5f + 2.0f * static_cast<float>(i) / static_cast<float>(steps));
+                for (bool loop : {true, false}) {
+                    sampleClip(e, map, s, time, loop, p);
+                    sampleClip(c, map, s, time, loop, q);
+                    for (size_t b = 0; b < p.size(); ++b) {
+                        r = std::max(r, rotationErr(p[b].rotation, q[b].rotation));
+                        t = std::max({t, vectorErr(p[b].translation, q[b].translation), vectorErr(p[b].scale, q[b].scale)});
+                    }
+                }
+            }
+            size_t words = c.packed.keys.size() * 2 + c.packed.blocks.size() * sizeof(PackedKeys::Block) + c.packed.channels.size() * sizeof(PackedKeys::Channel);
+            std::printf("  %s sampled in place: at most %.6f rad, %.6f m off the expanded keys; %zu channels in %zu bytes\n", file, r, t,
+                        c.packed.channels.size(), words);
+            CHECK(r < 1e-4f && t < 1e-4f);
+            const bool isRaw = std::strcmp(file, "raw.anim") == 0;
+            CHECK(c.packed.channels.empty() == isRaw);
+            if (std::strcmp(file, "packed.anim") == 0) CHECK(words * 2 < packed.rawBytes);
+        }
+    }
     // a truncated file fails to read, without crashing
     {
         std::ifstream in(dir / "packed.anim", std::ios::binary);
@@ -108,6 +145,7 @@ void testCompression() {
     }
     AnimationClipSet cut;
     CHECK(!readClips(dir / "cut.anim", cut, ClipLoad::All, &error));
+    CHECK(!readClips(dir / "cut.anim", cut, ClipLoad::Sampling, &error));
     fs::remove_all(dir, ec);
 }
 
@@ -287,7 +325,7 @@ public:
             if (m_.ticks == 40) w.get<AnimationParameters>(m_.person)->value0 += 1.0f;  // attack
             std::vector<Mat34> model;
             Transform t;
-            const NetTime now = s_.netNow();
+            const NetTime now = tickToTime(s_.currentTick(), s_.tickRate());  // of the state the last tick left
             if (!system->bonePose(m_.person, 0, model, t)) return;
             m_.posed = true;
             const Skeleton s = layers::person();

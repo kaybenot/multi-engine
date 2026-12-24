@@ -3,13 +3,17 @@
 // the pixels [x, x + 1) * 2^(k+1): the texture's sizes are powers of two at least half the screen's, and only the part
 // over the screen is written and read. (Not the pyramid of screenpyramid.slang, whose texels are exact points.)
 // Four mips per dispatch: mips 0-3 from the depth buffer, then four at a time from the last one written.
+//
+// The cascades of the main light have one pyramid together, a square part of it per cascade (csShadowPyramid): a quarter of
+// the shadow map's size, and as reversed depth, so that the same test reads it.
 // Screen pass layout (ScreenEffects::screenSet): binding 0 parameters, 1-8 textures, 11-14 storage images.
 #include "me_tier.slang"
 #include "me_depth.slang"
 
 struct OcclusionParams
 {
-    float4 size;  // xy: the source in pixels (the depth buffer), or the part of the source mip over the screen; z: samples
+    float4 size;  // xy: the source in pixels (the depth buffer), or the part of the source mip over the screen; z: samples, w: texels a side of the view's part of the first mip written
+    float4 place; // xy: where that part starts in the source, zw: where the first mip written starts (both 0 but for the cascades)
 };
 [[vk::binding(0, 0)]] ConstantBuffer<OcclusionParams> op;
 [[vk::binding(1, 0)]] Texture2D<float4> source;
@@ -29,14 +33,18 @@ float farthest4(uint2 s)
 // One group: 16 x 16 texels of the source -> 8 x 8, 4 x 4, 2 x 2 and 1 texel of the four mips. `v`: the thread's 2 x 2.
 void reduceFarthest(uint2 group, uint2 thread, float v)
 {
-    outMip0.Store(group * 8 + thread, v);
+    const uint2 place = uint2(op.place.zw);
+    const uint side = uint(op.size.w);  // (nothing into the part of the next cascade)
+    if (all(group * 8 + thread < side))
+        outMip0.Store(place + group * 8 + thread, v);
     gsFarthest[thread.y][thread.x] = v;
     GroupMemoryBarrierWithGroupSync();
     float m = 0.0;
     if (all(thread < 4))
     {
         m = farthest4(thread * 2);
-        outMip1.Store(group * 4 + thread, m);
+        if (all(group * 4 + thread < side / 2))
+            outMip1.Store(place / 2 + group * 4 + thread, m);
     }
     GroupMemoryBarrierWithGroupSync();
     if (all(thread < 4))
@@ -45,14 +53,15 @@ void reduceFarthest(uint2 group, uint2 thread, float v)
     if (all(thread < 2))
     {
         m = farthest4(thread * 2);
-        outMip2.Store(group * 2 + thread, m);
+        if (all(group * 2 + thread < side / 4))
+            outMip2.Store(place / 4 + group * 2 + thread, m);
     }
     GroupMemoryBarrierWithGroupSync();
     if (all(thread < 2))
         gsFarthest[thread.y][thread.x] = m;
     GroupMemoryBarrierWithGroupSync();
-    if (all(thread == 0))
-        outMip3.Store(group, farthest4(uint2(0, 0)));
+    if (all(thread == 0) && all(group < side / 8))
+        outMip3.Store(place / 8 + group, farthest4(uint2(0, 0)));
 }
 
 [shader("compute")]
@@ -63,8 +72,21 @@ void csOcclusionPyramid(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadI
     const int2 base = int2(group.xy * 16 + thread.xy * 2);
     float v = ME_DEPTH_NEAR;
     for (int i = 0; i < 4; ++i)
-        v = meDepthFarther(v, source.Load(int3(min(base + int2(i & 1, i >> 1), last), 0)).r);
+        v = meDepthFarther(v, source.Load(int3(int2(op.place.xy) + min(base + int2(i & 1, i >> 1), last), 0)).r);
     reduceFarthest(group.xy, thread.xy, v);
+}
+
+// The first dispatch of a cascade: 4 x 4 texels of the shadow map (0 at the light, 1 far from it) per texel.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csShadowPyramid(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
+{
+    const int2 last = int2(op.size.xy) - 1;
+    const int2 base = int2(group.xy * 32 + thread.xy * 4);
+    float farthest = 0.0;
+    for (int i = 0; i < 16; ++i)
+        farthest = max(farthest, source.Load(int3(min(base + int2(i & 3, i >> 2), last), 0)).r);
+    reduceFarthest(group.xy, thread.xy, 1.0 - farthest);
 }
 
 // The first dispatch with MSAA: the farthest sample of every pixel.

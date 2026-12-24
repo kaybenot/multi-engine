@@ -1,6 +1,7 @@
 // The C functions the package's C# assembly (MultiEngine.Vfx) calls with [DllImport("me.vfx")].
 // host: the WorldHost of the calling world (a client's when isServer == 0). Effects only exist on clients:
 // on the server these do nothing (C# sends the request to the clients instead).
+// position6: a WorldPosition (six floats).
 #include <array>
 #include <cstring>
 
@@ -18,13 +19,13 @@ const World* worldOf(void* host, int32_t isServer) {
     return &worldHostOf(host)->hostWorld();
 }
 
-EffectEvent makeEvent(const char* name, const float* position3, const float* color4, const float* velocity3, uint32_t count) {
+EffectEvent makeEvent(const char* name, const float* position6, const float* color4, const float* velocity3, uint32_t count) {
     EffectEvent e;
     e.name = name ? name : "";
     e.count = count;
-    if (position3) {
+    if (position6) {
         e.hasPosition = true;
-        e.position = {position3[0], position3[1], position3[2]};
+        e.position = worldPosition(position6);
     }
     if (color4) e.color = {color4[0], color4[1], color4[2], color4[3]};
     if (velocity3) e.velocity = {velocity3[0], velocity3[1], velocity3[2]};
@@ -33,11 +34,11 @@ EffectEvent makeEvent(const char* name, const float* position3, const float* col
 
 }  // namespace
 
-extern "C" ME_EXPORT void meVfxSendEvent(void* host, int32_t isServer, uint32_t entity, const char* name, const float* position3,
+extern "C" ME_EXPORT void meVfxSendEvent(void* host, int32_t isServer, uint32_t entity, const char* name, const float* position6,
                                          const float* color4, const float* velocity3, uint32_t count) {
     const World* world = worldOf(host, isServer);
     if (!world || !name) return;
-    VfxRuntime::instance().sendEvent(world, entity, makeEvent(name, position3, color4, velocity3, count));
+    VfxRuntime::instance().sendEvent(world, entity, makeEvent(name, position6, color4, velocity3, count));
 }
 
 extern "C" ME_EXPORT void meVfxSetProperty(void* host, int32_t isServer, uint32_t entity, const char* name, const float* value4) {
@@ -51,14 +52,14 @@ extern "C" ME_EXPORT void meVfxClearProperties(void* host, int32_t isServer, uin
 }
 
 // names / values: exposed property values (count of them; values: 4 floats each).
-extern "C" ME_EXPORT uint64_t meVfxPlayOneShot(void* host, int32_t isServer, uint64_t asset, const float* position3, const float* rotation3,
+extern "C" ME_EXPORT uint64_t meVfxPlayOneShot(void* host, int32_t isServer, uint64_t asset, const float* position6, const float* rotation3,
                                                float scale, uint32_t follow, uint32_t seed, const char* const* names, const float* values,
                                                int32_t count) {
     const World* world = worldOf(host, isServer);
     if (!world || !asset) return 0;
     OneShot s;
     s.asset = asset;
-    if (position3) s.position = {position3[0], position3[1], position3[2]};
+    if (position6) s.position = worldPosition(position6);
     if (rotation3) {
         s.yaw = rotation3[0];
         s.pitch = rotation3[1];
@@ -72,9 +73,9 @@ extern "C" ME_EXPORT uint64_t meVfxPlayOneShot(void* host, int32_t isServer, uin
     return VfxRuntime::instance().playOneShot(world, std::move(s));
 }
 
-extern "C" ME_EXPORT void meVfxOneShotEvent(uint64_t id, const char* name, const float* position3, const float* color4, const float* velocity3,
+extern "C" ME_EXPORT void meVfxOneShotEvent(uint64_t id, const char* name, const float* position6, const float* color4, const float* velocity3,
                                             uint32_t count) {
-    if (id && name) VfxRuntime::instance().sendOneShotEvent(id, makeEvent(name, position3, color4, velocity3, count));
+    if (id && name) VfxRuntime::instance().sendOneShotEvent(id, makeEvent(name, position6, color4, velocity3, count));
 }
 
 extern "C" ME_EXPORT void meVfxStopOneShot(uint64_t id) {

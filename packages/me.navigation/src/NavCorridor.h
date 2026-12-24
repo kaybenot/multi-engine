@@ -44,7 +44,7 @@ private:
 
 // A corridor: where the agent is, where it goes and the polygons in between (path[0] = the one it is on).
 struct Corridor {
-    Vec3 pos, target;
+    WorldPosition pos, target;
     uint32_t handle = 0;  // PathPool
     int count = 0;
 
@@ -53,22 +53,22 @@ struct Corridor {
 
 struct Corners {
     static constexpr int kMax = 4;
-    float verts[kMax * 3];
+    double verts[kMax * 3];
     unsigned char flags[kMax];
     dtPolyRef polys[kMax];
     int count = 0;
 };
 
 // The operations of dtPathCorridor on a pooled corridor.
-void corridorReset(PathPool& pool, Corridor& c, dtPolyRef poly, Vec3 pos);
-void corridorSet(PathPool& pool, Corridor& c, Vec3 target, const dtPolyRef* path, int count);
+void corridorReset(PathPool& pool, Corridor& c, dtPolyRef poly, const WorldPosition& pos);
+void corridorSet(PathPool& pool, Corridor& c, const WorldPosition& target, const dtPolyRef* path, int count);
 int corridorFindCorners(const PathPool& pool, const Corridor& c, dtNavMeshQuery& q, Corners& out);
-bool corridorMovePosition(PathPool& pool, Corridor& c, Vec3 next, dtNavMeshQuery& q, const dtQueryFilter& f);
-void corridorOptimizeVisibility(PathPool& pool, Corridor& c, Vec3 next, float range, dtNavMeshQuery& q, const dtQueryFilter& f);
+bool corridorMovePosition(PathPool& pool, Corridor& c, const WorldPosition& next, dtNavMeshQuery& q, const dtQueryFilter& f);
+void corridorOptimizeVisibility(PathPool& pool, Corridor& c, const WorldPosition& next, float range, dtNavMeshQuery& q, const dtQueryFilter& f);
 bool corridorOptimizeTopology(PathPool& pool, Corridor& c, dtNavMeshQuery& q, const dtQueryFilter& f);
 // The polygons of the corridor are still on the mesh and pass the filter (first maxLookAhead of them).
 bool corridorValid(const PathPool& pool, const Corridor& c, int maxLookAhead, const dtNavMeshQuery& q, const dtQueryFilter& f);
 // Moves the corridor over the off-mesh connection `link` (the next corner's polygon): start / end of the link.
-bool corridorMoveOverLink(PathPool& pool, Corridor& c, dtPolyRef link, dtPolyRef refs[2], Vec3& start, Vec3& end, const dtNavMeshQuery& q);
+bool corridorMoveOverLink(PathPool& pool, Corridor& c, dtPolyRef link, dtPolyRef refs[2], WorldPosition& start, WorldPosition& end, const dtNavMeshQuery& q);
 
 }  // namespace me::nav

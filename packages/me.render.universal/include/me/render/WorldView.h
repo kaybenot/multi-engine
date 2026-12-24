@@ -115,6 +115,10 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
 void collectExtensionItems(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& out);
 ItemView itemView(const SceneView& view);
 
+// What the pose source needs to know of a view (package me.animation poses models outside every view less often):
+// `camera` the Camera entity it is of, none for a free one.
+SkinPoseView skinPoseView(const SceneView& view, EntityId camera = kInvalidEntity);
+
 // True for entities that are only a light (any light component, no Model).
 bool isLightOnly(const World& world, EntityId e, ComponentId modelId);
 // True for entities that are only a camera (a Camera, no Model).
