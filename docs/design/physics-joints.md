@@ -67,4 +67,4 @@ doors, drawers, ropes and welds. This stage adds what ragdolls and simple machin
 
    The tests for it found a mistake in Jolt 5.6: a gear left its ratio out of the impulse on the second body. Wheels of any
    size exchanged the same torque, and with a negative ratio (a belt) they sped each other up without end.
-   `cmake/DependenciesCore.cmake` corrects the header when it configures, and stops with a message if a new Jolt changed it.
+   Jolt 5.7 corrects it, so the engine no longer patches the header.

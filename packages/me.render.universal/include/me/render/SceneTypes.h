@@ -154,7 +154,7 @@ struct SceneFogVolume {
 struct SceneEffect {
     uint64_t id = 0;          // stable while it plays: vfx::entityEffectId(), or the one-shot's id
     uint64_t asset = 0;       // the .vfx
-    Vec3 position;
+    WorldPosition position;
     float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
     Vec3 scale{1, 1, 1};
     float playRate = 1.0f;

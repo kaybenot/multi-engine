@@ -1,7 +1,7 @@
 # Animation, stage 4: poses of the past, poses nobody sees, clips compressed in memory
 
 Design note for the three follow-ups of [animation, stage 3](animation-stage3.md) (section 7). Package `me.animation`
-0.12.2. Status: **implemented 2026-12-24**. Measurements are in section 5.
+0.12.3. Status: **implemented 2026-12-24**. Measurements are in section 5.
 
 ---
 

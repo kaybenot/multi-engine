@@ -79,37 +79,15 @@ set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)  # the engine uses RTTI and derives
 # Double precision positions (JPH_DOUBLE_PRECISION) for worlds of any size: with me::WorldPosition in
 # Transform, physics is as exact 1000 km from the origin as at it (docs/design/far-worlds.md). Off: bodies far away move
 # in the steps of a float; for a build of your own that only makes small maps. It changes Jolt's ABI: rebuild everything.
-option(ME_PHYSICS_DOUBLE_PRECISION "Jolt Physics with double precision positions (JPH_DOUBLE_PRECISION)" ON)
-set(DOUBLE_PRECISION ${ME_PHYSICS_DOUBLE_PRECISION} CACHE BOOL "" FORCE)
+# (Until 0.7.0 the option was ME_PHYSICS_DOUBLE_PRECISION, off by default: build folders remember that value, so the new
+# default has a name of its own.)
+option(ME_PHYSICS_EXACT_POSITIONS "Jolt Physics with double precision positions (JPH_DOUBLE_PRECISION)" ON)
+unset(ME_PHYSICS_DOUBLE_PRECISION CACHE)
+set(DOUBLE_PRECISION ${ME_PHYSICS_EXACT_POSITIONS} CACHE BOOL "" FORCE)
 FetchContent_Declare(jolt
-    URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.6.0.tar.gz
+    URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz
     SOURCE_SUBDIR Build)
 FetchContent_MakeAvailable(jolt)
-# Jolt's gear leaves the ratio out of the impulse on its second body: the wheels exchange the same torque whatever their
-# sizes, and with a negative ratio (a belt) they speed each other up until they spin wildly. (engine_tests: gears)
-set(_gear "${jolt_SOURCE_DIR}/Jolt/Physics/Constraints/ConstraintPart/GearConstraintPart.h")
-file(READ "${_gear}" _gear_code)
-string(REPLACE "mInvI2_B = inBody2." "mInvI2_B = inRatio * inBody2." _gear_fixed "${_gear_code}")
-string(REPLACE "Dot(mInvI2_B) * Square(inRatio)" "Dot(mInvI2_B) * inRatio" _gear_fixed "${_gear_fixed}")
-if(NOT _gear_fixed MATCHES "inRatio \\* inBody2" OR _gear_fixed MATCHES "Square\\(inRatio\\)\\);")
-    message(FATAL_ERROR "Jolt's GearConstraintPart.h changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
-endif()
-if(NOT _gear_fixed STREQUAL _gear_code)  # (once: written again, everything that includes it would build again)
-    file(WRITE "${_gear}" "${_gear_fixed}")
-endif()
-
-# With asserts on, Jolt's mutexes remember which thread holds them, and try_lock reads that without holding the mutex: a data
-# race (scripts/sanitize.sh thread: animation_tests, bodies of several islands falling asleep). Atomic, it is none.
-set(_mutex "${jolt_SOURCE_DIR}/Jolt/Core/Mutex.h")
-file(READ "${_mutex}" _mutex_code)
-string(REPLACE "ASSERTS(thread::id mLockedThreadID;)" "ASSERTS(std::atomic<thread::id> mLockedThreadID;)" _mutex_fixed "${_mutex_code}")
-string(REPLACE "STD_BEGIN\n#include <mutex>" "STD_BEGIN\n#include <atomic>\n#include <mutex>" _mutex_fixed "${_mutex_fixed}")
-if(NOT _mutex_fixed MATCHES "std::atomic<thread::id> mLockedThreadID" OR NOT _mutex_fixed MATCHES "#include <atomic>")
-    message(FATAL_ERROR "Jolt's Mutex.h changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
-endif()
-if(NOT _mutex_fixed STREQUAL _mutex_code)
-    file(WRITE "${_mutex}" "${_mutex_fixed}")
-endif()
 
 # A soft body's constraints are solved one after another along directions that change meanwhile, which leaves a little angular
 # momentum behind, always the same way: a balloon starts to spin by itself and rolls off (60 rad/s at 3000 Pa). Nothing inside
@@ -173,22 +151,44 @@ if(NOT _soft_code MATCHES "Multi Engine: keep the angular momentum")  # (once, a
     file(WRITE "${_soft}" "${_soft_fixed}")
 endif()
 
-# A worker that ran late can take a job from a queue that is still full because of that worker. When the job queues another
-# one, the worker waits for itself and the physics step never ends (physics_tests on two busy cores: 4 of 16 runs). A full
-# queue takes no more jobs instead: the thread that waits for the step runs them, as it does without workers.
-# Jolt 5.7 has another queue, without this.
-set(_jobs "${jolt_SOURCE_DIR}/Jolt/Core/JobSystemThreadPool.cpp")
-file(READ "${_jobs}" _jobs_code)
-string(REPLACE "				std::this_thread::sleep_for(std::chrono::microseconds(100));
-				continue;" "				inJob->Release(); // (the barrier holds the job)
-				return;" _jobs_fixed "${_jobs_code}")
-string(REPLACE "// Sleep a little (we have to wait for other threads to update their head pointer in order for us to be able to continue)"
-    "// Do not wait for their head pointers: this may be one of them (cmake/DependenciesCore.cmake)" _jobs_fixed "${_jobs_fixed}")
-if(NOT _jobs_fixed MATCHES "the barrier holds the job")
-    message(FATAL_ERROR "Jolt's JobSystemThreadPool.cpp changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
-endif()
-if(NOT _jobs_fixed STREQUAL _jobs_code)
-    file(WRITE "${_jobs}" "${_jobs_fixed}")
+# Jobs that the thread waiting for a step has run itself stay in the queue of the thread pool until a worker wakes up and drops
+# them. Many short steps in a row (4000 Hz: 134 in a tick) use up all the jobs before that: an assertion in Debug, a wait of
+# 0.1 ms otherwise. Making a job drops the finished ones at the front of the queue first. Jolt has the same since 5.7.0
+# (commit 78f09c1c, #2244): remove this with the next version. (physics_tests: forces, impulses, speeds, explosions)
+set(_pool "${jolt_SOURCE_DIR}/Jolt/Core/JobSystemThreadPool")
+file(READ "${_pool}.cpp" _pool_code)
+file(READ "${_pool}.h" _pool_header)
+if(NOT _pool_code MATCHES "Multi Engine: drop the finished jobs")  # (once, as above)
+    string(REPLACE [[
+		JPH_ASSERT(false, "No jobs available!");
+]] [[
+		// Multi Engine: drop the finished jobs (cmake/DependenciesCore.cmake)
+		bool freed_jobs = false;
+		while (Job *job = Dequeue(true))
+		{
+			job->Release(); // (it has run: only the reference taken in Enqueue is left)
+			freed_jobs = true;
+		}
+		if (freed_jobs)
+			continue;
+		if (!mThreads.empty())
+			mSemaphore.Release((uint)mThreads.size());
+]] _pool_fixed "${_pool_code}")
+    string(REPLACE "JobSystemThreadPool::Dequeue()\n" "JobSystemThreadPool::Dequeue(bool inOnlyIfDone)\n" _pool_fixed "${_pool_fixed}")
+    string(REPLACE [[
+		if (head == mHead.load(std::memory_order_relaxed)) // Are head, tail and next consistent?
+]] [[
+		if (inOnlyIfDone && sGetIndex(next) != cNullIndex && !mJobs.Get(sGetIndex(next)).IsDone())
+			return nullptr;
+		if (head == mHead.load(std::memory_order_relaxed)) // Are head, tail and next consistent?
+]] _pool_fixed "${_pool_fixed}")
+    string(REPLACE "Dequeue();" "Dequeue(bool inOnlyIfDone = false);" _pool_header_fixed "${_pool_header}")
+    if(NOT _pool_fixed MATCHES "Dequeue\\(true\\)" OR NOT _pool_fixed MATCHES "Dequeue\\(bool inOnlyIfDone\\)"
+       OR NOT _pool_fixed MATCHES "if \\(inOnlyIfDone" OR _pool_header_fixed STREQUAL _pool_header)
+        message(FATAL_ERROR "Jolt's JobSystemThreadPool changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
+    endif()
+    file(WRITE "${_pool}.h" "${_pool_header_fixed}")
+    file(WRITE "${_pool}.cpp" "${_pool_fixed}")
 endif()
 
 # --- Recast & Detour: navigation meshes (package me.navigation; server, client and editor) -------
@@ -202,17 +202,65 @@ FetchContent_Declare(recastnavigation
     SOURCE_SUBDIR __no_cmake__)
 FetchContent_MakeAvailable(recastnavigation)
 set(_rn ${recastnavigation_SOURCE_DIR})
+# Detour keeps positions in float, whose steps are centimeters long hundreds of kilometers from the origin. The engine
+# compiles copies of its sources in which every float is a double (Recast stays as it is: a tile is built around its own
+# corner). The version numbers of the data are raised by 100, so data in floats is not taken for it
+# (packages/me.navigation/src/NavTileFormat.cpp converts baked files that have it), and its parts are aligned to 8 bytes.
+set(_dt ${CMAKE_BINARY_DIR}/detour_double)
+foreach(_file
+        Detour/Include/DetourAlloc.h Detour/Include/DetourAssert.h Detour/Include/DetourCommon.h Detour/Include/DetourMath.h
+        Detour/Include/DetourNavMesh.h Detour/Include/DetourNavMeshBuilder.h Detour/Include/DetourNavMeshQuery.h
+        Detour/Include/DetourNode.h Detour/Include/DetourStatus.h
+        Detour/Source/DetourAlloc.cpp Detour/Source/DetourAssert.cpp Detour/Source/DetourCommon.cpp Detour/Source/DetourNavMesh.cpp
+        Detour/Source/DetourNavMeshBuilder.cpp Detour/Source/DetourNavMeshQuery.cpp Detour/Source/DetourNode.cpp
+        DetourTileCache/Include/DetourTileCache.h DetourTileCache/Include/DetourTileCacheBuilder.h
+        DetourTileCache/Source/DetourTileCache.cpp DetourTileCache/Source/DetourTileCacheBuilder.cpp
+        DetourCrowd/Include/DetourPathCorridor.h DetourCrowd/Source/DetourPathCorridor.cpp)
+    file(READ ${_rn}/${_file} _code)
+    string(REPLACE "<float.h>" "<cfloat>" _code "${_code}")
+    string(REGEX REPLACE "([^A-Za-z0-9_])float([^A-Za-z0-9_])" "\\1double\\2" _code "${_code}")
+    string(REGEX REPLACE "([^A-Za-z0-9_])(fabs|sqrt|floor|ceil|cos|sin|atan2)f\\(" "\\1\\2(" _code "${_code}")
+    string(REGEX REPLACE "([^A-Za-z0-9_.])([0-9]+(\\.[0-9]*)?(e-?[0-9]+)?)f([^A-Za-z0-9_])" "\\1\\2\\5" _code "${_code}")
+    string(REPLACE "FLT_MAX" "DBL_MAX" _code "${_code}")
+    if(_file STREQUAL "Detour/Include/DetourCommon.h")
+        string(REPLACE "return (x+3) & ~3;" "return (x+7) & ~7;" _changed "${_code}")
+        string(REPLACE "inline void dtSwapEndian(double* v)
+{
+	unsigned char* x = (unsigned char*)v;
+	dtSwapByte(x+0, x+3); dtSwapByte(x+1, x+2);" "inline void dtSwapEndian(double* v)
+{
+	unsigned char* x = (unsigned char*)v;
+	dtSwapByte(x+0, x+7); dtSwapByte(x+1, x+6); dtSwapByte(x+2, x+5); dtSwapByte(x+3, x+4);" _changed "${_changed}")
+        if(NOT _changed MATCHES "x\\+7\\) & ~7" OR NOT _changed MATCHES "x\\+3, x\\+4")
+            message(FATAL_ERROR "DetourCommon.h changed: adapt the copy in doubles in cmake/DependenciesCore.cmake")
+        endif()
+        set(_code "${_changed}")
+    endif()
+    string(REPLACE "DT_NAVMESH_VERSION = 7;" "DT_NAVMESH_VERSION = 107;" _code "${_code}")
+    string(REPLACE "DT_TILECACHE_VERSION = 1;" "DT_TILECACHE_VERSION = 101;" _code "${_code}")
+    string(PREPEND _code "// Altered by Multi Engine (cmake/DependenciesCore.cmake): double instead of float. Not the original Detour.\n")
+    file(CONFIGURE OUTPUT ${_dt}/${_file} CONTENT "@_code@" @ONLY)  # (written only when it changed)
+endforeach()
+foreach(_check "Detour/Include/DetourNavMesh.h|VERSION = 107" "DetourTileCache/Include/DetourTileCacheBuilder.h|VERSION = 101")
+    string(REPLACE "|" ";" _check "${_check}")
+    list(GET _check 0 _file)
+    list(GET _check 1 _expected)
+    file(READ ${_dt}/${_file} _code)
+    if(NOT _code MATCHES "${_expected}")
+        message(FATAL_ERROR "${_file} has another data version: raise it in cmake/DependenciesCore.cmake and look at NavTileFormat.cpp")
+    endif()
+endforeach()
 add_library(me_recast STATIC
     ${_rn}/Recast/Source/Recast.cpp ${_rn}/Recast/Source/RecastAlloc.cpp ${_rn}/Recast/Source/RecastArea.cpp
     ${_rn}/Recast/Source/RecastAssert.cpp ${_rn}/Recast/Source/RecastContour.cpp ${_rn}/Recast/Source/RecastFilter.cpp
     ${_rn}/Recast/Source/RecastLayers.cpp ${_rn}/Recast/Source/RecastMesh.cpp ${_rn}/Recast/Source/RecastMeshDetail.cpp
     ${_rn}/Recast/Source/RecastRasterization.cpp ${_rn}/Recast/Source/RecastRegion.cpp
-    ${_rn}/Detour/Source/DetourAlloc.cpp ${_rn}/Detour/Source/DetourAssert.cpp ${_rn}/Detour/Source/DetourCommon.cpp
-    ${_rn}/Detour/Source/DetourNavMesh.cpp ${_rn}/Detour/Source/DetourNavMeshBuilder.cpp
-    ${_rn}/Detour/Source/DetourNavMeshQuery.cpp ${_rn}/Detour/Source/DetourNode.cpp
-    ${_rn}/DetourTileCache/Source/DetourTileCache.cpp ${_rn}/DetourTileCache/Source/DetourTileCacheBuilder.cpp
-    ${_rn}/DetourCrowd/Source/DetourPathCorridor.cpp)
-target_include_directories(me_recast SYSTEM PUBLIC ${_rn}/Recast/Include ${_rn}/Detour/Include ${_rn}/DetourTileCache/Include ${_rn}/DetourCrowd/Include)
+    ${_dt}/Detour/Source/DetourAlloc.cpp ${_dt}/Detour/Source/DetourAssert.cpp ${_dt}/Detour/Source/DetourCommon.cpp
+    ${_dt}/Detour/Source/DetourNavMesh.cpp ${_dt}/Detour/Source/DetourNavMeshBuilder.cpp
+    ${_dt}/Detour/Source/DetourNavMeshQuery.cpp ${_dt}/Detour/Source/DetourNode.cpp
+    ${_dt}/DetourTileCache/Source/DetourTileCache.cpp ${_dt}/DetourTileCache/Source/DetourTileCacheBuilder.cpp
+    ${_dt}/DetourCrowd/Source/DetourPathCorridor.cpp)
+target_include_directories(me_recast SYSTEM PUBLIC ${_rn}/Recast/Include ${_dt}/Detour/Include ${_dt}/DetourTileCache/Include ${_dt}/DetourCrowd/Include)
 # 64-bit polygon references (maps of 4 x 4 km have more tiles than 32-bit references allow) and a
 # virtual query filter (per-instance filters: area masks, switched off polygons). Every user of the
 # headers must see the same definitions: they are PUBLIC.

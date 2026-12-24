@@ -168,9 +168,9 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | send to one player / everybody near an entity / everybody | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
 | which entity a player looks from (view distance center) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
 | an entity sent to everybody regardless of distance | the [AlwaysRelevant](api:AlwaysRelevant) component |
-| some component types first when bandwidth is short (projectiles before cosmetic state) | Project Settings → Network → Crowds → **Component priorities** (1: normal); a package in C++: `ComponentRegistry::setNetPriority` |
+| some component types first when bandwidth is short (projectiles before cosmetic state) | `[Component(NetPriority = 4)]` ([NetPriority](api:ComponentAttribute.NetPriority), 1: normal); Project Settings → Network → Crowds → **Component priorities** wins over it; a package in C++: `ComponentRegistry::setNetPriority` |
 | hundreds or thousands of NPCs in view | the [CrowdMember](api:CrowdMember) component on each: see [Crowds](#crowds) |
-| fewer bytes for a float field that changes every tick | `[Quantize(min, max, bits)]` on it: quantized numbers go as differences to what the client confirmed |
+| fewer bytes for a float field that changes every tick | `[Quantize(min, max, bits)]` on it: quantized numbers go as differences to what the client confirmed. The linter points at floats sent in full (rule ME110) |
 | a different view distance for one entity (a landmark seen from afar, a pebble only up close) | the [Relevance](api:Relevance) component: its radius instead of the view distance (server only; a change counts from the next tick) |
 | skip work where no player is (sleeping cells) | [Simulation.ShouldTick](api:Simulation.ShouldTick) / [Simulation.Lod](api:Simulation.Lod); catch up in a handler of the [CellWoke](api:CellWoke) event. NPC characters in sleeping cells stand still by themselves |
 | a scene entity on the server only (spawner, start point) | the `ServerOnly` component (Entity → Server-only Marker) |
@@ -192,6 +192,16 @@ World.Add<CrowdMember>(npc);
 ```
 
 A thousand walking NPCs then cost a fraction of the bytes. Entities with a `HistoryShape` (hit by lag-compensated shots) or in a high-fidelity group, the player's own ones and everything in a local game always go in full. To see a crowd from farther than the view distance, give its members a [Relevance](api:Relevance) radius.
+
+### Many entities at once
+
+When thousands of entities come into a player's view in one moment (the player joins, or teleports into a city), they are spawned over several ticks: the closest first, a component's [NetPriority](api:ComponentAttribute.NetPriority) counting as if the entity was that much closer. The pace starts at 80 KB/s, grows within a few ticks up to 512 KB/s while the player's client confirms what it gets in time, and drops when it does not, so the rest of the game keeps moving on a slow connection too. Project Settings → Network → Crowds → **Spread spawns over ticks** has the numbers and turns it off.
+
+- A few entities (4 KB, about 30) never wait.
+- Entities linked to each other (an `Attachment`, several colliders of one body, a vehicle and its wheels) come together, and what is attached to the player's own character comes with it.
+- The player's own entities, [AlwaysRelevant](api:AlwaysRelevant) ones, entities without a `Transform` and members of high-fidelity groups come at once.
+- A message that names an entity can therefore arrive before the entity when it is one of thousands: client code should check it with [World.IsAlive](api:World.IsAlive). [SendNearby](api:ServerNet.SendNearby) reaches only players who already have the entity.
+- The player of a local game (no snapshot budget) gets everything in one tick, as there is no connection to spare.
 
 To try a slow connection, set **Bandwidth** under Play settings → Simulated network.
 

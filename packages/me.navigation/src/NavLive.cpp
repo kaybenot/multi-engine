@@ -49,9 +49,10 @@ struct TerrainFields {
     }
 };
 
-float distanceTo(const Vec3& p, float x0, float z0, float x1, float z1) {
-    const float dx = std::max({x0 - p.x, p.x - x1, 0.0f}), dz = std::max({z0 - p.z, p.z - z1, 0.0f});
-    return std::sqrt(dx * dx + dz * dz);
+float distanceTo(const WorldPosition& p, double x0, double z0, double x1, double z1) {
+    const double x = p.exactX(), z = p.exactZ();
+    const double dx = std::max({x0 - x, x - x1, 0.0}), dz = std::max({z0 - z, z - z1, 0.0});
+    return static_cast<float>(std::sqrt(dx * dx + dz * dz));
 }
 
 }  // namespace
@@ -89,7 +90,7 @@ struct LiveNavMesh::Job {
     // Heights that may change while the job runs are read when it starts; whatever changes after that queues the tile again.
     struct Changed {
         uint64_t asset = 0;
-        Vec3 origin;
+        WorldPosition origin;
         float cellSize = 1.0f;
         uint32_t x = 0, z = 0, samples = 0;  // a square
     };
@@ -154,9 +155,9 @@ LiveNavMesh::LiveNavMesh(const NavigationSettings& settings, std::shared_ptr<con
                 baked_->tileSize, tileSize_);
         settings_.agentTypes.clear();
     }
-    for (uint32_t i = 0; i < settings_.agentTypes.size(); ++i) border_ = std::max(border_, tileBorder(settings_, i));
+    for (uint32_t i = 0; i < settings_.agentTypes.size(); ++i) border_ = std::max<double>(border_, tileBorder(settings_, i));
     if (baked_) set_->folder = baked_->folder;
-    set_->tileSize = baked_ ? baked_->tileSize : tileSize_;
+    set_->tileSize = static_cast<float>(tileSize_);
     set_->cellSize = settings_.bake.cellSize;
     set_->cellHeight = settings_.bake.cellHeight;
     set_->mapCellSize = baked_ ? baked_->mapCellSize : 0.0f;
@@ -222,15 +223,15 @@ LiveNavMesh::Tile& LiveNavMesh::tileAt(int32_t x, int32_t z) {
 }
 
 uint64_t LiveNavMesh::groundsOf(const Tile& t) const {
-    const float x0 = static_cast<float>(t.x) * tileSize_ - border_, z0 = static_cast<float>(t.z) * tileSize_ - border_;
-    const float side = tileSize_ + 2.0f * border_;
+    const double x0 = static_cast<double>(t.x) * tileSize_ - border_, z0 = static_cast<double>(t.z) * tileSize_ - border_;
+    const double side = tileSize_ + 2.0f * border_;
     uint64_t sum = 0;  // (the same in any order)
     for (const auto& [e, g] : grounds_)
         if (g.touches(x0, z0, x0 + side, z0 + side)) {
             uint64_t h = hashCombine(hashCombine(0x67726F756E64ull, e), g.original);
-            for (const float v : {g.origin.x, g.origin.y, g.origin.z}) {
-                uint32_t bits;
-                std::memcpy(&bits, &v, 4);
+            for (const double v : {g.origin.exactX(), g.origin.exactY(), g.origin.exactZ()}) {
+                uint64_t bits;
+                std::memcpy(&bits, &v, 8);
                 h = hashCombine(h, bits);
             }
             sum += h;
@@ -240,8 +241,9 @@ uint64_t LiveNavMesh::groundsOf(const Tile& t) const {
 
 void LiveNavMesh::mark(const Ground& g, uint32_t x, uint32_t z, uint32_t width, uint32_t height, bool onlyTouched) {
     // the triangles between a changed sample and its neighbors, and the tiles that look at them
-    const float x0 = g.origin.x + (static_cast<float>(x) - 1.0f) * g.cellSize - border_, x1 = g.origin.x + static_cast<float>(x + width) * g.cellSize + border_;
-    const float z0 = g.origin.z + (static_cast<float>(z) - 1.0f) * g.cellSize - border_, z1 = g.origin.z + static_cast<float>(z + height) * g.cellSize + border_;
+    const double gx = g.origin.exactX(), gz = g.origin.exactZ();
+    const double x0 = gx + (static_cast<float>(x) - 1.0f) * g.cellSize - border_, x1 = gx + static_cast<float>(x + width) * g.cellSize + border_;
+    const double z0 = gz + (static_cast<float>(z) - 1.0f) * g.cellSize - border_, z1 = gz + static_cast<float>(z + height) * g.cellSize + border_;
     const LiveHeightFields* fields = liveHeightFields();
     const auto tx1 = static_cast<int32_t>(std::floor(x1 / tileSize_)), tz1 = static_cast<int32_t>(std::floor(z1 / tileSize_));
     for (auto tz = static_cast<int32_t>(std::floor(z0 / tileSize_)); tz <= tz1; ++tz)
@@ -249,12 +251,12 @@ void LiveNavMesh::mark(const Ground& g, uint32_t x, uint32_t z, uint32_t width, 
             const auto it = tiles_.find(tileKey(tx, tz));
             if (g.generated && (it == tiles_.end() || !(it->second.generated || it->second.kept))) continue;  // made when a player is near
             if (onlyTouched && fields) {
-                const auto sample = [&](int32_t tile, float origin, float edge) {
-                    return static_cast<uint32_t>(std::clamp((static_cast<float>(tile) * tileSize_ + edge - origin) / g.cellSize, 0.0f, static_cast<float>(g.samples - 1)));
+                const auto sample = [&](int32_t tile, double origin, double edge) {
+                    return static_cast<uint32_t>(std::clamp((static_cast<double>(tile) * tileSize_ + edge - origin) / g.cellSize, 0.0, static_cast<double>(g.samples - 1)));
                 };
-                const float far = tileSize_ + border_ + g.cellSize;
-                const uint32_t sx = sample(tx, g.origin.x, -border_ - g.cellSize), sz = sample(tz, g.origin.z, -border_ - g.cellSize);
-                if (!fields->touched(g.asset, sx, sz, sample(tx, g.origin.x, far) - sx + 1, sample(tz, g.origin.z, far) - sz + 1)) continue;
+                const double far = tileSize_ + border_ + g.cellSize;
+                const uint32_t sx = sample(tx, gx, -border_ - g.cellSize), sz = sample(tz, gz, -border_ - g.cellSize);
+                if (!fields->touched(g.asset, sx, sz, sample(tx, gx, far) - sx + 1, sample(tz, gz, far) - sz + 1)) continue;
             }
             Tile& t = it == tiles_.end() ? tileAt(tx, tz) : it->second;
             t.queued = true;
@@ -262,13 +264,13 @@ void LiveNavMesh::mark(const Ground& g, uint32_t x, uint32_t z, uint32_t width, 
         }
 }
 
-void LiveNavMesh::rebuild(Vec3 center, float radius) {
+void LiveNavMesh::rebuild(const WorldPosition& center, float radius) {
     if (settings_.agentTypes.empty()) return;
-    const float reach = std::max(radius, 0.0f) + border_;
-    const auto x1 = static_cast<int32_t>(std::floor((center.x + reach) / tileSize_)), z1 = static_cast<int32_t>(std::floor((center.z + reach) / tileSize_));
-    for (auto z = static_cast<int32_t>(std::floor((center.z - reach) / tileSize_)); z <= z1; ++z)
-        for (auto x = static_cast<int32_t>(std::floor((center.x - reach) / tileSize_)); x <= x1; ++x) {
-            const float tx = static_cast<float>(x) * tileSize_, tz = static_cast<float>(z) * tileSize_;
+    const double reach = std::max(radius, 0.0f) + border_, cx = center.exactX(), cz = center.exactZ();
+    const auto x1 = static_cast<int32_t>(std::floor((cx + reach) / tileSize_)), z1 = static_cast<int32_t>(std::floor((cz + reach) / tileSize_));
+    for (auto z = static_cast<int32_t>(std::floor((cz - reach) / tileSize_)); z <= z1; ++z)
+        for (auto x = static_cast<int32_t>(std::floor((cx - reach) / tileSize_)); x <= x1; ++x) {
+            const double tx = static_cast<double>(x) * tileSize_, tz = static_cast<double>(z) * tileSize_;
             if (distanceTo(center, tx, tz, tx + tileSize_, tz + tileSize_) > reach) continue;
             const auto it = tiles_.find(tileKey(x, z));
             if (it == tiles_.end())  // on generated ground far from everyone there is nothing to keep up to date
@@ -285,7 +287,7 @@ void LiveNavMesh::rebuild(Vec3 center, float radius) {
 void LiveNavMesh::scan(const World& world, const std::vector<Vec3>& players) {
     const TerrainFields fields(world.registry());
     const LiveHeightFields* live = liveHeightFields();
-    points_ = players;
+    points_.assign(players.begin(), players.end());
     if (fields.anchor != kInvalidComponent && fields.transform != kInvalidComponent)
         for (const EntityId e : world.entitiesWith(fields.anchor))
             if (const auto* t = static_cast<const Transform*>(world.get(fields.transform, e))) points_.push_back(t->position);
@@ -311,7 +313,7 @@ void LiveNavMesh::scan(const World& world, const std::vector<Vec3>& players) {
                 g.generated = GeneratedAssets::instance().contains(original);
                 g.info = AssetManager::instance().load<GroundInfo>(original);
             }
-            if (const Vec3 p = t->position; p.x != g.origin.x || p.y != g.origin.y || p.z != g.origin.z) {
+            if (const WorldPosition& p = t->position; p.exactX() != g.origin.exactX() || p.exactY() != g.origin.exactY() || p.exactZ() != g.origin.exactZ()) {
                 g.origin = p;
                 groundsChanged = groundsChanged || g.size > 0.0f;
             }
@@ -334,7 +336,7 @@ void LiveNavMesh::scan(const World& world, const std::vector<Vec3>& players) {
             } else if (!isLive && g.version) {  // as it was
                 g.version = 0;
                 for (auto& [key, tile] : tiles_) {
-                    const float x = static_cast<float>(tile.x) * tileSize_ - border_, z = static_cast<float>(tile.z) * tileSize_ - border_;
+                    const double x = static_cast<double>(tile.x) * tileSize_ - border_, z = static_cast<double>(tile.z) * tileSize_ - border_;
                     if (g.touches(x, z, x + tileSize_ + 2.0f * border_, z + tileSize_ + 2.0f * border_)) tile.queued = true;
                 }
             }
@@ -347,13 +349,13 @@ void LiveNavMesh::scan(const World& world, const std::vector<Vec3>& players) {
     std::vector<const Ground*> generated;
     for (const auto& [e, g] : grounds_)
         if (g.generated && g.size > 0.0f) generated.push_back(&g);
-    for (const Vec3& p : points_) {
+    for (const WorldPosition& p : points_) {
         if (generated.empty() || !std::isfinite(p.x) || !std::isfinite(p.z)) continue;
-        const float edge = reach + tileSize_ * 0.5f;  // a tile that is there stays a little longer
-        const auto x1 = static_cast<int32_t>(std::floor((p.x + edge) / tileSize_)), z1 = static_cast<int32_t>(std::floor((p.z + edge) / tileSize_));
-        for (auto z = static_cast<int32_t>(std::floor((p.z - edge) / tileSize_)); z <= z1; ++z)
-            for (auto x = static_cast<int32_t>(std::floor((p.x - edge) / tileSize_)); x <= x1; ++x) {
-                const float tx = static_cast<float>(x) * tileSize_, tz = static_cast<float>(z) * tileSize_;
+        const double edge = reach + tileSize_ * 0.5, px = p.exactX(), pz = p.exactZ();  // a tile that is there stays a little longer
+        const auto x1 = static_cast<int32_t>(std::floor((px + edge) / tileSize_)), z1 = static_cast<int32_t>(std::floor((pz + edge) / tileSize_));
+        for (auto z = static_cast<int32_t>(std::floor((pz - edge) / tileSize_)); z <= z1; ++z)
+            for (auto x = static_cast<int32_t>(std::floor((px - edge) / tileSize_)); x <= x1; ++x) {
+                const double tx = static_cast<double>(x) * tileSize_, tz = static_cast<double>(z) * tileSize_;
                 const float distance = distanceTo(p, tx, tz, tx + tileSize_, tz + tileSize_);
                 if (distance > edge) continue;
                 const auto it = tiles_.find(tileKey(x, z));
@@ -366,8 +368,8 @@ void LiveNavMesh::scan(const World& world, const std::vector<Vec3>& players) {
     }
     for (auto& [key, t] : tiles_) {
         t.distance = 1e30f;
-        const float tx = static_cast<float>(t.x) * tileSize_, tz = static_cast<float>(t.z) * tileSize_;
-        for (const Vec3& p : points_) t.distance = std::min(t.distance, distanceTo(p, tx, tz, tx + tileSize_, tz + tileSize_));
+        const double tx = static_cast<double>(t.x) * tileSize_, tz = static_cast<double>(t.z) * tileSize_;
+        for (const WorldPosition& p : points_) t.distance = std::min(t.distance, distanceTo(p, tx, tz, tx + tileSize_, tz + tileSize_));
         if (groundsChanged && !t.queued && t.grounds != groundsOf(t)) t.queued = true;
         if (t.generated && !t.near) {
             t.generated = false;
@@ -376,12 +378,13 @@ void LiveNavMesh::scan(const World& world, const std::vector<Vec3>& players) {
     }
 }
 
-bool LiveNavMesh::pending(Vec3 p) const {
-    const auto x = static_cast<int32_t>(std::floor(p.x / tileSize_)), z = static_cast<int32_t>(std::floor(p.z / tileSize_));
+bool LiveNavMesh::pending(const WorldPosition& p) const {
+    const double px = p.exactX(), pz = p.exactZ();
+    const auto x = static_cast<int32_t>(std::floor(px / tileSize_)), z = static_cast<int32_t>(std::floor(pz / tileSize_));
     if (const auto it = tiles_.find(tileKey(x, z)); it != tiles_.end()) return !it->second.built;
     // The ground itself may still be on its way.
-    if (std::any_of(grounds_.begin(), grounds_.end(), [&](const auto& g) { return !g.second.generated && g.second.touches(p.x, p.z, p.x, p.z); })) return false;
-    return std::any_of(points_.begin(), points_.end(), [&](const Vec3& near) { return distanceTo(near, p.x, p.z, p.x, p.z) <= settings_.runtime.liveDistance; });
+    if (std::any_of(grounds_.begin(), grounds_.end(), [&](const auto& g) { return !g.second.generated && g.second.touches(px, pz, px, pz); })) return false;
+    return std::any_of(points_.begin(), points_.end(), [&](const WorldPosition& near) { return distanceTo(near, px, pz, px, pz) <= settings_.runtime.liveDistance; });
 }
 
 // ================================================================================ making tiles
@@ -402,7 +405,7 @@ bool LiveNavMesh::start(const World& world) {
     });
     // The heights a tile needs: false while they are being read.
     const auto ready = [&](const Tile& t) {
-        const float x = static_cast<float>(t.x) * tileSize_ - border_, z = static_cast<float>(t.z) * tileSize_ - border_, side = tileSize_ + 2.0f * border_;
+        const double x = static_cast<double>(t.x) * tileSize_ - border_, z = static_cast<double>(t.z) * tileSize_ - border_, side = tileSize_ + 2.0f * border_;
         bool all = true;
         for (auto& [e, g] : grounds_) {
             if (!g.touches(x, z, x + side, z + side) || g.version) continue;
@@ -422,8 +425,8 @@ bool LiveNavMesh::start(const World& world) {
 
     Bounds area;
     for (const Tile* t : batch) {
-        area.add(Vec3{static_cast<float>(t->x) * tileSize_ - border_, 0.0f, static_cast<float>(t->z) * tileSize_ - border_});
-        area.add(Vec3{static_cast<float>(t->x + 1) * tileSize_ + border_, 0.0f, static_cast<float>(t->z + 1) * tileSize_ + border_});
+        area.add(static_cast<double>(t->x) * tileSize_ - border_, 0.0, static_cast<double>(t->z) * tileSize_ - border_);
+        area.add(static_cast<double>(t->x + 1) * tileSize_ + border_, 0.0, static_cast<double>(t->z + 1) * tileSize_ + border_);
     }
     auto job = std::make_shared<Job>();
     GatherOptions options;
@@ -435,14 +438,14 @@ bool LiveNavMesh::start(const World& world) {
     for (const auto& [e, g] : grounds_) {
         if (!g.touches(area.min[0], area.min[2], area.max[0], area.max[2])) continue;
         if (g.version) {
-            const auto sample = [&](float at, float origin) { return std::clamp((at - origin) / g.cellSize, 0.0f, static_cast<float>(g.samples - 1)); };
+            const auto sample = [&](double at, double origin) { return std::clamp((at - origin) / g.cellSize, 0.0, static_cast<double>(g.samples - 1)); };
             Job::Changed c;
             c.asset = g.asset;
             c.origin = g.origin;
             c.cellSize = g.cellSize;
-            c.x = static_cast<uint32_t>(std::floor(sample(area.min[0], g.origin.x)));
-            c.z = static_cast<uint32_t>(std::floor(sample(area.min[2], g.origin.z)));
-            c.samples = 1 + std::max(static_cast<uint32_t>(std::ceil(sample(area.max[0], g.origin.x))) - c.x, static_cast<uint32_t>(std::ceil(sample(area.max[2], g.origin.z))) - c.z);
+            c.x = static_cast<uint32_t>(std::floor(sample(area.min[0], g.origin.exactX())));
+            c.z = static_cast<uint32_t>(std::floor(sample(area.min[2], g.origin.exactZ())));
+            c.samples = 1 + std::max(static_cast<uint32_t>(std::ceil(sample(area.max[0], g.origin.exactX()))) - c.x, static_cast<uint32_t>(std::ceil(sample(area.max[2], g.origin.exactZ()))) - c.z);
             if (c.samples >= 2) job->changed.push_back(c);
             continue;
         }

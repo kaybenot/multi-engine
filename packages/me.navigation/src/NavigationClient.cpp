@@ -59,10 +59,10 @@ void NavigationClient::stream() {
     // the navigation cells under the map cells at the Full level
     wanted_.clear();
     if (CellStreamer* cells = client_.cellStreamer()) {
-        const float size = cells->cellSize(), m = streamer_->cellSize(), e = 0.01f;
+        const double size = cells->cellSize(), m = streamer_->cellSize(), e = 0.01;
         cells->forEachCell([&](CellCoord c, CellLevel level, bool) {
             if (level != CellLevel::Full) return;
-            const float x0 = static_cast<float>(c.x) * size, z0 = static_cast<float>(c.z) * size;
+            const double x0 = static_cast<double>(c.x) * size, z0 = static_cast<double>(c.z) * size;
             const auto nx0 = static_cast<int32_t>(std::floor((x0 + e) / m)), nx1 = static_cast<int32_t>(std::floor((x0 + size - e) / m));
             const auto nz0 = static_cast<int32_t>(std::floor((z0 + e) / m)), nz1 = static_cast<int32_t>(std::floor((z0 + size - e) / m));
             for (int32_t z = nz0; z <= nz1; ++z)

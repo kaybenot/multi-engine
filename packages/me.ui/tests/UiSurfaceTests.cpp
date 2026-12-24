@@ -235,6 +235,89 @@ void testHold() {
     CHECK(pixelOf(frontCamera(), {-0.25f, 0, 0}, x, y) && !heldPoint(s, x, y, hold, p) && near(p.x, -480, 1.0f));
 }
 
+// Materials that show the texture elsewhere than the mesh's UVs say (UiSurface::Part::shown).
+void testMappedUvs() {
+    me::MeshData mesh;
+    addQuad(mesh, 2, 1, 0);
+    UiSurface s = surfaceOf(surfaceMesh(mesh));
+    s.parts[0].entity = 7;
+    Vec2 scale{2.0f, 1.0f}, offset{0.3f, 0.0f};
+    me::SamplerWrap wrap = me::SamplerWrap::Repeat;
+    s.parts[0].shown = [&](const UiSurface::Place& place, UiSurface::Shown& out) {
+        CHECK(place.view == 0 && place.front && near(place.position.x, place.local.x, 1e-3f) && near(place.normal.z, 1.0f, 1e-3f));
+        CHECK(near(place.uv.x, place.bind.x * 0.5f + 0.5f, 1e-3f) && near(place.uv.y, 0.5f - place.bind.y, 1e-3f));
+        out = {{place.uv.x * scale.x + offset.x, place.uv.y * scale.y + offset.y}, wrap};
+        return true;
+    };
+    float x = 0, y = 0, vx = 0, vy = 0;
+    UiSurfaceHit hit;
+    Vec2 p;
+    // tiled twice and scrolled: the mesh's 0.25 shows 0.8, its 0.75 the next copy's 0.8
+    CHECK(pixelOf(frontCamera(), {-0.5f, 0, 0}, x, y) && surfacePoint(s, x, y, p) && near(p.x, 0.8f * 1920, 1.0f) && near(p.y, 540, 1.0f));
+    CHECK(pixelOf(frontCamera(), {0.5f, 0, 0}, x, y) && surfaceHit(s, x, y, hit) && near(hit.point.x, 0.8f * 1920, 1.0f) && near(hit.uv.x, 1.8f, 0.01f));
+    // and back: the place shows the point it was asked for
+    for (const Vec2 at : {Vec2{200, 100}, Vec2{960, 540}, Vec2{1800, 900}})
+        CHECK(surfaceToView(s, at, vx, vy) && surfacePoint(s, vx, vy, p) && near(p.x, at.x, 2.0f) && near(p.y, at.y, 2.0f));
+    // held while the texture scrolls: the finger is on what is under it now, also past the copy's end
+    UiSurfaceHold hold = holdSurface(s, hit);
+    offset.x = 0.4f;
+    CHECK(heldPoint(s, x, y, hold, p) && near(p.x, 0.9f * 1920, 1.0f));
+    offset.x = 0.6f;
+    CHECK(!heldPoint(s, x, y, hold, p) && near(p.x, 1.1f * 1920, 1.0f));
+
+    // mirrored: every other copy is turned around
+    wrap = me::SamplerWrap::Mirror;
+    offset.x = 0.3f;
+    CHECK(surfaceHit(s, x, y, hit) && near(hit.point.x, 0.2f * 1920, 1.0f));
+    hold = holdSurface(s, hit);
+    offset.x = 0.4f;  // (it runs the other way there)
+    CHECK(heldPoint(s, x, y, hold, p) && near(p.x, 0.1f * 1920, 1.0f));
+    CHECK(pixelOf(frontCamera(), {-0.5f, 0, 0}, x, y) && surfacePoint(s, x, y, p) && near(p.x, 0.9f * 1920, 1.0f));
+
+    // a texture that ends at 0..1: past that is no part of the document
+    wrap = me::SamplerWrap::Clamp;
+    CHECK(surfaceHit(s, x, y, hit) && near(hit.point.x, 0.9f * 1920, 1.0f));
+    CHECK(pixelOf(frontCamera(), {0.5f, 0, 0}, x, y) && surfaceHit(s, x, y, hit) && near(hit.point.x, 1.9f * 1920, 2.0f));
+    CHECK(surfaceToView(s, {1800, 540}, vx, vy) && surfacePoint(s, vx, vy, p) && near(p.x, 1800, 2.0f));
+    CHECK(!surfaceToView(s, {100, 540}, vx, vy));  // (0.05 of it is left of the mesh)
+
+    // a bent screen (a barrel distortion): no formula leads back, it is searched for
+    s.parts[0].shown = [](const UiSurface::Place& place, UiSurface::Shown& out) {
+        const float cx = place.uv.x - 0.5f, cy = place.uv.y - 0.5f, bend = 1.0f + 0.4f * (cx * cx + cy * cy);
+        out = {{cx * bend + 0.5f, cy * bend + 0.5f}, me::SamplerWrap::Clamp};
+        return true;
+    };
+    for (const Vec2 at : {Vec2{100, 100}, Vec2{960, 540}, Vec2{1700, 200}, Vec2{400, 1000}})
+        CHECK(surfaceToView(s, at, vx, vy) && surfacePoint(s, vx, vy, p) && near(p.x, at.x, 2.0f) && near(p.y, at.y, 2.0f));
+
+    // not known, or nonsense: the mesh's UVs
+    s.parts[0].shown = [](const UiSurface::Place&, UiSurface::Shown& out) {
+        out.uv = {5, 5};
+        return false;
+    };
+    CHECK(surfacePoint(s, 800, 450, p) && near(p.x, 960, 1.0f));
+    s.parts[0].shown = [](const UiSurface::Place&, UiSurface::Shown& out) {
+        out.uv = {std::nanf(""), 0};
+        return true;
+    };
+    CHECK(surfacePoint(s, 800, 450, p) && near(p.x, 960, 1.0f) && near(p.y, 540, 1.0f));
+
+    // one screen of two materials: a press moves from one part to the other
+    me::MeshData halves;
+    addQuad(halves, 1, 1, 0, 0.0f, 0.5f);
+    addQuad(halves, 1, 1, 0, 0.5f, 1.0f);
+    for (int i = 0; i < 4; ++i) halves.vertices[static_cast<size_t>(i)].position[0] -= 0.5f;
+    for (int i = 4; i < 8; ++i) halves.vertices[static_cast<size_t>(i)].position[0] += 0.5f;
+    s = surfaceOf(surfaceMesh(halves, 0, 6));
+    s.parts[0].entity = 7;
+    s.parts.push_back(s.parts[0]);
+    s.parts[1].mesh = surfaceMesh(halves, 6, 6);
+    CHECK(pixelOf(frontCamera(), {-0.5f, 0, 0}, x, y) && surfaceHit(s, x, y, hit) && hit.part == 0 && near(hit.point.x, 480, 1.0f));
+    hold = holdSurface(s, hit);
+    CHECK(pixelOf(frontCamera(), {0.5f, 0, 0}, x, y) && heldPoint(s, x, y, hold, p) && near(p.x, 1440, 1.0f) && hold.part == 1);
+    CHECK(pixelOf(frontCamera(), {1.5f, 0, 0}, x, y) && !heldPoint(s, x, y, hold, p) && near(p.x, 2400, 2.0f));  // (past the part it was on last)
+}
+
 void testBlocking() {
     // a wall between a camera at (0, 0, 5) and a screen at z = 0
     me::MeshData mesh;
@@ -308,6 +391,7 @@ void runSurfaceTests() {
     testSeveral();
     testSkinned();
     testHold();
+    testMappedUvs();
     testBlocking();
     testRenderInterval();
 }

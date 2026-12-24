@@ -28,7 +28,9 @@ public partial struct Health : IComponent
 }
 ```
 
-[Sync](api:SyncAttribute) decides what reaches clients ([SyncMode](api:SyncMode)): `Unreliable` for things that change all the time (position), `Reliable` for rare changes that must not be lost (HP), `OwnerOnly` for the owner's private data (gold). Fields without `[Sync]` exist only on the server. [Quantize](api:QuantizeAttribute) sends `float` and `Vector3` with fewer bits (values outside the range are clamped); [Angle](api:AngleAttribute) marks an angle in radians, which is wrapped into the range instead, so a server that keeps adding to it is seen correctly by clients.
+[Sync](api:SyncAttribute) decides what reaches clients ([SyncMode](api:SyncMode)): `Unreliable` for things that change all the time (position), `Reliable` for rare changes that must not be lost (HP), `OwnerOnly` for the owner's private data (gold). Fields without `[Sync]` exist only on the server. [Quantize](api:QuantizeAttribute) sends `float` and `Vector3` with fewer bits (values outside the range are clamped); [Angle](api:AngleAttribute) marks an angle in radians, which is wrapped into the range instead, so a server that keeps adding to it is seen correctly by clients. The code editor hints at floats that change often and are sent in full (rule [ME110](rules.md#ME110)).
+
+When a player's connection has no room for everything, the closest entities and the ones that waited longest go first. A component can say that it matters more, with [NetPriority](api:ComponentAttribute.NetPriority): `[Component(NetPriority = 4)]` for a projectile, `[Component(NetPriority = 0.5f)]` for the state of a decoration (1 is normal).
 
 Component data lives in the world's (C++) memory. [World.Get](api:World.Get) returns a `ref`, so writing through it changes the real state — on the server, that is all replication needs:
 
@@ -80,7 +82,7 @@ Its [Kind](api:SplineKind) says how it goes from point to point:
 | `Linear` (Straight) | straight from point to point |
 | `UniformCatmullRom` (Even shares) | through every point, swinging wider where they are unevenly far apart: what roads and rivers of terrains are |
 
-A curve has any number of points: a component holds 32 and `Next` leads to an entity with more, which `Splines` and the editor take care of. The points are in the entity's space, so moving the entity moves the curve.
+A curve has any number of points: a component holds 32 and `Next` leads to an entity with more, which `Splines` and the editor take care of. The points are in the entity's space, so moving the entity moves the curve. [Tools along a curve](package:me.splines) places models along one, bends a model to it and moves entities on it.
 
 ### Groups in the editor
 

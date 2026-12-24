@@ -73,6 +73,7 @@ bool MapInstance::telemetry(ClientId client, PlayerTelemetry& out) const {
     out.entities = static_cast<uint32_t>(m.known.size());
     out.simplified = m.simplifiedCount;
     out.crowdInterval = m.simplifiedCount ? m.crowdInterval : 0;
+    out.spawnsWaiting = static_cast<uint32_t>(m.waiting.size());
     return true;
 }
 
@@ -115,7 +116,8 @@ nlohmann::json MapInstance::telemetryJson() const {
                            {"snapshotLossPercent", t.snapshotLossPercent},
                            {"entities", t.entities},
                            {"simplified", t.simplified},
-                           {"crowdInterval", t.crowdInterval}});
+                           {"crowdInterval", t.crowdInterval},
+                           {"spawnsWaiting", t.spawnsWaiting}});
         if (t.rttMs > 0.0f) rtt.push_back(t.rttMs);
         if (t.inputs > 0) lag.push_back(t.inputLagMs);
         clamped += t.clamped;

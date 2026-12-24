@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "NavTileFormat.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
 #include "me/maps/Maps.h"
@@ -26,7 +27,7 @@ using nlohmann::json;
 
 namespace {
 
-constexpr uint8_t kTileFileVersion = 1;
+constexpr uint8_t kTileFileVersion = 2;  // 2: tiles in doubles; 1 (floats) is read too
 
 std::string hex(uint64_t v) {
     char buf[17];
@@ -59,7 +60,7 @@ bool replaceFile(const fs::path& from, const fs::path& to, std::string* error) {
     return true;
 }
 
-int32_t floorDiv(float v, float size) { return static_cast<int32_t>(std::floor(v / size)); }
+int32_t floorDiv(double v, double size) { return static_cast<int32_t>(std::floor(v / size)); }
 
 }  // namespace
 
@@ -131,7 +132,7 @@ bool readTileFile(const fs::path& file, std::vector<TileData>& tiles, bool layer
     uint8_t version = 0;
     uint32_t count = 0;
     in.read(magic, 6);
-    if (!in || std::memcmp(magic, "MENAVT", 6) != 0 || !get(in, version) || version != kTileFileVersion || !get(in, count) || count > (1u << 24)) {
+    if (!in || std::memcmp(magic, "MENAVT", 6) != 0 || !get(in, version) || (version != kTileFileVersion && version != 1) || !get(in, count) || count > (1u << 24)) {
         if (error) *error = file.string() + ": not a navigation tile file";
         return false;
     }
@@ -157,6 +158,10 @@ bool readTileFile(const fs::path& file, std::vector<TileData>& tiles, bool layer
             in.read(reinterpret_cast<char*>(blob.data()), size);
             if (!in) {
                 if (error) *error = file.string() + ": truncated";
+                return false;
+            }
+            if (version == 1 && !(layers ? layerFromFloats(blob) : tileFromFloats(blob))) {
+                if (error) *error = file.string() + ": damaged (bake it again)";
                 return false;
             }
         }
@@ -197,7 +202,7 @@ bool writeNavMeshFolder(const fs::path& folder, const NavMeshBake& bake, std::st
         for (const TileData& t : a.tiles) {
             std::pair<int32_t, int32_t> cell{0, 0};
             if (bake.mapCellSize > 0.0f) {
-                const float cx = (static_cast<float>(t.x) + 0.5f) * bake.tileSize, cz = (static_cast<float>(t.z) + 0.5f) * bake.tileSize;
+                const double cx = (static_cast<double>(t.x) + 0.5) * bake.tileSize, cz = (static_cast<double>(t.z) + 0.5) * bake.tileSize;
                 cell = {floorDiv(cx, bake.mapCellSize), floorDiv(cz, bake.mapCellSize)};
             }
             groups[cell].push_back(&t);

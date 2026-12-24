@@ -249,4 +249,4 @@ lamps of which 16 have shadows at a time, people walking under some of them.
 - Occlusion culling of shadow casters: what no visible surface could be shadowed by.
 - Occlusion culling of terrain tiles, skinned meshes before they are skinned, and effects.
 - (Done) Culling on WebGPU, textures in `MaterialValues`.
-- The pointer on in-world UI whose texture comes from `MaterialValues`.
+- (Done) The pointer on in-world UI whose texture comes from `MaterialValues`: [game-ui-stage6.md](game-ui-stage6.md).

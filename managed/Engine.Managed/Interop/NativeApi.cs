@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 33;  // v33: places in the world are WorldPositions (six floats)
+    public const uint CurrentVersion = 34;  // v33: places in the world are WorldPositions (six floats); v34: ComponentSetNetPriority
 
     public uint StructSize;
     public uint Version;
@@ -198,6 +198,8 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, uint, float> SplineLength;
     public delegate* unmanaged<void*, uint, float, float*, int> SplinePlace;
     public delegate* unmanaged<void*, uint, float*, float> SplineClosest;
+    // v34
+    public delegate* unmanaged<void*, byte*, float, int> ComponentSetNetPriority;
 }
 
 /// <summary>Mirrors me::abi::LocalPlayerInfo.</summary>

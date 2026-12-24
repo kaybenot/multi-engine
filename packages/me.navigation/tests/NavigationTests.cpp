@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <tuple>
 
 #include "CrashReport.h"
 #include "TestHost.h"
@@ -71,8 +72,8 @@ Baked bake(const nav::BakeInput& in, const nav::NavMeshBake* previous = nullptr,
 // The C functions C# calls (NavigationExports.cpp).
 extern "C" {
 int32_t meNavSamplePosition(void*, int32_t, const float*, float, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
-int32_t meNavRaycast(void*, int32_t, const float*, const float*, float, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
-int32_t meNavLinecast(void*, int32_t, const float*, const float*, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
+int32_t meNavRaycast(void*, int32_t, const float*, const float*, float, uint32_t, uint32_t, float*, float*, uint64_t*, uint32_t*);
+int32_t meNavLinecast(void*, int32_t, const float*, const float*, uint32_t, uint32_t, float*, float*, uint64_t*, uint32_t*);
 int32_t meNavFindPath(void*, int32_t, const float*, const float*, uint32_t, uint32_t, float*, int32_t, int32_t*);
 int32_t meNavRandomPoint(void*, int32_t, const float*, float, uint32_t, uint32_t, uint32_t, float*, uint64_t*, uint32_t*);
 int32_t meNavError(void*, int32_t, uint32_t, char*, int32_t);
@@ -90,20 +91,22 @@ void testExports(std::shared_ptr<nav::NavMeshSet> meshes) {
     NavigationSettings settings;
     instance.addSystem(std::make_unique<NavigationSystem>(instance.world(), settings, meshes));
     void* h = &instance;
-    const float onRamp[3] = {12.0f, 3.0f, 0.0f};
-    float point[3], hit[7];
+    // (positions: the six floats of a WorldPosition)
+    const float onRamp[6] = {12.0f, 3.0f, 0.0f};
+    float point[6], hit[4];
     uint64_t poly = 0;
     uint32_t area = 0;
     CHECK(meNavSamplePosition(h, 1, onRamp, 1.0f, 0, ~0u, point, &poly, &area) == 1 && poly != 0 && std::abs(point[1] - 2.1f) < 0.3f);
-    const float up[3] = {12.0f, 30.0f, 0.0f}, down[3] = {0.0f, -1.0f, 0.0f};
-    CHECK(meNavRaycast(h, 1, up, down, 100.0f, 0, ~0u, hit, &poly, &area) == 1 && std::abs(hit[1] - 2.1f) < 0.35f && std::abs(hit[6] - (30.0f - hit[1])) < 1e-3f);
-    const float a[3] = {-6.0f, 0.0f, -10.0f}, b[3] = {-6.0f, 0.0f, -16.0f};
-    CHECK(meNavLinecast(h, 1, a, b, 0, ~0u, hit, &poly, &area) == 1);
-    const float from[3] = {-20.0f, 0.0f, -20.0f}, to[3] = {17.0f, 3.0f, 0.0f};
-    float corners[3 * 32];
+    const float up[6] = {12.0f, 30.0f, 0.0f}, down[3] = {0.0f, -1.0f, 0.0f};
+    CHECK(meNavRaycast(h, 1, up, down, 100.0f, 0, ~0u, point, hit, &poly, &area) == 1 && std::abs(point[1] - 2.1f) < 0.35f &&
+          std::abs(hit[3] - (30.0f - point[1])) < 1e-3f);
+    const float a[6] = {-6.0f, 0.0f, -10.0f}, b[6] = {-6.0f, 0.0f, -16.0f};
+    CHECK(meNavLinecast(h, 1, a, b, 0, ~0u, point, hit, &poly, &area) == 1);
+    const float from[6] = {-20.0f, 0.0f, -20.0f}, to[6] = {17.0f, 3.0f, 0.0f};
+    float corners[6 * 32];
     int32_t complete = 0;
     const int32_t n = meNavFindPath(h, 1, from, to, 0, ~0u, corners, 32, &complete);
-    CHECK(n >= 2 && complete == 1 && std::abs(corners[3 * (n - 1) + 1] - 3.0f) < 0.4f);
+    CHECK(n >= 2 && complete == 1 && std::abs(corners[6 * (n - 1) + 1] - 3.0f) < 0.4f);
     CHECK(meNavRandomPoint(h, 1, from, 5.0f, 0, ~0u, 77, point, &poly, &area) == 1);
     // an agent type the map has no mesh for: -1, and a reason C# turns into an exception
     char message[256];
@@ -392,7 +395,7 @@ void testAreasAndLinks() {
     std::printf("  area costs\n");
     nav::AreaFilter costs;
     costs.setAreas(in.settings, ~0u);
-    Vec3 corners[64];
+    WorldPosition corners[64];
     nav::PathResult result;
     auto crossesMud = [&](int n) {
         for (int i = 1; i < n; ++i)
@@ -594,7 +597,7 @@ void testOpenWorld(std::shared_ptr<nav::NavMeshSet> basicMeshes) {
         const bool placed = q.samplePosition({-250.0f, -14.0f, -250.0f}, 20.0f, all, a) && q.samplePosition({250.0f, -14.0f, 250.0f}, 20.0f, all, b);
         CHECK(placed);
         if (!placed) return;
-        std::vector<Vec3> waypoints;
+        std::vector<WorldPosition> waypoints;
         uint32_t expanded = 0;
         CHECK(nav::planOverHierarchy(graph, *meshes->agents[0].mesh, *q.detour(), all.detour(), a.position, a.poly, b.position, b.poly, waypoints, &expanded));
         std::printf("    plan over the graph: %zu waypoints, %u graph nodes\n", waypoints.size(), expanded);
@@ -703,6 +706,231 @@ void testCharacterAgents() {
     CHECK(std::abs(p.y - 2.0f) < 0.2f && std::abs(p.x - scene.stairsTop.x) < 0.6f && std::abs(p.z - scene.stairsTop.z) < 0.6f);
 }
 
+// ---- hundreds of kilometers from the origin
+
+nav::BakeInput movedBy(nav::BakeInput in, Vec3 offset) {
+    const auto move = [&](nav::Bounds& b) {
+        for (int i = 0; i < 3; ++i) {
+            const double d = i == 0 ? offset.x : i == 1 ? offset.y : offset.z;
+            b.min[i] += d;
+            b.max[i] += d;
+        }
+    };
+    move(in.bounds);
+    for (nav::MeshSource& m : in.meshes) m.origin += offset, nav::finishSource(m);
+    for (nav::HeightFieldSource& h : in.heightFields) h.origin += offset, move(h.bounds);
+    for (nav::VolumeSource& v : in.volumes) v.center += offset, move(v.bounds);
+    for (nav::LinkSource& l : in.links) l.start += offset, l.end += offset, move(l.bounds);
+    for (nav::WaterSource& w : in.waters) w.center += offset, move(w.bounds);
+    return in;
+}
+
+// The basic scene with a road, a pond and a link up to the island.
+nav::BakeInput richScene() {
+    const navtest::BasicScene scene = navtest::basicScene();
+    nav::BakeInput in = scene.input;
+    nav::VolumeSource road;
+    road.center = {0.0f, 0.0f, 6.0f};
+    road.halfSize = {3.0f, 1.0f, 1.5f};
+    road.yaw = 0.3f;
+    road.area = 4;
+    road.bounds.add(Vec3{-4.0f, -1.0f, 2.0f});
+    road.bounds.add(Vec3{4.0f, 1.0f, 10.0f});
+    in.volumes.push_back(road);
+    nav::WaterSource pond;
+    pond.ocean = false;
+    pond.center = {-18.0f, 0.2f, 12.0f};
+    pond.height = 0.2f;
+    pond.halfX = pond.halfZ = 2.0f;
+    pond.depth = 3.0f;
+    pond.bounds.add(Vec3{-20.0f, -2.8f, 10.0f});
+    pond.bounds.add(Vec3{-16.0f, 0.2f, 14.0f});
+    in.waters.push_back(pond);
+    nav::LinkSource link;
+    link.entity = 4242;
+    link.start = {8.0f, 0.0f, 17.0f};
+    link.end = {3.0f, 10.0f, 17.0f};
+    link.bounds.add(link.start);
+    link.bounds.add(link.end);
+    in.links.push_back(link);
+    return in;
+}
+
+// Agents on a mesh that was moved by `offset`: where they are after every tick, from there.
+std::vector<Vec3> walksAt(std::shared_ptr<nav::NavMeshSet> meshes, Vec3 offset, int& arrived) {
+    const navtest::BasicScene scene = navtest::basicScene();
+    const WorldPosition o = offset;
+    AgentWorld w;
+    World& world = *w.world;
+    NavigationSystem system(world, NavigationSettings{}, meshes);
+    // something to walk around, cut out of the mesh
+    const EntityId cart = world.create();
+    Transform* t = world.add<Transform>(cart);
+    t->position = o + Vec3{8.0f, 1.0f, -6.0f};
+    t->scale = {1, 1, 1};
+    NavObstacle* obstacle = world.add<NavObstacle>(cart);
+    obstacle->size = {2.0f, 2.0f, 5.0f};
+    obstacle->carve = 1;
+    const std::pair<Vec3, Vec3> ways[] = {{{-20.0f, 0.0f, -5.0f}, scene.rampTop}, {{2.0f, 0.0f, -6.0f}, {14.0f, 0.0f, -6.0f}}, {scene.wallA, scene.behindWall}, {{12.0f, 0.0f, 12.0f}, scene.island}};
+    std::vector<EntityId> agents;
+    for (const auto& [from, to] : ways) {
+        agents.push_back(w.agent(o + from));
+        NavDestination* d = world.add<NavDestination>(agents.back());
+        d->target = o + to;
+        d->version = 1;
+    }
+    std::vector<Vec3> at;
+    for (int i = 0; i < 500; ++i) {
+        system.update(world, 0.05f);
+        world.events().endFrame();
+        for (const EntityId e : agents) at.push_back(world.get<Transform>(e)->position - o);
+    }
+    arrived = 0;
+    for (const EntityId e : agents) arrived += world.get<NavAgentState>(e)->status == static_cast<uint32_t>(NavStatus::Arrived) && world.get<NavAgentState>(e)->failReason == 0;
+    return at;
+}
+
+float farthest(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+    float most = a.size() == b.size() ? 0.0f : 1e9f;
+    for (size_t i = 0; i < std::min(a.size(), b.size()); ++i) most = std::max(most, length(a[i] - b[i]));
+    return most;
+}
+
+void testFarAway() {
+    // whole tiles away: the same mesh, there
+    const Vec3 offset{800000.0f, 0.0f, -640000.0f};
+    const WorldPosition o = offset;
+    const nav::BakeInput input = richScene();
+    const Baked near = bake(input), far = bake(movedBy(input, offset));
+    CHECK(near.set && far.set && near.set->agents.size() == 1 && far.set->agents.size() == 1);
+    if (!near.set || !far.set) return;
+    {
+        const nav::DebugMesh a = nav::debugMesh(*near.set->agents[0].mesh), b = nav::debugMesh(*far.set->agents[0].mesh);
+        CHECK(a.polygons.size() == b.polygons.size() && a.tiles.size() == b.tiles.size() && a.links.size() == 1 && b.links.size() == 1);
+        // (Detour may keep the tiles in another order)
+        const auto corners = [](const nav::DebugMesh& m, const WorldPosition& from) {
+            std::vector<Vec3> out;
+            for (const nav::DebugPolygon& p : m.polygons)
+                for (uint32_t i = 0; i < p.count; ++i) out.push_back(p.verts[i] - from);
+            std::sort(out.begin(), out.end(), [](Vec3 l, Vec3 r) {
+                const auto key = [](Vec3 v) { return std::tuple(std::lround(v.x * 8.0f), std::lround(v.z * 8.0f), std::lround(v.y * 16.0f)); };
+                return key(l) < key(r);
+            });
+            return out;
+        };
+        const float most = farthest(corners(a, WorldPosition{}), corners(b, o));
+        std::printf("  %zu polygons, vertices at most %.6f m from where they are at the origin\n", b.polygons.size(), most);
+        CHECK(most < 1e-4f);
+    }
+    const nav::AreaFilter all;
+    nav::NavQuery qa, qb;
+    qa.init(near.set->agents[0].mesh.get());
+    qb.init(far.set->agents[0].mesh.get());
+    const navtest::BasicScene scene = navtest::basicScene();
+    for (const Vec3 to : {scene.rampTop, scene.stairsTop, scene.behindWall}) {
+        WorldPosition ca[64], cb[64];
+        nav::PathResult ra, rb;
+        const int na = qa.findPath(scene.floor, to, all, ca, 64, &ra), nb = qb.findPath(o + scene.floor, o + to, all, cb, 64, &rb);
+        CHECK(na == nb && ra == nav::PathResult::Complete && rb == ra);
+        for (int i = 0; i < std::min(na, nb); ++i) CHECK(length((cb[i] - o) - static_cast<Vec3>(ca[i])) < 1e-3f);
+    }
+    nav::NavPoint pa, pb;
+    nav::NavHit ha, hb;
+    // a point between the steps of floats there (6 cm)
+    const Vec3 fine{3.013f, 0.0f, 2.027f};
+    CHECK(qb.samplePosition(o + fine, 0.2f, all, pb) && length((pb.position - o) - Vec3{fine.x, (pb.position - o).y, fine.z}) < 1e-4f);
+    CHECK(qa.raycast({12.0f, 20.0f, 0.3f}, {0.1f, -1.0f, 0.0f}, 100.0f, all, ha) && qb.raycast(o + Vec3{12.0f, 20.0f, 0.3f}, {0.1f, -1.0f, 0.0f}, 100.0f, all, hb));
+    CHECK(length((hb.position - o) - static_cast<Vec3>(ha.position)) < 1e-3f && std::abs(ha.distance - hb.distance) < 1e-3f);
+    CHECK(qa.linecast(scene.wallA, scene.wallB, all, ha) && qb.linecast(o + scene.wallA, o + scene.wallB, all, hb) && length((hb.position - o) - static_cast<Vec3>(ha.position)) < 1e-3f);
+    CHECK(qa.samplePosition({0.0f, 0.0f, 6.0f}, 0.3f, all, pa) && qb.samplePosition(o + Vec3{0.0f, 0.0f, 6.0f}, 0.3f, all, pb) && pa.area == 4 && pb.area == 4);
+
+    int arrivedNear = 0, arrivedFar = 0;
+    const std::vector<Vec3> a = walksAt(near.set, {}, arrivedNear), b = walksAt(far.set, offset, arrivedFar);
+    std::printf("  4 agents (around an obstacle, over a link): %d and %d arrive, at most %.4f m apart on their way\n", arrivedNear, arrivedFar, farthest(a, b));
+    CHECK(arrivedNear == 4 && arrivedFar == 4 && farthest(a, b) < 0.01f);
+
+    // anywhere, and through the files
+    const WorldPosition odd = WorldPosition::at(912345.678, 0.0, 654321.987);
+    nav::BakeInput there = input;
+    {
+        const Vec3 whole{912345.0f, 0.0f, 654321.0f};
+        there = movedBy(movedBy(input, whole), odd - whole);
+    }
+    const Baked elsewhere = bake(there);
+    const fs::path folder = tempFolder("far");
+    std::string error;
+    nav::NavMeshBake read;
+    CHECK(elsewhere.set && nav::writeNavMeshFolder(folder, elsewhere.bake, &error) && nav::readNavMeshFolder(folder, read, true, &error));
+    if (const auto set = nav::createNavMeshSet(read, &error)) {
+        nav::NavQuery q;
+        q.init(set->agents[0].mesh.get());
+        WorldPosition corners[64];
+        for (const Vec3 to : {scene.rampTop, scene.stairsTop, scene.behindWall}) {
+            nav::PathResult result;
+            const int n = q.findPath(odd + scene.floor, odd + to, all, corners, 64, &result), m = qa.findPath(scene.floor, to, all, corners + 32, 32);
+            CHECK(n >= 2 && m >= 2 && result == nav::PathResult::Complete && length((corners[n - 1] - odd) - to) < 0.35f);
+        }
+        const std::shared_ptr<const nav::NavHierarchy> graph = [&] {
+            auto g = std::make_shared<nav::NavHierarchy>();
+            CHECK(g->read(folder / "Humanoid.navgraph", &error));
+            return g;
+        }();
+        CHECK(!graph->empty() && elsewhere.bake.agents[0].graph && graph->nodes.size() == elsewhere.bake.agents[0].graph->nodes.size() &&
+              length(graph->nodes[0].position - elsewhere.bake.agents[0].graph->nodes[0].position) == 0.0f);
+    } else {
+        CHECK(false);
+    }
+
+    // long ways over the graph
+    const nav::BakeInput open = navtest::openWorld(300.0f, 40, 9);
+    const Baked wideNear = bake(open), wideFar = bake(movedBy(open, offset));
+    CHECK(wideNear.set && wideFar.set);
+    if (wideNear.set && wideFar.set) {
+        const auto plan = [&](const Baked& w, const WorldPosition& from) {
+            nav::NavQuery q;
+            q.init(w.set->agents[0].mesh.get());
+            nav::NavPoint s, g;
+            std::vector<WorldPosition> waypoints;
+            CHECK(q.samplePosition(from + Vec3{-120.0f, -14.0f, -120.0f}, 20.0f, all, s) && q.samplePosition(from + Vec3{120.0f, -14.0f, 120.0f}, 20.0f, all, g));
+            CHECK(nav::planOverHierarchy(*w.bake.agents[0].graph, *w.set->agents[0].mesh, *q.detour(), all.detour(), s.position, s.poly, g.position, g.poly, waypoints));
+            float way = 0.0f;
+            for (size_t i = 1; i < waypoints.size(); ++i) way += length(waypoints[i] - waypoints[i - 1]);
+            return way;
+        };
+        const float wayNear = plan(wideNear, WorldPosition{}), wayFar = plan(wideFar, o);
+        std::printf("  over the graph of a wide map: %.3f m and %.3f m\n", wayNear, wayFar);
+        CHECK(std::abs(wayNear - wayFar) < 0.1f);
+    }
+}
+
+// A bake written before positions were exact (engine 0.7): still read, and the same as a new one.
+void testOldFiles() {
+    const fs::path folder = fs::path(ME_NAVIGATION_TEST_DATA) / "floats.navmesh";
+    nav::NavMeshBake old;
+    std::string error;
+    CHECK(nav::readNavMeshFolder(folder, old, true, &error));
+    if (!error.empty()) std::printf("  %s\n", error.c_str());
+    const std::shared_ptr<nav::NavMeshSet> set = nav::createNavMeshSet(old, &error);
+    const Baked now = bake(richScene());
+    CHECK(set && now.set && set->agents.size() == 1);
+    if (!set || !now.set || set->agents.empty()) return;
+    const nav::DebugMesh a = nav::debugMesh(*set->agents[0].mesh), b = nav::debugMesh(*now.set->agents[0].mesh);
+    CHECK(a.polygons.size() == b.polygons.size() && a.links.size() == 1 && b.links.size() == 1 && length(a.links[0].end - b.links[0].end) < 1e-3f);
+    std::vector<Vec3> va, vb;
+    for (const nav::DebugPolygon& p : a.polygons) va.insert(va.end(), p.verts, p.verts + p.count);
+    for (const nav::DebugPolygon& p : b.polygons) vb.insert(vb.end(), p.verts, p.verts + p.count);
+    std::printf("  %zu polygons, at most %.6f m from those of a new bake\n", a.polygons.size(), farthest(va, vb));
+    CHECK(farthest(va, vb) < 1e-3f);
+    nav::NavHierarchy graph;
+    CHECK(graph.read(folder / "Humanoid.navgraph", &error) && graph.nodes.size() == now.bake.agents[0].graph->nodes.size());
+    for (size_t i = 0; i < std::min(graph.nodes.size(), now.bake.agents[0].graph->nodes.size()); ++i)
+        CHECK(length(graph.nodes[i].position - now.bake.agents[0].graph->nodes[i].position) < 0.01f);
+    // its TileCache layers too: an obstacle is cut out
+    int arrivedOld = 0, arrivedNew = 0;
+    const std::vector<Vec3> walkOld = walksAt(set, {}, arrivedOld), walkNew = walksAt(now.set, {}, arrivedNew);
+    CHECK(arrivedOld == 4 && arrivedNew == 4 && farthest(walkOld, walkNew) < 0.05f);
+}
+
 }  // namespace
 
 int main() {
@@ -739,7 +967,7 @@ int main() {
         CHECK(q.isReachable(scene.floor, scene.rampTop, all));
         CHECK(q.isReachable(scene.floor, scene.stairsTop, all));
         CHECK(!q.isReachable(scene.floor, scene.island, all));
-        Vec3 corners[64];
+        WorldPosition corners[64];
         nav::PathResult result;
         const int n = q.findPath(scene.wallA, scene.behindWall, all, corners, 64, &result);
         float length = 0.0f;
@@ -1111,6 +1339,10 @@ int main() {
     testCarving(basic.set);
     std::printf("open worlds\n");
     testOpenWorld(basic.set);
+    std::printf("hundreds of kilometers from the origin\n");
+    testFarAway();
+    std::printf("files from before positions were exact\n");
+    testOldFiles();
 
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

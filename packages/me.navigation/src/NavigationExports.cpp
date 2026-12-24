@@ -42,7 +42,11 @@ void write3(float* out, Vec3 v) {
     out[1] = v.y;
     out[2] = v.z;
 }
-Vec3 read3(const float* p) { return {p[0], p[1], p[2]}; }
+// Positions are the six floats of a WorldPosition (C#: a pointer to one).
+void write6(float* out, const WorldPosition& p) {
+    write3(out, p);
+    write3(out + 3, p.rest);
+}
 
 }  // namespace
 
@@ -67,83 +71,83 @@ extern "C" ME_EXPORT int32_t meNavError(void* host, int32_t isServer, uint32_t a
     return n;
 }
 
-extern "C" ME_EXPORT int32_t meNavSamplePosition(void* host, int32_t isServer, const float* position3, float maxDistance, uint32_t agentType, uint32_t areaMask,
-                                                  float* outPoint3, uint64_t* outPoly, uint32_t* outArea) {
+extern "C" ME_EXPORT int32_t meNavSamplePosition(void* host, int32_t isServer, const float* position6, float maxDistance, uint32_t agentType, uint32_t areaMask,
+                                                  float* outPoint6, uint64_t* outPoly, uint32_t* outArea) {
     Target t;
     if (!target(host, isServer, agentType, areaMask, t)) return -1;
     nav::NavPoint p;
-    if (!t.query->samplePosition(read3(position3), maxDistance, t.filter, p)) return 0;
-    write3(outPoint3, p.position);
+    if (!t.query->samplePosition(worldPosition(position6), maxDistance, t.filter, p)) return 0;
+    write6(outPoint6, p.position);
     *outPoly = p.poly;
     *outArea = p.area;
     return 1;
 }
 
-extern "C" ME_EXPORT int32_t meNavRandomPoint(void* host, int32_t isServer, const float* center3, float radius, uint32_t agentType, uint32_t areaMask, uint32_t seed,
-                                               float* outPoint3, uint64_t* outPoly, uint32_t* outArea) {
+extern "C" ME_EXPORT int32_t meNavRandomPoint(void* host, int32_t isServer, const float* center6, float radius, uint32_t agentType, uint32_t areaMask, uint32_t seed,
+                                               float* outPoint6, uint64_t* outPoly, uint32_t* outArea) {
     Target t;
     if (!target(host, isServer, agentType, areaMask, t)) return -1;
     nav::NavPoint p;
     uint32_t state = seed ? seed : 1u;
-    if (!t.query->randomPointInRadius(read3(center3), radius, t.filter, state, p)) return 0;
-    write3(outPoint3, p.position);
+    if (!t.query->randomPointInRadius(worldPosition(center6), radius, t.filter, state, p)) return 0;
+    write6(outPoint6, p.position);
     *outPoly = p.poly;
     *outArea = p.area;
     return 1;
 }
 
-// outHit7: position xyz, normal xyz, distance.
-extern "C" ME_EXPORT int32_t meNavRaycast(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance, uint32_t agentType,
-                                           uint32_t areaMask, float* outHit7, uint64_t* outPoly, uint32_t* outArea) {
+// outHit4: normal xyz, distance.
+extern "C" ME_EXPORT int32_t meNavRaycast(void* host, int32_t isServer, const float* origin6, const float* direction3, float maxDistance, uint32_t agentType,
+                                           uint32_t areaMask, float* outPoint6, float* outHit4, uint64_t* outPoly, uint32_t* outArea) {
     Target t;
     if (!target(host, isServer, agentType, areaMask, t)) return -1;
     nav::NavHit h;
-    if (!t.query->raycast(read3(origin3), read3(direction3), maxDistance, t.filter, h)) return 0;
-    write3(outHit7, h.position);
-    write3(outHit7 + 3, h.normal);
-    outHit7[6] = h.distance;
+    if (!t.query->raycast(worldPosition(origin6), Vec3{direction3[0], direction3[1], direction3[2]}, maxDistance, t.filter, h)) return 0;
+    write6(outPoint6, h.position);
+    write3(outHit4, h.normal);
+    outHit4[3] = h.distance;
     *outPoly = h.poly;
     *outArea = h.area;
     return 1;
 }
 
 // 1 = an edge stopped the line, 0 = it got there (or the start is not on the mesh: poly 0).
-extern "C" ME_EXPORT int32_t meNavLinecast(void* host, int32_t isServer, const float* a3, const float* b3, uint32_t agentType, uint32_t areaMask, float* outHit7,
-                                            uint64_t* outPoly, uint32_t* outArea) {
+extern "C" ME_EXPORT int32_t meNavLinecast(void* host, int32_t isServer, const float* a6, const float* b6, uint32_t agentType, uint32_t areaMask, float* outPoint6,
+                                            float* outHit4, uint64_t* outPoly, uint32_t* outArea) {
     Target t;
     if (!target(host, isServer, agentType, areaMask, t)) return -1;
     nav::NavHit h;
-    const bool blocked = t.query->linecast(read3(a3), read3(b3), t.filter, h);
-    write3(outHit7, h.position);
-    write3(outHit7 + 3, h.normal);
-    outHit7[6] = h.distance;
+    const bool blocked = t.query->linecast(worldPosition(a6), worldPosition(b6), t.filter, h);
+    write6(outPoint6, h.position);
+    write3(outHit4, h.normal);
+    outHit4[3] = h.distance;
     *outPoly = h.poly;
     *outArea = h.area;
     return blocked ? 1 : 0;
 }
 
-// Corners as x, y, z floats into outCorners (capacity corners). Returns how many.
-extern "C" ME_EXPORT int32_t meNavFindPath(void* host, int32_t isServer, const float* a3, const float* b3, uint32_t agentType, uint32_t areaMask, float* outCorners,
+// Corners as WorldPositions (six floats each) into outCorners6 (capacity corners). Returns how many.
+extern "C" ME_EXPORT int32_t meNavFindPath(void* host, int32_t isServer, const float* a6, const float* b6, uint32_t agentType, uint32_t areaMask, float* outCorners6,
                                             int32_t capacity, int32_t* outComplete) {
     Target t;
     if (!target(host, isServer, agentType, areaMask, t)) return -1;
     *outComplete = 0;
     if (capacity < 2) return 0;
-    static thread_local std::vector<Vec3> corners;
+    static thread_local std::vector<WorldPosition> corners;
     corners.resize(static_cast<size_t>(capacity));
     nav::PathResult result = nav::PathResult::None;
-    const int n = t.query->findPath(read3(a3), read3(b3), t.filter, corners.data(), capacity, &result);
-    for (int i = 0; i < n; ++i) write3(outCorners + 3 * i, corners[static_cast<size_t>(i)]);
+    const int n = t.query->findPath(worldPosition(a6), worldPosition(b6), t.filter, corners.data(), capacity, &result);
+    for (int i = 0; i < n; ++i) write6(outCorners6 + 6 * i, corners[static_cast<size_t>(i)]);
     *outComplete = result == nav::PathResult::Complete ? 1 : 0;
     return n;
 }
 
 // Server: puts an agent somewhere else at once (its path continues from there).
-extern "C" ME_EXPORT int32_t meNavWarp(void* host, uint32_t entity, const float* position3) {
+extern "C" ME_EXPORT int32_t meNavWarp(void* host, uint32_t entity, const float* position6) {
     if (!host) return -1;
     auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
     if (!system) return -1;
-    system->warp(entity, read3(position3));
+    system->warp(entity, worldPosition(position6));
     return 1;
 }
 
@@ -166,11 +170,11 @@ extern "C" ME_EXPORT int32_t meNavSetAreaEnabled(void* host, uint32_t volume, in
 }
 
 // Server: the mesh around a place is made again from what is there now, in the background.
-extern "C" ME_EXPORT int32_t meNavRebuild(void* host, const float* center3, float radius) {
+extern "C" ME_EXPORT int32_t meNavRebuild(void* host, const float* center6, float radius) {
     if (!host) return -1;
     auto* system = static_cast<MapInstance*>(host)->findSystem<NavigationSystem>();
     if (!system) return -1;
-    system->rebuild(read3(center3), radius);
+    system->rebuild(worldPosition(center6), radius);
     return 1;
 }
 

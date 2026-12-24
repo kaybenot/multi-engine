@@ -165,7 +165,7 @@ public:
     // but where the editor lists it.
     bool setCategory(std::string_view name, std::string category);
     // The replication priority of a registered component (see ComponentDesc::netPriority). Any time before a server
-    // starts with it; clamped to [0.01, 100].
+    // starts with it; any number above 0 (another one is refused). C#: [Component(NetPriority = ...)].
     bool setNetPriority(std::string_view name, float priority);
     // Marks a registered component as part of an entity's look (see ComponentDesc::crowdLook). Any time before a server
     // starts with it.

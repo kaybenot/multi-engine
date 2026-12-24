@@ -153,13 +153,13 @@ float vfxShapeMask(float2 quadUV)
 #endif
 }
 
-// (particles live in the world; what is drawn is relative to the render origin, see me_core.slang)
+// (what is drawn is relative to the render origin, see me_core.slang)
 float3 vfxCenterWS(VfxParticle P)
 {
 #if VFX_WORLD_SPACE
-    return P.position - meFrame.origin.xyz;
+    return vfxToRender(P.position);
 #else
-    return vfxLocalToWorld(P.position) - meFrame.origin.xyz;
+    return vfxToRender(vfxLocalToWorld(P.position));
 #endif
 }
 float3 vfxVelocityWS(VfxParticle P)
@@ -181,7 +181,7 @@ float vfxSpaceScale()
 }
 
 #if VFX_OUTPUT_STRIP && VFX_TRAIL > 1
-// Point k of a particle's trail: 0 = where it is now, then older and older (world space).
+// Point k of a particle's trail: 0 = where it is now, then older and older (render space).
 // w: how old (s); points past VFX_TRAIL_TIME are pulled onto the last one in time.
 float4 vfxTrailPoint(uint index, VfxParticle P, int k)
 {
@@ -190,7 +190,7 @@ float4 vfxTrailPoint(uint index, VfxParticle P, int k)
     uint newest = vfxCounters[vfxCounterBase() + kVfxTrailSlot];
     uint slot = (newest + VFX_TRAIL - uint(k - 1)) % VFX_TRAIL;
     float4 p = vfxTrail[index * VFX_TRAIL + slot];
-    return float4(p.xyz - meFrame.origin.xyz, max(vfxTotalTime() - p.w, 0.0));
+    return float4(vfxToRender(p.xyz), max(vfxTotalTime() - p.w, 0.0));
 }
 
 [shader("vertex")]
@@ -385,7 +385,7 @@ float4 psMain(VfxVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     vfxUv1 = v.uv1;
 
     MEGraphInput g;
-    g.instance.position = vfxEffectPosition();
+    g.instance.position = vfxToRender(vfxEffectPosition());
     g.instance.yaw = 0;
     g.instance.scale = vfxEffectScale();
     g.instance.pitch = 0;
