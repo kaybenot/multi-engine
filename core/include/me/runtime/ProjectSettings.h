@@ -79,6 +79,9 @@ struct PlayerSettings {
     bool packContent = true;
     // zstd level of the packages: 1 (fast builds) .. 19 (smallest files); games unpack every level equally fast.
     int contentCompression = 9;
+    // Web builds: also a build of the engine with threads, which the page uses when its web server sends the headers
+    // browsers ask for (COOP, COEP); without them it plays the build without threads.
+    bool webThreads = false;
     GameType gameType = GameType::Multiplayer;  // existing projects stay networked games
     StartMode startMode = StartMode::Auto;
     // Host co-op in a singleplayer game: the player may open their local game to friends (C# Session.OpenToNetwork),

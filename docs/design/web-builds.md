@@ -39,7 +39,7 @@ how it works and what is still open. The renderer part started as the browser pr
   .NET's runtime was compiled), `-sGROWABLE_ARRAYBUFFERS=0` (an Emscripten 6.0.2 bug with `TextDecoder`), no threads.
   Dependencies: SDL3 from source (Emscripten's port is not used), emdawnwebgpu from the same Dawn release as the
   desktop backend, Slang compiling shaders to WGSL only.
-- **No threads**: `me::kThreads` is false, the job system runs jobs where they are submitted (`runAsync` runs at
+- **No threads** (a second build has them, §3.8): `me::kThreads` is false, the job system runs jobs where they are submitted (`runAsync` runs at
   once), the HTTP server, save-game workers and the like are left out.
 - **Packages are linked statically** (`ME_STATIC_PACKAGES`): each package's entry point is `mePackageEntry_<id>`
   and `me_link_packages` links every package of the build. `package.json` `"platforms"` says where a package runs;
@@ -169,6 +169,29 @@ The first version downloaded every file of the game, unpacked, before it started
 - Packages stay in memory once they are there. `mapFiles()->prepare(map)` (C++, `me/maps/MapFiles.h`) starts a map's
   download early.
 
+### 3.8. Threads
+
+Browsers give a page shared memory, and with it threads, only when its server sends `Cross-Origin-Opener-Policy: same-origin`
+and `Cross-Origin-Embedder-Policy: require-corp`. Many hosts cannot, and a module built with threads does not start there. So:
+
+- **Two builds.** `build.bat web-threads` / `./build.sh web-threads` compiles the engine with `-pthread` into `build/web-threads`
+  (`ME_WEB_THREADS`, `me::kThreads` is true), and the web project is published a second time with .NET's multithreaded
+  runtime (`-p:MeThreads=true`, `WasmEnableThreads`; NuGet brings the runtime, no other workload is needed). The site has both,
+  `_framework/` and `threads/_framework/`; `main.js` takes the second when `crossOriginIsolated` is true. Players download one of them.
+  The game's content is shared.
+- **A project turns it on** (Project Settings → Player → Threads in the browser, `webThreads`, off by default): it doubles
+  the time a Web build takes and helps only on a server with the headers. The build writes them into `_headers`, which Netlify
+  and Cloudflare Pages read. `scripts/serve_web.py` serves a build on this computer with the headers (or `--no-threads`).
+- **The game runs in a worker.** .NET's threaded runtime moves `Main` off the page's thread. A worker has WebGPU, but no
+  document and no `AudioContext`: what needs them is called on the page's thread and waited for (`me::onPage`, `me/core/WebPage.h`, and
+  `MAIN_THREAD_EM_ASM`). It draws into an `OffscreenCanvas`: a second canvas, `#picture`, under `#canvas`, which stays with SDL for its input.
+- **C# only on .NET's threads.** A thread the engine starts must not call C# in a browser. The local server therefore ticks in the
+  client's frame, and one map after another (`instanceThreads` 1), whatever the project says.
+- **Workers are made in advance** (`pthreadPoolInitialSize`): a thread started when none is free would wait for ever.
+- **Sound** is still mixed ahead (§3.6); a thread calls the feeder in place of the page's timer.
+- File access of every thread goes through the page's thread, so a program whose first thread is busy starves the others. The
+  tests in Node.js have the same rule and run `main` on a thread of its own (`PROXY_TO_PTHREAD`).
+
 ## 4. Stages
 
 | Stage | What | State |
@@ -181,7 +204,7 @@ The first version downloaded every file of the game, unpacked, before it started
 | 6 | WebSocket transport, dedicated servers take browsers | done |
 | 7 | Smaller downloads (trimming with the engine's reflection rooted), content packages and fetching maps on demand | done |
 | 8 | Sound in the browser, the packages' C# API | done |
-| 9 | Threads where the site allows them | open |
+| 9 | Threads where the site allows them (§3.8) | done |
 
 ## 5. Measurements (the smoke game, Release)
 
@@ -197,6 +220,9 @@ The first version downloaded every file of the game, unpacked, before it started
 - Headless Chromium with SwiftShader (CPU WebGPU, 4 cores): about 0.6 s a frame for the probe's scene. Not measured on
   a real GPU in a browser yet.
 
+- Threads (Node.js, 4 cores): a tick of a pile of 2048 boxes takes 3.4 ms instead of 5.7 ms. `_framework` is 5.5 MB with threads
+  (brotli). Not measured with a real GPU, where the drawing itself does not get faster.
+
 ## 6. Testing
 
 - `./build.sh web test` / `build.bat web test`: the engine tests and `audio_tests` (without a device) in Node.js.
@@ -209,7 +235,8 @@ The first version downloaded every file of the game, unpacked, before it started
   multiplayer: the dedicated server with C# and the page joining over encrypted WebSocket with the server's key pinned.
 - `websocket_tests` (package me.net.websocket): RFC examples, plaintext and encrypted connections, a pinned key,
   refusals, limits.
-- CI runs the smoke test (singleplayer) and the tests in Node.js in its `web` job, which installs emsdk and `wasm-tools`.
+- With `ME_WEB_THREADS=1` the smoke test plays the build with threads on a page with the headers.
+- CI runs the smoke test (singleplayer) and the tests in Node.js in its jobs `web` and `web-threads`, which install emsdk and `wasm-tools`.
 
 ## 7. Limits and open issues
 
@@ -217,10 +244,10 @@ The first version downloaded every file of the game, unpacked, before it started
   `dotnet.native.wasm`). Linking only the game's packages would cut it further.
 - **Content**: packages of maps are not unloaded, so a long game through many maps holds them all in memory. A map's
   scenes, prefabs and collision data are downloaded at the start, a streaming map's cells too.
-- **No threads**: physics, animation and audio run on the page's thread. Threads need `SharedArrayBuffer` (COOP /
-  COEP headers) and a threaded .NET runtime.
+- **Threads** were checked in headless Chromium only (singleplayer, and multiplayer over WebSocket). The local server's own thread and maps ticked side
+  by side stay desktop features. Pages with the headers can load files of other sites (ads, analytics) only when those allow it.
 - **Sound** was checked in Chromium only, not in Firefox or Safari yet. A frame longer than the lead (loading a map)
-  breaks it off; mixing on the audio thread needs the threads above.
+  breaks it off; mixing on the audio thread is possible in the build with threads, but not done.
 - **Host co-op** cannot run in a page (it cannot listen); joining a friend by code needs UDP. A browser can play
   singleplayer or on a dedicated server.
 - **An installed engine** (from the hub) has no `build/web`: Web builds need the engine's sources or a future release

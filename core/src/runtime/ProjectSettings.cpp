@@ -43,6 +43,7 @@ json playerJson(const PlayerSettings& s) {
               {"infoLineInBuilds", s.infoLineInBuilds},
               {"remoteProfiler", s.remoteProfiler}, {"remoteProfilerPort", s.remoteProfilerPort},
               {"packContent", s.packContent}, {"contentCompression", s.contentCompression},
+              {"webThreads", s.webThreads},
               {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)},
               {"hostCoop", s.hostCoop}};
     if (s.playStartModeSet) j["playStartMode"] = startModeName(s.playStartMode);  // absent: as startMode
@@ -63,6 +64,7 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "remoteProfilerPort", s.remoteProfilerPort);
     jsonRead(j, "packContent", s.packContent);
     jsonRead(j, "contentCompression", s.contentCompression);
+    jsonRead(j, "webThreads", s.webThreads);
     jsonRead(j, "hostCoop", s.hostCoop);
     s.contentCompression = std::clamp(s.contentCompression, 1, 19);
     if (auto it = j.find("gameType"); it != j.end() && it->is_string()) gameTypeFromName(it->get<std::string>(), s.gameType);

@@ -494,24 +494,28 @@ bool buildRuntimesInWsl(const GameBuildInput& in, fs::path& binDir, const std::f
     return true;
 }
 
+// The engine for the browser, with threads or without.
+fs::path webEngineBin(const GameBuildInput& in, bool threads) { return in.engineDir / "build" / (threads ? "web-threads" : "web") / "bin"; }
+
 // Web: the engine for the browser (build/web: MultiEngineWeb.o and the WGSL shaders), built with build.bat web /
-// ./build.sh web when it is not there yet (the first web build of an engine takes a while).
-bool buildEngineForWeb(const GameBuildInput& in, const std::function<void(const std::string&)>& log, std::string* error) {
+// ./build.sh web when it is not there yet (the first web build of an engine takes a while). With threads: web-threads.
+bool buildEngineForWeb(const GameBuildInput& in, bool threads, const std::function<void(const std::string&)>& log, std::string* error) {
     std::error_code ec;
-    const fs::path bin = in.engineDir / "build" / "web" / "bin";
+    const fs::path bin = webEngineBin(in, threads);
+    const std::string target = threads ? "web-threads" : "web";
     if (fs::exists(bin / "MultiEngineWeb.o", ec)) return true;
 #ifdef _WIN32
     const fs::path script = in.engineDir / "build.bat";
-    const std::string command = "cd /d " + quoted(in.engineDir) + " && build.bat web";
+    const std::string command = "cd /d " + quoted(in.engineDir) + " && build.bat " + target;
 #else
     const fs::path script = in.engineDir / "build.sh";
-    const std::string command = "cd " + quoted(in.engineDir) + " && ./build.sh web";
+    const std::string command = "cd " + quoted(in.engineDir) + " && ./build.sh " + target;
 #endif
     if (!fs::exists(script, ec)) {
         if (error) *error = "the engine for the browser is not built (" + pathToUtf8(bin / "MultiEngineWeb.o") + "), and this engine has no sources to build it";
         return false;
     }
-    log("build: the engine for the browser (" + pathToUtf8(script.filename()) + " web; once per engine version)");
+    log("build: the engine for the browser (" + pathToUtf8(script.filename()) + " " + target + "; once per engine version)");
     const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
         if (!line.empty()) log("[web] " + std::string(line));
     });
@@ -523,12 +527,12 @@ bool buildEngineForWeb(const GameBuildInput& in, const std::function<void(const 
 }
 
 // Web: the game's client folder (gameDir) linked into a site: templates/web published with dotnet (the runtime, C#
-// and the engine in one WebAssembly module), its wwwroot copied to `site`.
-bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs::path& site, const std::function<void(const std::string&)>& log,
+// and the engine in one WebAssembly module). Returns its wwwroot.
+bool publishWebProject(const GameBuildInput& in, bool threads, const fs::path& gameDir, fs::path& wwwroot, const std::function<void(const std::string&)>& log,
                     std::string* error) {
     std::error_code ec;
     const fs::path work = in.project.libraryDir() / "WebBuild";
-    const fs::path project = work / "project", publish = work / "publish";
+    const fs::path project = work / (threads ? "project-threads" : "project"), publish = work / (threads ? "publish-threads" : "publish");
     const fs::path templ = in.engineDir / "templates" / "web";
     if (!fs::exists(templ / "Game.Web.csproj", ec)) {
         if (error) *error = "the web project template is missing (" + pathToUtf8(templ) + ")";
@@ -543,8 +547,8 @@ bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs:
     }
     fs::remove_all(publish, ec);
     const std::string command = "dotnet publish " + quoted(project / "Game.Web.csproj") + " -c Release -nologo -o " + quoted(publish) +
-                                " -p:MeGame=" + quoted(gameDir) + " -p:MeEngineWeb=" + quoted(in.engineDir / "build" / "web" / "bin");
-    log("build: linking C# and the engine for the browser (dotnet publish, a few minutes the first time)");
+                                " -p:MeGame=" + quoted(gameDir) + " -p:MeEngineWeb=" + quoted(webEngineBin(in, threads)) + (threads ? " -p:MeThreads=true" : "");
+    log(std::string("build: linking C# and the engine for the browser") + (threads ? ", with threads" : "") + " (dotnet publish, a few minutes the first time)");
     const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
         if (line.find("error") != std::string_view::npos || line.find("warning") != std::string_view::npos) log("[web] " + std::string(line));
     });
@@ -552,8 +556,29 @@ bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs:
         if (error) *error = "the web project did not build (dotnet publish " + std::to_string(rc) + ", see the console)";
         return false;
     }
+    wwwroot = publish / "wwwroot";
+    return true;
+}
+
+// The game's site: the published page, with the build with threads beside it when the project wants one
+// (threads/_framework; main.js takes it on pages that may use threads).
+bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs::path& site, const std::function<void(const std::string&)>& log,
+                    std::string* error) {
+    std::error_code ec;
+    const bool threads = in.project.settings.player.webThreads;
+    fs::path page, threaded;
+    if (!publishWebProject(in, false, gameDir, page, log, error)) return false;
+    if (threads && !publishWebProject(in, true, gameDir, threaded, log, error)) return false;
     fs::create_directories(site, ec);
-    fs::copy(publish / "wwwroot", site, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    fs::remove_all(site / "threads", ec);
+    fs::remove(site / "_headers", ec);
+    fs::copy(page, site, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (!ec && threads) {
+        fs::create_directories(site / "threads", ec);
+        fs::copy(threaded / "_framework", site / "threads" / "_framework", fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+        // Netlify and Cloudflare Pages read the headers from this file; other servers need them in their configuration
+        std::ofstream(site / "_headers", std::ios::binary) << "/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n";
+    }
     if (ec) {
         if (error) *error = "cannot copy the site to " + pathToUtf8(site) + ": " + ec.message();
         return false;
@@ -615,8 +640,9 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             return false;
         }
         if (web) {
-            if (!buildEngineForWeb(in, log, error)) return false;
-            binDir = in.engineDir / "build" / "web" / "bin";
+            if (!buildEngineForWeb(in, false, log, error)) return false;
+            if (p.settings.player.webThreads && !buildEngineForWeb(in, true, log, error)) return false;
+            binDir = webEngineBin(in, false);
         } else if (!buildRuntimesInWsl(in, binDir, log, error)) {
             return false;
         }

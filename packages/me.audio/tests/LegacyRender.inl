@@ -321,6 +321,8 @@ std::vector<LegacyScene> renderLegacyScenes(const LegacyIds& ids) {
         for (uint32_t b = 0; b < kLegacyBlocks; ++b) {
             if (script.at) script.at(engine, ids, playing, b);
             engine.update();
+            // a streamed sound is read by a thread, for a device that plays in real time: give it that time
+            if (kThreads && scene.name == "stream") std::this_thread::sleep_for(std::chrono::microseconds(kLegacyBlock * 1000000ull / 48000));
             engine.readFrames(block.data(), kLegacyBlock);
             for (float v : block) scene.samples.push_back(static_cast<int16_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)));
         }

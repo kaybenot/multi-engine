@@ -10,7 +10,11 @@
 //
 // Browsers keep a page silent until the player presses a key or clicks: until then state() is Locked, and the engine
 // lets its time pass without anyone hearing it.
+//
+// In the build with threads the timer is a thread of its own, so the sound does not depend on the game's frames.
+#include <atomic>
 #include <cstdint>
+#include <thread>
 
 namespace me::audio {
 
@@ -28,7 +32,8 @@ public:
     WebOutput& operator=(const WebOutput&) = delete;
 
     // Opens the output and returns its sample rate; 0 when the page cannot play sound. `timer(user)` is called between
-    // the game's frames, whenever the page's thread is free (about every 10 ms).
+    // the game's frames, whenever the page's thread is free (about every 10 ms); with threads from another thread, for
+    // which close() waits: it must not wait for a lock the caller of close() holds.
     uint32_t open(uint32_t sampleRate, uint32_t blockFrames, float maxLeadSeconds, void (*timer)(void*), void* user);
     void close();
     bool isOpen() const { return rate_ != 0; }
@@ -50,6 +55,8 @@ private:
     uint64_t missed_ = 0;
     int missedFrames_ = 0;
     int interval_ = 0;
+    std::thread feeder_;  // with threads: calls `timer` instead of the interval
+    std::atomic<bool> quit_{false};
 };
 
 }  // namespace me::audio

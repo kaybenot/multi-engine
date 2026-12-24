@@ -35,6 +35,9 @@
          WebAssembly features than the engine uses: neither is needed for a release build -->
     <WasmNativeDebugSymbols>false</WasmNativeDebugSymbols>
     <WasmRunWasmOpt>false</WasmRunWasmOpt>
+    <!-- -p:MeThreads=true: the build with threads (MeEngineWeb: the engine's, build/web-threads/bin). It runs only on pages
+         sent with the COOP / COEP headers; main.js takes it there, and the build without threads elsewhere -->
+    <WasmEnableThreads Condition="'$(MeThreads)' == 'true'">true</WasmEnableThreads>
     <EmccExtraLDFlags>@&quot;$(MeEngineWeb)/MultiEngineWeb.rsp&quot;</EmccExtraLDFlags>
   </PropertyGroup>
 

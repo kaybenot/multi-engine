@@ -168,6 +168,8 @@ void EditorApp::onGameBuildFinished(bool ok) {
         logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 11 runtime must be installed there)."));
     if (platform == GamePlatform::Web)
         logInfo("{}", tr("Web: put the folder on a web server (or try it with: python -m http.server -d <folder>) and open index.html in a browser with WebGPU."));
+    if (platform == GamePlatform::Web && project_.settings.player.webThreads)
+        logInfo("{}", tr("Web: threads need a server that sends the COOP and COEP headers. To try them: python scripts/serve_web.py <folder> (in the engine's folder)."));
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::GameBuilt); });
     if (build_.game.runAfter) {
         build_.game.runAfter = false;
