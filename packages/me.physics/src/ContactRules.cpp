@@ -196,8 +196,7 @@ void ContactRules::record(const JPH::Body& a, const JPH::Body& b, const JPH::Con
     t.speed = std::max(0.0f, speed);
     if (a.IsDynamic() || b.IsDynamic()) {
         JPH::CollisionEstimationResult result;
-        JPH::EstimateCollisionResponse(a, b, manifold, result, settings.mCombinedFriction, settings.mCombinedRestitution,
-                                       system_.GetPhysicsSettings().mMinVelocityForRestitution, 5);
+        JPH::EstimateCollisionResponse(a, b, manifold, result, settings, system_.GetPhysicsSettings().mMinVelocityForRestitution, 5);
         for (const float impulse : result.mContactImpulse) t.impulse += impulse;
     }
     t.a = ea, t.b = eb, t.bodyA = a.GetID(), t.bodyB = b.GetID();
