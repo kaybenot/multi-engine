@@ -10,9 +10,18 @@
 
 #include <imgui_internal.h>
 
-#include "EditorApp.h"
+#include "ContentBrowserPanel.h"
 #include "EditorHelpers.h"
-#include "ProjectLayout.h"
+#include "EditorSettings.h"
+#include "MapService.h"
+#include "PlayService.h"
+#include "ProjectLayoutPanel.h"
+#include "SelectionService.h"
+#include "Thumbnails.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/EditorPackage.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/Platform.h"
@@ -191,39 +200,41 @@ void invalidateFolderListings() { ++g_listingGeneration; }
 
 void stopWatchingProjectFolder() { g_projectWatch.stop(); }
 
-bool EditorApp::acceptMoveDrop(const fs::path& targetFolder) {
+bool ContentBrowserPanel::acceptMoveDrop(const fs::path& targetFolder) {
+    const Project& project = context_.editor.project();
     bool done = false;
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) {
-            if (const AssetInfo* info = assets_.find(*static_cast<const AssetId*>(p->Data))) done = movePath(info->path, targetFolder);
+            if (const AssetInfo* info = context_.editor.assets().find(*static_cast<const AssetId*>(p->Data))) done = host_.move(info->path, targetFolder);
         }
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_PATH")) {
             std::string path(static_cast<const char*>(p->Data), static_cast<size_t>(p->DataSize));
-            done = movePath(pathFromUtf8(path), targetFolder);
+            done = host_.move(pathFromUtf8(path), targetFolder);
         }
-        if (!play_.running() && inAssets(targetFolder / "x")) {
+        if (!context_.play.running() && inProjectAssets(project, targetFolder / "x")) {
             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY"))
-                done = createPrefabFromEntity(*static_cast<const EntityId*>(p->Data), targetFolder);
+                done = host_.prefabFromEntity(*static_cast<const EntityId*>(p->Data), targetFolder);
         }
         ImGui::EndDragDropTarget();
     }
     return done;
 }
 
-void EditorApp::drawFolderTree(const fs::path& folder, const char* label) {
+void ContentBrowserPanel::drawFolderTree(const fs::path& folder, const char* label) {
+    const Project& project = context_.editor.project();
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth |
                                ImGuiTreeNodeFlags_FramePadding;
-    if (contentFolder_ == folder) flags |= ImGuiTreeNodeFlags_Selected;
+    if (folder_ == folder) flags |= ImGuiTreeNodeFlags_Selected;
     const FolderListing& listing = listFolder(folder);
     if (!listing.subfolders) flags |= ImGuiTreeNodeFlags_Leaf;
     if (label) flags |= ImGuiTreeNodeFlags_DefaultOpen;
     // keep the path to the current folder expanded
-    auto rel = contentFolder_.lexically_relative(folder);
+    auto rel = folder_.lexically_relative(folder);
     if (!rel.empty() && *rel.begin() != ".." && rel != ".") ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     const std::string text = label ? std::string(label) : pathToUtf8(folder.filename());
     // what compiles where: a note next to the Scripts/ areas
     const char* note = nullptr;
-    if (folder.parent_path() == project_.scriptsDir()) {
+    if (folder.parent_path() == project.scriptsDir()) {
         const std::string n = pathToUtf8(folder.filename());
         note = n == "Shared" ? tr("server + client") : n == "Server" ? tr("server") : n == "Client" ? tr("client") : n == "Editor" ? tr("editor only") : nullptr;
     }
@@ -236,7 +247,7 @@ void EditorApp::drawFolderTree(const fs::path& folder, const char* label) {
         ImDrawList* d = ImGui::GetWindowDrawList();
         float x = min.x + ImGui::GetTreeNodeToLabelSpacing();
         const float cy = (min.y + max.y) * 0.5f;
-        const ui::Icon icon = folder == project_.scriptsDir() ? ui::Icon::Script : folder == project_.packagesDir() ? ui::Icon::Package
+        const ui::Icon icon = folder == project.scriptsDir() ? ui::Icon::Script : folder == project.packagesDir() ? ui::Icon::Package
                               : open && !(flags & ImGuiTreeNodeFlags_Leaf)                                       ? ui::Icon::FolderOpen
                                                                                                                   : ui::Icon::Folder;
         ui::drawIcon(d, icon, ImVec2(x + fs * 0.5f, cy), fs * 0.85f, icon == ui::Icon::Script ? ui::assetColor(6) : ui::assetColor(1));
@@ -244,10 +255,10 @@ void EditorApp::drawFolderTree(const fs::path& folder, const char* label) {
         d->AddText(ImVec2(x, cy - fs * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
         if (note) d->AddText(ImVec2(x + ImGui::CalcTextSize(text.c_str()).x + fs * 0.5f, cy - fs * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), note);
     }
-    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) contentFolder_ = folder;
+    if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) folder_ = folder;
     acceptMoveDrop(folder);
     if (ImGui::BeginPopupContextItem("folderMenu")) {
-        drawItemContextMenu(folder);
+        drawItemMenu(folder);
         ImGui::EndPopup();
     }
     if (open) {
@@ -257,123 +268,77 @@ void EditorApp::drawFolderTree(const fs::path& folder, const char* label) {
     }
 }
 
-void EditorApp::beginCreate(CreateKind kind, ScriptKind script) {
-    const fs::path folder = contentFolder_.empty() ? project_.assetsDir() : contentFolder_;
-    createKind_ = kind;
-    createScriptKind_ = script;
-    createFolder_ = folder;
-    if (kind != CreateKind::Script && kind != CreateKind::Folder && !inAssets(folder / "x")) createFolder_ = project_.assetsDir();
-    const char* name = "NewComponent";
-    switch (kind) {
-        case CreateKind::Folder: name = "New Folder"; break;
-        case CreateKind::Scene: name = "NewScene"; break;
-        case CreateKind::Prefab: name = "NewPrefab"; break;
-        case CreateKind::Script:
-            name = script == ScriptKind::ServerSystem ? "NewServerSystem"
-                   : script == ScriptKind::ClientSystem ? "NewClientSystem"
-                   : script == ScriptKind::Message      ? "NewMessage"
-                   : script == ScriptKind::Event        ? "NewEvent"
-                   : script == ScriptKind::EditorWindow ? "NewEditorWindow"
-                   : script == ScriptKind::Inspector    ? "NewInspector"
-                                                        : "NewComponent";
-            break;
-    }
-    std::strncpy(nameBuffer_, name, sizeof(nameBuffer_) - 1);
-    openModal(Modal::CreateItem);
-}
-
-void EditorApp::drawCreateMenuItems(const fs::path& folder) {
-    auto create = [&](CreateKind kind, ScriptKind scriptKind) {
-        contentFolder_ = folder;
-        beginCreate(kind, scriptKind);
-    };
-    if (ImGui::MenuItem(tr("Folder"))) create(CreateKind::Folder, ScriptKind::Component);
-    if (ImGui::MenuItem(tr("Scene"))) create(CreateKind::Scene, ScriptKind::Component);
-    if (ImGui::MenuItem(tr("Prefab"))) create(CreateKind::Prefab, ScriptKind::Component);
-    ImGui::Separator();
-    if (ImGui::MenuItem(tr("C# Component"))) create(CreateKind::Script, ScriptKind::Component);
-    if (ImGui::MenuItem(tr("C# Server System"))) create(CreateKind::Script, ScriptKind::ServerSystem);
-    if (ImGui::MenuItem(tr("C# Client System"))) create(CreateKind::Script, ScriptKind::ClientSystem);
-    if (ImGui::MenuItem(tr("C# Message (RPC)"))) create(CreateKind::Script, ScriptKind::Message);
-    if (ImGui::MenuItem(tr("C# Event"))) create(CreateKind::Script, ScriptKind::Event);
-    ImGui::Separator();
-    if (ImGui::MenuItem(tr("C# Editor Window"))) create(CreateKind::Script, ScriptKind::EditorWindow);
-    if (ImGui::MenuItem(tr("C# Component Inspector"))) create(CreateKind::Script, ScriptKind::Inspector);
-    // modules: shader graphs, materials, audio events, ...
-    const fs::path target = inContent(folder / "x") ? folder : project_.assetsDir();
-    // what a package creates is an undo step of the Project window too: the new files of the folder
-    std::vector<fs::path> before;
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(target, ec)) before.push_back(entry.path());
-    forEachPackage("drawCreateMenu", [&](EditorPackage& m) { m.drawCreateMenu(target); });
-    recordFilesCreatedIn(target, before);
-}
-
-void EditorApp::drawContentContextMenu(const fs::path& folder) {
+void ContentBrowserPanel::drawFolderMenu(const fs::path& folder) {
     if (ImGui::BeginMenu(tr("Create"))) {
-        drawCreateMenuItems(folder);
+        host_.createItems(folder);
         ImGui::EndMenu();
     }
-    if (ImGui::MenuItem(tr("Import files..."))) showOpenDialog(DialogKind::ImportFiles);
+    if (ImGui::MenuItem(tr("Import files..."))) host_.importFiles();
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Show in Explorer"))) revealInFileManager(folder);
-    if (ImGui::MenuItem(tr("Refresh"))) refreshAssets();
+    if (ImGui::MenuItem(tr("Refresh"))) context_.editor.refreshAssets();
 }
 
-void EditorApp::drawItemContextMenu(const fs::path& path) {
+void ContentBrowserPanel::drawItemMenu(const fs::path& path) {
+    AssetDatabase& assets = context_.editor.assets();
+    const Project& project = context_.editor.project();
     std::error_code ec;
     const bool isDir = fs::is_directory(path, ec);
-    const AssetInfo* info = assets_.findByPath(path);
+    const AssetInfo* info = assets.findByPath(path);
     const AssetType type = isDir ? AssetType::Folder : AssetDatabase::typeFromExtension(path);
 
-    if (ImGui::MenuItem(tr("Open"), "Enter")) openPath(path);
+    if (ImGui::MenuItem(tr("Open"), "Enter")) context_.editor.openFile(path);
     if (type == AssetType::Model && info) {
-        if (ImGui::MenuItem(tr("Place in scene"), nullptr, false, !play_.running())) placeAsset(info->id, placementPoint());
-        if (ImGui::MenuItem(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
+        if (ImGui::MenuItem(tr("Place in scene"), nullptr, false, !context_.play.running())) host_.placeAsset(info->id);
+        if (ImGui::MenuItem(tr("Create prefab"))) host_.prefabFromModel(info->id, project.assetsDir() / "Prefabs");
         if (ImGui::MenuItem(tr("Reimport"))) {
-            fs::path mesh = assets_.importedPath(info->id, ".mesh");
+            fs::path mesh = assets.importedPath(info->id, ".mesh");
             fs::remove(mesh, ec);  // forces the import
-            refreshAssets();
-            assetChanged(info->id);
+            context_.editor.refreshAssets();
+            host_.assetChanged(info->id);
         }
     }
-    if (info) forEachPackage("drawFileContextMenu", [&](EditorPackage& m) { m.drawFileContextMenu(*info); });
-    if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !play_.running()))
-        placeAsset(info->id, placementPoint());
-    if (type == AssetType::Prefab && ImGui::MenuItem(tr("Open in Scene view"))) openPrefab(path);
+    if (info) context_.forEachPackage("drawFileContextMenu", [&](EditorPackage& m) { m.drawFileContextMenu(*info); });
+    if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !context_.play.running()))
+        host_.placeAsset(info->id);
+    if (type == AssetType::Prefab && ImGui::MenuItem(tr("Open in Scene view"))) host_.openPrefab(path);
     if (type == AssetType::Scene && ImGui::MenuItem(tr("Set as startup scene")))
-        setStartupScene(pathToUtf8(path.lexically_relative(project_.root).generic_u8string()));  // the default map's first scene
-    if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in code editor"))) openScript(path);
-    if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in external editor"))) openInScriptEditor(settings_.scriptEditor, project_.root, path);
+        context_.maps.setStartupScene(pathToUtf8(path.lexically_relative(project.root).generic_u8string()));  // the default map's first scene
+    if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in code editor"))) context_.openScript(path, 0, 0);
+    if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in external editor"))) openInScriptEditor(context_.settings.scriptEditor, project.root, path);
     if (isDir) {
         ImGui::Separator();
-        drawContentContextMenu(path);
+        drawFolderMenu(path);
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Rename"), "F2")) {
-        renaming_ = path;
-        std::strncpy(renameBuffer_, pathToUtf8(isDir ? path.filename() : path.stem()).c_str(), sizeof(renameBuffer_) - 1);
-        renameFocus_ = true;
+        beginRename(path, isDir);
     }
-    if (!isDir && ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) duplicatePath(path);
+    if (!isDir && ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) host_.duplicate(path);
     if (ImGui::MenuItem(tr("Delete"), "Del")) {
-        deleteTarget_ = path;
-        openModal(Modal::Delete);
+        host_.askDelete(path);
     }
     ImGui::Separator();
     if (ImGui::MenuItem(tr("Show in Explorer"))) revealInFileManager(path);
     if (ImGui::MenuItem(tr("Copy path"))) ImGui::SetClipboardText(pathToUtf8(path).c_str());
 }
 
-void EditorApp::drawContentBrowser() {
+void ContentBrowserPanel::beginRename(const fs::path& path, bool isDirectory) {
+    renaming_ = path;
+    std::strncpy(renameBuffer_, pathToUtf8(isDirectory ? path.filename() : path.stem()).c_str(), sizeof(renameBuffer_) - 1);
+    renameFocus_ = true;
+}
+
+void ContentBrowserPanel::draw() {
+    const Project& project = context_.editor.project();
     if (!ImGui::Begin(windowTitle("Project", "Content").c_str())) {
         ImGui::End();
         return;
     }
-    undoService().bind(*filesUndo_);  // renames, moves, new files, deletions
+    undoService().bindShared("files");  // renames, moves, new files, deletions
     std::error_code ec;
-    pollProjectFolder(project_.root);
-    if (contentFolder_.empty() || !isDirectoryCached(contentFolder_)) contentFolder_ = project_.assetsDir();
+    pollProjectFolder(project.root);
+    if (folder_.empty() || !isDirectoryCached(folder_)) folder_ = project.assetsDir();
     using ui::Icon;
 
     // ---- toolbar: create, import | path | search, kind, view
@@ -395,20 +360,20 @@ void EditorApp::drawContentBrowser() {
     };
     const char* kindName = tr("All files");
     for (const auto& [k, n] : kKinds)
-        if (k == contentKind_) kindName = tr(n);
+        if (k == kind_) kindName = tr(n);
     if (ui::beginToolbar("##projectToolbar")) {
         if (ui::toolbarDropdown("create", Icon::Plus, tr("Create"), tr("Create a file or folder here"))) ImGui::OpenPopup("createMenu");
         if (ImGui::BeginPopup("createMenu")) {
-            drawCreateMenuItems(contentFolder_);
+            host_.createItems(folder_);
             ImGui::EndPopup();
         }
         if (ui::toolbarButton("import", Icon::Up, tr("Import"), tr("Import files (or drag them from Explorer into the editor)")))
-            showOpenDialog(DialogKind::ImportFiles);
+            host_.importFiles();
         ui::toolbarSeparator();
         // breadcrumbs: Assets > Models > Trees
         {
-            fs::path rel = contentFolder_.lexically_relative(project_.root);
-            fs::path walk = project_.root;
+            fs::path rel = folder_.lexically_relative(project.root);
+            fs::path walk = project.root;
             bool first = true;
             for (const auto& part : rel) {
                 walk /= part;
@@ -419,14 +384,14 @@ void EditorApp::drawContentBrowser() {
                 first = false;
                 ImGui::PushID(pathToUtf8(walk).c_str());
                 if (ui::toolbarButton("crumb", Icon::None, pathToUtf8(part).c_str())) {
-                    contentFolder_ = walk;
-                    contentFilter_[0] = 0;
+                    folder_ = walk;
+                    filter_[0] = 0;
                 }
                 acceptMoveDrop(walk);
                 ImGui::PopID();
             }
         }
-        drawManagedToolbarItems("Project");
+        context_.toolbarItems("Project");
         // right side
         const float fh = ImGui::GetFrameHeight();
         const float searchW = ImGui::GetFontSize() * 11;
@@ -435,59 +400,54 @@ void EditorApp::drawContentBrowser() {
         ImGui::SetNextItemWidth(searchW);
         {
             UndoService::Ignore notData;  // a search
-            ImGui::InputTextWithHint("##filter", tr("Search the project"), contentFilter_, sizeof(contentFilter_));
+            ImGui::InputTextWithHint("##filter", tr("Search the project"), filter_, sizeof(filter_));
         }
         if (ui::toolbarDropdown("kind", Icon::Filter, kindName, tr("Show only one kind of file"))) ImGui::OpenPopup("kind");
         if (ImGui::BeginPopup("kind")) {
             for (const auto& [k, n] : kKinds)
-                if (ImGui::Selectable(tr(n), k == contentKind_)) contentKind_ = k;
+                if (ImGui::Selectable(tr(n), k == kind_)) kind_ = k;
             ImGui::EndPopup();
         }
-        if (ui::toolbarToggle("grid", Icon::Grid, nullptr, !contentListView_, tr("Pictures (Ctrl+wheel: size)"))) contentListView_ = false;
-        if (ui::toolbarToggle("list", Icon::List, nullptr, contentListView_, tr("List"))) contentListView_ = true;
+        if (ui::toolbarToggle("grid", Icon::Grid, nullptr, !listView_, tr("Pictures (Ctrl+wheel: size)"))) listView_ = false;
+        if (ui::toolbarToggle("list", Icon::List, nullptr, listView_, tr("List"))) listView_ = true;
         ui::endToolbar();
     }
 
     // ---- misplaced files (C# in Assets/, models outside it, ...): a note with a fix
     // (read on a worker: walking the project's folders takes a noticeable part of a frame in large projects)
-    if (projectOpen_ && !layoutCheck_.valid() && ImGui::GetTime() - layoutCheckedAt_ > 3.0) {
-        layoutCheckedAt_ = ImGui::GetTime();
-        layoutCheck_ = std::async(std::launch::async, [project = project_] { return checkProjectLayout(project); });
-    }
-    if (layoutCheck_.valid() && layoutCheck_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) layoutIssues_ = layoutCheck_.get();
-    const size_t misplaced = std::count_if(layoutIssues_.begin(), layoutIssues_.end(), [](const LayoutIssue& i) { return i.error; });
+    const size_t misplaced = layout_.misplaced();
     if (misplaced) {
         ui::helpBox(trf("Files in the wrong place: {}. C# compiles only in Scripts/Shared, Server, Client or Editor; content belongs in Assets/, sounds in Audio/.", misplaced).c_str(), 1);
-        if (ui::button(tr("Review and fix..."), Icon::Tool)) focusWindow("ProjectLayout");
+        if (ui::button(tr("Review and fix..."), Icon::Tool)) context_.editor.focusWindow("ProjectLayout");
     }
 
     // ---- folder tree | files
     const float treeWidth = std::max(ImGui::GetFontSize() * 11, ImGui::GetContentRegionAvail().x * 0.2f);
     const float statusH = ImGui::GetFrameHeight();
     if (ImGui::BeginChild("tree", ImVec2(treeWidth, -statusH), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
-        drawFolderTree(project_.assetsDir(), "Assets");
-        if (isDirectoryCached(project_.audioDir())) drawFolderTree(project_.audioDir(), tr("Audio"));
-        drawFolderTree(project_.scriptsDir(), tr("Scripts (C#)"));
-        if (isDirectoryCached(project_.packagesDir())) drawFolderTree(project_.packagesDir(), tr("Packages"));
+        drawFolderTree(project.assetsDir(), "Assets");
+        if (isDirectoryCached(project.audioDir())) drawFolderTree(project.audioDir(), tr("Audio"));
+        drawFolderTree(project.scriptsDir(), tr("Scripts (C#)"));
+        if (isDirectoryCached(project.packagesDir())) drawFolderTree(project.packagesDir(), tr("Packages"));
     }
     ImGui::EndChild();
     ImGui::SameLine();
-    drawContentGrid();
+    drawGrid();
 
     // ---- status: the selected file, or the folder
     {
-        const fs::path& shown = selection_.hasFile() ? selection_.file() : contentFolder_;
-        const std::string rel = pathToUtf8(shown.lexically_relative(project_.root).generic_u8string());
+        const fs::path& shown = context_.selection.hasFile() ? context_.selection.file() : folder_;
+        const std::string rel = pathToUtf8(shown.lexically_relative(project.root).generic_u8string());
         const AssetType type = isDirectoryCached(shown) ? AssetType::Folder : AssetDatabase::typeFromExtension(shown);
         ui::icon(ui::assetIcon(static_cast<int>(type)), ui::assetColor(static_cast<int>(type)), ImGui::GetFontSize() * 0.9f);
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s", rel.c_str());
-        if (const AssetInfo* info = assets_.findByPath(shown); info && type != AssetType::Folder) {
+        if (const AssetInfo* info = context_.editor.assets().findByPath(shown); info && type != AssetType::Folder) {
             ImGui::SameLine();
             ImGui::TextDisabled("  %s  %s", assetTypeName(info->type), AssetDatabase::idToString(info->id).c_str());
         }
-        if (!contentListView_) {
+        if (!listView_) {
             ImGui::SameLine();
             const float w = ImGui::GetFontSize() * 7;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
@@ -500,87 +460,15 @@ void EditorApp::drawContentBrowser() {
     ImGui::End();
 }
 
-// Tools > Check Project Layout: misplaced files and where they belong, moved with a click.
-void EditorApp::drawProjectLayoutWindow() {
-    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 44, ImGui::GetFontSize() * 26), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Project Layout", "ProjectLayout").c_str(), &windowOpen("ProjectLayout"))) {
-        ImGui::End();
-        return;
-    }
-    undoService().bindNone();  // a check with buttons that fix what it finds
-    using ui::Icon;
-    ui::hint(tr("Assets/ holds content (scenes, prefabs, models, textures, materials, sounds), never C#. C# goes into Scripts/Shared (components, messages, events), Scripts/Server (server systems), Scripts/Client (client systems) or Scripts/Editor (editor extensions, never in the game). Packages keep the same areas in Packages/<id>/Scripts/."));
-    if (ui::button(tr("Check again"), Icon::Refresh)) layoutIssues_ = checkProjectLayout(project_), layoutCheckedAt_ = ImGui::GetTime();
-    auto fix = [this](const LayoutIssue& issue) {
-        std::error_code ec;
-        if (fs::exists(issue.suggested, ec)) {
-            logError("{}", trf("Cannot move {}: {} exists", relativePath(issue.file), relativePath(issue.suggested)));
-            return;
-        }
-        fs::create_directories(issue.suggested.parent_path(), ec);
-        if (inContent(issue.file) && inContent(issue.suggested)) {
-            std::string error;
-            if (!assets_.move(issue.file, issue.suggested, &error)) logError("{}", error);
-        } else {
-            fs::rename(issue.file, issue.suggested, ec);  // into / out of Assets/: the .meta follows on the next refresh
-            if (ec) logError("{}", trf("Cannot move {}: {}", relativePath(issue.file), ec.message()));
-            fs::remove(fs::path(issue.file).concat(".meta"), ec);
-        }
-        logInfo("{}", trf("Moved {} to {}", relativePath(issue.file), relativePath(issue.suggested)));
-    };
-    std::vector<LayoutIssue> toFix;
-    if (layoutIssues_.empty()) ui::emptyState(tr("Everything is in its place"), nullptr, Icon::Check);
-    else if (ImGui::BeginTable("issues", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
-                               ImVec2(0, -ImGui::GetFrameHeightWithSpacing()))) {
-        ImGui::TableSetupColumn(tr("File"), ImGuiTableColumnFlags_WidthStretch, 0.35f);
-        ImGui::TableSetupColumn(tr("Belongs in"), ImGuiTableColumnFlags_WidthStretch, 0.35f);
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5);
-        ImGui::TableHeadersRow();
-        for (const LayoutIssue& issue : layoutIssues_) {
-            ImGui::PushID(pathToUtf8(issue.file).c_str());
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ui::icon(issue.error ? Icon::Warning : Icon::Info, issue.error ? ui::color(ui::Role::Warn) : ui::accentColor(), ImGui::GetFontSize() * 0.9f);
-            ImGui::SameLine();
-            ImGui::TextUnformatted(relativePath(issue.file).c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", issue.reason.c_str());
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(relativePath(issue.suggested).c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", issue.reason.c_str());
-            ImGui::TableSetColumnIndex(2);
-            if (ui::smallButton(tr("Move"))) toFix.push_back(issue);
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    }
-    const size_t errors = std::count_if(layoutIssues_.begin(), layoutIssues_.end(), [](const LayoutIssue& i) { return i.error; });
-    ImGui::BeginDisabled(errors == 0);
-    if (ui::button(trf("Move the {} misplaced files", errors).c_str(), Icon::Check))
-        for (const LayoutIssue& issue : layoutIssues_)
-            if (issue.error) toFix.push_back(issue);
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    const size_t tips = layoutIssues_.size() - errors;
-    ImGui::BeginDisabled(tips == 0);
-    if (ui::button(trf("Sort {} files of Assets/ into folders", tips).c_str(), Icon::Folder))
-        for (const LayoutIssue& issue : layoutIssues_)
-            if (!issue.error) toFix.push_back(issue);
-    ImGui::EndDisabled();
-    if (!toFix.empty()) {
-        for (const LayoutIssue& issue : toFix) fix(issue);
-        refreshAssets();
-        layoutIssues_ = checkProjectLayout(project_);
-    }
-    ImGui::End();
-}
-
-void EditorApp::drawContentGrid() {
+void ContentBrowserPanel::drawGrid() {
+    const SelectionService& selection = context_.selection;
+    const Project& project = context_.editor.project();
     if (!ImGui::BeginChild("grid", ImVec2(0, -ImGui::GetFrameHeight()), ImGuiChildFlags_Borders)) {
         ImGui::EndChild();
         return;
     }
     std::error_code ec;
-    const bool inScripts = !inContent(contentFolder_ / "x");
+    const bool inScripts = !inProjectContent(project, folder_ / "x");
     const ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsWindowHovered() && io.KeyCtrl && io.MouseWheel != 0)  // Ctrl+wheel: picture size
         tileSize_ = std::clamp(tileSize_ + io.MouseWheel * 8.0f, 56.0f, 160.0f);
@@ -588,15 +476,15 @@ void EditorApp::drawContentGrid() {
     // items: the current folder, or search results across Assets + Scripts; one kind of file
     std::vector<fs::path> items;
     std::vector<char> itemIsDir;
-    const std::string filter = lower(contentFilter_);
-    const bool searching = !filter.empty() || contentKind_ >= 0;
+    const std::string filter = lower(filter_);
+    const bool searching = !filter.empty() || kind_ >= 0;
     if (!searching) {
-        const FolderListing& listing = listFolder(contentFolder_);
+        const FolderListing& listing = listFolder(folder_);
         items = listing.entries;
         itemIsDir = listing.isDir;
     } else {
-        const std::vector<fs::path> roots = {project_.assetsDir(), project_.audioDir(), project_.scriptsDir(), project_.packagesDir()};
-        if (g_search.filter != filter || g_search.kind != contentKind_ || g_search.roots != roots || !listingFresh(g_search.read, g_search.generation)) {
+        const std::vector<fs::path> roots = {project.assetsDir(), project.audioDir(), project.scriptsDir(), project.packagesDir()};
+        if (g_search.filter != filter || g_search.kind != kind_ || g_search.roots != roots || !listingFresh(g_search.read, g_search.generation)) {
             g_search.items.clear();
             g_search.isDir.clear();
             for (const fs::path& root : roots) {
@@ -607,14 +495,14 @@ void EditorApp::drawContentGrid() {
                         continue;
                     }
                     if (!filter.empty() && lower(pathToUtf8(it->path().filename())).find(filter) == std::string::npos) continue;
-                    if (contentKind_ >= 0 && (dir || static_cast<int>(AssetDatabase::typeFromExtension(it->path())) != contentKind_)) continue;
+                    if (kind_ >= 0 && (dir || static_cast<int>(AssetDatabase::typeFromExtension(it->path())) != kind_)) continue;
                     g_search.items.push_back(it->path());
                     g_search.isDir.push_back(dir ? 1 : 0);
                     if (g_search.items.size() >= 500) break;
                 }
             }
             g_search.filter = filter;
-            g_search.kind = contentKind_;
+            g_search.kind = kind_;
             g_search.roots = roots;
             g_search.read = std::chrono::steady_clock::now();
             g_search.generation = g_listingGeneration;
@@ -630,25 +518,26 @@ void EditorApp::drawContentGrid() {
     }
 
     const float fs = ImGui::GetFontSize();
-    const float tile = contentListView_ ? fs * 1.3f : tileSize_;
-    const ImVec2 cell = contentListView_ ? ImVec2(ImGui::GetContentRegionAvail().x, fs * 1.6f) : ImVec2(tile + 12.0f, tile + fs * 2.4f + 10.0f);
-    const int columns = contentListView_ ? 1 : std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + 6.0f) / (cell.x + 6.0f)));
+    const float tile = listView_ ? fs * 1.3f : tileSize_;
+    const ImVec2 cell = listView_ ? ImVec2(ImGui::GetContentRegionAvail().x, fs * 1.6f) : ImVec2(tile + 12.0f, tile + fs * 2.4f + 10.0f);
+    const int columns = listView_ ? 1 : std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + 6.0f) / (cell.x + 6.0f)));
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const bool gridFocused = ImGui::IsWindowFocused();
+    Thumbnails* thumbnails = host_.thumbnails();
     fs::path open;
 
     for (size_t i = 0; i < items.size(); ++i) {
         const fs::path& path = items[i];
         const bool isDir = itemIsDir[i] != 0;
-        const AssetInfo* info = assets_.findByPath(path);
+        const AssetInfo* info = context_.editor.assets().findByPath(path);
         if (i % columns) ImGui::SameLine(0, 6.0f);
         ImGui::PushID(pathToUtf8(path).c_str());
         ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("tile", cell);
         ui::logItemText(pathToUtf8(path.filename()).c_str());  // the file's name for an agent's UI recording
         const bool hovered = ImGui::IsItemHovered();
-        const bool selected = selection_.showsFile() && selection_.file() == path;
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) selectAsset(path);
+        const bool selected = selection.showsFile() && selection.file() == path;
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) context_.editor.selectFile(path);
         if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) open = path;
 
         // drag: assets by id (to the view / asset fields / folders), scripts by path (to folders)
@@ -663,11 +552,11 @@ void EditorApp::drawContentGrid() {
         }
         if (isDir) acceptMoveDrop(path);
         if (ImGui::BeginPopupContextItem("ctx")) {
-            drawItemContextMenu(path);
+            drawItemMenu(path);
             ImGui::EndPopup();
         }
         if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-            ImGui::SetTooltip("%s", pathToUtf8(path.lexically_relative(project_.root).generic_u8string()).c_str());
+            ImGui::SetTooltip("%s", pathToUtf8(path.lexically_relative(project.root).generic_u8string()).c_str());
 
         // background
         if (selected || hovered)
@@ -676,20 +565,20 @@ void EditorApp::drawContentGrid() {
         const AssetType type = isDir ? AssetType::Folder : AssetDatabase::typeFromExtension(path);
         const int typeIndex = path.extension() == ".cs" ? static_cast<int>(AssetType::Script) : static_cast<int>(type);
         // picture: the thumbnail, or the kind's icon
-        const ImVec2 picMin = contentListView_ ? ImVec2(p.x + 4.0f, p.y + (cell.y - tile) * 0.5f) : ImVec2(p.x + 6.0f, p.y + 6.0f);
+        const ImVec2 picMin = listView_ ? ImVec2(p.x + 4.0f, p.y + (cell.y - tile) * 0.5f) : ImVec2(p.x + 6.0f, p.y + 6.0f);
         const ImVec2 picMax(picMin.x + tile, picMin.y + tile);
         ImTextureRef picture;
         ImVec2 uv0, uv1;
-        if (!isDir && info && thumbnails_ && Thumbnails::supports(info->type) && thumbnails_->get(*info, picture, uv0, uv1)) {
-            draw->AddImageRounded(picture, picMin, picMax, uv0, uv1, IM_COL32_WHITE, ui::rounding(contentListView_ ? ui::Shape::Frame : ui::Shape::Card));
-            if (!contentListView_)  // the kind as a small icon in the corner
+        if (thumbnails && !isDir && info && Thumbnails::supports(info->type) && thumbnails->get(*info, picture, uv0, uv1)) {
+            draw->AddImageRounded(picture, picMin, picMax, uv0, uv1, IM_COL32_WHITE, ui::rounding(listView_ ? ui::Shape::Frame : ui::Shape::Card));
+            if (!listView_)  // the kind as a small icon in the corner
                 ui::drawIcon(draw, ui::assetIcon(typeIndex), ImVec2(picMin.x + fs * 0.7f, picMax.y - fs * 0.7f), fs * 0.75f, ui::assetColor(typeIndex));
         } else {
-            if (!contentListView_ && !isDir)
+            if (!listView_ && !isDir)
                 draw->AddRectFilled(picMin, picMax, (ui::assetColor(typeIndex) & 0x00FFFFFF) | 0x26000000, ui::rounding(ui::Shape::Card));
             ui::drawIcon(draw, ui::assetIcon(typeIndex), ImVec2((picMin.x + picMax.x) * 0.5f, (picMin.y + picMax.y) * 0.5f),
-                         tile * (contentListView_ ? 0.85f : isDir ? 0.7f : 0.5f), ui::assetColor(typeIndex));
-            if (!isDir && !contentListView_ && type == AssetType::Unknown) {  // unknown kinds: the extension
+                         tile * (listView_ ? 0.85f : isDir ? 0.7f : 0.5f), ui::assetColor(typeIndex));
+            if (!isDir && !listView_ && type == AssetType::Unknown) {  // unknown kinds: the extension
                 const std::string tag = styleFor(path, false).tag;
                 const ImVec2 ts = ImGui::CalcTextSize(tag.c_str());
                 draw->AddText(ImVec2((picMin.x + picMax.x - ts.x) * 0.5f, picMax.y - ts.y - 4.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled), tag.c_str());
@@ -697,22 +586,19 @@ void EditorApp::drawContentGrid() {
         }
 
         // badges from packages (version control: changed since the last commit, new, conflict)
-        for (const ActivePackage& m : editorPackages_) {
-            if (m.faulted || !m.module) continue;
-            ImU32 c = 0;
-            const char* tip = nullptr;
-            if (!m.module->fileBadge(path, c, tip)) continue;
-            draw->AddCircleFilled(ImVec2(picMax.x - 2.0f, picMin.y + 2.0f), 4.5f, c);
+        ImU32 badge = 0;
+        const char* tip = nullptr;
+        if (host_.fileBadge(path, badge, tip)) {
+            draw->AddCircleFilled(ImVec2(picMax.x - 2.0f, picMin.y + 2.0f), 4.5f, badge);
             if (hovered && tip && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
-                ImGui::SetTooltip("%s\n%s", pathToUtf8(path.lexically_relative(project_.root).generic_u8string()).c_str(), tip);
-            break;
+                ImGui::SetTooltip("%s\n%s", pathToUtf8(path.lexically_relative(project.root).generic_u8string()).c_str(), tip);
         }
 
         // name (or inline rename)
-        const ImVec2 labelPos = contentListView_ ? ImVec2(picMax.x + 8.0f, p.y + (cell.y - fs) * 0.5f) : ImVec2(p.x + 4.0f, picMax.y + 4.0f);
+        const ImVec2 labelPos = listView_ ? ImVec2(picMax.x + 8.0f, p.y + (cell.y - fs) * 0.5f) : ImVec2(p.x + 4.0f, picMax.y + 4.0f);
         if (renaming_ == path) {
             ImGui::SetCursorScreenPos(ImVec2(labelPos.x, labelPos.y - ImGui::GetStyle().FramePadding.y));
-            ImGui::SetNextItemWidth(contentListView_ ? fs * 16 : cell.x - 8.0f);
+            ImGui::SetNextItemWidth(listView_ ? fs * 16 : cell.x - 8.0f);
             if (renameFocus_) {
                 ImGui::SetKeyboardFocusHere();
                 renameFocus_ = false;
@@ -722,18 +608,18 @@ void EditorApp::drawContentGrid() {
             if (done) {
                 fs::path from = renaming_;
                 renaming_.clear();
-                renamePath(from, renameBuffer_);
+                host_.rename(from, renameBuffer_);
             } else if (ImGui::IsItemDeactivated() || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
                 renaming_.clear();
             }
         } else {
             const bool known = isDir || type != AssetType::Unknown || path.extension() == ".cs";
             const std::string name = pathToUtf8(known ? (isDir ? path.filename() : path.stem()) : path.filename());
-            if (contentListView_) {
+            if (listView_) {
                 draw->AddText(labelPos, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
                 // kind, and where it is when searching
                 const std::string extra = std::string(isDir ? tr("Folder") : assetTypeName(type)) +
-                                          (searching ? "   " + pathToUtf8(path.parent_path().lexically_relative(project_.root).generic_u8string()) : std::string());
+                                          (searching ? "   " + pathToUtf8(path.parent_path().lexically_relative(project.root).generic_u8string()) : std::string());
                 draw->AddText(ImVec2(labelPos.x + std::max(fs * 14, ImGui::CalcTextSize(name.c_str()).x + fs), labelPos.y), ImGui::GetColorU32(ImGuiCol_TextDisabled),
                               extra.c_str());
             } else {
@@ -763,7 +649,7 @@ void EditorApp::drawContentGrid() {
 
     // background: context menu, drop target (entities -> prefabs, files -> move here), keys
     if (ImGui::BeginPopupContextWindow("bg", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-        drawContentContextMenu(contentFolder_);
+        drawFolderMenu(folder_);
         ImGui::EndPopup();
     }
     ImGui::Dummy(ImVec2(1, 40));
@@ -772,35 +658,32 @@ void EditorApp::drawContentGrid() {
         ImGuiWindow* w = ImGui::GetCurrentWindow();
         if (ImGui::BeginDragDropTargetCustom(w->InnerRect, w->GetID("gridDrop"))) {
             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY")) {
-                if (!play_.running()) createPrefabFromEntity(*static_cast<const EntityId*>(p->Data), inAssets(contentFolder_ / "x") ? contentFolder_ : project_.assetsDir() / "Prefabs");
+                if (!context_.play.running()) host_.prefabFromEntity(*static_cast<const EntityId*>(p->Data),
+                                                                        inProjectAssets(project, folder_ / "x") ? folder_ : project.assetsDir() / "Prefabs");
             }
             ImGui::EndDragDropTarget();
         }
     }
 
     if (gridFocused && !ImGui::GetIO().WantTextInput && renaming_.empty()) {
-        const bool hasSelection = selection_.hasFile();
+        const bool hasSelection = selection.hasFile();
         if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Delete)) {
-            deleteTarget_ = selection_.file();
-            openModal(Modal::Delete);
+            host_.askDelete(selection.file());
         }
         if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_F2)) {
-            renaming_ = selection_.file();
-            std::strncpy(renameBuffer_, pathToUtf8(fs::is_directory(selection_.file(), ec) ? selection_.file().filename() : selection_.file().stem()).c_str(),
-                         sizeof(renameBuffer_) - 1);
-            renameFocus_ = true;
+            beginRename(selection.file(), fs::is_directory(selection.file(), ec));
         }
-        if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Enter)) open = selection_.file();
-        if (hasSelection && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicatePath(selection_.file());
-        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && contentFolder_ != project_.assetsDir() && contentFolder_ != project_.scriptsDir())
-            contentFolder_ = contentFolder_.parent_path();
+        if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Enter)) open = selection.file();
+        if (hasSelection && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) host_.duplicate(selection.file());
+        if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && folder_ != project.assetsDir() && folder_ != project.scriptsDir())
+            folder_ = folder_.parent_path();
     }
     ImGui::EndChild();
     if (!open.empty()) {
-        if (!contentFilter_[0] || !fs::is_directory(open, ec)) openPath(open);
+        if (!filter_[0] || !fs::is_directory(open, ec)) context_.editor.openFile(open);
         else {
-            contentFilter_[0] = 0;
-            contentFolder_ = open;
+            filter_[0] = 0;
+            folder_ = open;
         }
     }
 }

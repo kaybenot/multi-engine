@@ -16,6 +16,7 @@
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/runtime/Project.h"
@@ -87,7 +88,7 @@ void PrefsPanel::draw() {
     if (!open) return;
     const Project& project = *open;
     ImGui::SetNextWindowSize(ImVec2(720, 420), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Prefs", "Prefs").c_str(), &context_.windowOpen("Prefs"))) {
+    if (!ImGui::Begin(windowTitle("Prefs", "Prefs").c_str(), &context_.editor.windowOpen("Prefs"))) {
         ImGui::End();
         return;
     }

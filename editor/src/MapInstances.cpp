@@ -42,49 +42,6 @@ void EditorApp::drawPlayWorldItems() {
     }
 }
 
-void EditorApp::drawMapsWindow() {
-    if (!ImGui::Begin(windowTitle("Maps", "Maps").c_str(), &windowOpen("Maps"))) {
-        ImGui::End();
-        return;
-    }
-    undoService().bind(*settingsUndo_);  // the same as Project Settings > Maps
-    if (!projectOpen_) ImGui::TextDisabled("%s", tr("No project is open."));
-    else drawMapsSettings();  // the same page as Project Settings > Maps
-    ImGui::End();
-}
-
-void EditorApp::drawClientStartMaps() {
-    const MapRegistry& maps = projectMaps();
-    if (maps.maps().size() < 2 || play_.settings().clientCount <= 0) return;  // one map: nothing to choose
-    if (!ImGui::TreeNode(tr("Where clients start"))) return;
-    play_.settings().clientStartMaps.resize(static_cast<size_t>(play_.settings().clientCount));
-    for (int i = 0; i < play_.settings().clientCount; ++i) {
-        std::string& start = play_.settings().clientStartMaps[static_cast<size_t>(i)];
-        const size_t hash = start.rfind('#');
-        std::string map = hash == std::string::npos ? start : start.substr(0, hash);
-        int instance = hash == std::string::npos ? 0 : std::atoi(start.c_str() + hash + 1);
-        ImGui::PushID(i);
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9);
-        if (ImGui::BeginCombo(trf("Client {}", i).c_str(), map.empty() ? tr("(the open scene's map)") : map.c_str())) {
-            if (ImGui::Selectable(tr("(the open scene's map)"), map.empty())) map.clear();
-            for (const MapDefinition& m : maps.maps())
-                if (ImGui::Selectable(m.name.c_str(), m.name == map)) map = m.name;
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(map.empty());
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
-        ImGui::InputInt("##instance", &instance, 1, 1);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("%s", tr("Which instance of the map: 0 = as the map's policy decides, 2 = its second instance (opened if needed)."));
-        ImGui::EndDisabled();
-        instance = std::clamp(instance, 0, 99);
-        start = map.empty() ? std::string() : instance > 0 ? map + "#" + std::to_string(instance) : map;
-        ImGui::PopID();
-    }
-    ImGui::TreePop();
-}
-
 // ---------------------------------------------------------------- MCP tools
 
 void EditorApp::registerServerTools() {

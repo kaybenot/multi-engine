@@ -66,7 +66,7 @@ only the drawing waits.
   `Painter::softMask` and `collectSurfaces` in `UiRender.cpp`, `UiSurface.h/.cpp` (meshes, views, rays and back).
 - `UiDocument.renderInterval` / `renderRequest` (C++ and C#, at the end of the component: older scenes load unchanged),
   `uiDocumentRenderDue`, `UiWorld::Doc::picture`.
-- The editor draws the queued layers before its own windows (`EditorViewport.cpp`), so the UI Builder shows soft masks
+- The editor draws the queued layers before its own windows (`EditorApp::renderScene`), so the UI Builder shows soft masks
   also when the Game view is hidden.
 
 ## 4. Tests

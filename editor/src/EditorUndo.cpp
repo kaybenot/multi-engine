@@ -19,8 +19,6 @@ namespace me::editor {
 namespace fs = std::filesystem;
 using nlohmann::json;
 
-json& mcpSettings(EditorSettings& settings);  // McpWindow.cpp
-
 namespace {
 
 // A small text file as it is now (null: missing or too big to keep in the history).
@@ -172,146 +170,6 @@ void EditorApp::recordFilesCreatedIn(const fs::path& folder, const std::vector<f
 
 // ============================================================================ settings windows
 
-json EditorApp::preferencesState() {
-    json j;
-    j["language"] = settings_.language;
-    j["scriptEditor"] = settings_.scriptEditor;
-    j["builtinCodeEditor"] = settings_.builtinCodeEditor;
-    j["autoBuildScripts"] = settings_.autoBuildScripts;
-    j["showServerMarkers"] = settings_.showServerMarkers;
-    j["showEntityIcons"] = settings_.showEntityIcons;
-    j["openLastProject"] = settings_.openLastProject;
-    j["autosaveSeconds"] = settings_.autosaveSeconds;
-    j["compatPreview"] = settings_.compatPreview;
-    j["sortImportedFiles"] = settings_.sortImportedFiles;
-    j["codeEditor"] = settings_.modules.is_object() ? settings_.modules.value("codeEditor", json()) : json();
-    j["mcp"] = mcpSettings(settings_);
-    j["theme"] = settings_.theme;
-    j["interfaceFont"] = settings_.interfaceFont.toJson();
-    j["codeFont"] = settings_.codeFont.toJson();
-    j["themeDraft"] = ui::themeToJson(themeDraft_);
-    j["themeEdited"] = themeEdited_;
-    return j;
-}
-
-void EditorApp::restorePreferences(const json& j) {
-    if (j.value("language", settings_.language) != settings_.language) {
-        settings_.language = j.value("language", settings_.language);
-        setLanguage(settings_.language);
-    }
-    settings_.scriptEditor = j.value("scriptEditor", settings_.scriptEditor);
-    settings_.builtinCodeEditor = j.value("builtinCodeEditor", settings_.builtinCodeEditor);
-    settings_.autoBuildScripts = j.value("autoBuildScripts", settings_.autoBuildScripts);
-    settings_.showServerMarkers = j.value("showServerMarkers", settings_.showServerMarkers);
-    settings_.showEntityIcons = j.value("showEntityIcons", settings_.showEntityIcons);
-    settings_.openLastProject = j.value("openLastProject", settings_.openLastProject);
-    settings_.autosaveSeconds = j.value("autosaveSeconds", settings_.autosaveSeconds);
-    settings_.compatPreview = j.value("compatPreview", settings_.compatPreview);
-    settings_.sortImportedFiles = j.value("sortImportedFiles", settings_.sortImportedFiles);
-    if (const json& code = j["codeEditor"]; code.is_object() && code != settings_.modules.value("codeEditor", json())) {
-        settings_.modules["codeEditor"] = code;
-        codeEditor_.applySettings(code);
-    }
-    if (const json& mcp = j["mcp"]; mcp.is_object() && mcp != mcpSettings(settings_)) {
-        const json before = mcpSettings(settings_);
-        mcpSettings(settings_) = mcp;
-        // the server restarts only when what it listens on changed (assistants stay connected otherwise)
-        if (before.value("enabled", true) != mcp.value("enabled", true) || before.value("port", 0) != mcp.value("port", 0)) startMcpServer();
-        else applyMcpOptions();
-    }
-    settings_.theme = j.value("theme", settings_.theme);
-    settings_.interfaceFont = FontChoice::fromJson(j.value("interfaceFont", json()));  // applied by applyFonts()
-    settings_.codeFont = FontChoice::fromJson(j.value("codeFont", json()));
-    if (j.contains("themeDraft")) ui::themeFromJson(j["themeDraft"], themeDraft_);
-    themeEdited_ = j.value("themeEdited", false);
-    ui::applyTheme(themeDraft_, dpiScale_);
-    saveSettings();
-}
-
-json EditorApp::projectSettingsState() {
-    json j = project_.settings.toJson();
-    j.erase("Packages");  // enabling / installing packages is an action (Package Manager), not undone
-    json maps = json::array();
-    for (const MapDefinition& m : projectMaps().maps()) {
-        json one = m.toJson();
-        one["$id"] = m.id;
-        maps.push_back(std::move(one));
-    }
-    const MapDefinition* def = projectMaps().defaultMap();
-    return json{{"settings", std::move(j)}, {"maps", std::move(maps)}, {"defaultMap", def ? def->name : std::string()}};
-}
-
-void EditorApp::restoreProjectSettings(const json& state) {
-    if (state["maps"] != projectSettingsState()["maps"]) {
-        std::vector<MapDefinition> maps;
-        for (const json& one : state["maps"]) {
-            MapDefinition m;
-            std::string error;
-            if (!m.fromJson(one, &error)) {
-                logWarn("{}", error);
-                continue;
-            }
-            m.id = one.value("$id", AssetId(0));
-            maps.push_back(std::move(m));
-        }
-        std::string error;
-        if (!saveMaps(maps, state.value("defaultMap", std::string()), &error)) logError("{}", error);
-    }
-    // exactly as captured: fromJson merges (keys and sections it is not given stay), undo must also take away what an
-    // edit added (a section written for the first time)
-    const json& all = state["settings"];
-    const json known = ProjectSettings().toJson();  // the sections the engine knows (Player, ...): fromJson loads them
-    auto& sections = project_.settings.sections;
-    for (auto it = sections.begin(); it != sections.end();) {
-        if (!known.contains(it->first) && !all.contains(it->first) && it->first != "Packages") it = sections.erase(it);
-        else ++it;
-    }
-    for (const auto& [name, j] : all.items())
-        if (!known.contains(name)) sections[name] = j;
-    project_.settings.fromJson(all);
-    saveProjectSettings();
-    projectSettingsDirty_ = false;
-    mapsPage_.loaded = false;
-}
-
-json EditorApp::playSettingsState() const {
-    return json{{"clients", play_.settings().clientCount},
-                {"startMaps", play_.settings().clientStartMaps},
-                {"latency", play_.settings().network.latencyMs},
-                {"jitter", play_.settings().network.jitterMs},
-                {"loss", play_.settings().network.lossPercent},
-                {"bandwidth", play_.settings().network.kilobytesPerSecond},
-                {"timeScale", play_.timeScale()},
-                {"streamingOverlay", streamingOverlay_},
-                {"autoBuildScripts", settings_.autoBuildScripts}};
-}
-
-void EditorApp::restorePlaySettings(const json& j) {
-    play_.settings().clientCount = j.value("clients", play_.settings().clientCount);
-    play_.settings().clientStartMaps = j.value("startMaps", play_.settings().clientStartMaps);
-    play_.settings().network = {.latencyMs = j.value("latency", 0.0), .jitterMs = j.value("jitter", 0.0), .lossPercent = j.value("loss", 0.0),
-                                .kilobytesPerSecond = j.value("bandwidth", 0.0)};
-    if (play_.running()) play_.session()->setNetworkConditions(play_.settings().network);
-    play_.setTimeScale(j.value("timeScale", play_.timeScale()));
-    streamingOverlay_ = j.value("streamingOverlay", streamingOverlay_);
-    if (j.value("autoBuildScripts", settings_.autoBuildScripts) != settings_.autoBuildScripts) {
-        settings_.autoBuildScripts = !settings_.autoBuildScripts;
-        saveSettings();
-    }
-}
-
-json EditorApp::buildSettingsState() const {
-    return json{{"target", build_.game.target}, {"serverOnly", build_.game.serverOnly}, {"runClients", settings_.runClients}, {"graphics", settings_.runClientGraphics}};
-}
-
-void EditorApp::restoreBuildSettings(const json& j) {
-    build_.game.target = j.value("target", build_.game.target);
-    build_.game.serverOnly = j.value("serverOnly", build_.game.serverOnly);
-    settings_.runClients = j.value("runClients", settings_.runClients);
-    settings_.runClientGraphics = j.value("graphics", settings_.runClientGraphics);
-    saveSettings();
-}
-
 SnapshotUndo& EditorApp::assetUndo(const fs::path& file) {
     auto it = assetUndo_.find(file);
     if (it != assetUndo_.end()) return *it->second;
@@ -335,16 +193,14 @@ void EditorApp::setupUndo() {
     sceneUndo_ = std::make_unique<SceneUndo>(*this);
     undoService().setScene(sceneUndo_.get());
     filesUndo_ = std::make_unique<FilesUndo>(*this);
-    settingsUndo_ = std::make_unique<SnapshotUndo>(
-        tr("Project Settings"), [this] { return projectSettingsState(); }, [this](const json& s) { restoreProjectSettings(s); });
-    preferencesUndo_ = std::make_unique<SnapshotUndo>(
-        tr("Preferences"), [this] { return preferencesState(); }, [this](const json& s) { restorePreferences(s); });
-    playUndo_ = std::make_unique<SnapshotUndo>(
-        tr("Play settings"), [this] { return playSettingsState(); }, [this](const json& s) { restorePlaySettings(s); });
-    buildUndo_ = std::make_unique<SnapshotUndo>(
-        tr("Build Settings"), [this] { return buildSettingsState(); }, [this](const json& s) { restoreBuildSettings(s); });
-    undoService().setShared("projectSettings", settingsUndo_.get());
-    undoService().setShared("preferences", preferencesUndo_.get());
+    undoService().setShared("files", filesUndo_.get());
+    // the titles translated now (the panels are made before the language is known)
+    projectSettings_.undo().setTitle(tr("Project Settings"));
+    preferences_.undo().setTitle(tr("Preferences"));
+    playSettings_.undo().setTitle(tr("Play settings"));
+    buildSettings_.undo().setTitle(tr("Build Settings"));
+    undoService().setShared("projectSettings", &projectSettings_.undo());
+    undoService().setShared("preferences", &preferences_.undo());
 }
 
 SnapshotUndo& EditorApp::managedUndo(const std::string& window) {

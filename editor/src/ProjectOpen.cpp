@@ -80,7 +80,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
     const std::string who = json{{"pid", currentProcessId()},
                                  {"background", options_.background},
                                  {"userDir", pathToUtf8(options_.userDir)},
-                                 {"mcp", mcp_ && mcp_->running() ? mcp_->url() : std::string()}}
+                                 {"mcp", aiAssistants_.server() && aiAssistants_.server()->running() ? aiAssistants_.server()->url() : std::string()}}
                                 .dump();
     if (!reopening) {
         std::string holder;
@@ -153,8 +153,8 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                 scene_->invalidateAllAssets();
                 if (thumbnails_) thumbnails_->setAssets(&assets_);
                 projectOpen_ = true;
-                playDefaultsForGameType();  // a singleplayer game: one client, no simulated lag
-                contentFolder_ = project_.assetsDir();
+                play_.defaultsFor(project_.settings.player.gameType);  // a singleplayer game: one client, no simulated lag
+                content_.showFolder(project_.assetsDir());
                 swapInRebuiltPackages();  // libraries rebuilt while a previous editor had them loaded
                 load.packageIds = beginLoadPackages();
                 return Step::More;
@@ -166,7 +166,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                 return Step::More;
             }
             endLoadPackages();
-            checkRevokedKeys();
+            packageManager_.checkRevokedKeys();
             writeEngineProps();  // after the packages: their C# assemblies are referenced there
             {
                 std::string from, error;  // a project from an engine with an older .NET (its scripts are built again)
@@ -246,10 +246,10 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
             }
             for (AssetId id : load.changed) assetChanged(id);
             invalidateFolderListings();
-            invalidateMaps();
+            maps_.invalidate();
             settings_.addRecent(project_.root);
             saveSettings();
-            const std::string startupScene = startupScenePath();  // the default map's first scene
+            const std::string startupScene = maps_.startupScene();  // the default map's first scene
             const fs::path startup = project_.root / pathFromUtf8(startupScene);
             std::error_code ec;
             if (!startupScene.empty() && fs::exists(startup, ec)) load.scene = startup;
@@ -404,7 +404,7 @@ void EditorApp::pumpProjectLoad() {
     if (loadTask_->succeeded()) {
         logInfo("{}", trf("Project opened: {} ({})", project_.name, pathToUtf8(project_.root)));
         loadTask_.reset();
-        updateMcpDiscovery();  // assistants find this editor by its project
+        aiAssistants_.updateDiscovery();  // assistants find this editor by its project
         scenes_.checkRecovery();
         if (then) then(true);
         return;
@@ -415,7 +415,7 @@ void EditorApp::pumpProjectLoad() {
     closeProject();
     projectLock_.release();
     project_ = Project{};
-    updateMcpDiscovery();
+    aiAssistants_.updateDiscovery();
     if (!cancelled) lastOpenError_ = loadTask_->error();
     if (cancelled) loadTask_.reset();
     if (then) then(false);
@@ -436,7 +436,7 @@ void EditorApp::drawLoadingScreen() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav;
     if (ImGui::BeginPopupModal(kId, nullptr, flags)) {
-        const float width = std::min(560.0f * dpiScale_, vp->WorkSize.x - 32.0f * dpiScale_);
+        const float width = std::min(560.0f * preferences_.dpiScale(), vp->WorkSize.x - 32.0f * preferences_.dpiScale());
         const float x = (ImGui::GetWindowWidth() - width) * 0.5f;
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.3f);
         auto line = [&] { ImGui::SetCursorPosX(x); };

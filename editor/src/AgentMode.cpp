@@ -21,7 +21,6 @@ namespace me::editor {
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
-json& mcpSettings(EditorSettings& settings);  // McpWindow.cpp
 
 void EditorApp::initAgentMode() {
     agent_.configure(options_.background, options_.activeFps, options_.idleFps, mcpSettings(settings_));
@@ -45,7 +44,7 @@ bool EditorApp::framesWanted() const { return agent_.framesWanted() || !screensh
 
 bool EditorApp::agentBusy() const {
     if (play_.running() && !play_.paused()) return true;  // the game runs: smooth enough to play and to watch
-    if (loadTask_ || build_.anyRunning() || toolWarmup_) return true;
+    if (loadTask_ || build_.anyRunning() || projectSettings_.warmup()) return true;
     if (!screenshots_.empty() || !playWatches_.empty() || agent_.frameNeeded || framesWanted()) return true;
     if (tools_.pendingCalls() > 0) return true;
     if (Clock::now() - tools_.lastCallTime() < std::chrono::seconds(2)) return true;  // the agent is at work

@@ -22,6 +22,7 @@
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/core/InputControls.h"
+#include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Undo.h"
 #include "me/editor/Widgets.h"
@@ -188,9 +189,9 @@ bool InputActionsPanel::controlPicker(const char* id, json& owner, const char* k
 }
 
 void InputActionsPanel::draw() {
-    ProjectSettings& settings = context_.projectSettings();
+    ProjectSettings& settings = context_.editor.projectSettings();
     ImGui::SetNextWindowSize(ImVec2(980, 560), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Input Actions", "InputActions").c_str(), &context_.windowOpen("InputActions"))) {
+    if (!ImGui::Begin(windowTitle("Input Actions", "InputActions").c_str(), &context_.editor.windowOpen("InputActions"))) {
         ImGui::End();
         return;
     }
@@ -490,7 +491,7 @@ void InputActionsPanel::draw() {
     }
     if (dirty_ && !ImGui::IsAnyItemActive()) {
         dirty_ = false;
-        context_.saveProjectSettings();
+        context_.editor.saveProjectSettings();
     }
     ImGui::End();
 }

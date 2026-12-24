@@ -7,7 +7,6 @@
 editor/include/me/editor/Widgets.h 0 1
 editor/src/AssetPicker.cpp 0 1
 editor/src/EditorUi.cpp 0 3
-editor/src/EditorViewport.cpp 1 0
 packages/me.modeler/editor/ModelerIcons.cpp 0 2
 packages/me.modeler/editor/ModelerPanels.cpp 1 1
 packages/me.modeler/editor/ModelerScene.cpp 1 0

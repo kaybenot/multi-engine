@@ -197,11 +197,13 @@ fs::path EditorApp::projectPath(const std::string& relative, bool mustExist) con
     return p;
 }
 
-std::string EditorApp::relativePath(const fs::path& path) const {
-    std::string s = pathToUtf8(path.lexically_normal().lexically_relative(project_.root.lexically_normal()));
+std::string projectRelativePath(const Project& project, const fs::path& path) {
+    std::string s = pathToUtf8(path.lexically_normal().lexically_relative(project.root.lexically_normal()));
     std::replace(s.begin(), s.end(), '\\', '/');
     return s;
 }
+
+std::string EditorApp::relativePath(const fs::path& path) const { return projectRelativePath(project_, path); }
 
 void EditorApp::commitToolChange() {
     edit_.markChanged(tools_.running().empty() ? std::string(tr("Tool")) : trf("Tool {}", tools_.running()));
@@ -378,7 +380,7 @@ void EditorApp::registerSceneTools() {
         .handler =
             [this, applyComponent, entityJson, resolvePlaceable](const ToolArgs& args, ToolCall&) {
                 requireEditMode();
-                const Vec3 position = args.vec3("position", placementPoint());
+                const Vec3 position = args.vec3("position", sceneView_.placementPoint());
                 if (const json& comps = args.get("components"); !comps.is_null()) {
                     // all or nothing: the values are tried on a scratch entity first
                     if (!comps.is_object()) throw ToolError("'components' must be an object: {\"Component\": {\"field\": value}}");
@@ -497,7 +499,7 @@ void EditorApp::registerSceneTools() {
                 if (!items.is_array() || items.empty()) throw ToolError("'entities' must be a non-empty array.");
                 if (items.size() > 1000) throw ToolError("At most 1000 entities per call.");
                 const json defaults = args.get("defaults").is_object() ? args.get("defaults") : json::object();
-                const Vec3 fallback = placementPoint();
+                const Vec3 fallback = sceneView_.placementPoint();
 
                 struct Plan {
                     std::string name;
@@ -815,8 +817,8 @@ void EditorApp::registerSceneTools() {
                 if (args.boolean("focus", true)) {
                     const ComponentId tid = world->registry().idOf(kTransformName);
                     if (const auto* t = tid != kInvalidComponent ? static_cast<const Transform*>(world->get(tid, e)) : nullptr)
-                        camera_.focus(t->position, 15.0f);
-                    focusOn(e);  // framed by its size when it was drawn last frame
+                        sceneView_.camera().focus(t->position, 15.0f);
+                    sceneView_.focusOn(e);  // framed by its size when it was drawn last frame
                 }
                 return ToolResult::text("Selected " + std::to_string(e) + " (" + entityName(*world, e) + ").");
             },
@@ -844,8 +846,8 @@ void EditorApp::registerSceneTools() {
                 if (edit_.file().empty()) throw ToolError("The scene has never been saved: give a path, e.g. 'Assets/Scenes/Main.scene'.");
                 if (!scenes_.save()) throw ToolError("The scene could not be saved (see console_read).");
                 const std::string rel = relativePath(edit_.file());
-                if (args.boolean("setAsStartup", false)) setStartupScene(rel);  // the default map's first scene
-                return ToolResult::json({{"path", rel}, {"entities", edit_.world().entityCount()}, {"startupScene", startupScenePath()}});
+                if (args.boolean("setAsStartup", false)) maps_.setStartupScene(rel);  // the default map's first scene
+                return ToolResult::json({{"path", rel}, {"entities", edit_.world().entityCount()}, {"startupScene", maps_.startupScene()}});
             },
     });
 
@@ -960,7 +962,7 @@ void EditorApp::registerSceneTools() {
                         for (const FieldDesc& f : d.fields) {
                             json field{{"name", f.name}, {"type", fieldTypeName(f)}, {"sync", syncName(f.mode)}};
                             if (f.offset + f.size <= defaults.size()) field["default"] = scene::fieldValue(f, defaults.data() + f.offset);
-                            if (std::string hint = widgetHint(fieldWidget(d, f, defaults.data()), f); !hint.empty()) field["hint"] = hint;
+                            if (std::string hint = widgetHint(inspector_.fieldWidget(d, f, defaults.data()), f); !hint.empty()) field["hint"] = hint;
                             fields.push_back(std::move(field));
                         }
                         c["fields"] = std::move(fields);
@@ -1012,7 +1014,7 @@ void EditorApp::registerSceneTools() {
         .handler =
             [this](const ToolArgs&, ToolCall&) {
                 requireEditMode();
-                updateAllPrefabInstances();
+                prefabs_.updateAll();
                 return ToolResult::text("Prefab instances updated (see console_read for how many files changed).");
             },
     });

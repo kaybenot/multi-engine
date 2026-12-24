@@ -5,6 +5,7 @@ add_library(me_editor SHARED
     src/EditorApp.cpp
     src/EditorPackages.cpp
     src/SelectionService.cpp
+    src/SceneEditing.cpp
     src/SceneService.cpp
     src/PlayService.cpp
     src/BuildService.cpp
@@ -29,7 +30,12 @@ add_library(me_editor SHARED
     src/UiRecorder.cpp
     src/McpWindow.cpp
     src/mcp/McpServer.cpp
-    src/EditorPanels.cpp
+    src/Inspector.cpp
+    src/InspectorPrefab.cpp
+    src/PanelHosts.cpp
+    src/PlaySettingsPanel.cpp
+    src/PreferencesPanel.cpp
+    src/ProjectLayoutPanel.cpp
     src/ConsolePanel.cpp
     src/NetworkPanel.cpp
     src/Hierarchy.cpp
@@ -42,7 +48,7 @@ add_library(me_editor SHARED
     src/EditorUi.cpp
     src/EventsPanel.cpp
     src/PrefsPanel.cpp
-    src/EditorViewport.cpp
+    src/SceneView.cpp
     src/ScenePalette.cpp
     src/GameView.cpp
     src/HistoryPanel.cpp

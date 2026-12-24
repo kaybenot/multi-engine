@@ -93,14 +93,14 @@ bool EditorApp::prepareAgentSelfTest() {
             // an MCP session, as a client opens it
             int id = 0;
             std::string session;
-            mcp_->handleMessage({{"jsonrpc", "2.0"}, {"id", ++id}, {"method", "initialize"},
+            aiAssistants_.server()->handleMessage({{"jsonrpc", "2.0"}, {"id", ++id}, {"method", "initialize"},
                                  {"params", {{"protocolVersion", "2025-06-18"}, {"capabilities", json::object()}, {"clientInfo", {{"name", "self-test"}, {"version", "1"}}}}}},
                                 "", &session);
-            mcp_->handleMessage({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}, session, nullptr);
+            aiAssistants_.server()->handleMessage({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}, session, nullptr);
             json lastImage;
             // a tool's answer: its JSON (structured content, else the text parsed); errors throw
             auto call = [&](const std::string& tool, json args = json::object(), bool mayFail = false) -> json {
-                const json res = mcp_->handleMessage({{"jsonrpc", "2.0"}, {"id", ++id}, {"method", "tools/call"}, {"params", {{"name", tool}, {"arguments", args}}}},
+                const json res = aiAssistants_.server()->handleMessage({{"jsonrpc", "2.0"}, {"id", ++id}, {"method", "tools/call"}, {"params", {{"name", tool}, {"arguments", args}}}},
                                                      session, nullptr);
                 const json result = res.value("result", json::object());
                 std::string text;
