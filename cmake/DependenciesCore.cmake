@@ -85,34 +85,9 @@ option(ME_PHYSICS_EXACT_POSITIONS "Jolt Physics with double precision positions 
 unset(ME_PHYSICS_DOUBLE_PRECISION CACHE)
 set(DOUBLE_PRECISION ${ME_PHYSICS_EXACT_POSITIONS} CACHE BOOL "" FORCE)
 FetchContent_Declare(jolt
-    URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.6.0.tar.gz
+    URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz
     SOURCE_SUBDIR Build)
 FetchContent_MakeAvailable(jolt)
-# Jolt's gear leaves the ratio out of the impulse on its second body: the wheels exchange the same torque whatever their
-# sizes, and with a negative ratio (a belt) they speed each other up until they spin wildly. (engine_tests: gears)
-set(_gear "${jolt_SOURCE_DIR}/Jolt/Physics/Constraints/ConstraintPart/GearConstraintPart.h")
-file(READ "${_gear}" _gear_code)
-string(REPLACE "mInvI2_B = inBody2." "mInvI2_B = inRatio * inBody2." _gear_fixed "${_gear_code}")
-string(REPLACE "Dot(mInvI2_B) * Square(inRatio)" "Dot(mInvI2_B) * inRatio" _gear_fixed "${_gear_fixed}")
-if(NOT _gear_fixed MATCHES "inRatio \\* inBody2" OR _gear_fixed MATCHES "Square\\(inRatio\\)\\);")
-    message(FATAL_ERROR "Jolt's GearConstraintPart.h changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
-endif()
-if(NOT _gear_fixed STREQUAL _gear_code)  # (once: written again, everything that includes it would build again)
-    file(WRITE "${_gear}" "${_gear_fixed}")
-endif()
-
-# With asserts on, Jolt's mutexes remember which thread holds them, and try_lock reads that without holding the mutex: a data
-# race (scripts/sanitize.sh thread: animation_tests, bodies of several islands falling asleep). Atomic, it is none.
-set(_mutex "${jolt_SOURCE_DIR}/Jolt/Core/Mutex.h")
-file(READ "${_mutex}" _mutex_code)
-string(REPLACE "ASSERTS(thread::id mLockedThreadID;)" "ASSERTS(std::atomic<thread::id> mLockedThreadID;)" _mutex_fixed "${_mutex_code}")
-string(REPLACE "STD_BEGIN\n#include <mutex>" "STD_BEGIN\n#include <atomic>\n#include <mutex>" _mutex_fixed "${_mutex_fixed}")
-if(NOT _mutex_fixed MATCHES "std::atomic<thread::id> mLockedThreadID" OR NOT _mutex_fixed MATCHES "#include <atomic>")
-    message(FATAL_ERROR "Jolt's Mutex.h changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
-endif()
-if(NOT _mutex_fixed STREQUAL _mutex_code)
-    file(WRITE "${_mutex}" "${_mutex_fixed}")
-endif()
 
 # A soft body's constraints are solved one after another along directions that change meanwhile, which leaves a little angular
 # momentum behind, always the same way: a balloon starts to spin by itself and rolls off (60 rad/s at 3000 Pa). Nothing inside
@@ -176,22 +151,44 @@ if(NOT _soft_code MATCHES "Multi Engine: keep the angular momentum")  # (once, a
     file(WRITE "${_soft}" "${_soft_fixed}")
 endif()
 
-# A worker that ran late can take a job from a queue that is still full because of that worker. When the job queues another
-# one, the worker waits for itself and the physics step never ends (physics_tests on two busy cores: 4 of 16 runs). A full
-# queue takes no more jobs instead: the thread that waits for the step runs them, as it does without workers.
-# Jolt 5.7 has another queue, without this.
-set(_jobs "${jolt_SOURCE_DIR}/Jolt/Core/JobSystemThreadPool.cpp")
-file(READ "${_jobs}" _jobs_code)
-string(REPLACE "				std::this_thread::sleep_for(std::chrono::microseconds(100));
-				continue;" "				inJob->Release(); // (the barrier holds the job)
-				return;" _jobs_fixed "${_jobs_code}")
-string(REPLACE "// Sleep a little (we have to wait for other threads to update their head pointer in order for us to be able to continue)"
-    "// Do not wait for their head pointers: this may be one of them (cmake/DependenciesCore.cmake)" _jobs_fixed "${_jobs_fixed}")
-if(NOT _jobs_fixed MATCHES "the barrier holds the job")
-    message(FATAL_ERROR "Jolt's JobSystemThreadPool.cpp changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
-endif()
-if(NOT _jobs_fixed STREQUAL _jobs_code)
-    file(WRITE "${_jobs}" "${_jobs_fixed}")
+# Jobs that the thread waiting for a step has run itself stay in the queue of the thread pool until a worker wakes up and drops
+# them. Many short steps in a row (4000 Hz: 134 in a tick) use up all the jobs before that: an assertion in Debug, a wait of
+# 0.1 ms otherwise. Making a job drops the finished ones at the front of the queue first. Jolt has the same since 5.7.0
+# (commit 78f09c1c, #2244): remove this with the next version. (physics_tests: forces, impulses, speeds, explosions)
+set(_pool "${jolt_SOURCE_DIR}/Jolt/Core/JobSystemThreadPool")
+file(READ "${_pool}.cpp" _pool_code)
+file(READ "${_pool}.h" _pool_header)
+if(NOT _pool_code MATCHES "Multi Engine: drop the finished jobs")  # (once, as above)
+    string(REPLACE [[
+		JPH_ASSERT(false, "No jobs available!");
+]] [[
+		// Multi Engine: drop the finished jobs (cmake/DependenciesCore.cmake)
+		bool freed_jobs = false;
+		while (Job *job = Dequeue(true))
+		{
+			job->Release(); // (it has run: only the reference taken in Enqueue is left)
+			freed_jobs = true;
+		}
+		if (freed_jobs)
+			continue;
+		if (!mThreads.empty())
+			mSemaphore.Release((uint)mThreads.size());
+]] _pool_fixed "${_pool_code}")
+    string(REPLACE "JobSystemThreadPool::Dequeue()\n" "JobSystemThreadPool::Dequeue(bool inOnlyIfDone)\n" _pool_fixed "${_pool_fixed}")
+    string(REPLACE [[
+		if (head == mHead.load(std::memory_order_relaxed)) // Are head, tail and next consistent?
+]] [[
+		if (inOnlyIfDone && sGetIndex(next) != cNullIndex && !mJobs.Get(sGetIndex(next)).IsDone())
+			return nullptr;
+		if (head == mHead.load(std::memory_order_relaxed)) // Are head, tail and next consistent?
+]] _pool_fixed "${_pool_fixed}")
+    string(REPLACE "Dequeue();" "Dequeue(bool inOnlyIfDone = false);" _pool_header_fixed "${_pool_header}")
+    if(NOT _pool_fixed MATCHES "Dequeue\\(true\\)" OR NOT _pool_fixed MATCHES "Dequeue\\(bool inOnlyIfDone\\)"
+       OR NOT _pool_fixed MATCHES "if \\(inOnlyIfDone" OR _pool_header_fixed STREQUAL _pool_header)
+        message(FATAL_ERROR "Jolt's JobSystemThreadPool changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
+    endif()
+    file(WRITE "${_pool}.h" "${_pool_header_fixed}")
+    file(WRITE "${_pool}.cpp" "${_pool_fixed}")
 endif()
 
 # --- Recast & Detour: navigation meshes (package me.navigation; server, client and editor) -------
