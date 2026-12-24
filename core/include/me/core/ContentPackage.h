@@ -50,6 +50,9 @@ public:
     ContentPackage& operator=(const ContentPackage&) = delete;
 
     static std::unique_ptr<ContentPackage> open(const std::filesystem::path& file, std::string* error = nullptr);
+    // A package whose bytes are in memory already (downloaded by a web game): `file` is only its name, and where its
+    // mount folder is relative to. Takes the bytes, which must come from malloc.
+    static std::unique_ptr<ContentPackage> openMemory(void* bytes, size_t size, const std::filesystem::path& file, std::string* error = nullptr);
 
     const std::filesystem::path& file() const { return file_; }
     // The folder the files appear in, relative to the package's folder ("Content"); empty: the package's folder.
@@ -73,6 +76,7 @@ public:
 private:
     ContentPackage() = default;
     bool readInto(const PackedFile& f, uint8_t* dst, std::string* error) const;
+    bool readTable(std::string* error);  // the header and the table of contents of data_
 
     std::filesystem::path file_;
     std::string mountFolder_;
@@ -80,6 +84,7 @@ private:
     std::vector<std::string> keys_;    // key(files_[i].path)
     const uint8_t* data_ = nullptr;    // the mapped package
     uint64_t size_ = 0;
+    bool owned_ = false;               // data_ is memory of openMemory(), not a mapped file
     void* mapping_ = nullptr;          // platform handles (see ContentPackage.cpp)
     void* handle_ = nullptr;
 };

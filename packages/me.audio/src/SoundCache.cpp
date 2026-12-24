@@ -37,6 +37,7 @@ void SoundCache::finish(Entry& e, std::shared_ptr<SoundData> data) {
     ++counters_.decoded;
     if (!data) {
         e.state = State::Failed;
+        e.failedAt = vfs::generation();
         return;
     }
     e.state = State::Ready;
@@ -106,7 +107,9 @@ std::shared_ptr<const SoundData> SoundCache::get(AssetId id, const fs::path& fil
     auto [it, added] = entries_.try_emplace(id);
     Entry& e = it->second;
     e.stretch = stretch;
-    if (added || e.state == State::None || (e.state == State::Ready && !e.data)) queue(id, file, e);  // new, or its samples were dropped
+    if (added || e.state == State::None || (e.state == State::Ready && !e.data) ||  // new, or its samples were dropped,
+        (e.state == State::Failed && e.failedAt != vfs::generation()))                           // or its file may have come (a web game)
+        queue(id, file, e);
     if (e.state != State::Ready) return nullptr;
     e.lastUsed = ++clock_;
     std::shared_ptr<const SoundData> data = e.data;  // (in use now: trim() keeps it, also when it alone is over the budget)

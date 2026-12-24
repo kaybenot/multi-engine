@@ -92,7 +92,7 @@ public sealed unsafe class EventBus
         byte* label = Interned.Get(name);
         var entry = new EventRouter.Entry(this, label, name, data => handler(in Unsafe.AsRef<T>(data)));
         long key = EventRouter.Add(entry);
-        ulong id = Native.Api->EventSubscribe(_world, type, &EventRouter.OnEvent, key, label);
+        ulong id = Native.Api->EventSubscribe(_world, type, (delegate* unmanaged<long, void*, void>)&EventRouter.OnEvent, key, label);
         if (id == 0)
         {
             EventRouter.Remove(key);

@@ -87,19 +87,6 @@ bool clientContainsServerCode(const Project& project);
 // Expected executables of a build (they exist after a successful build).
 GameBuildOutput gameBuildPaths(const Project& project, const std::filesystem::path& outputDir, GamePlatform platform);
 
-// A side's content folders packed into content packages (me/core/ContentPackage.h, docs/design/content-packages.md),
-// the loose folders removed; the last step of buildGame() when Player > Pack content is on. The game mounts them
-// over the same folders (GameRuntime::load), so nothing reads differently:
-//   Content/Audio/ -> Audio.mepak     sounds stored as they are (compressed by their format already, and a stored
-//                                     file streams from the mapped package: music); events, mixer: zstd
-//   Content/       -> Content.mepak   everything else of the content
-//   shaders/       -> Shaders.mepak   the engine's compiled shaders (client)
-// Packages' build steps can split files off into packages of their own with Content/Packs.json (read and removed
-// here): {"packs": [{"file": "Audio.Forest.mepak", "mount": "Content/Audio", "files": ["Sources/wind.wav", ...]}]}
-// (files relative to the mount folder; me.audio puts the sounds only one map plays there, me/audio/SoundBanks.h).
-// level: zstd level (Player > Compression).
-bool packGameContent(const std::filesystem::path& sideDir, int level, const std::function<void(const std::string&)>& log, std::string* error);
-
 bool buildGame(const GameBuildInput& input, GameBuildOutput& output, const std::function<void(const std::string&)>& log,
                std::string* error);
 

@@ -69,7 +69,8 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, int, EventChannelView*> EventChannel;
     public delegate* unmanaged<void*, uint*> EventPending;
     public delegate* unmanaged<void*, int, void*, byte*, void> EventEmit;
-    public delegate* unmanaged<void*, int, delegate* unmanaged<long, void*, void>, long, byte*, ulong> EventSubscribe;
+    // (the handler as void*: .NET in a browser cannot call a function that takes a function pointer)
+    public delegate* unmanaged<void*, int, void*, long, byte*, ulong> EventSubscribe;  // handler: delegate* unmanaged<long, void*, void>
     public delegate* unmanaged<void*, int, byte*, ulong> EventAddReader;
     public delegate* unmanaged<void*, ulong, void> EventUnsubscribe;
     public delegate* unmanaged<void*, void> EventDispatch;

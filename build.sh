@@ -75,7 +75,7 @@ if [ "$WEB" = 1 ]; then
     [ "$ACTION" = test ] && WEBTESTS=ON
     echo "=== C++ for the browser (Emscripten, Release, tests $WEBTESTS) ==="
     emcmake cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=$WEBTESTS ${ME_CMAKE_ARGS:-}
-    if [ "$WEBTESTS" = ON ]; then cmake --build build/web; else cmake --build build/web --target MultiEngineWeb me_web_probe; fi
+    if [ "$WEBTESTS" = ON ]; then cmake --build build/web; else cmake --build build/web --target MultiEngineWeb me_web_probe me_pack_game; fi
     echo "Done: build/web/bin (MultiEngineWeb.o for game builds, me_web_probe.html: serve the folder over http)"
     if [ "$WEBTESTS" = ON ]; then
         echo "=== Tests (Node.js) ==="

@@ -2,7 +2,11 @@
 // Passes when
 //  - the client's C# logs the angle the server's C# sets (it reached the client through replication);
 //  - the page is silent until the first key, as browsers want it, and then plays the game's streamed music without a
-//    gap and its beeps one at a time (not all those the game asked for before the key at once).
+//    gap and its beeps one at a time (not all those the game asked for before the key at once);
+//  - the map Arena's package is downloaded when the player goes there and not before, the game waits for it, and then
+//    its mesh is seen and its sound heard;
+//  - the runtime is downloaded compressed although this server compresses nothing;
+//  - a second visit downloads no content package.
 // CommonJS so that a Playwright installed globally (NODE_PATH) is found too.
 const { createServer } = require('node:http');
 const { readFile } = require('node:fs/promises');
@@ -10,10 +14,14 @@ const { extname, join } = require('node:path');
 const { chromium } = require('playwright');
 
 const root = process.argv[2];
-const kBeep = 440, kMusic = 1000;  // Hz (make_game.py)
+const kBeep = 440, kMusic = 1000, kHum = 2500;  // Hz (make_game.py)
 const kListen = 8;                 // seconds: longer than what a stream reads ahead, and past the music's loop
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
+const requests = [];              // paths asked for
+const kArenaDelay = 3000;         // ms: how long the map's package takes, so that the game has to wait for it
 const server = createServer(async (req, res) => {
+  requests.push(decodeURIComponent(new URL(req.url, 'http://x').pathname));
+  if (req.url.includes('Map.Arena')) await new Promise((r) => setTimeout(r, kArenaDelay));
   try {
     const file = join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
     const body = await readFile(file);
@@ -102,6 +110,40 @@ async function listen(page, errors) {
   if (s.peak > 0.7) errors.push(`peak ${s.peak}: sounds from before the key were played at once`);
 }
 
+// The color in the middle of the page.
+async function middle(page) {
+  const png = (await page.screenshot()).toString('base64');
+  return page.evaluate(async (data) => {
+    const picture = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob());
+    const canvas = new OffscreenCanvas(picture.width, picture.height), context = canvas.getContext('2d');
+    context.drawImage(picture, 0, 0);
+    return [...context.getImageData(picture.width / 2, picture.height / 2, 1, 1).data].slice(0, 3);
+  }, png);
+}
+
+const askedFor = (text) => requests.filter((path) => path.includes(text)).length;
+
+async function travel(page, errors, seen) {
+  if (askedFor('Map.Arena')) errors.push('the map Arena was downloaded before the player went there');
+  const before = await middle(page);
+  if (before[0] > before[1]) errors.push(`the map Main is not green: ${before}`);
+  const start = Date.now();
+  await page.keyboard.press('KeyT', { delay: 200 });
+  if (!(await seen(/web smoke: in the map Arena/, 60000))) return errors.push('the player did not get to the map Arena');
+  const waited = Date.now() - start;
+  console.log(`the map Arena after ${waited} ms, ${askedFor('Map.Arena')} download(s)`);
+  if (askedFor('Map.Arena') !== 1) errors.push(`${askedFor('Map.Arena')} downloads of the map Arena`);
+  if (waited < kArenaDelay) errors.push('the player was in the map Arena before its files');
+  if (!(await seen(/web smoke: client frame \d+, spin [\d.]+/, 30000))) errors.push('no replicated angle in the map Arena');
+  await page.evaluate(heard, [kHum, kMusic]);  // (what was heard so far)
+  await new Promise((r) => setTimeout(r, 4000));
+  const hum = [...((await page.evaluate(heard, [kHum, kMusic])).beeps ?? [0])].sort((a, b) => a - b);
+  const level = hum[Math.floor(hum.length / 2)], after = await middle(page);
+  console.log(`the map Arena: the color in the middle ${after}, its sound ${level?.toFixed(3)}`);
+  if (!(after[0] > 2 * after[1])) errors.push(`the wall of the map Arena is not seen: ${after}`);
+  if (!(level > 0.05)) errors.push(`the sound of the map Arena is not heard: ${level}`);
+}
+
 async function main() {
   await new Promise((r) => server.listen(0, r));
   const port = server.address().port;
@@ -117,11 +159,19 @@ async function main() {
   await page.addInitScript(tapSpeakers);
   const errors = [];
   let passed = false;
+  const waiting = new Set();  // { pattern, resolve } of seen()
+  const seen = (pattern, ms) => new Promise((resolve) => {
+    const one = { pattern, resolve: (found) => { waiting.delete(one); clearTimeout(timeout); resolve(found); } };
+    const timeout = setTimeout(() => one.resolve(false), ms);
+    waiting.add(one);
+  });
   const done = new Promise((resolve) => {
     page.on('console', (m) => {
       const text = m.text();
       console.log(text);
-      if (/\[ERROR\]|could not start/.test(text)) errors.push(text);
+      if (/\[ERROR\]|could not start|is used outside of its map/.test(text)) errors.push(text);
+      for (const one of [...waiting]) if (one.pattern.test(text)) one.resolve(true);
+      if (/the game ended/.test(text)) { errors.push(text); resolve(); }
       const spin = /web smoke: client frame \d+, spin (-?[\d.]+)/.exec(text);
       if (spin && Number(spin[1]) > 0) { passed = true; resolve(); }
     });
@@ -136,6 +186,17 @@ async function main() {
   await Promise.race([done, new Promise((r) => { timer = setTimeout(r, 180000); })]);
   clearTimeout(timer);  // it would keep Node.js running for the rest of the three minutes
   if (passed && !errors.length) await listen(page, errors);
+  if (passed && !errors.length) await travel(page, errors, seen);
+  if (passed && !errors.length) {
+    if (!askedFor('dotnet.native') || requests.some((path) => /dotnet\.native.*\.wasm\.(br|gz)$/.test(path)) === false)
+      errors.push('the runtime was not downloaded compressed');
+    requests.length = 0;
+    const again = seen(/web smoke: client frame \d+, spin [\d.]+/, 120000);
+    await page.reload();
+    if (!(await again)) errors.push('no replicated angle on the second visit');
+    console.log(`the second visit: ${requests.length} requests, ${askedFor('.mepak')} content packages`);
+    if (askedFor('.mepak')) errors.push(`content packages downloaded again: ${requests.filter((path) => path.includes('.mepak'))}`);
+  }
   await browser.close();
   server.close();
   if (!passed || errors.length) {

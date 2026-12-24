@@ -91,6 +91,7 @@ private:
         bool waiting = false;
         std::chrono::steady_clock::time_point arrived{};
         uint64_t generation = 0;  // results of an older request are thrown away
+        uint32_t failedAt = 0;  // Failed: vfs::generation() then
         float stretch = 1.0f;     // a stretched version of a sound
         std::filesystem::path file;  // (to forget stretched versions with their file)
     };

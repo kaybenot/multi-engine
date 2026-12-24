@@ -191,6 +191,7 @@ void AssetManager::read(const std::shared_ptr<detail::AssetSlot>& slot, const Lo
     const FileStamp stamp = stampOf(file);
     // a file that is not there: nothing to read (and nothing to say when the loader expects that)
     const bool missing = stamp == 0;
+    if (missing) vfs::reportMissing(file);
     std::shared_ptr<void> value = loader.load && !missing ? loader.load(file, &error) : nullptr;
     bool usable = false;
     std::string problem;
@@ -444,9 +445,11 @@ void AssetManager::refresh() {
     checkFiles(true);
 }
 
-// Looks at the file of every loaded asset and reads the changed ones again: as background jobs, or (`now`) on
+void AssetManager::retryFailed() { checkFiles(false, true); }
+
+// Looks at the file of every loaded asset (onlyFailed: of those that could not be read) and reads the changed ones again: as background jobs, or (`now`) on
 // this thread before it returns.
-void AssetManager::checkFiles(bool now) {
+void AssetManager::checkFiles(bool now, bool onlyFailed) {
     struct Candidate {
         std::shared_ptr<detail::AssetSlot> slot;
         std::type_index type;
@@ -456,9 +459,10 @@ void AssetManager::checkFiles(bool now) {
     {
         std::shared_lock lock(impl_->mutex);
         for (const auto& [type, t] : impl_->types) {
-            if (!t->loader.load || !t->loader.watch) continue;
+            if (!t->loader.load || (!t->loader.watch && !onlyFailed)) continue;
             auto look = [&](const std::shared_ptr<detail::AssetSlot>& slot) {
-                if (slot->state.load(std::memory_order_acquire) == AssetState::Loading || slot->reloading.load(std::memory_order_acquire)) return;
+                const AssetState state = slot->state.load(std::memory_order_acquire);
+                if (state == AssetState::Loading || (onlyFailed && state != AssetState::Failed) || slot->reloading.load(std::memory_order_acquire)) return;
                 candidates.push_back({slot, type, t->loader});
             };
             for (const auto& [id, slot] : t->byId) look(slot);
