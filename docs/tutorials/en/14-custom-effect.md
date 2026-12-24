@@ -114,9 +114,9 @@ What the description gives the editor:
 ## Build and use it
 
 1. Package Manager → your package → **Build**. The editor compiles it against the engine's SDK and loads it.
-2. Audio Designer → a track's *Effects* tab → *+ Effect* → **Modulation → Pulse**. It plays at once; the *Depth* knob
+2. Audio Designer → *FX* on a track → *Add effect* → **Modulation → Pulse**. It plays at once; the *Depth* knob
    is on its panel.
-3. The *Modulation* tab → *+ Modulation* on *Pulse → Depth*: an LFO on it, or a curve against a parameter. Or put it
+3. *Add movement* → **LFO**, wired to the *Depth* pin of the node, or a curve against a parameter. Or put it
    on a bus in the Audio Mixer, where a snapshot can set it.
 
 An event that uses the effect opens without the package too: the element shows as missing, the sound goes past it,

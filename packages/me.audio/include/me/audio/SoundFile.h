@@ -1,5 +1,5 @@
 #pragma once
-// Sound files outside the engine's mixer: decoding a whole file (wav, flac, mp3, ogg) to floats, the peaks an
+// Sound files outside the engine's mixer: decoding a whole file (wav, flac, mp3, ogg; a .soundgraph is rendered) to floats, the peaks an
 // editor draws a waveform from, and what a game build does with the project's sounds.
 //
 // A build writes sounds as IMA ADPCM .wav files (4 bits per sample: a quarter of 16-bit PCM) at the project's
@@ -66,6 +66,7 @@ bool writeAdpcmWav(const std::filesystem::path& file, const SoundData& sound, st
 struct AudioBuildReport {
     int files = 0;
     int compressed = 0;
+    int rendered = 0;          // sound graphs that became sounds
     uint64_t bytesBefore = 0;  // of the sounds that were compressed
     uint64_t bytesAfter = 0;
 };

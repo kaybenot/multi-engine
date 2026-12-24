@@ -7,10 +7,16 @@
 //             fit, the loop region, the 3D preview, rendering to a file, the list of shortcuts, save
 //   left      the browser: Events (folders, search, a play button on every event, a mark on events with a
 //             problem; "Find uses") and Sounds (Audio/Sources: one click hears it, drag it onto a track)
-//   middle    the parameters of the event (sliders that drive the preview), the arrangement and, under it, the
-//             clip editor of the selected clip (its whole sound, the part it plays, handles for its offset,
-//             end and fades)
+//   middle    the parameters of the event (sliders that drive the preview) and the arrangement
 //   right     the inspector of what is selected: the clip, its track, the event
+//
+// Everything deeper is a window of its own, as many at once as one likes (docs/design/audio-graphs.md):
+//
+//   double-click notes       the piano roll, the instrument and a keyboard to play and record with
+//   double-click a sound     the sound (trim, fades) and the graph of effects it alone goes through
+//   double-click an event    the nested event
+//   double-click empty space a list of what to put there: a sound, notes, a generated sound, another event
+//   FX on a track            the graph of the whole track; Event effects in the toolbar: of the whole event
 //
 // The arrangement (me/editor/Timeline.h: Ctrl + wheel zooms at the cursor, the middle button pans, F fits): click
 // or drag in the ruler to move the playhead (while it plays the sound follows); tracks with clips that show their
@@ -30,11 +36,15 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "ChainGraphUi.h"
+#include "KeyboardUi.h"
+#include "LiveKeys.h"
 #include "NotesUi.h"
 #include "Waveforms.h"
 #include "me/audio/AudioEngine.h"
@@ -63,6 +73,10 @@ public:
     // edited in this document. `openWindow` shows the Audio Designer. True when it drew the inspector.
     bool drawInspector(EditorContext& context, const AssetInfo& info, const std::function<void()>& openWindow);
     WaveformCache& waveforms() { return waves_; }
+    // Opens a .soundgraph file in the Sound Graph window (the package's editor sets it).
+    std::function<void(const std::filesystem::path& file)> openSoundGraph;
+    // The window is not shown: nothing of it sounds.
+    void silence();
 
 private:
     using Clip = std::pair<int, int>;  // track, instrument
@@ -72,8 +86,7 @@ private:
     void drawSoundList(EditorContext& context);
     void drawTransport(EditorContext& context);
     void drawInspectorPanel(EditorContext& context);
-    void drawClipEditor(EditorContext& context);
-    void drawEffectsPanel(EditorContext& context);
+    void drawClipEditor(EditorContext& context, audio::AudioClip* clip);
     void drawModulationPanel(EditorContext& context);
     std::shared_ptr<audio::AudioEventDesc> previewDesc() const;  // what the preview plays (solo mutes the other tracks)
     void drawShortcuts();
@@ -176,7 +189,6 @@ private:
         uint32_t latency = 0;
     };
     mutable std::map<std::string, FrozenLook> frozenLooks_;
-    int effectsTarget_ = -2;  // the Effects panel shows: -2 the selected track, -1 the event's chain, >= 0 that track
     // meters of the preview's tracks: peak per channel, falling back
     std::vector<std::array<float, 2>> trackPeaks_;
     double meterTime_ = 0.0;
@@ -209,7 +221,7 @@ private:
     float previewAngle_ = 60.0f, previewDistance_ = 3.0f;
     std::map<std::string, float> previewParams_;
     std::string newParameter_;
-    int modSelected_ = -1;  // the Modulation tab's selected modulation
+    int modSelected_ = -1;  // the Modulation window's selected modulation
     // music
     audio::TempoMap tempoMap_;  // the event's, this frame
     bool metronome_ = false, countIn_ = false;
@@ -220,17 +232,60 @@ private:
     double laneMenuTime_ = 0.0;
     void drawArrangementLane(ImVec2 min, ImVec2 max, bool& changed);
     // instruments and notes
-    audioui::NotesView notesView_;
-    std::string notesPattern_;  // the pattern the Notes tab shows (its view is reset when it changes)
-    void drawNotesPanel(EditorContext& context);
-    void importMidi(EditorContext& context, const std::filesystem::path& file, bool newTracks);
-    void drawNoNoteClip(EditorContext& context, const std::function<void()>& midiMenu);
-    bool addInstrumentTrack(const std::string& plugin);
-    void addNoteClip(int track, float start);
-    float freeNoteClipStart(int track) const;
+    // `into`: a pattern whose notes are replaced; empty: new tracks
+    void importMidi(EditorContext& context, const std::filesystem::path& file, const std::string& into);
     std::string newPattern(float beats);
     void makeUnique(int track, int clip);
     void drawTransitionsPanel(EditorContext& context);
+    // the windows of clips, tracks and the event (AudioDesignerWindows.cpp)
+    enum class Panel { Notes, Clip, Track, Event, Instrument, Modulation, Transitions };
+    struct PanelWindow {
+        Panel kind = Panel::Event;
+        std::string track, clip;  // ids
+        bool open = true, focus = true;
+        audioui::ChainGraphView graph;
+        // notes and the keyboard
+        audioui::NotesView notes;
+        std::string pattern;  // whose notes the view was fitted to
+        audioui::KeyboardView keyboard;
+        audioui::LiveKeys keys;
+        uint64_t keysRevision = 0;
+        bool device = true;  // the instrument's knobs are shown next to the notes
+        bool recording = false, quantize = true;
+        struct Held {
+            double at = 0.0;   // when it was pressed (seconds)
+            float beat = 0.0f;  // in the pattern
+            int velocity = 100;
+        };
+        std::map<int, Held> held;  // keys being recorded
+    };
+    void openPanel(Panel kind, int track = -1, int clip = -1);
+    void openClip(EditorContext& context, int track, int clip);
+    void drawPanels(EditorContext& context);
+    void drawNotesWindow(EditorContext& context, PanelWindow& w, int track, int clip);
+    void drawClipWindow(EditorContext& context, PanelWindow& w, int track, int clip);
+    void drawTrackWindow(EditorContext& context, PanelWindow& w, int track);
+    void drawEventWindow(EditorContext& context, PanelWindow& w);
+    void drawInstrumentWindow(EditorContext& context, PanelWindow& w, int track);
+    void drawKeys(EditorContext& context, PanelWindow& w, int track, int clip, float height, const std::vector<int>& sounding, const std::function<std::string(int)>& name);
+    void record(EditorContext& context, PanelWindow& w, int track, int clip, const audioui::KeyPress& press);
+    bool drawSends(EditorContext& context, audio::AudioTrack& track);
+    bool drawAddMenu(EditorContext& context, bool opened);
+    int addNotes(int track, double at, const audio::EffectElement& instrument);  // the clip
+    void addNotesTrack(EditorContext& context);  // a synthesizer, a bar of notes and their window
+    std::string instrumentName(EditorContext& context, const audio::EffectElement& instrument) const;
+    // What can be an instrument (inside an open menu): plugins, and sound graphs of the project. True: chosen.
+    bool instrumentChoices(EditorContext& context, audio::EffectElement& instrument);
+    bool instrumentPicker(EditorContext& context, const char* id, audio::EffectElement& instrument, float width);
+    audioui::ChainContext chainContext(EditorContext& context, int strip);
+    audioui::ModulationContext modulationContext(EditorContext& context) const;
+    static void playSoundAlone(void* self, AssetId sound);
+    std::vector<std::unique_ptr<PanelWindow>> panels_;
+    uint64_t revision_ = 1;                       // of event_: grows with every edit
+    float recordFrom_ = 0.0f, recordTo_ = 0.0f;  // seconds the preview goes round while notes are recorded
+    bool addOpen_ = false;                        // opens the list of what to add at menuTime_ on addTrack_ (-1: a new track)
+    int addTrack_ = -1;
+    std::string addFilter_;
     WaveformCache waves_;
     // browser
     std::map<AssetId, std::string> problems_;

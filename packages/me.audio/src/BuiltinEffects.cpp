@@ -529,12 +529,14 @@ const PluginInfo kSpatializerInfo{"me.spatializer", "Spatializer", "Spatial", 1,
 
 }  // namespace
 
-void registerLibraryPlugins();  // EffectsLibrary.cpp
+void registerLibraryPlugins();   // EffectsLibrary.cpp
+void registerGraphInstrument();  // GraphInstrument.cpp
 
 void registerBuiltinPlugins() {
     static std::once_flag once;
     std::call_once(once, [] {
         registerLibraryPlugins();
+        registerGraphInstrument();
         registerPlugin({&kLowpassInfo, &make<FilterEffect<FilterShape::Lowpass>>});
         registerPlugin({&kHighpassInfo, &make<FilterEffect<FilterShape::Highpass>>});
         registerPlugin({&kPeakInfo, &make<FilterEffect<FilterShape::Peak>>});

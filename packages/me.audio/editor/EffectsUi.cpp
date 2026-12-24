@@ -23,7 +23,7 @@ const PluginInfo* infoOf(const EffectElement& e) {
     return f ? f->info : nullptr;
 }
 
-ui::ValueSpec specOf(const ParamInfo& p) {
+ui::ValueSpec specOfParam(const ParamInfo& p) {
     ui::ValueSpec s;
     s.min = p.min;
     s.max = p.max;
@@ -254,6 +254,42 @@ bool loudnessPanel(EffectElement& e, const PluginInfo&, const ChainContext& ctx,
     return false;
 }
 
+// A sound graph as an instrument: which graph, how many voices, and the way to its editor.
+bool soundGraphPanel(EffectElement& e, const PluginInfo&, const ChainContext& ctx, bool& full) {
+    full = true;
+    bool changed = false;
+    const std::string current = e.state.is_object() ? e.state.value("graph", std::string()) : std::string();
+    std::string shown;
+    for (const auto& [id, path] : ctx.sounds)
+        if (id == current) shown = path;
+    if (ImGui::BeginCombo("##graph", shown.empty() ? tr("(choose a sound graph)") : shown.c_str(), ImGuiComboFlags_HeightLarge)) {
+        bool any = false;
+        for (const auto& [id, path] : ctx.sounds) {
+            if (!path.ends_with(".soundgraph")) continue;
+            any = true;
+            if (!ImGui::Selectable(path.c_str(), id == current)) continue;
+            if (!e.state.is_object()) e.state = nlohmann::json::object();
+            e.state["graph"] = id;
+            e.state.erase("desc");
+            changed = true;
+        }
+        if (!any) ImGui::TextDisabled("%s", tr("None yet: Create > Sound Graph in the Project window."));
+        ImGui::EndCombo();
+    }
+    if (!shown.empty() && ctx.openSound) {
+        ImGui::SameLine();
+        if (ui::button(tr("Edit"), ui::Icon::Tool, tr("Opens the graph that makes the sound"))) ctx.openSound(current);
+    }
+    int voices = e.state.is_object() ? e.state.value("voices", 8) : 8;
+    if (ImGui::InputInt(tr("Voices"), &voices)) {
+        if (!e.state.is_object()) e.state = nlohmann::json::object();
+        e.state["voices"] = std::max(1, voices);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Notes that can sound at once; each costs as much as the graph."));
+    return changed;
+}
+
 // The convolution reverb: which sound is its impulse response (the element's state).
 bool convolutionPanel(EffectElement& e, const PluginInfo&, const ChainContext& ctx, bool& full) {
     full = true;
@@ -286,10 +322,11 @@ void registerBuiltinPanels() {
     panels()["me.analyzer"] = &analyzerPanel;
     panels()["me.loudness"] = &loudnessPanel;
     panels()["me.convolution"] = &convolutionPanel;
+    panels()["me.soundgraph"] = &soundGraphPanel;
 }
 
 // An element's panel and controls, the same in the rack and the mixer's popup.
-bool elementBody(EffectElement& e, const PluginInfo& info, const ChainContext& ctx, bool wide) {
+bool elementPanelImpl(EffectElement& e, const PluginInfo& info, const ChainContext& ctx, bool wide) {
     registerBuiltinPanels();
     bool changed = false, full = true;
     if (auto it = panels().find(info.id); it != panels().end() && it->second) changed |= it->second(e, info, ctx, full);
@@ -298,6 +335,9 @@ bool elementBody(EffectElement& e, const PluginInfo& info, const ChainContext& c
 }
 
 }  // namespace
+
+ui::ValueSpec valueSpec(const ParamInfo& p) { return specOfParam(p); }
+bool elementPanel(EffectElement& e, const PluginInfo& info, const ChainContext& ctx, bool wide) { return elementPanelImpl(e, info, ctx, wide); }
 
 void registerEffectPanel(const char* pluginId, EffectPanel panel) {
     registerBuiltinPanels();
@@ -342,13 +382,6 @@ std::string instrumentMenu() {
     return chosen;
 }
 
-std::string defaultInstrument() {
-    if (findPlugin("me.synth")) return "me.synth";
-    for (const PluginFactory& f : plugins())
-        if (f.info->kind == PluginKind::Instrument && !(f.info->flags & kPluginHidden)) return f.info->id;
-    return {};
-}
-
 bool instrumentDevice(EffectElement& e, const ChainContext& ctx) {
     bool changed = false;
     const PluginInfo* info = infoOf(e);
@@ -379,7 +412,7 @@ bool instrumentDevice(EffectElement& e, const ChainContext& ctx) {
         ui::helpBox(trf("The instrument {} is not here (a package that is off?). The track is silent; its settings stay in the file.", e.plugin).c_str(), 1);
     } else {
         ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
-        changed |= elementBody(e, *info, ctx, true);
+        changed |= elementPanelImpl(e, *info, ctx, true);
         ImGui::PopItemWidth();
     }
     ImGui::PopID();
@@ -447,9 +480,11 @@ bool effectControls(EffectElement& e, const PluginInfo& info, const ChainContext
             }
             inRow = 0;
         } else {
-            if (inRow > 0 && inRow < perRow) ImGui::SameLine();
-            if (inRow >= perRow) inRow = 0;
-            if (ui::knob(tr(p.name), &value, specOf(p))) {
+            const float knobWidth = std::max(fs * 4.2f, ImGui::CalcTextSize(tr(p.name)).x);
+            if (inRow > 0 && inRow < perRow && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + knobWidth <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+                ImGui::SameLine();
+            else inRow = 0;
+            if (ui::knob(tr(p.name), &value, specOfParam(p))) {
                 e.setParam(p.id, value);
                 changed = true;
             }
@@ -516,7 +551,7 @@ bool chainList(const char* id, std::vector<EffectElement>& chain, const ChainCon
                 changed |= ImGui::Checkbox(tr("Bypass"), &e.bypass);
             }
             ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
-            changed |= elementBody(e, *info, ctx, false);
+            changed |= elementPanelImpl(e, *info, ctx, false);
             ImGui::PopItemWidth();
             ImGui::EndPopup();
         }
@@ -600,7 +635,7 @@ bool chainRack(const char* id, std::vector<EffectElement>& chain, const ChainCon
                     ui::helpBox(trf("The plugin {} is not here (a package that is off?). The sound goes past it; its settings stay in the file.", e.plugin).c_str(), 1);
                 } else {
                     if (e.bypass) ImGui::BeginDisabled();
-                    changed |= elementBody(e, *info, ctx, false);
+                    changed |= elementPanelImpl(e, *info, ctx, false);
                     if (e.bypass) ImGui::EndDisabled();
                 }
             }

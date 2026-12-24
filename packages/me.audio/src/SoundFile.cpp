@@ -11,6 +11,8 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/AudioEvent.h"
+#include "me/audio/OfflineRender.h"
+#include "me/audio/SoundGraph.h"
 #include "me/core/VirtualFiles.h"
 #include "AudioFiles.h"
 
@@ -74,10 +76,18 @@ struct SoundDecoder::Impl {
     ma_decoder decoder;
     std::shared_ptr<SoundData> data;  // null: the file cannot be read
     std::vector<float> buffer;
+    // a sound graph is not decoded but rendered, whole, by the first step()
+    fs::path graph;
+    uint32_t graphRate = 0;
 };
 
 SoundDecoder::SoundDecoder(const fs::path& file, uint32_t sampleRate) : impl_(std::make_unique<Impl>()) {
     Impl& m = *impl_;
+    if (lowerExtension(file) == kSoundGraphExtension) {
+        m.graph = file;
+        m.graphRate = sampleRate;
+        return;
+    }
     const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, sampleRate);
     if (initDecoder(file, config, m.decoder) != MA_SUCCESS) return;  // loose, or in a game build's content package
     if (m.decoder.outputChannels == 0 || m.decoder.outputSampleRate == 0) {
@@ -93,11 +103,16 @@ SoundDecoder::SoundDecoder(const fs::path& file, uint32_t sampleRate) : impl_(st
 }
 
 SoundDecoder::~SoundDecoder() {
-    if (impl_->data) ma_decoder_uninit(&impl_->decoder);
+    if (impl_->data && impl_->graph.empty()) ma_decoder_uninit(&impl_->decoder);
 }
 
 bool SoundDecoder::step(uint32_t frames) {
     Impl& m = *impl_;
+    if (!m.graph.empty()) {
+        SoundGraphDesc desc;
+        if (!m.data && readSoundGraph(m.graph, desc)) m.data = renderSoundGraph(desc, m.graphRate, sharedSoundLoader());
+        return false;
+    }
     if (!m.data) return false;
     m.buffer.resize(static_cast<size_t>(frames) * m.data->channels);
     ma_uint64 read = 0;
@@ -109,7 +124,7 @@ bool SoundDecoder::step(uint32_t frames) {
 std::shared_ptr<SoundData> SoundDecoder::take() {
     Impl& m = *impl_;
     if (!m.data) return nullptr;
-    ma_decoder_uninit(&m.decoder);
+    if (m.graph.empty()) ma_decoder_uninit(&m.decoder);
     std::shared_ptr<SoundData> data = std::move(m.data);
     data->frames = data->samples.size() / data->channels;
     data->samples.shrink_to_fit();
@@ -126,6 +141,16 @@ std::shared_ptr<SoundData> decodeSoundFile(const fs::path& file, uint32_t sample
 bool readSoundFileInfo(const fs::path& file, SoundFileInfo& out) {
     out = SoundFileInfo{};
     const std::string ext = lowerExtension(file);
+    if (ext == kSoundGraphExtension) {
+        SoundGraphDesc desc;
+        if (!readSoundGraph(file, desc)) return false;
+        out.channels = static_cast<uint32_t>(desc.channels);
+        out.sampleRate = 48000;  // (it is rendered at any rate)
+        out.frames = static_cast<uint64_t>(std::llround(static_cast<double>(desc.length) * out.sampleRate));
+        if (out.frames == 0)  // it lasts until it is silent: only making it tells
+            if (const auto sound = decodeSoundFile(file, out.sampleRate)) out.frames = sound->frames;
+        return true;
+    }
     out.compressed = ext == ".mp3" || ext == ".ogg";
     if (ext == ".wav") {  // PCM (1) and float (3) are plain; anything else (ADPCM, ...) is compressed already
         std::ifstream in(file, std::ios::binary);  // the editor's sources (the header only)
@@ -319,7 +344,44 @@ bool buildAudioFolder(const fs::path& from, const fs::path& to, bool compress, A
     for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
         if (it->is_regular_file()) all.push_back(it->path());
     std::sort(all.begin(), all.end());
-    std::set<fs::path> done;  // written already: compressed sounds and their .meta files
+    std::set<fs::path> done;  // written already: rendered and compressed sounds and their .meta files
+    // Sound graphs become sounds, so that a game loads them like any other. Those an instrument plays stay graphs.
+    std::vector<fs::path> graphs;
+    for (const fs::path& file : all) {
+        if (lowerExtension(file) == kSoundGraphExtension) graphs.push_back(file);
+        if (const AssetId id = file.extension() == ".meta" ? 0 : idOf(file)) shareSoundPath(id, file);
+    }
+    if (!graphs.empty()) {
+        std::set<AssetId> played;
+        for (const fs::path& file : all) {
+            AudioEventDesc d;
+            if (file.extension() != ".audioevent" || !readAudioEvent(file, d)) continue;
+            for (const AudioTrack& t : d.tracks)
+                if (const auto& state = t.instrument.state; state.is_object() && state.contains("graph") && state["graph"].is_string())
+                    played.insert(AssetDatabase::idFromString(state["graph"].get<std::string>()));
+        }
+        for (const fs::path& file : graphs) {
+            const AssetId id = idOf(file);
+            if (played.count(id)) continue;
+            const auto sound = decodeSoundFile(file, sampleRate);
+            if (!sound) continue;
+            fs::path target = to / file.lexically_relative(from);
+            target += ".wav";
+            const bool ok = compress && !keep.count(id) ? writeAdpcmWav(target, *sound, error)
+                                                        : (fs::create_directories(target.parent_path(), ec), writeWavFile(target, sound->samples.data(), sound->frames, sound->channels, sound->sampleRate, 24, error));
+            if (!ok) return false;
+            ++report.files;
+            ++report.rendered;
+            done.insert(file);
+            fs::path meta = file, targetMeta = target;
+            meta += ".meta";
+            targetMeta += ".meta";
+            if (fs::exists(meta, ec)) {
+                if (!copy(meta, targetMeta)) return false;
+                done.insert(meta);
+            }
+        }
+    }
     if (compress) {
         for (const fs::path& file : all) {
             const std::string ext = lowerExtension(file);
