@@ -177,13 +177,14 @@ bool staticCandidate(const World& world, EntityId e) {
     };
     if (reg.idOf(kStaticName) == kInvalidComponent || reg.idOf(kTransformName) == kInvalidComponent) return false;
     if (has(kStaticName) || has(kServerOnlyName) || has(kClientOnlyName) || !has(kTransformName)) return false;
-    if (!has(kModelName) && !has(kColliderName) && !has("MultiEngine.Terrain")) return false;  // nothing to see or collide with
+    if (!has(kModelName) && !has(kColliderName) && !has("MultiEngine.Terrain") && !has("MultiEngine.SplineObjects") && !has("MultiEngine.SplineMesh"))
+        return false;  // nothing to see or collide with
     const auto* comps = world.componentsOf(e);
     if (!comps) return false;
     for (ComponentId c : *comps) {
         const ComponentDesc& desc = reg.get(c);
         if (desc.name.rfind("MultiEngine.", 0) != 0) return false;  // the game's data: game code works with it
-        if (desc.name == kCharacterControllerName || desc.name == kCameraName) return false;
+        if (desc.name == kCharacterControllerName || desc.name == kCameraName || desc.name == "MultiEngine.SplineFollow") return false;
         // something that changes all the time (animation, ...): the Transform alone is fine, it never moves
         if (desc.unreliableMask != 0 && desc.name != kTransformName) return false;
     }
