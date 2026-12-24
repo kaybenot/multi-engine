@@ -6,9 +6,12 @@
 // metallic, smoothness, emission, occlusion), written into three color targets instead:
 //
 //   target 0  RGBA8 unorm   rgb = base color, sRGB-encoded (0..1)   a = occlusion
-//   target 1  RGBA16 float  xy  = normal, octahedral (0..1)         z = smoothness, w = metallic
-//   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + editor selection highlight (0..1);
-//                                                                       0 (the clear value) = no surface here
+//   target 1  RGBA16 float  rgb = normal (0..1)                     a = 1 + smoothness; 0 (the clear value) = no normal
+//   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + metallic + 2 x editor selection highlight
+//                                                                       (0..15); 0 (the clear value) = no surface here
+//
+// Target 1 is also what the depth prepass writes (prepass.slang: alpha 1), so the screen-space effects read the
+// G-buffer's normals in place of the prepass's, and the prepass can add the forward materials' normals to it.
 //
 // The depth is the camera's own depth buffer: the position is rebuilt from it. The lighting pass decodes the
 // surface with meDecodeGBuffer() and lights it with meShadeLit(), the function psMain uses, so a surface looks
@@ -17,7 +20,6 @@
 #pragma once
 #include "me_core.slang"
 #include "me_lighting.slang"  // MESurface
-#include "me_screen.slang"    // meOctEncode, meOctDecode
 
 struct MEGBufferOutput
 {
@@ -28,13 +30,16 @@ struct MEGBufferOutput
 
 // The largest emission a half float keeps (larger values would become infinity).
 static const float ME_GBUFFER_MAX_EMISSION = 65000.0;
+// The steps of the editor's selection highlight.
+static const float ME_GBUFFER_HIGHLIGHTS = 15.0;
 
 MEGBufferOutput meEncodeGBuffer(MESurface s, float highlight)
 {
     MEGBufferOutput o;
     o.target0 = float4(meLinearToSRGB(saturate(s.baseColor)), saturate(s.occlusion));
-    o.target1 = float4(meOctEncode(normalize(s.normalWS)), saturate(s.smoothness), saturate(s.metallic));
-    o.target2 = float4(clamp(s.emission, -ME_GBUFFER_MAX_EMISSION, ME_GBUFFER_MAX_EMISSION), 1.0 + saturate(highlight));
+    o.target1 = float4(normalize(s.normalWS) * 0.5 + 0.5, 1.0 + saturate(s.smoothness));
+    o.target2 = float4(clamp(s.emission, -ME_GBUFFER_MAX_EMISSION, ME_GBUFFER_MAX_EMISSION),
+                       1.0 + saturate(s.metallic) + 2.0 * round(saturate(highlight) * ME_GBUFFER_HIGHLIGHTS));
     return o;
 }
 
@@ -43,11 +48,12 @@ bool meDecodeGBuffer(float4 target0, float4 target1, float4 target2, out MESurfa
 {
     s.baseColor = meSRGBToLinear(target0.rgb);
     s.occlusion = target0.a;
-    s.normalWS = meOctDecode(target1.xy);
-    s.smoothness = target1.z;
-    s.metallic = target1.w;
+    s.normalWS = normalize(target1.xyz * 2.0 - 1.0);
+    s.smoothness = saturate(target1.w - 1.0);
+    float step = clamp(floor((target2.a - 1.0) * 0.5), 0.0, ME_GBUFFER_HIGHLIGHTS);
+    s.metallic = saturate(target2.a - 1.0 - 2.0 * step);
     s.emission = target2.rgb;
     s.alpha = 1.0;
-    highlight = saturate(target2.a - 1.0);
+    highlight = step / ME_GBUFFER_HIGHLIGHTS;
     return target2.a >= 0.5;
 }

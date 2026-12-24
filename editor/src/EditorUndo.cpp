@@ -280,6 +280,7 @@ json EditorApp::playSettingsState() const {
                 {"latency", play_.settings().network.latencyMs},
                 {"jitter", play_.settings().network.jitterMs},
                 {"loss", play_.settings().network.lossPercent},
+                {"bandwidth", play_.settings().network.kilobytesPerSecond},
                 {"timeScale", play_.timeScale()},
                 {"streamingOverlay", streamingOverlay_},
                 {"autoBuildScripts", settings_.autoBuildScripts}};
@@ -288,7 +289,8 @@ json EditorApp::playSettingsState() const {
 void EditorApp::restorePlaySettings(const json& j) {
     play_.settings().clientCount = j.value("clients", play_.settings().clientCount);
     play_.settings().clientStartMaps = j.value("startMaps", play_.settings().clientStartMaps);
-    play_.settings().network = {.latencyMs = j.value("latency", 0.0), .jitterMs = j.value("jitter", 0.0), .lossPercent = j.value("loss", 0.0)};
+    play_.settings().network = {.latencyMs = j.value("latency", 0.0), .jitterMs = j.value("jitter", 0.0), .lossPercent = j.value("loss", 0.0),
+                                .kilobytesPerSecond = j.value("bandwidth", 0.0)};
     if (play_.running()) play_.session()->setNetworkConditions(play_.settings().network);
     play_.setTimeScale(j.value("timeScale", play_.timeScale()));
     streamingOverlay_ = j.value("streamingOverlay", streamingOverlay_);

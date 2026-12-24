@@ -28,7 +28,6 @@
 
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
-#include "me/editor/ScenePoints.h"
 #include "me/editor/SceneTools.h"
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainGenerator.h"
@@ -46,7 +45,6 @@ inline constexpr const char* kTerrainPackageId = "me.terrain";
 inline constexpr const char* kSculptToolId = "me.terrain.sculpt";
 inline constexpr const char* kPaintToolId = "me.terrain.paint";
 inline constexpr const char* kHolesToolId = "me.terrain.holes";
-inline constexpr const char* kSplineToolId = "me.terrain.points";
 
 // The brush tool that is active (a palette tool each; None: none of them). Settings is not a tool any more (the
 // inspector's Settings section); the value stays for code that names the modes.
@@ -69,6 +67,7 @@ public:
     void drawCreateMenu(const fs::path& folder) override;
     void drawSceneOverlay(const SceneOverlay& view) override;
     void registerPaletteTools(ScenePalette& palette) override;
+    bool splineOnGround(const World& world, EntityId entity) const override;
     bool raycastScene(const World& world, Vec3 origin, Vec3 direction, float& distance, EntityId& entity) override;
     void registerTools(ToolRegistry& tools) override;
     std::vector<std::string> settingsPages() const override { return {"Terrain"}; }
@@ -93,6 +92,9 @@ public:
     EntityId createVolume(TerrainShape shape, Vec3 position);
     // A world generated around the players (TerrainWorld), from the first source of a generator that the project has.
     EntityId createTerrainWorld(const char* name, uint64_t source, uint32_t seed);
+    // The entity whose Spline a road or river follows; an old one with points of its own gets a Spline from them (the same curve).
+    EntityId splineOfRoad(World& world, EntityId entity);
+    void snapToGround(World& world, EntityId spline);  // its points
     uint64_t createMaterialFile(const fs::path& folder, const char* name);
     bool saveAll(std::string* error = nullptr);
 
@@ -124,15 +126,14 @@ public:
     // Inspector parts
     bool drawTerrainInspector(World& world, EntityId entity);
     bool drawVolumeInspector(World& world, EntityId entity);
+    bool drawVolumeBake(World& world, EntityId entity, const PlacedVolume& pv);
     bool drawLayers(uint64_t materialAsset, TerrainMaterial& material, bool editable);
     bool drawBrushSettings();
     void drawToolOptions(TerrainMode mode);  // the options panel of a brush tool
 
     // ---- the palette's tools (TerrainScene.cpp)
     void sceneBrush(SceneToolInput& view);   // sculpt, paint, holes (mode_)
-    void sceneSpline(SceneToolInput& view);  // the points of the selected road / river
     void endBrush();                         // a brush tool stops: the stroke ends, the ramp is dropped
-    void endSpline();
     // The terrain the brush tools' options show (paint layers): the selected one, else the one under the brush, else the first.
     EntityId toolTerrain(const World& world) const;
     // mode_ changed without the palette (a new terrain starts sculpting, a scene opened): the palette follows.
@@ -159,15 +160,11 @@ public:
 
     // scene tools
     bool terrainExists_ = false;   // an editable terrain in the edit scene (the brush tools are available)
-    bool splineSelected_ = false;  // a road or a river is selected (the Points tool is available)
-    bool splineActive_ = false;    // the Points tool is active
     bool stroking_ = false;
     bool rampDragging_ = false;
     Vec3 rampStart_;
     Vec3 lastDab_;
     bool hasLastDab_ = false;
-    ScenePoints points_;            // the handles of a road's or river's points
-    EntityId dragVolume_ = kInvalidEntity;  // whose they are
     Vec3 brushPoint_;
     bool brushOnTerrain_ = false;
     std::chrono::steady_clock::time_point lastFrame_ = std::chrono::steady_clock::now();

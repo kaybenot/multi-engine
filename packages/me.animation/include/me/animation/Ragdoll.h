@@ -31,6 +31,7 @@ struct RagdollOptions {
     float twist = 0.5235988f;  // ... and twist each way
     bool allBones = false;   // humanoids too: every bone that is large enough instead of the named ones
 };
+RagdollOptions ragdollOptions(const Ragdoll& settings);
 
 // A body of a ragdoll. Its entity stands at the bone's origin, turned so that its +Y runs along the capsule:
 // entity rotation = bone rotation * ragdollAlign(axis).
@@ -54,6 +55,18 @@ Quat ragdollAlign(uint32_t axis);
 // model. Limits come from the skeleton (its rig), else a humanoid's from the rig template, else swing and twist.
 // `size`: the model's largest side in the rest pose. Empty: a skeleton without bones.
 std::vector<RagdollBody> ragdollBodies(const Skeleton& skeleton, const RagdollOptions& options, float* size = nullptr);
+
+// A body where the server would make it for an entity that stands at a Transform, with its bones at a pose.
+struct PlacedRagdollBody {
+    Vec3 joint;           // the bone's origin: what it turns about
+    Quat rotation;        // of the bone
+    Quat rest;            // of the bone in the rest pose of its joint, as the parent body stands now: its limit counts from here
+    Vec3 a, b;            // the capsule's segment (the same point twice: a ball)
+    float radius = 0.0f;
+    float mass = 0.0f;    // kg
+};
+// The bodies in the world (`model`: as localToModel makes it, `mass`: of all of them together; not above 0: a person's 75 kg).
+std::vector<PlacedRagdollBody> placeRagdoll(const std::vector<RagdollBody>& bodies, const std::vector<Mat34>& model, const Transform& at, float mass);
 
 // Pairs of bodies, not joined to each other, whose capsules touch in a pose (model-space bones, localToModel).
 std::vector<std::pair<int, int>> ragdollTouching(const std::vector<RagdollBody>& bodies, const std::vector<Mat34>& model);

@@ -2,6 +2,8 @@
 
 The deferred path ([deferred-rendering.md](deferred-rendering.md), package `me.render.deferred`) against clustered forward on a graphics card: the picture and the time.
 
+The times below are from before the screen-space effects read the G-buffer (deferred items were also drawn in the depth prepass) and before MSAA. They have not been measured again.
+
 ## Method
 
 - Hardware: NVIDIA GeForce RTX 3070, driver 616.92, Vulkan 1.3 (Full tier), Windows 11 Pro. The clocks are not locked and the desktop was in use, so the variants run alternately; the numbers of a scene repeat within a few percent, except `many`, whose runs spread by up to 15%.
@@ -9,7 +11,7 @@ The deferred path ([deferred-rendering.md](deferred-rendering.md), package `me.r
 - Scenes as in [ssgi-benchmark.md](ssgi-benchmark.md), and `layers`: 24 full-screen walls drawn back to front under 256 point lights without a depth prepass, the most overdraw a frame can have. It is run by name only.
 
 ```bat
-render_bench --scene all --frames 300 --warmup 120 --no-images [--render-path deferred] [--gpu-culling off] [--no-prepass]
+render_bench --scene all --frames 300 --warmup 120 --no-images [--render-path deferred] [--gpu-culling off] [--no-prepass] [--msaa 4]
 ```
 
 ## Picture
@@ -25,7 +27,7 @@ render_bench --scene all --frames 300 --warmup 120 --no-images [--render-path de
 | forest | 0.097 | 18 | 0.004% |
 | crowd | 0.103 | 15 | 0.025% |
 
-Two forward runs of `interior` differ in more pixels (0.10%) than forward and deferred do. `render_tests --gpu` (`deferred_test.inl`) keeps this as a test: seven setups (plain, screen-space effects, SSGI, TAA with fog, GPU culling, orthographic, MSAA) with both paths, on the Full tier, the Compat tier and WebGPU (D3D12).
+Two forward runs of `interior` differ in more pixels (0.10%) than forward and deferred do. `render_tests --gpu` (`deferred_test.inl`) keeps this as a test: seven setups (plain, screen-space effects, SSGI, TAA with fog, GPU culling, orthographic, MSAA; since then also MSAA with effects) with both paths, on the Full tier, the Compat tier and WebGPU (D3D12).
 
 ## Time
 
@@ -62,3 +64,14 @@ What this says:
 (CPU: `--gpu-culling off`. GPU: Auto, on from 256 objects.) The picture is the same to the byte with both.
 
 The first measurements found that the G-buffer pass did not use the GPU's culling: it drew the whole CPU list. In `forest` the pass took 0.551 ms; drawn from the culled list it takes 0.195 ms.
+
+## MSAA, picture
+
+`render_tests --gpu` on Mesa's CPU driver (lavapipe), 640 × 360, 4 samples, against a picture without MSAA at 4 × 4 the resolution, averaged. The mean difference per channel in 8-bit steps, and the pixels that differ by more than 4:
+
+| setup | forward | deferred |
+|---|---|---|
+| MSAA 4x | 1.159, 7396 pixels | 1.162, 7400 pixels |
+| MSAA 4x with GTAO, SSR, contact shadows | 0.631, 3515 pixels | 0.634, 3525 pixels |
+
+Both paths are equally far from the supersampled picture. The second row leaves out the pixels around alpha-clipped objects, which the effects see only in the deferred path.

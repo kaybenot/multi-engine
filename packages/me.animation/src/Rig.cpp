@@ -441,6 +441,21 @@ const RigJoint* Rig::joint(std::string_view bone) const {
     return nullptr;
 }
 
+Rig::Capsules Rig::capsulesOf(std::string_view bone) const {
+    bool listed = false;
+    for (const RigHitCapsule& c : hitCapsules)
+        if (c.bone == bone) {
+            if (c.radius > 0.0f) return Capsules::Custom;
+            listed = true;
+        }
+    return listed || !autoHitCapsules ? Capsules::None : Capsules::Automatic;
+}
+
+void Rig::setHitCapsules(std::string_view bone, const std::vector<BoneCapsule>& capsules) {
+    hitCapsules.erase(std::remove_if(hitCapsules.begin(), hitCapsules.end(), [&](const RigHitCapsule& c) { return c.bone == bone; }), hitCapsules.end());
+    for (const BoneCapsule& c : capsules) hitCapsules.push_back({std::string(bone), c.a, c.b, std::max(c.radius, 0.0f)});
+}
+
 json Rig::toJson() const {
     json j{{"version", 1}, {"skeleton", AssetDatabase::idToString(skeleton)}};
     if (!templateName.empty()) j["template"] = templateName;
@@ -467,6 +482,15 @@ json Rig::toJson() const {
     json setList = json::array();
     for (const SelectionSet& s : sets) setList.push_back({{"name", s.name}, {"bones", s.bones}});
     j["selectionSets"] = std::move(setList);
+    if (!hitCapsules.empty()) {
+        json capsuleList = json::array();
+        for (const RigHitCapsule& c : hitCapsules) {
+            if (c.radius > 0.0f) capsuleList.push_back({{"bone", c.bone}, {"from", vec(c.a)}, {"to", vec(c.b)}, {"radius", c.radius}});
+            else capsuleList.push_back({{"bone", c.bone}, {"none", true}});
+        }
+        j["hitCapsules"] = std::move(capsuleList);
+    }
+    if (!autoHitCapsules) j["autoHitCapsules"] = false;
     j["picker"] = picker;
     return j;
 }
@@ -524,6 +548,26 @@ bool Rig::fromJson(const json& j, Rig& out, std::string* error) {
             if (b.is_string()) set.bones.push_back(b.get<std::string>());
         out.sets.push_back(std::move(set));
     }
+    for (const json& c : j.value("hitCapsules", json::array())) {
+        if (!c.is_object()) continue;
+        RigHitCapsule capsule;
+        capsule.bone = c.value("bone", std::string());
+        if (!c.value("none", false)) {
+            capsule.a = vecFrom(c.value("from", json()), {});
+            capsule.b = vecFrom(c.value("to", json()), capsule.a);  // no end: a ball
+            capsule.radius = c.value("radius", 0.0f);
+            if (!(capsule.radius > 0.0f)) {
+                if (error) *error = "a hit capsule needs a radius above 0 (or \"none\": true): " + capsule.bone;
+                return false;
+            }
+        }
+        if (capsule.bone.empty()) {
+            if (error) *error = "a hit capsule needs a bone";
+            return false;
+        }
+        out.hitCapsules.push_back(std::move(capsule));
+    }
+    out.autoHitCapsules = j.value("autoHitCapsules", true);
     out.picker = j.value("picker", std::string("list"));
     return true;
 }
@@ -563,6 +607,13 @@ std::vector<std::string> applyRig(const Rig& rig, Skeleton& skeleton) {
     bool any = false;
     for (const JointLimit& l : skeleton.limits) any = any || l.any();
     if (!any) skeleton.limits.clear();
+    skeleton.capsules.clear();
+    skeleton.autoCapsules = rig.autoHitCapsules;
+    for (const RigHitCapsule& c : rig.hitCapsules) {
+        const int b = skeleton.find(c.bone);
+        if (b >= 0) skeleton.capsules.push_back({b, c.a, c.b, c.radius});
+        else if (std::find(missing.begin(), missing.end(), c.bone) == missing.end()) missing.push_back(c.bone);
+    }
     return missing;
 }
 
@@ -584,12 +635,14 @@ void applyModelSettings(Skeleton& skeleton, const json& meta, const RigLoader& l
         for (const json& c : meta.value("chains", json::array()))
             if (c.is_object()) skeleton.chains.push_back({c.value("name", std::string()), c.value("start", std::string()), c.value("end", std::string())});
     skeleton.limits.clear();
+    skeleton.capsules.clear();
+    skeleton.autoCapsules = true;
     const std::string rigId = meta.is_object() ? meta.value("rig", std::string()) : std::string();
     if (rigId.empty()) return;
     Rig rig;
     std::string error;
     if (!loadRig || !loadRig(AssetDatabase::idFromString(rigId), rig, error)) {
-        warn("the rig " + rigId + " could not be loaded" + (error.empty() ? std::string() : ": " + error) + "; the skeleton has no joint limits");
+        warn("the rig " + rigId + " could not be loaded" + (error.empty() ? std::string() : ": " + error) + "; the skeleton has no joint limits and no hit capsules of the rig");
         return;
     }
     const std::vector<std::string> missing = applyRig(rig, skeleton);

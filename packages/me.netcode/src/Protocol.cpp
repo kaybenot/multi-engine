@@ -141,6 +141,25 @@ bool readCurve(BitReader& r, uint8_t* p) {
     storeInt(p, 8, internCurve(std::move(c)));
     return true;
 }
+
+// Long raw fields are lists (the points of a Spline): only what is used of them, without the zeros at the end.
+constexpr uint32_t kWholeRaw = 32;
+void writeRaw(BitWriter& w, const uint8_t* p, uint32_t size) {
+    uint32_t used = size;
+    if (size > kWholeRaw) {
+        while (used && !p[used - 1]) --used;
+        w.writeVarUInt(used);
+    }
+    w.writeBytes(p, used);
+}
+void readRaw(BitReader& r, uint8_t* p, uint32_t size) {
+    uint32_t used = size;
+    if (size > kWholeRaw) {
+        used = static_cast<uint32_t>(std::min<uint64_t>(r.readVarUInt(), size));
+        std::memset(p + used, 0, size - used);
+    }
+    r.readBytes(p, used);
+}
 }  // namespace
 
 void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, uint64_t mask) {
@@ -168,7 +187,7 @@ void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, u
             }
             case FieldKind::Curve: writeCurve(w, curveOf(loadUnsigned(p, 8))); break;
             case FieldKind::Raw:
-            default: w.writeBytes(p, f.size); break;
+            default: writeRaw(w, p, f.size); break;
         }
     }
 }
@@ -199,7 +218,7 @@ bool readFields(BitReader& r, const ComponentDesc& desc, uint8_t* data, uint64_t
             }
             case FieldKind::Curve: readCurve(r, p); break;
             case FieldKind::Raw:
-            default: r.readBytes(p, f.size); break;
+            default: readRaw(r, p, f.size); break;
         }
         if (!r.ok()) return false;
     }

@@ -500,7 +500,7 @@ void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
         const DrawItem& head = sorted_[first];
         const auto [firstIndex, indexCount] = itemIndices(head);
         const rhi::Pipeline pipeline =
-            materials_[mat].textures ? gbufferPipelineFor(materials_[mat].shader, formats, backgroundFor(mat)) : rhi::Pipeline{};
+            materials_[mat].textures ? gbufferPipelineFor(materials_[mat].shader, formats, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
         // SkipUntilReady: not drawn while its pipeline compiles, like the forward pass
         if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
             bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);

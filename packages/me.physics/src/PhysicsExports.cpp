@@ -73,47 +73,6 @@ extern "C" ME_EXPORT int32_t mePhysicsSphereCast(void* host, int32_t isServer, c
     return 1;
 }
 
-// ---- curves (Spline components): Splines in C#
-
-namespace {
-// The curve of an entity's spline and where that entity is; null when it has none.
-std::shared_ptr<const SplineCurve> splineOf(void* host, int32_t isServer, uint32_t entity, Transform& at) {
-    if (!host) return nullptr;
-    const World& world = isServer ? static_cast<MapInstance*>(host)->world() : static_cast<ClientHost*>(host)->world();
-    if (const auto* transform = world.get<Transform>(entity)) at = *transform;
-    at.rotation = normalize(at.rotation);
-    auto* physics = dynamic_cast<JoltPhysicsWorld*>(physicsOf(host, isServer));
-    return physics ? physics->splineCurve(world, entity) : splineCurve(world, entity);
-}
-}  // namespace
-
-// Its length in meters; 0 = the entity has no curve.
-extern "C" ME_EXPORT float mePhysicsSplineLength(void* host, int32_t isServer, uint32_t entity) {
-    Transform at;
-    const auto curve = splineOf(host, isServer, entity, at);
-    return curve ? curve->length() : 0.0f;
-}
-
-// The place `distance` meters along it, in world space: outPlace10 = position xyz, rotation xyzw (looking along the curve), tangent xyz. 1 = found.
-extern "C" ME_EXPORT int32_t mePhysicsSplinePlace(void* host, int32_t isServer, uint32_t entity, float distance, float* outPlace10) {
-    Transform at;
-    const auto curve = splineOf(host, isServer, entity, at);
-    if (!curve) return 0;
-    const SplinePlace place = curve->at(distance);
-    const Vec3 position = at.position + rotate(at.rotation, place.position), tangent = rotate(at.rotation, place.tangent);
-    const Quat rotation = normalize(at.rotation * place.rotation());
-    const float values[10] = {position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w, tangent.x, tangent.y, tangent.z};
-    std::memcpy(outPlace10, values, sizeof(values));
-    return 1;
-}
-
-// Meters along it to the place nearest to a point in world space; 0 without a curve.
-extern "C" ME_EXPORT float mePhysicsSplineClosest(void* host, int32_t isServer, uint32_t entity, const float* point3) {
-    Transform at;
-    const auto curve = splineOf(host, isServer, entity, at);
-    return curve ? curve->closest(rotate(conjugate(at.rotation), Vec3{point3[0], point3[1], point3[2]} - at.position)) : 0.0f;
-}
-
 namespace {
 constexpr int32_t kHitFloats = 7;  // point xyz, normal xyz, distance
 // The hits of a query into the arrays C# gives (hits: kHitFloats each).

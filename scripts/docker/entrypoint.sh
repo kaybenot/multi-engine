@@ -21,6 +21,7 @@ esac
 
 fail() { echo "multi-engine-server: $1" >&2; exit 1; }
 note() { echo "multi-engine-server: $1" >&2; }
+machine() { od -An -tx1 -j18 -N2 "$1" | tr -d ' '; }  # the processor an ELF file is for
 
 [ -f "$GAME/game.json" ] || fail "no game in $GAME. Mount or copy the server folder of a game build (Builds/<Platform>/<Game>Server, the one with game.json) there:
   docker run -v /path/to/MyGameServer:/game:ro -v mygame:/data -p 7777:7777/udp <image>"
@@ -54,6 +55,13 @@ for file in "$GAME"/*; do
         *.exe | *.pdb | *.dylib | dotnet | Managed | Saved | Crashes | Profiles | server.key | server.pub | admin.token) continue ;;
         # C++ of the game's own packages and of services it uses must be there for Linux too
         msvcp*.dll | vcruntime*.dll | concrt*.dll) continue ;;
+        # the engine's own come from the image; its renderer and window, which a build may bring, are not used here
+        me.*.dll | SDL3.dll | imgui.dll | libme.*.so | libSDL3.so* | libimgui.so) continue ;;
+        *.so | *.so.*)
+            if [ "$(machine "$file")" != "$(machine "$ENGINE/GameServer")" ]; then
+                note "warning: $name is for another processor than this machine ($(uname -m)): what needs it will not work"
+                continue
+            fi ;;
         *.dll)
             base=${name%.dll}
             [ -e "$ENGINE/lib$base.so" ] || [ -e "$GAME/lib$base.so" ] ||

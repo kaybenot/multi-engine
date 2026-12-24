@@ -4,6 +4,7 @@
 // groups are chosen right before each draw / dispatch from what is bound (WebGpuDevice.h).
 #include <algorithm>
 #include <cstring>
+#include <tuple>
 #include <vector>
 
 #include "WebGpuDevice.h"
@@ -217,13 +218,15 @@ private:
                 const bool indexed = op == Op::DrawIndexedIndirect;
                 BufferRec* b = rec<BufferRec>(c.buffer.value);
                 if (!b || !prepareDraw(indexed)) break;
-                auto copy = std::find_if(indirectCopies_.begin(), indirectCopies_.end(), [&](const auto& x) { return x.command == at_; });
+                while (nextIndirectCopy_ < indirectCopies_.size() && indirectCopies_[nextIndirectCopy_].command < at_) ++nextIndirectCopy_;
+                const bool copied = nextIndirectCopy_ < indirectCopies_.size() && indirectCopies_[nextIndirectCopy_].command == at_;
                 for (uint32_t i = 0; i < c.drawCount; ++i) {
                     WGPUBuffer buffer = b->buffer;
                     uint64_t offset = c.offset + uint64_t{i} * c.stride;
-                    if (copy != indirectCopies_.end()) {
-                        buffer = copy->buffer;
-                        offset = copy->offset + uint64_t{i} * c.stride;
+                    if (copied) {
+                        const IndirectCopy& copy = indirectCopies_[nextIndirectCopy_];
+                        buffer = copy.buffer;
+                        offset = copy.offset + uint64_t{i} * c.stride;
                     }
                     if (indexed) wgpuRenderPassEncoderDrawIndexedIndirect(pass_, buffer, offset);
                     else wgpuRenderPassEncoderDrawIndirect(pass_, buffer, offset);
@@ -588,11 +591,12 @@ private:
         }
     }
 
-    void beginRenderPass(const rhi::RenderingInfo& info) {
-        endCompute();
-        if (pass_) endRenderPass();
-        // the indirect draws of this pass: their arguments copied now (copies cannot be inside a pass)
+    // The indirect draws of the render pass that begins: their arguments copied now (copies cannot be inside a pass).
+    // Culled objects are a draw per batch, with the arguments one after another: ranges close to each other are one copy.
+    void copyDrawArguments() {
         indirectCopies_.clear();
+        nextIndirectCopy_ = 0;
+        argumentRanges_.clear();
         for (size_t i = at_ + 1; i < commands_->size(); ++i) {
             const rhi::cmd::Op op = (*commands_)[i].op;
             if (op == rhi::cmd::Op::EndRendering) break;
@@ -601,10 +605,24 @@ private:
             const BufferRec* b = rec<BufferRec>(c.buffer.value);
             if (!b || !c.drawCount) continue;
             const uint64_t argBytes = op == rhi::cmd::Op::DrawIndexedIndirect ? 20 : 16;
-            const uint64_t bytes = uint64_t{c.drawCount - 1} * c.stride + argBytes;
-            const auto [buffer, offset] = copyArguments(b, c.offset, bytes);
-            indirectCopies_.push_back({i, buffer, offset});
+            const uint64_t begin = c.offset, end = c.offset + uint64_t{c.drawCount - 1} * c.stride + argBytes;
+            constexpr uint64_t kGap = 1024;  // copying what lies between costs less than another copy
+            ArgumentRange* range = argumentRanges_.empty() ? nullptr : &argumentRanges_.back();
+            if (!range || range->source != b || begin < range->begin || begin > range->end + kGap) range = &argumentRanges_.emplace_back(ArgumentRange{b, begin, end});
+            range->end = std::max(range->end, end);
+            indirectCopies_.push_back({i, nullptr, begin - range->begin, argumentRanges_.size() - 1});
         }
+        for (ArgumentRange& r : argumentRanges_) std::tie(r.copy, r.copyOffset) = copyArguments(r.source, r.begin, r.end - r.begin);
+        for (IndirectCopy& c : indirectCopies_) {
+            c.buffer = argumentRanges_[c.range].copy;
+            c.offset += argumentRanges_[c.range].copyOffset;
+        }
+    }
+
+    void beginRenderPass(const rhi::RenderingInfo& info) {
+        endCompute();
+        if (pass_) endRenderPass();
+        copyDrawArguments();
         WGPURenderPassColorAttachment colors[8];
         for (uint32_t i = 0; i < info.colorCount && i < 8; ++i) {
             colors[i] = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -981,8 +999,17 @@ private:
         size_t command;
         WGPUBuffer buffer;
         uint64_t offset;
+        size_t range;  // of argumentRanges_
     };
-    std::vector<IndirectCopy> indirectCopies_;
+    struct ArgumentRange {
+        const BufferRec* source;
+        uint64_t begin, end;
+        WGPUBuffer copy = nullptr;
+        uint64_t copyOffset = 0;
+    };
+    std::vector<IndirectCopy> indirectCopies_;  // in the order of the draws
+    std::vector<ArgumentRange> argumentRanges_;
+    size_t nextIndirectCopy_ = 0;
     std::vector<const BufferRec*> writable_;
     size_t at_ = 0;
     std::pair<QueryPoolRec*, uint32_t> pendingBegin_{};

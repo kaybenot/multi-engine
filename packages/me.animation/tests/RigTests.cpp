@@ -1,5 +1,6 @@
 // Tests of rigs and joint limits (JointLimits.h, Rig.h, .skel v2, constrained IK) on the procedural humans of
 // RetargetTests.cpp. Included by AnimationTests.cpp after RetargetTests.cpp (one test program).
+#include "me/animation/HitCapsules.h"
 #include "me/animation/IkSolvers.h"
 #include "me/animation/JointLimits.h"
 #include "me/animation/Retarget.h"
@@ -73,7 +74,7 @@ void testLimits() {
 }
 
 void testSkeletonFile() {
-    std::printf(".skel v2: profile, chains, limits\n");
+    std::printf(".skel v3: profile, chains, limits, hit capsules\n");
     Skeleton s = retarget::makeHuman(retarget::kMixamo, 0, 1.0f, false);
     setHumanoid(s, detectHumanoid(s));
     CHECK(s.hasHumanoid() && s.human(HumanBone::LeftLowerArm) == s.find("LeftForeArm"));
@@ -86,6 +87,9 @@ void testSkeletonFile() {
     elbow.maxAngle = 2.5f;
     elbow.lockTranslation[2] = true;
     elbow.stiffness = 0.5f;
+    elbow.swingAxis = {0, 0, 1};
+    s.capsules.push_back({s.find("Head"), {0, 0.1f, 0}, {0, 0.2f, 0}, 0.12f});
+    s.autoCapsules = false;
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "me_rig_tests";
     std::filesystem::create_directories(dir);
     CHECK(writeSkeleton(dir / "a.skel", s));
@@ -95,6 +99,9 @@ void testSkeletonFile() {
     CHECK(r.chains.size() == 1 && r.chains[0].name == "Tail" && r.chains[0].end == "Head");
     const JointLimit* e = r.limit(r.find("LeftForeArm"));
     CHECK(e && e->type == JointType::Hinge && near(e->maxAngle, 2.5f) && e->lockTranslation[2] && !e->lockTranslation[0] && near(e->stiffness, 0.5f));
+    CHECK(e && near(e->swingAxis, Vec3{0, 0, 1}));
+    CHECK(r.capsules.size() == 1 && r.capsules[0].bone == s.find("Head") && near(r.capsules[0].b, Vec3{0, 0.2f, 0}) && near(r.capsules[0].radius, 0.12f) && !r.autoCapsules);
+    CHECK(skeletonFileVersion(dir / "a.skel") == kSkeletonFileVersion && skeletonFileVersion(dir / "missing.skel") == 0);
     CHECK(!r.limit(r.find("RightForeArm")) && !r.limit(-1) && !r.limit(9999));
     CHECK(humanoidOf(r)[HumanBone::LeftHand] == "LeftHand");
     // a version 1 file (no profile, no limits) still reads; humanoidOf finds the bones by name
@@ -115,7 +122,109 @@ void testSkeletonFile() {
     CHECK(readSkeleton(dir / "v1.skel", v1));
     CHECK(v1.bones.size() == s.bones.size() && !v1.hasHumanoid() && v1.limits.empty() && v1.chains.empty());
     CHECK(humanoidOf(v1).complete());
+    CHECK(v1.capsules.empty() && v1.autoCapsules && skeletonFileVersion(dir / "v1.skel") == 1);
+    // a version 2 file: one limit, without the cone's direction, and no hit capsules
+    Writer w2;
+    w2.u32(0x4B53454D);
+    w2.u32(2);
+    w2.u32(1);
+    w2.str("Bone");
+    w2.i32(-1);
+    w2.transform({});
+    const Mat34 identity;
+    w2.raw(&identity, sizeof(Mat34));
+    w2.vec3({1, 1, 1});
+    w2.vec3({-1, -1, -1});
+    w2.u8(0);   // no humanoid
+    w2.u32(0);  // no chains
+    w2.u32(1);
+    w2.u32(0);
+    w2.u8(static_cast<uint8_t>(JointType::Ball));
+    w2.vec3({0, 1, 0});
+    for (float f : {0.0f, 0.0f, 0.5f, 0.6f, -0.1f, 0.1f}) w2.f32(f);
+    w2.u8(0);
+    w2.f32(1.0f);
+    CHECK(w2.save(dir / "v2.skel", nullptr));
+    Skeleton v2;
+    CHECK(readSkeleton(dir / "v2.skel", v2));
+    CHECK(v2.limit(0) && near(v2.limit(0)->swing[1], 0.6f) && near(v2.limit(0)->swingAxis, Vec3{}) && v2.capsules.empty() && v2.autoCapsules);
     std::filesystem::remove_all(dir);
+}
+
+void testHitCapsules() {
+    std::printf("rig: hit capsules\n");
+    Skeleton s = retarget::makeHuman(retarget::kMixamo, 0, 1.0f, false);
+    for (Bone& b : s.bones) b.boundsMin = {1, 1, 1}, b.boundsMax = {-1, -1, -1};
+    auto box = [&](const char* bone, Vec3 low, Vec3 high) {
+        Bone& b = s.bones[static_cast<size_t>(s.find(bone))];
+        b.boundsMin = low, b.boundsMax = high;
+    };
+    box("Head", {-0.1f, 0.0f, -0.1f}, {0.1f, 0.22f, 0.1f});
+    box("LeftArm", {0.0f, -0.05f, -0.05f}, {0.3f, 0.05f, 0.05f});
+    box("LeftForeArm", {0.0f, -0.04f, -0.04f}, {0.25f, 0.04f, 0.04f});
+    box("LeftHand", {0.0f, -0.01f, -0.04f}, {0.1f, 0.01f, 0.04f});
+    const int head = s.find("Head"), arm = s.find("LeftArm"), forearm = s.find("LeftForeArm"), hand = s.find("LeftHand"), right = s.find("RightArm");
+    auto of = [&](int bone) {
+        std::vector<BoneCapsule> out;
+        for (const BoneCapsule& c : hitCapsules(s))
+            if (c.bone == bone) out.push_back(c);
+        return out;
+    };
+    // a rig without any: the automatic ones
+    Rig rig;
+    CHECK(applyRig(rig, s).empty() && hitCapsules(s).size() == 4 && rig.capsulesOf("Head") == Rig::Capsules::Automatic);
+    // two on the head (one thinner than the automatic ones may be), none on the forearm, one the skeleton lacks
+    rig.setHitCapsules("Head", {{head, {0, 0.1f, 0}, {0, 0.14f, 0}, 0.13f}, {head, {0, 0.1f, 0.1f}, {0, 0.1f, 0.14f}, 0.01f}});
+    rig.setHitCapsules("LeftForeArm", {{forearm, {}, {}, 0.0f}});
+    rig.setHitCapsules("Tail", {{0, {}, {}, 0.2f}});
+    CHECK(rig.capsulesOf("Head") == Rig::Capsules::Custom && rig.capsulesOf("LeftForeArm") == Rig::Capsules::None);
+    // through the file
+    Rig read;
+    std::string error;
+    CHECK(Rig::fromJson(rig.toJson(), read, &error) && read.hitCapsules.size() == 4 && read.autoHitCapsules);
+    const std::vector<std::string> missing = applyRig(read, s);
+    CHECK(missing.size() == 1 && missing[0] == "Tail");
+    CHECK(of(head).size() == 2 && near(of(head)[0].radius, 0.13f) && near(of(head)[1].b, Vec3{0, 0.1f, 0.14f}));
+    CHECK(of(forearm).empty() && of(arm).size() == 1 && near(of(arm)[0].radius, 0.05f) && of(hand).size() == 1);
+    CHECK(boxCapsules(s).size() == 4);  // what ragdolls are made from does not change
+    // only what the rig says
+    read.autoHitCapsules = false;
+    Rig only;
+    CHECK(Rig::fromJson(read.toJson(), only, &error) && !only.autoHitCapsules && only.capsulesOf("LeftArm") == Rig::Capsules::None);
+    applyRig(only, s);
+    CHECK(hitCapsules(s).size() == 2);
+    // back to automatic; a rig without them leaves nothing behind
+    only.setHitCapsules("Head", {});
+    applyRig(only, s);
+    CHECK(hitCapsules(s).empty());
+    applyRig(Rig{}, s);
+    CHECK(hitCapsules(s).size() == 4 && s.capsules.empty());
+    // files that make no sense
+    Rig bad;
+    CHECK(!Rig::fromJson(nlohmann::json::parse(R"({"hitCapsules": [{"bone": "Head", "from": [0, 0, 0]}]})"), bad, &error) && error.find("Head") != std::string::npos);
+    CHECK(!Rig::fromJson(nlohmann::json::parse(R"({"hitCapsules": [{"radius": 0.1}]})"), bad, &error));
+    CHECK(Rig::fromJson(nlohmann::json::parse(R"({"hitCapsules": [{"bone": "Head", "from": [0, 0.1, 0], "radius": 0.1}]})"), bad, &error));
+    CHECK(near(bad.hitCapsules[0].b, Vec3{0, 0.1f, 0}));  // no end: a ball
+
+    // one capsule for the arm from the elbow down: it covers the forearm's and the hand's boxes
+    std::vector<BoneTransform> local(s.bones.size());
+    for (size_t i = 0; i < local.size(); ++i) local[i] = s.bones[i].rest;
+    std::vector<Mat34> model;
+    localToModel(s, local, model);
+    BoneCapsule cover;
+    CHECK(coverCapsule(s, forearm, cover) && cover.bone == forearm && !coverCapsule(s, s.find("RightFoot"), cover) && !coverCapsule(s, -1, cover));
+    CHECK(coverCapsule(s, forearm, cover));
+    std::vector<PlacedCapsule> placed;
+    placeCapsules({cover}, model, {}, {}, {1, 1, 1}, placed);
+    const Vec3 elbow = model[static_cast<size_t>(forearm)].translation(), palm = model[static_cast<size_t>(hand)].point({0.05f, 0, 0});
+    CapsuleHit hit;
+    CHECK(overlapCapsules(placed, elbow + (palm - elbow) * 0.5f, 0.0f, hit) && overlapCapsules(placed, palm, 0.0f, hit));
+    // mirrored: the same place on the other side of the model
+    const BoneCapsule left{arm, {0.05f, 0.02f, 0.01f}, {0.25f, 0.0f, 0.0f}, 0.06f};
+    const BoneCapsule other = mirrorCapsule(s, left, right);
+    CHECK(other.bone == right && near(other.radius, 0.06f, 1e-4f));
+    const Vec3 a = model[static_cast<size_t>(arm)].point(left.a), m = model[static_cast<size_t>(right)].point(other.a);
+    CHECK(near(m, Vec3{-a.x, a.y, a.z}, 1e-4f));
 }
 
 // The bend of a hinge joint now (radians about its axis, relative to rest).
@@ -468,6 +577,7 @@ void testFootRollLookAt() {
 void run() {
     testLimits();
     testSkeletonFile();
+    testHitCapsules();
     testHumanoidRig();
     testRigFiles();
     testPosing();

@@ -12,9 +12,11 @@
 
 #include "AnimationWindow.h"
 #include "AnimatorWindow.h"
+#include "HitCapsuleOverlay.h"
 #include "InspectorPreview.h"
 #include "PreviewWindow.h"
 #include "PoseLibraryWindow.h"
+#include "RagdollOverlay.h"
 #include "RetargetWindow.h"
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
@@ -143,7 +145,7 @@ public:
         ImGui::EndDisabled();
         ImGui::SeparatorText(tr("Hit capsules"));
         changed |= ui::sliderFloat(tr("Thinnest bone"), &s.hitCapsuleMinRadius, 0.0f, 0.1f, "%.3f m", 0.0f, 1.0f, 0.001f);
-        ui::hint(tr("Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none."));
+        ui::hint(tr("Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none. Capsules set in a rig stay, however thin."));
         if (changed) settings.set(s);
         return true;
     }
@@ -157,15 +159,19 @@ public:
         inspectorPreview_ = std::make_unique<InspectorPreview>(context);
         retarget_ = std::make_unique<RetargetWindow>(context);
         poseLibrary_ = std::make_unique<PoseLibraryWindow>(context, *animation_);
+        hitCapsules_ = std::make_unique<HitCapsuleOverlay>(context);
+        ragdolls_ = std::make_unique<RagdollOverlay>(context);
     }
     void detach() override {  // the edit world gets its own values back
         setAnimationEditorContext(nullptr);
         setScriptPreviewContext(nullptr);
+        hitCapsules_.reset();
         poseLibrary_.reset();
         animation_.reset();
         previewWindow_.reset();
         inspectorPreview_.reset();
         retarget_.reset();
+        ragdolls_.reset();
     }
     // the previews render only when they were drawn this frame (a hidden window costs nothing)
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override {
@@ -335,7 +341,21 @@ public:
         if (clips) animation_->drawWindow(clips);
         else animation_->stopPreview();  // closed: the scene shows its own values
     }
-    void drawSceneOverlay(const SceneOverlay& view) override { animation_->sceneOverlay(view); }
+    void drawMenu(Menu menu) override {
+        if (menu == Menu::Gizmos) {
+            hitCapsules_->drawMenu();
+            ragdolls_->drawMenuItem();
+        }
+    }
+    bool drawComponentExtras(World& world, EntityId entity, const ComponentDesc& component) override {
+        if (component.name == kRagdollName || component.name == kRagdollLimbName) ragdolls_->drawInspector(world, entity);
+        return false;
+    }
+    void drawSceneOverlay(const SceneOverlay& view) override {
+        hitCapsules_->draw(view);
+        animation_->sceneOverlay(view);
+        ragdolls_->draw(view);
+    }
     void registerPaletteTools(ScenePalette& palette) override { animation_->registerPaletteTools(palette); }
     void sceneTool(SceneToolInput& view) override { animation_->sceneTool(view); }
     void onPlayStarted() override { animation_->onPlayStarted(); }
@@ -1061,6 +1081,8 @@ private:
     std::unique_ptr<InspectorPreview> inspectorPreview_;
     std::unique_ptr<RetargetWindow> retarget_;
     std::unique_ptr<PoseLibraryWindow> poseLibrary_;
+    std::unique_ptr<HitCapsuleOverlay> hitCapsules_;
+    std::unique_ptr<RagdollOverlay> ragdolls_;  // the planned bodies in the Scene view
     fs::path controllerPath_;
     fs::file_time_type controllerStamp_{};
     anim::AnimatorController controller_;

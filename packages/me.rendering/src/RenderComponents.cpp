@@ -82,6 +82,10 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                           ME_FIELD(MaterialValues, value2, Raw, Reliable),
                                                           ME_FIELD(MaterialValues, property3, String, Reliable),
                                                           ME_FIELD(MaterialValues, value3, Raw, Reliable),
+                                                          ME_FIELD_ASSET(MaterialValues, texture0, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
+                                                          ME_FIELD_ASSET(MaterialValues, texture1, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
+                                                          ME_FIELD_ASSET(MaterialValues, texture2, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
+                                                          ME_FIELD_ASSET(MaterialValues, texture3, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
                                                       });
     // Many copies of one mesh without an entity each (Foliage.h): what clients draw.
     registry.add<Foliage>(kFoliageName, {
@@ -174,6 +178,9 @@ void registerRenderComponents(ComponentRegistry& registry) {
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);
     registry.setAlwaysRelevant(kVolumeName);  // weather: a zone far away may still be blending in
+    // what a client keeps of a far crowd member (me.netcode, CrowdMember)
+    for (const char* look : {kModelName, kMaterialValuesName, kPointLightName, kSpotLightName, kAreaLightName})
+        registry.setCrowdLook(look);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kModelName, "Rendering");
     registry.setCategory(kFoliageName, "Rendering");

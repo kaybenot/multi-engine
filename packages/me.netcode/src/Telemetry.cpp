@@ -68,6 +68,11 @@ bool MapInstance::telemetry(ClientId client, PlayerTelemetry& out) const {
     out.judgedAtLimit = m.judgedAtLimit;
     out.commandsHeld = m.commandsHeld;
     out.drivenSteps = m.drivenSteps;
+    out.snapshotBudget = m.budget.started() ? m.budget.bytes() : host_.snapshotBudget(client, settings_.snapshotBudgetBytes);
+    out.snapshotLossPercent = m.budget.loss() * 100.0f;
+    out.entities = static_cast<uint32_t>(m.known.size());
+    out.simplified = m.simplifiedCount;
+    out.crowdInterval = m.simplifiedCount ? m.crowdInterval : 0;
     return true;
 }
 
@@ -105,7 +110,12 @@ nlohmann::json MapInstance::telemetryJson() const {
                            {"judged", t.judged},
                            {"judgedAtLimit", t.judgedAtLimit},
                            {"commandsHeld", t.commandsHeld},
-                           {"drivenSteps", t.drivenSteps}});
+                           {"drivenSteps", t.drivenSteps},
+                           {"snapshotBudget", t.snapshotBudget},
+                           {"snapshotLossPercent", t.snapshotLossPercent},
+                           {"entities", t.entities},
+                           {"simplified", t.simplified},
+                           {"crowdInterval", t.crowdInterval}});
         if (t.rttMs > 0.0f) rtt.push_back(t.rttMs);
         if (t.inputs > 0) lag.push_back(t.inputLagMs);
         clamped += t.clamped;

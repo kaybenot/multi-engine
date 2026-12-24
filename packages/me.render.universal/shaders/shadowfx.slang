@@ -191,9 +191,9 @@ void csContactShadows(uint3 id : SV_DispatchThreadID)
         bool hasNormal = false;
         if (fx.camera.w > 0.5)
         {
-            float3 nn = ME_LOAD(tex1, int3(int2(id.xy), 0)).xyz * 2.0 - 1.0;
-            hasNormal = dot(nn, nn) > 0.25;
-            n = hasNormal ? normalize(nn) : n;
+            float4 nn = ME_LOAD(tex1, int3(int2(id.xy), 0));
+            hasNormal = nn.a > 0.5;
+            n = hasNormal ? normalize(nn.xyz * 2.0 - 1.0) : n;
         }
         bool facing = !hasNormal || dot(n, l) > 0.0;  // facing away: N.L and the cascades shade it, nothing to add
         if (facing)

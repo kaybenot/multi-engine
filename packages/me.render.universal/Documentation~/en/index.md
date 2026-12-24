@@ -19,8 +19,8 @@ AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial per
                      | Cloud Shadows, Cloud Ambient, Clouds
                      | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (volumetric fog)
-BeforeOpaque         | Depth Prepass, GTAO, SSR, SSGI (when on)
-                     | Deferred: G-Buffer, Deferred Lighting  (render path Deferred, package me.render.deferred)
+BeforeOpaque         | Depth Prepass, GTAO, SSR, SSGI (when on; with the render path Deferred the G-Buffer comes before GTAO)
+                     | Deferred: G-Buffer (unless drawn above), Deferred Lighting  (package me.render.deferred)
                      | Opaque       (clears the camera targets unless a feature drew first)
                      | MSAA: Far Depth, Sky + Clouds into the background, Resolve
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater

@@ -39,7 +39,14 @@ struct NetworkSettings {
     float positionRange = 16384.0f;
     float positionPrecision = 0.002f;
     uint32_t maxClients = 4096;
-    uint32_t snapshotBudgetBytes = 1200; // unreliable bytes per client per tick
+    uint32_t snapshotBudgetBytes = 1200; // unreliable bytes per client per tick (0: no limit)
+    // The budget follows what each player's connection takes; snapshotBudgetBytes is where it starts
+    // (docs/design/crowd-replication.md; ServerSettings::adaptiveBudget). JSON: "adaptiveBudget": {...}.
+    struct AdaptiveBudget {
+        bool enabled = true;
+        float minKilobytesPerSecond = 8.0f;    // a player never gets less...
+        float maxKilobytesPerSecond = 128.0f;  // ...nor more (0: no limit)
+    } adaptiveBudget;
     float interpolationDelay = 0.1f;     // seconds clients stay behind the server (smoothness vs lag)
     // Sleeping cells (SimulationCells.h): parts of the world without players are not simulated.
     bool sleepCells = true;
@@ -88,6 +95,11 @@ struct NetworkSettings {
         uint32_t farSendInterval = 3;     // ...farther ones less often, every Nth tick at the view distance (1: off)
         // component type -> priority when the snapshot budget runs out (1 = normal). JSON: {"Name": priority, ...}
         std::vector<std::pair<std::string, float>> priorities;
+        // Entities with a CrowdMember component, far from a player: only their look, places in shared records
+        float simplifyDistance = 60.0f;      // m (0: only those with a distance of their own)
+        uint32_t simplifiedInterval = 10;    // their places come every Nth tick
+        float simplifiedPrecision = 0.1f;    // m
+        std::vector<std::string> lookComponents;  // component types they keep, besides the ones packages name
     } crowd;
     struct Local {
         uint32_t tickRate = 60;             // Hz

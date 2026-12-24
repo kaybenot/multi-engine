@@ -219,6 +219,9 @@ struct ExtensionType {
     // `client`: the client world's host (interpolated transforms, the server's clock: me/runtime/WorldHost.h)
     // or nullptr. An extension needs nothing of the network to place what it draws.
     std::function<void(const World& world, const WorldHost* client, SceneLighting& lighting, std::shared_ptr<void>& out)> collect;
+    // The nearest solid surface the type draws along a ray (unit direction), within maxDistance: what it draws is no
+    // Model, and it hides what is behind it from the pointer of in-game screens (package me.ui). nullptr: nothing solid.
+    std::function<bool(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance)> raycast;
     // Appends objects that are no entities (trees of me.vegetation) to those a frame draws, once for all of its cameras:
     // they get everything an entity's model has (levels of detail, culling on the GPU, shadows, batching). Positions are
     // world space. Keep the order the same from frame to frame.

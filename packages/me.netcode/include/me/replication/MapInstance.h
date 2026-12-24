@@ -23,7 +23,9 @@
 #include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/runtime/WorldHost.h"
+#include "me/replication/AdaptiveBudget.h"
 #include "me/replication/Auth.h"
+#include "me/replication/CrowdSheets.h"
 #include "me/replication/HostSystem.h"
 #include "me/replication/InterestGrid.h"
 #include "me/replication/Protocol.h"
@@ -81,7 +83,23 @@ struct ServerSettings {
         // Priorities of component types (by name) over ComponentDesc::netPriority: when the budget runs out, entities
         // whose changed components have a higher priority go first.
         std::vector<std::pair<std::string, float>> priorities;
+        // Entities with a CrowdMember component farther than this from a player go to that player simplified: only
+        // their look (ComponentDesc::crowdLook and lookComponents), their places in sheets of everybody around
+        // (CrowdSheets.h) every simplifiedInterval ticks, rounded to simplifiedPrecision m. simplifyDistance 0: only
+        // the ones with a distance of their own. An interval grows while a player's budget has no room for the sheets.
+        float simplifyDistance = 60.0f;
+        uint32_t simplifiedInterval = 10;
+        float simplifiedPrecision = 0.1f;
+        std::vector<std::string> lookComponents;
     } crowd;
+    // The snapshot budget follows what each player's connection takes (AdaptiveBudget.h): snapshotBudgetBytes is where it
+    // starts. In kilobytes per second, whatever the tick rate; maxKilobytesPerSecond 0: no limit. Not for players
+    // without a budget. (Off here, for code that sets up a server by hand; on in Project Settings > Network.)
+    struct Adaptive {
+        bool enabled = false;
+        float minKilobytesPerSecond = 8.0f;
+        float maxKilobytesPerSecond = 128.0f;
+    } adaptiveBudget;
     // Limits against a client that floods or fuzzes the server (docs/design/network-security.md). They do not apply to
     // trusted connections (ServerHost::setTrustedConnections: the player of a local game).
     struct ClientLimits {
@@ -355,6 +373,11 @@ public:
         uint64_t judged = 0, judgedAtLimit = 0;  // interactions it judged; resolved at the limit without its inputs
         uint64_t commandsHeld = 0;  // ticks its movement commands waited for its inputs (ServerSettings::commandsWaitForInputs)
         uint64_t drivenSteps = 0;   // its movement steps a MoveDrive moved (root motion of actions)
+        uint32_t snapshotBudget = 0;    // bytes a tick it gets now (0: no limit)
+        float snapshotLossPercent = 0.0f;  // snapshots' packets that were lost lately (adaptive budget only)
+        uint32_t entities = 0;          // entities it knows...
+        uint32_t simplified = 0;        // ...of them far members of crowds, sent simplified
+        uint32_t crowdInterval = 0;     // ticks between two places of a simplified one (0: none)
     };
     bool telemetry(ClientId client, PlayerTelemetry& out) const;
     void forEachTelemetry(const std::function<void(const PlayerTelemetry&)>& f) const;
@@ -446,6 +469,9 @@ public:
         uint64_t snapshotsTruncated = 0;  // budget ran out; the rest goes next tick
         uint64_t deltaFields = 0;         // numeric fields sent as differences (crowd delta compression)
         uint64_t updatesDeferred = 0;     // entity updates held back by the distance-based send interval
+        uint64_t crowdSheets = 0;         // sheets of far crowd members sent...
+        uint64_t crowdPoses = 0;          // ...and the places in them
+        uint64_t crowdBytes = 0;          // ...and their size (part of unreliableBytes)
         float tickMs = 0.0f;         // how long the last tick took
         float tickMsAverage = 0.0f;  // smoothed over about a second
         // high-fidelity groups (0 without NetFidelity entities)
@@ -470,6 +496,13 @@ private:
         uint32_t starvation = 0;  // ticks with pending changes that did not fit into the budget
         Tick lastSent = 0;        // the last snapshot it was in (distance-based send interval)
         std::unordered_map<ComponentId, CompShadow> comps;
+        // a far member of a crowd (CrowdMember): this client has only its look, and its place from sheets
+        bool simplified = false;
+        bool crowdHas = false;           // crowdAcked is valid
+        proto::CrowdPose crowdAcked;     // the place the client confirmed...
+        proto::CrowdPose crowdLast;      // ...and the last one sent
+        Tick crowdAckedTick = 0, crowdSent = 0;
+        Tick simplifiedSince = 0;        // when it went from full to simplified (0: it came into view that way)
     };
     struct SentEntry {
         EntityId entity;
@@ -481,6 +514,7 @@ private:
         Tick tick = 0;
         bool acked = false;
         std::vector<SentEntry> entries;
+        std::vector<proto::CrowdEntry> crowd;
     };
 
     struct ServerPredicted {
@@ -494,6 +528,10 @@ private:
         EntityId viewer = kInvalidEntity;
         std::unordered_map<EntityId, EntityView> known;
         std::vector<SentSnapshot> history;  // a ring by tick: the last second (an acknowledgement takes a round trip)
+        AdaptiveBudget budget;
+        uint32_t crowdInterval = 0;  // ticks between two places of a simplified entity now (0: not set yet)
+        uint32_t crowdCalm = 0;      // ticks in a row in which every sheet that was due fit
+        uint32_t simplifiedCount = 0;
         BitWriter reliableRpcs;    // queued during gameplay, flushed after replication
         BitWriter unreliableRpcs;
         // movement commands for the player's character (its viewer entity)
@@ -550,7 +588,25 @@ private:
     double simulationTime_ = 0.0;
     bool restored_ = false;
     const nlohmann::json* restoredWorld_ = nullptr;
-    void writeSpawn(BitWriter& w, Member& m, EntityId e);
+    void writeSpawn(BitWriter& w, Member& m, EntityId e, bool simplified);
+    bool simplifiedFor(const Member& m, EntityId e, float distSq, bool now) const;  // CrowdMember, far enough
+    // The simplified entities whose place is due, in sheets: the ones waiting longest first, then the closest.
+    struct CrowdDue {
+        EntityId entity;
+        EntityView* view;
+        proto::CrowdPose pose;
+        float distSq;
+    };
+    struct CrowdSheet {
+        std::vector<proto::CrowdEntry> members;
+        std::vector<EntityView*> views;
+        BitWriter bits;
+        Tick waited = 0;
+        float distSq = 0.0f;
+    };
+    void crowdDue(const Member& m, EntityId e, EntityView& view, float distSq, std::vector<CrowdDue>& due) const;
+    std::vector<CrowdSheet> makeCrowdSheets(std::vector<CrowdDue>& due) const;
+    uint32_t budgetOf(Member& m, size_t reliableBytes);
     void writeComponentFull(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, bool isOwner);
     void queueRpc(Member& m, RpcId id, std::span<const uint8_t> payload, bool reliable);
     Member* member(ClientId id);
@@ -600,6 +656,8 @@ private:
     ComponentId relevanceId_ = kInvalidComponent;
     ComponentId alwaysRelevantId_ = kInvalidComponent;
     std::vector<float> priorities_;  // by component id: ComponentDesc::netPriority or ServerSettings::crowd.priorities
+    std::vector<uint8_t> look_;      // by component id: kept by a simplified entity (crowdLook, crowd.lookComponents)
+    ComponentId crowdMemberId_ = kInvalidComponent;
     std::vector<ComponentId> globalComponents_;  // ComponentDesc::alwaysRelevant (lights of the whole world, ...)
     ComponentId characterId_ = kInvalidComponent;
 

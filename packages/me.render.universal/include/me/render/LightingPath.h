@@ -13,13 +13,15 @@
 // transparent materials, renderer extensions (terrains, water), particles, the editor's grid.
 //
 // What a lighting path is called for, in every render():
-//   acceptsView()   before the items are sorted: whether it lights this view (false: the whole view is forward,
-//                   e.g. with MSAA, which a G-buffer does not have)
-//   recordOpaque()  where the opaque pass would begin, when the view has items for it: the passes that draw them
-//                   (LightingPathFrame::drawGBuffer draws them with their shaders' G-buffer stage inside a raster
-//                   pass whose color targets are gbufferFormats()) and light them into the camera color and depth.
-//                   True: done, the renderer then draws the forward opaque items over them (color and depth
-//                   loaded). False: nothing was recorded, every item is drawn forward as without the path.
+//   acceptsView()      before the items are sorted: whether it lights this view, with everything it needs for that made
+//                      (false: the whole view is forward)
+//   recordGBuffer()    when the view has items for it: the passes that draw them (LightingPathFrame::drawGBuffer draws
+//                      them with their shaders' G-buffer stage inside a raster pass whose color targets are
+//                      gbufferFormats()) into the camera depth. When ambient occlusion, reflections, contact shadows or
+//                      screen-space GI are on, this takes the place of the depth prepass for these items: the effects read
+//                      the G-buffer's normals and depth. The prepass then only draws the forward items, before it.
+//   recordLighting()   where the opaque pass would begin, after the screen-space effects: lights the G-buffer into the
+//                      camera color. The renderer then draws the forward opaque items over it (color and depth loaded).
 // The lighting reads what the forward path reads: the camera's frame set (set 0: light clusters, shadow maps,
 // sky, clouds, screen-space effects; LightingPathFrame::reads declares them to the graph) and meShadeLit()
 // (shaders/lib/me_lighting.slang), so a surface looks the same whichever path lights it.
@@ -57,20 +59,25 @@ struct LightingPathInit {
 struct LightingPathView {
     uint32_t samples = 1;         ///< MSAA samples of the camera targets (1 = off)
     bool orthographic = false;
+    rhi::Format color = rhi::Format::Undefined;  ///< of the camera color
     const QualityLevel* quality = nullptr;
 };
 
-/// One view of render(), at the place of the opaque pass.
+/// One view of render(): the same for recordGBuffer() and recordLighting(), but for the load ops.
 struct LightingPathFrame {
     RenderGraph* graph = nullptr;
     uint32_t frameIndex = 0;
     uint32_t target = 0;                 ///< SceneRenderer::target(): what is kept per render target
     uint32_t width = 0, height = 0;      ///< of the camera targets (the render resolution)
+    uint32_t samples = 1;                ///< MSAA samples of color, depth and normals (at most LightingPathView::samples)
     RGTexture color, depth;              ///< the camera targets (HDR color, D32 depth) the lit result goes into
+    /// The G-buffer's target kGBufferNormals, made by the renderer: its screen-space effects read it like the prepass's normals.
+    RGTexture normals;
+    RGLoad normalsLoad = RGLoad::Clear;  ///< Load: the prepass drew the forward items' normals into it
     RGLoad colorLoad = RGLoad::Clear;    ///< Load: something was drawn into them already (renderer features)
-    RGLoad depthLoad = RGLoad::Clear;    ///< Load: the depth prepass (or a feature) drew; the opaque depth is there
+    RGLoad depthLoad = RGLoad::Clear;    ///< Load: the forward items' prepass (or a feature) drew into it
     std::array<float, 4> clearColor{};   ///< the background where nothing is drawn (linear), with colorLoad Clear
-    uint32_t items = 0;                  ///< how many items drawGBuffer() draws (> 0 when recordOpaque is called)
+    uint32_t items = 0;                  ///< how many items drawGBuffer() draws (> 0)
     // The camera's descriptor set and frame data offset: filled later in render(), read when the passes run.
     const rhi::ResourceSet* frameSet = nullptr;
     const size_t* frameOffset = nullptr;
@@ -80,7 +87,7 @@ struct LightingPathFrame {
     /// Draws the path's items with their G-buffer stage, inside a raster pass whose color targets are the
     /// path's gbufferFormats() in that order and whose depth is `depth` (depth test less-or-equal, depth write on).
     std::function<void(RGContext&)> drawGBuffer;
-    /// Occlusion culling (only set for paths with splitsGBuffer(), and when no prepass did it): drawGBuffer() drew what was
+    /// Occlusion culling (only set for paths with splitsGBuffer()): drawGBuffer() drew what was
     /// visible in the last frame. Call this once, right after recording that pass and before anything reads the G-buffer.
     /// True: record a second G-buffer pass over the same targets (all loaded) that calls drawDisoccluded(); false: it is not needed.
     std::function<bool()> recordOcclusion;
@@ -91,8 +98,12 @@ struct LightingPathFrame {
 /// The shader warm-up (SceneRenderer::prewarmEngine, docs/design/pipeline-cache.md), inside an rhi::AsyncPipelines scope.
 struct LightingPathPrewarm {
     rhi::Format color = rhi::Format::Undefined;  ///< the camera color
+    uint32_t samples = 1;                        ///< MSAA samples of the current settings
     const QualityLevel* quality = nullptr;
 };
+
+/// Which of the G-buffer's targets holds the world-space normals (shaders/lib/me_gbuffer.slang).
+inline constexpr size_t kGBufferNormals = 1;
 
 class LightingPath {
 public:
@@ -103,9 +114,10 @@ public:
     /// shaders/lib/me_gbuffer.slang's three targets). The renderer makes every shader's G-buffer pipeline for them.
     virtual std::span<const rhi::Format> gbufferFormats() const = 0;
     virtual bool acceptsView(const LightingPathView& /*view*/) { return true; }
-    /// recordOpaque() follows LightingPathFrame::recordOcclusion. Otherwise views it lights have no occlusion culling.
+    /// recordGBuffer() follows LightingPathFrame::recordOcclusion. Otherwise views it lights have no occlusion culling.
     virtual bool splitsGBuffer() const { return false; }
-    virtual bool recordOpaque(const LightingPathFrame& frame) = 0;
+    virtual void recordGBuffer(const LightingPathFrame& frame) = 0;
+    virtual void recordLighting(const LightingPathFrame& frame) = 0;
     virtual void prewarm(const LightingPathPrewarm& /*p*/) {}
     virtual void dropTarget(uint32_t /*target*/) {}  ///< a render target is gone: what was kept for it
 };

@@ -61,6 +61,8 @@
 #include "me/rendering/RenderingSettings.h"
 #include "me/runtime/HostSystem.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/replication/AdaptiveBudget.h"
+#include "me/replication/CrowdSheets.h"
 #include "me/replication/InterestGrid.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerAdmin.h"
@@ -6769,6 +6771,366 @@ static void testCrowdReplication() {
     CHECK(hot.mismatches == 0);  // everything arrives once nothing changes
 }
 
+// Sheets of far crowd members: every pose comes back as it went in, anywhere in a big world, in about 4 bytes; garbage is
+// refused; a pose holds until its entity really moved.
+static void testCrowdSheets() {
+    using proto::CrowdEntry;
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    for (const Vec3 origin : {Vec3{0, 0, 0}, Vec3{-15990.0f, -300.0f, 15800.0f}}) {
+        std::vector<CrowdEntry> in;
+        const proto::CrowdPose corner = proto::crowdPose(origin, {}, 0.1f);
+        for (EntityId e = 1000; in.size() < 60; e += 1 + static_cast<EntityId>(unit(rng) * 30)) {
+            CrowdEntry m{e, corner};
+            m.pose.x = ((corner.x >> proto::kCrowdCellBits) * (1 << proto::kCrowdCellBits)) + static_cast<int64_t>(unit(rng) * 255);
+            m.pose.z = ((corner.z >> proto::kCrowdCellBits) * (1 << proto::kCrowdCellBits)) + static_cast<int64_t>(unit(rng) * 255);
+            m.pose.y += static_cast<int64_t>(unit(rng) * 12);
+            m.pose.yaw = static_cast<uint32_t>(unit(rng) * 63);
+            in.push_back(m);
+        }
+        BitWriter w;
+        proto::writeCrowdSheet(w, in);
+        std::vector<CrowdEntry> out;
+        BitReader r(w.bytes());
+        CHECK(proto::readCrowdSheet(r, [&](const CrowdEntry& m) { out.push_back(m); }));
+        CHECK(out.size() == in.size());
+        for (size_t i = 0; i < in.size() && i < out.size(); ++i) CHECK(in[i].entity == out[i].entity && in[i].pose == out[i].pose);
+        CHECK(w.byteCount() < in.size() * 5);
+        for (size_t cut = 0; cut < w.byteCount(); cut += 7) {  // truncated: refused, never read past the end
+            BitReader t(w.bytes().first(cut));
+            CHECK(!proto::readCrowdSheet(t, [](const CrowdEntry&) {}));
+        }
+    }
+    for (int i = 0; i < 2000; ++i) {  // garbage: whatever it says, no crash
+        std::vector<uint8_t> noise(40);
+        for (uint8_t& b : noise) b = static_cast<uint8_t>(rng());
+        BitReader r(noise);
+        proto::readCrowdSheet(r, [](const CrowdEntry&) {});
+    }
+    const Vec3 at{12.34f, 1.0f, -77.7f};
+    const Quat turned = quatFromYawPitchRoll(3.1f);
+    const proto::CrowdPose p = proto::crowdPose(at, turned, 0.1f);
+    CHECK(std::sqrt(distanceSq(proto::crowdPosition(p, 0.1f), at)) < 0.09f && angleBetween(proto::crowdRotation(p), turned) < 0.05f);
+    CHECK(proto::crowdPoseHolds(p, at, turned, 0.1f) && proto::crowdPoseHolds(p, at + Vec3{0.02f, 0, 0}, quatFromYawPitchRoll(3.12f), 0.1f));
+    CHECK(!proto::crowdPoseHolds(p, at + Vec3{0.2f, 0, 0}, turned, 0.1f) && !proto::crowdPoseHolds(p, at, quatFromYawPitchRoll(-2.9f), 0.1f));
+}
+
+namespace {
+// Crowd members on the same circles as CrowdModule, with a component that is no part of their look.
+struct FarCrowdModule final : IGameModule {
+    const char* name() const override { return "far-crowd-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        registerNetComponents(c);  // (no packages in this session)
+        c.add<CrowdHot>("T.CrowdHot", {ME_FIELD(CrowdHot, count, Int, Unreliable)});
+        c.add<CrowdCold>("T.CrowdCold", {ME_FIELD(CrowdCold, count, Int, Reliable)});
+        c.setCrowdLook("T.CrowdCold");
+        return true;
+    }
+    struct Server final : IServerListener {
+        Server(MapInstance& s, FarCrowdModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            std::mt19937 rng(7);
+            std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+            for (int i = 0; i < m_.count; ++i) {
+                const EntityId e = w.create();
+                const float radius = m_.nearest + (m_.farthest - m_.nearest) * std::sqrt(unit(rng));
+                m_.npcs.push_back({e, radius, unit(rng) * 2 * kPi, 1.4f / radius});
+                w.add<Transform>(e)->position = m_.place(m_.npcs.back());
+                w.add<CrowdHot>(e);
+                w.add<CrowdCold>(e)->count = i;
+                if (m_.members) w.add<CrowdMember>(e);
+            }
+        }
+        void onClientConnected(ClientId c) override {
+            const EntityId e = s_.world().create();
+            s_.world().add<Transform>(e);
+            s_.world().setOwner(e, c);
+            s_.setViewer(c, e);
+            m_.players.push_back(e);
+        }
+        void onTick(float dt) override {
+            World& w = s_.world();
+            for (const EntityId p : m_.players)
+                if (auto* t = w.get<Transform>(p)) t->position = m_.playerAt;
+            if (!m_.moving) return;
+            m_.time += dt;
+            for (const Npc& npc : m_.npcs) {
+                Transform* t = w.get<Transform>(npc.entity);
+                t->position = m_.place(npc);
+                t->rotation = quatFromYawPitchRoll(-(npc.phase + npc.speed * m_.time));
+                if (m_.counters) ++w.get<CrowdHot>(npc.entity)->count;
+            }
+        }
+        MapInstance& s_;
+        FarCrowdModule& m_;
+    };
+    struct Npc {
+        EntityId entity;
+        float radius, phase, speed;
+    };
+    Vec3 place(const Npc& n) const {
+        const float a = n.phase + n.speed * time;
+        return {n.radius * std::cos(a), 0.02f * n.radius * std::sin(3 * a), n.radius * std::sin(a)};
+    }
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    int count = 1000;
+    float nearest = 5.0f, farthest = 115.0f;
+    bool members = true, moving = true, counters = false;
+    float time = 0.0f;
+    Vec3 playerAt{};
+    std::vector<Npc> npcs;
+    std::vector<EntityId> players;
+};
+
+// What the client has of every entity against the server: far ones only their look and a rounded place, the others all.
+struct CrowdCheck {
+    size_t simplified = 0, full = 0, wrong = 0;
+};
+CrowdCheck checkCrowd(PlaySession& session, const FarCrowdModule& module) {
+    CrowdCheck out;
+    MapInstance& server = *session.server().defaultInstance();
+    const World &sw = server.world(), &cw = session.client(0).world();
+    for (const auto& npc : module.npcs) {
+        if (!server.knows(session.client(0).id(), npc.entity)) continue;
+        const auto *st = sw.get<Transform>(npc.entity), *ct = cw.get<Transform>(npc.entity);
+        const auto *sc = sw.get<CrowdCold>(npc.entity), *cc = cw.get<CrowdCold>(npc.entity);
+        const auto *sh = sw.get<CrowdHot>(npc.entity), *ch = cw.get<CrowdHot>(npc.entity);
+        const float off = ct ? std::sqrt(distanceSq(st->position, ct->position)) : 1e9f;
+        if (!ct || !cc || cc->count != sc->count) {
+            ++out.wrong;
+        } else if (!ch) {
+            ++out.simplified;
+            out.wrong += off > 0.14f || angleBetween(st->rotation, ct->rotation) > 0.1f;
+        } else {
+            ++out.full;
+            out.wrong += off > 0.01f || angleBetween(st->rotation, ct->rotation) > 0.01f || ch->count != sh->count;
+        }
+    }
+    return out;
+}
+}  // namespace
+
+// Far members of a crowd: a fraction of the bytes, only their look on the client, smooth and close to where they are; all
+// of them exactly right once near, also those that stand still; nothing changes for a player without a budget.
+static void testFarCrowds() {
+    const float dt = 1.0f / 60.0f;
+    auto settings = [](uint32_t budget, double loss) {
+        PlaySettings ps;
+        ps.clientCount = 1;
+        ps.network = {.latencyMs = 50, .lossPercent = loss};
+        ps.server.snapshotBudgetBytes = budget;
+        ps.seed = 5;
+        return ps;
+    };
+    uint64_t bytes[2] = {}, poses = 0, sheetBytes = 0;
+    float tickMs[2] = {};
+    for (const bool members : {false, true}) {
+        FarCrowdModule module;
+        module.members = members;
+        PlaySession session(module, settings(200000, 0));
+        CHECK(session.start());
+        for (int i = 0; i < 60 * 2; ++i) session.update(dt);
+        MapInstance& server = *session.server().defaultInstance();
+        const auto before = server.stats();
+        // how a far one moves on the client: steps between frames, and the distance to where the server had it
+        const auto far = std::find_if(module.npcs.begin(), module.npcs.end(), [](const auto& n) { return n.radius > 100.0f; });
+        Vec3 last{};
+        int frames = 0, stalled = 0;
+        float worstStep = 0.0f, worstOff = 0.0f;
+        for (int i = 0; i < 60 * 6; ++i) {
+            session.update(dt);
+            Transform seen;
+            if (!session.client(0).sampleTransform(far->entity, seen)) continue;
+            if (i > 60) {
+                const float step = std::sqrt(distanceSq(seen.position, last));
+                stalled += step < 1e-4f;
+                worstStep = std::max(worstStep, step);
+                worstOff = std::max(worstOff, std::sqrt(distanceSq(seen.position, module.place(*far))));
+                ++frames;
+            }
+            last = seen.position;
+        }
+        const auto& stats = server.stats();
+        bytes[members] = stats.unreliableBytes - before.unreliableBytes;
+        tickMs[members] = stats.tickMsAverage;
+        if (members) {
+            poses = stats.crowdPoses, sheetBytes = stats.crowdBytes;
+            std::printf("  a far member: stood still in %d of %d frames, at most %.3f m a frame, at most %.2f m from the server's\n", stalled, frames,
+                        worstStep, worstOff);
+            CHECK(stalled * 20 < frames);           // 1.4 m/s: 0.023 m a frame
+            CHECK(worstStep < 0.08f);
+            CHECK(worstOff < 1.4f * 0.95f + 0.3f);  // how long ago the client shows it: delay, latency, interval
+        } else {
+            CHECK(stats.crowdPoses == 0);
+        }
+        module.moving = false;
+        for (int i = 0; i < 60 * 3; ++i) session.update(dt);
+        const CrowdCheck end = checkCrowd(session, module);
+        CHECK(end.wrong == 0 && end.simplified + end.full == module.npcs.size());
+        CHECK(members ? end.simplified > 500 && end.full > 100 : end.simplified == 0);
+        const uint64_t still = stats.unreliableBytes;
+        for (int i = 0; i < 60; ++i) session.update(dt);
+        CHECK(stats.unreliableBytes == still);  // nobody moves: nothing to send
+    }
+    std::printf("  1000 NPCs, 6 s at 20 Hz: %llu bytes, %llu as crowd members (%.1f bytes a place); server tick %.2f / %.2f ms\n",
+                (unsigned long long)bytes[0], (unsigned long long)bytes[1], static_cast<double>(sheetBytes) / static_cast<double>(std::max<uint64_t>(poses, 1)),
+                tickMs[0], tickMs[1]);
+    CHECK(bytes[1] * 5 < bytes[0] * 3);  // (300 of them are near)
+    {  // only far ones, many more of them
+        uint64_t sent[2] = {};
+        float ms[2] = {};
+        for (const bool members : {false, true}) {
+            FarCrowdModule module;
+            module.members = members;
+            module.count = 2000;
+            module.nearest = 70.0f;
+            PlaySession session(module, settings(200000, 0));
+            CHECK(session.start());
+            for (int i = 0; i < 60; ++i) session.update(dt);
+            const auto before = session.server().defaultInstance()->stats();
+            for (int i = 0; i < 60 * 3; ++i) session.update(dt);
+            const auto& stats = session.server().defaultInstance()->stats();
+            sent[members] = stats.unreliableBytes - before.unreliableBytes;
+            ms[members] = stats.tickMsAverage;
+            if (members) poses = stats.crowdPoses - before.crowdPoses, sheetBytes = stats.crowdBytes - before.crowdBytes;
+        }
+        std::printf("  2000 NPCs at 70 to 115 m, 3 s: %llu bytes, %llu as crowd members (%.1f bytes a place); server tick %.2f / %.2f ms\n",
+                    (unsigned long long)sent[0], (unsigned long long)sent[1], static_cast<double>(sheetBytes) / static_cast<double>(std::max<uint64_t>(poses, 1)),
+                    ms[0], ms[1]);
+        CHECK(sent[1] * 6 < sent[0]);
+    }
+
+    {  // a small budget and lost packets, the player walks through the crowd: members change sides all the time
+        FarCrowdModule module;
+        module.counters = true;
+        PlaySession session(module, settings(1200, 5));
+        CHECK(session.start());
+        for (int i = 0; i < 60 * 8; ++i) {
+            module.playerAt = {static_cast<float>(i) * 0.12f, 0, 0};
+            session.update(dt);
+        }
+        module.moving = false;
+        for (int i = 0; i < 60 * 8; ++i) session.update(dt);
+        const CrowdCheck end = checkCrowd(session, module);
+        CHECK(end.wrong == 0 && end.simplified > 100 && end.full > 100);
+        MapInstance::PlayerTelemetry t;
+        CHECK(session.server().defaultInstance()->telemetry(session.client(0).id(), t));
+        CHECK(t.simplified == end.simplified && t.crowdInterval == 10 && t.snapshotBudget == 1200);  // the interval is back to normal
+        // back in the middle: members that stood still all along are exactly in place once they are near
+        module.playerAt = {0, 0, 0};
+        for (int i = 0; i < 60 * 4; ++i) session.update(dt);
+        CHECK(checkCrowd(session, module).wrong == 0);
+    }
+    {  // no budget (the player of a local game): everything in full
+        FarCrowdModule module;
+        module.count = 100;
+        PlaySession session(module, settings(0, 0));
+        CHECK(session.start());
+        for (int i = 0; i < 60 * 2; ++i) session.update(dt);
+        module.moving = false;
+        for (int i = 0; i < 60; ++i) session.update(dt);
+        const CrowdCheck end = checkCrowd(session, module);
+        CHECK(end.wrong == 0 && end.simplified == 0 && end.full == 100);
+    }
+}
+
+// The budget of a player follows the connection: up to what is needed on a fast one, down to what a slow one carries
+// (without filling its queue), not down because of a few lost packets or a client that says nothing for a while.
+static void testAdaptiveBudget() {
+    struct Result {
+        uint32_t budget = 0;
+        double kilobytes = 0.0, queueMs = 0.0, seconds = 0.0;
+        uint64_t dropped = 0;
+    };
+    const float dt = 1.0f / 60.0f;
+    auto run = [&](bool adaptive, double kilobytesPerSecond, double loss, uint32_t tickRate = 20) {
+        FarCrowdModule module;
+        module.members = false;  // 700 walking NPCs in full: far more than any budget here
+        module.count = 700;
+        PlaySettings ps;
+        ps.clientCount = 1;
+        ps.network = {.latencyMs = 40, .lossPercent = loss, .kilobytesPerSecond = kilobytesPerSecond};
+        ps.server.tickRate = tickRate;
+        ps.server.snapshotBudgetBytes = 1200;
+        ps.server.adaptiveBudget.enabled = adaptive;
+        ps.seed = 9;
+        PlaySession session(module, ps);
+        Result out;
+        if (!session.start()) return out;
+        MapInstance& server = *session.server().defaultInstance();
+        for (int i = 0; i < 60 * 20; ++i) session.update(dt);
+        const uint64_t before = server.stats().unreliableBytes, droppedBefore = session.network().stats().packetsDropped;
+        double age = 0.0;
+        for (int i = 0; i < 60 * 10; ++i) {
+            session.update(dt);
+            age += static_cast<double>(server.currentTick() - session.client(0).latestServerTick()) / tickRate;
+        }
+        MapInstance::PlayerTelemetry t;
+        server.telemetry(session.client(0).id(), t);
+        out.budget = t.snapshotBudget;
+        out.kilobytes = static_cast<double>(server.stats().unreliableBytes - before) / 1024.0 / 10.0;
+        out.dropped = session.network().stats().packetsDropped - droppedBefore;
+        out.queueMs = age / 600.0 * 1000.0 - 40.0;
+        std::printf("  %s, %3.0f KB/s, %.0f%% loss, %u Hz: %u B a tick, %.1f KB/s sent, newest state %.0f ms late beside the latency, %llu packets lost\n",
+                    adaptive ? "adaptive" : "fixed   ", kilobytesPerSecond, loss, tickRate, out.budget, out.kilobytes, out.queueMs, (unsigned long long)out.dropped);
+        return out;
+    };
+    const Result fast = run(true, 0, 0);
+    CHECK(fast.kilobytes > 60.0 && fast.kilobytes < 130.0);  // from 23 KB/s to what the crowd needs, at most 128
+    const Result slow = run(true, 12, 0), slowFixed = run(false, 12, 0);
+    CHECK(slow.kilobytes < 13.0 && slow.kilobytes > 7.5);
+    CHECK(slow.queueMs < slowFixed.queueMs * 0.6 && slow.dropped * 4 < slowFixed.dropped);
+    const Result middle = run(true, 50, 0);
+    CHECK(middle.kilobytes > 32.0 && middle.kilobytes < 52.0);
+    const Result lossy = run(true, 0, 2);
+    CHECK(lossy.kilobytes > 40.0);
+    const Result quick = run(true, 50, 0, 60);  // the same connection at 60 Hz: the same bytes a second
+    CHECK(quick.kilobytes > 30.0 && quick.kilobytes < 52.0);
+
+    // on its own: silence changes nothing, it never leaves its limits, the same traffic gives the same budget
+    AdaptiveBudget b;
+    b.start(1200, {400, 3000, 20});
+    Tick tick = 0;
+    for (; tick < 200; ++tick) {
+        b.update(tick);
+        b.sent(tick, b.bytes(), true);
+    }
+    CHECK(b.bytes() == 1200 && b.decreases() == 0);
+    b.reset();
+    b.start(1200, {400, 3000, 20});
+    for (; tick < 600; ++tick) {
+        b.update(tick);
+        b.sent(tick, b.bytes(), true);
+        if (tick > 203) b.acked(tick - 3, tick);
+    }
+    CHECK(b.bytes() == 3000 && b.baseDelay() == 3);
+    for (; tick < 1000; ++tick) {  // a queue of 7 ticks
+        b.update(tick);
+        b.sent(tick, b.bytes(), true);
+        b.acked(tick - 10, tick);
+    }
+    CHECK(b.bytes() < 3000 && b.bytes() >= 400 && b.decreases() > 0);
+
+    // the settings reach the server
+    NetworkSettings n;
+    CHECK(n.adaptiveBudget.enabled);
+    n.adaptiveBudget = {false, 5.0f, 0.0f};
+    n.crowd.simplifyDistance = 33.0f;
+    n.crowd.simplifiedInterval = 7;
+    n.crowd.simplifiedPrecision = 0.25f;
+    n.crowd.lookComponents = {"T.Hat"};
+    NetworkSettings back;
+    back.read(nlohmann::json::parse(n.write().dump()));
+    ProjectSettings project;
+    project.set(back);
+    const ServerSettings server = serverSettings(project);
+    CHECK(!server.adaptiveBudget.enabled && server.adaptiveBudget.minKilobytesPerSecond == 5.0f && server.adaptiveBudget.maxKilobytesPerSecond == 0.0f);
+    CHECK(server.crowd.simplifyDistance == 33.0f && server.crowd.simplifiedInterval == 7 && server.crowd.simplifiedPrecision == 0.25f);
+    CHECK(server.crowd.lookComponents == std::vector<std::string>{"T.Hat"});
+}
+
 // ---------------------------------------------------------------- maps
 
 static void testMapFiles() {
@@ -7923,6 +8285,9 @@ int main(int argc, char** argv) {
         {"replication fingerprint (bytes on the wire)", testReplicationFingerprint},
         {"delta fields (crowds)", testDeltaFields},
         {"crowd replication", testCrowdReplication},
+        {"crowd sheets", testCrowdSheets},
+        {"far crowds", testFarCrowds},
+        {"adaptive budget", testAdaptiveBudget},
         {"map files and the map registry", testMapFiles},
         {"instancing policies", testInstancePolicies},
         {"moving players between maps", testMapTransfer},

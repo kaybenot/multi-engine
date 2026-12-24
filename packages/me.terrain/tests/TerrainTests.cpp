@@ -4,6 +4,7 @@
 // sculpting (generating again keeps the delta, paint and volumes; version 1 files), erosion
 // (deterministic; thermal erosion of a part with margin matches the whole), heightmap files
 // (RAW and PNG round trips, flips, resampling).
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -15,6 +16,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
+#include "me/core/JobSystem.h"
 #include "me/physics/HeightFieldCollision.h"
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainData.h"
@@ -84,6 +86,83 @@ void testLods(const std::filesystem::path& dir) {
 }
 
 // A world of terrains side by side: listed without loading them, sampled and hit by rays from any distance.
+// Roads and rivers follow a Spline; old scenes have the points in the volume. The ground is the same to the last bit.
+void testRoadsOnSplines() {
+    std::printf("roads and rivers on splines\n");
+    ComponentRegistry registry;
+    registerBuiltins(registry);
+    registerTerrainComponents(registry);
+    registry.finalize();
+    World world(registry);
+    const auto ground = [](const PlacedVolume& volume) {
+        TerrainData data;
+        data.create(257, 256.0f, 12.0f);
+        composeTerrain(data, {0, 0, 0}, {volume}, {0, 0, 257, 257});
+        return std::vector<float>(data.heights().begin(), data.heights().end());
+    };
+    const auto most = [](const std::vector<float>& a, const std::vector<float>& b) {
+        float d = 0.0f;
+        for (size_t i = 0; i < a.size(); ++i) d = std::max(d, std::abs(a[i] - b[i]));
+        return d;
+    };
+    const std::vector<Vec3> way{{-100, 5, 3}, {-37, 9, -20}, {-30, 8, 31}, {41, 14, 12}, {90, 11, -60}};
+    for (const TerrainShape shape : {TerrainShape::Road, TerrainShape::River}) {
+        const EntityId e = world.create();
+        world.add<Transform>(e)->position = {128.3f, 2.1f, 127.6f};
+        TerrainVolume* v = world.add<TerrainVolume>(e);
+        *v = defaultVolume(shape);
+        v->pointCount = static_cast<uint32_t>(way.size());
+        std::copy(way.begin(), way.end(), v->points);
+        PlacedVolume old;
+        CHECK(placeVolume(world, e, old) && old.path.points.empty() && volumeSplineEntity(world, e) == kInvalidEntity);
+        const std::vector<float> before = ground(old);
+        CHECK(most(before, std::vector<float>(before.size(), 12.0f)) > 3.0f);
+
+        // the same points in a Spline of the same entity
+        Spline* s = world.add<Spline>(e);
+        s->kind = static_cast<uint32_t>(SplineKind::UniformCatmullRom);
+        s->count = static_cast<uint32_t>(way.size());
+        for (size_t i = 0; i < way.size(); ++i) s->points[i] = {way[i], 0.0f};
+        v = world.get<TerrainVolume>(e);
+        v->pointCount = 0;
+        PlacedVolume now;
+        CHECK(placeVolume(world, e, now) && volumeSplineEntity(world, e) == e);
+        CHECK(ground(now) == before);
+        // that entity somewhere else, turned: the curve of another one
+        const EntityId rails = world.create();
+        const Transform place = *world.get<Transform>(e);  // (adding moves components)
+        const Spline curve = *world.get<Spline>(e);
+        *world.add<Transform>(rails) = place;
+        *world.add<Spline>(rails) = curve;
+        world.get<Spline>(e)->count = 0;
+        world.get<TerrainVolume>(e)->spline = rails;
+        world.get<Transform>(e)->position = {10, 0, 10};
+        CHECK(placeVolume(world, e, now) && volumeSplineEntity(world, e) == rails);
+        std::printf("  %s: as another entity's curve at most %.3f m apart\n", terrainShapeName(shape), most(ground(now), before));
+        CHECK(most(ground(now), before) < 0.3f);  // (its edge noise and reach are its own)
+        // every kind makes a road, a closed one too: the ground under the curve is at its height
+        for (uint32_t kind = 0; kind < kSplineKinds; ++kind)
+            for (const uint32_t closed : {0u, 1u}) {
+                world.get<Spline>(rails)->kind = kind;
+                world.get<Spline>(rails)->closed = closed;
+                world.get<Spline>(rails)->handles[1] = {{-20, 0, 40}, {20, 0, -40}, static_cast<uint32_t>(SplineHandleMode::Aligned)};
+                CHECK(placeVolume(world, e, now));
+                if (shape != TerrainShape::Road) continue;
+                TerrainData data;
+                data.create(257, 256.0f, 0.0f);
+                composeTerrain(data, {0, 0, 0}, {now}, {0, 0, 257, 257});
+                const VolumeBounds bounds = volumeBounds(now, 0.0f, 20.0f);
+                float off = 0.0f;
+                for (const Vec3 p : volumeSpline(now, 3.0f)) {
+                    CHECK(p.x > bounds.minX && p.x < bounds.maxX && p.z > bounds.minZ && p.z < bounds.maxZ);
+                    off = std::max(off, std::abs(data.height(p.x, p.z) - p.y));
+                }
+                std::printf("  kind %u%s: at most %.2f m off\n", kind, closed ? " closed" : "", off);
+                CHECK(off < (closed ? 3.0f : 0.1f));  // (the closed ones cross themselves: the ground is between the two)
+            }
+    }
+}
+
 void testTiles(const std::filesystem::path& dir) {
     const std::filesystem::path root = dir / "project";
     std::filesystem::remove_all(root);
@@ -203,7 +282,15 @@ void testTiles(const std::filesystem::path& dir) {
     store.setEditing(false);
 
     // a game: asked for ahead of time, and what nobody asks for anymore goes when others come
+    // (the workers are kept busy while it is asked: on a loaded machine they could have read the files already)
+    JobSystem& jobs = JobSystem::instance();
+    std::atomic<bool> busy{true};
+    std::vector<JobSystem::Handle> held;
+    for (unsigned i = 0; i < jobs.workers(); ++i)
+        held.push_back(jobs.run([&busy] { while (busy) std::this_thread::sleep_for(std::chrono::milliseconds(1)); }, JobSystem::Priority::Background));
     CHECK(!loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f));
+    busy = false;
+    for (const JobSystem::Handle& job : held) jobs.wait(job);
     AssetManager::instance().waitIdle();
     CHECK(loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f) && dataBytes() > 0);
     settings.memoryMegabytes = 5;
@@ -374,6 +461,8 @@ int main() {
         h.paintWeights(128.0f, 60.0f, w);
         CHECK(w[1] < 0.05f);
         CHECK(h.height(128.0f, 60.0f) > 5.0f);  // the hill elsewhere
+
+        testRoadsOnSplines();
 
         // stamping into the base
         TerrainData s;

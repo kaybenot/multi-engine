@@ -14,6 +14,7 @@
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/SplineShapes.h"
 #include "me/netcode/NetComponents.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/World.h"
@@ -208,7 +209,6 @@ void TerrainEditor::onPlayStarted() {
     if (!saveAll(&error)) logError("terrain: {}", error);  // previews end there
     if (derived_) derived_->done.wait();
     stroking_ = rampDragging_ = false;
-    points_ = {};
 }
 
 bool TerrainEditor::saveAll(std::string* error) {
@@ -330,6 +330,47 @@ EntityId TerrainEditor::createTerrainWorld(const char* name, uint64_t source, ui
     context_->markSceneChanged();
     return e;
 }
+EntityId TerrainEditor::splineOfRoad(World& world, EntityId entity) {
+    const TerrainVolume* v = volumeComponent(world, entity);
+    const Transform* t = transformOf(world, entity);
+    if (!v || !t || (v->shape != static_cast<uint32_t>(TerrainShape::Road) && v->shape != static_cast<uint32_t>(TerrainShape::River))) return kInvalidEntity;
+    if (const EntityId spline = volumeSplineEntity(world, entity); spline != kInvalidEntity) return spline;
+    // its points were relative to its place only; a Spline also turns and grows with its entity
+    SplineShape shape;
+    const Quat back = conjugate(normalize(t->rotation));
+    const auto over = [](float a, float b) { return std::abs(b) > 1e-6f ? a / b : a; };
+    for (uint32_t i = 0; i < std::min(v->pointCount, kVolumeMaxPoints); ++i) {
+        const Vec3 p = rotate(back, v->points[i]);
+        shape.points.push_back({{over(p.x, t->scale.x), over(p.y, t->scale.y), over(p.z, t->scale.z)}, 0.0f});
+    }
+    Spline* s = world.add<Spline>(entity);
+    s->kind = static_cast<uint32_t>(SplineKind::UniformCatmullRom);
+    setSplineShape(*context_, world, entity, shape);
+    TerrainVolume* own = volumeComponent(world, entity);
+    own->pointCount = 0;
+    std::fill(std::begin(own->points), std::end(own->points), Vec3{});
+    context_->markSceneChanged();
+    return entity;
+}
+
+void TerrainEditor::snapToGround(World& world, EntityId spline) {
+    const Transform* t = transformOf(world, spline);
+    if (!t) return;
+    SplineShape shape = splineShape(world, spline);
+    const Quat rotation = normalize(t->rotation);
+    const Vec3 scale = t->scale, origin = t->position;
+    for (SplinePoint& p : shape.points) {
+        Vec3 at = origin + rotate(rotation, Vec3{p.position.x * scale.x, p.position.y * scale.y, p.position.z * scale.z});
+        const TerrainSample s = sampleTerrain(world, at, false);
+        if (!s.found) continue;
+        at = rotate(conjugate(rotation), Vec3{at.x, s.height, at.z} - origin);
+        const auto over = [](float a, float b) { return std::abs(b) > 1e-6f ? a / b : a; };
+        p.position = {over(at.x, scale.x), over(at.y, scale.y), over(at.z, scale.z)};
+    }
+    setSplineShape(*context_, world, spline, shape);
+}
+
+bool TerrainEditor::splineOnGround(const World& world, EntityId entity) const { return volumeSplineEntity(world, entity) == entity; }
 
 EntityId TerrainEditor::createVolume(TerrainShape shape, Vec3 position) {
     const EntityId e = context_->createEntity(terrainShapeName(shape));
@@ -339,15 +380,9 @@ EntityId TerrainEditor::createVolume(TerrainShape shape, Vec3 position) {
     if (t) t->position = position;
     if (auto* v = static_cast<TerrainVolume*>(world.add(reg.idOf(kTerrainVolumeName), e))) {
         *v = defaultVolume(shape);
-        // roads and rivers: their points on the ground
-        if ((shape == TerrainShape::Road || shape == TerrainShape::River) && t) {
-            for (uint32_t i = 0; i < v->pointCount; ++i) {
-                const Vec3 p = t->position + v->points[i];
-                const TerrainSample s = sampleTerrain(world, p, false);
-                v->points[i].y = s.found ? s.height - t->position.y : 0.0f;
-            }
-        }
     }
+    // roads and rivers: along a curve with its points on the ground
+    if (const EntityId spline = splineOfRoad(world, e); spline != kInvalidEntity) snapToGround(world, spline);
     // edit-time only: the game never needs to send it anywhere
     if (const ComponentId serverOnly = reg.idOf(kServerOnlyName); serverOnly != kInvalidComponent) world.add(serverOnly, e);
     context_->markSceneChanged();
@@ -411,15 +446,10 @@ void TerrainEditor::drawCreateMenu(const fs::path& folder) {
 
 std::vector<PlacedVolume> TerrainEditor::volumesOf(const World& world) const {
     std::vector<PlacedVolume> out;
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId volumeId = reg.idOf(kTerrainVolumeName), transformId = reg.idOf(kTransformName);
-    if (volumeId == kInvalidComponent || transformId == kInvalidComponent) return out;
-    for (EntityId e : world.entitiesWith(volumeId)) {
-        const auto* v = static_cast<const TerrainVolume*>(world.get(volumeId, e));
-        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-        if (!v || !t) continue;
-        out.push_back({*v, t->position, yawOf(t->rotation), e});
-    }
+    const ComponentId volumeId = world.registry().idOf(kTerrainVolumeName);
+    if (volumeId == kInvalidComponent) return out;
+    for (EntityId e : world.entitiesWith(volumeId))
+        if (PlacedVolume v; placeVolume(world, e, v)) out.push_back(std::move(v));
     sortVolumes(out);
     return out;
 }
@@ -473,6 +503,9 @@ void TerrainEditor::watchVolumes(const std::vector<TerrainTile>& terrains) {
         uint64_t h = hashBytes(&v.volume, sizeof(TerrainVolume));
         h = hashCombine(h, hashBytes(&v.position, sizeof(Vec3)));
         h = hashCombine(h, hashBytes(&v.yaw, sizeof(float)));
+        h = hashCombine(h, hashBytes(v.path.points.data(), v.path.points.size() * sizeof(SplinePoint)));
+        h = hashCombine(h, hashBytes(v.path.handles.data(), v.path.handles.size() * sizeof(SplineHandles)));
+        h = hashCombine(h, static_cast<uint64_t>(v.path.kind) * 2 + v.path.closed);
         now[static_cast<EntityId>(v.id)] = {h, volumeBounds(v, groundMin, groundMax)};
     }
     if (watchPrimed_) {
@@ -525,14 +558,12 @@ void TerrainEditor::watchVolumes(const std::vector<TerrainTile>& terrains) {
 
 void TerrainEditor::update(float /*dt*/) {
     // what the palette's tools need (asked every frame: cheap flags)
-    terrainExists_ = splineSelected_ = false;
+    terrainExists_ = false;
     std::vector<TerrainTile> terrains;
     if (!context_->playSession()) {
         World& world = context_->editWorld();
         terrains = terrainTiles(world);
         terrainExists_ = !terrains.empty();
-        if (const TerrainVolume* v = volumeComponent(world, context_->selectedEntity()))
-            splineSelected_ = v->shape == static_cast<uint32_t>(TerrainShape::Road) || v->shape == static_cast<uint32_t>(TerrainShape::River);
     }
     syncPalette();
     if (!context_->playSession()) {
@@ -940,7 +971,7 @@ void TerrainEditor::registerTools(ToolRegistry& tools) {
                      .number("width", "Road / river: width of the flat band")
                      .integer("paintLayer", "Terrain material layer painted under it (-1: none)")
                      .property("points", {{"type", "array"}, {"items", {{"type", "array"}, {"items", {{"type", "number"}}}}},
-                                          {"description", "Road / river: up to 16 points [x, y, z] relative to position; y is snapped to the ground when "
+                                          {"description", "Road / river: any number of points [x, y, z] relative to position; y is snapped to the ground when "
                                                           "snapToGround is true"}})
                      .boolean("snapToGround", "Road / river points: y on the terrain (default true)"),
         .handler = [this, requireEdit](const ToolArgs& args, ToolCall&) {
@@ -962,18 +993,18 @@ void TerrainEditor::registerTools(ToolRegistry& tools) {
             if (args.has("width")) v->width = static_cast<float>(args.number("width"));
             if (args.has("paintLayer")) v->paintLayer = static_cast<int32_t>(args.integer("paintLayer"));
             const nlohmann::json& pts = args.get("points");
-            if (pts.is_array()) {
-                v->pointCount = 0;
-                for (const auto& p : pts) {
-                    if (v->pointCount >= kVolumeMaxPoints || !p.is_array() || p.size() != 3) break;
-                    v->points[v->pointCount++] = {p[0].get<float>(), p[1].get<float>(), p[2].get<float>()};
+            if (const EntityId spline = splineOfRoad(world, e); spline != kInvalidEntity) {
+                if (pts.is_array()) {
+                    SplineShape shape;
+                    const Quat back = conjugate(normalize(transformOf(world, e)->rotation));  // (offsets are not turned with the yaw)
+                    for (const auto& p : pts) {
+                        if (!p.is_array() || p.size() != 3) throw ToolError("points: each is [x, y, z].");
+                        shape.points.push_back({rotate(back, Vec3{p[0].get<float>(), p[1].get<float>(), p[2].get<float>()}), 0.0f});
+                    }
+                    setSplineShape(*context_, world, spline, shape);
                 }
+                if (args.boolean("snapToGround", true)) snapToGround(world, spline);
             }
-            if (args.boolean("snapToGround", true))
-                for (uint32_t i = 0; i < v->pointCount; ++i) {
-                    const TerrainSample s = sampleTerrain(world, t->position + v->points[i], false);
-                    if (s.found) v->points[i].y = s.height - t->position.y;
-                }
             context_->markSceneChanged();
             return ToolResult::json({{"entity", e}});
         },

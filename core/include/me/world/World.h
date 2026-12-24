@@ -17,6 +17,8 @@
 
 namespace me {
 
+class SplineCache;
+
 namespace detail {
 
 // EntityId -> a value, for the lookups of the entity/component store: an array access instead of a hash.
@@ -211,6 +213,9 @@ public:
     EventBus& events() { return events_; }
     const EventBus& events() const { return events_; }
 
+    // The curves of its Spline components, measured (me/world/Spline.h). Any thread.
+    SplineCache& splines() const { return *splines_; }
+
 private:
     template <class... T>
     friend class WorldView;
@@ -273,6 +278,7 @@ private:
     bool trackChanges_ = false;
     std::vector<EntityId> changed_;
     EventBus events_;
+    std::shared_ptr<SplineCache> splines_;  // (shared: destroyed without its type here)
     static const std::vector<EntityId> kEmpty;
 };
 

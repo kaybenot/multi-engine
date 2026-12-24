@@ -128,8 +128,8 @@ Their tools are toolbars at the top of the view: world or local axes, snapping (
 | Group | Tools | Keys |
 |---|---|---|
 | **Transform** | Move, Rotate, Scale: select entities and change them with the gizmo | W, E, R |
-| **Physics** (package Physics) | Curve points (when an entity with a Spline is selected): drag them, Ctrl+click adds one, Alt+click removes one | Shift: up and down |
-| **Terrain** (package Terrain) | Sculpt, Paint, Holes (when the scene has a terrain), Points (when a road or a river is selected) | `[` `]` brush size |
+| **Curves** | Curve points (when an entity with a Spline is selected, a road or a river too): drag them, Ctrl+click adds one, Alt+click removes one; on a curve with handles the clicked point shows its two handles | Shift: up and down |
+| **Terrain** (package Terrain) | Sculpt, Paint, Holes (when the scene has a terrain) | `[` `]` brush size |
 | **Modeler** (package Modeler) | Draw shape, Cut opening, Measure, Paint, Edit mesh | B, C, T, N (shapes), U, G, Tab |
 | **Navigation** (package Navigation) | Link ends (when an entity with a NavLink is selected): drag its start and end | Shift: up and down |
 | **Animation** (package Animation) | Pose bones (when the Animation window shows a clip of a skeleton) | W, E, R: move, rotate, scale the bone |

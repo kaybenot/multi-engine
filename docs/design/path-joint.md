@@ -103,7 +103,7 @@ Left out, and why:
 Entity → Spline; the *Curve points* tool of the palette (a click on a point picks it); the points with their rolls in the
 inspector; for a Path joint the choice of the curve, a slider that moves the body along it and a button that turns it to look along
 it. The scene view draws every curve while editing, the selected one with its direction and banking, and for a selected
-joint its stretch between the limits and the motor's target. MCP tools: `physics_set_spline`, and `physics_add_joint` with type `path`.
+joint its stretch between the limits and the motor's target. MCP tools: `spline_set` (`physics_set_spline` until the curve moved to the core, see [curves](curves.md)), and `physics_add_joint` with type `path`.
 
 A continuation (`next`) is an ordinary entity in the hierarchy ("Spline points"). Duplicating only the first entity shares it, and deleting only the
 first entity leaves it.

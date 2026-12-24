@@ -5,7 +5,8 @@
 
 #include <memory>
 
-#include "me/physics/SplineCurve.h"
+#include "me/physics/PhysicsComponents.h"
+#include "me/world/Spline.h"
 
 namespace me {
 

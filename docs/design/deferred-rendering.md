@@ -9,7 +9,7 @@ Deferred lighting is a **lighting path** that a package plugs into the existing 
 - `me.render.universal` gets a small hook, `me/render/LightingPath.h`: a registry of lighting path types (like `RendererExtensionRegistry`), keyed by the existing setting `RenderingSettings::renderPath`, which gains the value `Deferred` (`"deferred"`).
 - When a view's render path names a registered lighting path, the renderer moves the opaque items that path can draw to the front of its opaque list and, where the opaque pass would begin, lets the path record its passes. Everything else stays forward and is drawn after it over the same color and depth.
 - `me.render.deferred` is that path: a G-buffer pass and a full-screen lighting pass that reads **the same frame set** the forward materials read (light clusters, shadow maps, sky, clouds, screen-space effects) and calls **the same shading function**, `meShadeLit()`.
-- Without the package, or with MSAA, or on a device whose tier the path does not support, the renderer lights the view with clustered forward exactly as before. With the default setting (`clusteredForward`) none of the new code runs except one comparison per `render()`.
+- Without the package, or on a device whose tier the path does not support, the renderer lights the view with clustered forward exactly as before. With the default setting (`clusteredForward`) none of the new code runs except one comparison per `render()`.
 
 ## 2. Approaches considered
 
@@ -38,15 +38,15 @@ A G-buffer pass needs each material's surface (its graph's `sgSurface()`), so it
 `me/render/LightingPath.h`:
 
 - `LightingPathType { id, path (RenderPath), create, tier }`, `LightingPathRegistry::add / remove / find / forPath(path, tier) / version()`. `forPath(ClusteredForward)` is always null: the built-in path.
-- `LightingPath`: `init`, `shutdown`, `gbufferFormats()`, `acceptsView(LightingPathView)` (samples, orthographic, quality), `recordOpaque(LightingPathFrame)`, `prewarm`, `dropTarget`.
+- `LightingPath`: `init`, `shutdown`, `gbufferFormats()`, `acceptsView(LightingPathView)` (samples, orthographic, color format, quality), `recordGBuffer(LightingPathFrame)`, `recordLighting(LightingPathFrame)`, `prewarm`, `dropTarget`.
 - `LightingPathFrame` carries what the opaque pass would have had: the graph, the camera color and depth with their load ops (features before the opaque pass, the depth prepass), the clear color, pointers to the camera's frame set and offset (filled later in `render()`, like `ExtensionFrame`), a `reads` callback that declares the shadow maps, sky, clouds and screen-space effect textures to a pass, and `drawGBuffer`, which draws the path's items with their G-buffer pipelines inside the caller's raster pass.
 - `gbufferEligible(CompiledShader)`: has `gbufferSpirv`, opaque, meshes (not particles, not full screen), depth write on, depth test `Less`/`LessEqual`. Cull mode and alpha clip do not matter (the G-buffer pass culls and clips like the forward pass).
 
 `SceneRenderer`:
 
 1. `syncLightingPath()` (start of `renderView`): creates the path of `renderPath_` from the registry, again when the setting or the registry changes; logs once and stays forward when none can be made.
-2. After sorting, if a path exists, MSAA is off and `acceptsView()` agrees, `std::stable_partition` moves eligible opaque items to the front (`build_.gbufferCount`). This happens before instances are uploaded, skinning is planned and motion vectors are found, so every index-based structure sees the final order. The order inside each group is unchanged (queue, shader, material, mesh), so instancing is unchanged.
-3. At the start of the "Opaque" group (after the depth prepass and the screen-space effects, which read the prepass and are read by the lighting): `recordOpaque()`. If it returns true, the forward opaque pass draws only `[gbufferCount, opaqueCount)`, loading color and depth.
+2. After sorting, if a path exists and `acceptsView()` agrees, `std::stable_partition` moves eligible opaque items to the front (`build_.gbufferCount`). This happens before instances are uploaded, skinning is planned and motion vectors are found, so every index-based structure sees the final order. The order inside each group is unchanged (queue, shader, material, mesh), so instancing is unchanged.
+3. `recordGBuffer()` where the screen-space effects need depth and normals, else at the start of the "Opaque" group (section 3.4); then, after the effects, `recordLighting()`. The prepass and the forward opaque pass draw only `[gbufferCount, opaqueCount)`.
 4. `drawGBuffer()` mirrors `drawRange()` (instancing, skinned vertices, SkipUntilReady materials, frame capture tags) with `PipelineCache::gbufferPipelineFor(shader, formats)`, a per-shader pipeline made on first use from `vertexSpirv` + `gbufferSpirv` with several color targets (`PipelineDesc::colors`), kept with the shader and destroyed with it.
 5. Warm-up: `prewarmEngine` prewarms the path's own pipelines; `prewarmShader` makes each eligible shader's G-buffer pipeline; `pipelineSettingsHash` includes the render path.
 
@@ -59,20 +59,51 @@ The default material (`default.slang`) is compiled with `psGBuffer` too (`defaul
 | Target | Format | Contents |
 |---|---|---|
 | 0 | RGBA8 unorm | base color sRGB-encoded (0..1), occlusion |
-| 1 | RGBA16F | normal octahedral (0..1, `meOctEncode` of `me_screen.slang`), smoothness, metallic |
-| 2 | RGBA16F | emission (linear, clamped to ±65000), `1 + highlight`; 0 = no surface (the clear value) |
+| 1 | RGBA16F | world-space normal × 0.5 + 0.5, `1 + smoothness`; alpha 0 = no normal (the clear value) |
+| 2 | RGBA16F | emission (linear, clamped to ±65000), `1 + metallic + 2 × highlight` (highlight in 15 steps); 0 = no surface (the clear value) |
 | depth | D32F | the camera depth; positions rebuilt with `meWorldPositionFromDepth` (jittered inverse view-projection, as the forward pass rasterized) |
 
 20 bytes per pixel. The editor's selection highlight is applied in the lighting pass like `psMain` does it. The coverage flag in target 2 lets the lighting pass discard pixels that the path did not write (background, and forward surfaces that won the depth test against the path's surfaces when the prepass drew all of them first).
 
-Precision (CPU mirror, `deferred_tests`): normals ≤ 0.1° error over the sphere, base color within half an 8-bit sRGB step, smoothness / metallic within 1/2048, emission the relative precision of a half float.
+Precision (CPU mirror, `deferred_tests`): normals ≤ 0.05° error over the sphere, base color within half an 8-bit sRGB step, smoothness / metallic within 1/2048, emission the relative precision of a half float.
 
 ### 3.3. The package (me.render.deferred)
 
 - `DeferredPackage` registers / unregisters the lighting path type (counted, one per `PackageSet`, like water's extension).
-- `DeferredLighting::recordOpaque` adds, in a "Deferred" group: **G-Buffer** (three transient targets cleared to 0, depth loaded or cleared as the renderer says, `drawGBuffer`) and **Deferred Lighting** (a full-screen triangle into the camera color, cleared with the background color unless something drew before; reads the three targets, the depth and everything `reads` declares).
+- `DeferredLighting::recordGBuffer` adds, in a "Deferred" group, **G-Buffer** (three transient targets cleared to 0, depth and normals loaded or cleared as the renderer says, `drawGBuffer`); `recordLighting` adds **Deferred Lighting** (a full-screen triangle into the camera color, cleared with the background color unless something drew before; reads the three targets, the depth and everything `reads` declares).
 - `shaders/deferred.slang`: `vsDeferred`, `psDeferredLighting`: `meDecodeGBuffer` → `meShadeLit(surface, position, meViewDirection(position))` → highlight. Set 0 is the renderer's frame set (layout from `LightingPathInit`), set 1 its own (4 combined image samplers, point clamp), per-frame-slot pools reset when the slot comes around again.
-- The path runs on every tier (three color targets and a full-screen pass are within Vulkan 1.1 and WebGPU limits); it refuses views with MSAA.
+- The path runs on every tier (three color targets and a full-screen pass are within Vulkan 1.1 and WebGPU limits); it takes views with and without MSAA.
+
+### 3.4. The G-buffer in place of the prepass
+
+GTAO, SSR, contact shadows and SSGI run before the opaque objects are lit and read a depth buffer and a texture of world-space normals. In forward the depth prepass draws both. With a lighting path the frame is:
+
+1. **Depth Prepass** of the forward opaque items and the extensions (terrains), into the camera depth and the G-buffer's target 1. Skipped when there are none.
+2. **G-Buffer** over it (target 1 and depth loaded). The forward items come first so that where one of them is in front, target 2 stays empty and the lighting pass skips the pixel.
+3. Occlusion culling's second step, when on: the pyramid from the depth of 1 and 2, then the disoccluded items of both.
+4. The effects, reading target 1 and the depth.
+5. **Deferred Lighting**, then the forward opaque pass.
+
+So every deferred item is drawn once instead of twice. For this target 1 has the prepass's format and layout. Considered: keeping the octahedral normals and converting them in a pass of its own (a full-screen pass more, and the prepass of the forward items would need another target), or a switch in every effect shader (two encodings to keep in step, in three files). Moving smoothness and metallic into the alpha channels, where they share a half float with the coverage flags, costs nothing: both keep 1/2048.
+
+What changes in the picture: the effects see normal-mapped normals and alpha-clipped surfaces, which the prepass does not have. This is the better input, and what other engines feed their effects, but it makes those surfaces differ slightly from forward.
+
+The effects now tell a pixel without a normal by alpha 0. Before, they looked at the length of the decoded normal, which is never short for the clear value (0 decodes to -1, -1, -1), so alpha-clipped surfaces, in the prepass only with SSGI, got that direction as their normal instead of one rebuilt from the depth. This also corrects forward.
+
+### 3.5. MSAA
+
+| Approach | Why not / why |
+|---|---|
+| Light every sample (`SV_SampleIndex`) | 4 times the lighting on every pixel for edges that are a few percent of them. |
+| Mark edge pixels in the stencil, light them per sample and the rest per pixel | The camera depth has no stencil, and a pixel with two surfaces would still be lit 4 times. |
+| A compute pass that sorts pixels into tiles | More passes and buffers, storage textures cannot be multisampled everywhere (WebGPU). |
+| **A triangle per sample, each surface lit once** (chosen) | One pipeline and one draw call with as many instances as samples; only needs a sample mask output, which every tier and WebGPU have. |
+
+Instance `k` of the lighting triangle looks at sample `k`. If an earlier sample sees the same surface, it discards. Otherwise it lights the surface once and writes the result, through `SV_Coverage`, to all samples that see it. Two samples see the same surface when their G-buffer values agree within small tolerances (triangles of one smooth mesh meet inside pixels) and their positions are no farther apart than a surface tilted like this one can span in a pixel. That last test separates equal walls at different depths.
+
+The lit point is the middle of the samples that share the surface, which is the pixel's center when all do. The first version lit the first sample's position: that moved the whole picture by up to 0.4 pixels and showed at shadow edges.
+
+The rest is the forward path's MSAA: multisampled color and depth, forward items drawn over the lit result, sample 0 resolved for the effects, the same final resolve.
 
 ## 4. Stages
 
@@ -81,14 +112,17 @@ Precision (CPU mirror, `deferred_tests`): normals ≤ 0.1° error over the spher
 3. **Package**: lighting pass, registration, setting `RenderPath::Deferred`, Project Settings entry with a warning when the package is off. ✔
 4. **Docs and CPU tests**: package page, this note, engine guide, `deferred_tests` (setting, registry and fallback, eligibility, file format, packing). ✔
 5. **GPU verification and measurements**: `render_tests --gpu` renders one scene with both paths in seven setups and compares the images (`deferred_test.inl`), `frame_capture_tests` and `pipeline_cache_tests` cover the new passes, `render_bench --render-path deferred` and the scene `layers` (high overdraw, many lights) → [deferred-rendering-benchmark.md](deferred-rendering-benchmark.md). ✔
+6. **The G-buffer for the screen-space effects** (section 3.4): the hook in two steps, target 1 in the prepass's layout, the prepass only for forward items. ✔
+7. **MSAA** (section 3.5): multisampled G-buffer, `psDeferredLightingMsaa`, G-buffer pipelines per sample count. `deferred_test.inl` holds both paths against a 16 × supersampled picture. ✔
 
 ## 5. What changed during implementation
 
 - The suggested separate setting (`lightingPath = forward | deferred`) was not added: `RenderingSettings::renderPath` already existed for exactly this ("further ones … would be added as a new value of that choice"), is saved in `Rendering.json` and already passed to every renderer by the editor and the game client. It gained `Deferred` (`"deferred"`) and a real parser (before, `read()` forced `ClusteredForward`); unknown names still fall back to clustered forward.
 - The G-buffer layout lives in the **shader library of me.render.universal**, not in the package: every shader graph is compiled against that library only, so `psGBuffer` must be there. The package owns the lighting pass and the C++ mirror of the packing.
-- The octahedral encoding already existed in `me_screen.slang` (0..1 range, used by SSGI); the G-buffer reuses it instead of a second copy.
+- Normals were octahedral at first (smoothness and metallic in the same target). They now have the depth prepass's layout, so that the effects read either (section 3.4).
 - The deferred items are drawn **before** the forward opaque items (a partition, not interleaved). Opaque queues therefore order items only within each group; materials that depend on an order relative to others usually also change the depth state, which makes them forward anyway.
-- MSAA views go forward entirely rather than using a multisampled G-buffer with per-sample lighting: simpler, and TAA is the engine's default anti-aliasing.
+- MSAA views went forward entirely at first; stage 7 gave the G-buffer several samples.
+- `recordOpaque()` was one call at first. The effects have to run between the G-buffer and the lighting, so it became two (stage 6).
 - The G-buffer pass first drew the whole CPU list even when the GPU had culled the scene. The culled draws are batches in the order of the opaque list, so a pass can draw the batches of a part of it: the G-buffer pass draws those of its items, the forward opaque pass the rest (stage 5).
 
 ## 6. Known limitations and open issues
@@ -97,5 +131,6 @@ Precision (CPU mirror, `deferred_tests`): normals ≤ 0.1° error over the spher
 - Base colors above 1 (HDR albedo) are clamped in the G-buffer.
 - A material whose G-buffer pipeline cannot be created is missing for one frame (the log says so); from the next frame on its shader is lit forward. Pipelines compiled in the background with *SkipUntilReady* are skipped until ready, as in the forward pass.
 - No per-material shading models (subsurface, clear coat, anisotropy): there are none in the forward path either; a shading model ID would take a channel of target 0 or 1.
-- The G-buffer is not shared with screen-space effects yet: the depth prepass still draws normals for GTAO / SSR / SSGI. Reusing target 1 there (and skipping the prepass's normals) is a later optimisation.
+- MSAA and the G-buffer in place of the prepass were compared as pictures on Mesa's CPU driver (Full and Compat tier) only; their time on a graphics card is not measured. `render_bench --render-path deferred [--msaa 4]` does it.
+- SSR does not use the smoothness it could now read from the G-buffer: rays are still traced for rough surfaces, whose material then ignores them.
 - No tiled / compute light culling of its own: the path reads the same clustered light lists as forward (built on the CPU or by the light assignment compute pass), which keeps the two paths identical.

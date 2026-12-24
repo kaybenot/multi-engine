@@ -1,5 +1,7 @@
-# The dedicated server image (docs/design/server-image.md): ghcr.io/<owner>/multi-engine-server:<version>, made from the
-# Linux archive of a published release, so it holds exactly the server the release has.
+# The dedicated server image (docs/design/server-image.md): ghcr.io/<owner>/multi-engine-server:<version>, for x64 and
+# ARM64. The x64 half is made from the Linux archive of a published release, so it holds exactly the server the release
+# has. The release has no ARM server: that half is compiled here from the release's tag, with the C# of its archive.
+# Each half is tried on a machine of its own kind; the version's tag appears when both passed.
 #
 # Runs after every finished run of the "Release" workflow (release.yml; a release published with GITHUB_TOKEN starts no
 # "release" event) and publishes the image of the latest release when there is none yet. By hand: any released version,
@@ -33,18 +35,22 @@ permissions:
   contents: read
   packages: write
 
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/multi-engine-server
+
 jobs:
-  image:
+  plan:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      latest: ${{ steps.plan.outputs.latest }}
+      build: ${{ steps.plan.outputs.build }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      IMAGE: ghcr.io/${{ github.repository_owner }}/multi-engine-server
-      DOTNET_NOLOGO: "1"
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v6
       - name: Sign in to the registry
         if: github.event_name != 'pull_request'
         run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
@@ -64,40 +70,90 @@ jobs:
             build=false
           fi
           { echo "version=$version"; echo "latest=$latest"; echo "build=$build"; } | tee -a "$GITHUB_OUTPUT"
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v6
       - name: The release's Linux archive
-        if: steps.plan.outputs.build == 'true'
-        id: engine
-        env:
-          VERSION: ${{ steps.plan.outputs.version }}
         run: |
           gh release download "v$VERSION" --pattern "MultiEngine-$VERSION-linux-x64.tar.gz" --dir "$RUNNER_TEMP"
           tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/MultiEngine-$VERSION-linux-x64.tar.gz"
-          engine="$RUNNER_TEMP/MultiEngine-$VERSION-linux-x64"
-          echo "folder=$engine" >> "$GITHUB_OUTPUT"
-          jq -r '"dotnet=" + (.runtimeOptions.framework.version | split(".")[:2] | join(".")) + ".x"' \
-            "$engine/bin/managed/Engine.Managed.runtimeconfig.json" | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/setup-dotnet@v5
-        if: steps.plan.outputs.build == 'true'
+          echo "ENGINE=$RUNNER_TEMP/MultiEngine-$VERSION-linux-x64" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v6
+        if: matrix.arch == 'arm64'
         with:
-          dotnet-version: ${{ steps.engine.outputs.dotnet }}
-      - name: Build
-        if: steps.plan.outputs.build == 'true'
-        run: scripts/docker/build.sh "${{ steps.engine.outputs.folder }}" "$IMAGE:${{ steps.plan.outputs.version }}" --pull
-      - name: Try it with a game and a client
-        if: steps.plan.outputs.build == 'true'
+          ref: v${{ needs.plan.outputs.version }}
+          path: released
+      - name: Compile the server for ARM64
+        if: matrix.arch == 'arm64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb mesa-vulkan-drivers
-          scripts/docker/smoke.sh "${{ steps.engine.outputs.folder }}" "$IMAGE:${{ steps.plan.outputs.version }}" --client
-      - name: Publish
-        if: steps.plan.outputs.build == 'true' && github.event_name != 'pull_request'
-        env:
-          VERSION: ${{ steps.plan.outputs.version }}
-          LATEST: ${{ steps.plan.outputs.latest }}
+          sudo apt-get install -y ninja-build
+          scripts/docker/arm-engine.sh released "$ENGINE" "$RUNNER_TEMP/MultiEngine-$VERSION-linux-arm64"
+          echo "ENGINE=$RUNNER_TEMP/MultiEngine-$VERSION-linux-arm64" >> "$GITHUB_ENV"
+      - name: The .NET of the release
+        id: dotnet
         run: |
-          docker push "$IMAGE:$VERSION"
-          if [ "$VERSION" = "$LATEST" ]; then
-            docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
-            docker push "$IMAGE:latest"
+          jq -r '"version=" + (.runtimeOptions.framework.version | split(".")[:2] | join(".")) + ".x"' \
+            "$ENGINE/bin/managed/Engine.Managed.runtimeconfig.json" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ steps.dotnet.outputs.version }}
+      - name: Build
+        run: scripts/docker/build.sh "$ENGINE" "$IMAGE:$VERSION-${{ matrix.arch }}" --pull
+      # the client is part of the x64 release only
+      - name: Try it with a game${{ matrix.arch == 'amd64' && ' and a client' || '' }}
+        run: |
+          client=
+          if [ "${{ matrix.arch }}" = amd64 ]; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb mesa-vulkan-drivers
+            client=--client
           fi
-          echo "Published \`$IMAGE:$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
+          scripts/docker/smoke.sh "$ENGINE" "$IMAGE:$VERSION-${{ matrix.arch }}" $client
+      - name: Publish this half
+        if: github.event_name != 'pull_request'
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          docker push "$IMAGE:$VERSION-${{ matrix.arch }}"
+
+  # One tag for both: Docker takes the half that fits the machine
+  publish:
+    needs: [plan, image]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      LATEST: ${{ needs.plan.outputs.latest }}
+    steps:
+      - name: Publish
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          tags=(-t "$IMAGE:$VERSION")
+          [ "$VERSION" != "$LATEST" ] || tags+=(-t "$IMAGE:latest")
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+          docker buildx imagetools inspect "$IMAGE:$VERSION" | tee inspect.txt
+          for platform in linux/amd64 linux/arm64; do
+            grep -q "Platform: *$platform" inspect.txt || { echo "::error::$IMAGE:$VERSION lacks $platform"; exit 1; }
+          done
+          echo "Published \`$IMAGE:$VERSION\` (linux/amd64, linux/arm64)" >> "$GITHUB_STEP_SUMMARY"

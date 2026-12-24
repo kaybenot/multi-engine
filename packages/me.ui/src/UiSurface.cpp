@@ -1,4 +1,5 @@
-// The pointer on documents shown by meshes (me/ui/UiSurface.h): rays against triangles, UVs and back.
+// The pointer on documents shown by meshes (me/ui/UiSurface.h): rays against triangles, UVs and back, presses that
+// hold on to a mesh, meshes in the way.
 #include "me/ui/UiSurface.h"
 
 #include <algorithm>
@@ -45,12 +46,102 @@ bool meetsBox(me::Vec3 from, me::Vec3 dir, me::Vec3 lo, me::Vec3 hi) {
 
 float wrap(float v) { return v >= 0.0f && v <= 1.0f ? v : v - std::floor(v); }
 
+// A ray at a triangle or its plane: from + dir * t, the weights of the second and third corner.
+struct Met {
+    size_t corner = 0;
+    float u = 0, v = 0, t = 0;
+};
+
+// Moeller-Trumbore, in the world: mirrored scales turn a triangle around there as they do on the GPU. `det` > 0: the
+// triangle's front (counterclockwise) faces the ray.
+bool meetPlane(const UiSurface::Part& part, size_t i, me::Vec3 from, me::Vec3 dir, Met& out, float* det = nullptr) {
+    const me::Vec3 a = toWorld(part, cornerOf(part, i)), ab = toWorld(part, cornerOf(part, i + 1)) - a, ac = toWorld(part, cornerOf(part, i + 2)) - a;
+    const me::Vec3 q = me::cross(dir, ac);
+    const float d = me::dot(ab, q);
+    if (det) *det = d;
+    const float inv = 1.0f / d;
+    if (!std::isfinite(inv)) return false;
+    const me::Vec3 o = from - a, r = me::cross(o, ab);
+    out.corner = i;
+    out.u = me::dot(o, q) * inv;
+    out.v = me::dot(dir, r) * inv;
+    out.t = me::dot(ac, r) * inv;
+    return true;
+}
+bool meetTriangle(const UiSurface::Part& part, size_t i, me::Vec3 from, me::Vec3 dir, Met& out) {
+    float det = 0.0f;
+    if (!meetPlane(part, i, from, dir, out, &det) || (!part.twoSided && det <= 0.0f)) return false;
+    return out.u >= -1e-6f && out.u <= 1.0f + 1e-6f && out.v >= -1e-6f && out.u + out.v <= 1.0f + 1e-6f;
+}
+
+// The triangles whose box the segment from + dir * [0, 1] can meet, until `use` returns false.
+template <class F>
+void eachTriangle(const UiSurface::Part& part, me::Vec3 from, me::Vec3 dir, F&& use) {
+    if (!part.mesh || part.mesh->corners.empty()) return;
+    const UiSurfaceMesh& mesh = *part.mesh;
+    const size_t count = mesh.corners.size();
+    // (scaled to nothing along an axis, or posed: no boxes to test first)
+    const bool boxed = part.posed.empty() && std::min({std::fabs(part.scale.x), std::fabs(part.scale.y), std::fabs(part.scale.z)}) > 1e-6f;
+    me::Vec3 a, b;
+    if (boxed) {
+        const me::Quat back = me::conjugate(part.rotation);
+        a = me::rotate(back, from - part.position);
+        b = me::rotate(back, dir);
+        a = {a.x / part.scale.x, a.y / part.scale.y, a.z / part.scale.z};
+        b = {b.x / part.scale.x, b.y / part.scale.y, b.z / part.scale.z};
+        if (!meetsBox(a, b, mesh.boundsMin, mesh.boundsMax)) return;
+    }
+    constexpr size_t kRun = UiSurfaceMesh::kRunTriangles * 3;
+    for (size_t first = 0; first + 2 < count; first += kRun) {
+        const size_t run = first / kRun;
+        if (boxed && run < mesh.runs.size() && !meetsBox(a, b, mesh.runs[run].boundsMin, mesh.runs[run].boundsMax)) continue;
+        for (size_t i = first; i + 2 < std::min(first + kRun, count); i += 3)
+            if (!use(i)) return;
+    }
+}
+
+// The nearest triangle in front of `limit` (along the ray, 0..1).
+bool nearestTriangle(const UiSurface::Part& part, me::Vec3 from, me::Vec3 dir, float limit, Met& out) {
+    bool found = false;
+    eachTriangle(part, from, dir, [&](size_t i) {
+        Met met;
+        if (meetTriangle(part, i, from, dir, met) && met.t >= 0.0f && met.t <= 1.0f && (met.t < limit || (!found && limit >= 1.0f))) {
+            found = true;
+            limit = met.t;
+            out = met;
+        }
+        return true;
+    });
+    return found;
+}
+
+Vec2 uvAt(const UiSurfaceMesh& mesh, const Met& met) {
+    const UiSurfaceMesh::Corner* k = &mesh.corners[met.corner];
+    const float w = 1.0f - met.u - met.v;
+    return {k[0].uv.x * w + k[1].uv.x * met.u + k[2].uv.x * met.v, k[0].uv.y * w + k[1].uv.y * met.u + k[2].uv.y * met.v};
+}
+
+// The view's ray under the pointer, near plane to far plane.
+bool viewRay(const UiSurface::View& view, float px, float py, me::Vec3& from, me::Vec3& to) {
+    if (view.width <= 0 || view.height <= 0) return false;
+    const float x = (px - view.x) / view.width * 2.0f - 1.0f, y = (py - view.y) / view.height * 2.0f - 1.0f;
+    return unproject(view.inverseViewProj, x, y, 0.0f, from) && unproject(view.inverseViewProj, x, y, 1.0f, to);
+}
+
 const UiSurface::View* viewUnder(const UiSurface& s, float px, float py) {
     for (auto it = s.views.rbegin(); it != s.views.rend(); ++it)
         if (it->width > 0 && it->height > 0 && px >= it->x && py >= it->y && px < it->x + it->width && py < it->y + it->height) return &*it;
     return nullptr;
 }
 
+}  // namespace
+
+namespace {
+void grow(me::Vec3& lo, me::Vec3& hi, me::Vec3 p, bool first) {
+    if (first) lo = hi = p;
+    lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+    hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+}
 }  // namespace
 
 void addSurfaceTriangles(UiSurfaceMesh& out, const me::MeshData& mesh, uint32_t firstIndex, uint32_t indexCount) {
@@ -62,10 +153,12 @@ void addSurfaceTriangles(UiSurfaceMesh& out, const me::MeshData& mesh, uint32_t 
         for (int k = 0; k < 3; ++k) {
             const me::MeshVertex& v = mesh.vertices[tri[k]];
             const me::Vec3 p{v.position[0], v.position[1], v.position[2]};
-            if (out.corners.empty()) out.boundsMin = out.boundsMax = p;
-            out.boundsMin = {std::min(out.boundsMin.x, p.x), std::min(out.boundsMin.y, p.y), std::min(out.boundsMin.z, p.z)};
-            out.boundsMax = {std::max(out.boundsMax.x, p.x), std::max(out.boundsMax.y, p.y), std::max(out.boundsMax.z, p.z)};
+            grow(out.boundsMin, out.boundsMax, p, out.corners.empty());
+            const bool newRun = out.corners.size() % (UiSurfaceMesh::kRunTriangles * 3) == 0;
+            if (newRun) out.runs.push_back({p, p});
+            grow(out.runs.back().boundsMin, out.runs.back().boundsMax, p, false);
             out.corners.push_back({p, {v.uv[0], v.uv[1]}});
+            out.vertices.push_back(tri[k]);
             if (mesh.skinned()) out.skin.push_back(mesh.skin[tri[k]]);
         }
     }
@@ -114,54 +207,89 @@ void poseSurface(UiSurface::Part& part, const float* matrices, uint32_t boneCoun
     }
 }
 
-bool surfacePoint(const UiSurface& s, float px, float py, Vec2& out, float* distance) {
+void deformSurface(UiSurface::Part& part, const me::MeshVertex* vertices, uint32_t vertexCount) {
+    part.posed.clear();
+    if (!part.mesh || !vertices || part.mesh->vertices.size() != part.mesh->corners.size()) return;
+    for (const uint32_t v : part.mesh->vertices)
+        if (v >= vertexCount) return;  // (another mesh's vertices)
+    part.posed.reserve(part.mesh->vertices.size());
+    for (const uint32_t v : part.mesh->vertices) part.posed.push_back({vertices[v].position[0], vertices[v].position[1], vertices[v].position[2]});
+}
+
+bool surfaceHit(const UiSurface& s, float px, float py, UiSurfaceHit& out) {
     if (!s.valid) return false;
     const UiSurface::View* view = viewUnder(s, px, py);
-    if (!view) return false;
-    const float x = (px - view->x) / view->width * 2.0f - 1.0f, y = (py - view->y) / view->height * 2.0f - 1.0f;
     me::Vec3 from, to;
-    if (!unproject(view->inverseViewProj, x, y, 0.0f, from) || !unproject(view->inverseViewProj, x, y, 1.0f, to)) return false;
-    float nearest = 2.0f;
-    Vec2 uv;
-    for (const UiSurface::Part& part : s.parts) {
-        if (!part.mesh || part.mesh->corners.empty()) continue;
-        // (scaled to nothing along an axis, or posed: no box to test first)
-        const bool boxed = part.posed.empty() && std::min({std::fabs(part.scale.x), std::fabs(part.scale.y), std::fabs(part.scale.z)}) > 1e-6f;
-        if (boxed) {
-            const me::Quat back = me::conjugate(part.rotation);
-            const me::Vec3 a = me::rotate(back, from - part.position), b = me::rotate(back, to - from);
-            const me::Vec3 inv{1.0f / part.scale.x, 1.0f / part.scale.y, 1.0f / part.scale.z};
-            if (!meetsBox({a.x * inv.x, a.y * inv.y, a.z * inv.z}, {b.x * inv.x, b.y * inv.y, b.z * inv.z}, part.mesh->boundsMin, part.mesh->boundsMax)) continue;
-        }
-        const me::Vec3 dir = to - from;
-        for (size_t i = 0; i + 2 < part.mesh->corners.size(); i += 3) {
-            // Moeller-Trumbore, in the world: mirrored scales turn a triangle around there as they do on the GPU
-            const me::Vec3 a = toWorld(part, cornerOf(part, i)), ab = toWorld(part, cornerOf(part, i + 1)) - a, ac = toWorld(part, cornerOf(part, i + 2)) - a;
-            const me::Vec3 q = me::cross(dir, ac);
-            const float det = me::dot(ab, q);  // > 0: its front (counterclockwise) faces the ray
-            if (part.twoSided ? det == 0.0f : det <= 0.0f) continue;
-            const float inv = 1.0f / det;
-            if (!std::isfinite(inv)) continue;
-            const me::Vec3 o = from - a;
-            const float u = me::dot(o, q) * inv;
-            if (u < -1e-6f || u > 1.0f + 1e-6f) continue;
-            const me::Vec3 r = me::cross(o, ab);
-            const float v = me::dot(dir, r) * inv;
-            if (v < -1e-6f || u + v > 1.0f + 1e-6f) continue;
-            const float t = me::dot(ac, r) * inv;
-            if (t < 0.0f || t > 1.0f || t >= nearest) continue;
-            nearest = t;
-            const UiSurfaceMesh::Corner* k = &part.mesh->corners[i];
-            const float w = 1.0f - u - v;
-            uv = {k[0].uv.x * w + k[1].uv.x * u + k[2].uv.x * v, k[0].uv.y * w + k[1].uv.y * u + k[2].uv.y * v};
-        }
+    if (!view || !viewRay(*view, px, py, from, to)) return false;
+    bool found = false;
+    for (size_t p = 0; p < s.parts.size(); ++p) {
+        Met met;
+        if (!nearestTriangle(s.parts[p], from, to - from, found ? out.depth : 1.0f, met)) continue;
+        found = true;
+        out.part = p;
+        out.corner = met.corner;
+        out.depth = met.t;
+        out.uv = uvAt(*s.parts[p].mesh, met);
     }
-    if (nearest > 1.0f) return false;
+    if (!found) return false;
     // (rounding at a texture's very edge does not wrap to the other side)
     auto settle = [](float v) { return v > -1e-4f && v < 1.0001f ? std::clamp(v, 0.0f, 1.0f) : wrap(v); };
-    out = {settle(uv.x) * s.documentSize.x, settle(uv.y) * s.documentSize.y};
-    if (distance) *distance = nearest;
+    out.point = {settle(out.uv.x) * s.documentSize.x, settle(out.uv.y) * s.documentSize.y};
+    out.view = static_cast<size_t>(view - s.views.data());
+    out.from = from;
+    out.position = from + (to - from) * out.depth;
     return true;
+}
+
+bool surfacePoint(const UiSurface& s, float px, float py, Vec2& out, float* distance) {
+    UiSurfaceHit hit;
+    if (!surfaceHit(s, px, py, hit)) return false;
+    out = hit.point;
+    if (distance) *distance = hit.depth;
+    return true;
+}
+
+UiSurfaceHold holdSurface(const UiSurface& s, const UiSurfaceHit& hit) {
+    UiSurfaceHold hold;
+    if (hit.part >= s.parts.size() || s.documentSize.x <= 0 || s.documentSize.y <= 0) return hold;
+    hold.held = true;
+    hold.view = hit.view;
+    hold.entity = s.parts[hit.part].entity;
+    hold.corner = hit.corner;
+    hold.tile = {std::round(hit.uv.x - hit.point.x / s.documentSize.x), std::round(hit.uv.y - hit.point.y / s.documentSize.y)};
+    hold.point = hit.point;
+    return hold;
+}
+
+bool heldPoint(const UiSurface& s, float px, float py, UiSurfaceHold& hold, Vec2& out) {
+    out = hold.point;
+    if (!s.valid || hold.view >= s.views.size()) return false;
+    const auto part = std::find_if(s.parts.begin(), s.parts.end(), [&](const UiSurface::Part& p) { return p.entity == hold.entity; });
+    me::Vec3 from, to;
+    if (part == s.parts.end() || !part->mesh || !viewRay(s.views[hold.view], px, py, from, to)) return false;
+    Met met;
+    const bool on = nearestTriangle(*part, from, to - from, 1.0f, met);
+    if (on) {
+        hold.corner = met.corner;
+    } else {
+        // on the plane of the triangle it left; a ray that never meets it (past its horizon) leaves the point where it was
+        if (hold.corner + 2 >= part->mesh->corners.size() || !meetPlane(*part, hold.corner, from, to - from, met) || met.t < 0.0f) return false;
+    }
+    const Vec2 uv = uvAt(*part->mesh, met);
+    const Vec2 at{uv.x - hold.tile.x, uv.y - hold.tile.y};
+    if (!std::isfinite(at.x) || !std::isfinite(at.y)) return false;
+    out = hold.point = {at.x * s.documentSize.x, at.y * s.documentSize.y};
+    return on && at.x > -1e-4f && at.y > -1e-4f && at.x < 1.0001f && at.y < 1.0001f;
+}
+
+bool partBlocks(const UiSurface::Part& part, me::Vec3 from, me::Vec3 to) {
+    bool blocked = false;
+    eachTriangle(part, from, to - from, [&](size_t i) {
+        Met met;
+        blocked = meetTriangle(part, i, from, to - from, met) && met.t >= 0.0f && met.t <= 1.0f;
+        return !blocked;
+    });
+    return blocked;
 }
 
 bool surfaceToView(const UiSurface& s, Vec2 point, float& px, float& py) {

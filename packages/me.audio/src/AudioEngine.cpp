@@ -924,7 +924,8 @@ struct AudioEngine::Impl {
         std::string error;
         if (s->start(setup, &error)) {
             startedSpatializer = s;
-            appliedGeometryHash = ~0ull;  // hand it the geometry again
+            appliedGeometryHash = ~0ull;  // hand it the geometry and the probes again
+            appliedProbes = {nullptr};
             logInfo("audio: 3D sound by {}", s->name());
         } else {
             logWarn("audio: {} does not work ({}): 3D sounds use the built-in panner", s->name(), error);
@@ -3692,6 +3693,7 @@ void AudioEngine::removeWorld(Owner owner) {
     std::erase_if(m.playlists, [&](const auto& entry) { return std::get<1>(entry.first) == owner; });
     std::erase_if(m.lastPlayed, [&](const auto& entry) { return entry.first.second == owner; });
     if (m.appliedGeometryOwner == owner) m.appliedGeometryHash = ~0ull;
+    if (m.appliedProbesOwner == owner) m.appliedProbes = {nullptr};
 }
 
 Owner AudioEngine::focus() const {

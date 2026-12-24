@@ -1,8 +1,59 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
+using MultiEngine.Interop;
 
 namespace MultiEngine;
+
+/// <summary>How a <see cref="Spline"/> goes from point to point.</summary>
+public enum SplineKind : uint
+{
+    /// <summary>Through every point, smooth by itself, without loops or dents where points are unevenly far apart (centripetal Catmull-Rom).</summary>
+    CatmullRom = 0,
+    /// <summary>Through every point, with <see cref="Spline.Handles"/> that say which way and how far it swings (cubic Bezier).</summary>
+    Bezier = 1,
+    /// <summary>Near the points, only through the first and the last one: the smoothest, for cameras and fast tracks (cubic B-spline).</summary>
+    BSpline = 2,
+    /// <summary>Straight from point to point.</summary>
+    Linear = 3,
+    /// <summary>Through every point, the same share of the way between each two (uniform Catmull-Rom): what roads and rivers of terrains are.</summary>
+    UniformCatmullRom = 4,
+}
+
+/// <summary>How the two handles of a point of a <see cref="SplineKind.Bezier"/> curve go together.</summary>
+public enum SplineHandleMode : uint
+{
+    /// <summary>The handles are not used: a smooth curve by itself.</summary>
+    Auto = 0,
+    /// <summary>In one line, each with a length of its own: no corner. The editor keeps them so; from code, set both.</summary>
+    Aligned = 1,
+    /// <summary>Each its own way: a corner.</summary>
+    Free = 2,
+}
+
+/// <summary>The handles of a point of a <see cref="SplineKind.Bezier"/> curve, relative to the point, in the entity's space.</summary>
+/// <param name="incoming">Where the curve comes from.</param>
+/// <param name="outgoing">Where it goes to. The longer, the wider the bend.</param>
+/// <param name="mode">How they go together.</param>
+public struct SplineHandles(Vector3 incoming, Vector3 outgoing, SplineHandleMode mode = SplineHandleMode.Free)
+{
+    /// <summary>Where the curve comes from, relative to the point.</summary>
+    public Vector3 In = incoming;
+    /// <summary>Where the curve goes to, relative to the point.</summary>
+    public Vector3 Out = outgoing;
+    /// <summary>How they go together; <see cref="SplineHandleMode.Auto"/>: neither is used.</summary>
+    public SplineHandleMode Mode = mode;
+
+    /// <summary>A smooth bend: the curve goes through the point in the direction of <paramref name="outgoing"/>, as wide on both sides.</summary>
+    /// <param name="outgoing">Where the curve goes to, relative to the point.</param>
+    public static SplineHandles Smooth(Vector3 outgoing) => new(-outgoing, outgoing, SplineHandleMode.Aligned);
+}
+
+/// <summary>The handles of the points of one <see cref="Spline"/> component: index it or use it as a span.</summary>
+[InlineArray(SplinePoints.Capacity)]
+public struct SplineHandleList
+{
+    private SplineHandles _first;
+}
 
 /// <summary>A point of a <see cref="Spline"/>.</summary>
 /// <param name="position">Where the curve passes, in the entity's space.</param>
@@ -29,8 +80,8 @@ public struct SplinePoints
 }
 
 /// <summary>
-/// A smooth curve through points: what a <see cref="Joint.Path"/> joint moves along (rails, a lift's shaft, a cable), or anything
-/// else that follows a line. Drawn and edited in the scene view. The points are in the entity's space, so moving the entity moves
+/// A curve through points: rails, a lift's shaft or a cable that bodies ride on (package Physics), the way of a camera, or anything
+/// else that follows a line. For a value that changes over time see <see cref="Curve"/>. Drawn and edited in the scene view. The points are in the entity's space, so moving the entity moves
 /// the whole curve. <see cref="Splines"/> makes curves of any number of points and finds places along them.
 /// </summary>
 [Component("MultiEngine.Spline")]
@@ -49,6 +100,10 @@ public partial struct Spline : IComponent
     public EntityId Next;
     /// <summary>The points; the first <see cref="Count"/> of them are used.</summary>
     public SplinePoints Points;
+    /// <summary>How the curve goes from point to point.</summary>
+    public SplineKind Kind;
+    /// <summary><see cref="SplineKind.Bezier"/>: the handles of each point.</summary>
+    public SplineHandleList Handles;
 
     /// <summary>Two points, 10 m apart along -Z.</summary>
     public Spline()
@@ -58,6 +113,8 @@ public partial struct Spline : IComponent
         CarryUp = 0;
         Next = default;
         Points = default;
+        Kind = SplineKind.CatmullRom;
+        Handles = default;
         Points[1] = new Vector3(0, 0, -10);
     }
 }
@@ -74,35 +131,49 @@ public readonly record struct SplinePlace(Vector3 Position, Quaternion Rotation,
 /// </summary>
 public static unsafe class Splines
 {
-    [DllImport("me.physics", EntryPoint = "mePhysicsSplineLength")]
-    private static extern float NativeLength(void* host, int isServer, uint entity);
-
-    [DllImport("me.physics", EntryPoint = "mePhysicsSplinePlace")]
-    private static extern int NativePlace(void* host, int isServer, uint entity, float distance, float* place);
-
-    [DllImport("me.physics", EntryPoint = "mePhysicsSplineClosest")]
-    private static extern float NativeClosest(void* host, int isServer, uint entity, float* point);
-
     /// <summary>A new entity with a curve through any number of points in world space.</summary>
     /// <param name="points">The points, in order (at least two; three for a closed curve).</param>
     /// <param name="closed">Joins the last point to the first.</param>
     /// <param name="carryUp">Over the top of loops upside down, see <see cref="Spline.CarryUp"/>.</param>
-    /// <returns>The entity: give it to <see cref="Joint.Path"/>.</returns>
+    /// <param name="kind">How the curve goes from point to point.</param>
+    /// <returns>The entity with the curve.</returns>
     [OverloadResolutionPriority(1)]  // [new(0, 0, 0), ...] are positions
-    public static EntityId Create(ReadOnlySpan<Vector3> points, bool closed = false, bool carryUp = false) => Create(WithoutRoll(points), closed, carryUp);
+    public static EntityId Create(ReadOnlySpan<Vector3> points, bool closed = false, bool carryUp = false, SplineKind kind = SplineKind.CatmullRom) =>
+        Create(WithoutRoll(points), closed, carryUp, kind);
 
     /// <summary>A new entity with a curve through any number of points in world space that may bank.</summary>
     /// <param name="points">The points, in order (at least two; three for a closed curve).</param>
     /// <param name="closed">Joins the last point to the first.</param>
     /// <param name="carryUp">Over the top of loops upside down, see <see cref="Spline.CarryUp"/>.</param>
-    /// <returns>The entity: give it to <see cref="Joint.Path"/>.</returns>
-    public static EntityId Create(ReadOnlySpan<SplinePoint> points, bool closed = false, bool carryUp = false)
+    /// <param name="kind">How the curve goes from point to point.</param>
+    /// <returns>The entity with the curve.</returns>
+    public static EntityId Create(ReadOnlySpan<SplinePoint> points, bool closed = false, bool carryUp = false, SplineKind kind = SplineKind.CatmullRom)
     {
         var world = CurrentWorld.World;
         var spline = world.Create();
         world.Add(spline, new Transform());
-        world.Add(spline, new Spline { Closed = closed ? 1u : 0u, CarryUp = carryUp ? 1u : 0u });
+        world.Add(spline, new Spline { Closed = closed ? 1u : 0u, CarryUp = carryUp ? 1u : 0u, Kind = kind });
         SetPoints(spline, points);
+        return spline;
+    }
+
+    /// <summary>A new entity with a curve through points in world space whose bends you set yourself (<see cref="SplineKind.Bezier"/>).</summary>
+    /// <param name="points">The points, in order (at least two; three for a closed curve).</param>
+    /// <param name="handles">The handles of each point, as many as points; <c>default</c> for a point that bends by itself.</param>
+    /// <param name="closed">Joins the last point to the first.</param>
+    /// <param name="carryUp">Over the top of loops upside down, see <see cref="Spline.CarryUp"/>.</param>
+    /// <returns>The entity with the curve.</returns>
+    /// <example>
+    /// <code>
+    /// // a wide bend to the right
+    /// var way = Splines.Create([new SplinePoint(new(0, 0, 0)), new SplinePoint(new(10, 0, -10))],
+    ///                          [SplineHandles.Smooth(new(0, 0, -6)), SplineHandles.Smooth(new(6, 0, 0))]);
+    /// </code>
+    /// </example>
+    public static EntityId Create(ReadOnlySpan<SplinePoint> points, ReadOnlySpan<SplineHandles> handles, bool closed = false, bool carryUp = false)
+    {
+        var spline = Create(points, closed, carryUp, SplineKind.Bezier);
+        SetHandles(spline, handles);
         return spline;
     }
 
@@ -111,6 +182,7 @@ public static unsafe class Splines
     /// More points than one component holds go to entities of their own (<see cref="Spline.Next"/>), made and removed as needed.
     /// </summary>
     /// <param name="spline">The entity with the <see cref="Spline"/>.</param>
+    /// <remarks>The handles of a <see cref="SplineKind.Bezier"/> curve stay with the number of their point; those of new points are <see cref="SplineHandleMode.Auto"/>.</remarks>
     /// <param name="points">All of its points, in order.</param>
     public static void SetPoints(EntityId spline, ReadOnlySpan<SplinePoint> points)
     {
@@ -132,6 +204,7 @@ public static unsafe class Splines
             Span<SplinePoint> own = part.Points;
             points[..count].CopyTo(own);
             own[count..].Clear();
+            ((Span<SplineHandles>)part.Handles)[count..].Clear();
             part.Next = more ? next : default;
             points = points[count..];
             if (more)
@@ -141,6 +214,24 @@ public static unsafe class Splines
             }
             DestroyFrom(world, next, spline);  // entities that continued it and are not needed any more
             return;
+        }
+    }
+
+    /// <summary>Changes the handles of a <see cref="SplineKind.Bezier"/> curve, in its entity's space.</summary>
+    /// <param name="spline">The entity with the <see cref="Spline"/>.</param>
+    /// <param name="handles">The handles of its points, in order. Points beyond them keep theirs.</param>
+    public static void SetHandles(EntityId spline, ReadOnlySpan<SplineHandles> handles)
+    {
+        var world = CurrentWorld.World;
+        var first = spline;
+        for (var at = spline; !handles.IsEmpty && world.IsAlive(at) && world.Has<Spline>(at);)
+        {
+            ref var part = ref world.Get<Spline>(at);
+            int count = Math.Min(handles.Length, (int)Math.Min(part.Count, SplinePoints.Capacity));
+            handles[..count].CopyTo(part.Handles);
+            handles = handles[count..];
+            at = part.Next;
+            if (at == first) break;  // a chain that comes back to itself
         }
     }
 
@@ -166,7 +257,7 @@ public static unsafe class Splines
 
     /// <summary>The length of an entity's curve in meters; 0 when it has none.</summary>
     /// <param name="spline">The entity with the <see cref="Spline"/>.</param>
-    public static float Length(EntityId spline) => NativeLength((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, spline.Value);
+    public static float Length(EntityId spline) => Native.Api->SplineLength(CurrentWorld.World.Handle, spline.Value);
 
     /// <summary>The place some way along a curve, in world space. An entity without a curve: where the entity itself is.</summary>
     /// <param name="spline">The entity with the <see cref="Spline"/>.</param>
@@ -179,14 +270,13 @@ public static unsafe class Splines
     ///     var place = Splines.Place(track, at);
     ///     var sleeper = World.Create();
     ///     World.Add(sleeper, new Transform { Position = place.Position, Rotation = place.Rotation, Scale = new Vector3(1.6f, 0.1f, 0.25f) });
-    ///     World.Add(sleeper, new Model());
     /// }
     /// </code>
     /// </example>
     public static SplinePlace Place(EntityId spline, float distance)
     {
         float* p = stackalloc float[10];
-        if (NativePlace((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, spline.Value, distance, p) == 0)
+        if (Native.Api->SplinePlace(CurrentWorld.World.Handle, spline.Value, distance, p) == 0)
         {
             var world = CurrentWorld.World;
             var t = world.IsAlive(spline) && world.Has<Transform>(spline) ? world.Get<Transform>(spline) : new Transform();
@@ -201,7 +291,7 @@ public static unsafe class Splines
     public static float Closest(EntityId spline, Vector3 position)
     {
         float* p = stackalloc float[3] { position.X, position.Y, position.Z };
-        return NativeClosest((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, spline.Value, p);
+        return Native.Api->SplineClosest(CurrentWorld.World.Handle, spline.Value, p);
     }
 
     private static SplinePoint[] WithoutRoll(ReadOnlySpan<Vector3> points)

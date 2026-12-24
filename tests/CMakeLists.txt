@@ -81,6 +81,12 @@ target_compile_definitions(curve_tests PRIVATE ME_CURVE_SAMPLES="${CMAKE_CURRENT
 me_warnings(curve_tests)
 add_test(NAME curve_tests COMMAND curve_tests)
 
+# Curves in space (Spline): their kinds, handles, the component.
+add_executable(spline_tests spline_tests.cpp)
+target_link_libraries(spline_tests PRIVATE me_core me_netcode)
+me_warnings(spline_tests)
+add_test(NAME spline_tests COMMAND spline_tests)
+
 # Content packages (.mepak) and the virtual file system (docs/design/content-packages.md): the core only.
 add_executable(content_package_tests content_package_tests.cpp)
 target_link_libraries(content_package_tests PRIVATE me_core)

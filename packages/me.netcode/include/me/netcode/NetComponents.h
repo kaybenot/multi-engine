@@ -46,11 +46,20 @@ struct Relevance {
     float radius = 0.0f;  // m; 0 = the view distance
 };
 
+// Marker: one of many (a passer-by, a zombie of a horde, a fish of a shoal). Far from a player it is sent simplified:
+// its place comes a few times a second together with everybody's around it (about 4 bytes each), and that player's client
+// knows only the components that make up its look (ComponentDesc::crowdLook). Closer it is an entity like any other.
+// Players without a snapshot budget (a local game) always get everything. Server only: never sent.
+struct CrowdMember {
+    float distance = 0.0f;  // m: farther from a player than this it is simplified; 0 = Project Settings > Network > Crowds
+};
+
 inline constexpr const char* kServerOnlyName = "MultiEngine.ServerOnly";
 inline constexpr const char* kAlwaysRelevantName = "MultiEngine.AlwaysRelevant";
 inline constexpr const char* kClientOnlyName = "MultiEngine.ClientOnly";
 inline constexpr const char* kStaticName = "MultiEngine.Static";
 inline constexpr const char* kRelevanceName = "MultiEngine.Relevance";
+inline constexpr const char* kCrowdMemberName = "MultiEngine.CrowdMember";
 
 void registerNetComponents(ComponentRegistry& registry);  // + NetFidelity, HistoryShape (NetGroups.h, StateHistory.h)
 

@@ -12,7 +12,8 @@ me_add_package(
 
 # the lighting pass (the G-buffer stages are the materials' own: psGBuffer, shaders/lib/me_gbuffer.slang)
 me_add_shaders(me_render_deferred_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
-    deferred:vsDeferred:vertex deferred:psDeferredLighting:fragment)
+    deferred:vsDeferred:vertex deferred:psDeferredLighting:fragment
+    deferred:vsDeferredMsaa:vertex deferred:psDeferredLightingMsaa:fragment)
 add_dependencies(me_render_deferred me_render_deferred_shaders)
 
 # Without a GPU: the G-buffer packing, the lighting path's registration and choice, the render path setting.

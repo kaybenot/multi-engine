@@ -51,6 +51,7 @@ void registerTerrainComponents(ComponentRegistry& registry) {
                                                         ME_FIELD(TerrainVolume, paintStrength, Float, None),
                                                         ME_FIELD(TerrainVolume, priority, Int, None),
                                                         ME_FIELD(TerrainVolume, ellipse, UInt, None),
+                                                        ME_FIELD_ENTITY(TerrainVolume, spline, None),
                                                         ME_FIELD(TerrainVolume, pointCount, UInt, None),
                                                         ME_FIELD(TerrainVolume, points, Raw, None),
                                                     });
