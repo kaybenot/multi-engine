@@ -31,6 +31,9 @@ if(ME_BUILD_TESTS)
     add_executable(navigation_tests tests/NavigationTests.cpp tests/TestScenes.cpp)
     target_link_libraries(navigation_tests PRIVATE me_navigation me_recast me_physics $<$<PLATFORM_ID:Windows>:dbghelp>)
     target_compile_definitions(navigation_tests PRIVATE ME_NAVIGATION_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    if(ME_PLATFORM_WEB)
+        me_web_node_executable(navigation_tests)  # in Node.js, with the real file system: it reads tests/data
+    endif()
     me_warnings(navigation_tests)
     add_test(NAME navigation_tests COMMAND navigation_tests)
     # meshes made while playing, on terrain that is generated and dug up
