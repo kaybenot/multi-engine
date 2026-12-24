@@ -149,6 +149,8 @@
     "Sculpting": "Rzeźbienie",
     "The brushes changed the generated heights by up to {:.2f} m. Generating or importing again keeps it.": "Pędzle zmieniły wygenerowane wysokości o maksymalnie {:.2f} m. Ponowne generowanie lub import tego nie usuwa.",
     "Nothing sculpted over the generated heights.": "Nic nie wyrzeźbiono na wygenerowanych wysokościach.",
+    "Changed ground visible from": "Zmiany terenu widoczne z",
+    "Players this near are sent what game code changed on the ground (Terrain.Raise, Paint, ...); farther away they see it as it was. 0: the view distance of the network settings.": "Gracze w tej odległości dostają to, co kod gry zmienił w terenie (Terrain.Raise, Paint, ...); z większej widzą go takim, jaki był. 0: zasięg widzenia z ustawień sieci.",
     "Bake Into Generated": "Wypal do wygenerowanych",
     "The sculpting becomes part of the generated heights (one undo step)": "Rzeźbienie staje się częścią wygenerowanych wysokości (jeden krok cofania)",
     "Clear Sculpting": "Wyczyść rzeźbienie",

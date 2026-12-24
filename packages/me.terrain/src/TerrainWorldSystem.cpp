@@ -113,6 +113,7 @@ void TerrainWorldSystem::show(World& world, EntityId owner, const Ground& g, Til
         Transform* transform = world.add(c.transform, t.entity);
         *transform = Transform{};
         transform->position = recipe(g, t.x, t.z).origin;
+        if (const ComponentId made = world.registry().idOf(kGeneratedTerrainTileName); made != kInvalidComponent) world.add(made, t.entity);
         std::lock_guard lock(g_partsMutex);
         for (const std::string& name : parts()) {
             const ComponentId part = world.registry().idOf(name);
@@ -339,7 +340,7 @@ void TerrainWorldSystem::describe(nlohmann::json& out) const {
     if (grounds_.empty()) return;
     const Stats s = stats();
     out["terrain"] = {{"title", "Generated terrain"},
-                      {"values", {{"terrains", s.terrains}, {"being made", s.making}, {"waiting", s.waiting}, {"waits for the ground under a player", s.waited}}}};
+                      {"values", nlohmann::json::array({{"terrains", s.terrains}, {"being made", s.making}, {"waiting", s.waiting}, {"waits for the ground under a player", s.waited}})}};
 }
 
 }  // namespace me

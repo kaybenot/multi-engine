@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "me/render/ScreenEffects.h"
+#include "me/assets/AssetAliases.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
@@ -363,6 +364,26 @@ bool TerrainRenderer::createImages(GpuData& g) {
     return true;
 }
 
+// A terrain that is dug up for the first time (LiveTerrains.h) is another asset from then on: it goes on with the images of
+// the terrain it was, and only what differs is copied.
+void TerrainRenderer::takeOver(uint64_t asset) {
+    const uint64_t original = originalAsset(asset);
+    if (original == asset || data_.count(asset)) return;
+    const auto it = data_.find(original);
+    if (it == data_.end()) return;
+    GpuTile tile = std::move(it->second);
+    data_.erase(it);
+    TerrainStore& store = TerrainStore::instance();
+    for (uint32_t level = 0; level < kMaxCopies; ++level) {
+        if (!tile.copies[level] || !tile.copies[level]->complete) continue;
+        GpuData& g = *tile.copies[level];
+        g.data = level == 0 ? std::shared_ptr<const TerrainData>(store.request(asset)) : store.lod(asset, level);
+        g.copied = g.data;
+        if (level > 0) g.version = 0;  // (small: copied whole; the changed terrain itself counts on from the original's version)
+    }
+    data_.emplace(asset, std::move(tile));
+}
+
 TerrainRenderer::GpuData* TerrainRenderer::copyFor(uint64_t asset, uint32_t level, const std::shared_ptr<const TerrainData>& data, bool slices) {
     auto& slot = data_[asset].copies[level];
     if (!slot) slot = std::make_unique<GpuData>();
@@ -383,8 +404,9 @@ TerrainRenderer::GpuData* TerrainRenderer::copyFor(uint64_t asset, uint32_t leve
         }
     }
     g.lastUsed = ctx_->frameNumber();
+    const bool shown = g.complete;
     if (!createImages(g)) return nullptr;
-    if (slices && !g.complete) uploadSlices(g);
+    if (slices && !g.complete && !shown) uploadSlices(g);  // (one that is on screen and got paint: in one go)
     else if (!upload(g)) return nullptr;
     return &g;
 }
@@ -392,6 +414,7 @@ TerrainRenderer::GpuData* TerrainRenderer::copyFor(uint64_t asset, uint32_t leve
 TerrainRenderer::GpuData* TerrainRenderer::residentCopy(const SceneTerrain& t, const TerrainInfo& info, float distance, float lodScale) {
     TerrainStore& store = TerrainStore::instance();
     const uint64_t asset = t.terrain.data;
+    takeOver(asset);
     auto whole = [&]() -> GpuData* {
         // (no coarser copies, as in a project whose copies are still being made: a view full of such terrains comes over some frames)
         const std::shared_ptr<TerrainData> data = std::chrono::steady_clock::now() > waitUntil_ ? store.request(asset) : store.data(asset);

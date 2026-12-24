@@ -5,11 +5,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetAliases.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/JobSystem.h"
 #include "me/core/Json.h"
 #include "me/core/Profiler.h"
+#include "me/terrain/LiveTerrains.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/world/World.h"
 
@@ -275,6 +277,7 @@ bool VegetationStore::ground(const VegetationTile& tile, uint32_t level, bool wa
         out.source.level = 0;
     }
     if (!out.terrain || !out.terrain->valid()) return false;
+    const LiveTerrains::Reading reading = LiveTerrains::instance().reading(asset);
     out.source.terrain = out.terrain;
     out.source.terrainVersion = out.terrain->version();
     out.material = terrains.material(tile.terrain.terrain.material);
@@ -293,9 +296,11 @@ bool VegetationStore::upToDate(Entry& e, const VegetationTile& tile, const Plant
     TerrainStore& terrains = TerrainStore::instance();
     Source& s = e.source;
     if (!e.cell || s.level > level || s.generation != terrains.generation() || s.set != tile.set->version) return false;
-    if (!editing_) return true;  // (files do not change in a game; what does bumps generation())
+    // (files do not change in a game: what does bumps generation(), except the ground that is dug up while playing)
+    if (!editing_ && !LiveTerrains::instance().has(tile.terrain.terrain.data)) return true;
     if (!plant.layers.empty() && terrains.material(tile.terrain.terrain.material)->version != s.material) return false;
     const float size = tile.terrain.info.size, around = farthestRadius(*tile.set);
+    const LiveTerrains::Reading reading = LiveTerrains::instance().reading(tile.terrain.terrain.data);
     if (const std::shared_ptr<const TerrainData> t = terrains.loaded(tile.terrain.terrain.data)) {
         if (s.level > 0 || !sameObject(s.terrain, t)) {
             if (t->dirty()) return false;  // (read again from its file: as it was)
@@ -362,6 +367,18 @@ std::shared_ptr<const PlantCell> VegetationStore::cell(const VegetationTile& til
     std::shared_ptr<const PlantCell> old;
     {
         std::unique_lock lock(mutex_);
+        if (const uint64_t original = originalAsset(key.terrain); original != key.terrain && !cells_.count(key)) {
+            // the ground was dug up for the first time: its plants are those of the terrain it was, but for where it changed
+            Key before = key;
+            before.terrain = original;
+            if (const auto it = cells_.find(before); it != cells_.end() && it->second.cell) {
+                Entry same = it->second;
+                same.making = false;
+                if (same.source.level == 0) same.source.terrain = TerrainStore::instance().loaded(key.terrain);
+                bytes_ += bytesOf(*same.cell);
+                cells_.emplace(key, std::move(same));
+            }
+        }
         Entry& e = cells_[key];
         e.used = Clock::now();
         if (upToDate(e, tile, p, rect, level)) return e.cell;
@@ -375,7 +392,8 @@ std::shared_ptr<const PlantCell> VegetationStore::cell(const VegetationTile& til
     }
     Ground g;
     if (!ground(tile, level, wait, g)) return old;
-    const auto make = [this, g, key, rect, plant, origin, set = tile.set, seed = v.seed, amount = v.amount] {
+    const auto make = [this, g, ground = key.terrain, key, rect, plant, origin, set = tile.set, seed = v.seed, amount = v.amount] {
+        const LiveTerrains::Reading reading = LiveTerrains::instance().reading(ground);  // (nobody digs while the plants are placed)
         const ScatterInput in{g.terrain.get(), g.material.get(), set.get(), g.map.get(), origin, seed, amount};
         return makeCell(in, plant, rect);
     };

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "me/assets/AssetAliases.h"
 #include "me/core/Curve.h"
 
 namespace me::proto {
@@ -178,7 +179,7 @@ void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, u
             case FieldKind::Vec3:
                 for (int axis = 0; axis < 3; ++axis) writeFloat32(w, f, p + axis * 4);
                 break;
-            case FieldKind::Asset: w.writeBits(loadUnsigned(p, 8), 64); break;
+            case FieldKind::Asset: w.writeBits(originalAsset(loadUnsigned(p, 8)), 64); break;  // (a changed copy exists on this side only)
             case FieldKind::Quat: writeQuat(w, f, p); break;
             case FieldKind::String: {
                 size_t len = strnlen(reinterpret_cast<const char*>(p), f.size - 1);

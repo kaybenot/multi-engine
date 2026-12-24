@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetAliases.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/Curve.h"
 #include "me/core/Log.h"
@@ -53,7 +54,7 @@ json fieldToJson(const FieldDesc& f, const uint8_t* p) {
         case FieldKind::Float: return f.size == 8 ? json(load<double>(p)) : json(load<float>(p));
         case FieldKind::Vec3: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8)});
         case FieldKind::Quat: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8), load<float>(p + 12)});
-        case FieldKind::Asset: return AssetDatabase::idToString(load<uint64_t>(p));
+        case FieldKind::Asset: return AssetDatabase::idToString(originalAsset(load<uint64_t>(p)));
         case FieldKind::String: return std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), f.size));
         case FieldKind::Curve: return curveToJson(curveOf(load<uint64_t>(p)));
         case FieldKind::Raw:
@@ -172,6 +173,11 @@ json saveEntity(const World& world, EntityId entity, bool withId, bool skipTrans
 json saveWorld(const World& world, bool withIds, bool skipTransient) {
     std::vector<EntityId> ids;
     world.forEachEntity([&](EntityId e) { ids.push_back(e); });
+    if (skipTransient)
+        std::erase_if(ids, [&](EntityId e) {
+            const auto* components = world.componentsOf(e);
+            return components && std::any_of(components->begin(), components->end(), [&](ComponentId c) { return world.registry().get(c).unsaved; });
+        });
     std::sort(ids.begin(), ids.end());
     json entities = json::array();
     for (EntityId e : ids) entities.push_back(saveEntity(world, e, withIds, skipTransient));

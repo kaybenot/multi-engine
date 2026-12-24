@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "nextId": 6,
+  "view": [-60.0, -80.0, 0.8],
+  "nodes": [
+    {"id": 1, "type": "noise.fbm", "x": 0, "y": 0, "thumbnail": true, "texts": {},
+     "values": {"Scale": 420, "Octaves": 6, "Amplitude": 38, "Base": 20, "Seed": 0}},
+    {"id": 2, "type": "noise.ridged", "x": 0, "y": 300, "thumbnail": true, "texts": {},
+     "values": {"Noise": 1, "Scale": 1800, "Octaves": 6, "Amplitude": 160, "Base": -40, "Seed": 1}},
+    {"id": 3, "type": "math.add", "x": 280, "y": 150, "thumbnail": true, "texts": {}, "values": {}},
+    {"id": 4, "type": "warp.domain", "x": 500, "y": 150, "thumbnail": true, "texts": {},
+     "values": {"Strength": 45, "Scale": 500, "Octaves": 3, "Seed": 2}},
+    {"id": 5, "type": "output.height", "x": 740, "y": 150, "thumbnail": true, "texts": {}, "values": {}}
+  ],
+  "links": [[1, 0, 3, 0], [2, 0, 3, 1], [3, 0, 4, 0], [4, 0, 5, 0]]
+}

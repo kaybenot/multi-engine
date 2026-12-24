@@ -130,6 +130,28 @@ bool same(const RaycastHit& a, const RaycastHit& b) {
     return a.entity == b.entity && std::abs(a.distance - b.distance) < 1e-3f && length(a.point - b.point) < 1e-3f && length(a.normal - b.normal) < 1e-3f;
 }
 
+// A sphere cast that grazes a hill at the seam of two terrains (about one in 10 000) stops at a different place depending on
+// which of the two it looked at first: it skims the ground for meters. Both answers are right when the sphere touches the
+// ground at both places and does not sink into it on the way from one to the other.
+bool sameCast(Vec3 from, Vec3 dir, float radius, const RaycastHit& a, const RaycastHit& b) {
+    if (same(a, b)) return true;
+    const Vec3 way = normalize(dir);
+    const float first = std::min(a.distance, b.distance), last = std::max(a.distance, b.distance);
+    // Jolt solves for the sphere's way in floats: distance^2 against radius^2, so a cast of kilometers is decimeters off
+    const float exact = 0.05f + 6e-7f * last * last / (2.0f * radius);
+    for (const RaycastHit* h : {&a, &b})
+        if (std::abs(length(from + way * h->distance - h->point) - radius) > exact || std::abs(h->point.y - ground(h->point.x, h->point.z)) > 0.05f) return false;
+    for (float d = first; d < last; d += 0.5f) {
+        const Vec3 center = from + way * d;
+        for (float z = -radius; z <= radius; z += 0.25f)
+            for (float x = -radius; x <= radius; x += 0.25f) {
+                const Vec3 below{center.x + x, ground(center.x + x, center.z + z), center.z + z};
+                if (below.y > center.y || length(below - center) < radius - exact) return false;
+            }
+    }
+    return true;
+}
+
 void testFiles(const AssetDatabase& assets) {
     HeightFieldCollision hf;
     std::string error;
@@ -173,7 +195,7 @@ void testQueries() {
         CHECK(ha == hb && (!ha || same(a, b)));
         hits += ha;
         const bool sa = all.physics.sphereCast(from, 2.0f, dir, distance, a), sb = some.physics.sphereCast(from, 2.0f, dir, distance, b);
-        CHECK(sa == sb && (!sa || same(a, b)));
+        CHECK(sa == sb && (!sa || sameCast(from, dir, 2.0f, a, b)));
         RaycastHit la[32], lb[32];
         const size_t na = all.physics.raycastAll(from, dir, distance, la, 32), nb = some.physics.raycastAll(from, dir, distance, lb, 32);
         CHECK(na == nb);
