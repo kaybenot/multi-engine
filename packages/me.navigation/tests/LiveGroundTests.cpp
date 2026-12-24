@@ -259,6 +259,24 @@ void generated(const ComponentRegistry& registry, uint64_t source) {
     CHECK(g.walk(later));
 }
 
+void farAway(const ComponentRegistry& registry, uint64_t source) {
+    std::printf("a slow walk 100 km from the origin\n");
+    Game g(registry);
+    g.ground(source);
+    const EntityId player = g.place({100000.0f, 0.0f, 100000.0f});
+    g.world.add<TerrainAnchor>(player);
+    g.settle();
+    // 5 mm in a tick: less than the 8 mm step of a float there
+    const EntityId slow = g.walker(g.at(100000, 100005), g.at(100020, 100005));
+    g.world.get<NavAgent>(slow)->speed = 0.1f;
+    for (int i = 0; i < 40; ++i) g.tick();  // (its way is looked for, and it gets up to speed)
+    const WorldPosition from = g.world.get<Transform>(slow)->position;
+    for (int i = 0; i < 200; ++i) g.tick();
+    const Vec3 went = g.world.get<Transform>(slow)->position - from;
+    std::printf("  %.3f m in 10 s\n", static_cast<double>(std::hypot(went.x, went.z)));
+    CHECK(std::abs(std::hypot(went.x, went.z) - 1.0f) < 0.05f);
+}
+
 void baked(const ComponentRegistry& registry, AssetDatabase& assets, const fs::path& root) {
     std::printf("a baked map whose ground changes\n");
     TerrainData data;
@@ -344,6 +362,7 @@ int main() {
     registry.finalize();
     nav::NavMeshLibrary::registerLoaders();
     generated(registry, assets.ensure(root / "Assets" / "field.meadow"));
+    farAway(registry, assets.ensure(root / "Assets" / "field.meadow"));
     baked(registry, assets, root);
     TerrainGenerators::instance().remove(&meadow);
     setActiveAssets(nullptr);

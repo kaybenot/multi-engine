@@ -100,7 +100,7 @@ nlohmann::json SoftBodySettings::write() const {
 
 // ------------------------------------------------------------------ air
 
-Vec3 windAt(const World& world, Vec3 position, double time) {
+Vec3 windAt(const World& world, const WorldPosition& position, double time) {
     const Components& c = componentsOf(world);
     Vec3 sum{};
     if (!c.wind || !c.transform) return sum;
@@ -117,7 +117,7 @@ Vec3 windAt(const World& world, Vec3 position, double time) {
         const Vec3 forward = forwardOf(t->rotation);
         // gusts travel with the wind: the noise is carried past the point. (Time wraps after hours, before a float loses the steps between frames.)
         const float size = std::max(w.gustSize, 0.01f), carried = static_cast<float>(std::fmod(time * w.speed / size, 65536.0));
-        const Vec3 at = position * (1.0f / size) - forward * carried;
+        const Vec3 at = static_cast<Vec3>(position) * (1.0f / size) - forward * carried;
         const float gust = w.turbulence != 0.0f ? smoothNoise(at) + 0.5f * smoothNoise(at * 2.7f) : 0.0f;
         const Vec3 aside = w.turbulence != 0.0f ? Vec3{smoothNoise(at + Vec3{37.2f, 0, 0}), smoothNoise(at + Vec3{0, 71.9f, 0}), smoothNoise(at + Vec3{0, 0, 13.7f})} : Vec3{};
         sum = sum + (forward * std::max(1.0f + w.turbulence * gust, 0.0f) + aside * (0.35f * w.turbulence)) * (w.speed * strength);
@@ -125,8 +125,8 @@ Vec3 windAt(const World& world, Vec3 position, double time) {
     return sum;
 }
 
-void applyAir(const SoftBodyShape& shape, const std::vector<Vec3>& positions, const std::vector<Vec3>& velocities, const std::vector<float>& masses, float ropeRadius, bool closed, float drag,
-              const std::function<Vec3(Vec3)>& wind, float dt, std::vector<Vec3>& out) {
+void applyAir(const SoftBodyShape& shape, const std::vector<WorldPosition>& positions, const std::vector<Vec3>& velocities, const std::vector<float>& masses, float ropeRadius, bool closed, float drag,
+              const std::function<Vec3(const WorldPosition&)>& wind, float dt, std::vector<Vec3>& out) {
     const size_t n = shape.particles.size();
     out.assign(n, Vec3{});
     if (positions.size() != n || velocities.size() != n || masses.size() != n || !(drag > 0.0f) || n == 0) return;
@@ -138,12 +138,13 @@ void applyAir(const SoftBodyShape& shape, const std::vector<Vec3>& positions, co
     };
     for (size_t i = 0; i + 2 < shape.triangles.size(); i += 3) {
         const uint32_t *t = &shape.triangles[i];
-        const Vec3 a = positions[t[0]], b = positions[t[1]], c = positions[t[2]];
-        const Vec3 normal = cross(b - a, c - a);
+        const WorldPosition& a = positions[t[0]];
+        const Vec3 ab = positions[t[1]] - a, ac = positions[t[2]] - a;
+        const Vec3 normal = cross(ab, ac);
         const float twice = std::sqrt(lengthSq(normal));
         if (twice < 1e-12f) continue;
         const Vec3 facing = normal * (1.0f / twice);
-        const Vec3 flow = wind((a + b + c) * (1.0f / 3.0f)) - (velocities[t[0]] + velocities[t[1]] + velocities[t[2]]) * (1.0f / 3.0f);
+        const Vec3 flow = wind(a + (ab + ac) * (1.0f / 3.0f)) - (velocities[t[0]] + velocities[t[1]] + velocities[t[2]]) * (1.0f / 3.0f);
         const float across = dot(flow, facing);
         if (closed && across > 0.0f) continue;  // the lee side
         for (int k = 0; k < 3; ++k)
@@ -156,7 +157,7 @@ void applyAir(const SoftBodyShape& shape, const std::vector<Vec3>& positions, co
         const float length = std::sqrt(lengthSq(way));
         if (length < 1e-6f) continue;
         const Vec3 along = way * (1.0f / length);
-        Vec3 flow = wind((positions[from] + positions[to]) * 0.5f) - (velocities[from] + velocities[to]) * 0.5f;
+        Vec3 flow = wind(positions[from] + way * 0.5f) - (velocities[from] + velocities[to]) * 0.5f;
         flow = flow - along * dot(flow, along);
         const float speed = std::sqrt(lengthSq(flow));
         if (speed < 1e-6f) continue;
@@ -308,14 +309,14 @@ void SoftBodySystem::bring(SoftBodies& soft, EntityId e, const SoftBody& c, Body
     const bool loose = !b.model->followsEntity && !b.model->attached;
     if (loose && static_cast<SoftBodySimulate>(c.simulate) == SoftBodySimulate::Server) return;  // (its Transform follows it)
     const float far = c.teleportDistance;
-    const auto jumped = [&](Vec3 to, Vec3 from) { return far > 0.0f && distanceSq(to, from) > far * far; };
+    const auto jumped = [&](const WorldPosition& to, const WorldPosition& from) { return far > 0.0f && distanceSq(to, from) > far * far; };
     if (attached && b.model->attached && jumped(attached->position, b.attachedAt.position)) {
         b.placed = false;  // from the start
         return;
     }
     if (loose ? sameTransform(at, b.at) : !b.model->followsEntity || !jumped(at.position, b.at.position)) return;
     if (!soft.positions(e, positions_)) return;
-    for (Vec3& p : positions_) p = fromEntitySpace(at, toEntitySpace(b.at, p));
+    for (WorldPosition& p : positions_) p = fromEntitySpace(at, toEntitySpace(b.at, p));
     soft.place(e, positions_);
     b.at = at;
     b.resting = false;
@@ -329,15 +330,16 @@ void SoftBodySystem::act(World& world, SoftBodies& soft, EntityId e, const SoftB
     soft.velocities(e, velocities_);
     soft.masses(e, masses_);
     // gusts are larger than a triangle: the wind at a few places, not at every one
-    Vec3 min{}, max{};
+    WorldPosition min, max;
     soft.bounds(e, min, max);
     Vec3 corners[8];
+    const Vec3 extent = max - min, size{std::max(extent.x, 1e-3f), std::max(extent.y, 1e-3f), std::max(extent.z, 1e-3f)};
     if (blows)
-        for (int i = 0; i < 8; ++i) corners[i] = windAt(world, {i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z}, host_.hostTime());
-    const Vec3 size{std::max(max.x - min.x, 1e-3f), std::max(max.y - min.y, 1e-3f), std::max(max.z - min.z, 1e-3f)};
-    const auto at = [&](Vec3 p) {
+        for (int i = 0; i < 8; ++i) corners[i] = windAt(world, min + Vec3{i & 1 ? extent.x : 0.0f, i & 2 ? extent.y : 0.0f, i & 4 ? extent.z : 0.0f}, host_.hostTime());
+    const auto at = [&](const WorldPosition& place) {
         if (!blows) return Vec3{};
-        const float x = std::clamp((p.x - min.x) / size.x, 0.0f, 1.0f), y = std::clamp((p.y - min.y) / size.y, 0.0f, 1.0f), z = std::clamp((p.z - min.z) / size.z, 0.0f, 1.0f);
+        const Vec3 p = place - min;
+        const float x = std::clamp(p.x / size.x, 0.0f, 1.0f), y = std::clamp(p.y / size.y, 0.0f, 1.0f), z = std::clamp(p.z / size.z, 0.0f, 1.0f);
         const auto alongX = [&](int i) { return lerp(corners[i], corners[i + 1], x); };
         return lerp(lerp(alongX(0), alongX(2), y), lerp(alongX(4), alongX(6), y), z);
     };
@@ -460,8 +462,9 @@ void SoftBodySystem::updateClient(World& world, float dt) {
     for (Moving& m : moving) {
         Body& b = *m.body;
         if (b.current.empty() && soft->positions(m.e, positions_)) {  // the first frame, before a step
-            for (Vec3& p : positions_) p = toEntitySpace(m.at, p);
-            b.previous = b.current = positions_;
+            b.current.clear();
+            for (const WorldPosition& p : positions_) b.current.push_back(toEntitySpace(m.at, p));
+            b.previous = b.current;
         }
         const bool still = sameTransform(b.at, m.at);
         if (steps > 0) b.at = m.at;  // (a frame without a step leaves alone where the next one starts)
@@ -519,7 +522,7 @@ void SoftBodySystem::updateServer(World& world, float dt) {
         if (b.model->shape->skinned()) soft->pose(e, kIdentityBone, t->position, t->rotation, false);
         if (!b.model->followsEntity && !b.model->attached) {
             if (!sameTransform(*t, b.written)) soft->moveTowards(e, t->position, t->rotation, 1.0f);  // the game put it somewhere
-            Vec3 position;
+            WorldPosition position;
             Quat rotation;
             if (soft->placement(e, position, rotation) && (distanceSq(position, t->position) > 1e-8f || std::abs(dot(rotation, t->rotation)) < 0.999999f)) {
                 t->position = position;
@@ -556,14 +559,15 @@ void SoftBodySystem::addImpulse(EntityId e, Vec3 impulse) {
     if (SoftBodies* soft = simulation(); soft && soft->has(e)) soft->addImpulse(e, impulse);
 }
 
-void SoftBodySystem::push(Vec3 center, float radius, float speed) {
+void SoftBodySystem::push(const WorldPosition& center, float radius, float speed) {
     SoftBodies* soft = simulation();
     if (!soft || !(radius > 0.0f)) return;
     for (const auto& [e, b] : bodies_) {
-        Vec3 min, max;
+        WorldPosition min, max;
         if (!soft->bounds(e, min, max)) continue;
-        const Vec3 nearest{std::clamp(center.x, min.x, max.x), std::clamp(center.y, min.y, max.y), std::clamp(center.z, min.z, max.z)};
-        if (distanceSq(nearest, center) > radius * radius || !soft->positions(e, positions_)) continue;
+        const Vec3 low = min - center, high = max - center;  // (from the push)
+        const Vec3 nearest{std::clamp(0.0f, low.x, high.x), std::clamp(0.0f, low.y, high.y), std::clamp(0.0f, low.z, high.z)};
+        if (lengthSq(nearest) > radius * radius || !soft->positions(e, positions_)) continue;
         blow_.assign(positions_.size(), Vec3{});
         for (size_t i = 0; i < positions_.size(); ++i) {
             const Vec3 way = positions_[i] - center;
@@ -575,7 +579,7 @@ void SoftBodySystem::push(Vec3 center, float radius, float speed) {
     }
 }
 
-const std::vector<Vec3>& SoftBodySystem::particles(EntityId e) {
+const std::vector<WorldPosition>& SoftBodySystem::particles(EntityId e) {
     SoftBodies* soft = bodies_.count(e) ? simulation() : nullptr;
     if (!soft || !soft->positions(e, positions_)) positions_.clear();
     return positions_;
@@ -605,8 +609,8 @@ bool SoftBodyPreview::deformed(const World& world, EntityId e, DeformedMesh& out
         entry.vertices.clear();
         const SoftBodyModel model = makeSoftBodyModel(*c, nullptr, nullptr, nullptr, nullptr, false);
         if (!model.shape) return false;
-        std::vector<Vec3> particles = softBodyStart(*c, model, *t, holder);
-        for (Vec3& p : particles) p = toEntitySpace(*t, p);
+        std::vector<Vec3> particles;
+        for (const WorldPosition& p : softBodyStart(*c, model, *t, holder)) particles.push_back(toEntitySpace(*t, p));
         softBodyVertices(*c, model, particles, nullptr, 0, entry.vertices, entry.mesh.boundsMin, entry.mesh.boundsMax);
         entry.mesh.mesh = model.mesh;
     }

@@ -639,7 +639,7 @@ void SceneViewPanel::draw() {
                         for (int i = 0; i < 4; ++i) {
                             line3(nearRect[i], nearRect[(i + 1) % 4], lineColor, 1.5f);
                             line3(farRect[i], farRect[(i + 1) % 4], lineColor, 1.5f);
-                            line3(ortho ? nearRect[i] : t.position, farRect[i], lineColor, 1.0f);
+                            line3(ortho ? nearRect[i] : static_cast<Vec3>(t.position), farRect[i], lineColor, 1.0f);
                         }
                     }
                     icons_.push_back({e, c});

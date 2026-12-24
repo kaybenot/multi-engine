@@ -48,7 +48,7 @@ struct ActionState {
     uint64_t action = 0;    // AssetId of the .action; 0: none
     int64_t start = 0;      // network time it started
     int64_t end = 0;        // network time it ends (start + length, or when it was interrupted)
-    Vec3 origin;            // the entity's position at the start (volumes and root motion are relative to it)
+    WorldPosition origin;   // the entity's position at the start (volumes and root motion are relative to it)
     float yaw = 0.0f;       // its rotation around +Y at the start (radians)
     uint32_t seed = 0;
     uint32_t param = 0;     // game data
@@ -86,7 +86,7 @@ struct ActionRecord {
     uint32_t aim = 0;
     uint16_t sequence = 0;
     uint8_t interrupted = 0;
-    Vec3 origin;
+    WorldPosition origin;
     float yaw = 0.0f;
     std::shared_ptr<const ActionDef> def;  // the definition (queries need no lookup)
 };
@@ -156,7 +156,7 @@ bool evaluateDrive(const ActionTimeline& timeline, const MoveDriveQuery& query, 
 
 // A volume's capsule placed in the world (sweepAt): its ends, its radius and the phase of the run it belongs to.
 struct PlacedCapsule {
-    Vec3 a, b;
+    WorldPosition a, b;
     float radius = 0.0f;
     NetTime phase = 0;
 };
@@ -167,7 +167,7 @@ enum class PositionKnown : uint8_t {
     Later,  // not yet: the newest moment known is earlier (the owner's commands up to it have not arrived)
     Never,  // nothing is kept for the entity: sweepAt places the volume by the baked root motion
 };
-using PositionAt = std::function<PositionKnown(NetTime time, Vec3& out)>;
+using PositionAt = std::function<PositionKnown(NetTime time, WorldPosition& out)>;
 
 // The capsules a volume of the run sweeps from phase p0 to p1 (ActionDef::sweep with the run's aim), each placed where
 // the entity really was at its phase: that position + the capsule relative to where root motion had the entity then,
@@ -198,7 +198,7 @@ public:
     // Where the entity was at `time` on its owner's axis (the history of me.netcode: what the player did with it then;
     // an entity without an owner: on the server's axis). Only entities the history keeps (members of high-fidelity
     // groups); Later past the newest command of its owner.
-    PositionKnown positionAt(EntityId e, NetTime time, Vec3& out) const;
+    PositionKnown positionAt(EntityId e, NetTime time, WorldPosition& out) const;
 
     void update(World& world, float dt) override;
     void describe(nlohmann::json& out) const override;
@@ -244,7 +244,7 @@ public:
     // Where this client showed the entity at network time `time` on its view axis (viewTime: the own entity at the
     // network time, others behind): kept every frame for entities with a run of the last second. Later past the
     // newest frame; Never: nothing kept.
-    PositionKnown positionAt(EntityId e, NetTime time, Vec3& out) const;
+    PositionKnown positionAt(EntityId e, NetTime time, WorldPosition& out) const;
 
     struct Stats {
         uint64_t predicted = 0, confirmed = 0, corrected = 0, rejected = 0, events = 0;
@@ -272,7 +272,7 @@ private:
     struct Shown {  // where an entity was shown, frame by frame (positionAt)
         static constexpr int kFrames = 96;
         std::array<NetTime, kFrames> time{};
-        std::array<Vec3, kFrames> position{};
+        std::array<WorldPosition, kFrames> position{};
         uint32_t count = 0;
     };
     std::unordered_map<EntityId, Shown> shown_;

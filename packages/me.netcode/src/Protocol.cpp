@@ -48,6 +48,35 @@ void readFloat32(BitReader& r, const FieldDesc& f, uint8_t* p) {
     std::memcpy(p, &v, 4);
 }
 
+// A place in the world: quantized from its exact value (a float would lose the steps of a far one). Without
+// quantization the floats go as they are, the rest too.
+void storeWorldPosition(const FieldDesc& f, uint8_t* p, const uint64_t (&q)[3]) {
+    double v[3];
+    for (int i = 0; i < 3; ++i) v[i] = BitWriter::dequantizeExact(q[i], f.quantMin, f.quantMax, f.quantBits);
+    const WorldPosition at = WorldPosition::at(v[0], v[1], v[2]);
+    std::memcpy(p, &at, sizeof(at));
+}
+void writeWorldPosition(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
+    WorldPosition at;
+    std::memcpy(&at, p, sizeof(at));
+    if (!f.quantBits) {
+        for (float v : {at.x, at.y, at.z, at.rest.x, at.rest.y, at.rest.z}) w.writeFloat(v);
+        return;
+    }
+    for (double v : {at.exactX(), at.exactY(), at.exactZ()}) w.writeBits(BitWriter::quantize(v, f.quantMin, f.quantMax, f.quantBits), f.quantBits);
+}
+void readWorldPosition(BitReader& r, const FieldDesc& f, uint8_t* p) {
+    if (!f.quantBits) {
+        WorldPosition at;
+        for (float* v : {&at.x, &at.y, &at.z, &at.rest.x, &at.rest.y, &at.rest.z}) *v = r.readFloat();
+        std::memcpy(p, &at, sizeof(at));
+        return;
+    }
+    uint64_t q[3];
+    for (uint64_t& v : q) v = r.readBits(f.quantBits);
+    storeWorldPosition(f, p, q);
+}
+
 // "Smallest three": the largest component (by magnitude) is left out - it follows from the other
 // three, which all lie in [-1/sqrt2, 1/sqrt2] - and the sign is chosen so it is positive (q and -q
 // are the same rotation). 2 bits for its index + 3 x bits: 32 bits with the default 10.
@@ -177,6 +206,10 @@ void writeFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, u
                 else writeFloat32(w, f, p);
                 break;
             case FieldKind::Vec3:
+                if (isWorldPosition(f)) {
+                    writeWorldPosition(w, f, p);
+                    break;
+                }
                 for (int axis = 0; axis < 3; ++axis) writeFloat32(w, f, p + axis * 4);
                 break;
             case FieldKind::Asset: w.writeBits(originalAsset(loadUnsigned(p, 8)), 64); break;  // (a changed copy exists on this side only)
@@ -207,6 +240,10 @@ bool readFields(BitReader& r, const ComponentDesc& desc, uint8_t* data, uint64_t
                 else readFloat32(r, f, p);
                 break;
             case FieldKind::Vec3:
+                if (isWorldPosition(f)) {
+                    readWorldPosition(r, f, p);
+                    break;
+                }
                 for (int axis = 0; axis < 3; ++axis) readFloat32(r, f, p + axis * 4);
                 break;
             case FieldKind::Asset: storeInt(p, 8, r.readBits(64)); break;
@@ -248,7 +285,7 @@ void copyFields(const ComponentDesc& desc, uint8_t* dst, const uint8_t* src, uin
 // ---------------------------------------------------------------- delta compression
 
 namespace {
-bool quantizedFloat(const FieldDesc& f) { return f.quantBits > 0 && f.quantBits < 64 && f.size == (f.kind == FieldKind::Vec3 ? 12u : 4u); }
+bool quantizedFloat(const FieldDesc& f) { return f.quantBits > 0 && f.quantBits < 64 && (isWorldPosition(f) || f.size == (f.kind == FieldKind::Vec3 ? 12u : 4u)); }
 
 // How many bits the longest difference of a lane can need (zigzag), and how many bits that length takes.
 int maxDeltaBits(const FieldDesc& f) {
@@ -293,6 +330,11 @@ void setFieldLanes(const FieldDesc& f, uint8_t* p, const int64_t* lanes) {
         case FieldKind::Float:
         case FieldKind::Vec3: {
             const int n = f.kind == FieldKind::Vec3 ? 3 : 1;
+            if (isWorldPosition(f)) {
+                const uint64_t q[3] = {static_cast<uint64_t>(lanes[0]), static_cast<uint64_t>(lanes[1]), static_cast<uint64_t>(lanes[2])};
+                storeWorldPosition(f, p, q);
+                break;
+            }
             for (int i = 0; i < n; ++i) {
                 const float v = BitWriter::dequantize(static_cast<uint64_t>(lanes[i]), f.quantMin, f.quantMax, f.quantBits);
                 std::memcpy(p + i * 4, &v, 4);
@@ -363,6 +405,13 @@ void fieldLanes(const FieldDesc& f, const uint8_t* p, int64_t* lanes) {
         case FieldKind::UInt: lanes[0] = static_cast<int64_t>(loadUnsigned(p, f.size)); break;
         case FieldKind::Float:
         case FieldKind::Vec3:
+            if (isWorldPosition(f)) {
+                WorldPosition at;
+                std::memcpy(&at, p, sizeof(at));
+                const double v[3] = {at.exactX(), at.exactY(), at.exactZ()};
+                for (int i = 0; i < 3; ++i) lanes[i] = static_cast<int64_t>(BitWriter::quantize(v[i], f.quantMin, f.quantMax, f.quantBits));
+                break;
+            }
             for (int i = 0; i < deltaLanes(f); ++i) {
                 float v;
                 std::memcpy(&v, p + i * 4, 4);

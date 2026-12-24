@@ -164,7 +164,7 @@ void ClientHost::predictionSteps(std::vector<PredictionStep>& out) {
 }
 
 void ClientHost::notePredictionJump(ClientPredicted& p, std::span<const uint8_t> before, std::span<const uint8_t> after) {
-    Vec3 a, b;
+    WorldPosition a, b;
     if (!predictedComponents_.position(before, a) || !predictedComponents_.position(after, b)) return;
     addPredictionOffset(p, a - b);
 }
@@ -209,7 +209,7 @@ void ClientHost::predictionStepDone(const PredictionStep& step) {
         if (step.index > p.lastFinal) p.lastFinal = step.index;
         if (step.replay) {
             ++predictionStats_.stepsReplayed;
-            Vec3 post;
+            WorldPosition post;
             if (p.correctionPending && step.index == p.correctionStep && predictedComponents_.position(p.finalState, post)) {
                 addPredictionOffset(p, p.correctionPre - post);
                 p.correctionPending = false;

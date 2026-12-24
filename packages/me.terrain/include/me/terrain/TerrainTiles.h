@@ -16,18 +16,22 @@ class World;
 
 struct TerrainTile {
     uint32_t entity = 0;
-    Vec3 origin;  // world position of the corner
+    WorldPosition origin;  // of the corner
     Terrain terrain;
     TerrainInfo info;
-    bool contains(float x, float z) const { return x >= origin.x && z >= origin.z && x <= origin.x + info.size && z <= origin.z + info.size; }
+    bool contains(double x, double z) const {
+        x -= origin.exactX();
+        z -= origin.exactZ();
+        return x >= 0.0 && z >= 0.0 && x <= info.size && z <= info.size;
+    }
     // m on the ground plane from a point to the terrain's square (0: over it).
-    float distance(Vec3 p) const;
+    float distance(const WorldPosition& p) const;
 };
 
 // Every terrain of the world, in entity order (missing files are left out).
 ME_EXPORT std::vector<TerrainTile> terrainTiles(const World& world);
 // The terrain whose square contains x / z: the first one in entity order. Fast in a world of any size (an index
 // per world and thread, made again when terrains come, go or move).
-ME_EXPORT bool terrainTileAt(const World& world, float x, float z, TerrainTile& out);
+ME_EXPORT bool terrainTileAt(const World& world, double x, double z, TerrainTile& out);
 
 }  // namespace me

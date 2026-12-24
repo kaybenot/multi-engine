@@ -944,7 +944,7 @@ bool ClientHost::applyCrowd(BitReader& r, Tick tick, bool apply) {
     constexpr uint64_t kPosition = 1, kRotation = 2;  // Transform's fields (registerBuiltins)
     const std::function<void(const proto::CrowdEntry&)> place = [&](const proto::CrowdEntry& m) {
         if (!apply) return;
-        const Vec3 position = proto::crowdPosition(m.pose, precision);
+        const WorldPosition position = proto::crowdPosition(m.pose, precision);
         const Quat rotation = proto::crowdRotation(m.pose);
         auto* live = static_cast<Transform*>(world_.get(transformId_, m.entity));
         if (!live) {  // its reliable Spawn has not arrived yet: applied with it (as in applySnapshot)

@@ -28,6 +28,10 @@ constexpr float kPi = 3.14159265f;
 
 JPH::Vec3 toJ(Vec3 v) { return JPH::Vec3(v.x, v.y, v.z); }
 Vec3 fromJ(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
+#ifdef JPH_DOUBLE_PRECISION
+WorldPosition fromJ(JPH::RVec3Arg v) { return WorldPosition::at(v.GetX(), v.GetY(), v.GetZ()); }
+#endif
+JPH::RVec3 toJR(const WorldPosition& v) { return JPH::RVec3(JPH::Real(v.exactX()), JPH::Real(v.exactY()), JPH::Real(v.exactZ())); }
 JPH::Quat toJ(const Quat& q) {
     const Quat n = me::normalize(q);
     return JPH::Quat(n.x, n.y, n.z, n.w);
@@ -810,7 +814,7 @@ void VehicleSet::writeWheels(World& world, const Ids& ids, Rec& rec) {
         c->grounded = wheel.HasContact() ? 1u : 0u;
         float slip = 0.0f, skid = 0.0f;
         if (wheel.HasContact() && body.IsActive()) {
-            c->contact = fromJ(JPH::Vec3(wheel.GetContactPosition()));
+            c->contact = fromJ(wheel.GetContactPosition());
             const JPH::Vec3 over = body.GetPointVelocity(wheel.GetContactPosition()) - wheel.GetContactPointVelocity();
             const float along = over.Dot(wheel.GetContactLongitudinal()), across = over.Dot(wheel.GetContactLateral());
             const float rolls = wheel.GetAngularVelocity() * wheel.GetSettings()->mRadius;
@@ -832,7 +836,7 @@ bool VehicleSet::snapshot(EntityId e, VehicleSnapshot& out) const {
     const Rec* rec = find(e);
     if (!rec) return false;
     const JPH::Body& body = *rec->constraint->GetVehicleBody();
-    out.position = fromJ(JPH::Vec3(body.GetPosition()));
+    out.position = fromJ(body.GetPosition());
     out.rotation = fromJ(body.GetRotation());
     out.velocity = fromJ(body.GetLinearVelocity());
     out.angularVelocity = fromJ(body.GetAngularVelocity());
@@ -865,7 +869,7 @@ void VehicleSet::restore(EntityId e, const VehicleSnapshot& s) {
     Rec* rec = find(e);
     if (!rec) return;
     JPH::BodyInterface& bodies = system_.GetBodyInterfaceNoLock();
-    bodies.SetPositionAndRotation(rec->body, JPH::RVec3(toJ(s.position)), toJ(s.rotation), JPH::EActivation::DontActivate);
+    bodies.SetPositionAndRotation(rec->body, toJR(s.position), toJ(s.rotation), JPH::EActivation::DontActivate);
     bodies.SetLinearAndAngularVelocity(rec->body, toJ(s.velocity), toJ(s.angularVelocity));  // (wakes it when it moves)
     if (!s.solver.empty()) {
         std::vector<uint8_t> copy = s.solver;
@@ -1022,9 +1026,9 @@ void VehicleSet::show(World& world, float dt, const PhysicsWorld::PoseSource& po
             const float radius = std::max(c->radius, 0.01f), up = std::max(c->travelUp, 0.0f);
             const float omega = 2.0f * kPi * std::max(c->springFrequency, 0.05f);
             const float down = std::min(std::max(c->travelDown, 0.0f), std::max(0.005f, 9.81f / (omega * omega)));
-            const Vec3 top = at.position + rotate(rotation, w.rest + kUp * up);
+            const WorldPosition top = at.position + rotate(rotation, w.rest + kUp * up);
             const Vec3 below = rotate(rotation, kUp * -1.0f);
-            Vec3 point;
+            WorldPosition point;
             float lift = -down;
             c->grounded = raycast(top, below, up + down + radius, e, point) ? 1u : 0u;
             if (c->grounded) {

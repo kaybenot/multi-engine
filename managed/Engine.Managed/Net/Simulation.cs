@@ -99,7 +99,7 @@ public static unsafe class Simulation
 
     /// <summary>The level of detail at a position.</summary>
     /// <param name="position">A world position.</param>
-    public static SimulationLod LodAt(Vector3 position) => Query(position, out _);
+    public static SimulationLod LodAt(WorldPosition position) => Query(position, out _);
 
     /// <summary>The level of detail where the entity is (<see cref="SimulationLod.Near"/> without a Transform).</summary>
     /// <param name="entity">An entity of the current world.</param>
@@ -136,11 +136,11 @@ public static unsafe class Simulation
     /// <summary>Server: how long this map instance's tick takes, in milliseconds, smoothed over about a second (0 on clients).</summary>
     public static float TickMs => CurrentWorld.IsServer ? Native.Api->ServerTickMs((void*)CurrentWorld.NativeHost) : 0f;
 
-    private static SimulationLod Query(Vector3 position, out uint farTickInterval)
+    private static SimulationLod Query(WorldPosition position, out uint farTickInterval)
     {
         farTickInterval = 1;
         if (!CurrentWorld.IsServer) return SimulationLod.Near;
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         uint interval = 1;
         int lod = Native.Api->ServerSimulationLod((void*)CurrentWorld.NativeHost, p, &interval);
         farTickInterval = interval;

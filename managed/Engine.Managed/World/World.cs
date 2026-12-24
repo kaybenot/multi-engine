@@ -254,7 +254,7 @@ public sealed unsafe class World
     /// <param name="yaw">Its heading in radians.</param>
     /// <returns>The new entity.</returns>
     /// <exception cref="ArgumentException">The prefab is not set.</exception>
-    public EntityId Instantiate(AssetRef prefab, Vector3 position, float yaw = 0f) =>
+    public EntityId Instantiate(AssetRef prefab, WorldPosition position, float yaw = 0f) =>
         Instantiate(prefab, position, Transform.FromYawPitchRoll(yaw));
 
     /// <summary>Creates an entity from a prefab asset with any rotation (server: it replicates to clients like any other).</summary>
@@ -263,10 +263,10 @@ public sealed unsafe class World
     /// <param name="rotation">Its Transform.Rotation.</param>
     /// <returns>The new entity.</returns>
     /// <exception cref="ArgumentException">The prefab is not set.</exception>
-    public EntityId Instantiate(AssetRef prefab, Vector3 position, Quaternion rotation)
+    public EntityId Instantiate(AssetRef prefab, WorldPosition position, Quaternion rotation)
     {
         if (!prefab.IsValid) throw new ArgumentException("prefab is not set", nameof(prefab));
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         float* r = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
         return new EntityId(Native.Api->Instantiate(Handle, prefab.Id, p, r));
     }

@@ -122,6 +122,20 @@ Keep game state in components, not in system fields: a hot reload re-creates sys
 
 Systems may use `async` / `await` (e.g. to load from the [database](data.md)), in every method and in `[Handler]` methods of messages and events alike. The code after an `await` comes back to the world's thread at the start of the next tick (server) or frame (client), so it can use `World` and `Net` as usual. If the world stops or the code is hot reloaded meanwhile, it does not continue. The one exception is `ConfigureAwait(false)`: the code after it runs on another thread ([ME109](rules.md#ME109)).
 
+## Places far from the origin
+
+[Transform.Position](api:Transform) is a [WorldPosition](api:WorldPosition). It has `X`, `Y`, `Z` and works like a `Vector3`: assign one, add a step, pass it where a `Vector3` is expected. Next to the three floats it keeps what rounding them left out, so it is exact at any distance. A plain float has steps of 1 mm at 16 km, 8 mm at 100 km and 6 cm at 1000 km, and slow things would stutter or stop there.
+
+In a small world nothing needs care. In a very large one, keep places as `WorldPosition` and turn them into a `Vector3` only when they are near each other:
+
+```csharp
+WorldPosition home = World.Get<Transform>(house).Position;    // exact: WorldPosition, not Vector3
+Vector3 way = World.Get<Transform>(player).Position - home;   // the difference of two places is a Vector3, and exact
+float distance = WorldPosition.Distance(home, World.Get<Transform>(player).Position);
+```
+
+`Vector3 p = transform.Position` still compiles and rounds to the nearest float. `WorldPosition.FromDoubles` and `ToDoubles` are for your own maths and files. A component field of type `WorldPosition` is saved and replicated like any other. How far out positions are sent over the network is Project Settings → Network → World size (16 km by default).
+
 ## Messages (RPC)
 
 A message is a `partial record` with [ServerRpc](api:ServerRpcAttribute) (client → server) or [ClientRpc](api:ClientRpcAttribute) (server → clients). The generator writes the serialization.

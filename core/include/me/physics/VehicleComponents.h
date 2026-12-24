@@ -110,7 +110,7 @@ struct VehicleWheel {
     float steerAngle = 0.0f;      // radians to the right
     float lift = 0.0f;            // m above (+) or below (-) its place at rest
     uint32_t grounded = 0;
-    Vec3 contact;                 // where it touches the ground (world space, while grounded)
+    WorldPosition contact;         // where it touches the ground (world space, while grounded)
 };
 
 // What everyone may know of a vehicle (dashboards, engine sound, brake lights). The server adds it to every Vehicle.

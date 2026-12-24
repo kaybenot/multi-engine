@@ -4,11 +4,11 @@ using System.Runtime.InteropServices;
 namespace MultiEngine;
 
 /// <summary>A ballistic projectile to start (<see cref="Projectiles.SpawnBallistic"/>).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 72)]
+[StructLayout(LayoutKind.Sequential, Size = 88)]
 public struct BallisticSpec
 {
     /// <summary>Where it starts.</summary>
-    public Vector3 Origin;
+    public WorldPosition Origin;
     /// <summary>Its velocity at the start (m/s).</summary>
     public Vector3 Velocity;
     /// <summary>Gravity (m/s², default (0, -9.81, 0) when left at zero together with <see cref="Drag"/>... set it).</summary>
@@ -32,7 +32,7 @@ public struct BallisticSpec
 }
 
 /// <summary>A projectile as a client shows it (or the server has it now).</summary>
-[StructLayout(LayoutKind.Sequential, Size = 40)]
+[StructLayout(LayoutKind.Sequential, Size = 52)]
 public struct ProjectileView
 {
     /// <summary>Its number (the shooter's predictions: from 0x80000000 until the server's start replaces them).</summary>
@@ -42,7 +42,7 @@ public struct ProjectileView
     /// <summary>Its owner now (a capture changes it).</summary>
     public EntityId Owner;
     /// <summary>Where it is shown.</summary>
-    public Vector3 Position;
+    public WorldPosition Position;
     /// <summary>Its velocity there (for the orientation of its model).</summary>
     public Vector3 Velocity;
     /// <summary>1: it stopped (its end may still be on screen).</summary>
@@ -64,7 +64,7 @@ public partial struct ProjectileEnded : IEvent
     /// <summary>Network time it stopped.</summary>
     public long Time;
     /// <summary>Where.</summary>
-    public Vector3 Position;
+    public WorldPosition Position;
     /// <summary>1 the world, 2 an entity (an interaction was requested), 3 its time ran out, 4 removed.</summary>
     public byte Reason;
 }
@@ -95,7 +95,7 @@ public static unsafe class Projectiles
     [DllImport("me.projectiles", EntryPoint = "meProjectilesRemove")]
     private static extern void NativeRemove(nint host, uint id);
     [DllImport("me.projectiles", EntryPoint = "meProjectilesPosition")]
-    private static extern int NativePosition(nint host, int isServer, uint id, long time, float* out3);
+    private static extern int NativePosition(nint host, int isServer, uint id, long time, float* out6);
     [DllImport("me.projectiles", EntryPoint = "meProjectilesAll")]
     private static extern uint NativeAll(nint host, int isServer, ProjectileView* views, uint max);
 
@@ -134,7 +134,7 @@ public static unsafe class Projectiles
     /// <param name="time">Network time (<see cref="NetTime.None"/>: now / shown).</param>
     public static bool TryGetPosition(uint id, out Vector3 position, long time = NetTime.None)
     {
-        Vector3 p;
+        WorldPosition p;
         bool found = NativePosition(CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, id, time, (float*)&p) != 0;
         position = p;
         return found;

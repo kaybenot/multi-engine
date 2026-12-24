@@ -46,7 +46,7 @@ public sealed class InteractionResolverAttribute : Attribute
 
 /// <summary>What a resolver gets: the interaction and the parties as the judge saw them. C++:
 /// me::interactions::InteractionContext.</summary>
-[StructLayout(LayoutKind.Sequential, Size = 160)]
+[StructLayout(LayoutKind.Sequential, Size = 184)]
 public unsafe struct InteractionContext
 {
     /// <summary>The interaction's number.</summary>
@@ -66,11 +66,11 @@ public unsafe struct InteractionContext
     public uint Group;
     private byte _policy, _inputsComplete, _hasSource, _hasTarget, _sourceInterrupted, _afterView, _serverSide, _payloadSize;
     /// <summary>The source's position as the judge saw it.</summary>
-    public Vector3 SourcePosition;
+    public WorldPosition SourcePosition;
     /// <summary>The source's rotation as the judge saw it.</summary>
     public Quaternion SourceRotation;
     /// <summary>The target's position as the judge saw it.</summary>
-    public Vector3 TargetPosition;
+    public WorldPosition TargetPosition;
     /// <summary>The target's rotation as the judge saw it.</summary>
     public Quaternion TargetRotation;
     private fixed byte _payload[32];

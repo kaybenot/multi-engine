@@ -265,7 +265,8 @@ struct Instance {
     std::vector<std::vector<int>> triggeredPass;  // [track][instrument]: the last pass it was reached in
     std::unordered_map<std::string, Param> params;
     bool positioned = false;
-    Vec3 position, forward{0, 0, -1};
+    WorldPosition position;
+    Vec3 forward{0, 0, -1};
     float baseGain = 1.0f, basePitch = 1.0f;  // the event's (randomized once)
     float userGain = 1.0f, userPitch = 1.0f;
     Frame baseFrame = 0;  // engine frame of timeline 0
@@ -304,7 +305,7 @@ struct Instance {
     bool released = false;     // AudioEngine::release
     bool sentRelease = false;
     float builtin[5] = {0, 0, 0, 0, 0};  // Distance, Direction, Elevation, Speed, Occlusion
-    Vec3 lastPosition;
+    WorldPosition lastPosition;
     bool hasLastPosition = false;
     // music: the loop of its timeline, a quantized jump waiting for its frame, the clock, layers
     LoopRange loop;
@@ -3132,7 +3133,7 @@ bool AudioEngine::playing(InstanceId id) const {
     return it != impl_->instances.end() && !it->second->stopping;
 }
 
-void AudioEngine::setPosition(InstanceId id, Vec3 position, Vec3 forward) {
+void AudioEngine::setPosition(InstanceId id, const WorldPosition& position, Vec3 forward) {
     std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
     if (it == impl_->instances.end()) return;

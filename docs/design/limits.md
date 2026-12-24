@@ -18,7 +18,7 @@ going past it: a co-op game with cheap logic may want a hundred friends on one h
 |---|---|---|
 | Host co-op | 64 connections, local tick up to 240 Hz | Max friends (32 by default, 0: no limit), local tick rate 60 Hz by default, any rate |
 | Server | tick up to 240 Hz, snapshot budget 200..60000 bytes, far entities at least every 8th tick | any rate up to 10 kHz (network time counts microseconds), budget 0 = no limit, any interval |
-| World | ±16 km, 2 mm | World size and Position precision |
+| World | ±16 km, 2 mm | World size and Position precision (positions themselves are exact at any distance: [far worlds](far-worlds.md)) |
 | Messages | RPCs and extension data up to 64 KB, a player's messages 512 KB | Biggest message from a player (512 KB by default) |
 | Events | 65536 a dispatch, the rest waited | everything emitted before the dispatch is delivered; the limit only cuts off subscribers that keep emitting to each other |
 | Input | 4 gamepads, 10 touches | 16 and 32 |

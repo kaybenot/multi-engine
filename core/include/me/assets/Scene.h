@@ -81,7 +81,7 @@ void remapEntityReferences(World& world, const std::vector<EntityId>& created, c
 
 // Prefab instantiation with a small cache (reloads a prefab when its file changes).
 // Used by the server at run time (e.g. a C# spawner calling World.Instantiate).
-EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation,
+EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, const WorldPosition& position, Quat rotation,
                            std::string* error = nullptr);
 
 // Told about every prefab instantiatePrefab() placed (on the thread that placed it, any of the server's):

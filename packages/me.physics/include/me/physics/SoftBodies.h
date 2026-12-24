@@ -66,7 +66,7 @@ struct SoftBodyDesc {
 };
 
 struct SoftBodyCapsule {
-    Vec3 a, b;  // world space
+    WorldPosition a, b;
     float radius = 0.1f;
 };
 
@@ -76,35 +76,35 @@ public:
 
     // Makes the soft body of an entity or changes it to match. A changed one keeps where its particles are and how they
     // move as long as their number is the same. False: it could not be made (no particles, the body limit).
-    virtual bool put(EntityId e, const SoftBodyDesc& desc, Vec3 position, Quat rotation) = 0;
+    virtual bool put(EntityId e, const SoftBodyDesc& desc, const WorldPosition& position, Quat rotation) = 0;
     virtual void remove(EntityId e) = 0;
     virtual bool has(EntityId e) const = 0;
     virtual size_t count() const = 0;
 
     // ---- particles, world space, in the order of the shape
-    virtual bool positions(EntityId e, std::vector<Vec3>& out) const = 0;
+    virtual bool positions(EntityId e, std::vector<WorldPosition>& out) const = 0;
     virtual bool velocities(EntityId e, std::vector<Vec3>& out) const = 0;
     // kg of each, by how much of the surface is around it; 0 = held
     virtual bool masses(EntityId e, std::vector<float>& out) const = 0;
     // Puts the particles somewhere, at rest.
-    virtual void place(EntityId e, std::span<const Vec3> positions) = 0;
+    virtual void place(EntityId e, std::span<const WorldPosition> positions) = 0;
     // Adds to the speed of the particles that are not held (wind, a blast).
     virtual void addVelocities(EntityId e, std::span<const Vec3> velocities) = 0;
     // The held particles get to `targets` (one per particle of the shape, only those of held ones are read) by the end of the next `dt` seconds.
-    virtual void hold(EntityId e, std::span<const Vec3> targets, float dt) = 0;
+    virtual void hold(EntityId e, std::span<const WorldPosition> targets, float dt) = 0;
     // Skinned shapes: the bones of the next step, boneCount 3x4 matrices (rows; model space x inverse bind) of the entity
     // standing at position / rotation. `snap`: every particle goes there at once.
-    virtual void pose(EntityId e, std::span<const float> matrices, Vec3 position, Quat rotation, bool snap) = 0;
+    virtual void pose(EntityId e, std::span<const float> matrices, const WorldPosition& position, Quat rotation, bool snap) = 0;
     // The wearer's body, for this soft body alone (empty: its ordinary colliders). Clients only.
     virtual void setWearerCapsules(EntityId e, std::span<const SoftBodyCapsule> capsules) = 0;
 
     // ---- the body as a whole
     // Where the entity would stand if the soft body was rigid: the best fit of its particles to their shape.
-    virtual bool placement(EntityId e, Vec3& position, Quat& rotation) = 0;
+    virtual bool placement(EntityId e, WorldPosition& position, Quat& rotation) = 0;
     // Moves it as a whole towards that placement: `share` 1 = all the way, with its speed kept.
-    virtual void moveTowards(EntityId e, Vec3 position, Quat rotation, float share) = 0;
+    virtual void moveTowards(EntityId e, const WorldPosition& position, Quat rotation, float share) = 0;
     virtual void addImpulse(EntityId e, Vec3 impulse) = 0;  // N·s, spread over its mass
-    virtual bool bounds(EntityId e, Vec3& min, Vec3& max) const = 0;
+    virtual bool bounds(EntityId e, WorldPosition& min, WorldPosition& max) const = 0;
     virtual bool sleeping(EntityId e) const = 0;
 
     // Clients: one step of every soft body. Nothing on a server (they step with their world).

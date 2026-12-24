@@ -473,15 +473,12 @@ std::shared_ptr<const SplineCurve> SplineCache::curve(const World& world, Entity
     return entry.curve;
 }
 
-SplinePlace PlacedSpline::at(float distance) const {
-    SplinePlace p = curve->at(distance);
-    p.position = position + rotate(rotation, p.position);
-    p.tangent = rotate(rotation, p.tangent);
-    p.up = rotate(rotation, p.up);
-    return p;
+PlacedSplinePlace PlacedSpline::at(float distance) const {
+    const SplinePlace p = curve->at(distance);
+    return {position + rotate(rotation, p.position), rotate(rotation, p.tangent), rotate(rotation, p.up)};
 }
 
-float PlacedSpline::closest(Vec3 point) const { return curve->closest(rotate(conjugate(rotation), point - position)); }
+float PlacedSpline::closest(const WorldPosition& point) const { return curve->closest(rotate(conjugate(rotation), point - position)); }
 
 PlacedSpline placedSpline(const World& world, EntityId spline) {
     PlacedSpline out;

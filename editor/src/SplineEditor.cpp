@@ -266,7 +266,7 @@ void SplineEditor::drawSceneOverlay(const SceneOverlay& view) {
         // sleepers across it (how it banks), every fourth with an arrow the way it goes
         const float spacing = std::max(1.0f, length / 200.0f);
         for (int i = 0; static_cast<float>(i) * spacing <= length; ++i) {
-            const SplinePlace p = path.at(static_cast<float>(i) * spacing);
+            const PlacedSplinePlace p = path.at(static_cast<float>(i) * spacing);
             const Vec3 side = cross(p.tangent, p.up);
             view.line(p.position - side * 0.3f, p.position + side * 0.3f, faint);
             if (i % 4) continue;

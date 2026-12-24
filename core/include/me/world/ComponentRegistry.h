@@ -33,7 +33,7 @@ enum class FieldKind : uint8_t {
     Int = 2,    // signed, size 1/2/4/8 -> zigzag varint
     UInt = 3,   // unsigned, size 1/2/4/8 -> varint
     Float = 4,  // size 4 or 8; quantized if quantBits > 0 (size 4 only)
-    Vec3 = 5,   // 3 x float32; each axis quantized if quantBits > 0
+    Vec3 = 5,   // 3 x float32; each axis quantized if quantBits > 0. 24 bytes: a WorldPosition (isWorldPosition)
     Asset = 6,  // 64-bit asset id (a model, prefab, ... from the project's AssetDatabase)
     String = 7, // fixed-size UTF-8 buffer, zero terminated (names, short labels)
     Quat = 8,   // rotation, 4 x float32 (x, y, z, w): "smallest three" - 2 bits + 3 x quantBits (0 = 10)
@@ -78,6 +78,9 @@ struct FieldDesc {
     uint32_t assetTypes = 0;
     uint8_t flags = 0;  // kField* bits
 };
+
+// A Vec3 field that holds a WorldPosition: three floats as in any Vec3, then what their rounding left out.
+inline bool isWorldPosition(const FieldDesc& f) { return f.kind == FieldKind::Vec3 && f.size == sizeof(WorldPosition); }
 
 inline constexpr size_t kMaxFieldsPerComponent = 64;  // field masks are uint64_t
 

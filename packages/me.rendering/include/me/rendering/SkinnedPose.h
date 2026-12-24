@@ -21,7 +21,7 @@ struct SkinPose {
 };
 
 struct PosedCapsule {
-    Vec3 a, b;
+    WorldPosition a, b;
     float radius = 0.0f;
 };
 

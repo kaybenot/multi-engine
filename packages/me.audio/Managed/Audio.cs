@@ -42,7 +42,7 @@ namespace MultiEngine;
 public static unsafe class Audio
 {
     [DllImport("me.audio", EntryPoint = "meAudioPlay")]
-    private static extern ulong NativePlay(void* host, int isServer, ulong audioEvent, float* position3, uint attach, float volume, float pitch,
+    private static extern ulong NativePlay(void* host, int isServer, ulong audioEvent, float* position6, uint attach, float volume, float pitch,
                                            byte** names, float* values, int count, float startTime);
 
     [DllImport("me.audio", EntryPoint = "meAudioPreload")]
@@ -103,7 +103,7 @@ public static unsafe class Audio
     internal static extern void NativeSetPitch(ulong id, float pitch);
 
     [DllImport("me.audio", EntryPoint = "meAudioSetPosition")]
-    internal static extern void NativeSetPosition(ulong id, float* position3);
+    internal static extern void NativeSetPosition(ulong id, float* position6);
 
     [DllImport("me.audio", EntryPoint = "meAudioSetParameter")]
     internal static extern void NativeSetParameter(ulong id, byte* name, float value, int immediate);
@@ -154,7 +154,7 @@ public static unsafe class Audio
         return p;
     }
 
-    private static AudioInstance PlayNative(AssetRef audioEvent, Vector3? position, EntityId follow, float volume, float pitch,
+    private static AudioInstance PlayNative(AssetRef audioEvent, WorldPosition? position, EntityId follow, float volume, float pitch,
                                             (string Name, float Value)[] parameters)
     {
         int count = parameters.Length;
@@ -167,9 +167,8 @@ public static unsafe class Audio
                 names[i] = Utf8(parameters[i].Name);
                 values[i] = parameters[i].Value;
             }
-            float* xyz = stackalloc float[3];
-            if (position is Vector3 p) { xyz[0] = p.X; xyz[1] = p.Y; xyz[2] = p.Z; }
-            return new AudioInstance(NativePlay((void*)CurrentWorld.NativeHost, 0, audioEvent.Id, position.HasValue ? xyz : null, follow.Value,
+            WorldPosition at = position.GetValueOrDefault();
+            return new AudioInstance(NativePlay((void*)CurrentWorld.NativeHost, 0, audioEvent.Id, position.HasValue ? (float*)&at : null, follow.Value,
                                                 volume, pitch, names, values, count, 0f));
         }
         finally
@@ -191,13 +190,13 @@ public static unsafe class Audio
     /// <param name="parameters">Start values of the event's parameters: <c>("Size", 2f)</c>.</param>
     /// <returns>The sound (invalid on the server, or when nothing plays: the event's instance limit or cooldown, or a
     /// sound nobody would hear: out of range, or quieter than everything that fills the project's voices).</returns>
-    public static AudioInstance PlayOneShot(AssetRef audioEvent, Vector3? position = null, float volume = 1f, float pitch = 1f, float range = 60f,
+    public static AudioInstance PlayOneShot(AssetRef audioEvent, WorldPosition? position = null, float volume = 1f, float pitch = 1f, float range = 60f,
                                             params (string Name, float Value)[] parameters)
     {
         if (!CurrentWorld.Exists || !audioEvent.IsValid) return default;
         if (CurrentWorld.IsServer)
         {
-            SendFromServer(new AudioPlayMessage(audioEvent, position ?? Vector3.Zero, EntityId.None, volume, pitch, position.HasValue), position, range);
+            SendFromServer(new AudioPlayMessage(audioEvent, position.GetValueOrDefault(), EntityId.None, volume, pitch, position.HasValue), position, range);
             return default;
         }
         return PlayNative(audioEvent, position, EntityId.None, volume, pitch, parameters);
@@ -225,12 +224,12 @@ public static unsafe class Audio
         return PlayNative(audioEvent, null, follow, volume, pitch, parameters);
     }
 
-    private static void SendFromServer(AudioPlayMessage message, Vector3? position, float range)
+    private static void SendFromServer(AudioPlayMessage message, WorldPosition? position, float range)
     {
         var state = CurrentWorld.Service<AudioServerState>();
         if (state.Net is not { } net) return;
         // who hears it is the netcode's question (viewers, map instances), like who sees an entity
-        if (position is Vector3 at) net.SendAround(at, range, message);
+        if (position is WorldPosition at) net.SendAround(at, range, message);
         else net.Broadcast(message);
     }
 
@@ -660,11 +659,10 @@ public readonly record struct AudioInstance(ulong Id)
 
     /// <summary>Moves a sound that does not follow an entity.</summary>
     /// <param name="position">World position.</param>
-    public unsafe void SetPosition(Vector3 position)
+    public unsafe void SetPosition(WorldPosition position)
     {
         if (Id == 0) return;
-        float* xyz = stackalloc float[3] { position.X, position.Y, position.Z };
-        Audio.NativeSetPosition(Id, xyz);
+        Audio.NativeSetPosition(Id, (float*)&position);
     }
 }
 

@@ -78,9 +78,9 @@ SoftBodyTuning softBodyTuning(const SoftBody& body, bool closed);
 
 // Where the particles start, in the world: the shape at rest, moved to its holders. `attached`: the placement of
 // SoftBody.attached (null: none).
-std::vector<Vec3> softBodyStart(const SoftBody& body, const SoftBodyModel& model, const Transform& at, const Transform* attached);
+std::vector<WorldPosition> softBodyStart(const SoftBody& body, const SoftBodyModel& model, const Transform& at, const Transform* attached);
 // Where the held particles belong now (others: untouched).
-void softBodyTargets(const SoftBody& body, const SoftBodyModel& model, const Transform& at, const Transform* attached, std::vector<Vec3>& out);
+void softBodyTargets(const SoftBody& body, const SoftBodyModel& model, const Transform& at, const Transform* attached, std::vector<WorldPosition>& out);
 
 // This frame's vertices: `particles` in the entity's space (before its Transform). `palette`: bone matrices of a skinned
 // mesh for the vertices that are not simulated (12 floats each; null: at rest).
@@ -88,7 +88,7 @@ void softBodyVertices(const SoftBody& body, const SoftBodyModel& model, const st
                       std::vector<MeshVertex>& out, Vec3& boundsMin, Vec3& boundsMax);
 
 // Between the world and an entity's space.
-Vec3 toEntitySpace(const Transform& t, Vec3 world);
-Vec3 fromEntitySpace(const Transform& t, Vec3 local);
+Vec3 toEntitySpace(const Transform& t, const WorldPosition& world);
+WorldPosition fromEntitySpace(const Transform& t, Vec3 local);
 
 }  // namespace me

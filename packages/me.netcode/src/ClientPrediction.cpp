@@ -39,7 +39,7 @@ void ClientHost::readCharacterAck(BitReader& r) {
     CharacterAck a;
     a.entity = static_cast<EntityId>(r.readVarUInt());
     a.command = r.readU32();
-    float v[7];
+    float v[10];
     for (float& f : v) f = r.readFloat();
     a.state.grounded = r.readBool();
     a.time = r.readVarInt();
@@ -48,6 +48,7 @@ void ClientHost::readCharacterAck(BitReader& r) {
     a.final = r.readBool();
     if (!r.ok()) return;
     a.state.position = {v[0], v[1], v[2]};
+    a.state.position.rest = {v[7], v[8], v[9]};
     a.state.velocity = {v[3], v[4], v[5]};
     a.state.yaw = v[6];
     // Unreliable: an older ack can arrive after a newer one.
@@ -243,7 +244,7 @@ void ClientHost::reconcile() {
     // Wrong (pushed by something, blocked by another player, teleported, an action it started or did not start, ...):
     // start from the server's state and replay what the server has not processed yet, from its memo and time.
     const auto* params = static_cast<const CharacterController*>(world_.get(characterId_, predicted_));
-    const Vec3 shownBefore = current_.position;
+    const WorldPosition shownBefore = current_.position;
     physics_->setCharacterState(predicted_, ack_.state);
     previous_ = current_ = ack_.state;
     DriveMemo memo = ack_.memo;

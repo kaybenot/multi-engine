@@ -17,8 +17,8 @@ double headingOf(const Quat& q) {
     return std::isfinite(yaw) ? static_cast<double>(yaw) : 0.0;
 }
 
-int64_t steps(float v, float precision) {
-    const double s = static_cast<double>(v) / static_cast<double>(precision);
+int64_t steps(double v, float precision) {
+    const double s = v / static_cast<double>(precision);
     return std::isfinite(s) ? static_cast<int64_t>(std::llround(std::clamp(s, -1e15, 1e15))) : 0;
 }
 
@@ -49,27 +49,26 @@ uint64_t readPacked(BitReader& r, int group) {
 
 }  // namespace
 
-CrowdPose crowdPose(Vec3 position, const Quat& rotation, float precision) {
+CrowdPose crowdPose(const WorldPosition& position, const Quat& rotation, float precision) {
     CrowdPose p;
-    p.x = steps(position.x, precision);
-    p.y = steps(position.y, precision);
-    p.z = steps(position.z, precision);
+    p.x = steps(position.exactX(), precision);
+    p.y = steps(position.exactY(), precision);
+    p.z = steps(position.exactZ(), precision);
     p.yaw = static_cast<uint32_t>(std::llround(headingOf(rotation) / kTurn * kYawSteps)) & (kYawSteps - 1);
     return p;
 }
 
-Vec3 crowdPosition(const CrowdPose& p, float precision) {
+WorldPosition crowdPosition(const CrowdPose& p, float precision) {
     const double s = precision;
-    return {static_cast<float>(static_cast<double>(p.x) * s), static_cast<float>(static_cast<double>(p.y) * s),
-            static_cast<float>(static_cast<double>(p.z) * s)};
+    return WorldPosition::at(static_cast<double>(p.x) * s, static_cast<double>(p.y) * s, static_cast<double>(p.z) * s);
 }
 
 Quat crowdRotation(const CrowdPose& p) { return quatFromYawPitchRoll(static_cast<float>(p.yaw * kTurn / kYawSteps)); }
 
-bool crowdPoseHolds(const CrowdPose& has, Vec3 position, const Quat& rotation, float precision) {
+bool crowdPoseHolds(const CrowdPose& has, const WorldPosition& position, const Quat& rotation, float precision) {
     const double s = precision;
-    auto within = [&](int64_t q, float v) { return std::abs(static_cast<double>(v) / s - static_cast<double>(q)) <= 0.75; };
-    if (!within(has.x, position.x) || !within(has.y, position.y) || !within(has.z, position.z)) return false;
+    auto within = [&](int64_t q, double v) { return std::abs(v / s - static_cast<double>(q)) <= 0.75; };
+    if (!within(has.x, position.exactX()) || !within(has.y, position.exactY()) || !within(has.z, position.exactZ())) return false;
     const double turned = headingOf(rotation) / kTurn * kYawSteps - static_cast<double>(has.yaw);
     return std::abs(std::remainder(turned, static_cast<double>(kYawSteps))) <= 0.75;
 }

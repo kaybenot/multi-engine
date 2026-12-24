@@ -32,14 +32,14 @@ constexpr uint64_t kWearerBit = uint64_t{1} << 63;
 constexpr float kMirrorMargin = 0.25f;
 
 JPH::Vec3 toJ(Vec3 v) { return JPH::Vec3(v.x, v.y, v.z); }
-JPH::RVec3 toJR(Vec3 v) { return JPH::RVec3(v.x, v.y, v.z); }
+JPH::RVec3 toJR(const WorldPosition& v) { return JPH::RVec3(JPH::Real(v.exactX()), JPH::Real(v.exactY()), JPH::Real(v.exactZ())); }
 JPH::Quat toJ(const Quat& q) {
     const Quat n = me::normalize(q);
     return JPH::Quat(n.x, n.y, n.z, n.w);
 }
 Vec3 fromJ(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 #ifdef JPH_DOUBLE_PRECISION
-Vec3 fromJ(JPH::RVec3Arg v) { return {float(v.GetX()), float(v.GetY()), float(v.GetZ())}; }
+WorldPosition fromJ(JPH::RVec3Arg v) { return WorldPosition::at(v.GetX(), v.GetY(), v.GetZ()); }
 #endif
 bool finite(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
@@ -91,7 +91,7 @@ public:
 
     // ---------------------------------------------------------------- making them
 
-    bool put(EntityId e, const SoftBodyDesc& desc, Vec3 position, Quat rotation) override {
+    bool put(EntityId e, const SoftBodyDesc& desc, const WorldPosition& position, Quat rotation) override {
         if (!desc.shape || desc.shape->particles.empty() || !finite(position)) {
             remove(e);
             return false;
@@ -149,7 +149,8 @@ public:
             // changed while it moves: the new one goes on from the old one's state
             Rec& old = it->second;
             if (old.rest.size() == rec.rest.size()) {
-                std::vector<Vec3> p, v;
+                std::vector<WorldPosition> p;
+                std::vector<Vec3> v;
                 positions(e, p);
                 velocities(e, v);
                 if (p.size() == rec.rest.size()) {
@@ -182,7 +183,7 @@ public:
 
     // ---------------------------------------------------------------- particles
 
-    bool positions(EntityId e, std::vector<Vec3>& out) const override {
+    bool positions(EntityId e, std::vector<WorldPosition>& out) const override {
         const Rec* rec = find(e);
         const JPH::Body* body = rec ? bodyOf(*rec) : nullptr;
         if (!body) return false;
@@ -210,15 +211,15 @@ public:
         for (size_t i = 0; i < out.size(); ++i) out[i] = vertices[i].mInvMass > 0.0f ? 1.0f / vertices[i].mInvMass : 0.0f;
         return true;
     }
-    void place(EntityId e, std::span<const Vec3> positions) override {
+    void place(EntityId e, std::span<const WorldPosition> positions) override {
         Rec* rec = find(e);
         if (!rec || positions.size() != rec->rest.size()) return;
-        for (const Vec3& p : positions)
+        for (const WorldPosition& p : positions)
             if (!finite(p)) return;
         // (Jolt keeps a body where its particles are: moved there first, so that they stay small numbers around it)
-        Vec3 center{};
-        for (const Vec3& p : positions) center = center + p * (1.0f / static_cast<float>(positions.size()));
-        bi().SetPosition(rec->id, toJR(center), JPH::EActivation::Activate);
+        Vec3 center{};  // from the first one
+        for (const WorldPosition& p : positions) center = center + (p - positions[0]) * (1.0f / static_cast<float>(positions.size()));
+        bi().SetPosition(rec->id, toJR(positions[0] + center), JPH::EActivation::Activate);
         if (JPH::Body* body = bodyOf(*rec)) write(*body, positions, nullptr);
         refreshBounds(*rec);
     }
@@ -236,7 +237,7 @@ public:
         }
         if (any) wake(*rec);
     }
-    void hold(EntityId e, std::span<const Vec3> targets, float dt) override {
+    void hold(EntityId e, std::span<const WorldPosition> targets, float dt) override {
         Rec* rec = find(e);
         JPH::Body* body = rec ? bodyOf(*rec) : nullptr;
         if (!body || targets.size() != rec->rest.size() || rec->held.size() != rec->rest.size() || dt <= 0.0f) return;
@@ -252,7 +253,7 @@ public:
         }
         if (moves) wake(*rec);
     }
-    void pose(EntityId e, std::span<const float> matrices, Vec3 position, Quat rotation, bool snap) override {
+    void pose(EntityId e, std::span<const float> matrices, const WorldPosition& position, Quat rotation, bool snap) override {
         Rec* rec = find(e);
         JPH::Body* body = rec ? bodyOf(*rec) : nullptr;
         if (!body || !rec->shape->skinned() || matrices.size() < size_t{rec->shape->boneCount} * 12) return;
@@ -290,7 +291,7 @@ public:
             const Vec3 along = c.b - c.a;
             const float length = std::sqrt(lengthSq(along)), radius = std::max(c.radius, 0.005f);
             const JPH::Quat rotation = length > 1e-5f ? JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), toJ(along * (1.0f / length))) : JPH::Quat::sIdentity();
-            const JPH::RVec3 center = toJR((c.a + c.b) * 0.5f);
+            const JPH::RVec3 center = toJR(c.a + along * 0.5f);
             // bones are rigid but for a rounding error: the shape stays while it is the same to a tenth of a millimeter
             if (i < rec->capsules.size() && (std::abs(rec->capsules[i].length - length) > 1e-4f || std::abs(rec->capsules[i].radius - radius) > 1e-4f)) {
                 bi().SetShape(rec->capsules[i].id, capsuleShape(length, radius), false, JPH::EActivation::DontActivate);
@@ -312,16 +313,16 @@ public:
 
     // ---------------------------------------------------------------- as a whole
 
-    bool placement(EntityId e, Vec3& position, Quat& rotation) override {
+    bool placement(EntityId e, WorldPosition& position, Quat& rotation) override {
         Rec* rec = find(e);
         if (!rec || !positions(e, scratch_)) return false;
         fit(*rec, scratch_, position, rotation);
         return true;
     }
-    void moveTowards(EntityId e, Vec3 position, Quat rotation, float share) override {
+    void moveTowards(EntityId e, const WorldPosition& position, Quat rotation, float share) override {
         Rec* rec = find(e);
         if (!rec || !positions(e, scratch_) || !finite(position)) return;
-        Vec3 at;
+        WorldPosition at;
         Quat turned;
         fit(*rec, scratch_, at, turned);
         const Quat wanted = me::normalize(rotation);
@@ -341,8 +342,8 @@ public:
         auto& vertices = motion(*body).GetVertices();
         for (size_t i = 0; i < vertices.size(); ++i) {
             if (i < rec->held.size() && rec->held[i]) continue;
-            const Vec3 p = fromJ(body->GetCenterOfMassTransform() * vertices[i].mPosition);
-            const Vec3 moved = position + rotate(turn, p - at);
+            const WorldPosition p = fromJ(body->GetCenterOfMassTransform() * vertices[i].mPosition);
+            const WorldPosition moved = position + rotate(turn, p - at);
             vertices[i].mPosition = JPH::Vec3(toBody * toJR(p + (moved - p) * share));
         }
         refreshBounds(*rec);
@@ -362,13 +363,14 @@ public:
             if (v.mInvMass > 0.0f) v.mVelocity += dv;
         wake(*rec);
     }
-    bool bounds(EntityId e, Vec3& min, Vec3& max) const override {
+    bool bounds(EntityId e, WorldPosition& min, WorldPosition& max) const override {
         const Rec* rec = find(e);
         const JPH::Body* body = rec ? bodyOf(*rec) : nullptr;
         if (!body) return false;
-        const JPH::AABox box = motion(*body).GetLocalBounds().Transformed(body->GetCenterOfMassTransform());
-        min = fromJ(box.mMin);
-        max = fromJ(box.mMax);
+        const JPH::AABox box = motion(*body).GetLocalBounds().Transformed(JPH::Mat44::sRotation(body->GetRotation()));
+        const WorldPosition center = fromJ(body->GetCenterOfMassPosition());
+        min = center + fromJ(box.mMin);
+        max = center + fromJ(box.mMax);
         return true;
     }
     bool sleeping(EntityId e) const override {
@@ -412,7 +414,7 @@ private:
         bool posed = false;  // SkinVertices was called
         uint64_t poseHash = 0;
         Quat fit;            // the rotation placement() found last: where it starts looking
-        Vec3 target;                  // of moveTowards, and for how many steps it is the same
+        WorldPosition target;                  // of moveTowards, and for how many steps it is the same
         Quat targetTurn;
         uint32_t stays = 0;
     };
@@ -524,7 +526,7 @@ private:
     // (Mueller et al., "Meshless Deformations Based on Shape Matching"): stable however firm it is.
     void restore(EntityId e, Rec& rec, JPH::Body& body, float share, float dt) {
         if (!positions(e, scratch_)) return;
-        Vec3 at;
+        WorldPosition at;
         Quat turned;
         fit(rec, scratch_, at, turned);
         const float rate = share / dt;
@@ -711,7 +713,7 @@ private:
     }
 
     // World positions (and speeds) into the body's own space.
-    static void write(JPH::Body& body, std::span<const Vec3> positions, const std::vector<Vec3>* velocities) {
+    static void write(JPH::Body& body, std::span<const WorldPosition> positions, const std::vector<Vec3>* velocities) {
         const JPH::RMat44 inverse = body.GetInverseCenterOfMassTransform();
         auto& vertices = motion(body).GetVertices();
         for (size_t i = 0; i < positions.size() && i < vertices.size(); ++i) {
@@ -738,7 +740,10 @@ private:
     }
     // The rotation and position that take the rest shape closest to `now` (shape matching: Mueller et al., "A Robust
     // Method to Extract the Rotational Part of Deformations"), starting from the last one found.
-    void fit(Rec& rec, const std::vector<Vec3>& now, Vec3& position, Quat& rotation) {
+    void fit(Rec& rec, const std::vector<WorldPosition>& world, WorldPosition& position, Quat& rotation) {
+        near_.resize(world.size());
+        for (size_t i = 0; i < world.size(); ++i) near_[i] = world[i] - world[0];
+        const std::vector<Vec3>& now = near_;
         const Vec3 center = centerOf(rec, now);
         Vec3 columns[3];  // sum of mass * (now - center) * (rest - restCenter)^T
         for (size_t i = 0; i < now.size(); ++i) {
@@ -759,7 +764,7 @@ private:
         }
         rec.fit = q;
         rotation = q;
-        position = center - rotate(q, rec.restCenter);
+        position = world[0] + (center - rotate(q, rec.restCenter));
     }
 
     // Clients: the bodies of the physics world near a soft body, as they are now. The shapes are shared.
@@ -856,7 +861,8 @@ private:
     std::unordered_map<uint64_t, JPH::Ref<JPH::SoftBodySharedSettings>> settings_;
     std::vector<JPH::Mat44> joints_;
     std::vector<JPH::BodyID> found_;
-    std::vector<Vec3> scratch_;
+    std::vector<WorldPosition> scratch_;
+    std::vector<Vec3> near_;  // fit(): the particles from the first of them
 };
 
 }  // namespace

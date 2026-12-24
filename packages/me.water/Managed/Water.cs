@@ -138,9 +138,9 @@ public static unsafe class Water
     /// <param name="position">A point in world space.</param>
     /// <param name="sample">The water there, when the method returns true.</param>
     /// <returns>False where there is no water.</returns>
-    public static bool Sample(Vector3 position, out WaterSample sample)
+    public static bool Sample(WorldPosition position, out WaterSample sample)
     {
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* p = (float*)&position;
         float* r = stackalloc float[8];
         uint entity = 0;
         if (NativeSample((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, p, -1.0, r, &entity) == 0)
@@ -156,6 +156,6 @@ public static unsafe class Water
     /// <param name="position">A point in world space (its Y does not matter).</param>
     /// <param name="fallback">What to return without water.</param>
     /// <returns>The water surface's world Y.</returns>
-    public static float SampleHeight(Vector3 position, float fallback = float.NegativeInfinity) =>
+    public static float SampleHeight(WorldPosition position, float fallback = float.NegativeInfinity) =>
         Sample(position, out var s) ? s.Height : fallback;
 }

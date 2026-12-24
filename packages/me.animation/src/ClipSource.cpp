@@ -502,7 +502,7 @@ bool animatableField(std::string_view component, const FieldDesc& f, PropertyTyp
     if (component == "MultiEngine.Attachment" && (f.name == "parent" || f.name == "bone")) return false;
     switch (f.kind) {
         case FieldKind::Float: type = PropertyType::Float; return f.size == 4 || f.size == 8;
-        case FieldKind::Vec3: type = PropertyType::Vec3; return f.size == 12;
+        case FieldKind::Vec3: type = PropertyType::Vec3; return f.size == 12 || isWorldPosition(f);
         case FieldKind::Quat: type = PropertyType::Quat; return f.size == 16;
         case FieldKind::Bool: type = PropertyType::Bool; return true;
         case FieldKind::Int: type = PropertyType::Int; return f.size == 1 || f.size == 2 || f.size == 4 || f.size == 8;

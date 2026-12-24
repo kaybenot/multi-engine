@@ -100,7 +100,7 @@ struct WaterSample {
     uint32_t entity = 0;
 };
 // The water at a world position: lakes and rivers that contain it first, then the ocean.
-ME_EXPORT WaterSample sampleWater(const World& world, Vec3 position, double time);
+ME_EXPORT WaterSample sampleWater(const World& world, const WorldPosition& position, double time);
 // Lake / river: how much of the waves' amplitude is left at local (x, z) (fades near the edges).
 ME_EXPORT float waterEdgeFade(const WaterSurface& s, float localX, float localZ);
 

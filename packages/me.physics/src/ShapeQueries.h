@@ -14,7 +14,7 @@
 namespace me::physics {
 
 // Both write up to `capacity` hits, each entity once (its nearest), nearest first (then by entity), and return how many.
-size_t rayHits(const JPH::PhysicsSystem& system, Vec3 origin, Vec3 direction, float maxDistance, const JPH::ObjectLayerFilter& layers,
+size_t rayHits(const JPH::PhysicsSystem& system, const WorldPosition& origin, Vec3 direction, float maxDistance, const JPH::ObjectLayerFilter& layers,
                const JPH::BodyFilter& bodies, RaycastHit* out, size_t capacity);
 // `start`: where the shape's center of mass is.
 size_t castHits(const JPH::PhysicsSystem& system, const JPH::Shape& shape, JPH::RMat44Arg start, Vec3 direction, float maxDistance,

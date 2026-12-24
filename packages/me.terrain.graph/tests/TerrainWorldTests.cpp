@@ -98,7 +98,7 @@ EntityId addGround(World& world, uint64_t graph, float size, uint32_t resolution
     return e;
 }
 
-EntityId addBall(World& world, Vec3 position, Vec3 velocity) {
+EntityId addBall(World& world, const WorldPosition& position, Vec3 velocity) {
     const EntityId e = world.create();
     *world.add<Transform>(e) = Transform{};
     world.get<Transform>(e)->position = position;
@@ -440,6 +440,34 @@ int main(int argc, char** argv) {
         client.tick();
         const TerrainSample c = sampleTerrain(client.world, p, false), d = sampleTerrain(server.world, p, false);
         CHECK(c.found && d.found && c.height == d.height);
+    }
+    {
+        std::printf("1200 km from the origin\n");
+        Host server(registry, true);
+        addGround(server.world, mountains->id, 256.0f, 129, 200.0f);
+        const WorldPosition start = WorldPosition::at(1000000.3, 0, -700000.7);
+        const EntityId ball = addBall(server.world, start, {});
+        server.players = {ball};
+        server.system.update(server.world, kDt);
+        // half a centimeter at a time (a float has steps of 6 cm here): the ground follows without steps, and physics has the same
+        float last = NAN, jump = 0, collision = 0;
+        int missing = 0;
+        for (int i = 0; i < 400; ++i) {
+            const WorldPosition p = start + Vec3{static_cast<float>(i) * 0.005f, 0, 0};
+            server.world.get<Transform>(ball)->position = p;
+            if (i % 20 == 0) server.tick();
+            const TerrainSample s = sampleTerrain(server.world, p, false);
+            RaycastHit hit;
+            if (!s.found || !server.physics.raycast(p + Vec3{0, s.height + 5.0f, 0}, {0, -1, 0}, 10.0f, hit, ball)) {
+                ++missing;
+                continue;
+            }
+            if (!std::isnan(last)) jump = std::max(jump, std::abs(s.height - last));
+            collision = std::max(collision, std::abs(static_cast<float>(hit.point.y) - s.height));
+            last = s.height;
+        }
+        std::printf("  steps of the ground: %.1f mm, collision %.1f mm off at most\n", jump * 1000.0f, collision * 1000.0f);
+        CHECK(missing == 0 && jump < 0.02f && collision < 0.05f);
     }
     CHECK(GeneratedAssets::instance().count() == 0);
     AssetManager::instance().waitIdle();

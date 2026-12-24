@@ -474,7 +474,7 @@ void MapInstance::moveCharacters() {
         proto::writeMsg(w, Msg::CharacterAck);
         w.writeVarUInt(e);
         w.writeU32(c.lastProcessedCommand);
-        for (float v : {s.position.x, s.position.y, s.position.z, s.velocity.x, s.velocity.y, s.velocity.z, s.yaw}) w.writeFloat(v);
+        for (float v : {s.position.x, s.position.y, s.position.z, s.velocity.x, s.velocity.y, s.velocity.z, s.yaw, s.position.rest.x, s.position.rest.y, s.position.rest.z}) w.writeFloat(v);
         w.writeBool(s.grounded);
         // the command's time and the drive memo after it: the client replays from there
         w.writeVarInt(c.lastCommandTime == kNoNetTime ? 0 : c.lastCommandTime);

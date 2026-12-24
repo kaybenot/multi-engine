@@ -128,6 +128,14 @@ if(TARGET me_scripting)
     target_compile_definitions(managed_auth_tests PRIVATE ME_MANAGED_DIR="${PROJECT_SOURCE_DIR}/bin/managed")
     me_warnings(managed_auth_tests)
     add_test(NAME managed_auth_tests COMMAND managed_auth_tests)
+
+    # The C# mirrors of the components of every package against the C++ ones (bin/managed too).
+    add_executable(managed_components_tests managed_components_tests.cpp)
+    target_link_libraries(managed_components_tests PRIVATE me_core me_netcode me_scripting)
+    target_compile_definitions(managed_components_tests PRIVATE ME_MANAGED_DIR="${PROJECT_SOURCE_DIR}/bin/managed" ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
+    me_link_packages(managed_components_tests)
+    me_warnings(managed_components_tests)
+    add_test(NAME managed_components_tests COMMAND managed_components_tests)
 endif()
 
 # The editor's tool registry and MCP server (no window needed).

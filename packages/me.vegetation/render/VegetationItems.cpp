@@ -161,12 +161,13 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
                         const float order = plants->plants[k].order;
                         if (order >= most) break;  // (they are ordered by it)
                         SceneInstance in = instances[k];
-                        in.position[0] += origin.x;
-                        in.position[1] += origin.y;
-                        in.position[2] += origin.z;
+                        const WorldPosition at = WorldPosition(origin) + Vec3{in.position[0], in.position[1], in.position[2]};
+                        in.position[0] = at.x;
+                        in.position[1] = at.y;
+                        in.position[2] = at.z;
                         float distance2 = INFINITY, apparent2 = INFINITY;
                         for (const ItemView& v : views) {
-                            const float d2 = distanceSq({in.position[0], in.position[1], in.position[2]}, v.position), zoom = std::max(v.lodScale, 0.01f);
+                            const float d2 = distanceSq(at, v.position), zoom = std::max(v.lodScale, 0.01f);
                             distance2 = std::min(distance2, d2);
                             apparent2 = std::min(apparent2, d2 / (zoom * zoom));
                         }
@@ -182,6 +183,7 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
                             DrawItem& item = out.emplace_back(part);
                             const float tint[4] = {part.instance.color[0], part.instance.color[1], part.instance.color[2], part.instance.color[3]};
                             item.instance = in;
+                            item.positionRest = at.rest;
                             for (int c = 0; c < 4; ++c) item.instance.color[c] *= tint[c];
                             item.castShadows = shadows;
                             item.instance.wind = plant.wind;

@@ -27,7 +27,7 @@ struct NativeRun {
     uint64_t action;
     int64_t start;
     int64_t end;
-    float origin[3];
+    WorldPosition origin;
     float yaw;
     uint32_t seed;
     uint32_t param;
@@ -36,7 +36,7 @@ struct NativeRun {
     uint8_t pad;
     uint32_t aim;
 };
-static_assert(sizeof(NativeRun) == 56, "mirrored in C# (ActionRun)");
+static_assert(sizeof(NativeRun) == 72, "mirrored in C# (ActionRun)");
 }  // namespace
 
 // Starts an action: on the server at `at` (clamped to the back-date limit), on the owner's client predicted.
@@ -77,9 +77,7 @@ extern "C" ME_EXPORT int32_t meActionsRunAt(void* host, int32_t isServer, uint32
         out->action = r->action;
         out->start = r->start;
         out->end = r->end;
-        out->origin[0] = r->origin.x;
-        out->origin[1] = r->origin.y;
-        out->origin[2] = r->origin.z;
+        out->origin = r->origin;
         out->yaw = r->yaw;
         out->seed = r->seed;
         out->param = r->param;
@@ -158,7 +156,7 @@ extern "C" ME_EXPORT uint32_t meActionsSweep(uint64_t action, const char* volume
 
 // The capsules a volume of the entity's run (the one that started at `start`) sweeps from phase p0 to p1, each placed
 // where the entity really was at its phase (sweepAt; the server: its history on the owner's axis, a client: where it
-// showed it), in world space: 7 floats (a, b, radius) and a phase each. knownTo: the last phase placed (later ones are
+// showed it), in world space: 13 floats (a, b as WorldPositions, radius) and a phase each. knownTo: the last phase placed (later ones are
 // not known yet). Returns how many (may be more than max); 0 with knownTo p0 - 1: no such run or volume.
 extern "C" ME_EXPORT uint32_t meActionsSweepAt(void* host, int32_t isServer, uint32_t entity, int64_t start, const char* volume,
                                               int64_t p0, int64_t p1, float* out, int64_t* phases, uint32_t max, int64_t* knownTo) {
@@ -169,9 +167,9 @@ extern "C" ME_EXPORT uint32_t meActionsSweepAt(void* host, int32_t isServer, uin
     PositionAt where;
     if (isServer) {
         if (const ActionsServerSystem* s = ActionsServerSystem::of(*static_cast<MapInstance*>(host)))
-            where = [s, entity](NetTime time, Vec3& at) { return s->positionAt(entity, time, at); };
+            where = [s, entity](NetTime time, WorldPosition& at) { return s->positionAt(entity, time, at); };
     } else if (const ActionsClientSystem* c = ActionsClientSystem::of(*static_cast<ClientHost*>(host))) {
-        where = [c, entity](NetTime time, Vec3& at) { return c->positionAt(entity, time, at); };
+        where = [c, entity](NetTime time, WorldPosition& at) { return c->positionAt(entity, time, at); };
     }
     thread_local std::vector<PlacedCapsule> placed;
     placed.clear();
@@ -181,8 +179,10 @@ extern "C" ME_EXPORT uint32_t meActionsSweepAt(void* host, int32_t isServer, uin
     if (knownTo) *knownTo = known;
     for (uint32_t i = 0; i < max && i < placed.size(); ++i) {
         const PlacedCapsule& c = placed[i];
-        const float v[7] = {c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.radius};
-        std::memcpy(out + i * 7, v, sizeof(v));
+        float* to = out + i * 13;
+        std::memcpy(to, &c.a, sizeof(c.a));
+        std::memcpy(to + 6, &c.b, sizeof(c.b));
+        to[12] = c.radius;
         if (phases) phases[i] = c.phase;
     }
     return static_cast<uint32_t>(placed.size());

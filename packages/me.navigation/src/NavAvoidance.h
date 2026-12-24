@@ -13,7 +13,7 @@ namespace me::nav {
 
 // What one agent (or a static obstacle) looks like to the others: last tick's state.
 struct Neighbor {
-    float x = 0, z = 0;    // position
+    double x = 0, z = 0;   // position (exact in a world of any size)
     float vx = 0, vz = 0;  // velocity
     float y = 0;           // height (agents on another floor are not neighbors)
     float radius = 0.4f;
@@ -27,7 +27,7 @@ public:
     void build(const std::vector<Neighbor>& items, float cellSize);
     // Indices of items within `range` of (x, z), at most maxCount of the nearest (ties: lower id), sorted by
     // distance. Returns how many were written.
-    int query(const std::vector<Neighbor>& items, float x, float z, float y, float height, float range, uint32_t self, uint32_t* out, int maxCount) const;
+    int query(const std::vector<Neighbor>& items, double x, double z, float y, float height, float range, uint32_t self, uint32_t* out, int maxCount) const;
 
 private:
     // offset, so no cell (not even -1, -1) has the key of an empty bucket (~0)
@@ -50,11 +50,11 @@ struct OrcaParams {
 
 // ORCA: the new velocity of an agent at (x, z) with velocity v, radius r, wanting `preferred`, at most
 // maxSpeed, among `neighbors` (indices into items). selfWeight: its share of avoiding (0..1).
-Vec3 orcaVelocity(float x, float z, Vec3 v, float r, float selfWeight, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items,
+Vec3 orcaVelocity(double x, double z, Vec3 v, float r, float selfWeight, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items,
                   const uint32_t* neighbors, int count, const OrcaParams& params);
 
 // Separation only (far from players, NavQuality::Separation): pushes away from overlapping neighbors.
-Vec3 separationVelocity(float x, float z, float r, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items, const uint32_t* neighbors,
+Vec3 separationVelocity(double x, double z, float r, Vec3 preferred, float maxSpeed, const std::vector<Neighbor>& items, const uint32_t* neighbors,
                         int count);
 
 }  // namespace me::nav

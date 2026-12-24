@@ -295,8 +295,8 @@ bool sweepAt(const ActionRecord& run, uint32_t volumeHash, NetTime p0, NetTime p
         const NetTime phase = phases[i];
         // the capsule's space: the start (the baked root motion is inside the capsule), or moved so that the root
         // motion's point at this phase is where the entity really was
-        Vec3 base = run.origin;
-        Vec3 at;
+        WorldPosition base = run.origin;
+        WorldPosition at;
         const PositionKnown known = where ? where(run.start + phase, at) : PositionKnown::Never;
         if (known == PositionKnown::Later) return true;
         if (known == PositionKnown::Yes) base = at - turn(run.def->rootMotionAt(phase).position);
@@ -323,7 +323,7 @@ ActionsServerSystem::~ActionsServerSystem() { instance_.setMoveDriveProvider({})
 
 ActionsServerSystem* ActionsServerSystem::of(MapInstance& instance) { return instance.findSystem<ActionsServerSystem>(); }
 
-PositionKnown ActionsServerSystem::positionAt(EntityId e, NetTime time, Vec3& out) const {
+PositionKnown ActionsServerSystem::positionAt(EntityId e, NetTime time, WorldPosition& out) const {
     HistoryState st;
     if (!instance_.history().tryGet(e, time, HistoryAxis::Owner, st)) return PositionKnown::Never;
     if (st.time < time) return PositionKnown::Later;  // past the newest sample: its owner's commands are not here yet
@@ -469,7 +469,7 @@ ActionsClientSystem* ActionsClientSystem::of(ClientHost& client) { return client
 
 NetTime ActionsClientSystem::viewTime(EntityId e) const { return client_.viewTime(e); }
 
-PositionKnown ActionsClientSystem::positionAt(EntityId e, NetTime time, Vec3& out) const {
+PositionKnown ActionsClientSystem::positionAt(EntityId e, NetTime time, WorldPosition& out) const {
     auto it = shown_.find(e);
     if (it == shown_.end() || it->second.count == 0) return PositionKnown::Never;
     const Shown& s = it->second;

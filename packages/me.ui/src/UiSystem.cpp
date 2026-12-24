@@ -75,7 +75,7 @@ bool readField(const FieldDesc& f, const uint8_t* p, int axis, Value& out) {
             else return false;
             return true;
         case FieldKind::Vec3:
-            if (f.size != 12 || axis < 0 || axis > 2) return false;
+            if ((f.size != 12 && !isWorldPosition(f)) || axis < 0 || axis > 2) return false;
             out = Value::num(load<float>(p + 4 * axis));
             return true;
         case FieldKind::String:
@@ -117,7 +117,7 @@ bool writeField(const FieldDesc& f, uint8_t* p, const Value& v) {
             else return false;
             return true;
         case FieldKind::Vec3: {
-            if (f.size != 12) return false;
+            if (f.size != 12 && !isWorldPosition(f)) return false;
             float xyz[3] = {0, 0, 0};
             const std::string s = v.asText();
             std::sscanf(s.c_str(), "%f , %f , %f", &xyz[0], &xyz[1], &xyz[2]);

@@ -157,42 +157,49 @@ bool capsulesOf(void* host, int32_t isServer, uint32_t entity, int64_t time, std
     return s && s->hitCapsules(entity, out);
 }
 thread_local std::vector<PlacedCapsule> g_capsules;
+
+void writeHit(const CapsuleHit& hit, float* out11) {
+    std::memcpy(out11, &hit.point, sizeof(hit.point));
+    const float values[5] = {hit.normal.x, hit.normal.y, hit.normal.z, hit.distance, static_cast<float>(hit.bone)};
+    std::memcpy(out11 + 6, values, sizeof(values));
+}
 }  // namespace
 
 // The nearest bone of an entity a ray hits (radius > 0: a sphere moving along it), at network time `time` (server; 0:
-// now; a lag-compensated hit's time winds the clips back). out8 = point xyz, normal xyz, distance, bone index (as a
-// float). 1: hit.
-extern "C" ME_EXPORT int32_t meAnimationRaycastBones(void* host, int32_t isServer, uint32_t entity, int64_t time, const float* origin3,
-                                                     const float* direction3, float maxDistance, float radius, float* out8) {
+// now; a lag-compensated hit's time winds the clips back). out11 = point (a WorldPosition), normal xyz,
+// distance, bone index (as a float). 1: hit.
+extern "C" ME_EXPORT int32_t meAnimationRaycastBones(void* host, int32_t isServer, uint32_t entity, int64_t time, const float* origin6,
+                                                     const float* direction3, float maxDistance, float radius, float* out11) {
     if (!capsulesOf(host, isServer, entity, time, g_capsules)) return 0;
     CapsuleHit hit;
-    if (!raycastCapsules(g_capsules, Vec3{origin3[0], origin3[1], origin3[2]}, Vec3{direction3[0], direction3[1], direction3[2]}, maxDistance, radius, hit))
+    if (!raycastCapsules(g_capsules, worldPosition(origin6), Vec3{direction3[0], direction3[1], direction3[2]}, maxDistance, radius, hit))
         return 0;
-    const float values[8] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance, static_cast<float>(hit.bone)};
-    std::memcpy(out8, values, sizeof(values));
+    writeHit(hit, out11);
     return 1;
 }
 
-// The bone nearest to a sphere's center among those it touches. out8 as meAnimationRaycastBones (distance: from the
+// The bone nearest to a sphere's center among those it touches. out11 as meAnimationRaycastBones (distance: from the
 // sphere's center to the capsule's surface, 0 inside). 1: touches one.
-extern "C" ME_EXPORT int32_t meAnimationOverlapBones(void* host, int32_t isServer, uint32_t entity, int64_t time, const float* center3, float radius,
-                                                     float* out8) {
+extern "C" ME_EXPORT int32_t meAnimationOverlapBones(void* host, int32_t isServer, uint32_t entity, int64_t time, const float* center6, float radius,
+                                                     float* out11) {
     if (!capsulesOf(host, isServer, entity, time, g_capsules)) return 0;
     CapsuleHit hit;
-    if (!overlapCapsules(g_capsules, Vec3{center3[0], center3[1], center3[2]}, radius, hit)) return 0;
-    const float values[8] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance, static_cast<float>(hit.bone)};
-    std::memcpy(out8, values, sizeof(values));
+    if (!overlapCapsules(g_capsules, worldPosition(center6), radius, hit)) return 0;
+    writeHit(hit, out11);
     return 1;
 }
 
-// An entity's hit capsules in world space: up to `capacity`, 8 floats each (a xyz, b xyz, radius, bone index). Returns
+// An entity's hit capsules in world space: up to `capacity`, 14 floats each (a and b as WorldPositions, radius, bone index). Returns
 // how many it has (-1: no skinned model).
 extern "C" ME_EXPORT int32_t meAnimationHitCapsules(void* host, int32_t isServer, uint32_t entity, int64_t time, float* out, int32_t capacity) {
     if (!capsulesOf(host, isServer, entity, time, g_capsules)) return -1;
     for (size_t i = 0; i < g_capsules.size() && static_cast<int32_t>(i) < capacity; ++i) {
         const PlacedCapsule& c = g_capsules[i];
-        const float values[8] = {c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.radius, static_cast<float>(c.bone)};
-        std::memcpy(out + i * 8, values, sizeof(values));
+        float* to = out + i * 14;
+        std::memcpy(to, &c.a, sizeof(c.a));
+        std::memcpy(to + 6, &c.b, sizeof(c.b));
+        to[12] = c.radius;
+        to[13] = static_cast<float>(c.bone);
     }
     return static_cast<int32_t>(g_capsules.size());
 }

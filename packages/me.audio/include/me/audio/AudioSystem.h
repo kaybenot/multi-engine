@@ -91,7 +91,7 @@ private:
         std::vector<InstanceId> instances;
         uint64_t seen = 0;
     };
-    bool worldPose(World& world, EntityId e, Vec3& position, Vec3& forward, Vec3* up = nullptr) const;
+    bool worldPose(World& world, EntityId e, WorldPosition& position, Vec3& forward, Vec3* up = nullptr) const;
     void updateListener(World& world);
     void updateEmitters(World& world);
     void updateGeometry(World& world);

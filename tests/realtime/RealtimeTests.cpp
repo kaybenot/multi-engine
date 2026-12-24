@@ -1281,8 +1281,8 @@ void testSweepAtFollowsPhysics() {
     const ActionsServerSystem* server = ActionsServerSystem::of(sc.instance());
     const ActionsClientSystem* actions = ActionsClientSystem::of(client);
     const uint32_t blade = fnv1a32("blade");
-    const PositionAt clientWhere = [&](NetTime t, Vec3& at) { return actions->positionAt(own, t, at); };
-    const PositionAt serverWhere = [&](NetTime t, Vec3& at) { return server->positionAt(own, t, at); };
+    const PositionAt clientWhere = [&](NetTime t, WorldPosition& at) { return actions->positionAt(own, t, at); };
+    const PositionAt serverWhere = [&](NetTime t, WorldPosition& at) { return server->positionAt(own, t, at); };
     g.pressAction = kLeapSlash;
     g.press = true;
     float clientWorst = 0.0f, serverWorst = 0.0f, bakedLeast = 1e9f;
@@ -1315,7 +1315,7 @@ void testSweepAtFollowsPhysics() {
             for (const PlacedCapsule& c : placed) {
                 // the history keeps a sample per tick (several commands when they arrive together) and interpolates
                 // linearly: around the impulse's kink it is off by up to a few steps' rise, in flight by millimetres
-                Vec3 seen;
+                WorldPosition seen;
                 if (c.phase < 100'000 || actions->positionAt(own, r->start + c.phase, seen) != PositionKnown::Yes) continue;
                 serverWorst = std::max(serverWorst, std::abs(c.a.y - (seen.y + 1.0f)));
                 ++serverChecks;

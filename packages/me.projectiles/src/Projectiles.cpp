@@ -29,16 +29,25 @@ Vec3 readVec(BitReader& r) {
     const float x = r.readFloat(), y = r.readFloat(), z = r.readFloat();
     return {x, y, z};
 }
+void writePlace(BitWriter& w, const WorldPosition& p) {
+    writeVec(w, p);
+    writeVec(w, p.rest);
+}
+WorldPosition readPlace(BitReader& r) {
+    WorldPosition p = readVec(r);
+    p.rest = readVec(r);
+    return p;
+}
 void writeSegment(BitWriter& w, const Segment& s) {
     w.writeVarInt(s.start);
-    writeVec(w, s.origin);
+    writePlace(w, s.origin);
     writeVec(w, s.velocity);
     w.writeVarUInt(s.owner);
 }
 Segment readSegment(BitReader& r) {
     Segment s;
     s.start = r.readVarInt();
-    s.origin = readVec(r);
+    s.origin = readPlace(r);
     s.velocity = readVec(r);
     s.owner = static_cast<EntityId>(r.readVarUInt());
     return s;
@@ -51,12 +60,12 @@ int32_t registerEnded(World& world) {
                                                                                   FieldDesc{"Owner", offsetof(ProjectileEnded, owner), 4, FieldKind::UInt},
                                                                                   FieldDesc{"Hit", offsetof(ProjectileEnded, hit), 4, FieldKind::UInt},
                                                                                   FieldDesc{"Time", offsetof(ProjectileEnded, time), 8, FieldKind::Int},
-                                                                                  FieldDesc{"Position", offsetof(ProjectileEnded, position), 12, FieldKind::Vec3},
+                                                                                  FieldDesc{"Position", offsetof(ProjectileEnded, position), 24, FieldKind::Vec3},
                                                                                   FieldDesc{"Reason", offsetof(ProjectileEnded, reason), 1, FieldKind::UInt},
                                                                               });
 }
 
-void emitEnded(World& world, int32_t type, const Projectile& p, NetTime t, Vec3 at, EntityId hit, uint8_t reason) {
+void emitEnded(World& world, int32_t type, const Projectile& p, NetTime t, const WorldPosition& at, EntityId hit, uint8_t reason) {
     if (type < 0) return;
     ProjectileEnded e;
     e.projectile = p.id;
@@ -64,9 +73,7 @@ void emitEnded(World& world, int32_t type, const Projectile& p, NetTime t, Vec3 
     e.owner = p.segments[p.segmentCount - 1].owner;
     e.hit = hit;
     e.time = t;
-    e.position[0] = at.x;
-    e.position[1] = at.y;
-    e.position[2] = at.z;
+    e.position = at;
     e.reason = reason;
     world.events().emit(static_cast<uint32_t>(type), &e);
 }
@@ -74,7 +81,7 @@ void emitEnded(World& world, int32_t type, const Projectile& p, NetTime t, Vec3 
 // The static world between two points: a ray from a to b; characters and grouped entities are not static (the server
 // has their bodies, clients do not): the cast goes on past them.
 // character, fidelity: the ids of CharacterController and NetFidelity (looked up once by the caller)
-bool castWorld(const PhysicsWorld* physics, const World& world, ComponentId character, ComponentId fidelity, Vec3 a, Vec3 b, EntityId ignore, Vec3& at,
+bool castWorld(const PhysicsWorld* physics, const World& world, ComponentId character, ComponentId fidelity, const WorldPosition& a, const WorldPosition& b, EntityId ignore, WorldPosition& at,
                float& fraction) {
     if (!physics) return false;
     Vec3 d = b - a;
@@ -82,7 +89,7 @@ bool castWorld(const PhysicsWorld* physics, const World& world, ComponentId char
     if (length < 1e-6f) return false;
     d = d * (1.0f / length);
     float travelled = 0.0f;
-    Vec3 from = a;
+    WorldPosition from = a;
     for (int i = 0; i < 4; ++i) {
         RaycastHit hit;
         if (!physics->raycast(from, d, length - travelled, hit, ignore)) return false;
@@ -102,17 +109,17 @@ bool castWorld(const PhysicsWorld* physics, const World& world, ComponentId char
 
 // ---------------------------------------------------------------- paths
 
-Vec3 positionAt(const Segment& s, const Vec3& g, float drag, NetTime t) {
+WorldPosition positionAt(const Segment& s, const Vec3& g, float drag, NetTime t) {
     const double tau = static_cast<double>(t - s.start) * 1e-6;
     if (drag <= 1e-6f) {
-        return {static_cast<float>(s.origin.x + s.velocity.x * tau + 0.5 * g.x * tau * tau),
-                static_cast<float>(s.origin.y + s.velocity.y * tau + 0.5 * g.y * tau * tau),
-                static_cast<float>(s.origin.z + s.velocity.z * tau + 0.5 * g.z * tau * tau)};
+        return WorldPosition::at(s.origin.exactX() + s.velocity.x * tau + 0.5 * g.x * tau * tau,
+                                 s.origin.exactY() + s.velocity.y * tau + 0.5 * g.y * tau * tau,
+                                 s.origin.exactZ() + s.velocity.z * tau + 0.5 * g.z * tau * tau);
     }
     // linear drag: v(t) = (v0 - g/k) e^-kt + g/k; p(t) = p0 + (v0 - g/k)(1 - e^-kt)/k + (g/k) t
     const double k = drag, e = std::exp(-k * tau), f = (1.0 - e) / k;
-    auto axis = [&](double p, double v, double gg) { return static_cast<float>(p + (v - gg / k) * f + gg / k * tau); };
-    return {axis(s.origin.x, s.velocity.x, g.x), axis(s.origin.y, s.velocity.y, g.y), axis(s.origin.z, s.velocity.z, g.z)};
+    auto axis = [&](double p, double v, double gg) { return p + (v - gg / k) * f + gg / k * tau; };
+    return WorldPosition::at(axis(s.origin.exactX(), s.velocity.x, g.x), axis(s.origin.exactY(), s.velocity.y, g.y), axis(s.origin.exactZ(), s.velocity.z, g.z));
 }
 
 Vec3 velocityAt(const Segment& s, const Vec3& g, float drag, NetTime t) {
@@ -183,7 +190,7 @@ uint32_t ProjectilesServer::spawn(const BallisticSpec& spec, uint32_t predictedK
     return added.id;
 }
 
-bool ProjectilesServer::redirect(uint32_t id, Vec3 velocity, EntityId owner, NetTime at, const Vec3* origin) {
+bool ProjectilesServer::redirect(uint32_t id, Vec3 velocity, EntityId owner, NetTime at, const WorldPosition* origin) {
     Projectile* p = pool_.find(id);
     if (!p || p->ended) return false;
     const NetTime now = instance_.netNow();
@@ -233,7 +240,7 @@ void ProjectilesServer::broadcast(const Projectile& p, uint8_t record, uint32_t 
     }
     (void)shooter;
     // everyone in the instance who could see it: within the view distance of its course now
-    const Vec3 at = p.segments[p.segmentCount - 1].origin;
+    const WorldPosition at = p.segments[p.segmentCount - 1].origin;
     const float radius = instance_.settings().interestRadius * 1.2f;
     for (ClientId c : instance_.clients()) {
         const EntityId viewer = instance_.viewerOf(c);
@@ -247,7 +254,7 @@ void ProjectilesServer::broadcast(const Projectile& p, uint8_t record, uint32_t 
     }
 }
 
-void ProjectilesServer::end(World& world, Projectile& p, NetTime t, Vec3 at, EntityId hit, uint8_t reason) {
+void ProjectilesServer::end(World& world, Projectile& p, NetTime t, const WorldPosition& at, EntityId hit, uint8_t reason) {
     p.ended = true;
     p.end = t;
     switch (reason) {
@@ -261,7 +268,7 @@ void ProjectilesServer::end(World& world, Projectile& p, NetTime t, Vec3 at, Ent
     w.writeU8(kEnd);
     w.writeVarUInt(p.id);
     w.writeVarInt(t);
-    writeVec(w, at);
+    writePlace(w, at);
     w.writeVarUInt(hit);
     w.writeU8(reason);
     for (ClientId c : instance_.clients()) {
@@ -270,7 +277,7 @@ void ProjectilesServer::end(World& world, Projectile& p, NetTime t, Vec3 at, Ent
     }
 }
 
-bool ProjectilesServer::hitsWorld(const Projectile& p, Vec3 a, Vec3 b, Vec3& at) const {
+bool ProjectilesServer::hitsWorld(const Projectile& p, const WorldPosition& a, const WorldPosition& b, WorldPosition& at) const {
     float fraction = 0.0f;
     return castWorld(instance_.physics(), instance_.world(), characterId_, fidelityId_, a, b, p.segments[p.segmentCount - 1].owner, at, fraction);
 }
@@ -314,7 +321,7 @@ void ProjectilesServer::update(World& world, float) {
         const NetTime t1 = std::min(now, p.end);
         // the static world: the same colliders on every machine
         if (t1 > t0) {
-            Vec3 at;
+            WorldPosition at;
             if (hitsWorld(p, p.position(t0), p.position(t1), at)) {
                 end(world, p, t1, at, kInvalidEntity, 1);
                 continue;
@@ -330,9 +337,9 @@ void ProjectilesServer::update(World& world, float) {
         const NetTime segmentStart = p.segments[p.segmentCount - 1].start;
         // the part of the path a target may still be checked against: this tick for the server's axis, up to
         // `lookback` before it for a player's; a target farther than that part (plus how far it can move) is skipped
-        const Vec3 pNow = p.position(t1);
-        const Vec3 pBack = p.position(std::max(segmentStart, t1 - lookback));
-        const Vec3 pTick = p.position(t0);
+        const WorldPosition pNow = p.position(t1);
+        const WorldPosition pBack = p.position(std::max(segmentStart, t1 - lookback));
+        const WorldPosition pTick = p.position(t0);
         bool hitSomething = false;
         for (Target& target : targets_) {
             if (hitSomething) break;
@@ -340,7 +347,7 @@ void ProjectilesServer::update(World& world, float) {
             if (e == owner) continue;
             const bool player = target.player != kNoClient;
             {
-                const Vec3 a = player ? pBack : pTick;
+                const WorldPosition a = player ? pBack : pTick;
                 const float reach = p.radius + 3.0f + (player ? 8.0f * static_cast<float>(netTimeToSeconds(lookback)) : 0.0f);  // a capsule, moving at most 8 m/s
                 if (segmentDistance(target.position, target.position, a, pNow) > reach) continue;
             }
@@ -368,7 +375,7 @@ void ProjectilesServer::update(World& world, float) {
                 const NetTime b = std::min(upTo, a + step);
                 HistoryCapsule cap;
                 if (!history.capsuleAt(e, b + delay, target.axis, cap)) continue;
-                const Vec3 pa = p.position(a), pb = p.position(b);
+                const WorldPosition pa = p.position(a), pb = p.position(b);
                 if (segmentDistance(pa, pb, cap.a, cap.b) > p.radius + cap.radius) continue;
                 // the contact: the projectile's time (the server's axis); the judge's moment follows from it
                 hitSomething = true;
@@ -469,12 +476,12 @@ void ProjectilesClient::onMessage(BitReader& r) {
                 if (q.id >= 0x80000000u && q.type == p.type && q.segments[0].owner == p.segments[0].owner && q.segments[0].start == p.segments[0].start)
                     replaced = q.id;
         if (replaced && pool_.find(replaced)) {
-            Vec3 before;
+            WorldPosition before;
             const bool shown = shownPosition(replaced, before);
             pool_.remove(replaced);
             pool_.add(p);
             if (shown) {  // a different path (the server clamped the start): blend from where it was shown
-                const Vec3 after = p.position(viewTime(p));
+                const WorldPosition after = p.position(viewTime(p));
                 offsets_.push_back({id, before - after});
             }
             ++stats_.confirmed;
@@ -487,7 +494,7 @@ void ProjectilesClient::onMessage(BitReader& r) {
     if (record == kSegment) {
         const Segment s = readSegment(r);
         if (!r.ok() || !p) return;
-        Vec3 before;
+        WorldPosition before;
         const bool shown = shownPosition(id, before);
         const NetTime shownAt = shown ? shownTime(*p) : 0;
         if (p->segmentCount == kMaxSegments) {
@@ -508,7 +515,7 @@ void ProjectilesClient::onMessage(BitReader& r) {
             it->lag = 0;
             const NetTime axis = viewTime(*p);
             it->lag = std::clamp<NetTime>(axis - std::max(shownAt, s.start), 0, kMaxLag);
-            const Vec3 after = p->position(std::min(axis - it->lag, p->end));
+            const WorldPosition after = p->position(std::min(axis - it->lag, p->end));
             const Vec3 jump = before - after;
             it->offset = jump;
             stats_.lastCatchUp = std::sqrt(dot(jump, jump));
@@ -518,7 +525,7 @@ void ProjectilesClient::onMessage(BitReader& r) {
     }
     if (record == kEnd) {
         const NetTime t = r.readVarInt();
-        const Vec3 at = readVec(r);
+        const WorldPosition at = readPlace(r);
         const EntityId hit = static_cast<EntityId>(r.readVarUInt());
         const uint8_t reason = r.readU8();
         if (!r.ok() || !p) return;
@@ -540,7 +547,7 @@ NetTime ProjectilesClient::shownTime(const Projectile& p) const {
     return t;
 }
 
-bool ProjectilesClient::shownPosition(uint32_t id, Vec3& out) const {
+bool ProjectilesClient::shownPosition(uint32_t id, WorldPosition& out) const {
     const Projectile* p = pool_.find(id);
     if (!p) return false;
     out = p->position(shownTime(*p));
@@ -585,7 +592,7 @@ void ProjectilesClient::update(World& world, float dt) {
             p.ended = true;
             continue;
         }
-        Vec3 at;
+        WorldPosition at;
         float fraction;
         const NetTime prev = std::max(view - secondsToNetTime(dt), p.segments[p.segmentCount - 1].start);
         if (view > prev && castWorld(physics, world, characterId_, fidelityId_, p.position(prev), p.position(view), p.segments[p.segmentCount - 1].owner, at,

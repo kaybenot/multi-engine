@@ -115,7 +115,7 @@ void TerrainBodies::beginSync() {
 }
 
 // Returns the body that must go (what it was made from changed).
-JPH::BodyID TerrainBodies::update(EntityId e, uint64_t asset, Vec3 position, float friction) {
+JPH::BodyID TerrainBodies::update(EntityId e, uint64_t asset, const WorldPosition& position, float friction) {
     AssetManager& manager = AssetManager::instance();
     auto [it, added] = byEntity_.try_emplace(e, static_cast<uint32_t>(tiles_.size()));
     if (added) {
@@ -163,7 +163,7 @@ JPH::BodyID TerrainBodies::update(EntityId e, uint64_t asset, Vec3 position, flo
     if (position.x != t.position.x || position.y != t.position.y || position.z != t.position.z) {
         t.position = position;
         gridDirty_ = true;
-        if (!t.body.IsInvalid()) system_.GetBodyInterface().SetPosition(t.body, JPH::RVec3(position.x, position.y, position.z), JPH::EActivation::DontActivate);
+        if (!t.body.IsInvalid()) system_.GetBodyInterface().SetPosition(t.body, JPH::RVec3(JPH::Real(position.exactX()), JPH::Real(position.exactY()), JPH::Real(position.exactZ())), JPH::EActivation::DontActivate);
     }
     return old;
 }
@@ -317,7 +317,7 @@ bool TerrainBodies::makeBody(Tile& t) {
     const bool isLive = changed && changed->find(t.live, live);
     const JPH::RefConst<JPH::Shape> shape = isLive ? changedShape(t, asset->shape, 0, nullptr) : asset->shape;
     t.liveVersion = isLive ? live.version : 0;
-    JPH::BodyCreationSettings s(shape, JPH::RVec3(t.position.x, t.position.y, t.position.z), JPH::Quat::sIdentity(), JPH::EMotionType::Static, layer_);
+    JPH::BodyCreationSettings s(shape, JPH::RVec3(JPH::Real(t.position.exactX()), JPH::Real(t.position.exactY()), JPH::Real(t.position.exactZ())), JPH::Quat::sIdentity(), JPH::EMotionType::Static, layer_);
     s.mUserData = t.entity;
     s.mFriction = t.friction;
     JPH::BodyInterface& bodies = system_.GetBodyInterface();
@@ -363,7 +363,7 @@ void TerrainBodies::ask(uint32_t index) {
 }
 
 bool TerrainBodies::overlaps(const Tile& t, const JPH::AABox& box) {
-    constexpr float kSlack = 0.05f;
+    const float kSlack = 0.05f + 2.4e-7f * std::max(std::abs(t.position.x), std::abs(t.position.z));  // (boxes are floats: 6 cm steps at 1000 km)
     return box.mMax.GetX() >= t.position.x - kSlack && box.mMin.GetX() <= t.position.x + t.size + kSlack && box.mMax.GetZ() >= t.position.z - kSlack &&
            box.mMin.GetZ() <= t.position.z + t.size + kSlack && box.mMax.GetY() >= t.position.y + t.minHeight - kSlack &&
            box.mMin.GetY() <= t.position.y + t.maxHeight + kSlack;

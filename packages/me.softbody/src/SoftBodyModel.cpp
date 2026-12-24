@@ -433,8 +433,8 @@ SoftBodyTuning softBodyTuning(const SoftBody& b, bool closed) {
 
 // ------------------------------------------------------------------ placement
 
-Vec3 fromEntitySpace(const Transform& t, Vec3 p) { return t.position + rotate(t.rotation, {p.x * t.scale.x, p.y * t.scale.y, p.z * t.scale.z}); }
-Vec3 toEntitySpace(const Transform& t, Vec3 world) {
+WorldPosition fromEntitySpace(const Transform& t, Vec3 p) { return t.position + rotate(t.rotation, {p.x * t.scale.x, p.y * t.scale.y, p.z * t.scale.z}); }
+Vec3 toEntitySpace(const Transform& t, const WorldPosition& world) {
     const Vec3 p = rotate(conjugate(normalize(t.rotation)), world - t.position);
     const auto by = [](float v, float scale) { return std::abs(scale) > 1e-6f ? v / scale : 0.0f; };
     return {by(p.x, t.scale.x), by(p.y, t.scale.y), by(p.z, t.scale.z)};
@@ -454,14 +454,14 @@ bool middleOf(const SoftBodyModel& m, uint8_t holder, Vec3& out) {
     if (count) out = sum * (1.0f / static_cast<float>(count));
     return count != 0;
 }
-Vec3 attachedTarget(const SoftBody& b, const Transform& at, const Transform& attached, Vec3 rest, Vec3 middle) {
+WorldPosition attachedTarget(const SoftBody& b, const Transform& at, const Transform& attached, Vec3 rest, Vec3 middle) {
     const Vec3 along = rest - middle;  // the held edge keeps its size
     return attached.position + rotate(attached.rotation, b.attachedOffset + Vec3{along.x * at.scale.x, along.y * at.scale.y, along.z * at.scale.z});
 }
 }  // namespace
 
-std::vector<Vec3> softBodyStart(const SoftBody& b, const SoftBodyModel& m, const Transform& at, const Transform* attached) {
-    std::vector<Vec3> out;
+std::vector<WorldPosition> softBodyStart(const SoftBody& b, const SoftBodyModel& m, const Transform& at, const Transform* attached) {
+    std::vector<WorldPosition> out;
     if (!m.shape) return out;
     out.reserve(m.shape->particles.size());
     for (const Vec3& p : m.shape->particles) out.push_back(fromEntitySpace(at, p));
@@ -473,24 +473,24 @@ std::vector<Vec3> softBodyStart(const SoftBody& b, const SoftBodyModel& m, const
     }
     Vec3 far{}, near{};
     if (!attached || !middleOf(m, 2, far)) return out;
-    const Vec3 farRest = fromEntitySpace(at, far), target = attachedTarget(b, at, *attached, far, far);
+    const WorldPosition farRest = fromEntitySpace(at, far), target = attachedTarget(b, at, *attached, far, far);
     const bool both = middleOf(m, 1, near);
-    const Vec3 nearRest = fromEntitySpace(at, near), way = farRest - nearRest, shift = target - farRest;
+    const WorldPosition nearRest = fromEntitySpace(at, near);
+    const Vec3 way = farRest - nearRest, shift = target - farRest;
     const float rest = std::sqrt(lengthSq(way));
     const float distance = std::sqrt(distanceSq(target, nearRest));
     // a rope longer than the way between its ends hangs through (a flat parabola of its length)
     const bool rope = static_cast<SoftBodyForm>(b.form) == SoftBodyForm::Rope;
     const float sag = both && rope && rest > distance ? std::min(std::sqrt(0.375f * distance * (rest - distance)) + (rest - distance) * 0.25f, rest * 0.5f) : 0.0f;
-    for (Vec3& p : out) {
+    for (WorldPosition& p : out) {
         const float share = both && rest > 1e-6f ? std::clamp(dot(p - nearRest, way) / (rest * rest), 0.0f, 1.0f) : 1.0f;
-        p = p + shift * share;
-        p.y -= 4.0f * sag * share * (1.0f - share);
+        p += shift * share - Vec3{0.0f, 4.0f * sag * share * (1.0f - share), 0.0f};
     }
     softBodyTargets(b, m, at, attached, out);
     return out;
 }
 
-void softBodyTargets(const SoftBody& b, const SoftBodyModel& m, const Transform& at, const Transform* attached, std::vector<Vec3>& out) {
+void softBodyTargets(const SoftBody& b, const SoftBodyModel& m, const Transform& at, const Transform* attached, std::vector<WorldPosition>& out) {
     if (!m.shape || m.held.empty()) return;
     out.resize(m.shape->particles.size());
     Vec3 middle{};

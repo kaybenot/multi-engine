@@ -22,10 +22,10 @@ AudioSystem* systemOf(void* host, int32_t isServer) {
 }
 }  // namespace
 
-// Plays an audio event. position3: where (null = at the listener, 2D); attach: an entity the sound
+// Plays an audio event. position6: where (null = at the listener, 2D); attach: an entity the sound
 // follows (0 = none); names / values: start values of local parameters (count of them); startTime: seconds
 // of the event's timeline to start from. Returns the sound's id (0: nothing plays).
-extern "C" ME_EXPORT uint64_t meAudioPlay(void* host, int32_t isServer, uint64_t event, const float* position3, uint32_t attach, float volume,
+extern "C" ME_EXPORT uint64_t meAudioPlay(void* host, int32_t isServer, uint64_t event, const float* position6, uint32_t attach, float volume,
                                           float pitch, const char* const* names, const float* values, int32_t count, float startTime) {
     AudioSystem* system = systemOf(host, isServer);
     if (!system) return 0;
@@ -35,9 +35,9 @@ extern "C" ME_EXPORT uint64_t meAudioPlay(void* host, int32_t isServer, uint64_t
     p.startTime = startTime;
     for (int32_t i = 0; names && values && i < count; ++i)
         if (names[i]) p.parameters.emplace_back(names[i], values[i]);
-    if (position3) {
+    if (position6) {
         p.positioned = true;
-        p.position = {position3[0], position3[1], position3[2]};
+        p.position = worldPosition(position6);
     }
     return system->play(event, p, attach);
 }
@@ -94,8 +94,8 @@ extern "C" ME_EXPORT void meAudioRelease(uint64_t id) { AudioEngine::instance().
 extern "C" ME_EXPORT int32_t meAudioIsPlaying(uint64_t id) { return AudioEngine::instance().playing(id) ? 1 : 0; }
 extern "C" ME_EXPORT void meAudioSetVolume(uint64_t id, float volume) { AudioEngine::instance().setVolume(id, volume); }
 extern "C" ME_EXPORT void meAudioSetPitch(uint64_t id, float pitch) { AudioEngine::instance().setPitch(id, pitch); }
-extern "C" ME_EXPORT void meAudioSetPosition(uint64_t id, const float* position3) {
-    if (position3) AudioEngine::instance().setPosition(id, {position3[0], position3[1], position3[2]}, {0, 0, -1});
+extern "C" ME_EXPORT void meAudioSetPosition(uint64_t id, const float* position6) {
+    if (position6) AudioEngine::instance().setPosition(id, worldPosition(position6), {0, 0, -1});
 }
 
 // Mixer: bus volumes (linear). bus: a name of Mixer.json, "" / "Master" = master.

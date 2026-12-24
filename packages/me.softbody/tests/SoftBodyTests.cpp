@@ -86,12 +86,12 @@ public:
     void put(EntityId e, const T& value) {
         *world.add<T>(e) = value;
     }
-    EntityId entity(Vec3 at, Quat rotation = {}) {
+    EntityId entity(const WorldPosition& at, Quat rotation = {}) {
         const EntityId e = world.create();
         put(e, Transform{at, rotation, {1, 1, 1}});
         return e;
     }
-    EntityId box(Vec3 at, Vec3 size, bool dynamic = false, float mass = 1.0f) {
+    EntityId box(const WorldPosition& at, Vec3 size, bool dynamic = false, float mass = 1.0f) {
         const EntityId e = entity(at);
         Collider c;
         c.shape = static_cast<uint32_t>(ColliderShape::Box);
@@ -105,7 +105,11 @@ public:
         }
         return e;
     }
-    std::vector<Vec3> particles(EntityId e) { return system->particles(e); }
+    std::vector<Vec3> particles(EntityId e, const WorldPosition& from = {}) {
+        std::vector<Vec3> out;
+        for (const WorldPosition& p : system->particles(e)) out.push_back(p - from);
+        return out;
+    }
     SoftBodies& soft() { return physics.softBodies(); }
 
 private:
@@ -538,7 +542,7 @@ void testClientCopy() {
         h.world.get<Transform>(e)->position.x = static_cast<float>(i) * kTick;  // what the server sends
         h.tick();
     }
-    Vec3 at;
+    WorldPosition at;
     Quat turned;
     CHECK(h.soft().placement(e, at, turned));
     std::printf("  the server has it at %.2f, the copy is at %.2f\n", h.world.get<Transform>(e)->position.x, at.x);
@@ -643,7 +647,7 @@ void testCape() {
     float palette[24];
     const Wearer rest;
     std::copy(std::begin(rest.palette), std::end(rest.palette), palette);
-    std::vector<Vec3> p;
+    std::vector<WorldPosition> p;
     const SoftBodyCapsule body{{0, 0.4f, 0}, {0, 1.5f, 0}, 0.2f};
     const auto run = [&](int steps, Vec3 at, bool capsules) {
         for (int i = 0; i < steps; ++i) {
@@ -651,7 +655,7 @@ void testCape() {
             soft.setWearerCapsules(7, capsules ? std::span<const SoftBodyCapsule>(&body, 1) : std::span<const SoftBodyCapsule>{});
             soft.step(kTick);
         }
-        CHECK(soft.positions(7, p) && allFinite(p));
+        CHECK(soft.positions(7, p) && allFinite({p.begin(), p.end()}));
     };
     const auto worst = [&](Vec3 shift) {  // how much farther than its reach a point is from where its bone has it
         float w = -FLT_MAX, held = 0.0f;
@@ -681,7 +685,7 @@ void testCape() {
     // drawn: the box with its bone, the cape's held edge with the other
     std::vector<MeshVertex> v;
     Vec3 lo, hi;
-    softBodyVertices(s, m, p, palette, 2, v, lo, hi);
+    softBodyVertices(s, m, {p.begin(), p.end()}, palette, 2, v, lo, hi);
     CHECK(v.size() == mesh->vertices.size() && std::abs(v[cape].position[1] - mesh->vertices[cape].position[1]) < 1e-5f && std::abs(v[0].position[2] - 0.1f) < 0.02f);
 }
 
@@ -718,6 +722,34 @@ void testFrameRates() {
     }
     std::printf("  jelly at 20 and at 60 ticks a second: %.3f and %.3f m high, its Transform at %.3f and %.3f\n", height[0], height[1], origin[0], origin[1]);
     CHECK(std::abs(height[0] - height[1]) < 0.03f && std::abs(origin[0] - origin[1]) < 0.03f && height[0] > 0.8f);
+}
+
+void testFarFromOrigin() {
+    std::printf("far from the origin\n");
+    // a cloth that hangs by its top edge and swings does the same at the origin and 1200 km from it, and one that falls on a
+    // box lies on it (how its folds fall is up to the last bit of rounding anywhere)
+    std::vector<Vec3> here;
+    for (const WorldPosition& origin : {WorldPosition{}, WorldPosition::at(1000000.3, 0, -700000.7)}) {
+        Host h(false);
+        const EntityId hanging = h.entity(origin + Vec3{5, 3, 0}, axisAngle({1, 0, 0}, 1.5707963f));
+        h.put(hanging, cloth(1, 1, 10, 10, kPinTop));
+        h.box(origin + Vec3{0, 0.5f, 0}, {1, 1, 1});
+        const EntityId falling = h.entity(origin + Vec3{0, 1.3f, 0}, axisAngle({1, 0, 0}, -1.5707963f));
+        h.put(falling, cloth(1.8f, 1.8f, 24, 24, 0));
+        h.run(1.5f);
+        const std::vector<Vec3> p = h.particles(hanging, origin), lying = h.particles(falling, origin);
+        const Bounds b = boundsOf(lying);
+        CHECK(!lying.empty() && allFinite(lying) && b.max.y > 0.98f && b.max.y < 1.1f && b.min.y < 0.8f);
+        CHECK(!p.empty() && allFinite(p));
+        if (here.empty()) {
+            here = p;
+            continue;
+        }
+        float off = 0;
+        for (size_t i = 0; i < std::min(p.size(), here.size()); ++i) off = std::max(off, length(p[i] - here[i]));
+        std::printf("  at most %.2f mm from the cloth at the origin\n", off * 1000.0f);
+        CHECK(p.size() == here.size() && off < 0.01f);
+    }
 }
 
 void testPush() {
@@ -787,7 +819,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "cost") return printCost(), 0;
     const std::pair<const char*, void (*)()> tests[] = {{"shapes", testShapes}, {"paint", testPaint},       {"cloth", testCloth}, {"collision", testCollision},
                                                         {"rope", testRope},     {"wind", testWind},         {"server", testServer}, {"copy", testClientCopy},
-                                                        {"cape", testCape},     {"rates", testFrameRates}, {"push", testPush},
+                                                        {"cape", testCape},     {"rates", testFrameRates}, {"push", testPush}, {"far", testFarFromOrigin},
                                                         {"free", testFree}};
     for (const auto& [name, test] : tests)
         if (argc < 2 || std::string_view(argv[1]) == name) test();

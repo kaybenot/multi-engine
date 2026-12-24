@@ -44,7 +44,7 @@ public:
     // entities whose surface came, went or changed (what lies on them has to wake up).
     void beginSurfaces();
     // `partOf`: e is one shape of that entity's body (Collider.body): its surface counts there in place of the body's.
-    void setSurface(EntityId e, const PhysicsSurface& surface, Vec3 position, const Quat& rotation, EntityId partOf = kInvalidEntity);
+    void setSurface(EntityId e, const PhysicsSurface& surface, const WorldPosition& position, const Quat& rotation, EntityId partOf = kInvalidEntity);
     // Entities of bodies.
     const std::vector<EntityId>& endSurfaces();
 

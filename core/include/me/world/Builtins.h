@@ -18,7 +18,7 @@ namespace me {
 // "smallest three", 32 bits); scale changes rarely, so it goes reliably.
 // Yaw / pitch / roll helpers: me/core/Math.h (quatFromYawPitchRoll, toYawPitchRoll, yawOf).
 struct Transform {
-    Vec3 position;
+    WorldPosition position;  // exact at any distance (me/core/Types.h); reads and assigns like a Vec3
     Quat rotation;  // unit quaternion; forward is -Z
     Vec3 scale{1.0f, 1.0f, 1.0f};
 };
@@ -69,7 +69,7 @@ inline constexpr float kWorldExtent = 16384.0f;
 struct PositionEncoding {
     float range = kWorldExtent;
     float precision = 0.002f;
-    int bits() const;  // per axis: 24 by default, at most 32
+    int bits() const;  // per axis: 24 by default, at most 48
 };
 
 // Registers the core components (Transform, Name, Attachment). Packages add theirs.

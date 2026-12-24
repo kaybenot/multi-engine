@@ -167,9 +167,7 @@ const abi::NativeApi& nativeApi() {
         a.clientSampleTransform = [](void* c, uint32_t e, float* pos, float* rotation) -> int32_t {
             Transform t;
             if (!static_cast<ClientHost*>(c)->sampleTransform(e, t)) return 0;
-            pos[0] = t.position.x;
-            pos[1] = t.position.y;
-            pos[2] = t.position.z;
+            std::memcpy(pos, &t.position, sizeof(t.position));
             std::memcpy(rotation, &t.rotation, sizeof(t.rotation));
             return 1;
         };
@@ -180,7 +178,7 @@ const abi::NativeApi& nativeApi() {
                 return kInvalidEntity;
             }
             std::string error;
-            EntityId e = scene::instantiatePrefab(*static_cast<World*>(world), *assets, prefab, {pos[0], pos[1], pos[2]},
+            EntityId e = scene::instantiatePrefab(*static_cast<World*>(world), *assets, prefab, worldPosition(pos),
                                                      Quat{rotation[0], rotation[1], rotation[2], rotation[3]}, &error);
             if (e == kInvalidEntity) logError("Instantiate: {}", error);
             return e;
@@ -435,7 +433,7 @@ const abi::NativeApi& nativeApi() {
         };
         a.serverRestored = [](void* s) -> int32_t { return static_cast<MapInstance*>(s)->restored() ? 1 : 0; };
         a.serverSendAround = [](void* s, const float* p, float radius, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
-            if (p) static_cast<MapInstance*>(s)->sendRpcAround(Vec3{p[0], p[1], p[2]}, radius, rpc, bytes(data, len), rel != 0);
+            if (p) static_cast<MapInstance*>(s)->sendRpcAround(worldPosition(p), radius, rpc, bytes(data, len), rel != 0);
         };
         a.componentSetPredicted = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setPredicted(name ? name : "") ? 1 : 0;
@@ -501,15 +499,16 @@ const abi::NativeApi& nativeApi() {
         a.splinePlace = [](void* world, uint32_t entity, float distance, float* out) -> int32_t {
             const PlacedSpline spline = placedSpline(*static_cast<const World*>(world), entity);
             if (!spline) return 0;
-            const SplinePlace p = spline.at(distance);
+            const PlacedSplinePlace p = spline.at(distance);
             const Quat r = p.rotation();
-            const float values[10] = {p.position.x, p.position.y, p.position.z, r.x, r.y, r.z, r.w, p.tangent.x, p.tangent.y, p.tangent.z};
-            std::memcpy(out, values, sizeof(values));
+            const float values[7] = {r.x, r.y, r.z, r.w, p.tangent.x, p.tangent.y, p.tangent.z};
+            std::memcpy(out, &p.position, sizeof(p.position));
+            std::memcpy(out + 6, values, sizeof(values));
             return 1;
         };
         a.splineClosest = [](void* world, uint32_t entity, const float* p) -> float {
             const PlacedSpline spline = placedSpline(*static_cast<const World*>(world), entity);
-            return spline ? spline.closest({p[0], p[1], p[2]}) : 0.0f;
+            return spline ? spline.closest(worldPosition(p)) : 0.0f;
         };
         a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;
@@ -606,7 +605,7 @@ const abi::NativeApi& nativeApi() {
         a.serverSimulationLod = [](void* s, const float* p, uint32_t* farTickInterval) -> int32_t {
             const SimulationCells& cells = static_cast<MapInstance*>(s)->simulation();
             if (farTickInterval) *farTickInterval = cells.settings().farTickInterval;
-            return static_cast<int32_t>(cells.lod(Vec3{p[0], p[1], p[2]}));
+            return static_cast<int32_t>(cells.lod(worldPosition(p)));
         };
         return a;
     }();
