@@ -13,6 +13,7 @@
 #include "me/animation/Skeleton.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Mesh.h"
+#include "MeshLods.h"
 
 namespace me::editor {
 
@@ -36,6 +37,9 @@ struct ImportSettings {
     // "animation": {"convert": false} turns off converting the takes to Studio clips (on by default, existing projects
     // included: docs/design/animation-studio.md)
     bool convertClips = true;
+    // "lods": {"enabled": true, "count": 6, "reduction": 0.5, "minTriangles": 64, "maxError": 0.1}: simplified copies for
+    // drawing the model far away (docs/design/mesh-lod.md); only what differs from the defaults is written
+    MeshLodSettings lods;
 };
 
 // A model file this package imports: AssetType::Model but not the modeler's .polymesh.
@@ -64,6 +68,7 @@ struct ImportedMaterial {
 };
 
 struct ModelImport {
+    MeshLodSettings lods;           // how writeModelImport() simplifies the mesh (from the import settings)
     MeshData mesh;                  // skinned (mesh.skin) when the skeleton is not empty
     anim::Skeleton skeleton;        // empty: a static model (its node transforms are baked in)
     anim::AnimationClipSet clips;

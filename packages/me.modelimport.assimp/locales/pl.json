@@ -32,6 +32,11 @@
     "The name to use in AnimationPlayer.Clip / Animation.Play": "Nazwa do użycia w AnimationPlayer.Clip / Animation.Play",
     "Use these settings for every model in this folder": "Użyj tych ustawień dla każdego modelu w tym folderze",
     "Convert animations to Studio clips": "Konwertuj animacje na klipy Studia",
-    "On: each take becomes an editable .clip in \"<Model> Animations\" and the model plays those clips (edits survive reimports). Off: the takes play as imported (large motion capture libraries).": "Włączone: każdy take staje się edytowalnym .clip w \"<Model> Animations\", a model odtwarza te klipy (zmiany przetrwają reimport). Wyłączone: take'i grają tak, jak je zaimportowano (duże biblioteki motion capture)."
+    "On: each take becomes an editable .clip in \"<Model> Animations\" and the model plays those clips (edits survive reimports). Off: the takes play as imported (large motion capture libraries).": "Włączone: każdy take staje się edytowalnym .clip w \"<Model> Animations\", a model odtwarza te klipy (zmiany przetrwają reimport). Wyłączone: take'i grają tak, jak je zaimportowano (duże biblioteki motion capture).",
+    "Simplified copies": "Uproszczone kopie",
+    "Copies of the model with fewer triangles, drawn when it is far away (Project Settings > Rendering > Model detail says how soon). Physics and navigation keep the full model.": "Kopie modelu z mniejszą liczbą trójkątów, rysowane gdy jest daleko (Ustawienia projektu > Rendering > Szczegółowość modeli mówi, jak wcześnie). Fizyka i nawigacja używają pełnego modelu.",
+    "Copies": "Liczba kopii",
+    "Triangles kept by each": "Trójkąty zostające w każdej",
+    "Largest error (share of the size)": "Największy błąd (część rozmiaru)"
   }
 }
