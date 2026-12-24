@@ -240,6 +240,7 @@ void ContentBrowserPanel::drawFolderTree(const fs::path& folder, const char* lab
     }
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, 2.0f));
     const bool open = ImGui::TreeNodeEx(pathToUtf8(folder).c_str(), flags, "%s", "");
+    ui::logItemText(pathToUtf8(folder.filename()).c_str());  // its name is drawn beside the node, for an agent it is told here
     ImGui::PopStyleVar();
     {
         const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
