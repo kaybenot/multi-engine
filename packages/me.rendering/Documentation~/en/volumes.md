@@ -22,6 +22,7 @@ Every frame each camera blends the volumes that reach it: first the project's **
 | Sky | Gradient Sky, Cubemap Sky, Physically Based Sky | The skies. |
 | Fog | Fog | Height fog, optionally volumetric (lit by the sun with shadows and by local lights). |
 | Clouds | Volumetric Clouds, Cloud Layer | Ray-marched 3D clouds and a cheap 2D layer. |
+| Wind | Wind | What moves grass and trees (package Vegetation): speed, direction, gusts. |
 | Lens | Depth Of Field, Motion Blur | |
 | Lighting | Ambient Occlusion, Screen Space Reflections | |
 

@@ -28,6 +28,7 @@
 // deferred lighting path (me_gbuffer.slang) instead of being lit here.
 #pragma once
 #include "me_core.slang"
+#include "me_wind.slang"
 #include "me_lighting.slang"
 #include "me_fog.slang"
 #include "me_gbuffer.slang"
@@ -149,6 +150,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     MEVaryings o;
     o.positionOS = vo.position;
     o.positionWS = meObjectToWorld(inst, vo.position);
+    if (input.rollHighlight.w > 0.0)  // a plant (SceneInstance::wind)
+        o.positionWS += meWindSway(inst.position, o.positionWS, input.rollHighlight.w);
     o.normalOS = vo.normal;
     o.normalWS = meObjectToWorldNormal(inst, vo.normal);
     o.bindPositionOS = g.bindPositionOS;

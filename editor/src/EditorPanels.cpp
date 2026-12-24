@@ -138,6 +138,8 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Action: return tr("Action");
         case AssetType::RenderTexture: return tr("Render Texture");
         case AssetType::SoftBody: return tr("Soft Body");
+        case AssetType::Vegetation: return tr("Vegetation");
+        case AssetType::VegetationMap: return tr("Vegetation Map");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }

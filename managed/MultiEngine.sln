@@ -35,6 +35,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.SoftBody", "..\
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Terrain", "..\packages\me.terrain\Managed\MultiEngine.Terrain.csproj", "{6C1E2B8A-4F3D-4E7A-9B21-7A5D3C9E8F14}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Vegetation", "..\packages\me.vegetation\Managed\MultiEngine.Vegetation.csproj", "{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Vfx", "..\packages\me.vfx\Managed\MultiEngine.Vfx.csproj", "{3C7A51E2-9B4D-4E86-A1F0-5D2B8C6E7F19}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Auth", "..\packages\me.auth\Managed\MultiEngine.Auth.csproj", "{D98A263F-8C63-49DC-AA75-0F19421AC999}"
@@ -245,6 +247,18 @@ Global
 		{6C1E2B8A-4F3D-4E7A-9B21-7A5D3C9E8F14}.Release|x64.Build.0 = Release|Any CPU
 		{6C1E2B8A-4F3D-4E7A-9B21-7A5D3C9E8F14}.Release|x86.ActiveCfg = Release|Any CPU
 		{6C1E2B8A-4F3D-4E7A-9B21-7A5D3C9E8F14}.Release|x86.Build.0 = Release|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Debug|x64.Build.0 = Debug|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Debug|x86.Build.0 = Debug|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Release|x64.ActiveCfg = Release|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Release|x64.Build.0 = Release|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Release|x86.ActiveCfg = Release|Any CPU
+		{3E9A5D17-86C2-4B0F-A5D4-1F7C2B6E9A38}.Release|x86.Build.0 = Release|Any CPU
 		{3C7A51E2-9B4D-4E86-A1F0-5D2B8C6E7F19}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{3C7A51E2-9B4D-4E86-A1F0-5D2B8C6E7F19}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{3C7A51E2-9B4D-4E86-A1F0-5D2B8C6E7F19}.Debug|x64.ActiveCfg = Debug|Any CPU
