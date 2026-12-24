@@ -71,6 +71,7 @@ public:
     }
     bool ok() const { return ok_; }
     size_t position() const { return pos_; }
+    size_t remaining() const { return data_.size() - pos_; }
     void seek(size_t p) {
         if (p > data_.size()) ok_ = false;
         else pos_ = p;

@@ -46,12 +46,20 @@ void AnimationSettings::read(const nlohmann::json& j) {
     // each step farther than the one before it (0: off)
     for (size_t i = 1; i < 3; ++i)
         if (lodDistances[i] > 0.0f && lodDistances[i] < lodDistances[i - 1]) lodDistances[i] = lodDistances[i - 1];
+    jsonRead(j, "offscreenInterval", offscreenInterval);
+    offscreenInterval = std::clamp(offscreenInterval, 1, 100000);
+    jsonRead(j, "offscreenMargin", offscreenMargin);
+    offscreenMargin = std::clamp(offscreenMargin, 0.0f, 100000.0f);
     jsonRead(j, "hitCapsuleMinRadius", hitCapsuleMinRadius);
     hitCapsuleMinRadius = std::clamp(hitCapsuleMinRadius, 0.0f, 1.0f);
 }
 
 nlohmann::json AnimationSettings::write() const {
-    return {{"poseLod", poseLod}, {"lodDistances", {lodDistances[0], lodDistances[1], lodDistances[2]}}, {"hitCapsuleMinRadius", hitCapsuleMinRadius}};
+    return {{"poseLod", poseLod},
+            {"lodDistances", {lodDistances[0], lodDistances[1], lodDistances[2]}},
+            {"offscreenInterval", offscreenInterval},
+            {"offscreenMargin", offscreenMargin},
+            {"hitCapsuleMinRadius", hitCapsuleMinRadius}};
 }
 
 // ------------------------------------------------------------------ assets
@@ -63,14 +71,17 @@ AnimationAssets& AnimationAssets::instance() {
 
 namespace {
 
-// The three ways a clip file is read are three assets of the same file (how much of it is in memory).
+// The ways a clip file is read are assets of the same file (how much of it is in memory).
 struct ClipsAll : AnimationClipSet {};
+struct ClipsSampling : AnimationClipSet {};
 struct ClipsProperties : AnimationClipSet {};
 struct ClipsMetadata : AnimationClipSet {};
 
 size_t clipBytes(const AnimationClipSet& set) {
     size_t bytes = sizeof(AnimationClipSet) + set.clips.capacity() * sizeof(AnimationClip);
     for (const AnimationClip& clip : set.clips) {
+        bytes += clip.packed.channels.capacity() * sizeof(PackedKeys::Channel) + clip.packed.blocks.capacity() * sizeof(PackedKeys::Block) +
+                 clip.packed.keys.capacity() * sizeof(uint16_t);
         bytes += clip.events.capacity() * sizeof(ClipEvent) + clip.markers.capacity() * sizeof(ClipMarker) +
                  clip.properties.capacity() * sizeof(PropertyTrack) + clip.tracks.capacity() * sizeof(AnimationTrack);
         for (const AnimationTrack& t : clip.tracks)
@@ -87,7 +98,7 @@ void registerClips(AssetManager& manager, ClipLoad what) {
     options.importedExtension = ".anim";
     options.optional = true;  // a model without clips has no file
     options.label = "animation";
-    if (what == ClipLoad::All) options.kind = AssetType::Model;  // what a map preloads of its models
+    if (what == ClipLoad::Sampling) options.kind = AssetType::Model;  // what a map preloads of its models
     manager.registerLoader<T>(
         [what](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<T> {
             auto set = std::make_shared<T>();
@@ -111,6 +122,7 @@ AssetLoaderSet& animationLoaders() {
                 },
                 [](const Skeleton& s) { return sizeof(Skeleton) + s.bones.capacity() * sizeof(Bone); }, skeleton);
             registerClips<ClipsAll>(manager, ClipLoad::All);
+            registerClips<ClipsSampling>(manager, ClipLoad::Sampling);
             registerClips<ClipsProperties>(manager, ClipLoad::Properties);
             registerClips<ClipsMetadata>(manager, ClipLoad::Metadata);
             AssetLoaderOptions tree;
@@ -136,6 +148,7 @@ AssetLoaderSet& animationLoaders() {
         [](AssetManager& manager) {
             manager.unregisterLoader<Skeleton>();
             manager.unregisterLoader<ClipsAll>();
+            manager.unregisterLoader<ClipsSampling>();
             manager.unregisterLoader<ClipsProperties>();
             manager.unregisterLoader<ClipsMetadata>();
             manager.unregisterLoader<BlendTree>();
@@ -160,6 +173,7 @@ void AnimationAssets::clear() {
     AssetManager& manager = AssetManager::instance();
     manager.invalidateAll<Skeleton>(true);
     manager.invalidateAll<ClipsAll>(true);
+    manager.invalidateAll<ClipsSampling>(true);
     manager.invalidateAll<ClipsProperties>(true);
     manager.invalidateAll<ClipsMetadata>(true);
     manager.invalidateAll<BlendTree>(true);
@@ -169,7 +183,7 @@ void AnimationAssets::clear() {
 uint64_t AnimationAssets::generation() const {
     const AssetManager& manager = AssetManager::instance();
     // (each only grows, so their sum changes whenever one of them does)
-    return 1 + manager.generation<Skeleton>() + manager.generation<ClipsAll>() + manager.generation<ClipsProperties>() +
+    return 1 + manager.generation<Skeleton>() + manager.generation<ClipsAll>() + manager.generation<ClipsSampling>() + manager.generation<ClipsProperties>() +
            manager.generation<ClipsMetadata>() + manager.generation<BlendTree>() + manager.generation<AnimatorController>();
 }
 
@@ -179,6 +193,7 @@ std::shared_ptr<const AnimationClipSet> AnimationAssets::clips(uint64_t id, Clip
     switch (what) {
         case ClipLoad::Metadata: return loadedAsset<ClipsMetadata>(id);
         case ClipLoad::Properties: return loadedAsset<ClipsProperties>(id);
+        case ClipLoad::Sampling: return loadedAsset<ClipsSampling>(id);
         case ClipLoad::All:
         default: return loadedAsset<ClipsAll>(id);
     }
@@ -403,11 +418,9 @@ bool loopOf(const Motion& m, uint32_t flags) {
     return (flags & kAnimationOnce) == 0;
 }
 
-// Blend tree weights for the parameters and the blended length of one cycle (seconds).
-float treeCycle(Motion& m, const AnimationParameters* params) {
+// Blend tree weights at a point and the blended length of one cycle (seconds).
+float treeCycle(Motion& m, float x, float y) {
     const BlendTree& tree = *m.tree;
-    const float x = params ? params->get(nameHash(tree.parameterX)) : 0.0f;
-    const float y = params ? params->get(nameHash(tree.parameterY)) : 0.0f;
     blendWeights(tree, x, y, m.weights);
     float cycle = 0.0f, used = 0.0f;
     for (size_t i = 0; i < m.parts.size() && i < m.weights.size(); ++i) {
@@ -416,6 +429,15 @@ float treeCycle(Motion& m, const AnimationParameters* params) {
         used += m.weights[i];
     }
     return used > 0.0f && cycle > 1e-4f ? cycle / used : 0.0f;
+}
+// The same for an entity's parameters now.
+float treeCycle(Motion& m, const AnimationParameters* params) {
+    return treeCycle(m, params ? params->get(nameHash(m.tree->parameterX)) : 0.0f, params ? params->get(nameHash(m.tree->parameterY)) : 0.0f);
+}
+void treePoint(const Motion& m, const AnimationParameters* params, PlayedMotion& out) {
+    if (!m.tree || !params) return;
+    out.x = params->get(nameHash(m.tree->parameterX));
+    out.y = params->get(nameHash(m.tree->parameterY));
 }
 
 // Moves a motion on by `step` seconds of its time (a tree: by the part of a cycle that is).
@@ -653,7 +675,7 @@ void AnimationSystem::start(Instance& inst, const AnimationPlayer& player, doubl
     inst.started = true;
     inst.deferred = false;
     inst.warned = false;
-    inst.current = makeMotion(player.clips, inst.clipName, inst.mesh, inst.skeleton.get(), ClipLoad::All);
+    inst.current = makeMotion(player.clips, inst.clipName, inst.mesh, inst.skeleton.get(), ClipLoad::Sampling);
     inst.current.loop = loopOf(inst.current, player.flags);
     inst.current.speed = player.speed;
     inst.current.time = initialTime;
@@ -672,8 +694,8 @@ void AnimationSystem::updatePlayer(World& world, Instance& inst, const Animation
     const bool skinned = refreshModel(world, inst);
     if (inst.generation != generation_) {
         inst.generation = generation_;
-        refreshMotion(inst.current, inst.skeleton.get(), ClipLoad::All);
-        refreshMotion(inst.previous, inst.skeleton.get(), ClipLoad::All);
+        refreshMotion(inst.current, inst.skeleton.get(), ClipLoad::Sampling);
+        refreshMotion(inst.previous, inst.skeleton.get(), ClipLoad::Sampling);
     }
     const AnimationParameters* params = lookup<AnimationParameters>(world, paramsId_, inst.entity, inst.paramsRef);
     const bool timed = client_ && inst.entity < kFirstLocalEntity && player.startTick != 0;
@@ -765,8 +787,8 @@ void AnimationSystem::updateOverlay(World& world, Instance& inst, const Animatio
     Instance::Overlay& o = inst.overlay;
     refreshModel(world, inst);
     if (inst.generation != generation_) {  // updateAnimator refreshes the rest (it runs after this)
-        refreshMotion(o.motion, inst.skeleton.get(), ClipLoad::All);
-        refreshMotion(o.from, inst.skeleton.get(), ClipLoad::All);
+        refreshMotion(o.motion, inst.skeleton.get(), ClipLoad::Sampling);
+        refreshMotion(o.from, inst.skeleton.get(), ClipLoad::Sampling);
     }
     const bool explicitClip = (player.flags & kAnimationExplicitStart) && (player.clip[0] || player.clips);
     const bool timed = client_ && inst.entity < kFirstLocalEntity && player.startTick != 0;
@@ -791,7 +813,7 @@ void AnimationSystem::updateOverlay(World& world, Instance& inst, const Animatio
         o.known = true;
         const uint32_t maskPreset = (player.flags & kAnimationMaskBits) >> kAnimationMaskShift;
         if (maskPreset != o.maskPreset) o.maskPreset = maskPreset, o.mask.clear();
-        o.motion = makeMotion(player.clips, o.clip, inst.mesh, inst.skeleton.get(), ClipLoad::All);
+        o.motion = makeMotion(player.clips, o.clip, inst.mesh, inst.skeleton.get(), ClipLoad::Sampling);
         o.motion.loop = false;
         o.motion.speed = player.speed;
         o.motion.time = 0.0;
@@ -1166,26 +1188,80 @@ void AnimationSystem::gatherFeet(World& world, Instance& inst, const Transform& 
     if (fp) inst.foot.maxSlope = std::clamp(fp->maxSlope, 0.0f, 89.0f) * 0.01745329f;
 }
 
-// Pose update LOD: a model far from every camera gets new bones only every few frames (the time its clips run on is
-// counted every frame). A transition that starts, and a model not posed yet, pose at once.
+void AnimationSystem::viewed(const SkinPoseView* views, size_t count) {
+    // a picture's free views replace the ones of earlier frames; a camera's replaces its own
+    for (size_t i = 0; i < count; ++i) {
+        const EntityId camera = views[i].camera;
+        std::erase_if(drawn_, [&](const DrawnView& d) { return d.view.camera == camera && (camera != kInvalidEntity || d.frame != frame_); });
+        drawn_.push_back({views[i], frame_});
+    }
+}
+
+// What this frame's cameras see. Every Camera entity counts, where it is now: the renderer may draw through any of them
+// next. How wide each one's picture is comes from the last time it was drawn.
+void AnimationSystem::findViews(World& world) {
+    views_.clear();
+    if (!settings_.poseLod) return;
+    constexpr uint64_t kKept = 8;  // frames a view that is no longer drawn counts (a renderer may skip some)
+    std::erase_if(drawn_, [&](const DrawnView& d) { return d.frame + kKept < frame_; });
+    float widest = 0.0f;
+    for (const DrawnView& d : drawn_) {
+        widest = std::max(widest, d.view.aspect);
+        if (d.view.camera != kInvalidEntity) continue;
+        views_.push_back(d.view.orthographicSize > 0.0f ? PoseFrustum::ortho(d.view.position, d.view.rotation, d.view.orthographicSize, d.view.aspect)
+                                                        : PoseFrustum::perspective(d.view.position, d.view.rotation, d.view.fovY, d.view.aspect));
+    }
+    if (widest <= 0.0f) widest = 2.4f;  // nothing drawn yet: as wide as screens get
+    if (cameraId_ == kInvalidComponent) return;
+    for (EntityId e : world.entitiesWith(cameraId_)) {
+        Transform t;
+        if (!placement(world, e, t)) continue;
+        const auto& c = *static_cast<const Camera*>(world.get(cameraId_, e));
+        float aspect = widest;
+        for (const DrawnView& d : drawn_)
+            if (d.view.camera == e) aspect = d.view.aspect;
+        views_.push_back(c.projection == static_cast<uint32_t>(CameraProjection::Orthographic)
+                             ? PoseFrustum::ortho(t.position, t.rotation, c.orthographicSize, aspect)
+                             : PoseFrustum::perspective(t.position, t.rotation, c.fieldOfView * 0.01745329f, aspect));
+    }
+}
+
+// Whether a posed model may be in a picture (its last bounds, with the margin of the settings).
+bool AnimationSystem::inView(const Instance& inst, const Transform& t) const {
+    const Vec3 middle = (inst.boundsMin + inst.boundsMax) * 0.5f, half = (inst.boundsMax - inst.boundsMin) * 0.5f;
+    const float scale = std::max({std::fabs(t.scale.x), std::fabs(t.scale.y), std::fabs(t.scale.z)});
+    const WorldPosition center = t.position + rotate(normalize(t.rotation), Vec3{middle.x * t.scale.x, middle.y * t.scale.y, middle.z * t.scale.z});
+    const float radius = std::sqrt(lengthSq(half)) * scale + settings_.offscreenMargin;
+    for (const PoseFrustum& v : views_)
+        if (v.sees(center, radius)) return true;
+    return false;
+}
+
+// Pose update LOD: a model far from every camera, or outside all their views, gets new bones only every few frames (the
+// time its clips run on is counted every frame). A transition that starts, a model not posed yet and one that comes into
+// view pose at once.
 bool AnimationSystem::lodDue(World& world, Instance& inst, float dt) {
-    if (!settings_.poseLod || cameras_.empty() || !inst.posed || inst.palette.empty() || inst.inertialStart || inst.entryStart) {
+    Transform t;
+    bool placed = false, seen = true;
+    if (!settings_.poseLod || views_.empty() || !inst.posed || inst.palette.empty() || inst.inertialStart || inst.entryStart) {
         inst.lodWait = 0;
-    } else if (inst.lodWait > 0) {
+        inst.offscreen = false;
+    } else if (inst.lodWait > 0 && !(inst.offscreen && (placed = placement(world, inst.entity, t)) && inView(inst, t))) {
         --inst.lodWait;
         inst.lodDt += dt;
         inst.lodPoseDt += inst.poseDt;
         inst.shownFrame = frame_;  // the pose on screen is still the last one made
         return false;
     } else {
-        Transform t;
         float nearest = 0.0f;
-        if (placement(world, inst.entity, t)) {
+        if (placed || (placed = placement(world, inst.entity, t))) {
             nearest = 1e30f;
-            for (const Vec3& c : cameras_) nearest = std::min(nearest, lengthSq(c - t.position));
+            for (const PoseFrustum& v : views_) nearest = std::min(nearest, lengthSq(v.position - t.position));
             nearest = std::sqrt(nearest);
+            seen = settings_.offscreenInterval <= 1 || inView(inst, t);
         }
-        const unsigned interval = settings_.poseInterval(nearest);
+        inst.offscreen = !seen;
+        const unsigned interval = settings_.poseInterval(nearest) * (seen ? 1u : static_cast<unsigned>(settings_.offscreenInterval));
         // entities spread over the frames of their interval, so a crowd is not posed all in one frame
         inst.lodWait = interval > 1 ? (interval - 1) - static_cast<uint32_t>((inst.entity + frame_) % interval) % interval : 0;
     }
@@ -1225,12 +1301,7 @@ void AnimationSystem::update(World& world, float dt) {
     assets.poll();
     generation_ = assets.generation();
     tree_.invalidate();
-    cameras_.clear();
-    if (settings_.poseLod && cameraId_ != kInvalidComponent)
-        for (EntityId c : world.entitiesWith(cameraId_)) {
-            Transform t;
-            if (placement(world, c, t)) cameras_.push_back(t.position);
-        }
+    findViews(world);
 
     findRagdolls(world);
     findWheels(world);
@@ -1356,12 +1427,12 @@ Motion& AnimationSystem::stateMotion(Instance& inst, int layer, int state) {
     Motion& m = motions[static_cast<size_t>(state)];
     if (m.valid() || m.asset == ~uint64_t{0}) return m;
     const AnimatorStateDef& s = c.states[static_cast<size_t>(state)];
-    m = makeMotion(s.motion, s.clip.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::All, false);
-    if (!m.valid() && !s.clip.empty()) m = makeMotion(s.motion ? s.motion : inst.mesh, s.clip.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::All);
+    m = makeMotion(s.motion, s.clip.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::Sampling, false);
+    if (!m.valid() && !s.clip.empty()) m = makeMotion(s.motion ? s.motion : inst.mesh, s.clip.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::Sampling);
     if (!m.valid() && s.clip.empty()) {  // a model state without a clip name: its first clip
         const uint64_t source = s.motion ? s.motion : inst.mesh;
         if (auto set = AnimationAssets::instance().clips(source, ClipLoad::Metadata); set && !set->clips.empty())
-            m = makeMotion(source, set->clips.front().name.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::All);
+            m = makeMotion(source, set->clips.front().name.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::Sampling);
     }
     m.loop = s.loop;
     if (!m.valid()) m.asset = ~uint64_t{0};  // nothing to play: do not look it up every frame
@@ -1720,9 +1791,12 @@ void AnimationServerSystem::update(World& world, float dt) {
         for (size_t i = 0; i < players.size(); ++i) {
             const EntityId e = players[i];
             Entry& entry = entryAt(playerSlots_, i, e);
-            if (entry.seen == frame_) continue;  // its animator played above
-            entry.seen = frame_;
             auto* player = reinterpret_cast<AnimationPlayer*>(static_cast<uint8_t*>(world.denseData(playerId_)) + i * stride);
+            if (entry.seen == frame_) {  // its animator played above; an action's clip over it
+                trackAction(entry, *player);
+                continue;
+            }
+            entry.seen = frame_;
             updatePlayer(world, entry, *player, dt);
         }
     }
@@ -1747,10 +1821,20 @@ void AnimationServerSystem::updatePlayer(World& world, Entry& entry, AnimationPl
     const Tick stamp = instance_ ? instance_->currentTick() + 1 : 0;
     const double interval = instance_ ? instance_->tickInterval() : dt;
     const bool paused = (player.flags & kAnimationPaused) != 0;
+    entry.stamp = stamp;
+    if (entry.controller) {  // it had an animator: the player plays now
+        entry.controller.reset();
+        entry.asset = 0;
+        entry.machine = MachineState{};
+        entry.stateMotions.clear();
+        entry.layers.clear();
+        if (entry.played) entry.played->clear();
+    }
     const bool changed = !entry.started || std::strncmp(entry.clipName, player.clip, sizeof(entry.clipName)) != 0 || entry.clipsAsset != player.clips ||
                          entry.sequence != player.sequence;
     if (changed) {
         const float fade = entry.started ? player.fade : 0.0f;
+        trackStart(entry, player, fade);
         if (entry.current.valid() && fade > 0.0f) {
             entry.previous = std::move(entry.current);
             entry.fadeElapsed = 0.0f;
@@ -1786,12 +1870,13 @@ void AnimationServerSystem::updatePlayer(World& world, Entry& entry, AnimationPl
         refreshMotion(entry.current, nullptr, ClipLoad::Properties);
         refreshMotion(entry.previous, nullptr, ClipLoad::Properties);
     }
+    const AnimationParameters* params = paramsId_ != kInvalidComponent ? static_cast<const AnimationParameters*>(world.get(paramsId_, entry.entity)) : nullptr;
     if (!entry.current.valid() && !entry.previous.valid()) {
+        trackPlayer(entry, player, params, paused, interval);  // (it may play the model's own clips, which only bones need)
         if (!entry.properties.idle()) entry.properties.release(world, driven_);
         return;
     }
     // the times always run (a few additions): bones posed on demand (hit capsules) need them
-    const AnimationParameters* params = paramsId_ != kInvalidComponent ? static_cast<const AnimationParameters*>(world.get(paramsId_, entry.entity)) : nullptr;
     if (entry.current.valid()) {
         entry.current.loop = loopOf(entry.current, player.flags);
         entry.current.speed = player.speed;
@@ -1813,6 +1898,7 @@ void AnimationServerSystem::updatePlayer(World& world, Entry& entry, AnimationPl
         }
     }
     entry.fadeWeight = w;
+    trackPlayer(entry, player, params, paused, interval);
     if (!entry.current.properties && !entry.previous.properties && !entry.current.events && !entry.previous.events && entry.properties.idle() &&
         !entry.current.tree)
         return;  // nothing more for the server to do: no fields, no events (clients pose the bones)
@@ -1865,10 +1951,12 @@ void AnimationServerSystem::updateAnimator(World& world, Entry& entry, Animator&
         }
         entry.controller = std::move(controller);  // edited while playing: the state stays
         entry.stateMotions.clear();
+        if (entry.played) entry.played->clear();  // (its states may have other numbers)
         entry.layers.resize(entry.controller->layers.size());
         for (Entry::Layer& l : entry.layers) l.stateMotions.clear();
         entry.generation = generation_;
     }
+    entry.stamp = instance_ ? instance_->currentTick() + 1 : 0;
     const EntityId e = entry.entity;
     const AnimationParameters* params = paramsId_ != kInvalidComponent ? static_cast<const AnimationParameters*>(world.get(paramsId_, e)) : nullptr;
     const AnimatorController& controller = *entry.controller;
@@ -1938,6 +2026,12 @@ void AnimationServerSystem::updateAnimator(World& world, Entry& entry, Animator&
         if (f.next) motionEvents(*f.next, weight * f.w, emitFor(c.states[static_cast<size_t>(m.next)]));
         anyProperties |= f.cur->properties || (f.next && f.next->properties);
     }
+    if (instance_ && instance_->history().recording(e)) {
+        machineLayers(entry, params, playedLayers_);
+        recordPlayed(entry, playedLayers_);
+    } else {
+        entry.played.reset();
+    }
     if (!anyProperties) return;
     // property tracks: the base, then each layer over what is under it (as on clients)
     mix_.clear();
@@ -2006,17 +2100,23 @@ const ClipRef* AnimationServerSystem::boneClip(Entry& entry, const AnimationClip
     if (!clip) return nullptr;
     for (auto& [key, ref] : entry.boneClips)
         if (key == clip) return ref.clip ? &ref : nullptr;
-    entry.boneClips.emplace_back(clip, resolveClip(asset, clip->name, entry.boneSkeleton, ClipLoad::All));
+    entry.boneClips.emplace_back(clip, resolveClip(asset, clip->name, entry.boneSkeleton, ClipLoad::Sampling));
     const ClipRef& ref = entry.boneClips.back().second;
     return ref.clip ? &ref : nullptr;
 }
 
 // A motion's local pose at `time` (its time axis: seconds of a clip, cycles of a tree), with the keys of its clips.
-void AnimationServerSystem::sampleAt(Entry& entry, const Motion& m, double time, std::vector<BoneTransform>& pose) {
+void AnimationServerSystem::sampleAt(Entry& entry, const Motion& m, double time, std::vector<BoneTransform>& pose,
+                                     const std::vector<BoneTransform>* under) {
     const Skeleton& skeleton = *entry.boneSkeleton;
     pose.resize(skeleton.bones.size());
     if (m.single.clip) {
         if (const ClipRef* r = boneClip(entry, m.single.clip, m.asset)) {
+            if (under && !(r->clip->flags & kClipAdditive)) {
+                pose = *under;
+                sampleClipOver(*r->clip, r->map, static_cast<float>(time), m.loop, pose);
+                return;
+            }
             sampleClip(*r->clip, r->map, skeleton, static_cast<float>(time), m.loop, pose);
             return;
         }
@@ -2036,6 +2136,10 @@ void AnimationServerSystem::sampleAt(Entry& entry, const Motion& m, double time,
         }
         if (accumulated > 0.0f) return;
     }
+    if (under) {  // a state that plays nothing: no change to what is under the layer
+        pose = *under;
+        return;
+    }
     for (size_t b = 0; b < pose.size(); ++b) pose[b] = skeleton.bones[b].rest;
 }
 
@@ -2052,13 +2156,10 @@ bool AnimationServerSystem::animatedPose(EntityId entity, NetTime time, std::vec
     // where the entity was: its history at that time, else its Transform now
     const auto* stored = transformId_ != kInvalidComponent ? static_cast<const Transform*>(world_.get(transformId_, entity)) : nullptr;
     placement = stored ? *stored : Transform{};
-    const NetTime now = instance_ ? tickToTime(instance_->currentTick() + 1, static_cast<uint32_t>(std::lround(1.0 / instance_->tickInterval()))) : 0;
-    const bool past = instance_ && time > 0 && time < now;
-    if (past) {
+    if (instance_ && time > 0 && time < instance_->netNow()) {
         HistoryState h;
         if (instance_->history().tryGet(entity, time, HistoryAxis::Server, h)) placement.position = h.position, placement.rotation = h.rotation;
     }
-    const double back = past ? netTimeToSeconds(now - time) : 0.0;  // seconds to wind back
     auto it = index_.find(entity);
     if (it == index_.end()) {  // nothing plays: the bind pose
         model = shape->rest;
@@ -2070,148 +2171,319 @@ bool AnimationServerSystem::animatedPose(EntityId entity, NetTime time, std::vec
         entry.boneGeneration = generation_;
         entry.boneClips.clear();
         entry.layerMasks.clear();
-        entry.overlay = Motion{};
-        entry.overlayClip[0] = 0;
         entry.boneStates.clear();
+        for (Entry::PlayedClip& c : entry.clips) c.motion.reset();
     }
-    const AnimationParameters* params = paramsId_ != kInvalidComponent ? static_cast<const AnimationParameters*>(world_.get(paramsId_, entity)) : nullptr;
-    std::vector<BoneTransform>& local = poseLocal_;
-    if (entry.controller) {
-        // the animator: each layer's state (and the one it fades to) wound back by `back`
-        const AnimatorController& controller = *entry.controller;
-        const auto* animator = animatorId_ != kInvalidComponent ? static_cast<const Animator*>(world_.get(animatorId_, entity)) : nullptr;
-        const auto* layerState = layersId_ != kInvalidComponent ? static_cast<const AnimatorLayers*>(world_.get(layersId_, entity)) : nullptr;
-        const float speed = animator ? animator->speed : 1.0f;
-        const int count = std::min(controller.layerCount(), AnimatorController::kMaxLayers);
-        local.resize(skeleton.bones.size());
-        for (size_t b = 0; b < local.size(); ++b) local[b] = skeleton.bones[b].rest;
-        for (int l = 0; l < count; ++l) {
-            const AnimatorController& c = controller.layerMachine(l);
-            const MachineState* m = machine(entity, l);
-            if (!m || m->state < 0 || c.states.empty()) continue;
-            if (l > 0 && controller.layers[static_cast<size_t>(l) - 1].blend == LayerBlend::Additive) continue;  // small changes: left out
-            const float weight = l == 0 ? 1.0f : layerWeight(controller, l, layerState ? layerState->weight(l) : -1.0f, params);
-            if (weight <= 0.0f) continue;
-            auto wound = [&](int state, double normalized) {
-                const float length = animatorStateLength(c, state, params);
-                return std::max(0.0, normalized - (length > 1e-4f ? back * speed / length : 0.0));
-            };
-            Motion& cur = boneState(entry, l, m->state, shape->mesh);
-            if (cur.tree) treeCycle(cur, params);
-            std::vector<BoneTransform>& layerPose = l == 0 ? local : poseLayer_;
-            sampleAt(entry, cur, cur.single.clip ? wound(m->state, m->time) * cur.single.clip->duration : wound(m->state, m->time), layerPose);
-            const float fade = m->next >= 0 && m->fadeDuration > 0.0f ? m->fade - static_cast<float>(back * speed) : -1.0f;
-            if (fade > 0.0f) {
-                Motion& next = boneState(entry, l, m->next, shape->mesh);
-                if (next.tree) treeCycle(next, params);
-                const double nt = wound(m->next, m->nextTime);
-                std::vector<BoneTransform> nextPose;
-                sampleAt(entry, next, next.single.clip ? nt * next.single.clip->duration : nt, nextPose);
-                const float w = smooth(std::clamp(fade / m->fadeDuration, 0.0f, 1.0f));
-                for (size_t b = 0; b < layerPose.size(); ++b) layerPose[b] = blend(layerPose[b], nextPose[b], w);
-            }
-            if (l == 0) continue;
-            if (entry.layerMasks.size() < static_cast<size_t>(l)) entry.layerMasks.resize(static_cast<size_t>(l));
-            std::vector<float>& mask = entry.layerMasks[static_cast<size_t>(l) - 1];
-            if (mask.size() != skeleton.bones.size()) mask = resolveMask(controller.layers[static_cast<size_t>(l) - 1].mask, skeleton);
-            for (size_t b = 0; b < local.size(); ++b)
-                if (const float w = weight * mask[b]; w > 0.0f) local[b] = blend(local[b], poseLayer_[b], w);
-        }
-        // an action's clip laid over the machine (AnimationPlayer with kAnimationExplicitStart) while it runs
-        const auto* player = playerId_ != kInvalidComponent ? static_cast<const AnimationPlayer*>(world_.get(playerId_, entity)) : nullptr;
-        if (player && (player->flags & kAnimationExplicitStart) && player->startTick && instance_) {
-            playerMotion(entry, *player, shape->mesh);
-            const double at = netTimeToSeconds(past ? time : now);
-            const double start = static_cast<double>(player->startTick) * instance_->tickInterval();
-            const double end = player->endTick ? static_cast<double>(player->endTick) * instance_->tickInterval() : 1e30;
-            const AnimationClip* clip = entry.overlay.single.clip;
-            if (clip && at >= start && at < end) {
-                const double t = player->startTime + (at - start) * player->speed;
-                if ((player->flags & kAnimationOnce) == 0 || t <= clip->duration) {
-                    entry.overlay.loop = loopOf(entry.overlay, player->flags);
-                    sampleAt(entry, entry.overlay, t, poseLayer_);
-                    const uint32_t preset = (player->flags & kAnimationMaskBits) >> kAnimationMaskShift;
-                    std::vector<float> mask;
-                    if (preset >= 1 && preset <= kAnimationMaskPresetCount) {
-                        BoneMask bm;
-                        bm.preset = kAnimationMaskPresets[preset - 1];
-                        mask = resolveMask(bm, skeleton);
-                    } else if (clip->hasRegion()) {
-                        mask = resolveMask(clipRegionMask(*clip), skeleton);
-                    }
-                    for (size_t b = 0; b < local.size(); ++b)
-                        if (mask.empty() || mask[b] > 0.0f) local[b] = mask.empty() ? poseLayer_[b] : blend(local[b], poseLayer_[b], mask[b]);
-                }
-            }
-        }
-    } else if (const auto* player = playerId_ != kInvalidComponent ? static_cast<const AnimationPlayer*>(world_.get(playerId_, entity)) : nullptr;
-               player && entry.started) {
-        // an AnimationPlayer: its clip (and the one it fades from), wound back. A single clip's time comes from when it
-        // started (as clients count it); the server's own motion has no clip when it plays the model's own clips.
-        const bool paused = entry.paused;
-        if (!entry.current.tree && instance_ && player->startTick) {
-            Motion& m = playerMotion(entry, *player, shape->mesh);
-            if (m.single.clip) {
-                const double at = netTimeToSeconds(past ? time : now);
-                const double start = static_cast<double>(player->startTick) * instance_->tickInterval();
-                const double t = player->startTime + (paused ? 0.0 : std::max(0.0, at - start) * player->speed);
-                m.loop = loopOf(m, player->flags);
-                sampleAt(entry, m, t, local);
-                const float elapsed = entry.fadeElapsed - static_cast<float>(back);
-                if (entry.previous.valid() && entry.fadeDuration > 0.0f && elapsed < entry.fadeDuration) {
-                    const float w = elapsed <= 0.0f ? 0.0f : smooth(std::clamp(elapsed / entry.fadeDuration, 0.0f, 1.0f));
-                    sampleAt(entry, entry.previous, entry.previous.time - back * entry.previous.speed, poseLayer_);
-                    for (size_t b = 0; b < local.size(); ++b) local[b] = blend(poseLayer_[b], local[b], w);
-                }
-                localToModel(skeleton, local, model);
-                return true;
-            }
-        }
-        auto windBack = [&](Motion& m, float speed) -> double {
-            if (paused || back <= 0.0) return m.time;
-            if (m.tree) {
-                const float cycle = treeCycle(m, params);
-                return cycle > 0.0f ? m.time - back * speed / cycle : m.time;
-            }
-            return m.time - back * speed;
-        };
-        double t = 0.0;
-        if (entry.current.valid()) {
-            if (entry.current.tree) treeCycle(entry.current, params);
-            t = windBack(entry.current, entry.speed);
-            if (entry.current.single.clip && player && player->startTick && instance_)  // not before the clip started
-                t = std::max(t, static_cast<double>(player->startTime));
-            sampleAt(entry, entry.current, t, local);
-        } else {
-            local.resize(skeleton.bones.size());
-            for (size_t b = 0; b < local.size(); ++b) local[b] = skeleton.bones[b].rest;
-        }
-        if (entry.previous.valid() && entry.fadeDuration > 0.0f) {
-            const float elapsed = entry.fadeElapsed - static_cast<float>(back);
-            const float w = elapsed <= 0.0f ? 0.0f : smooth(std::clamp(elapsed / entry.fadeDuration, 0.0f, 1.0f));
-            if (w < 1.0f) {
-                if (entry.previous.tree) treeCycle(entry.previous, params);
-                sampleAt(entry, entry.previous, windBack(entry.previous, entry.previous.speed), poseLayer_);
-                for (size_t b = 0; b < local.size(); ++b) local[b] = blend(poseLayer_[b], local[b], w);
-            }
-        }
-    } else {
+    if (!entry.controller && entry.player.current.motion < 0 && entry.player.next.motion < 0) {
         model = shape->rest;
         return true;
     }
+    const AnimationParameters* params = paramsId_ != kInvalidComponent ? static_cast<const AnimationParameters*>(world_.get(paramsId_, entity)) : nullptr;
+    std::vector<PlayedLayer>& layers = playedLayers_;
+    playedAt(entry, time, params, layers);
+    std::vector<BoneTransform>& local = poseLocal_;
+    local.resize(skeleton.bones.size());
+    for (size_t b = 0; b < local.size(); ++b) local[b] = skeleton.bones[b].rest;
+    for (size_t l = 0; l < layers.size(); ++l) {
+        const PlayedLayer& played = layers[l];
+        if (played.weight <= 0.0f || (played.current.motion < 0 && played.next.motion < 0)) continue;
+        if (l > 0 && entry.controller->layers[l - 1].blend == LayerBlend::Additive) continue;  // small changes: left out
+        auto motion = [&](const PlayedMotion& m) -> Motion& {
+            return entry.controller ? boneState(entry, static_cast<int>(l), m.motion, shape->mesh) : clipMotion(entry, m.motion, shape->mesh);
+        };
+        std::vector<BoneTransform>& layerPose = l == 0 ? local : poseLayer_;
+        const std::vector<BoneTransform>* under = l == 0 ? nullptr : &local;
+        const Motion& current = motion(played.current);
+        poseMotion(entry, motion(played.current), played.current, entry.controller != nullptr, layerPose, under);
+        if (played.next.motion >= 0 && played.fade > 0.0f) {
+            poseMotion(entry, motion(played.next), played.next, entry.controller != nullptr, poseNext_, under);
+            for (size_t b = 0; b < layerPose.size(); ++b) layerPose[b] = blend(layerPose[b], poseNext_[b], played.fade);
+        }
+        if (l == 0) continue;
+        if (entry.layerMasks.size() < l) entry.layerMasks.resize(l);
+        std::vector<float>& mask = entry.layerMasks[l - 1];
+        const BoneMask& set = entry.controller->layers[l - 1].mask;
+        if (mask.size() != skeleton.bones.size()) mask = resolveMask(set, skeleton);
+        // no mask of its own: the region of the clip the layer plays (as clients show it)
+        std::vector<float> region;
+        if (set.empty() && current.single.clip && current.single.clip->hasRegion()) region = resolveMask(clipRegionMask(*current.single.clip), skeleton);
+        const std::vector<float>& weights = region.empty() ? mask : region;
+        for (size_t b = 0; b < local.size(); ++b)
+            if (const float w = played.weight * weights[b]; w > 0.0f) local[b] = blend(local[b], poseLayer_[b], w);
+    }
+    poseActions(entry, time, entry.controller != nullptr, shape->mesh, local);
     localToModel(skeleton, local, model);
     return true;
 }
 
-// What an AnimationPlayer plays, with the model's own clips when it names no file (bones on demand).
-Motion& AnimationServerSystem::playerMotion(Entry& entry, const AnimationPlayer& player, uint64_t mesh) {
-    if (std::strncmp(entry.overlayClip, player.clip, sizeof(entry.overlayClip)) != 0 || entry.overlayAsset != player.clips || !entry.overlay.valid()) {
-        std::memcpy(entry.overlayClip, player.clip, sizeof(entry.overlayClip));
-        entry.overlayClip[sizeof(entry.overlayClip) - 1] = 0;
-        entry.overlayAsset = player.clips;
-        entry.overlay = makeMotion(player.clips, entry.overlayClip, mesh, nullptr, ClipLoad::Metadata, false);
+// ---- what played (PlayHistory.h)
+
+// The number of what an AnimationPlayer plays: the same clip keeps its number, one not played for as long as the history
+// reaches gives its number to another.
+int16_t AnimationServerSystem::playedClip(Entry& entry, const AnimationPlayer& player) {
+    const Tick kept = instance_ ? instance_->history().capacity() + 1 : 0;
+    size_t free = entry.clips.size();
+    for (size_t i = 0; i < entry.clips.size(); ++i) {
+        Entry::PlayedClip& c = entry.clips[i];
+        if (c.clips == player.clips && std::strncmp(c.clip, player.clip, sizeof(c.clip) - 1) == 0) {
+            c.used = entry.stamp;
+            return static_cast<int16_t>(i);
+        }
+        if (instance_ && c.used + kept < entry.stamp) free = i;
     }
-    return entry.overlay;
+    if (free == entry.clips.size()) {
+        if (free >= INT16_MAX) return -1;
+        entry.clips.emplace_back();
+    }
+    Entry::PlayedClip& c = entry.clips[free];
+    c = Entry::PlayedClip{};
+    std::memcpy(c.clip, player.clip, sizeof(c.clip));
+    c.clip[sizeof(c.clip) - 1] = 0;
+    c.clips = player.clips;
+    c.used = entry.stamp;
+    return static_cast<int16_t>(free);
+}
+
+// The AnimationPlayer was told to play something else: `player.current` is what it plays, or what it fades from while
+// `player.next` is what it plays.
+void AnimationServerSystem::trackStart(Entry& entry, const AnimationPlayer& player, float fade) {
+    PlayedLayer& p = entry.player;
+    const PlayedMotion before = p.next.motion >= 0 ? p.next : p.current;
+    PlayedMotion now;
+    now.motion = playedClip(entry, player);
+    ++p.starts;
+    p.fade = 0.0f;
+    entry.playerFade = 0.0f;
+    if (before.motion >= 0 && fade > 0.0f) {
+        p.current = before;
+        p.next = now;
+        entry.previousSpeed = entry.playerSpeed;
+        entry.playerFadeDuration = fade;
+    } else {
+        p.current = now;
+        p.next = PlayedMotion{};
+    }
+}
+
+// The AnimationPlayer after this tick (`step` seconds).
+void AnimationServerSystem::trackPlayer(Entry& entry, const AnimationPlayer& player, const AnimationParameters* params, bool paused, double step) {
+    PlayedLayer& p = entry.player;
+    entry.playerSpeed = player.speed;
+    if (p.next.motion >= 0) {
+        entry.playerFade += paused ? 0.0f : static_cast<float>(step);
+        if (entry.playerFade >= entry.playerFadeDuration) {
+            p.current = p.next;
+            p.next = PlayedMotion{};
+            p.fade = 0.0f;
+        } else {
+            p.fade = smooth(entry.playerFade / entry.playerFadeDuration);
+            if (entry.previous.tree) {
+                p.current.time = entry.previous.time;
+                treePoint(entry.previous, params, p.current);
+            } else if (!paused) {
+                p.current.time += step * entry.previousSpeed;
+            }
+        }
+    }
+    PlayedMotion& now = p.next.motion >= 0 ? p.next : p.current;
+    now.loop = (player.flags & kAnimationLoopFromClip) ? PlayedLoop::FromClip : (player.flags & kAnimationOnce) ? PlayedLoop::Once : PlayedLoop::Loop;
+    if (entry.current.tree) {
+        now.time = entry.current.time;
+        treePoint(entry.current, params, now);
+    } else if (instance_) {  // counted from its start, as clients do (an action may start at a later tick)
+        const double ticks = static_cast<double>(entry.stamp) - static_cast<double>(player.startTick);
+        now.time = player.startTime + (paused ? 0.0 : std::max(0.0, ticks) * instance_->tickInterval() * player.speed);
+    } else if (!paused) {
+        now.time += step * player.speed;
+    }
+    for (const PlayedMotion* m : {&p.current, &p.next})
+        if (m->motion >= 0) entry.clips[static_cast<size_t>(m->motion)].used = entry.stamp;
+    trackAction(entry, player);
+    if (instance_ && instance_->history().recording(entry.entity)) {
+        playedLayers_.assign(1, p);
+        recordPlayed(entry, playedLayers_);
+    } else {
+        entry.played.reset();
+    }
+}
+
+void AnimationServerSystem::trackAction(Entry& entry, const AnimationPlayer& player) {
+    if (!instance_) return;
+    std::vector<Entry::PlayedAction>& actions = entry.actions;
+    const Tick kept = instance_->history().capacity() + 1;
+    auto longGone = [&](Tick end, float fade) {  // before what the history reaches, its fade included
+        return end != 0 && end + static_cast<Tick>(std::ceil(std::max(fade, 0.0f) / instance_->tickInterval())) + kept < entry.stamp;
+    };
+    const bool plays = (player.flags & kAnimationExplicitStart) && player.startTick && (player.clip[0] || player.clips) && !longGone(player.endTick, player.fade);
+    if (!plays) {
+        if (actions.empty()) return;
+        if (Entry::PlayedAction& last = actions.back(); last.end == 0 || last.end > entry.stamp) last.end = std::max(last.start, entry.stamp);
+    } else {
+        const int16_t clip = playedClip(entry, player);
+        if (actions.empty() || actions.back().sequence != player.sequence || actions.back().clip != clip || actions.back().start != player.startTick)
+            actions.push_back({clip, player.sequence, 0, player.startTick, 0, 0.0f, 1.0f, 0.0f});
+        Entry::PlayedAction& last = actions.back();
+        last.end = player.endTick;  // (an interrupted action ends earlier than it said)
+        last.flags = player.flags;
+        last.startTime = player.startTime;
+        last.speed = player.speed;
+        last.fade = player.fade;
+    }
+    size_t gone = 0;  // oldest first: ended, or replaced by the next one
+    while (gone < actions.size() && longGone(gone + 1 < actions.size() ? actions[gone + 1].start : actions[gone].end, actions[gone].fade)) ++gone;
+    actions.erase(actions.begin(), actions.begin() + static_cast<std::ptrdiff_t>(gone));
+    for (const Entry::PlayedAction& a : actions)
+        if (a.clip >= 0) entry.clips[static_cast<size_t>(a.clip)].used = entry.stamp;
+}
+
+// The animator's layers after the last update.
+void AnimationServerSystem::machineLayers(Entry& entry, const AnimationParameters* params, std::vector<PlayedLayer>& out) {
+    const AnimatorController& controller = *entry.controller;
+    const auto* layerState = layersId_ != kInvalidComponent ? static_cast<const AnimatorLayers*>(world_.get(layersId_, entry.entity)) : nullptr;
+    const int count = std::min(controller.layerCount(), AnimatorController::kMaxLayers);
+    out.assign(static_cast<size_t>(count), PlayedLayer{});
+    for (int l = 0; l < count; ++l) {
+        const AnimatorController& c = controller.layerMachine(l);
+        const MachineState* m = machine(entry.entity, l);
+        if (!m || m->state < 0 || c.states.empty()) continue;
+        PlayedLayer& p = out[static_cast<size_t>(l)];
+        auto state = [&](int index, float time) {
+            PlayedMotion s;
+            s.motion = static_cast<int16_t>(index);
+            s.time = time;
+            s.loop = c.states[static_cast<size_t>(index)].loop ? PlayedLoop::Loop : PlayedLoop::Once;
+            treePoint(stateMotion(entry, l, index), params, s);
+            return s;
+        };
+        p.weight = l == 0 ? 1.0f : layerWeight(controller, l, layerState ? layerState->weight(l) : -1.0f, params);
+        p.starts = static_cast<uint16_t>(m->transitions);
+        p.current = state(m->state, m->time);
+        if (m->next >= 0 && m->fadeDuration > 0.0f) {
+            p.next = state(m->next, m->nextTime);
+            p.fade = smooth(std::clamp(m->fade / m->fadeDuration, 0.0f, 1.0f));
+        }
+    }
+}
+
+void AnimationServerSystem::recordPlayed(Entry& entry, const std::vector<PlayedLayer>& layers) {
+    if (!entry.played) entry.played = std::make_unique<PlayHistory>();
+    entry.played->record(entry.stamp, layers, instance_->history().capacity());
+}
+
+// What played at `time` (0: now): from the history, or what plays now wound back when the entity has none.
+void AnimationServerSystem::playedAt(Entry& entry, NetTime time, const AnimationParameters* params, std::vector<PlayedLayer>& out) {
+    const uint32_t rate = instance_ ? instance_->tickRate() : 0;
+    const NetTime now = instance_ ? tickToTime(entry.stamp, rate) : 0;
+    const bool past = instance_ && time > 0 && time < now;
+    if (past && entry.played && entry.played->at(time, rate, out)) return;
+    if (entry.controller) machineLayers(entry, params, out);
+    else out.assign(1, entry.player);
+    if (!past) return;
+    const double back = netTimeToSeconds(now - time);
+    if (entry.controller) {
+        const auto* animator = animatorId_ != kInvalidComponent ? static_cast<const Animator*>(world_.get(animatorId_, entry.entity)) : nullptr;
+        const double seconds = back * (animator ? animator->speed : 1.0f);
+        for (size_t l = 0; l < out.size(); ++l) {
+            const AnimatorController& c = entry.controller->layerMachine(static_cast<int>(l));
+            for (PlayedMotion* m : {&out[l].current, &out[l].next})
+                if (m->motion >= 0) m->time = std::max(0.0, m->time - seconds / std::max(animatorStateLength(c, m->motion, params), 1e-4f));
+            const MachineState* m = machine(entry.entity, static_cast<int>(l));
+            if (m && out[l].next.motion >= 0) out[l].fade = smooth(std::clamp((m->fade - static_cast<float>(seconds)) / m->fadeDuration, 0.0f, 1.0f));
+        }
+        return;
+    }
+    PlayedLayer& p = out[0];
+    if (entry.paused) return;
+    auto windBack = [&](PlayedMotion& m, Motion& own, float speed) {
+        if (m.motion < 0) return;
+        const float cycle = own.tree ? treeCycle(own, m.x, m.y) : 1.0f;
+        if (cycle > 0.0f) m.time -= back * speed / cycle;
+    };
+    const bool fading = p.next.motion >= 0;
+    PlayedMotion& playing = fading ? p.next : p.current;
+    windBack(playing, entry.current, entry.playerSpeed);
+    // (not before it started)
+    if (!entry.current.tree)
+        if (const auto* player = static_cast<const AnimationPlayer*>(world_.get(playerId_, entry.entity)))
+            playing.time = entry.playerSpeed >= 0.0f ? std::max(playing.time, static_cast<double>(player->startTime))
+                                                     : std::min(playing.time, static_cast<double>(player->startTime));
+    if (!fading) return;
+    windBack(p.current, entry.previous, entry.previousSpeed);
+    p.fade = smooth(std::clamp((entry.playerFade - static_cast<float>(back)) / entry.playerFadeDuration, 0.0f, 1.0f));
+}
+
+// A clip the AnimationPlayer played, with the model's own clips when it named no file.
+Motion& AnimationServerSystem::clipMotion(Entry& entry, int16_t clip, uint64_t mesh) {
+    if (clip < 0 || static_cast<size_t>(clip) >= entry.clips.size()) return noMotion_ = Motion{};
+    Entry::PlayedClip& c = entry.clips[static_cast<size_t>(clip)];
+    if (!c.motion) c.motion = std::make_unique<Motion>(makeMotion(c.clips, c.clip, mesh, nullptr, ClipLoad::Metadata, false));
+    return *c.motion;
+}
+
+// The pose of a motion as it was at a moment (`state`: an animator state, its time in cycles).
+void AnimationServerSystem::poseMotion(Entry& entry, Motion& motion, const PlayedMotion& played, bool state, std::vector<BoneTransform>& pose,
+                                       const std::vector<BoneTransform>* under) {
+    if (motion.tree) treeCycle(motion, played.x, played.y);
+    motion.loop = motion.tree || played.loop == PlayedLoop::Loop || (played.loop == PlayedLoop::FromClip && motion.single.clip && motion.single.clip->loops());
+    sampleAt(entry, motion, state && motion.single.clip ? played.time * motion.single.clip->duration : played.time, pose, under);
+}
+
+// The clips of actions over what else plays, as clients show them (AnimationSystem::updateOverlay): each fades in from
+// its start and out after its end, one right after another cross-fades. An entity without an animator plays such a clip
+// as its own: only one that started before the server heard of it is added.
+void AnimationServerSystem::poseActions(Entry& entry, NetTime time, bool machine, uint64_t mesh, std::vector<BoneTransform>& local) {
+    if (!instance_ || entry.actions.empty()) return;
+    const double interval = instance_->tickInterval();
+    const NetTime now = tickToTime(entry.stamp, instance_->tickRate());
+    const double at = netTimeToSeconds(time > 0 && time < now ? time : now);
+    size_t i = entry.actions.size();
+    while (i > 0 && static_cast<double>(entry.actions[i - 1].start) * interval > at) --i;  // the last one that had started
+    if (i-- == 0) return;
+    const Entry::PlayedAction& a = entry.actions[i];
+    if (!machine) {
+        const PlayedLayer& p = playedLayers_[0];
+        if ((p.next.motion >= 0 ? p.next : p.current).motion == a.clip) return;
+    }
+    auto endOf = [&](const Entry::PlayedAction& x) {
+        if (x.end) return static_cast<double>(x.end) * interval;
+        const Motion& m = clipMotion(entry, x.clip, mesh);
+        const double length = m.single.clip ? m.single.clip->duration - x.startTime : 1e30;
+        return static_cast<double>(x.start) * interval + length / std::max(static_cast<double>(x.speed), 1e-3);
+    };
+    // how much of it shows, before any cross-fade
+    const double start = static_cast<double>(a.start) * interval, end = endOf(a), fade = std::max(a.fade, 0.01f);
+    const Entry::PlayedAction* before = i > 0 && endOf(entry.actions[i - 1]) >= start ? &entry.actions[i - 1] : nullptr;
+    auto rampAt = [&](double t) { return before ? 1.0 : std::min(1.0, (t - start) / fade); };
+    const double ramp = at < end ? rampAt(at) : rampAt(end) - (at - end) / fade;
+    if (ramp <= 0.0) return;
+    const Skeleton& skeleton = *entry.boneSkeleton;
+    auto pose = [&](const Entry::PlayedAction& x, std::vector<BoneTransform>& out) -> const Motion& {
+        Motion& m = clipMotion(entry, x.clip, mesh);
+        PlayedMotion p;
+        p.time = x.startTime + (at - static_cast<double>(x.start) * interval) * x.speed;
+        p.loop = PlayedLoop::Once;
+        poseMotion(entry, m, p, false, out);
+        return m;
+    };
+    const Motion& motion = pose(a, poseLayer_);
+    if (!motion.valid()) return;
+    if (before && at - start < fade && clipMotion(entry, before->clip, mesh).valid()) {
+        pose(*before, poseNext_);
+        const float w = smooth(static_cast<float>((at - start) / fade));
+        for (size_t b = 0; b < poseLayer_.size(); ++b) poseLayer_[b] = blend(poseNext_[b], poseLayer_[b], w);
+    }
+    const uint32_t preset = (a.flags & kAnimationMaskBits) >> kAnimationMaskShift;
+    std::vector<float> mask;
+    if (preset >= 1 && preset <= kAnimationMaskPresetCount) {
+        BoneMask bm;
+        bm.preset = kAnimationMaskPresets[preset - 1];
+        mask = resolveMask(bm, skeleton);
+    } else if (motion.single.clip && motion.single.clip->hasRegion()) {
+        mask = resolveMask(clipRegionMask(*motion.single.clip), skeleton);
+    }
+    const float weight = smooth(static_cast<float>(ramp));
+    for (size_t b = 0; b < local.size(); ++b)
+        if (const float w = weight * (mask.empty() ? 1.0f : mask[b]); w > 0.0f) local[b] = blend(local[b], poseLayer_[b], w);
 }
 
 // An animator state's motion for bones: the server's own, or (a state that plays the model's own clips, which the
