@@ -55,6 +55,7 @@ json StudioWindow::snapshot() const {
 void StudioWindow::restore(const json& state) {
     if (hasClip_ && state.contains("clip") && state["clip"].is_object()) ClipSource::fromJson(state["clip"], clip_);
     if (hasRig_ && state.contains("rig") && state["rig"].is_object()) Rig::fromJson(state["rig"], rig_);
+    curveKeys_.clear();  // their places may be others now
     applyRigToSkeleton();
     unkeyed_.clear();
     recompile();
@@ -78,6 +79,7 @@ bool StudioWindow::saveFiles(std::string* error) {
 }
 
 void StudioWindow::changed(const char* step) {
+    curveKeys_.clear();  // keys may have come or gone before them
     doc_.changed(step);
     recompile();
 }
@@ -159,6 +161,8 @@ void StudioWindow::openClip(const fs::path& file) {
         hasClip_ = true;
         clipPath_ = file;
         time_ = 0.0f;
+        curveKeys_.clear();
+        fitTimeline();
         unkeyed_.clear();
         recompile();
         samplePose();
