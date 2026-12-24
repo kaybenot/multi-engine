@@ -257,7 +257,14 @@ int main() {
         bool roomPlaying = false, dryPlaying = true;
         blocks(inRoom, roomPlaying);
         engine.setGeometry(&g_owner, {});
-        engine.update();
+        // the room is gone at the first update that finds the reflection thread idle: a slow machine needs some
+        bool openAir = false;
+        for (int i = 0; i < 100 && !openAir; ++i) {
+            engine.update();
+            openAir = engine.stats().acoustics.find("no acoustic geometry") == 0;
+            if (!openAir) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        CHECK(openAir);
         blocks(dry, dryPlaying);
         std::printf("  tail at 0.5 s: dry %.6f, in the room %.6f (sound at 0.1 s: %.1f)\n", dry[10], inRoom[10], dry[2]);
         CHECK(dry[2] > 1.0 && inRoom[2] > 1.0);

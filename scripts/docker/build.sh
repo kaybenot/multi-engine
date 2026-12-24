@@ -4,8 +4,11 @@
 #
 #   scripts/docker/build.sh <engine folder> <image tag> [docker build options]
 #   scripts/docker/build.sh ~/MultiEngine-0.7.0-linux-x64 multi-engine-server:0.7.0
+#
+# The image is for the processor the engine's server was compiled for: x64 (linux/amd64) or ARM64 (linux/arm64, made
+# with arm-engine.sh).
 set -euo pipefail
-[ $# -ge 2 ] || { sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ENGINE="$(cd "$1" && pwd)"
 TAG="$2"
@@ -19,6 +22,11 @@ print(".".join(json.load(open(sys.argv[1], encoding="utf-8-sig"))["runtimeOption
     "$ENGINE/bin/managed/Engine.Managed.runtimeconfig.json")
 VERSION=$(sed -n 's/.*kEngineVersion.*"\([^"]*\)".*/\1/p' "$ENGINE/core/include/me/core/EngineVersion.h" | head -n 1)
 [ -n "$VERSION" ] || { echo "ERROR: no engine version in EngineVersion.h"; exit 1; }
-echo "=== Multi Engine $VERSION, .NET $DOTNET -> $TAG ==="
-docker buildx build --platform linux/amd64 --load -f "$HERE/Dockerfile" --build-context scripts="$HERE" \
+case "$(od -An -tx1 -j18 -N2 "$ENGINE/bin/GameServer" | tr -d ' ')" in  # e_machine of the ELF header
+    3e00) PLATFORM=linux/amd64 ;;
+    b700) PLATFORM=linux/arm64 ;;
+    *) echo "ERROR: $ENGINE/bin/GameServer is not a program for Linux on x64 or ARM64"; exit 1 ;;
+esac
+echo "=== Multi Engine $VERSION, .NET $DOTNET, $PLATFORM -> $TAG ==="
+docker buildx build --platform "$PLATFORM" --load -f "$HERE/Dockerfile" --build-context scripts="$HERE" \
     --build-arg DOTNET_VERSION="$DOTNET" --build-arg ENGINE_VERSION="$VERSION" -t "$TAG" "$@" "$ENGINE"

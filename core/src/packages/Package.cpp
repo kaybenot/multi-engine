@@ -296,6 +296,8 @@ const char* platformName() {
     return "web-wasm32";
 #elif defined(__APPLE__)
     return "macos-arm64";
+#elif defined(__aarch64__)
+    return "linux-arm64";
 #else
     return "linux-x64";
 #endif
