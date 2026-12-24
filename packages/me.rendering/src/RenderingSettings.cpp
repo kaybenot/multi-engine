@@ -214,6 +214,7 @@ json QualityLevel::write() const {
             {"skyUpdateFrames", skyUpdateFrames},
             {"contactShadowSteps", contactShadowSteps},
             {"ssgiQuality", ssgiQuality},
+            {"lodPixelError", lodPixelError},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
             {"vfxParticleBudget", vfxParticleBudget},
@@ -245,6 +246,8 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
     jsonRead(j, "ssgiQuality", ssgiQuality);
     ssgiQuality = std::min<uint32_t>(ssgiQuality, 3);
+    jsonRead(j, "lodPixelError", lodPixelError);
+    lodPixelError = std::max(lodPixelError, 0.0f);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
     jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
     jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
@@ -279,6 +282,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.skyUpdateFrames = 8;
     low.contactShadowSteps = 6;
     low.ssgiQuality = 1;
+    low.lodPixelError = 2.0f;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
     low.vfxParticleBudget = 512u << 10;
@@ -294,6 +298,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.skyUpdateFrames = 6;
     medium.contactShadowSteps = 8;
     medium.ssgiQuality = 2;
+    medium.lodPixelError = 1.5f;
     medium.vfxSpawnScale = 0.75f;
     medium.vfxDistanceScale = 0.8f;
     medium.vfxParticleBudget = 1u << 20;
@@ -307,6 +312,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.waterQuality = 3;
     ultra.skyUpdateFrames = 2;
     ultra.contactShadowSteps = 16;
+    ultra.lodPixelError = 0.5f;
     ultra.vfxDistanceScale = 1.5f;
     ultra.vfxParticleBudget = 4u << 20;
     return {low, medium, high, ultra};

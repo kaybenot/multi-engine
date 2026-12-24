@@ -51,7 +51,7 @@ rhi::Buffer GpuResources::meshIndices(const GpuMesh& mesh) const {
 
 void GpuResources::releaseMeshBuffers(GpuMesh& mesh) {
     if (mesh.arenaPage != kNoArenaPage && arena_)
-        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertices.buffer ? 0u : mesh.vertexCount, mesh.firstIndex, mesh.indexCount});
+        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertices.buffer ? 0u : mesh.vertexCount, mesh.firstIndex, mesh.allIndices});
     mesh.arenaPage = kNoArenaPage;
     mesh.firstVertex = mesh.firstIndex = 0;
     destroyBufferLater(mesh.vertices);
@@ -63,7 +63,9 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     GpuMesh gpu;
     const bool skinned = mesh.skinned() && skinPipeline_;
     const size_t vbytes = mesh.vertices.size() * sizeof(MeshVertex);
-    const size_t ibytes = mesh.indices.size() * sizeof(uint32_t);
+    size_t allIndices = mesh.indices.size();  // the full mesh's, then those of its simplified copies
+    for (const MeshLod& lod : mesh.lods) allIndices += lod.indices.size();
+    const size_t ibytes = allIndices * sizeof(uint32_t);
     const size_t sbytes = skinned ? mesh.skin.size() * sizeof(SkinVertex) : 0;
     // skinned meshes: the compute pass reads the vertices as a storage buffer
     // device addresses: visual effects read vertices / indices directly (Position: Mesh); the Compat
@@ -82,7 +84,7 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         if (compat) pageBytes = std::min<uint64_t>(pageBytes, 128u << 20);  // effects bind a page as one storage buffer: every device can do 128 MB
         arena_->setPageBytes(pageBytes);
         MeshArena::Range range;
-        if (arena_->allocate(skinned ? 0u : static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()), range)) {
+        if (arena_->allocate(skinned ? 0u : static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(allIndices), range)) {
             gpu.arenaPage = range.page;
             gpu.firstVertex = range.firstVertex;
             gpu.firstIndex = range.firstIndex;
@@ -91,6 +93,7 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     const bool own = gpu.arenaPage == kNoArenaPage;
     gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
     gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
+    gpu.allIndices = static_cast<uint32_t>(allIndices);
     if (vbytes == 0 || ibytes == 0 || ((own || skinned) && !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false)) ||
         (own && !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false)) ||
         (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
@@ -101,7 +104,17 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         return 0;
     }
     std::memcpy(staging.mapped, mesh.vertices.data(), vbytes);
-    std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes, mesh.indices.data(), ibytes);
+    auto* stagedIndices = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(staging.mapped) + vbytes);
+    std::memcpy(stagedIndices, mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t));
+    uint32_t lodFirst = gpu.indexCount;
+    for (const MeshLod& lod : mesh.lods) {
+        std::memcpy(stagedIndices + lodFirst, lod.indices.data(), lod.indices.size() * sizeof(uint32_t));
+        GpuMesh::Lod& out = gpu.lods.emplace_back();
+        out.error = lod.error;
+        out.indices = {lodFirst, static_cast<uint32_t>(lod.indices.size())};
+        for (const SubMesh& part : lod.parts) out.parts.push_back({lodFirst + part.firstIndex, part.indexCount});
+        lodFirst += out.indices.count;
+    }
     if (skinned) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes, mesh.skin.data(), sbytes);
     ctx_->flush(staging.buffer, 0, vbytes + ibytes + sbytes);
     rhi::Buffer src = staging.buffer, vb = meshVertices(gpu), ib = meshIndices(gpu), sb = gpu.skin.buffer;
@@ -343,6 +356,21 @@ void GpuResources::invalidateAllMeshes() {
 const std::vector<SubMesh>& GpuResources::submeshes(MeshHandle mesh) const {
     static const std::vector<SubMesh> none;
     return mesh < meshes_.size() && meshes_[mesh].indexCount ? meshes_[mesh].submeshes : none;
+}
+
+GpuResources::IndexRange GpuResources::itemIndices(const DrawItem& item, uint32_t lod) const {
+    const bool known = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount;
+    const GpuMesh& mesh = meshes_[known ? item.mesh : 0];
+    const bool part = known && item.indexCount > 0 && uint64_t{item.firstIndex} + item.indexCount <= mesh.indexCount;
+    if (known && lod > 0 && lod <= mesh.lods.size()) {
+        const GpuMesh::Lod& copy = mesh.lods[lod - 1];
+        if (!part) return copy.indices;
+        for (size_t p = 0; p < mesh.submeshes.size() && p < copy.parts.size(); ++p)
+            if (mesh.submeshes[p].firstIndex == item.firstIndex && mesh.submeshes[p].indexCount == item.indexCount) return copy.parts[p];
+        // (a range that is no part of the mesh: only the full mesh has it)
+    }
+    if (part) return {item.firstIndex, item.indexCount};
+    return {0, mesh.indexCount};
 }
 
 bool GpuResources::meshBuffers(MeshHandle mesh, MeshBuffers& out) const {

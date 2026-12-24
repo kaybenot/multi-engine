@@ -165,12 +165,12 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
         const DrawItem& head = sorted_[first];
         const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
         const GpuMesh& mesh = meshes_[h];
-        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+        const IndexRange indices = itemIndices(head);
         CullBatch b;
         b.first = static_cast<uint32_t>(first);
         b.count = static_cast<uint32_t>(last - first);
-        b.indexCount = part ? head.indexCount : mesh.indexCount;
-        b.firstIndex = mesh.firstIndex + (part ? head.firstIndex : 0);
+        b.indexCount = indices.count;
+        b.firstIndex = mesh.firstIndex + indices.first;
         // (as bindMesh() binds them)
         b.firstVertex = !skinnedItem(first) ? mesh.firstVertex : readsBindPose(head.material) ? 0u : skinnedOffset_[first] / static_cast<uint32_t>(sizeof(MeshVertex));
         b.mesh = h;

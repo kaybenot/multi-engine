@@ -27,6 +27,12 @@ if(ME_PLATFORM_WEB)
     add_test(NAME audio_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/audio_tests.js)  # package me.audio
     add_test(NAME physics_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/physics_tests.js)  # package me.physics
     add_test(NAME path_joint_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/path_joint_tests.js)
+    # Benchmarks are for a desktop; linking each into WebAssembly takes 10 to 20 seconds
+    foreach(bench animation_bench audio_bench music_bench navigation_bench)
+        if(TARGET ${bench})
+            set_target_properties(${bench} PROPERTIES EXCLUDE_FROM_ALL ON)
+        endif()
+    endforeach()
     return()
 endif()
 
@@ -119,4 +125,29 @@ if(TARGET me_editor)
     target_compile_definitions(editor_tools_tests PRIVATE ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     me_warnings(editor_tools_tests)
     add_test(NAME editor_tools_tests COMMAND editor_tools_tests)
+endif()
+
+# What only "build.bat test" and "./build.sh test" run, because it needs more than this build folder (label "built": the
+# C# test programs, which they build first, and the editor with a GPU and a desktop). They run the tests with ctest,
+# several at a time: a test uses its own temporary folder, and a fixed port only in engine_tests, which runs by itself.
+if(ME_WITH_DOTNET)
+    add_test(NAME managed_tests COMMAND dotnet ${PROJECT_SOURCE_DIR}/bin/tests/Engine.Managed.Tests.dll)
+    add_test(NAME account_service_tests COMMAND dotnet ${PROJECT_SOURCE_DIR}/bin/tests/AccountService/AccountService.Tests.dll)
+    add_test(NAME tutorial_snippets COMMAND dotnet ${PROJECT_SOURCE_DIR}/bin/tests/TutorialSnippets/TutorialSnippets.dll ${PROJECT_SOURCE_DIR})
+    set_tests_properties(managed_tests account_service_tests tutorial_snippets PROPERTIES LABELS built WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(tutorial_snippets PROPERTIES COST 60)
+endif()
+if(TARGET editor)
+    # undo / redo of every window: the editor opens a new project in the temporary folder, changes a value in each window
+    # and checks Ctrl+Z / Ctrl+Y; and the agent mode: the editor in the background (no window) driven through MCP
+    # (docs/design/agent-mode.md)
+    foreach(t undo agent)
+        add_test(NAME editor_${t}_selftest COMMAND editor --self-test ${t} --report ${CMAKE_BINARY_DIR}/${t}-selftest.json)
+        set_tests_properties(editor_${t}_selftest PROPERTIES LABELS built RESOURCE_LOCK editor WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    endforeach()
+    set_tests_properties(editor_undo_selftest PROPERTIES COST 200)
+endif()
+# The longest ones start first (a new build folder has no times yet)
+if(TEST terrain_tests)
+    set_tests_properties(terrain_tests PROPERTIES COST 100)
 endif()

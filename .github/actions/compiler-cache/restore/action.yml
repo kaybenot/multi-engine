@@ -1,0 +1,33 @@
+# The compiler cache of a CI job before its build: main's, and in a pull request also what its earlier runs added.
+# ../save stores it again after the build. Why it is split: scripts/ci/compiler_cache.py.
+name: Restore the compiler cache
+description: main's compiler cache and the pull request's own additions to it
+inputs:
+  name:
+    description: The job's cache, e.g. linux-debug
+    required: true
+  path:
+    description: The compiler cache's folder in the workspace (.ccache or .sccache)
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v5
+      with:
+        path: ${{ inputs.path }}
+        key: compiler-${{ inputs.name }}-main-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: compiler-${{ inputs.name }}-main-
+    - if: github.event_name == 'pull_request'
+      uses: actions/cache/restore@v5
+      with:
+        path: .compiler-cache-delta
+        key: compiler-${{ inputs.name }}-pr${{ github.event.number }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: compiler-${{ inputs.name }}-pr${{ github.event.number }}-
+    - shell: bash
+      env:
+        CACHE: ${{ inputs.path }}
+      run: |
+        PYTHON=$(command -v python3 || command -v python)
+        "$PYTHON" scripts/ci/compiler_cache.py begin "$CACHE" .compiler-cache-delta .compiler-cache-state.json
+        # the statistics of this run alone
+        if [ "$CACHE" = .ccache ]; then ccache --zero-stats > /dev/null; fi

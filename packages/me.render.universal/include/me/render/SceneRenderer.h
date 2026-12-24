@@ -644,6 +644,9 @@ private:
     void destroyHiddenCounts(Target& target);
     // Fills sorted_ in drawing order; the first transparent item.
     std::vector<DrawItem>::iterator sortItems(std::span<const DrawItem> items, const Vec3& eye);
+    // Fills itemLods_ (DrawItem::lod of every item).
+    void chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter);
+    std::vector<uint32_t> itemLods_;
     struct SortKey {
         uint64_t words[3];
     };

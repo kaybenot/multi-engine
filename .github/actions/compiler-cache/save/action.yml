@@ -1,0 +1,43 @@
+# The compiler cache of a CI job after its build (use it with "if: always()": a failed build's results are worth keeping).
+# On main the whole cache without what this build did not use, in a pull request only what main's cache does not have.
+name: Save the compiler cache
+description: Saves main's compiler cache, or a pull request's additions to it
+inputs:
+  name:
+    description: The same as in restore
+    required: true
+  path:
+    description: The same as in restore
+    required: true
+  complete:
+    description: "'true' when the build ran to its end: what it did not use is left out"
+    required: true
+runs:
+  using: composite
+  steps:
+    - if: always() && hashFiles('.compiler-cache-state.json') != ''
+      id: pack
+      shell: bash
+      env:
+        CACHE: ${{ inputs.path }}
+        COMPLETE: ${{ inputs.complete }}
+        EVENT: ${{ github.event_name }}
+      run: |
+        PYTHON=$(command -v python3 || command -v python)
+        if [ "$CACHE" = .ccache ]; then ccache --show-stats; else sccache --show-stats; fi
+        if [ "$EVENT" = pull_request ]; then
+          "$PYTHON" scripts/ci/compiler_cache.py delta "$CACHE" .compiler-cache-delta .compiler-cache-state.json \
+            $([ "$COMPLETE" = true ] && echo --used-only) >> "$GITHUB_OUTPUT"
+        elif [ "$COMPLETE" = true ]; then
+          "$PYTHON" scripts/ci/compiler_cache.py prune "$CACHE" .compiler-cache-state.json
+        fi
+    - if: always() && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ inputs.path }}
+        key: compiler-${{ inputs.name }}-main-${{ github.run_id }}-${{ github.run_attempt }}
+    - if: always() && steps.pack.outputs.changed == 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: .compiler-cache-delta
+        key: compiler-${{ inputs.name }}-pr${{ github.event.number }}-${{ github.run_id }}-${{ github.run_attempt }}

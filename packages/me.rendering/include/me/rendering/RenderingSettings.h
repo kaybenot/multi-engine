@@ -139,6 +139,9 @@ struct QualityLevel {
     /// Screen-space global illumination (when the map turns it on): 0 off (GTAO and the sky's ambient light),
     /// 1 low (quarter resolution), 2 medium (half resolution, one direction), 3 high (half resolution, two directions).
     uint32_t ssgiQuality = 3;
+    /// Simplified copies of models (docs/design/mesh-lod.md): a model is drawn with the simplest copy whose error is
+    /// smaller than this many pixels. 0: always the full model.
+    float lodPixelError = 1.0f;
     // visual effects (package me.vfx)
     float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
     float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)

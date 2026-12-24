@@ -58,6 +58,36 @@ void SceneRenderer::useMaterial(MaterialHandle m) {
     build_.used.push_back(m);
 }
 
+// Which copy of its mesh every item is drawn with (docs/design/mesh-lod.md): the simplest one whose error, seen from where
+// the item is nearest to the camera, is smaller than QualityLevel::lodPixelError. `pixelsPerMeter`: how many pixels a meter
+// has 1 m away (at any distance for an orthographic view).
+void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter) {
+    ME_PROFILE_SCOPE("Render: model detail");
+    const float allowed = quality_.lodPixelError;
+    itemLods_.assign(items.size(), 0);
+    if (!(allowed > 0.0f)) return;
+    JobSystem::instance().parallelFor(items.size(), 2048, [&](size_t begin, size_t end, unsigned) {
+        for (size_t i = begin; i < end; ++i) {
+            const DrawItem& item = items[i];
+            if (item.mesh >= meshes_.size() || meshes_[item.mesh].lods.empty()) continue;
+            const GpuMesh& mesh = meshes_[item.mesh];
+            const bool posed = item.bones && item.boneCount && item.boneCount == mesh.boneCount;
+            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax);
+            const float* scale = item.instance.scale;
+            float pixels = pixelsPerMeter * std::max({std::abs(scale[0]), std::abs(scale[1]), std::abs(scale[2])});  // of 1 m of the mesh
+            if (!view.orthographic) {
+                const float distance = std::sqrt(lengthSq(s.center - view.cameraPosition)) - s.radius;
+                if (distance <= 0.0f) continue;
+                pixels /= distance;
+            }
+            for (const GpuMesh::Lod& lod : mesh.lods) {  // (errors grow from copy to copy)
+                if (lod.error * pixels > allowed) break;
+                ++itemLods_[i];
+            }
+        }
+    });
+}
+
 // The order of the draws: opaque items by (queue, shader, materials that share draws, mesh, part), then transparent ones by
 // queue, the farthest first. Keys and places are sorted, not the items: they are big, and there can be tens of thousands.
 std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawItem> items, const Vec3& eye) {
@@ -82,7 +112,7 @@ std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawIte
             if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet || item.vertices ? 0x80000000u : 0u);
             k.words[0] = queue << 32 | shader;
             k.words[1] = uint64_t{batchMaterial_[itemMaterials_[i]]} << 32 | page;
-            k.words[2] = uint64_t{item.mesh} << 32 | item.firstIndex;
+            k.words[2] = uint64_t{item.mesh} << 32 | itemIndices(item, itemLods_[i]).first;  // (the part, and which copy of it)
             ++opaque;
         }
     }
@@ -103,6 +133,7 @@ std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawIte
     for (uint32_t i = 0; i < count; ++i) {
         sorted_[i] = items[sortOrder_[i]];
         sorted_[i].material = itemMaterials_[sortOrder_[i]];
+        sorted_[i].lod = itemLods_[sortOrder_[i]];
     }
     return sorted_.begin() + opaque;
 }
@@ -400,6 +431,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
     }
     planMaterialBatches(itemMaterials_);
+    chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
     const auto firstTransparent = sortItems(items, view.cameraPosition);
     auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
     // a lighting path (Render path in Project Settings > Rendering, LightingPath.h): the opaque items it can draw go
