@@ -96,7 +96,7 @@ Each takes an agent type (`NavAgentTypes.*`) and an area mask (`NavAreaMask`). O
 
 - **Areas** (Project Settings → Navigation, up to 32): the cost multiplies the length — paths go around mud of cost 5 when the detour is shorter than five times the crossing. A `NavModifier` volume gives the mesh inside it an area (or cuts it out). An agent whose mask lacks an area never walks on it (e.g. `NavAreaMask.All.Without(NavAreas.Water)`).
 - **Doors, bridges**: `Navigation.SetAreaEnabled(volume, false)` switches off a `NavModifier` volume's mesh in this map instance only; walking agents plan again. Best with an area of its own ("Door"): then the volume switches off exactly the passage.
-- **Links** (`NavLink`; its ends are dragged in the scene view with the **Link ends** tool, which a click on an end picks): a jump, a ladder, a gap. An agent with `AutoTraverseLinks` crosses a link by itself (straight); without it, it stops on it with the status `OnLink`, game code plays an animation (the `NavLinkReached` event) and calls `Navigation.CompleteLink(agent)`.
+- **Links** (`NavLink`; its ends are dragged in the scene view with the **Link ends** tool, which a click on an end picks): a jump, a ladder, a gap. An agent with `AutoTraverseLinks` crosses a link by itself (straight); without it, it stops on it with the status `OnLink`, game code plays an animation (the `NavLinkReached` event) and calls `Navigation.CompleteLink(agent)`. A new destination (or `Navigation.Stop`) given while an agent crosses a link takes effect when it lands; `Stop` also releases one that waits for `CompleteLink`, where it stands. Agents that share a flow field follow links too, one-way ones only in their direction.
 
 ## Obstacles
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 #include <nlohmann/json.hpp>
 
@@ -39,9 +40,14 @@ const T* read(const World& world, const ComponentHandle<T>& c, EntityId e) {
     return c ? static_cast<const T*>(world.get(c.id, e)) : nullptr;
 }
 
-std::unordered_map<const World*, SoftBodySystem*>& systems() {
-    static std::unordered_map<const World*, SoftBodySystem*> all;
-    return all;
+// (a server runs its maps on several threads, and starts and stops them while others run)
+struct Systems {
+    std::mutex mutex;
+    std::unordered_map<const World*, SoftBodySystem*> all;
+};
+Systems& systems() {
+    static Systems s;
+    return s;
 }
 
 // The entity's placement as the bone of what only follows the entity.
@@ -71,7 +77,9 @@ bool sameTransform(const Transform& a, const Transform& b) {
 
 // Meshes made by the engine have no version of their own.
 std::shared_ptr<const MeshData> builtinModel(uint64_t id) {
+    static std::mutex mutex;  // (maps on several threads)
     static std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> made;
+    std::lock_guard lock(mutex);
     if (const auto it = made.find(id); it != made.end()) return it->second;
     auto mesh = std::make_shared<MeshData>();
     std::shared_ptr<const MeshData> result = builtinMesh(id, *mesh) ? mesh : nullptr;
@@ -176,15 +184,23 @@ void applyAir(const SoftBodyShape& shape, const std::vector<WorldPosition>& posi
 
 // ------------------------------------------------------------------ the system
 
-SoftBodySystem::SoftBodySystem(WorldHost& host, const SoftBodySettings& settings) : host_(host), settings_(settings) { systems()[&host_.hostWorld()] = this; }
+SoftBodySystem::SoftBodySystem(WorldHost& host, const SoftBodySettings& settings) : host_(host), settings_(settings) {
+    Systems& s = systems();
+    std::lock_guard lock(s.mutex);
+    s.all[&host_.hostWorld()] = this;
+}
 SoftBodySystem::~SoftBodySystem() {
     if (SoftBodies* soft = bodies_.empty() ? nullptr : simulation())
         for (const auto& [e, body] : bodies_) soft->remove(e);
-    if (const auto it = systems().find(&host_.hostWorld()); it != systems().end() && it->second == this) systems().erase(it);
+    Systems& s = systems();
+    std::lock_guard lock(s.mutex);
+    if (const auto it = s.all.find(&host_.hostWorld()); it != s.all.end() && it->second == this) s.all.erase(it);
 }
 SoftBodySystem* SoftBodySystem::forWorld(const World& world) {
-    const auto it = systems().find(&world);
-    return it != systems().end() ? it->second : nullptr;
+    Systems& s = systems();
+    std::lock_guard lock(s.mutex);
+    const auto it = s.all.find(&world);
+    return it != s.all.end() ? it->second : nullptr;
 }
 
 SystemPhase SoftBodySystem::phase() const { return host_.hostIsServer() ? SystemPhase::PrePhysics : SystemPhase::PreRender; }

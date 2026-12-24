@@ -200,7 +200,7 @@ private:
     struct Fields;
     std::unique_ptr<Fields> fields_;
     void serveSharedTargets(uint32_t& budget);
-    void dropFields();  // of the agent types whose tiles changed
+    void dropFields(bool all = false);  // of the agent types whose tiles changed
     // ground generated or changed while playing: meshes_ are its own then
     std::unique_ptr<nav::LiveNavMesh> ground_;
     std::vector<std::vector<uint64_t>> liveChanged_;  // (scratch)
@@ -226,6 +226,7 @@ private:
     };
     std::vector<AreaCommand> areaCommands_;
     void applyAreaCommand(World& world, const AreaCommand& c);
+    bool areaPolys(World& world, EntityId volume, std::vector<std::pair<uint32_t, uint64_t>>& refs);
 
     // component ids
     ComponentId agentId_ = kInvalidComponent, transformId_ = kInvalidComponent, destinationId_ = kInvalidComponent;

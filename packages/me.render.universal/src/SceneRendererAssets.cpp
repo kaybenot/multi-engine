@@ -99,6 +99,7 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
         !createBuffer(staging, "Upload staging", vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
         logError("mesh upload failed ({} vertices)", mesh.vertices.size());
+        if (skinned && !gpu.vertices.buffer) gpu.vertexCount = 0;  // (the arena has none of its vertices to give back)
         releaseMeshBuffers(gpu);
         destroyBufferLater(staging);
         return 0;

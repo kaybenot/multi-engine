@@ -512,8 +512,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
 }
 
 bool VulkanContext::createSwapchain(std::string* error) {
-    VkSurfaceCapabilitiesKHR caps;
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps);
+    VkSurfaceCapabilitiesKHR caps{};
+    if (!check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", error)) return false;
 
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window_, &w, &h);
@@ -528,6 +528,10 @@ bool VulkanContext::createSwapchain(std::string* error) {
     vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &formatCount, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(formatCount);
     vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &formatCount, formats.data());
+    if (formats.empty()) {
+        if (error) *error = "the window's surface has no picture formats";
+        return false;
+    }
     VkSurfaceFormatKHR chosen = formats[0];
     for (auto& f : formats)  // UNORM: the editor UI and scene shader produce display-ready colors
         if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
@@ -541,9 +545,12 @@ bool VulkanContext::createSwapchain(std::string* error) {
     std::vector<VkPresentModeKHR> modes(modeCount);
     vkGetPhysicalDeviceSurfacePresentModesKHR(gpu_, surface_, &modeCount, modes.data());
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;  // always available, = vsync
-    if (!settings_.vsync)
-        for (auto m : modes)
-            if (m == VK_PRESENT_MODE_MAILBOX_KHR) presentMode = m;
+    if (!settings_.vsync)  // without tearing where the driver can, else with it: a driver without mailbox must not keep vsync on
+        for (const VkPresentModeKHR wanted : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
+            if (std::find(modes.begin(), modes.end(), wanted) != modes.end()) {
+                presentMode = wanted;
+                break;
+            }
 
     uint32_t imageCount = std::max(caps.minImageCount + 1, 3u);
     if (caps.maxImageCount) imageCount = std::min(imageCount, caps.maxImageCount);
@@ -731,7 +738,14 @@ bool VulkanContext::beginFrame(Frame& out) {
         swapchainDirty_ = true;
         return false;
     }
-    if (r == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;  // still usable this frame
+    if (r == VK_SUBOPTIMAL_KHR) {
+        swapchainDirty_ = true;  // still usable this frame
+    } else if (r != VK_SUCCESS) {  // no image: there is nothing to draw into
+        logError("Vulkan: no swapchain image: {}", resultName(r));
+        checkLost(r, "acquiring a swapchain image");
+        swapchainDirty_ = true;
+        return false;
+    }
 
     vkResetFences(device_, 1, &f.inFlight);
     f.commands.reset();
@@ -1024,9 +1038,10 @@ void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& reco
     if (submitted != VK_SUCCESS) {
         logError("Vulkan: one-off submit failed: {}", resultName(submitted));
         checkLost(submitted, "a one-off submit");
+    } else {  // (the fence of a failed submit is never signaled)
+        checkLost(vkWaitForFences(device_, 1, &immediateFence_, VK_TRUE, UINT64_MAX), "waiting for a one-off submit");
+        vkResetFences(device_, 1, &immediateFence_);
     }
-    checkLost(vkWaitForFences(device_, 1, &immediateFence_, VK_TRUE, UINT64_MAX), "waiting for a one-off submit");
-    vkResetFences(device_, 1, &immediateFence_);
     vkFreeCommandBuffers(device_, immediatePool_, 1, &cmd);
 }
 

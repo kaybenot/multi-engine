@@ -494,7 +494,7 @@ int RenderGraph::acquireImage(const Texture& t) {
             vd.layerCount = 1;
             p.layerViews.push_back(device_->createView(p.image, vd));
         }
-    p.bytes = uint64_t{t.desc.width} * t.desc.height * t.desc.layers * bytesPerPixel(t.desc.format);
+    p.bytes = uint64_t{t.desc.width} * t.desc.height * t.desc.layers * std::max(1u, t.desc.samples) * bytesPerPixel(t.desc.format);
     p.busy = true;
     p.lastFrame = frame_;
     p.captureOwned = capture_ != nullptr;
@@ -529,6 +529,11 @@ int RenderGraph::acquireBuffer(const Buffer& b) {
     p.busy = true;
     p.lastFrame = frame_;
     p.captureOwned = capture_ != nullptr;
+    for (size_t i = 0; i < bufferPool_.size(); ++i)
+        if (!bufferPool_[i].buffer) {
+            bufferPool_[i] = p;
+            return static_cast<int>(i);
+        }
     bufferPool_.push_back(p);
     return static_cast<int>(bufferPool_.size() - 1);
 }

@@ -158,7 +158,10 @@ bool CarvedMesh::replace(int32_t x, int32_t z, std::shared_ptr<const TileData> t
         if (tiles.count(key)) here.push_back(e);
     }
     std::sort(here.begin(), here.end());
-    for (const EntityId e : here) remove(e);
+    for (const EntityId e : here) {
+        placed_[e].stale = true;  // (when there is no room for the request this tick)
+        remove(e);
+    }
     if (here.empty()) touched_.erase(key);
     return true;
 }
@@ -224,8 +227,9 @@ void CarvedMesh::sync(const std::unordered_map<EntityId, CarveObstacle>& obstacl
             const Vec3 d = it->second.shape.position - o.position;
             auto th = thresholds.find(e);
             const float threshold = th == thresholds.end() ? 0.5f : std::max(th->second, 0.01f);
-            const bool moved = d.x * d.x + d.y * d.y + d.z * d.z > threshold * threshold || std::abs(it->second.shape.yaw - o.yaw) > 0.05f ||
-                               std::abs(it->second.shape.halfSize.x - o.halfSize.x) > 0.01f || std::abs(it->second.shape.halfSize.z - o.halfSize.z) > 0.01f;
+            const bool moved = it->second.stale || it->second.shape.shape != o.shape || d.x * d.x + d.y * d.y + d.z * d.z > threshold * threshold || std::abs(it->second.shape.yaw - o.yaw) > 0.05f ||
+                               std::abs(it->second.shape.halfSize.x - o.halfSize.x) > 0.01f || std::abs(it->second.shape.halfSize.y - o.halfSize.y) > 0.01f ||
+                               std::abs(it->second.shape.halfSize.z - o.halfSize.z) > 0.01f;
             if (!moved) continue;
             remove(e);
             if (placed_.count(e)) continue;  // could not remove yet
