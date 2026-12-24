@@ -10,6 +10,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
+#include "me/core/JobSystem.h"
 #include "me/navigation/NavMeshBuild.h"
 #include "me/navigation/NavMesh.h"
 #include "me/navigation/NavQuery.h"
@@ -216,16 +217,19 @@ void test(const fs::path& root) {
     }
     threads.tick();
     std::atomic<int> wrong{0};
+    const auto ask = [&](size_t t) {
+        for (size_t i = 0; i < rays.size(); ++i) {
+            const auto& [from, along] = rays[(i * 7 + t * 31) % rays.size()];
+            RaycastHit a, b;
+            const bool ha = threads.physics.raycast(from, along, 1500.0f, a), hb = all.physics.raycast(from, along, 1500.0f, b);
+            wrong += ha != hb || (ha && std::abs(a.distance - b.distance) > 1e-3f);
+        }
+    };
     std::vector<std::thread> workers;
-    for (int t = 0; t < 4; ++t)
-        workers.emplace_back([&, t] {
-            for (size_t i = 0; i < rays.size(); ++i) {
-                const auto& [from, along] = rays[(i * 7 + static_cast<size_t>(t) * 31) % rays.size()];
-                RaycastHit a, b;
-                const bool ha = threads.physics.raycast(from, along, 1500.0f, a), hb = all.physics.raycast(from, along, 1500.0f, b);
-                wrong += ha != hb || (ha && std::abs(a.distance - b.distance) > 1e-3f);
-            }
-        });
+    for (size_t t = 0; t < 4; ++t) {
+        if constexpr (kThreads) workers.emplace_back(ask, t);
+        else ask(t);  // (the web build has none: one after the other)
+    }
     for (std::thread& w : workers) w.join();
     CHECK(wrong == 0);
 
