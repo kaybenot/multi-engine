@@ -17,5 +17,9 @@ if(ME_BUILD_TESTS)
     add_executable(softbody_tests tests/SoftBodyTests.cpp)
     target_link_libraries(softbody_tests PRIVATE me_softbody)
     me_warnings(softbody_tests)
-    add_test(NAME softbody_tests COMMAND softbody_tests)
+    # Three tests, each with a time limit of its own: Jolt's threads wait for each other busily while they share a soft body,
+    # and on a busy machine with ThreadSanitizer all of them in one took from 3 to over 15 minutes.
+    add_test(NAME softbody_tests COMMAND softbody_tests -copy -free)
+    add_test(NAME softbody_copy_tests COMMAND softbody_tests copy)
+    add_test(NAME softbody_free_tests COMMAND softbody_tests free)
 endif()
