@@ -10,6 +10,7 @@
 #include "DeferredLighting.h"
 #include "me/assets/Material.h"
 #include "me/render/LightingPath.h"
+#include "me/render/ScreenEffects.h"
 #include "me/render/deferred/GBuffer.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/testing/Check.h"
@@ -85,12 +86,9 @@ void testRegistry() {
 
     // before init() (or after a failed one) it records nothing: the renderer then lights forward
     std::unique_ptr<LightingPath> path = createDeferredLighting();
-    CHECK(path && !path->recordOpaque(LightingPathFrame{}));
+    CHECK(path && !path->acceptsView(LightingPathView{}));
     CHECK(path->gbufferFormats().size() == 3);
-    LightingPathView view;
-    CHECK(path->acceptsView(view));
-    view.samples = 4;
-    CHECK(!path->acceptsView(view));  // MSAA: forward
+    CHECK(path->gbufferFormats()[kGBufferNormals] == ScreenEffects::kNormalFormat);  // the prepass draws into it too
     path->shutdown();
 }
 
@@ -208,13 +206,17 @@ void testPacking() {
         decodeGBuffer(encodeGBuffer(in), out);
         CHECK(near(out.baseColor.x, 1.0f, 1e-6f) && near(out.baseColor.y, 0.0f, 1e-6f));
     }
-    // smoothness, metallic: half floats (steps of at most 1/2048 below 1)
+    // smoothness, metallic: half floats between 1 and 2 (steps of 1/1024); a selected object's metallic is coarser
     for (float v : {0.0f, 0.13f, 0.5f, 0.77f, 1.0f}) {
         GBufferSurface in, out;
         in.smoothness = v;
         in.metallic = 1.0f - v;
         decodeGBuffer(encodeGBuffer(in), out);
-        CHECK(near(out.smoothness, v, 1.0f / 2048.0f) && near(out.metallic, 1.0f - v, 1.0f / 2048.0f));
+        CHECK(near(out.smoothness, v, 1.0f / 2048.0f + 1e-6f) && near(out.metallic, 1.0f - v, 1.0f / 2048.0f + 1e-6f));
+        CHECK(out.highlight == 0.0f);
+        in.highlight = 1.0f;
+        decodeGBuffer(encodeGBuffer(in), out);
+        CHECK(near(out.metallic, 1.0f - v, 1.0f / 128.0f + 1e-6f) && out.highlight == 1.0f);
     }
     // emission: HDR, relative precision of a half float, clamped below infinity
     {
@@ -228,7 +230,7 @@ void testPacking() {
     for (float h : {0.0f, 0.3f, 1.0f}) {
         GBufferSurface in, out;
         in.highlight = h;
-        CHECK(decodeGBuffer(encodeGBuffer(in), out) && near(out.highlight, h, 1.0f / 512.0f));
+        CHECK(decodeGBuffer(encodeGBuffer(in), out) && near(out.highlight, h, 0.5f / kHighlightSteps + 1e-6f));
     }
 }
 

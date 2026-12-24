@@ -50,7 +50,12 @@ float3 fxWorld(float2 uv, float depth)
 
 // depth (tex0) at a uv of the full-resolution image
 float fxDepth(float2 uv) { return ME_LOAD(tex0, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).r; }
-float3 fxNormal(float2 uv) { return ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).xyz * 2.0 - 1.0; }
+// the prepass's or the G-buffer's normal, 0 where neither wrote one (alpha 0)
+float3 fxNormal(float2 uv)
+{
+    float4 n = ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0));
+    return n.a > 0.5 ? n.xyz * 2.0 - 1.0 : float3(0, 0, 0);
+}
 
 // ------------------------------------------------------------------------------ GTAO
 float fxNoise(float2 p)  // interleaved gradient noise

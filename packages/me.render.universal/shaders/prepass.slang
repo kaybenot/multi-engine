@@ -16,5 +16,5 @@ float4 psPrepass(PrepassVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     float3 n = normalize(v.normalWS);
     if (!frontFace)
         n = -n;
-    return float4(n * 0.5 + 0.5, 1.0);
+    return float4(n * 0.5 + 0.5, 1.0);  // (as in the G-buffer's target 1, me_gbuffer.slang: the effects read either)
 }

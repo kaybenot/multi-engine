@@ -300,6 +300,7 @@ const std::vector<Variant>& variants() {
          }},
         {"Full Screen, Render Objects", [](QualityLevel&, ShadowSettings&) {}, featureEntries()},
         {"deferred", [](QualityLevel&, ShadowSettings&) {}, {}, RenderPath::Deferred},
+        {"deferred, MSAA 4x", [](QualityLevel& q, ShadowSettings&) { q.antiAliasing = AntiAliasing::MSAA4; }, {}, RenderPath::Deferred},
     };
     return v;
 }

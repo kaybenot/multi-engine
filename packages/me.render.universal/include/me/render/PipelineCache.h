@@ -87,7 +87,7 @@ protected:
         rhi::Pipeline prepassPipeline[4] = {};  // depth + normals prepass (1, 2, 4, 8 samples), created on first use
         bool prepassFailed[4] = {};
         // the G-buffer of a lighting path (LightingPath.h): the shader's psGBuffer into these targets, made on first use
-        rhi::Pipeline gbufferPipeline = {};
+        rhi::Pipeline gbufferPipeline[4] = {};    // per sample count: 1, 2, 4, 8
         std::vector<rhi::Format> gbufferFormats;  // what it was made for (other formats: made again)
         bool gbufferFailed = false;
         uint64_t asset = 0;  // 0: built-in or transient
@@ -122,7 +122,7 @@ protected:
     rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
     // The G-buffer stage of a shader into these color targets + kDepthFormat (LightingPath.h). None for shaders
     // gbufferEligible() refuses.
-    rhi::Pipeline gbufferPipelineFor(ShaderHandle shader, std::span<const rhi::Format> colors, bool background = false);
+    rhi::Pipeline gbufferPipelineFor(ShaderHandle shader, std::span<const rhi::Format> colors, uint32_t samples, bool background = false);
     // pipelineFor() of a shader (variants)
     rhi::Pipeline variantFor(ShaderHandle shader, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
                              bool background = false);

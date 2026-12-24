@@ -1,6 +1,9 @@
 // Deferred lighting against clustered forward on the GPU (docs/design/deferred-rendering.md): one scene with every kind
 // of surface the two paths treat differently, rendered with both. Both light with meShadeLit(), so the pictures may
-// differ only by what the G-buffer rounds. Included by RenderTests.cpp, inside its anonymous namespace.
+// differ only by what the G-buffer rounds. Two exceptions: screen-space effects know alpha-clipped surfaces only from the
+// G-buffer (the prepass has no normals of them), so those pixels do not count there; and with MSAA deferred lights a
+// surface at a place its samples see, forward at the pixel's center even where another surface is, so there both are
+// held against a supersampled picture. Included by RenderTests.cpp, inside its anonymous namespace.
 
 void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     std::printf("deferred against forward\n");
@@ -115,7 +118,7 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
         const char* name;
         int frames;
         std::function<void(EnvironmentSettings&, QualityLevel&)> set;
-        bool orthographic = false, contact = false, gpuCulling = false, msaa = false;
+        bool orthographic = false, contact = false, gpuCulling = false, msaa = false, effects = false;
     };
     const Case cases[] = {
         {"plain", 3, [](EnvironmentSettings&, QualityLevel& q) { q.antiAliasing = AntiAliasing::None; }},
@@ -124,11 +127,11 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
              e.sky.type = static_cast<int32_t>(SkyType::Physical);
              e.ambientOcclusion.intensity = 1.0f;
              e.ssr.enabled = 1;
-         }, false, true},
+         }, false, true, false, false, true},
         {"ssgi", 24, [](EnvironmentSettings& e, QualityLevel& q) {
              q.antiAliasing = AntiAliasing::None;
              e.ssgi.enabled = 1;
-         }},
+         }, false, false, false, false, true},
         {"taa_fog", 16, [](EnvironmentSettings& e, QualityLevel& q) {
              q.antiAliasing = AntiAliasing::TAA;
              q.renderScale = 0.75f;
@@ -136,14 +139,21 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
              e.ambientOcclusion.intensity = 1.0f;
              e.fog.enabled = 1;
              e.fog.volumetric = 1;
-         }},
+         }, false, false, false, false, true},
         {"culled", 3, [](EnvironmentSettings& e, QualityLevel& q) {
              q.antiAliasing = AntiAliasing::None;
              e.ambientOcclusion.intensity = 1.0f;
-         }, false, false, true},
+         }, false, false, true, false, true},
         {"orthographic", 3, [](EnvironmentSettings&, QualityLevel& q) { q.antiAliasing = AntiAliasing::None; }, true},
-        {"msaa", 3, [](EnvironmentSettings&, QualityLevel& q) { q.antiAliasing = AntiAliasing::MSAA4; }, false, false, false, true},
+        {"msaa", 3, [](EnvironmentSettings&, QualityLevel& q) { q.antiAliasing = AntiAliasing::MSAA4; }, false, false, true, true},
+        {"msaa_effects", 12, [](EnvironmentSettings& e, QualityLevel& q) {
+             q.antiAliasing = AntiAliasing::MSAA4;
+             e.sky.type = static_cast<int32_t>(SkyType::Physical);
+             e.ambientOcclusion.intensity = 1.0f;
+             e.ssr.enabled = 1;
+         }, false, true, true, true, true},
     };
+    std::vector<uint8_t> clipped2D(size_t{W} * H, 0);  // pixels near an alpha-clipped surface
     for (const Case& c : cases) {
         QualityLevel quality;
         view.environment = plain;
@@ -155,31 +165,68 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
         scene.setShadowSettings(shadows);
         scene.setQuality(quality);
         uint32_t draws = 0;  // of the last picture
-        auto picture = [&](RenderPath path, GpuWork culling) {
+        const std::vector<DrawItem>* drawn = &items;
+        auto ran = [&](const char* name) {
+            for (const RGPassInfo& p : scene.graph().passInfo())
+                if (p.name == name && !p.culled) return true;
+            return false;
+        };
+        auto picture = [&](RenderPath path, GpuWork culling, uint32_t scale = 1) {
             const SceneRenderer::TargetHandle target = scene.createTarget();  // a new one: both start without history
             scene.setTarget(target);
-            scene.ensureTarget(W, H);
+            scene.ensureTarget(W * scale, H * scale);
             scene.setRenderPath(path);
             scene.setGpuCulling(culling);
             for (int f = 0; f < c.frames; ++f) {
                 view.cut = f == 0;
                 view.time = static_cast<float>(f) / 60.0f;
                 view.deltaTime = 1.0f / 60.0f;
-                app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+                app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, *drawn); });
             }
-            Image img = readback(app.device(), scene.colorImage(), W, H);
+            Image img = readback(app.device(), scene.colorImage(), W * scale, H * scale);
             CHECK(scene.activeRenderPath() == path);
             CHECK(scene.lastCulledOnGpu() == (culling == GpuWork::On));
             draws = scene.stats().drawCalls;
-            CHECK((scene.lightingPathItems() > 0) == (path == RenderPath::Deferred && !c.msaa));
+            CHECK((scene.lightingPathItems() > 0) == (path == RenderPath::Deferred));
             app.device().waitIdle();
             scene.setTarget(0);
             scene.destroyTarget(target);
             return img;
         };
+        if (&c == &cases[0]) {
+            std::vector<DrawItem> others;
+            for (const DrawItem& item : items)
+                if (item.material != clip) others.push_back(item);
+            const Image with = picture(RenderPath::ClusteredForward, GpuWork::Off);
+            drawn = &others;
+            const Image without = picture(RenderPath::ClusteredForward, GpuWork::Off);
+            drawn = &items;
+            for (int y = 0; y < static_cast<int>(H); ++y)
+                for (int x = 0; x < static_cast<int>(W); ++x) {
+                    const size_t i = (static_cast<size_t>(y) * W + static_cast<size_t>(x)) * 4;
+                    if (std::equal(with.rgba.begin() + static_cast<ptrdiff_t>(i), with.rgba.begin() + static_cast<ptrdiff_t>(i) + 3,
+                                   without.rgba.begin() + static_cast<ptrdiff_t>(i)))
+                        continue;
+                    for (int v = std::max(y - 4, 0); v <= std::min(y + 4, static_cast<int>(H) - 1); ++v)
+                        for (int u = std::max(x - 4, 0); u <= std::min(x + 4, static_cast<int>(W) - 1); ++u)
+                            clipped2D[static_cast<size_t>(v) * W + static_cast<size_t>(u)] = 1;
+                }
+        }
         const Image forward = picture(RenderPath::ClusteredForward, GpuWork::Off);
         const Image again = picture(RenderPath::ClusteredForward, GpuWork::Off);  // what differs by itself (noise over frames)
         const Image deferred = picture(RenderPath::Deferred, GpuWork::Off);
+        CHECK(ran(c.msaa ? "Deferred Lighting (MSAA)" : "Deferred Lighting") && ran(c.msaa ? "G-Buffer (MSAA)" : "G-Buffer"));
+        if (c.effects && app.device().caps().tier == rhi::Tier::Full) {
+            // the effects read the G-buffer: the prepass only draws the unlit objects, and nothing when there are none
+            CHECK(ran("Depth Prepass"));
+            std::vector<DrawItem> litItems;
+            for (const DrawItem& item : items)
+                if (item.material != unlit) litItems.push_back(item);
+            drawn = &litItems;
+            picture(RenderPath::Deferred, GpuWork::Off);
+            CHECK(!ran("Depth Prepass") && ran(c.msaa ? "G-Buffer (MSAA)" : "G-Buffer"));
+            drawn = &items;
+        }
         if (c.gpuCulling) {
             // the G-buffer and the forward rest from the GPU's culled lists: the same picture, never more draw calls
             const uint32_t cpuDraws = draws;
@@ -198,6 +245,7 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
         auto compare = [&](const Image& a, const Image& b) {
             Diff d;
             for (size_t i = 0; i + 3 < a.rgba.size() && i + 3 < b.rgba.size(); i += 4) {
+                if (c.effects && clipped2D[i / 4]) continue;
                 int worst = 0;
                 for (size_t k = 0; k < 3; ++k) {
                     const int v = std::abs(static_cast<int>(a.rgba[i + k]) - static_cast<int>(b.rgba[i + k]));
@@ -214,8 +262,32 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
         std::printf("  %-12s mean %.4f, max %d, %u pixels off by more than 4 (forward twice: %.4f, %d, %u)\n", c.name, diff.mean, diff.max, diff.off,
                     noise.mean, noise.max, noise.off);
         CHECK(forward.rgba.size() == size_t{W} * H * 4 && deferred.rgba.size() == forward.rgba.size());
-        CHECK(diff.off <= noise.off + W * H / 1000);
-        CHECK(diff.mean <= noise.mean + 0.1);
+        if (!c.msaa) {
+            CHECK(diff.off <= noise.off + W * H / 1000);
+            CHECK(diff.mean <= noise.mean + 0.1);
+            continue;
+        }
+        // MSAA: every pixel of a picture without it at 4 x 4 the resolution, averaged
+        constexpr uint32_t kScale = 4;
+        QualityLevel plainQuality = quality;
+        plainQuality.antiAliasing = AntiAliasing::None;
+        scene.setQuality(plainQuality);
+        const Image large = picture(RenderPath::ClusteredForward, GpuWork::Off, kScale);
+        Image reference = forward;
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x)
+                for (size_t k = 0; k < 3; ++k) {
+                    uint32_t sum = 0;
+                    for (uint32_t s = 0; s < kScale * kScale; ++s)
+                        sum += large.rgba[(size_t{y * kScale + s / kScale} * W * kScale + x * kScale + s % kScale) * 4 + k];
+                    reference.rgba[(size_t{y} * W + x) * 4 + k] = static_cast<uint8_t>(sum / (kScale * kScale));
+                }
+        reference.writePpm(outPrefix + "_deferred_" + c.name + "_reference.ppm");
+        const Diff forwardError = compare(reference, forward), deferredError = compare(reference, deferred);
+        std::printf("  %-12s against 16 x supersampling: forward %.4f, %u pixels off, deferred %.4f, %u pixels off\n", c.name, forwardError.mean,
+                    forwardError.off, deferredError.mean, deferredError.off);
+        CHECK(deferredError.mean <= forwardError.mean * 1.02 + 0.01);
+        CHECK(deferredError.off <= forwardError.off + W * H / 1000);
     }
     app.device().waitIdle();
     scene.setRenderPath(RenderPath::ClusteredForward);
