@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The web smoke test (docs/design/web-builds.md): a small game (SmokeGame/) built for the browser the way the editor's
 # Web build does it, then played in headless Chromium. Passes when the server's C# system runs, its component reaches
-# the client's C# system and the page shows no error.
+# the client's C# system, the page shows no error and downloads the second map's files when the player goes there.
 #
 #   ./build.sh web            (the engine for the browser: build/web/bin/MultiEngineWeb.o and the .wgsl shaders)
 #   ./build.sh release        (bin/managed: Engine.Managed and the packages' assemblies; or dotnet build managed/MultiEngine.sln)
@@ -31,6 +31,7 @@ for side in Shared Server Client; do dotnet build "$GAME/Scripts/$side/Game.$sid
 
 make_game() {  # side, game type, folder
     python3 "$HERE/make_game.py" "$ENGINE" "$GAME" "$WEB" "$1" "$2" "$3" "$NATIVE"
+    if [ "$1" = client ]; then node "$WEB/bin/me_pack_game.js" "$3" --per-map; fi  # content packages, a map's own apart
 }
 
 publish() {  # the client folder -> the site (templates/web, as the editor's Web build)

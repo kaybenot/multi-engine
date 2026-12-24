@@ -17,6 +17,7 @@
 // Mounting happens before anything reads (a game build's start: GameRuntime::load); reading is safe from any thread.
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -47,10 +48,22 @@ struct Entry {
 
 // Mounts a package at `folder` (empty: the folder the package's header names, relative to the package's own folder).
 bool mount(const std::filesystem::path& package, const std::filesystem::path& folder = {}, std::string* error = nullptr);
+// The same for a package that is open already (ContentPackage::openMemory).
+bool mount(std::unique_ptr<ContentPackage> package, const std::filesystem::path& folder = {});
 // Mounts every *.mepak in `dir` (sorted by name: Content.mepak before Content.patch1.mepak). Returns how many,
 // -1 when one could not be opened (error says which).
 int mountAll(const std::filesystem::path& dir, std::string* error = nullptr);
 void unmountAll();
+// Called when a file that was asked for is neither in a package nor on disk: a web game, which downloads the packages
+// of its maps one by one, fetches the one that has the file (runtime/client/WebMaps.cpp). From any thread; null: none.
+void setMissingHandler(std::function<void(const std::filesystem::path&)> handler);
+// Files whose package comes later, by their full paths: list() names them (size 0), so the asset database knows the
+// assets they are, and reading one before its package is there calls the missing handler. Replaces the ones before.
+void expect(const std::vector<std::filesystem::path>& files);
+// Changes with every mount: a file that was not there may be now.
+uint32_t generation();
+// Tells the handler (read() and open() do; code that looks whether a file exists before it reads it calls this).
+void reportMissing(const std::filesystem::path& path);
 // The mounted packages, in mount order.
 std::vector<const ContentPackage*> mounted();
 // The path is inside a folder a package is mounted at (its files cannot be written or watched).

@@ -87,6 +87,7 @@ private:
         uint64_t lastUsed = 0;
         int pins = 0;
         uint64_t generation = 0;  // results of an older request are thrown away
+        uint32_t failedAt = 0;  // Failed: vfs::generation() then
         float stretch = 1.0f;     // a stretched version of a sound
         std::filesystem::path file;  // (to forget stretched versions with their file)
     };

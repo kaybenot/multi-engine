@@ -22,8 +22,14 @@
     <WasmBuildNative>true</WasmBuildNative>
     <WasmEnableSIMD>true</WasmEnableSIMD>
     <WasmEnableExceptionHandling>true</WasmEnableExceptionHandling>
-    <!-- the engine finds game types by reflection: nothing may be trimmed away -->
-    <PublishTrimmed>false</PublishTrimmed>
+    <!-- .NET's own assemblies are cut down to what the game's, the packages' and the engine's use: half the download.
+         Those themselves stay whole (TrimmerRootAssembly below), because the engine finds their types by reflection.
+         A game that reaches .NET types only by reflection names their assembly: <TrimmerRootAssembly Include="..." /> -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <!-- (trimming turns this off otherwise: JsonSerializer.Serialize(anyObject) would throw) -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- Emscripten 6's binaryen fails on the runtime's DWARF, and the runtime's own wasm-opt pass knows fewer
          WebAssembly features than the engine uses: neither is needed for a release build -->
@@ -36,6 +42,8 @@
     <NativeFileReference Include="$(MeEngineWeb)/MultiEngineWeb.o" />
     <!-- Engine.Managed (WebHost), the packages' and the game's assemblies: part of the bundle, loaded by name -->
     <Reference Include="$(MeGame)/Managed/*.dll" />
+    <MeGameAssembly Include="$(MeGame)/Managed/*.dll" />
+    <TrimmerRootAssembly Include="@(MeGameAssembly->'%(Filename)')" RootMode="All" />
   </ItemGroup>
 
   <Import Project="WebRuntime.targets" />

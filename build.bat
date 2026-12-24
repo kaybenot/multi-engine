@@ -203,7 +203,7 @@ where emcc >nul 2>nul || ( echo ERROR: Emscripten not found: set EMSDK to the em
 set "WEBTESTS=OFF"
 if /i "%WEBTEST%"=="1" set "WEBTESTS=ON"
 call emcmake cmake -S . -B build\web -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=%WEBTESTS% || exit /b 1
-if "%WEBTESTS%"=="ON" ( cmake --build build\web || exit /b 1 ) else ( cmake --build build\web --target MultiEngineWeb me_web_probe || exit /b 1 )
+if "%WEBTESTS%"=="ON" ( cmake --build build\web || exit /b 1 ) else ( cmake --build build\web --target MultiEngineWeb me_web_probe me_pack_game || exit /b 1 )
 echo.
 echo Done: build\web\bin (MultiEngineWeb.o for game builds; me_web_probe.html: serve the folder over http and open it in a browser with WebGPU)
 if "%WEBTESTS%"=="ON" ( ctest --test-dir build\web --output-on-failure || exit /b 1 )
