@@ -116,6 +116,21 @@ endif()
 set(CMAKE_C_COMPILER_LAUNCHER "${_me_c_launcher}")
 set(CMAKE_CXX_COMPILER_LAUNCHER "${_me_cxx_launcher}")
 
+# --- meshoptimizer: simplified copies of models at import (editor only). Only the parts that are used are compiled.
+me_fetch_sources(meshoptimizer https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz)
+add_library(me_meshoptimizer STATIC
+    ${meshoptimizer_SOURCE_DIR}/src/allocator.cpp
+    ${meshoptimizer_SOURCE_DIR}/src/simplifier.cpp
+    ${meshoptimizer_SOURCE_DIR}/src/vcacheoptimizer.cpp)
+target_include_directories(me_meshoptimizer SYSTEM PUBLIC ${meshoptimizer_SOURCE_DIR}/src)
+# hidden on ELF platforms (static, in several editor libraries), position independent for them
+set_target_properties(me_meshoptimizer PROPERTIES CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(me_meshoptimizer PRIVATE /w)
+else()
+    target_compile_options(me_meshoptimizer PRIVATE -w)
+endif()
+
 # --- Slang shader compiler (prebuilt, for the machine that builds; shared with the web build) ---------------------
 include(${CMAKE_CURRENT_LIST_DIR}/DependenciesSlang.cmake)
 
