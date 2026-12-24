@@ -213,8 +213,13 @@ bool EditorApp::drawNetConditions(const char* id, NetConditions& c) {
     edited |= ui::sliderFloat(tr("Reordering"), &reorder, 0, 50, "%.1f %%", 0, 100, 0.1f);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         ImGui::SetTooltip("%s", tr("Unreliable packets held back by one more latency, so later ones overtake them."));
+    float bandwidth = static_cast<float>(c.kilobytesPerSecond);
+    edited |= ui::sliderFloat(tr("Bandwidth"), &bandwidth, 0, 500, bandwidth > 0.0f ? "%.0f KB/s" : tr("no limit"), 0, FLT_MAX, 1.0f);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("%s", tr("What the connection to a client carries. More waits in a queue (up to 300 ms), then packets are lost."));
     if (edited) {
-        c = {.latencyMs = latency, .jitterMs = jitter, .lossPercent = loss, .duplicatePercent = duplicate, .reorderPercent = reorder};
+        c = {.latencyMs = latency, .jitterMs = jitter, .lossPercent = loss, .duplicatePercent = duplicate, .reorderPercent = reorder,
+             .kilobytesPerSecond = bandwidth};
         changed = true;
     }
     ImGui::PopID();

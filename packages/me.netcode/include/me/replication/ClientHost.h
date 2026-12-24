@@ -373,7 +373,8 @@ private:
     bool readSpawn(BitReader& r);
     void changeMap(BitReader& r);
     bool readComponentInto(BitReader& r, EntityId e, Tick baseline, ComponentId* outId, uint64_t* outMask);
-    bool applySnapshot(BitReader& r);
+    bool applySnapshot(BitReader& r, bool withCrowd);
+    bool applyCrowd(BitReader& r, Tick tick, bool apply);  // the far members of crowds in a CrowdSnapshot
     void applyPending(EntityId e, ComponentId c, Tick baseline);
     // interval: the entity's send interval (ServerSettings::crowd); a sample that far back is followed directly
     void recordTransform(EntityId e, Tick tick, uint32_t interval = 1);

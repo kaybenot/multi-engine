@@ -157,11 +157,11 @@ public sealed class Watchdog : ServerSystem
 }
 ```
 
-In play mode, **Play settings → Simulated network** has presets (LAN, good, average, poor, bad) and latency, jitter, loss, duplicates and reordering, for everyone or **per client** (a 1v1v1 with three different pings).
+In play mode, **Play settings → Simulated network** has presets (LAN, good, average, poor, bad) and latency, jitter, loss, duplicates, reordering and bandwidth, for everyone or **per client** (a 1v1v1 with three different pings).
 
 ## Settings
 
-Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). **Crowds** (for players with a snapshot budget, so not the player of a local game): numbers (integers, quantized floats and positions) go as differences to the values the client confirmed when that is shorter; entities farther than the full rate distance (40 m) are sent less often, up to every 3rd tick at the view distance, and clients show them a little further back so they still move smoothly (the player's own entities, members of high-fidelity groups and entities with a `HistoryShape` always go every tick); and component types can have a priority: when the budget runs out, entities whose changed components have a higher priority go first. Details and measurements: the design note `docs/design/crowd-replication.md` in the engine's repository. Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.
+Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick: where each player starts; **Adapt the budget to each player** lets it grow while the connection takes more and shrink when packets queue up or get lost, between the two limits in KB/s), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). **Crowds** (for players with a snapshot budget, so not the player of a local game): numbers (integers, quantized floats and positions) go as differences to the values the client confirmed when that is shorter; entities farther than the full rate distance (40 m) are sent less often, up to every 3rd tick at the view distance, and clients show them a little further back so they still move smoothly (the player's own entities, members of high-fidelity groups and entities with a `HistoryShape` always go every tick); and component types can have a priority: when the budget runs out, entities whose changed components have a higher priority go first. Details and measurements: the design note `docs/design/crowd-replication.md` in the engine's repository. Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.
 
 | You want | Use |
 |---|---|
@@ -169,6 +169,7 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | which entity a player looks from (view distance center) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
 | an entity sent to everybody regardless of distance | the [AlwaysRelevant](api:AlwaysRelevant) component |
 | some component types first when bandwidth is short (projectiles before cosmetic state) | Project Settings → Network → Crowds → **Component priorities** (1: normal); a package in C++: `ComponentRegistry::setNetPriority` |
+| hundreds or thousands of NPCs in view | the [CrowdMember](api:CrowdMember) component on each: see [Crowds](#crowds) |
 | fewer bytes for a float field that changes every tick | `[Quantize(min, max, bits)]` on it: quantized numbers go as differences to what the client confirmed |
 | a different view distance for one entity (a landmark seen from afar, a pebble only up close) | the [Relevance](api:Relevance) component: its radius instead of the view distance (server only; a change counts from the next tick) |
 | skip work where no player is (sleeping cells) | [Simulation.ShouldTick](api:Simulation.ShouldTick) / [Simulation.Lod](api:Simulation.Lod); catch up in a handler of the [CellWoke](api:CellWoke) event. NPC characters in sleeping cells stand still by themselves |
@@ -178,9 +179,25 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | move the player's character with prediction | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + a CharacterController ([Physics](package:me.physics)) |
 | a smooth position of a remote entity between snapshots | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 
+## Crowds
+
+Add [CrowdMember](api:CrowdMember) to entities that are one of many: passers-by, a horde, a shoal. Farther from a player than Project Settings → Network → Crowds → **Simplify distance** (60 m, or the component's own `Distance`), that player gets them simplified:
+
+- The client has only the components that make up their look: `Transform`, `Model`, `MaterialValues`, animation, lights and effects, and the ones you add under **Look of simplified entities**. Everything else (health, a name, a state) is not there until they come closer, so client code should ask with `World.Has` or a query and not expect it on everybody. The entity and its id stay the same.
+- Their places come twice a second (**Simplified send interval**) rounded to 10 cm (**Simplified precision**), together with everybody's around them. Clients show them that much further back, so they walk smoothly.
+
+```csharp
+// an entity of a crowd (server)
+World.Add<CrowdMember>(npc);
+```
+
+A thousand walking NPCs then cost a fraction of the bytes. Entities with a `HistoryShape` (hit by lag-compensated shots) or in a high-fidelity group, the player's own ones and everything in a local game always go in full. To see a crowd from farther than the view distance, give its members a [Relevance](api:Relevance) radius.
+
+To try a slow connection, set **Bandwidth** under Play settings → Simulated network.
+
 ## No built-in ceilings
 
-The settings start with values that fit most games and can be set to any number: players, friends in host co-op, tick rate, view distance, snapshot budget (0: no limit), how rarely far entities are sent, message size. Two of them are about the world itself (Project Settings → Network):
+The settings start with values that fit most games and can be set to any number: players, friends in host co-op, tick rate, view distance, snapshot budget (0: no limit) and its limits per player, how rarely far entities are sent, message size. Two of them are about the world itself (Project Settings → Network):
 
 - **World size:** positions are sent within ±16 km of the origin by default. A game with a bigger world sets a bigger one; each doubling costs one bit per axis.
 - **Position precision:** 2 mm by default.
