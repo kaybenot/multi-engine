@@ -14,6 +14,7 @@
 #include <thread>
 
 #include <SDL3/SDL_video.h>
+#include <imgui_internal.h>  // FindWindowByName
 
 #include "EditorApp.h"
 #include "ProjectLayout.h"
@@ -1575,13 +1576,15 @@ void EditorApp::registerPlayTools() {
             [this](const ToolArgs& args, ToolCall&) {
                 const std::string id = args.string("id");
                 if (id.empty() || id.size() > 64) throw ToolError("Give a window id, e.g. 'Inspector'.");
-                // every window asks whether it is open, so the ones there are are known
-                if (id != "Viewport" && !settings_.windows.contains(id)) {
+                // Every window asks whether it is open, so the ones there are are known; a document's own window (a shader
+                // graph) is only there while it is open.
+                const bool document = !settings_.windows.contains(id) && ImGui::FindWindowByName(("###" + id).c_str());
+                if (id != "Viewport" && !document && !settings_.windows.contains(id)) {
                     std::string known = "Viewport";
                     for (const auto& [name, open] : settings_.windows) known += ", " + name;
                     throw ToolError("No window '" + id + "'. Windows: " + known);
                 }
-                if (id != "Viewport") windowOpen(id) = true;  // the Scene view is always there
+                if (id != "Viewport" && !document) windowOpen(id) = true;  // the Scene view is always there
                 focusTabRequest_ = id;
                 return ToolResult::text("Window " + id + " is shown from the next frame.");
             },
