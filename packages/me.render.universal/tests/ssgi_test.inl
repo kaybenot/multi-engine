@@ -78,7 +78,10 @@ void testScreenSpaceGI(AppWindow& app, SceneRenderer& scene, const std::string& 
         for (int i = 0; i < frames; ++i) {
             view.time += 1.0f / 60.0f;
             view.deltaTime = 1.0f / 60.0f;
-            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+            // window frames: the renderer uses a frame's resource sets again only once the frame number has moved on
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
             view.cut = false;
         }
         return readback(app.device(), scene.colorImage(), W, H);
@@ -311,7 +314,10 @@ void testScreenSpaceGIStability(AppWindow& app, SceneRenderer& scene, const std:
         for (int i = 0; i < frames; ++i) {
             view.time += 1.0f / 60.0f;
             view.deltaTime = 1.0f / 60.0f;
-            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+            // window frames: the renderer uses a frame's resource sets again only once the frame number has moved on
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
             view.cut = false;
         }
         return readback(app.device(), scene.colorImage(), W, H);

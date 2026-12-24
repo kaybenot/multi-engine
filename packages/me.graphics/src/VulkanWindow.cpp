@@ -32,7 +32,7 @@ public:
         init.Device = context_.device();
         init.QueueFamily = context_.queueFamily();
         init.Queue = context_.queue();
-        init.DescriptorPoolSize = 256;
+        init.DescriptorPoolSize = 4096;  // one per picture the UI shows
         init.MinImageCount = 2;
         init.ImageCount = context_.swapchainImageCount();
         // without dynamic rendering (Vulkan 1.1): ImGui draws into the swapchain's render pass

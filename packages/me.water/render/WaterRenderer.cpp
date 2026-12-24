@@ -261,10 +261,11 @@ rhi::ResourceSet Water::writeSet(uint32_t frameIndex, rhi::Buffer uniform, uint6
 Water::Spectrum* Water::spectrumFor(const WaterSpectrum& key) {
     for (auto& s : spectra_)
         if (s->key == key) return s.get();
-    // at most 4 kept: the least recently used goes
-    if (spectra_.size() >= 4) {
+    // 4 are kept: the least recently used goes, but none of this frame (its draws point to them), however many it has
+    while (spectra_.size() >= 4) {
         auto oldest = std::min_element(spectra_.begin(), spectra_.end(), [](const auto& a, const auto& b) { return a->lastUsed < b->lastUsed; });
         Spectrum& s = **oldest;
+        if (s.lastUsed == ctx_->frameNumber()) break;
         destroyBuffer(s.amplitudes);
         destroyBuffer(s.rows);
         destroyArray(s.displacement);
@@ -327,8 +328,17 @@ bool Water::record(const Inputs& in) {
     for (auto& sp : spectra_) sp->frameDisplacement = sp->frameDerivatives = RGTexture{};  // handles of another graph
 
     for (const SceneWater& w : *in.waters) {
-        if (draws_.size() >= 16) break;
         const WaterSurface& s = w.surface;
+        const bool ocean = s.type == static_cast<uint32_t>(WaterType::Ocean);
+        // the camera in the water's own directions, from its middle (the ocean: its place in the world, as the shader and the server have it)
+        const Vec3 toCamera = in.cameraPosition - w.position;
+        const Vec3 right{std::cos(w.yaw), 0.0f, -std::sin(w.yaw)}, back{std::sin(w.yaw), 0.0f, std::cos(w.yaw)};
+        const float lx = ocean ? in.cameraPosition.x + in.origin.x : toCamera.x * right.x + toCamera.z * right.z;
+        const float lz = ocean ? in.cameraPosition.z + in.origin.z : toCamera.x * back.x + toCamera.z * back.z;
+        if (!ocean) {  // a lake or river past the far plane: no waves to compute
+            const float dx = std::max(std::abs(lx) - std::abs(s.size.x) * 0.5f, 0.0f), dz = std::max(std::abs(lz) - std::abs(s.size.z) * 0.5f, 0.0f);
+            if (dx * dx + dz * dz > in.farPlane * in.farPlane) continue;
+        }
         const WaterSpectrum key = WaterSpectrum::of(s);
         Spectrum* spectrum = spectrumFor(key);
         if (!spectrum) continue;
@@ -423,7 +433,6 @@ bool Water::record(const Inputs& in) {
         }
 
         // ---- the surface's parameters
-        const bool ocean = s.type == static_cast<uint32_t>(WaterType::Ocean);
         WaterParams p{};
         set4(p.transform, w.position.x, w.position.y, w.position.z, w.yaw);
         set4(p.extent, std::abs(s.size.x) * 0.5f, std::abs(s.size.y), std::abs(s.size.z) * 0.5f, ocean ? 0.0f : 1.0f);
@@ -437,10 +446,6 @@ bool Water::record(const Inputs& in) {
         // under this water? (the CPU simulation: the same waves)
         bool under = false;
         {
-            const Vec3 d = in.cameraPosition - w.position;
-            const Vec3 right{std::cos(w.yaw), 0.0f, -std::sin(w.yaw)}, back{std::sin(w.yaw), 0.0f, std::cos(w.yaw)};
-            const float lx = ocean ? in.cameraPosition.x : d.x * right.x + d.z * right.z;
-            const float lz = ocean ? in.cameraPosition.z : d.x * back.x + d.z * back.z;
             const bool inside = ocean || (std::abs(lx) < std::abs(s.size.x) * 0.5f && std::abs(lz) < std::abs(s.size.z) * 0.5f &&
                                           in.cameraPosition.y > w.position.y - std::abs(s.size.y));
             const float amplitude = std::max(s.amplitude, 0.0f) * waterEdgeFade(s, lx, lz);
@@ -461,12 +466,12 @@ bool Water::record(const Inputs& in) {
              in.reflections ? 1.0f : 0.0f);
         set4(p.camera, in.cameraPosition.x, 0.0f, in.cameraPosition.z);
         set4(p.size, static_cast<float>(in.width), static_cast<float>(in.height), 1.0f / std::max(in.width, 1u), 1.0f / std::max(in.height, 1u));
-        if (under) underwater_ = static_cast<int>(draws_.size());  // the smallest water the camera is in
         Draw draw;
         draw.spectrum = spectrum;
         draw.ocean = ocean;
         if (under) p.misc[2] = 1.0f;
         if (!post_->uploadParams(in.frameIndex, &p, sizeof(p), draw.uniform, draw.offset)) continue;
+        if (under) underwater_ = static_cast<int>(draws_.size());  // the smallest water the camera is in
         draws_.push_back(draw);
     }
     return !draws_.empty();

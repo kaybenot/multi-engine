@@ -36,6 +36,7 @@ public:
         wi.farPlane = f.farPlane;
         wi.reflections = f.reflections;
         wi.cameraPosition = f.camera;
+        wi.origin = f.origin;
         wi.width = f.width;
         wi.height = f.height;
         wi.frameSet = f.frameSet;

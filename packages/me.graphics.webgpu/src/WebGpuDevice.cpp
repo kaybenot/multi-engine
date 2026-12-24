@@ -680,6 +680,10 @@ void WebGpuDevice::shutdown() {
     closePipelineCache();  // the last write of Dawn's blobs
 #endif
     destroyTranslator();
+    for (SetRec::Group& g : emptySet_.groups) wgpuBindGroupRelease(g.group);
+    emptySet_.groups.clear();
+    if (clearBindGroup_) wgpuBindGroupRelease(clearBindGroup_);
+    clearBindGroup_ = nullptr;
     for (auto& [key, layout] : layouts_) wgpuBindGroupLayoutRelease(layout);
     layouts_.clear();
     for (auto& [key, view] : dummyViews_) wgpuTextureViewRelease(view);
@@ -787,6 +791,7 @@ void WebGpuDevice::flush(rhi::Buffer buffer, uint64_t offset, uint64_t size) {
     // write-watched buffers need nothing; elsewhere the range goes at once
     BufferRec* b = rec<BufferRec>(buffer.value);
     if (!b || b->writeWatch || !b->shadow || b->memory != rhi::Memory::Upload) return;
+    b->flushed = true;
     if (size == UINT64_MAX || offset + size > b->gpuSize) size = b->gpuSize - offset;
     const uint64_t begin = offset & ~uint64_t{3}, end = std::min(alignUp(offset + size, 4), b->gpuSize);
     wgpuQueueWriteBuffer(queue_, b->buffer, begin, b->shadow + begin, end - begin);
@@ -819,7 +824,9 @@ void WebGpuDevice::uploadWrittenBuffers() {
         }
     }
 #else
-    for (BufferRec* b : uploadBuffers_) wgpuQueueWriteBuffer(queue_, b->buffer, 0, b->shadow, b->gpuSize);
+    // no page watch here: a buffer that is never flushed goes as a whole, one that is has sent its writes already
+    for (BufferRec* b : uploadBuffers_)
+        if (!b->flushed) wgpuQueueWriteBuffer(queue_, b->buffer, 0, b->shadow, b->gpuSize);
 #endif
 }
 
@@ -1348,8 +1355,7 @@ WGPUBuffer WebGpuDevice::aliasDummy(size_t index) {
 }
 
 WGPUBindGroup WebGpuDevice::bindGroup(SetRec* set, PipelineRec& p, uint32_t g, WGPUBindGroupLayout layout, uint64_t promote) {
-    static SetRec empty;
-    SetRec* s = set ? set : &empty;
+    SetRec* s = set ? set : &emptySet_;
     const bool push = p.usesPush && g == kPushGroup;
     for (const SetRec::Group& c : s->groups)
         if (c.layout == layout && (!push || c.pushGeneration == pushGeneration_)) return c.group;

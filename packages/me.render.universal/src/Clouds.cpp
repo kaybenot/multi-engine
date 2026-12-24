@@ -456,7 +456,7 @@ bool Clouds::record(const Inputs& in) {
             t.height = h;
             t.historyValid = false;
         }
-        const bool history = t.historyValid && t.prevPreExposure > 0.0f;
+        const bool history = !in.reset && t.historyValid && t.prevPreExposure > 0.0f;
         set4(p.size, static_cast<float>(w), static_cast<float>(h), 1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h));
         const Mat4& prev = history ? t.prevViewProj : in.viewProj;
         std::memcpy(p.prevViewProj, &prev.m[0][0], sizeof(p.prevViewProj));

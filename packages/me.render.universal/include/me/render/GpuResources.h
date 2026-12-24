@@ -74,6 +74,9 @@ public:
     const std::vector<SubMesh>& submeshes(MeshHandle mesh) const;
     // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews. Render textures too.
     rhi::TextureView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
+    // Which image textureView() gives now (0: none). A texture that is read again or changes its size gets a new number, while
+    // the handle of its view can be one that was used before.
+    uint64_t textureSerial(uint64_t assetId);
 
     // ---- render textures: what cameras draw into (Camera::targetTexture, .rendertexture assets)
     // A render texture is a texture like the others for materials and UI images (textureFor(), textureView()): an
@@ -191,7 +194,8 @@ protected:
     TextureHandle createRenderTexture(uint64_t assetId, uint32_t width, uint32_t height, TextureHandle slot = 0);
     std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> definedRenderTextures_;
     void destroyTexture(GpuTexture& texture);
-    uint64_t textureSerial_ = 0;  // the last one given to a texture
+    static uint64_t firstTextureSerial();                // each renderer counts from a number of its own
+    uint64_t textureSerial_ = firstTextureSerial();      // the last one given to a texture
     std::unique_ptr<TextureTable> textureTable_;  // the textures of all materials (null: the device has no resource tables)
 
     rhi::Device* ctx_ = nullptr;

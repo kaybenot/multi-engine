@@ -778,6 +778,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         ci.viewProj = viewProjNoJitter;
         ci.preExposure = preExposure_;
         ci.time = view.time;
+        ci.reset = cameraCut;
         if (view.environment.clouds.weatherMap) ci.weatherMap = textureView(view.environment.clouds.weatherMap);
         if (view.environment.cloudLayer.texture) ci.layerTexture = textureView(view.environment.cloudLayer.texture);
         ci.frameSet = &build_.frameSet;
@@ -809,6 +810,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         fi.viewProj = viewProjNoJitter;
         fi.preExposure = preExposure_;
         fi.time = view.time;
+        fi.reset = cameraCut;
         fi.volumes = &view.lighting.fogVolumes;
         fi.frameSet = &build_.frameSet;
         fi.frameOffset = &build_.frameOffset;

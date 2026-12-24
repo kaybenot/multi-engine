@@ -7,7 +7,71 @@
 #include <cstdlib>
 #include <string>
 
+#include "me/ui/UiInstance.h"
+
 namespace me::ui {
+
+namespace {
+
+// Letters in pairs, the capital one first: Latin (Polish, Czech, Turkish, Vietnamese...), Cyrillic.
+bool pairedLetters(uint32_t c, uint32_t& capital) {
+    const auto pairs = [&](uint32_t first, uint32_t last) { return c >= first && c <= last ? (capital = first + ((c - first) & ~1u), true) : false; };
+    return pairs(0x100, 0x12F) || pairs(0x132, 0x137) || pairs(0x139, 0x148) || pairs(0x14A, 0x177) || pairs(0x179, 0x17E) || pairs(0x1CD, 0x1DC) ||
+           pairs(0x200, 0x21F) || pairs(0x460, 0x481) || pairs(0x48A, 0x4BF) || pairs(0x4C1, 0x4CE) || pairs(0x4D0, 0x52F) || pairs(0x1E00, 0x1E95) ||
+           pairs(0x1EA0, 0x1EFF);
+}
+
+struct CaseRange {
+    uint32_t first, last, small;  // capitals first..last, their small letters from `small` on
+};
+constexpr CaseRange kCases[] = {{'A', 'Z', 'a'},          {0xC0, 0xD6, 0xE0},       {0xD8, 0xDE, 0xF8},    {0x178, 0x178, 0xFF},  {0x386, 0x386, 0x3AC},
+                                {0x388, 0x38A, 0x3AD},    {0x38C, 0x38C, 0x3CC},    {0x38E, 0x38F, 0x3CD}, {0x391, 0x3A1, 0x3B1}, {0x3A3, 0x3AB, 0x3C3},
+                                {0x400, 0x40F, 0x450},    {0x410, 0x42F, 0x430},    {0x4C0, 0x4C0, 0x4CF}};
+
+uint32_t changeCase(uint32_t c, bool upper) {
+    for (const CaseRange& r : kCases) {
+        if (upper && c >= r.small && c <= r.small + (r.last - r.first)) return c - r.small + r.first;
+        if (!upper && c >= r.first && c <= r.last) return c - r.first + r.small;
+    }
+    if (c == 0x130 || c == 0x131) return upper ? (c == 0x131 ? 'I' : c) : (c == 0x130 ? 'i' : c);  // the Turkish i with and without a dot
+    if (upper && c == 0x3C2) return 0x3A3;                                                         // the sigma that ends a word
+    if (uint32_t capital = 0; pairedLetters(c, capital)) return upper ? capital : capital + 1;
+    return c;
+}
+
+// The text in capital or small letters; what is not UTF-8 stays as it is.
+std::string changeCase(std::string_view text, bool upper) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        const size_t length = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : 0;  // (4: no letters with two cases here)
+        uint32_t c = length == 1 ? lead : length == 2 ? lead & 0x1Fu : lead & 0x0Fu;
+        bool whole = length > 0 && i + length <= text.size();
+        for (size_t k = 1; whole && k < length; ++k) {
+            const auto next = static_cast<unsigned char>(text[i + k]);
+            whole = (next & 0xC0) == 0x80;
+            c = (c << 6) | (next & 0x3Fu);
+        }
+        const uint32_t changed = whole ? changeCase(c, upper) : 0;
+        if (!whole || changed == c) {
+            out.append(text.substr(i, whole ? length : 1));
+        } else if (changed < 0x80) {
+            out += static_cast<char>(changed);
+        } else if (changed < 0x800) {
+            out += static_cast<char>(0xC0 | (changed >> 6));
+            out += static_cast<char>(0x80 | (changed & 0x3F));
+        } else {
+            out += static_cast<char>(0xE0 | (changed >> 12));
+            out += static_cast<char>(0x80 | ((changed >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (changed & 0x3F));
+        }
+        i += whole ? length : 1;
+    }
+    return out;
+}
+
+}  // namespace
 
 double Value::asNumber() const {
     if (!isText) return number;
@@ -319,11 +383,9 @@ struct Expression::Impl {
         if (f == "abs") return Value::num(std::fabs(arg(0)));
         if (f == "lerp") return Value::num(arg(0) + (arg(1) - arg(0)) * arg(2));
         if (f == "upper" || f == "lower") {
-            std::string s = a.empty() ? std::string() : a[0].asText();
-            for (char& c : s) c = static_cast<char>(f == "upper" ? std::toupper(static_cast<unsigned char>(c)) : std::tolower(static_cast<unsigned char>(c)));
-            return Value::str(std::move(s));
+            return Value::str(a.empty() ? std::string() : changeCase(a[0].asText(), f == "upper"));
         }
-        if (f == "len") return Value::num(a.empty() ? 0.0 : static_cast<double>(a[0].asText().size()));
+        if (f == "len") return Value::num(a.empty() ? 0.0 : static_cast<double>(utf8Count(a[0].asText())));  // characters, not bytes
         return Value::num(0);
     }
 };

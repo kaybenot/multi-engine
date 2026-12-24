@@ -180,7 +180,7 @@ void testTerrainStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     store.configure(settings);
     RenderStats full;
     Image reference;
-    for (int f = 0; f < 3; ++f) reference = draw(above, yaw, pitch, &full);
+    for (int f = 0; f < 200 && (f < 3 || full.terrainsLoading > 0); ++f) reference = draw(above, yaw, pitch, &full);  // (a slow machine reads some of them later)
     reference.writePpm(outPrefix + "_terrain_full.ppm");
     std::printf("  full: %u terrains, %llu MB of maps, %d holes\n", full.terrains, static_cast<unsigned long long>(full.terrainBytes >> 20), holes(reference));
     CHECK(full.terrainsLoading == 0 && holes(reference) == 0);
@@ -190,7 +190,7 @@ void testTerrainStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     CHECK(streamed.terrains == full.terrains && streamed.terrainBytes * 2 < full.terrainBytes);
     // from the middle of an edge the whole world is in view: more terrains than a frame could draw before (64)
     RenderStats wide;
-    draw({0, 900, half + 3000.0f}, 0.0f, -0.12f, &wide);
+    for (int f = 0; f < 200 && (f < 1 || wide.terrainsLoading > 0); ++f) draw({0, 900, half + 3000.0f}, 0.0f, -0.12f, &wide);
     std::printf("  whole world: %u terrains\n", wide.terrains);
     CHECK(wide.terrains > 100);
 

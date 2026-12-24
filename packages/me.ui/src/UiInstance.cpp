@@ -2001,6 +2001,7 @@ void UiInstance::setDropdown(int i) {
     const float h = itemH * static_cast<float>(n.desc.options.size());
     Rect r{n.rect.x, n.rect.bottom() + 4.0f, n.rect.w, h};
     if (r.bottom() > size_.y && n.rect.y - 4.0f - h >= 0.0f) r.y = n.rect.y - 4.0f - h;  // no room below: above
+    else if (r.bottom() > size_.y) r.y = std::max(0.0f, size_.y - h);  // nor above: over the dropdown, as much as the document shows
     dropdownRect_ = r;
     dropdownHover_ = static_cast<int>(std::lround(n.value));
 }

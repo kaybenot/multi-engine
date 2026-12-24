@@ -1,4 +1,7 @@
 #include "SceneRendererInternal.h"
+
+#include <atomic>
+
 #include "me/rendering/RenderComponents.h"
 
 namespace me::render {
@@ -560,6 +563,16 @@ TextureHandle GpuResources::textureFor(uint64_t assetId) {
     if (assetLoader_.texture && assetLoader_.texture(assetId, data) && !data.mips.empty()) handle = storeTexture(data, assetId);
     texturesByAsset_[assetId] = handle;
     return handle;
+}
+
+uint64_t GpuResources::firstTextureSerial() {
+    static std::atomic<uint64_t> renderers{0};
+    return renderers.fetch_add(1) << 40;
+}
+
+uint64_t GpuResources::textureSerial(uint64_t assetId) {
+    const TextureHandle t = textureFor(assetId);
+    return t == 0 || t >= textures_.size() ? 0 : textures_[t].serial;
 }
 
 rhi::TextureView GpuResources::textureView(uint64_t assetId, uint32_t* width, uint32_t* height) {

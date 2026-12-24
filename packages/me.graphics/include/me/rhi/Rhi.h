@@ -713,6 +713,7 @@ public:
     void destroyBuffer(Buffer buffer);  // deferred until the GPU is done with it
     virtual void* mapped(Buffer buffer) const = 0;  // Upload / Readback memory (nullptr otherwise)
     // Upload memory written by the CPU: makes the range visible to the GPU (no-op on coherent memory).
+    // Whoever flushes a buffer once does it for every write: in a browser only the flushed ranges are sent then.
     virtual void flush(Buffer buffer, uint64_t offset, uint64_t size) = 0;
     // Readback memory: makes what the GPU wrote visible to the CPU.
     virtual void invalidate(Buffer buffer, uint64_t offset, uint64_t size) = 0;

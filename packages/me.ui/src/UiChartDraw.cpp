@@ -100,7 +100,7 @@ void drawChart(ImDrawList* d, ImVec2 min, ImVec2 max, const ChartDesc& desc, con
             } else if (desc.range == ChartRange::AutoWithMin) {
                 hhi = std::max(hhi, desc.max);
             }
-            if (hhi <= hlo) hhi = hlo + 1.0f;
+            if (hhi <= hlo) hhi = hlo + std::max(1.0f, std::fabs(hlo) * 1e-5f);
             for (uint32_t i = 0; i < sd.count; ++i) {
                 const int b = std::clamp(static_cast<int>((sd.at(i) - hlo) / (hhi - hlo) * binCount), 0, binCount - 1);
                 bins[b] += 1.0f;
@@ -147,6 +147,8 @@ void drawChart(ImDrawList* d, ImVec2 min, ImVec2 max, const ChartDesc& desc, con
         if (!spark) hi += (hi - lo) * 0.08f;
     }
     if (hi <= lo) hi = lo + 1.0f;
+    // steps a float of this size can still count (values around -1e9: lo + 1 is lo)
+    hi = std::max(hi, lo + std::max(std::fabs(lo), std::fabs(hi)) * 1e-5f);
     float step = niceStep(hi - lo);
     if (!spark && desc.range != ChartRange::Fixed && !histogram) hi = std::ceil(hi / step - 1e-4f) * step;
     // ---- the plot area: labels on the left, histogram ranges below
