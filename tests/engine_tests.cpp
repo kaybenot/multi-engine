@@ -2805,6 +2805,34 @@ static void testLocalServerGame() {
     session.end();
     CHECK(session.client() == nullptr && session.localServer() == nullptr && session.mode() == SessionMode::None);
 
+    // A map whose files are still being downloaded (a web game): the local game starts once they are there.
+    {
+        GameSession::Setup web;
+        web.module = &module;
+        web.components = &components;
+        web.rpcs = &rpcs;
+        web.gameType = GameType::Singleplayer;
+        web.localServer = serverSettings(project, true);
+        web.localClient = clientSettings(project, true);
+        for (const char* map : {"First", "Second"}) {
+            MapDefinition definition;
+            definition.name = map;
+            web.maps.add(definition);
+        }
+        bool there = false;
+        web.mapReady = [&](const std::string& map) { return map != "Second" || there; };
+        GameSession waiting(std::move(web));
+        waiting.begin(StartMode::Menu, "");
+        for (int i = 0; i < 10; ++i) waiting.update(dt);
+        CHECK(waiting.startLocal(LocalGame{.map = "Second"}, &error));
+        for (int i = 0; i < 30; ++i) waiting.update(dt);
+        CHECK(waiting.awaitedMap() == "Second" && waiting.localServer() == nullptr && waiting.client());
+        there = true;
+        for (int i = 0; i < 60; ++i) waiting.update(dt);
+        CHECK(waiting.awaitedMap().empty() && waiting.localServer() && waiting.client()->connected() && waiting.client()->map() == "Second");
+        waiting.end();
+    }
+
     // Start mode Menu: offline until the game's code asks.
     GameSession::Setup again;
     again.module = &module;
@@ -7691,6 +7719,26 @@ static void testMapTransfer() {
     CHECK(session.client(1).world().alive(back));  // the other player sees it again
     // Unknown maps: nothing happens.
     CHECK(!server.transfer(cid, "Nowhere") && client.epoch() == 3);
+
+    // A map whose files are not on this computer yet (a web game downloads them): the client stays in the old one, keeps
+    // its connection, and goes there once they have come.
+    bool there = false;
+    int asked = 0;
+    client.setMapGate([&](const std::string& map) {
+        if (map == "Dungeon") ++asked;
+        return map != "Dungeon" || there;
+    });
+    CHECK(server.transfer(cid, "Dungeon", 42, "Gate"));
+    run(3.0f);
+    CHECK(client.awaitedMap() == "Dungeon" && client.map() == "Town" && client.epoch() == 3 && !client.mapReady() && asked > 10);
+    CHECK(client.connected() && cameraPriority(client.world()) == 3);
+    there = true;
+    run(1.5f);
+    CHECK(client.awaitedMap().empty() && client.map() == "Dungeon" && client.epoch() == 4 && client.mapReady());
+    CHECK(cameraPriority(client.world()) == 7);
+    dungeonInstance = server.instanceOf(cid);
+    CHECK(dungeonInstance && dungeonInstance->map() == "Dungeon");
+    if (dungeonInstance) CHECK(client.owns(dungeonInstance->viewerOf(cid)));
 }
 
 // What game code hears about maps: PlayerEntered / PlayerLeft in instance worlds, MapChanged on

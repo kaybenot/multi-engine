@@ -1362,73 +1362,6 @@ static void testComponentTree() {
     CHECK(reg->get(reg->idOf("Game.Weapon")).category == "Combat/Weapons" && moved->get(moved->idOf("Game.Weapon")).category == "Inventory");
 }
 
-// The last step of a game build (Player > Pack content): a side's Content/, Content/Audio/ and shaders/ become
-// Content.mepak, Audio.mepak and Shaders.mepak, the loose folders go, and the game reads the same paths through them.
-static void testGamePackaging() {
-    namespace fs = std::filesystem;
-    const fs::path side = fs::temp_directory_path() / "me_editor_tests_packaging" / "Game";
-    std::error_code ec;
-    fs::remove_all(side.parent_path(), ec);
-    auto write = [](const fs::path& file, const std::string& text) {
-        fs::create_directories(file.parent_path());
-        std::ofstream(file, std::ios::binary) << text;
-    };
-    std::string scene;
-    for (int i = 0; i < 2000; ++i) scene += "{\"name\": \"tree\", \"position\": [1, 2, 3]},\n";
-    write(side / "Content/Assets/Maps/Town.scene", scene);
-    write(side / "Content/Assets/Maps/Town.scene.meta", "{\"guid\": \"00000000000000b1\"}");
-    write(side / "Content/Library/Imported/00000000000000b1.mesh", std::string(5000, 'm'));
-    std::string wav = "RIFF";
-    wav += std::string(8000, '\0');  // silence: zstd would shrink it, the audio package stores it
-    write(side / "Content/Audio/Sources/hit.wav", wav);
-    write(side / "Content/Audio/Events/Hit.audioevent", std::string(400, ' ') + "{}");
-    write(side / "shaders/mesh.vsMain.spv", std::string(3000, 's'));
-    write(side / "game.json", "{}");
-    // a map's own sounds in a package of their own (Content/Packs.json, me.audio's sound banks); a package that
-    // would land outside the side's folder is not made
-    write(side / "Content/Audio/Sources/Forest/wind.wav", wav);
-    write(side / "Content/Audio/Sources/Forest/wind.wav.meta", "{\"guid\": \"00000000000000c1\"}");
-    write(side / "Content/Packs.json", R"({"packs": [
-        {"file": "Audio.Forest.mepak", "mount": "Content/Audio", "files": ["Sources/Forest/wind.wav", "Sources/Forest/wind.wav.meta", "Sources/gone.wav"]},
-        {"file": "../Outside.mepak", "mount": "Content/Audio", "files": ["Sources/hit.wav"]}]})");
-    std::vector<std::string> lines;
-    std::string error;
-    CHECK(me::editor::packGameContent(side, 3, [&](const std::string& l) { lines.push_back(l); }, &error));
-    if (!error.empty()) std::printf("  %s\n", error.c_str());
-    CHECK(lines.size() == 4);
-    CHECK(fs::exists(side / "Content.mepak") && fs::exists(side / "Audio.mepak") && fs::exists(side / "Shaders.mepak"));
-    CHECK(fs::exists(side / "Audio.Forest.mepak") && !fs::exists(side.parent_path() / "Outside.mepak"));
-    if (auto forest = me::ContentPackage::open(side / "Audio.Forest.mepak")) {
-        CHECK(forest->mountFolder() == "Content/Audio" && forest->files().size() == 2 && forest->find("Sources/Forest/wind.wav"));
-    } else {
-        CHECK(false);
-    }
-    if (auto audio = me::ContentPackage::open(side / "Audio.mepak")) CHECK(!audio->find("Sources/Forest/wind.wav") && audio->find("Sources/hit.wav"));
-    if (auto content = me::ContentPackage::open(side / "Content.mepak")) CHECK(!content->find("Packs.json"));
-    CHECK(!fs::exists(side / "Content") && !fs::exists(side / "shaders"));
-    CHECK(fs::exists(side / "game.json"));  // the rest of the folder stays
-    if (auto audio = me::ContentPackage::open(side / "Audio.mepak")) {
-        CHECK(audio->mountFolder() == "Content/Audio");
-        const me::PackedFile* hit = audio->find("Sources/hit.wav");
-        const me::PackedFile* event = audio->find("Events/Hit.audioevent");
-        CHECK(hit && hit->method == me::PackedMethod::Stored);
-        CHECK(event && event->method == me::PackedMethod::Zstd);
-    } else {
-        CHECK(false);
-    }
-    CHECK(me::vfs::mountAll(side, &error) == 4);
-    std::string text;
-    CHECK(me::vfs::read(side / "Content/Assets/Maps/Town.scene", text) && text == scene);
-    CHECK(me::vfs::read(side / "Content/Audio/Sources/hit.wav", text) && text == wav);
-    CHECK(me::vfs::read(side / "Content/Audio/Sources/Forest/wind.wav", text) && text == wav);  // two packages, one folder
-    CHECK(me::vfs::isFile(side / "shaders/mesh.vsMain.spv"));
-    me::AssetDatabase db;
-    CHECK(db.open(side / "Content", &error) && db.readOnly() && db.find(0xb1) && db.find(0xc1));
-    db.close();
-    me::vfs::unmountAll();
-    fs::remove_all(side.parent_path(), ec);
-}
-
 // The Scene view's tool palette (ScenePalette.cpp): one active tool, the default, availability, a tool's own
 // switch waiting for its callback, a package's tools removed with it (and a failing one switched off).
 static void testScenePalette() {
@@ -1589,7 +1522,6 @@ int main() {
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
                           {"undo stacks", testUndoStacks},
-                          {"game build content packages", testGamePackaging},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},

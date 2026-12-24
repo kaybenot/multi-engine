@@ -69,6 +69,9 @@ public:
         uint32_t remoteSnapshotBudgetBytes = 1200;
         // The window's devices, shared out between the players on this screen (null: prepareClient sets the input).
         InputState* input = nullptr;
+        // Whether everything a map needs is on this computer (ClientHost::MapGate; null: always). A local game on a map
+        // whose files are not there starts once they are; what was played until then goes on.
+        std::function<bool(const std::string& map)> mapReady;
         // Prepares a new client before its game code starts: map loader, package hooks.
         std::function<void(ClientHost&)> prepareClient;
         // Before a client goes away (packages' hooks).
@@ -133,6 +136,8 @@ public:
     int32_t addLocalPlayer(int32_t gamepad = LocalPlayer::kEveryGamepad, bool keyboardAndMouse = false);
     bool removeLocalPlayer(int32_t number) { return players_.remove(number); }
     LocalServer* localServer() { return local_.get(); }
+    // The map whose files a requested local game waits for ("" none; Setup::mapReady).
+    const std::string& awaitedMap() const { return awaitedMap_; }
     const std::string& address() const { return address_; }  // Remote: where to
     const LocalGame& localGame() const { return game_; }     // Local: what was started
     // For people (the game client's overlay): "local game", "connecting to ...", "player 3", ...
@@ -171,6 +176,7 @@ private:
     LocalGame game_;
     Request request_ = Request::None;
     LocalGame requestedGame_;
+    std::string awaitedMap_;
     std::string requestedAddress_;
     double time_ = 0.0;
 };

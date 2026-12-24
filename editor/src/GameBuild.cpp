@@ -20,6 +20,7 @@
 #include "me/editor/Platform.h"
 #include "me/packages/Package.h"
 #include "me/netcode/NetworkSettings.h"
+#include "me/runtime/GameContent.h"
 #include "me/runtime/GameRuntime.h"
 #if ME_WITH_DOTNET
 #include "me/scripting/DotNetHost.h"
@@ -465,83 +466,6 @@ GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir
     return out;
 }
 
-bool packGameContent(const fs::path& sideDir, int level, const std::function<void(const std::string&)>& log, std::string* error) {
-    std::error_code ec;
-    struct Pack {
-        fs::path folder;
-        std::string mount;
-        std::string file;
-        bool storeSounds;
-        std::vector<std::string> only;  // a package of chosen files (Packs.json); empty: the whole folder
-    };
-    std::vector<Pack> packs;
-    // packages of chosen files first (Content/Packs.json, written by packages' build steps: a map's sounds): what
-    // they take is not in the folder's own package
-    const fs::path packsFile = sideDir / "Content" / "Packs.json";
-    if (fs::is_regular_file(packsFile, ec)) {
-        nlohmann::json j;
-        std::ifstream in(packsFile);
-        j = nlohmann::json::parse(in, nullptr, false);
-        in.close();
-        fs::remove(packsFile, ec);
-        if (j.is_object() && j.contains("packs") && j["packs"].is_array())
-            for (const nlohmann::json& e : j["packs"]) {
-                if (!e.is_object() || !e.contains("files") || !e["files"].is_array()) continue;
-                const std::string mount = e.value("mount", std::string()), file = e.value("file", std::string());
-                // only below this side's folder, into a package next to the others
-                if (mount.empty() || file.empty() || file.find_first_of("/\\") != std::string::npos || mount.find("..") != std::string::npos) continue;
-                Pack pack{sideDir / pathFromUtf8(mount), mount, file, true, {}};
-                for (const nlohmann::json& f : e["files"])
-                    if (f.is_string() && f.get<std::string>().find("..") == std::string::npos) pack.only.push_back(f.get<std::string>());
-                if (!pack.only.empty()) packs.push_back(std::move(pack));
-            }
-    }
-    packs.push_back({sideDir / "Content" / "Audio", "Content/Audio", "Audio.mepak", true, {}});
-    packs.push_back({sideDir / "Content", "Content", "Content.mepak", false, {}});
-    packs.push_back({sideDir / "shaders", "shaders", "Shaders.mepak", false, {}});
-    for (const Pack& pack : packs) {
-        if (!fs::is_directory(pack.folder, ec)) continue;
-        ContentPackageInput input;
-        input.mountFolder = pack.mount;
-        input.level = level;
-        const auto add = [&](const fs::path& path) {
-            std::string ext = pathToUtf8(path.extension());
-            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            const bool sound = ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".mp3";
-            input.files.push_back({path, pathToUtf8(path.lexically_relative(pack.folder)), !(pack.storeSounds && sound)});
-        };
-        if (pack.only.empty()) {
-            for (auto it = fs::recursive_directory_iterator(pack.folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
-                if (it->is_regular_file(ec)) add(it->path());
-        } else {
-            for (const std::string& name : pack.only) {
-                std::error_code missing;  // a file that is not there is left out
-                if (const fs::path path = pack.folder / pathFromUtf8(name); fs::is_regular_file(path, missing)) add(path);
-            }
-        }
-        if (ec) {
-            if (error) *error = "cannot list " + pathToUtf8(pack.folder) + ": " + ec.message();
-            return false;
-        }
-        if (input.files.empty()) continue;
-        ContentPackageStats stats;
-        if (!writeContentPackage(input, sideDir / pathFromUtf8(pack.file), &stats, error)) return false;
-        if (pack.only.empty()) {
-            fs::remove_all(pack.folder, ec);
-        } else {
-            for (const ContentPackageInput::File& f : input.files) fs::remove(f.source, ec);
-        }
-        if (ec) {
-            if (error) *error = "cannot remove " + pathToUtf8(pack.folder) + " after packing it: " + ec.message();
-            return false;
-        }
-        const auto mb = [](uint64_t bytes) { return std::format("{:.1f} MB", static_cast<double>(bytes) / (1024.0 * 1024.0)); };
-        log(std::format("build:   {}: {} files, {} -> {} ({} compressed)", pack.file, stats.files, mb(stats.bytes), mb(stats.packedBytes),
-                        stats.compressed));
-    }
-    return true;
-}
-
 bool clientContainsServerCode(const Project& project) { return project.settings.player.hasLocalServer(); }
 
 namespace {
@@ -922,13 +846,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     // last: the finished content of every side into packages (Player > Pack content)
     const auto packSides = [&] {
         if (!p.settings.player.packContent) return true;
-        if (web) {  // the page downloads the files one by one (game/files.json): packages are a later stage
-            log("build: Web: content is not packed (Player > Pack content applies to Windows and Linux builds)");
-            return true;
-        }
         for (const fs::path& dir : dirs) {
+            if (web && dir != clientDir) continue;  // (the site, still empty)
             log("build: packing the content of " + pathToUtf8(dir.filename()));
-            if (!packGameContent(dir, p.settings.player.contentCompression, log, error)) return false;
+            // (a web game's players download it: what only one map needs comes with that map)
+            if (!packGameContent(dir, {.level = p.settings.player.contentCompression, .perMap = web}, log, error)) return false;
         }
         return true;
     };

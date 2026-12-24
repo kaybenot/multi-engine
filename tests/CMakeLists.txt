@@ -18,7 +18,9 @@ if(ME_PLATFORM_WEB)
     add_executable(realtime_tests realtime/RealtimeTests.cpp)
     target_link_libraries(realtime_tests PRIVATE me_core me_netcode me_physics me_actions me_interactions me_projectiles)
     target_compile_definitions(realtime_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
-    foreach(t engine_tests prefab_tests content_package_tests realtime_tests)
+    add_executable(game_content_tests game_content_tests.cpp)
+    target_link_libraries(game_content_tests PRIVATE me_core me_game_runtime)
+    foreach(t engine_tests prefab_tests content_package_tests game_content_tests realtime_tests)
         me_link_packages(${t})
         me_web_node_executable(${t})
         me_warnings(${t})
@@ -92,6 +94,12 @@ add_executable(content_package_tests content_package_tests.cpp)
 target_link_libraries(content_package_tests PRIVATE me_core)
 me_warnings(content_package_tests)
 add_test(NAME content_package_tests COMMAND content_package_tests)
+
+# A game build's content put into packages, and what only one map uses (me/runtime/GameContent.h).
+add_executable(game_content_tests game_content_tests.cpp)
+target_link_libraries(game_content_tests PRIVATE me_core me_game_runtime)
+me_warnings(game_content_tests)
+add_test(NAME game_content_tests COMMAND game_content_tests)
 
 # The package registry and signed packages (docs/design/package-registry.md): the core only.
 add_executable(package_registry_tests package_registry_tests.cpp)

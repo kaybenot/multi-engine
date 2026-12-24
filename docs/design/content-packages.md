@@ -1,6 +1,6 @@
 # Content packages and the virtual file system
 
-Design note and work log. Code: `core/include/me/core/ContentPackage.h` (the format, writing, reading), `core/include/me/core/VirtualFiles.h` (mounting, reading by path), `editor/src/GameBuild.cpp` (`packGameContent`, the last step of a build), `runtime/common/src/GameRuntime.cpp` (mounting at start). Tests: `tests/content_package_tests.cpp`, `testGamePackaging` in `tests/editor_tools_tests.cpp`.
+Design note and work log. Code: `core/include/me/core/ContentPackage.h` (the format, writing, reading), `core/include/me/core/VirtualFiles.h` (mounting, reading by path), `runtime/common/src/GameContent.cpp` (`packGameContent`, the last step of a build), `runtime/common/src/GameRuntime.cpp` (mounting at start). Tests: `tests/content_package_tests.cpp`, `tests/game_content_tests.cpp`.
 
 ## 1. The problem (checked in the code)
 
@@ -63,7 +63,7 @@ Done (stage 1): the format, the virtual file system, every content reader moved 
 
 Next:
 
-1. **Chunks per map.** One `Content.mepak` per game is simple but a client downloads and maps everything. Packages per map (from the asset set a map needs, which `preloadSet` and the warm-up already compute) would allow optional downloads and per-map audio banks.
+1. **Chunks per map** (Web builds have them since 2026-12-24: [web-builds.md](web-builds.md) §3.7; desktop builds do not, their content is on the disk anyway). One `Content.mepak` per game is simple but a client downloads and maps everything. Packages per map (from the asset set a map needs, which `preloadSet` and the warm-up already compute) would allow optional downloads and per-map audio banks.
 2. **Deleting files in a patch.** A tombstone record (method 2) that hides a file of an earlier package.
 3. **Seekable compressed files.** Large compressed files are unpacked whole when opened; frames of e.g. 256 KB would allow reading parts of them (big terrains, long cutscenes).
 4. **A command line tool** (`mepak list | extract | verify`) for looking into builds; today only the API and the tests read packages.

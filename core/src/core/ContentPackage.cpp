@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
@@ -98,6 +99,10 @@ bool isCompressedFormat(const fs::path& file) {
 // ---- reading ----------------------------------------------------------------------------------------------------
 
 ContentPackage::~ContentPackage() {
+    if (owned_) {
+        std::free(const_cast<uint8_t*>(data_));
+        return;
+    }
 #ifdef _WIN32
     if (data_) UnmapViewOfFile(data_);
     if (mapping_) CloseHandle(static_cast<HANDLE>(mapping_));
@@ -142,27 +147,44 @@ std::unique_ptr<ContentPackage> ContentPackage::open(const fs::path& file, std::
     if (map == MAP_FAILED) return failOpen(error, "cannot map " + name);
     p->data_ = static_cast<const uint8_t*>(map);
 #endif
-    const uint8_t* h0 = p->data_;
-    if (std::memcmp(h0, kContentPackageMagic, 8) != 0) return failOpen(error, name + " is not a content package");
+    if (!p->readTable(error)) return nullptr;
+    return p;
+}
+
+std::unique_ptr<ContentPackage> ContentPackage::openMemory(void* bytes, size_t size, const fs::path& file, std::string* error) {
+    std::unique_ptr<ContentPackage> p(new ContentPackage());
+    p->file_ = file;
+    p->data_ = static_cast<const uint8_t*>(bytes);
+    p->size_ = size;
+    p->owned_ = true;
+    if (!bytes || size < kHeaderSize) return failOpen(error, file.filename().string() + " is not a content package (too short)");
+    if (!p->readTable(error)) return nullptr;
+    return p;
+}
+
+bool ContentPackage::readTable(std::string* error) {
+    const std::string name = file_.filename().string();
+    const uint8_t* h0 = data_;
+    if (std::memcmp(h0, kContentPackageMagic, 8) != 0) return fail(error, name + " is not a content package");
     const uint32_t version = get<uint32_t>(h0 + 8);
     if (version != kContentPackageVersion)
-        return failOpen(error, name + ": content package version " + std::to_string(version) + ", this engine reads " +
+        return fail(error, name + ": content package version " + std::to_string(version) + ", this engine reads " +
                                    std::to_string(kContentPackageVersion));
     // 12: flags (none yet), 20: reserved
     const uint32_t count = get<uint32_t>(h0 + 16);
     const uint64_t tocOffset = get<uint64_t>(h0 + 24), tocPacked = get<uint64_t>(h0 + 32), tocSize = get<uint64_t>(h0 + 40);
     const char* mount = reinterpret_cast<const char*>(h0 + 48);
-    p->mountFolder_.assign(mount, strnlen(mount, kMaxMountFolder));
-    if (tocOffset > p->size_ || tocPacked > p->size_ - tocOffset || tocSize < uint64_t(count) * kRecordSize || tocSize > (uint64_t(1) << 32))
-        return failOpen(error, name + " is damaged (table of contents)");
+    mountFolder_.assign(mount, strnlen(mount, kMaxMountFolder));
+    if (tocOffset > size_ || tocPacked > size_ - tocOffset || tocSize < uint64_t(count) * kRecordSize || tocSize > (uint64_t(1) << 32))
+        return fail(error, name + " is damaged (table of contents)");
     std::string toc(static_cast<size_t>(tocSize), '\0');
-    const size_t got = ZSTD_decompress(toc.data(), toc.size(), p->data_ + tocOffset, static_cast<size_t>(tocPacked));
-    if (ZSTD_isError(got) || got != toc.size()) return failOpen(error, name + " is damaged (table of contents)");
+    const size_t got = ZSTD_decompress(toc.data(), toc.size(), data_ + tocOffset, static_cast<size_t>(tocPacked));
+    if (ZSTD_isError(got) || got != toc.size()) return fail(error, name + " is damaged (table of contents)");
     const auto* r = reinterpret_cast<const uint8_t*>(toc.data());
     const size_t paths = size_t(count) * kRecordSize;
-    p->files_.resize(count);
+    files_.resize(count);
     for (uint32_t i = 0; i < count; ++i, r += kRecordSize) {
-        PackedFile& f = p->files_[i];
+        PackedFile& f = files_[i];
         f.offset = get<uint64_t>(r);
         f.packedSize = get<uint64_t>(r + 8);
         f.size = get<uint64_t>(r + 16);
@@ -170,16 +192,16 @@ std::unique_ptr<ContentPackage> ContentPackage::open(const fs::path& file, std::
         const uint32_t pathOffset = get<uint32_t>(r + 32);
         const uint16_t pathLength = get<uint16_t>(r + 36);
         f.method = static_cast<PackedMethod>(r[38]);
-        if (paths + pathOffset + pathLength > toc.size() || f.offset > p->size_ || f.packedSize > p->size_ - f.offset ||
+        if (paths + pathOffset + pathLength > toc.size() || f.offset > size_ || f.packedSize > size_ - f.offset ||
             (f.method != PackedMethod::Stored && f.method != PackedMethod::Zstd) || (f.method == PackedMethod::Stored && f.packedSize != f.size))
-            return failOpen(error, name + " is damaged (file " + std::to_string(i) + ")");
+            return fail(error, name + " is damaged (file " + std::to_string(i) + ")");
         f.path.assign(toc.data() + paths + pathOffset, pathLength);
     }
     // sorted by key when written; sort again in case a writer did not
-    std::sort(p->files_.begin(), p->files_.end(), [](const PackedFile& a, const PackedFile& b) { return key(a.path) < key(b.path); });
-    p->keys_.reserve(count);
-    for (const PackedFile& f : p->files_) p->keys_.push_back(key(f.path));
-    return p;
+    std::sort(files_.begin(), files_.end(), [](const PackedFile& a, const PackedFile& b) { return key(a.path) < key(b.path); });
+    keys_.reserve(count);
+    for (const PackedFile& f : files_) keys_.push_back(key(f.path));
+    return true;
 }
 
 const PackedFile* ContentPackage::find(std::string_view path) const {
