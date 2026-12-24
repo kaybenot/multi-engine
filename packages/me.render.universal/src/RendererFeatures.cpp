@@ -319,7 +319,7 @@ void RenderContext::drawRenderers(std::string_view passName, const DrawRenderers
     const auto& b = r.build_;
     graph_->addPass(passName, RGPassType::Raster, [&](RGBuilder& builder) -> RGExecute {
         builder.setColor(0, color, colorLoad, colorLoad == RGLoad::Clear && color == cameraColor() ? clear : settings.clearColor);
-        if (depth) builder.setDepth(depth, depthLoad, 1.0f, settings.depthWrite != 0);
+        if (depth) builder.setDepth(depth, depthLoad, kFarDepth, settings.depthWrite != 0);
         if (b.cascades) builder.read(b.cascades);
         if (b.atlas) builder.read(b.atlas);
         return [&r, s](RGContext& c) { r.recordDrawRenderers(c, s); };

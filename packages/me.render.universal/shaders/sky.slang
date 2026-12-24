@@ -3,6 +3,7 @@
 //   multiple scattering (32 x 32): light scattered more than once (Hillaire's isotropic approximation)
 //   sky view (192 x 108): the sky's luminance per unit of sun illuminance around the camera, every frame
 #include "me_tier.slang"
+#include "me_depth.slang"
 #include "me_sky_params.slang"
 
 [[vk::binding(1, 0)]] Sampler2D tex0;  // transmittance
@@ -173,7 +174,7 @@ SkyVaryings vsSky(uint vertexId : SV_VulkanVertexID)
 {
     SkyVaryings o;
     o.uv = float2((vertexId << 1) & 2, vertexId & 2);
-    o.position = float4(o.uv * 2.0 - 1.0, 1.0, 1.0);  // at the far plane: only where nothing was drawn
+    o.position = float4(o.uv * 2.0 - 1.0, ME_DEPTH_FAR, 1.0);  // at the far plane: only where nothing was drawn
     return o;
 }
 
@@ -213,8 +214,8 @@ float3 sunDisk(float3 dir)
 [shader("fragment")]
 float4 psSky(SkyVaryings v) : SV_Target
 {
-    float4 far = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(v.uv * 2.0 - 1.0, 1.0, 1.0));
-    float4 near = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(v.uv * 2.0 - 1.0, 0.0, 1.0));
+    float4 far = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(v.uv * 2.0 - 1.0, ME_DEPTH_FAR, 1.0));
+    float4 near = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(v.uv * 2.0 - 1.0, ME_DEPTH_NEAR, 1.0));
     float3 dir = normalize(far.xyz / far.w - near.xyz / near.w);
     float3 l = (skyLuminance(dir) + sunDisk(dir)) * sky.sky0.y;  // pre-exposed
     return float4(min(l, 60000.0), 1);
@@ -246,7 +247,7 @@ float4 aerialSample(float distanceKm, float2 uv)
 float4 psAerialPerspective(SkyVaryings v) : SV_Target
 {
     float depth = ME_LOAD(tex0, int3(int2(v.position.xy), 0)).r;
-    if (depth >= 1.0)
+    if (meDepthIsFar(depth))
         return float4(0, 0, 0, 1);  // the sky: already has it
     float4 world = mul(skyColumns(sky.invViewProj[0], sky.invViewProj[1], sky.invViewProj[2], sky.invViewProj[3]), float4(v.uv * 2.0 - 1.0, depth, 1.0));
     float distanceKm = length(world.xyz / world.w - sky.cameraWorld.xyz) * 1e-3 * sky.ap.z;

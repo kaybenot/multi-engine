@@ -7,6 +7,7 @@
 //                      buffer: the small, sharp shadows the cascades are too coarse for. Materials
 //                      read the result (frame set binding 20) and take min(cascades, contact).
 #include "me_tier.slang"
+#include "me_depth.slang"
 
 struct ShadowFxParams
 {
@@ -81,7 +82,7 @@ void csDepthRange(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
             if (any(p >= size))
                 continue;
             float d = ME_LOAD(tex0, int3(p, 0)).r;
-            if (d >= 1.0 || d <= 0.0)
+            if (meDepthIsFar(d) || d >= ME_DEPTH_NEAR)
                 continue;  // the background (nothing drawn), or the near plane
             uint bits = asuint(d);
             lo = min(lo, bits);
@@ -160,7 +161,7 @@ float sfxBehind(float3 q, float4x4 viewProj, float4x4 view, out float3 sceneWS, 
         return 0.0;
     int2 pixel = int2(quv * fx.target.xy);
     float raw = sfxRawDepth(pixel);
-    if (raw >= 1.0)  // the sky: nothing in the way
+    if (meDepthIsFar(raw))  // the sky: nothing in the way
         return -1e9;
     valid = true;
     float2 puv = (float2(clamp(pixel, int2(0, 0), int2(fx.target.xy) - 1)) + 0.5) * fx.target.zw;
@@ -180,7 +181,7 @@ void csContactShadows(uint3 id : SV_DispatchThreadID)
     float shadow = 1.0;
     float eye = sfxEyeDepth(raw);
     float maxDistance = fx.params.z;
-    if (raw < 1.0 && eye < maxDistance)
+    if (!meDepthIsFar(raw) && eye < maxDistance)
     {
         float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
         float4 w = mul(sfxColumns(fx.invViewProj), float4(uv * 2.0 - 1.0, raw, 1.0));

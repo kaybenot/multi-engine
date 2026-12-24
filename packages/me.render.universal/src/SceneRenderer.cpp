@@ -345,8 +345,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         jitterX = (halton(i, 2) - 0.5f) * 2.0f / static_cast<float>(width_);
         jitterY = (halton(i, 3) - 0.5f) * 2.0f / static_cast<float>(height_);
     }
-    const Mat4 viewProjNoJitter = view.viewProj();
-    const Mat4 projection = temporal ? jittered(view.projection, jitterX, jitterY) : view.projection;
+    const Mat4 cameraProjection = view.depthProjection();  // reversed depth: 1 near, 0 far
+    const Mat4 viewProjNoJitter = cameraProjection * view.view;
+    const Mat4 projection = temporal ? jittered(cameraProjection, jitterX, jitterY) : cameraProjection;
     // a cut: the caller says so, the camera jumped, or this target was not drawn for a while (a view that was
     // hidden, e.g. the editor's Game view behind another tab): last frame's histories (anti-aliasing, motion,
     // screen-space GI) are too old to reproject
@@ -495,7 +496,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (build_.gpuLights) {
         // the pass's constants: the projection the clusters were cut with, the depth range, the lights
         const float n = std::max(view.nearPlane, 1e-4f), f = std::max(view.farPlane, n * 1.001f);
-        const Mat4 invProj = inverse(view.projection);
+        const Mat4 invProj = inverse(cameraProjection);
         float push[24] = {};
         for (int c = 0; c < 4; ++c)
             for (int r = 0; r < 4; ++r) push[c * 4 + r] = invProj.m[c][r];
@@ -537,7 +538,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         depth.view = target.depth.view;
         depth.layout = rhi::Layout::Undefined;  // cleared every frame
         depth.stages = rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests | rhi::stage::FragmentShader;
-        build_.depth = graph_.importTexture("Camera Depth", {width_, height_, kDepthFormat, 1, 1, 1, rhi::VisualizeHint::Depth}, depth);
+        build_.depth = graph_.importTexture("Camera Depth", {width_, height_, kDepthFormat, 1, 1, 1, rhi::VisualizeHint::DepthReversed}, depth);
         graph_.setTexture("CameraColor", build_.color);
         graph_.setTexture("CameraDepth", build_.depth);
         if (shadowMapsBound) {
@@ -765,7 +766,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     bool msDepthStarted = false;
     if (msaa) {
         msColor = graph_.createTexture("Camera Color (MSAA)", {width_, height_, kHdrFormat, 1, 1, samples, rhi::VisualizeHint::HdrColor});
-        msDepth = graph_.createTexture("Camera Depth (MSAA)", {width_, height_, kDepthFormat, 1, 1, samples, rhi::VisualizeHint::Depth});
+        msDepth = graph_.createTexture("Camera Depth (MSAA)", {width_, height_, kDepthFormat, 1, 1, samples, rhi::VisualizeHint::DepthReversed});
     }
     // Occlusion culling, after the first pass that draws the camera's depth (the prepass, a lighting path's G-buffer or the
     // opaque pass): the pyramid of what it drew, then the items last frame's pyramid hid are tested again. True: the
@@ -818,7 +819,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (build_.motion && !movingItems_.empty() && motionPipeline_) {
             graph_.addPass("Object Motion", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, build_.motion, RGLoad::Load);
-                b.setDepth(build_.depth, RGLoad::Load, 1.0f, false);
+                b.setDepth(build_.depth, RGLoad::Load, kFarDepth, false);
                 return [this](RGContext& c) { drawObjectMotion(c); };
             });
         }
@@ -838,7 +839,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             const RGTexture msNormals = graph_.createTexture("Normals (MSAA)", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, samples, rhi::VisualizeHint::NormalsWorld});
             graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, msNormals, RGLoad::Clear, {0, 0, 0, 0});
-                b.setDepth(msDepth, RGLoad::Clear, 1.0f, true);
+                b.setDepth(msDepth, RGLoad::Clear, kFarDepth, true);
                 return [this, opaqueCount, terrainVisible](RGContext& c) {
                     drawPrepass(c, 0, opaqueCount);
                     if (terrainVisible) drawExtensionsPrepass(c);
@@ -848,7 +849,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             if (recordOcclusion(msDepth)) {
                 graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                     b.setColor(0, msNormals, RGLoad::Load);
-                    b.setDepth(msDepth, RGLoad::Load, 1.0f, true);
+                    b.setDepth(msDepth, RGLoad::Load, kFarDepth, true);
                     return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount, 1); };
                 });
             }
@@ -857,7 +858,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         } else {
             graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, normals, RGLoad::Clear, {0, 0, 0, 0});
-                b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
+                b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
                 return [this, opaqueCount, terrainVisible](RGContext& c) {
                     drawPrepass(c, 0, opaqueCount);
                     if (terrainVisible) drawExtensionsPrepass(c);
@@ -866,7 +867,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             if (recordOcclusion(build_.depth)) {
                 graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                     b.setColor(0, normals, RGLoad::Load);
-                    b.setDepth(build_.depth, RGLoad::Load, 1.0f, true);
+                    b.setDepth(build_.depth, RGLoad::Load, kFarDepth, true);
                     return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount, 1); };
                 });
             }
@@ -973,7 +974,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         };
         graph_.addPass(msaa ? "Opaque (MSAA)" : "Opaque", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, colorTarget, colorLoad, clearColor);
-            b.setDepth(depthTarget, depthLoad, 1.0f, true);
+            b.setDepth(depthTarget, depthLoad, kFarDepth, true);
             reads(b);
             return [this, forwardBegin, opaqueCount, terrainVisible, split](RGContext& c) {
                 drawRange(c, forwardBegin, opaqueCount, false);
@@ -985,7 +986,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             const bool late = recordOcclusion(depthTarget);
             graph_.addPass(msaa ? "Opaque (Disoccluded, MSAA)" : "Opaque (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, colorTarget, RGLoad::Load);
-                b.setDepth(depthTarget, RGLoad::Load, 1.0f, true);
+                b.setDepth(depthTarget, RGLoad::Load, kFarDepth, true);
                 reads(b);
                 return [this, forwardBegin, opaqueCount, late](RGContext& c) {
                     if (late) drawRange(c, forwardBegin, opaqueCount, false, 1);
@@ -1057,7 +1058,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         RGGroup group(graph_, "Editor");
         graph_.addPass("Grid", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, build_.color, cameraColorLoad(), clearColor);
-            b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
+            b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
             return [this](RGContext& c) { drawGrid(c); };
         });
     }
@@ -1074,7 +1075,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (opaqueCount < sorted_.size() || !extensionTransparent_.empty()) {
         graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, build_.color, cameraColorLoad(), clearColor);
-            b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
+            b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
             readShadows(b);
             readEnvironment(b);
             if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());

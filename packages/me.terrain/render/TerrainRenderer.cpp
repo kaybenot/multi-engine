@@ -815,7 +815,7 @@ bool TerrainRenderer::prepare(const Inputs& in) {
     post_->beginFrame(in.frameIndex);
     TerrainStore& store = TerrainStore::instance();
     const TerrainDebugView debug = store.debugView();
-    const Frustum cameraFrustum = Frustum::fromViewProj(in.viewProj);
+    const Frustum cameraFrustum = Frustum::fromViewProj(in.viewProj, true);
     std::vector<Patch> lists[5];
 
     // Nearest first: they get what this frame may load. Terrains nobody sees are left out, but those around the
@@ -1056,7 +1056,7 @@ rhi::Pipeline TerrainRenderer::pipeline(int kind, rhi::Format color, rhi::Format
         pci.samples = std::max(1u, samples);
         pci.depthTest = true;
         pci.depthWrite = true;
-        pci.depthCompare = rhi::CompareOp::LessOrEqual;
+        pci.depthCompare = kind == 2 ? rhi::CompareOp::LessOrEqual : rhi::CompareOp::GreaterOrEqual;  // (the camera's depth is reversed, shadow maps are not)
         rhi::BlendState blend;
         blend.writeMask = 0xF;
         pci.blend = std::span<const rhi::BlendState>(&blend, color != rhi::Format::Undefined ? 1 : 0);

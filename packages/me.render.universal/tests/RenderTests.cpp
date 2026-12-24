@@ -418,7 +418,7 @@ bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light 
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
-bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains
+bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains and depth far away
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
@@ -942,6 +942,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 }
 
 #include "occlusion_test.inl"
+#include "depth_test.inl"
 
 // The GPU-driven paths (docs/design/gpu-culling.md) draw the same picture as the CPU ones: lights assigned to clusters
 // by a compute pass, and the camera and the shadow cascades culled on the GPU and drawn with (multi-)draw indirect.
@@ -1756,7 +1757,10 @@ int testGpu(const std::string& outPrefix, bool validation) {
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
     if (g_drivenOnly || g_deferredOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_deformedOnly) {
-        if (g_terrainOnly) testTerrainStreaming(app, scene, outPrefix);
+        if (g_terrainOnly) {
+            testFarDepth(app, scene, outPrefix);
+            testTerrainStreaming(app, scene, outPrefix);
+        }
         if (g_camerasOnly) {
             testCameraTargets(app, scene, outPrefix);
             testCameraEffects(app, scene, outPrefix);
@@ -2882,6 +2886,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testLocalPlayerViews(app, scene, outPrefix);
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
+    testFarDepth(app, scene, outPrefix);
     testTerrainStreaming(app, scene, outPrefix);
     {
         // on a renderer of their own: they compare pictures pixel by pixel, which state left by the tests above
@@ -3459,6 +3464,7 @@ int main(int argc, char** argv) {
     testAtlas();
     testCache();
     testCulling();
+    testReversedProjection();
     testCameras();
     testCameraPlan();
     testVolumes();

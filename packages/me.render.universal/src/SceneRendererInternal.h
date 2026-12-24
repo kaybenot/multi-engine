@@ -152,16 +152,17 @@ inline rhi::ShaderModule createModule(rhi::Device& device, const std::vector<uin
 
 inline size_t alignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
 
+// A material's depth test on the camera's depth, which is reversed: "less" (nearer) is a greater value.
 inline rhi::CompareOp compareOp(DepthTest t) {
     switch (t) {
-        case DepthTest::Less: return rhi::CompareOp::Less;
+        case DepthTest::Less: return rhi::CompareOp::Greater;
         case DepthTest::Equal: return rhi::CompareOp::Equal;
-        case DepthTest::GreaterEqual: return rhi::CompareOp::GreaterOrEqual;
-        case DepthTest::Greater: return rhi::CompareOp::Greater;
+        case DepthTest::GreaterEqual: return rhi::CompareOp::LessOrEqual;
+        case DepthTest::Greater: return rhi::CompareOp::Less;
         case DepthTest::NotEqual: return rhi::CompareOp::NotEqual;
         case DepthTest::Always: return rhi::CompareOp::Always;
         case DepthTest::Never: return rhi::CompareOp::Never;
-        default: return rhi::CompareOp::LessOrEqual;
+        default: return rhi::CompareOp::GreaterOrEqual;
     }
 }
 

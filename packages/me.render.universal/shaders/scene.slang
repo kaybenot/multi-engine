@@ -3,6 +3,7 @@
 // Meshes are drawn by material shaders: default.slang and compiled shader graphs (lib/).
 
 #include "me_tier.slang"  // Compat: derivatives as SPIR-V 1.3
+#include "me_depth.slang"
 
 struct PushData
 {
@@ -67,8 +68,7 @@ struct GridOutput
 // grid's plane (a built-in Plane, the bottom of a cube standing on it, terrain at height 0) always wins the depth
 // test, so the lines never flicker against it and do not show under objects; things crossing the plane still cut
 // it where they cross. The tolerance grows with the distance (relative error), with how fast the distance
-// changes across this pixel (views along the plane) and is never less than a few steps of the depth buffer
-// (standard 32-bit float depth loses precision far from the camera).
+// changes across this pixel (views along the plane) and is never less than a few steps of the depth buffer.
 float gridDepth(GridVaryings input)
 {
     float3 toPoint = input.world - pc.cameraPos.xyz;
@@ -76,8 +76,8 @@ float gridDepth(GridVaryings input)
     float tolerance = d * 2e-4 + fwidth(d) * 0.75;
     float4 clip = toClip(input.world + toPoint / max(d, 1e-6) * tolerance);
     float z0 = input.position.z;  // the plane's own depth at this pixel
-    float steps = asfloat(asuint(z0) + 16u) - z0;
-    return min(max(clip.z / clip.w, z0 + steps), 1.0);
+    float stepped = asfloat(max(asuint(max(z0, 0.0)), 16u) - 16u);  // (reversed depth: farther is smaller)
+    return max(min(clip.z / clip.w, stepped), ME_DEPTH_FAR);
 }
 
 [shader("fragment")]

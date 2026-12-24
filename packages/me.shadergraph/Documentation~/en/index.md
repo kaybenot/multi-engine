@@ -55,6 +55,8 @@ Inputs and outputs are matched by position: deleting or reordering properties or
 
 ## Custom nodes in Slang
 
+The raw scene depth is reversed: 1 at the near plane, 0 where nothing was drawn (`meDepthIsFar(raw)`); `meLinearEyeDepth(raw)` gives meters.
+
 Two ways, no engine rebuild needed:
 
 - the **Custom Function** node: inputs and outputs typed as a parameter list (`float3 A, float B`) and a body;

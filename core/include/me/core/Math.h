@@ -79,6 +79,21 @@ inline Mat4 orthographic(float left, float right, float bottom, float top, float
     return r;
 }
 
+// The same projection with the depth reversed: 1 at the near plane, 0 at the far plane (what cameras draw with:
+// with 32-bit float depth, surfaces far away keep their order). zNear and zFar are the planes p was made with: far
+// planes are lost in the rounding of p itself. Any other projection (oblique, off center) works too.
+inline Mat4 reversedDepth(const Mat4& p, float zNear, float zFar) {
+    Mat4 r = p;
+    for (int c = 0; c < 4; ++c) r.m[c][2] = p.m[c][3] - p.m[c][2];
+    const Mat4 plain = perspective(1.0f, 1.0f, zNear, zFar);
+    auto same = [](float a, float b) { return std::fabs(a - b) <= 1e-6f * std::fabs(b); };
+    if (p.m[2][3] == -1.0f && p.m[3][3] == 0.0f && p.m[0][2] == 0.0f && p.m[1][2] == 0.0f && same(p.m[2][2], plain.m[2][2]) && same(p.m[3][2], plain.m[3][2])) {
+        r.m[2][2] = zNear / (zFar - zNear);
+        r.m[3][2] = zNear * zFar / (zFar - zNear);
+    }
+    return r;
+}
+
 // Projects a world point; returns false if behind the camera. Output in [0,1] screen space.
 inline bool projectToScreen(const Mat4& viewProj, Vec3 p, float& sx, float& sy, float& depth) {
     float x = viewProj.m[0][0] * p.x + viewProj.m[1][0] * p.y + viewProj.m[2][0] * p.z + viewProj.m[3][0];
@@ -313,6 +328,7 @@ using me::normalize;
 using me::orthographic;
 using me::perspective;
 using me::projectToScreen;
+using me::reversedDepth;
 using me::rotationMatrix;
 using me::srgbToLinear;
 using me::toYawPitchRoll;
