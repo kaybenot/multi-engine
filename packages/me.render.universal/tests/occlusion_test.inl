@@ -42,7 +42,8 @@ void testOcclusionCulling(AppWindow& app, SceneRenderer& scene, const std::strin
         {"forward", AntiAliasing::None, false, RenderPath::ClusteredForward},   {"prepass", AntiAliasing::None, true, RenderPath::ClusteredForward},
         {"taa", AntiAliasing::TAA, true, RenderPath::ClusteredForward},         {"msaa", AntiAliasing::MSAA4, false, RenderPath::ClusteredForward},
         {"msaa_prepass", AntiAliasing::MSAA4, true, RenderPath::ClusteredForward}, {"deferred", AntiAliasing::None, false, RenderPath::Deferred},
-        {"deferred_prepass", AntiAliasing::None, true, RenderPath::Deferred},
+        {"deferred_prepass", AntiAliasing::None, true, RenderPath::Deferred},   {"deferred_msaa", AntiAliasing::MSAA4, false, RenderPath::Deferred},
+        {"deferred_msaa_prepass", AntiAliasing::MSAA4, true, RenderPath::Deferred},
     };
     for (const Case& c : cases) {
         QualityLevel quality;

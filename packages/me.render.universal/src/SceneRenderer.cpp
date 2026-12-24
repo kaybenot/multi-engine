@@ -406,8 +406,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         LightingPathView lv;
         lv.samples = msaaSamples();
         lv.orthographic = view.orthographic;
+        lv.color = kHdrFormat;
         lv.quality = &quality_;
-        if (lv.samples <= 1 && lightingPath_->acceptsView(lv)) {
+        if (lightingPath_->acceptsView(lv)) {
             // (a shader whose G-buffer pipeline failed is lit forward from the next frame on)
             const auto firstForward = std::stable_partition(sorted_.begin(), firstTransparent, [&](const DrawItem& i) {
                 const GpuShader& sh = shaderOf(i);
@@ -416,7 +417,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             gbufferCount = static_cast<size_t>(firstForward - sorted_.begin());
         }
     }
-    lightingPathItems_ = 0;
+    lightingPathItems_ = gbufferCount;
     const size_t opaqueCount = static_cast<size_t>(firstTransparent - sorted_.begin());
 
     build_ = FrameBuild{};
@@ -763,7 +764,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool anyOpaque = opaqueCount > 0 || terrainVisible;
     const bool msaa = samples > 1 && anyOpaque && !build_.colorStarted && !build_.depthStarted && effects_ && effects_->msaaReady();
     RGTexture msColor, msDepth;
-    bool msDepthStarted = false;
+    bool msColorStarted = false, msDepthStarted = false;
     if (msaa) {
         msColor = graph_.createTexture("Camera Color (MSAA)", {width_, height_, kHdrFormat, 1, 1, samples, rhi::VisualizeHint::HdrColor});
         msDepth = graph_.createTexture("Camera Depth (MSAA)", {width_, height_, kDepthFormat, 1, 1, samples, rhi::VisualizeHint::DepthReversed});
@@ -771,7 +772,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // Occlusion culling, after the first pass that draws the camera's depth (the prepass, a lighting path's G-buffer or the
     // opaque pass): the pyramid of what it drew, then the items last frame's pyramid hid are tested again. True: the
     // caller draws the late view (1) of the same items; from then on the camera's view (0) has everything visible.
-    bool disoccluded = false;
+    bool disoccluded = false, lateDraws = false;
     auto recordOcclusion = [&](RGTexture depth) {
         if (!build_.occlusion || disoccluded) return false;
         disoccluded = true;
@@ -786,7 +787,43 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             b.sideEffects();  // writes the camera's indirect draws and instances
             return [this](RGContext& c) { recordLateCulling(c.cmd); };
         });
+        lateDraws = true;
         return true;
+    };
+    // the lighting path's items (LightingPath.h): its G-buffer has their depth and normals, so they are not in the prepass;
+    // the prepass and the opaque pass draw the others, [forwardBegin, opaqueCount)
+    const bool deferred = lightingPath_ && build_.gbufferCount > 0;
+    const size_t forwardBegin = deferred ? build_.gbufferCount : 0;
+    LightingPathFrame lf;
+    if (deferred) {
+        lf.graph = &graph_;
+        lf.frameIndex = frameIndex;
+        lf.target = current_;
+        lf.width = width_;
+        lf.height = height_;
+        lf.samples = msaa ? samples : 1;
+        lf.color = msaa ? msColor : build_.color;
+        lf.depth = msaa ? msDepth : build_.depth;
+        lf.normals = graph_.createTexture(msaa ? "G-Buffer Normal (MSAA)" : "G-Buffer Normal",
+                                          {width_, height_, lightingPath_->gbufferFormats()[kGBufferNormals], 1, 1, lf.samples, rhi::VisualizeHint::NormalsWorld});
+        lf.clearColor = clearColor;
+        lf.items = static_cast<uint32_t>(build_.gbufferCount);
+        lf.frameSet = &build_.frameSet;
+        lf.frameOffset = &build_.frameOffset;
+        lf.drawGBuffer = [this](RGContext& c) { drawGBuffer(c); };
+        if (build_.occlusion) {
+            lf.recordOcclusion = [&recordOcclusion, &lf] { return recordOcclusion(lf.depth); };
+            lf.drawDisoccluded = [this](RGContext& c) { drawGBuffer(c, 1); };
+        }
+        lf.stats = &stats_;
+    }
+    bool gbufferDrawn = false;
+    auto recordGBuffer = [&] {
+        gbufferDrawn = true;
+        const bool started = msaa ? msDepthStarted : build_.depthStarted;
+        lf.depthLoad = started ? RGLoad::Load : RGLoad::Clear;
+        (msaa ? msDepthStarted : build_.depthStarted) = true;
+        lightingPath_->recordGBuffer(lf);
     };
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
@@ -833,44 +870,41 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                                        inverse(projection), view.lighting.sunDirection, depth, normals, temporal);
     };
     if ((wantAO || wantSSR || wantContact || wantSSGI) && !prepassSpirv_.empty() && anyOpaque) {
-        const RGTexture normals = graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, 1, rhi::VisualizeHint::NormalsWorld});
+        // one sample per pixel for the effects: the target drawn into, with MSAA sample 0 of it
+        const RGTexture depthTarget = msaa ? msDepth : build_.depth;
+        const RGTexture normals =
+            deferred && !msaa ? lf.normals
+                              : graph_.createTexture("Normals", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, 1, rhi::VisualizeHint::NormalsWorld});
+        const RGTexture normalsTarget =
+            deferred ? lf.normals
+            : msaa   ? graph_.createTexture("Normals (MSAA)", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, samples, rhi::VisualizeHint::NormalsWorld})
+                     : normals;
+        if (forwardBegin < opaqueCount || terrainVisible) {
+            // (before the G-buffer: where a forward surface is in front, the G-buffer stays empty)
+            const RGLoad depthLoad = msaa ? RGLoad::Clear : cameraDepthLoad();
+            graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, normalsTarget, RGLoad::Clear, {0, 0, 0, 0});
+                b.setDepth(depthTarget, depthLoad, kFarDepth, true);
+                return [this, forwardBegin, opaqueCount, terrainVisible](RGContext& c) {
+                    drawPrepass(c, forwardBegin, opaqueCount);
+                    if (terrainVisible) drawExtensionsPrepass(c);
+                };
+            });
+            if (msaa) msDepthStarted = true;
+            lf.normalsLoad = RGLoad::Load;
+        }
+        if (deferred) recordGBuffer();  // (with the occlusion culling between its passes)
+        else recordOcclusion(depthTarget);
+        if (lateDraws && forwardBegin < opaqueCount) {
+            graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, normalsTarget, RGLoad::Load);
+                b.setDepth(depthTarget, RGLoad::Load, kFarDepth, true);
+                return [this, forwardBegin, opaqueCount](RGContext& c) { drawPrepass(c, forwardBegin, opaqueCount, 1); };
+            });
+        }
         if (msaa) {
-            // multisampled depth + normals (the opaque pass reuses the depth), sample 0 of both for the effects
-            const RGTexture msNormals = graph_.createTexture("Normals (MSAA)", {width_, height_, ScreenEffects::kNormalFormat, 1, 1, samples, rhi::VisualizeHint::NormalsWorld});
-            graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-                b.setColor(0, msNormals, RGLoad::Clear, {0, 0, 0, 0});
-                b.setDepth(msDepth, RGLoad::Clear, kFarDepth, true);
-                return [this, opaqueCount, terrainVisible](RGContext& c) {
-                    drawPrepass(c, 0, opaqueCount);
-                    if (terrainVisible) drawExtensionsPrepass(c);
-                };
-            });
-            msDepthStarted = true;
-            if (recordOcclusion(msDepth)) {
-                graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-                    b.setColor(0, msNormals, RGLoad::Load);
-                    b.setDepth(msDepth, RGLoad::Load, kFarDepth, true);
-                    return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount, 1); };
-                });
-            }
-            effects_->recordMsaaPrepassResolve(graph_, frameIndex, msDepth, msNormals, build_.depth, normals);
+            effects_->recordMsaaPrepassResolve(graph_, frameIndex, msDepth, normalsTarget, build_.depth, normals);
             build_.depthStarted = true;
-        } else {
-            graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-                b.setColor(0, normals, RGLoad::Clear, {0, 0, 0, 0});
-                b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
-                return [this, opaqueCount, terrainVisible](RGContext& c) {
-                    drawPrepass(c, 0, opaqueCount);
-                    if (terrainVisible) drawExtensionsPrepass(c);
-                };
-            });
-            if (recordOcclusion(build_.depth)) {
-                graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-                    b.setColor(0, normals, RGLoad::Load);
-                    b.setDepth(build_.depth, RGLoad::Load, kFarDepth, true);
-                    return [this, opaqueCount](RGContext& c) { drawPrepass(c, 0, opaqueCount, 1); };
-                });
-            }
         }
         graph_.setTexture("CameraNormals", normals);
         // the depth pyramid shared by SSR and SSGI (docs/design/ssgi.md §3.1; SSR: for the color history's mips)
@@ -927,44 +961,23 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     };
     graph_.endGroup();  // Depth and Screen Effects
     graph_.beginGroup("Opaque");
-    // the lighting path's items: drawn and lit by its passes; the forward opaque pass then draws the others over them
-    size_t forwardBegin = 0;
-    if (lightingPath_ && build_.gbufferCount > 0 && !msaa) {
-        LightingPathFrame lf;
-        lf.graph = &graph_;
-        lf.frameIndex = frameIndex;
-        lf.target = current_;
-        lf.width = width_;
-        lf.height = height_;
-        lf.color = build_.color;
-        lf.depth = build_.depth;
-        lf.colorLoad = build_.colorStarted ? RGLoad::Load : RGLoad::Clear;
-        lf.depthLoad = build_.depthStarted ? RGLoad::Load : RGLoad::Clear;
-        lf.clearColor = clearColor;
-        lf.items = static_cast<uint32_t>(build_.gbufferCount);
-        lf.frameSet = &build_.frameSet;
-        lf.frameOffset = &build_.frameOffset;
+    // the lighting path's items: drawn now unless the screen effects needed them before, and lit; the forward opaque pass
+    // then draws the others over them
+    if (deferred) {
+        if (!gbufferDrawn) recordGBuffer();
+        lf.colorLoad = msaa ? RGLoad::Clear : cameraColorLoad();
+        msColorStarted = msaa;
         lf.reads = [readShadows, readEnvironment, readScreenEffects](RGBuilder& b) {
             readShadows(b);
             readEnvironment(b);
             readScreenEffects(b);
         };
-        lf.drawGBuffer = [this](RGContext& c) { drawGBuffer(c); };
-        if (build_.occlusion && !disoccluded) {
-            lf.recordOcclusion = [&recordOcclusion, this] { return recordOcclusion(build_.depth); };
-            lf.drawDisoccluded = [this](RGContext& c) { drawGBuffer(c, 1); };
-        }
-        lf.stats = &stats_;
-        if (lightingPath_->recordOpaque(lf)) {
-            forwardBegin = build_.gbufferCount;
-            lightingPathItems_ = build_.gbufferCount;
-            build_.colorStarted = build_.depthStarted = true;
-        }
+        lightingPath_->recordLighting(lf);
     }
     // (without a prepass or a lighting path's G-buffer before it, occlusion culling splits this pass)
     {
         const RGTexture colorTarget = msaa ? msColor : build_.color, depthTarget = msaa ? msDepth : build_.depth;
-        const RGLoad colorLoad = msaa ? RGLoad::Clear : cameraColorLoad();
+        const RGLoad colorLoad = msaa ? (msColorStarted ? RGLoad::Load : RGLoad::Clear) : cameraColorLoad();
         const RGLoad depthLoad = msaa ? (msDepthStarted ? RGLoad::Load : RGLoad::Clear) : cameraDepthLoad();
         const bool split = build_.occlusion && !disoccluded;
         auto reads = [&](RGBuilder& b) {
@@ -1660,7 +1673,8 @@ void SceneRenderer::shutdown() {
         if (s.shadowPipeline) device.destroyPipeline(s.shadowPipeline);
         for (rhi::Pipeline p : s.prepassPipeline)
             if (p) device.destroyPipeline(p);
-        if (s.gbufferPipeline) device.destroyPipeline(s.gbufferPipeline);
+        for (rhi::Pipeline p : s.gbufferPipeline)
+            if (p) device.destroyPipeline(p);
         for (const PipelineVariant& v : s.variants)
             if (v.pipeline) device.destroyPipeline(v.pipeline);
     }

@@ -1,14 +1,17 @@
-// The deferred lighting path (docs/design/deferred-rendering.md). Per view, where the Universal Render Pipeline's
-// opaque pass would begin:
+// The deferred lighting path (docs/design/deferred-rendering.md). Per view:
 //   "G-Buffer"          the lit opaque items (LightingPathFrame::drawGBuffer: every shader's psGBuffer) into three
-//                       color targets and the camera depth (loaded when the depth prepass drew it already)
-//   "Deferred Lighting" one full-screen triangle into the camera color: shaders/deferred.slang reads the G-buffer and
-//                       the depth and lights every covered pixel with meShadeLit() through the camera's frame set
+//                       color targets and the camera depth. With screen-space effects it takes the place of the depth
+//                       prepass for these items: the effects read its normals and depth
+//   "Deferred Lighting" where the Universal Render Pipeline's opaque pass would begin, a full-screen triangle into the
+//                       camera color: shaders/deferred.slang reads the G-buffer and the depth and lights every covered
+//                       pixel with meShadeLit() through the camera's frame set; with MSAA every surface of a pixel once
 // The renderer then draws its forward opaque items over the result, then the sky, fog, transparent objects and
 // post-processing as without this path.
 #include "DeferredLighting.h"
 
-#include <unordered_map>
+#include <array>
+#include <map>
+#include <utility>
 #include <vector>
 
 #include "me/core/Log.h"
@@ -44,11 +47,14 @@ public:
         device_ = in.device;
         rhi::Device& device = *device_;
         const std::string suffix = rhi::shaderFileSuffix(device.caps());
-        const std::vector<uint32_t> vs = readShader(in.shaderDirectory + "/deferred.vsDeferred" + suffix, error);
-        const std::vector<uint32_t> ps = readShader(in.shaderDirectory + "/deferred.psDeferredLighting" + suffix, error);
-        if (vs.empty() || ps.empty()) return false;
-        vs_ = device.createShader({vs, {}}, "deferred.vsDeferred");
-        ps_ = device.createShader({ps, {}}, "deferred.psDeferredLighting");
+        for (size_t i = 0; i < 2; ++i) {
+            const std::string vsName = std::string("deferred.") + kEntries[i].vs, psName = std::string("deferred.") + kEntries[i].ps;
+            const std::vector<uint32_t> vs = readShader(in.shaderDirectory + "/" + vsName + suffix, error);
+            const std::vector<uint32_t> ps = readShader(in.shaderDirectory + "/" + psName + suffix, error);
+            if (vs.empty() || ps.empty()) return false;
+            stages_[i].vs = device.createShader({vs, {}}, vsName.c_str());
+            stages_[i].ps = device.createShader({ps, {}}, psName.c_str());
+        }
         rhi::SamplerDesc point;
         point.magFilter = point.minFilter = rhi::Filter::Nearest;
         point.mipmapMode = rhi::MipmapMode::Nearest;
@@ -59,7 +65,7 @@ public:
         setLayout_ = device.createSetLayout(b, "Deferred G-buffer");
         const rhi::ResourceSetLayout sets[2] = {in.frameSetLayout, setLayout_};
         if (setLayout_) layout_ = device.createPipelineLayout({sets, {}, "Deferred lighting"});
-        if (!vs_ || !ps_ || !sampler_ || !setLayout_ || !layout_) {
+        if (!stages_[0].vs || !stages_[0].ps || !stages_[1].vs || !stages_[1].ps || !sampler_ || !setLayout_ || !layout_) {
             if (error) *error = "cannot create the lighting pass's shaders or layouts";
             return false;
         }
@@ -69,7 +75,7 @@ public:
     void shutdown() override {
         if (!device_) return;
         rhi::Device& device = *device_;
-        for (auto& [format, pipeline] : pipelines_)
+        for (auto& [key, pipeline] : pipelines_)
             if (pipeline) device.destroyPipeline(pipeline);
         pipelines_.clear();
         for (FramePools& f : frames_) {
@@ -79,51 +85,63 @@ public:
         if (layout_) device.destroyPipelineLayout(layout_);
         if (setLayout_) device.destroySetLayout(setLayout_);
         if (sampler_) device.destroySampler(sampler_);
-        if (vs_) device.destroyShader(vs_);
-        if (ps_) device.destroyShader(ps_);
+        for (Stages& s : stages_) {
+            if (s.vs) device.destroyShader(s.vs);
+            if (s.ps) device.destroyShader(s.ps);
+            s = {};
+        }
         layout_ = {};
         setLayout_ = {};
         sampler_ = {};
-        vs_ = ps_ = {};
         device_ = nullptr;
     }
 
     std::span<const rhi::Format> gbufferFormats() const override { return kGBufferFormats; }
 
-    // a G-buffer has one sample per pixel: views with MSAA are lit forward
-    bool acceptsView(const LightingPathView& view) override { return view.samples <= 1; }
+    // (a frame can go without the view's MSAA: when renderer features drew into the camera before the opaque objects)
+    bool acceptsView(const LightingPathView& view) override {
+        return device_ && lightingPipeline(view.color, 1) && (view.samples <= 1 || lightingPipeline(view.color, view.samples));
+    }
 
     bool splitsGBuffer() const override { return true; }
-    bool recordOpaque(const LightingPathFrame& f) override {
-        if (!f.graph || !f.color || !f.depth || f.items == 0 || !f.frameSet || !f.frameOffset || !f.drawGBuffer) return false;
+
+    void recordGBuffer(const LightingPathFrame& f) override {
         RenderGraph& g = *f.graph;
-        const rhi::Pipeline pipeline = lightingPipeline(g.desc(f.color).format);
-        if (!pipeline) return false;
         RGGroup group(g, "Deferred");
-        RGTexture targets[3];
-        static const char* const kNames[3] = {"G-Buffer Albedo", "G-Buffer Normal", "G-Buffer Emission"};
-        static const rhi::VisualizeHint kHints[3] = {rhi::VisualizeHint::None, rhi::VisualizeHint::None, rhi::VisualizeHint::HdrColor};
-        for (uint32_t i = 0; i < 3; ++i) targets[i] = g.createTexture(kNames[i], {f.width, f.height, kGBufferFormats[i], 1, 1, 1, kHints[i]});
-        const auto drawGBuffer = f.drawGBuffer;
-        g.addPass("G-Buffer", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-            for (uint32_t i = 0; i < 3; ++i) b.setColor(i, targets[i], RGLoad::Clear, {0, 0, 0, 0});  // target 2 alpha 0: no surface
+        const bool msaa = f.samples > 1;
+        targets_[0] = g.createTexture(msaa ? "G-Buffer Albedo (MSAA)" : "G-Buffer Albedo", {f.width, f.height, kGBufferFormats[0], 1, 1, f.samples});
+        targets_[kGBufferNormals] = f.normals;
+        targets_[2] = g.createTexture(msaa ? "G-Buffer Emission (MSAA)" : "G-Buffer Emission",
+                                      {f.width, f.height, kGBufferFormats[2], 1, 1, f.samples, rhi::VisualizeHint::HdrColor});
+        g.addPass(msaa ? "G-Buffer (MSAA)" : "G-Buffer", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+            for (uint32_t i = 0; i < 3; ++i)  // target 2 alpha 0: no surface
+                b.setColor(i, targets_[i], i == kGBufferNormals ? f.normalsLoad : RGLoad::Clear, {0, 0, 0, 0});
             b.setDepth(f.depth, f.depthLoad, kFarDepth, true);
-            return [drawGBuffer](RGContext& c) { drawGBuffer(c); };
+            return [draw = f.drawGBuffer](RGContext& c) { draw(c); };
         });
         if (f.recordOcclusion && f.recordOcclusion()) {  // what the last frame hid and this one shows
-            g.addPass("G-Buffer (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-                for (uint32_t i = 0; i < 3; ++i) b.setColor(i, targets[i], RGLoad::Load);
+            g.addPass(msaa ? "G-Buffer (Disoccluded, MSAA)" : "G-Buffer (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                for (uint32_t i = 0; i < 3; ++i) b.setColor(i, targets_[i], RGLoad::Load);
                 b.setDepth(f.depth, RGLoad::Load, kFarDepth, true);
                 return [draw = f.drawDisoccluded](RGContext& c) { draw(c); };
             });
         }
+    }
+
+    void recordLighting(const LightingPathFrame& f) override {
+        RenderGraph& g = *f.graph;
+        const rhi::Pipeline pipeline = lightingPipeline(g.desc(f.color).format, f.samples);
+        if (!pipeline) return;
+        RGGroup group(g, "Deferred");
+        const std::array<RGTexture, 3> targets = targets_;
+        const uint32_t samples = f.samples;
         const uint32_t frameIndex = f.frameIndex;
         const rhi::ResourceSet* frameSet = f.frameSet;
         const size_t* frameOffset = f.frameOffset;
         const rhi::PipelineLayout layout = layout_;
         const RGTexture depth = f.depth;
         DeferredLighting* self = this;
-        g.addPass("Deferred Lighting", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+        g.addPass(samples > 1 ? "Deferred Lighting (MSAA)" : "Deferred Lighting", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             if (f.reads) f.reads(b);
             for (const RGTexture t : targets) b.read(t);
             b.read(depth);
@@ -138,15 +156,14 @@ public:
                 c.cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
                 c.cmd.bindSets(rhi::BindPoint::Graphics, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
                 if (c.cmd.capturing()) c.cmd.objectTag(0, 0, {}, "deferred lighting");
-                c.cmd.draw(3, 1, 0, 0);
+                c.cmd.draw(3, samples, 0, 0);  // (with MSAA a triangle per sample: psDeferredLightingMsaa)
             };
         });
         if (f.stats) ++f.stats->drawCalls;
-        return true;
     }
 
     void prewarm(const LightingPathPrewarm& p) override {
-        if (p.color != rhi::Format::Undefined) lightingPipeline(p.color);
+        if (p.color != rhi::Format::Undefined) acceptsView({p.samples, false, p.color, p.quality});
     }
 
 private:
@@ -156,13 +173,24 @@ private:
         size_t pool = 0;
     };
 
-    rhi::Pipeline lightingPipeline(rhi::Format color) {
-        if (auto it = pipelines_.find(static_cast<uint32_t>(color)); it != pipelines_.end()) return it->second;
+    struct Stages {
+        rhi::ShaderModule vs = {}, ps = {};
+    };
+    struct Entries {
+        const char *vs, *ps;
+    };
+    static constexpr Entries kEntries[2] = {{"vsDeferred", "psDeferredLighting"}, {"vsDeferredMsaa", "psDeferredLightingMsaa"}};
+
+    rhi::Pipeline lightingPipeline(rhi::Format color, uint32_t samples) {
+        const std::pair<rhi::Format, uint32_t> key{color, samples};
+        if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
+        const size_t kind = samples > 1 ? 1 : 0;
         rhi::GraphicsPipelineDesc d;
-        d.vertex = vs_;
-        d.vertexEntry = "vsDeferred";
-        d.fragment = ps_;
-        d.fragmentEntry = "psDeferredLighting";
+        d.vertex = stages_[kind].vs;
+        d.vertexEntry = kEntries[kind].vs;
+        d.fragment = stages_[kind].ps;
+        d.fragmentEntry = kEntries[kind].ps;
+        d.samples = samples;
         d.layout = layout_;
         d.topology = rhi::Topology::TriangleList;
         d.cull = rhi::CullMode::None;
@@ -170,10 +198,10 @@ private:
         blend.writeMask = rhi::kColorAll;
         d.colorFormats = std::span<const rhi::Format>(&color, 1);
         d.blend = std::span<const rhi::BlendState>(&blend, 1);
-        d.name = "Deferred lighting";
+        d.name = samples > 1 ? "Deferred lighting (MSAA)" : "Deferred lighting";
         rhi::Pipeline pipeline = device_->createGraphicsPipeline(d);
-        if (!pipeline) logWarn("deferred lighting: no pipeline for the camera color (format {})", static_cast<uint32_t>(color));
-        pipelines_[static_cast<uint32_t>(color)] = pipeline;
+        if (!pipeline) logWarn("deferred lighting: no pipeline for the camera color (format {}, {} samples)", static_cast<uint32_t>(color), samples);
+        pipelines_[key] = pipeline;
         return pipeline;
     }
 
@@ -208,11 +236,12 @@ private:
     }
 
     rhi::Device* device_ = nullptr;
-    rhi::ShaderModule vs_ = {}, ps_ = {};
+    Stages stages_[2];  // one sample per pixel, MSAA
+    std::array<RGTexture, 3> targets_{};  // of the view between recordGBuffer() and recordLighting()
     rhi::Sampler sampler_ = {};
     rhi::ResourceSetLayout setLayout_ = {};
     rhi::PipelineLayout layout_ = {};
-    std::unordered_map<uint32_t, rhi::Pipeline> pipelines_;  // per camera color format
+    std::map<std::pair<rhi::Format, uint32_t>, rhi::Pipeline> pipelines_;  // per camera color format and sample count
     FramePools frames_[rhi::Device::kFramesInFlight];
 };
 

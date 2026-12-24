@@ -612,7 +612,8 @@ void MaterialSystem::destroyShader(ShaderHandle handle) {
     if (shadowPipeline) device.destroyPipeline(shadowPipeline);
     for (rhi::Pipeline prepassPipeline : s.prepassPipeline)
         if (prepassPipeline) device.destroyPipeline(prepassPipeline);
-    if (rhi::Pipeline p = s.gbufferPipeline) device.destroyPipeline(p);
+    for (rhi::Pipeline p : s.gbufferPipeline)
+        if (p) device.destroyPipeline(p);
     for (const PipelineVariant& v : s.variants)
         if (rhi::Pipeline p = v.pipeline) device.destroyPipeline(p);
     s = GpuShader{};
