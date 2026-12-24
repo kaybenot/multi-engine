@@ -167,6 +167,16 @@ bool ComponentRegistry::setTransient(std::string_view name) {
     return false;
 }
 
+bool ComponentRegistry::setUnsaved(std::string_view name) {
+    if (finalized_) return false;
+    for (ComponentDesc& c : components_)
+        if (c.name == name) {
+            c.unsaved = true;
+            return true;
+        }
+    return false;
+}
+
 bool ComponentRegistry::setPredicted(std::string_view name) {
     if (finalized_) return false;
     for (ComponentDesc& c : components_)

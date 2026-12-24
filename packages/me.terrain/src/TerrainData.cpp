@@ -888,24 +888,45 @@ TerrainData TerrainData::lod(uint32_t level) const {
     const uint32_t n = out.resolution_;
     out.final_.resize(size_t{n} * n);
     out.holes_.resize(size_t{n} * n);
-    for (uint32_t z = 0; z < n; ++z)
-        for (uint32_t x = 0; x < n; ++x) {
-            const size_t from = size_t{z} * step * resolution_ + size_t{x} * step, to = size_t{z} * n + x;
-            out.final_[to] = final_[from];
-            out.holes_[to] = holes_[from];
-        }
-    // paint: the average of the texels a coarser one covers
-    uint32_t block = step;
+    out.paintResolution_ = paintResolution_ / lodBlock(level);
+    copyToLod(out, level, {0, 0, static_cast<int>(resolution_), static_cast<int>(resolution_)},
+              {0, 0, static_cast<int>(paintResolution_), static_cast<int>(paintResolution_)});
+    out.finalChangedAll();
+    out.dirty_ = false;
+    return out;
+}
+
+// Texels a side of this terrain's paint that one of a coarser copy covers.
+uint32_t TerrainData::lodBlock(uint32_t level) const {
+    uint32_t block = 1u << level;
     while (block > 1 && (paintResolution_ % block != 0 || paintResolution_ / block < 32)) block /= 2;
-    out.paintResolution_ = paintResolution_ / block;
-    const uint32_t pn = out.paintResolution_, count = block * block;
+    return block;
+}
+
+void TerrainData::copyToLod(TerrainData& out, uint32_t level, const TerrainRect& samples, const TerrainRect& texels) const {
+    const uint32_t step = 1u << level, n = out.resolution_;
+    const auto up = [](int v, uint32_t by) { return (static_cast<uint32_t>(v) + by - 1) / by; };
+    if (!samples.empty())
+        for (uint32_t z = up(samples.z0, step); z < n && z * step < static_cast<uint32_t>(samples.z1); ++z)
+            for (uint32_t x = up(samples.x0, step); x < n && x * step < static_cast<uint32_t>(samples.x1); ++x) {
+                const size_t from = size_t{z} * step * resolution_ + size_t{x} * step, to = size_t{z} * n + x;
+                out.final_[to] = final_[from];
+                out.holes_[to] = holes_[from];
+            }
+    if (texels.empty()) return;
+    // paint: the average of the texels a coarser one covers
+    const uint32_t block = lodBlock(level), pn = out.paintResolution_, count = block * block;
+    const uint32_t x0 = static_cast<uint32_t>(texels.x0) / block, z0 = static_cast<uint32_t>(texels.z0) / block;
+    const uint32_t x1 = std::min(pn, up(texels.x1, block)), z1 = std::min(pn, up(texels.z1, block));
     for (uint32_t p = 0; p < kPlanes; ++p) {
         const std::vector<uint8_t>& src = finalPaint_[p];
-        if (std::none_of(src.begin(), src.end(), [](uint8_t v) { return v != 0; })) continue;
         std::vector<uint8_t>& dst = out.finalPaint_[p];
-        dst.resize(size_t{pn} * pn * 4);
-        for (uint32_t z = 0; z < pn; ++z)
-            for (uint32_t x = 0; x < pn; ++x) {
+        if (dst.empty()) {
+            if (std::none_of(src.begin(), src.end(), [](uint8_t v) { return v != 0; })) continue;
+            dst.resize(size_t{pn} * pn * 4);
+        }
+        for (uint32_t z = z0; z < z1; ++z)
+            for (uint32_t x = x0; x < x1; ++x) {
                 uint32_t sum[4] = {};
                 for (uint32_t bz = 0; bz < block; ++bz) {
                     const uint8_t* row = &src[(size_t{z * block + bz} * paintResolution_ + size_t{x} * block) * 4];
@@ -915,9 +936,24 @@ TerrainData TerrainData::lod(uint32_t level) const {
                 for (uint32_t c = 0; c < 4; ++c) dst[(size_t{z} * pn + x) * 4 + c] = static_cast<uint8_t>((sum[c] + count / 2) / count);
             }
     }
-    out.finalChangedAll();
-    out.dirty_ = false;
-    return out;
+}
+
+void TerrainData::updateLod(TerrainData& copy, uint32_t level, const TerrainRect& samples, const TerrainRect& texels) const {
+    if (level == 0 || copy.resolution_ != ((resolution_ - 1) >> level) + 1 || copy.paintResolution_ != paintResolution_ / lodBlock(level)) return;
+    copyToLod(copy, level, samples, texels);
+    const auto coarser = [](const TerrainRect& r, int by) { return r.empty() ? TerrainRect{} : TerrainRect{r.x0 / by, r.z0 / by, (r.x1 + by - 1) / by, (r.z1 + by - 1) / by}; };
+    copy.finalChanged(coarser(samples, 1 << level), coarser(texels, static_cast<int>(lodBlock(level))));
+    copy.dirty_ = false;
+}
+
+bool TerrainData::setEmptyPaintResolution(uint32_t resolution) {
+    if (paintPlanes() != 0 || !masks_.empty() || resolution < 32) return false;
+    if (resolution == paintResolution_) return true;
+    paintResolution_ = resolution;
+    ++version_;
+    changes_.clear();
+    oldestKnown_ = version_;
+    return true;
 }
 
 uint32_t TerrainData::paintPlanes() const {

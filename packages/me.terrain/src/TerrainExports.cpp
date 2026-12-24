@@ -5,6 +5,7 @@
 
 #include "me/core/Export.h"
 #include "me/runtime/WorldHost.h"
+#include "me/terrain/TerrainChanges.h"
 #include "me/terrain/TerrainStore.h"
 
 using namespace me;
@@ -85,4 +86,20 @@ extern "C" ME_EXPORT int32_t meTerrainRaycast(void* host, int32_t isServer, cons
     out4[3] = t;
     *outEntity = e;
     return 1;
+}
+
+// Changes the ground (TerrainEdit::Kind). values4: radius, softness, amount, 0. Returns the m3 (or m2) changed; NaN: not a server.
+extern "C" ME_EXPORT float meTerrainEdit(void* host, int32_t kind, const float* position3, const float* values4, int32_t layer) {
+    WorldHost* h = worldHostOf(host);
+    if (!h || !h->hostIsServer()) return std::nanf("");
+    auto* changes = h->findHostSystem<TerrainChanges>();
+    if (!changes || kind < 0 || kind > static_cast<int32_t>(TerrainEdit::Kind::Restore)) return 0.0f;
+    TerrainEdit e;
+    e.kind = static_cast<TerrainEdit::Kind>(kind);
+    e.position = {position3[0], position3[1], position3[2]};
+    e.radius = values4[0];
+    e.softness = values4[1];
+    e.amount = values4[2];
+    e.layer = layer;
+    return changes->edit(h->hostWorld(), e);
 }

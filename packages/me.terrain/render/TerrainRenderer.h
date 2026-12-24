@@ -156,6 +156,7 @@ private:
     // The copy of a terrain to draw now (nullptr: none yet), asking for the one it should be.
     GpuData* residentCopy(const SceneTerrain& t, const TerrainInfo& info, float distance, float lodScale);
     // A copy on the GPU with this data; slices: over several frames (complete says when it can be drawn).
+    void takeOver(uint64_t asset);
     GpuData* copyFor(uint64_t asset, uint32_t level, const std::shared_ptr<const TerrainData>& data, bool slices);
     bool createImages(GpuData& g);
     void destroyImages(GpuData& g);

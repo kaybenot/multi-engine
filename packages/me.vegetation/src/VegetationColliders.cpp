@@ -10,9 +10,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetAliases.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Hash.h"
 #include "me/physics/StaticColliders.h"
+#include "me/terrain/LiveTerrains.h"
 #include "me/terrain/TerrainData.h"
 #include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainStore.h"
@@ -53,12 +55,21 @@ public:
                 reach_ = std::max(reach_, p.scaleMax * (p.collisionRadius + (leans ? p.collisionHeight : 0.0f)));
             }
         }
+        for (const VegetationTile& t : tiles_) dug_.push_back(dugVersion(t));
         for (uint32_t i = 0; i < tiles_.size(); ++i) forSquares(rectOf(tiles_[i]), [&](uint64_t key) { squares_[key].push_back(i); });
     }
 
     static bool collides(const Plant& p) { return p.enabled && p.collision && p.collisionRadius > 0.0f; }
 
+    // Of ground that is changed while playing: which state of it (0: ground as in its file).
+    static uint64_t dugVersion(const VegetationTile& t) {
+        const LiveTerrains::Reading reading = LiveTerrains::instance().reading(t.terrain.terrain.data);
+        return reading.keep ? LiveTerrains::instance().data(t.terrain.terrain.data)->version() : 0;
+    }
+
     bool sameAs(const std::vector<VegetationTile>& tiles) const {
+        for (size_t i = 0; i < std::min(tiles.size(), dug_.size()); ++i)
+            if (dugVersion(tiles[i]) != dug_[i]) return false;
         return std::equal(tiles.begin(), tiles.end(), tiles_.begin(), tiles_.end(), [](const VegetationTile& a, const VegetationTile& b) {
             const Vegetation &v = a.vegetation, &w = b.vegetation;
             return a.terrain.entity == b.terrain.entity && a.terrain.terrain.data == b.terrain.terrain.data && a.terrain.terrain.material == b.terrain.terrain.material &&
@@ -89,7 +100,7 @@ public:
         std::vector<VegetationTile> tiles;
         std::vector<std::shared_ptr<SavedGround>> grounds;
         for (const VegetationTile& t : tiles_) {
-            const AssetInfo* terrain = assets->find(t.terrain.terrain.data);
+            const AssetInfo* terrain = assets->find(originalAsset(t.terrain.terrain.data));
             if (!terrain) continue;
             const auto ground = std::make_shared<SavedGround>();
             ground->terrainFile = terrain->path;
@@ -115,7 +126,7 @@ public:
         for (const VegetationTile& t : tiles_) {
             uint64_t h = std::hash<std::string>{}(t.set->toJson().dump());
             h = hashCombine(h, TerrainStore::instance().material(t.terrain.terrain.material)->version);
-            for (const uint64_t asset : {t.terrain.terrain.data, t.vegetation.map}) h = hashCombine(hashCombine(h, asset), static_cast<uint64_t>(written(asset)));
+            for (const uint64_t asset : {originalAsset(t.terrain.terrain.data), t.vegetation.map}) h = hashCombine(hashCombine(h, asset), static_cast<uint64_t>(written(asset)));
             h = hashCombine(hashCombine(h, t.vegetation.seed), std::hash<float>{}(t.vegetation.amount));
             for (const float v : {t.terrain.origin.x, t.terrain.origin.y, t.terrain.origin.z}) h = hashCombine(h, std::hash<float>{}(v));
             sum += h;
@@ -214,6 +225,7 @@ private:
     }
 
     std::vector<VegetationTile> tiles_;
+    std::vector<uint64_t> dug_;  // per tile
     std::vector<std::shared_ptr<SavedGround>> saved_;  // per tile; empty: the store's
     std::unordered_map<uint64_t, std::vector<uint32_t>> squares_;
     float grid_ = 1.0f, reach_ = 0.0f;

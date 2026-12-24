@@ -1,5 +1,6 @@
 #include "me/terrain/TerrainStore.h"
 #include "me/terrain/GeneratedTerrain.h"
+#include "me/terrain/LiveTerrains.h"
 #include "me/terrain/TerrainTiles.h"
 
 #include <algorithm>
@@ -107,12 +108,15 @@ void TerrainSettings::read(const nlohmann::json& j) {
     jsonRead(j, "memoryMegabytes", memoryMegabytes);
     jsonRead(j, "uploadMegabytes", uploadMegabytes);
     jsonRead(j, "cacheMegabytes", cacheMegabytes);
+    jsonRead(j, "changesDistance", changesDistance);
+    changesDistance = std::max(0.0f, changesDistance);
     fullDetailDistance = std::max(0.0f, fullDetailDistance);
     uploadMegabytes = std::max(1u, uploadMegabytes);
 }
 
 nlohmann::json TerrainSettings::write() const {
-    return {{"fullDetailDistance", fullDetailDistance}, {"memoryMegabytes", memoryMegabytes}, {"uploadMegabytes", uploadMegabytes}, {"cacheMegabytes", cacheMegabytes}};
+    return {{"fullDetailDistance", fullDetailDistance}, {"memoryMegabytes", memoryMegabytes}, {"uploadMegabytes", uploadMegabytes}, {"cacheMegabytes", cacheMegabytes},
+            {"changesDistance", changesDistance}};
 }
 
 void TerrainStore::configure(const TerrainSettings& settings) {
@@ -135,6 +139,7 @@ TerrainSettings TerrainStore::settings() const {
 // them as const like every asset, the store is where they are changed.
 std::shared_ptr<TerrainData> TerrainStore::data(uint64_t asset) {
     if (!asset) return nullptr;
+    if (std::shared_ptr<TerrainData> live = LiveTerrains::instance().data(asset)) return live;
     terrainLoaders().ensure();
     const AssetRef<TerrainData> ref = AssetManager::instance().loadNow<TerrainData>(asset);
     std::shared_ptr<TerrainData> d = std::const_pointer_cast<TerrainData>(ref.get());
@@ -148,6 +153,7 @@ std::shared_ptr<TerrainData> TerrainStore::data(uint64_t asset) {
 
 std::shared_ptr<TerrainData> TerrainStore::request(uint64_t asset) {
     if (!asset) return nullptr;
+    if (std::shared_ptr<TerrainData> live = LiveTerrains::instance().data(asset)) return live;
     terrainLoaders().ensure();
     const AssetRef<TerrainData> ref = AssetManager::instance().load<TerrainData>(asset);
     std::shared_ptr<TerrainData> d = std::const_pointer_cast<TerrainData>(ref.get());
@@ -164,6 +170,7 @@ std::filesystem::path TerrainStore::lodFile(const AssetDatabase& assets, uint64_
 }
 
 std::shared_ptr<const TerrainData> TerrainStore::lod(uint64_t asset, uint32_t level, bool wait) {
+    if (LiveTerrains::instance().has(asset)) return LiveTerrains::instance().lod(asset, level);
     const AssetDatabase* assets = activeAssets();
     if (!asset || !assets || level == 0) return nullptr;
     terrainLoaders().ensure();
@@ -175,6 +182,7 @@ std::shared_ptr<const TerrainData> TerrainStore::lod(uint64_t asset, uint32_t le
 
 TerrainInfo TerrainStore::info(uint64_t asset) {
     if (!asset) return {};
+    if (TerrainInfo live; LiveTerrains::instance().info(asset, live)) return live;
     if (TerrainInfo generated; generatedTerrainInfo(asset, generated)) return generated;
     AssetManager& manager = AssetManager::instance();
     const AssetDatabase* assets = activeAssets();
@@ -209,7 +217,9 @@ TerrainInfo TerrainStore::info(uint64_t asset) {
 }
 
 std::shared_ptr<const TerrainData> TerrainStore::loaded(uint64_t asset) const {
-    return asset ? AssetManager::instance().find<TerrainData>(asset).get() : nullptr;
+    if (!asset) return nullptr;
+    if (std::shared_ptr<const TerrainData> live = LiveTerrains::instance().data(asset)) return live;
+    return AssetManager::instance().find<TerrainData>(asset).get();
 }
 
 void TerrainStore::releaseUnused(double seconds) {

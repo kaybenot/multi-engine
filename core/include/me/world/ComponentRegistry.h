@@ -98,6 +98,9 @@ struct ComponentDesc {
     bool serverStatic = false;
     // Not part of a saved game (C# [Transient] on the struct): set with ComponentRegistry::setTransient().
     bool transient = false;
+    // Entities with this component are not part of a saved game at all: something makes them again when the game goes on
+    // (the terrains of a generated world). setUnsaved().
+    bool unsaved = false;
     // Computed by predicted game code on both sides (C# [Predicted]; package me.netcode, PredictedState.h): the
     // owner's client computes it itself and gets it only through the server's confirmations. setPredicted().
     bool predicted = false;
@@ -153,6 +156,7 @@ public:
     bool setServerStatic(std::string_view name);
     // Marks a registered component as one saved games leave out (see ComponentDesc). Before finalize().
     bool setTransient(std::string_view name);
+    bool setUnsaved(std::string_view name);  // before finalize()
     bool setPredicted(std::string_view name);  // before finalize()
     // The editor's group of a registered component (see ComponentDesc::category). Any time: it changes nothing
     // but where the editor lists it.

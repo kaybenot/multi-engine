@@ -84,6 +84,81 @@ public unsafe partial struct Terrain : IComponent
     [DllImport("me.terrain", EntryPoint = "meTerrainRaycast")]
     private static extern int NativeRaycast(void* host, int isServer, float* origin, float* direction, float maxDistance, float* result, uint* entity);
 
+    [DllImport("me.terrain", EntryPoint = "meTerrainEdit")]
+    private static extern float NativeEdit(void* host, int kind, float* position, float* values, int layer);
+
+    private static float Edit(int kind, Vector3 position, float radius, float softness, float amount, int layer = 0)
+    {
+        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* v = stackalloc float[4] { radius, softness, amount, 0 };
+        float changed = NativeEdit((void*)CurrentWorld.NativeHost, kind, p, v, layer);
+        if (float.IsNaN(changed)) throw new InvalidOperationException("The ground is changed on the server: send a command and call this from its handler.");
+        return changed;
+    }
+
+    /// <summary>
+    /// Raises the ground around a point (server only). Every player near it sees and stands on the changed ground, whoever
+    /// joins later too, and saved games keep it. Heights are kept in steps of 4 mm.
+    /// </summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="meters">How much higher the middle gets.</param>
+    /// <param name="softness">0: straight sides, 1: rounded all the way from the middle.</param>
+    /// <returns>The ground added, in cubic meters (0: no terrain there).</returns>
+    public static float Raise(Vector3 position, float radius, float meters, float softness = 0.5f) => Edit(0, position, radius, softness, meters);
+
+    /// <summary>Lowers the ground around a point: digging (server only, see <see cref="Raise"/>).</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="meters">How much lower the middle gets.</param>
+    /// <param name="softness">0: straight sides, 1: rounded all the way from the middle.</param>
+    /// <returns>The ground taken away, in cubic meters: what the player gets for it, for example.</returns>
+    public static float Lower(Vector3 position, float radius, float meters, float softness = 0.5f) => -Edit(0, position, radius, softness, -meters);
+
+    /// <summary>Moves the ground towards the height of a point: a place to build on (server only, see <see cref="Raise"/>).</summary>
+    /// <param name="position">The middle; its Y is the height the ground gets.</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="strength">0..1: how much of the way (1: at once).</param>
+    /// <param name="softness">0: a step at the edge, 1: a slope all the way from the middle.</param>
+    /// <returns>The cubic meters added minus those taken away.</returns>
+    public static float Flatten(Vector3 position, float radius, float strength = 1, float softness = 0.5f) => Edit(1, position, radius, softness, strength);
+
+    /// <summary>Takes the bumps out of the ground (server only, see <see cref="Raise"/>). Call it several times for more.</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="strength">0..1.</param>
+    /// <param name="softness">0..1: the part of the radius that fades out.</param>
+    /// <returns>The cubic meters added minus those taken away.</returns>
+    public static float Smooth(Vector3 position, float radius, float strength = 1, float softness = 0.5f) => Edit(2, position, radius, softness, strength);
+
+    /// <summary>Paints a layer of the terrain's material over what is there: a trodden path, scorched earth (server only).</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="layer">The layer's index in the material (<see cref="LayerName"/>).</param>
+    /// <param name="strength">0..1: how much of the ground it covers.</param>
+    /// <param name="softness">0..1: the part of the radius that fades out.</param>
+    /// <returns>The square meters that changed.</returns>
+    public static float Paint(Vector3 position, float radius, int layer, float strength = 1, float softness = 0.5f)
+    {
+        if (layer is < 0 or >= 16) throw new ArgumentOutOfRangeException(nameof(layer), "A terrain material has layers 0 to 15.");
+        return Edit(3, position, radius, softness, strength, layer);
+    }
+
+    /// <summary>Cuts a hole into the ground, or closes one (server only): nothing is drawn there and everything falls through.</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="hole">False: ground again.</param>
+    /// <returns>The square meters that changed.</returns>
+    public static float SetHole(Vector3 position, float radius, bool hole = true) => Edit(hole ? 4 : 5, position, radius, 0, 1);
+
+    /// <summary>Brings the ground back to how it was made: heights, paint and holes (server only).</summary>
+    /// <param name="position">The middle (its Y does not matter).</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="strength">0..1: how much of the way (1: at once).</param>
+    /// <param name="softness">0..1: the part of the radius that fades out.</param>
+    /// <returns>The cubic meters added minus those taken away.</returns>
+    public static float Restore(Vector3 position, float radius, float strength = 1, float softness = 0) => Edit(6, position, radius, softness, strength);
+
     /// <summary>The terrain under (or over) a point: ground height, normal, slope and the strongest layer.</summary>
     /// <param name="position">A world point (its Y does not matter).</param>
     /// <param name="sample">The ground there, when the method returns true.</param>

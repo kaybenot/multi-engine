@@ -5,7 +5,10 @@
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 
+#include <Jolt/Core/TempAllocator.h>
+
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <filesystem>
 #include <string>
@@ -23,16 +26,33 @@ constexpr float kLeadSeconds = 3.0f;  // how long before something gets to a ter
 constexpr float kLeadMeters = 48.0f;  // ... and how near, however slow it moves
 constexpr double kKeepSeconds = 5.0;  // needed this lately: stays, also over the limit
 
+constexpr uint32_t kBlockSize = 4;    // samples a side of a block of Jolt's height fields
+// m a ground may be dug or raised while the game runs before its shape is made anew (tens of milliseconds): heights are
+// kept in 65536 steps over the whole range, so this costs a few millimeters of precision.
+constexpr float kChangeRoom = 64.0f;
+
 void (*g_jolt)() = nullptr;
+
+// 8 bits per sample also where the ground is flat and fewer would do: anybody may dig there.
+JPH::ShapeSettings::ShapeResult makeShape(const std::vector<float>& heights, uint32_t samples, float cell) {
+    float low = FLT_MAX, high = -FLT_MAX;
+    for (const float h : heights)
+        if (h != kHeightFieldHole) low = std::min(low, h), high = std::max(high, h);
+    JPH::HeightFieldShapeSettings settings(heights.data(), JPH::Vec3::sZero(), JPH::Vec3(cell, 1.0f, cell), samples);
+    settings.mBlockSize = kBlockSize;
+    settings.mBitsPerSample = 8;
+    if (low <= high) {
+        settings.mMinHeightValue = low - kChangeRoom;
+        settings.mMaxHeightValue = high + kChangeRoom;
+    }
+    return settings.Create();
+}
 
 std::shared_ptr<HeightFieldShapeAsset> readShape(const std::filesystem::path& file, std::string* error) {
     if (g_jolt) g_jolt();
     HeightFieldCollision hf;
     if (!readHeightFieldCollision(file, hf, error)) return nullptr;
-    JPH::HeightFieldShapeSettings settings(hf.heights.data(), JPH::Vec3::sZero(), JPH::Vec3(hf.cellSize, 1.0f, hf.cellSize), hf.samples);
-    settings.mBlockSize = 4;
-    settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.01f);
-    const JPH::ShapeSettings::ShapeResult result = settings.Create();
+    const JPH::ShapeSettings::ShapeResult result = makeShape(hf.heights, hf.samples, hf.cellSize);
     if (result.HasError()) {
         if (error) *error = "terrain collider of " + file.filename().string() + ": " + result.GetError().c_str();
         return nullptr;
@@ -129,6 +149,7 @@ JPH::BodyID TerrainBodies::update(EntityId e, uint64_t asset, Vec3 position, flo
     if (info.version() != t.infoVersion || (t.size == 0.0f && info.ready())) {
         t.infoVersion = info.version();
         const std::shared_ptr<const HeightFieldInfoAsset> i = info.get();
+        t.samples = i ? i->samples : 0;
         t.size = i ? static_cast<float>(i->samples - 1) * i->cellSize : 0.0f;
         t.minHeight = i ? i->minHeight : 0.0f;
         t.maxHeight = i ? i->maxHeight : 0.0f;
@@ -145,6 +166,75 @@ JPH::BodyID TerrainBodies::update(EntityId e, uint64_t asset, Vec3 position, flo
         if (!t.body.IsInvalid()) system_.GetBodyInterface().SetPosition(t.body, JPH::RVec3(position.x, position.y, position.z), JPH::EActivation::DontActivate);
     }
     return old;
+}
+
+void TerrainBodies::updateLive(EntityId e, uint64_t live, const LiveHeightField& field) {
+    const auto it = byEntity_.find(e);
+    if (it == byEntity_.end()) return;
+    Tile& t = *tiles_[it->second];
+    if (t.live != live) {  // changed for the first time, or changed in another copy: from the file again
+        const bool had = t.liveVersion != 0;
+        t.live = live;
+        t.liveVersion = 0;
+        if (had && !t.body.IsInvalid())
+            if (const std::shared_ptr<const HeightFieldShapeAsset> asset = t.ref.get(); asset && asset->shape)
+                system_.GetBodyInterface().SetShape(t.body, asset->shape, false, JPH::EActivation::DontActivate);
+        if (!live) {
+            t.infoVersion = 0;  // the heights of the file count again
+            return;
+        }
+    }
+    if (!live) return;
+    t.minHeight = std::min(t.minHeight, field.minHeight);
+    t.maxHeight = std::max(t.maxHeight, field.maxHeight);
+    if (t.body.IsInvalid() || t.liveVersion == field.version) return;  // (without a body: makeBody() takes all of it)
+    ME_PROFILE_SCOPE("Physics: changed ground");
+    JPH::BodyInterface& bodies = system_.GetBodyInterface();
+    JPH::AABox changed;
+    const JPH::RefConst<JPH::Shape> old = bodies.GetShape(t.body), shape = changedShape(t, old, t.liveVersion, &changed);
+    t.liveVersion = field.version;
+    if (shape == old) return;
+    bodies.SetShape(t.body, shape, false, JPH::EActivation::DontActivate);
+    changed.ExpandBy(JPH::Vec3::sReplicate(0.5f));
+    changed.Translate(JPH::Vec3(t.position.x, t.position.y, t.position.z));
+    bodies.ActivateBodiesInAABox(changed, {}, {});  // what lies there falls, or is lifted
+}
+
+JPH::RefConst<JPH::Shape> TerrainBodies::changedShape(const Tile& t, const JPH::RefConst<JPH::Shape>& shape, uint64_t since, JPH::AABox* changed) {
+    const LiveHeightFields* fields = liveHeightFields();
+    if (!t.live || !fields || !shape || shape->GetSubType() != JPH::EShapeSubType::HeightField) return shape;
+    HeightFieldPatch patch;
+    fields->changes(t.live, since, kBlockSize, patch);
+    if (patch.width == 0 || patch.height == 0) return shape;
+    const auto* field = static_cast<const JPH::HeightFieldShape*>(shape.GetPtr());
+    const uint32_t samples = field->GetSampleCount();
+    if (patch.x + patch.width > samples || patch.z + patch.height > samples) return shape;
+    float low = FLT_MAX, high = -FLT_MAX;
+    for (const float h : patch.heights)
+        if (h != kHeightFieldHole) low = std::min(low, h), high = std::max(high, h);
+    if (changed) {
+        const float cell = t.size > 0.0f ? t.size / static_cast<float>(t.samples - 1) : 1.0f;
+        const float x0 = static_cast<float>(patch.x) * cell, z0 = static_cast<float>(patch.z) * cell;
+        *changed = JPH::AABox(JPH::Vec3(x0, t.minHeight, z0),
+                              JPH::Vec3(x0 + static_cast<float>(patch.width) * cell, t.maxHeight + 1.0f, z0 + static_cast<float>(patch.height) * cell));
+    }
+    JPH::TempAllocatorMalloc allocator;
+    if (low < field->GetMinHeightValue() || high > field->GetMaxHeightValue()) {  // dug deeper than there is room
+        std::vector<float> all(size_t{samples} * samples);
+        field->GetHeights(0, 0, samples, samples, all.data(), static_cast<intptr_t>(samples));
+        for (uint32_t z = 0; z < patch.height; ++z)
+            std::copy_n(patch.heights.begin() + static_cast<std::ptrdiff_t>(size_t{z} * patch.width), patch.width,
+                        all.begin() + static_cast<std::ptrdiff_t>(size_t{patch.z + z} * samples + patch.x));
+        const JPH::ShapeSettings::ShapeResult result = makeShape(all, samples, t.size / static_cast<float>(t.samples - 1));
+        if (result.HasError()) {
+            logError("physics: the collision of a changed terrain cannot be made: {}", result.GetError().c_str());
+            return shape;
+        }
+        return result.Get();
+    }
+    JPH::Ref<JPH::HeightFieldShape> copy = field->Clone();  // (queries on other threads may be looking at the old one)
+    copy->SetHeights(patch.x, patch.z, patch.width, patch.height, patch.heights.data(), static_cast<intptr_t>(patch.width), allocator);
+    return JPH::RefConst<JPH::Shape>(copy.GetPtr());
 }
 
 std::vector<JPH::BodyID> TerrainBodies::takeUnseen() {
@@ -222,7 +312,12 @@ bool TerrainBodies::makeBody(Tile& t) {
     const std::shared_ptr<const HeightFieldShapeAsset> asset = t.ref.get();
     t.version = 0;
     if (!asset || !asset->shape) return false;
-    JPH::BodyCreationSettings s(asset->shape, JPH::RVec3(t.position.x, t.position.y, t.position.z), JPH::Quat::sIdentity(), JPH::EMotionType::Static, layer_);
+    LiveHeightField live;
+    const LiveHeightFields* changed = t.live ? liveHeightFields() : nullptr;
+    const bool isLive = changed && changed->find(t.live, live);
+    const JPH::RefConst<JPH::Shape> shape = isLive ? changedShape(t, asset->shape, 0, nullptr) : asset->shape;
+    t.liveVersion = isLive ? live.version : 0;
+    JPH::BodyCreationSettings s(shape, JPH::RVec3(t.position.x, t.position.y, t.position.z), JPH::Quat::sIdentity(), JPH::EMotionType::Static, layer_);
     s.mUserData = t.entity;
     s.mFriction = t.friction;
     JPH::BodyInterface& bodies = system_.GetBodyInterface();
@@ -234,7 +329,7 @@ bool TerrainBodies::makeBody(Tile& t) {
     bodies.AddBody(body->GetID(), JPH::EActivation::DontActivate);
     t.version = t.ref.version();
     t.body = body->GetID();
-    t.bytes = asset->shape->GetStats().mSizeBytes;
+    t.bytes = shape->GetStats().mSizeBytes;
     ++loaded_;
     bytes_ += t.bytes;
     return true;

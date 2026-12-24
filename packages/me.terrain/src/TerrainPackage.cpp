@@ -1,7 +1,8 @@
 // Runtime object of package me.terrain: the Terrain and TerrainVolume components. Terrains need
-// no systems (only a TerrainWorld has one, which makes them): the renderer draws them, physics makes their colliders, queries read the store.
+// no systems (only a TerrainWorld and changed ground have one): the renderer draws them, physics makes their colliders, queries read the store.
 #include "me/packages/Package.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/terrain/TerrainChanges.h"
 #include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/terrain/TerrainWorldSystem.h"
@@ -28,8 +29,14 @@ public:
     }
     void configure(const ProjectSettings& settings) override { TerrainStore::instance().configure(settings.get<TerrainSettings>()); }
     void registerComponents(ComponentRegistry& registry) override { registerTerrainComponents(registry); }
-    void onServerWorldCreated(WorldHost& host) override { host.addHostSystem(std::make_unique<TerrainWorldSystem>(host)); }
-    void onClientWorldCreated(WorldHost& host) override { host.addHostSystem(std::make_unique<TerrainWorldSystem>(host)); }
+    void onServerWorldCreated(WorldHost& host) override { addSystems(host); }
+    void onClientWorldCreated(WorldHost& host) override { addSystems(host); }
+
+private:
+    static void addSystems(WorldHost& host) {
+        host.addHostSystem(std::make_unique<TerrainWorldSystem>(host));
+        host.addHostSystem(std::make_unique<TerrainChanges>(host));  // (after it: what it made has its changes in the same tick)
+    }
 };
 
 }  // namespace

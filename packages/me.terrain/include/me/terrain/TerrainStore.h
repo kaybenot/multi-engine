@@ -53,6 +53,9 @@ struct TerrainSettings {
     uint32_t uploadMegabytes = 8;
     // Files of generated terrains kept on disk (MB), those made longest ago go first; 0: no limit.
     uint32_t cacheMegabytes = 4096;
+    // m within which players are sent the changes of the ground (TerrainChanges.h): digging farther away is not seen
+    // until they come closer. 0: the view distance of the network settings.
+    float changesDistance = 500.0f;
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;

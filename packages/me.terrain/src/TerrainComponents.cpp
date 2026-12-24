@@ -1,5 +1,9 @@
 #include "me/terrain/TerrainComponents.h"
 
+#include <cstddef>
+#include <string>
+#include <vector>
+
 #include "me/assets/AssetDatabase.h"
 #include "me/world/ComponentRegistry.h"
 
@@ -34,6 +38,20 @@ void registerTerrainComponents(ComponentRegistry& registry) {
     registry.setAlwaysRelevant(kTerrainWorldName);
     registry.setServerStatic(kTerrainWorldName);
     registry.add<TerrainAnchor>(kTerrainAnchorName, {ME_FIELD(TerrainAnchor, radius, Float, None)});
+    registry.add<GeneratedTerrainTile>(kGeneratedTerrainTileName, {});
+    registry.setUnsaved(kGeneratedTerrainTileName);
+    std::vector<FieldDesc> patch{
+        ME_FIELD(TerrainPatch, version, UInt, Reliable),
+        ME_FIELD(TerrainPatch, cell, Float, Reliable),
+        ME_FIELD(TerrainPatch, step, Float, Reliable),
+        ME_FIELD(TerrainPatch, ground, Raw, Reliable),
+    };
+    for (uint32_t i = 0; i < TerrainPatch::kBlocks; ++i) {
+        constexpr uint32_t heights = sizeof(TerrainPatch::heights[0]), paint = sizeof(TerrainPatch::paint[0]);
+        patch.push_back({"heights" + std::to_string(i), static_cast<uint32_t>(offsetof(TerrainPatch, heights)) + i * heights, heights, FieldKind::Raw, SyncMode::Reliable});
+        patch.push_back({"paint" + std::to_string(i), static_cast<uint32_t>(offsetof(TerrainPatch, paint)) + i * paint, paint, FieldKind::Raw, SyncMode::Reliable});
+    }
+    registry.add<TerrainPatch>(kTerrainPatchName, std::move(patch));
     // Volumes only matter to the editor (it bakes them): never sent.
     registry.add<TerrainVolume>(kTerrainVolumeName, {
                                                         ME_FIELD(TerrainVolume, shape, UInt, None),
