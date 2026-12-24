@@ -48,6 +48,7 @@ AnimatorWindow::AnimatorWindow() {
         },
         .save = [this](std::string* error) { return writeAnimatorController(path_, c_, error); },
     });
+    doc_.recoverable("Animator", [this] { return loaded_ ? path_ : std::filesystem::path(); });
 }
 
 void AnimatorWindow::open(const fs::path& file) {

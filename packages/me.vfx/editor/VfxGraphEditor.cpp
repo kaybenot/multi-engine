@@ -32,6 +32,7 @@ VfxGraphEditor::VfxGraphEditor(editor::EditorContext& context, AssetId asset) : 
     document_.bind({.snapshot = [this] { return toJson(doc_); },
                     .restore = [this](const nlohmann::json& j) { restoreSnapshot(j); },
                     .save = [this](std::string* error) { return write(error); }});
+    document_.recoverable("VfxGraph", [this] { return path_; });
     if (const AssetInfo* info = context_.assets().find(asset)) {
         path_ = info->path;
         name_ = editor::pathToUtf8(info->path.stem());

@@ -5,6 +5,7 @@
 #include <imgui_internal.h>  // GetActiveID
 
 #include <cstdio>
+#include <map>
 
 #include "me/core/Log.h"
 #include "me/editor/I18n.h"
@@ -16,11 +17,54 @@ std::vector<AssetDocument*>& documents() {
     static auto* list = new std::vector<AssetDocument*>();  // never destroyed: windows of packages may outlive the editor
     return *list;
 }
+
+struct Recovery {
+    std::string kind;
+    std::function<std::filesystem::path()> file;
+    std::function<void(const std::filesystem::path&, const nlohmann::json&)> open;
+};
+std::map<const AssetDocument*, Recovery>& recoveries() {
+    static auto* map = new std::map<const AssetDocument*, Recovery>();
+    return *map;
+}
 }  // namespace
 
 AssetDocument::AssetDocument() { documents().push_back(this); }
 
-AssetDocument::~AssetDocument() { std::erase(documents(), this); }
+AssetDocument::~AssetDocument() {
+    std::erase(documents(), this);
+    recoveries().erase(this);
+}
+
+void AssetDocument::recoverable(std::string kind, std::function<std::filesystem::path()> file,
+                                std::function<void(const std::filesystem::path&, const nlohmann::json&)> open) {
+    recoveries()[this] = {std::move(kind), std::move(file), std::move(open)};
+}
+
+const std::string& AssetDocument::recoveryKind() const {
+    static const std::string none;
+    const auto it = recoveries().find(this);
+    return it == recoveries().end() ? none : it->second.kind;
+}
+
+std::filesystem::path AssetDocument::recoveryFile() const {
+    const auto it = recoveries().find(this);
+    return it == recoveries().end() || !it->second.file ? std::filesystem::path() : it->second.file();
+}
+
+bool AssetDocument::openForRecovery(const std::filesystem::path& file, const nlohmann::json& snapshot) {
+    const auto it = recoveries().find(this);
+    if (it == recoveries().end() || !it->second.open) return false;
+    it->second.open(file, snapshot);
+    return true;
+}
+
+void AssetDocument::restoreCopy(const nlohmann::json& snapshot, const std::string& step) {
+    undo_.commit();
+    if (binding_.restore) binding_.restore(snapshot);
+    undo_.changed(step);
+    undo_.commit();
+}
 
 const std::vector<AssetDocument*>& AssetDocument::all() { return documents(); }
 

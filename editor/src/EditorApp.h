@@ -56,6 +56,7 @@
 #include "ProjectSettingsPanel.h"
 #include "ProjectTools.h"
 #include "SceneEditing.h"
+#include "DocumentRecovery.h"
 #include "SceneService.h"
 #include "SceneViewPanel.h"
 #include "SelectionService.h"
@@ -190,7 +191,10 @@ public:
     // Debug, About, project_info, editor_state, the instance file) and what packages and the editor's own rebuild use.
     static const char* buildConfig();
     // Crash handler: writes an emergency copy of the unsaved scene (best effort).
-    void writeRecoveryCopy() noexcept { scenes_.writeRecoveryCopy(); }
+    void writeRecoveryCopy() noexcept {
+        scenes_.writeRecoveryCopy();
+        recovery_.writeCopies();
+    }
 
     // ---- agent mode (AgentMode.cpp, docs/design/agent-mode.md): the main loop asks before every frame
     struct FramePlan {
@@ -411,6 +415,7 @@ private:
     void runOrAskToSaveAll(std::function<void()> action);
     // The windows of packages that edit a file (AssetDocument.h): graphs, clips, sounds, UI documents.
     void runOrAskToSaveDocuments(std::function<void()> action);
+    DocumentRecovery recovery_;  // copies of their unsaved changes, offered back after a crash
     std::function<void()> afterDocuments_;  // what waits for that question
 
     // ---- scripts

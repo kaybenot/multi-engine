@@ -37,6 +37,7 @@ PoseLibraryWindow::PoseLibraryWindow(EditorContext& context, AnimationWindow& an
                 return true;
             },
     });
+    doc_.recoverable("PoseLibrary", [this] { return loaded_ ? path_ : fs::path(); });
 }
 
 fs::path PoseLibraryWindow::create(const fs::path& folder) {

@@ -7,6 +7,7 @@ add_library(me_editor SHARED
     src/SelectionService.cpp
     src/SceneEditing.cpp
     src/SceneService.cpp
+    src/DocumentRecovery.cpp
     src/PlayService.cpp
     src/BuildService.cpp
     src/DotNetSdk.cpp

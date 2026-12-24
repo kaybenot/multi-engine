@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include "ComponentTree.h"
+#include "DocumentRecovery.h"
 #include "DotNetSdk.h"
 #include "EditScene.h"
 #include "EditorSettings.h"
@@ -1411,6 +1412,91 @@ static void testClicksInDocuments() {
     ImGui::SetCurrentContext(before);
 }
 
+static void testDocumentRecovery() {
+    namespace fs = std::filesystem;
+    using nlohmann::json;
+    const fs::path root = fs::temp_directory_path() / "me_document_recovery";
+    fs::remove_all(root);
+    fs::create_directories(root / "Assets");
+    const fs::path file = root / "Assets" / "Door.clip", copies = root / "Library" / "Recovery" / "documents.recovery.json";
+    std::ofstream(file) << "{}";
+    struct Window {  // one that is always there, or one made for its file
+        json data = json::object();
+        fs::path shown;
+        AssetDocument document;
+        Window(const char* kind, bool opens) {
+            document.bind({.snapshot = [this] { return data; }, .restore = [this](const json& j) { data = j; }, .save = [](std::string*) { return true; }});
+            if (opens) document.recoverable(kind, [this] { return shown; }, [this](const fs::path& f, const json&) { show(f); });
+            else document.recoverable(kind, [this] { return shown; });
+        }
+        void show(const fs::path& f) {
+            shown = f;
+            data = {{"length", 1}};
+            document.opened();
+        }
+    };
+    int seconds = 60;
+    std::unique_ptr<Window> graph;
+    const auto host = [&] {
+        return DocumentRecovery::Host{.projectFolder = [&] { return root; }, .autosaveSeconds = [&] { return seconds; }, .openFile = [&](const fs::path& f) {
+                                          graph = std::make_unique<Window>("Graph", false);
+                                          graph->show(f);
+                                      }};
+    };
+    {
+        DocumentRecovery recovery;
+        recovery.setHost(host());
+        Window clip("Clip", true), other("Graph", false);
+        clip.show(file);
+        other.show(file);
+        recovery.update(100);
+        CHECK(!fs::exists(copies));  // nothing unsaved
+        clip.data["length"] = 2;
+        clip.document.changed();
+        other.data["length"] = 3;
+        other.document.changed();
+        recovery.update(30);
+        CHECK(!fs::exists(copies));
+        recovery.update(31);
+        CHECK(fs::exists(copies));
+        CHECK(other.document.save());  // its copy goes at once: it must not come back over the saved file
+        recovery.update(0.1f);
+        DocumentRecovery next;
+        next.setHost(host());
+        CHECK(next.check().size() == 1 && next.found()[0].kind == "Clip" && next.found()[0].state["length"] == 2);
+        CHECK(clip.document.save());
+        recovery.update(0.1f);
+        CHECK(!fs::exists(copies));
+
+        clip.data["length"] = 4;
+        clip.document.changed();
+        other.data["length"] = 5;
+        other.document.changed();
+        seconds = 0;  // no copies now and then, but one when the editor crashes
+        recovery.update(1000);
+        CHECK(!fs::exists(copies));
+        recovery.writeCopies();
+        CHECK(fs::exists(copies));
+    }
+    {  // the next start: both windows ask for the same file, each gets its own changes
+        DocumentRecovery recovery;
+        recovery.setHost(host());
+        Window clip("Clip", true);
+        CHECK(recovery.check().size() == 2);
+        recovery.update(100);
+        recovery.removeCopies();  // closed without an answer: asked again
+        CHECK(fs::exists(copies) && recovery.check().size() == 2);
+        recovery.restore();
+        recovery.update(0.1f);
+        CHECK(clip.data["length"] == 4 && clip.document.unsaved());
+        CHECK(graph && graph->data["length"] == 5 && graph->document.unsaved());
+        CHECK(clip.document.undo() && clip.data["length"] == 1);  // back to the file
+        CHECK(!fs::exists(copies) && recovery.check().empty());
+        graph.reset();
+    }
+    fs::remove_all(root);
+}
+
 static void testComponentTree() {
     struct Weapon {
         int damage;
@@ -1702,6 +1788,7 @@ int main() {
                           {"component groups (Add Component)", testComponentTree},
                           {"undo stacks", testUndoStacks},
                           {"undo of clicks, unsaved documents", testClicksInDocuments},
+                          {"recovery copies of the windows that edit a file", testDocumentRecovery},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},

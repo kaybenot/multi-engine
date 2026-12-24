@@ -73,6 +73,7 @@ public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
         setAudioEditorContext(&context);
+        mixerWindow_.onRecover = [this] { context_->windowOpen("AudioMixer") = true; };
         designer_.openSoundGraph = [this](const fs::path& file) { openSoundGraph(file); };
         // events and sounds edited outside (or by the editor's own windows) are heard at the next play
         AudioEngine::instance().setHotReload(true);

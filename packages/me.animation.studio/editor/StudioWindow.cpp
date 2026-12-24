@@ -46,10 +46,18 @@ void StudioWindow::bindDocument() {
         .restore = [this](const json& j) { restore(j); },
         .save = [this](std::string* error) { return saveFiles(error); },
     });
+    doc_.recoverable("AnimationStudio", [this] { return hasClip_ ? clipPath_ : hasRig_ ? rigPath_ : fs::path(); },
+                     [this](const fs::path& file, const json& state) {  // the model, rig and clip that were open together
+                         context_.windowOpen("AnimationStudio") = true;
+                         AssetDatabase& assets = context_.assets();
+                         if (const AssetInfo* model = assets.find(state.value("model", uint64_t{0}))) showModel(model->id);
+                         if (const AssetInfo* rig = assets.find(state.value("rigFile", uint64_t{0}))) openRig(rig->path);
+                         if (file.extension() == ".clip") openClip(file);
+                     });
 }
 
 json StudioWindow::snapshot() const {
-    return json{{"clip", hasClip_ ? clip_.toJson() : json()}, {"rig", hasRig_ ? rig_.toJson() : json()}};
+    return json{{"clip", hasClip_ ? clip_.toJson() : json()}, {"rig", hasRig_ ? rig_.toJson() : json()}, {"model", model_}, {"rigFile", hasRig_ ? rigId_ : 0}};
 }
 
 void StudioWindow::restore(const json& state) {

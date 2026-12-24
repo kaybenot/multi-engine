@@ -1,6 +1,7 @@
 #include "SceneService.h"
 
 #include <optional>
+#include <utility>
 
 #include "SelectionService.h"
 #include "me/assets/Scene.h"
@@ -132,6 +133,7 @@ void SceneService::removeRecoveryCopy() {
 
 void SceneService::checkRecovery() {
     std::error_code ec;
+    recoveryCandidate_.clear();
     const fs::path file = recoveryFile();
     if (file.empty() || !fs::exists(file, ec)) return;
     json data;
@@ -152,7 +154,8 @@ void SceneService::checkRecovery() {
 bool SceneService::restoreRecovery() {
     json data;
     std::string error;
-    if (!scene::readJson(recoveryCandidate_, data, &error) || !data.contains("scene")) {
+    const fs::path copy = std::exchange(recoveryCandidate_, fs::path());
+    if (!scene::readJson(copy, data, &error) || !data.contains("scene")) {
         logError("{}", error);
         return false;
     }
@@ -166,7 +169,7 @@ bool SceneService::restoreRecovery() {
 
 void SceneService::discardRecovery() {
     std::error_code ec;
-    fs::remove(recoveryCandidate_, ec);
+    fs::remove(std::exchange(recoveryCandidate_, fs::path()), ec);
 }
 
 }  // namespace me::editor

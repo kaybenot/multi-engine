@@ -406,6 +406,7 @@ void EditorApp::pumpProjectLoad() {
         loadTask_.reset();
         aiAssistants_.updateDiscovery();  // assistants find this editor by its project
         scenes_.checkRecovery();
+        if (!recovery_.check().empty()) openModal(Modal::Recovery);  // one question about the scene and the windows
         if (then) then(true);
         return;
     }

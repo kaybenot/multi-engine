@@ -123,6 +123,7 @@ GraphEditor::GraphEditor(editor::EditorContext& context, AssetId asset) : contex
     document_.bind({.snapshot = [this] { return toJson(graph_); },
                     .restore = [this](const nlohmann::json& j) { restore(j); },
                     .save = [this](std::string* error) { return write(error); }});
+    document_.recoverable("ShaderGraph", [this] { return path_; });
     if (const AssetInfo* info = context_.assets().find(asset)) {
         path_ = info->path;
         name_ = editor::pathToUtf8(info->path.stem());
