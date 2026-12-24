@@ -33,8 +33,8 @@ namespace {
 EM_JS(int, urlFlag, (const char* name), { return new URLSearchParams(location.search).has(UTF8ToString(name)) ? 1 : 0; });
 EM_JS(int, urlScene, (), { return new URLSearchParams(location.search).get("scene") === "many" ? 1 : 0; });
 // For tests and measurements from the page: window.meProbe.
-EM_JS(void, publishStats, (int frames, double frameMs, double renderMs, double translateMs, double gpuMs, int errors, int scene), {
-    window.meProbe = {frames, frameMs, renderMs, translateMs, gpuMs, errors, scene};
+EM_JS(void, publishStats, (int frames, double frameMs, double renderMs, double translateMs, double gpuMs, int errors, int scene, int drawCalls), {
+    window.meProbe = {frames, frameMs, renderMs, translateMs, gpuMs, errors, scene, drawCalls};
 });
 
 DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b, MeshHandle mesh = 0) {
@@ -209,6 +209,9 @@ void frame(void* user) {
             emscripten_cancel_main_loop();
             return;
         }
+        // ?cpuculling, ?gpuculling: to compare them (else as the size of the scene decides)
+        if (urlFlag("cpuculling")) p.renderer.setGpuCulling(GpuWork::Off);
+        if (urlFlag("gpuculling")) p.renderer.setGpuCulling(GpuWork::On);
         p.started = true;
     }
     SDL_Event e;
@@ -297,8 +300,9 @@ void frame(void* user) {
     } else {
         ImGui::Render();
     }
-    if (++p.frames % 30 == 0)
-        publishStats(p.frames, p.frameMs.value, p.renderMs.value, p.translateMs.value, p.gpuMs.value, static_cast<int>(p.device.errorCount()), p.current);
+    if (++p.frames < 10 || p.frames % 10 == 0)
+        publishStats(p.frames, p.frameMs.value, p.renderMs.value, p.translateMs.value, p.gpuMs.value, static_cast<int>(p.device.errorCount()), p.current,
+                     static_cast<int>(p.renderer.stats().drawCalls));
 }
 
 }  // namespace

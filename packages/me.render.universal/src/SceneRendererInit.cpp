@@ -95,14 +95,15 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         }
     }
     {
-        const uint32_t kMaxSets = std::max(maxMaterials, 4u);
-        const rhi::PoolSize sizes[1] = {{rhi::ResourceType::CombinedTextureSampler, kMaxSets * kMaxMaterialTextures}};
-        descriptorPool_ = device.createSetPool(kMaxSets, sizes, true);
-        if (!descriptorPool_) {
+        setsPerTexturePool_ = std::max(maxMaterials, 4u);
+        texturePools_ = std::make_shared<std::vector<rhi::ResourceSetPool>>();
+        rhi::ResourceSetPool pool;
+        const rhi::ResourceSet first = allocateTextureSet(pool);  // (makes the first pool)
+        if (!first) {
             if (error) *error = "resource set pool";
             return false;
         }
-        poolRef_ = std::make_shared<rhi::ResourceSetPool>(descriptorPool_);
+        device.freeSet(pool, first);
     }
     {
         // set 2: what a pass hands its shaders (full-screen passes: Blit Source, Scene Depth)

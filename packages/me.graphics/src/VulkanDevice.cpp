@@ -77,6 +77,7 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
     caps_.timestampPeriodNs = props.limits.timestampPeriod;
     caps_.uniformOffsetAlignment = static_cast<uint32_t>(props.limits.minUniformBufferOffsetAlignment);
     caps_.storageOffsetAlignment = static_cast<uint32_t>(props.limits.minStorageBufferOffsetAlignment);
+    caps_.maxStorageBufferRange = props.limits.maxStorageBufferRange;
     caps_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
     caps_.maxIndirectDraws = maxIndirectDraws_;

@@ -49,7 +49,7 @@ Project Settings > Rendering > **Material batching** (`RenderingSettings::materi
 |---|---|---|---|
 | Vulkan, Full tier with descriptor indexing | one draw | one draw | one dispatch per mesh, one multi-draw |
 | Vulkan without it, Compat tier | one draw | a draw per set of textures | one dispatch per mesh, one multi-draw (where the device has it) |
-| WebGPU | an instanced draw per mesh | a draw per set of textures and mesh | one dispatch per mesh, a draw per character |
+| WebGPU | an instanced draw per mesh, indirect when the GPU culls | a draw per set of textures and mesh | one dispatch per mesh, a draw per character |
 
 ## CPU time per object
 

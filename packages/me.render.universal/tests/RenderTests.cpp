@@ -1022,9 +1022,8 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
     CHECK(scene.lastLightsOnGpu());
     const Image autoLights = frame(GpuWork::Auto, GpuWork::Off);
     CHECK(scene.lastLightsOnGpu());  // 300 lights: over kGpuLightsFrom
-    const bool canCull = app.device().caps().indirectFirstInstance;
     const Image culled = frame(GpuWork::Off, GpuWork::On);
-    CHECK(scene.lastCulledOnGpu() == canCull);
+    CHECK(scene.lastCulledOnGpu());
     const uint32_t culledDraws = scene.stats().drawCalls;
     for (int i = 0; i < 5; ++i) {  // no pixel depends on which of the GPU's threads was first
         int d = 0;
@@ -1036,8 +1035,8 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const uint32_t offLights = differingPixels(cpu, lights, maxLights), offCulled = differingPixels(cpu, culled, maxCulled), offBoth = differingPixels(cpu, both, maxBoth);
     const uint32_t offAuto = differingPixels(lights, autoLights, maxAuto);
     std::printf("  CPU twice: %u pixels differ (max %d)\n", offSame, maxSame);
-    std::printf("  GPU lights: %u pixels differ (max %d / 255); GPU culling%s: %u (max %d), %u draw calls (CPU %u); both: %u (max %d)\n", offLights,
-                maxLights, canCull ? "" : " (unavailable on this device)", offCulled, maxCulled, culledDraws, cpuDraws, offBoth, maxBoth);
+    std::printf("  GPU lights: %u pixels differ (max %d / 255); GPU culling: %u (max %d), %u draw calls (CPU %u); both: %u (max %d)\n", offLights,
+                maxLights, offCulled, maxCulled, culledDraws, cpuDraws, offBoth, maxBoth);
     CHECK(offAuto == 0);
     // the same picture (float rounding at the edges of clusters and of the sphere tests aside)
     CHECK(offLights < W * H / 500);
@@ -1049,8 +1048,8 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
     mean /= static_cast<float>(W * H);
     std::printf("  mean green %.3f\n", mean);
     CHECK(mean > 0.05f);
-    // multi-draw: the two halves of a box share a call, so culling never needs more calls than the CPU path
-    if (canCull) CHECK(culledDraws <= cpuDraws);
+    // the two halves of a box share a call, so culling never needs more calls than the CPU path
+    CHECK(culledDraws <= cpuDraws);
     scene.setLightAssignment(GpuWork::Auto);
     scene.setGpuCulling(GpuWork::Auto);
     app.device().waitIdle();
@@ -1411,7 +1410,6 @@ void testMaterialBatching(AppWindow& app, SceneRenderer& scene, const std::strin
         app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
         return readback(app.device(), scene.colorImage(), W, H);
     };
-    const bool culls = app.device().caps().indirectFirstInstance;
     auto compare = [&](const char* what) {
         for (int i = 0; i < 2; ++i) frame(false, GpuWork::Off);  // (the target's first frame, textures and pipelines)
         const Image reference = frame(false, GpuWork::Off);
@@ -1437,7 +1435,7 @@ void testMaterialBatching(AppWindow& app, SceneRenderer& scene, const std::strin
         CHECK(merged.instances == separate.instances && merged.triangles == separate.triangles);
         CHECK(merged.drawCalls < separate.drawCalls);
         if (table) CHECK(merged.drawCalls * 10 < separate.drawCalls);
-        if (table && culls) CHECK(gpu.drawCalls * 10 < gpuSeparate.drawCalls);
+        if (table) CHECK(gpu.drawCalls * 10 < gpuSeparate.drawCalls);
     };
     compare("opaque");
 
@@ -1473,6 +1471,74 @@ void testMaterialBatching(AppWindow& app, SceneRenderer& scene, const std::strin
         app.device().flushDeferred();
     }
     compare("changed");
+
+    // textures of the entities (MaterialValues): the picture of a material made for each of them, on every path
+    {
+        std::vector<DrawItem> plain = items, valued = items;
+        std::vector<MaterialValues> values(items.size());
+        std::vector<MaterialHandle> made;
+        const MaterialHandle base = materials[1];
+        for (size_t i = 1; i < items.size(); ++i) {
+            MaterialFile file;
+            file.values["_Color"] = {0.4f, 1.0f, 0.4f, 1};  // (as materials[1])
+            file.textures["_Texture"] = kFirstTexture + 1;
+            const uint64_t texture = kFirstTexture + (i * 11) % kTextures;
+            const size_t slot = i % 4;  // any slot
+            std::strcpy(slot == 0 ? values[i].property0 : slot == 1 ? values[i].property1 : slot == 2 ? values[i].property2 : values[i].property3, "_Texture");
+            (slot == 0 ? values[i].texture0 : slot == 1 ? values[i].texture1 : slot == 2 ? values[i].texture2 : values[i].texture3) = i % 9 == 0 ? 0 : texture;
+            if (i % 9 != 0) file.textures["_Texture"] = texture;
+            if (i % 5 == 0) {  // a value besides it
+                std::strcpy(slot == 3 ? values[i].property0 : values[i].property3, "_Color");
+                float* v = slot == 3 ? values[i].value0 : values[i].value3;
+                v[0] = 1.0f, v[1] = 0.5f, v[2] = 0.2f, v[3] = 1.0f;
+                file.values["_Color"] = {1.0f, 0.5f, 0.2f, 1};
+            }
+            made.push_back(scene.createMaterial(sh, file));
+            plain[i].material = made.back();
+            plain[i].values = nullptr;
+            valued[i].material = base;
+            valued[i].values = &values[i];
+        }
+        auto compareTextures = [&](const char* what) {
+            for (const GpuWork culling : {GpuWork::Off, GpuWork::On}) {
+                items = plain;
+                for (int i = 0; i < 2; ++i) frame(true, culling);
+                const Image reference = frame(true, culling);
+                items = valued;
+                frame(true, culling);
+                const Image own = frame(true, culling);
+                const RenderStats stats = scene.stats();
+                own.writePpm(outPrefix + "_values_textures_" + what + ".ppm");
+                int most = 0;
+                const uint32_t off = differingPixels(reference, own, most);
+                std::printf("  textures of entities, %s, %s: %u pixels differ, %u draw calls, %zu materials\n", what, culling == GpuWork::On ? "GPU culling" : "CPU", off,
+                            stats.drawCalls, scene.texturedMaterials());
+                CHECK(off == 0);
+                CHECK(scene.texturedMaterials() == static_cast<size_t>(kTextures));  // one per texture, not per entity
+                if (table) CHECK(stats.drawCalls <= (culling == GpuWork::On ? 3u : 5u));
+            }
+        };
+        compareTextures("first");
+        // the material they come from changes: so do they
+        MaterialFile changed;
+        changed.values["_Color"] = {0.3f, 0.5f, 1.0f, 1};
+        changed.textures["_Texture"] = kFirstTexture + 1;
+        scene.updateMaterial(base, changed);
+        for (size_t i = 1; i < items.size(); ++i) {
+            MaterialFile file = changed;
+            if (i % 9 != 0) file.textures["_Texture"] = kFirstTexture + (i * 11) % kTextures;
+            if (i % 5 == 0) file.values["_Color"] = {1.0f, 0.5f, 0.2f, 1};
+            scene.updateMaterial(made[i - 1], file);
+        }
+        compareTextures("changed");
+        // nothing uses them for a while: they go
+        items = plain;
+        for (int i = 0; i < 400; ++i) windowFrame(app, [](rhi::CommandList&, uint32_t) {});
+        frame(true, GpuWork::Off);
+        CHECK(scene.texturedMaterials() == 0);
+        for (const MaterialHandle m : made) scene.destroyMaterial(m);
+        items.clear();
+    }
 
     scene.setMaterialBatching(true);
     scene.setGpuCulling(GpuWork::Auto);

@@ -44,8 +44,8 @@ The project's and the player's settings are preferences: when that API cannot ru
 | GTAO (ambient occlusion), SSR (screen-space reflections) | as in the volume | off |
 | Water | as in the quality settings | low quality (≤ 1) |
 | Materials and Shader Graph, VFX Graph, terrain, TAA, MSAA, post-processing, depth of field, motion blur, UI, renderer features | full | full |
-| Light assignment and culling on the GPU (multi-draw indirect) | yes | yes (Vulkan); WebGPU culls on the CPU |
-| Occlusion culling | yes | yes (Vulkan); not on WebGPU |
+| Light assignment and culling on the GPU (multi-draw indirect) | yes | yes; on WebGPU a draw call per batch instead of multi-draw |
+| Occlusion culling | yes | yes |
 
 The renderer applies these limits itself; `SceneRenderer::quality()` returns what it really draws. A game may hide options that are not there on Compat (`Graphics.Tier == GraphicsTier.Compat`).
 
@@ -54,7 +54,7 @@ The renderer applies these limits itself; `SceneRenderer::quality()` returns wha
 Two jobs of the renderer can run on the CPU or on the GPU (Project Settings → Rendering → **Light assignment** and **Culling**; Auto by default):
 
 - **Light assignment** sorts the lights of a view into the clusters of clustered forward lighting. On the GPU a compute shader does it, one thread per cluster, which pays off with many lights: Auto uses it from 128 lights in view. A cluster keeps up to 256 lights on the GPU.
-- **Culling** drops objects outside the camera, outside each sun shadow cascade and outside the shadows of local lights. On the GPU a compute shader tests every object's bounding sphere and writes the visible ones and the draw arguments, and objects whose materials share a shader are drawn with one multi-draw indirect call, whatever meshes they have (see the mesh arena and material batching below). Auto uses it from 256 objects or 64 animated ones, on devices with indirect draws that start at an instance (every Vulkan device the engine runs on; not WebGPU, which culls on the CPU). The shadow of a local light is only drawn again when something in it moved, appeared or disappeared, so lamps in a quiet street cost almost nothing.
+- **Culling** drops objects outside the camera, outside each sun shadow cascade and outside the shadows of local lights. On the GPU a compute shader tests every object's bounding sphere and writes the visible ones and the draw arguments, and objects whose materials share a shader are drawn with one multi-draw indirect call, whatever meshes they have (see the mesh arena and material batching below). Auto uses it from 256 objects or 64 animated ones. WebGPU, and so every game in a browser, has no multi-draw: there each group of the same mesh and material is an indirect call of its own. The shadow of a local light is only drawn again when something in it moved, appeared or disappeared, so lamps in a quiet street cost almost nothing.
 
 **Occlusion culling** (the setting below Culling): objects hidden behind others, such as the rooms behind a wall or the houses behind the first row, are not drawn. The picture stays the same: what comes into view is found in the same frame, so nothing appears late. There is nothing to bake and nothing to mark, every opaque object and the terrain hide what is behind them. It works where the GPU culls. Auto uses it from 1024 objects; **Off** can be faster in open scenes where little is hidden, **On** uses it for small scenes too. "Occluded instances" in the performance statistics says how many objects it left out. Objects whose material moves vertices (wind, waves) are always drawn.
 

@@ -425,7 +425,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         return sh.alive && sh.pipeline && !sh.meta->state.fullScreen && sh.meta->state.vertexSource == 0 ? m : MaterialHandle{0};
     };
     itemMaterials_.resize(items.size());
-    for (size_t i = 0; i < items.size(); ++i) itemMaterials_[i] = validMaterial(items[i].material);
+    dropUnusedTextured();
+    for (size_t i = 0; i < items.size(); ++i) {
+        itemMaterials_[i] = validMaterial(items[i].material);
+        if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
+    }
     planMaterialBatches(itemMaterials_);
     chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
     const auto firstTransparent = sortItems(items, view.cameraPosition);
@@ -1762,15 +1766,18 @@ void SceneRenderer::shutdown() {
     shadersByAsset_.clear();
     materials_.clear();
     materialsByAsset_.clear();
+    textured_.clear();
     if (gridPipeline_) device.destroyPipeline(gridPipeline_);
     for (auto& row : samplers_)
         for (rhi::Sampler& s : row) {
             if (s) device.destroySampler(s);
             s = {};
         }
-    if (descriptorPool_) device.destroySetPool(descriptorPool_);  // frees every set
-    if (poolRef_) *poolRef_ = {};  // pending deferred frees: nothing left to free
-    poolRef_.reset();
+    if (texturePools_) {
+        for (const rhi::ResourceSetPool pool : *texturePools_) device.destroySetPool(pool);  // frees every set
+        texturePools_->clear();  // pending deferred frees: nothing left to free
+    }
+    texturePools_.reset();
     if (frameSetLayout_) device.destroySetLayout(frameSetLayout_);
     if (textureSetLayout_) device.destroySetLayout(textureSetLayout_);
     if (inputSetLayout_) device.destroySetLayout(inputSetLayout_);
@@ -1785,7 +1792,6 @@ void SceneRenderer::shutdown() {
     if (timestamps_) device.destroyQueryPool(timestamps_);
     timestamps_ = {};
     gridPipeline_ = {};
-    descriptorPool_ = {};
     frameSetLayout_ = textureSetLayout_ = {};
     layout_ = {};
     for (FrameRing& r : rings_) r = FrameRing{};
