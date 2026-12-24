@@ -89,7 +89,7 @@ void AssetDocument::drawGuard() {
         ask_ = false;
     }
     if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
-    ImGui::TextUnformatted(tr("The file has unsaved changes."));
+    ImGui::TextUnformatted(trf("{}: the open file has unsaved changes.", name()).c_str());
     ImGui::Spacing();
     auto finish = [&](bool proceed) {
         std::function<void()> then = std::move(pending_);
@@ -108,7 +108,7 @@ void AssetDocument::drawGuard() {
         finish(true);
     }
     ImGui::SameLine();
-    if (ui::button(tr("Cancel"))) finish(false);
+    if (ui::button(tr("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) finish(false);
     ImGui::EndPopup();
 }
 

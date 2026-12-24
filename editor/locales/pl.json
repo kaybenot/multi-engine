@@ -379,7 +379,6 @@
     "Delete Folder": "Usunięcie folderu",
     "Delete folder and its entities": "Usuń folder i jego encje",
     "Delete link": "Usuń połączenie",
-    "Delete theme": "Usuń motyw",
     "Delete this value": "Usuń tę wartość",
     "Delete {}": "Usunięcie {}",
     "Deleted {} (Ctrl+Z in the Project window brings it back)": "Usunięto {} (Ctrl+Z w oknie Project przywraca)",
@@ -1191,7 +1190,6 @@
     "The editor's Profiler (Remote) can record a running game client or dedicated server and read its performance statistics: HTTP on this computer only, with a token the game prints at start. Off: only with --remote-profiler.": "Profiler edytora (Zdalnie) może nagrywać działającego klienta gry albo serwer dedykowany i czytać jego statystyki wydajności: HTTP tylko na tym komputerze, z tokenem, który gra wypisuje przy starcie. Wyłączone: tylko z --remote-profiler.",
     "The file changed on disk and here.": "Plik zmienił się na dysku i tutaj.",
     "The file exists and will be overwritten.": "Plik istnieje i zostanie nadpisany.",
-    "The file has unsaved changes.": "Plik ma niezapisane zmiany.",
     "The flags are --rhi / --tier of the game client; F3 in a client shows what it draws with and why.": "To flagi --rhi / --tier klienta gry; F3 w kliencie pokazuje, czym rysuje i dlaczego.",
     "The folder already exists.": "Folder już istnieje.",
     "The GPU compares depths and blends 2x2 texels per sample. Fast, the default; the kernel below softens edges.": "GPU porównuje głębokości i miesza 2x2 texele na próbkę. Szybkie, domyślne; jądro poniżej zmiękcza krawędzie.",
@@ -1741,6 +1739,9 @@
     "Extra passes of the render pipeline: post-processing, outlines, objects seen through walls, your own effects. They run at their injection point in list order. Packages and C# scripts (classes deriving from MultiEngine.Rendering.RendererFeature) add more types.": "Dodatkowe przebiegi potoku renderowania: post-processing, obrysy, obiekty widoczne przez ściany, własne efekty. Działają w swoim punkcie wpięcia, w kolejności z listy. Paczki i skrypty C# (klasy dziedziczące po MultiEngine.Rendering.RendererFeature) dodają kolejne typy.",
     "Scripts with unsaved changes in the code editor are built as they were saved last.": "Skrypty z niezapisanymi zmianami w edytorze kodu są budowane w ostatnio zapisanej wersji.",
     "Remove...": "Usuń...",
-    "Remove {}? Its folder is moved to the recycle bin.": "Usunąć {}? Folder paczki trafi do kosza."
+    "Remove {}? Its folder is moved to the recycle bin.": "Usunąć {}? Folder paczki trafi do kosza.",
+    "Delete theme...": "Usuń motyw...",
+    "Delete the theme \"{}\"?": "Usunąć motyw „{}”?",
+    "{}: the open file has unsaved changes.": "{}: otwarty plik ma niezapisane zmiany."
   }
 }

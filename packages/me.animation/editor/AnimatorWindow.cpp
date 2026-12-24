@@ -150,7 +150,7 @@ AnimatorWindow::LayerView& AnimatorWindow::layerView() {
 
 void AnimatorWindow::draw(EditorContext& context) {
     if (path_.empty()) {
-        ::me::editor::ui::hint(tr("Double-click an .animator file (Project panel) to edit it here."));
+        ::me::editor::ui::emptyState(tr("No animator open"), tr("Double-click an .animator file in the Project window, or create one: Assets > Create > Animation > Animator Controller."), ::me::editor::ui::Icon::Animation);
         return;
     }
     if (!loaded_) {

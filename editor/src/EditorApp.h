@@ -750,6 +750,7 @@ private:
     // ui
     bool layoutBuilt_ = false;
     bool forceLayout_ = false;
+    int frontTabsIn_ = 0;  // frames until the default layout's front tabs are chosen (0: nothing to do)
     bool showDemo_ = false;
 
     // ---- panels that are classes of their own (PanelContext.h): they get the services, not the editor

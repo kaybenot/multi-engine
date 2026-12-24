@@ -110,7 +110,6 @@
     "Detect both": "Wykryj w obu",
     "Detect Humanoid": "Wykryj humanoida",
     "Dopesheet": "Dopesheet",
-    "Double-click an .animator file (Project panel) to edit it here.": "Kliknij dwukrotnie plik .animator (panel Projekt), żeby go tu edytować.",
     "Drag: rotate   Wheel: zoom   Middle drag: up / down": "Przeciągnij: obrót   Kółko: zoom   Środkowy przycisk: góra / dół",
     "Each model keeps its humanoid description (its .meta): every profile with it uses it.": "Każdy model zapamiętuje swój opis humanoida (w .meta): używa go każdy profil z tym modelem.",
     "Edit (correction layer)": "Edytuj (warstwa poprawek)",
@@ -461,6 +460,8 @@
     "{} bodies, {} joints": "Bryły: {}, stawy: {}",
     "The joints turn as far as the model's rig says.": "Stawy zginają się tak, jak mówi rig modelu.",
     "The joints turn as far as a person's.": "Stawy zginają się jak u człowieka.",
-    "The joints turn by Swing and Twist.": "Stawy zginają się według Swing i Twist."
+    "The joints turn by Swing and Twist.": "Stawy zginają się według Swing i Twist.",
+    "No animator open": "Brak otwartego animatora",
+    "Double-click an .animator file in the Project window, or create one: Assets > Create > Animation > Animator Controller.": "Kliknij dwukrotnie plik .animator w oknie Projekt albo utwórz nowy: Zasoby > Utwórz > Animator."
   }
 }

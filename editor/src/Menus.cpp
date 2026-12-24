@@ -615,6 +615,11 @@ void EditorApp::handleShortcuts() {
 
 void EditorApp::drawDockLayout() {
     ImGuiID dockspace = ImGui::DockSpaceOverViewport(ImGui::GetID("MainDock"), ImGui::GetMainViewport());
+    if (frontTabsIn_ > 0 && --frontTabsIn_ == 0) {  // every window has been drawn: the one that came last is in front of its dock
+        ImGui::SetWindowFocus("###Inspector");
+        ImGui::SetWindowFocus("###Content");
+        ImGui::SetWindowFocus("###Viewport");
+    }
     if (layoutBuilt_) return;
     layoutBuilt_ = true;
     // Default layout only when there is no saved one (layout.ini), or on "Reset Window Layout".
@@ -642,6 +647,7 @@ void EditorApp::drawDockLayout() {
     ImGui::DockBuilderDockWindow("###Profiler", bottom);
     ImGui::DockBuilderDockWindow("###Events", bottom);
     ImGui::DockBuilderFinish(dockspace);
+    frontTabsIn_ = 3;
 }
 
 // ============================================================================ about

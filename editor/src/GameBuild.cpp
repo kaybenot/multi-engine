@@ -327,6 +327,13 @@ const PlatformInfo& platformInfo(GamePlatform platform) {
     return gamePlatforms().front();
 }
 
+int hostPlatformIndex() {
+    const auto& list = gamePlatforms();
+    for (size_t i = 0; i < list.size(); ++i)
+        if (list[i].id == hostPlatform()) return static_cast<int>(i);
+    return 0;
+}
+
 GamePlatform hostPlatform() {
 #ifdef _WIN32
     return GamePlatform::Windows;

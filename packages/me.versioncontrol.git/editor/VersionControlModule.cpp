@@ -438,8 +438,13 @@ void VersionControlModule::drawGitChanges() {
                     if (ImGui::MenuItem(tr("Open"))) context_->openFile(abs);
                     if (ImGui::MenuItem(tr("Show in Explorer"))) revealInFileManager(abs);
                     ImGui::Separator();
-                    if (c.code() != '?' && c.code() != 'A' && ImGui::MenuItem(tr("Discard changes"))) {
-                        // restore the committed version (the current one goes nowhere: git has no trash)
+                    // The committed version comes back and the current one goes nowhere (git has no trash): a second click is asked for.
+                    bool discard = false;
+                    if (c.code() != '?' && c.code() != 'A' && ImGui::BeginMenu(tr("Discard changes"))) {
+                        discard = ImGui::MenuItem(tr("Discard: this cannot be undone"));
+                        ImGui::EndMenu();
+                    }
+                    if (discard) {
                         std::string path = c.path;
                         git_.run({"restore", "--staged", "--worktree", "--", path}, "restore", [this](bool ok, const std::string&) {
                             if (!ok) return;
