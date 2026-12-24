@@ -38,7 +38,90 @@ AcousticProbeVolume getVolume(const uint8_t* at) {
     return v;
 }
 
+constexpr char kDetailsMark[4] = {'M', 'E', 'A', 'D'};
+constexpr size_t kDetailsEnd = 8;  // their size and the mark
+
+bool parseDetails(const uint8_t* at, size_t size, AcousticProbeDetails& out) {
+    out = {};
+    const uint8_t* const end = at + size;
+    auto take = [&](void* to, size_t n) {
+        if (static_cast<size_t>(end - at) < n) return false;
+        std::memcpy(to, at, n);
+        at += n;
+        return true;
+    };
+    float f[4];
+    uint32_t count = 0;
+    if (!take(&count, 4) || count > static_cast<size_t>(end - at) / 16) return false;
+    out.probes.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        take(f, 16);
+        out.probes.push_back({{f[0], f[1], f[2]}, f[3]});
+    }
+    if (!take(&count, 4) || count != static_cast<size_t>(end - at) / 20 || static_cast<size_t>(end - at) % 20 != 0) {
+        out = {};
+        return false;
+    }
+    out.sounds.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t order = 0;
+        take(f, 16);
+        take(&order, 4);
+        AcousticProbeDetails::Sound s;
+        s.position = {f[0], f[1], f[2]};
+        s.radius = f[3];
+        s.order = static_cast<int>(order);
+        out.sounds.push_back(s);
+    }
+    return true;
+}
+
+// The size of the details by the last bytes of a file or tile (0: it has none).
+size_t detailsSize(const uint8_t (&last)[kDetailsEnd], uint64_t dataSize) {
+    uint32_t size = 0;
+    std::memcpy(&size, last, 4);
+    return std::memcmp(last + 4, kDetailsMark, 4) == 0 && dataSize >= kHeader + kDetailsEnd && size <= dataSize - kHeader - kDetailsEnd ? size : 0;
+}
+
 }  // namespace
+
+void appendAcousticProbeDetails(std::vector<uint8_t>& data, const AcousticProbeDetails& details) {
+    const size_t start = data.size();
+    const auto probes = static_cast<uint32_t>(details.probes.size()), sounds = static_cast<uint32_t>(details.sounds.size());
+    put(data, &probes, 4);
+    for (const AcousticProbePoint& p : details.probes) {
+        const float f[4] = {p.position.x, p.position.y, p.position.z, p.radius};
+        put(data, f, sizeof(f));
+    }
+    put(data, &sounds, 4);
+    for (const AcousticProbeDetails::Sound& s : details.sounds) {
+        const float f[4] = {s.position.x, s.position.y, s.position.z, s.radius};
+        const auto order = static_cast<uint32_t>(s.order);
+        put(data, f, sizeof(f));
+        put(data, &order, 4);
+    }
+    const auto size = static_cast<uint32_t>(data.size() - start);
+    put(data, &size, 4);
+    put(data, kDetailsMark, 4);
+}
+
+bool readAcousticProbeDetails(const std::vector<uint8_t>& data, AcousticProbeDetails& out) {
+    out = {};
+    if (data.size() < kDetailsEnd) return false;
+    uint8_t last[kDetailsEnd];
+    std::memcpy(last, data.data() + data.size() - kDetailsEnd, kDetailsEnd);
+    const size_t size = detailsSize(last, data.size());
+    return size > 0 && parseDetails(data.data() + data.size() - kDetailsEnd - size, size, out);
+}
+
+bool readAcousticProbeDetails(vfs::File& file, uint64_t offset, uint64_t size, AcousticProbeDetails& out) {
+    out = {};
+    uint8_t last[kDetailsEnd];
+    if (size < kDetailsEnd || file.read(offset + size - kDetailsEnd, last, kDetailsEnd) != kDetailsEnd) return false;
+    std::vector<uint8_t> block(detailsSize(last, size));
+    return !block.empty() && file.read(offset + size - kDetailsEnd - block.size(), block.data(), block.size()) == block.size() &&
+           parseDetails(block.data(), block.size(), out);
+}
 
 bool readAcousticProbeFile(vfs::File& file, AcousticProbeFile& out) {
     out = {};
@@ -68,6 +151,15 @@ bool readAcousticProbeFile(vfs::File& file, AcousticProbeFile& out) {
         out.tiles.push_back(t);
     }
     return true;
+}
+
+std::string acousticBakeContents(const AcousticBakeSettings& settings, size_t sounds, size_t bytes) {
+    std::string s;
+    if (settings.reverb || settings.pathing) s += settings.reverb && settings.pathing ? ", reverb + pathing" : settings.reverb ? ", reverb" : ", pathing";
+    if (sounds > 0) s += ", reflections of " + std::to_string(sounds) + (sounds == 1 ? " sound" : " sounds");
+    char size[32];
+    std::snprintf(size, sizeof(size), ", %.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    return s + size;
 }
 
 std::vector<AcousticProbeVolume> splitAcousticVolume(const AcousticProbeVolume& volume, float tileSize, float overlap) {
@@ -119,6 +211,7 @@ bool bakeAcousticTiles(const AcousticBaker& bake, const AcousticBakeInput& input
     std::vector<AcousticTile> tiles;
     int order = 0;
     std::string why;
+    std::vector<Vec3> sounds;  // baked in any tile (one near a border is in several)
     AcousticBakeInput part = input;  // (the geometry is the whole one: sound comes back from beyond a tile's border)
     for (size_t i = 0; i < volumes.size(); ++i) {
         part.volume = volumes[i];
@@ -137,6 +230,10 @@ bool bakeAcousticTiles(const AcousticBaker& bake, const AcousticBakeInput& input
             return false;
         }
         order = std::max(order, info.order);
+        AcousticProbeDetails details;
+        readAcousticProbeDetails(r.data, details);
+        for (const AcousticProbeDetails::Sound& s : details.sounds)
+            if (std::none_of(sounds.begin(), sounds.end(), [&](Vec3 p) { return lengthSq(p - s.position) == 0.0f; })) sounds.push_back(s.position);
         tiles.push_back({info.volume, r.probes, data.size(), r.data.size()});
         out.probes += r.probes;
         data.insert(data.end(), r.data.begin(), r.data.end());
@@ -149,8 +246,8 @@ bool bakeAcousticTiles(const AcousticBaker& bake, const AcousticBakeInput& input
     const uint64_t first = kHeader + 4 + tiles.size() * kTableEntry;
     out.data.reserve(static_cast<size_t>(first) + data.size());
     put(out.data, "MEAC", 4);
-    const uint32_t header[4] = {kTiledVersion, (input.settings.reverb ? 1u : 0u) | (input.settings.pathing ? 2u : 0u), static_cast<uint32_t>(order),
-                                static_cast<uint32_t>(out.probes)};
+    const uint32_t header[4] = {kTiledVersion, (input.settings.reverb ? 1u : 0u) | (input.settings.pathing ? 2u : 0u) | static_cast<uint32_t>(sounds.size()) << 8,
+                                static_cast<uint32_t>(order), static_cast<uint32_t>(out.probes)};
     put(out.data, header, sizeof(header));
     putVolume(out.data, input.volume);
     const auto count = static_cast<uint32_t>(tiles.size());
@@ -164,11 +261,7 @@ bool bakeAcousticTiles(const AcousticBaker& bake, const AcousticBakeInput& input
         put(out.data, &t.size, 8);
     }
     out.data.insert(out.data.end(), data.begin(), data.end());
-    char line[160];
-    std::snprintf(line, sizeof(line), "%d probes in %u tiles, %s, %.1f MB", out.probes, count,
-                  input.settings.reverb && input.settings.pathing ? "reverb + pathing" : input.settings.reverb ? "reverb" : "pathing",
-                  static_cast<double>(out.data.size()) / (1024.0 * 1024.0));
-    out.summary = line;
+    out.summary = std::to_string(out.probes) + " probes in " + std::to_string(count) + " tiles" + acousticBakeContents(input.settings, sounds.size(), out.data.size());
     if (progress) progress(1.0f);
     return true;
 }

@@ -103,7 +103,7 @@ uint32_t acousticMaterialFromName(std::string_view name) {
 }
 
 bool readAcousticProbeInfo(const std::vector<uint8_t>& data, AcousticProbeInfo& out) {
-    // "MEAC", version, flags (1 reverb, 2 pathing), order, probes, the volume (14 floats), then the spatializer's data
+    // "MEAC", version, flags (1 reverb, 2 pathing, from bit 8 on the number of baked sounds), order, probes, the volume (14 floats), then the spatializer's data
     constexpr size_t kHeader = 4 + 4 * 4 + 14 * 4;
     if (data.size() < kHeader || std::memcmp(data.data(), "MEAC", 4) != 0) return false;
     auto u32 = [&](size_t at) {
@@ -120,6 +120,7 @@ bool readAcousticProbeInfo(const std::vector<uint8_t>& data, AcousticProbeInfo& 
     const uint32_t flags = u32(8);
     out.reverb = (flags & 1) != 0;
     out.pathing = (flags & 2) != 0;
+    out.sounds = static_cast<int>(flags >> 8);
     out.order = static_cast<int>(u32(12));
     out.probes = static_cast<int>(u32(16));
     size_t at = 20;

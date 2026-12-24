@@ -79,6 +79,26 @@ void testAcousticTiles(AssetDatabase& assets, const fs::path& root) {
     // ---- distances
     CHECK(near(distanceToVolume(v, {100, 5, 20}), 0.0f) && near(distanceToVolume(v, {131, 5, 54}), 5.0f) && near(distanceToVolume(v, {0, 13, 0}), 3.0f));
 
+    // ---- what is in a file, at its end
+    {
+        std::vector<uint8_t> data(100, uint8_t{7});  // (longer than the header)
+        AcousticProbeDetails none, out;
+        CHECK(!readAcousticProbeDetails(data, out) && !readAcousticProbeDetails(std::vector<uint8_t>{}, out));
+        AcousticProbeDetails in;
+        in.probes = {{{1, 2, 3}, 4.0f}, {{5, 6, 7}, 8.0f}};
+        in.sounds.push_back({{{9, 10, 11}, 12.0f}, 2});
+        appendAcousticProbeDetails(data, in);
+        CHECK(readAcousticProbeDetails(data, out) && out.probes.size() == 2 && out.sounds.size() == 1);
+        CHECK(out.probes.size() == 2 && near(out.probes[1].position.y, 6.0f) && near(out.probes[1].radius, 8.0f));
+        CHECK(out.sounds.size() == 1 && near(out.sounds[0].position.z, 11.0f) && near(out.sounds[0].radius, 12.0f) && out.sounds[0].order == 2);
+        std::vector<uint8_t> damaged = data;
+        damaged[100] = 200;  // more probes than there are bytes
+        CHECK(!readAcousticProbeDetails(damaged, out) && out.probes.empty());
+        std::vector<uint8_t> empty(100, uint8_t{7});
+        appendAcousticProbeDetails(empty, {});
+        CHECK(readAcousticProbeDetails(empty, out) && out.probes.empty() && out.sounds.empty());
+    }
+
     // ---- the file: one tile stays the spatializer's own file
     AcousticBakeInput input;
     input.volume = v;
@@ -133,6 +153,47 @@ void testAcousticTiles(AssetDatabase& assets, const fs::path& root) {
     CHECK(asset != nullptr);
     if (!asset) return;
     const AssetId id = asset->id;
+
+    // ---- what a bake takes from the scene: probes placed by hand, emitters whose reflections are baked
+    {
+        ComponentRegistry reg;
+        registerBuiltins(reg);
+        registerAudioComponents(reg);
+        reg.finalize();
+        World scene(reg);
+        const ComponentId transformId = reg.idOf(kTransformName), probeId = reg.idOf(kAcousticProbeName), emitterId = reg.idOf(kAudioEmitterName);
+        auto place = [&](ComponentId component, Vec3 at) {
+            const EntityId e = scene.create();
+            static_cast<Transform*>(scene.add(transformId, e))->position = at;
+            return scene.add(component, e);
+        };
+        CHECK(near(static_cast<AcousticProbe*>(place(probeId, {1, 0, 0}))->radius, 5.0f));
+        static_cast<AcousticProbe*>(place(probeId, {2, 0, 0}))->radius = 9.0f;
+        auto emitter = [&](Vec3 at, AssetId event, bool bakeIt) {
+            auto* em = static_cast<AudioEmitter*>(place(emitterId, at));
+            em->event = event;
+            if (bakeIt) em->flags |= kAudioEmitterBakeReflections;
+        };
+        emitter({0, 0, 0}, 1, true);   // heard up to 20 m
+        emitter({0, 0, 0}, 2, true);   // the same place, 30 m: one sound with the larger radius
+        emitter({50, 0, 0}, 3, true);  // no rolloff: heard everywhere
+        emitter({80, 0, 0}, 1, false);
+        const auto worldTransform = [&](EntityId e, Transform& out) {
+            out = *static_cast<const Transform*>(scene.get(transformId, e));
+            return true;
+        };
+        const auto eventOf = [](AssetId event) {
+            auto d = std::make_shared<AudioEventDesc>();
+            d->rolloff = event == 3 ? Rolloff::None : Rolloff::Linear;
+            d->maxDistance = event == 2 ? 30.0f : 20.0f;
+            return std::shared_ptr<const AudioEventDesc>(d);
+        };
+        AcousticBakeInput from;
+        collectAcousticProbePoints(scene, worldTransform, from.probes);
+        collectBakedSounds(scene, worldTransform, eventOf, from);
+        CHECK(from.probes.size() == 2 && from.sounds.size() == 2);
+        CHECK(from.sounds.size() == 2 && near(from.sounds[0].radius, 39.0f) && from.sounds[1].radius > 1e5f);  // 30 m + the largest probe's 9 m
+    }
 
     // ---- a client: only the tiles around the listener are in memory
     ComponentRegistry registry;

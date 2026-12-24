@@ -1,11 +1,12 @@
 // How long the audio thread takes to mix a block with many 3D sounds in a room (Steam Audio: HRTF, occlusion,
 // reverb). Run it in Release:
 //
-//   steamaudio_bench [voices = 64] [maxSpatialVoices = the project's default] [sounds with reflections of their own = 0]
+//   steamaudio_bench [voices = 64] [maxSpatialVoices = the project's default] [sounds with reflections of their own = 0] [baked]
 //
 // It makes a temporary project (one mono sound, one looping 3D event), a closed concrete room around the
 // listener, plays the event `voices` times around the listener and mixes 600 blocks of the engine's block size
-// without a device, timing each. The numbers are in docs/design/audio-engine.md.
+// without a device, timing each. "baked": the reflections of the sounds come from baked probes instead of rays. The
+// numbers are in docs/design/audio-engine.md, audio-stage4.md and audio-stage5.md.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,6 +16,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -65,6 +67,7 @@ int main(int argc, char** argv) {
     const int voices = argc > 1 ? std::max(1, std::atoi(argv[1])) : 64;
     const int maxSpatial = argc > 2 ? std::atoi(argv[2]) : -1;
     const int own = argc > 3 ? std::max(0, std::atoi(argv[3])) : 0;
+    const bool baked = argc > 4 && std::string_view(argv[4]) == "baked";
     setLogLevel(LogLevel::Warn);
     const fs::path root = fs::temp_directory_path() / "me_steamaudio_bench";
     std::error_code ec;
@@ -123,13 +126,37 @@ int main(int argc, char** argv) {
         if (engine.stats().acoustics.find(", reverb ") != std::string::npos) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+    const auto placeOf = [&](int i) {
+        const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(voices);
+        const float radius = 2.0f + 3.0f * static_cast<float>(i % 7) / 6.0f;
+        return Vec3{std::cos(angle) * radius, 0.0f, std::sin(angle) * radius};
+    };
+    if (baked) {  // the sounds' own reflections from probes 2 m apart instead of rays
+        AcousticBakeInput input;
+        input.boxes = room;
+        input.volume.center = {0, 0.5f, 0};
+        input.volume.axes[0] = {6, 0, 0};
+        input.volume.axes[1] = {0, 2.7f, 0};
+        input.volume.axes[2] = {0, 0, 6};
+        input.volume.height = 2.0f;
+        input.settings.reverb = input.settings.pathing = false;
+        for (int i = 0; i < voices; ++i) input.sounds.push_back({placeOf(i), 30.0f});
+        AcousticBakeResult result;
+        std::string error;
+        const auto began = std::chrono::steady_clock::now();
+        if (!engine.bakeAcoustics(input, result, {}, &error)) return std::printf("the bake failed: %s\n", error.c_str()), 1;
+        std::printf("bake: %s, %.1f s\n", result.summary.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+        engine.setProbes(&world, {std::make_shared<const std::vector<uint8_t>>(std::move(result.data))});
+        for (int i = 0; i < 200 && engine.stats().acoustics.find(" probes") == std::string::npos; ++i) {
+            engine.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
     for (int i = 0; i < voices; ++i) {
         PlayParams p;
         p.owner = &world;
         p.positioned = true;
-        const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(voices);
-        const float radius = 2.0f + 3.0f * static_cast<float>(i % 7) / 6.0f;
-        p.position = {std::cos(angle) * radius, 0.0f, std::sin(angle) * radius};
+        p.position = placeOf(i);
         engine.play(event, p);
     }
     const AudioStats st = engine.stats();

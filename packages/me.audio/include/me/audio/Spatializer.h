@@ -99,6 +99,19 @@ struct AcousticProbeVolume {
     float height = 1.5f;
 };
 
+// A probe placed by hand (the component AcousticProbe): where it stands, and how far from it the listener (or, for
+// paths, a sound) still uses it.
+struct AcousticProbePoint {
+    Vec3 position;
+    float radius = 5.0f;
+};
+
+// A sound that never moves: its reflections are baked for every probe within `radius` of it.
+struct AcousticSoundPoint {
+    Vec3 position;
+    float radius = 50.0f;
+};
+
 // What a bake computes at every probe.
 struct AcousticBakeSettings {
     bool reverb = true;    // the room's reverb where the listener is (no ray tracing while the game runs)
@@ -109,6 +122,8 @@ struct AcousticBakeSettings {
     int order = 1;         // ambisonic order of the baked responses and paths (1: 4 channels .. 3: 16)
     float pathRange = 100.0f;    // pathing: longest path in meters
     float visibilityRange = 50.0f;  // pathing: probes farther apart than this never see each other
+    float soundDuration = 1.0f;  // reflections of AcousticBakeInput::sounds: seconds of echoes kept
+    int soundOrder = 1;          // and their ambisonic order (a game that plays with a higher one traces them instead)
     int threads = 0;       // 0: all hardware threads but one
 };
 
@@ -116,11 +131,14 @@ struct AcousticBakeInput {
     std::vector<AcousticBox> boxes;
     std::vector<AcousticMesh> meshes;
     AcousticProbeVolume volume;
+    bool floorProbes = true;                 // probes on the floors inside the volume
+    std::vector<AcousticProbePoint> probes;  // placed by hand: those inside the volume are baked too
+    std::vector<AcousticSoundPoint> sounds;  // whose reflections are baked for the probes around them
     AcousticBakeSettings settings;
 };
 
 struct AcousticBakeResult {
-    bool empty = false;         // it failed because no probe could be placed: there is no floor inside the volume
+    bool empty = false;         // it failed because no probe could be placed: no floor and no probe placed by hand inside the volume
     std::vector<uint8_t> data;  // the header below, then the spatializer's own format: what setProbes() takes back
     int probes = 0;
     std::string summary;        // a line for the editor: "212 probes, reverb + pathing, 3.4 MB"
@@ -132,6 +150,7 @@ struct AcousticProbeInfo {
     bool reverb = false, pathing = false;
     int order = 1;
     int probes = 0;
+    int sounds = 0;  // sounds whose reflections are baked
     AcousticProbeVolume volume;
 };
 bool readAcousticProbeInfo(const std::vector<uint8_t>& data, AcousticProbeInfo& out);

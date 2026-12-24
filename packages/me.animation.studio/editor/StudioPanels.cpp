@@ -102,6 +102,8 @@ void StudioWindow::drawToolbar() {
     if (ui::toolbarToggle("##select", ui::Icon::Entity, tr("Select"), tool_ == Tool::Select, tr("Select joints (Q)"))) tool_ = Tool::Select;
     if (ui::toolbarToggle("##move", ui::Icon::Move, tr("Move"), tool_ == Tool::Move, tr("Drag joints with IK (W)"))) tool_ = Tool::Move;
     if (ui::toolbarToggle("##rotate", ui::Icon::Rotate, tr("Rotate"), tool_ == Tool::Rotate, tr("Turn joints (E)"))) tool_ = Tool::Rotate;
+    if (ui::toolbarToggle("##capsules", ui::Icon::Material, tr("Capsules"), tool_ == Tool::Capsules, tr("Hit capsules: what shots and blades hit of each bone (R)")))
+        tool_ = Tool::Capsules;
     ui::toolbarSeparator();
     if (ui::toolbarToggle("##sym", ui::Icon::Link, tr("Symmetry"), symmetry_, tr("Mirror edits onto the other side (X)"))) symmetry_ = !symmetry_;
     if (ui::toolbarToggle("##limits", ui::Icon::Lock, tr("Limits"), limits_, tr("Keep joints within their limits (hold Shift to ignore them while dragging)")))
@@ -269,6 +271,8 @@ void StudioWindow::drawInspector() {
         }
         drawControlsPanel(b);
         if (hasRig_) drawLimitEditor(b);
+        if (hasRig_ && b < static_cast<int>(skeleton_.bones.size())) drawCapsulePanel(b);
+        else if (tool_ == Tool::Capsules) ui::hint(tr("Hit capsules are part of a rig: create one below to change them."));
     } else {
         ui::hint(tr("Select a joint in the viewport, the picker or the list."));
     }
@@ -385,13 +389,20 @@ void StudioWindow::drawRigPanel() {
         }
         ImGui::TreePop();
     }
-    if (ui::smallButton(tr("Rebuild from template"), tr("Replaces the rig with a fresh one from its template (one undo step)"))) {
+    if (ImGui::Checkbox(tr("Automatic hit capsules"), &rig_.autoHitCapsules)) {
+        applyRigToSkeleton();
+        doc_.changed("Hit capsules");
+    }
+    ImGui::SetItemTooltip("%s", tr("Bones without a hit capsule set here get one made from the model. Off: they have none."));
+    if (ui::smallButton(tr("Rebuild from template"), tr("Replaces the rig with a fresh one from its template, hit capsules stay (one undo step)"))) {
         RigTemplate kind = RigTemplate::Humanoid;
         rigTemplateFrom(rig_.templateName, kind);
         Rig fresh;
         std::string error;
         if (imported_ && makeRig(*imported_, kind, fresh, &error)) {
             fresh.skeleton = rig_.skeleton;
+            fresh.hitCapsules = std::move(rig_.hitCapsules);  // no template makes these
+            fresh.autoHitCapsules = rig_.autoHitCapsules;
             rig_ = std::move(fresh);
             applyRigToSkeleton();
             doc_.changed("Rebuild rig");
@@ -535,10 +546,14 @@ void StudioWindow::handleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_Q, false)) tool_ = Tool::Select;
     if (ImGui::IsKeyPressed(ImGuiKey_W, false)) tool_ = Tool::Move;
     if (ImGui::IsKeyPressed(ImGuiKey_E, false)) tool_ = Tool::Rotate;
+    if (ImGui::IsKeyPressed(ImGuiKey_R, false)) tool_ = Tool::Capsules;
     if (ImGui::IsKeyPressed(ImGuiKey_X, false)) symmetry_ = !symmetry_;
     if (ImGui::IsKeyPressed(ImGuiKey_K, false)) keyAll();
     if (ImGui::IsKeyPressed(ImGuiKey_P, false) && selectedBone_ >= 0) togglePin(selectedBone_);
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteKeysAt(selectedSet());
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+        if (tool_ == Tool::Capsules) removeCapsule();
+        else deleteKeysAt(selectedSet());
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
         playing_ = !playing_;
         if (playing_ && sequenceView_) startSequencePlayback();
