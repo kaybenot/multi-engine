@@ -66,6 +66,8 @@ struct DrawItem {
     // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;
+    // Which of the mesh's simplified copies is drawn (0: the full mesh). The renderer chooses it for every view.
+    uint32_t lod = 0;
     // The entity it comes from (0 = none): its last frame's transform gives motion vectors
     // (temporal anti-aliasing, motion blur). Items without one are treated as static.
     uint32_t entity = 0;
