@@ -6,6 +6,8 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <unordered_map>
 
 namespace me {
 namespace {
@@ -338,7 +340,38 @@ uint64_t tubeMeshId(uint32_t segments, uint32_t sides) {
     return kTubeIds | (static_cast<uint64_t>(sides & 0xFFFF) << 24) | (segments & 0xFFFFFF);
 }
 
+namespace {
+constexpr uint64_t kRuntimeIds = 0x4D48ull << 48, kRuntimeMask = 0xFFFFull << 48;
+std::mutex g_runtimeMutex;
+std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> g_runtimeMeshes;
+uint32_t g_lastRuntimeMesh = 0;
+}  // namespace
+
+uint64_t addRuntimeMesh(std::shared_ptr<const MeshData> mesh) {
+    if (!mesh) return 0;
+    std::lock_guard lock(g_runtimeMutex);
+    uint64_t id = 0;
+    do id = kRuntimeIds | ++g_lastRuntimeMesh;
+    while (g_runtimeMeshes.contains(id));
+    g_runtimeMeshes[id] = std::move(mesh);
+    return id;
+}
+
+void removeRuntimeMesh(uint64_t id) {
+    std::lock_guard lock(g_runtimeMutex);
+    g_runtimeMeshes.erase(id);
+}
+
 bool builtinMesh(uint64_t assetId, MeshData& out) {
+    if ((assetId & kRuntimeMask) == kRuntimeIds) {
+        std::shared_ptr<const MeshData> mesh;
+        {
+            std::lock_guard lock(g_runtimeMutex);
+            if (const auto it = g_runtimeMeshes.find(assetId); it != g_runtimeMeshes.end()) mesh = it->second;
+        }
+        if (mesh) out = *mesh;
+        return mesh != nullptr;
+    }
     constexpr float kPi = 3.14159265358979f;
     if (const uint64_t kind = assetId & kGeneratedMask; kind == kGridIds || kind == kTubeIds) {
         if (!(kind == kGridIds ? generatedGrid(assetId, out) : generatedTube(assetId, out))) return false;

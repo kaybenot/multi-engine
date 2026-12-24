@@ -83,6 +83,16 @@ The limit of 16 points is gone, and the terrain's own Points tool with it: the e
 - Fades of clips stay a choice from a list: four names are quicker than drawing, and each has a meaning (equal power).
 - `ui::curveEditor`, the box of points these curves had, is gone. In the automation lane, where there is no room, `CurveOptions::compact` puts what is under the canvas into the right button's menu.
 
-## Next stage
+## Stage 5: tools along a spline
 
-5. **Tools along a spline**: objects placed along it, meshes swept along it, cameras.
+The package `me.splines` has three components, `SplineObjects`, `SplineMesh` and `SplineFollow`. Each names the entity with the curve, so one curve can carry many of them, and several can stand on a road's.
+
+- **A package, not the core.** The core has the curve; what is done with it needs drawing and is a matter of taste.
+- **No entities for what is placed.** Considered: an editor command that makes one entity per post. It is simple, but every change of the curve means making them again, scenes and the network carry each, and what was changed by hand is lost. As data they are worked out on each side from the same numbers, as plants of `me.vegetation` are. A game that needs a door in the fence leaves a gap (`End`, a second component) and puts an entity there.
+- **In the curve's space.** Objects and bent parts are kept in the space of the curve, so moving its entity costs a matrix.
+- **Bent on the CPU, in parts.** A part is at most about 32 m or 60,000 vertices, a mesh made at run time (`addRuntimeMesh`) that goes through culling, shadows, the mesh arena and simplified copies like any other. Bending in the vertex shader would need a variant of every material and bounds that do not come from the mesh.
+- **Pieces** share the seam: a vertex at the end of one piece lands where the next begins, so a closed model stays closed (tested by its edges).
+- **Collision** goes through `StaticColliderSource`, as for plants. `StaticCapsule` got a box and `walkable`, so physics and the navigation mesh know both. Triangles of the bent mesh are not used: characters catch on their inner edges, and the server would have to load the model.
+- **Followers** run on the server before physics, so a kinematic platform carries what stands on it, or on clients only, which tell the engine not to interpolate that entity (`WorldHost::hostDrivesTransform`).
+
+Left out: placing on the ground below the curve, a client's follower on a curve that the server moves (the client sees that curve late), sending `Time` of a client's follower.
