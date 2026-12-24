@@ -148,6 +148,46 @@ if(NOT _soft_code MATCHES "Multi Engine: keep the angular momentum")  # (once, a
     file(WRITE "${_soft}" "${_soft_fixed}")
 endif()
 
+# Jobs that the thread waiting for a step has run itself stay in the queue of the thread pool until a worker wakes up and drops
+# them. Many short steps in a row (4000 Hz: 134 in a tick) use up all the jobs before that: an assertion in Debug, a wait of
+# 0.1 ms otherwise. Making a job drops the finished ones at the front of the queue first. Jolt has the same since 5.7.0
+# (commit 78f09c1c, #2244): remove this with the next version. (physics_tests: forces, impulses, speeds, explosions)
+set(_pool "${jolt_SOURCE_DIR}/Jolt/Core/JobSystemThreadPool")
+file(READ "${_pool}.cpp" _pool_code)
+file(READ "${_pool}.h" _pool_header)
+if(NOT _pool_code MATCHES "Multi Engine: drop the finished jobs")  # (once, as above)
+    string(REPLACE [[
+		JPH_ASSERT(false, "No jobs available!");
+]] [[
+		// Multi Engine: drop the finished jobs (cmake/DependenciesCore.cmake)
+		bool freed_jobs = false;
+		while (Job *job = Dequeue(true))
+		{
+			job->Release(); // (it has run: only the reference taken in Enqueue is left)
+			freed_jobs = true;
+		}
+		if (freed_jobs)
+			continue;
+		if (!mThreads.empty())
+			mSemaphore.Release((uint)mThreads.size());
+]] _pool_fixed "${_pool_code}")
+    string(REPLACE "JobSystemThreadPool::Dequeue()\n" "JobSystemThreadPool::Dequeue(bool inOnlyIfDone)\n" _pool_fixed "${_pool_fixed}")
+    string(REPLACE [[
+		if (head == mHead.load(std::memory_order_relaxed)) // Are head, tail and next consistent?
+]] [[
+		if (inOnlyIfDone && sGetIndex(next) != cNullIndex && !mJobs.Get(sGetIndex(next)).IsDone())
+			return nullptr;
+		if (head == mHead.load(std::memory_order_relaxed)) // Are head, tail and next consistent?
+]] _pool_fixed "${_pool_fixed}")
+    string(REPLACE "Dequeue();" "Dequeue(bool inOnlyIfDone = false);" _pool_header_fixed "${_pool_header}")
+    if(NOT _pool_fixed MATCHES "Dequeue\\(true\\)" OR NOT _pool_fixed MATCHES "Dequeue\\(bool inOnlyIfDone\\)"
+       OR NOT _pool_fixed MATCHES "if \\(inOnlyIfDone" OR _pool_header_fixed STREQUAL _pool_header)
+        message(FATAL_ERROR "Jolt's JobSystemThreadPool changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
+    endif()
+    file(WRITE "${_pool}.h" "${_pool_header_fixed}")
+    file(WRITE "${_pool}.cpp" "${_pool_fixed}")
+endif()
+
 # --- Recast & Detour: navigation meshes (package me.navigation; server, client and editor) -------
 # zlib license. Recast builds the meshes (the editor's bake, tile rebuilds of dynamic obstacles),
 # Detour holds them and answers queries (paths, nearest points, rays), DetourTileCache rebuilds tiles
