@@ -2223,7 +2223,7 @@ void testProjectileHits() {
     // a wall right behind the player: the player is hit, then the wall
     const EntityId wall = s.world().create();
     s.world().add<Transform>(wall)->position = {x - 1.5f, 0.0f, 10.0f};
-    s.world().add<Collider>(wall)->size = {0.5f, 4.0f, 6.0f};
+    s.world().add<Collider>(wall)->size = {0.5f, 4.0f, 60.0f};
     sc.run(0.1);
     spec.origin.x = 20.0f;
     spec.velocity.x = -60.0f;
@@ -2234,12 +2234,14 @@ void testProjectileHits() {
     SC_CHECK(ends.size() == 1 && ends[0] == 1 && !projectiles->pool().find(fast));
     // nobody there: the wall ends it at once
     ends.clear();
-    spec.origin.z = 12.5f;
+    spec.origin.z = 32.0f;
     projectiles->spawn(spec);
     sc.run(0.45);
     SC_CHECK(ends.size() == 1 && ends[0] == 1);
 
     // to the player 250 m away, past the first one: known to both from the start
+    s.world().destroy(wall);
+    sc.run(0.05);
     spec.origin = {20, 1, 20};
     spec.velocity.x = -120.0f;
     spec.maxLifetime = 3.0f;

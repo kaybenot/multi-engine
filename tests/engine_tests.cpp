@@ -3919,6 +3919,7 @@ static void testSaveGames() {
     // A slot whose file cannot be loaded: a new game starts, and saving it leaves the old file (another version of the game
     // may still read it)
     {
+        std::filesystem::create_directories(saveGamePath("old").parent_path());
         std::ofstream(saveGamePath("old"), std::ios::binary) << "from the future";
         auto other = makeSession();
         other->begin(StartMode::Menu, {});
@@ -8360,6 +8361,28 @@ static void testMapCells() {
     const CellRegion region{{0, -1}, {1, 0}};
     loaded.clear();
     CHECK(loadCells(folder, &region, &loaded)["entities"].size() == 5 && loaded.size() == 2);  // global 3 + two cells
+
+    // An entity moved into a cell that is not loaded goes into its file once, however often the scene is saved, and out
+    // of it when it moves back; a cell that cannot be read is not overwritten.
+    {
+        const CellRegion one{{0, 0}, {0, 0}};
+        const nlohmann::json before = loadCells(folder, &one);
+        nlohmann::json scenePart = before;
+        for (nlohmann::json& entity : scenePart["entities"])
+            if (Vec3 p; !isGlobalEntity(entity, &reg) && entityPosition(entity, p)) entity["components"][kTransformName]["position"] = {300.0f, 0.0f, -10.0f};
+        MovedEntities moved;
+        for (int save = 0; save < 3; ++save) CHECK(saveCells(folder, splitIntoCells(scenePart, 256.0f, &reg), 256.0f, &one, nullptr, &moved));
+        CHECK(loadCell(folder, CellCoord{1, -1})["entities"].size() == 2 && !fs::exists(folder / "0_0.cell"));
+        CHECK(loadCells(folder)["entities"].size() == 6);
+        CHECK(saveCells(folder, splitIntoCells(before, 256.0f, &reg), 256.0f, &one, nullptr, &moved));
+        CHECK(loadCell(folder, CellCoord{1, -1})["entities"].size() == 1 && loadCells(folder)["entities"].size() == 6);
+        const std::string good = loadCell(folder, CellCoord{1, -1}).dump();
+        std::ofstream(folder / "1_-1.cell") << "{ broken";
+        std::string problem;
+        CHECK(!saveCells(folder, splitIntoCells(scenePart, 256.0f, &reg), 256.0f, &one, &problem, &moved) && !problem.empty());
+        CHECK(fs::exists(folder / "0_0.cell"));  // what was to move is still where it was
+        std::ofstream(folder / "1_-1.cell") << good;
+    }
 
     // A streaming map: the server loads its scenes and every cell.
     MapDefinition map = MapDefinition::fromScene("Overworld", "");
