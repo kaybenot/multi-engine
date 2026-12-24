@@ -31,6 +31,7 @@
 #include "me/replication/Protocol.h"
 #include "me/replication/RpcRegistry.h"
 #include "me/replication/SimulationCells.h"
+#include "me/replication/SpawnPacer.h"
 #include "me/world/World.h"
 
 namespace me {
@@ -100,6 +101,16 @@ struct ServerSettings {
         float minKilobytesPerSecond = 8.0f;
         float maxKilobytesPerSecond = 128.0f;
     } adaptiveBudget;
+    // Many entities coming into a player's view at once (it joined, or walked into a city) are spawned over several ticks:
+    // the closest and the ones with a higher priority first, as fast as the player's connection takes them
+    // (SpawnPacer.h). Entities linked to each other (an Attachment, colliders of one body) come together; the player's own
+    // ones, global ones and high-fidelity groups come at once. In kilobytes per second, whatever the tick rate:
+    // where every flood starts, and at most (0: no limit). Not for players without a budget (in memory).
+    struct Spawns {
+        bool spread = true;
+        float startKilobytesPerSecond = 80.0f;
+        float maxKilobytesPerSecond = 512.0f;
+    } spawns;
     // Limits against a client that floods or fuzzes the server (docs/design/network-security.md). They do not apply to
     // trusted connections (ServerHost::setTrustedConnections: the player of a local game).
     struct ClientLimits {
@@ -378,6 +389,7 @@ public:
         uint32_t entities = 0;          // entities it knows...
         uint32_t simplified = 0;        // ...of them far members of crowds, sent simplified
         uint32_t crowdInterval = 0;     // ticks between two places of a simplified one (0: none)
+        uint32_t spawnsWaiting = 0;     // entities in view it does not have yet (ServerSettings::spawns)
     };
     bool telemetry(ClientId client, PlayerTelemetry& out) const;
     void forEachTelemetry(const std::function<void(const PlayerTelemetry&)>& f) const;
@@ -472,6 +484,8 @@ public:
         uint64_t crowdSheets = 0;         // sheets of far crowd members sent...
         uint64_t crowdPoses = 0;          // ...and the places in them
         uint64_t crowdBytes = 0;          // ...and their size (part of unreliableBytes)
+        uint64_t spawns = 0;              // entities spawned at players
+        uint64_t spawnsDeferred = 0;      // ...and how often one had to wait for the next tick
         float tickMs = 0.0f;         // how long the last tick took
         float tickMsAverage = 0.0f;  // smoothed over about a second
         // high-fidelity groups (0 without NetFidelity entities)
@@ -529,6 +543,8 @@ private:
         std::unordered_map<EntityId, EntityView> known;
         std::vector<SentSnapshot> history;  // a ring by tick: the last second (an acknowledgement takes a round trip)
         AdaptiveBudget budget;
+        SpawnPacer spawnPacer;
+        std::unordered_map<EntityId, Tick> waiting;  // in view, not spawned yet: since when
         uint32_t crowdInterval = 0;  // ticks between two places of a simplified entity now (0: not set yet)
         uint32_t crowdCalm = 0;      // ticks in a row in which every sheet that was due fit
         uint32_t simplifiedCount = 0;
@@ -589,6 +605,13 @@ private:
     bool restored_ = false;
     const nlohmann::json* restoredWorld_ = nullptr;
     void writeSpawn(BitWriter& w, Member& m, EntityId e, bool simplified);
+    // Entities in view the player does not have yet (ServerSettings::spawns): as many as go in this tick.
+    struct Arrival {
+        EntityId entity;
+        float distSq;
+        bool simplified;
+    };
+    void spawnArrivals(Member& m, const std::vector<Arrival>& arrivals, const std::unordered_map<EntityId, float>& relevant, BitWriter& w);
     bool simplifiedFor(const Member& m, EntityId e, float distSq, bool now) const;  // CrowdMember, far enough
     // The simplified entities whose place is due, in sheets: the ones waiting longest first, then the closest.
     struct CrowdDue {
@@ -656,6 +679,7 @@ private:
     ComponentId relevanceId_ = kInvalidComponent;
     ComponentId alwaysRelevantId_ = kInvalidComponent;
     std::vector<float> priorities_;  // by component id: ComponentDesc::netPriority or ServerSettings::crowd.priorities
+    std::vector<std::vector<uint32_t>> entityFields_;  // by component id: offsets of its replicated kFieldEntity fields
     std::vector<uint8_t> look_;      // by component id: kept by a simplified entity (crowdLook, crowd.lookComponents)
     ComponentId crowdMemberId_ = kInvalidComponent;
     std::vector<ComponentId> globalComponents_;  // ComponentDesc::alwaysRelevant (lights of the whole world, ...)

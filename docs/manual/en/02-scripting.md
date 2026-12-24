@@ -28,7 +28,9 @@ public partial struct Health : IComponent
 }
 ```
 
-[Sync](api:SyncAttribute) decides what reaches clients ([SyncMode](api:SyncMode)): `Unreliable` for things that change all the time (position), `Reliable` for rare changes that must not be lost (HP), `OwnerOnly` for the owner's private data (gold). Fields without `[Sync]` exist only on the server. [Quantize](api:QuantizeAttribute) sends `float` and `Vector3` with fewer bits (values outside the range are clamped); [Angle](api:AngleAttribute) marks an angle in radians, which is wrapped into the range instead, so a server that keeps adding to it is seen correctly by clients.
+[Sync](api:SyncAttribute) decides what reaches clients ([SyncMode](api:SyncMode)): `Unreliable` for things that change all the time (position), `Reliable` for rare changes that must not be lost (HP), `OwnerOnly` for the owner's private data (gold). Fields without `[Sync]` exist only on the server. [Quantize](api:QuantizeAttribute) sends `float` and `Vector3` with fewer bits (values outside the range are clamped); [Angle](api:AngleAttribute) marks an angle in radians, which is wrapped into the range instead, so a server that keeps adding to it is seen correctly by clients. The code editor hints at floats that change often and are sent in full (rule [ME110](rules.md#ME110)).
+
+When a player's connection has no room for everything, the closest entities and the ones that waited longest go first. A component can say that it matters more, with [NetPriority](api:ComponentAttribute.NetPriority): `[Component(NetPriority = 4)]` for a projectile, `[Component(NetPriority = 0.5f)]` for the state of a decoration (1 is normal).
 
 Component data lives in the world's (C++) memory. [World.Get](api:World.Get) returns a `ref`, so writing through it changes the real state — on the server, that is all replication needs:
 

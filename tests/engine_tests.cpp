@@ -63,6 +63,7 @@
 #include "me/runtime/ProjectSettings.h"
 #include "me/replication/AdaptiveBudget.h"
 #include "me/replication/CrowdSheets.h"
+#include "me/replication/SpawnPacer.h"
 #include "me/replication/InterestGrid.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerAdmin.h"
@@ -7199,6 +7200,196 @@ static void testAdaptiveBudget() {
     CHECK(server.crowd.lookComponents == std::vector<std::string>{"T.Hat"});
 }
 
+namespace {
+// A town of entities that stand still, some with a passenger attached, and what the player has at the start.
+struct TownModule final : IGameModule {
+    const char* name() const override { return "town-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        registerNetComponents(c);  // (no packages in this session)
+        c.add<CrowdHot>("T.CrowdHot", {ME_FIELD(CrowdHot, count, Int, Unreliable)});
+        c.add<CrowdCold>("T.CrowdCold", {ME_FIELD(CrowdCold, count, Int, Reliable)});
+        CHECK(c.setNetPriority("T.CrowdHot", 1000.0f) && !c.setNetPriority("T.CrowdHot", 0.0f) && !c.setNetPriority("T.CrowdHot", NAN));
+        return true;
+    }
+    struct Server final : IServerListener {
+        Server(MapInstance& s, TownModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            std::mt19937 rng(3);
+            std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+            for (int i = 0; i < m_.count; ++i) {
+                const float radius = 5.0f + 105.0f * std::sqrt(unit(rng)), a = unit(rng) * 2 * kPi;
+                const EntityId e = w.create();
+                w.add<Transform>(e)->position = m_.town + Vec3{radius * std::cos(a), 0, radius * std::sin(a)};
+                w.add<CrowdCold>(e)->count = i;
+                m_.houses.push_back(e);
+                if (i % 50 != 0) continue;
+                const EntityId p = w.create();  // far from it: on its own it would come much later or earlier
+                w.add<Transform>(p)->position = m_.town + Vec3{100, 0, 0};
+                w.add<Attachment>(p)->parent = e;
+                m_.passengers.push_back({p, e});
+            }
+            m_.important = w.create();  // far away, but first by its priority
+            w.add<Transform>(m_.important)->position = m_.town + Vec3{0, 0, 110};
+            w.add<CrowdHot>(m_.important);
+            m_.global = w.create();
+            w.add<CrowdCold>(m_.global);
+        }
+        void onClientConnected(ClientId c) override {
+            World& w = s_.world();
+            m_.player = w.create();
+            w.add<Transform>(m_.player);
+            w.setOwner(m_.player, c);
+            s_.setViewer(c, m_.player);
+            m_.weapon = w.create();  // the server's, in the player's hand
+            w.add<Transform>(m_.weapon)->position = {0, 0, 3};
+            w.add<Attachment>(m_.weapon)->parent = m_.player;
+        }
+        void onTick(float) override {
+            if (auto* t = s_.world().get<Transform>(m_.player)) t->position = m_.playerAt + Vec3{0.01f * static_cast<float>(s_.currentTick() % 7), 0, 0};
+        }
+        MapInstance& s_;
+        TownModule& m_;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    int count = 3000;
+    Vec3 town{}, playerAt{};
+    std::vector<EntityId> houses;
+    std::vector<std::pair<EntityId, EntityId>> passengers;
+    EntityId player = kInvalidEntity, weapon = kInvalidEntity, important = kInvalidEntity, global = kInvalidEntity;
+};
+}  // namespace
+
+// Thousands of entities coming into view at once: over several ticks, the closest first, linked ones together, as fast as
+// the connection takes them, and the rest of the game goes on meanwhile.
+static void testSpawnsOverTicks() {
+    const float dt = 1.0f / 60.0f;
+    auto settings = [](bool spread, double kilobytesPerSecond, uint32_t budget = 1200) {
+        PlaySettings ps;
+        ps.clientCount = 1;
+        ps.network = {.latencyMs = 40, .kilobytesPerSecond = kilobytesPerSecond};
+        ps.server.snapshotBudgetBytes = budget;
+        ps.server.adaptiveBudget.enabled = true;
+        ps.server.spawns.spread = spread;
+        ps.seed = 9;
+        return ps;
+    };
+    struct Result {
+        double seconds = -1.0, worstAge = 0.0;  // until everything is there; how old the newest state got
+        uint32_t mostInTick = 0, ticks = 0;     // entities spawned in one tick, ticks with spawns
+        size_t biggest = 0;                     // reliable bytes in one tick
+        float worstTickMs = 0.0f;
+    };
+    // The player joins far from the town, then stands in the middle of it.
+    auto run = [&](const PlaySettings& ps, bool check) {
+        TownModule module;
+        module.playerAt = {1000, 0, 0};
+        PlaySession session(module, ps);
+        Result out;
+        CHECK(session.start());
+        for (int i = 0; i < 60 * 2; ++i) session.update(dt);
+        MapInstance& server = *session.server().defaultInstance();
+        ClientHost& client = session.client(0);
+        const ClientId id = client.id();
+        CHECK(server.knows(id, module.player) && server.knows(id, module.weapon) && server.knows(id, module.global) && !server.knows(id, module.houses[0]));
+        module.playerAt = {};
+        const size_t all = module.houses.size() + module.passengers.size() + 4;
+        MapInstance::Stats before = server.stats();
+        Tick tick = server.currentTick();
+        bool ordered = true, together = true;
+        for (int i = 0; i < 60 * 60 && out.seconds < 0; ++i) {
+            session.update(dt);
+            const double age = static_cast<double>(server.currentTick() - client.latestServerTick()) / ps.server.tickRate;
+            out.worstAge = std::max(out.worstAge, age);
+            if (client.world().entityCount() == all) out.seconds = i * dt;
+            if (server.currentTick() == tick) continue;
+            tick = server.currentTick();
+            const auto& now = server.stats();
+            const uint32_t spawned = static_cast<uint32_t>(now.spawns - before.spawns);
+            out.mostInTick = std::max(out.mostInTick, spawned);
+            out.ticks += spawned > 0;
+            out.biggest = std::max<size_t>(out.biggest, now.reliableBytes - before.reliableBytes);
+            out.worstTickMs = std::max(out.worstTickMs, now.tickMs);
+            before = now;
+            if (!check) continue;
+            // whoever is there is closer than whoever is not (they all came into view in the same tick; the ones with a
+            // passenger go by the closer of the two)
+            float farthest = 0.0f, closest = 1e9f;
+            for (size_t h = 0; h < module.houses.size(); ++h) {
+                if (h % 50 == 0) continue;
+                const float d = std::sqrt(distanceSq(server.world().get<Transform>(module.houses[h])->position, module.playerAt));
+                if (server.knows(id, module.houses[h])) farthest = std::max(farthest, d);
+                else closest = std::min(closest, d);
+            }
+            ordered &= farthest <= closest + 0.1f;
+            for (const auto& [p, e] : module.passengers) together &= server.knows(id, p) == server.knows(id, e);
+            if (spawned > 0 && out.ticks == 1) CHECK(server.knows(id, module.important));
+        }
+        CHECK(ordered && together);
+        MapInstance::PlayerTelemetry t;
+        CHECK(server.telemetry(id, t) && t.spawnsWaiting == 0 && t.entities == all);
+        for (size_t h = 0; h < module.houses.size(); ++h) {
+            const auto* c = client.world().get<CrowdCold>(module.houses[h]);
+            if (!c || c->count != static_cast<int32_t>(h)) {
+                CHECK(!"every house has its state");
+                break;
+            }
+        }
+        std::printf("  %-14s %s: all of %zu there after %.2f s, in %u ticks (at most %u entities, %zu bytes in one), newest state at most %.0f ms old, server tick at most %.1f ms\n",
+                    ps.server.spawns.spread ? "over ticks" : "at once", ps.network.kilobytesPerSecond > 0 ? "slow connection" : "fast connection", all, out.seconds,
+                    out.ticks, out.mostInTick, out.biggest, out.worstAge * 1000, out.worstTickMs);
+        return out;
+    };
+    const Result fast = run(settings(true, 0), true), fastOnce = run(settings(false, 0), false);
+    CHECK(fastOnce.ticks == 1 && fastOnce.mostInTick > 3000);
+    CHECK(fast.ticks > 3 && fast.mostInTick < 1500 && fast.seconds >= 0 && fast.seconds < 2.0);
+    CHECK(fast.biggest < 30000);  // 512 KB/s at 20 Hz
+    const Result slow = run(settings(true, 40), true), slowOnce = run(settings(false, 40), false);
+    CHECK(slow.seconds > 0 && slow.seconds < slowOnce.seconds * 2.5);
+    CHECK(slow.worstAge < 0.6 && slow.worstAge * 2 < slowOnce.worstAge);  // the game goes on
+    const Result memory = run(settings(true, 0, 0), false);  // no budget: a local game
+    CHECK(memory.ticks == 1);
+
+    // the pacer on its own
+    SpawnPacer p;
+    const SpawnPacer::Limits limits{.startBytes = 1000, .maxBytes = 8000, .tickRate = 20};
+    Tick tick = 100;
+    auto flood = [&](uint32_t delay) {  // one tick with more to spawn than fits; its snapshot is confirmed `delay` ticks later
+        ++tick;
+        if (delay) p.acked(tick - delay, tick);
+        p.begin(tick, limits);
+        size_t bytes = 0;
+        while (p.open()) p.take(100), bytes += 100;
+        p.sent(tick);
+        return bytes;
+    };
+    CHECK(flood(0) == 4096 / 100 * 100 + 100);  // the first tick: a burst
+    for (int i = 0; i < 8; ++i) CHECK(flood(0) == 1000 && !p.held());  // nothing known yet: no more than at the start
+    for (int i = 0; i < 6; ++i) flood(0);
+    CHECK(p.held() && flood(0) == 100);  // nothing confirmed for half a second: one at a time
+    for (int i = 0; i < 100; ++i) flood(2);
+    CHECK(!p.held() && p.bytesPerTick() == 8000.0);
+    for (int i = 0; i < 4; ++i) flood(3 + i);  // the confirmations come later and later
+    CHECK(p.held() && p.bytesPerTick() < 8000.0);
+    for (int i = 0; i < 100; ++i) flood(2);
+    CHECK(!p.held() && p.bytesPerTick() == 8000.0);
+    tick += 100;  // quiet: a flood starts anew
+    p.acked(tick - 2, tick);
+    CHECK(flood(2) == 4100 && p.bytesPerTick() == 1000.0);
+
+    // the settings reach the server
+    NetworkSettings n;
+    CHECK(n.spawns.spread);
+    n.spawns = {false, 30.0f, 0.0f};
+    NetworkSettings back;
+    back.read(nlohmann::json::parse(n.write().dump()));
+    ProjectSettings project;
+    project.set(back);
+    const ServerSettings server = serverSettings(project);
+    CHECK(!server.spawns.spread && server.spawns.startKilobytesPerSecond == 30.0f && server.spawns.maxKilobytesPerSecond == 0.0f);
+}
+
 // ---------------------------------------------------------------- maps
 
 static void testMapFiles() {
@@ -8358,6 +8549,7 @@ int main(int argc, char** argv) {
         {"crowd sheets", testCrowdSheets},
         {"far crowds", testFarCrowds},
         {"adaptive budget", testAdaptiveBudget},
+        {"many entities coming into view: spawned over several ticks", testSpawnsOverTicks},
         {"map files and the map registry", testMapFiles},
         {"instancing policies", testInstancePolicies},
         {"moving players between maps", testMapTransfer},
