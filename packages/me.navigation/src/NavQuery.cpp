@@ -10,6 +10,7 @@
 #include <DetourNavMesh.h>
 #include <DetourNavMeshQuery.h>
 
+#include "NavDetour.h"
 #include "me/core/Math.h"
 #include "me/navigation/NavMeshBuild.h"
 
@@ -26,7 +27,7 @@ public:
         if (area >= 32 || !(owner_.mask_ >> area & 1u)) return false;
         return !owner_.disabled_ || owner_.disabled_->empty() || !owner_.disabled_->count(ref);
     }
-    float getCost(const float* pa, const float* pb, const dtPolyRef, const dtMeshTile*, const dtPoly*, const dtPolyRef, const dtMeshTile*,
+    double getCost(const double* pa, const double* pb, const dtPolyRef, const dtMeshTile*, const dtPoly*, const dtPolyRef, const dtMeshTile*,
                   const dtPoly* curPoly, const dtPolyRef, const dtMeshTile*, const dtPoly*) const override {
         const uint32_t area = areaOfDetour(curPoly->getArea());
         return dtVdist(pa, pb) * (area < 32 ? owner_.costs_[area] : 1.0f);
@@ -60,15 +61,13 @@ void AreaFilter::setMask(uint32_t areaMask) { mask_ = areaMask & ~(1u << kNavAre
 // ---------------------------------------------------------------- query
 
 namespace {
-const float kExtents[3] = {2.0f, 4.0f, 2.0f};  // findNearestPoly's box around a point (half sizes)
-
 thread_local uint32_t* t_rng = nullptr;
-float randomFloat() {
+double randomFloat() {
     uint32_t& s = *t_rng;  // xorshift32
     s ^= s << 13;
     s ^= s >> 17;
     s ^= s << 5;
-    return static_cast<float>(s >> 8) * (1.0f / 16777216.0f);
+    return static_cast<double>(s >> 8) * (1.0 / 16777216.0);
 }
 }  // namespace
 
@@ -90,44 +89,45 @@ uint32_t NavQuery::areaOf(uint64_t poly) const {
     return areaOfDetour(p->getArea());
 }
 
-bool NavQuery::polyHeight(uint64_t poly, Vec3 position, float& height) const {
-    const float p[3] = {position.x, position.y, position.z};
-    return mesh_ && dtStatusSucceed(query_->getPolyHeight(poly, p, &height));
+bool NavQuery::polyHeight(uint64_t poly, const WorldPosition& position, double& height) const {
+    return mesh_ && dtStatusSucceed(query_->getPolyHeight(poly, DtPos(position), &height));
 }
 
-bool NavQuery::samplePosition(Vec3 position, float maxDistance, const AreaFilter& filter, NavPoint& out) const {
+bool NavQuery::samplePosition(const WorldPosition& position, float maxDistance, const AreaFilter& filter, NavPoint& out) const {
     if (!mesh_) return false;
-    const float p[3] = {position.x, position.y, position.z};
+    const DtPos at(position);
+    const double* p = at;
     const float r = std::max(maxDistance, 0.01f);
-    const float ext[3] = {r, std::max(2.0f * r, 2.0f), r};
+    const double ext[3] = {r, std::max(2.0f * r, 2.0f), r};
     dtPolyRef ref = 0;
-    float nearest[3];
+    double nearest[3];
     bool overPoly = false;
     if (dtStatusFailed(query_->findNearestPoly(p, ext, &filter.detour(), &ref, nearest, &overPoly)) || !ref) return false;
-    const float dx = nearest[0] - p[0], dz = nearest[2] - p[2];
+    const double dx = nearest[0] - p[0], dz = nearest[2] - p[2];
     if (dx * dx + dz * dz > r * r) return false;
-    out.position = {nearest[0], nearest[1], nearest[2]};
+    out.position = fromDt(nearest);
     out.poly = ref;
     out.area = areaOf(ref);
     return true;
 }
 
-bool NavQuery::randomPointInRadius(Vec3 center, float radius, const AreaFilter& filter, uint32_t& rngState, NavPoint& out) const {
+bool NavQuery::randomPointInRadius(const WorldPosition& center, float radius, const AreaFilter& filter, uint32_t& rngState, NavPoint& out) const {
     NavPoint start;
     if (!samplePosition(center, std::max(radius, 1.0f), filter, start)) return false;
     if (rngState == 0) rngState = 0x9E3779B9u;
     t_rng = &rngState;
     // Detour picks a polygon reachable within the radius and a point anywhere in it: big polygons put
     // points outside. A few tries keep the first inside the circle, else the closest one.
-    const float c[3] = {start.position.x, start.position.y, start.position.z};
+    const DtPos middle(start.position);
+    const double* c = middle;
     const float r = std::max(radius, 0.01f);
     dtPolyRef best = 0;
-    float bestPoint[3] = {0, 0, 0}, bestDistance = 1e30f;
+    double bestPoint[3] = {0, 0, 0}, bestDistance = 1e30;
     for (int attempt = 0; attempt < 8; ++attempt) {
         dtPolyRef ref = 0;
-        float pt[3];
+        double pt[3];
         if (dtStatusFailed(query_->findRandomPointAroundCircle(start.poly, c, r, &filter.detour(), randomFloat, &ref, pt)) || !ref) break;
-        const float dx = pt[0] - c[0], dz = pt[2] - c[2], d = dx * dx + dz * dz;
+        const double dx = pt[0] - c[0], dz = pt[2] - c[2], d = dx * dx + dz * dz;
         if (d < bestDistance) {
             bestDistance = d;
             best = ref;
@@ -137,30 +137,30 @@ bool NavQuery::randomPointInRadius(Vec3 center, float radius, const AreaFilter& 
     }
     t_rng = nullptr;
     if (!best) return false;
-    out.position = {bestPoint[0], bestPoint[1], bestPoint[2]};
+    out.position = fromDt(bestPoint);
     out.poly = best;
     out.area = areaOf(best);
     return true;
 }
 
-float raycastStep(const dtNavMesh& mesh) { return std::max(1.0f, mesh.getParams()->tileWidth * 0.5f); }
+float raycastStep(const dtNavMesh& mesh) { return std::max(1.0f, static_cast<float>(mesh.getParams()->tileWidth) * 0.5f); }
 
 namespace {
 
 // Ray (o + t d) against triangle (a, b, c), both sides. t in [0, tmax].
-bool rayTriangle(const float* o, const float* d, const float* a, const float* b, const float* c, float tmax, float& t) {
-    float e1[3], e2[3], p[3], q[3], s[3];
+bool rayTriangle(const double* o, const double* d, const double* a, const double* b, const double* c, double tmax, double& t) {
+    double e1[3], e2[3], p[3], q[3], s[3];
     dtVsub(e1, b, a);
     dtVsub(e2, c, a);
     dtVcross(p, d, e2);
-    const float det = dtVdot(e1, p);
-    if (std::abs(det) < 1e-10f) return false;
-    const float inv = 1.0f / det;
+    const double det = dtVdot(e1, p);
+    if (std::abs(det) < 1e-10) return false;
+    const double inv = 1.0 / det;
     dtVsub(s, o, a);
-    const float u = dtVdot(s, p) * inv;
+    const double u = dtVdot(s, p) * inv;
     if (u < 0.0f || u > 1.0f) return false;
     dtVcross(q, s, e1);
-    const float v = dtVdot(d, q) * inv;
+    const double v = dtVdot(d, q) * inv;
     if (v < 0.0f || u + v > 1.0f) return false;
     t = dtVdot(e2, q) * inv;
     return t >= 0.0f && t <= tmax;
@@ -178,27 +178,29 @@ public:
 
 }  // namespace
 
-bool NavQuery::raycast(Vec3 origin, Vec3 direction, float maxDistance, const AreaFilter& filter, NavHit& out) const {
+bool NavQuery::raycast(const WorldPosition& origin, Vec3 direction, float maxDistance, const AreaFilter& filter, NavHit& out) const {
     if (!mesh_ || maxDistance <= 0.0f) return false;
     Vec3 dir = normalize(direction);
     if (dot(dir, dir) < 0.5f) return false;
-    const float o[3] = {origin.x, origin.y, origin.z}, d[3] = {dir.x, dir.y, dir.z};
-    const float step = raycastStep(*mesh_);
-    float best = maxDistance;
+    const DtPos from(origin);
+    const double* o = from;
+    const double d[3] = {dir.x, dir.y, dir.z};
+    const double step = raycastStep(*mesh_);
+    double best = maxDistance;
     bool found = false;
     std::vector<dtPolyRef> polys;
     PolyCollector collector;
     collector.out = &polys;
     // pieces of the ray in order: the nearest hit is in the first piece that has one (or a later
     // piece's polygons reach back into it: they are tested too, so keep going while best > piece start)
-    for (float t0 = 0.0f; t0 < best; t0 += step) {
-        const float t1 = std::min(t0 + step, best);
-        float a[3], b[3], center[3], half[3];
+    for (double t0 = 0.0; t0 < best; t0 += step) {
+        const double t1 = std::min(t0 + step, best);
+        double a[3], b[3], center[3], half[3];
         dtVmad(a, o, d, t0);
         dtVmad(b, o, d, t1);
         for (int k = 0; k < 3; ++k) {
-            center[k] = 0.5f * (a[k] + b[k]);
-            half[k] = 0.5f * std::abs(b[k] - a[k]) + 0.05f;
+            center[k] = 0.5 * (a[k] + b[k]);
+            half[k] = 0.5 * std::abs(b[k] - a[k]) + 0.05;
         }
         polys.clear();
         query_->queryPolygons(center, half, &filter.detour(), &collector);
@@ -210,20 +212,20 @@ bool NavQuery::raycast(Vec3 origin, Vec3 direction, float maxDistance, const Are
             const dtPolyDetail* pd = &tile->detailMeshes[pi];
             for (int j = 0; j < pd->triCount; ++j) {
                 const unsigned char* tri = &tile->detailTris[(pd->triBase + static_cast<unsigned int>(j)) * 4];
-                const float* v[3];
+                const double* v[3];
                 for (int k = 0; k < 3; ++k)
                     v[k] = tri[k] < poly->vertCount ? &tile->verts[poly->verts[tri[k]] * 3] : &tile->detailVerts[(pd->vertBase + (tri[k] - poly->vertCount)) * 3];
-                float t = 0.0f;
+                double t = 0.0;
                 if (rayTriangle(o, d, v[0], v[1], v[2], best, t) && (!found || t < best)) {
                     best = t;
                     found = true;
-                    float e1[3], e2[3], n[3];
+                    double e1[3], e2[3], n[3];
                     dtVsub(e1, v[1], v[0]);
                     dtVsub(e2, v[2], v[0]);
                     dtVcross(n, e1, e2);
                     dtVnormalize(n);
-                    if (n[1] < 0.0f) dtVscale(n, n, -1.0f);  // the walkable side is up
-                    out.normal = {n[0], n[1], n[2]};
+                    if (n[1] < 0.0) dtVscale(n, n, -1.0);  // the walkable side is up
+                    out.normal = fromDt(n);
                     out.poly = ref;
                     out.area = areaOfDetour(poly->getArea());
                 }
@@ -232,59 +234,62 @@ bool NavQuery::raycast(Vec3 origin, Vec3 direction, float maxDistance, const Are
         if (found && best <= t1) break;
     }
     if (!found) return false;
-    out.distance = best;
-    out.position = origin + dir * best;
+    double hit[3];
+    dtVmad(hit, o, d, best);
+    out.distance = static_cast<float>(best);
+    out.position = fromDt(hit);
     return true;
 }
 
-bool NavQuery::linecast(Vec3 a, Vec3 b, const AreaFilter& filter, NavHit& out) const {
+bool NavQuery::linecast(const WorldPosition& a, const WorldPosition& b, const AreaFilter& filter, NavHit& out) const {
     out = NavHit{};
     NavPoint start;
     if (!samplePosition(a, 1.0f, filter, start)) return false;
-    const float s[3] = {start.position.x, start.position.y, start.position.z}, e[3] = {b.x, b.y, b.z};
-    float t = 0.0f, normal[3] = {0, 0, 0};
+    const DtPos from(start.position), to(b);
+    const double *s = from, *e = to;
+    double t = 0.0, normal[3] = {0, 0, 0};
     dtPolyRef path[256];
     int count = 0;
     if (dtStatusFailed(query_->raycast(start.poly, s, e, &filter.detour(), &t, normal, path, &count, 256))) return false;
     const dtPolyRef last = count > 0 ? path[count - 1] : start.poly;
-    const bool blocked = t <= 1.0f;
-    const float f = blocked ? t : 1.0f;
-    Vec3 p{s[0] + (e[0] - s[0]) * f, s[1] + (e[1] - s[1]) * f, s[2] + (e[2] - s[2]) * f};
-    float h = p.y;
-    if (polyHeight(last, p, h)) p.y = h;
-    out.position = p;
-    out.normal = {normal[0], normal[1], normal[2]};
+    const bool blocked = t <= 1.0;
+    double p[3];
+    dtVlerp(p, s, e, blocked ? t : 1.0);
+    query_->getPolyHeight(last, p, &p[1]);  // (outside the polygon: left as it is)
+    out.position = fromDt(p);
+    out.normal = fromDt(normal);
     out.poly = last;
     out.area = areaOf(last);
-    const float dx = p.x - s[0], dz = p.z - s[2];
-    out.distance = std::sqrt(dx * dx + dz * dz);
+    const double dx = p[0] - s[0], dz = p[2] - s[2];
+    out.distance = static_cast<float>(std::sqrt(dx * dx + dz * dz));
     return blocked;
 }
 
-int NavQuery::findPath(Vec3 a, Vec3 b, const AreaFilter& filter, Vec3* corners, int maxCorners, PathResult* result) {
+int NavQuery::findPath(const WorldPosition& a, const WorldPosition& b, const AreaFilter& filter, WorldPosition* corners, int maxCorners, PathResult* result) {
     if (result) *result = PathResult::None;
     if (!mesh_ || maxCorners < 2) return 0;
     NavPoint start, end;
     if (!samplePosition(a, 2.0f, filter, start) || !samplePosition(b, 2.0f, filter, end)) return 0;
     std::vector<dtPolyRef> path(std::max<uint32_t>(maxNodes_, 256));
     int count = 0;
-    const float s[3] = {start.position.x, start.position.y, start.position.z}, e[3] = {end.position.x, end.position.y, end.position.z};
+    const DtPos from(start.position), to(end.position);
+    const double *s = from, *e = to;
     const dtStatus status = query_->findPath(start.poly, end.poly, s, e, &filter.detour(), path.data(), &count, static_cast<int>(path.size()));
     if (dtStatusFailed(status) || count == 0) return 0;
-    float target[3] = {e[0], e[1], e[2]};
+    double target[3] = {e[0], e[1], e[2]};
     const bool complete = path[count - 1] == end.poly;
     if (!complete) query_->closestPointOnPoly(path[count - 1], e, target, nullptr);  // as close as it gets
-    std::vector<float> straight(static_cast<size_t>(maxCorners) * 3);
+    std::vector<double> straight(static_cast<size_t>(maxCorners) * 3);
     int n = 0;
     if (dtStatusFailed(query_->findStraightPath(s, target, path.data(), count, straight.data(), nullptr, nullptr, &n, maxCorners))) return 0;
-    for (int i = 0; i < n; ++i) corners[i] = {straight[3 * i], straight[3 * i + 1], straight[3 * i + 2]};
+    for (int i = 0; i < n; ++i) corners[i] = fromDt(&straight[static_cast<size_t>(3 * i)]);
     if (result) *result = complete && !dtStatusDetail(status, DT_PARTIAL_RESULT) ? PathResult::Complete : PathResult::Partial;
     return n;
 }
 
-bool NavQuery::isReachable(Vec3 a, Vec3 b, const AreaFilter& filter) {
+bool NavQuery::isReachable(const WorldPosition& a, const WorldPosition& b, const AreaFilter& filter) {
     PathResult result = PathResult::None;
-    Vec3 buffer[64];  // only whether the polygon path is complete matters
+    WorldPosition buffer[64];  // only whether the polygon path is complete matters
     return findPath(a, b, filter, buffer, 64, &result) > 0 && result == PathResult::Complete;
 }
 

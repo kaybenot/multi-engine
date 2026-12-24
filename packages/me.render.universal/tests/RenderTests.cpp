@@ -2997,6 +2997,91 @@ int testGpu(const std::string& outPrefix, bool validation) {
     return 0;
 }
 
+// The picture an effect makes after `frames` steps of exactly 0.1 s, with the effect, the camera and the ground
+// moved by `offset`. at(frame): where the effect is, from there.
+Image playEffect(AppWindow& app, SceneRenderer& scene, SceneView view, const WorldPosition& offset, uint64_t id, uint64_t asset, int frames,
+                 const std::function<Vec3(int)>& at) {
+    SceneEffect fx;
+    fx.id = id;
+    fx.asset = asset;
+    fx.seed = 7;
+    fx.entity = 77;
+    const WorldPosition eye = offset + view.cameraPosition;
+    const Mat4 turn = view.view;
+    for (int frame = 0; frame < frames; ++frame) {
+        const Vec3 p = at(frame);
+        fx.position = offset + p;
+        view.cameraPosition = eye + p;
+        // the view matrix, for a camera there
+        view.view = turn;
+        const Vec3 e = view.cameraPosition;
+        for (int r = 0; r < 3; ++r) view.view.m[3][r] = -(turn.m[0][r] * e.x + turn.m[1][r] * e.y + turn.m[2][r] * e.z);
+        view.lighting.effects = {fx};
+        std::vector<DrawItem> items = {box(fx.position + Vec3{0, 1.0f, 0}, {0.5f, 1.0f, 0.5f}, 0.3f, 0.3f, 0.35f)};
+        items[0].positionRest = (fx.position + Vec3{0, 1.0f, 0}).rest;
+        items[0].entity = 77;
+        app.pollEvents({});
+        app.beginUi();
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
+        // (a step is at most 0.1 s long: waiting for longer makes every step the same)
+        std::this_thread::sleep_for(std::chrono::milliseconds(101));
+    }
+    app.device().waitIdle();
+    return readback(app.device(), scene.colorImage(), 640, 400);
+}
+
+// How different two pictures are: the average over the pixels, and the share of pixels that clearly differ.
+std::pair<double, double> pictureDifference(const Image& a, const Image& b) {
+    double sum = 0.0, differing = 0.0;
+    for (size_t i = 0; i < a.rgba.size(); i += 4) {
+        int most = 0;
+        for (size_t c = 0; c < 3; ++c) most = std::max(most, std::abs(int{a.rgba[i + c]} - int{b.rgba[i + c]}));
+        sum += most;
+        differing += most > 12;
+    }
+    const double pixels = static_cast<double>(a.rgba.size() / 4);
+    return {sum / pixels, differing / pixels};
+}
+
+// Effects hundreds of kilometers from the origin look like they do next to it, and an effect that travels keeps
+// its particles when it gets another anchor.
+void testFarEffects(AppWindow& app, SceneRenderer& scene, SceneView view, const std::vector<std::filesystem::path>& files, const std::string& outPrefix) {
+    const WorldPosition farAway = WorldPosition::at(819200.0, 0.0, -655360.0);  // (whole periods of the noise)
+    const auto still = [](int) { return Vec3{}; };
+    uint64_t id = 9000;
+    for (const char* name : {"Fire", "Sparks", "Trails", "Magic_Orb"}) {
+        const auto file = std::find_if(files.begin(), files.end(), [&](const auto& f) { return f.stem().string() == name; });
+        CHECK(file != files.end());
+        if (file == files.end()) continue;
+        const uint64_t asset = static_cast<uint64_t>(file - files.begin()) + 1;
+        const Image nothing = playEffect(app, scene, view, WorldPosition{}, ++id, 0, 1, still);
+        const Image near = playEffect(app, scene, view, WorldPosition{}, ++id, asset, 16, still);
+        const Image again = playEffect(app, scene, view, WorldPosition{}, ++id, asset, 16, still);
+        const Image away = playEffect(app, scene, view, farAway, ++id, asset, 16, still);
+        away.writePpm(outPrefix + "_vfxfar_" + name + ".ppm");
+        near.writePpm(outPrefix + "_vfxnear_" + name + ".ppm");
+        const auto [shown, shownPixels] = pictureDifference(near, nothing);
+        const double same = pictureDifference(near, again).first;
+        const auto [far, farPixels] = pictureDifference(near, away);
+        std::printf("  %-10s far away: %.4f from the picture at the origin (played twice there: %.4f; without the effect: %.4f)\n", name, far, same, shown);
+        CHECK(shownPixels > 0.0002 && farPixels < shownPixels * 0.05 && far < shown * 0.05 + same);
+    }
+    // the same way twice: once from where the effect has another anchor, which changes on the way
+    const auto trails = std::find_if(files.begin(), files.end(), [](const auto& f) { return f.stem().string() == "Trails"; });
+    if (trails == files.end()) return;
+    const uint64_t asset = static_cast<uint64_t>(trails - files.begin()) + 1;
+    const WorldPosition from = WorldPosition::at(1015.0, 0.0, 0.0);
+    const auto travel = [](int frame) { return Vec3{0.8f * static_cast<float>(frame), 0.0f, 0.0f}; };
+    const Image nothing = playEffect(app, scene, view, from, ++id, 0, 1, still);
+    const Image stays = playEffect(app, scene, view, from, ++id, asset, 20, travel);
+    const Image changes = playEffect(app, scene, view, from, ++id, asset, 20, [&](int frame) { return frame == 0 ? Vec3{-515.0f, 0.0f, 0.0f} : travel(frame); });
+    stays.writePpm(outPrefix + "_vfxtravel_near.ppm");
+    changes.writePpm(outPrefix + "_vfxtravel_anchor.ppm");
+    const double shown = pictureDifference(stays, nothing).first, off = pictureDifference(stays, changes).first;
+    std::printf("  travelling past another anchor: %.4f from the same way without one (without the effect: %.4f)\n", off, shown);
+    CHECK(shown > 0.0 && off < shown * 0.5);  // (thin lines, seen by a camera that moves: their edges shimmer)
+}
+
 // Visual effects on the GPU: every compiled effect in `dir` (vfx_graph_tests writes the VFX Graph
 // templates there) plays for a while; it must load, simulate (particles alive) and draw without
 // validation errors.
@@ -3113,6 +3198,7 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
         }
         scene.setQuality(QualityLevel{});
     }
+    testFarEffects(app, scene, view, files, outPrefix);
     view.lighting.effects.clear();
     app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
     app.device().waitIdle();

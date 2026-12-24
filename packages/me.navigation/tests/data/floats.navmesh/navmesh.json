@@ -1,0 +1,22 @@
+{
+  "agents": [
+    {
+      "bytes": 13096,
+      "file": "Humanoid",
+      "height": 1.7999999523162842,
+      "maxClimb": 0.3499999940395355,
+      "maxSlope": 0.8700000047683716,
+      "name": "Humanoid",
+      "polygons": 68,
+      "radius": 0.4000000059604645,
+      "settingsHash": "b740b4d6f1b734c0",
+      "swim": false,
+      "tiles": 4
+    }
+  ],
+  "cellHeight": 0.10000000149011612,
+  "cellSize": 0.25,
+  "mapCellSize": 0.0,
+  "tileSize": 32.0,
+  "version": 1
+}

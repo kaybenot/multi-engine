@@ -74,7 +74,7 @@ struct NavAgent {
 };
 
 struct NavDestination {
-    Vec3 target;
+    WorldPosition target;
     uint32_t version = 0;  // a new value = a new request (C# Navigation.SetDestination increments it)
     uint32_t mode = 0;     // NavDestinationMode
 };
@@ -127,7 +127,7 @@ struct NavFailed {
 struct NavLinkReached {
     EntityId entity = kInvalidEntity;
     EntityId link = kInvalidEntity;  // the NavLink entity (0 if it has gone)
-    Vec3 start, end;                 // where the agent got on and where it gets off (world space)
+    WorldPosition start, end;        // where the agent got on and where it gets off (world space)
 };
 
 inline constexpr const char* kNavAgentName = "MultiEngine.NavAgent";

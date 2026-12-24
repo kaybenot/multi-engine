@@ -149,7 +149,7 @@ public partial struct NavAgent : IComponent
 public partial struct NavDestination : IComponent
 {
     /// <summary>The destination in world space.</summary>
-    public Vector3 Target;
+    public WorldPosition Target;
     /// <summary>Changes with every request (the system compares it with the last one it saw).</summary>
     public uint Version;
     /// <summary>Move or Stop.</summary>
@@ -316,7 +316,7 @@ public partial struct NavLinkReached : IEvent
     /// <summary>The link's entity.</summary>
     public EntityId Link;
     /// <summary>Where the agent got on (world).</summary>
-    public Vector3 Start;
+    public WorldPosition Start;
     /// <summary>Where it gets off (world).</summary>
-    public Vector3 End;
+    public WorldPosition End;
 }

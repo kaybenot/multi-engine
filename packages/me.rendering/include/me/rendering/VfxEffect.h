@@ -27,6 +27,7 @@
 
 #include "me/assets/Material.h"
 #include "me/core/Math.h"
+#include "me/core/Types.h"
 
 namespace me::vfx {
 
@@ -160,7 +161,7 @@ struct EffectEvent {
     std::string name;
     uint32_t count = 0;            // direct events: particles to spawn (0 = the Event context's count)
     bool hasPosition = false;
-    Vec3 position;                 // world space
+    WorldPosition position;        // world space
     std::array<float, 4> color{1, 1, 1, 1};
     Vec3 velocity;
 };

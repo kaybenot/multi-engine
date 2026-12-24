@@ -202,17 +202,65 @@ FetchContent_Declare(recastnavigation
     SOURCE_SUBDIR __no_cmake__)
 FetchContent_MakeAvailable(recastnavigation)
 set(_rn ${recastnavigation_SOURCE_DIR})
+# Detour keeps positions in float, whose steps are centimeters long hundreds of kilometers from the origin. The engine
+# compiles copies of its sources in which every float is a double (Recast stays as it is: a tile is built around its own
+# corner). The version numbers of the data are raised by 100, so data in floats is not taken for it
+# (packages/me.navigation/src/NavTileFormat.cpp converts baked files that have it), and its parts are aligned to 8 bytes.
+set(_dt ${CMAKE_BINARY_DIR}/detour_double)
+foreach(_file
+        Detour/Include/DetourAlloc.h Detour/Include/DetourAssert.h Detour/Include/DetourCommon.h Detour/Include/DetourMath.h
+        Detour/Include/DetourNavMesh.h Detour/Include/DetourNavMeshBuilder.h Detour/Include/DetourNavMeshQuery.h
+        Detour/Include/DetourNode.h Detour/Include/DetourStatus.h
+        Detour/Source/DetourAlloc.cpp Detour/Source/DetourAssert.cpp Detour/Source/DetourCommon.cpp Detour/Source/DetourNavMesh.cpp
+        Detour/Source/DetourNavMeshBuilder.cpp Detour/Source/DetourNavMeshQuery.cpp Detour/Source/DetourNode.cpp
+        DetourTileCache/Include/DetourTileCache.h DetourTileCache/Include/DetourTileCacheBuilder.h
+        DetourTileCache/Source/DetourTileCache.cpp DetourTileCache/Source/DetourTileCacheBuilder.cpp
+        DetourCrowd/Include/DetourPathCorridor.h DetourCrowd/Source/DetourPathCorridor.cpp)
+    file(READ ${_rn}/${_file} _code)
+    string(REPLACE "<float.h>" "<cfloat>" _code "${_code}")
+    string(REGEX REPLACE "([^A-Za-z0-9_])float([^A-Za-z0-9_])" "\\1double\\2" _code "${_code}")
+    string(REGEX REPLACE "([^A-Za-z0-9_])(fabs|sqrt|floor|ceil|cos|sin|atan2)f\\(" "\\1\\2(" _code "${_code}")
+    string(REGEX REPLACE "([^A-Za-z0-9_.])([0-9]+(\\.[0-9]*)?(e-?[0-9]+)?)f([^A-Za-z0-9_])" "\\1\\2\\5" _code "${_code}")
+    string(REPLACE "FLT_MAX" "DBL_MAX" _code "${_code}")
+    if(_file STREQUAL "Detour/Include/DetourCommon.h")
+        string(REPLACE "return (x+3) & ~3;" "return (x+7) & ~7;" _changed "${_code}")
+        string(REPLACE "inline void dtSwapEndian(double* v)
+{
+	unsigned char* x = (unsigned char*)v;
+	dtSwapByte(x+0, x+3); dtSwapByte(x+1, x+2);" "inline void dtSwapEndian(double* v)
+{
+	unsigned char* x = (unsigned char*)v;
+	dtSwapByte(x+0, x+7); dtSwapByte(x+1, x+6); dtSwapByte(x+2, x+5); dtSwapByte(x+3, x+4);" _changed "${_changed}")
+        if(NOT _changed MATCHES "x\\+7\\) & ~7" OR NOT _changed MATCHES "x\\+3, x\\+4")
+            message(FATAL_ERROR "DetourCommon.h changed: adapt the copy in doubles in cmake/DependenciesCore.cmake")
+        endif()
+        set(_code "${_changed}")
+    endif()
+    string(REPLACE "DT_NAVMESH_VERSION = 7;" "DT_NAVMESH_VERSION = 107;" _code "${_code}")
+    string(REPLACE "DT_TILECACHE_VERSION = 1;" "DT_TILECACHE_VERSION = 101;" _code "${_code}")
+    string(PREPEND _code "// Altered by Multi Engine (cmake/DependenciesCore.cmake): double instead of float. Not the original Detour.\n")
+    file(CONFIGURE OUTPUT ${_dt}/${_file} CONTENT "@_code@" @ONLY)  # (written only when it changed)
+endforeach()
+foreach(_check "Detour/Include/DetourNavMesh.h|VERSION = 107" "DetourTileCache/Include/DetourTileCacheBuilder.h|VERSION = 101")
+    string(REPLACE "|" ";" _check "${_check}")
+    list(GET _check 0 _file)
+    list(GET _check 1 _expected)
+    file(READ ${_dt}/${_file} _code)
+    if(NOT _code MATCHES "${_expected}")
+        message(FATAL_ERROR "${_file} has another data version: raise it in cmake/DependenciesCore.cmake and look at NavTileFormat.cpp")
+    endif()
+endforeach()
 add_library(me_recast STATIC
     ${_rn}/Recast/Source/Recast.cpp ${_rn}/Recast/Source/RecastAlloc.cpp ${_rn}/Recast/Source/RecastArea.cpp
     ${_rn}/Recast/Source/RecastAssert.cpp ${_rn}/Recast/Source/RecastContour.cpp ${_rn}/Recast/Source/RecastFilter.cpp
     ${_rn}/Recast/Source/RecastLayers.cpp ${_rn}/Recast/Source/RecastMesh.cpp ${_rn}/Recast/Source/RecastMeshDetail.cpp
     ${_rn}/Recast/Source/RecastRasterization.cpp ${_rn}/Recast/Source/RecastRegion.cpp
-    ${_rn}/Detour/Source/DetourAlloc.cpp ${_rn}/Detour/Source/DetourAssert.cpp ${_rn}/Detour/Source/DetourCommon.cpp
-    ${_rn}/Detour/Source/DetourNavMesh.cpp ${_rn}/Detour/Source/DetourNavMeshBuilder.cpp
-    ${_rn}/Detour/Source/DetourNavMeshQuery.cpp ${_rn}/Detour/Source/DetourNode.cpp
-    ${_rn}/DetourTileCache/Source/DetourTileCache.cpp ${_rn}/DetourTileCache/Source/DetourTileCacheBuilder.cpp
-    ${_rn}/DetourCrowd/Source/DetourPathCorridor.cpp)
-target_include_directories(me_recast SYSTEM PUBLIC ${_rn}/Recast/Include ${_rn}/Detour/Include ${_rn}/DetourTileCache/Include ${_rn}/DetourCrowd/Include)
+    ${_dt}/Detour/Source/DetourAlloc.cpp ${_dt}/Detour/Source/DetourAssert.cpp ${_dt}/Detour/Source/DetourCommon.cpp
+    ${_dt}/Detour/Source/DetourNavMesh.cpp ${_dt}/Detour/Source/DetourNavMeshBuilder.cpp
+    ${_dt}/Detour/Source/DetourNavMeshQuery.cpp ${_dt}/Detour/Source/DetourNode.cpp
+    ${_dt}/DetourTileCache/Source/DetourTileCache.cpp ${_dt}/DetourTileCache/Source/DetourTileCacheBuilder.cpp
+    ${_dt}/DetourCrowd/Source/DetourPathCorridor.cpp)
+target_include_directories(me_recast SYSTEM PUBLIC ${_rn}/Recast/Include ${_dt}/Detour/Include ${_dt}/DetourTileCache/Include ${_dt}/DetourCrowd/Include)
 # 64-bit polygon references (maps of 4 x 4 km have more tiles than 32-bit references allow) and a
 # virtual query filter (per-instance filters: area masks, switched off polygons). Every user of the
 # headers must see the same definitions: they are PUBLIC.

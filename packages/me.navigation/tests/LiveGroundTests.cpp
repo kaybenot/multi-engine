@@ -122,7 +122,7 @@ public:
     float way(Vec3 from, Vec3 to) {
         nav::NavQuery* q = navigation.gameplayQuery(0);
         if (!q) return -1.0f;
-        Vec3 corners[128];
+        WorldPosition corners[128];
         nav::PathResult result = nav::PathResult::None;
         const int n = q->findPath(from, to, navigation.filter(0, ~0u), corners, 128, &result);
         if (result != nav::PathResult::Complete) return -1.0f;

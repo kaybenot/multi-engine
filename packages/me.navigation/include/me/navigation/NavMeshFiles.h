@@ -10,7 +10,8 @@
 //
 // Tile files: "MENAVT" + version byte, uint32 tile count, then per tile int32 x, int32 z, uint64 input
 // hash, uint32 polygons, uint32 blob count, per blob uint32 size + bytes. Little endian. A tile without
-// blobs had nothing walkable (its hash is kept, so it is not built again).
+// blobs had nothing walkable (its hash is kept, so it is not built again). Version 2; files of version 1 (positions in
+// floats) are read as well: their tiles are converted.
 #include <filesystem>
 #include <string>
 #include <vector>

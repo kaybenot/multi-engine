@@ -97,6 +97,12 @@ PortDef attributeValue(const Attribute& a, const std::string& name) {
 
 // The particle's world position (operators' default "Position" input).
 const char* kWorldPosition = "vfxSimToWorld(P.position)";
+// Where noise is read: at a position from the graph, or at the particle.
+std::string noisePosition(EmitContext& c) { return c.connected(0) ? c.input(0) : "vfxNoisePosition(" + std::string(kWorldPosition) + ")"; }
+// An input that is a position in the world: a graph gives the world's own coordinates, the particles
+// count from the effect's anchor (me_vfx.slang).
+std::string worldInput(EmitContext& c, int input) { return "vfxFromAbsolute(" + c.input(input) + ")"; }
+bool isPosition(const Attribute& a) { return std::string_view(a.name) == "position" || std::string_view(a.name) == "targetPosition"; }
 const char* kAge01 = "saturate(P.age / max(P.lifetime, 1e-5))";
 
 void addBlock(NodeLibrary& lib, NodeDef d, uint8_t contexts) {
@@ -293,6 +299,16 @@ void registerAttributeBlocks(NodeLibrary& lib) {
                 next = 2;
             }
             const std::string target = std::string("P.") + a.name;
+            if (isPosition(a)) {  // (Add moves it by an offset: the same in every space)
+                const std::string was = "vfxSimToGraph(" + target + ")";
+                switch (c.choice("Composition")) {
+                    case 1: c.line(target + " += " + v + ";"); break;
+                    case 2: c.line(target + " = vfxGraphToSim(" + was + " * " + v + ");"); break;
+                    case 3: c.line(target + " = lerp(" + target + ", vfxGraphToSim(" + v + "), saturate(" + c.input(next) + "));"); break;
+                    default: c.line(target + " = vfxGraphToSim(" + v + ");"); break;
+                }
+                return;
+            }
             switch (c.choice("Composition")) {
                 case 1: c.line(target + " += " + v + ";"); break;
                 case 2: c.line(target + " *= " + v + ";"); break;
@@ -573,7 +589,7 @@ void registerForceBlocks(NodeLibrary& lib) {
         d.options = {choice("Mode", {"Relative", "Additive"})};
         d.emit = [](EmitContext& c) {
             const std::string n = "u" + std::to_string(c.node().id);
-            c.line("float3 " + n + "_p = vfxSimToWorld(P.position) * " + c.input(1) + " - " + c.input(6) + " * vfxTotalTime();");
+            c.line("float3 " + n + "_p = vfxNoisePosition(vfxSimToWorld(P.position)) * " + c.input(1) + " - " + c.input(6) + " * vfxTotalTime();");
             c.line("float3 " + n + "_f = vfxWorldDirToSim(vfxCurlNoise(" + n + "_p, int(clamp(" + c.input(2) + ", 1.0, 8.0)), " + c.input(3) + ", " + c.input(4) + ")) * " +
                    c.input(0) + ";");
             if (c.choice("Mode") == 1) c.line("P.velocity += " + n + "_f * dt / max(P.mass, 1e-4);");
@@ -591,7 +607,7 @@ void registerForceBlocks(NodeLibrary& lib) {
         d.emit = [](EmitContext& c) {
             const std::string n = "x" + std::to_string(c.node().id);
             const bool world = c.choice("Space") == 1;
-            c.line("float3 " + n + "_c = " + (world ? c.input(0) : "vfxLocalToWorld(" + c.input(0) + ")") + ";");
+            c.line("float3 " + n + "_c = " + (world ? worldInput(c, 0) : "vfxLocalToWorld(" + c.input(0) + ")") + ";");
             c.line("float3 " + n + "_ax = normalize(" + (world ? c.input(1) : "vfxLocalToWorldDir(" + c.input(1) + ")") + " + 1e-9);");
             c.line("float3 " + n + "_rel = vfxSimToWorld(P.position) - " + n + "_c;");
             c.line("float3 " + n + "_rad = " + n + "_rel - " + n + "_ax * dot(" + n + "_rel, " + n + "_ax);");
@@ -613,7 +629,7 @@ void registerForceBlocks(NodeLibrary& lib) {
         d.emit = [](EmitContext& c) {
             const std::string n = "a" + std::to_string(c.node().id);
             const bool world = c.choice("Space") == 1;
-            c.line("float3 " + n + "_d = " + (world ? c.input(0) : "vfxLocalToWorld(" + c.input(0) + ")") + " - vfxSimToWorld(P.position);");
+            c.line("float3 " + n + "_d = " + (world ? worldInput(c, 0) : "vfxLocalToWorld(" + c.input(0) + ")") + " - vfxSimToWorld(P.position);");
             c.line("float " + n + "_l = length(" + n + "_d);");
             const int falloff = c.choice("Falloff");
             const std::string w = falloff == 1 ? "saturate(1.0 - " + n + "_l / max(" + c.input(2) + ", 1e-4))"
@@ -678,7 +694,7 @@ void registerCollisionBlocks(NodeLibrary& lib) {
             const std::string n = "p" + std::to_string(c.node().id);
             c.line("float3 " + n + "_n = normalize(" + c.input(1) + " + 1e-9);");
             c.line("float3 " + n + "_w = vfxSimToWorld(P.position);");
-            c.line("float " + n + "_d = dot(" + n + "_w - " + c.input(0) + ", " + n + "_n) - " + c.input(5) + ";");
+            c.line("float " + n + "_d = dot(" + n + "_w - " + worldInput(c, 0) + ", " + n + "_n) - " + c.input(5) + ";");
             c.line("if (" + n + "_d < 0.0)");
             c.line("{");
             c.line("    P.position = vfxWorldToSim(" + n + "_w - " + n + "_n * " + n + "_d);");
@@ -696,7 +712,7 @@ void registerCollisionBlocks(NodeLibrary& lib) {
             const std::string n = "o" + std::to_string(c.node().id);
             const bool inside = c.choice("Mode") == 1;
             c.line("float3 " + n + "_w = vfxSimToWorld(P.position);");
-            c.line("float3 " + n + "_r = " + n + "_w - " + c.input(0) + ";");
+            c.line("float3 " + n + "_r = " + n + "_w - " + worldInput(c, 0) + ";");
             c.line("float " + n + "_l = max(length(" + n + "_r), 1e-5);");
             c.line("float3 " + n + "_n = " + n + "_r / " + n + "_l" + (inside ? " * -1.0" : "") + ";");
             c.line("float " + n + "_d = " + (inside ? c.input(1) + " - " + n + "_l" : n + "_l - " + c.input(1)) + " - " + c.input(5) + ";");
@@ -716,7 +732,7 @@ void registerCollisionBlocks(NodeLibrary& lib) {
             const std::string n = "k" + std::to_string(c.node().id);
             const bool inside = c.choice("Mode") == 1;
             c.line("float3 " + n + "_w = vfxSimToWorld(P.position);");
-            c.line("float3 " + n + "_l = " + n + "_w - " + c.input(0) + ";");
+            c.line("float3 " + n + "_l = " + n + "_w - " + worldInput(c, 0) + ";");
             c.line("float3 " + n + "_h = " + c.input(1) + " * 0.5;");
             c.line("float " + n + "_sd = vfxSdBox(" + n + "_l, " + n + "_h);");
             c.line("float3 " + n + "_n = vfxSdBoxNormal(" + n + "_l, " + n + "_h)" + (inside ? " * -1.0" : "") + ";");
@@ -755,7 +771,7 @@ void registerCollisionBlocks(NodeLibrary& lib) {
         d.options = {choice("Shape", {"Sphere", "Box"}), choice("Kill", {"Inside", "Outside"})};
         d.emit = [](EmitContext& c) {
             const std::string n = "d" + std::to_string(c.node().id);
-            c.line("float3 " + n + "_l = vfxSimToWorld(P.position) - " + c.input(0) + ";");
+            c.line("float3 " + n + "_l = vfxSimToWorld(P.position) - " + worldInput(c, 0) + ";");
             c.line(std::string("bool ") + n + "_in = " +
                    (c.choice("Shape") == 1 ? "all(abs(" + n + "_l) <= " + c.input(1) + " * 0.5)" : "length(" + n + "_l) <= " + c.input(1) + ".x") + ";");
             c.line(std::string("if (") + (c.choice("Kill") == 1 ? "!" : "") + n + "_in) alive = false;");
@@ -911,7 +927,7 @@ void registerOutputBlocks(NodeLibrary& lib) {
     {
         NodeDef d = def("vfx.out.camerafade", "Camera Fade", "Block/Output", "Fades particles close to the camera (fully gone at Near, fully there at Far, meters).");
         d.inputs = {in("Near", F, {0.3f, 0, 0, 0}), in("Far", F, {1.2f, 0, 0, 0})};
-        d.emit = code("P.alpha *= saturate((length(vfxSimToWorld(P.position) - meFrame.cameraPos.xyz) - $i0) / max($i1 - $i0, 1e-4));");
+        d.emit = code("P.alpha *= saturate((length(vfxSimToWorld(P.position) - vfxCameraPosition()) - $i0) / max($i1 - $i0, 1e-4));");
         addBlock(lib, d, o);
     }
     {
@@ -944,9 +960,10 @@ void registerOperators(NodeLibrary& lib) {
             const Attribute& a = attributeAt(c.choice("Attribute"), false);
             std::string v = std::string("P.") + a.name;
             if (a.readOnly) v = "float(" + v + ")";
-            if (c.choice("Space") == 1) {
-                if (std::string(a.name) == "position" || std::string(a.name) == "targetPosition") v = "vfxSimToWorld(" + v + ")";
-                else if (std::string(a.name) == "velocity") v = "vfxSimDirToWorld(" + v + ")";
+            if (isPosition(a)) {
+                v = c.choice("Space") == 1 ? "vfxToAbsolute(vfxSimToWorld(" + v + "))" : "vfxSimToGraph(" + v + ")";
+            } else if (c.choice("Space") == 1) {
+                if (std::string(a.name) == "velocity") v = "vfxSimDirToWorld(" + v + ")";
             }
             c.line(c.output(0) + " = " + v + ";");
         };
@@ -1021,7 +1038,7 @@ void registerOperators(NodeLibrary& lib) {
         add(d);
     }
     {
-        NodeDef d = def("vfx.op.time", "Effect Time", "VFX/Time", "Seconds since the effect started (play rate applied), this step's seconds, the frame number.");
+        NodeDef d = def("vfx.op.time", "Effect Time", "VFX/Time", "Seconds since the effect started (play rate applied), this step's seconds, the frames it has played.");
         d.outputs = {out("Time", F), out("Delta Time", F), out("Frame", F)};
         d.code = "$o0 = vfxTotalTime();\n$o1 = vfxDeltaTime();\n$o2 = vfxPush.time.z;";
         add(d);
@@ -1036,7 +1053,7 @@ void registerOperators(NodeLibrary& lib) {
         NodeDef d = def("vfx.op.effect", "Effect Transform", "VFX/Space", "The effect's entity: its position, scale and axes (world space).");
         d.outputs = {out("Position", V3), out("Scale", V3), out("Right", V3), out("Up", V3), out("Forward", V3)};
         d.code =
-            "$o0 = vfxEffectPosition();\n$o1 = vfxEffectScale();\n$o2 = normalize(vfxLocalToWorldDir(float3(1, 0, 0)));\n$o3 = normalize(vfxLocalToWorldDir(float3(0, 1, 0)));\n"
+            "$o0 = vfxToAbsolute(vfxEffectPosition());\n$o1 = vfxEffectScale();\n$o2 = normalize(vfxLocalToWorldDir(float3(1, 0, 0)));\n$o3 = normalize(vfxLocalToWorldDir(float3(0, 1, 0)));\n"
             "$o4 = normalize(vfxLocalToWorldDir(float3(0, 0, -1)));";
         add(d);
     }
@@ -1051,9 +1068,11 @@ void registerOperators(NodeLibrary& lib) {
             // into world, then out of it
             std::string v = c.input(0);
             if (from == 0) v = std::string(dir ? "vfxLocalToWorldDir(" : "vfxLocalToWorld(") + v + ")";
-            else if (from == 2) v = std::string(dir ? "vfxSimDirToWorld(" : "vfxSimToWorld(") + v + ")";
+            else if (from == 2) v = dir ? "vfxSimDirToWorld(" + v + ")" : "vfxSimToWorld(vfxGraphToSim(" + v + "))";
+            else if (!dir) v = "vfxFromAbsolute(" + v + ")";
             if (to == 1) v = std::string(dir ? "vfxWorldToLocalDir(" : "vfxWorldToLocal(") + v + ")";
-            else if (to == 2) v = std::string(dir ? "vfxWorldDirToSim(" : "vfxWorldToSim(") + v + ")";
+            else if (to == 2) v = dir ? "vfxWorldDirToSim(" + v + ")" : "vfxSimToGraph(vfxWorldToSim(" + v + "))";
+            else if (!dir) v = "vfxToAbsolute(" + v + ")";
             c.line(c.output(0) + " = " + v + ";");
         };
         add(d);
@@ -1096,7 +1115,7 @@ void registerOperators(NodeLibrary& lib) {
         d.options = {choice("Type", {"Perlin", "Value", "Cellular"})};
         d.emit = [](EmitContext& c) {
             static const int types[] = {1, 0, 2};
-            const std::string p = "(" + (c.connected(0) ? c.input(0) : std::string(kWorldPosition)) + ") * " + c.input(1);
+            const std::string p = "(" + noisePosition(c) + ") * " + c.input(1);
             const std::string args = ", " + std::to_string(types[std::clamp(c.choice("Type"), 0, 2)]) + ", int(clamp(" + c.input(2) + ", 1.0, 8.0)), " + c.input(3) +
                                      ", " + c.input(4) + ")";
             c.line(c.output(0) + " = vfxFractalNoise(" + p + args + ";");
@@ -1111,7 +1130,7 @@ void registerOperators(NodeLibrary& lib) {
                     in("Lacunarity", F, {2, 0, 0, 0})};
         d.outputs = {out("Vector", V3)};
         d.emit = [](EmitContext& c) {
-            const std::string p = "(" + (c.connected(0) ? c.input(0) : std::string(kWorldPosition)) + ") * " + c.input(1);
+            const std::string p = "(" + noisePosition(c) + ") * " + c.input(1);
             c.line(c.output(0) + " = vfxCurlNoise(" + p + ", int(clamp(" + c.input(2) + ", 1.0, 8.0)), " + c.input(3) + ", " + c.input(4) + ");");
         };
         d.keywords = {"turbulence", "flow", "swirl"};
@@ -1125,7 +1144,7 @@ void registerOperators(NodeLibrary& lib) {
         d.outputs = {out("Distance", F), out("Direction", V3)};
         d.options = {choice("Shape", {"Sphere", "Box", "Torus"})};
         d.emit = [](EmitContext& c) {
-            const std::string p = "(" + (c.connected(0) ? c.input(0) : std::string(kWorldPosition)) + " - " + c.input(1) + ")";
+            const std::string p = c.connected(0) ? "(" + c.input(0) + " - " + c.input(1) + ")" : "(" + std::string(kWorldPosition) + " - " + worldInput(c, 1) + ")";
             const std::string n = "f" + std::to_string(c.node().id);
             std::string sd;
             switch (c.choice("Shape")) {
@@ -1179,8 +1198,8 @@ void registerOperators(NodeLibrary& lib) {
         NodeDef d = def("vfx.op.camera", "Camera (VFX)", "VFX/Space", "The camera: position, where it looks, and how far the particle is from it.");
         d.outputs = {out("Position", V3), out("Forward", V3), out("Right", V3), out("Up", V3), out("Distance", F)};
         d.code =
-            "$o0 = meFrame.cameraPos.xyz;\n$o1 = meFrame.cameraDir.xyz;\n$o2 = meFrame.invView[0].xyz;\n$o3 = meFrame.invView[1].xyz;\n"
-            "$o4 = length(vfxSimToWorld(P.position) - meFrame.cameraPos.xyz);";
+            "$o0 = vfxToAbsolute(vfxCameraPosition());\n$o1 = meFrame.cameraDir.xyz;\n$o2 = meFrame.invView[0].xyz;\n$o3 = meFrame.invView[1].xyz;\n"
+            "$o4 = length(vfxSimToWorld(P.position) - vfxCameraPosition());";
         add(d);
     }
     {

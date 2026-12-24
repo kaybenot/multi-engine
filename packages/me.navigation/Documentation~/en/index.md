@@ -120,6 +120,8 @@ The server loads a map's mesh when it creates an instance. Every instance of the
 * **Shared target**: when many agents (the "Shared target" setting) wait in the queue for the same place, their paths come from one flow field (one search from the target, within the field's radius) instead of a search each — a crowd running to one point does not clog the queue.
 * **Streaming maps**: the mesh is saved in files per map cell. The server loads all of it. A client with "Navigation mesh on clients" keeps only the tiles of the cells around the camera (the Full ring of cell streaming) — client queries beyond that ring find nothing.
 
+* **Far from the origin**: meshes, paths and agents are exact at any distance. Positions in the API ([Navigation](api:Navigation), `NavDestination.Target`) are [WorldPosition](api:WorldPosition): keep them as such in very large worlds, a `Vector3` works too and rounds. Meshes baked by an older version still load; the next bake makes all of their tiles again.
+
 ## In the editor
 
 - **The Navigation window**: bake, auto-bake, progress, statistics per agent type, notes, the overlay (mesh, tile borders, agent type).

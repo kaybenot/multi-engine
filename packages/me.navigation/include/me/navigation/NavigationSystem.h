@@ -70,7 +70,7 @@ public:
 
     // ---- commands of game code (C#), carried out at the start of the next update
     // Puts an agent somewhere else at once (its Transform now; its path from there next tick).
-    void warp(EntityId agent, Vec3 position);
+    void warp(EntityId agent, const WorldPosition& position);
     // An agent waiting on a NavLink (its own or the link's auto traverse is off) gets off at the link's end.
     void completeLink(EntityId agent);
     // Switches the polygons inside a NavModifier volume off (closed doors, a raised bridge) or on again, for
@@ -79,7 +79,7 @@ public:
     void setAreaEnabled(EntityId volume, bool enabled);
     // The mesh around a place is made again from what is there now (something was built or torn down), in the background.
     // Works on baked maps and on generated terrain.
-    void rebuild(Vec3 center, float radius);
+    void rebuild(const WorldPosition& center, float radius);
     bool areaEnabled(EntityId volume) const {
         auto it = areaState_.find(volume);
         return it == areaState_.end() || it->second;
@@ -114,8 +114,9 @@ public:
     // What the editor draws for a selected agent (the path's corners, velocities).
     struct AgentDebug {
         uint32_t status = 0;
-        Vec3 position, target, desiredVelocity, velocity;
-        std::vector<Vec3> corners;  // the next corners of its corridor (then the target)
+        WorldPosition position, target;
+        Vec3 desiredVelocity, velocity;
+        std::vector<WorldPosition> corners;  // the next corners of its corridor (then the target)
         uint32_t corridorPolys = 0;
         bool partial = false;
     };
@@ -204,7 +205,7 @@ private:
     std::unique_ptr<nav::LiveNavMesh> ground_;
     std::vector<std::vector<uint64_t>> liveChanged_;  // (scratch)
     struct RebuildCommand {
-        Vec3 center;
+        WorldPosition center;
         float radius;
     };
     std::vector<RebuildCommand> rebuilds_;
@@ -215,7 +216,7 @@ private:
 
     struct WarpCommand {
         EntityId entity;
-        Vec3 position;
+        WorldPosition position;
     };
     std::vector<WarpCommand> warps_;
     std::vector<EntityId> linkCompletions_;

@@ -12,7 +12,7 @@ namespace MultiEngine;
 /// <param name="Velocity">Their source velocity.</param>
 /// <param name="Count">Particles to spawn (0: the Event context's count).</param>
 [ClientRpc(Reliable = false)]
-public partial record VfxEventMessage(EntityId Entity, string Name, Vector3 Position, bool HasPosition, Vector4 Color,
+public partial record VfxEventMessage(EntityId Entity, string Name, WorldPosition Position, bool HasPosition, Vector4 Color,
                                       Vector3 Velocity, uint Count);
 
 /// <summary>A one-shot effect the server played (<see cref="VisualEffects.PlayOneShot"/> on the server). Engine-internal.</summary>
@@ -24,7 +24,7 @@ public partial record VfxEventMessage(EntityId Entity, string Name, Vector3 Posi
 /// <param name="Seed">Its random seed (0: each client its own).</param>
 /// <param name="Properties">Property values: "Name=1,2,3;Other=4".</param>
 [ClientRpc(Reliable = false)]
-public partial record VfxOneShotMessage(AssetRef Effect, Vector3 Position, Vector3 Rotation, float Scale, EntityId Follow, uint Seed, string Properties);
+public partial record VfxOneShotMessage(AssetRef Effect, WorldPosition Position, Vector3 Rotation, float Scale, EntityId Follow, uint Seed, string Properties);
 
 /// <summary>Per server world: the players and the networking (for effects sent to players in range).</summary>
 internal sealed class VfxServerState
