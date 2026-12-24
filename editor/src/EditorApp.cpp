@@ -207,6 +207,9 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     }
     setLanguage(settings_.language);
 
+    // a newer release of the engine? (self-tests do not depend on the network)
+    if (settings_.checkEngineUpdates && options_.selfTest.empty()) checkEngineUpdates(kEngineUpdateAge);
+
     play_.settings().clientCount = 2;
     play_.settings().network = {.latencyMs = 60, .jitterMs = 10, .lossPercent = 2};
     for (int i = 0; i < kDialogKinds; ++i) dialogRequests_[i] = {this, static_cast<DialogKind>(i)};
@@ -1299,6 +1302,7 @@ void EditorApp::update(float dt) {
     }
     if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
+    pollEngineUpdates();
     packageManager_.updateInstall();
     packageManager_.updateRevokedKeys();
     updatePlayWatches();
@@ -1452,7 +1456,7 @@ void EditorApp::drawUi() {
 void EditorApp::drawModals() {
     static const char* ids[] = {"",          "###mNewProject", "###mCreate",     "###mDelete", "###mSaveAs",
                                 "###mUnsaved", "###mClone",      "###mAddPackage", "###mAbout",  "###mRecovery",
-                                "###mBuildTools", "###mDotNetSdk"};
+                                "###mBuildTools", "###mDotNetSdk", "###mEngineUpdate"};
     if (requestedModal_ != Modal::None && !loadTask_) {  // the loading screen would close it
         ImGui::OpenPopup(ids[static_cast<int>(requestedModal_)]);
         requestedModal_ = Modal::None;
@@ -1746,6 +1750,14 @@ void EditorApp::drawModals() {
         ImGui::TextUnformatted(tr("Install the SDK (not only the runtime), then build the scripts again (Ctrl+R)."));
         if (ui::button(tr("Download"), ui::Icon::None, nullptr, false, 160)) openUrl(dotNetSdkUrl());
         ImGui::SameLine();
+        if (ui::button(tr("Close"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    // ---- newer releases of the engine (EngineUpdateUi.cpp)
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal((std::string(tr("Engine updates")) + " " + ids[12]).c_str(), nullptr, flags)) {
+        drawEngineUpdate();
         if (ui::button(tr("Close"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }

@@ -33,6 +33,8 @@ bool EditorSettings::load(const std::filesystem::path& file) {
     showEntityIcons = j.value("showEntityIcons", showEntityIcons);
     compatPreview = j.value("compatPreview", compatPreview);
     openLastProject = j.value("openLastProject", openLastProject);
+    checkEngineUpdates = j.value("checkEngineUpdates", checkEngineUpdates);
+    skippedEngineVersion = j.value("skippedEngineVersion", skippedEngineVersion);
     runClients = j.value("runClients", runClients);
     runClientGraphics.clear();
     if (auto it = j.find("runClientGraphics"); it != j.end() && it->is_array())
@@ -64,6 +66,8 @@ void EditorSettings::save(const std::filesystem::path& file) const {
     j["showEntityIcons"] = showEntityIcons;
     j["compatPreview"] = compatPreview;
     j["openLastProject"] = openLastProject;
+    j["checkEngineUpdates"] = checkEngineUpdates;
+    j["skippedEngineVersion"] = skippedEngineVersion;
     j["runClients"] = runClients;
     j["runClientGraphics"] = runClientGraphics;
     j["autosaveSeconds"] = autosaveSeconds;

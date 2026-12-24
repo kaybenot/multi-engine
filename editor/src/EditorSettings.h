@@ -31,6 +31,8 @@ struct EditorSettings {
     bool showServerMarkers = true;            // draw ServerOnly entities (spawners, ...) in edit mode
     bool showEntityIcons = true;              // Scene view: icons of entities that nothing renders (no Model)
     bool openLastProject = false;             // skip the start screen at start
+    bool checkEngineUpdates = true;           // ask GitHub at start whether there is a newer engine
+    std::string skippedEngineVersion;         // a newer engine the user does not want to hear about
     int runClients = 2;                       // Build & Run: clients started with the server
     // Build & Run: the graphics of each client (index = client), as command-line flags: "" (the game's
     // own choice), "--rhi=vulkan", "--rhi=vulkan --tier=compat", "--rhi=webgpu", "--rhi=webgpu-d3d11", ...

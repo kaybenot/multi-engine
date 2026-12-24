@@ -168,7 +168,7 @@ Change the language in Edit → Preferences... → Language (language names are 
 | **Window** | General (Scene, Game, Inspector, Hierarchy, Project, Console, Input Actions), Multiplayer (Play Settings, Network), Package Manager, Build Settings, Project Settings, Analysis (Events, Ctrl+8; Prefs; package windows: Profiler, Frame Debugger), Database (Ctrl+9), Version Control, Reset Layout |
 | **Tools** | Package Manager, Build Scripts (Ctrl+R), Open C# Project, Build Tools (the compiler on this computer, rebuilding the engine with a restart in Release or Debug, C++ of the project's packages), Rebuild Editor from Source, package items |
 | **Window → AI Assistants (MCP)** | The editor's MCP server: how to connect Claude Code / Claude Desktop / Cursor / VS Code, connected clients, enabling and disabling tools, read-only mode, call history (see [AI assistants (MCP)](#ai-assistants-mcp)) |
-| **Help** | Documentation, tutorials (first steps), C# API reference, scripting guide, engine guide (this page), About, engine folder, logs and crash reports |
+| **Help** | Documentation, tutorials (first steps), C# API reference, scripting guide, engine guide (this page), check for engine updates, About, engine folder, logs and crash reports |
 
 Packages add their own items to these menus (e.g. Gizmos → "Show all collision shapes" comes from the physics package).
 
