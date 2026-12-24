@@ -4,7 +4,14 @@
 #include <algorithm>
 #include <cstring>
 
-#include "EditorApp.h"
+#include <imgui.h>
+
+#include "MapService.h"
+#include "PlayService.h"
+#include "ProjectSettingsPanel.h"
+#include "me/core/Log.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/I18n.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
@@ -26,19 +33,19 @@ std::string lowerCase(std::string s) {
 
 }  // namespace
 
-bool EditorApp::materialField(const char* label, uint64_t& id) {
+bool ProjectSettingsPanel::materialField(const char* label, uint64_t& id) {
     bool changed = false;
     ImGui::PushID(label);
-    const AssetInfo* current = id ? assets_.find(id) : nullptr;
+    const AssetInfo* current = id ? context_.editor.assets().find(id) : nullptr;
     const std::string text = current ? current->path.filename().string() : id ? std::string(tr("(missing)")) : std::string(tr("(none)"));
     if (ui::button(text.c_str(), ui::Icon::None, nullptr, false, ImGui::CalcItemWidth())) {
-        assetFilter_.clear();
+        materialFilter_.clear();
         ImGui::OpenPopup("pick");
     }
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) {
             const AssetId dropped = *static_cast<const AssetId*>(p->Data);
-            const AssetInfo* info = assets_.find(dropped);
+            const AssetInfo* info = context_.editor.assets().find(dropped);
             if (info && (info->type == AssetType::Material || info->type == AssetType::ShaderGraph)) id = dropped, changed = true;
         }
         ImGui::EndDragDropTarget();
@@ -47,14 +54,14 @@ bool EditorApp::materialField(const char* label, uint64_t& id) {
     ImGui::TextUnformatted(label);
     if (ImGui::BeginPopup("pick")) {
         char buf[64];
-        std::strncpy(buf, assetFilter_.c_str(), sizeof(buf) - 1);
+        std::strncpy(buf, materialFilter_.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = 0;
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (ImGui::InputTextWithHint("##f", tr("search"), buf, sizeof(buf))) assetFilter_ = buf;
+        if (ImGui::InputTextWithHint("##f", tr("search"), buf, sizeof(buf))) materialFilter_ = buf;
         if (ImGui::Selectable(tr("(none)"))) id = 0, changed = true;
-        std::vector<const AssetInfo*> list = assets_.all();
+        std::vector<const AssetInfo*> list = context_.editor.assets().all();
         std::sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->relative < b->relative; });
-        const std::string filter = lowerCase(assetFilter_);
+        const std::string filter = lowerCase(materialFilter_);
         ImGui::BeginChild("list", ImVec2(420, 260));
         for (const AssetInfo* info : list) {
             if (info->type != AssetType::Material && info->type != AssetType::ShaderGraph) continue;
@@ -72,7 +79,7 @@ bool EditorApp::materialField(const char* label, uint64_t& id) {
     return changed;
 }
 
-bool EditorApp::drawRendererFeatures(std::vector<RendererFeatureEntry>& list) {
+bool ProjectSettingsPanel::drawRendererFeatures(std::vector<RendererFeatureEntry>& list) {
     bool changed = false;
     RendererFeatureRegistry& registry = RendererFeatureRegistry::instance();
     ImGui::SeparatorText(tr("Renderer Features"));
@@ -213,8 +220,7 @@ bool EditorApp::drawRendererFeatures(std::vector<RendererFeatureEntry>& list) {
         }
         ImGui::EndPopup();
     }
-    if (scene_)
-        for (const std::string& error : scene_->featureErrors()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error.c_str());
+    for (const std::string& error : context_.editor.renderer().featureErrors()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error.c_str());
     return changed;
 }
 

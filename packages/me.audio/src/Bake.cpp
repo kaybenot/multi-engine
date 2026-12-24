@@ -65,7 +65,7 @@ std::string trackLiveReason(const AudioEventDesc& d, size_t track) {
     if (t.layer.active()) return "a layer that follows " + t.layer.parameter;
     if (!t.sends.empty()) return "sends to " + t.sends.front().bus;
     for (const AutomationCurve& a : t.automation)
-        if (!a.points.empty()) return "its volume or pitch follows " + a.parameter;
+        if (!a.curve.empty()) return "its volume or pitch follows " + a.parameter;
     if (t.isInstrument() && !findPlugin(t.instrument.plugin)) return "its instrument " + t.instrument.plugin + " is missing";
     std::vector<const std::vector<EffectElement>*> chains{&t.chain};
     for (const AudioClip& c : t.clips) chains.push_back(&c.chain);

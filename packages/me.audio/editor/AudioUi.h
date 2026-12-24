@@ -42,8 +42,6 @@ bool nestedEventField(EditorContext& context, audio::AudioClip& clip, AssetId se
 bool instrumentSettings(EditorContext& context, const audio::AudioEventDesc& event, audio::AudioClip& instrument);
 // The event's macros: volume / pitch, bus, 3D, voices, fades.
 bool eventMacros(EditorContext& context, audio::AudioEventDesc& event);
-// A curve against a parameter: points dragged in a box. `marker`: the parameter's value now (NaN = none).
-bool curveEditor(const char* id, audio::AutomationCurve& curve, float xMin, float xMax, float yMin, float yMax, float marker, ImVec2 size);
 // The distance attenuation curve of the event.
 void rolloffCurve(const audio::AudioEventDesc& event);
 

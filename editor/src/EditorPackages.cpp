@@ -72,14 +72,14 @@ std::vector<std::string> EditorApp::beginLoadPackages() {
     unloadPackages();
     packageWarnings_.clear();
     PackageCatalog::instance().scanProject(project_.root);
-    useRevokedKeys();
+    packageManager_.useRevokedKeys();
     packages_.load(project_.settings, kContextServer | kContextClient, &packageWarnings_);
-    warnRevokedPackages();
+    for (std::string& w : packageManager_.revokedPackageWarnings()) packageWarnings_.push_back(std::move(w));
     addEditorPackage("core", [this] {  // the editor's own, always there
         return std::make_unique<SplineEditor>(
             [this](Vec3 origin, Vec3 direction, float& along) {
                 EntityId hit = kInvalidEntity;
-                return packageRaycast(origin, direction, along, hit);
+                return sceneView_.packageRaycast(origin, direction, along, hit);
             },
             [this](EntityId e) {
                 bool stays = false;
@@ -147,7 +147,7 @@ void EditorApp::unloadPackages() {
 void EditorApp::reloadPackages() {
     if (!projectOpen_) return;
     stopPlay();
-    savePrefabIfChanged();
+    inspector_.savePrefabFile();
     loadPackages();
     writeEngineProps();  // the game's C# projects reference the C# assemblies of the enabled packages
     refreshAiFiles();    // the API overview for AI assistants: only the packages the project uses
@@ -179,7 +179,7 @@ void EditorApp::setPackageEnabled(const std::string& id, bool enabled) {
 void EditorApp::saveProjectSettings() {
     std::string error;
     if (!project_.saveSettings(&error)) logError("{}", error);
-    invalidateMaps();  // Project Settings > Maps may have changed
+    maps_.invalidate();  // Project Settings > Maps may have changed
     packages_.configure(project_.settings);
     configureManaged();
     forEachPackage("onProjectSettingsChanged", [](EditorPackage& m) { m.onProjectSettingsChanged(); });
@@ -200,8 +200,8 @@ void EditorApp::selectEntity(EntityId entity) {
 EntityId EditorApp::createEntity(const char* name) {
     if (play_.running() || !projectOpen_) return kInvalidEntity;
     EntityId e = edit_.createEntity(name);
-    edit_.world().get<Transform>(e)->position = placementPoint();
-    putInCurrentFolder(e);  // the folder selected in the Hierarchy
+    edit_.world().get<Transform>(e)->position = sceneView_.placementPoint();
+    editing_.putInCurrentFolder(e);  // the folder selected in the Hierarchy
     edit_.markChanged();
     selectEntity(e);
     return e;
@@ -215,11 +215,11 @@ EntityId EditorApp::createCamera() {
     EntityId e = edit_.createEntity(first ? "Main Camera" : "Camera");
     // where the Scene view looks from: the new camera sees what you see
     Transform* t = world.get<Transform>(e);
-    t->position = camera_.position;
-    t->rotation = quatFromYawPitchRoll(camera_.yaw, camera_.pitch);
+    t->position = sceneView_.camera().position;
+    t->rotation = quatFromYawPitchRoll(sceneView_.camera().yaw, sceneView_.camera().pitch);
     world.add<Camera>(e);
     world.add(edit_.registry().idOf(kClientOnlyName), e);  // every client gets its own copy; the server none
-    putInCurrentFolder(e);
+    editing_.putInCurrentFolder(e);
     edit_.markChanged();
     selectEntity(e);
     return e;

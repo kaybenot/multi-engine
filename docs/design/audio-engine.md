@@ -197,7 +197,7 @@ Shared widgets in the editor library (`editor/include/me/editor/`), for every pa
 |---|---|
 | `Colors.h` | `ui::color(Role)` and `ui::seriesColor(n)`: colors by meaning (playhead, loop, selection, meter, waveform), computed from the theme. |
 | `Timeline.h` | `TimelineView`: time <-> pixels, zoom at the cursor (Ctrl + wheel), panning (middle button), a ruler, a grid, the playhead, snapping to the grid and to edges, a scrollbar; `BoxSelect`. |
-| `CurveEditor.h` | `ui::curveEditor` (a curve of points), `ui::levelMeter` (RMS, peak, clip lamp, reduction), `ui::fader` (a fader in dB with a console's scale). |
+| `CurveEditor.h` | `ui::levelMeter` (RMS, peak, clip lamp, reduction), `ui::fader` (a fader in dB with a console's scale). |
 | `Controls.h` | `ui::knob`, `ui::valueSlider`: values with units and scales (audio workstation, stage 1). |
 
 The windows of `me.audio` (the Audio Designer's layout is described in audio-workstation.md, section 10):

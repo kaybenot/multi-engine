@@ -154,7 +154,7 @@ void testGraphs() {
         m.target = "c2.fx1.gain";
         m.source = ModSource::Parameter;
         m.parameter = "Level";
-        m.points = {{0.0f, 0.0f}, {1.0f, 0.5f}};
+        m.curve = Curve::lines({{0.0f, 0.0f}, {1.0f, 0.5f}});
         d->modulations = {m};
         const std::vector<float> moved = renderStereo(d, 9600);
         const float unit = resolveModTarget(*d, m.target).unit == ModUnit::Range ? 0.5f * 4.0f : 0.5f;

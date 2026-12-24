@@ -8,7 +8,7 @@
 
 #include "me/editor/Colors.h"
 #include "me/editor/Controls.h"
-#include "me/editor/CurveEditor.h"
+#include "me/editor/CurveField.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 
@@ -29,7 +29,6 @@ const char* const kSourceHelp[] = {
     TR_NOOP("A value drawn once when the event starts, within the depth."),
     TR_NOOP("The value follows how loud another track of the event, or a bus, is (ducking, pumping)."),
 };
-const char* const kShapes[] = {TR_NOOP("Linear"), TR_NOOP("Smooth"), TR_NOOP("Steps")};
 const char* const kLfoShapes[] = {TR_NOOP("Sine"), TR_NOOP("Triangle"), TR_NOOP("Square"), TR_NOOP("Saw up"), TR_NOOP("Saw down"), TR_NOOP("Random steps")};
 // the parameters the engine sets for positioned events, with their ranges
 struct Builtin {
@@ -156,19 +155,14 @@ void sourcePicture(const Modulation& m, float width) {
     sourcePictureAt(ImGui::GetWindowDrawList(), m, p0, size);
 }
 
-bool curveEditorFor(Modulation& m, float xMin, float xMax, ModUnit unit, float marker, ImVec2 size) {
-    std::vector<std::pair<float, float>> pts;
-    for (const ModPoint& p : m.points) pts.emplace_back(p.x, p.y);
-    ui::CurveRange range;
-    range.xMin = xMin;
-    range.xMax = xMax;
-    unitRange(unit, range.yMin, range.yMax);
-    for (const ModPoint& p : m.points) range.yMin = std::min(range.yMin, p.y), range.yMax = std::max(range.yMax, p.y);
-    if (!ui::curveEditor("curve", pts, range, marker, size)) return false;
-    m.points.clear();
-    for (const auto& [x, y] : pts) m.points.push_back({x, y});
-    std::sort(m.points.begin(), m.points.end(), [](const ModPoint& a, const ModPoint& b) { return a.x < b.x; });
-    return true;
+bool curveEditorFor(Modulation& m, float xMin, float xMax, ModUnit unit, float marker, float width) {
+    ui::CurveOptions options;
+    options.xMin = xMin, options.xMax = xMax;
+    unitRange(unit, options.yShownMin, options.yShownMax);
+    options.wrap = m.source == ModSource::Time;  // a parameter stays between its ends, time goes on
+    options.marker = marker;
+    options.size = ImVec2(width, std::max(ImGui::GetFontSize() * 7, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.5f));
+    return ui::curveEdit("curve", m.curve, options);
 }
 
 }  // namespace
@@ -247,10 +241,10 @@ bool modulationEditor(AudioEventDesc& event, int index, const ModulationContext&
         for (int s = 0; s < 6; ++s) {
             if (ImGui::Selectable(tr(kSourceLabels[s]), s == source)) {
                 m.source = static_cast<ModSource>(s);
-                if ((m.source == ModSource::Parameter || m.source == ModSource::Time) && m.points.empty()) {
+                if ((m.source == ModSource::Parameter || m.source == ModSource::Time) && m.curve.empty()) {
                     float lo = 0, hi = 0;
                     unitRange(unit, lo, hi);
-                    m.points = {{0.0f, 0.0f}, {m.source == ModSource::Time ? ctx.timelineLength : 1.0f, lo * 0.5f}};
+                    m.curve = Curve::lines({{0.0f, 0.0f}, {m.source == ModSource::Time ? ctx.timelineLength : 1.0f, lo * 0.5f}});
                 }
                 changed = true;
             }
@@ -265,10 +259,10 @@ bool modulationEditor(AudioEventDesc& event, int index, const ModulationContext&
         case ModSource::Parameter: {
             // which parameter: local, global, built-in
             float xMin = 0.0f, xMax = 1.0f;
-            for (const AudioParameterDesc& p : ctx.parameters)
-                if (p.name == m.parameter) xMin = p.min, xMax = p.max;
             for (const Builtin& b : kBuiltins)
                 if (m.parameter == b.name) xMin = b.min, xMax = std::strcmp(b.name, "Distance") == 0 ? ctx.maxDistance : b.max;
+            for (const AudioParameterDesc& p : ctx.parameters)  // (one of the event's own comes before a built-in one of its name)
+                if (p.name == m.parameter) xMin = p.min, xMax = p.max;
             ImGui::SetNextItemWidth(fs * 12);
             if (ImGui::BeginCombo(tr("Parameter"), m.parameter.empty() ? tr("(choose)") : m.parameter.c_str())) {
                 for (const AudioParameterDesc& p : ctx.parameters)
@@ -280,29 +274,14 @@ bool modulationEditor(AudioEventDesc& event, int index, const ModulationContext&
                 }
                 ImGui::EndCombo();
             }
-            ImGui::SameLine();
-            int shape = static_cast<int>(m.shape);
-            ImGui::SetNextItemWidth(fs * 7);
-            if (ImGui::BeginCombo(tr("Shape"), tr(kShapes[shape]))) {
-                for (int s = 0; s < 3; ++s)
-                    if (ImGui::Selectable(tr(kShapes[s]), s == shape)) m.shape = static_cast<CurveShape>(s), changed = true;
-                ImGui::EndCombo();
-            }
             const float now = ctx.parameterValue && !m.parameter.empty() ? ctx.parameterValue(m.parameter) : NAN;
-            changed |= curveEditorFor(m, xMin, std::max(xMax, xMin + 1e-3f), unit, now, ImVec2(width, std::max(fs * 7, ImGui::GetContentRegionAvail().y - fs)));
+            changed |= curveEditorFor(m, xMin, std::max(xMax, xMin + 1e-3f), unit, now, width);
             break;
         }
         case ModSource::Time: {
-            int shape = static_cast<int>(m.shape);
-            ImGui::SetNextItemWidth(fs * 7);
-            if (ImGui::BeginCombo(tr("Shape"), tr(kShapes[shape]))) {
-                for (int s = 0; s < 3; ++s)
-                    if (ImGui::Selectable(tr(kShapes[s]), s == shape)) m.shape = static_cast<CurveShape>(s), changed = true;
-                ImGui::EndCombo();
-            }
             float length = ctx.timelineLength;
-            for (const ModPoint& p : m.points) length = std::max(length, p.x);
-            changed |= curveEditorFor(m, 0.0f, std::max(0.1f, length), unit, ctx.timeline, ImVec2(width, std::max(fs * 7, ImGui::GetContentRegionAvail().y - fs)));
+            for (const CurveKey& k : m.curve.keys) length = std::max(length, k.time);
+            changed |= curveEditorFor(m, 0.0f, std::max(0.1f, length), unit, ctx.timeline, width);
             break;
         }
         case ModSource::Lfo: {
@@ -404,8 +383,14 @@ Modulation newModulation(const AudioEventDesc& event, const std::string& target,
     float lo = 0, hi = 0;
     unitRange(unitOfTarget(event, target), lo, hi);
     m.depth = hi * 0.25f;
-    if (source == ModSource::Parameter || source == ModSource::Time) m.points = {{0.0f, 0.0f}, {source == ModSource::Time ? timelineLength : 1.0f, lo * 0.5f}};
-    if (source == ModSource::Parameter && !event.parameters.empty()) m.parameter = event.parameters.front().name, m.points.front().x = event.parameters.front().min, m.points.back().x = event.parameters.front().max;
+    if (source == ModSource::Parameter || source == ModSource::Time) {
+        float from = 0.0f, to = source == ModSource::Time ? timelineLength : 1.0f;
+        if (source == ModSource::Parameter && !event.parameters.empty()) {
+            const AudioParameterDesc& p = event.parameters.front();
+            m.parameter = p.name, from = p.min, to = p.max;
+        }
+        m.curve = Curve::lines({{from, 0.0f}, {to, lo * 0.5f}});
+    }
     return m;
 }
 

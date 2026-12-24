@@ -229,7 +229,7 @@ std::string EditorApp::applyPlayInput(const json& step) {
         return applyPointer(pointer);
     }
     const std::string mode = step.value("mode", std::string("press"));
-    const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
+    const int client = static_cast<int>(step.value("client", static_cast<int64_t>(game_.clientIndex())));
     if (client < 0 || client >= play_.session()->clientCount()) throw ToolError("client must be 0.." + std::to_string(play_.session()->clientCount() - 1));
     ClientHost& host = play_.session()->client(client);
     if (mode == "releaseAll") {
@@ -412,9 +412,9 @@ void EditorApp::registerProjectTools() {
                 }
                 out["projectOpen"] = true;
                 json mapNames = json::array();
-                for (const MapDefinition& m : projectMaps().maps()) mapNames.push_back(m.name);
-                const MapDefinition* defaultMap = projectMaps().defaultMap();
-                out["project"] = {{"name", project_.name}, {"folder", pathToUtf8(project_.root)}, {"startupScene", startupScenePath()},
+                for (const MapDefinition& m : maps_.registry().maps()) mapNames.push_back(m.name);
+                const MapDefinition* defaultMap = maps_.registry().defaultMap();
+                out["project"] = {{"name", project_.name}, {"folder", pathToUtf8(project_.root)}, {"startupScene", maps_.startupScene()},
                                   {"maps", mapNames}, {"defaultMap", defaultMap ? defaultMap->name : std::string()},
                                   // Player > Game type and Start mode: where the server runs, how the client starts
                                   {"gameType", gameTypeName(project_.settings.player.gameType)},
@@ -614,15 +614,15 @@ void EditorApp::registerProjectTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
                 auto answer = [this](std::string search) {
-                    std::lock_guard lock(registryMutex_);
-                    if (!registryStatus_.empty()) return ToolResult::error("Cannot read the registry " + registryLoadedFrom_ + ": " + registryStatus_);
+                    const PackageManagerPanel::RegistryAnswer registry = packageManager_.registry();
+                    if (!registry.error.empty()) return ToolResult::error("Cannot read the registry " + registry.url + ": " + registry.error);
                     std::transform(search.begin(), search.end(), search.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                     auto hit = [&](std::string text) {
                         std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                         return text.find(search) != std::string::npos;
                     };
                     json list = json::array();
-                    for (const RegistryPackage& r : registryIndex_.packages) {
+                    for (const RegistryPackage& r : registry.index.packages) {
                         bool match = search.empty() || hit(r.id) || hit(r.displayName) || hit(r.description);
                         for (const std::string& k : r.keywords) match |= hit(k);
                         if (!match) continue;
@@ -634,16 +634,15 @@ void EditorApp::registerProjectTools() {
                                {"category", r.category}, {"license", r.license}, {"repository", r.repository},  {"documentation", r.documentation},
                                {"signed", !r.publicKey.empty()}, {"versions", versions}};
                         p["newestForThisEngine"] = newest ? json(newest->version) : json(nullptr);
-                        if (const RevokedPackageKey* key = findRevokedPackageKey(registryIndex_.revokedKeys, r.publicKey)) p["revokedKey"] = revokedPackageKeyText(*key);
+                        if (const RevokedPackageKey* key = findRevokedPackageKey(registry.index.revokedKeys, r.publicKey)) p["revokedKey"] = revokedPackageKeyText(*key);
                         if (installed) p["installed"] = installed->version;
                         list.push_back(std::move(p));
                     }
-                    return ToolResult::json({{"registry", registryLoadedFrom_}, {"engine", kEngineVersion}, {"packages", std::move(list)}});
+                    return ToolResult::json({{"registry", registry.url}, {"engine", kEngineVersion}, {"packages", std::move(list)}});
                 };
-                if (registryState_ == 0 || (registryState_ == 2 && registryLoadedFrom_ != registryUrl())) fetchRegistry();
-                if (registryState_ != 1) return answer(args.string("search", ""));
-                ToolReply reply = call.defer();  // answered on the main thread when the index is loaded (updateRegistryInstall)
-                registryWaiters_.push_back([reply, answer, search = args.string("search", "")] { reply.finish(answer(search)); });
+                if (packageManager_.registryReady()) return answer(args.string("search", ""));
+                ToolReply reply = call.defer();  // answered on the main thread when the index is loaded (PackageManagerPanel::updateInstall)
+                packageManager_.whenRegistryLoaded([reply, answer, search = args.string("search", "")] { reply.finish(answer(search)); });
                 return ToolResult{};
             },
     });
@@ -661,10 +660,10 @@ void EditorApp::registerProjectTools() {
             [this](const ToolArgs& args, ToolCall& call) {
                 requireProject();
                 std::string error;
-                if (!installFromRegistry(args.string("id"), args.string("version", ""), &error)) throw ToolError(error);
-                if (registryInstall_.state == 0) return ToolResult::text("Installing " + args.string("id") + " from git (console_read shows how it went).");
+                if (!packageManager_.installFromRegistry(args.string("id"), args.string("version", ""), &error)) throw ToolError(error);
+                if (!packageManager_.installing()) return ToolResult::text("Installing " + args.string("id") + " from git (console_read shows how it went).");
                 ToolReply reply = call.defer();
-                registryInstall_.waiters.push_back([reply](bool ok, const std::string& status) {
+                packageManager_.whenInstalled([reply](bool ok, const std::string& status) {
                     ToolResult r = ToolResult::text(status + (ok ? " Its C++ and C# are building now (packages_build waits for the C++)." : ""));
                     r.isError = !ok;
                     reply.finish(std::move(r));
@@ -713,7 +712,7 @@ void EditorApp::registerProjectTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 requireEditMode();
-                const MapDefinition* found = projectMaps().find(args.string("map"));
+                const MapDefinition* found = maps_.registry().find(args.string("map"));
                 if (!found) throw ToolError("No map '" + args.string("map") + "' (project_settings_get section Maps).");
                 const MapDefinition map = *found;
                 if (!map.streaming.enabled) throw ToolError("Map '" + map.name + "' does not stream: set streaming.enabled in its .map file first.");
@@ -731,12 +730,12 @@ void EditorApp::registerProjectTools() {
                 };
                 if (action == "info") return ToolResult::json(info());
                 if (action == "build_hlods") {
-                    if (!buildHlods(map)) throw ToolError("No HLODs were built (see console_read).");
+                    if (!maps_.buildHlods(map)) throw ToolError("No HLODs were built (see console_read).");
                     return ToolResult::json(info());
                 }
                 if (action == "add_scene") {
                     if (edit_.editingCells()) throw ToolError("The cells are open: add a normal scene's entities (scene_open it first).");
-                    if (!addSceneToCells(map)) throw ToolError("Nothing was added (see console_read).");
+                    if (!maps_.addSceneToCells(map)) throw ToolError("Nothing was added (see console_read).");
                     return ToolResult::json(info());
                 }
                 // open
@@ -756,7 +755,7 @@ void EditorApp::registerProjectTools() {
                     region = {{static_cast<int32_t>(std::min(r[0], r[2])), static_cast<int32_t>(std::min(r[1], r[3]))},
                               {static_cast<int32_t>(std::max(r[0], r[2])), static_cast<int32_t>(std::max(r[1], r[3]))}};
                 }
-                if (!openCells(map, hasRegion ? &region : nullptr)) throw ToolError("The cells could not be opened (see console_read).");
+                if (!maps_.openCells(map, hasRegion ? &region : nullptr)) throw ToolError("The cells could not be opened (see console_read).");
                 return ToolResult::json(info());
             },
     });
@@ -774,7 +773,7 @@ void EditorApp::registerProjectTools() {
                 requireEditMode();
                 std::vector<EntityId> ids;
                 for (int64_t id : args.get("ids").get<std::vector<int64_t>>()) ids.push_back(static_cast<EntityId>(id));
-                if (!convertToFoliage(ids)) throw ToolError("Foliage needs at least two entities that all show the same model.");
+                if (!editing_.convertToFoliage(ids)) throw ToolError("Foliage needs at least two entities that all show the same model.");
                 return ToolResult::json({{"foliage", selection_.primary()}, {"from", ids.size()}});
             },
     });
@@ -800,7 +799,7 @@ void EditorApp::registerProjectTools() {
                     const fs::path to = project_.assetsDir() / "Samples" / pathFromUtf8(m->displayName) / pathFromUtf8(s.name);
                     std::error_code ec;
                     if (fs::exists(to, ec)) throw ToolError(pathToUtf8(to.lexically_relative(project_.root)) + " is already imported: delete it first.");
-                    importSample(*m, s);
+                    packageManager_.importSample(*m, s);
                     if (!fs::exists(to, ec)) throw ToolError("The sample could not be copied (see console_read).");
                     return ToolResult::json({{"imported", pathToUtf8(to.lexically_relative(project_.root))}, {"scriptsBuilding", true}});
                 }
@@ -902,7 +901,7 @@ void EditorApp::registerPlayTools() {
                                       {"waited", e.waited},
                                       {"cacheHit", e.cacheHit},
                                       {"createdAt", e.createdAt}});
-                const render::ShaderWarmup* w = playWarmup_ ? playWarmup_->warmup() : toolWarmup_ ? toolWarmup_->warmup() : nullptr;
+                const render::ShaderWarmup* w = playWarmup_ ? playWarmup_->warmup() : projectSettings_.warmup() ? projectSettings_.warmup()->warmup() : nullptr;
                 const size_t keys = projectOpen_ ? render::readPipelineKeys(project_.settingsDir() / "PipelineKeys.txt").size() : 0;
                 return ToolResult::json({{"warmup", {{"running", w && w->running()}, {"progress", w ? w->progress() : 1.0f}, {"status", w ? w->status() : ""}}},
                                          {"phase", rhi::pipelinePhaseName(device.pipelinePhase())},
@@ -1154,7 +1153,7 @@ void EditorApp::registerPlayTools() {
         out["serverEntities"] = play_.viewedInstance() ? play_.viewedInstance()->world().entityCount() : 0;
         out["network"] = {{"latencyMs", play_.settings().network.latencyMs}, {"jitterMs", play_.settings().network.jitterMs}, {"lossPercent", play_.settings().network.lossPercent}};
         out["viewedWorld"] = play_.viewedKey();
-        out["gameClient"] = gameClient_;
+        out["gameClient"] = game_.clientIndex();
         // each client's prediction of its own character: how often the server disagreed (corrections, the last one's
         // size), commands not confirmed yet, steps the root motion of an action drove (rootMotion.drive)
         json clients = json::array();
@@ -1269,7 +1268,7 @@ void EditorApp::registerPlayTools() {
                     const int64_t client = args.integer("gameClient");
                     if (client < 0 || client >= play_.session()->clientCount())
                         throw ToolError("gameClient must be 0.." + std::to_string(play_.session()->clientCount() - 1));
-                    gameClient_ = static_cast<int>(client);
+                    game_.showClient(static_cast<int>(client));
                 }
                 return ToolResult::json(playStatus());
             },
@@ -1408,7 +1407,7 @@ void EditorApp::registerPlayTools() {
                 requireProject();
                 const std::string done = applyPlayInput(args.all());
                 json held = json::array();
-                const int client = static_cast<int>(args.integer("client", gameClient_));
+                const int client = static_cast<int>(args.integer("client", game_.clientIndex()));
                 const ClientHost& host = play_.session()->client(client);
                 for (const auto& h : host.simulatedActions())
                     held.push_back({{"action", h.action}, {"x", h.x}, {"y", h.y}, {"secondsLeft", h.until > 0 ? json(std::max(0.0, h.until - host.clientTime())) : json("until released")}});
@@ -1609,22 +1608,15 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 requireProject();
-                if (viewportSize_.x <= 1 || viewportSize_.y <= 1) throw ToolError("The Scene view is not on screen.");
-                auto at = [&](double x, double y) {
-                    return ImVec2(viewportOrigin_.x + static_cast<float>(x) * viewportSize_.x, viewportOrigin_.y + static_cast<float>(y) * viewportSize_.y);
-                };
+                if (sceneView_.size().x <= 1 || sceneView_.size().y <= 1) throw ToolError("The Scene view is not on screen.");
+                auto at = [&](double x, double y) { return sceneView_.pointAt(static_cast<float>(x), static_cast<float>(y)); };
                 const ImVec2 a = at(args.number("x"), args.number("y"));
                 std::vector<EntityId> found;
                 if (args.has("x2") && args.has("y2")) {
                     const ImVec2 b = at(args.number("x2"), args.number("y2"));
-                    found = entitiesInRect(ImVec2(std::min(a.x, b.x), std::min(a.y, b.y)), ImVec2(std::max(a.x, b.x), std::max(a.y, b.y)));
+                    found = sceneView_.entitiesInRect(ImVec2(std::min(a.x, b.x), std::min(a.y, b.y)), ImVec2(std::max(a.x, b.x), std::max(a.y, b.y)));
                 } else {
-                    EntityId hit = pick(a);
-                    for (const SceneIcon& icon : sceneIcons_)
-                        if ((icon.screen.x - a.x) * (icon.screen.x - a.x) + (icon.screen.y - a.y) * (icon.screen.y - a.y) < 14.0f * 14.0f &&
-                            (play_.running() || !edit_.meta(icon.entity).locked))
-                            hit = icon.entity;
-                    if (hit != kInvalidEntity) found.push_back(hit);
+                    if (const EntityId hit = sceneView_.pickWithIcons(a); hit != kInvalidEntity) found.push_back(hit);
                 }
                 if (args.boolean("select", true)) {
                     if (play_.running()) selection_.setPrimary(found.empty() ? kInvalidEntity : found.back());
@@ -1648,20 +1640,20 @@ void EditorApp::registerPlayTools() {
         .input = ToolSchema().vec3("position", "Camera position").vec3("lookAt", "Point to look at"),
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
-                if (args.has("position")) camera_.position = args.vec3("position");
+                if (args.has("position")) sceneView_.camera().position = args.vec3("position");
                 if (args.has("lookAt")) {
-                    const Vec3 d = args.vec3("lookAt") - camera_.position;
+                    const Vec3 d = args.vec3("lookAt") - sceneView_.camera().position;
                     const float len = std::sqrt(lengthSq(d));
                     if (len > 1e-4f) {
-                        camera_.yaw = std::atan2(-d.x, -d.z);
-                        camera_.pitch = std::clamp(std::asin(d.y / len), -1.55f, 1.55f);
+                        sceneView_.camera().yaw = std::atan2(-d.x, -d.z);
+                        sceneView_.camera().pitch = std::clamp(std::asin(d.y / len), -1.55f, 1.55f);
                     }
                 }
-                const Vec3 f = camera_.forward();
-                return ToolResult::json({{"position", {camera_.position.x, camera_.position.y, camera_.position.z}},
+                const Vec3 f = sceneView_.camera().forward();
+                return ToolResult::json({{"position", {sceneView_.camera().position.x, sceneView_.camera().position.y, sceneView_.camera().position.z}},
                                          {"forward", {f.x, f.y, f.z}},
-                                         {"yaw", camera_.yaw},
-                                         {"pitch", camera_.pitch}});
+                                         {"yaw", sceneView_.camera().yaw},
+                                         {"pitch", sceneView_.camera().pitch}});
             },
     });
 
@@ -1693,23 +1685,23 @@ void EditorApp::registerPlayTools() {
                 if (job.game && moves) throw ToolError("position / lookAt / entity move the Scene view's camera: the Game view shows the scene's camera entity.");
                 if (moves) {
                     job.restoreCamera = true;
-                    job.savedCamera = camera_;
+                    job.savedCamera = sceneView_.camera();
                     if (args.has("entity")) {
                         const auto e = static_cast<EntityId>(args.integer("entity"));
                         World* world = viewedWorld();
                         if (!world || !world->alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the viewed world.");
                         const ComponentId tid = world->registry().idOf(kTransformName);
                         if (const auto* t = tid != kInvalidComponent ? static_cast<const Transform*>(world->get(tid, e)) : nullptr)
-                            camera_.focus(t->position, 15.0f);
-                        focusOn(e);
+                            sceneView_.camera().focus(t->position, 15.0f);
+                        sceneView_.focusOn(e);
                     }
-                    if (args.has("position")) camera_.position = args.vec3("position");
+                    if (args.has("position")) sceneView_.camera().position = args.vec3("position");
                     if (args.has("lookAt")) {
-                        const Vec3 d = args.vec3("lookAt") - camera_.position;
+                        const Vec3 d = args.vec3("lookAt") - sceneView_.camera().position;
                         const float len = std::sqrt(lengthSq(d));
                         if (len > 1e-4f) {
-                            camera_.yaw = std::atan2(-d.x, -d.z);
-                            camera_.pitch = std::clamp(std::asin(d.y / len), -1.55f, 1.55f);
+                            sceneView_.camera().yaw = std::atan2(-d.x, -d.z);
+                            sceneView_.camera().pitch = std::clamp(std::asin(d.y / len), -1.55f, 1.55f);
                         }
                     }
                 }

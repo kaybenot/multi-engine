@@ -125,7 +125,7 @@ void ModProgram::run(const Clock& c) {
             switch (m.source) {
                 case ModSource::Time:
                     // the value where the block ends (the chain ramps to it over the block)
-                    sum += m.evaluate(static_cast<float>(c.timeline + c.blockSeconds));
+                    sum += m.curve.evaluate(static_cast<float>(c.timeline + c.blockSeconds));
                     break;
                 case ModSource::Lfo: {
                     double hz = m.rate;

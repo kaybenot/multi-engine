@@ -139,7 +139,8 @@ public:
     // This window edits nothing undo should follow (views, searches, actions). Ctrl+Z in it goes to the scene.
     void bindNone();
     // The editor's own stacks, for windows of packages that edit the same data: "scene" (with addUndoParticipant
-    // data), "projectSettings" (ProjectSettings/), "preferences" (the editor's preferences). False: no such stack.
+    // data), "projectSettings" (ProjectSettings/), "preferences" (the editor's preferences), "files" (created, renamed, moved
+    // and deleted files of the project). False: no such stack.
     bool bindShared(const std::string& id);
     void setShared(const std::string& id, UndoStack* stack);
     UndoStack* shared(const std::string& id) const;

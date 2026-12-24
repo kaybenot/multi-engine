@@ -120,16 +120,12 @@ struct SendDesc {
 // Exponential (slow start: even in decibels), SCurve (smooth at both ends).
 enum class FadeCurve : uint8_t { Linear, EqualPower, Exponential, SCurve };
 
-// A curve of a track's property against a parameter: points (parameter value, value), linear in
-// between, flat beyond the ends. Volume in dB, pitch in semitones.
+// A curve of a track's property against a parameter. Volume in dB, pitch in semitones.
 enum class AutomationTarget : uint8_t { Volume, Pitch };
 struct AutomationCurve {
     AutomationTarget target = AutomationTarget::Volume;
     std::string parameter;
-    std::vector<std::pair<float, float>> points;  // sorted by x
-
-    float evaluate(float x) const;
-    void sort();
+    Curve curve;
 };
 
 // A note of a pattern: its key (MIDI number, 60 = middle C, A4 = 69 = 440 Hz), where it starts and how long it is

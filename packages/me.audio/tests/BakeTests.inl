@@ -44,7 +44,7 @@ void testBake() {
     follow.target = d.tracks[1].id + ".volume";
     follow.source = ModSource::Parameter;
     follow.parameter = "Level";
-    follow.points = {{0.0f, -20.0f}, {1.0f, 0.0f}};
+    follow.curve = Curve::lines({{0.0f, -20.0f}, {1.0f, 0.0f}});
     d.modulations = {follow};
     d.assignIds();
 

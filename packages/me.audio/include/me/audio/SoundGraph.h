@@ -29,6 +29,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/Plugin.h"
 #include "me/audio/SoundFile.h"
+#include "me/core/Curve.h"
 
 namespace me::audio {
 
@@ -42,7 +43,7 @@ struct SoundNodeInput {
 enum SoundNodeFlags : uint32_t {
     kNodeFormula = 1u << 0,  // SoundNode::text is a formula (formulaHelp())
     kNodeSound = 1u << 1,    // SoundNode::sound names a sound of the project
-    kNodePoints = 1u << 2,   // SoundNode::points is its curve
+    kNodePoints = 1u << 2,   // it has a curve (SoundNode::curve)
     kNodeEffect = 1u << 3,   // SoundNode::text is an effect plugin's id, whose parameters it has
     kNodeMacro = 1u << 4,    // SoundNode::text is the name of a macro of the graph
     kNodeStereo = 1u << 5,   // its output is stereo whatever comes in
@@ -79,7 +80,7 @@ struct SoundNode {
     std::vector<std::pair<std::string, std::vector<SoundLink>>> inputs;  // by input or parameter id
     std::string text;                                                    // formula, effect plugin or macro name
     AssetId sound = 0;
-    std::vector<std::pair<float, float>> points;
+    Curve curve;               // over seconds
     float x = 0.0f, y = 0.0f;  // its place on the editor's canvas
 
     float param(std::string_view id, float fallback) const;

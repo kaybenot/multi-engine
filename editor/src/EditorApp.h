@@ -20,25 +20,43 @@
 #include "me/rhi/CommandList.h"
 
 #include "AgentService.h"
+#include "AiAssistantsPanel.h"
+#include "AssetPicker.h"
 #include "BuildService.h"
+#include "BuildSettingsPanel.h"
 #include "ConsolePanel.h"
+#include "ContentBrowserPanel.h"
 #include "EditScene.h"
 #include "EditorCamera.h"
+#include "EditorOptions.h"
 #include "EditorSettings.h"
 #include "EventsPanel.h"
 #include "FontFiles.h"
 #include "GameBuild.h"
+#include "GameViewPanel.h"
+#include "HierarchyPanel.h"
 #include "HistoryPanel.h"
 #include "InputActionsPanel.h"
+#include "InspectorPanel.h"
 #include "InstancesPanel.h"
+#include "MapService.h"
+#include "MapsPanel.h"
 #include "NetworkPanel.h"
+#include "PackageManagerPanel.h"
 #include "PanelContext.h"
-#include "PrefsPanel.h"
 #include "PlayService.h"
+#include "PlaySettingsPanel.h"
+#include "PreferencesPanel.h"
+#include "PrefabService.h"
+#include "PrefsPanel.h"
 #include "ProjectLayout.h"
+#include "ProjectLayoutPanel.h"
 #include "ProjectScan.h"
+#include "ProjectSettingsPanel.h"
 #include "ProjectTools.h"
+#include "SceneEditing.h"
 #include "SceneService.h"
+#include "SceneViewPanel.h"
 #include "SelectionService.h"
 #include "Thumbnails.h"
 #include "ScenePalette.h"
@@ -129,34 +147,6 @@ private:
     EditorApp& app_;
     std::vector<Op> undo_, redo_;
     bool replaying_ = false;
-};
-
-struct EditorOptions {
-    std::filesystem::path engineDir;   // engine source folder: templates/, packages/, build.bat
-    std::filesystem::path managedDir;  // bin/managed (Engine.Managed.dll)
-    std::filesystem::path shaderDir;   // compiled shaders
-    std::filesystem::path binDir;      // folder of editor.exe (GameServer / GameClient are next to it)
-    std::filesystem::path userDir;     // per-user settings (AppData)
-    // the default per-user folder, also when --user-dir chose another one: the list of running editors
-    // (instances/<pid>.json, for Engine.Tools mcp) is shared by all of them
-    std::filesystem::path sharedUserDir;
-    std::filesystem::path project;     // project to open at start (optional; else the start screen)
-    std::filesystem::path open;        // then a file of it to open (optional)
-    bool initGit = false;              // then a git repository with a first commit (--create-project --git)
-    // --self-test undo: opens every window, edits a value in each and checks Ctrl+Z / Ctrl+Y (UndoSelfTest.cpp); without
-    // --project in a new project in the temp folder. The report (JSON) goes to selfTestReport; the editor then quits
-    // with exit code 0 (passed) or 1.
-    std::string selfTest;
-    std::filesystem::path selfTestReport;
-    // --background (docs/design/agent-mode.md): an AI assistant works with the editor while the user does something
-    // else. The window is never shown or activated (unless a tool asks), frames are drawn offscreen at
-    // backgroundWidth x backgroundHeight, at most activeFps / idleFps frames per second, the process runs at a lower
-    // priority, play mode is silent, no native dialog, browser or Explorer window opens, and ImGui copies and pastes
-    // through a clipboard of its own. 0 fps: from Preferences (AI Assistants window).
-    bool background = false;
-    int backgroundWidth = 1920, backgroundHeight = 1080;
-    int activeFps = 0, idleFps = 0;
-    bool eco = false;  // --eco: EcoQoS on top of the lower priority
 };
 
 // The editor. ECS workflow: entities are ids with components (pure data, defined in C# as
@@ -285,7 +275,7 @@ public:
     bool& windowOpen(const std::string& id, bool openByDefault = false) override;
     void focusWindow(const std::string& id) override;
     bool audioMuted() const override { return agent_.muted; }
-    ClientHost* gameViewClient() override { return gameClient(); }
+    ClientHost* gameViewClient() override { return game_.shownClient(); }
     bool showClientInGameView(int index) override;
     bool nativeDialogsAllowed() const override;
     void blockedAction(const std::string& what) override { agent_.blocked(what); }
@@ -345,14 +335,6 @@ private:
     bool undoScene();
     bool redoScene();
     void drawUndoMenuItems();  // Edit > Undo <step> / Redo <step> / History
-    nlohmann::json preferencesState();
-    void restorePreferences(const nlohmann::json& state);
-    nlohmann::json projectSettingsState();
-    void restoreProjectSettings(const nlohmann::json& state);
-    nlohmann::json playSettingsState() const;
-    void restorePlaySettings(const nlohmann::json& state);
-    nlohmann::json buildSettingsState() const;
-    void restoreBuildSettings(const nlohmann::json& state);
     SnapshotUndo& assetUndo(const std::filesystem::path& file);  // the Inspector of a file
     // the project's trash (Library/Trash): a file (with its .meta) waits there while its deletion can be undone
     bool trashPath(const std::filesystem::path& path, std::filesystem::path* where);
@@ -364,7 +346,6 @@ private:
     void recordFilesCreatedIn(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& before);
     std::unique_ptr<SceneUndo> sceneUndo_;
     std::unique_ptr<FilesUndo> filesUndo_;
-    std::unique_ptr<SnapshotUndo> settingsUndo_, preferencesUndo_, playUndo_, buildUndo_;
     std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
     std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
 
@@ -378,14 +359,6 @@ private:
     struct DialogRequest {
         EditorApp* app;
         DialogKind kind;
-    };
-    struct DrawRef {  // what was drawn last frame (for picking)
-        EntityId entity;
-        render::MeshHandle mesh;
-        render::SceneInstance instance;
-        bool marker;  // ServerOnly entity (drawn as a marker with its name)
-        bool deformed = false;      // its vertices are not where the mesh has them (cloth): the bounds they have now
-        Vec3 boundsMin, boundsMax;
     };
     struct ActivePackage {  // editor part of an enabled package
         std::string id;
@@ -465,41 +438,15 @@ private:
     static void dialogCallback(void* userdata, const char* const* files, int filter);
     void beginCreate(CreateKind kind, ScriptKind script = ScriptKind::Component);
 
-    // ---- prefab editing (inspector)
-    void loadPrefabForEditing(const std::filesystem::path& file);
-    void savePrefabIfChanged();
 
-    // ---- prefab instances and nested prefabs (PrefabEditing.cpp, me/assets/PrefabInstances.h)
-    // A prefab's entities with every field of the components the editor knows (instances compare against it).
-    void normalizePrefab(nlohmann::json& prefab) const;
-    // Prefab files changed (written by the editor, or on disk): the open scene and every scene and prefab file
-    // that holds instances of them follow, nested prefabs first.
-    void prefabsChanged(const std::vector<AssetId>& changed);
-    // The files under Assets/ with instances of `changed` (all prefabs when empty) brought up to date; returns how
-    // many were written. Prefab files that changed on the way are added to `changed`.
-    int updatePrefabInstanceFiles(std::vector<AssetId>& changed, bool all);
-    void updateAllPrefabInstances();  // Assets > Update Prefab Instances
-    void checkPrefabFiles(float dt);  // now and then: prefab files changed outside the editor
-    // The prefab entity an entity of the scene was placed from (its resolved components), or nullptr.
-    const nlohmann::json* prefabEntityOf(EntityId e);
-    // Changes the lists of overrides of an instance's entity (or of all its entities) and rebuilds the instance:
-    // what the lists no longer name comes back from the prefab.
-    void editPrefabLinks(EntityId e, bool wholeInstance, const std::function<void(scene::PrefabLink& link, bool root)>& edit);
-    // Writes an instance's override into its prefab file: a field (component + field), a component the instance
-    // added (field empty) or removed (remove). wholeInstance with an empty component: every override.
-    bool applyToPrefab(EntityId e, const std::string& component, const std::string& field, bool remove, bool wholeInstance = false);
-    void unpackPrefab(EntityId e);
     void openPrefab(const std::filesystem::path& file);  // edit it in the Scene view (parts, nested prefabs)
-    void drawPrefabInstanceBar(EntityId e);
 
     // ---- play mode (PlayService.h: the session, pause / step, which world is viewed)
     void startPlay();
     void stopPlay();
     // The worlds to look at (server instances, clients): the items of the Hierarchy's and Scene view's menu.
     void drawPlayWorldItems();
-    void drawMapsWindow();       // Window > Server > Maps
     void registerServerTools();  // list_instances, transfer_player, create_instance, close_instance
-    void drawClientStartMaps();  // Play Settings: where each test client starts
 
     // ---- menus and windows (Menus.cpp)
     void drawMainMenu();
@@ -520,9 +467,6 @@ private:
 
     // ---- panels
     void drawStartScreen();
-    void drawPlaySettings();
-    // Play settings that fit Player > Game type (singleplayer: one client, no simulated network).
-    void playDefaultsForGameType();
     // Runs Engine.Tools (api, api-overview, docs) for a tool call on a worker thread, with the engine folder and the
     // open project; format turns its exit code and output into the answer.
     ToolResult runEngineTools(ToolCall& call, std::vector<std::string> args, std::function<ToolResult(int exitCode, const std::string& output)> format);
@@ -530,11 +474,6 @@ private:
     // generated part). Project open, packages changed, game type changed.
     void refreshAiFiles();
     bool aiFilesDirty_ = false;  // refreshAiFiles on the next frame (Player > Game type / Start mode changed)
-    void drawHierarchy();
-    void drawEditHierarchy();
-    void drawPlayHierarchy();
-    // selection (SelectionService.h); what is done with the selected entities is in Hierarchy.cpp
-    void syncSelection();  // once a frame and before the selection is used as a list: it follows the edited world
     std::vector<EntityId> selectedEntities() const override { return selection_.entities(); }
     void selectEntities(const std::vector<EntityId>& entities) override { managedSelect(entities); }
     void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture,
@@ -547,45 +486,6 @@ private:
     }
     void removeScenePreview(const std::string& key) override { edit_.removePreview(key); }
     void holdUndoStep(bool hold) override { undoHeld_ = hold; }
-    void clickSelect(EntityId e, bool ctrl, bool shift, const std::vector<EntityId>* order = nullptr);
-    void deleteSelection();
-    void duplicateSelection();
-    void moveToFolder(const std::vector<EntityId>& entities, const std::string& folder);
-    // Selected entities that show the same model as one Foliage entity (package me.rendering).
-    bool convertToFoliage(const std::vector<EntityId>& entities);
-    // Adds / removes the Static marker (package me.netcode) on edited entities (not on ServerOnly / ClientOnly ones).
-    void setStatic(const std::vector<EntityId>& entities, bool isStatic);
-    std::string newFolderName(const std::string& parent) const;
-    // Where new entities go: the folder selected in the Hierarchy (or of the selected entity).
-    std::string currentCreateFolder() const;
-    void putInCurrentFolder(EntityId e);
-    void drawEntityRow(World& world, EntityId e, const std::vector<EntityId>& order, bool showFolder);
-    // Hangs the entities on `parent` (Attachment) where they are now; refuses loops.
-    void attachEntities(const std::vector<EntityId>& entities, EntityId parent);
-    void drawEntityContextMenu(EntityId e);
-    void drawInspector();
-    void drawEditEntityInspector(EntityId e);
-    // Icon, name field, id and chips (server / client only, prefab, folder) of an entity.
-    void drawEntityHeader(World& world, EntityId e, bool editable, const char* where);
-    void drawPlayEntityInspector();
-    void drawAssetInspector();
-    void drawPrefabInspector();
-    // Component editor shared by the scene, prefab and play inspectors (and event values in the
-    // Events window: showSync = false). Returns true if changed.
-    // How the inspector shows a field (degrees, color, enum, ...): core components, then packages.
-    FieldWidget fieldWidget(const ComponentDesc& desc, const FieldDesc& field, const uint8_t* data);
-    bool drawComponentFields(const ComponentDesc& desc, uint8_t* data, const uint8_t* serverData, bool readOnly, bool showSync = true);
-    // Components of one entity with add/remove (scene + prefab). Returns true if changed.
-    bool drawEditableComponents(World& world, EntityId e, const nlohmann::json* missing,
-                                const std::function<void(const std::string&)>& removeMissing);
-    bool addComponentList(World& world, EntityId e);  // the "Add component" choices
-    // Below a Model's fields: no mesh (nothing is drawn), no material or a broken one (the error material), a mesh
-    // that is not imported (the error mesh).
-    void drawModelProblems(const World& world, EntityId e);
-    // A component's "..." menu (reset, copy / paste values, edit script, remove).
-    bool drawComponentMenu(World& world, EntityId e, const ComponentDesc& desc, bool& remove);
-    ui::Icon componentIcon(const std::string& name) const;
-    std::filesystem::path scriptDeclaring(std::string_view typeName) const;  // .cs declaring a type ("" if none)
     // ---- C# editor extensions (ManagedEditor.cpp)
     void initManagedEditor();     // gives C# the editor's functions (before C# loads)
     void refreshManagedEditor();  // after C# (re)loaded: menus, toolbars, inspectors, field attributes
@@ -600,37 +500,9 @@ private:
     bool drawManagedSettingsPage(const std::string& page, ProjectSettings& settings);
     // C# field attributes ([Range], [Tooltip], [Header], [AssetType], ...) of a component's field.
     void applyManagedFieldHints(const ComponentDesc& desc, const FieldDesc& field, FieldWidget& widget) const;
-    // A reference to a project file of the kinds in `mask` (AssetPicker.cpp). Returns true if changed.
-    bool assetField(const char* id, uint64_t& value, uint32_t mask, bool readOnly = false);
-    // The asset's thumbnail (or its kind's icon) in a rectangle of the current window.
-    void drawAssetPicture(const AssetInfo* info, ImVec2 min, ImVec2 max, float rounding);
-    void drawViewport();
-    void drawViewportToolbar();
-    void registerTransformTools();  // Move, Rotate, Scale: the first group of the Scene view's palette
     // C# [ToolbarItem("Scene" | "Game" | "Hierarchy" | "Project")] methods (ManagedEditor.cpp)
     void drawManagedToolbarItems(const char* toolbar);
-    bool drawGizmo();
-    // Game view (GameView.cpp): what the player sees through the active camera entity of a
-    // client (play mode) or of the edited scene (edit mode). In play mode it has the input.
-    void drawGameView();
-    void drawContentBrowser();
-    void drawFolderTree(const std::filesystem::path& folder, const char* label);
-    void drawContentGrid();
-    void drawProjectLayoutWindow();  // Tools > Check Project Layout
-    void drawContentContextMenu(const std::filesystem::path& folder);
     void drawCreateMenuItems(const std::filesystem::path& folder);
-    void drawItemContextMenu(const std::filesystem::path& path);
-    bool acceptMoveDrop(const std::filesystem::path& targetFolder);
-    void drawPreferences();
-    void drawAppearancePreferences();  // themes (ThemeEditor.cpp)
-    std::filesystem::path themesFolder() const { return options_.userDir / "Themes"; }
-    void applyThemeNamed(const std::string& name);
-    // fonts (ThemeEditor.cpp)
-    void applyFonts();  // loads the fonts of the settings when they changed; between ImGui frames
-    void drawFontRow(render::UiFont which, const char* label, const char* tooltip);
-    FontChoice& fontSetting(render::UiFont which) { return which == render::UiFont::Interface ? settings_.interfaceFont : settings_.codeFont; }
-    void chooseFont(render::UiFont which, FontChoice choice);
-    void chooseFontFile(render::UiFont which, const std::filesystem::path& file);
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
 
@@ -642,7 +514,6 @@ private:
     void registerProjectTools();
     void registerPlayTools();
     void applyNetworkArgs(const ToolArgs& args);  // play_start / play_control: latencyMs, jitterMs, lossPercent
-    bool drawNetConditions(const char* id, NetConditions& c);  // play settings: presets and sliders
     void registerManagedTools();  // [EditorTool] methods of C# (after every script build)
     void requireProject() const;  // throws ToolError when no project is open
     void requireEditMode() const;  // ... and when play mode runs
@@ -702,15 +573,6 @@ private:
     void finishPlayWatch(PlayWatch& watch, const std::string& reason);
     std::vector<PlayWatch> playWatches_;
     std::vector<std::string> managedTools_;   // names of the registered C# tools
-    // the MCP server for AI assistants and its window (McpWindow.cpp)
-    void startMcpServer();  // (re)starts with the settings (or stops when switched off)
-    void updateMcpDiscovery();  // the project, mode, ... in the discovery files (project opened / closed)
-    nlohmann::json discoveryInfo() const;
-    void stopMcpServer();
-    void applyMcpOptions();  // read-only mode, switched-off tools
-    void drawMcpWindow();
-    std::unique_ptr<mcp::McpServer> mcp_;
-    std::string mcpError_;
 
     // ---- native code of project packages (PackageBuild.cpp)
     std::filesystem::path sdkCmakeDir() const;  // MultiEngineConfig.cmake of this engine ("" = none)
@@ -722,60 +584,10 @@ private:
     void swapInRebuiltPackages();
 
     // ---- project settings, packages (ProjectSettingsWindow.cpp, PackageManager.cpp)
-    void drawProjectSettings();
-    // ---- maps (ProjectMaps.cpp)
-    // The project's maps (Project Settings > Maps), read once and kept until invalidateMaps().
-    // A project from before maps gets "Main" from its startup scene (in memory).
-    const MapRegistry& projectMaps();
-    void invalidateMaps() { mapsLoaded_ = false; }
-    // Where the game starts: the default map's first scene ("" if there is none).
-    std::string startupScenePath();
-    // "Set as startup scene": the default map's first scene (a project from before maps: its startup scene).
-    void setStartupScene(const std::string& scene);
-    // Play mode: the project's maps (the open scene with its unsaved changes); startMap: the map of the open scene.
-    std::vector<PlayMap> playMaps(std::string& startMap);
-    void drawMapsSettings();  // Project Settings > Maps
-    // Writes the maps being edited (new ones to Assets/Maps/) and the Maps section.
-    bool saveMaps(std::vector<MapDefinition>& maps, const std::string& defaultMap, std::string* error);
-    // Streaming maps: the map's cells (all, or a region) become the open scene; saving writes them per cell.
-    bool openCells(const MapDefinition& map, const CellRegion* region);
-    // Adds the entities of the open scene to a streaming map's cells (each into its cell).
-    bool addSceneToCells(const MapDefinition& map);
-    void drawCellsSection(const MapDefinition& map);  // Project Settings > Maps: the cells of a streaming map
-    // Every cell's static models merged into one simplified mesh (Library/Imported), for far away.
-    bool buildHlods(const MapDefinition& map);
-    bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Project Settings > Rendering
-    bool drawShaderWarmup(ShaderWarmupSettings& s);  // Project Settings > Rendering > Shader Warmup
-    // "Warm up now" / "Simulate first launch" of Shader Warmup (outside Play): runs in update()
-    std::unique_ptr<render::GameWarmup> toolWarmup_;
-    std::chrono::steady_clock::time_point toolWarmupStart_{};
-    bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
-    void drawPackageManager();
-    void drawPackageDetails();
-    void addPackageFromGit(const std::string& url);
-    void addPackageFromFolder(const std::filesystem::path& folder);
-    void removePackage(const std::string& id);
-    void updatePackage(const std::string& id);
-    void onPackagesInstalled();
-    void importSample(const PackageManifest& m, const PackageSample& sample);
     // ---- the package registry (PackageManager.cpp, docs/design/package-registry.md)
-    std::string registryUrl() const;  // the project's, or the engine's public registry
-    void fetchRegistry();
-    // Signing keys the registry revoked: a copy in the user's folder (revoked-keys.json, by registry) is used from the
-    // moment a project opens, and is refreshed in the background when the project has signed packages.
-    void useRevokedKeys();       // the copy for this project's registry -> PackageCatalog
-    void checkRevokedKeys();     // asks for the registry's current list (the answer: updateRevokedKeys)
-    void updateRevokedKeys();    // every frame: takes over a list that was just loaded
-    void warnRevokedPackages();  // project packages signed with a revoked key that load no native library anyway
-    // Downloads a version's archive from the package's Releases, checks its SHA-256 and signature (in the background),
-    // then installs it into Packages/<id> (replacing an older version). False when it cannot start (`error` says why).
-    bool installFromRegistry(const std::string& id, const std::string& version, std::string* error = nullptr);
     void clearPackageBuild(const std::string& folder);  // PackageBuild.cpp: forgets what was compiled from Packages/<folder>
-    void updateRegistryInstall();  // every frame: finishes a download on the main thread
-    void drawRegistryDetails(const std::string& id);
 
     // ---- build settings & run (BuildAndRun.cpp)
-    void drawBuildSettings();
     void startGameBuild(bool runAfter, bool scriptsJustBuilt = false);
     void onGameBuildFinished(bool ok);
     void runServer();
@@ -817,37 +629,8 @@ private:
     void drawBuildTools();
     void registerBuildTools();
 
-    // ---- play mode: the Game view's input goes to the client it shows
-    void updateGameInput();
     ClientHost* gameClient();  // the client the Game view shows (play mode), or null
-    // The people on that client's screen (me/runtime/LocalPlayers.h): the others' views; returns the first one's part.
-    CameraViewport gameViewPlayers(std::vector<render::ClientFrame::OtherView>& others);
-    World* gameWorld();        // its world; in edit mode the edited scene
-    render::SceneView currentSceneView();  // camera + lighting of the scene view right now
-    bool overlayProject(Vec3 world, ImVec2& screen) const;  // false when behind or far off screen
-    struct SceneIcon {  // a light, a camera or an entity without a model in the Scene view's overlay
-        EntityId entity;
-        ImVec2 screen;
-    };
-    std::vector<SceneIcon> sceneIcons_;  // drawn this frame, for picking
-    // Entities that nothing renders (no Model, not a light or camera, not drawn by a package): a small icon at
-    // their position, clickable like a light's (EditorViewport.cpp). Gizmos menu: "Show entity icons".
-    void drawEntityIcons(World& world, ImDrawList* draw);
-    // What lies inside a rectangle of the Scene view (box selection): models by the center of their bounds, the
-    // others by their icon. Locked entities are left out.
-    std::vector<EntityId> entitiesInRect(ImVec2 lo, ImVec2 hi) const;
-    bool boxSelecting_ = false;
-    ImVec2 boxStart_{0, 0};
 
-    // ---- viewport helpers
-    bool viewportRay(ImVec2 mouse, Vec3& origin, Vec3& direction) const;
-    Vec3 groundPointUnder(ImVec2 mouse) const;
-    Vec3 placementPoint() const;  // in front of the camera, on the ground
-    EntityId pick(ImVec2 mouse) const;
-    void drawnBounds(const DrawRef& ref, Vec3& min, Vec3& max) const;  // in model space
-    // The nearest hit of EditorPackage::raycastScene over every package (terrains, ...).
-    bool packageRaycast(Vec3 origin, Vec3 direction, float& distance, EntityId& entity) const;
-    void focusOn(EntityId e);
 
     // ---- state
     render::AppWindow* app_ = nullptr;
@@ -864,7 +647,7 @@ private:
 
     // tools (before the packages: destroyed after them)
     EditorToolRegistry tools_;
-    EditorScenePalette palette_;  // the Scene view's tools (ScenePalette.cpp, EditorViewport.cpp)
+    EditorScenePalette palette_;  // the Scene view's tools (ScenePalette.cpp, SceneView.cpp)
 
     // packages
     PackageSet packages_;
@@ -900,46 +683,12 @@ private:
 
     // play mode (PlayService.h): the session, its settings, time control, the viewed world
     PlayService play_;
-    MapRegistry maps_;
-    bool mapsLoaded_ = false;
-    // Project Settings > Maps: the maps being edited (written when an edit is finished)
-    struct MapsPage {
-        bool loaded = false;
-        std::vector<MapDefinition> maps;
-        std::string defaultMap;
-        std::string selected;
-        bool dirty = false;
-        // the cell map of the selected streaming map
-        std::string indexOf;  // which map's index is loaded ("" = none)
-        CellIndex index;
-        CellRegion region{{0, 0}, {0, 0}};
-        bool dragging = false;
-        CellCoord dragStart;
-    } mapsPage_;
-    bool streamingOverlay_ = true;        // Game view: the cells of a streaming map (Play Settings)
-    bool interpolate_ = true;
-    InputState playInput_{};      // the Game view's keyboard / mouse / gamepad
-    render::InputCollector gameInput_;
-    ClientHost* inputClient_ = nullptr;
-    // Shift+Esc, or the editor's window lost the keyboard: the game has no input until a click into the view
-    bool gameReleased_ = false;
-    bool gameHovered_ = false;  // the cursor is over the Game view's image (a free cursor's clicks and wheel count there only)
-    void releaseGameInput();    // the keyboard and mouse are the editor's again (GameView.cpp)
-    void applyGameCursor();     // the cursor follows what the game asked for, inside the Game view
-    // True for an event only the game gets while the Game view has the input: ImGui never sees it
-    bool gameTakesEvent(const SDL_Event& event) const;
-
-    // Game view
-    int gameClient_ = 0;  // which client it shows (0-based)
-    render::SceneRenderer::TargetHandle gameTarget_ = 0;
-    uint64_t gameTexture_ = 0;  // ImGui texture (uiAddTexture)
-    rhi::TextureView gameTextureView_ = {};
-    ImVec2 gameOrigin_{0, 0};
-    ImVec2 gameSize_{0, 0};
-    ImVec2 requestedGameSize_{640, 360};
-    bool gameVisible_ = false;  // drawn this frame (hidden tabs are not rendered)
-    bool gameFocused_ = false;
-    int gameAspect_ = 0;        // 0 free, 1 16:9, 2 16:10, 3 4:3, 4 21:9
+    // what is done with the selected entities (SceneEditing.h): the Hierarchy, the Scene view, menus and tools
+    SceneEditing editing_{*this, scenes_, selection_, play_};
+    // prefab instances and nested prefabs (PrefabService.h, PrefabEditing.cpp)
+    PrefabService prefabs_{*this, scenes_, selection_, play_};
+    // the project's maps (MapService.h, ProjectMaps.cpp)
+    MapService maps_{project_, assets_, scenes_, selection_};
     render::ClientFrame frame_;  // the frame's steps; the Game view's camera, cut, items and drawing
     // Play: the shader warm-up of the Game view (its map's materials, docs/design/pipeline-cache.md) and the
     // material pipelines made during gameplay (Shader Warmup > Record Keys: ProjectSettings/PipelineKeys.txt at Stop)
@@ -949,74 +698,11 @@ private:
     static void recordSpawn(const World& world, AssetId prefab);  // scene::setPrefabSpawnObserver (the server's threads)
     static std::mutex playSpawnsMutex_;
     static std::vector<render::SpawnedPrefab> playSpawns_;
-    ImGuiID sceneDockId_ = 0;  // the Game view opens as a tab next to the Scene view
 
-    // Hierarchy and Scene view requests
-    char hierarchyFilter_[64] = {};
-    bool focusRequested_ = false;
-    bool renameEntityRequested_ = false;
-    // Hierarchy (Hierarchy.cpp): folders, grouping
-    int hierarchyGroup_ = 0;                     // 0 folders, 1 prefab, 2 kind, 3 none
-    std::string hierarchyFolder_;                // the selected folder (new entities go there)
-    bool hierarchyFolderSelected_ = false;
-    std::string renamingFolder_;
-    char folderNameBuffer_[128] = {};
-    bool folderRenameFocus_ = false;
-    int setAllFoldersOpen_ = -1;  // -1 keep, 0 collapse, 1 expand (applied for one frame)
-    bool showHiddenEntities_ = false;
-    render::SceneRenderer::ShadowDebugView sceneShadowDebug_ = render::SceneRenderer::ShadowDebugView::None;  // Scene view > Draw mode
-    // themes (Preferences > Appearance)
-    float dpiScale_ = 1.0f;
-    std::vector<ui::Theme> themes_;
-    ui::Theme themeDraft_;        // being edited (applied live)
-    bool themeEdited_ = false;    // the draft differs from the saved theme
-    char themeName_[64] = {};
-    FontChoice appliedFonts_[2];       // what is loaded: interface, code (render::UiFont)
-    std::string fontProblem_[2];       // why the chosen font is not used, shown under its row
-    std::vector<FontFace> fontList_;   // installed on this computer
-    std::future<std::vector<FontFace>> fontScan_;
-    char fontFilter_[64] = {};
-
-    // prefab inspector
-    std::unique_ptr<World> prefabWorld_;
-    EntityId prefabEntity_ = kInvalidEntity;
-    nlohmann::json prefabMissing_;
-    nlohmann::json prefabData_;  // the whole file: its other entities and links are written back as they were
-    std::filesystem::path prefabFile_;
-    bool prefabChanged_ = false;
-
-    // prefab instances: resolved prefabs (nested ones brought up to date), what the inspector marks
-    scene::PrefabLibrary prefabs_{[this](AssetId id) {
-                                      const AssetInfo* info = assets_.find(id);
-                                      return info && info->type == AssetType::Prefab ? info->path : std::filesystem::path();
-                                  },
-                                  [this](nlohmann::json& prefab) { normalizePrefab(prefab); }};
-    float prefabCheckTimer_ = 0;
-    const nlohmann::json* inspectorPrefab_ = nullptr;  // drawComponentFields: the prefab components of the entity shown
-    bool inspectorPrefabRoot_ = false;                 // its position and rotation are its own (root, attached)
-    std::string prefabApplyComponent_, prefabApplyField_;  // "Apply to prefab" chosen on a field (done after drawing)
-    uint64_t prefabListsRevision_ = ~0ull;             // the instance bar's lists, worked out once per scene change
-    EntityId prefabListsEntity_ = kInvalidEntity;
-    nlohmann::json prefabLists_;                       // the instance's entities as saved (with their links)
-
-    // content browser
-    std::filesystem::path contentFolder_;
-    char contentFilter_[64] = {};
-    std::filesystem::path renaming_;
-    char renameBuffer_[256] = {};
-    bool renameFocus_ = false;
-    float tileSize_ = 84.0f;
-    bool contentListView_ = false;
-    int contentKind_ = -1;  // AssetType shown (search), -1 = all
-    std::vector<LayoutIssue> layoutIssues_;
-    double layoutCheckedAt_ = -10.0;
     std::future<ProjectScan> projectScan_;  // files changed outside the editor, looked for on a worker
     bool projectScanWanted_ = false;        // the window got focus back since the last one started
     uint64_t projectFilesStamp_ = 0;        // of the files the editor last took over (0: not yet)
-    std::future<std::vector<LayoutIssue>> layoutCheck_;  // the periodic check, on a worker
-    std::string assetFilter_;  // asset / component picker popups
-    bool assetPickerGrid_ = true;
-    nlohmann::json componentClipboard_;  // Copy values / Paste values of a component
+    std::string assetFilter_;  // component / entity picker popups
     // C# editor extensions (ManagedEditor.cpp)
     struct ManagedMenuItem {
         std::string path;
@@ -1027,61 +713,15 @@ private:
     void runManagedMenuItem(const std::string& path);
     std::unordered_set<std::string> managedToolbars_;
     std::unordered_set<std::string> managedInspectors_;
-    struct ManagedSettingsPage {
-        std::string name;     // in the list of pages
-        std::string section;  // ProjectSettings/<section>.json
-    };
-    std::vector<ManagedSettingsPage> managedSettingsPages_;
+    std::vector<ProjectSettingsPanel::ManagedPage> managedSettingsPages_;
     nlohmann::json managedFieldHints_ = nlohmann::json::object();
     bool managedWindowsRestored_ = false;
 
-    // viewport
-    EditorCamera camera_;
-    uint64_t viewportTexture_ = 0;  // ImGui texture (uiAddTexture)
-    bool viewportActive_ = false;  // hovered or focused (keyboard goes to the controlled player)
-    ImVec2 viewportSize_{0, 0};
-    ImVec2 requestedViewportSize_{640, 360};
-    ImVec2 viewportOrigin_{0, 0};
-    render::Mat4 lastViewProj_;
-    render::SceneView frameView_;     // camera of this frame, fixed before the overlays are drawn
-    bool frameViewValid_ = false;
-    bool sceneVisible_ = false;       // the Scene view was drawn this frame (hidden tabs are not rendered)
-    double editorTime_ = 0.0;         // seconds since start (shader Time node in the scene view)
-    std::vector<render::DrawItem> drawItems_;
-    std::vector<DrawRef> drawn_;
-    bool flying_ = false;
-    int gizmoOperation_ = 0;  // 0 move, 1 rotate, 2 scale (the palette's transform tool last used)
-    bool gizmoLocal_ = false;
-    bool snap_ = false;
-    float snapMove_ = 1.0f, snapAngle_ = 15.0f, snapScale_ = 0.1f;
-    bool gizmoWasUsing_ = false;
+    double editorTime_ = 0.0;  // seconds since start (shader Time node in the Scene view)
     bool undoHeld_ = false;  // EditorContext::holdUndoStep: a package's drag in the scene view
 
     // project settings / package manager windows
-    std::string settingsPage_ = "Player";
-    bool projectSettingsDirty_ = false;
-    std::string selectedPackage_;
-    char packageUrl_[512] = {};
-    PackageRegistryIndex registryIndex_;
-    std::string registryStatus_;
-    std::string registryLoadedFrom_;  // URL of registryIndex_
-    std::atomic<int> registryState_{0};  // 0 idle, 1 loading, 2 done
-    std::thread registryThread_;
-    std::mutex registryMutex_;
-    struct RegistryInstall {
-        std::thread thread;
-        std::atomic<int> state{0};  // 0 idle, 1 downloading and checking, 2 done (main thread finishes it)
-        std::string id, version, publicKey, status;
-        bool ok = false;
-        std::filesystem::path work, folder;  // Library/PackageDownloads/<id>-<version>, the checked package folder in it
-        std::vector<std::function<void(bool ok, const std::string& status)>> waiters;  // packages_install (MCP)
-    } registryInstall_;
-    bool revokedKeysWanted_ = false;                // checkRevokedKeys waits for a load that is running
-    std::atomic<bool> revokedKeysLoaded_{false};    // registryIndex_ is new: updateRevokedKeys looks at its list
-    std::vector<std::function<void()>> registryWaiters_;  // packages_registry (MCP): called once the index is loaded
-    std::string registryVersionChoice_;  // the version picked in the details of a registry package
-    std::string languageCode_;  // Preferences: new translation file
-    std::string languageName_;
+    char packageUrl_[512] = {};  // the dialog "Package from git URL"
 
     // modals
     Modal requestedModal_ = Modal::None;
@@ -1108,14 +748,30 @@ private:
     bool showDemo_ = false;
 
     // ---- panels that are classes of their own (PanelContext.h): they get the services, not the editor
-    PanelContext panels_{selection_, scenes_, play_, build_, agent_, {}, {}, {}, {}, {}, {}};
+    PanelContext panels_{.editor = *this, .selection = selection_, .scenes = scenes_, .editing = editing_, .maps = maps_, .play = play_, .build = build_,
+                         .agent = agent_, .settings = settings_, .options = options_};
+    void setupPanels();  // what they ask the editor to do (PanelHosts.cpp)
+    AiAssistantsPanel aiAssistants_{panels_, tools_};
+    AssetPicker assetPicker_{panels_};  // the asset fields of the Inspector and of C# windows
+    BuildSettingsPanel buildSettings_{panels_};
     ConsolePanel console_{panels_};
-    NetworkPanel network_{panels_};
-    PrefsPanel prefs_{panels_};
     EventsPanel events_{panels_};
+    GameViewPanel game_{panels_, frame_};
+    HierarchyPanel hierarchy_{panels_};
     HistoryPanel history_{panels_};
     InputActionsPanel inputActions_{panels_};
+    InspectorPanel inspector_{panels_, assetPicker_, prefabs_};
     InstancesPanel instances_{panels_};
+    MapsPanel mapsPanel_{panels_};
+    NetworkPanel network_{panels_};
+    PackageManagerPanel packageManager_{panels_, git_};
+    PlaySettingsPanel playSettings_{panels_};
+    PreferencesPanel preferences_{panels_, codeEditor_};
+    PrefsPanel prefs_{panels_};
+    ProjectLayoutPanel projectLayout_{panels_};
+    ContentBrowserPanel content_{panels_, projectLayout_};
+    ProjectSettingsPanel projectSettings_{panels_, mapsPanel_};
+    SceneViewPanel sceneView_{panels_, palette_};
 };
 
 }  // namespace me::editor

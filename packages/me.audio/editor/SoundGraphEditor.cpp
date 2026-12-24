@@ -14,7 +14,7 @@
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
 #include "me/editor/Controls.h"
-#include "me/editor/CurveEditor.h"
+#include "me/editor/CurveField.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
@@ -325,19 +325,10 @@ void SoundGraphEditor::drawNodeWidgets(const CanvasNode& cn, const CanvasNodeLay
     for (int o : item.options) param(item.params[static_cast<size_t>(o)], l.optionWidgets[row++]);
     for (size_t i = 0; i < item.ins.size(); ++i)
         if (item.ins[i].param >= 0 && !cn.ins[i].connected) param(item.params[static_cast<size_t>(item.ins[i].param)], l.inValues[i]);
-    if (cn.bodyHeight > 0.0f && !node.points.empty()) {  // the curve's shape
+    if (cn.bodyHeight > 0.0f && !node.curve.empty()) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(l.bodyMin, l.bodyMax, ui::color(ui::Role::Canvas), ui::rounding(ui::Shape::Frame));
-        float lo = 0.0f, hi = 1e-6f;
-        for (const auto& [t, v] : node.points) lo = std::min(lo, v), hi = std::max(hi, v);
-        const float seconds = std::max(1e-3f, node.points.back().first);
-        auto at = [&](float t, float v) { return ImVec2(l.bodyMin.x + t / seconds * (l.bodyMax.x - l.bodyMin.x), l.bodyMax.y - 2.0f - (v - lo) / (hi - lo) * (l.bodyMax.y - l.bodyMin.y - 4.0f)); };
-        const bool steps = node.param("shape", 0.0f) == 2.0f;
-        for (size_t i = 0; i + 1 < node.points.size(); ++i) {
-            const ImVec2 a = at(node.points[i].first, node.points[i].second), b = at(node.points[i + 1].first, node.points[i + 1].second);
-            if (steps) dl->AddLine(a, ImVec2(b.x, a.y), ui::color(ui::Role::Accent), 1.5f), dl->AddLine(ImVec2(b.x, a.y), b, ui::color(ui::Role::Accent), 1.5f);
-            else dl->AddLine(a, b, ui::color(ui::Role::Accent), 1.5f);
-        }
+        ui::curvePlot(dl, l.bodyMin, l.bodyMax, node.curve);
     }
 }
 
@@ -495,23 +486,14 @@ void SoundGraphEditor::drawNodePanel(SoundNode& node, const Item& item) {
         ImGui::TreePop();
     }
     if (info->flags & kNodePoints) {
-        float hi = 1.0f, lo = 0.0f, end = std::max(0.1f, graph_.length);
-        for (const auto& [t, v] : node.points) hi = std::max(hi, v), lo = std::min(lo, v), end = std::max(end, t);
-        ui::CurveRange range{0.0f, end, lo, hi};
-        edited_ |= ui::curveEditor("curve", node.points, range, NAN, ImVec2(ImGui::GetContentRegionAvail().x, fs * 9.0f));
-        ui::hint(tr("Double-click: a new point, right-click: remove it. The highest value a point may have is set below."));
-        int remove = -1;
-        for (size_t i = 0; i < node.points.size(); ++i) {
-            ImGui::PushID(static_cast<int>(i));
-            float pair[2] = {node.points[i].first, node.points[i].second};
-            ImGui::SetNextItemWidth(fs * 11.0f);
-            if (ImGui::DragFloat2("##point", pair, 0.01f, 0.0f, 0.0f, "%.3f")) node.points[i] = {std::max(0.0f, pair[0]), pair[1]}, edited_ = true;
-            ImGui::SameLine();
-            if (ui::iconButton("remove", ui::Icon::Close, tr("Remove"))) remove = static_cast<int>(i);
-            ImGui::PopID();
-        }
-        if (remove >= 0) node.points.erase(node.points.begin() + remove), edited_ = true;
-        if (!ImGui::IsAnyItemActive()) std::stable_sort(node.points.begin(), node.points.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        const float end = node.curve.empty() ? 0.0f : node.curve.keys.back().time;
+        ui::CurveOptions options;
+        options.xMax = std::max({0.1f, end, graph_.length > 0.0f ? graph_.length : end * 1.5f});  // (a graph that ends when it is silent: always some room)
+        options.yShownMax = 1.0f;
+        options.xLabel = tr("Seconds");
+        options.wrap = false;  // the node's Repeat does it
+        options.size.y = fs * 9.0f;
+        edited_ |= ui::curveEdit("curve", node.curve, options);
     }
     for (const ParamInfo& p : item.params) {
         ImGui::PushID(p.id);

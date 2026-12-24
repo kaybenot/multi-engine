@@ -11,7 +11,19 @@
 #include <fstream>
 #include <iterator>
 
-#include "EditorApp.h"
+#include <imgui.h>
+
+#include "AgentService.h"
+#include "AiAssistantsPanel.h"
+#include "EditorOptions.h"
+#include "EditorSettings.h"
+#include "ProjectTools.h"
+#include "ToolRegistryImpl.h"
+#include "me/editor/EditorContext.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
+#include "me/editor/Undo.h"
+#include "me/editor/Widgets.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/core/Log.h"
@@ -90,7 +102,6 @@ void codeBlock(const char* id, const std::string& text) {
 
 }  // namespace
 
-// The MCP options in the editor settings (also EditorUndo.cpp: the Preferences history).
 json& mcpSettings(EditorSettings& settings) {
     json& all = settings.modules;
     if (!all.is_object()) all = json::object();
@@ -99,66 +110,70 @@ json& mcpSettings(EditorSettings& settings) {
     return s;
 }
 
-void EditorApp::startMcpServer() {
-    const json& s = mcpSettings(settings_);
-    if (!mcp_) mcp_ = std::make_unique<mcp::McpServer>(tools_, kInstructions);
-    mcp_->setPrompts(mcp::McpServer::loadPrompts(options_.engineDir / "templates" / "prompts"));
-    mcp_->stop();
-    mcpError_.clear();
-    applyMcpOptions();
+AiAssistantsPanel::AiAssistantsPanel(PanelContext& context, EditorToolRegistry& tools) : Panel(context), tools_(tools) {}
+AiAssistantsPanel::~AiAssistantsPanel() = default;
+
+void AiAssistantsPanel::startServer() {
+    const json& s = mcpSettings(context_.settings);
+    if (!server_) server_ = std::make_unique<mcp::McpServer>(tools_, kInstructions);
+    server_->setPrompts(mcp::McpServer::loadPrompts(context_.options.engineDir / "templates" / "prompts"));
+    server_->stop();
+    error_.clear();
+    applyOptions();
     // the editor's own folder (mcp.json: the bridge's default) and the list of running editors (the bridge picks the one
     // with a given project, docs/design/agent-mode.md)
-    std::vector<fs::path> files{options_.userDir / "mcp.json"};
-    if (!options_.sharedUserDir.empty()) files.push_back(options_.sharedUserDir / "instances" / (std::to_string(currentProcessId()) + ".json"));
-    mcp_->setDiscoveryFiles(std::move(files), discoveryInfo());
-    if (!s.value("enabled", true) && !options_.background) return;  // an editor in the background is there for its assistant
+    std::vector<fs::path> files{context_.options.userDir / "mcp.json"};
+    if (!context_.options.sharedUserDir.empty()) files.push_back(context_.options.sharedUserDir / "instances" / (std::to_string(currentProcessId()) + ".json"));
+    server_->setDiscoveryFiles(std::move(files), discoveryInfo());
+    if (!s.value("enabled", true) && !context_.options.background) return;  // an editor in the background is there for its assistant
     // the background: any free port (several editors may run), never the user's editor's
-    const int port = options_.background ? 0 : std::clamp(s.value("port", static_cast<int>(mcp::kDefaultPort)), 1, 65535);
-    if (!mcp_->start(static_cast<uint16_t>(port), !options_.background, &mcpError_)) {
-        logWarn("{}", trf("AI assistants (MCP): the server could not start: {}", mcpError_));
+    const int port = context_.options.background ? 0 : std::clamp(s.value("port", static_cast<int>(mcp::kDefaultPort)), 1, 65535);
+    if (!server_->start(static_cast<uint16_t>(port), !context_.options.background, &error_)) {
+        logWarn("{}", trf("AI assistants (MCP): the server could not start: {}", error_));
         return;
     }
-    logInfo("{}", trf("AI assistants (MCP): {}", mcp_->url()));
+    logInfo("{}", trf("AI assistants (MCP): {}", server_->url()));
 }
 
-json EditorApp::discoveryInfo() const {
-    return {{"engine", pathToUtf8(options_.engineDir)},
-            {"project", projectOpen_ ? pathToUtf8(project_.root) : std::string()},
-            {"projectName", projectOpen_ ? project_.name : std::string()},
-            {"background", options_.background},
-            {"build", buildConfig()},
-            {"userDir", pathToUtf8(options_.userDir)}};
+json AiAssistantsPanel::discoveryInfo() const {
+    return {{"engine", pathToUtf8(context_.options.engineDir)},
+            {"project", context_.project() ? pathToUtf8(context_.editor.project().root) : std::string()},
+            {"projectName", context_.project() ? context_.editor.project().name : std::string()},
+            {"background", context_.options.background},
+            {"build", host_.buildConfig},
+            {"userDir", pathToUtf8(context_.options.userDir)}};
 }
 
-void EditorApp::updateMcpDiscovery() {
-    if (mcp_) mcp_->setDiscoveryExtra(discoveryInfo());
+void AiAssistantsPanel::updateDiscovery() {
+    if (server_) server_->setDiscoveryExtra(discoveryInfo());
 }
 
-void EditorApp::applyMcpOptions() {
-    if (!mcp_) return;
-    const json& s = mcpSettings(settings_);
+void AiAssistantsPanel::applyOptions() {
+    if (!server_) return;
+    const json& s = mcpSettings(context_.settings);
     mcp::McpServer::Options o;
     o.readOnly = s.value("readOnly", false);
     for (const json& name : s.value("disabledTools", json::array()))
         if (name.is_string()) o.disabledTools.insert(name.get<std::string>());
-    mcp_->setOptions(std::move(o));
+    server_->setOptions(std::move(o));
 }
 
-void EditorApp::stopMcpServer() {
-    if (mcp_) mcp_->stop();
+void AiAssistantsPanel::stopServer() {
+    if (server_) server_->stop();
 }
 
-void EditorApp::drawMcpWindow() {
-    bool& open = windowOpen("AiAssistants", false);
+void AiAssistantsPanel::draw() {
+    const Project& project = context_.editor.project();
+    bool& open = context_.editor.windowOpen("AiAssistants", false);
     ImGui::SetNextWindowSize(ImVec2(720, 560), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(windowTitle("AI Assistants (MCP)", "AiAssistants").c_str(), &open)) {
         ImGui::End();
         return;
     }
-    undoService().bind(*preferencesUndo_);  // the options are editor preferences
-    json& s = mcpSettings(settings_);
-    const bool running = mcp_ && mcp_->running();
-    const std::string url = running ? mcp_->url() : std::string();
+    undoService().bindShared("preferences");  // the options are editor preferences
+    json& s = mcpSettings(context_.settings);
+    const bool running = server_ && server_->running();
+    const std::string url = running ? server_->url() : std::string();
 
     // ---- status + settings
     if (running) {
@@ -169,9 +184,9 @@ void EditorApp::drawMcpWindow() {
         copyButton("url", url);
     } else {
         ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", s.value("enabled", true) ? tr("Not running") : tr("Off"));
-        if (!mcpError_.empty()) {
+        if (!error_.empty()) {
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", mcpError_.c_str());
+            ImGui::TextWrapped("%s", error_.c_str());
         }
     }
     ImGui::TextWrapped("%s", tr("AI assistants (Claude, Cursor, VS Code, ...) connect to the editor through the Model Context Protocol and "
@@ -180,23 +195,23 @@ void EditorApp::drawMcpWindow() {
     bool enabled = s.value("enabled", true);
     if (ImGui::Checkbox(tr("Enabled"), &enabled)) {
         s["enabled"] = enabled;
-        saveSettings();
-        startMcpServer();
+        context_.editor.saveEditorSettings();
+        startServer();
     }
     ImGui::SameLine(0, 24);
     int port = s.value("port", static_cast<int>(mcp::kDefaultPort));
     ImGui::SetNextItemWidth(110);
     if (ImGui::InputInt(tr("Port"), &port, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue)) {
         s["port"] = std::clamp(port, 1024, 65535);
-        saveSettings();
-        startMcpServer();
+        context_.editor.saveEditorSettings();
+        startServer();
     }
     ImGui::SameLine(0, 24);
     bool readOnly = s.value("readOnly", false);
     if (ImGui::Checkbox(tr("Read-only"), &readOnly)) {
         s["readOnly"] = readOnly;
-        saveSettings();
-        applyMcpOptions();
+        context_.editor.saveEditorSettings();
+        applyOptions();
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Assistants may look at everything but change nothing (only tools marked read-only are offered)."));
@@ -206,10 +221,10 @@ void EditorApp::drawMcpWindow() {
         ImGui::TextWrapped("%s", tr("An assistant can start its own editor in the background (editor.exe --background, or the tool editor_start of "
                                     "Engine.Tools mcp): no window, no focus taken, no sound, offscreen frames at a limited rate and a lower "
                                     "process priority, so you can keep working or playing meanwhile."));
-        if (options_.background) {
+        if (context_.options.background) {
             ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("This editor runs in the background."));
             ImGui::SameLine();
-            if (ui::smallButton(tr("Hide the window"))) app_->hide();
+            if (ui::smallButton(tr("Hide the window"))) host_.hideWindow();
         }
         bool changed = false;
         int active = s.value("backgroundActiveFps", 30), idle = s.value("backgroundIdleFps", 8), unfocused = s.value("unfocusedFps", 0);
@@ -226,8 +241,8 @@ void EditorApp::drawMcpWindow() {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("A normal editor too: fewer frames while you work in another program (0 = as many as the display shows)."));
         if (changed) {
-            saveSettings();
-            agent_.settingsChanged(options_.background, options_.activeFps, options_.idleFps, s);
+            context_.editor.saveEditorSettings();
+            context_.agent.settingsChanged(context_.options.background, context_.options.activeFps, context_.options.idleFps, s);
         }
     }
 
@@ -240,10 +255,10 @@ void EditorApp::drawMcpWindow() {
             ImGui::TextWrapped("%s", tr("Run once in a terminal (any folder), then /mcp in Claude Code shows the editor's tools:"));
             codeBlock("cc", claudeCode);
             copyButton("cc", claudeCode);
-            if (projectOpen_) {
+            if (context_.project()) {
                 ImGui::SameLine();
                 if (ui::smallButton(tr("Write .mcp.json into the project"))) {
-                    const fs::path file = project_.root / ".mcp.json";
+                    const fs::path file = project.root / ".mcp.json";
                     json config = json::object();
                     {
                         std::ifstream in(file);
@@ -260,8 +275,9 @@ void EditorApp::drawMcpWindow() {
                 ImGui::SameLine();
                 if (ui::smallButton(tr("Write AGENTS.md and CLAUDE.md"))) {
                     std::string error;
-                    const auto written = writeAiGuide(options_.engineDir, project_.root, project_.name, project_.settings.player.gameType, &error);
-                    if (!written.empty()) refreshAiFiles();  // its generated part
+                    const GameType gameType = project.settings.player.gameType;
+                    const auto written = writeAiGuide(context_.options.engineDir, project.root, project.name, gameType, &error);
+                    if (!written.empty()) host_.refreshAiFiles();  // its generated part
                     if (!error.empty()) logError("{}", error);
                     for (const fs::path& f : written) logInfo("{}", trf("Written: {}", pathToUtf8(f)));
                     if (written.empty() && error.empty()) logInfo("{}", tr("AGENTS.md and CLAUDE.md are already in the project (kept as they are)."));
@@ -274,14 +290,14 @@ void EditorApp::drawMcpWindow() {
 
             ImGui::SeparatorText(tr("Claude Desktop and other programs that start a server (stdio)"));
             using ordered = nlohmann::ordered_json;  // "command" before "args", as people write it
-            fs::path tool = (options_.engineDir / "bin" / "tools" / "Engine.Tools.exe").lexically_normal();
+            fs::path tool = (context_.options.engineDir / "bin" / "tools" / "Engine.Tools.exe").lexically_normal();
             tool.make_preferred();
             std::error_code ec;
             ordered server;
             if (fs::exists(tool, ec)) {
                 server = {{"command", pathToUtf8(tool)}, {"args", {"mcp"}}};
             } else {
-                fs::path dll = (options_.engineDir / "bin" / "tools" / "Engine.Tools.dll").lexically_normal();
+                fs::path dll = (context_.options.engineDir / "bin" / "tools" / "Engine.Tools.dll").lexically_normal();
                 dll.make_preferred();
                 server = {{"command", "dotnet"}, {"args", {pathToUtf8(dll), "mcp"}}};
             }
@@ -305,7 +321,7 @@ void EditorApp::drawMcpWindow() {
 
         // ---- clients
         if (ImGui::BeginTabItem(tr("Clients"))) {
-            const auto sessions = running ? mcp_->sessions() : std::vector<mcp::McpServer::SessionInfo>{};
+            const auto sessions = running ? server_->sessions() : std::vector<mcp::McpServer::SessionInfo>{};
             if (sessions.empty()) ImGui::TextDisabled("%s", tr("No assistant has connected yet."));
             if (!sessions.empty() && ImGui::BeginTable("##sessions", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
                 ImGui::TableSetupColumn(tr("Client"));
@@ -360,8 +376,8 @@ void EditorApp::drawMcpWindow() {
                     if (ImGui::Checkbox(name.c_str(), &on)) {
                         if (on) disabled.erase(std::remove(disabled.begin(), disabled.end(), json(name)), disabled.end());
                         else disabled.push_back(name);
-                        saveSettings();
-                        applyMcpOptions();
+                        context_.editor.saveEditorSettings();
+                        applyOptions();
                     }
                     ImGui::PopID();
                     ImGui::TableNextColumn();

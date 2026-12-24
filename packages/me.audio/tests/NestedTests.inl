@@ -20,7 +20,7 @@ void testNested(AssetDatabase& assets, const fs::path& root, AssetId toneId, Ass
     AudioEventDesc child = *timelineEvent();
     child.tracks[0].clips.push_back(instrument(shortId, 0.0f, 0.3f));
     child.parameters.push_back({"Level", 0.0f, 1.0f, 1.0f, 0.0f});
-    child.tracks[0].automation.push_back({AutomationTarget::Volume, "Level", {{0.0f, -80.0f}, {1.0f, 0.0f}}});
+    child.tracks[0].automation.push_back({AutomationTarget::Volume, "Level", Curve::lines({{0.0f, -80.0f}, {1.0f, 0.0f}})});
     const AssetId childId = writeEventAsset(assets, root, "NestedChild", child);
     // a looping one
     AudioEventDesc loopChild = *timelineEvent();

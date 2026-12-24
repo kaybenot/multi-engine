@@ -5,12 +5,18 @@
 #include <algorithm>
 #include <cstring>
 
+#include <imgui_internal.h>
+
+#include "AssetPicker.h"
+#include "EditorHelpers.h"
+#include "Thumbnails.h"
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
-#include "EditorApp.h"
-#include "EditorHelpers.h"
 #include "me/editor/Colors.h"
+#include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Platform.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -57,11 +63,18 @@ uint32_t assetTypesFromName(std::string_view fieldName) {
     return 0;
 }
 
-void EditorApp::drawAssetPicture(const AssetInfo* info, ImVec2 min, ImVec2 max, float rounding) {
+void AssetPicker::showInProject(const AssetInfo& info) {
+    host_.showFolder(info.path.parent_path());
+    context_.editor.selectFile(info.path);
+    context_.editor.focusWindow("Content");
+}
+
+void AssetPicker::drawPicture(const AssetInfo* info, ImVec2 min, ImVec2 max, float rounding) {
     ImDrawList* d = ImGui::GetWindowDrawList();
+    Thumbnails* thumbnails = host_.thumbnails();
     ImTextureRef picture;
     ImVec2 uv0, uv1;
-    if (info && thumbnails_ && Thumbnails::supports(info->type) && thumbnails_->get(*info, picture, uv0, uv1)) {
+    if (thumbnails && info && Thumbnails::supports(info->type) && thumbnails->get(*info, picture, uv0, uv1)) {
         d->AddImageRounded(picture, min, max, uv0, uv1, IM_COL32_WHITE, rounding);
         return;
     }
@@ -71,14 +84,14 @@ void EditorApp::drawAssetPicture(const AssetInfo* info, ImVec2 min, ImVec2 max, 
     ui::drawIcon(d, ui::assetIcon(type), ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f), s * (s > 24 ? 0.55f : 0.85f), ui::assetColor(type));
 }
 
-bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool readOnly) {
+bool AssetPicker::field(const char* id, uint64_t& value, uint32_t mask, bool readOnly) {
     bool changed = false;
     ImGui::PushID(id);
     const ImGuiStyle& style = ImGui::GetStyle();
     const float fs = ImGui::GetFontSize();
     const float h = ImGui::GetFrameHeight();
     const float width = std::max(ImGui::CalcItemWidth(), h * 3);
-    const AssetInfo* info = value ? assets_.find(value) : nullptr;
+    const AssetInfo* info = value ? context_.editor.assets().find(value) : nullptr;
     const std::string expects = assetTypesText(mask);
 
     // ---- the field: picture + name; click or the button opens the picker
@@ -92,7 +105,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
     const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     ImDrawList* d = ImGui::GetWindowDrawList();
     const float pic = h - 4.0f;
-    drawAssetPicture(info, ImVec2(pos.x + 2, pos.y + 2), ImVec2(pos.x + 2 + pic, pos.y + 2 + pic), ui::rounding(ui::Shape::Frame));
+    drawPicture(info, ImVec2(pos.x + 2, pos.y + 2), ImVec2(pos.x + 2 + pic, pos.y + 2 + pic), ui::rounding(ui::Shape::Frame));
     std::string name;
     ImU32 nameColor = ImGui::GetColorU32(ImGuiCol_Text);
     if (!value) {
@@ -118,7 +131,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
             const float big = fs * 6;
             const ImVec2 at = ImGui::GetCursorScreenPos();
             ImGui::Dummy(ImVec2(big, big));
-            drawAssetPicture(info, at, ImVec2(at.x + big, at.y + big), ui::rounding(ui::Shape::Card));
+            drawPicture(info, at, ImVec2(at.x + big, at.y + big), ui::rounding(ui::Shape::Card));
             ImGui::TextUnformatted(info->relative.c_str());
             ImGui::TextDisabled("%s", assetTypeName(info->type));
             if (!assetTypeAllowed(mask, info->type)) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", trf("This field expects: {}", expects).c_str());
@@ -129,16 +142,14 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
         ImGui::EndTooltip();
     }
     if (hovered && info && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        contentFolder_ = info->path.parent_path();
-        selectAsset(info->path);
-        focusWindow("Content");
+        showInProject(*info);
     }
     // ---- drop: only files of the right kind
     if (!readOnly && ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET", ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
             AssetId dropped;
             std::memcpy(&dropped, p->Data, sizeof(dropped));
-            const AssetInfo* di = assets_.find(dropped);
+            const AssetInfo* di = context_.editor.assets().find(dropped);
             const bool ok = di && assetTypeAllowed(mask, di->type);
             d->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(pos.x + boxW + 1, pos.y + h + 1), ok ? ui::accentColor() : ui::color(ui::Role::Bad),
                        style.FrameRounding, 2.0f);
@@ -156,17 +167,15 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
             changed = true;
         }
         if (ImGui::MenuItem(tr("Show in the Project window"), nullptr, false, info != nullptr)) {
-            contentFolder_ = info->path.parent_path();
-            selectAsset(info->path);
-            focusWindow("Content");
+            showInProject(*info);
         }
-        if (ImGui::MenuItem(tr("Open"), nullptr, false, info != nullptr)) openPath(info->path);
+        if (ImGui::MenuItem(tr("Open"), nullptr, false, info != nullptr)) context_.editor.openFile(info->path);
         ImGui::EndPopup();
     }
     ImGui::SameLine(0, style.ItemInnerSpacing.x);
     const bool pick = ui::iconButton("##pick", Icon::Search, tr("Pick a file"));
     if (!readOnly && (clicked || pick)) {
-        assetFilter_.clear();
+        filter_.clear();
         ImGui::OpenPopup("picker");
     }
 
@@ -174,21 +183,21 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
     if (ImGui::BeginPopup("picker", ImGuiWindowFlags_NoScrollbar)) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         char buf[128];
-        std::strncpy(buf, assetFilter_.c_str(), sizeof(buf) - 1);
+        std::strncpy(buf, filter_.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = 0;
         const float pickerW = fs * 30;
         ImGui::SetNextItemWidth(pickerW - h * 2 - style.ItemSpacing.x * 2);
         const bool enter = ImGui::InputTextWithHint("##search", tr("search"), buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue);
-        assetFilter_ = buf;
+        filter_ = buf;
         ImGui::SameLine();
-        if (ui::iconButton("##grid", Icon::Grid, tr("Pictures"), assetPickerGrid_)) assetPickerGrid_ = true;
+        if (ui::iconButton("##grid", Icon::Grid, tr("Pictures"), grid_)) grid_ = true;
         ImGui::SameLine();
-        if (ui::iconButton("##list", Icon::List, tr("List"), !assetPickerGrid_)) assetPickerGrid_ = false;
+        if (ui::iconButton("##list", Icon::List, tr("List"), !grid_)) grid_ = false;
         ImGui::TextDisabled("%s", trf("Showing: {}", expects).c_str());
 
         std::vector<const AssetInfo*> list;
-        const std::string filter = toLowerCase(assetFilter_);
-        for (const AssetInfo* a : assets_.all()) {
+        const std::string filter = toLowerCase(filter_);
+        for (const AssetInfo* a : context_.editor.assets().all()) {
             if (!assetTypeAllowed(mask, a->type)) continue;
             if (!filter.empty() && toLowerCase(a->relative).find(filter) == std::string::npos) continue;
             list.push_back(a);
@@ -220,7 +229,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
         if (enter && !list.empty()) choose(list.front()->id);
 
         if (ImGui::BeginChild("items", ImVec2(pickerW, fs * 20), ImGuiChildFlags_Borders)) {
-            if (assetPickerGrid_) {
+            if (grid_) {
                 const float tile = fs * 5.0f;
                 const float cellW = tile + style.ItemSpacing.x;
                 const int columns = std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + style.ItemSpacing.x) / cellW));
@@ -236,7 +245,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     if (a && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", a->relative.c_str());
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     const float inset = fs * 0.4f;
-                    if (a) drawAssetPicture(a, ImVec2(at.x + inset, at.y + inset), ImVec2(at.x + tile - inset, at.y + tile - inset), ui::rounding(ui::Shape::Card));
+                    if (a) drawPicture(a, ImVec2(at.x + inset, at.y + inset), ImVec2(at.x + tile - inset, at.y + tile - inset), ui::rounding(ui::Shape::Card));
                     else ui::drawIcon(dl, icon, ImVec2(at.x + tile * 0.5f, at.y + tile * 0.5f), tile * (icon == Icon::Close ? 0.3f : 0.45f),
                                       icon == Icon::Close ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : ui::accentColor());
                     // the name, at most two lines
@@ -255,7 +264,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
                     const ImVec2 at = ImGui::GetCursorScreenPos();
                     if (ImGui::Selectable("##row", cid == value, ImGuiSelectableFlags_SpanAvailWidth, ImVec2(0, row))) choose(cid);
                     ui::logItemText(label.c_str());
-                    drawAssetPicture(a, ImVec2(at.x, at.y), ImVec2(at.x + row, at.y + row), ui::rounding(ui::Shape::Frame));
+                    drawPicture(a, ImVec2(at.x, at.y), ImVec2(at.x + row, at.y + row), ui::rounding(ui::Shape::Frame));
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     dl->AddText(ImVec2(at.x + row + 6, at.y + (row - fs) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
                     const float lw = ImGui::CalcTextSize(label.c_str()).x;

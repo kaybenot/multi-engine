@@ -12,6 +12,7 @@
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Undo.h"
 #include "me/editor/Widgets.h"
@@ -29,7 +30,7 @@ std::string megabytes(size_t bytes) { return std::format("{:.1f} MB", static_cas
 
 void InstancesPanel::draw() {
     PlayService& play = context_.play;
-    if (!ImGui::Begin(windowTitle("Instances", "Instances").c_str(), &context_.windowOpen("Instances"))) {
+    if (!ImGui::Begin(windowTitle("Instances", "Instances").c_str(), &context_.editor.windowOpen("Instances"))) {
         ImGui::End();
         return;
     }

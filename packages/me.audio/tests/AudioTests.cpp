@@ -157,7 +157,7 @@ void testEventJson() {
     AutomationCurve c;
     c.target = AutomationTarget::Pitch;
     c.parameter = "Speed";
-    c.points = {{100.0f, 12.0f}, {0.0f, 0.0f}};  // unsorted: sorted when read
+    c.curve = Curve::lines({{0.0f, 0.0f}, {100.0f, 12.0f}});
     a.automation.push_back(c);
     t.tracks.push_back(a);
     t.tracks.push_back(AudioTrack{});
@@ -176,9 +176,14 @@ void testEventJson() {
     CHECK(ti.conditionParameter == "Speed" && near(ti.conditionMin, 20.0f) && near(ti.conditionMax, 80.0f));
     CHECK(tr.loopRegion && near(tr.loopStart, 0.5f) && near(tr.loopEnd, 2.5f));
     const AutomationCurve& tc = tr.tracks[0].automation[0];
-    CHECK(tc.target == AutomationTarget::Pitch && tc.parameter == "Speed" && tc.points.size() == 2 && near(tc.points[0].first, 0.0f));
-    CHECK(near(tc.evaluate(50.0f), 6.0f) && near(tc.evaluate(-10.0f), 0.0f) && near(tc.evaluate(200.0f), 12.0f));  // flat beyond the ends
-    CHECK(near(AutomationCurve{}.evaluate(3.0f), 0.0f));
+    CHECK(tc.target == AutomationTarget::Pitch && tc.parameter == "Speed" && tc.curve.keys.size() == 2 && near(tc.curve.keys[0].time, 0.0f));
+    CHECK(near(tc.curve.evaluate(50.0f), 6.0f) && near(tc.curve.evaluate(-10.0f), 0.0f) && near(tc.curve.evaluate(200.0f), 12.0f));  // flat beyond the ends
+    CHECK(near(AutomationCurve{}.curve.evaluate(3.0f), 0.0f));
+    {  // two points at one place: the first one's value there, a jump right after it
+        const nlohmann::json jump{{"tracks", nlohmann::json::array({{{"id", "t1"}, {"automation", nlohmann::json::array({{{"parameter", "P"}, {"points", nlohmann::json::array({{0, 0}, {1, 0}, {1, -20}, {2, -20}})}}})}}})}};
+        const Curve curve = AudioEventDesc::fromJson(jump).tracks.at(0).automation.at(0).curve;
+        CHECK(near(curve.evaluate(1.0f), 0.0f) && near(curve.evaluate(1.001f), -20.0f));
+    }
     CHECK(near(tr.timelineLength(), 2.5f));
     AudioEventDesc noLoop = tr;
     noLoop.loopRegion = false;
@@ -391,7 +396,7 @@ void testParameters(AssetId toneId) {
     a->tracks[0].clips.push_back(instrument(toneId, 0.0f, 1.5f));
     AutomationCurve curve;
     curve.parameter = "Speed";
-    curve.points = {{0.0f, 0.0f}, {1.0f, -20.0f}};
+    curve.curve = Curve::lines({{0.0f, 0.0f}, {1.0f, -20.0f}});
     a->tracks[0].automation.push_back(curve);
     const InstanceId ai = engine.play(0x6002, a, p);
     const double loud = energyAt(run(0.2f), 0.05f, 0.2f);

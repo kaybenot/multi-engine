@@ -1,6 +1,7 @@
 #include "me/audio/SoundGraph.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -9,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "CurveJson.h"
 #include "SoundNodes.h"
 #include "me/audio/AudioEvent.h"
 #include "me/core/Hash.h"
@@ -92,7 +94,7 @@ SoundNode& SoundGraphDesc::add(std::string_view type) {
     const std::string stem = type == "output" ? "out" : n.type;
     if (type == "output" && !find(stem)) n.id = stem;
     for (int k = 1; n.id.empty() || find(n.id); ++k) n.id = stem + std::to_string(k);
-    if (type == "curve") n.points = {{0.0f, 0.0f}, {0.1f, 1.0f}, {0.5f, 0.0f}};
+    if (type == "curve") n.curve = Curve::lines({{0.0f, 0.0f}, {0.1f, 1.0f}, {0.5f, 0.0f}});
     if (type == "formula") n.text = "osc(f * t) * decay(t, 0.3)";
     if (type == "effect") n.text = "me.reverb";
     if (type == "macro") {
@@ -224,11 +226,7 @@ json SoundGraphDesc::toJson() const {
         if (info && (info->flags & kNodeEffect)) j["effect"] = n.text;
         if (info && (info->flags & kNodeMacro)) j["macro"] = n.text;
         if (n.sound) j["sound"] = AssetDatabase::idToString(n.sound);
-        if (!n.points.empty()) {
-            json points = json::array();
-            for (const auto& [t, v] : n.points) points.push_back({t, v});
-            j["points"] = points;
-        }
+        if (!n.curve.empty()) j["points"] = curveToJson(n.curve);
         if (n.x != 0.0f || n.y != 0.0f) j["pos"] = {n.x, n.y};
         list.push_back(std::move(j));
     }
@@ -280,8 +278,15 @@ SoundGraphDesc SoundGraphDesc::fromJson(const json& j) {
             n.text = valueOf<std::string>(nj, "formula", valueOf<std::string>(nj, "effect", valueOf<std::string>(nj, "macro", "")));
             n.sound = AssetDatabase::idFromString(valueOf<std::string>(nj, "sound", ""));
             const std::vector<ParamInfo> infos = n.paramInfos();
+            std::string shape;  // of a curve's points, a parameter before keys had it: "Straight", "Smooth", "Steps" or its number
             if (const auto p = nj.find("params"); p != nj.end() && p->is_object())
                 for (auto v = p->begin(); v != p->end(); ++v) {
+                    if (n.type == "curve" && v.key() == "shape") {
+                        if (v->is_string()) shape = v->get<std::string>();
+                        else if (v->is_number()) shape = v->get<float>() == 1.0f ? "smooth" : v->get<float>() == 2.0f ? "steps" : "";
+                        for (char& c : shape) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        continue;
+                    }
                     if (v->is_number()) n.params.emplace_back(v.key(), v->get<float>());
                     else if (v->is_boolean()) n.params.emplace_back(v.key(), v->get<bool>() ? 1.0f : 0.0f);
                     else if (v->is_string())
@@ -301,9 +306,7 @@ SoundGraphDesc SoundGraphDesc::fromJson(const json& j) {
                     }
                     if (!links.empty()) n.inputs.emplace_back(i.key(), std::move(links));
                 }
-            if (const auto p = nj.find("points"); p != nj.end() && p->is_array())
-                for (const json& pj : *p)
-                    if (pj.is_array() && pj.size() == 2 && pj[0].is_number() && pj[1].is_number()) n.points.emplace_back(pj[0].get<float>(), pj[1].get<float>());
+            if (const auto p = nj.find("points"); p != nj.end()) n.curve = curveOfPoints(*p, shape);
             if (const auto p = nj.find("pos"); p != nj.end() && p->is_array() && p->size() == 2 && (*p)[0].is_number() && (*p)[1].is_number()) n.x = (*p)[0].get<float>(), n.y = (*p)[1].get<float>();
             d.nodes.push_back(std::move(n));
         }
@@ -385,7 +388,7 @@ void describeSoundNodes(json& out) {
         if (!params.empty()) j["params"] = params;
         if (n.flags & kNodeFormula) j["needs"] = "formula: an expression";
         if (n.flags & kNodeSound) j["needs"] = "sound: the asset id of a sound";
-        if (n.flags & kNodePoints) j["needs"] = "points: [[seconds, value], ...]";
+        if (n.flags & kNodePoints) j["needs"] = "points: [[seconds, value], ...], joined by straight lines; with params.shape 'Smooth' or 'Steps' eased or held; or keys as in audio_event";
         if (n.flags & kNodeEffect) j["needs"] = "effect: the id of an effect plugin (audio_plugins); its parameters are the node's";
         if (n.flags & kNodeMacro) j["needs"] = "macro: the name of one of the graph's macros";
         out.push_back(std::move(j));
@@ -491,7 +494,7 @@ std::shared_ptr<const SoundGraphProgram> SoundGraphProgram::build(const SoundGra
             if (std::none_of(params.begin(), params.end(), [&, key = name](const ParamInfo& q) { return key == q.id; })) issue(node.id, "it has no parameter '" + name + "'");
         if ((info->flags & kNodeMacro) && std::none_of(desc.macros.begin(), desc.macros.end(), [&](const SoundMacro& m) { return m.name == node.text; }))
             issue(node.id, "there is no macro '" + node.text + "'");
-        if ((info->flags & kNodePoints) && node.points.empty()) issue(node.id, "it has no points");
+        if ((info->flags & kNodePoints) && node.curve.empty()) issue(node.id, "it has no points");
     }
     std::vector<char> needed(n, 0);
     if (output >= 0) {

@@ -11,6 +11,7 @@
 
 #include "EventsPanel.h"
 #include "PlayService.h"
+#include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
@@ -110,7 +111,7 @@ const char* sourceName(const char* source) { return source ? source : "C++"; }
 void EventsPanel::update() {
     PlayService& play = context_.play;
     if (!play.running()) return;
-    const bool record = context_.windowOpen("Events") && recording_;
+    const bool record = context_.editor.windowOpen("Events") && recording_;
     const bool breakpoints = !breakOn_.empty();
     const int count = play.worldCount();
     seen_.resize(static_cast<size_t>(count), 0);
@@ -134,7 +135,7 @@ void EventsPanel::update() {
             world_ = i;
             selectedRecord_ = it->id;
             scrollToSelection_ = true;
-            context_.windowOpen("Events") = true;
+            context_.editor.windowOpen("Events") = true;
             break;
         }
         if (!bus.trace().empty()) seen = bus.trace().back().id;
@@ -147,7 +148,7 @@ void EventsPanel::draw() {
     if (ImGuiWindow* console = ImGui::FindWindowByName(windowTitle("Console", "Console").c_str()); console && console->DockId)
         ImGui::SetNextWindowDockID(console->DockId, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(980, 420), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Events", "Events").c_str(), &context_.windowOpen("Events"))) {
+    if (!ImGui::Begin(windowTitle("Events", "Events").c_str(), &context_.editor.windowOpen("Events"))) {
         ImGui::End();
         return;
     }
