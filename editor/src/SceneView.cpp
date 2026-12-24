@@ -599,8 +599,8 @@ void SceneViewPanel::draw() {
                       center + u * (std::cos(a1) * radius) + v * (std::sin(a1) * radius), color, 1.5f);
             }
         };
-        // (data: the light's own color)
-        auto lightColor = [](uint32_t c, int alpha) { return IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, alpha); };
+        // the light's own color (RGBA packed as ImGui does), with another alpha
+        auto lightColor = [](uint32_t c, uint32_t alpha) { return ImU32{(c & 0x00ffffffu) | (alpha << 24)}; };
         if (transformId != kInvalidComponent) {
             for (EntityId e : world->entitiesWith(transformId)) {
                 const bool isCamera = render::isCameraOnly(*world, e, modelId);
