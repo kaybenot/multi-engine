@@ -45,6 +45,14 @@
     "Clouds": "Chmury",
     "Ray-marched 3D clouds lit by the sun and the sky, moving with the wind, casting shadows on the ground. Needs the Physically Based Sky.": "Chmury 3D liczone ray-marchingiem, oświetlone słońcem i niebem, niesione wiatrem, rzucające cienie na ziemię. Wymagają nieba fizycznego.",
     "Cloud Layer": "Warstwa chmur",
+    "Wind": "Wiatr",
+    "The wind near the ground: grass and trees move with it, gusts cross the land. Clouds and water have a wind of their own.": "Wiatr przy ziemi: porusza trawą i drzewami, a podmuchy przechodzą przez teren. Chmury i woda mają własny wiatr.",
+    "Speed (km/h)": "Prędkość (km/h)",
+    "Direction": "Kierunek",
+    "Where it blows to: 0 = +X, 90 = +Z.": "Dokąd wieje: 0 = +X, 90 = +Z.",
+    "Gusts": "Podmuchy",
+    "How much stronger and weaker it gets.": "O ile wiatr się wzmaga i słabnie.",
+    "Gust Size (m)": "Wielkość podmuchów (m)",
     "A flat, cheap layer of clouds high in the sky (any sky type).": "Płaska, tania warstwa chmur wysoko na niebie (każdy rodzaj nieba).",
     "Depth Of Field": "Głębia ostrości",
     "Lens": "Obiektyw",
@@ -363,6 +371,8 @@
     "Motion blur": "Rozmycie ruchu",
     "TAA / MSAA (off: FXAA)": "TAA / MSAA (wyłączone: FXAA)",
     "What this camera draws of what the game's quality level allows. Medium and Low make mirrors, monitors and minimaps cheaper.": "Co ta kamera rysuje z tego, na co pozwala poziom jakości gry. Średnia i Niska to tańsze lustra, monitory i minimapy.",
-    "Times the quality level's render scale: 0.5 draws half the pixels in each direction and scales the picture up, 2 draws twice as many.": "Mnoży skalę renderowania z poziomu jakości: 0,5 rysuje połowę pikseli w każdym kierunku i powiększa obraz, 2 rysuje dwa razy więcej."
+    "Times the quality level's render scale: 0.5 draws half the pixels in each direction and scales the picture up, 2 draws twice as many.": "Mnoży skalę renderowania z poziomu jakości: 0,5 rysuje połowę pikseli w każdym kierunku i powiększa obraz, 2 rysuje dwa razy więcej.",
+    "Model detail (pixels)": "Szczegółowość modeli (piksele)",
+    "Far models are drawn with fewer triangles, as long as their shape changes by less than this many pixels. Higher: faster. 0: always the full model.": "Dalekie modele są rysowane z mniejszą liczbą trójkątów, dopóki ich kształt zmienia się o mniej niż tyle pikseli. Więcej: szybciej. 0: zawsze pełny model."
   }
 }

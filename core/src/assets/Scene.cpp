@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetManager.h"
+#include "me/core/Curve.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/world/Builtins.h"
@@ -54,6 +55,7 @@ json fieldToJson(const FieldDesc& f, const uint8_t* p) {
         case FieldKind::Quat: return json::array({load<float>(p), load<float>(p + 4), load<float>(p + 8), load<float>(p + 12)});
         case FieldKind::Asset: return AssetDatabase::idToString(load<uint64_t>(p));
         case FieldKind::String: return std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), f.size));
+        case FieldKind::Curve: return curveToJson(curveOf(load<uint64_t>(p)));
         case FieldKind::Raw:
         default: {
             std::string hex;
@@ -112,6 +114,12 @@ bool jsonToField(const FieldDesc& f, const json& v, uint8_t* p) {
                 std::string s = v.get<std::string>();
                 std::memset(p, 0, f.size);
                 std::memcpy(p, s.data(), std::min<size_t>(s.size(), f.size - 1));
+                return true;
+            }
+            case FieldKind::Curve: {
+                Curve curve;
+                if (!curveFromJson(v, curve)) return false;
+                store(p, internCurve(std::move(curve)));
                 return true;
             }
             case FieldKind::Raw:

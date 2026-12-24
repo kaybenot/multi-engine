@@ -248,7 +248,18 @@ namespace MultiEngine.Generators
             if (display == "MultiEngine.AssetRef") return "Asset";
             if (display == "MultiEngine.Color32") return "UInt";  // packed 0xAABBGGRR, the same as a uint color in C++
             if (display == "MultiEngine.FixedString64") return "String";
-            return type.IsUnmanagedType ? "Raw" : null;
+            if (display == "MultiEngine.Curve") return "Curve";
+            return type.IsUnmanagedType && !HasCurve(type) ? "Raw" : null;
+        }
+
+        /// <summary>A Curve is a number of this process: only the engine's own field kind carries its keys, a struct copied as bytes would not.</summary>
+        private static bool HasCurve(ITypeSymbol type)
+        {
+            if (type.ToDisplayString() == "MultiEngine.Curve") return true;
+            if (type.SpecialType != SpecialType.None || type.TypeKind != TypeKind.Struct) return false;
+            foreach (var f in type.GetMembers().OfType<IFieldSymbol>())
+                if (!f.IsStatic && !SymbolEqualityComparer.Default.Equals(f.Type, type) && HasCurve(f.Type)) return true;
+            return false;
         }
 
         private static string? IntegerKind(SpecialType t)
@@ -406,7 +417,7 @@ namespace MultiEngine.Generators
                 r.Append("(char)r.ReadUInt16()");
                 return true;
             }
-            if (type.IsValueType && type.IsUnmanagedType)
+            if (type.IsValueType && type.IsUnmanagedType && !HasCurve(type))
             {
                 w.Append("w.WriteUnmanaged<").Append(typeName).Append(">(").Append(value).Append(");");
                 r.Append("r.ReadUnmanaged<").Append(typeName).Append(">()");

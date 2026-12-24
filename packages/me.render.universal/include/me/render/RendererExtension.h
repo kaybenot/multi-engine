@@ -62,6 +62,7 @@ namespace me::render {
 class SceneRenderer;
 class PostProcess;
 struct SceneView;
+struct DrawItem;
 struct SceneLighting;
 struct RenderStats;
 struct EffectStats;
@@ -203,6 +204,13 @@ public:
     virtual EffectPlayer* effects() { return nullptr; }
 };
 
+/// A camera of this frame, for what an extension adds to the scene's objects near it (ExtensionType::items).
+struct ItemView {
+    Vec3 position;          // world space
+    float farPlane = 1000.0f;
+    float lodScale = 1.0f;  // how large things look: 1 = 60 degrees of view, more = zoomed in
+};
+
 struct ExtensionType {
     std::string id;  // the package: "me.terrain"
     int order = 0;   // lower runs first (prepare, draws)
@@ -214,6 +222,10 @@ struct ExtensionType {
     // The nearest solid surface the type draws along a ray (unit direction), within maxDistance: what it draws is no
     // Model, and it hides what is behind it from the pointer of in-game screens (package me.ui). nullptr: nothing solid.
     std::function<bool(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance)> raycast;
+    // Appends objects that are no entities (trees of me.vegetation) to those a frame draws, once for all of its cameras:
+    // they get everything an entity's model has (levels of detail, culling on the GPU, shadows, batching). Positions are
+    // world space. Keep the order the same from frame to frame.
+    std::function<void(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& out)> items;
     // Functions of the package the renderer calls (a type the two agree on).
     std::shared_ptr<const void> services;
     /// The lowest renderer tier it runs on (docs/design/rhi.md): Compat (every device) or Full

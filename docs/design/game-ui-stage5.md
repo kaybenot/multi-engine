@@ -75,4 +75,5 @@ through* do not count.
 ## Open questions
 
 - The pointer uses the mesh's UVs: materials that change them (tiling, scrolling) are not followed.
-- Foliage never blocks. Trees made of `Model` entities do.
+- Foliage never blocks, and neither do the trees of `me.vegetation` (it registers no `raycast` yet). Trees made of `Model`
+  entities do.

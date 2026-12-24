@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "Graph.h"
+#include "me/core/Curve.h"
 #include "NodeLibrary.h"
 
 namespace me::vfxgraph {
@@ -56,23 +57,21 @@ struct Attribute {
 const std::vector<Attribute>& attributes();
 const Attribute* findAttribute(const std::string& name);
 
-// Curves and gradients written into node options (texts): "0:0, 0.3:1, 1:0" (time:value) and
-// "0:1 1 1 1, 1:1 0.5 0 0" (time:r g b a, sRGB). parse* never fail: bad keys are skipped.
-struct CurveKey {
-    float t = 0, v = 0;
-};
+// Curves and gradients written into node options (texts). A curve is "0:0, 0.3:1, 1:0" (time:value, easing in and out
+// between them) or, when it is more than that, the JSON of me::Curve; a gradient is "0:1 1 1 1, 1:1 0.5 0 0"
+// (time:r g b a, sRGB). parse* never fail: bad keys are skipped, no keys at all are a constant 1.
+using me::Curve;
 struct GradientKey {
     float t = 0;
     float c[4] = {1, 1, 1, 1};
 };
-std::vector<CurveKey> parseCurve(const std::string& text);
-std::string formatCurve(const std::vector<CurveKey>& keys);
+Curve parseCurve(const std::string& text);
+std::string formatCurve(const Curve& curve);
 std::vector<GradientKey> parseGradient(const std::string& text);
 std::string formatGradient(const std::vector<GradientKey>& keys);
-float evaluateCurve(const std::vector<CurveKey>& keys, float t, bool smooth);
 void evaluateGradient(const std::vector<GradientKey>& keys, float t, float out[4]);
 // A Slang function evaluating a curve / gradient (gradients: colors converted to linear).
-std::string curveFunction(const std::string& name, const std::vector<CurveKey>& keys, bool smooth);
+std::string curveFunction(const std::string& name, const Curve& curve);
 std::string gradientFunction(const std::string& name, const std::vector<GradientKey>& keys);
 
 // Registers the VFX nodes into the node library (once; kept when project nodes change).

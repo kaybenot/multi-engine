@@ -289,6 +289,21 @@ bool fromJson(const json& j, VfxDocument& out, std::string* error) {
     // shadergraph::fromJson adds the master nodes of a shader: an effect has none
     for (NodeId master : {doc.graph.master(true), doc.graph.master(false)})
         if (master != kNoNode) doc.graph.remove(master);
+    // curves had an "Interpolation" beside them (Smooth or Linear); now it is part of the curve
+    for (Node& n : doc.graph.nodes) {
+        const auto old = n.choices.find("Interpolation");
+        if (old == n.choices.end() || n.type.rfind("vfx.", 0) != 0) continue;
+        const shadergraph::NodeDef* def = shadergraph::NodeLibrary::instance().find(n.type);
+        if (def && old->second == 1)
+            for (const shadergraph::OptionDef& o : def->options)
+                if (o.name == "Curve") {
+                    Curve curve = parseCurve(n.texts.count("Curve") ? n.texts["Curve"] : o.defaultText);
+                    std::vector<std::pair<float, float>> points;
+                    for (const CurveKey& k : curve.keys) points.emplace_back(k.time, k.value);
+                    n.texts["Curve"] = formatCurve(Curve::lines(points));
+                }
+        n.choices.erase(old);
+    }
     const json blocks = j.value("blocks", json::object());
     for (const auto& [key, list] : blocks.items()) {
         const NodeId context = static_cast<NodeId>(std::stoul(key));

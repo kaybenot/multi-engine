@@ -32,7 +32,7 @@ refuse such places.
 ## Engine rules
 
 - A component is `[Component] public partial struct X : IComponent` holding data only: numbers, `bool`,
-  `Vector3`, `EntityId`, `AssetRef`, `FixedString64`, enums. `[Sync(SyncMode.Reliable | Unreliable | OwnerOnly)]`
+  `Vector3`, `EntityId`, `AssetRef`, `FixedString64`, `Curve`, enums. `[Sync(SyncMode.Reliable | Unreliable | OwnerOnly)]`
   fields reach clients, the rest stays on the server. Defaults go in a parameterless constructor.
 - Game state lives in components, never in fields of systems (hot reload re-creates systems: rule ME107).
   Use `World`, `Net`, `Events` from `OnStart` on, not in constructors (ME106).
@@ -46,6 +46,8 @@ refuse such places.
   `Input.Action("Jump").Triggered`, `Input.Action("Move").Vector`. Add actions there, not hard-coded keys.
 - Camera: an entity with `Camera` + `ClientOnly` in the scene; a client system moves it
   (`Camera.FindActive(World)`, `Transform.LookAt`). Keep its state (orbit angles, distance) in a component on it.
+- A value over time, distance or level: a `Curve` field (`Curve.Lines((0, 40), (60, 10))`, `.Evaluate(x)`), edited in the
+  inspector. A curve never changes: assign another one. In scenes and tools it is `[[x, y], ...]`.
 - Units: metres, Y is up, angles in radians.
 - Inspector: `[AssetType(AssetKind.Prefab)]` on an `AssetRef` field limits what it takes; `[Range]`, `[Tooltip]`, `[Header]`
   shape how the field is shown.

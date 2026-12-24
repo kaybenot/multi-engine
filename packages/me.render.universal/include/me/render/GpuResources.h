@@ -136,17 +136,27 @@ protected:
         size_t capacity = 0;  // bytes
     };
     static constexpr uint32_t kNoArenaPage = UINT32_MAX;
+    struct IndexRange {
+        uint32_t first = 0, count = 0;
+    };
     struct GpuMesh {
         // where it is: in a page of the mesh arena, or (skinned meshes, no arena) in buffers of its own, from 0
         uint32_t arenaPage = kNoArenaPage;
         uint32_t firstVertex = 0, firstIndex = 0;
         Buffer vertices;
         Buffer indices;
-        uint32_t indexCount = 0;
+        uint32_t indexCount = 0;     // of the full mesh, which comes first
+        uint32_t allIndices = 0;     // with its simplified copies, which follow it
         uint32_t vertexCount = 0;
         uint64_t asset = 0;
         Vec3 boundsMin, boundsMax;
         std::vector<SubMesh> submeshes;
+        struct Lod {                 // MeshData::lods; ranges counted from firstIndex
+            float error = 0.0f;
+            IndexRange indices;
+            std::vector<IndexRange> parts;
+        };
+        std::vector<Lod> lods;
         // skinned meshes
         Buffer skin;                                // SkinVertex per vertex
         uint32_t boneCount = 0;
@@ -165,6 +175,10 @@ protected:
     MeshHandle upload(const MeshData& mesh);
     rhi::Buffer meshVertices(const GpuMesh& mesh) const;
     rhi::Buffer meshIndices(const GpuMesh& mesh) const;
+    /// The indices an item is drawn with, counted from its mesh's firstIndex: the whole mesh or a part of it, of the full
+    /// mesh or of the simplified copy DrawItem::lod names. Items without a mesh: those of the placeholder (mesh 0).
+    IndexRange itemIndices(const DrawItem& item) const { return itemIndices(item, item.lod); }
+    IndexRange itemIndices(const DrawItem& item, uint32_t lod) const;
     void releaseMeshBuffers(GpuMesh& mesh);  // its own ones and its room in the arena (once the GPU is done)
     std::unique_ptr<MeshArena> arena_;       // null until the first static mesh
     uint32_t arenaMegabytes_ = kMeshArenaMegabytes;

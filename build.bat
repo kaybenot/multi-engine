@@ -162,27 +162,12 @@ if /i "%ACTION%"=="test" (
     xcopy /e /i /q tests\sdk_project "!SDKPROJ!" >nul
     call scripts\build-package.bat "!SDKPROJ!\Packages\com.example.hello\Native" "!SDKPROJ!\Library\PackageBuilds\com.example.hello\obj" "!SDKPROJ!\Library\PackageBuilds\com.example.hello" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\sdk-test.log" 2>&1 || ( type "%BUILDDIR%\sdk-test.log" & echo ERROR: package built against the SDK. & exit /b 1 )
     "%BIN%\engine_tests.exe" --sdk-project "!SDKPROJ!" || exit /b 1
-    rem content packages ^(.mepak^) and the virtual file system of game builds
-    "%BIN%\content_package_tests.exe" || exit /b 1
-    rem prefab instances and nested prefabs
-    "%BIN%\prefab_tests.exe" || exit /b 1
-    rem the package registry and signed packages
-    "%BIN%\package_registry_tests.exe" || exit /b 1
-    rem accounts with .NET: package me.auth's C# behind the netcode (play mode, dev accounts, bans)
-    "%BIN%\managed_auth_tests.exe" || exit /b 1
-    rem the editor's tool registry and MCP server (AI assistants)
-    "%BIN%\editor_tools_tests.exe" || exit /b 1
-    rem undo / redo of every window: the editor opens a new project in %TEMP%, changes a value in each window and
-    rem checks Ctrl+Z / Ctrl+Y. It needs a GPU and a desktop: ME_TEST_SKIP_EDITOR=1 skips it.
-    if not "%ME_TEST_SKIP_EDITOR%"=="1" (
-        start "" /wait "%BIN%\editor.exe" --self-test undo --report "%CD%\%BUILDDIR%\undo-selftest.json"
-        if errorlevel 1 ( echo ERROR: undo in the editor's windows, report: %BUILDDIR%\undo-selftest.json & exit /b 1 )
-        echo Undo in the editor's windows: OK
-        rem the agent mode: the editor in the background ^(no window^) driven through MCP ^(docs\design\agent-mode.md^)
-        start "" /wait "%BIN%\editor.exe" --self-test agent --report "%CD%\%BUILDDIR%\agent-selftest.json"
-        if errorlevel 1 ( echo ERROR: background agent mode, report: %BUILDDIR%\agent-selftest.json & exit /b 1 )
-        echo Background agent mode: OK
-    )
+    rem an audio effect of a project package ^(me.audio's sample Custom Effect^), built against the SDK and played through
+    set "AUDIOPROJ=%CD%\%BUILDDIR%\audio-sample-test"
+    if exist "!AUDIOPROJ!" rmdir /s /q "!AUDIOPROJ!"
+    xcopy /e /i /q "packages\me.audio\Samples~\CustomEffect" "!AUDIOPROJ!" >nul
+    call scripts\build-package.bat "!AUDIOPROJ!\Packages\com.example.audiogain\Native" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain\obj" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\audio-sample-test.log" 2>&1 || ( type "%BUILDDIR%\audio-sample-test.log" & echo ERROR: the sample package with an audio effect. & exit /b 1 )
+    "%BIN%\audio_tests.exe" --sample-package "!AUDIOPROJ!" || exit /b 1
     rem Frame Debugger coverage: every pass, resource and pipeline of every effect readable by the debugger
     rem ^(names, labels, no native commands, GPU times^), pass groups and the tree, and the stress test of the
     rem window's operations ^(replays, previews, pixel history, limits, many captures; --stress-full: every
@@ -190,56 +175,17 @@ if /i "%ACTION%"=="test" (
     if not "%ME_TEST_SKIP_GPU%"=="1" (
         "%BIN%\frame_capture_tests.exe" --stress || ( echo ERROR: Frame Debugger coverage ^(frame_capture_tests^) & exit /b 1 )
     )
-    rem shader warm-up and the pipeline cache ^(docs\design\pipeline-cache.md^): the cache file always; with a GPU the cache
-    rem between runs and the coverage test: after the warm-up no pipeline is made while render_bench's scenes are drawn
-    "%BIN%\pipeline_cache_tests.exe" || ( echo ERROR: shader warm-up ^(pipeline_cache_tests^) & exit /b 1 )
-    rem physics: bodies, surfaces, collision events, queries
-    "%BIN%\physics_tests.exe" || exit /b 1
-    "%BIN%\path_joint_tests.exe" || exit /b 1
-    rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
-    "%BIN%\animation_tests.exe" || exit /b 1
-    rem vehicles: driving, suspension, prediction over a simulated network
-    "%BIN%\vehicle_tests.exe" || exit /b 1
-    rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio
-    "%BIN%\audio_tests.exe" || exit /b 1
-    rem an audio effect of a project package ^(me.audio's sample Custom Effect^), built against the SDK and played through
-    set "AUDIOPROJ=%CD%\%BUILDDIR%\audio-sample-test"
-    if exist "!AUDIOPROJ!" rmdir /s /q "!AUDIOPROJ!"
-    xcopy /e /i /q "packages\me.audio\Samples~\CustomEffect" "!AUDIOPROJ!" >nul
-    call scripts\build-package.bat "!AUDIOPROJ!\Packages\com.example.audiogain\Native" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain\obj" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\audio-sample-test.log" 2>&1 || ( type "%BUILDDIR%\audio-sample-test.log" & echo BLAD: przykladowy pakiet z efektem audio. & exit /b 1 )
-    "%BIN%\audio_tests.exe" --sample-package "!AUDIOPROJ!" || exit /b 1
-    "%BIN%\steamaudio_tests.exe" || exit /b 1
-    rem instruments ^(me.audio.music^): notes to the sample, tuning, voices, the sampler, SFZ import
-    "%BIN%\music_tests.exe" || exit /b 1
-    rem game UI: the document format, layout, styles, input, bindings (no window needed)
-    "%BIN%\ui_tests.exe" || exit /b 1
-    rem charts of the game UI: every kind drawn and rasterized on the CPU (image test)
-    "%BIN%\chart_tests.exe" || exit /b 1
-    rem water: the wave spectrum, determinism, height queries (the server's simulation)
-    "%BIN%\water_tests.exe" || exit /b 1
-    rem the deferred render path: settings, lighting paths, G-buffer packing ^(no GPU needed^)
-    "%BIN%\deferred_tests.exe" || exit /b 1
-    rem terrain: data and files, queries, the material's rules, volumes (embankment slopes), brushes
-    "%BIN%\terrain_tests.exe" || exit /b 1
-    rem terrain graphs: every node, determinism (any number of threads), no seams between neighbors, the cache
-    "%BIN%\terrain_graph_tests.exe" || exit /b 1
-    rem modeler: shapes, editing operations, booleans, .polymesh files, imported triangles to polygons
-    "%BIN%\modeler_tests.exe" || exit /b 1
-    rem navigation: baking (floor, ramp, stairs, wall, water), incremental bakes, files, queries, agents, determinism
-    "%BIN%\navigation_tests.exe" || exit /b 1
-    rem fast networked interactions: clock, input stream, prediction, actions, groups, judging, projectiles (scenarios)
-    "%BIN%\realtime_tests.exe" || exit /b 1
-    echo.
-    echo === C# tests ^(database, prefs, accounts^) ===
-    dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1
-    echo.
-    echo === Account service ^(templates\services\AccountService^) ===
+    rem the account service template ^(templates\services\AccountService^) and the tutorials' code ^(docs\tutorials^)
     dotnet build tests\AccountService.Tests -c %CONFIG% -nologo -v:minimal || exit /b 1
-    dotnet bin\tests\AccountService\AccountService.Tests.dll || exit /b 1
-    echo.
-    echo === The tutorials' code ^(docs\tutorials^) as a game project ===
     dotnet build tests\TutorialSnippets -c %CONFIG% -nologo -v:minimal || exit /b 1
-    dotnet bin\tests\TutorialSnippets\TutorialSnippets.dll "%CD%" || exit /b 1
+    rem Everything else, several at a time ^(what they are: the add_test calls in tests\ and packages\*\CMakeLists.txt; the
+    rem output of a test is shown when it fails, all of it is in Testing\Temporary\LastTest.log of the build folder^).
+    rem Left out: engine_tests ^(above^), the shader graph tests ^(minutes in slangc^) and webgpu_tests ^(a GPU^).
+    rem The editor's self-tests need a GPU and a desktop: ME_TEST_SKIP_EDITOR=1 skips them.
+    set "SKIPTESTS=engine_tests|shadergraph_tests|vfx_graph_tests|webgpu_tests"
+    if "%ME_TEST_SKIP_EDITOR%"=="1" set "SKIPTESTS=!SKIPTESTS!|editor_undo_selftest|editor_agent_selftest"
+    ctest --test-dir "%BUILDDIR%" -C %CONFIG% --output-on-failure --timeout 1200 -j %NUMBER_OF_PROCESSORS% -E "!SKIPTESTS!" || ( echo ERROR: tests failed. & exit /b 1 )
+    echo === All tests passed ===
 )
 if /i "%ACTION%"=="editor" (
     echo.

@@ -64,10 +64,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 11.0.x  # global.json makes dotnet use it, also next to newer ones
-      - uses: actions/cache@v5
-        with:
-          path: build/Release/_deps
-          key: deps-windows-release-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
       - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: actions/cache/restore@v5
         with:
@@ -125,10 +121,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache build-essential libx11-dev libxext-dev libxrandr-dev \
             libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
-      - uses: actions/cache@v5
-        with:
-          path: build/linux-release/_deps
-          key: deps-linux-release-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
       - uses: actions/cache/restore@v5
         with:
           path: .ccache
@@ -183,10 +175,6 @@ jobs:
           dotnet-version: 11.0.x  # global.json makes dotnet use it, also next to newer ones
       - name: Tools
         run: brew install ninja ccache
-      - uses: actions/cache@v5
-        with:
-          path: build/macos-release/_deps
-          key: deps-macos-release-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
       - uses: actions/cache/restore@v5
         with:
           path: .ccache

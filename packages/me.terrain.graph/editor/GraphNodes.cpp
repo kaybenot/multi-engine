@@ -957,7 +957,7 @@ void registerBuiltinNodes(NodeLibrary& lib) {
             const Curve& curve = c.curves.size() > 1 && c.curves[1] ? *c.curves[1] : c.node.curve;
             const float i0 = c.value("In Min"), i1 = c.value("In Max"), o0 = c.value("Out Min"), o1 = c.value("Out Max");
             const float k = std::abs(i1 - i0) > 1e-9f ? 1.0f / (i1 - i0) : 0.0f;
-            pointwise(c, [&](int x, int z) { return o0 + curve.evaluate((c.in(0, x, z) - i0) * k) * (o1 - o0); });
+            pointwise(c, [&](int x, int z) { return o0 + evaluateCurve(curve, (c.in(0, x, z) - i0) * k) * (o1 - o0); });
         };
         lib.add(std::move(d));
     }
