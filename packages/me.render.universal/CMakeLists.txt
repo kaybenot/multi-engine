@@ -35,6 +35,7 @@ me_add_package(
         src/TexturePreview.cpp
         src/GpuDriven.cpp
         src/MeshArena.cpp
+        src/SurfaceUv.cpp
         src/TextureTable.cpp
         src/UiTexturePass.cpp)
 

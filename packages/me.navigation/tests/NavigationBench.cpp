@@ -208,7 +208,7 @@ void runLong(const nav::NavMeshBake& bake, const NavigationSettings& bakeSetting
     };
     Series planMs, planNodes, plainMs, ratio;
     int plans = 0, planned = 0, plainFound = 0, plainOut = 0;
-    std::vector<Vec3> waypoints;
+    std::vector<WorldPosition> waypoints;
     std::vector<dtPolyRef> path(8192);
     for (int i = 0; i < 400 && plans < 100; ++i) {
         nav::NavPoint a, b;
@@ -225,8 +225,8 @@ void runLong(const nav::NavMeshBake& bake, const NavigationSettings& bakeSetting
         planned += ok;
         if (ok) {
             float length = 0.0f;
-            Vec3 previous = a.position;
-            for (const Vec3& w : waypoints) {
+            WorldPosition previous = a.position;
+            for (const WorldPosition& w : waypoints) {
                 length += std::sqrt(dot(w - previous, w - previous));
                 previous = w;
             }
@@ -234,7 +234,7 @@ void runLong(const nav::NavMeshBake& bake, const NavigationSettings& bakeSetting
         }
         // the same way with Detour's A* over the whole mesh (65535 nodes)
         int n = 0;
-        const float sp[3] = {a.position.x, a.position.y, a.position.z}, ep[3] = {b.position.x, b.position.y, b.position.z};
+        const double sp[3] = {a.position.exactX(), a.position.exactY(), a.position.exactZ()}, ep[3] = {b.position.exactX(), b.position.exactY(), b.position.exactZ()};
         t0 = std::chrono::steady_clock::now();
         const dtStatus st = big.detour()->findPath(a.poly, b.poly, sp, ep, &all.detour(), path.data(), &n, static_cast<int>(path.size()));
         plainMs.v.push_back(static_cast<float>(msSince(t0)));

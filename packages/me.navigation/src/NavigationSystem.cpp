@@ -20,6 +20,7 @@
 #include "NavAvoidance.h"
 #include "NavCarving.h"
 #include "NavCorridor.h"
+#include "NavDetour.h"
 #include "NavLive.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
@@ -40,6 +41,8 @@ namespace me {
 
 using nav::Corners;
 using nav::Corridor;
+using nav::DtPos;
+using nav::fromDt;
 
 namespace {
 
@@ -47,19 +50,7 @@ using Clock = std::chrono::steady_clock;
 float msBetween(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<float, std::milli>(b - a).count(); }
 
 float length2D(Vec3 v) { return std::sqrt(v.x * v.x + v.z * v.z); }
-float distance2D(Vec3 a, Vec3 b) { return length2D(b - a); }
-Vec3 fromDt(const float* p) { return {p[0], p[1], p[2]}; }
-
-// Where an agent stands on the mesh. The mesh is in floats, whose steps far from the origin are as long as those of an agent
-// (6 cm at 1000 km): an exact place holds as long as the mesh agrees with it within such a step.
-WorldPosition onMesh(const WorldPosition& exact, Vec3 mesh) {
-    const float slack = 2.4e-7f * std::max({std::abs(mesh.x), std::abs(mesh.z), 1.0f});
-    if (length2D(exact - mesh) > slack) return mesh;
-    WorldPosition at = exact;
-    at.y = mesh.y;
-    at.rest.y = 0.0f;
-    return at;
-}
+float distance2D(const WorldPosition& a, const WorldPosition& b) { return length2D(b - a); }
 
 enum Request : uint8_t { kNoRequest = 0, kQueued = 1, kSearching = 2 };
 
@@ -97,7 +88,7 @@ struct NavigationSystem::Agent {
     uint32_t seenVersion = 0;
     bool versionSeen = false;
     bool hasDestination = false;
-    Vec3 target;              // what game code asked for
+    WorldPosition target;     // what game code asked for
     Corridor corridor;
     bool partial = false;     // the corridor stops before the goal: planned further on the way (long paths)
     bool growing = false;     // partial because the mesh is still being made around it
@@ -119,7 +110,7 @@ struct NavigationSystem::Agent {
     bool teleport = false;  // moved by the system itself (catching up after sleep, links): written even for characters
     // on a NavLink (off-mesh connection): from linkStart to linkEnd in a straight line, or waiting for CompleteLink
     EntityId link = kInvalidEntity;
-    Vec3 linkStart, linkEnd;
+    WorldPosition linkStart, linkEnd;
     float linkProgress = 0.0f;  // 0..1
     bool linkWaiting = false;
     bool linkReachedNow = false;
@@ -135,14 +126,14 @@ struct NavigationSystem::Search {
     bool active = false;
     dtStatus status = 0;
     dtPolyRef goalRef = 0;
-    Vec3 start, goal;
+    WorldPosition start, goal;
     uint32_t budget = 0;
     uint32_t used = 0;
     int done = 0;  // iterations of the last round
     bool segment = false;  // a long way: this search goes only to a waypoint of the hierarchical plan
     // the request: where it starts, where it ends (the exact search may go only to a waypoint)
     dtPolyRef startRef = 0, finalRef = 0;
-    float startPos[3] = {0, 0, 0}, finalPos[3] = {0, 0, 0};
+    double startPos[3] = {0, 0, 0}, finalPos[3] = {0, 0, 0};
     // first a plan over the hierarchical graph (long ways), then the exact search
     std::unique_ptr<nav::HierarchyPlanner> planner;
     bool planning = false;
@@ -226,7 +217,7 @@ void NavigationSystem::startLive() {
     logInfo("{}: tiles of the navigation mesh are made while playing (the ground is generated or changes)", instance_ ? instance_->name() : std::string("navigation"));
 }
 
-void NavigationSystem::rebuild(Vec3 center, float radius) { rebuilds_.push_back({center, radius}); }
+void NavigationSystem::rebuild(const WorldPosition& center, float radius) { rebuilds_.push_back({center, radius}); }
 
 void NavigationSystem::updateLive(World& world) {
     stats_.msLive = 0.0f;
@@ -305,8 +296,8 @@ void NavigationSystem::bindMeshes() {
     linkEvent_ = events.registerType<NavLinkReached>(kNavLinkReachedName,
                                                      {FieldDesc{"Entity", offsetof(NavLinkReached, entity), sizeof(EntityId), FieldKind::UInt},
                                                       FieldDesc{"Link", offsetof(NavLinkReached, link), sizeof(EntityId), FieldKind::UInt},
-                                                      FieldDesc{"Start", offsetof(NavLinkReached, start), sizeof(Vec3), FieldKind::Vec3},
-                                                      FieldDesc{"End", offsetof(NavLinkReached, end), sizeof(Vec3), FieldKind::Vec3}});
+                                                      FieldDesc{"Start", offsetof(NavLinkReached, start), sizeof(WorldPosition), FieldKind::Vec3},
+                                                      FieldDesc{"End", offsetof(NavLinkReached, end), sizeof(WorldPosition), FieldKind::Vec3}});
 }
 
 const nav::LoadedAgentMesh* NavigationSystem::agentMesh(uint32_t agentType) const {
@@ -353,7 +344,7 @@ nav::NavQuery* NavigationSystem::agentQuery(ThreadContext& ctx, uint32_t agentTy
     return q.get();
 }
 
-void NavigationSystem::warp(EntityId agent, Vec3 position) {
+void NavigationSystem::warp(EntityId agent, const WorldPosition& position) {
     if (transformId_ != kInvalidComponent)
         if (auto* t = static_cast<Transform*>(world_.get(transformId_, agent))) t->position = position;
     warps_.push_back({agent, position});
@@ -567,7 +558,7 @@ void NavigationSystem::avoid(size_t begin, size_t end, ThreadContext& ctx) {
         if (!a.active || a.status != static_cast<uint32_t>(NavStatus::Moving) || a.cfg.quality == static_cast<uint8_t>(NavQuality::None)) continue;
         const float speed = std::max(a.cfg.speed, 0.0f);
         const float range = std::max(a.radius * 6.0f, speed * params.timeHorizon + a.radius * 2.0f);
-        const WorldPosition p = a.corridor.count ? onMesh(a.pos, a.corridor.pos) : a.pos;
+        const WorldPosition p = a.corridor.count ? a.corridor.pos : a.pos;
         const int n = hash_->query(neighbors_, p.exactX(), p.exactZ(), p.y, a.height, range, a.entity, ctx.neighbors, 10);
         if (n == 0) continue;
         // full avoidance near players; far away (and for Separation) only keeping apart
@@ -591,7 +582,7 @@ void NavigationSystem::buildNeighbors(World& world) {
     for (uint32_t s : order_) {
         const Agent& a = agents_[s];
         if (!a.hasTransform) continue;
-        const WorldPosition p = a.corridor.count && a.cfg.motion != static_cast<uint32_t>(NavMotion::CharacterController) ? onMesh(a.pos, a.corridor.pos) : a.pos;
+        const WorldPosition p = a.corridor.count && a.cfg.motion != static_cast<uint32_t>(NavMotion::CharacterController) ? a.corridor.pos : a.pos;
         // an agent that does not avoid this tick (standing, asleep, without avoidance) does none of the work:
         // to the others it is an obstacle
         const bool avoids = a.active && a.status == static_cast<uint32_t>(NavStatus::Moving) && a.cfg.quality == static_cast<uint8_t>(NavQuality::Avoidance) &&
@@ -624,9 +615,9 @@ void NavigationSystem::catchUp(Agent& a, float seconds, ThreadContext& ctx) {
         Corners c;
         nav::corridorFindCorners(*paths_, a.corridor, *q->detour(), c);
         if (c.count == 0 || (c.flags[0] & DT_STRAIGHTPATH_OFFMESH_CONNECTION)) break;
-        const Vec3 corner = fromDt(&c.verts[0]);
+        const WorldPosition corner = fromDt(&c.verts[0]);
         const float d = distance2D(a.corridor.pos, corner);
-        const Vec3 to = d <= left ? corner : a.corridor.pos + (corner - a.corridor.pos) * (left / std::max(d, 1e-4f));
+        const WorldPosition to = d <= left ? corner : a.corridor.pos + (corner - a.corridor.pos) * (left / std::max(d, 1e-4f));
         if (!nav::corridorMovePosition(*paths_, a.corridor, to, *q->detour(), f)) break;
         left -= std::min(d, left);
     }
@@ -820,15 +811,17 @@ void NavigationSystem::applyAreaCommand(World& world, const AreaCommand& c) {
     const Vec3 half = cylinder ? Vec3{0.5f * std::abs(mod->size.x * std::max(s.x, s.z)), 0.5f * std::abs(mod->size.y * s.y), 0.0f}
                                : Vec3{0.5f * std::abs(mod->size.x * s.x), 0.5f * std::abs(mod->size.y * s.y), 0.5f * std::abs(mod->size.z * s.z)};
     const float yaw = yawOf(t->rotation), cy = std::cos(yaw), sy = std::sin(yaw);
-    auto inside = [&](const float* p) {
-        const float dx = p[0] - t->position.x, dz = p[2] - t->position.z;
-        if (std::abs(p[1] - t->position.y) > half.y + 0.5f) return false;
+    auto inside = [&](const double* p) {
+        const Vec3 d = fromDt(p) - t->position;
+        const float dx = d.x, dz = d.z;
+        if (std::abs(d.y) > half.y + 0.5f) return false;
         if (cylinder) return dx * dx + dz * dz <= half.x * half.x;
         const float lx = cy * dx - sy * dz, lz = sy * dx + cy * dz;
         return std::abs(lx) <= half.x && std::abs(lz) <= half.z;
     };
     const float reach = cylinder ? half.x : std::sqrt(half.x * half.x + half.z * half.z);
-    const float center[3] = {t->position.x, t->position.y, t->position.z}, extents[3] = {reach, half.y + 0.5f, reach};
+    const DtPos center(t->position);
+    const double extents[3] = {reach, half.y + 0.5f, reach};
     std::vector<std::pair<uint32_t, uint64_t>> refs;
     for (uint32_t type = 0; type < byAgentType_.size(); ++type) {
         if (!byAgentType_[type] || !(mod->agentTypes >> type & 1u)) continue;
@@ -844,9 +837,9 @@ void NavigationSystem::applyAreaCommand(World& world, const AreaCommand& c) {
             if (dtStatusFailed(mesh->getTileAndPolyByRef(found[i], &tile, &poly)) || poly->getType() != DT_POLYTYPE_GROUND) continue;
             // the polygons the volume made: their area is the volume's, and their middle is inside it
             if (mod->mode != static_cast<uint32_t>(NavModifierMode::Cut) && nav::areaOfDetour(poly->getArea()) != mod->area) continue;
-            float middle[3] = {0, 0, 0};
+            double middle[3] = {0, 0, 0};
             for (int v = 0; v < poly->vertCount; ++v) dtVadd(middle, middle, &tile->verts[poly->verts[v] * 3]);
-            dtVscale(middle, middle, 1.0f / static_cast<float>(std::max<int>(poly->vertCount, 1)));
+            dtVscale(middle, middle, 1.0 / std::max<int>(poly->vertCount, 1));
             if (!inside(middle)) continue;
             refs.emplace_back(type, found[i]);
             disabledPolys_[type].insert(found[i]);
@@ -877,11 +870,11 @@ void NavigationSystem::correct(size_t begin, size_t end, ThreadContext& ctx) {
         nav::NavQuery* q = agentQuery(ctx, a.cfg.agentType);
         if (!q) continue;  // no mesh: fails when it gets a destination
         const dtQueryFilter& f = filters_[a.filter].detour();
-        const float ext[3] = {std::max(a.radius * 2.0f, 1.0f), std::max(a.height * 0.75f, 2.0f), std::max(a.radius * 2.0f, 1.0f)};
+        const double ext[3] = {std::max(a.radius * 2.0f, 1.0f), std::max(a.height * 0.75f, 2.0f), std::max(a.radius * 2.0f, 1.0f)};
         auto placeOnMesh = [&] {
-            const float p[3] = {a.pos.x, a.pos.y, a.pos.z};
+            const DtPos p(a.pos);
             dtPolyRef ref = 0;
-            float nearest[3];
+            double nearest[3];
             if (dtStatusSucceed(q->detour()->findNearestPoly(p, ext, &f, &ref, nearest)) && ref)
                 nav::corridorReset(*paths_, a.corridor, ref, fromDt(nearest));
             else
@@ -895,7 +888,7 @@ void NavigationSystem::correct(size_t begin, size_t end, ThreadContext& ctx) {
         const bool character = a.cfg.motion == static_cast<uint32_t>(NavMotion::CharacterController);
         const bool moved = character || !a.hasWritten || length2D(a.pos - a.written) > 1e-3f;
         if (!moved) continue;
-        const Vec3 wanted = a.pos;
+        const WorldPosition wanted = a.pos;
         if (!nav::corridorMovePosition(*paths_, a.corridor, wanted, *q->detour(), f) ||
             distance2D(a.corridor.pos, wanted) > std::max(a.radius * 2.0f, 1.0f)) {
             // pushed off its corridor: where is it now, and a new path from there
@@ -1004,14 +997,14 @@ void NavigationSystem::runSearches() {
                 s.query = q->detour();
                 s.filter = filters_[a.filter];
                 const dtQueryFilter& f = s.filter.detour();
-                const float ext[3] = {std::max(a.radius * 2.0f, 2.0f), std::max(a.height, 4.0f), std::max(a.radius * 2.0f, 2.0f)};
+                const double ext[3] = {std::max(a.radius * 2.0f, 2.0f), std::max(a.height, 4.0f), std::max(a.radius * 2.0f, 2.0f)};
                 dtPolyRef startRef = a.corridor.count ? paths_->polys(a.corridor.handle)[0] : 0;
-                float start[3] = {a.corridor.pos.x, a.corridor.pos.y, a.corridor.pos.z};
+                double start[3] = {a.corridor.pos.exactX(), a.corridor.pos.exactY(), a.corridor.pos.exactZ()};
                 if (!startRef || !s.query->isValidPolyRef(startRef, &f)) {
-                    const float p[3] = {a.pos.x, a.pos.y, a.pos.z};
+                    const DtPos p(a.pos);
                     s.query->findNearestPoly(p, ext, &f, &startRef, start);
                 }
-                const auto waits = [&](Vec3 at) {  // for ground that gets its mesh in a moment
+                const auto waits = [&](const WorldPosition& at) {  // for ground that gets its mesh in a moment
                     if (!ground_ || a.waited >= kWaitForGround || !ground_->pending(at)) return false;
                     ++a.waited;
                     a.request = kNoRequest;
@@ -1024,8 +1017,8 @@ void NavigationSystem::runSearches() {
                     a.request = kNoRequest;
                     continue;
                 }
-                const float t[3] = {a.target.x, a.target.y, a.target.z};
-                float goal[3];
+                const DtPos t(a.target);
+                double goal[3];
                 dtPolyRef goalRef = 0;
                 s.query->findNearestPoly(t, ext, &f, &goalRef, goal);
                 if (!goalRef && waits(a.target)) continue;
@@ -1112,7 +1105,7 @@ struct NavigationSystem::Fields {
         uint32_t agentType = 0, filter = 0;
         const dtNavMesh* mesh = nullptr;
         dtPolyRef goal = 0;
-        Vec3 goalPos;
+        WorldPosition goalPos;
         uint64_t built = 0;  // tick
         std::unordered_map<dtPolyRef, dtPolyRef> next;  // polygon -> the next one towards the goal
     };
@@ -1122,20 +1115,19 @@ struct NavigationSystem::Fields {
 };
 
 namespace {
-uint64_t sharedKey(uint32_t agentType, uint32_t filter, Vec3 target) {
+uint64_t sharedKey(uint32_t agentType, uint32_t filter, const WorldPosition& target) {
     // the same destination: the same agent type and areas, within half a meter
     uint64_t h = 1469598103934665603ull;
-    const int32_t parts[5] = {static_cast<int32_t>(agentType), static_cast<int32_t>(filter), static_cast<int32_t>(std::lround(target.x * 2.0f)),
-                              static_cast<int32_t>(std::lround(target.y)), static_cast<int32_t>(std::lround(target.z * 2.0f))};
-    for (int32_t p : parts) h = (h ^ static_cast<uint32_t>(p)) * 1099511628211ull;
+    const int64_t parts[5] = {agentType, filter, std::llround(target.exactX() * 2.0), std::llround(target.exactY()), std::llround(target.exactZ() * 2.0)};
+    for (int64_t p : parts) h = (h ^ static_cast<uint64_t>(p)) * 1099511628211ull;
     return h;
 }
 
-Vec3 polyCenter(const dtMeshTile* tile, const dtPoly* poly) {
-    float c[3] = {0, 0, 0};
+WorldPosition polyCenter(const dtMeshTile* tile, const dtPoly* poly) {
+    double c[3] = {0, 0, 0};
     for (int v = 0; v < poly->vertCount; ++v) dtVadd(c, c, &tile->verts[poly->verts[v] * 3]);
-    dtVscale(c, c, 1.0f / static_cast<float>(std::max<int>(poly->vertCount, 1)));
-    return {c[0], c[1], c[2]};
+    dtVscale(c, c, 1.0 / std::max<int>(poly->vertCount, 1));
+    return fromDt(c);
 }
 }  // namespace
 
@@ -1179,8 +1171,9 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
             field.filter = a.filter;
             field.mesh = mesh;
             field.built = tick_;
-            const float t[3] = {a.target.x, a.target.y, a.target.z}, ext[3] = {2.0f, 4.0f, 2.0f};
-            float g[3] = {a.target.x, a.target.y, a.target.z};
+            const DtPos t(a.target);
+            const double ext[3] = {2.0, 4.0, 2.0};
+            double g[3] = {t.v[0], t.v[1], t.v[2]};
             q->detour()->findNearestPoly(t, ext, &f, &field.goal, g);
             field.goalPos = fromDt(g);
             if (field.goal) {
@@ -1199,7 +1192,7 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
                     const dtMeshTile* tile = nullptr;
                     const dtPoly* poly = nullptr;
                     mesh->getTileAndPolyByRefUnsafe(ref, &tile, &poly);
-                    const Vec3 center = polyCenter(tile, poly);
+                    const WorldPosition center = polyCenter(tile, poly);
                     for (unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next) {
                         const dtPolyRef other = tile->links[k].ref;
                         if (!other) continue;
@@ -1207,7 +1200,7 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
                         const dtPoly* op = nullptr;
                         mesh->getTileAndPolyByRefUnsafe(other, &ot, &op);
                         if (!f.passFilter(other, ot, op)) continue;
-                        const Vec3 oc = polyCenter(ot, op);
+                        const WorldPosition oc = polyCenter(ot, op);
                         if (distance2D(oc, field.goalPos) > radius) continue;
                         const Vec3 d = oc - center;
                         const float step = std::sqrt(dot(d, d)) * settings_.areaCost(nav::areaOfDetour(op->getArea()));
@@ -1234,7 +1227,7 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
             path[n++] = ref;
             if (ref == field.goal) break;
         }
-        const Vec3 now = a.corridor.pos;
+        const WorldPosition now = a.corridor.pos;
         nav::corridorSet(*paths_, a.corridor, field.goalPos, path, n);
         a.corridor.pos = now;
         a.growing = false;
@@ -1252,7 +1245,7 @@ void NavigationSystem::serveSharedTargets(uint32_t& budget) {
 void NavigationSystem::beginExact(Search& s, Agent& a) {
     const dtQueryFilter& f = s.filter.detour();
     dtPolyRef goalRef = s.finalRef;
-    float goal[3];
+    double goal[3];
     dtVcopy(goal, s.finalPos);
     s.segment = false;
     const nav::NavHierarchy* graph = a.cfg.agentType < graphs_.size() ? graphs_[a.cfg.agentType].get() : nullptr;
@@ -1261,20 +1254,19 @@ void NavigationSystem::beginExact(Search& s, Agent& a) {
         // the exact search goes to the first portal of the plan a few tiles along it
         const dtPolyRef* nodes = paths_->polys(a.plan);
         float along = 0.0f;
-        Vec3 previous = fromDt(s.startPos);
+        WorldPosition previous = fromDt(s.startPos);
         uint32_t k = a.planNext;
         for (; k < a.planCount; ++k) {
-            const Vec3 p = graph->nodes[static_cast<size_t>(nodes[k])].position;
+            const WorldPosition& p = graph->nodes[static_cast<size_t>(nodes[k])].position;
             along += distance2D(previous, p);
             previous = p;
             if (along >= lookahead) break;
         }
         if (k < a.planCount) {
-            const Vec3 w = graph->nodes[static_cast<size_t>(nodes[k])].position;
-            const float wp[3] = {w.x, w.y, w.z};
-            const float ext[3] = {std::max(a.radius * 2.0f, 2.0f), std::max(a.height, 4.0f), std::max(a.radius * 2.0f, 2.0f)};
+            const DtPos wp(graph->nodes[static_cast<size_t>(nodes[k])].position);
+            const double ext[3] = {std::max(a.radius * 2.0f, 2.0f), std::max(a.height, 4.0f), std::max(a.radius * 2.0f, 2.0f)};
             dtPolyRef wpRef = 0;
-            float wpPos[3];
+            double wpPos[3];
             s.query->findNearestPoly(wp, ext, &f, &wpRef, wpPos);
             if (wpRef) {
                 goalRef = wpRef;
@@ -1341,10 +1333,10 @@ void NavigationSystem::finishSearch(Search& s) {
     // ran out of nodes or of corridor: an unfinished path, planned further on the way; otherwise the goal
     // cannot be reached and the agent walks as close as it can
     const bool limited = dtStatusDetail(s.status, DT_OUT_OF_NODES) || dtStatusDetail(status, DT_BUFFER_TOO_SMALL) || n >= nav::kMaxPathPolys;
-    Vec3 end = s.goal;
+    WorldPosition end = s.goal;
     if (!reached) {
-        float g[3] = {s.goal.x, s.goal.y, s.goal.z}, closest[3];
-        if (dtStatusSucceed(s.query->closestPointOnPoly(path[n - 1], g, closest, nullptr))) end = fromDt(closest);
+        double closest[3];
+        if (dtStatusSucceed(s.query->closestPointOnPoly(path[n - 1], DtPos(s.goal), closest, nullptr))) end = fromDt(closest);
     }
     if (s.segment) {
         // to a waypoint of a long way: planned further on the way; a plan that brings the goal no closer counts
@@ -1368,7 +1360,7 @@ void NavigationSystem::finishSearch(Search& s) {
     }
     // the search started where the agent was; it may have walked on since
     Corridor& c = a.corridor;
-    const Vec3 now = c.count ? c.pos : static_cast<Vec3>(a.pos);
+    const WorldPosition now = c.count ? c.pos : a.pos;
     nav::corridorSet(*paths_, c, end, path, n);
     c.pos = s.start;
     if (distance2D(now, s.start) > 1e-3f) {
@@ -1403,15 +1395,15 @@ void NavigationSystem::steer(size_t begin, size_t end, ThreadContext& ctx, float
             nav::corridorFindCorners(*paths_, a.corridor, *q->detour(), corners);
         }
         if (phase % kTopologyEvery == 0) nav::corridorOptimizeTopology(*paths_, a.corridor, *q->detour(), f);
-        const Vec3 pos = a.corridor.pos;
+        const WorldPosition pos = a.corridor.pos;
         // the start of a NavLink (an off-mesh connection, always the last corner) close enough: gets on it
         if (corners.count > 0 && (corners.flags[corners.count - 1] & DT_STRAIGHTPATH_OFFMESH_CONNECTION)) {
-            const Vec3 start = fromDt(&corners.verts[3 * (corners.count - 1)]);
+            const WorldPosition start = fromDt(&corners.verts[3 * (corners.count - 1)]);
             const float trigger = std::max(a.radius * 1.5f, 0.3f);
             if (distance2D(pos, start) < trigger) {
                 const dtPolyRef linkPoly = corners.polys[corners.count - 1];
                 dtPolyRef refs[2];
-                Vec3 s, e;
+                WorldPosition s, e;
                 if (nav::corridorMoveOverLink(*paths_, a.corridor, linkPoly, refs, s, e, *q->detour())) {
                     const dtOffMeshConnection* con = q->detour()->getAttachedNavMesh()->getOffMeshConnectionByRef(linkPoly);
                     a.link = con ? static_cast<EntityId>(con->userId) : kInvalidEntity;
@@ -1436,9 +1428,9 @@ void NavigationSystem::steer(size_t begin, size_t end, ThreadContext& ctx, float
         const bool lastIsEnd = (corners.flags[corners.count - 1] & DT_STRAIGHTPATH_END) != 0;
         // the distance left: along the known corners, then straight to the target
         float remaining = 0.0f;
-        Vec3 from = pos;
+        WorldPosition from = pos;
         for (int k = 0; k < corners.count; ++k) {
-            const Vec3 c = fromDt(&corners.verts[3 * k]);
+            const WorldPosition c = fromDt(&corners.verts[3 * k]);
             remaining += distance2D(from, c);
             from = c;
         }
@@ -1451,7 +1443,7 @@ void NavigationSystem::steer(size_t begin, size_t end, ThreadContext& ctx, float
             a.arrivedNow = true;
             continue;
         }
-        const Vec3 next = fromDt(&corners.verts[0]);
+        const WorldPosition next = fromDt(&corners.verts[0]);
         Vec3 dir = next - pos;
         dir.y = 0.0f;
         const float len = length2D(dir);
@@ -1514,9 +1506,9 @@ void NavigationSystem::move(size_t begin, size_t end, ThreadContext& ctx, float)
         if (speed < 1e-4f) continue;
         nav::NavQuery* q = agentQuery(ctx, a.cfg.agentType);
         if (!q) continue;
-        WorldPosition next = onMesh(a.pos, a.corridor.pos) + a.vel * dt;
+        const WorldPosition next = a.corridor.pos + a.vel * dt;
         if (!nav::corridorMovePosition(*paths_, a.corridor, next, *q->detour(), filters_[a.filter].detour())) continue;
-        a.pos = onMesh(next, a.corridor.pos);
+        a.pos = a.corridor.pos;
     }
 }
 
@@ -1583,7 +1575,7 @@ bool NavigationSystem::debugAgent(EntityId e, AgentDebug& out) const {
     const Agent& a = agents_[it->second];
     out = AgentDebug{};
     out.status = a.status;
-    out.position = a.corridor.count ? WorldPosition(a.corridor.pos) : a.pos;
+    out.position = a.corridor.count ? a.corridor.pos : a.pos;
     out.target = a.corridor.target;
     out.desiredVelocity = a.desired;
     out.velocity = a.vel;

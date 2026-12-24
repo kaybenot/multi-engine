@@ -1,6 +1,6 @@
-# Crowd replication: differences, priorities, distance-based send rate, adaptive budget, simplified far crowds
+# Crowd replication: differences, priorities, distance-based send rate, adaptive budget, simplified far crowds, spawns over several ticks
 
-Status: **implemented** (ROADMAP item 9; sections 1 to 7 stage 2, sections 8 to 10 stage 3). Measurements: [crowd-replication-benchmark.md](crowd-replication-benchmark.md).
+Status: **implemented** (ROADMAP item 9; sections 1 to 7 stage 2, sections 8 and 9 stage 3, sections 7 and 10 stage 4). Measurements: [crowd-replication-benchmark.md](crowd-replication-benchmark.md).
 Concerns: `me.netcode` (`MapInstance::replicate`, `ClientHost::applySnapshot`, `me/replication/Protocol.h`, settings), the core's
 `ComponentDesc`, the editor's Project Settings → Network → Crowds.
 
@@ -90,12 +90,15 @@ Server statistics: `deltaFields`, `updatesDeferred`; the client counts `snapshot
 - The client's history is not erased on Despawn: with independent channels, a snapshot sent after a re-spawn can be applied
   before the reliable Despawn / Spawn arrives, and the server may then name its tick.
 
-## 7. Open
+## 7. What games say themselves
 
-- A C# attribute for the priority (`[Component(NetPriority = 2)]`) needs a new entry in the scripting ABI; today C# components
-  get theirs from the project settings.
-- Unquantized floats stay in full: a C# field takes part once it has `[Quantize(min, max, bits)]`. A warning in the linter for
-  unquantized `[Sync]` floats that change every tick would point game code there.
+- **Priority in C#.** `[Component(NetPriority = 4)]` sets `ComponentDesc::netPriority` when the type is registered (native API 34); the
+  project's settings still win. It is not part of the schema and does not count as a layout change for hot reload: a new value holds
+  from the next start of a server. The old clamp to 0.01..100 is gone ([limits](limits.md)): any number above 0.
+- **The linter's hint ME110.** A `[Sync]` field that may change all the time (`SyncMode.Unreliable`, the default) and is a `float`, `Vector3`
+  or `WorldPosition` without `[Quantize]` / `[Angle]` is sent with every bit and never as a difference. It is information, not a
+  warning: the code is right, only bigger than it needs to be, and only the game knows the range. Nothing is said about `Reliable` and
+  `OwnerOnly` fields (they change rarely) and `[Predicted]` components (both sides must compute with the same bits).
 
 ## 8. The budget follows the connection
 
@@ -167,8 +170,42 @@ Approaches considered:
 | Automatically for everything far away | game code that reads a far entity's components would break in games that exist |
 | Keep all components, stop updating them | wrong values look like right ones; missing ones do not |
 
-## 10. Open
+## 10. Spawns over several ticks
 
-- Thousands of entities coming into view at once are still spawned in one tick (reliable).
+A player who joins, or walks into a city, needed all entities in view in one tick: one reliable message with everything. 3000
+entities are some 100 KB before any models or names. Reliable data cannot be dropped, so on a slow connection it fills the
+queue, and every position after it is late for as long as that takes; on a fast one the client creates thousands of entities in one frame.
+
+**Decision.** An entity in view that the player does not have *waits*; every tick the server spawns as many of the waiting ones
+as `me::SpawnPacer` allows. No new message: a spawn is a spawn, some come later.
+
+- **Order.** The smallest `distance / (priority * (1 + seconds waited))` first. The snapshot's order (priority × wait, then distance)
+  would be wrong here: whoever steps out next to the player must not queue behind a crowd at the horizon that waits already.
+- **Linked entities are one unit.** Every replicated field that names another entity (`kFieldEntity`: `Attachment::parent`, `Collider::body`,
+  a wheel's vehicle, a limb's owner) joins the two, so nobody sees a turret without its tank. A unit goes whole, however big.
+- **Never waiting:** the player's own entities, global ones (always relevant, no `Transform`), members of high-fidelity groups, and whatever is
+  linked to one of them (the weapon in the player's hand belongs to the server). Game code relies on them from the first tick.
+- **The pace.** Bytes per tick, from `startKilobytesPerSecond` (80; the first tick of a flood may use 4 KB at any tick rate, so a
+  few entities never wait) up to `maxKilobytesPerSecond` (512; 0: no limit). × 1.5 a tick while snapshots of the flood are confirmed in the shortest time seen (or one tick more). A snapshot not
+  confirmed 75 ms (at least 2 ticks) after the shortest time seen means a queue, or a client busy creating what it got: half the pace, and one
+  unit a tick until confirmations are back; × 1.1 from then on. While entities wait, a snapshot goes out every tick, an empty one if
+  need be (5 bytes): its confirmation is the measurement.
+- **At least one unit a tick,** also when nothing is ever confirmed: everything arrives in the end.
+- Not for players without a budget: their network is memory.
+
+Approaches considered:
+
+| | Why not |
+|---|---|
+| A fixed number of entities per tick | right for one connection only; entities differ in size by a factor of 50 |
+| A share of the snapshot budget (section 8) | it is judged every half second, too slow for something that is over in one, and capped far below what a good connection takes for a moment |
+| Ask the transport what is still on its way | ENet knows, WebSocket and the in-memory network do not; and a client that cannot keep up looks fine to the transport |
+| Send spawns unreliably, as part of the snapshot | the client would need every component's baseline confirmed; the reliable channel does it already |
+
+Game code can see one difference: a message to one player about an entity spawned in the same tick may arrive before the entity,
+when it is one of many (documented in the package's manual). `SendNearby` goes only to players who have it, as before.
+
+## 11. Open
+
 - Entities in sheets stand upright: pitch and roll come with the spawn and when they are close.
 - Drawing them is the renderer's part: batching, mesh LODs and pose LOD work as for any other entity.

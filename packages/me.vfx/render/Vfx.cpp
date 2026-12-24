@@ -29,6 +29,14 @@ constexpr uint64_t kReadbackBytes = 64 * 1024;
 constexpr uint32_t kCounters = vfx::kCountersPerSystem;
 constexpr uint32_t kDrawArgs = 16, kUpdateArgs = 8, kEventArgs = 12, kSortedCounter = 56;
 constexpr uint32_t kTrailSlot = 5;  // + 1: sample this frame (me_vfx.slang)
+constexpr uint32_t kAnchor = 57;    // x, y, z (floats): what the effect's positions count from
+constexpr float kAnchorStep = 1024.0f;  // meters between anchors, and how far an effect may be from its own
+
+// The anchor of an effect: the point of a coarse grid next to it.
+Vec3 anchorFor(const WorldPosition& p) {
+    const auto snap = [](double v) { return static_cast<float>(std::round(v / kAnchorStep) * kAnchorStep); };
+    return {snap(p.exactX()), snap(p.exactY()), snap(p.exactZ())};
+}
 
 
 // Must match VfxPush in shaders/lib/me_vfx.slang.
@@ -549,9 +557,11 @@ void Vfx::startInstance(Instance& inst, const SceneEffect& se) {
     inst.started = false;
     inst.stopped = false;
     inst.time = 0.0f;
+    inst.frames = 0;
     inst.clock = -1.0;
     inst.pending.clear();
     inst.hasPosition = false;
+    inst.anchored = false;
     inst.lastSim = 0;
     inst.visible = false;
 }
@@ -751,11 +761,18 @@ void Vfx::begin(const ExtensionFrame& in) {
             }
         }
         const vfx::CompiledEffect& fx = *inst->effect->data;
-        // transform (rows of local -> world)
+        // transform (rows of local -> world, counted from the effect's anchor)
         const Vec3 ax = rotate({se.scale.x, 0, 0}, se.yaw, se.pitch, se.roll);
         const Vec3 ay = rotate({0, se.scale.y, 0}, se.yaw, se.pitch, se.roll);
         const Vec3 az = rotate({0, 0, se.scale.z}, se.yaw, se.pitch, se.roll);
-        const float t[12] = {ax.x, ay.x, az.x, se.position.x, ax.y, ay.y, az.y, se.position.y, ax.z, ay.z, az.z, se.position.z};
+        if (inst->lastSim != frame) {  // (the views of a frame share the simulation and its anchor)
+            const Vec3 away = se.position - WorldPosition(inst->anchor);
+            if (!inst->anchored || std::max({std::abs(away.x), std::abs(away.y), std::abs(away.z)}) > kAnchorStep) inst->anchor = anchorFor(se.position);
+            inst->anchored = true;
+        }
+        const Vec3 at = se.position - WorldPosition(inst->anchor);
+        const Vec3 toRender = inst->anchor - view.renderOrigin;  // (whole meters: exact)
+        const float t[12] = {ax.x, ay.x, az.x, at.x, ax.y, ay.y, az.y, at.y, ax.z, ay.z, az.z, at.z};
         std::memcpy(inst->transform, t, sizeof(t));
         applyOverrides(*inst, se.overrides);
 
@@ -767,7 +784,8 @@ void Vfx::begin(const ExtensionFrame& in) {
             dt *= std::max(se.playRate, 0.0f);
             if (se.paused) dt = 0.0f;
             inst->simDt = dt;
-            inst->frameSeed = hash(static_cast<uint32_t>(frame) * 0x9E3779B9u ^ inst->seed);
+            ++inst->frames;
+            inst->frameSeed = hash(inst->frames * 0x9E3779B9u ^ inst->seed);
             std::vector<vfx::EffectEvent> events = std::move(inst->pending);
             inst->pending.clear();
             events.insert(events.end(), se.events.begin(), se.events.end());
@@ -792,7 +810,7 @@ void Vfx::begin(const ExtensionFrame& in) {
             std::vector<std::array<float, 4>> values;
             vfx::effectPropertyValues(fx, se.overrides, values);
             const float moved = inst->hasPosition ? std::sqrt(distanceSq(se.position, inst->position)) : 0.0f;
-            const float distance = std::sqrt(distanceSq(se.position, view.cameraPosition + view.renderOrigin));  // effects are in world space
+            const float distance = std::sqrt(distanceSq(at + toRender, view.cameraPosition));
             inst->position = se.position;
             inst->hasPosition = true;
             for (size_t si = 0; si < inst->systems.size(); ++si) {
@@ -809,9 +827,10 @@ void Vfx::begin(const ExtensionFrame& in) {
                     sys.spawnIndex += b.count;
                     if (e) {
                         b.event = true;
-                        b.eventPos[0] = e->position.x;
-                        b.eventPos[1] = e->position.y;
-                        b.eventPos[2] = e->position.z;
+                        const Vec3 where = e->position - WorldPosition(inst->anchor);
+                        b.eventPos[0] = where.x;
+                        b.eventPos[1] = where.y;
+                        b.eventPos[2] = where.z;
                         b.eventPos[3] = e->hasPosition ? 1.0f : 0.0f;
                         b.eventData[0] = e->velocity.x;
                         b.eventData[1] = e->velocity.y;
@@ -868,11 +887,9 @@ void Vfx::begin(const ExtensionFrame& in) {
                 lo = {std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
                 hi = {std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
             }
-        inst->boundsMin = lo;
-        inst->boundsMax = hi;
         int outside[6] = {};
         for (int corner = 0; corner < 8; ++corner) {
-            const Vec3 p = Vec3{(corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z} - view.renderOrigin;  // world -> render space
+            const Vec3 p = Vec3{(corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z} + toRender;
             float c[4];
             for (int r = 0; r < 4; ++r) c[r] = viewProj.m[0][r] * p.x + viewProj.m[1][r] * p.y + viewProj.m[2][r] * p.z + viewProj.m[3][r];
             outside[0] += c[0] < -c[3];
@@ -902,7 +919,7 @@ void Vfx::begin(const ExtensionFrame& in) {
                     const Vec3 lc = s.boundsCenter;
                     const Vec3 c{t[0] * lc.x + t[1] * lc.y + t[2] * lc.z + t[3], t[4] * lc.x + t[5] * lc.y + t[6] * lc.z + t[7],
                                  t[8] * lc.x + t[9] * lc.y + t[10] * lc.z + t[11]};
-                    d.distance2 = distanceSq(c, view.cameraPosition + view.renderOrigin);
+                    d.distance2 = distanceSq(c + toRender, view.cameraPosition);
                     d.queue = sh.state.queue;
                     d.instance = vi;
                     d.system = static_cast<uint32_t>(si);
@@ -970,7 +987,7 @@ void Vfx::bindCommon(rhi::CommandList& cmd, rhi::BindPoint point, MaterialHandle
     if (systemSet) cmd.bindSets(point, layout_, 3, std::span<const rhi::ResourceSet>(&systemSet, 1));
 }
 
-void Vfx::push(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t list) {
+void Vfx::push(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t list, Vec3 moved) {
     Push p{};
     std::memcpy(p.t, inst.transform, sizeof(p.t));
     p.counts[1] = inst.effect->data->systems[system].capacity;
@@ -978,8 +995,11 @@ void Vfx::push(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uin
     p.counts[3] = system;
     p.time[0] = inst.simDt;
     p.time[1] = inst.time;
-    p.time[2] = static_cast<float>(ctx_->frameNumber() % 16777216);
+    p.time[2] = static_cast<float>(inst.frames % 16777216);
     p.seeds[0] = inst.seed;
+    p.eventPos[0] = moved.x;
+    p.eventPos[1] = moved.y;
+    p.eventPos[2] = moved.z;
     cmd.pushConstants(layout_, rhi::shader_stage::Compute | rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, 0, sizeof(p), &p);
 }
 
@@ -1056,7 +1076,9 @@ Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s, rh
     const Vec3 ax = rotate({o.scale[0], 0, 0}, o.yaw, o.pitch, o.roll);
     const Vec3 ay = rotate({0, o.scale[1], 0}, o.yaw, o.pitch, o.roll);
     const Vec3 az = rotate({0, 0, o.scale[2]}, o.yaw, o.pitch, o.roll);
-    const float rows[12] = {ax.x, ay.x, az.x, o.position[0], ax.y, ay.y, az.y, o.position[1], ax.z, ay.z, az.z, o.position[2]};
+    // (the items are in render space, the effect's positions count from its anchor)
+    const Vec3 at = Vec3{o.position[0], o.position[1], o.position[2]} + (view_->renderOrigin - inst.anchor);
+    const float rows[12] = {ax.x, ay.x, az.x, at.x, ax.y, ay.y, az.y, at.y, ax.z, ay.z, az.z, at.z};
     std::memcpy(m.rows, rows, sizeof(rows));
     rhi::Buffer vertices = mesh.vertices;
     uint64_t vertexOffset = mesh.vertexOffset();
@@ -1147,9 +1169,11 @@ void Vfx::recordSimulation(RenderGraph& graph) {
             ME_PROFILE_SCOPE("Render: vfx simulation");
             rhi::CommandList& cmd = c.cmd;
             const rhi::Stages all = rhi::stage::AllCommands;
+            auto ready = [&](Instance* inst) { return static_cast<bool>(renderer_->materialTextureSet(inst->propertyMaterial)); };
             memoryBarrier(cmd, all, rhi::access::MemoryRead | rhi::access::MemoryWrite, rhi::stage::AllTransfer | kCompute,
                           rhi::access::TransferWrite | kRW);
             cmd.fillBuffer(globals_.buffer, 0, 4, 0);  // no particle light yet this frame
+            lightsOrigin_ = view_->renderOrigin;
             // new systems: the outputs' draw arguments (vertices / indices per particle)
             for (Instance* inst : list) {
                 const vfx::CompiledEffect& fx = *inst->effect->data;
@@ -1176,6 +1200,12 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                 const uint32_t values[2] = {t.slot, t.sample};
                 cmd.updateBuffer(t.inst->buffer.buffer, (uint64_t{t.system} * kCounters + kTrailSlot) * 4, static_cast<uint32_t>(sizeof(values)), values);
             }
+            for (Instance* inst : list) {
+                if (!ready(inst)) continue;
+                for (size_t si = 0; si < inst->systems.size(); ++si)
+                    if (inst->systems[si].reset || lengthSq(inst->gpuAnchor - inst->anchor) != 0.0f)
+                        cmd.updateBuffer(inst->buffer.buffer, (si * kCounters + kAnchor) * 4, sizeof(Vec3), &inst->anchor);
+            }
             memoryBarrier(cmd, rhi::stage::AllTransfer, rhi::access::TransferWrite, kCompute, kRW);
             // every instance binds its own material (the property block); set 2 is shared
             const rhi::ResourceSet inputs = inputSet(frameIndex, {}, history);
@@ -1188,7 +1218,6 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                     cmd.objectTag(0, inst->effect->asset, std::span<const uint32_t>(&entity, entity ? 1 : 0), std::string_view(text, static_cast<size_t>(n)));
                 }
             };
-            auto ready = [&](Instance* inst) { return static_cast<bool>(renderer_->materialTextureSet(inst->propertyMaterial)); };
             // reset
             cmd.beginLabel("Reset");
             bool any = false;
@@ -1215,16 +1244,17 @@ void Vfx::recordSimulation(RenderGraph& graph) {
             }
             computeToCompute(cmd);
             cmd.endLabel();
-            // update: last frame's living particles
+            // update: last frame's living particles (moved to the effect's new anchor when it got one)
             cmd.beginLabel("Update");
             for (Instance* inst : list) {
                 if (!ready(inst)) continue;
                 for (size_t si = 0; si < inst->systems.size(); ++si) {
                     bind(inst, si);
                     cmd.bindPipeline(rhi::BindPoint::Compute, inst->effect->update[si]);
-                    push(cmd, *inst, static_cast<uint32_t>(si), inst->systems[si].simRead);
+                    push(cmd, *inst, static_cast<uint32_t>(si), inst->systems[si].simRead, inst->gpuAnchor - inst->anchor);
                     cmd.dispatchIndirect(inst->buffer.buffer, (si * kCounters + kUpdateArgs) * 4);
                 }
+                inst->gpuAnchor = inst->anchor;
             }
             computeToCompute(cmd);
             cmd.endLabel();
@@ -1261,7 +1291,7 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                         p.counts[3] = static_cast<uint32_t>(si);
                         p.time[0] = inst->simDt;
                         p.time[1] = inst->time;
-                        p.time[2] = static_cast<float>(ctx_->frameNumber() % 16777216);
+                        p.time[2] = static_cast<float>(inst->frames % 16777216);
                         p.time[3] = static_cast<float>(batch.firstIndex);
                         p.seeds[0] = inst->seed;
                         p.seeds[1] = batch.seed;
@@ -1344,6 +1374,11 @@ void Vfx::viewCompute(rhi::CommandList& cmd) {
         cmd.bindSets(rhi::BindPoint::Compute, layout_, 3, std::span<const rhi::ResourceSet>(&globalSet_, 1));
         cmd.bindPipeline(rhi::BindPoint::Compute, lightBin_);
         Push p{};
+        const Vec3 moved = lightsOrigin_ - view_->renderOrigin;
+        p.eventPos[0] = moved.x;
+        p.eventPos[1] = moved.y;
+        p.eventPos[2] = moved.z;
+        lightsOrigin_ = view_->renderOrigin;
         cmd.pushConstants(layout_, rhi::shader_stage::Compute | rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, 0, sizeof(p), &p);
         cmd.dispatch(lightCapacity_ / 64, 1, 1);
     }

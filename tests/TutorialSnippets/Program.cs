@@ -100,6 +100,45 @@ foreach (string package in new[] { "me.netcode", "me.physics", "me.render.univer
     if (!ok) Console.WriteLine("  FAIL Engine.Tools instrument");
     if (!ok || !Lint(project, $"deep profiling: {files} instrumented files compiled as a game project")) ++failures;
 }
+// The linter's hint ME110: exactly the lines that say so (a value that changes often and is sent in full), as information,
+// so that it never fails a build.
+{
+    string project = NewProject("rules");
+    string file = Path.Combine(project, "Scripts", "Shared", "Rules.cs");
+    File.WriteAllText(file, """
+        using System.Numerics;
+        using MultiEngine;
+        namespace Game;
+        [Component]
+        public partial struct Hints : IComponent
+        {
+            [Sync] public float Charge;                                        // ME110
+            [Sync(SyncMode.Unreliable)] public Vector3 Velocity;               // ME110
+            [Sync] public WorldPosition Goal;                                  // ME110
+            [Sync, Quantize(0f, 1f, 8)] public float Small;
+            [Sync, Angle] public float Heading;
+            [Sync(SyncMode.Reliable)] public float Rare;
+            [Sync(SyncMode.OwnerOnly)] public Vector3 Own;
+            [Sync] public Quaternion Rotation;
+            [Sync] public int Number;
+            public float ServerOnly;
+        #pragma warning disable ME110
+            [Sync] public float Exact;
+        #pragma warning restore ME110
+        }
+        [Component, Predicted]
+        public partial struct Computed : IComponent { [Sync] public float Value; }
+        """);
+    var expected = File.ReadAllLines(file).Select((line, i) => (line, i)).Where(l => l.line.EndsWith("// ME110")).Select(l => l.i + 1).ToList();
+    bool ok = LintOutput(project, "rules: a hint for floats sent in full (ME110)", out string said);
+    var found = Regex.Matches(said, @"Rules\.cs\((\d+),\d+\): info ME110").Select(m => int.Parse(m.Groups[1].Value)).ToList();
+    if (ok && !found.SequenceEqual(expected))
+    {
+        Console.WriteLine($"  FAIL ME110 on lines {string.Join(", ", found)}, expected {string.Join(", ", expected)}\n{said}");
+        ok = false;
+    }
+    if (!ok) ++failures;
+}
 Console.WriteLine($"tutorial snippets: {(failures == 0 ? "ok" : failures + " project(s) failed")}");
 return failures == 0 ? 0 : 1;
 
@@ -144,14 +183,15 @@ string NewProject(string name)
 }
 
 // Compiles the project with the engine's generator and analyzer (warnings are errors) and reports it.
-bool Lint(string project, string what)
+bool Lint(string project, string what) => LintOutput(project, what, out _);
+bool LintOutput(string project, string what, out string output)
 {
     var lint = Process.Start(new ProcessStartInfo("dotnet", $"\"{tools}\" lint \"{project}\" --engine \"{engine}\" --warnaserror")
     {
         RedirectStandardOutput = true,
         RedirectStandardError = true,
     })!;
-    string output = lint.StandardOutput.ReadToEnd() + lint.StandardError.ReadToEnd();
+    output = lint.StandardOutput.ReadToEnd() + lint.StandardError.ReadToEnd();
     lint.WaitForExit();
     bool ok = lint.ExitCode == 0;
     Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {what}");

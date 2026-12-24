@@ -304,4 +304,4 @@ cost 1.7 to 1.9 ms of 440 (`outdoor`) and 2560 (`many`). The threshold of 64 ter
 - Occlusion culling of skinned meshes before they are skinned, grass and trees drawn by `me.vegetation` itself, and effects.
 - Measurements of the shadow casters and terrain patches on a graphics card, and the thresholds of Auto from them.
 - (Done) Culling on WebGPU, textures in `MaterialValues`.
-- The pointer on in-world UI whose texture comes from `MaterialValues`.
+- (Done) The pointer on in-world UI whose texture comes from `MaterialValues`: [game-ui-stage6.md](game-ui-stage6.md).

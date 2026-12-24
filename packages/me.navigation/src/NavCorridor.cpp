@@ -7,6 +7,8 @@
 #include <DetourNavMeshQuery.h>
 #include <DetourPathCorridor.h>
 
+#include "NavDetour.h"
+
 namespace me::nav {
 
 // ---------------------------------------------------------------- pool
@@ -45,7 +47,7 @@ const dtPolyRef* PathPool::polys(uint32_t handle) const { return const_cast<Path
 
 // ---------------------------------------------------------------- corridor
 
-void corridorReset(PathPool& pool, Corridor& c, dtPolyRef poly, Vec3 pos) {
+void corridorReset(PathPool& pool, Corridor& c, dtPolyRef poly, const WorldPosition& pos) {
     if (!c.handle || !pool.valid(c.handle)) c.handle = pool.allocate();
     c.pos = pos;
     c.target = pos;
@@ -53,7 +55,7 @@ void corridorReset(PathPool& pool, Corridor& c, dtPolyRef poly, Vec3 pos) {
     c.count = poly ? 1 : 0;
 }
 
-void corridorSet(PathPool& pool, Corridor& c, Vec3 target, const dtPolyRef* path, int count) {
+void corridorSet(PathPool& pool, Corridor& c, const WorldPosition& target, const dtPolyRef* path, int count) {
     if (!c.handle || !pool.valid(c.handle)) c.handle = pool.allocate();
     count = std::min(count, kMaxPathPolys);
     std::memcpy(pool.polys(c.handle), path, sizeof(dtPolyRef) * static_cast<size_t>(count));
@@ -64,8 +66,8 @@ void corridorSet(PathPool& pool, Corridor& c, Vec3 target, const dtPolyRef* path
 int corridorFindCorners(const PathPool& pool, const Corridor& c, dtNavMeshQuery& q, Corners& out) {
     out.count = 0;
     if (c.count == 0) return 0;
-    constexpr float kMinTargetDist = 0.01f;
-    const float pos[3] = {c.pos.x, c.pos.y, c.pos.z}, target[3] = {c.target.x, c.target.y, c.target.z};
+    constexpr double kMinTargetDist = 0.01;
+    const DtPos pos(c.pos), target(c.target);
     int n = 0;
     q.findStraightPath(pos, target, pool.polys(c.handle), c.count, out.verts, out.flags, out.polys, &n, Corners::kMax);
     // too close at the start
@@ -75,7 +77,7 @@ int corridorFindCorners(const PathPool& pool, const Corridor& c, dtNavMeshQuery&
         if (n) {
             std::memmove(out.flags, out.flags + 1, sizeof(unsigned char) * static_cast<size_t>(n));
             std::memmove(out.polys, out.polys + 1, sizeof(dtPolyRef) * static_cast<size_t>(n));
-            std::memmove(out.verts, out.verts + 3, sizeof(float) * 3 * static_cast<size_t>(n));
+            std::memmove(out.verts, out.verts + 3, sizeof(double) * 3 * static_cast<size_t>(n));
         }
     }
     // nothing after an off-mesh connection
@@ -88,39 +90,39 @@ int corridorFindCorners(const PathPool& pool, const Corridor& c, dtNavMeshQuery&
     return n;
 }
 
-bool corridorMovePosition(PathPool& pool, Corridor& c, Vec3 next, dtNavMeshQuery& q, const dtQueryFilter& f) {
+bool corridorMovePosition(PathPool& pool, Corridor& c, const WorldPosition& next, dtNavMeshQuery& q, const dtQueryFilter& f) {
     if (c.count == 0) return false;
     dtPolyRef* path = pool.polys(c.handle);
-    const float pos[3] = {c.pos.x, c.pos.y, c.pos.z}, npos[3] = {next.x, next.y, next.z};
-    float result[3];
+    const DtPos pos(c.pos), npos(next);
+    double result[3];
     constexpr int kMaxVisited = 16;
     dtPolyRef visited[kMaxVisited];
     int nvisited = 0;
     if (dtStatusFailed(q.moveAlongSurface(path[0], pos, npos, &f, result, visited, &nvisited, kMaxVisited))) return false;
     c.count = dtMergeCorridorStartMoved(path, c.count, kMaxPathPolys, visited, nvisited);
-    float h = c.pos.y;
+    double h = pos.v[1];
     q.getPolyHeight(path[0], result, &h);
-    c.pos = {result[0], h, result[2]};
+    c.pos = WorldPosition::at(result[0], h, result[2]);
     return true;
 }
 
-void corridorOptimizeVisibility(PathPool& pool, Corridor& c, Vec3 next, float range, dtNavMeshQuery& q, const dtQueryFilter& f) {
+void corridorOptimizeVisibility(PathPool& pool, Corridor& c, const WorldPosition& next, float range, dtNavMeshQuery& q, const dtQueryFilter& f) {
     if (c.count == 0) return;
-    float goal[3] = {next.x, next.y, next.z};
-    const float pos[3] = {c.pos.x, c.pos.y, c.pos.z};
-    float dist = dtVdist2D(pos, goal);
-    if (dist < 0.01f) return;
-    dist = dtMin(dist + 0.01f, range);
-    float delta[3];
+    double goal[3] = {next.exactX(), next.exactY(), next.exactZ()};
+    const DtPos pos(c.pos);
+    double dist = dtVdist2D(pos, goal);
+    if (dist < 0.01) return;
+    dist = dtMin(dist + 0.01, static_cast<double>(range));
+    double delta[3];
     dtVsub(delta, goal, pos);
     dtVmad(goal, pos, delta, range / dist);
     constexpr int kMaxRes = 32;
     dtPolyRef res[kMaxRes];
-    float t = 0.0f, norm[3];
+    double t = 0.0, norm[3];
     int nres = 0;
     dtPolyRef* path = pool.polys(c.handle);
     q.raycast(path[0], pos, goal, &f, &t, norm, res, &nres, kMaxRes);
-    if (nres > 1 && t > 0.99f) c.count = dtMergeCorridorStartShortcut(path, c.count, kMaxPathPolys, res, nres);
+    if (nres > 1 && t > 0.99) c.count = dtMergeCorridorStartShortcut(path, c.count, kMaxPathPolys, res, nres);
 }
 
 bool corridorOptimizeTopology(PathPool& pool, Corridor& c, dtNavMeshQuery& q, const dtQueryFilter& f) {
@@ -129,7 +131,7 @@ bool corridorOptimizeTopology(PathPool& pool, Corridor& c, dtNavMeshQuery& q, co
     dtPolyRef res[kMaxRes];
     int nres = 0;
     dtPolyRef* path = pool.polys(c.handle);
-    const float pos[3] = {c.pos.x, c.pos.y, c.pos.z}, target[3] = {c.target.x, c.target.y, c.target.z};
+    const DtPos pos(c.pos), target(c.target);
     q.initSlicedFindPath(path[0], path[c.count - 1], pos, target, &f);
     q.updateSlicedFindPath(kMaxIter, nullptr);
     const dtStatus status = q.finalizeSlicedFindPathPartial(path, c.count, res, &nres, kMaxRes);
@@ -148,7 +150,7 @@ bool corridorValid(const PathPool& pool, const Corridor& c, int maxLookAhead, co
     return true;
 }
 
-bool corridorMoveOverLink(PathPool& pool, Corridor& c, dtPolyRef link, dtPolyRef refs[2], Vec3& start, Vec3& end, const dtNavMeshQuery& q) {
+bool corridorMoveOverLink(PathPool& pool, Corridor& c, dtPolyRef link, dtPolyRef refs[2], WorldPosition& start, WorldPosition& end, const dtNavMeshQuery& q) {
     dtPolyRef* path = pool.polys(c.handle);
     dtPolyRef prev = 0, poly = path[0];
     int n = 0;
@@ -162,10 +164,10 @@ bool corridorMoveOverLink(PathPool& pool, Corridor& c, dtPolyRef link, dtPolyRef
     c.count -= n;
     refs[0] = prev;
     refs[1] = poly;
-    float s[3], e[3];
+    double s[3], e[3];
     if (dtStatusFailed(q.getAttachedNavMesh()->getOffMeshConnectionPolyEndPoints(refs[0], refs[1], s, e))) return false;
-    start = {s[0], s[1], s[2]};
-    end = {e[0], e[1], e[2]};
+    start = fromDt(s);
+    end = fromDt(e);
     c.pos = end;
     return true;
 }

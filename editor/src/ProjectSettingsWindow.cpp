@@ -595,9 +595,20 @@ void ProjectSettingsPanel::draw() {
             }
             ImGui::EndCombo();
         }
+        changed |= ImGui::Checkbox(tr("Spread spawns over ticks"), &n.spawns.spread);
+        help(tr("When many entities come into a player's view at once (joining, entering a city), the closest appear first and the rest follow "
+                "over the next ticks, as fast as the player's connection takes them. Entities attached to each other come together; the "
+                "player's own and always relevant ones come at once. Off: everything in one tick."));
+        if (n.spawns.spread) {
+            changed |= ui::sliderFloat(tr("Spawn rate at the start"), &n.spawns.startKilobytesPerSecond, 10.0f, 1000.0f, "%.0f KB/s", 1.0f, FLT_MAX, 1.0f);
+            help(tr("Per player. It grows within a few ticks while the connection keeps up, and drops when confirmations come late."));
+            changed |= ui::sliderFloat(tr("Highest spawn rate"), &n.spawns.maxKilobytesPerSecond, 0.0f, 4000.0f,
+                                       n.spawns.maxKilobytesPerSecond > 0.0f ? "%.0f KB/s" : tr("no limit"), 0.0f, FLT_MAX, 1.0f);
+        }
         ImGui::TextDisabled("%s", tr("Component priorities"));
         help(tr("When a player's snapshot budget runs out, entities whose changed components have a higher priority go first (1: normal). "
-                "An entity that waited long enough comes anyway."));
+                "An entity that waited long enough comes anyway. In C# a component sets its own with [Component(NetPriority = ...)]; a value here "
+                "wins over it."));
         for (size_t i = 0; i < n.crowd.priorities.size();) {
             auto& [component, priority] = n.crowd.priorities[i];
             ImGui::PushID(static_cast<int>(i));
@@ -622,7 +633,7 @@ void ProjectSettingsPanel::draw() {
                 if (!desc.replicated()) continue;
                 const bool listed = std::any_of(n.crowd.priorities.begin(), n.crowd.priorities.end(), [&](const auto& p) { return p.first == desc.name; });
                 if (!listed && ImGui::Selectable(desc.name.c_str())) {
-                    n.crowd.priorities.emplace_back(desc.name, 2.0f);
+                    n.crowd.priorities.emplace_back(desc.name, desc.netPriority != 1.0f ? desc.netPriority : 2.0f);
                     changed = true;
                 }
             }

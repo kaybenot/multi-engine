@@ -33,8 +33,12 @@ int main() {
         packages.load(settings, kContextServer | kContextClient, &warnings);
         for (const std::string& w : warnings) std::printf("  %s\n", w.c_str());
 
-        const std::vector<fs::path> assemblies = ManagedModule::packageAssemblies(packages, managed, kContextServer | kContextClient);
+        std::vector<fs::path> assemblies = ManagedModule::packageAssemblies(packages, managed, kContextServer | kContextClient);
         CHECK(assemblies.size() >= 15);
+        const size_t packageCount = assemblies.size();
+        const fs::path game = managed.parent_path() / "tests" / "Engine.Managed.Tests.dll";  // Test.Priority, as a game would have it
+        CHECK(fs::exists(game));
+        assemblies.push_back(game);
         std::string error;
         auto module = ManagedModule::load(managed, project / "Library" / "Managed", &error, assemblies);
         if (!module) {
@@ -46,7 +50,11 @@ int main() {
         registerBuiltins(components);
         packages.registerComponents(components);
         CHECK(module->registerTypes(components, rpcs));  // (a mirror of another size: false, and a line that names it)
-        std::printf("%zu packages with C#, %zu components\n", assemblies.size(), components.count());
+        const ComponentDesc* probe = components.findRegistered("Test.Priority");  // [Component(NetPriority = 4)]
+        CHECK(probe && probe->netPriority == 4.0f);
+        const ComponentDesc* transform = components.findRegistered(kTransformName);
+        CHECK(transform && transform->netPriority == 1.0f);
+        std::printf("%zu packages with C#, %zu components\n", packageCount, components.count());
     }
     std::error_code ec;
     fs::remove_all(project, ec);

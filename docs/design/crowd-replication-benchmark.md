@@ -62,3 +62,18 @@ drops. After 20 s, over 10 s:
 | 50 KB/s, 60 Hz | adaptive | 47.9 KB/s | 83 ms | 0 |
 | 12 KB/s | adaptive | 10.9 KB/s | 106 ms | 0 |
 | 12 KB/s | fixed 1200 bytes | 23.4 KB/s | 405 ms | 97 of 200 |
+
+## Spawns over several ticks
+
+`many entities coming into view` in `tests/engine_tests.cpp`, 2026-12-24 (Linux container, 4 cores, a Debug build with `ME_FAST_DEBUG`): a player far away is moved into the middle
+of 3060 small entities (38 bytes each; ones with models and names are several times bigger), 20 Hz, 40 ms latency.
+
+| Connection | Spawns | All there after | Most in one tick | Newest state at most |
+|---|---|---|---|---|
+| no limit | in one tick | 0.08 s | 3061 entities, 116 KB | 50 ms old |
+| no limit | over ticks | 0.48 s | 688 entities, 26 KB | 50 ms old |
+| 40 KB/s | in one tick | 2.92 s | 3061 entities, 116 KB | **2900 ms** old |
+| 40 KB/s | over ticks | 3.52 s | 109 entities, 4 KB | **350 ms** old |
+
+On the slow connection the closest entities are there after two ticks and everything keeps moving meanwhile; in one tick the
+player sees a frozen world for three seconds. The server's longest tick went from about 23 to 14 ms in this build.

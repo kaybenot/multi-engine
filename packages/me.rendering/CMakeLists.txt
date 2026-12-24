@@ -8,6 +8,7 @@ me_add_package(
         src/RenderingAssets.cpp
         src/VfxEffect.cpp
         src/Material.cpp
+        src/ShaderTrace.cpp
         src/RenderComponents.cpp
         src/SkinnedPose.cpp
         src/DeformedMesh.cpp

@@ -95,7 +95,12 @@ void CurveView::moveKeys(const std::vector<Curve>& curves, const Edit& edit, flo
         for (size_t j = i + 1; j < dragged_.size() && dragged_[j].ref == CurveKeyRef{d.ref.track, d.ref.curve, next}; ++j) ++next;
         if (next == c->keyCount) high -= kKeyGap * static_cast<float>(next - d.ref.key - 1);
         else high = c->key(next).x - kKeyGap * static_cast<float>(next - d.ref.key);
-        const float x = std::clamp(edit.snap ? edit.snap(d.x + dx) : d.x + dx, low, std::max(low, high));
+        float x = d.x + dx;
+        if (edit.snap) {  // a key beside the grid stays there until it is dragged to another place on it: changing its value keeps its time
+            x = edit.snap(x);
+            if (std::fabs(x - edit.snap(d.x)) < 1e-6f) x = d.x;
+        }
+        x = std::clamp(x, low, std::max(low, high));
         float scale = 1.0f;
         if (const Range* r = normalized ? rangeOf(d.ref.track, d.ref.curve) : nullptr; r && r->high - r->low > 1e-6f) scale = r->high - r->low;
         edit.move(d.ref, x, d.y + dy * scale);
@@ -175,7 +180,7 @@ CurveView::Result CurveView::draw(const char* id, const TimelineView& axis, floa
                 const ImVec2 handle(at.x + dx * reach, at.y + dy * reach);
                 draw->AddLine(at, handle, color(Role::Handle, 0.6f));
                 draw->AddCircle(handle, 4.0f, color(Role::Handle));
-                if (touched(handle)) hit = ref, hitSide = side;
+                if (touched(handle) && !touched(at)) hit = ref, hitSide = side;  // a short handle does not cover its key
             }
         }
     }

@@ -6,6 +6,13 @@ using MultiEngine.Interop;
 
 namespace MultiEngine.Tests;
 
+/// <summary>Registered by the C++ test managed_components_tests, which checks that the priority reached the engine.</summary>
+[Component("Test.Priority", NetPriority = 4f)]
+public partial struct PriorityProbe : IComponent
+{
+    [Sync] public int Value;
+}
+
 // World queries and singletons without the C++ engine: a tiny fake world behind the native API
 // (component sets by id, owners), enough for Query, Get, Destroy and the like.
 internal static unsafe partial class Program

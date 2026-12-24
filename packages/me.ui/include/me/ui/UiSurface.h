@@ -2,7 +2,8 @@
 // The pointer on a UI document drawn into a render texture in the world (UiDocument::targetTexture): an in-game
 // screen, a terminal, a curved control panel. The document is on every mesh whose material samples the texture: a ray
 // from the camera through the pointer meets the mesh's triangles, and the UV at the nearest hit is the document's point
-// (collectUiSurfaces in UiRender.cpp finds the meshes). A texture that no mesh shows (a decal, a material that is not
+// (collectSurfaces in UiRender.cpp finds the meshes). A material that moves the UVs (tiling, scrolling, a curved screen)
+// says where it reads the texture there (UiSurface::Part::shown), so the point is the one the player sees. A texture that no mesh shows (a decal, a material that is not
 // loaded) falls back to a rectangle, the one the built-in Plane covers on the document's entity.
 //
 // A press that began on a document stays with it until it is lifted (UiSurfaceHold): past the mesh's edge the plane of
@@ -11,10 +12,12 @@
 // No renderer and no world here (ui_tests check it): UiRender.cpp fills a UiSurface when it draws the document,
 // UiWorld::processInput maps the next frame's pointer with it.
 #include <array>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
 
+#include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
 #include "me/ui/UiModel.h"
@@ -51,7 +54,21 @@ struct UiSurface {
         me::Mat4 viewProj;
         me::Mat4 inverseViewProj;
     };
-    // An entity whose mesh shows the texture.
+    // A place on a part, for its material.
+    struct Place {
+        size_t view = 0;        // the camera that sees it (index in `views`)
+        me::Vec3 position;      // world
+        me::Vec3 local, bind;   // in the entity's space, as drawn and before the pose
+        me::Vec3 normal;        // the triangle's, in the entity's space
+        Vec2 uv;                // the mesh's
+        bool front = true;      // the triangle's front faces the camera
+    };
+    // The UV a material reads the texture at, and how the texture goes on past 0..1.
+    struct Shown {
+        Vec2 uv;
+        me::SamplerWrap wrap = me::SamplerWrap::Repeat;
+    };
+    // An entity whose mesh shows the texture (several with parts of different materials).
     struct Part {
         std::shared_ptr<const UiSurfaceMesh> mesh;
         me::Vec3 position;
@@ -60,6 +77,8 @@ struct UiSurface {
         bool twoSided = false;           // its material shows the back of triangles too
         std::vector<me::Vec3> posed;     // the corners in a skinned mesh's pose, or moved by a simulation (empty: as in `mesh`)
         uint32_t entity = 0;
+        // Where the material shows the texture at a place; false: not known, the mesh's UV counts. Empty: always the mesh's.
+        std::function<bool(const Place& place, Shown& out)> shown;
     };
     bool valid = false;
     std::vector<View> views;
@@ -71,8 +90,9 @@ struct UiSurface {
 // Where a pointer's ray meets a surface.
 struct UiSurfaceHit {
     size_t view = 0, part = 0, corner = 0;  // of the surface; the first corner of the triangle in the part's mesh
-    Vec2 uv;                                // as the mesh has it (a repeated texture: past 0..1)
-    Vec2 point;                             // the document's
+    Vec2 uv;                                // as the material reads the texture (repeated: past 0..1)
+    Vec2 point;                             // the document's (a texture that ends at 0..1: outside it past that)
+    me::SamplerWrap wrap = me::SamplerWrap::Repeat;
     float depth = 0;                        // along the ray: 0 near plane .. 1 far plane
     me::Vec3 from, position;                // the ray's start at the near plane, the place it hits
 };
@@ -82,8 +102,8 @@ struct UiSurfaceHold {
     bool held = false;
     size_t view = 0;
     uint32_t entity = 0;
-    size_t corner = 0;  // the triangle it was on last
-    Vec2 tile;          // the copy of a repeated texture it began on
+    size_t part = 0, corner = 0;  // the triangle it was on last (the part: counted among the entity's)
+    Vec2 tile;          // the copy of a repeated texture it began on (mirrored: every other one is turned around)
     Vec2 point;         // the document's, where it was last
 };
 
@@ -94,8 +114,8 @@ void poseSurface(UiSurface::Part& part, const float* matrices, uint32_t boneCoun
 // The corners of a mesh whose vertices a simulation moved (cloth): all of its vertices, in the mesh's order.
 void deformSurface(UiSurface::Part& part, const me::MeshVertex* vertices, uint32_t vertexCount);
 
-// The document point under the pointer (px, py): the UV of the nearest triangle that faces the camera, wrapped into
-// 0..1 like a repeating texture. `distance`: how far along the view ray (0 near plane .. 1 far plane), to tell which of
+// The document point under the pointer (px, py): the UV shown on the nearest triangle that faces the camera, wrapped into
+// 0..1 when the texture repeats. `distance`: how far along the view ray (0 near plane .. 1 far plane), to tell which of
 // several surfaces is in front. False when the ray meets none.
 bool surfacePoint(const UiSurface& s, float px, float py, Vec2& out, float* distance = nullptr);
 bool surfaceHit(const UiSurface& s, float px, float py, UiSurfaceHit& out);

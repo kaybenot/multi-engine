@@ -83,7 +83,7 @@ Motion vectors follow the entity's Transform and not the vertices, as for skinne
 
 ## Hair
 
-Jolt 5.6 has strand hair (`Jolt/Physics/Hair`). Not worth adding now:
+Jolt (5.7) has strand hair (`Jolt/Physics/Hair`). Not worth adding now:
 
 - it runs on Jolt's own compute layer (Direct3D 12, Vulkan or Metal devices, or a slow CPU version for tests). It would have to
   share our RHI's device and has no WebGPU version;

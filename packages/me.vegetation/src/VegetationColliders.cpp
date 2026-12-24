@@ -87,7 +87,7 @@ public:
             if (!cell) return;
             const Plant& p = t.set->plants[plant];
             for (const PlantInstance& i : cell->plants) {
-                const Vec3 foot = t.terrain.origin + i.position;
+                const WorldPosition foot = t.terrain.origin + i.position;
                 if (foot.x < rect.x0 || foot.x >= rect.x1 || foot.z < rect.z0 || foot.z >= rect.z1) continue;
                 out.push_back({t.terrain.entity, foot, i.rotation, p.collisionRadius * i.scale, p.collisionHeight * i.scale});
             }
@@ -170,7 +170,7 @@ private:
             SavedGround& ground = *saved_[static_cast<size_t>(&t - tiles_.data())];
             ground.read();
             if (!ground.terrain.valid()) return;
-            const Vec3 origin = t.terrain.origin;
+            const WorldPosition origin = t.terrain.origin;
             const float size = t.terrain.info.size;
             const ScatterInput in{&ground.terrain, &ground.material, &ground.set, ground.hasMap ? &ground.map : nullptr, origin, t.vegetation.seed, t.vegetation.amount};
             const ScatterRect part{std::max(rect.x0 - origin.x, 0.0f), std::max(rect.z0 - origin.z, 0.0f), std::min(rect.x1 - origin.x, size), std::min(rect.z1 - origin.z, size)};

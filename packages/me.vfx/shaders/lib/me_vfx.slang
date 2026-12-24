@@ -42,6 +42,17 @@ static const uint kVfxDrawArgs = 16;          // per output: 5 uints (indexed dr
 static const uint kVfxSorted = 56;            // particles in the sorted list (per view)
 static const uint kVfxTrailSlot = 5;          // trails: the slot written last (the newest point)
 static const uint kVfxTrailSample = 6;        // trails: 1 when Update writes a point this frame
+static const uint kVfxAnchor = 57;            // x, y, z (float bits): the effect's anchor in the world
+
+// Where positions count from. A float is exact to millimeters only within kilometers of zero, so an effect
+// lives around its own anchor: a point of the world near it (vfxAnchor(); Vfx.cpp picks it, a multiple of
+// 1024 m, zero for effects near the origin). "World space" in the buffers, the transform and every function
+// below that does not say otherwise is the world counted from the anchor. Two others exist:
+//   render space   the world counted from the camera's render origin (meFrame.origin): what is drawn,
+//                  meFrame.cameraPos, the shader library of the renderer. vfxToRender()
+//   absolute       the world's own coordinates: what a graph's nodes read and write (vfxToAbsolute(),
+//                  vfxFromAbsolute(), vfxSimToGraph(), vfxGraphToSim()); rounded far from the origin
+// When an effect moves too far from its anchor it gets another one, and Update moves its particles over.
 
 // Trails (Output Particle Strip): VFX_TRAIL points per particle, world space, w = when (effect time).
 #ifndef VFX_TRAIL
@@ -52,13 +63,14 @@ static const uint VFX_EVENT_STRIDE = 4;       // float4 per GPU event: position 
 // Push constants of every effect pipeline (simulation and drawing; 128 bytes).
 struct VfxPush
 {
-    float4 t0;          // effect transform (local -> world), rows of a 3x4 matrix
+    float4 t0;          // effect transform (local -> world, from the anchor), rows of a 3x4 matrix
     float4 t1;
     float4 t2;
     uint4 counts;       // x = particles to spawn in this batch, y = capacity, z = list (read by Update / drawn), w = system index
-    float4 time;        // x = delta time (s, play rate applied), y = effect time (s), z = frame number, w = spawn index of the batch's first particle
+    float4 time;        // x = delta time (s, play rate applied), y = effect time (s), z = frames the effect has played, w = spawn index of the batch's first particle
     uint4 seeds;        // x = the instance's seed, y = the batch's seed, z = flags (VFX_BATCH_*), w = output index (draws) / k (sort)
-    float4 eventPos;    // the event's position (world; w = 1 when the event has one)
+    float4 eventPos;    // Initialize: the event's position (world; w = 1 when the event has one); Update: what moves
+                        // every position to the effect's new anchor (0: the anchor stayed)
     float4 eventData;   // the event's velocity (xyz), w = its color as RGBA8 (asfloat)
 };
 [[vk::push_constant]] ConstantBuffer<VfxPush> vfxPush;
@@ -115,6 +127,29 @@ uint vfxGlobalAdd(uint i, uint v) { uint before; InterlockedAdd(vfxGlobals[i], v
 uint vfxCounterBase() { return vfxPush.counts.w * kVfxCounters; }
 float vfxDeltaTime() { return vfxPush.time.x; }
 float vfxTotalTime() { return vfxPush.time.y; }
+
+// ------------------------------------------------------------------------------ world, render space, absolute
+float3 vfxAnchor()
+{
+    uint b = vfxCounterBase() + kVfxAnchor;
+#ifdef VFX_SIMULATION
+    return float3(asfloat(VFX_COUNTER(b)), asfloat(VFX_COUNTER(b + 1)), asfloat(VFX_COUNTER(b + 2)));
+#else
+    return float3(asfloat(vfxCounters[b]), asfloat(vfxCounters[b + 1]), asfloat(vfxCounters[b + 2]));
+#endif
+}
+// (both the anchor and the render origin are whole numbers of meters: their difference is exact)
+float3 vfxToRender(float3 p) { return p + (vfxAnchor() - meFrame.origin.xyz); }
+float3 vfxToAbsolute(float3 p) { return p + vfxAnchor(); }
+float3 vfxFromAbsolute(float3 p) { return p - vfxAnchor(); }
+float3 vfxCameraPosition() { return meFrame.cameraPos.xyz - (vfxAnchor() - meFrame.origin.xyz); }
+// Where noise is read for a point of the world: the noise stays in place when the anchor changes, and
+// repeats every 8192 m, so that its coordinates stay exact.
+float3 vfxNoisePosition(float3 p)
+{
+    float3 a = vfxAnchor();
+    return p + (a - 8192.0 * round(a / 8192.0));
+}
 
 // ------------------------------------------------------------------------------ the effect's transform
 float3 vfxLocalToWorld(float3 p) { return float3(dot(vfxPush.t0.xyz, p) + vfxPush.t0.w, dot(vfxPush.t1.xyz, p) + vfxPush.t1.w, dot(vfxPush.t2.xyz, p) + vfxPush.t2.w); }
@@ -184,6 +219,24 @@ float3 vfxLocalDirToSim(float3 d)
     return vfxLocalToWorldDir(d);
 #else
     return d;
+#endif
+}
+
+// A position attribute as a graph sees it (absolute in a world space system), and back.
+float3 vfxSimToGraph(float3 p)
+{
+#if VFX_WORLD_SPACE
+    return vfxToAbsolute(p);
+#else
+    return p;
+#endif
+}
+float3 vfxGraphToSim(float3 p)
+{
+#if VFX_WORLD_SPACE
+    return vfxFromAbsolute(p);
+#else
+    return p;
 #endif
 }
 
@@ -372,7 +425,7 @@ float vfxLinearDepth(float raw) { return meLinearEyeDepth(raw); }
 // front of (> 0) or behind (< 0) the surface the point is, in meters. False off screen.
 bool vfxSceneDepthAt(float3 positionWS, out float2 uv, out float distance)
 {
-    float4 clip = mul(mePrevViewProjMatrix(), float4(positionWS - meFrame.origin.xyz, 1));  // world -> render space
+    float4 clip = mul(mePrevViewProjMatrix(), float4(vfxToRender(positionWS), 1));
     uv = 0;
     distance = 1e9;
     if (clip.w <= 1e-4)
@@ -411,7 +464,7 @@ void vfxEmitLight(float3 positionWS, float3 color, float lumens, float range)
         return;
     const float toShader = 1.0 / (4.0 * ME_PI * ME_PI);  // lumens -> candela / pi (like point lights, before pre-exposure)
     uint b = index * 6;
-    vfxLightsOut[b + 0] = float4(positionWS - meFrame.origin.xyz, max(range, 0.01));  // world -> render space
+    vfxLightsOut[b + 0] = float4(vfxToRender(positionWS), max(range, 0.01));
     vfxLightsOut[b + 1] = float4(max(color, 0.0) * max(lumens, 0.0) * toShader, 0);  // type 0: point
     vfxLightsOut[b + 2] = float4(0, 0, -1, -1);
     vfxLightsOut[b + 3] = 0;

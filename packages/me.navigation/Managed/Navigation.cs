@@ -48,7 +48,7 @@ public readonly record struct NavAreaMask(uint Bits)
 /// <param name="Position">The point (on the mesh's surface).</param>
 /// <param name="Poly">The polygon it is on.</param>
 /// <param name="Area">The polygon's area (<c>NavAreas.*</c>).</param>
-public readonly record struct NavPoint(Vector3 Position, ulong Poly, uint Area);
+public readonly record struct NavPoint(WorldPosition Position, ulong Poly, uint Area);
 
 /// <summary>Where a ray (<see cref="Navigation.Raycast"/>) or a line (<see cref="Navigation.Linecast"/>) met the navigation mesh.</summary>
 /// <param name="Position">The point.</param>
@@ -56,7 +56,7 @@ public readonly record struct NavPoint(Vector3 Position, ulong Poly, uint Area);
 /// <param name="Poly">The polygon there.</param>
 /// <param name="Area">Its area.</param>
 /// <param name="Distance">From the ray's origin / the line's start, in meters.</param>
-public readonly record struct NavHit(Vector3 Position, Vector3 Normal, ulong Poly, uint Area, float Distance);
+public readonly record struct NavHit(WorldPosition Position, Vector3 Normal, ulong Poly, uint Area, float Distance);
 
 /// <summary>
 /// Navigation for game code (package me.navigation): sending agents somewhere, and queries on the
@@ -68,7 +68,7 @@ public readonly record struct NavHit(Vector3 Position, Vector3 Normal, ulong Pol
 /// The engine has no click-to-move: a project builds it from these parts. On a client:
 /// <c>Input.MousePosition</c> → <c>camera.ScreenPointToRay</c> → <see cref="Raycast"/> (a point you can walk to)
 /// or <c>Physics.Raycast</c> + <see cref="SamplePosition"/> → the project's own RPC to the server → there
-/// <see cref="SetDestination"/> (or <see cref="FindPath(Vector3, Vector3, Span{Vector3}, uint, NavAreaMask?)"/> for its own movement).
+/// <see cref="SetDestination"/> (or <see cref="FindPath(WorldPosition, WorldPosition, Span{WorldPosition}, uint, NavAreaMask?)"/> for its own movement).
 /// </remarks>
 public static unsafe class Navigation
 {
@@ -77,7 +77,7 @@ public static unsafe class Navigation
     /// <summary>Sends an agent somewhere (server): a new path is computed (within the per-tick budget), the agent walks.</summary>
     /// <param name="agent">An entity with a <see cref="NavAgent"/>.</param>
     /// <param name="target">The destination in world space (the nearest point of the mesh is used).</param>
-    public static void SetDestination(EntityId agent, Vector3 target)
+    public static void SetDestination(EntityId agent, WorldPosition target)
     {
         ref var d = ref CurrentWorld.World.Add<NavDestination>(agent);  // the existing one, or a new one
         d.Target = target;
@@ -95,7 +95,7 @@ public static unsafe class Navigation
     }
 
     [DllImport("me.navigation", EntryPoint = "meNavWarp")]
-    private static extern int NativeWarp(void* host, uint entity, float* position);
+    private static extern int NativeWarp(void* host, uint entity, WorldPosition* position);
 
     /// <summary>
     /// Puts an agent somewhere else at once (server): a teleport, a respawn. Its Transform moves now; its path (if it
@@ -103,11 +103,10 @@ public static unsafe class Navigation
     /// </summary>
     /// <param name="agent">An entity with a <see cref="NavAgent"/>.</param>
     /// <param name="position">Where (put on the mesh: the nearest point).</param>
-    public static void Warp(EntityId agent, Vector3 position)
+    public static void Warp(EntityId agent, WorldPosition position)
     {
         if (!CurrentWorld.IsServer) throw new InvalidOperationException("Navigation.Warp: agents run on the server");
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
-        if (NativeWarp(Host, agent.Value, p) < 0) throw new InvalidOperationException("Navigation.Warp: the navigation package is not running in this map instance");
+        if (NativeWarp(Host, agent.Value, &position) < 0) throw new InvalidOperationException("Navigation.Warp: the navigation package is not running in this map instance");
     }
 
     [DllImport("me.navigation", EntryPoint = "meNavCompleteLink")]
@@ -161,7 +160,7 @@ public static unsafe class Navigation
     }
 
     [DllImport("me.navigation", EntryPoint = "meNavRebuild")]
-    private static extern int NativeRebuild(void* host, float* center, float radius);
+    private static extern int NativeRebuild(void* host, WorldPosition* center, float radius);
 
     /// <summary>
     /// Makes the navigation mesh around a place again from what is there now (server): call it after something
@@ -179,11 +178,10 @@ public static unsafe class Navigation
     /// Navigation.Rebuild(position, 6f);
     /// </code>
     /// </example>
-    public static void Rebuild(Vector3 center, float radius)
+    public static void Rebuild(WorldPosition center, float radius)
     {
         if (!CurrentWorld.IsServer) throw new InvalidOperationException("Navigation.Rebuild: the server makes the mesh");
-        float* p = stackalloc float[3] { center.X, center.Y, center.Z };
-        if (NativeRebuild(Host, p, radius) < 0) throw new InvalidOperationException("Navigation.Rebuild: the navigation package is not running in this map instance");
+        if (NativeRebuild(Host, &center, radius) < 0) throw new InvalidOperationException("Navigation.Rebuild: the navigation package is not running in this map instance");
     }
 
     /// <summary>Whether a <see cref="NavModifier"/> volume is switched on (<see cref="SetAreaEnabled"/>; server).</summary>
@@ -194,23 +192,24 @@ public static unsafe class Navigation
     // ---------------------------------------------------------------- queries
 
     [DllImport("me.navigation", EntryPoint = "meNavSamplePosition")]
-    private static extern int NativeSamplePosition(void* host, int isServer, float* position, float maxDistance, uint agentType, uint areaMask, float* point,
-                                                   ulong* poly, uint* area);
+    private static extern int NativeSamplePosition(void* host, int isServer, WorldPosition* position, float maxDistance, uint agentType, uint areaMask,
+                                                   WorldPosition* point, ulong* poly, uint* area);
 
     [DllImport("me.navigation", EntryPoint = "meNavRandomPoint")]
-    private static extern int NativeRandomPoint(void* host, int isServer, float* center, float radius, uint agentType, uint areaMask, uint seed, float* point,
-                                                ulong* poly, uint* area);
+    private static extern int NativeRandomPoint(void* host, int isServer, WorldPosition* center, float radius, uint agentType, uint areaMask, uint seed,
+                                                WorldPosition* point, ulong* poly, uint* area);
 
     [DllImport("me.navigation", EntryPoint = "meNavRaycast")]
-    private static extern int NativeRaycast(void* host, int isServer, float* origin, float* direction, float maxDistance, uint agentType, uint areaMask,
-                                            float* hit, ulong* poly, uint* area);
+    private static extern int NativeRaycast(void* host, int isServer, WorldPosition* origin, float* direction, float maxDistance, uint agentType, uint areaMask,
+                                            WorldPosition* point, float* hit, ulong* poly, uint* area);
 
     [DllImport("me.navigation", EntryPoint = "meNavLinecast")]
-    private static extern int NativeLinecast(void* host, int isServer, float* a, float* b, uint agentType, uint areaMask, float* hit, ulong* poly, uint* area);
+    private static extern int NativeLinecast(void* host, int isServer, WorldPosition* a, WorldPosition* b, uint agentType, uint areaMask, WorldPosition* point,
+                                             float* hit, ulong* poly, uint* area);
 
     [DllImport("me.navigation", EntryPoint = "meNavFindPath")]
-    private static extern int NativeFindPath(void* host, int isServer, float* a, float* b, uint agentType, uint areaMask, float* corners, int capacity,
-                                             int* complete);
+    private static extern int NativeFindPath(void* host, int isServer, WorldPosition* a, WorldPosition* b, uint agentType, uint areaMask, WorldPosition* corners,
+                                             int capacity, int* complete);
 
     [DllImport("me.navigation", EntryPoint = "meNavError")]
     private static extern int NativeError(void* host, int isServer, uint agentType, byte* buffer, int capacity);
@@ -232,14 +231,13 @@ public static unsafe class Navigation
     ///     World.Get&lt;Transform&gt;(npc).Position = onMesh.Position;
     /// </code>
     /// </example>
-    public static bool SamplePosition(Vector3 position, float maxDistance, out NavPoint point, uint agentType = 0, NavAreaMask? areas = null)
+    public static bool SamplePosition(WorldPosition position, float maxDistance, out NavPoint point, uint agentType = 0, NavAreaMask? areas = null)
     {
-        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
-        float* r = stackalloc float[3];
+        WorldPosition at = default;
         ulong poly = 0;
         uint area = 0;
-        int ok = Check(NativeSamplePosition(Host, IsServer, p, maxDistance, agentType, Bits(areas), r, &poly, &area), agentType);
-        point = ok == 1 ? new NavPoint(new Vector3(r[0], r[1], r[2]), poly, area) : default;
+        int ok = Check(NativeSamplePosition(Host, IsServer, &position, maxDistance, agentType, Bits(areas), &at, &poly, &area), agentType);
+        point = ok == 1 ? new NavPoint(at, poly, area) : default;
         return ok == 1;
     }
 
@@ -250,15 +248,14 @@ public static unsafe class Navigation
     /// <param name="agentType">Whose mesh (<c>NavAgentTypes.*</c>).</param>
     /// <param name="areas">Only these areas (null = every area).</param>
     /// <returns>False when <paramref name="center"/> is not near the mesh.</returns>
-    public static bool RandomPointInRadius(Vector3 center, float radius, out NavPoint point, uint agentType = 0, NavAreaMask? areas = null)
+    public static bool RandomPointInRadius(WorldPosition center, float radius, out NavPoint point, uint agentType = 0, NavAreaMask? areas = null)
     {
-        float* c = stackalloc float[3] { center.X, center.Y, center.Z };
-        float* r = stackalloc float[3];
+        WorldPosition at = default;
         ulong poly = 0;
         uint area = 0;
         uint seed = s_seed = s_seed * 1664525u + 1013904223u;
-        int ok = Check(NativeRandomPoint(Host, IsServer, c, radius, agentType, Bits(areas), seed, r, &poly, &area), agentType);
-        point = ok == 1 ? new NavPoint(new Vector3(r[0], r[1], r[2]), poly, area) : default;
+        int ok = Check(NativeRandomPoint(Host, IsServer, &center, radius, agentType, Bits(areas), seed, &at, &poly, &area), agentType);
+        point = ok == 1 ? new NavPoint(at, poly, area) : default;
         return ok == 1;
     }
 
@@ -283,15 +280,15 @@ public static unsafe class Navigation
     ///     Net.Send(new MoveTo { Target = hit.Position });   // the project's own RPC
     /// </code>
     /// </example>
-    public static bool Raycast(Vector3 origin, Vector3 direction, float maxDistance, out NavHit hit, uint agentType = 0, NavAreaMask? areas = null)
+    public static bool Raycast(WorldPosition origin, Vector3 direction, float maxDistance, out NavHit hit, uint agentType = 0, NavAreaMask? areas = null)
     {
-        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
-        float* r = stackalloc float[7];
+        WorldPosition at = default;
+        float* r = stackalloc float[4];
         ulong poly = 0;
         uint area = 0;
-        int ok = Check(NativeRaycast(Host, IsServer, o, d, maxDistance, agentType, Bits(areas), r, &poly, &area), agentType);
-        hit = ok == 1 ? new NavHit(new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), poly, area, r[6]) : default;
+        int ok = Check(NativeRaycast(Host, IsServer, &origin, d, maxDistance, agentType, Bits(areas), &at, r, &poly, &area), agentType);
+        hit = ok == 1 ? new NavHit(at, new Vector3(r[0], r[1], r[2]), poly, area, r[3]) : default;
         return ok == 1;
     }
 
@@ -307,15 +304,14 @@ public static unsafe class Navigation
     /// <param name="agentType">Whose mesh (<c>NavAgentTypes.*</c>).</param>
     /// <param name="areas">Only these areas (null = every area): others stop the line.</param>
     /// <returns>True if something blocks the straight way.</returns>
-    public static bool Linecast(Vector3 from, Vector3 to, out NavHit hit, uint agentType = 0, NavAreaMask? areas = null)
+    public static bool Linecast(WorldPosition from, WorldPosition to, out NavHit hit, uint agentType = 0, NavAreaMask? areas = null)
     {
-        float* a = stackalloc float[3] { from.X, from.Y, from.Z };
-        float* b = stackalloc float[3] { to.X, to.Y, to.Z };
-        float* r = stackalloc float[7];
+        WorldPosition at = default;
+        float* r = stackalloc float[4];
         ulong poly = 0;
         uint area = 0;
-        int result = Check(NativeLinecast(Host, IsServer, a, b, agentType, Bits(areas), r, &poly, &area), agentType);
-        hit = new NavHit(new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), poly, area, r[6]);
+        int result = Check(NativeLinecast(Host, IsServer, &from, &to, agentType, Bits(areas), &at, r, &poly, &area), agentType);
+        hit = new NavHit(at, new Vector3(r[0], r[1], r[2]), poly, area, r[3]);
         return result == 1;
     }
 
@@ -327,14 +323,14 @@ public static unsafe class Navigation
     /// </summary>
     /// <param name="from">Start.</param>
     /// <param name="to">Destination.</param>
-    /// <param name="corners">Where the corners go (e.g. <c>stackalloc Vector3[64]</c>).</param>
+    /// <param name="corners">Where the corners go (e.g. <c>stackalloc WorldPosition[64]</c>).</param>
     /// <param name="agentType">Whose mesh (<c>NavAgentTypes.*</c>).</param>
     /// <param name="areas">Only these areas (null = every area).</param>
     /// <returns>How many corners were written (0: no path, or a point is not near the mesh).</returns>
-    public static int FindPath(Vector3 from, Vector3 to, Span<Vector3> corners, uint agentType = 0, NavAreaMask? areas = null) =>
+    public static int FindPath(WorldPosition from, WorldPosition to, Span<WorldPosition> corners, uint agentType = 0, NavAreaMask? areas = null) =>
         FindPath(from, to, corners, out _, agentType, areas);
 
-    /// <summary>Like <see cref="FindPath(Vector3, Vector3, Span{Vector3}, uint, NavAreaMask?)"/>, and whether the path reaches the destination.</summary>
+    /// <summary>Like <see cref="FindPath(WorldPosition, WorldPosition, Span{WorldPosition}, uint, NavAreaMask?)"/>, and whether the path reaches the destination.</summary>
     /// <param name="from">Start.</param>
     /// <param name="to">Destination.</param>
     /// <param name="corners">Where the corners go.</param>
@@ -342,19 +338,43 @@ public static unsafe class Navigation
     /// <param name="agentType">Whose mesh (<c>NavAgentTypes.*</c>).</param>
     /// <param name="areas">Only these areas (null = every area).</param>
     /// <returns>How many corners were written.</returns>
-    public static int FindPath(Vector3 from, Vector3 to, Span<Vector3> corners, out bool complete, uint agentType = 0, NavAreaMask? areas = null)
+    public static int FindPath(WorldPosition from, WorldPosition to, Span<WorldPosition> corners, out bool complete, uint agentType = 0, NavAreaMask? areas = null)
     {
         complete = false;
         if (corners.Length < 2) return 0;
-        float* a = stackalloc float[3] { from.X, from.Y, from.Z };
-        float* b = stackalloc float[3] { to.X, to.Y, to.Z };
         int done = 0;
-        fixed (Vector3* c = corners)
+        fixed (WorldPosition* c = corners)
         {
-            int n = Check(NativeFindPath(Host, IsServer, a, b, agentType, Bits(areas), (float*)c, corners.Length, &done), agentType);
+            int n = Check(NativeFindPath(Host, IsServer, &from, &to, agentType, Bits(areas), c, corners.Length, &done), agentType);
             complete = done != 0;
             return Math.Max(n, 0);
         }
+    }
+
+    /// <summary>Like <see cref="FindPath(WorldPosition, WorldPosition, Span{WorldPosition}, uint, NavAreaMask?)"/>, with corners as <c>Vector3</c>: far from the origin of a large world they are rounded.</summary>
+    /// <param name="from">Start.</param>
+    /// <param name="to">Destination.</param>
+    /// <param name="corners">Where the corners go.</param>
+    /// <param name="agentType">Whose mesh (<c>NavAgentTypes.*</c>).</param>
+    /// <param name="areas">Only these areas (null = every area).</param>
+    /// <returns>How many corners were written.</returns>
+    public static int FindPath(WorldPosition from, WorldPosition to, Span<Vector3> corners, uint agentType = 0, NavAreaMask? areas = null) =>
+        FindPath(from, to, corners, out _, agentType, areas);
+
+    /// <summary>Like <see cref="FindPath(WorldPosition, WorldPosition, Span{WorldPosition}, out bool, uint, NavAreaMask?)"/>, with corners as <c>Vector3</c>: far from the origin of a large world they are rounded.</summary>
+    /// <param name="from">Start.</param>
+    /// <param name="to">Destination.</param>
+    /// <param name="corners">Where the corners go.</param>
+    /// <param name="complete">True when the last corner is the destination.</param>
+    /// <param name="agentType">Whose mesh (<c>NavAgentTypes.*</c>).</param>
+    /// <param name="areas">Only these areas (null = every area).</param>
+    /// <returns>How many corners were written.</returns>
+    public static int FindPath(WorldPosition from, WorldPosition to, Span<Vector3> corners, out bool complete, uint agentType = 0, NavAreaMask? areas = null)
+    {
+        Span<WorldPosition> exact = corners.Length <= 64 ? stackalloc WorldPosition[corners.Length] : new WorldPosition[corners.Length];
+        int n = FindPath(from, to, exact, out complete, agentType, areas);
+        for (int i = 0; i < n; i++) corners[i] = exact[i];
+        return n;
     }
 
     /// <summary>Whether an agent of the type can walk from one point to the other (a complete path exists).</summary>
@@ -363,9 +383,9 @@ public static unsafe class Navigation
     /// <param name="agentType">Whose mesh (<c>NavAgentTypes.*</c>).</param>
     /// <param name="areas">Only these areas (null = every area).</param>
     /// <returns>True when a complete path exists (within the search size).</returns>
-    public static bool IsReachable(Vector3 from, Vector3 to, uint agentType = 0, NavAreaMask? areas = null)
+    public static bool IsReachable(WorldPosition from, WorldPosition to, uint agentType = 0, NavAreaMask? areas = null)
     {
-        Span<Vector3> corners = stackalloc Vector3[64];
+        Span<WorldPosition> corners = stackalloc WorldPosition[64];
         return FindPath(from, to, corners, out bool complete, agentType, areas) > 0 && complete;
     }
 

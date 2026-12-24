@@ -423,9 +423,9 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
         }
         // what shader graph nodes see as IN in the simulation and in output blocks
         s += "MEGraphInput vfxGraphInput(VfxParticle P)\n{\n    MEGraphInput g;\n";
-        s += "    g.instance.position = vfxEffectPosition();\n    g.instance.yaw = 0;\n    g.instance.scale = vfxEffectScale();\n    g.instance.pitch = 0;\n";
+        s += "    g.instance.position = vfxToRender(vfxEffectPosition());\n    g.instance.yaw = 0;\n    g.instance.scale = vfxEffectScale();\n    g.instance.pitch = 0;\n";
         s += "    g.instance.tint = float4(P.color, P.alpha);\n    g.instance.roll = 0;\n    g.instance.highlight = 0;\n";
-        s += "    g.positionWS = vfxSimToWorld(P.position);\n    g.positionOS = P.position;\n";
+        s += "    g.positionWS = vfxToRender(vfxSimToWorld(P.position));\n    g.positionOS = P.position;\n";
         s += "    g.normalWS = float3(0, 1, 0);\n    g.normalOS = float3(0, 1, 0);\n    g.tangentWS = float3(1, 0, 0);\n    g.tangentOS = float3(1, 0, 0);\n";
         s += "    g.bitangentWS = float3(0, 0, 1);\n    g.bitangentOS = float3(0, 0, 1);\n    g.bindPositionOS = P.position;\n    g.bindNormalOS = float3(0, 1, 0);\n";
         s += "    g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;\n    g.viewDirWS = meViewDirection(g.positionWS);\n";

@@ -9,6 +9,7 @@ me_add_package(
         src/Protocol.cpp
         src/AdaptiveBudget.cpp
         src/CrowdSheets.cpp
+        src/SpawnPacer.cpp
         src/CrowdReplication.cpp
         src/RpcRegistry.cpp
         src/Maps.cpp

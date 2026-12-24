@@ -929,7 +929,11 @@ void SceneViewPanel::render(rhi::CommandList& cmd, uint32_t frameIndex) {
     lastViewProj_ = view.viewProj();
     if (!visible_) return;
     // what packages add near the camera (trees): not entities, so nothing to pick
-    if (const World* world = context_.editor.viewedWorld()) render::collectExtensionItems(*world, renderer, {render::itemView(view)}, drawItems_);
+    if (const World* world = context_.editor.viewedWorld()) {
+        render::collectExtensionItems(*world, renderer, {render::itemView(view)}, drawItems_);
+        const SkinPoseView poseView = render::skinPoseView(view);  // (what this view shows is posed every frame, as in the game's)
+        if (SkinPoseSource* source = skinPoseSource()) source->viewed(*world, &poseView, 1);
+    }
     renderer.setShadowDebugView(shadowDebug_);  // this view only
     renderer.setLabel("Scene view");
     renderer.render(cmd, frameIndex, view, drawItems_);

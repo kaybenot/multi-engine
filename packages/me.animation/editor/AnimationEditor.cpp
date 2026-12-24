@@ -142,6 +142,12 @@ public:
         const char* steps[] = {tr("Every 2nd frame beyond"), tr("Every 4th frame beyond"), tr("Every 8th frame beyond")};
         for (int i = 0; i < 3; ++i) changed |= ui::sliderFloat(steps[i], &s.lodDistances[i], 0.0f, 300.0f, "%.0f m", 0.0f, 100000.0f, 1.0f);
         ui::hint(tr("Meters from the nearest camera. 0 switches a step off."));
+        changed |= ui::sliderInt(tr("Outside the view: times less often"), &s.offscreenInterval, 1, 16, "%d", 1, 100000);
+        ui::hint(tr("Models no camera sees get new bones this many times less often still, and at once when they come into view. 1: as often as the ones in view."));
+        ImGui::BeginDisabled(s.offscreenInterval <= 1);
+        changed |= ui::sliderFloat(tr("Margin around the view"), &s.offscreenMargin, 0.0f, 30.0f, "%.1f m", 0.0f, 100000.0f, 0.1f);
+        ui::hint(tr("Models this close to the edge of the picture count as seen: their shadows may fall into it."));
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::SeparatorText(tr("Hit capsules"));
         changed |= ui::sliderFloat(tr("Thinnest bone"), &s.hitCapsuleMinRadius, 0.0f, 0.1f, "%.3f m", 0.0f, 1.0f, 0.001f);

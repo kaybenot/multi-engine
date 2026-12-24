@@ -31,6 +31,8 @@
 #include "me/animation/FootPlacement.h"
 #include "me/animation/HitCapsules.h"
 #include "me/animation/Inertialization.h"
+#include "me/animation/PlayHistory.h"
+#include "me/animation/PoseLod.h"
 #include "me/animation/PropertyAnimation.h"
 #include "me/animation/Ragdoll.h"
 #include "me/animation/RuntimeIk.h"
@@ -168,6 +170,9 @@ public:
     bool hitCapsules(EntityId entity, std::vector<PlacedCapsule>& out);
     // How many models got new bones in the last update (the rest kept theirs: pose update LOD).
     size_t posedLastFrame() const { return posedLast_; }
+    // The renderer draws this world through these views (SkinPoseSource::viewed): their shapes, and the editor's free
+    // camera, for pose update LOD in the next frames.
+    void viewed(const SkinPoseView* views, size_t count);
     // A bone in the model's space (before the entity's Transform), false when the entity is not
     // posed or has no such bone.
     bool boneMatrix(EntityId entity, std::string_view bone, Mat34& out) const;
@@ -307,6 +312,7 @@ private:
         bool wheelsMoved = false;           // nothing plays: since the last pose
         // Pose update LOD: frames until the next pose, and the time step piled up since the last one.
         uint32_t lodWait = 0;
+        bool offscreen = false;  // outside every view when it was last posed
         float lodDt = 0.0f;      // real seconds (IK and foot placement fades)
         float lodPoseDt = 0.0f;  // the pose's time steps (inertialized transitions)
         // property tracks
@@ -348,6 +354,8 @@ private:
     bool gatherWheels(World& world, Instance& inst);  // true: they moved
     // Whether an instance gets new bones this frame (pose update LOD); adds dt to what its next pose steps over.
     bool lodDue(World& world, Instance& inst, float dt);
+    void findViews(World& world);
+    bool inView(const Instance& inst, const ::me::Transform& placement) const;
     bool placement(World& world, EntityId e, ::me::Transform& out) const;
     void applyProperties(World& world, Instance& inst, const Motion* a, float wa, const Motion* b, float wb, const me::AnimationParameters* params);
     void release(World& world, Instance& inst);
@@ -382,7 +390,12 @@ private:
     };
     std::vector<WheelBones> wheels_;  // this frame's, vehicles in the order of their first wheel
     std::vector<uint32_t> wheelSlots_;
-    std::vector<Vec3> cameras_;  // where this frame's cameras are (pose update LOD)
+    std::vector<PoseFrustum> views_;  // this frame's cameras (pose update LOD)
+    struct DrawnView {
+        SkinPoseView view;
+        uint64_t frame = 0;  // when the renderer last drew it
+    };
+    std::vector<DrawnView> drawn_;
     size_t posedLast_ = 0;
     std::unordered_map<uint64_t, BoneShape> shapes_;  // per model (hit capsules)
 };
@@ -405,8 +418,9 @@ public:
 
     // Bones on demand (the server poses nothing by itself): an entity's skinned Model posed with what its AnimationPlayer
     // or animator plays at network time `time` (0, or later than the last tick: now). Earlier times (lag compensation,
-    // MapInstance::raycastPast's PastHit::time) wind the clips and states playing now back; a clip or state that
-    // started after `time` is taken at its start. The base layer, override layers with their masks and an action's
+    // MapInstance::raycastPast's PastHit::time): what played then, with the fades and blend tree parameters of that
+    // moment, for entities whose history is recorded (a HistoryShape, a high-fidelity group; PlayHistory.h). For others
+    // the clips and states playing now are wound back; one that started after `time` is taken at its start. The base layer, override layers with their masks and an action's
     // clip over the machine count; additive layers, run-time IK and foot placement (cosmetic, clients only) do not.
     // `model` gets the bones in the model's space, `placement` the entity's Transform at that time (its history when
     // it has one). False: no skinned model.
@@ -452,10 +466,30 @@ private:
         const Skeleton* boneSkeleton = nullptr;
         std::vector<std::pair<const AnimationClip*, ClipRef>> boneClips;
         std::vector<std::vector<float>> layerMasks;  // per layer 1.. (resolved for boneSkeleton)
-        Motion overlay;  // what the AnimationPlayer plays (an action's clip over the machine; the model's own clips)
         std::vector<std::vector<Motion>> boneStates;  // per layer and state: motions the server's own do not cover
-        char overlayClip[64] = {};
-        uint64_t overlayAsset = 0;
+        // what plays, for posing bones at a past moment
+        Tick stamp = 0;                        // the tick of the state the last update made
+        std::unique_ptr<PlayHistory> played;   // the last ticks (recorded entities only)
+        // the clips the AnimationPlayer played lately, by the numbers PlayedMotion::motion has
+        struct PlayedClip {
+            char clip[64] = {};
+            uint64_t clips = 0;
+            Tick used = 0;
+            std::unique_ptr<Motion> motion;  // looked up when bones are posed
+        };
+        std::vector<PlayedClip> clips;
+        PlayedLayer player;  // the AnimationPlayer now (its fade in seconds is below)
+        float playerSpeed = 1.0f, previousSpeed = 1.0f;
+        float playerFade = 0.0f, playerFadeDuration = 0.0f;
+        // Clips with their own start time (actions: kAnimationExplicitStart), oldest first. They may start a few ticks
+        // before the server heard of them, so they are kept by their own times.
+        struct PlayedAction {
+            int16_t clip = -1;
+            uint32_t sequence = 0, flags = 0;
+            Tick start = 0, end = 0;  // (end 0: until its clip ends)
+            float startTime = 0.0f, speed = 1.0f, fade = 0.0f;
+        };
+        std::vector<PlayedAction> actions;
     };
     Entry& entryAt(std::vector<uint32_t>& cache, size_t i, EntityId e);
     void updatePlayer(World& world, Entry& entry, AnimationPlayer& player, float dt);
@@ -465,9 +499,21 @@ private:
     void removeEntry(World& world, size_t index);
     const BoneShape* shapeOf(EntityId entity);
     const ClipRef* boneClip(Entry& entry, const AnimationClip* clip, uint64_t asset);
-    Motion& playerMotion(Entry& entry, const AnimationPlayer& player, uint64_t mesh);
+    // What plays: kept for the past while the world runs, posed when somebody asks.
+    int16_t playedClip(Entry& entry, const AnimationPlayer& player);
+    void trackStart(Entry& entry, const AnimationPlayer& player, float fade);
+    void trackPlayer(Entry& entry, const AnimationPlayer& player, const me::AnimationParameters* params, bool paused, double step);
+    void trackAction(Entry& entry, const AnimationPlayer& player);
+    void machineLayers(Entry& entry, const me::AnimationParameters* params, std::vector<PlayedLayer>& out);
+    void recordPlayed(Entry& entry, const std::vector<PlayedLayer>& layers);
+    void playedAt(Entry& entry, NetTime time, const me::AnimationParameters* params, std::vector<PlayedLayer>& out);
+    Motion& clipMotion(Entry& entry, int16_t clip, uint64_t mesh);
+    void poseMotion(Entry& entry, Motion& motion, const PlayedMotion& played, bool state, std::vector<BoneTransform>& pose,
+                    const std::vector<BoneTransform>* under = nullptr);
+    void poseActions(Entry& entry, NetTime time, bool machine, uint64_t mesh, std::vector<BoneTransform>& local);
     Motion& boneState(Entry& entry, int layer, int state, uint64_t mesh);
-    void sampleAt(Entry& entry, const Motion& m, double time, std::vector<BoneTransform>& pose);
+    // `under` (an override layer): bones the motion does not move keep that pose instead of the rest pose.
+    void sampleAt(Entry& entry, const Motion& m, double time, std::vector<BoneTransform>& pose, const std::vector<BoneTransform>* under = nullptr);
 
     World& world_;
     MapInstance* instance_ = nullptr;
@@ -484,7 +530,9 @@ private:
     std::vector<std::pair<Motion*, float>> mix_;
     AnimationSettings settings_;
     std::unordered_map<uint64_t, BoneShape> shapes_;  // per model
-    std::vector<BoneTransform> poseLocal_, poseScratch_, poseLayer_;  // bonePose's buffers
+    std::vector<BoneTransform> poseLocal_, poseScratch_, poseLayer_, poseNext_;  // bonePose's buffers
+    std::vector<PlayedLayer> playedLayers_;
+    Motion noMotion_;
     std::vector<Mat34> poseModel_;
     std::vector<PlacedCapsule> placed_;
     std::unique_ptr<RagdollSimulation> ragdolls_;

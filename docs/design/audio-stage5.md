@@ -77,4 +77,4 @@ order than the project plays. `audio_tests`: the list at the end of a file, and 
 
 ## 6. Open
 
-- Probes along the navigation mesh.
+- Probes along the navigation mesh: done, see [audio-stage6.md](audio-stage6.md).

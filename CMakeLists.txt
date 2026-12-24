@@ -48,7 +48,6 @@ if(ME_FAST_DEBUG AND MSVC)
     # /RTC1 doesn't go with optimization, and /Od is the default without it
     string(REGEX REPLACE "/Od|/Ob0|/RTC1" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
     string(REGEX REPLACE "/Od|/Ob0|/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
-    set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)  # Jolt would put its own /Od /RTC1 there
 endif()
 
 # Sanitizers (docs/design/sanitizers.md): the whole build, third-party sources included, checks itself while the tests

@@ -100,9 +100,14 @@ namespace MultiEngine.Generators
             Category, DiagnosticSeverity.Warning, true,
             "In systems, the code after an await continues on the world's thread at the start of the next tick (server) or frame (client), so it may use World, Net and Db as usual (e.g. after await Db.LoadAsync). ConfigureAwait(false) gives that up: the rest of the method runs on a thread-pool thread, where worlds, components, the network API and the database must not be used. Remove it, or keep that code free of engine calls.");
 
+        public static readonly DiagnosticDescriptor UnquantizedSync = new DiagnosticDescriptor(
+            "ME110", "[Sync] sends every bit of a float", "'{0}' is sent in full ({1} bytes) to every player each time it changes: [Quantize(min, max, bits)] or [Angle] makes it smaller",
+            Category, DiagnosticSeverity.Info, true,
+            "A float that changes all the time is sent with its 32 bits every time, a Vector3 with 96, although a game rarely needs that precision. [Quantize(min, max, bits)] sends only the bits you ask for (0 to 1 in 8 bits is accurate to 0.004), and quantized numbers also go as the difference to the value the client confirmed, which is shorter again; with many entities in view this is most of what the server sends. [Angle] does the same for angles. Values outside the range are clamped, so choose it wide enough. For a value that changes rarely use SyncMode.Reliable: it is sent once and the rule says nothing. If every bit matters, set the rule to none in .editorconfig or around the field (#pragma warning disable ME110). Fields of [Predicted] components are left out: both sides must compute with the same value.");
+
         public static ImmutableArray<DiagnosticDescriptor> All { get; } = ImmutableArray.Create(
             NotPartial, NestedOrGeneric, BadComponentField, BadMessageParameter, NoPrimaryConstructor, BadQuantize, SyncOnEvent,
             HandlerSignature, HandlerDirection, SendDirection, HandlerOutsideSystem, SystemConstructor, TooEarly, StateInSystem,
-            SyncOutsideComponent, AsyncInSystem);
+            SyncOutsideComponent, AsyncInSystem, UnquantizedSync);
     }
 }

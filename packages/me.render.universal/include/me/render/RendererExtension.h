@@ -51,7 +51,9 @@
 
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/rhi/Rhi.h"
+#include "me/world/Builtins.h"
 
 namespace me {
 class World;
@@ -242,6 +244,12 @@ struct ItemView {
     float lodScale = 1.0f;  // how large things look: 1 = 60 degrees of view, more = zoomed in
 };
 
+/// A model an extension draws that is no entity (ExtensionType::solids).
+struct ExtensionSolid {
+    Model model;
+    Transform pose;
+};
+
 struct ExtensionType {
     std::string id;  // the package: "me.terrain"
     int order = 0;   // lower runs first (prepare, draws)
@@ -253,6 +261,9 @@ struct ExtensionType {
     // The nearest solid surface the type draws along a ray (unit direction), within maxDistance: what it draws is no
     // Model, and it hides what is behind it from the pointer of in-game screens (package me.ui). nullptr: nothing solid.
     std::function<bool(const World& world, Vec3 origin, Vec3 direction, float maxDistance, float& distance)> raycast;
+    // Appends the models it draws through `items` that may be in the way from one point to another: they hide in-game
+    // screens from the pointer as an entity's Model does (their triangles are tested by the caller). nullptr: none.
+    std::function<void(const World& world, SceneRenderer& renderer, Vec3 from, Vec3 to, std::vector<ExtensionSolid>& out)> solids;
     // Appends objects that are no entities (trees of me.vegetation) to those a frame draws, once for all of its cameras:
     // they get everything an entity's model has (levels of detail, culling on the GPU, shadows, batching). Positions are
     // world space. Keep the order the same from frame to frame.
