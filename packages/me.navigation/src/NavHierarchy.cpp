@@ -167,14 +167,18 @@ NavHierarchy buildHierarchy(const dtNavMesh& mesh, const NavigationSettings& set
                 } else {
                     node = found->second;
                 }
-                const double* va = &tile->verts[p.verts[l.edge] * 3];
-                const double* vb = &tile->verts[p.verts[(l.edge + 1) % p.vertCount] * 3];
+                WorldPosition middle;
+                if (l.edge < p.vertCount) {
+                    double mid[3];
+                    dtVlerp(mid, &tile->verts[p.verts[l.edge] * 3], &tile->verts[p.verts[(l.edge + 1) % p.vertCount] * 3], 0.5);
+                    middle = fromDt(mid);
+                } else {
+                    middle = centroid(tile, p);  // where a link from the other tile lands: not at an edge (0xff)
+                }
                 NavHierarchy::Node& n = g.nodes[node];
                 const float w = weight[node];
-                double mid[3];
-                dtVlerp(mid, va, vb, 0.5);
-                if (w == 0.0f) n.position = fromDt(mid);
-                else n.position += (fromDt(mid) - n.position) * (1.0f / (w + 1.0f));
+                if (w == 0.0f) n.position = middle;
+                else n.position += (middle - n.position) * (1.0f / (w + 1.0f));
                 weight[node] = w + 1.0f;
                 crossings.push_back({node, l.ref});
             }
