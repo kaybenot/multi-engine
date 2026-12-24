@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "Modeler.h"
+#include "MeshLods.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
@@ -283,7 +284,7 @@ void ModelerEditor::restoreUndo(const nlohmann::json& state) {
 
 bool ModelerEditor::compileFiles(AssetDatabase& assets, AssetId id, const PolyMesh& mesh, bool collision) {
     std::string error;
-    const MeshData data = modeler::compile(mesh);
+    MeshData data = modeler::compile(mesh);
     if (data.indices.empty()) {
         // an empty mesh draws as the placeholder cube: keep one tiny triangle off the file instead
         std::error_code ec;
@@ -291,6 +292,7 @@ bool ModelerEditor::compileFiles(AssetDatabase& assets, AssetId id, const PolyMe
         fs::remove(assets.importedPath(id, ".col"), ec);
         return true;
     }
+    if (collision) buildMeshLods(data);  // (not while the mesh is being dragged)
     if (!writeMesh(assets.importedPath(id, ".mesh"), data, &error)) {
         logError("modeler: {}", error);
         return false;

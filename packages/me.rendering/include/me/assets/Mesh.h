@@ -36,6 +36,14 @@ struct SubMesh {
 };
 static_assert(sizeof(SubMesh) == 16);
 
+// A copy of the mesh with fewer triangles, drawn when it is far away: its triangles use the same vertices. Made by the
+// importers (packages/me.rendering/editor/MeshLods.h, docs/design/mesh-lod.md).
+struct MeshLod {
+    float error = 0.0f;             // m, how far its surface is from the full mesh's at most
+    std::vector<uint32_t> indices;
+    std::vector<SubMesh> parts;     // one for each part of the mesh (one when it has no parts), ranges of `indices`
+};
+
 struct MeshData {
     std::vector<MeshVertex> vertices;
     std::vector<uint32_t> indices;
@@ -47,6 +55,9 @@ struct MeshData {
     // Parts with their own materials, covering the indices in order (empty: one part, all indices,
     // the default material). A Model with a material of its own draws every part with it.
     std::vector<SubMesh> submeshes;
+    // Simplified copies, from the most detailed to the simplest (empty: always drawn whole). `indices` is the full mesh:
+    // physics, navigation and sound use that one.
+    std::vector<MeshLod> lods;
 
     bool skinned() const { return boneCount > 0 && skin.size() == vertices.size() && !vertices.empty(); }
 };
@@ -56,7 +67,7 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
 void computeBounds(MeshData& mesh);
 // Format version of a .mesh file (0 if it is not one): importers redo older files.
 uint32_t meshFileVersion(const std::filesystem::path& path);
-inline constexpr uint32_t kMeshFileVersion = 3;  // 2: skin, 3: submeshes
+inline constexpr uint32_t kMeshFileVersion = 4;  // 2: skin, 3: submeshes, 4: simplified copies
 
 // Placeholder: unit cube standing on the ground (y from 0 to 1), white.
 MeshData makeCubeMesh();
