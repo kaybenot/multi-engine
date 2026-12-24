@@ -144,8 +144,9 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
         }
     }
     const ImGuiIO& io = ImGui::GetIO();
-    const bool hoveredArea = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && io.MousePos.y > origin.y + rulerHeight &&
-                             io.MousePos.y < origin.y + avail.y;
+    // a click makes the timeline's own item under the keys active first: it is still a click on the keys
+    const bool hoveredArea = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                             io.MousePos.y > origin.y + rulerHeight && io.MousePos.y < origin.y + avail.y;
     const bool overKeys = hoveredArea && io.MousePos.x >= x0 - 6 && io.MousePos.x <= x0 + width + 6;  // keys scrolled out of the lanes are not there
     bool clickedKey = false;
     float y = origin.y + rulerHeight + 2;
@@ -166,8 +167,9 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
             const float shown = sel && keyDragging_ ? k + keyDragOffset_ : k;
             const float x = timeToX(shown);
             const bool atCursor = std::fabs(k - time_) < tolerance;
-            const ImU32 fill = sel ? ui::color(ui::Role::Selection) : atCursor ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::Handle);
-            dl->AddQuadFilled(ImVec2(x, cy - s), ImVec2(x + s, cy), ImVec2(x, cy + s), ImVec2(x - s, cy), fill);
+            const ImU32 fill = sel ? ui::color(ui::Role::Accent) : atCursor ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::Handle);
+            const float reach = sel ? s + 2 : s;
+            dl->AddQuadFilled(ImVec2(x, cy - reach), ImVec2(x + reach, cy), ImVec2(x, cy + reach), ImVec2(x - reach, cy), fill);
             // click: select the column (Shift adds), then a drag moves the selected columns of this row's tracks
             if (overKeys && !keyDragging_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && std::fabs(io.MousePos.x - x) <= s + 2 &&
                 std::fabs(io.MousePos.y - cy) <= s + 2) {
