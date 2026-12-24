@@ -70,6 +70,28 @@ public:
     RGTexture occlusionPyramidTexture(RenderGraph& g, uint32_t target);
     // Fills it from the depth drawn so far (multisampled too: the farthest sample).
     bool recordOcclusionPyramid(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& viewProj);
+    // The same for the main light's cascades, seen from the light: one texture with a square part per cascade, as reversed
+    // depth (1 at the light), at a quarter of the shadow maps' size. Like those there is one for all render targets.
+    static constexpr uint32_t kShadowPyramidCascades = 4;
+    struct ShadowPyramid {
+        rhi::TextureView view = {};
+        float size = 0.0f;                       // of a part, in pixels as the culling counts them (a texel of mip k covers 2^(k+1))
+        uint32_t mips = 0;
+        uint32_t place[kShadowPyramidCascades][2] = {};  // where the parts start, in those pixels
+        Mat4 viewProj[kShadowPyramidCascades];   // what each was drawn with (not reversed)
+        bool valid[kShadowPyramidCascades] = {};
+    };
+    // Before the frame's passes are recorded. origin: the render origin the cascades are in (another one: nothing is valid).
+    bool prepareShadowPyramid(uint32_t resolution, uint32_t cascades, Vec3 origin);
+    const ShadowPyramid& shadowPyramid() const { return shadowPyramid_; }
+    RGTexture shadowPyramidTexture(RenderGraph& g);
+    // Fills the parts of `layers` from the shadow maps as they are now.
+    struct ShadowLayer {
+        uint32_t cascade = 0;
+        rhi::TextureView view = {};  // of the shadow map's layer
+        Mat4 viewProj;
+    };
+    bool recordShadowPyramid(RenderGraph& g, uint32_t frameIndex, RGTexture cascades, std::span<const ShadowLayer> layers);
     // This frame's opaque scene + sky (before the air, fog, water and transparent surfaces) with the
     // linear depth in alpha and the prefiltered mips (SSGI's far samples, SSR on rough surfaces), for the next
     // frame's SSR and SSGI. Needs this frame's depth pyramid.
@@ -212,7 +234,11 @@ private:
     PostProcess* post_ = nullptr;
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_, frameOcclusionPyramid_;
+    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_, frameOcclusionPyramid_, frameShadowPyramid_;
+    MipImage shadowPyramidImage_;
+    ShadowPyramid shadowPyramid_;
+    Vec3 shadowPyramidOrigin_;
+    uint32_t shadowPyramidResolution_ = 0;
     // the screen pass layout
     rhi::ResourceSetLayout screenSetLayout_ = {};
     rhi::PipelineLayout screenLayout_ = {};
