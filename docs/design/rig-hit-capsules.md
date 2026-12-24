@@ -52,7 +52,7 @@ axes, and a rig that merges a hand's fingers into one hit capsule should not tak
 ## 3. Editing in Animation Studio
 
 A tool, **Capsules** (R), next to Select, Move and Rotate. It draws every capsule over the posed model: automatic ones
-blue, the rig's own coral, the selected one white with four handles: its two ends, its middle (moves it) and its side
+green, the rig's own pink, the selected one white with four handles: its two ends, its middle (moves it) and its side
 (the radius). Dragging an automatic capsule makes it the rig's own. Delete removes the selected one; the last one of a
 bone leaves the bone without. The Hit capsules section of the inspector has the same as numbers, in meters (the bone's
 space may be scaled), and:

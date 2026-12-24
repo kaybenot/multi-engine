@@ -35,7 +35,7 @@ In the studio, select a joint and edit its limit in the inspector: the viewport 
 
 ## Hit capsules
 
-What shots and blades hit of a character, bone by bone, is a capsule on each bone ([hit capsules](package:me.animation)). Every bone that moves vertices has one without setup; the rig can change them. Pick the **Capsules** tool (**R**) to see them over the model: automatic ones are blue, the rig's own coral.
+What shots and blades hit of a character, bone by bone, is a capsule on each bone ([hit capsules](package:me.animation)). Every bone that moves vertices has one without setup; the rig can change them. Pick the **Capsules** tool (**R**) to see them over the model: automatic ones are green, the rig's own pink.
 
 1. Click a capsule. It turns white and gets four handles: its two ends, its middle (moves it) and its side (the radius).
 2. Drag a handle. An automatic capsule becomes the rig's own with the first change. **Symmetry** does the same on the other side.

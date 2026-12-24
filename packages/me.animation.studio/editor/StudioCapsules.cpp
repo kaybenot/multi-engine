@@ -91,7 +91,7 @@ void StudioWindow::drawCapsulePanel(int bone) {
     const std::string& name = skeleton_.bones[static_cast<size_t>(bone)].name;
     const Rig::Capsules mode = rig_.capsulesOf(name);
     const char* names[] = {tr("Automatic"), tr("Custom"), tr("None")};
-    if (!ui::sectionHeader(tr("Hit capsules"), ui::Icon::Entity, names[static_cast<int>(mode)], tool_ == Tool::Capsules, 0, false).open) return;
+    if (!ui::sectionHeader(tr("Hit capsules"), ui::Icon::Material, names[static_cast<int>(mode)], tool_ == Tool::Capsules, 0, false).open) return;
     std::vector<BoneCapsule> list = capsulesOf(bone);
     bool edited = false;
     if (ui::beginProperties("##capsuleMode")) {
@@ -199,7 +199,7 @@ void StudioWindow::drawCapsules(ImDrawList* dl) {
     for (const PlacedCapsule& c : capsules_) {
         const bool custom = hasRig_ && rig_.capsulesOf(skeleton_.bones[static_cast<size_t>(c.bone)].name) == Rig::Capsules::Custom;
         const bool selected = c.bone == selectedBone_ && own++ == selectedCapsule_;
-        const ImU32 color = selected ? ui::color(ui::Role::PictureMark) : ui::overlayColor(custom ? ui::Hue::Coral : ui::Hue::Sky, c.bone == selectedBone_ ? 0.9f : 0.55f);
+        const ImU32 color = selected ? ui::color(ui::Role::PictureMark) : ui::overlayColor(custom ? ui::Hue::Magenta : ui::Hue::Teal, c.bone == selectedBone_ ? 0.9f : 0.55f);
         capsuleLines(c.a, c.b, c.radius, [&](Vec3 a, Vec3 b) {
             ImVec2 from, to;
             if (preview_.project(a, from) && preview_.project(b, to)) dl->AddLine(from, to, color, selected ? 2.0f : 1.0f);
@@ -211,7 +211,7 @@ void StudioWindow::drawCapsules(ImDrawList* dl) {
             ImVec2 p;
             if (!preview_.project(handles[i], p)) continue;
             const bool hot = capsuleDrag_ == i || (capsuleDrag_ < 0 && capsuleHandleAt(c, ImGui::GetIO().MousePos) == i);
-            const ImU32 fill = ui::overlayColor(i == 3 ? ui::Hue::Lime : i == 2 ? ui::Hue::Yellow : ui::Hue::Coral);
+            const ImU32 fill = ui::overlayColor(i == 3 ? ui::Hue::Lime : i == 2 ? ui::Hue::Yellow : ui::Hue::Magenta);
             dl->AddCircleFilled(p, hot ? 7.0f : 5.0f, fill);
             dl->AddCircle(p, hot ? 7.0f : 5.0f, ui::color(ui::Role::PictureMark), 16, 1.5f);
         }
@@ -268,6 +268,7 @@ void StudioWindow::capsuleTool() {
             return;
         }
         if (io.MouseDelta.x == 0.0f && io.MouseDelta.y == 0.0f) return;
+        if (!capsuleMoved_ && !ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.0f)) return;  // a click on a handle changes nothing
         const int bone = selectedBone_;
         if (bone < 0 || static_cast<size_t>(bone) >= modelPose_.size() || static_cast<size_t>(selectedCapsule_) >= capsuleStart_.size()) return;
         if (!preview_.ray(io.MousePos, origin, direction)) return;

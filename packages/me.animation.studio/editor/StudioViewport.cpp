@@ -126,15 +126,17 @@ void StudioWindow::drawOverlay() {
     std::vector<ImVec2> screen(n);
     std::vector<char> visible(n, 0);
     for (size_t b = 0; b < n; ++b) visible[b] = preview_.project(modelPose_[b].translation(), screen[b]) ? 1 : 0;
+    // the Capsules tool: only small joints, the capsules are what matters
+    const bool capsules = tool_ == Tool::Capsules;
     // bones as lines from their parents
-    for (size_t b = 0; b < n; ++b) {
+    for (size_t b = 0; b < n && !capsules; ++b) {
         const int p = skeleton_.bones[b].parent;
         if (p < 0 || !visible[b] || !visible[static_cast<size_t>(p)]) continue;
         const bool hot = static_cast<int>(b) == selectedBone_ || p == selectedBone_;
         dl->AddLine(screen[static_cast<size_t>(p)], screen[b], hot ? ui::color(ui::Role::PictureMark) : boneColor(static_cast<int>(b)) & 0xb0ffffff, hot ? 3.0f : 2.0f);
     }
     // rig controls: IK handles (a square at a chain's end), FK controls (a ring)
-    if (hasRig_)
+    if (hasRig_ && !capsules)
         for (const RigControl& c : rig_.controls) {
             int bone = -1;
             if (!c.chain.empty()) {
@@ -157,6 +159,10 @@ void StudioWindow::drawOverlay() {
         if (!visible[b]) continue;
         const int bone = static_cast<int>(b);
         const bool selected = bone == selectedBone_;
+        if (capsules) {
+            dl->AddCircleFilled(screen[b], 2.5f, selected ? ui::color(ui::Role::PictureMark) : ui::color(ui::Role::PictureTextDim));
+            continue;
+        }
         dl->AddCircleFilled(screen[b], selected ? 6.0f : 4.0f, selected ? ui::color(ui::Role::PictureMark) : boneColor(bone));
         if (const JointLimit* l = skeleton_.limit(bone); l && atLimit(*l, skeleton_.bones[b].rest.rotation, pose_[b].rotation))
             dl->AddCircle(screen[b], 8.0f, ui::overlayColor(ui::Hue::Orange), 16, 2.0f);
@@ -168,7 +174,7 @@ void StudioWindow::drawOverlay() {
         dl->AddTriangleFilled(ImVec2(at.x, at.y + 2), ImVec2(at.x - 6, at.y + 12), ImVec2(at.x + 6, at.y + 12), ui::overlayColor(ui::Hue::Magenta));
     }
     // the selected joint's limit: a hinge's arc, a ball's cone (the directions the bone may point)
-    if (selectedBone_ >= 0 && static_cast<size_t>(selectedBone_) < n)
+    if (!capsules && selectedBone_ >= 0 && static_cast<size_t>(selectedBone_) < n)
         if (const JointLimit* l = skeleton_.limit(selectedBone_); l && l->type != JointType::Free) {
             const Bone& bone = skeleton_.bones[static_cast<size_t>(selectedBone_)];
             const int parent = bone.parent;

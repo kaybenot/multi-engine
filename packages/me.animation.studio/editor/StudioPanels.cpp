@@ -102,7 +102,7 @@ void StudioWindow::drawToolbar() {
     if (ui::toolbarToggle("##select", ui::Icon::Entity, tr("Select"), tool_ == Tool::Select, tr("Select joints (Q)"))) tool_ = Tool::Select;
     if (ui::toolbarToggle("##move", ui::Icon::Move, tr("Move"), tool_ == Tool::Move, tr("Drag joints with IK (W)"))) tool_ = Tool::Move;
     if (ui::toolbarToggle("##rotate", ui::Icon::Rotate, tr("Rotate"), tool_ == Tool::Rotate, tr("Turn joints (E)"))) tool_ = Tool::Rotate;
-    if (ui::toolbarToggle("##capsules", ui::Icon::Entity, tr("Capsules"), tool_ == Tool::Capsules, tr("Hit capsules: what shots and blades hit of each bone (R)")))
+    if (ui::toolbarToggle("##capsules", ui::Icon::Material, tr("Capsules"), tool_ == Tool::Capsules, tr("Hit capsules: what shots and blades hit of each bone (R)")))
         tool_ = Tool::Capsules;
     ui::toolbarSeparator();
     if (ui::toolbarToggle("##sym", ui::Icon::Link, tr("Symmetry"), symmetry_, tr("Mirror edits onto the other side (X)"))) symmetry_ = !symmetry_;

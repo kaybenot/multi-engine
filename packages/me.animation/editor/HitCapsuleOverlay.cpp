@@ -90,8 +90,8 @@ void HitCapsuleOverlay::draw(const SceneOverlay& view) {
     const auto drawEntity = [&](EntityId e) {
         const auto* model = static_cast<const Model*>(view.world->get(modelId, e));
         if (!model || !model->mesh || !place(view, e, model->mesh)) return;
-        const ImU32 color = ui::overlayColor(ui::Hue::Coral, e == view.selected ? 0.9f : 0.5f);
-        for (const PlacedCapsule& c : placed_) capsuleLines(c.a, c.b, c.radius, [&](Vec3 a, Vec3 b) { view.line(a, b, color, 1.0f); });
+        const ImU32 color = ui::overlayColor(ui::Hue::Magenta, e == view.selected ? 0.9f : 0.5f);
+        for (const PlacedCapsule& c : placed_) capsuleLines(c.a, c.b, c.radius, [&](Vec3 a, Vec3 b) { view.line(a, b, color, e == view.selected ? 1.5f : 1.0f); });
     };
     if (all) {
         for (EntityId e : view.world->entitiesWith(modelId)) drawEntity(e);
