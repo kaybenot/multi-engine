@@ -2,6 +2,8 @@
 // UVs, back faces, several meshes and cameras, skinned meshes; and when such a document draws (uiDocumentRenderDue).
 #include <cmath>
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
@@ -194,6 +196,91 @@ void testSkinned() {
     CHECK(surfacePoint(s, 800, 450, p) && near(p.x, 960, 1.0f));
 }
 
+// A press that began on a screen: past its edge, repeated textures, a moving camera, a moved mesh.
+void testHold() {
+    me::MeshData mesh;
+    addQuad(mesh, 2, 1, 0);
+    UiSurface s = surfaceOf(surfaceMesh(mesh));
+    s.parts[0].entity = 7;
+    UiSurfaceHit hit;
+    CHECK(surfaceHit(s, 800, 450, hit) && near(hit.point.x, 960, 1.0f) && near(hit.position.z, 0, 0.001f));
+    UiSurfaceHold hold = holdSurface(s, hit);
+    CHECK(hold.held && hold.entity == 7);
+    float x = 0, y = 0;
+    Vec2 p;
+    CHECK(pixelOf(frontCamera(), {0.5f, 0.25f, 0}, x, y) && heldPoint(s, x, y, hold, p) && near(p.x, 1440, 1.0f) && near(p.y, 270, 1.0f));
+    // the finger runs off the right edge: the document goes on there, as far as the finger is
+    CHECK(pixelOf(frontCamera(), {1.5f, 0.25f, 0}, x, y) && !surfaceHit(s, x, y, hit));
+    CHECK(!heldPoint(s, x, y, hold, p) && near(p.x, 2400, 2.0f) && near(p.y, 270, 2.0f));
+    CHECK(pixelOf(frontCamera(), {0, 0, 0}, x, y) && heldPoint(s, x, y, hold, p) && near(p.x, 960, 1.0f));  // and back on it
+    // outside the view it began in (the other half of a split screen, the window's edge)
+    CHECK(!heldPoint(s, 2000, 450, hold, p) && p.x > 1920.0f);
+    // the camera turned: the same finger is somewhere else on the screen
+    s.views[0] = surfaceView(me::perspective(1.0f, 16.0f / 9.0f, 0.1f, 100.0f) * me::lookAt({0.5f, 0, 5}, {0.5f, 0, 0}, {0, 1, 0}), 0, 0, 1600, 900);
+    CHECK(heldPoint(s, 800, 450, hold, p) && near(p.x, 1440, 1.0f));
+    // looking along the screen, away from it: no place on its plane, the point stays
+    s.views[0] = surfaceView(me::perspective(1.0f, 16.0f / 9.0f, 0.1f, 100.0f) * me::lookAt({0, 0, 5}, {0, 0, 9}, {0, 1, 0}), 0, 0, 1600, 900);
+    const Vec2 last = p;
+    CHECK(!heldPoint(s, 800, 450, hold, p) && p == last);
+    s.parts.clear();  // the screen is gone
+    CHECK(!heldPoint(s, 800, 450, hold, p) && p == last);
+
+    // a texture twice across the mesh: a press stays on its copy
+    me::MeshData twice;
+    addQuad(twice, 2, 1, 0, 0.0f, 2.0f);
+    s = surfaceOf(surfaceMesh(twice));
+    CHECK(pixelOf(frontCamera(), {0.25f, 0, 0}, x, y) && surfaceHit(s, x, y, hit) && near(hit.point.x, 480, 1.0f));
+    hold = holdSurface(s, hit);
+    CHECK(heldPoint(s, x, y, hold, p) && near(p.x, 480, 1.0f));
+    CHECK(pixelOf(frontCamera(), {-0.25f, 0, 0}, x, y) && !heldPoint(s, x, y, hold, p) && near(p.x, -480, 1.0f));
+}
+
+void testBlocking() {
+    // a wall between a camera at (0, 0, 5) and a screen at z = 0
+    me::MeshData mesh;
+    addQuad(mesh, 2, 1, 0);
+    UiSurface::Part wall;
+    wall.mesh = surfaceMesh(mesh);
+    wall.position = {0, 0, 2};
+    CHECK(partBlocks(wall, {0, 0, 5}, {0, 0, 0.01f}));
+    CHECK(!partBlocks(wall, {0, 0, 5}, {0, 0, 2.01f}));   // it is behind the screen
+    CHECK(!partBlocks(wall, {0, 0, 1}, {0, 0, 0.01f}));   // behind the camera
+    CHECK(!partBlocks(wall, {0, 0, 5}, {2.5f, 0, 0}));    // past its edge
+    CHECK(!partBlocks(wall, {0, 0, -5}, {0, 0, 5}));      // its back does not show...
+    wall.twoSided = true;
+    CHECK(partBlocks(wall, {0, 0, -5}, {0, 0, 5}));       // ...unless the material draws it
+    // moved by a simulation: where its vertices are now, not where the mesh has them
+    std::vector<me::MeshVertex> moved = mesh.vertices;
+    for (me::MeshVertex& v : moved) v.position[0] += 3.0f;
+    deformSurface(wall, moved.data(), static_cast<uint32_t>(moved.size()));
+    CHECK(!partBlocks(wall, {0, 0, 5}, {0, 0, 0}) && partBlocks(wall, {3, 0, 5}, {3, 0, 0}));
+    deformSurface(wall, moved.data(), 2);  // not this mesh's vertices: as stored
+    CHECK(partBlocks(wall, {0, 0, 5}, {0, 0, 0}));
+
+    // a large mesh: every triangle is found through the boxes of its runs, and only there
+    me::MeshData grid;
+    constexpr int kSide = 40;
+    for (int i = 0; i < kSide * kSide; ++i) {
+        const float cx = static_cast<float>(i % kSide), cy = static_cast<float>(i / kSide);
+        const auto first = static_cast<uint32_t>(grid.vertices.size());
+        for (const auto& [dx, dy] : {std::pair{0.0f, 0.0f}, {0.5f, 0.0f}, {0.0f, 0.5f}}) grid.vertices.push_back(vertex(cx + dx, cy + dy, 0, 0, 0));
+        for (uint32_t k : {0u, 1u, 2u}) grid.indices.push_back(first + k);
+    }
+    UiSurface::Part large;
+    large.mesh = surfaceMesh(grid);
+    large.rotation = me::axisAngle({0, 1, 0}, 0.4f);
+    large.scale = {2, 0.5f, 1};
+    CHECK(large.mesh->runs.size() == 50);
+    int found = 0, holes = 0;
+    for (int i = 0; i < kSide * kSide; ++i) {
+        auto place = [&](float dx, float dy) { return me::rotate(large.rotation, me::Vec3{(static_cast<float>(i % kSide) + dx) * 2.0f, (static_cast<float>(i / kSide) + dy) * 0.5f, 0}); };
+        const me::Vec3 front = me::rotate(large.rotation, me::Vec3{0, 0, 1});
+        found += partBlocks(large, place(0.1f, 0.1f) + front, place(0.1f, 0.1f) - front);
+        holes += partBlocks(large, place(0.7f, 0.7f) + front, place(0.7f, 0.7f) - front);
+    }
+    CHECK(found == kSide * kSide && holes == 0);
+}
+
 void testRenderInterval() {
     me::UiDocument d;
     CHECK(d.renderInterval == 1 && uiDocumentRenderDue(d, 7, 3, 0, false));  // the default: every frame
@@ -220,5 +307,7 @@ void runSurfaceTests() {
     testUvs();
     testSeveral();
     testSkinned();
+    testHold();
+    testBlocking();
     testRenderInterval();
 }
