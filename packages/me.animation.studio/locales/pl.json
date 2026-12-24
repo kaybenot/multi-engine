@@ -149,6 +149,7 @@
     "pose name": "nazwa pozy",
     "position": "pozycja",
     "rotation": "obrót",
+    "scale": "skala",
     "tween %.0f%%": "tween %.0f%%",
     "weight %.2f": "waga %.2f",
     "Automatic": "Automatycznie",

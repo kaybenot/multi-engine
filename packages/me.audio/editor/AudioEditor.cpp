@@ -29,6 +29,7 @@
 #include "SoundGraphEditor.h"
 #include "AudioUi.h"
 #include "me/assets/Scene.h"
+#include "me/audio/AcousticGround.h"
 #include "me/audio/AcousticTiles.h"
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
@@ -992,6 +993,22 @@ private:
         std::string error, summary;
     };
 
+    static bool alongNavigation(const AcousticProbes& p) { return (p.flags & (kAcousticProbesNavigation | kAcousticProbesByHand)) == kAcousticProbesNavigation; }
+
+    // Whether there is ground to walk on, for the inspector: asked twice a second, not every frame (it looks at files).
+    // (The ground itself is not kept: it belongs to a package that may be switched off.)
+    struct GroundState {
+        bool known = false, baked = false, outOfDate = false;
+    };
+    const GroundState& groundState() {
+        if (const double now = ImGui::GetTime(); now >= nextGroundCheck_) {
+            nextGroundCheck_ = now + 0.5;
+            const WalkableGrounds ground = walkableGroundSource() ? walkableGroundSource()() : WalkableGrounds{};
+            ground_ = {static_cast<bool>(walkableGroundSource()), !ground.grounds.empty(), ground.outOfDate};
+        }
+        return ground_;
+    }
+
     bool drawProbesComponent(World& world, EntityId e) {
         auto* p = static_cast<AcousticProbes*>(world.get(world.registry().idOf(kAcousticProbesName), e));
         if (!p) return false;
@@ -1006,8 +1023,18 @@ private:
         };
         flag(TR_NOOP("Bake reverb"), kAcousticProbesReverb, TR_NOOP("The room's reverb at every probe: no ray tracing while the game runs."));
         flag(TR_NOOP("Bake pathing"), kAcousticProbesPathing, TR_NOOP("Paths between the probes: sounds behind walls are heard around corners and through doors."));
-        flag(TR_NOOP("Only probes placed by hand"), kAcousticProbesByHand,
-             TR_NOOP("No probes on the floors: only the Acoustic Probe entities inside the volume. Off: both."));
+        {
+            constexpr uint32_t kWhere = kAcousticProbesByHand | kAcousticProbesNavigation;
+            const char* const where[] = {TR_NOOP("On every floor"), TR_NOOP("Along the navigation mesh"), TR_NOOP("Only placed by hand")};
+            int chosen = p->flags & kAcousticProbesByHand ? 2 : p->flags & kAcousticProbesNavigation ? 1 : 0;
+            if (audioui::combo(tr("Probes"), chosen, where, 3)) {
+                p->flags = (p->flags & ~kWhere) | (chosen == 2 ? kAcousticProbesByHand : chosen == 1 ? kAcousticProbesNavigation : 0u);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Where the bake places probes. Along the navigation mesh: only where characters can walk, and through every door. "
+                                           "Acoustic Probe entities inside the volume are baked in any case."));
+        }
         // what the next bake takes from the scene
         int sounds = 0;
         if (const auto* t = static_cast<const Transform*>(world.get(world.registry().idOf(kTransformName), e))) {
@@ -1024,6 +1051,14 @@ private:
             ImGui::PushTextWrapPos(0.0f);
             if (byHand > 0) ImGui::TextDisabled("%s", trf("Probes placed by hand in the volume: {}", byHand).c_str());
             else if (!input.floorProbes) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No probe placed by hand is in the volume (Entity > Audio > Acoustic Probe)."));
+            if (alongNavigation(*p)) {
+                const GroundState& ground = groundState();
+                const char* warning = !ground.known      ? TR_NOOP("The Navigation package is off: there is no navigation mesh.")
+                                      : !ground.baked    ? TR_NOOP("The scene has no navigation mesh: bake it first (Window > Tools > Navigation).")
+                                      : ground.outOfDate ? TR_NOOP("The navigation mesh is out of date: bake it first (Window > Tools > Navigation).")
+                                                         : nullptr;
+                if (warning) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr(warning));
+            }
             if (sounds > 0) ImGui::TextDisabled("%s", trf("Emitters whose reflections are baked: {}", sounds).c_str());
             ImGui::PopTextWrapPos();
         }
@@ -1118,6 +1153,16 @@ private:
                 input.settings.soundOrder = std::clamp(settings.spatializer.value("reflectionsOrder", input.settings.soundOrder), 1, 3);
             }
         }
+        std::vector<std::shared_ptr<const WalkableGround>> grounds;
+        if (alongNavigation(p)) {
+            if (walkableGroundSource()) grounds = walkableGroundSource()().grounds;
+            if (grounds.empty()) {
+                probeBakeEntity_ = e;
+                probeBakeMessage_ = trf("Bake failed: {}", tr("the scene has no navigation mesh"));
+                return;
+            }
+            input.floorProbes = false;  // (the bake adds them to those placed by hand)
+        }
         auto bake = std::make_unique<ProbeBake>();
         bake->entity = e;
         // baked again: into the same file (the component keeps its asset); else a new one in Audio/Acoustics
@@ -1128,8 +1173,17 @@ private:
             bake->file = uniqueFile(context_->project().audioDir() / "Acoustics", scene.empty() ? std::string("Scene") : pathToUtf8(scene.stem()), ".acoustics");
         }
         ProbeBake* b = bake.get();
-        b->thread = std::thread([b, input = std::move(input), tileSize = p.tileSize, overlap = p.tileOverlap] {
+        b->thread = std::thread([b, input = std::move(input), grounds = std::move(grounds), tileSize = p.tileSize, overlap = p.tileOverlap]() mutable {
             AcousticBakeResult result;
+            if (!grounds.empty()) {
+                const std::vector<AcousticProbePoint> along = acousticProbesOnGround(grounds, input.volume, [b] { return b->cancel.load(); });
+                input.probes.insert(input.probes.end(), along.begin(), along.end());
+                if (along.empty() && !b->cancel) {
+                    b->error = "there is no navigation mesh inside the volume";
+                    b->done = true;
+                    return;
+                }
+            }
             b->ok = bakeAcousticTiles(
                 [](const AcousticBakeInput& in, AcousticBakeResult& out, const std::function<bool(float)>& progress, std::string* error) {
                     return AudioEngine::instance().bakeAcoustics(in, out, progress, error);
@@ -1727,6 +1781,8 @@ private:
     // a bake of AcousticProbes on its worker thread
     std::unique_ptr<ProbeBake> bake_;
     std::string probeBakeMessage_;
+    GroundState ground_;
+    double nextGroundCheck_ = 0.0;
     EntityId probeBakeEntity_ = kInvalidEntity;
     std::unordered_map<AssetId, AcousticProbeDetails> bakedDetails_;  // for the Scene view
 };

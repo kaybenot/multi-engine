@@ -30,8 +30,10 @@
 #include "me/ui/UiTextDraw.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
+#include "me/render/SurfaceUv.h"
 #include "me/render/UiTexture.h"
 #include "me/render/ViewOverlay.h"
+#include "me/render/WorldView.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/SkinnedPose.h"
@@ -869,11 +871,12 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view) {
     struct Components {
         Components() = default;
         explicit Components(const ComponentRegistry& r)
-            : document(r, kUiDocumentName), transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName) {}
+            : document(r, kUiDocumentName), transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), values(r, kMaterialValuesName) {}
         ComponentHandle<UiDocument> document;
         ComponentHandle<Transform> transform;
         ComponentHandle<Model> model;
         ComponentHandle<ServerOnly> serverOnly;
+        ComponentHandle<MaterialValues> values;
     };
     const Components& components = resolvedComponents<Components>(w.registry());
     for (UiWorld::Doc& d : world.docs()) {
@@ -890,17 +893,23 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view) {
     meshes.trim();
 
     std::vector<UiSurface::View> views;
+    const auto cameras = std::make_shared<std::vector<render::SurfaceCamera>>();  // of `views`, for the materials
+    const auto addView = [&](const render::SceneView& camera, float x, float y, float width, float height) {
+        views.push_back(surfaceView(camera.viewProj(), x, y, width, height));
+        const auto pixels = [&](float size) { return static_cast<uint32_t>(std::max(std::round(size * view.inputScale), 1.0f)); };
+        cameras->emplace_back(camera, pixels(width), pixels(height));
+    };
     for (size_t i = 0; i < view.cameraCount; ++i) {
         const render::ViewOverlayCamera& part = view.cameras[i];
-        if (part.view) views.push_back(surfaceView(part.view->viewProj(), part.x * view.width, part.y * view.height, part.width * view.width, part.height * view.height));
+        if (part.view) addView(*part.view, part.x * view.width, part.y * view.height, part.width * view.width, part.height * view.height);
     }
-    if (views.empty() && view.camera) views.push_back(surfaceView(view.camera->viewProj(), 0.0f, 0.0f, view.width, view.height));
+    if (views.empty() && view.camera) addView(*view.camera, 0.0f, 0.0f, view.width, view.height);
 
     render::SceneRenderer& renderer = *view.renderer;
-    auto poseOf = [&](EntityId e, UiSurface::Part& part) {
+    auto poseOf = [&](EntityId e, UiSurface::Part& part, Transform& pose) {
         const auto* t = static_cast<const Transform*>(w.get(components.transform.id, e));
         if (!t) return false;
-        Transform pose = *t;
+        pose = *t;
         if (view.client) view.client->sampleTransform(e, pose);
         part.entity = e;
         part.position = pose.position;
@@ -911,34 +920,39 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view) {
     // what a model shows, by its material (and mesh, when the mesh brings the materials)
     struct Shown {
         size_t document = 0;             // of `wanted`
+        render::MaterialHandle material = 0;
         std::vector<uint32_t> parts;     // of the mesh (empty: all of it)
         bool twoSided = false;
     };
     std::map<std::pair<uint64_t, uint64_t>, std::vector<Shown>> shownBy;
     std::vector<bool> found(wanted.size(), false);
+    auto find = [&](const Model& model, const MaterialValues* values, std::vector<Shown>& out) {
+        const auto drawnWith = [&](uint64_t asset) {
+            const render::MaterialHandle material = renderer.materialFor(asset);
+            return values ? renderer.texturedMaterial(material, *values) : material;
+        };
+        const auto add = [&](render::MaterialHandle material, int part) {
+            for (size_t i = 0; i < wanted.size(); ++i) {
+                bool twoSided = false;
+                if (!renderer.materialShows(material, wanted[i].second, &twoSided)) continue;
+                auto it = std::find_if(out.begin(), out.end(), [&](const Shown& s) { return s.document == i && s.material == material; });
+                if (it == out.end()) it = out.insert(out.end(), Shown{i, material, {}, twoSided});
+                if (part >= 0) it->parts.push_back(static_cast<uint32_t>(part));
+            }
+        };
+        if (model.material != static_cast<uint64_t>(BuiltinMaterial::DefaultLit)) return add(drawnWith(model.material), -1);
+        const std::vector<SubMesh> parts = renderer.submeshes(renderer.meshFor(model.mesh));
+        for (size_t k = 0; k < parts.size(); ++k)
+            if (parts[k].material) add(drawnWith(parts[k].material), static_cast<int>(k));
+    };
     auto shows = [&](const Model& model) -> const std::vector<Shown>& {
         const bool meshMaterials = model.material == static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
         const auto [it, added] = shownBy.try_emplace({model.material, meshMaterials ? model.mesh : 0});
-        if (!added) return it->second;
-        const std::vector<SubMesh> parts = meshMaterials ? renderer.submeshes(renderer.meshFor(model.mesh)) : std::vector<SubMesh>{};
-        for (size_t i = 0; i < wanted.size(); ++i) {
-            Shown s;
-            s.document = i;
-            if (!meshMaterials) {
-                if (renderer.materialShows(renderer.materialFor(model.material), wanted[i].second, &s.twoSided)) it->second.push_back(s);
-                continue;
-            }
-            for (size_t k = 0; k < parts.size(); ++k) {
-                bool twoSided = false;
-                if (!parts[k].material || !renderer.materialShows(renderer.materialFor(parts[k].material), wanted[i].second, &twoSided)) continue;
-                s.parts.push_back(static_cast<uint32_t>(k));
-                s.twoSided |= twoSided;
-            }
-            if (!s.parts.empty()) it->second.push_back(std::move(s));
-        }
+        if (added) find(model, nullptr, it->second);
         return it->second;
     };
     const std::vector<Shown>* last = nullptr;
+    std::vector<Shown> own;  // of an entity with textures of its own
     uint64_t lastMaterial = 0, lastMesh = 0;
     if (components.model.id != kInvalidComponent && components.transform.id != kInvalidComponent)
         for (EntityId e : w.entitiesWith(components.model.id)) {
@@ -949,11 +963,28 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view) {
                 lastMaterial = model.material;
                 lastMesh = model.mesh;
             }
-            if (last->empty()) continue;
+            const std::vector<Shown>* shown = last;
+            const auto* values = components.values.id != kInvalidComponent ? static_cast<const MaterialValues*>(w.get(components.values.id, e)) : nullptr;
+            if (values) {
+                // its textures can bring a screen, or take the material's away
+                bool textures = false, screen = !last->empty();
+                for (int i = 0; i < MaterialValues::kSlots; ++i) {
+                    const uint64_t texture = values->texture(i);
+                    textures |= texture != 0;
+                    screen |= texture != 0 && std::any_of(wanted.begin(), wanted.end(), [&](const auto& d) { return d.second == texture; });
+                }
+                if (textures && screen) {
+                    own.clear();
+                    find(model, values, own);
+                    shown = &own;
+                }
+            }
+            if (shown->empty()) continue;
             if (components.serverOnly.id != kInvalidComponent && w.has(components.serverOnly.id, e)) continue;
-            for (const Shown& s : *last) {
+            for (const Shown& s : *shown) {
                 UiSurface::Part part;
-                if (!poseOf(e, part)) continue;
+                Transform pose;
+                if (!poseOf(e, part, pose)) continue;
                 found[s.document] = true;
                 part.mesh = meshes.get(model.mesh, s.parts);
                 if (!part.mesh) continue;  // still being read
@@ -961,6 +992,23 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view) {
                 SkinPose skin;
                 if (SkinPoseSource* source = skinPoseSource(); source && !part.mesh->skin.empty() && source->pose(w, e, skin))
                     poseSurface(part, skin.matrices, skin.boneCount);
+                // the material may show the texture elsewhere than the mesh's UVs say
+                const render::DrawItem item = render::makeDrawItem(renderer, pose, &model);
+                if (std::shared_ptr<const render::SurfaceUv> uv = renderer.surfaceUv(s.material, wanted[s.document].second, item.instance, values))
+                    part.shown = [uv = std::move(uv), cameras](const UiSurface::Place& place, UiSurface::Shown& out) {
+                        render::SurfacePoint p;
+                        p.position = place.position;
+                        p.objectPosition = place.local;
+                        p.bindPosition = place.bind;
+                        p.normal = place.normal;
+                        p.uv[0] = place.uv.x;
+                        p.uv[1] = place.uv.y;
+                        p.front = place.front;
+                        float at[2];
+                        if (place.view >= cameras->size() || !uv->at((*cameras)[place.view], p, at, &out.wrap)) return false;
+                        out.uv = {at[0], at[1]};
+                        return true;
+                    };
                 wanted[s.document].first->surface.parts.push_back(std::move(part));
             }
         }
@@ -970,9 +1018,10 @@ void collectSurfaces(UiWorld& world, const render::ViewOverlay& view) {
         if (found[i]) continue;
         // no model shows it (a decal, a material of game code): the Plane it would cover on the document's entity
         UiSurface::Part part;
+        Transform pose;
         d.surface.guessed = true;
         part.mesh = planeSurfaceMesh();
-        if (poseOf(d.entity, part)) d.surface.parts.push_back(std::move(part));
+        if (poseOf(d.entity, part, pose)) d.surface.parts.push_back(std::move(part));
     }
 }
 

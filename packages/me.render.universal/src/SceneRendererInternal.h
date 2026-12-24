@@ -170,6 +170,47 @@ inline rhi::CompareOp compareOp(DepthTest t) {
 
 inline void copyMatrix(const Mat4& m, float out[16]) { std::memcpy(out, &m.m[0][0], sizeof(float) * 16); }
 
+// The render origin moves in steps of this size (m) on the XZ plane (see SceneRenderer::render()).
+constexpr float kRenderOriginStep = 1000.0f;
+inline Vec3 renderOriginOf(const WorldPosition& camera) {
+    return {std::round(camera.x / kRenderOriginStep) * kRenderOriginStep, 0.0f, std::round(camera.z / kRenderOriginStep) * kRenderOriginStep};
+}
+
+// The camera's part of the frame data: matrices, place, picture and time. `view` in render space.
+inline void writeCamera(FrameData& fd, const SceneView& view, const Mat4& projection, uint32_t width, uint32_t height) {
+    const Mat4 viewProj = projection * view.view, invView = inverse(view.view);
+    copyMatrix(view.view, fd.view);
+    copyMatrix(projection, fd.proj);
+    copyMatrix(viewProj, fd.viewProj);
+    copyMatrix(invView, fd.invView);
+    copyMatrix(inverse(projection), fd.invProj);
+    copyMatrix(inverse(viewProj), fd.invViewProj);
+    fd.cameraPos[0] = view.cameraPosition.x;
+    fd.cameraPos[1] = view.cameraPosition.y;
+    fd.cameraPos[2] = view.cameraPosition.z;
+    fd.cameraPos[3] = view.orthographic ? 1.0f : 0.0f;
+    const Vec3 forward = normalize(Vec3{-invView.m[2][0], -invView.m[2][1], -invView.m[2][2]});
+    fd.cameraDir[0] = forward.x;
+    fd.cameraDir[1] = forward.y;
+    fd.cameraDir[2] = forward.z;
+    fd.cameraDir[3] = view.fovY;
+    fd.cameraParams[0] = view.nearPlane;
+    fd.cameraParams[1] = view.farPlane;
+    fd.cameraParams[2] = view.farPlane > 0 ? 1.0f / view.farPlane : 0.0f;
+    fd.cameraParams[3] = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
+    fd.screen[0] = static_cast<float>(width);
+    fd.screen[1] = static_cast<float>(height);
+    fd.screen[2] = 1.0f / static_cast<float>(std::max(width, 1u));
+    fd.screen[3] = 1.0f / static_cast<float>(std::max(height, 1u));
+    fd.time[0] = view.time;
+    fd.time[1] = std::sin(view.time);
+    fd.time[2] = std::cos(view.time);
+    fd.time[3] = view.deltaTime;
+    fd.origin[0] = view.renderOrigin.x;
+    fd.origin[1] = view.renderOrigin.y;
+    fd.origin[2] = view.renderOrigin.z;
+}
+
 // Physical light units -> the value shaders multiply by (diffuse = albedo x N.L x value, no 1/pi),
 // pre-exposed: lux / pi; a point or spot light of P lumens has P / 4pi candela; a one-sided area
 // light (Lambertian) P / pi.
