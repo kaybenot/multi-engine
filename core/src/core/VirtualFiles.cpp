@@ -1,6 +1,7 @@
 #include "me/core/VirtualFiles.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -58,6 +59,11 @@ struct Mount {
 
 std::shared_mutex g_mutex;
 std::vector<std::unique_ptr<Mount>> g_mounts;  // mount order; lookups go from the back
+std::mutex g_missingMutex;
+std::function<void(const fs::path&)> g_missing;  // setMissingHandler()
+
+std::map<std::string, std::vector<std::string>> g_expected;  // expect(): folder key -> file names (under g_mutex)
+std::atomic<uint32_t> g_generation{0};
 
 // The key of a path asked for: a path through a mount's folder as given (not resolved) is moved to its resolved root.
 std::string lookupKey(const fs::path& path) {
@@ -164,7 +170,10 @@ bool readImpl(const fs::path& path, Bytes& out, std::string* error) {
     std::error_code ec;
     if (fs::is_directory(path, ec)) return fail(error, utf8(path) + " is a folder");  // opens on Linux, with a nonsense size
     std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return fail(error, "cannot open " + utf8(path));
+    if (!in) {
+        reportMissing(path);
+        return fail(error, "cannot open " + utf8(path));
+    }
     const std::streamoff size = in.tellg();
     if (size < 0) return fail(error, "cannot read " + utf8(path));
     out.resize(static_cast<size_t>(size));
@@ -177,7 +186,34 @@ bool readImpl(const fs::path& path, Bytes& out, std::string* error) {
 
 bool mount(const fs::path& package, const fs::path& folder, std::string* error) {
     auto pkg = ContentPackage::open(package, error);
+    return pkg && mount(std::move(pkg), folder);
+}
+
+void setMissingHandler(std::function<void(const fs::path&)> handler) {
+    std::lock_guard lock(g_missingMutex);
+    g_missing = std::move(handler);
+}
+
+void reportMissing(const fs::path& path) {
+    std::function<void(const fs::path&)> handler;
+    {
+        std::lock_guard lock(g_missingMutex);
+        handler = g_missing;
+    }
+    if (handler) handler(path);
+}
+
+void expect(const std::vector<fs::path>& files) {
+    std::unique_lock lock(g_mutex);
+    g_expected.clear();
+    for (const fs::path& file : files) g_expected[lookupKey(file.parent_path())].push_back(utf8(file.filename()));
+}
+
+uint32_t generation() { return g_generation.load(std::memory_order_acquire); }
+
+bool mount(std::unique_ptr<ContentPackage> pkg, const fs::path& folder) {
     if (!pkg) return false;
+    const fs::path package = pkg->file();
     auto m = std::make_unique<Mount>();
     fs::path at = folder;
     if (at.empty()) {
@@ -222,6 +258,7 @@ bool mount(const fs::path& package, const fs::path& folder, std::string* error) 
     m->package = std::move(pkg);
     std::unique_lock lock(g_mutex);
     g_mounts.push_back(std::move(m));
+    g_generation.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 
@@ -238,6 +275,7 @@ int mountAll(const fs::path& dir, std::string* error) {
 
 void unmountAll() {
     std::unique_lock lock(g_mutex);
+    g_expected.clear();
     g_mounts.clear();
 }
 
@@ -317,7 +355,10 @@ std::unique_ptr<File> open(const fs::path& path, std::string* error) {
     std::error_code ec;
     if (fs::is_directory(path, ec)) return failOpen(error, utf8(path) + " is a folder");
     std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return failOpen(error, "cannot open " + utf8(path));
+    if (!in) {
+        reportMissing(path);
+        return failOpen(error, "cannot open " + utf8(path));
+    }
     const std::streamoff size = in.tellg();
     if (size < 0) return failOpen(error, "cannot read " + utf8(path));
     return std::make_unique<DiskFile>(std::move(in), static_cast<uint64_t>(size));
@@ -345,6 +386,9 @@ std::vector<Entry> list(const fs::path& folder) {
                 for (const Child& c : it->second) byKey[ContentPackage::key(c.name)] = Entry{c.name, c.directory, c.file ? c.file->size : 0};
             }
         }
+        if (!g_expected.empty())
+            if (const auto it = g_expected.find(lookupKey(folder)); it != g_expected.end())
+                for (const std::string& name : it->second) byKey.try_emplace(ContentPackage::key(name), Entry{name, false, 0});
     }
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(folder, ec)) {

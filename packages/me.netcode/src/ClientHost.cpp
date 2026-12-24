@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <utility>
 
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
@@ -371,6 +372,7 @@ void ClientHost::update(float dt) {
     }
 
     receiveMessages();
+    if (!awaited_.map.empty() && !closed_ && mapGate_ && mapGate_(awaited_.map)) enterMap();
 
     // Early data for entities whose spawn never arrived (e.g. despawned in between).
     for (auto it = pending_.begin(); it != pending_.end();) {
@@ -490,8 +492,9 @@ void ClientHost::flush() {
 void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
     BitReader r(data);
     // Unreliable messages start with the map epoch: what is left of an instance this client left is dropped.
+    // So is what still comes from it while the files of the next map are awaited.
     if (channel == Channel::Unreliable &&
-        (static_cast<Msg>(r.readU8()) != Msg::Epoch || static_cast<uint32_t>(r.readVarUInt()) != epoch_ || !r.ok()))
+        (!awaited_.map.empty() || static_cast<Msg>(r.readU8()) != Msg::Epoch || static_cast<uint32_t>(r.readVarUInt()) != epoch_ || !r.ok()))
         return;
     while (r.ok()) {
         auto type = static_cast<Msg>(r.readU8());
@@ -714,6 +717,7 @@ bool ClientHost::readSpawn(BitReader& r) {
 
 void ClientHost::preloadMap(const std::string& map) {
     if (!mapLoader_ || map == loadedMap_) return;
+    if (mapGate_ && !mapGate_(map)) return;
     if (streamer_) {  // the old map's cells go with it
         streamer_->unloadAll(world_);
         streamer_.reset();
@@ -766,7 +770,7 @@ void ClientHost::changeMap(BitReader& r) {
     r.readBits(64);  // the map's asset id (maps are found by name)
     const uint32_t instance = static_cast<uint32_t>(r.readVarUInt());
     const Tick tick = r.readU32();
-    if (!r.ok() || epoch <= epoch_) return;
+    if (!r.ok() || epoch <= epoch_ || (!awaited_.map.empty() && epoch <= awaited_.epoch)) return;
     // Everything from the old instance goes (its ids mean nothing in the new one). Game code still sees the
     // old map (and epoch) meanwhile: C# keeps the map by epoch ([OnMaps]), so both change together below.
     std::vector<EntityId> replicated;
@@ -791,10 +795,18 @@ void ClientHost::changeMap(BitReader& r) {
     latestTick_ = tick;
     serverTickEstimate_ = tick;
     renderTick_ = tick - settings_.interpolationDelay * tickRate_;
+    const bool there = map == loadedMap_ || !mapGate_ || mapGate_(map);
+    awaited_ = {std::move(map), epoch, instance};
+    if (there || awaited_.map.empty()) enterMap();  // else update() asks again
+}
+
+void ClientHost::enterMap() {
     // The new map's own entities (the same map in another instance: they stay).
-    epoch_ = epoch;
-    map_ = std::move(map);
-    instance_ = instance;
+    const Awaited to = std::exchange(awaited_, {});
+    outUnreliable_.clear();
+    epoch_ = to.epoch;
+    map_ = to.map;
+    instance_ = to.instance;
     preloadMap(map_);
     mapReady_ = false;
     mapChangedAt_ = time_;

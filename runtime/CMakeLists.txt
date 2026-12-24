@@ -10,7 +10,7 @@ if(NOT ME_WITH_DOTNET)
 endif()
 
 # Loading a built game: game.json, packages, C# (shared by the server and the client)
-add_library(me_game_runtime STATIC common/src/GameRuntime.cpp common/src/CrashReport.cpp)
+add_library(me_game_runtime STATIC common/src/GameRuntime.cpp common/src/CrashReport.cpp common/src/GameContent.cpp)
 target_include_directories(me_game_runtime PUBLIC common/include)
 target_link_libraries(me_game_runtime PUBLIC me_core me_netcode me_scripting)
 if(WIN32)

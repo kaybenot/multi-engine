@@ -96,6 +96,7 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
 
+#include "WebMaps.h"
 #include "me/render/WebGpuBackend.h"
 #include "me/scripting/DotNetHost.h"
 #else
@@ -112,6 +113,7 @@
 #include "me/rendering/RenderingSettings.h"
 #include "me/rhi/PipelineCacheFile.h"
 #include "me/render/WorldView.h"
+#include "me/maps/MapFiles.h"
 #include "me/replication/ClientHost.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/runtime/CrashReport.h"
@@ -284,6 +286,13 @@ ClientRun runClient(int argc, char** argv) {
         }
     GameRuntime game;
     std::string error;
+#ifdef __EMSCRIPTEN__
+    WebMaps webMaps;  // the content packages: the page downloaded them, or does when a map is first entered
+    if (!webMaps.start(executableDirectory(), &error)) {
+        logError("cannot start: {}", error);
+        co_return 1;
+    }
+#endif
     if (!game.load(executableDirectory(), kContextClient, &error, GameRuntime::managedArgs(argc, argv))) {
         logError("cannot start: {}", error);
         if (!background) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
@@ -597,6 +606,9 @@ ClientRun runClient(int argc, char** argv) {
         return withPortMapping(std::move(transport), std::move(mapping));
 #endif
     };
+#ifdef __EMSCRIPTEN__
+    setup.mapReady = [&webMaps](const std::string& map) { return webMaps.ready(map); };
+#endif
     setup.input = &input;
     setup.prepareClient = [&loadMap, &game](ClientHost& client) {
         client.setMaps(&game.maps());  // packages find a map's files through it (its navigation mesh)
@@ -666,6 +678,9 @@ ClientRun runClient(int argc, char** argv) {
                 const float density = SDL_GetWindowPixelDensity(app.window());
                 inputCollector.update(input, mx * density, my * density, static_cast<float>(pw), static_cast<float>(ph));
             }
+#ifdef __EMSCRIPTEN__
+            webMaps.update();  // maps whose files have arrived
+#endif
             session.update(dt);  // requests of the game's code, the local server's ticks, then the client
             if (session.client() != inputOwner) {  // another game (back in the menu, a new one): what the last one asked for ends
                 inputOwner = session.client();
@@ -770,14 +785,23 @@ ClientRun runClient(int argc, char** argv) {
             const ImVec2 size = ImGui::CalcTextSize(text.c_str());
             fg->AddText(ImVec2(min.x + (partSize.x - size.x) * 0.5f, min.y + (partSize.y - size.y) * 0.5f), color, text.c_str());
         };
+        // How much of a map's files is there, while they are awaited (a web game downloads them).
+        auto loadingText = [](const std::string& map) {
+            const float have = mapFiles() ? mapFiles()->prepare(map) : 1.0f;
+            return have < 1.0f ? std::format("Loading {}... {:.0f}%", map, std::floor(have * 100.0f)) : "Loading " + map + "...";
+        };
         // Loading screen: between a map change and the first state of the new map instance (and while
         // the shader warm-up runs, Project Settings > Rendering > Shader Warmup).
         if (warmup.blocking() && warmup.builtInScreen()) {
             warmup.drawScreen(ImGui::GetForegroundDrawList(), vp->Pos, vp->Size);
         } else {
             for (const PlayerView& player : players)
-                if (player.client->connected() && !player.client->map().empty() && !player.client->mapReady())
-                    message(player.part, "Loading " + player.client->map() + "...", IM_COL32(230, 230, 230, 255), IM_COL32(8, 10, 14, 235));
+                if (const std::string& map = player.client->awaitedMap().empty() ? player.client->map() : player.client->awaitedMap();
+                    player.client->connected() && !map.empty() && !player.client->mapReady())
+                    message(player.part, loadingText(map), IM_COL32(230, 230, 230, 255), IM_COL32(8, 10, 14, 235));
+            // a local game asked for on a map whose files are on their way: the menu stays, with a line over it
+            if (const std::string& map = session.awaitedMap(); !map.empty())
+                message({0.0f, 0.8f, 1.0f, 0.2f}, loadingText(map), IM_COL32(230, 230, 230, 255), 0);
         }
 
         // --- what the active camera entity sees (the game moves it); without one: "No camera"

@@ -1,11 +1,14 @@
 // Content packages (.mepak) and the virtual file system: writing, reading, damage, mounting over folders, patches,
 // loose files beside packages, and a game's asset database read from a package (docs/design/content-packages.md).
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "me/assets/AssetDatabase.h"
@@ -276,6 +279,63 @@ void testAssetDatabase(const fs::path& root) {
     db.close();
 }
 
+// A web game: packages from memory, mounted one by one while the game runs, and files asked for before theirs came.
+void testDownloaded(const fs::path& root) {
+    const fs::path src = root / "late", game = root / "web";
+    writeFile(src / "Library/Imported/00000000000000d1.bin", "a wall of the second map");
+    std::string error;
+    CHECK(writeContentPackage(inputOf(src, "Content"), root / "late.mepak", nullptr, &error));
+    const std::string bytes = readDisk(root / "late.mepak");
+    fs::remove(root / "late.mepak");
+    const auto inMemory = [](const std::string& b) {
+        void* copy = std::malloc(b.size());
+        std::memcpy(copy, b.data(), b.size());
+        return copy;
+    };
+
+    std::vector<fs::path> missing;
+    vfs::setMissingHandler([&](const fs::path& file) { missing.push_back(file); });
+    AssetDatabase db;
+    fs::create_directories(game / "Content");
+    vfs::expect({game / "Content/Audio/late.ogg"});  // named before it is there
+    CHECK(vfs::list(game / "Content/Audio").size() == 1 && vfs::list(game / "Content/Audio")[0].name == "late.ogg" && vfs::list(game / "Content").empty());
+    const uint32_t generation = vfs::generation();
+    CHECK(db.open(game / "Content", &error));
+    struct Wall {
+        std::string bytes;
+    };
+    AssetManager& am = AssetManager::instance();
+    setActiveAssets(&db);
+    am.registerLoader<Wall>([](const fs::path& file, std::string* err) -> std::shared_ptr<Wall> {
+        auto w = std::make_shared<Wall>();
+        return vfs::read(file, w->bytes, err) ? w : nullptr;
+    }, nullptr, {.importedExtension = ".bin"});
+    const fs::path wall = game / "Content/Library/Imported/00000000000000d1.bin";
+    std::string text;
+    CHECK(!vfs::read(wall, text) && missing.size() == 1 && missing[0] == wall);
+    missing.clear();
+    AssetRef<Wall> ref = am.load<Wall>(0xd1);  // asked for before it is there
+    for (int i = 0; i < 500 && ref.state() == AssetState::Loading; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(ref.state() == AssetState::Failed && !missing.empty() && missing[0].filename() == wall.filename());  // (the database's root has links resolved)
+
+    CHECK(!ContentPackage::openMemory(inMemory(bytes.substr(0, bytes.size() / 2)), bytes.size() / 2, game / "Map.Second.mepak", &error) && !error.empty());
+    auto package = ContentPackage::openMemory(inMemory(bytes), bytes.size(), game / "Map.Second.mepak", &error);
+    CHECK(package && package->files().size() == 1);
+    CHECK(vfs::mount(std::move(package)) && vfs::generation() != generation);  // over <the package's folder>/Content
+    missing.clear();
+    CHECK(vfs::read(wall, text) && text == "a wall of the second map" && missing.empty());
+    am.retryFailed();
+    for (int i = 0; i < 500 && ref.state() != AssetState::Ready; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(ref.get() && ref.get()->bytes == "a wall of the second map");
+    vfs::setMissingHandler(nullptr);
+    CHECK(!vfs::read(game / "Content/none.bin", text) && missing.empty());
+    ref = {};
+    am.unregisterLoader<Wall>();
+    setActiveAssets(nullptr);
+    db.close();
+    vfs::unmountAll();
+}
+
 }  // namespace
 
 int main() {
@@ -288,6 +348,7 @@ int main() {
         testDamage(root);
         testMounting(root);
         testAssetDatabase(root);
+        testDownloaded(root);
     } catch (const std::exception& e) {  // a failure, not an abort (a dialog that waits on Windows)
         CHECK(!"exception");
         std::printf("  exception: %s\n", e.what());

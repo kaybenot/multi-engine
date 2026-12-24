@@ -270,6 +270,9 @@ public:
     // The same check now and on this thread, done when it returns (tests, tools, the editor before it starts
     // the game). Nothing when hot reload is off.
     void refresh();
+    // Reads the assets that could not be loaded again, in the background: files that were not there may have come (a web
+    // game mounted the package of another map). Whoever holds an AssetRef sees them. Also with hot reload off.
+    void retryFailed();
     // Read everything again at the next use (the editor after it imported files, a tool that wrote assets).
     void invalidate(AssetId id);
     void invalidateAll();
@@ -351,7 +354,7 @@ private:
     std::shared_ptr<detail::AssetSlot> peek(std::type_index type, AssetId id) const;
     void read(const std::shared_ptr<detail::AssetSlot>& slot, const Loader& loader, bool reload);
     void loaded(std::type_index type);
-    void checkFiles(bool now);
+    void checkFiles(bool now, bool onlyFailed = false);
     void putValue(std::type_index type, AssetId id, std::shared_ptr<void> value);
     bool isPinned(std::type_index type, AssetId id) const;
     void invalidateType(std::type_index type, bool alsoPut);
