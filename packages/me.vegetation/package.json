@@ -1,0 +1,32 @@
+{
+  "id": "me.vegetation",
+  "displayName": "Vegetation",
+  "version": "0.7.0",
+  "engine": "0.6.0",
+  "category": "Rendering",
+  "description": "Forests, bushes, stones and grass on terrains without an entity for any of them: a vegetation set lists plants and where they grow (terrain layers, height, slope, patches), a brush adds and removes them on top of the rules, and every process works out the same plants from it. Plants are made near the camera and near what moves, so a world of any size takes the same memory. Tree trunks and stones collide on the server and the clients.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.terrain": "^0.4.0",
+    "me.rendering": "^0.4.0"
+  },
+  "optionalDependencies": {
+    "me.graphics": "^0.4.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Vegetation"
+  ],
+  "libraries": ["me.render.universal", "me.graphics", "SDL3", "imgui"]
+}

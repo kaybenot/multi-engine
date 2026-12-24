@@ -63,6 +63,7 @@
 #include "ContactRules.h"
 #include "PathJoint.h"
 #include "ShapeQueries.h"
+#include "PlacedBodies.h"
 #include "TerrainBodies.h"
 #include "Vehicles.h"
 
@@ -401,7 +402,7 @@ struct JoltPhysicsWorld::Impl {
     std::mutex pushesMutex;
     std::vector<Push> pushes;
     std::unordered_map<EntityId, BodyRec> bodies;
-    physics::TerrainBodies terrains{system, Layers::kStatic, uint64_t{settings.terrainCollisionMemory} << 20};
+    physics::GroundBodies ground{system, Layers::kStatic, uint64_t{settings.terrainCollisionMemory} << 20};
     std::unordered_map<EntityId, CharRec> characters;
     std::unordered_map<EntityId, std::vector<ColliderPart>> parts;  // the shapes other entities add to a body (collectParts)
     std::unordered_set<EntityId> partEntities;                      // colliders without a body of their own
@@ -769,10 +770,10 @@ struct JoltPhysicsWorld::Impl {
             if (const auto it = bodies.find(e); it != bodies.end()) {
                 bi().InvalidateContactCache(it->second.id);
                 wakeAround(it->second.id);
-            } else if (terrains.has(e)) {
-                if (const JPH::BodyID ground = terrains.bodyOf(e); !ground.IsInvalid()) {
-                    bi().InvalidateContactCache(ground);
-                    wakeAround(ground);
+            } else if (ground.terrains.has(e)) {
+                if (const JPH::BodyID terrain = ground.terrains.bodyOf(e); !terrain.IsInvalid()) {
+                    bi().InvalidateContactCache(terrain);
+                    wakeAround(terrain);
                 }
             }
     }
@@ -837,10 +838,10 @@ struct JoltPhysicsWorld::Impl {
 
     // The terrain where a character is and where it is going.
     void needTerrain(const JPH::CharacterVirtual& ch, JPH::Vec3 velocity, float dt, float margin) {
-        if (!terrains.streaming()) return;
+        if (!ground.partial()) return;
         JPH::AABox box = ch.GetShape()->GetWorldSpaceBounds(ch.GetCenterOfMassTransform(), JPH::Vec3::sReplicate(1.0f));
         box.ExpandBy(JPH::Vec3::sReplicate(margin + 0.2f));
-        terrains.need(box, velocity, dt);
+        ground.need(box, velocity, dt);
     }
 
     CharRec* createCharacter(EntityId e, const CharacterController& cc, const Transform& t) {
@@ -1393,7 +1394,7 @@ struct JoltPhysicsWorld::Impl {
         JPH::BodyID b;  // invalid: the world
         if (!toWorld) {
             const auto ib = bodies.find(joint.connected);
-            b = ib != bodies.end() ? ib->second.id : terrains.bodyOf(joint.connected);
+            b = ib != bodies.end() ? ib->second.id : ground.terrains.bodyOf(joint.connected);
         }
         const auto* ta = static_cast<const Transform*>(world.get(transformId, own));
         const auto* tb = toWorld ? nullptr : static_cast<const Transform*>(world.get(transformId, joint.connected));
@@ -1650,8 +1651,8 @@ struct JoltPhysicsWorld::Impl {
                 add(e, *c.character->GetShape(), c.character->GetPosition(), c.character->GetRotation(), Layers::encode(c.layer, true));
         };
         host.ground = [this](const JPH::AABox& box) {
-            terrains.needBox(box);
-            return terrains.reading();
+            ground.needBox(box);
+            return ground.reading();
         };
         soft = createSoftBodies(std::move(host));
         return *soft;
@@ -1777,7 +1778,7 @@ JoltPhysicsWorld::~JoltPhysicsWorld() = default;
 SoftBodies& JoltPhysicsWorld::softBodies() { return impl_->softBodies(); }
 
 PhysicsWorld::Role JoltPhysicsWorld::role() const { return impl_->role; }
-size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size() + impl_->terrains.loaded(); }
+size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size() + impl_->ground.loaded(); }
 size_t JoltPhysicsWorld::characterCount() const { return impl_->characters.size(); }
 
 size_t JoltPhysicsWorld::jointCount() const {
@@ -1856,7 +1857,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         im.dropJointsOf(id);
         im.wakeAround(id);
     };
-    im.terrains.beginSync();
+    im.ground.terrains.beginSync();
     if (const ComponentId terrainId = ids.terrain; terrainId != kInvalidComponent) {
         uint32_t dataOffset = UINT32_MAX, collisionOffset = UINT32_MAX, frictionOffset = UINT32_MAX;
         for (const FieldDesc& f : reg.get(terrainId).fields) {
@@ -1879,10 +1880,11 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
                 if (frictionOffset != UINT32_MAX) std::memcpy(&friction, bytes + frictionOffset, 4);
                 if (!asset || !collision) continue;
                 if (const auto* surface = ids.surface ? static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)) : nullptr) friction = std::max(0.0f, surface->friction);
-                im.terrains.sync(e, asset, t->position, friction, dropTerrain);
+                im.ground.terrains.sync(e, asset, t->position, friction, dropTerrain);
             }
     }
-    im.terrains.endSync(dropTerrain);
+    im.ground.terrains.endSync(dropTerrain);
+    im.ground.placed.sync(world, dropTerrain);
 
     for (auto it = im.bodies.begin(); it != im.bodies.end();) {
         if (!it->second.seen) {
@@ -1922,7 +1924,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     // Clients simulate nothing (no step): zones are checked against what this client shows.
     if (im.role == Role::Client) {
         im.updateTriggers(world, predicted);
-        im.terrains.trim(dt);
+        im.ground.trim(dt);
     }
 }
 
@@ -1946,12 +1948,12 @@ void JoltPhysicsWorld::step(World& world, float dt) {
             left -= steps;
             const float seconds = dt * static_cast<float>(steps) / static_cast<float>(collisionSteps);
             im.applyPushes(run, runs, seconds);
-            im.terrains.needForBodies(seconds);
+            im.ground.needForBodies(seconds);
             err |= im.system.Update(seconds, steps, &im.temp, jolt().jobs.get());
         }
     }
-    im.terrains.trim(dt);
-    perf::add(bodies, static_cast<double>(im.bodies.size() + im.terrains.loaded()));
+    im.ground.trim(dt);
+    perf::add(bodies, static_cast<double>(im.bodies.size() + im.ground.loaded()));
     perf::add(active, static_cast<double>(im.system.GetNumActiveBodies(JPH::EBodyType::RigidBody)));
     if (err != JPH::EPhysicsUpdateError::None) logWarn("physics: too many bodies near each other, some collisions were left out (error {}): raise Max body pairs / Max contacts in Project Settings > Physics", static_cast<int>(err));
 
@@ -2014,7 +2016,7 @@ void JoltPhysicsWorld::stepVehicles(float dt) {
     // on this thread: a few bodies, less work than waking others for them
     if (!im.ownThread) im.ownThread = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
     im.vehicles->beforeStep();
-    im.terrains.needForBodies(dt);
+    im.ground.needForBodies(dt);
     im.system.Update(dt, 1, &im.temp, im.ownThread.get());
     im.vehicles->afterStep(*im.steppedWorld);
 }
@@ -2159,13 +2161,13 @@ bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, R
     const IgnoreEntityFilter filter(ignore, impl_->jointContacts.ignored);
     const LayerMaskFilter layers(layerMask);
     const JPH::Vec3 from = toJ(origin);
-    impl_->terrains.nearest(from, from + dir * maxDistance, JPH::Vec3::sZero(), [&] {
+    impl_->ground.nearest(from, from + dir * maxDistance, JPH::Vec3::sZero(), [&] {
         impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, layers, filter);  // (only what is nearer than `result`)
         return result.mFraction;
     });
     if (result.mBodyID.IsInvalid()) return false;
     JPH::RVec3 point = ray.GetPointOnRay(result.mFraction);
-    const auto reading = impl_->terrains.reading();
+    const auto reading = impl_->ground.reading();
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), result.mBodyID);
     if (!lock.Succeeded()) return false;
     const JPH::Body& body = lock.GetBody();
@@ -2181,7 +2183,7 @@ namespace {
 
 // Entities whose bodies overlap a shape placed at `com` (its center of mass in world space), each
 // once, by entity id. Zones have no bodies, so they are never found.
-size_t overlapShape(const JPH::PhysicsSystem& system, physics::TerrainBodies& terrains, const IgnoredEntities& ignored, const JPH::Shape& shape, JPH::RMat44Arg com, EntityId* out, size_t capacity,
+size_t overlapShape(const JPH::PhysicsSystem& system, physics::GroundBodies& ground, const IgnoredEntities& ignored, const JPH::Shape& shape, JPH::RMat44Arg com, EntityId* out, size_t capacity,
                     EntityId ignore, uint32_t layerMask) {
     thread_local BodyCollector hits;  // no allocation per query once it has grown
     thread_local std::vector<EntityId> found;
@@ -2192,8 +2194,8 @@ size_t overlapShape(const JPH::PhysicsSystem& system, physics::TerrainBodies& te
     settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
     const LayerMaskFilter layers(layerMask);
     const IgnoreEntityFilter filter(ignore, ignored);
-    if (terrains.streaming()) terrains.needBox(shape.GetWorldSpaceBounds(com, JPH::Vec3::sReplicate(1.0f)));
-    const auto reading = terrains.reading();
+    if (ground.partial()) ground.needBox(shape.GetWorldSpaceBounds(com, JPH::Vec3::sReplicate(1.0f)));
+    const auto reading = ground.reading();
     system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), com, settings, JPH::RVec3::sZero(), hits, {}, layers, filter);
     for (const JPH::BodyID& id : hits.bodies) {
         JPH::BodyLockRead lock(system.GetBodyLockInterface(), id);
@@ -2213,7 +2215,7 @@ size_t JoltPhysicsWorld::overlapSphere(Vec3 center, float radius, EntityId* out,
     if (!(radius > 0.0f) || !std::isfinite(radius)) return 0;
     JPH::SphereShape sphere(radius);
     sphere.SetEmbedded();  // on the stack: Jolt must not free it
-    return overlapShape(impl_->system, impl_->terrains, impl_->jointContacts.ignored, sphere, JPH::RMat44::sTranslation(toJR(center)), out, capacity, ignore, layerMask);
+    return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, sphere, JPH::RMat44::sTranslation(toJR(center)), out, capacity, ignore, layerMask);
 }
 
 size_t JoltPhysicsWorld::overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
@@ -2221,7 +2223,7 @@ size_t JoltPhysicsWorld::overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation
     const JPH::Vec3 half(std::max(std::abs(halfExtents.x), 1e-3f), std::max(std::abs(halfExtents.y), 1e-3f), std::max(std::abs(halfExtents.z), 1e-3f));
     JPH::BoxShape box(half, std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin()));
     box.SetEmbedded();
-    return overlapShape(impl_->system, impl_->terrains, impl_->jointContacts.ignored, box, JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(center)), out, capacity, ignore, layerMask);
+    return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, box, JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(center)), out, capacity, ignore, layerMask);
 }
 
 bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore,
@@ -2238,13 +2240,13 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
     const LayerMaskFilter layers(layerMask);
     const IgnoreEntityFilter filter(ignore, impl_->jointContacts.ignored);
     const JPH::Vec3 from = toJ(origin);
-    impl_->terrains.nearest(from, from + dir * maxDistance, JPH::Vec3::sReplicate(radius), [&] {
+    impl_->ground.nearest(from, from + dir * maxDistance, JPH::Vec3::sReplicate(radius), [&] {
         impl_->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), closest, {}, layers, filter);
         return closest.HadHit() ? closest.mHit.mFraction : 2.0f;
     });
     if (!closest.HadHit()) return false;
     const JPH::ShapeCastResult& r = closest.mHit;
-    const auto reading = impl_->terrains.reading();
+    const auto reading = impl_->ground.reading();
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), r.mBodyID2);
     if (!lock.Succeeded()) return false;
     hit.entity = static_cast<EntityId>(lock.GetBody().GetUserData());
@@ -2257,11 +2259,11 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
 
 size_t JoltPhysicsWorld::raycastAll(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity, EntityId ignore,
                                     uint32_t layerMask) const {
-    if (impl_->terrains.streaming() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
+    if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
         const JPH::Vec3 from = toJ(origin);
-        impl_->terrains.needSweep(from, from + toJ(direction).Normalized() * maxDistance, JPH::Vec3::sZero());
+        impl_->ground.needSweep(from, from + toJ(direction).Normalized() * maxDistance, JPH::Vec3::sZero());
     }
-    const auto reading = impl_->terrains.reading();
+    const auto reading = impl_->ground.reading();
     return physics::rayHits(impl_->system, origin, direction, maxDistance, LayerMaskFilter(layerMask), IgnoreEntityFilter(ignore, impl_->jointContacts.ignored),
                             out, capacity);
 }
@@ -2270,11 +2272,11 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, Vec3 position, Q
                                       size_t capacity, EntityId ignore, uint32_t layerMask) const {
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
-    if (impl_->terrains.streaming() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
+    if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
         const JPH::AABox box = shape->GetWorldSpaceBounds(start, JPH::Vec3::sReplicate(1.0f));
-        impl_->terrains.needSweep(box.GetCenter(), box.GetCenter() + toJ(direction).Normalized() * maxDistance, box.GetExtent());
+        impl_->ground.needSweep(box.GetCenter(), box.GetCenter() + toJ(direction).Normalized() * maxDistance, box.GetExtent());
     }
-    const auto reading = impl_->terrains.reading();
+    const auto reading = impl_->ground.reading();
     return physics::castHits(impl_->system, *shape, start, direction, maxDistance, LayerMaskFilter(layerMask),
                              IgnoreEntityFilter(ignore, impl_->jointContacts.ignored), out, capacity);
 }
@@ -2283,7 +2285,7 @@ size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, Vec3 position
                                          uint32_t layerMask) const {
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
-    return overlapShape(impl_->system, impl_->terrains, impl_->jointContacts.ignored, *shape, com, out, capacity, ignore, layerMask);
+    return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, *shape, com, out, capacity, ignore, layerMask);
 }
 
 void JoltPhysicsWorld::addImpulse(EntityId e, Vec3 impulse) { push(e, BodyPush::Impulse, impulse); }
@@ -2343,7 +2345,7 @@ void JoltPhysicsWorld::explode(Vec3 center, float radius, float impulse, float l
 bool JoltPhysicsWorld::bodyState(EntityId e, BodyState& out) const {
     const auto it = impl_->bodies.find(e);
     if (it == impl_->bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) return false;
-    const auto reading = impl_->terrains.reading();
+    const auto reading = impl_->ground.reading();
     JPH::BodyLockRead lock(impl_->system.GetBodyLockInterface(), it->second.id);
     if (!lock.Succeeded()) return false;
     const JPH::Body& body = lock.GetBody();

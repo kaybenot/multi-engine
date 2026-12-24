@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "me/core/Math.h"
+#include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/DeformedMesh.h"
 #include "me/rendering/RenderComponents.h"
@@ -108,6 +109,10 @@ void reportModelProblems(const World& world, EntityId e, const Model& model, con
 // client, positions are interpolated (what the player sees). Entities without a Model (sounds, effects, lights,
 // cameras, colliders, markers) and ServerOnly entities are not drawn.
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out);
+
+// What packages add to the objects of a world near these cameras (ExtensionType::items: the trees of me.vegetation).
+void collectExtensionItems(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& out);
+ItemView itemView(const SceneView& view);
 
 // True for entities that are only a light (any light component, no Model).
 bool isLightOnly(const World& world, EntityId e, ComponentId modelId);

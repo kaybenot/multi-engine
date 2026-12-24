@@ -211,6 +211,7 @@ public:
             {kUiSourcePlayer, TR_NOOP("Bind to the local player"), TR_NOOP("Bindings read the entity this client owns (the HUD of the player)")},
             {kUiPassThrough, TR_NOOP("Mouse passes through"), TR_NOOP("Never takes the mouse from the game (HUDs that only show)")},
             {kUiTouchOnly, TR_NOOP("Only for touch"), TR_NOOP("Shown while the player uses the touch screen (on-screen sticks and buttons)")},
+            {kUiThroughObjects, TR_NOOP("Reached through objects"), TR_NOOP("In a render texture: the pointer reaches it also behind walls and other objects")},
             {kUiModal, TR_NOOP("Modal"), TR_NOOP("While shown the game gets no mouse, keyboard or gamepad (pause menus)")},
         };
         if (ui::beginProperties("##uiflags")) {
@@ -427,6 +428,9 @@ private:
     static void pointAt(const Found& f, mui::Vec2 point, float& x, float& y) {
         if (!f.world->pointerAt(*f.doc, point, x, y))
             throw ToolError("No camera sees that point of the UI document: it is drawn into a render texture and no visible mesh shows it there.");
+        if (f.world->pointerBlocked(*f.doc, x, y))
+            throw ToolError("Something is in front of that point of the UI document's screen, as a player would find it: move the camera or the object "
+                            "(or set the document's flag 'Reached through objects').");
     }
 
     static void clickAt(ClientHost& host, float x, float y) {

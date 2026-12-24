@@ -95,10 +95,13 @@ Sphere instanceBounds(const SceneInstance& in, Vec3 boundsMin, Vec3 boundsMax, V
                 in.position[2] + r[2][0] * sc.x + r[2][1] * sc.y + r[2][2] * sc.z};
     const Vec3 hs{h.x * std::abs(scale.x), h.y * std::abs(scale.y), h.z * std::abs(scale.z)};
     s.radius = length(hs);
+    const float sway = in.wind > 0.0f ? 0.1f * std::min(in.wind, 2.0f) * hs.y : 0.0f;  // (what a strong wind does to it)
+    s.radius += sway;
     if (halfExtent)
         *halfExtent = {std::abs(r[0][0]) * hs.x + std::abs(r[0][1]) * hs.y + std::abs(r[0][2]) * hs.z,
                        std::abs(r[1][0]) * hs.x + std::abs(r[1][1]) * hs.y + std::abs(r[1][2]) * hs.z,
                        std::abs(r[2][0]) * hs.x + std::abs(r[2][1]) * hs.y + std::abs(r[2][2]) * hs.z};
+    if (halfExtent) *halfExtent = *halfExtent + Vec3{sway, 0.0f, sway};
     return s;
 }
 

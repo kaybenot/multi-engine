@@ -19,6 +19,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/world/Spline.cpp
     src/runtime/Project.cpp
     src/runtime/ProjectSettings.cpp
+    src/runtime/StaticColliders.cpp
     src/runtime/WorldHost.cpp
     src/packages/Package.cpp
     src/packages/PackageRegistry.cpp

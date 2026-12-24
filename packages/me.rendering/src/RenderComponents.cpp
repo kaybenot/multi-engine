@@ -82,6 +82,10 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                           ME_FIELD(MaterialValues, value2, Raw, Reliable),
                                                           ME_FIELD(MaterialValues, property3, String, Reliable),
                                                           ME_FIELD(MaterialValues, value3, Raw, Reliable),
+                                                          ME_FIELD_ASSET(MaterialValues, texture0, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
+                                                          ME_FIELD_ASSET(MaterialValues, texture1, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
+                                                          ME_FIELD_ASSET(MaterialValues, texture2, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
+                                                          ME_FIELD_ASSET(MaterialValues, texture3, Reliable, ME_ASSET_TYPE(Texture) | ME_ASSET_TYPE(RenderTexture)),
                                                       });
     // Many copies of one mesh without an entity each (Foliage.h): what clients draw.
     registry.add<Foliage>(kFoliageName, {

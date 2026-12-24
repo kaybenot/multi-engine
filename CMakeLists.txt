@@ -29,6 +29,10 @@ endif()
 if(NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
+# Linux on ARM64 (the dedicated server): plain char is unsigned there, signed on every other platform of the engine.
+if(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_compile_options(-fsigned-char)
+endif()
 
 # Debug builds whose tests run several times faster: light optimization of what the long tests spend their time in (the list
 # is at the end of this file), with the assertions, the checked iterators and the debug runtime of a Debug build. Not

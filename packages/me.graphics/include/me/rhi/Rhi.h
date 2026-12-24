@@ -636,8 +636,9 @@ struct Caps {
     bool depthClamp = false;
     bool shaderInt64 = false;
     // Indirect draws (drawIndexedIndirect) may start at an instance other than 0 (firstInstance in the
-    // arguments): what GPU culling needs, its draws index the instances of their batch. Vulkan:
-    // drawIndirectFirstInstance; WebGPU: the "indirect-first-instance" feature (not requested: false).
+    // arguments): GPU culling then covers several batches with one call; without it every batch is a call
+    // with its instances bound where they start. Vulkan: drawIndirectFirstInstance; WebGPU: the
+    // "indirect-first-instance" feature (not requested, as it has no multi-draw to go with it: false).
     bool indirectFirstInstance = false;
     // One indirect call draws several argument records (drawCount > 1). Without it the backend
     // records one call per record (same result, more calls). Vulkan: multiDrawIndirect.
@@ -657,6 +658,7 @@ struct Caps {
     uint32_t maxTimestampQueries = UINT32_MAX;
     uint32_t uniformOffsetAlignment = 256;  // dynamic / bound uniform buffer offsets
     uint32_t storageOffsetAlignment = 256;
+    uint64_t maxStorageBufferRange = 128ull << 20;  // the most bytes one storage buffer binding covers
     float maxAnisotropy = 1.0f;
     // MSAA sample counts (bit n: 2^n samples) usable for color and depth targets that are sampled later
     uint32_t msaaSampleCounts = 1;

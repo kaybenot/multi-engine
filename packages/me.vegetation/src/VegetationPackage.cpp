@@ -1,0 +1,39 @@
+// Runtime object of package me.vegetation: the Vegetation component. Plants need no systems: the renderer and physics
+// ask the store for those near them.
+#include "me/packages/Package.h"
+#include "me/runtime/ProjectSettings.h"
+#include "me/vegetation/VegetationComponents.h"
+#include "me/vegetation/VegetationStore.h"
+#include "VegetationColliders.h"
+#ifdef ME_VEGETATION_RENDERING
+#include "../render/VegetationRendering.h"
+#endif
+
+namespace me {
+namespace {
+
+class VegetationPackage final : public Package {
+public:
+    VegetationPackage() {
+        VegetationStore::registerLoaders();
+        registerVegetationColliders();  // package me.physics makes bodies of them
+#ifdef ME_VEGETATION_RENDERING
+        render::registerVegetationRendering();  // the renderer draws plants while the package is on
+#endif
+    }
+    ~VegetationPackage() override {
+#ifdef ME_VEGETATION_RENDERING
+        render::unregisterVegetationRendering();
+#endif
+        unregisterVegetationColliders();
+        VegetationStore::unregisterLoaders();
+    }
+    void configure(const ProjectSettings& settings) override { VegetationStore::instance().configure(settings.get<VegetationSettings>()); }
+    void registerComponents(ComponentRegistry& registry) override { registerVegetationComponents(registry); }
+};
+
+}  // namespace
+
+std::unique_ptr<Package> createVegetationPackage() { return std::make_unique<VegetationPackage>(); }
+
+}  // namespace me

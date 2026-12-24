@@ -4,6 +4,7 @@
 // sculpting (generating again keeps the delta, paint and volumes; version 1 files), erosion
 // (deterministic; thermal erosion of a part with margin matches the whole), heightmap files
 // (RAW and PNG round trips, flips, resampling).
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -15,6 +16,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
+#include "me/core/JobSystem.h"
 #include "me/physics/HeightFieldCollision.h"
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainData.h"
@@ -280,7 +282,15 @@ void testTiles(const std::filesystem::path& dir) {
     store.setEditing(false);
 
     // a game: asked for ahead of time, and what nobody asks for anymore goes when others come
+    // (the workers are kept busy while it is asked: on a loaded machine they could have read the files already)
+    JobSystem& jobs = JobSystem::instance();
+    std::atomic<bool> busy{true};
+    std::vector<JobSystem::Handle> held;
+    for (unsigned i = 0; i < jobs.workers(); ++i)
+        held.push_back(jobs.run([&busy] { while (busy) std::this_thread::sleep_for(std::chrono::milliseconds(1)); }, JobSystem::Priority::Background));
     CHECK(!loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f));
+    busy = false;
+    for (const JobSystem::Handle& job : held) jobs.wait(job);
     AssetManager::instance().waitIdle();
     CHECK(loadTerrains(world, {10.0f, 0, 10.0f}, 100.0f) && dataBytes() > 0);
     settings.memoryMegabytes = 5;

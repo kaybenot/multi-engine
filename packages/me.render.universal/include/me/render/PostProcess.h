@@ -102,6 +102,8 @@ private:
     friend class Clouds;
     friend class Water;
     friend class TerrainRenderer;
+    friend class GrassRenderer;
+    friend class ImpostorRenderer;
     friend class ScreenEffects;
     struct TargetState {
         Buffer exposure;                                   // GPU: float4 (exposure, EV100, -, valid)

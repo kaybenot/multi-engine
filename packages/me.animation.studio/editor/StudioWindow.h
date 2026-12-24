@@ -2,7 +2,7 @@
 // The Animation Studio window: character animation in one place (docs/design/animation-studio.md).
 //
 //   +---------------------------------------------------------------------------+
-//   | toolbar: model, rig, clip | Select / Move (IK) / Rotate | Sym | Limits | Key |
+//   | toolbar: model, rig, clip | Select / Move (IK) / Rotate / Capsules | Sym | Limits | Key |
 //   +-----------+-------------------------------------------+-------------------+
 //   | picker    |                                           | inspector         |
 //   | sets      |     viewport (its own preview world)      |  bone, joint      |
@@ -27,6 +27,7 @@
 #include "me/animation/ClipSequence.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/CurveTools.h"
+#include "me/animation/HitCapsules.h"
 #include "me/animation/Inertialization.h"
 #include "me/animation/PoseTools.h"
 #include "me/animation/Rig.h"
@@ -50,7 +51,7 @@ public:
     void showModel(uint64_t model);
 
 private:
-    enum class Tool { Select, Move, Rotate };
+    enum class Tool { Select, Move, Rotate, Capsules };
 
     // ---- the document (StudioWindow.cpp)
     void bindDocument();
@@ -137,6 +138,20 @@ private:
     void drawRootPath(ImDrawList* dl);
     void drawRootMotionPanel();   // the inspector's Clip section
 
+    // ---- hit capsules of the rig (StudioCapsules.cpp)
+    float capsuleMinRadius() const;
+    std::vector<anim::BoneCapsule> capsulesOf(int bone) const;
+    std::vector<anim::BoneCapsule> startCapsules(int bone) const;
+    void applyCapsules(int bone, const std::vector<anim::BoneCapsule>& capsules);  // into the rig (and its mirror); no undo step
+    int mirrorOf(int bone) const;
+    void removeCapsule();             // Delete: the selected capsule
+    void drawCapsulePanel(int bone);  // the inspector
+    void drawCapsules(ImDrawList* dl);
+    void capsuleHandles(const anim::PlacedCapsule& c, Vec3 (&out)[4]) const;
+    int capsuleHandleAt(const anim::PlacedCapsule& c, ImVec2 mouse) const;
+    const anim::PlacedCapsule* shownCapsule() const;  // the selected one as drawn (null: none)
+    void capsuleTool();
+
     // ---- viewport (StudioViewport.cpp)
     void drawViewport(ImVec2 size);
     void drawOverlay();
@@ -198,6 +213,13 @@ private:
     ImVec2 dragLastMouse_{};
     std::vector<anim::BoneTransform> dragStartPose_;
     std::vector<int> dragChanged_;
+
+    // hit capsules
+    std::vector<anim::PlacedCapsule> capsules_;    // as drawn this frame (model space)
+    int selectedCapsule_ = 0;                      // of the selected bone's
+    int capsuleDrag_ = -1;                         // the handle dragged: 0 and 1 the ends, 2 the middle, 3 the radius
+    bool capsuleMoved_ = false;
+    std::vector<anim::BoneCapsule> capsuleStart_;  // the bone's capsules when the drag began
 
     // keys and curves
     bool blocking_ = false;    // the clip shown stepped (a view: keys unchanged)
