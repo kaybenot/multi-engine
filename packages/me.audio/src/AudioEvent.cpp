@@ -184,6 +184,16 @@ json EffectElement::toJson() const {
     if (bypass) j["bypass"] = true;
     if (!state.is_null()) j["state"] = state;
     if (!sidechain.empty()) j["sidechain"] = sidechain;
+    if (wired) {
+        json in = json::array();
+        for (const EffectLink& l : inputs) {
+            if (l.gainDb == 0.0f) in.push_back(l.from);
+            else in.push_back({{"from", l.from}, {"gainDb", l.gainDb}});
+        }
+        j["in"] = in;
+    }
+    if (x != 0.0f || y != 0.0f) j["pos"] = {x, y};
+    if (plugin == "me.in" || plugin == "me.out") j.erase("params");
     return j;
 }
 
@@ -198,6 +208,25 @@ EffectElement EffectElement::fromJson(const json& j) {
         for (auto p = it->begin(); p != it->end(); ++p)
             if (p->is_number()) e.params.emplace_back(p.key(), p->get<float>());
     if (auto it = j.find("state"); it != j.end()) e.state = *it;
+    if (auto it = j.find("in"); it != j.end() && (it->is_array() || it->is_string())) {
+        e.wired = true;
+        for (const json& lj : it->is_array() ? *it : json::array({*it})) {
+            EffectLink l;
+            if (lj.is_string()) l.from = lj.get<std::string>();
+            else if (lj.is_object()) {
+                jsonRead(lj, "from", l.from);
+                jsonRead(lj, "gainDb", l.gainDb);
+            }
+            if (l.from.empty() || std::any_of(e.inputs.begin(), e.inputs.end(), [&](const EffectLink& o) { return o.from == l.from; })) continue;
+            e.inputs.push_back(std::move(l));
+        }
+    } else if (e.plugin == "me.in" || e.plugin == "me.out") {
+        e.wired = true;
+    }
+    if (auto it = j.find("pos"); it != j.end() && it->is_array() && it->size() == 2 && (*it)[0].is_number() && (*it)[1].is_number()) {
+        e.x = (*it)[0].get<float>();
+        e.y = (*it)[1].get<float>();
+    }
     return e;
 }
 
@@ -330,7 +359,7 @@ bool AudioEventDesc::isSimple() const {
     if (!t.automation.empty() || t.clips.size() > 1 || t.mute || t.volumeDb != 0.0f || t.isInstrument()) return false;
     if (t.clips.empty()) return true;
     const AudioClip& in = t.clips.front();
-    return in.start == 0.0f && in.length == 0.0f && in.conditionParameter.empty() && in.probability >= 1.0f && in.stretch == 1.0f && in.sourceTempo == 0.0f && in.volumeDb == 0.0f &&
+    return in.chain.empty() && in.start == 0.0f && in.length == 0.0f && in.conditionParameter.empty() && in.probability >= 1.0f && in.stretch == 1.0f && in.sourceTempo == 0.0f && in.volumeDb == 0.0f &&
            in.pitchSemitones == 0.0f && in.volumeRandomDb == 0.0f && in.pitchRandomSemitones == 0.0f && in.fadeIn == 0.0f && in.fadeOut == 0.0f;
 }
 
@@ -338,6 +367,45 @@ AudioClip& AudioEventDesc::simpleInstrument() {
     if (tracks.empty()) tracks.push_back(AudioTrack{});
     if (tracks.front().clips.empty()) tracks.front().clips.push_back(AudioClip{});
     return tracks.front().clips.front();
+}
+
+std::vector<std::pair<int, int>> AudioEventDesc::lanes() const {
+    std::vector<std::pair<int, int>> out;
+    for (size_t t = 0; t < tracks.size(); ++t)
+        for (size_t c = 0; c < tracks[t].clips.size(); ++c)
+            if (const AudioClip& clip = tracks[t].clips[c]; !clip.chain.empty() && !clip.event) out.emplace_back(static_cast<int>(t), static_cast<int>(c));
+    return out;
+}
+
+int AudioEventDesc::stripOf(int track, int clip) const {
+    if (track < 0 || track >= static_cast<int>(tracks.size())) return track;
+    const auto& clips = tracks[static_cast<size_t>(track)].clips;
+    if (clip < 0 || clip >= static_cast<int>(clips.size()) || clips[static_cast<size_t>(clip)].chain.empty() || clips[static_cast<size_t>(clip)].event) return track;
+    int strip = static_cast<int>(tracks.size());
+    for (int t = 0; t <= track; ++t)
+        for (int c = 0; c < static_cast<int>(tracks[static_cast<size_t>(t)].clips.size()); ++c) {
+            if (t == track && c == clip) return strip;
+            const AudioClip& o = tracks[static_cast<size_t>(t)].clips[static_cast<size_t>(c)];
+            if (!o.chain.empty() && !o.event) ++strip;
+        }
+    return track;
+}
+
+std::vector<EffectElement> AudioEventDesc::laneElements(int track, int clip) const {
+    const AudioTrack& t = tracks[static_cast<size_t>(track)];
+    const AudioClip& c = t.clips[static_cast<size_t>(clip)];
+    std::vector<EffectElement> out;
+    if (!c.pattern.empty() && t.isInstrument()) out.push_back(t.instrument);
+    out.insert(out.end(), c.chain.begin(), c.chain.end());
+    return out;
+}
+
+std::vector<EffectElement> AudioEventDesc::stripElements(int strip) const {
+    if (strip < 0) return chain;
+    if (strip < static_cast<int>(tracks.size())) return tracks[static_cast<size_t>(strip)].elements();
+    const auto l = lanes();
+    const size_t n = static_cast<size_t>(strip) - tracks.size();
+    return n < l.size() ? laneElements(l[n].first, l[n].second) : std::vector<EffectElement>{};
 }
 
 bool AudioEventDesc::loops() const {
@@ -401,7 +469,10 @@ json AudioEventDesc::toJson() const {
     json tracksJson = json::array();
     for (const AudioTrack& t : tracks) {
         json instruments = json::array();
-        for (const AudioClip& in : t.clips) instruments.push_back(instrumentToJson(in));
+        for (const AudioClip& in : t.clips) {
+            instruments.push_back(instrumentToJson(in));
+            if (!in.chain.empty()) instruments.back()["chain"] = chainToJson(in.chain);
+        }
         json tj{{"name", t.name}, {"clips", instruments}};
         if (!t.id.empty()) tj["id"] = t.id;
         if (t.volumeDb != 0.0f) tj["volumeDb"] = t.volumeDb;
@@ -559,7 +630,10 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
         t.crossfadeCurve = fadeCurveFrom(readValue<std::string>(tj, "crossfadeCurve", "equalPower"));
         t.frozen = readValue<bool>(tj, "frozen", false);
         t.latency = std::max(0.0f, readValue<float>(tj, "latency", 0.0f));
-        for (const json& ij : arrayOf(tj, "clips")) t.clips.push_back(instrumentFromJson(ij));
+        for (const json& ij : arrayOf(tj, "clips")) {
+            t.clips.push_back(instrumentFromJson(ij));
+            t.clips.back().chain = chainFromJson(arrayOf(ij, "chain"));
+        }
         for (const json& ij : arrayOf(tj, "instruments")) t.clips.push_back(instrumentFromJson(ij));  // version 2
         t.chain = chainFromJson(arrayOf(tj, "chain"));
         t.sends = sendsFromJson(arrayOf(tj, "sends"));

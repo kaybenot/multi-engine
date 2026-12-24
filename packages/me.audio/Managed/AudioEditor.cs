@@ -23,6 +23,19 @@ public readonly record struct AudioNote(int Key, float Start, float Length, int 
 public sealed record AudioRenderInfo(double Seconds, double PeakDb, double TruePeakDb, double Lufs, double ShortTermMaxLufs,
                                      IReadOnlyDictionary<string, double> BandsDb, string? File);
 
+/// <summary>What a sound is like, in numbers (<see cref="AudioDesign.Analyze"/>, <see cref="AudioDesign.WriteSoundGraph"/>).</summary>
+/// <param name="Seconds">Its length.</param>
+/// <param name="PeakDb">The highest sample (dBFS).</param>
+/// <param name="Loudness">Integrated loudness (LUFS).</param>
+/// <param name="Attack">Seconds to its loudest moment.</param>
+/// <param name="Decay">Seconds from there until it is 20 dB quieter.</param>
+/// <param name="Brightness">Where the middle of its spectrum is (Hz).</param>
+/// <param name="Pitch">Its fundamental (Hz), 0 for noise.</param>
+/// <param name="Noisiness">0 a tone .. 1 noise.</param>
+/// <param name="Problems">What is wrong with the graph that made it, "node: problem" (empty for a sound file).</param>
+public sealed record AudioSoundInfo(double Seconds, double PeakDb, double Loudness, double Attack, double Decay, double Brightness, double Pitch,
+                                    double Noisiness, IReadOnlyList<string> Problems);
+
 /// <summary>An effect, instrument or modulator registered now (<see cref="AudioDesign.Plugins"/>).</summary>
 /// <param name="Id">What an event's chain or instrument names ("me.compressor").</param>
 /// <param name="Name">Its English name.</param>
@@ -165,6 +178,62 @@ public static class AudioDesign
         return new AudioRenderInfo((double?)r?["seconds"] ?? 0, (double?)r?["peakDb"] ?? -120, (double?)r?["truePeakDb"] ?? -120, (double?)r?["lufs"] ?? -70,
                                    (double?)r?["shortTermMaxLufs"] ?? -70, bands, (string?)r?["file"]);
     }
+
+    /// <summary>A sound graph (.soundgraph: a sound made from nodes) as its file holds it.</summary>
+    /// <param name="path">The .soundgraph ("Audio/Sources/Laser.soundgraph").</param>
+    public static JsonObject ReadSoundGraph(string path) =>
+        AudioEditorNative.Call("audio_sound_graph", new JsonObject { ["path"] = path })?["graph"]?.DeepClone() as JsonObject ?? new JsonObject();
+
+    /// <summary>Creates a sound graph or changes it, and tells what it sounds like now. The file is used like any sound: as a clip's
+    /// sound, or on the keys of an instrument track ("me.soundgraph").</summary>
+    /// <param name="path">The .soundgraph under Audio/.</param>
+    /// <param name="graph">Keys of the graph to replace ("nodes", "length", "seed", "loop"...), or null.</param>
+    /// <param name="preset">A ready-made graph to start from (<see cref="SoundGraphPresets"/>), or null.</param>
+    /// <param name="values">Single values: "osc1.freq", or a key of the graph ("length").</param>
+    /// <example>
+    /// <code>
+    /// // five takes of one footstep, each with noise of its own
+    /// for (int take = 1; take &lt;= 5; take++)
+    ///     AudioDesign.WriteSoundGraph($"Audio/Sources/Step{take}.soundgraph", preset: "Footstep on gravel", values: new() { ["seed"] = take });
+    /// </code>
+    /// </example>
+    public static AudioSoundInfo WriteSoundGraph(string path, JsonObject? graph = null, string? preset = null, Dictionary<string, float>? values = null)
+    {
+        var args = new JsonObject { ["path"] = path };
+        if (graph != null) args["graph"] = graph.DeepClone();
+        if (preset != null) args["preset"] = preset;
+        if (values != null)
+        {
+            var set = new JsonObject();
+            foreach (var (k, v) in values) set[k] = v;
+            args["set"] = set;
+        }
+        var r = AudioEditorNative.Call("audio_sound_graph", args);
+        var problems = new List<string>();
+        if (r?["problems"] is JsonArray a)
+            foreach (var p in a) problems.Add((string?)p?["node"] + ": " + (string?)p?["problem"]);
+        return SoundInfo(r?["sounds"], problems);
+    }
+
+    /// <summary>The names of the ready-made sound graphs ("Laser", "Kick", "Wind"...).</summary>
+    public static IReadOnlyList<string> SoundGraphPresets()
+    {
+        var names = new List<string>();
+        if (AudioEditorNative.Call("audio_sound_nodes", new JsonObject())?["presets"] is JsonObject categories)
+            foreach (var (_, list) in categories)
+                if (list is JsonArray a)
+                    foreach (var name in a) names.Add((string?)name ?? "");
+        return names;
+    }
+
+    /// <summary>What a sound file or a sound graph sounds like, in numbers.</summary>
+    /// <param name="path">A sound of the project.</param>
+    public static AudioSoundInfo Analyze(string path) =>
+        SoundInfo(AudioEditorNative.Call("audio_analyze", new JsonObject { ["path"] = path }), Array.Empty<string>());
+
+    private static AudioSoundInfo SoundInfo(JsonNode? s, IReadOnlyList<string> problems) =>
+        new((double?)s?["seconds"] ?? 0, (double?)s?["peakDb"] ?? -120, (double?)s?["loudnessLufs"] ?? -120, (double?)s?["attackSeconds"] ?? 0, (double?)s?["decay20dBSeconds"] ?? 0,
+            (double?)s?["brightnessHz"] ?? 0, (double?)s?["pitchHz"] ?? 0, (double?)s?["noisiness"] ?? 0, problems);
 
     /// <summary>The effects, instruments and modulators registered now (built-in, me.audio.music's, project packages').</summary>
     public static IReadOnlyList<AudioPluginInfo> Plugins()

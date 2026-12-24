@@ -11,6 +11,7 @@
 
 #include "me/audio/AudioEvent.h"
 #include "me/audio/Plugin.h"
+#include "me/editor/Controls.h"
 
 namespace me::editor::audioui {
 
@@ -27,6 +28,8 @@ struct ChainContext {
     // sounds of the project an element may name in its state (the convolution reverb's impulse response):
     // asset id as text, path shown
     std::vector<std::pair<std::string, std::string>> sounds;
+    // Opens a sound (its asset id as text) in its editor (the sound graph an instrument plays); unset: it cannot.
+    std::function<void(const std::string& id)> openSound;
     // the project's Audio/ folder (importers of instruments write their sounds into Audio/Sources), and the id of a
     // sound file there once the assets know it (it refreshes them first); unset outside the Audio Designer
     std::filesystem::path audioDir;
@@ -43,6 +46,10 @@ void applyPreset(audio::EffectElement& e, const audio::PluginInfo& info, const a
 
 // A new element of a plugin, with an id not used in `chain` and the plugin's defaults.
 audio::EffectElement newElement(const std::vector<audio::EffectElement>& chain, const audio::PluginInfo& info);
+// How a parameter's slider or knob goes from its lowest to its highest value.
+ui::ValueSpec valueSpec(const audio::ParamInfo& p);
+// An element's own panel and its controls: what the graphs show of the selected effect.
+bool elementPanel(audio::EffectElement& e, const audio::PluginInfo& info, const ChainContext& ctx, bool wide);
 // The menu of plugins (inside an open popup or menu): the id chosen, or "".
 std::string pluginMenu(bool allowSpatial);
 // An element's parameters as controls. Returns true when anything changed.
@@ -55,8 +62,6 @@ bool chainList(const char* id, std::vector<audio::EffectElement>& chain, const C
 bool chainRack(const char* id, std::vector<audio::EffectElement>& chain, const ChainContext& ctx);
 // The menu of instrument plugins (inside an open popup or menu): the id chosen, or "".
 std::string instrumentMenu();
-// The instrument a new track gets when nobody chose one: the synthesizer, or the first there is ("": none).
-std::string defaultInstrument();
 // An instrument track's instrument as a device: its name (click to change it), presets, and its panel / knobs.
 bool instrumentDevice(audio::EffectElement& instrument, const ChainContext& ctx);
 // The name of an element: its plugin's name, or "Missing: <plugin id>".

@@ -166,12 +166,12 @@ bool notesEditor(AudioPattern& pattern, NotesView& view, const NotesContext& ctx
         if (y > g1.y) break;
         if (y + rowH < g0.y) continue;
         const bool black = blackKey(key);
-        dl->AddRectFilled(ImVec2(origin.x, y), ImVec2(origin.x + keysW - 2, y + rowH - 1), ui::color(black ? ui::Role::Canvas : ui::Role::Paper));
+        dl->AddRectFilled(ImVec2(origin.x, y), ImVec2(origin.x + keysW - 2, y + rowH - 1), ui::color(black ? ui::Role::OnSignal : ui::Role::OnFill));
         dl->AddRectFilled(ImVec2(g0.x, y), ImVec2(g1.x, y + rowH), ui::color(black ? ui::Role::LaneAlt : ui::Role::Lane, 0.8f));
         if (key % 12 == 0 || rowH >= fs * 0.95f) {
             const std::string name = ctx.keyName ? ctx.keyName(key) : std::string();
             const std::string label = name.empty() ? noteName(key) : name;
-            dl->AddText(nullptr, std::min(fs, rowH), ImVec2(origin.x + 3, y), ui::color(black ? ui::Role::TextDim : ui::Role::PictureText), label.c_str());
+            dl->AddText(nullptr, std::min(fs, rowH), ImVec2(origin.x + 3, y), ui::color(black ? ui::Role::OnFill : ui::Role::OnSignal), label.c_str());
         }
     }
     // beats and bars
@@ -330,6 +330,7 @@ bool notesEditor(AudioPattern& pattern, NotesView& view, const NotesContext& ctx
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Drag a bar up or down: that note's velocity."));
     ImGui::SetCursorScreenPos(ImVec2(origin.x, v1.y + 2));
+    ImGui::Dummy(ImVec2(0, 0));  // (ImGui wants an item after a moved cursor)
     return changed;
 }
 

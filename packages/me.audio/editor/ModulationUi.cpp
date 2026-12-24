@@ -119,15 +119,11 @@ std::string chainMenu(const std::vector<EffectElement>& chain, const std::string
 }
 
 // a small picture of what an LFO or an envelope does
-void sourcePicture(const Modulation& m, float width) {
-    const float fs = ImGui::GetFontSize();
-    const ImVec2 p0 = ImGui::GetCursorScreenPos(), size(width, fs * 3.0f);
-    ImGui::Dummy(size);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
+void sourcePictureAt(ImDrawList* dl, const Modulation& m, ImVec2 p0, ImVec2 size) {
     dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), ui::color(ui::Role::Canvas), ui::rounding(ui::Shape::Frame));
     const float mid = p0.y + size.y * 0.5f, amp = size.y * 0.42f;
     ImVec2 prev;
-    const int n = static_cast<int>(width / 2.0f);
+    const int n = std::max(2, static_cast<int>(size.x / 2.0f));
     uint32_t noise = 12345;
     float held = 0.0f;
     int lastCycle = -1;
@@ -152,6 +148,12 @@ void sourcePicture(const Modulation& m, float width) {
         if (i > 0) dl->AddLine(prev, pt, ui::color(ui::Role::Accent), 2.0f);
         prev = pt;
     }
+}
+
+void sourcePicture(const Modulation& m, float width) {
+    const ImVec2 p0 = ImGui::GetCursorScreenPos(), size(width, ImGui::GetFontSize() * 3.0f);
+    ImGui::Dummy(size);
+    sourcePictureAt(ImGui::GetWindowDrawList(), m, p0, size);
 }
 
 bool curveEditorFor(Modulation& m, float xMin, float xMax, ModUnit unit, float marker, ImVec2 size) {
@@ -222,6 +224,191 @@ std::string modTargetMenu(const AudioEventDesc& event) {
     return chosen;
 }
 
+bool modulationEditor(AudioEventDesc& event, int index, const ModulationContext& ctx) {
+    if (index < 0 || index >= static_cast<int>(event.modulations.size())) return false;
+    const float fs = ImGui::GetFontSize();
+    bool changed = false;
+    Modulation& m = event.modulations[static_cast<size_t>(index)];
+    const ModUnit unit = unitOfTarget(event, m.target);
+    ImGui::PushID(m.id.c_str());
+    // what it moves, by what
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const bool oneRow = avail > fs * 34;  // both lists on one row when there is room
+    ImGui::SetNextItemWidth(oneRow ? fs * 16 : std::max(fs * 8, avail - fs * 4));
+    if (ImGui::BeginCombo(tr("Moves"), modTargetLabel(event, m.target).c_str(), ImGuiComboFlags_HeightLarge)) {
+        const std::string t = modTargetMenu(event);
+        if (!t.empty()) m.target = t, changed = true;
+        ImGui::EndCombo();
+    }
+    if (oneRow) ImGui::SameLine();
+    int source = static_cast<int>(m.source);
+    ImGui::SetNextItemWidth(oneRow ? fs * 12 : std::max(fs * 8, avail - fs * 4));
+    if (ImGui::BeginCombo(tr("By"), tr(kSourceLabels[source]))) {
+        for (int s = 0; s < 6; ++s) {
+            if (ImGui::Selectable(tr(kSourceLabels[s]), s == source)) {
+                m.source = static_cast<ModSource>(s);
+                if ((m.source == ModSource::Parameter || m.source == ModSource::Time) && m.points.empty()) {
+                    float lo = 0, hi = 0;
+                    unitRange(unit, lo, hi);
+                    m.points = {{0.0f, 0.0f}, {m.source == ModSource::Time ? ctx.timelineLength : 1.0f, lo * 0.5f}};
+                }
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(kSourceHelp[s]));
+        }
+        ImGui::EndCombo();
+    }
+    ui::hint(tr(kSourceHelp[static_cast<int>(m.source)]));
+    ImGui::TextDisabled("%s", trf("Unit of its values: {}", unit == ModUnit::Range ? tr("parts of the knob's range (100% = all of it)") : modUnitName(unit)).c_str());
+    const float width = std::max(fs * 16, ImGui::GetContentRegionAvail().x - fs);
+    switch (m.source) {
+        case ModSource::Parameter: {
+            // which parameter: local, global, built-in
+            float xMin = 0.0f, xMax = 1.0f;
+            for (const AudioParameterDesc& p : ctx.parameters)
+                if (p.name == m.parameter) xMin = p.min, xMax = p.max;
+            for (const Builtin& b : kBuiltins)
+                if (m.parameter == b.name) xMin = b.min, xMax = std::strcmp(b.name, "Distance") == 0 ? ctx.maxDistance : b.max;
+            ImGui::SetNextItemWidth(fs * 12);
+            if (ImGui::BeginCombo(tr("Parameter"), m.parameter.empty() ? tr("(choose)") : m.parameter.c_str())) {
+                for (const AudioParameterDesc& p : ctx.parameters)
+                    if (ImGui::Selectable(p.name.c_str(), p.name == m.parameter)) m.parameter = p.name, changed = true;
+                ImGui::SeparatorText(tr("Set by the engine (3D events)"));
+                for (const Builtin& b : kBuiltins) {
+                    if (ImGui::Selectable(tr(b.name), m.parameter == b.name)) m.parameter = b.name, changed = true;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(b.help));
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            int shape = static_cast<int>(m.shape);
+            ImGui::SetNextItemWidth(fs * 7);
+            if (ImGui::BeginCombo(tr("Shape"), tr(kShapes[shape]))) {
+                for (int s = 0; s < 3; ++s)
+                    if (ImGui::Selectable(tr(kShapes[s]), s == shape)) m.shape = static_cast<CurveShape>(s), changed = true;
+                ImGui::EndCombo();
+            }
+            const float now = ctx.parameterValue && !m.parameter.empty() ? ctx.parameterValue(m.parameter) : NAN;
+            changed |= curveEditorFor(m, xMin, std::max(xMax, xMin + 1e-3f), unit, now, ImVec2(width, std::max(fs * 7, ImGui::GetContentRegionAvail().y - fs)));
+            break;
+        }
+        case ModSource::Time: {
+            int shape = static_cast<int>(m.shape);
+            ImGui::SetNextItemWidth(fs * 7);
+            if (ImGui::BeginCombo(tr("Shape"), tr(kShapes[shape]))) {
+                for (int s = 0; s < 3; ++s)
+                    if (ImGui::Selectable(tr(kShapes[s]), s == shape)) m.shape = static_cast<CurveShape>(s), changed = true;
+                ImGui::EndCombo();
+            }
+            float length = ctx.timelineLength;
+            for (const ModPoint& p : m.points) length = std::max(length, p.x);
+            changed |= curveEditorFor(m, 0.0f, std::max(0.1f, length), unit, ctx.timeline, ImVec2(width, std::max(fs * 7, ImGui::GetContentRegionAvail().y - fs)));
+            break;
+        }
+        case ModSource::Lfo: {
+            sourcePicture(m, std::min(width, fs * 20));
+            int shape = static_cast<int>(m.lfoShape);
+            ImGui::SetNextItemWidth(fs * 8);
+            if (ImGui::BeginCombo(tr("Shape"), tr(kLfoShapes[shape]))) {
+                for (int s = 0; s < 6; ++s)
+                    if (ImGui::Selectable(tr(kLfoShapes[s]), s == shape)) m.lfoShape = static_cast<LfoShape>(s), changed = true;
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(fs * 7);
+            if (ImGui::BeginCombo(tr("Sync"), tr(lfoSyncNames()[m.sync]))) {
+                for (int s = 0; s < lfoSyncCount(); ++s)
+                    if (ImGui::Selectable(tr(lfoSyncNames()[s]), s == m.sync)) m.sync = s, changed = true;
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A division of the event's tempo instead of the rate (an event without a tempo uses the rate)."));
+            ui::ValueSpec rate;
+            rate.min = 0.01f, rate.max = 50.0f, rate.defaultValue = 1.0f, rate.scale = ui::ValueScale::Log, rate.unit = "Hz";
+            changed |= ui::knob(tr("Rate"), &m.rate, rate);
+            ImGui::SameLine();
+            changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
+            ImGui::SameLine();
+            ui::ValueSpec phase;
+            phase.min = 0.0f, phase.max = 1.0f, phase.unit = "%";
+            changed |= ui::knob(tr("Phase"), &m.phase, phase);
+            changed |= ImGui::Checkbox(tr("Both ways"), &m.bipolar);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("On: up and down by the depth. Off: only towards the depth."));
+            ImGui::SameLine();
+            changed |= ImGui::Checkbox(tr("Random start"), &m.randomPhase);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Each play starts somewhere else in the cycle (many copies of a sound do not move together)."));
+            break;
+        }
+        case ModSource::Envelope: {
+            sourcePicture(m, std::min(width, fs * 20));
+            changed |= ui::knob(tr("Attack"), &m.attack, secondsSpec(10.0f, 0.01f));
+            ImGui::SameLine();
+            changed |= ui::knob(tr("Hold"), &m.hold, secondsSpec(10.0f, 0.0f));
+            ImGui::SameLine();
+            changed |= ui::knob(tr("Decay"), &m.decay, secondsSpec(10.0f, 0.2f));
+            ImGui::SameLine();
+            ui::ValueSpec sustain;
+            sustain.min = 0.0f, sustain.max = 1.0f, sustain.defaultValue = 1.0f, sustain.unit = "%";
+            changed |= ui::knob(tr("Sustain"), &m.sustain, sustain);
+            ImGui::SameLine();
+            changed |= ui::knob(tr("Release"), &m.release, secondsSpec(10.0f, 0.3f));
+            ImGui::SameLine();
+            changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
+            break;
+        }
+        case ModSource::Random:
+            changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
+            ImGui::SameLine();
+            changed |= ImGui::Checkbox(tr("Both ways"), &m.bipolar);
+            break;
+        case ModSource::Follower: {
+            std::string shown = m.follow;
+            for (const AudioTrack& t : event.tracks)
+                if (t.id == m.follow) shown = trf("Track: {}", t.name);
+            if (m.follow.rfind("bus:", 0) == 0) shown = trf("Bus: {}", m.follow.substr(4));
+            ImGui::SetNextItemWidth(fs * 12);
+            if (ImGui::BeginCombo(tr("Follows"), shown.empty() ? tr("(choose)") : shown.c_str())) {
+                for (const AudioTrack& t : event.tracks)
+                    if (ImGui::Selectable(trf("Track: {}", t.name).c_str(), t.id == m.follow)) m.follow = t.id, changed = true;
+                for (const std::string& b : ctx.buses)
+                    if (ImGui::Selectable(trf("Bus: {}", b).c_str(), m.follow == "bus:" + b)) m.follow = "bus:" + b, changed = true;
+                ImGui::EndCombo();
+            }
+            changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
+            ImGui::SameLine();
+            changed |= ui::knob(tr("Attack"), &m.attack, secondsSpec(2.0f, 0.01f));
+            ImGui::SameLine();
+            changed |= ui::knob(tr("Release"), &m.release, secondsSpec(5.0f, 0.3f));
+            ImGui::SameLine();
+            ui::ValueSpec floor;
+            floor.min = -90.0f, floor.max = -6.0f, floor.defaultValue = -60.0f, floor.unit = "dB", floor.decimals = 0;
+            changed |= ui::knob(tr("Floor"), &m.floorDb, floor);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Below this level the follower reads 0; at 0 dB it reads 1 (the full depth)."));
+            break;
+        }
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+void drawModulation(ImDrawList* dl, const Modulation& m, ImVec2 at, ImVec2 size) { sourcePictureAt(dl, m, at, size); }
+
+std::string modSourceLabel(const Modulation& m) {
+    const std::string name = tr(kSourceShort[static_cast<int>(m.source)]);
+    return m.source == ModSource::Parameter && !m.parameter.empty() ? name + ": " + m.parameter : name;
+}
+
+Modulation newModulation(const AudioEventDesc& event, const std::string& target, ModSource source, float timelineLength) {
+    Modulation m;
+    m.target = target;
+    m.source = source;
+    float lo = 0, hi = 0;
+    unitRange(unitOfTarget(event, target), lo, hi);
+    m.depth = hi * 0.25f;
+    if (source == ModSource::Parameter || source == ModSource::Time) m.points = {{0.0f, 0.0f}, {source == ModSource::Time ? timelineLength : 1.0f, lo * 0.5f}};
+    if (source == ModSource::Parameter && !event.parameters.empty()) m.parameter = event.parameters.front().name, m.points.front().x = event.parameters.front().min, m.points.back().x = event.parameters.front().max;
+    return m;
+}
+
 bool modulationPanel(AudioEventDesc& event, int& selected, const ModulationContext& ctx) {
     const float fs = ImGui::GetFontSize();
     bool changed = false;
@@ -288,165 +475,7 @@ bool modulationPanel(AudioEventDesc& event, int& selected, const ModulationConte
         if (selected < 0) {
             ui::emptyState(tr("No modulation selected"), tr("Pick one on the left, or add one with + Modulation."), ui::Icon::Info);
         } else {
-            Modulation& m = event.modulations[static_cast<size_t>(selected)];
-            const ModUnit unit = unitOfTarget(event, m.target);
-            ImGui::PushID(m.id.c_str());
-            // what it moves, by what
-            const float avail = ImGui::GetContentRegionAvail().x;
-            const bool oneRow = avail > fs * 34;  // both lists on one row when there is room
-            ImGui::SetNextItemWidth(oneRow ? fs * 16 : std::max(fs * 8, avail - fs * 4));
-            if (ImGui::BeginCombo(tr("Moves"), modTargetLabel(event, m.target).c_str(), ImGuiComboFlags_HeightLarge)) {
-                const std::string t = modTargetMenu(event);
-                if (!t.empty()) m.target = t, changed = true;
-                ImGui::EndCombo();
-            }
-            if (oneRow) ImGui::SameLine();
-            int source = static_cast<int>(m.source);
-            ImGui::SetNextItemWidth(oneRow ? fs * 12 : std::max(fs * 8, avail - fs * 4));
-            if (ImGui::BeginCombo(tr("By"), tr(kSourceLabels[source]))) {
-                for (int s = 0; s < 6; ++s) {
-                    if (ImGui::Selectable(tr(kSourceLabels[s]), s == source)) {
-                        m.source = static_cast<ModSource>(s);
-                        if ((m.source == ModSource::Parameter || m.source == ModSource::Time) && m.points.empty()) {
-                            float lo = 0, hi = 0;
-                            unitRange(unit, lo, hi);
-                            m.points = {{0.0f, 0.0f}, {m.source == ModSource::Time ? ctx.timelineLength : 1.0f, lo * 0.5f}};
-                        }
-                        changed = true;
-                    }
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(kSourceHelp[s]));
-                }
-                ImGui::EndCombo();
-            }
-            ui::hint(tr(kSourceHelp[static_cast<int>(m.source)]));
-            ImGui::TextDisabled("%s", trf("Unit of its values: {}", unit == ModUnit::Range ? tr("parts of the knob's range (100% = all of it)") : modUnitName(unit)).c_str());
-            const float width = std::max(fs * 16, ImGui::GetContentRegionAvail().x - fs);
-            switch (m.source) {
-                case ModSource::Parameter: {
-                    // which parameter: local, global, built-in
-                    float xMin = 0.0f, xMax = 1.0f;
-                    for (const AudioParameterDesc& p : ctx.parameters)
-                        if (p.name == m.parameter) xMin = p.min, xMax = p.max;
-                    for (const Builtin& b : kBuiltins)
-                        if (m.parameter == b.name) xMin = b.min, xMax = std::strcmp(b.name, "Distance") == 0 ? ctx.maxDistance : b.max;
-                    ImGui::SetNextItemWidth(fs * 12);
-                    if (ImGui::BeginCombo(tr("Parameter"), m.parameter.empty() ? tr("(choose)") : m.parameter.c_str())) {
-                        for (const AudioParameterDesc& p : ctx.parameters)
-                            if (ImGui::Selectable(p.name.c_str(), p.name == m.parameter)) m.parameter = p.name, changed = true;
-                        ImGui::SeparatorText(tr("Set by the engine (3D events)"));
-                        for (const Builtin& b : kBuiltins) {
-                            if (ImGui::Selectable(tr(b.name), m.parameter == b.name)) m.parameter = b.name, changed = true;
-                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(b.help));
-                        }
-                        ImGui::EndCombo();
-                    }
-                    ImGui::SameLine();
-                    int shape = static_cast<int>(m.shape);
-                    ImGui::SetNextItemWidth(fs * 7);
-                    if (ImGui::BeginCombo(tr("Shape"), tr(kShapes[shape]))) {
-                        for (int s = 0; s < 3; ++s)
-                            if (ImGui::Selectable(tr(kShapes[s]), s == shape)) m.shape = static_cast<CurveShape>(s), changed = true;
-                        ImGui::EndCombo();
-                    }
-                    const float now = ctx.parameterValue && !m.parameter.empty() ? ctx.parameterValue(m.parameter) : NAN;
-                    changed |= curveEditorFor(m, xMin, std::max(xMax, xMin + 1e-3f), unit, now, ImVec2(width, std::max(fs * 7, ImGui::GetContentRegionAvail().y - fs)));
-                    break;
-                }
-                case ModSource::Time: {
-                    int shape = static_cast<int>(m.shape);
-                    ImGui::SetNextItemWidth(fs * 7);
-                    if (ImGui::BeginCombo(tr("Shape"), tr(kShapes[shape]))) {
-                        for (int s = 0; s < 3; ++s)
-                            if (ImGui::Selectable(tr(kShapes[s]), s == shape)) m.shape = static_cast<CurveShape>(s), changed = true;
-                        ImGui::EndCombo();
-                    }
-                    float length = ctx.timelineLength;
-                    for (const ModPoint& p : m.points) length = std::max(length, p.x);
-                    changed |= curveEditorFor(m, 0.0f, std::max(0.1f, length), unit, ctx.timeline, ImVec2(width, std::max(fs * 7, ImGui::GetContentRegionAvail().y - fs)));
-                    break;
-                }
-                case ModSource::Lfo: {
-                    sourcePicture(m, std::min(width, fs * 20));
-                    int shape = static_cast<int>(m.lfoShape);
-                    ImGui::SetNextItemWidth(fs * 8);
-                    if (ImGui::BeginCombo(tr("Shape"), tr(kLfoShapes[shape]))) {
-                        for (int s = 0; s < 6; ++s)
-                            if (ImGui::Selectable(tr(kLfoShapes[s]), s == shape)) m.lfoShape = static_cast<LfoShape>(s), changed = true;
-                        ImGui::EndCombo();
-                    }
-                    ImGui::SameLine();
-                    ImGui::SetNextItemWidth(fs * 7);
-                    if (ImGui::BeginCombo(tr("Sync"), tr(lfoSyncNames()[m.sync]))) {
-                        for (int s = 0; s < lfoSyncCount(); ++s)
-                            if (ImGui::Selectable(tr(lfoSyncNames()[s]), s == m.sync)) m.sync = s, changed = true;
-                        ImGui::EndCombo();
-                    }
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A division of the event's tempo instead of the rate (an event without a tempo uses the rate)."));
-                    ui::ValueSpec rate;
-                    rate.min = 0.01f, rate.max = 50.0f, rate.defaultValue = 1.0f, rate.scale = ui::ValueScale::Log, rate.unit = "Hz";
-                    changed |= ui::knob(tr("Rate"), &m.rate, rate);
-                    ImGui::SameLine();
-                    changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
-                    ImGui::SameLine();
-                    ui::ValueSpec phase;
-                    phase.min = 0.0f, phase.max = 1.0f, phase.unit = "%";
-                    changed |= ui::knob(tr("Phase"), &m.phase, phase);
-                    changed |= ImGui::Checkbox(tr("Both ways"), &m.bipolar);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("On: up and down by the depth. Off: only towards the depth."));
-                    ImGui::SameLine();
-                    changed |= ImGui::Checkbox(tr("Random start"), &m.randomPhase);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Each play starts somewhere else in the cycle (many copies of a sound do not move together)."));
-                    break;
-                }
-                case ModSource::Envelope: {
-                    sourcePicture(m, std::min(width, fs * 20));
-                    changed |= ui::knob(tr("Attack"), &m.attack, secondsSpec(10.0f, 0.01f));
-                    ImGui::SameLine();
-                    changed |= ui::knob(tr("Hold"), &m.hold, secondsSpec(10.0f, 0.0f));
-                    ImGui::SameLine();
-                    changed |= ui::knob(tr("Decay"), &m.decay, secondsSpec(10.0f, 0.2f));
-                    ImGui::SameLine();
-                    ui::ValueSpec sustain;
-                    sustain.min = 0.0f, sustain.max = 1.0f, sustain.defaultValue = 1.0f, sustain.unit = "%";
-                    changed |= ui::knob(tr("Sustain"), &m.sustain, sustain);
-                    ImGui::SameLine();
-                    changed |= ui::knob(tr("Release"), &m.release, secondsSpec(10.0f, 0.3f));
-                    ImGui::SameLine();
-                    changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
-                    break;
-                }
-                case ModSource::Random:
-                    changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
-                    ImGui::SameLine();
-                    changed |= ImGui::Checkbox(tr("Both ways"), &m.bipolar);
-                    break;
-                case ModSource::Follower: {
-                    std::string shown = m.follow;
-                    for (const AudioTrack& t : event.tracks)
-                        if (t.id == m.follow) shown = trf("Track: {}", t.name);
-                    if (m.follow.rfind("bus:", 0) == 0) shown = trf("Bus: {}", m.follow.substr(4));
-                    ImGui::SetNextItemWidth(fs * 12);
-                    if (ImGui::BeginCombo(tr("Follows"), shown.empty() ? tr("(choose)") : shown.c_str())) {
-                        for (const AudioTrack& t : event.tracks)
-                            if (ImGui::Selectable(trf("Track: {}", t.name).c_str(), t.id == m.follow)) m.follow = t.id, changed = true;
-                        for (const std::string& b : ctx.buses)
-                            if (ImGui::Selectable(trf("Bus: {}", b).c_str(), m.follow == "bus:" + b)) m.follow = "bus:" + b, changed = true;
-                        ImGui::EndCombo();
-                    }
-                    changed |= ui::knob(tr("Depth"), &m.depth, depthSpec(unit));
-                    ImGui::SameLine();
-                    changed |= ui::knob(tr("Attack"), &m.attack, secondsSpec(2.0f, 0.01f));
-                    ImGui::SameLine();
-                    changed |= ui::knob(tr("Release"), &m.release, secondsSpec(5.0f, 0.3f));
-                    ImGui::SameLine();
-                    ui::ValueSpec floor;
-                    floor.min = -90.0f, floor.max = -6.0f, floor.defaultValue = -60.0f, floor.unit = "dB", floor.decimals = 0;
-                    changed |= ui::knob(tr("Floor"), &m.floorDb, floor);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Below this level the follower reads 0; at 0 dB it reads 1 (the full depth)."));
-                    break;
-                }
-            }
-            ImGui::PopID();
+            changed |= modulationEditor(event, selected, ctx);
         }
     }
     ImGui::EndChild();

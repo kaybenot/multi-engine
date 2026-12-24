@@ -1,8 +1,8 @@
 # Audio: Music
 
 Instruments for [Audio](package:me.audio): a **synthesizer** and a **sampler**. An instrument track of an audio event
-plays its note clips with one of them (Audio Designer: *Add track > Instrument track*); its notes are drawn in the
-*Notes* tab (a piano roll and a step sequencer, see the Audio package's page). Like everything else in an event, an
+plays its note clips with one of them (Audio Designer: double-click empty space → *Notes*); a double-click on the clip
+opens its notes with a keyboard to play (a piano roll and a step sequencer, see the Audio package's page). Like everything else in an event, an
 instrument's knobs can be modulated, its track has an effect chain and sends, and it works the same in the editor's
 preview and in the game.
 

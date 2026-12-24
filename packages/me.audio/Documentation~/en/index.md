@@ -4,7 +4,7 @@ Game sound, designed in the editor and kept as a sound project inside the game p
 
 | Where | What happens |
 |---|---|
-| editor | the `Audio/` folder, the **Audio Designer** window (events as timelines), the event inspector with previews (in 3D too), the **Audio Mixer** window (buses and snapshots), Project Settings → Audio, emitter range circles in the scene view |
+| editor | the `Audio/` folder, the **Audio Designer** window (events as timelines), the **Sound Graph** window (sounds made from nodes), the event inspector with previews (in 3D too), the **Audio Mixer** window (buses and snapshots), Project Settings → Audio, emitter range circles in the scene view |
 | server | plays nothing. It sets the [AudioEmitter](api:AudioEmitter) and [AudioParameters](api:AudioParameters) components, which replicate like any component, and sends one-shots to the players in range ([Audio.PlayOneShot](api:Audio.PlayOneShot)) |
 | client | plays the emitters' events, those of [Audio.PlayOneShot](api:Audio.PlayOneShot) / [Audio.Start](api:Audio.Start) and those the server sends, hears through the [AudioListener](api:AudioListener) (or the camera) |
 | audio thread | miniaudio decodes and mixes sample-accurately, and 3D sounds go through the spatializer: Steam Audio (package `me.audio.steamaudio`) or the built-in panner |
@@ -17,7 +17,7 @@ The editor creates it the first time a project with this package opens:
 Audio/
   audio.project.json   sample rate, block size, voice limit, global parameters, spatializer settings (Project Settings → Audio)
   Mixer.json           buses (Master + Music, SFX, Ambience, UI) and snapshots (Audio Mixer window)
-  Sources/             sound files: wav, ogg, flac, mp3 (any subfolders)
+  Sources/             sound files: wav, ogg, flac, mp3, and generated ones: soundgraph (any subfolders)
   Events/              audio events *.audioevent (subfolders = groups in C#)
 ```
 
@@ -25,14 +25,22 @@ Sounds outside `Audio/` (e.g. in `Assets/`) are in the wrong place: Tools → Ch
 
 ## Audio Designer
 
-Window → **Audio Designer** (or double-click an event). A toolbar across the top, the **browser** on the left, the **arrangement** with the **clip editor** under it in the middle, the **inspector** of what is selected on the right. The ⓘ button of the toolbar lists every key and mouse gesture.
+Window → **Audio Designer** (or double-click an event). A toolbar across the top, the **browser** on the left, the **arrangement** in the middle, the **inspector** of what is selected on the right. Everything deeper opens in a **window of its own**, as many at once as you like:
+
+| Double-click | Opens |
+|---|---|
+| a clip of **notes** | the piano roll with the instrument's knobs and a **keyboard** to play and record on ([Notes](#instruments-and-notes)) |
+| a clip of a **sound** | the sound (trim, fades) and the **graph of effects it alone goes through** ([Graphs of effects](#graphs-of-effects)) |
+| a **nested event** | that event |
+| **empty space** in a lane, or under the tracks | a list of what to put there: a sound of the project (type to search, ▶ hears it), **notes**, a **generated sound** ([Sound graphs](sound-graphs.md)), another event |
+
+*FX* in a track's header is the graph of the whole track, *Event effects* in the toolbar the graph of the whole event. The ⓘ button of the toolbar lists every key and mouse gesture.
 
 - **Browser**: *Events* lists `Audio/Events` with a search field. The ▶ button of an event plays it with one click, a warning triangle marks a problem (a missing sound file, a bus that is not in the mixer), and right-click → *Find uses* lists the scenes and prefabs that use it. Drag events from here onto an emitter's field. *Sounds* lists `Audio/Sources`: ▶ hears a sound, dragging it onto a track makes a clip. *New event* starts from a template: **One-shot sound** (3D, SFX bus, a little random volume and pitch), **Loop / ambience** (a looping clip, Ambience bus, fades), **Music** (2D, streamed, Music bus) or an empty event.
 - **Toolbar**: *Play* / *Stop* (Space) plays what is on screen **from the playhead** (click or drag in the ruler to move it; while it plays, the sound follows); *Release* lets the event leave its loop region and end (like `AudioInstance.Release`); the playhead's time; the **select** (V) and **knife** (K) tools; *Snap* and the grid step; *Fit* (F); the **loop region**; *3D* opens a view from above where you drag the source around the listener; *Export* writes the event, a part of it or its tracks to files (see [Export, freezing and baking](#export-freezing-and-baking)), or renders the event or the selected clip to a new sound in `Audio/Sources`.
 - **Parameters** (above the arrangement): sliders of the event's parameters drive the preview live. The gear: name, range, default and *seek speed* (e.g. engine RPM rises smoothly even when game code sets it in jumps). Next to them sliders of the global parameters.
-- **Arrangement**: tracks of **clips**; a clip shows the waveform of its sound from where it begins in it (backwards when reversed; a looping clip repeats it, with a mark where each round begins). Drag a clip to move it (to another track too). Drag its **left edge to trim** it: the start and the offset into the sound move together, so the content stays where it is. Drag its **right edge** for its length; past the end of its sound the clip **loops**. **Alt + drag** slips the content inside the clip. The bar at its top middle is its **gain** (drag up / down, double-click: 0 dB); the handles at its top corners are its **fades**, drawn in the shape of their curve. The **knife** cuts a clip where you click; **S** cuts the selected clips (or every clip) at the playhead; **Ctrl+J** joins two clips that follow each other. Right-click: cut, join, **reverse**, loop, fade curves (*linear*, *equal power*, *exponential*, *S-curve*), **normalize** (peak to -1 dBFS, or loudness to -16 LUFS, as the clip's gain: the file stays as it is), play the clip alone, render it to a new file. Clips that overlap on a track **crossfade** over the overlap (an X shows where). Drag over empty space to select with a box, Ctrl / Shift + click to add to the selection. Ctrl+C / Ctrl+V / Ctrl+D: copy, paste at the playhead, duplicate; Delete removes. Clips snap to the grid, to each other's edges and to the playhead (Shift: freely). Double-click or drop a sound file to add a clip. The orange bar on the ruler is the loop region: drag its ends or its middle. Ctrl + wheel zooms at the cursor, the middle mouse button pans.
-- **Track header**: *M* mutes (saved with the event), *S* is solo (for listening only), *A* opens the track's **automation** in a lane under it (curves of volume in dB or pitch in semitones against a parameter: click adds a point, drag moves it, right-click deletes it; a vertical line shows the parameter's value now), the **volume** slider (drag, Shift: finer, wheel, double-click: 0 dB, Ctrl+click: type) and a **meter** of the preview.
-- **Clip editor** (under the arrangement): the selected clip's whole sound; the part it plays is bright. Drag the edges of that part to trim the clip, the handles at the top for its fades. *Play clip* plays it alone.
+- **Arrangement**: tracks of **clips**; a clip shows the waveform of its sound from where it begins in it (backwards when reversed; a looping clip repeats it, with a mark where each round begins). Drag a clip to move it (to another track too). Drag its **left edge to trim** it: the start and the offset into the sound move together, so the content stays where it is. Drag its **right edge** for its length; past the end of its sound the clip **loops**. **Alt + drag** slips the content inside the clip. The bar at its top middle is its **gain** (drag up / down, double-click: 0 dB); the handles at its top corners are its **fades**, drawn in the shape of their curve. The **knife** cuts a clip where you click; **S** cuts the selected clips (or every clip) at the playhead; **Ctrl+J** joins two clips that follow each other. Right-click: cut, join, **reverse**, loop, fade curves (*linear*, *equal power*, *exponential*, *S-curve*), **normalize** (peak to -1 dBFS, or loudness to -16 LUFS, as the clip's gain: the file stays as it is), play the clip alone, render it to a new file. Clips that overlap on a track **crossfade** over the overlap (an X shows where). Drag over empty space to select with a box, Ctrl / Shift + click to add to the selection. Ctrl+C / Ctrl+V / Ctrl+D: copy, paste at the playhead, duplicate; Delete removes. Clips snap to the grid, to each other's edges and to the playhead (Shift: freely). Double-click empty space, or drop a sound file, to add a clip; clips of sounds and of notes can share a track. The orange bar on the ruler is the loop region: drag its ends or its middle. Ctrl + wheel zooms at the cursor, the middle mouse button pans.
+- **Track header**: *FX* opens the graph of the track's effects, the speaker (on a track with an instrument) its knobs and a keyboard; *M* mutes (saved with the event), *S* is solo (for listening only), *A* opens the track's **automation** in a lane under it (curves of volume in dB or pitch in semitones against a parameter: click adds a point, drag moves it, right-click deletes it; a vertical line shows the parameter's value now), the **volume** slider (drag, Shift: finer, wheel, double-click: 0 dB, Ctrl+click: type) and a **meter** of the preview.
 - **Inspector**: the selected clip (sounds with a playlist: *Random* with weights and no repeat in a row, *Shuffle*, *Sequential*; start, length, offset, loop, reverse, volume and pitch with randomization, fades and their curves, **probability** and a **condition**: it plays only if a parameter is in a range when the playhead reaches it), its track (name, volume, mute, crossfades and their curve) and the event's macros: volume and pitch with randomization, *Stream* (music, long ambiences), *Preload*, the bus, 3D (min / max distance, **reach**, rolloff, *Spatial blend*, **HRTF**, air absorption, occlusion), voices (**priority**, max instances, what happens when full, cooldown), fade in and the fade-out when stopped.
 
 Changes stay in the window until saved (**Ctrl+S**); undo and redo work, the window's title shows a star while there are unsaved changes, and the editor asks before they are lost. The Inspector's view of an event shows a preview, a summary and the macros and edits **the same document** as the Designer: an event is written from one place.
@@ -62,7 +70,7 @@ A footstep event, for example, can nest a "cloth rustle" event used by other eve
 
 ## Modulation
 
-The *Modulation* tab under the arrangement lists what moves in the event. A modulation moves one property - a track's or the event's **volume** or **pitch**, or any knob of an **effect** of the event (a filter's cutoff, a reverb's mix, an EQ band's gain) - by one source:
+The *Modulation* window (toolbar) lists what moves in the event; in the graphs of effects the same modulations are nodes wired to the knobs they move. A modulation moves one property - a track's or the event's **volume** or **pitch**, or any knob of an **effect** of the event (a filter's cutoff, a reverb's mix, an EQ band's gain) - by one source:
 
 | Source | What it does |
 |---|---|
@@ -79,9 +87,9 @@ Curves of a track's volume and pitch against a parameter can still be drawn on t
 
 ## Effects
 
-Effects sit in **chains**, and there are three places for a chain: a **track** of an event (its sound after its volume), the **event** (the sum of its tracks) and a **bus** of the mixer. Every chain is the same kind of thing and holds the same effects.
+Effects sit in **chains**, and there are four places for a chain: a **clip** (that sound alone, or those notes), a **track** of an event (its sound after its volume), the **event** (the sum of its tracks) and a **bus** of the mixer. Every chain is the same kind of thing and holds the same effects.
 
-- In the **Audio Designer**: the *Effects* tab under the arrangement shows the chain of the selected track (or another track, or the event's) as a rack of devices from left to right. *+ Effect* adds one from the list (by category: Filter, Dynamics, Space, ...); a device has a bypass button, a menu (move, remove), and its parameters as knobs (drag, Shift: finer, wheel, double-click: default, Ctrl+click: type a value). Drag a device by its title to move it. Next to a track's chain are its **sends**: copies of the track's sound to buses of the mixer, e.g. a shared reverb. While the preview plays, every change is heard at once.
+- In the **Audio Designer** a chain is a **graph** in a window of its own, see below. While the preview plays, every change is heard at once.
 - In the **Audio Mixer**: a strip's effects are buttons; click one for its knobs, right-click to move, bypass or remove it.
 - **Presets**: the menu of a device (the *...* button, or right-click in the mixer) has *Presets* for most effects: *Telephone* or *Low cut 80 Hz* for the EQ, *Behind a wall* for the filter, *Slapback* for the delay, *Cave* for the room reverb, and so on. A preset sets every parameter of the effect (the ones it does not name to their defaults).
 - **Panels of their own**: the *EQ* draws its curve over the live spectrum (drag a numbered handle to set a band's frequency and gain, the buttons 1-8 pick the band whose controls are shown), the *Compressor* its transfer curve and gain reduction, the *Filter* its response, the *Spectrum analyzer* its bands and the *Loudness meter* its numbers. Live values appear while the preview (or, in the mixer, the game) plays.
@@ -90,6 +98,19 @@ Effects sit in **chains**, and there are three places for a chain: a **track** o
 - **Tails**: an event with a reverb or a delay keeps sounding after its last sound ended, until the tail has died away.
 - **Effects of your own**: a project package with C++ code registers them (`me/audio/Plugin.h`, see [Effects and instruments of your own](plugins.md)); they appear in the same lists, with a panel made from their parameters, and work on tracks, events and buses. The sample *Custom Effect* (Package Manager → Audio → Samples) is a complete package with an effect and an instrument. An event or mixer that uses an effect whose package is off still opens: the effect is shown as missing, passes the sound through, and its settings stay in the file.
 - An effect that puts out NaN or infinity is taken out of its chain (the sound goes past it) and named in the console.
+
+### Graphs of effects
+
+Double-click a sound for the graph it alone goes through, *FX* on a track for the track's, *Event effects* for the event's. The sound runs from left to right:
+
+- the node on the left is **where the sound comes from** (the clip, the track, all tracks) with its volume and pitch, the one on the right **where it goes** (the track, the event, the bus);
+- **right-click** the canvas, press **Space** over it or use *Add effect*: a list with a search field. An effect lands in the wire of the selected node, or at the end. **Drag from a pin** to a pin to wire; dropped on empty space, a wire opens the list. Alt + click cuts a wire, Delete removes a node, Ctrl+C / Ctrl+V copy nodes, also between windows;
+- the most used knobs are **on the node**; click a node for **all of its settings** on the right (its panel with curves and presets, bypass, *Driven by*);
+- a wire may **split**: one path dry, one through a reverb, mixed again where both arrive. Select the node they arrive at for the level of each;
+- **LFOs, envelopes, curves of a game parameter, curves in time, random values and followers** are nodes too (*Add movement*): wire one to the pin of the knob it should move. They are the event's [modulations](#modulation), the same as in the *Modulation* window;
+- the graph of the **event** also holds what only makes sense for the whole: **Spatialize** (its place in the world: distances, HRTF, how it gets quieter; removing the node makes the event 2D), the bus, voices and cooldown on the node on the right.
+
+A chain without splits is stored as a plain list as before, and events of older versions sound the same as they did.
 
 The built-in effects, by category (every one with its parameters, ids, ranges and presets: [Audio effects](effects.md)):
 
@@ -119,7 +140,7 @@ event without a tempo counts in seconds, as before.
 rename or remove). A section is a named range (*Explore*, *Combat*) that loops until something leaves it; an event
 with sections plays them instead of its loop region.
 
-**Transitions** (the *Transitions* tab) move the music between sections and markers:
+**Transitions** (the *Transitions* button of the toolbar) move the music between sections and markers:
 
 | | |
 |---|---|
@@ -147,29 +168,31 @@ that comes in with `Intensity`).
 
 ### Instruments and notes
 
-The quickest start: open the **Notes** tab and press **New note clip**. It adds an instrument track with the synthesizer
-when the event has none, puts a clip of one bar on it and opens its piano roll. No MIDI file is needed: importing one is
-optional.
+**Double-click empty space** in a lane and choose **Notes**: a bar of notes played by the synthesizer (or by another
+instrument: the sampler of [Audio: Music](package:me.audio.music), a [sound graph](sound-graphs.md), one of your own) and
+its window. *Add track > Notes* does the same on a new track. No MIDI file is needed. A track has one instrument for all its notes; clips of sounds can be on the same track.
 
-*Add track > Instrument track* adds a track that plays notes with an instrument: the synthesizer or the sampler of
-[Audio: Music](package:me.audio.music), or an instrument of your own (a plugin of kind Instrument, `me/audio/Plugin.h`).
-Double-click its lane for a **note clip**: a clip that plays a **pattern** (notes in beats), repeated over the clip's
-length. A pattern is shared: clips that play the same one change together (*x2* on the clip says so), and *Make unique*
-(right-click the clip) gives a clip a copy of its own.
+A clip of notes plays a **pattern** (notes in beats), repeated over the clip's length. A pattern is shared: clips that
+play the same one change together (*x2* on the clip says so), and *Make unique* gives a clip a copy of its own.
 
-The **Notes** tab edits the selected clip's pattern:
+The **notes window** (double-click the clip):
 
+- **Keyboard** (at the bottom): click its keys, or play on the computer's: `Z S X D C V G B H N J M` is an octave,
+  `Q 2 W 3 E R 5 T 6 Y 7 U` the one above. The octave and the velocity are above the keys.
+- **Record**: the clip plays round and round with a metronome, and what you play becomes notes; *Quantize* moves them to
+  the grid. Each round adds to the ones before. Click again to stop.
 - **Piano roll**: click to add a note (drag on to set its length), drag a note to move it, drag its right end to make
   it longer, right-click or Delete removes it; Ctrl + click selects several. The velocities are bars under the notes:
   drag one up or down. Ctrl + wheel zooms, the wheel scrolls the keys. Notes snap to the grid (beats, halves,
   quarters, eighths, triplets); Shift: freely.
 - **Steps**: a row per key (a drum kit's sounds), a cell per grid step; click a cell to switch it on or off.
-- **MIDI**: put a `.mid` file into `Audio/` and import it into the pattern, or as new instrument tracks (one per MIDI
-  track, a synthesizer each and the sampler as a drum kit for General MIDI drums, with the file's tempo when the
-  event has none); *Export this pattern as MIDI* writes a `.mid` into `Audio/`.
+- **The instrument**: the list in the toolbar changes it, *Knobs* shows its presets, panel and knobs next to the notes.
+  *Effects* opens the graph of this clip alone.
+- **MIDI file**, for music you already have: put a `.mid` into `Audio/` and import it into the pattern, or as new tracks
+  (one per MIDI track, a synthesizer each and the sampler as a drum kit for General MIDI drums, with the file's tempo when
+  the event has none); *Export this pattern as MIDI* writes a `.mid` into `Audio/`.
 
-The *Effects* tab of an instrument track shows the instrument first (choose another, presets, its panel and knobs),
-then the track's effects. Notes play to the sample like clips; a note cut by a transition gets its note-off there.
+Notes play to the sample like clips; a note cut by a transition gets its note-off there.
 
 ### Music in game code
 
@@ -291,7 +314,7 @@ AudioBusLevel music = Audio.GetBusLevel("Music");               // its meters: p
 ```
 
 An event's own effects are not set from game code directly: give the event a parameter and modulate the effect with
-it (the *Modulation* tab), so the designer decides what the number does.
+it (the *Modulation* window), so the designer decides what the number does.
 
 Events as component fields still work (`[AssetType(AssetKind.AudioEvent)] public AssetRef Footstep;`) and can be dragged in the inspector.
 
@@ -299,13 +322,16 @@ Emitters in the scene: Entity → Audio → **Audio Emitter**. *Play on start* p
 
 The files are JSON, so they read well in git diffs. **AI assistants** (the editor's MCP server) have `audio_event`
 (every part of an event: tracks, clips, chains, instruments, modulations, tempo, sections, transitions, patterns; it
-also answers what a build bakes of it), `audio_plugins` (the effects and instruments there are, with their
+also answers what a build bakes of it), `audio_sound_graph` (makes a sound from nodes, without any sound file, and measures it), `audio_sound_nodes` (the nodes,
+formulas and ready-made graphs), `audio_analyze` (what any sound is like in numbers, to bring one close to another),
+`audio_plugins` (the effects and instruments there are, with their
 parameters), `audio_render` (an offline render with its length, peak, true peak, loudness, octave bands and level over
 time, so an assistant can "listen" without speakers), `audio_mixer` (buses, chains, snapshots, levels) and
 `audio_status` (the engine, what plays and what it costs).
 
 **Editor code** in C# does the same through `MultiEngine.Editor.AudioDesign`: `Read` / `Write` an event, `AddAudioTrack`,
-`AddInstrumentTrack`, `SetPattern`, `AddEffect`, `Render` (the same numbers), `Plugins`, `Mixer`. For a generator of
+`AddInstrumentTrack`, `SetPattern`, `AddEffect`, `Render` (the same numbers), `Plugins`, `Mixer`, `WriteSoundGraph`,
+`Analyze`. For a generator of
 variations, an import pipeline or an `[EditorTool]`.
 
 ## CPU budget
