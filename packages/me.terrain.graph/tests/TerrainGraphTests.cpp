@@ -4,6 +4,7 @@
 // generating into terrain data keeps the sculpting, painting and volumes, and the sample (graph +
 // material) works together.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -12,6 +13,7 @@
 
 #include "GraphEvaluator.h"
 #include "me/core/Hash.h"
+#include "me/core/JobSystem.h"
 #include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainVolumes.h"
 #include "me/testing/Check.h"
@@ -270,6 +272,31 @@ int main(int argc, char** argv) {
         j["version"] = kGraphVersion + 1;
         Graph newer;
         CHECK(!fromJson(j, newer));
+    }
+
+    std::printf("shared by threads\n");
+    {
+        // what play mode in the editor does: many terrains of one graph at a time, on the job system
+        const Graph g = mountains();
+        constexpr int kTerrains = 24;
+        std::vector<EvalResult> alone(kTerrains), together(kTerrains);
+        const auto at = [](size_t i) { return request(static_cast<float>(i % 5) * 128.0f, static_cast<float>(i / 5) * 128.0f); };
+        for (size_t i = 0; i < alone.size(); ++i) {
+            Evaluator e(2);
+            CHECK(e.evaluate(g, at(i), alone[i]));
+        }
+        SharedEvaluator shared;
+        std::atomic<int> failed{0};
+        for (int round = 0; round < 3; ++round) {
+            JobSystem::instance().parallelFor(kTerrains, 1, [&](size_t begin, size_t end, unsigned) {
+                for (size_t i = begin; i < end; ++i) {
+                    if (i % 7 == 0) shared.clearFiles();
+                    if (!shared.evaluate(g, at(i), together[i])) ++failed;
+                }
+            });
+            CHECK(failed == 0);
+            for (size_t i = 0; i < alone.size(); ++i) CHECK(together[i].heights == alone[i].heights && together[i].nodeErrors.empty());
+        }
     }
 
     std::printf("into terrain data\n");

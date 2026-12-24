@@ -321,4 +321,26 @@ bool Evaluator::evaluate(const Graph& g, const EvalRequest& req, EvalResult& res
     return true;
 }
 
+// ================================================================================ shared by threads
+
+void SharedEvaluator::setHeightmapReader(Evaluator::HeightmapReader reader) {
+    reader_ = reader;
+    evaluator_.setHeightmapReader(std::move(reader));
+}
+
+bool SharedEvaluator::evaluate(const Graph& graph, const EvalRequest& request, EvalResult& result) {
+    // (not a mutex: a thread that waits for the evaluator's own jobs may take up another terrain and come here again)
+    if (busy_.exchange(true, std::memory_order_acquire)) {
+        Evaluator own;
+        own.setHeightmapReader(reader_);
+        return own.evaluate(graph, request, result);
+    }
+    struct Release {
+        std::atomic<bool>& busy;
+        ~Release() { busy.store(false, std::memory_order_release); }
+    } release{busy_};
+    if (stale_.exchange(false)) evaluator_.clearFiles();
+    return evaluator_.evaluate(graph, request, result);
+}
+
 }  // namespace me::terraingraph

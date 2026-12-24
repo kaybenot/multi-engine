@@ -41,7 +41,7 @@ internal static partial class Program
     {
         // half a millimeter at a time, 1000 km away, where a float has steps of 6 cm
         bool nowhere = true;
-        var place = nowhere ? WorldPosition.Zero : t.Position;  // (a Vector3 on one side does not compile: CS0172)
+        var place = nowhere ? WorldPosition.Zero : new Transform { Position = new Vector3(1, 2, 3) }.Position;  // (a Vector3 on one side does not compile: CS0172)
         Check(place == Vector3.Zero && place.Length() == 0f, "WorldPosition.Zero");
         var start = WorldPosition.FromDoubles(1_000_000.25, 2, -3_000_000.125);
         var t = new Transform { Position = start };

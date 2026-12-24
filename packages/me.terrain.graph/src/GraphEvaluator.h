@@ -15,6 +15,7 @@
 // compute variant); v1 is CPU only.
 #include <condition_variable>
 #include <cstdint>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -97,6 +98,20 @@ private:
     HeightmapReader reader_;
     std::map<std::string, std::unique_ptr<Heightmap>> files_;
     std::mutex filesMutex_;
+};
+
+// An evaluator several threads may use at a time: it keeps its cache for whoever comes first (generating the same terrain again
+// is quicker), and a call that finds it at work evaluates on its own. A playing game generates many terrains at once.
+class SharedEvaluator {
+public:
+    void setHeightmapReader(Evaluator::HeightmapReader reader);  // before the first evaluate
+    void clearFiles() { stale_ = true; }                          // a heightmap file changed (the next evaluate reads them again)
+    bool evaluate(const Graph& graph, const EvalRequest& request, EvalResult& result);
+
+private:
+    Evaluator evaluator_;
+    Evaluator::HeightmapReader reader_;
+    std::atomic<bool> busy_{false}, stale_{false};
 };
 
 // Value ranges of every node's outputs (no evaluation needed).

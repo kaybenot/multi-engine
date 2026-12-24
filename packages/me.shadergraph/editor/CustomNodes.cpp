@@ -117,6 +117,12 @@ std::vector<NodeDef> parseNodeLibrary(const std::string& text, const std::string
     size_t at = 0;
     while ((at = text.find("@node", at)) != std::string::npos) {
         const size_t lineEnd = text.find('\n', at);
+        // a marker starts its comment line; anywhere else it is prose about markers
+        const size_t lineStart = at == 0 ? 0 : text.rfind('\n', at - 1) + 1;
+        if (text.find_first_not_of(" \t/*", lineStart) != at) {
+            at += 5;
+            continue;
+        }
         std::string header = trim(text.substr(at + 5, lineEnd == std::string::npos ? std::string::npos : lineEnd - at - 5));
         at = lineEnd == std::string::npos ? text.size() : lineEnd + 1;
         std::string description;
