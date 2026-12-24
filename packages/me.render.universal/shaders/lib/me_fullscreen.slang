@@ -2,7 +2,7 @@
 // draws one triangle over its target and reads what the pass hands it:
 //
 //   set 2, binding 0  Blit Source: the image so far (camera color) or the pass's source texture
-//   set 2, binding 1  Scene Depth: the camera depth (0 = near, 1 = far; Vulkan clip space)
+//   set 2, binding 1  Scene Depth: the camera depth (1 = near, 0 = far: me_depth.slang)
 //
 // The camera image is linear: before post-processing HDR and pre-exposed (values above 1 are
 // common), after it display-referred 0..1. Effects read meSampleBlitSource() and write
@@ -36,7 +36,7 @@ float4 meSampleBlitSource(float2 uv) { return meBlitSourceTexture.SampleLevel(uv
 // The source as stored (no color conversion): exact copies.
 float4 meSampleBlitSourceRaw(float2 uv) { return meBlitSourceTexture.SampleLevel(uv, 0); }
 
-// Raw depth (0..1) at uv.
+// Raw depth (1 = near, 0 = far) at uv.
 float meSampleSceneDepth(float2 uv) { return meSceneDepthTexture.SampleLevel(uv, 0).r; }
 
 // What a full-screen shader returns (linear).

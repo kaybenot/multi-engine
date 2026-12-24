@@ -181,6 +181,9 @@ struct SceneLighting {
     std::map<std::string, std::shared_ptr<void>> extensions;
 };
 
+// What the camera's depth buffer holds where nothing was drawn (it is reversed: 1 near, 0 far).
+inline constexpr float kFarDepth = 0.0f;
+
 struct SceneView {
     Mat4 view = Mat4::identity();
     Mat4 projection = Mat4::identity();  // Vulkan clip space (perspective() in Math.h)
@@ -207,6 +210,8 @@ struct SceneView {
     Vec3 renderOrigin;
 
     Mat4 viewProj() const { return projection * view; }
+    // What the camera's depth buffer is drawn with: the projection with its depth reversed (1 near, 0 far).
+    Mat4 depthProjection() const { return reversedDepth(projection, nearPlane, farPlane); }
 };
 
 // Where materials, shaders and textures come from (by asset id). The editor and the game set

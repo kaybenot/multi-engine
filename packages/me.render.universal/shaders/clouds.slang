@@ -6,6 +6,7 @@
 // and a map of the clouds' transmittance towards the sun shadows the ground (meCloudShadow).
 // Set 0 is the scene's frame set, set 1 the clouds'.
 #include "me_tier.slang"
+#include "me_depth.slang"
 #include "me_fog.slang"
 
 struct CloudParams
@@ -222,8 +223,8 @@ float cloudNoise2D(float2 uv)  // interleaved gradient noise
 float3 cloudViewDir(float2 uv, out float3 origin)
 {
     float2 ndc = uv * 2.0 - 1.0;
-    float4 far = mul(meInvViewProjMatrix(), float4(ndc, 1.0, 1.0));
-    float4 near = mul(meInvViewProjMatrix(), float4(ndc, 0.0, 1.0));
+    float4 far = mul(meInvViewProjMatrix(), float4(ndc, ME_DEPTH_FAR, 1.0));
+    float4 near = mul(meInvViewProjMatrix(), float4(ndc, ME_DEPTH_NEAR, 1.0));
     float3 farP = far.xyz / far.w, nearP = near.xyz / near.w;
     origin = meFrame.cameraPos.w > 0.5 ? nearP : meFrame.cameraPos.xyz;
     return normalize(farP - nearP);
@@ -411,7 +412,7 @@ float4 cloudLayer(float3 o, float3 d)
 float4 psClouds(CloudVaryings v) : SV_Target
 {
     float depth = ME_LOAD(depthTexture, int3(int2(v.position.xy), 0)).r;
-    if (depth < 1.0)
+    if (!meDepthIsFar(depth))
         return float4(0, 0, 0, 1);  // something is in front of the sky
     float3 o;
     float3 d = cloudViewDir(v.uv, o);

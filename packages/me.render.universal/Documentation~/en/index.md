@@ -187,6 +187,8 @@ Project Settings → Rendering → **Renderer Features** is the pipeline's list 
 | **Full Screen Pass** | draws a material over the whole image: a built-in effect (Grayscale, Invert, Sepia, Vignette) or a Shader Graph of the *Full Screen* type, which reads the image so far (*Blit Source*) and the depth (*Scene Depth*) |
 | **Render Objects** | draws objects of a queue and rendering layers again, optionally with another material and depth test: outlines, objects seen through walls, a layer always on top |
 
+The camera depth is reversed: 1 at the near plane, 0 at the far plane and where nothing was drawn. That keeps surfaces kilometers away in order, so a far clip of 50 km works. *Scene Depth* in Shader Graph gives meters (*Eye*); only code that reads the raw value has to know. Depth tests keep their meaning (*Less Equal*: nearer or the same).
+
 Your own features are C# classes in the game's scripts (or C++ in a package). They appear in the same list.
 
 ## Usage example

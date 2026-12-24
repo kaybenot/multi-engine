@@ -107,13 +107,13 @@ public:
         const auto drawGBuffer = f.drawGBuffer;
         g.addPass("G-Buffer", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             for (uint32_t i = 0; i < 3; ++i) b.setColor(i, targets[i], RGLoad::Clear, {0, 0, 0, 0});  // target 2 alpha 0: no surface
-            b.setDepth(f.depth, f.depthLoad, 1.0f, true);
+            b.setDepth(f.depth, f.depthLoad, kFarDepth, true);
             return [drawGBuffer](RGContext& c) { drawGBuffer(c); };
         });
         if (f.recordOcclusion && f.recordOcclusion()) {  // what the last frame hid and this one shows
             g.addPass("G-Buffer (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 for (uint32_t i = 0; i < 3; ++i) b.setColor(i, targets[i], RGLoad::Load);
-                b.setDepth(f.depth, RGLoad::Load, 1.0f, true);
+                b.setDepth(f.depth, RGLoad::Load, kFarDepth, true);
                 return [draw = f.drawDisoccluded](RGContext& c) { draw(c); };
             });
         }

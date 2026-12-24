@@ -93,7 +93,7 @@ public readonly unsafe struct RenderContext
 
     /// <summary>The camera of this frame.</summary>
     /// <param name="view">World to view matrix.</param>
-    /// <param name="projection">View to clip matrix (Vulkan).</param>
+    /// <param name="projection">View to clip matrix the camera depth is drawn with (Vulkan; depth is 1 at the near plane and 0 at the far plane).</param>
     /// <param name="position">Camera position.</param>
     /// <param name="time">Seconds (shader Time).</param>
     public void GetCamera(out Matrix4x4 view, out Matrix4x4 projection, out Vector3 position, out float time)

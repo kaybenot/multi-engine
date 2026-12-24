@@ -189,7 +189,7 @@ bool Vfx::init(SceneRenderer& renderer, const ExtensionInit& in, std::string* er
                                         rhi::stage::None, 0, rhi::stage::Clear, rhi::access::TransferWrite);
             const float black[4] = {0, 0, 0, 0};
             cmd.clearColor(ci, rhi::Layout::TransferDst, black, 0, 1, 0, 1);
-            cmd.clearDepth(di, rhi::Layout::TransferDst, 1.0f);
+            cmd.clearDepth(di, rhi::Layout::TransferDst, kFarDepth);
             const rhi::Stages readers = rhi::stage::VertexShader | rhi::stage::FragmentShader | kCompute;
             rhi::imageBarrier(cmd, ci, rhi::aspect::Color, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly,
                                         rhi::stage::Clear, rhi::access::TransferWrite, readers, rhi::access::ShaderSampledRead);

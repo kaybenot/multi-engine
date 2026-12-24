@@ -6,6 +6,7 @@
 
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/render/SceneTypes.h"
 
 namespace me::render {
 namespace {
@@ -563,7 +564,7 @@ rhi::Pipeline Sky::backgroundPipeline(rhi::Format color, rhi::Format depth) {
         pci.samples = 1;
         pci.depthTest = true;
         pci.depthWrite = false;
-        pci.depthCompare = rhi::CompareOp::LessOrEqual;  // only where the depth is still the far plane
+        pci.depthCompare = rhi::CompareOp::GreaterOrEqual;  // (reversed depth) only where the depth is still the far plane
         rhi::BlendState blend;
         blend.writeMask = 0xF;
         pci.blend = std::span<const rhi::BlendState>(&blend, 1);
@@ -622,7 +623,7 @@ void Sky::recordBackground(RenderGraph& g, uint32_t frameIndex, RGTexture color,
         if (transmittance) b.read(transmittance);
         if (skyView) b.read(skyView);
         b.setColor(0, color, RGLoad::Load);
-        b.setDepth(depth, RGLoad::Load, 1.0f, false);
+        b.setDepth(depth, RGLoad::Load, kFarDepth, false);
         return [=](RGContext& c) {
             rhi::ResourceSet set = kit->allocateSet(frameIndex);
             if (!set) return;
