@@ -27,7 +27,7 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [ENet6](https://github.com/SirLynix/enet6), a fork of [ENet](https://github.com/lsalzman/enet) with IPv6 | 6.1.4 (commit 32db48d) | MIT | UDP transport (`me.net.enet`) |
 | [Monocypher](https://github.com/LoupVaillant/Monocypher) | 4.0.3 | BSD-2-Clause OR CC0-1.0 | connection encryption (`me.netcode`: SecureChannel, used by `me.net.enet` and `me.net.websocket`), signed packages (`me.core`, with its optional Ed25519) |
 | [zstd](https://github.com/facebook/zstd) | 1.5.7 | BSD-3-Clause (dual-licensed with GPL-2.0; used under BSD) | `.mepak` content packages (core) |
-| [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | 5.6.0 | MIT | `me.physics` |
+| [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | 5.7.0 | MIT | `me.physics` |
 | [Recast & Detour](https://github.com/recastnavigation/recastnavigation) | 1.6.0 | Zlib | `me.navigation` |
 | [Open Asset Import Library (assimp)](https://github.com/assimp/assimp) | 6.0.5 | BSD-3-Clause | model import (editor only) |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | simplified copies of models at import (editor only) |
