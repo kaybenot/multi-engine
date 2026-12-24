@@ -20,7 +20,7 @@
 struct VfxSource
 {
     bool fromEvent;
-    float3 position;   // world space
+    float3 position;   // world space (from the anchor)
     float3 velocity;
     float4 color;
     float age;
@@ -138,10 +138,18 @@ void csUpdate(uint3 id : SV_DispatchThreadID)
         return;
     uint index = list == 0 ? vfxAlive0[id.x] : vfxAlive1[id.x];
     VfxParticle P = vfxLoad(index);
+    float3 moved = vfxPush.eventPos.xyz;  // the effect has a new anchor: its positions count from there now
+#if VFX_WORLD_SPACE
+    P.position += moved;
+    P.targetPosition += moved;
+#endif
     if (vfxUpdateParticle(P))
     {
         vfxStore(index, P);
 #if VFX_TRAIL > 0
+        if (any(moved != 0.0))
+            for (uint k = 0; k < VFX_TRAIL; ++k)
+                vfxTrail[index * VFX_TRAIL + k].xyz += moved;
         if (VFX_COUNTER(base + kVfxTrailSample) != 0)
             vfxTrail[index * VFX_TRAIL + VFX_COUNTER(base + kVfxTrailSlot)] = float4(vfxSimToWorld(P.position), vfxTotalTime());
 #endif

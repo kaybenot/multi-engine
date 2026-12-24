@@ -7,6 +7,7 @@
 #include <DetourAlloc.h>
 #include <DetourNavMesh.h>
 
+#include "NavDetour.h"
 #include "NavLive.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
@@ -44,7 +45,7 @@ NavMeshPtr createNavMesh(const AgentMesh& agent, float tileSize, uint32_t maxTil
         return nullptr;
     }
     dtNavMeshParams params{};
-    params.orig[0] = params.orig[1] = params.orig[2] = 0.0f;
+    params.orig[0] = params.orig[1] = params.orig[2] = 0.0;
     params.tileWidth = tileSize;
     params.tileHeight = tileSize;
     params.maxTiles = static_cast<int>(std::max<uint32_t>({count, maxTiles, 1u}));
@@ -199,8 +200,8 @@ DebugMesh debugMesh(const dtNavMesh& mesh) {
         DebugTile dt;
         dt.x = h.x;
         dt.z = h.y;
-        std::memcpy(dt.bmin, h.bmin, sizeof(dt.bmin));
-        std::memcpy(dt.bmax, h.bmax, sizeof(dt.bmax));
+        dt.bmin = fromDt(h.bmin);
+        dt.bmax = fromDt(h.bmax);
         dt.polygons = static_cast<uint32_t>(h.polyCount);
         out.tiles.push_back(dt);
         for (int p = 0; p < h.polyCount; ++p) {
@@ -211,9 +212,9 @@ DebugMesh debugMesh(const dtNavMesh& mesh) {
                     if (tile->offMeshCons[c].poly == p) con = &tile->offMeshCons[c];
                 if (!con) continue;
                 DebugLink l;
-                l.start = {con->pos[0], con->pos[1], con->pos[2]};
-                l.end = {con->pos[3], con->pos[4], con->pos[5]};
-                l.radius = con->rad;
+                l.start = fromDt(&con->pos[0]);
+                l.end = fromDt(&con->pos[3]);
+                l.radius = static_cast<float>(con->rad);
                 l.bidirectional = (con->flags & DT_OFFMESH_CON_BIDIR) != 0;
                 l.area = areaOfDetour(poly.getArea());
                 l.entity = con->userId;
@@ -223,10 +224,7 @@ DebugMesh debugMesh(const dtNavMesh& mesh) {
             DebugPolygon dp;
             dp.area = areaOfDetour(poly.getArea());
             dp.count = std::min<uint32_t>(poly.vertCount, 6);
-            for (uint32_t v = 0; v < dp.count; ++v) {
-                const float* f = &tile->verts[poly.verts[v] * 3];
-                dp.verts[v] = {f[0], f[1], f[2]};
-            }
+            for (uint32_t v = 0; v < dp.count; ++v) dp.verts[v] = fromDt(&tile->verts[poly.verts[v] * 3]);
             uint8_t linked = 0;
             for (unsigned int k = poly.firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
                 if (tile->links[k].edge < 8) linked |= static_cast<uint8_t>(1u << tile->links[k].edge);

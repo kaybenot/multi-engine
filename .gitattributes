@@ -19,3 +19,6 @@
 *.mp3 binary
 *.ico binary
 *.icns binary
+*.navtiles binary
+*.navlayers binary
+*.navgraph binary

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <span>
 
 namespace me::ui {
 
@@ -44,12 +46,19 @@ bool meetsBox(me::Vec3 from, me::Vec3 dir, me::Vec3 lo, me::Vec3 hi) {
     return true;
 }
 
-float wrap(float v) { return v >= 0.0f && v <= 1.0f ? v : v - std::floor(v); }
+// The copy of the texture a UV is on, and the place on it. Rounding at a texture's very edge is no other copy.
+float copyOf(float uv, me::SamplerWrap wrap) { return wrap == me::SamplerWrap::Clamp || (uv > -1e-4f && uv < 1.0001f) ? 0.0f : std::floor(uv); }
+float onCopy(float uv, float copy, me::SamplerWrap wrap) {
+    const float at = uv - copy;
+    return wrap == me::SamplerWrap::Mirror && std::fmod(std::fabs(copy), 2.0f) == 1.0f ? 1.0f - at : at;
+}
+float settled(float v) { return v > -1e-4f && v < 1.0001f ? std::clamp(v, 0.0f, 1.0f) : v; }
 
 // A ray at a triangle or its plane: from + dir * t, the weights of the second and third corner.
 struct Met {
     size_t corner = 0;
     float u = 0, v = 0, t = 0;
+    bool front = true;
 };
 
 // Moeller-Trumbore, in the world: mirrored scales turn a triangle around there as they do on the GPU. `det` > 0: the
@@ -59,6 +68,7 @@ bool meetPlane(const UiSurface::Part& part, size_t i, me::Vec3 from, me::Vec3 di
     const me::Vec3 q = me::cross(dir, ac);
     const float d = me::dot(ab, q);
     if (det) *det = d;
+    out.front = d > 0.0f;
     const float inv = 1.0f / d;
     if (!std::isfinite(inv)) return false;
     const me::Vec3 o = from - a, r = me::cross(o, ab);
@@ -119,6 +129,28 @@ Vec2 uvAt(const UiSurfaceMesh& mesh, const Met& met) {
     const UiSurfaceMesh::Corner* k = &mesh.corners[met.corner];
     const float w = 1.0f - met.u - met.v;
     return {k[0].uv.x * w + k[1].uv.x * met.u + k[2].uv.x * met.v, k[0].uv.y * w + k[1].uv.y * met.u + k[2].uv.y * met.v};
+}
+
+// Where the texture is read at a place of a triangle (or its plane): what the material says, else the mesh's UV.
+UiSurface::Shown shownAt(const UiSurface::Part& part, size_t view, const Met& met) {
+    UiSurface::Shown out;
+    out.uv = uvAt(*part.mesh, met);
+    if (!part.shown) return out;
+    const float w = 1.0f - met.u - met.v;
+    const auto mix = [&](me::Vec3 a, me::Vec3 b, me::Vec3 c) { return a * w + b * met.u + c * met.v; };
+    const size_t i = met.corner;
+    const UiSurfaceMesh::Corner* k = &part.mesh->corners[i];
+    const me::Vec3 a = cornerOf(part, i), b = cornerOf(part, i + 1), c = cornerOf(part, i + 2), across = me::cross(b - a, c - a);
+    UiSurface::Place place;
+    place.view = view;
+    place.local = mix(a, b, c);
+    place.position = toWorld(part, place.local);
+    place.bind = mix(k[0].position, k[1].position, k[2].position);
+    place.normal = me::lengthSq(across) > 0.0f ? me::normalize(across) : me::Vec3{0, 1, 0};
+    place.uv = out.uv;
+    place.front = met.front;
+    UiSurface::Shown shown;
+    return part.shown(place, shown) && std::isfinite(shown.uv.x) && std::isfinite(shown.uv.y) ? shown : out;
 }
 
 // The view's ray under the pointer, near plane to far plane.
@@ -222,6 +254,7 @@ bool surfaceHit(const UiSurface& s, float px, float py, UiSurfaceHit& out) {
     me::Vec3 from, to;
     if (!view || !viewRay(*view, px, py, from, to)) return false;
     bool found = false;
+    Met nearest;
     for (size_t p = 0; p < s.parts.size(); ++p) {
         Met met;
         if (!nearestTriangle(s.parts[p], from, to - from, found ? out.depth : 1.0f, met)) continue;
@@ -229,13 +262,15 @@ bool surfaceHit(const UiSurface& s, float px, float py, UiSurfaceHit& out) {
         out.part = p;
         out.corner = met.corner;
         out.depth = met.t;
-        out.uv = uvAt(*s.parts[p].mesh, met);
+        nearest = met;
     }
     if (!found) return false;
-    // (rounding at a texture's very edge does not wrap to the other side)
-    auto settle = [](float v) { return v > -1e-4f && v < 1.0001f ? std::clamp(v, 0.0f, 1.0f) : wrap(v); };
-    out.point = {settle(out.uv.x) * s.documentSize.x, settle(out.uv.y) * s.documentSize.y};
     out.view = static_cast<size_t>(view - s.views.data());
+    const UiSurface::Shown shown = shownAt(s.parts[out.part], out.view, nearest);
+    out.uv = shown.uv;
+    out.wrap = shown.wrap;
+    const auto point = [&](float uv, float size) { return settled(onCopy(uv, copyOf(uv, shown.wrap), shown.wrap)) * size; };
+    out.point = {point(out.uv.x, s.documentSize.x), point(out.uv.y, s.documentSize.y)};
     out.from = from;
     out.position = from + (to - from) * out.depth;
     return true;
@@ -255,8 +290,9 @@ UiSurfaceHold holdSurface(const UiSurface& s, const UiSurfaceHit& hit) {
     hold.held = true;
     hold.view = hit.view;
     hold.entity = s.parts[hit.part].entity;
+    for (size_t p = 0; p < hit.part; ++p) hold.part += s.parts[p].entity == hold.entity ? 1 : 0;
     hold.corner = hit.corner;
-    hold.tile = {std::round(hit.uv.x - hit.point.x / s.documentSize.x), std::round(hit.uv.y - hit.point.y / s.documentSize.y)};
+    hold.tile = {copyOf(hit.uv.x, hit.wrap), copyOf(hit.uv.y, hit.wrap)};
     hold.point = hit.point;
     return hold;
 }
@@ -264,19 +300,33 @@ UiSurfaceHold holdSurface(const UiSurface& s, const UiSurfaceHit& hit) {
 bool heldPoint(const UiSurface& s, float px, float py, UiSurfaceHold& hold, Vec2& out) {
     out = hold.point;
     if (!s.valid || hold.view >= s.views.size()) return false;
-    const auto part = std::find_if(s.parts.begin(), s.parts.end(), [&](const UiSurface::Part& p) { return p.entity == hold.entity; });
     me::Vec3 from, to;
-    if (part == s.parts.end() || !part->mesh || !viewRay(s.views[hold.view], px, py, from, to)) return false;
+    if (!viewRay(s.views[hold.view], px, py, from, to)) return false;
+    // the entity's parts that show the texture, the nearest one under the pointer
+    const UiSurface::Part* on = nullptr;
+    const UiSurface::Part* left = nullptr;
     Met met;
-    const bool on = nearestTriangle(*part, from, to - from, 1.0f, met);
-    if (on) {
-        hold.corner = met.corner;
-    } else {
-        // on the plane of the triangle it left; a ray that never meets it (past its horizon) leaves the point where it was
-        if (hold.corner + 2 >= part->mesh->corners.size() || !meetPlane(*part, hold.corner, from, to - from, met) || met.t < 0.0f) return false;
+    size_t index = 0, onIndex = 0;
+    for (const UiSurface::Part& p : s.parts) {
+        if (p.entity != hold.entity || !p.mesh) continue;
+        if (index == hold.part) left = &p;
+        if (Met m; nearestTriangle(p, from, to - from, on ? met.t : 1.0f, m)) {
+            on = &p;
+            onIndex = index;
+            met = m;
+        }
+        ++index;
     }
-    const Vec2 uv = uvAt(*part->mesh, met);
-    const Vec2 at{uv.x - hold.tile.x, uv.y - hold.tile.y};
+    const UiSurface::Part* part = on ? on : left;
+    if (!part) return false;
+    if (on) {
+        hold.part = onIndex;
+        hold.corner = met.corner;
+    } else if (hold.corner + 2 >= part->mesh->corners.size() || !meetPlane(*part, hold.corner, from, to - from, met) || met.t < 0.0f) {
+        return false;  // on the plane of the triangle it left; a ray that never meets it (past its horizon) leaves the point where it was
+    }
+    const UiSurface::Shown shown = shownAt(*part, hold.view, met);
+    const Vec2 at{onCopy(shown.uv.x, hold.tile.x, shown.wrap), onCopy(shown.uv.y, hold.tile.y, shown.wrap)};
     if (!std::isfinite(at.x) || !std::isfinite(at.y)) return false;
     out = hold.point = {at.x * s.documentSize.x, at.y * s.documentSize.y};
     return on && at.x > -1e-4f && at.y > -1e-4f && at.x < 1.0001f && at.y < 1.0001f;
@@ -292,6 +342,67 @@ bool partBlocks(const UiSurface::Part& part, me::Vec3 from, me::Vec3 to) {
     return blocked;
 }
 
+namespace {
+
+// The place of a triangle whose own UV is `want` (0..1).
+bool placeOnMesh(const UiSurface::Part& part, size_t corner, Vec2 want, float& u, float& v) {
+    const UiSurfaceMesh::Corner* k = &part.mesh->corners[corner];
+    const Vec2 ab{k[1].uv.x - k[0].uv.x, k[1].uv.y - k[0].uv.y}, ac{k[2].uv.x - k[0].uv.x, k[2].uv.y - k[0].uv.y};
+    const float det = ab.x * ac.y - ab.y * ac.x;
+    if (std::fabs(det) < 1e-12f) return false;
+    // the texture may repeat over the triangle: the copy its middle is in
+    const float mx = (k[0].uv.x + k[1].uv.x + k[2].uv.x) / 3.0f, my = (k[0].uv.y + k[1].uv.y + k[2].uv.y) / 3.0f;
+    const Vec2 d{want.x + std::floor(mx) - k[0].uv.x, want.y + std::floor(my) - k[0].uv.y};
+    u = (d.x * ac.y - d.y * ac.x) / det;
+    v = (ab.x * d.y - ab.y * d.x) / det;
+    return u >= -1e-4f && v >= -1e-4f && u + v <= 1.0001f;
+}
+
+// The place of a triangle where a material shows the point `want` (0..1) of the texture: Newton's steps on the weights of
+// the corners, from a few places of the triangle (a twirl has no way back that could be written down). One is enough for the
+// small triangles of a fine mesh.
+bool placeShowing(const UiSurface::Part& part, size_t view, size_t corner, bool front, Vec2 want, float& u, float& v) {
+    const auto shown = [&](float x, float y) { return shownAt(part, view, Met{corner, x, y, 0.0f, front}); };
+    constexpr float kStarts[][2] = {{1.0f / 3, 1.0f / 3}, {0.1f, 0.1f}, {0.8f, 0.1f}, {0.1f, 0.8f}, {0.45f, 0.45f}, {0.45f, 0.1f}, {0.1f, 0.45f}};
+    for (const auto& start : std::span(kStarts, part.mesh->corners.size() > 3 * 64 ? 1 : std::size(kStarts))) {
+        float x = start[0], y = start[1];
+        // the copy of the texture that is there
+        const UiSurface::Shown first = shown(x, y);
+        const Vec2 copy{copyOf(first.uv.x, first.wrap), copyOf(first.uv.y, first.wrap)};
+        const auto off = [&](float a, float b) {
+            const UiSurface::Shown s = shown(a, b);
+            return Vec2{onCopy(s.uv.x, copy.x, s.wrap) - want.x, onCopy(s.uv.y, copy.y, s.wrap) - want.y};
+        };
+        for (int step = 0; step < 12; ++step) {
+            const Vec2 miss = off(x, y);
+            if (std::fabs(miss.x) + std::fabs(miss.y) < 5e-4f) {
+                if (x < -1e-3f || y < -1e-3f || x + y > 1.001f) break;
+                u = x;
+                v = y;
+                return true;
+            }
+            constexpr float h = 1e-3f;
+            const Vec2 dx = off(x + h, y), dy = off(x, y + h);
+            const Vec2 ax{(dx.x - miss.x) / h, (dx.y - miss.y) / h}, ay{(dy.x - miss.x) / h, (dy.y - miss.y) / h};
+            const float det = ax.x * ay.y - ax.y * ay.x;
+            if (!std::isfinite(det) || std::fabs(det) < 1e-9f) break;
+            x -= std::clamp((miss.x * ay.y - miss.y * ay.x) / det, -0.5f, 0.5f);
+            y -= std::clamp((ax.x * miss.y - ax.y * miss.x) / det, -0.5f, 0.5f);
+        }
+    }
+    return false;
+}
+
+// Whether a material shows the point where the mesh's own UVs have it: most leave them alone.
+bool shownThere(const UiSurface::Part& part, size_t view, size_t corner, Vec2 want, float& u, float& v) {
+    if (!placeOnMesh(part, corner, want, u, v)) return false;
+    const UiSurface::Shown at = shownAt(part, view, Met{corner, u, v, 0.0f, true});
+    const Vec2 is{onCopy(at.uv.x, copyOf(at.uv.x, at.wrap), at.wrap), onCopy(at.uv.y, copyOf(at.uv.y, at.wrap), at.wrap)};
+    return std::fabs(is.x - want.x) + std::fabs(is.y - want.y) < 1e-3f;
+}
+
+}  // namespace
+
 bool surfaceToView(const UiSurface& s, Vec2 point, float& px, float& py) {
     if (!s.valid || s.documentSize.x <= 0 || s.documentSize.y <= 0) return false;
     const Vec2 want{point.x / s.documentSize.x, point.y / s.documentSize.y};
@@ -300,18 +411,18 @@ bool surfaceToView(const UiSurface& s, Vec2 point, float& px, float& py) {
     for (const UiSurface::Part& part : s.parts) {
         if (!part.mesh) continue;
         for (size_t i = 0; i + 2 < part.mesh->corners.size(); i += 3) {
-            const UiSurfaceMesh::Corner* k = &part.mesh->corners[i];
-            const Vec2 ab{k[1].uv.x - k[0].uv.x, k[1].uv.y - k[0].uv.y}, ac{k[2].uv.x - k[0].uv.x, k[2].uv.y - k[0].uv.y};
-            const float det = ab.x * ac.y - ab.y * ac.x;
-            if (std::fabs(det) < 1e-12f) continue;
-            // the texture may repeat over the triangle: the copy its middle is in
-            const float mx = (k[0].uv.x + k[1].uv.x + k[2].uv.x) / 3.0f, my = (k[0].uv.y + k[1].uv.y + k[2].uv.y) / 3.0f;
-            const Vec2 d{want.x + std::floor(mx) - k[0].uv.x, want.y + std::floor(my) - k[0].uv.y};
-            const float u = (d.x * ac.y - d.y * ac.x) / det, v = (ab.x * d.y - ab.y * d.x) / det;
-            if (u < -1e-4f || v < -1e-4f || u + v > 1.0001f) continue;
             const me::Vec3 a = toWorld(part, cornerOf(part, i)), eb = toWorld(part, cornerOf(part, i + 1)) - a, ec = toWorld(part, cornerOf(part, i + 2)) - a;
-            const me::Vec3 p = a + eb * u + ec * v;
-            for (const UiSurface::View& view : s.views) {
+            float u = 0.0f, v = 0.0f;
+            if (!part.shown && !placeOnMesh(part, i, want, u, v)) continue;
+            for (size_t w = 0; w < s.views.size(); ++w) {
+                const UiSurface::View& view = s.views[w];
+                if (part.shown && !shownThere(part, w, i, want, u, v)) {
+                    me::Vec3 eye;
+                    if (!unproject(view.inverseViewProj, 0.0f, 0.0f, 0.0f, eye)) continue;
+                    const bool front = me::dot(me::cross(eb, ec), a - eye) < 0.0f;
+                    if ((!front && !part.twoSided) || !placeShowing(part, w, i, front, want, u, v)) continue;
+                }
+                const me::Vec3 p = a + eb * u + ec * v;
                 const me::Mat4& m = view.viewProj;
                 float r[4];
                 for (int row = 0; row < 4; ++row) r[row] = m.m[0][row] * p.x + m.m[1][row] * p.y + m.m[2][row] * p.z + m.m[3][row];

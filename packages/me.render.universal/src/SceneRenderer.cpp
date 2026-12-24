@@ -309,6 +309,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
                 in.position[0] = se.position.x;
                 in.position[1] = se.position.y;
                 in.position[2] = se.position.z;
+                d.positionRest = se.position.rest;
                 in.yaw = se.yaw;
                 in.pitch = se.pitch;
                 in.roll = se.roll;
@@ -319,8 +320,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
         worldItems = drawable_;
     }
     Target& target = targets_[current_];
-    const Vec3 origin{std::round(world.cameraPosition.x / kRenderOriginStep) * kRenderOriginStep, 0.0f,
-                      std::round(world.cameraPosition.z / kRenderOriginStep) * kRenderOriginStep};
+    const Vec3 origin = renderOriginOf(world.cameraPosition);
     if (origin.x != target.origin.x || origin.z != target.origin.z) {
         target.lastTransforms.clear();  // in the old render space (the camera cut drops the rest)
         target.origin = origin;
@@ -1335,38 +1335,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         FrameData fd{};
         const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
         frameViewProj_ = viewProj;  // the grid rasterizes its plane exactly like the meshes (same jitter)
-        const Mat4 invView = inverse(view.view);
-        copyMatrix(view.view, fd.view);
-        copyMatrix(projection, fd.proj);
-        copyMatrix(viewProj, fd.viewProj);
-        copyMatrix(invView, fd.invView);
-        copyMatrix(inverse(projection), fd.invProj);
-        copyMatrix(inverse(viewProj), fd.invViewProj);
+        writeCamera(fd, view, projection, width_, height_);
         copyMatrix(prevViewProj, fd.prevViewProj);
         copyMatrix(viewProjNoJitter, fd.viewProjNoJitter);
         fd.jitter[0] = jitterX;
         fd.jitter[1] = jitterY;
-        fd.cameraPos[0] = view.cameraPosition.x;
-        fd.cameraPos[1] = view.cameraPosition.y;
-        fd.cameraPos[2] = view.cameraPosition.z;
-        fd.cameraPos[3] = view.orthographic ? 1.0f : 0.0f;
-        const Vec3 forward = normalize(Vec3{-invView.m[2][0], -invView.m[2][1], -invView.m[2][2]});
-        fd.cameraDir[0] = forward.x;
-        fd.cameraDir[1] = forward.y;
-        fd.cameraDir[2] = forward.z;
-        fd.cameraDir[3] = view.fovY;
-        fd.cameraParams[0] = view.nearPlane;
-        fd.cameraParams[1] = view.farPlane;
-        fd.cameraParams[2] = view.farPlane > 0 ? 1.0f / view.farPlane : 0.0f;
-        fd.cameraParams[3] = static_cast<float>(width_) / static_cast<float>(std::max(height_, 1u));
-        fd.screen[0] = static_cast<float>(width_);
-        fd.screen[1] = static_cast<float>(height_);
-        fd.screen[2] = 1.0f / static_cast<float>(std::max(width_, 1u));
-        fd.screen[3] = 1.0f / static_cast<float>(std::max(height_, 1u));
-        fd.time[0] = view.time;
-        fd.time[1] = std::sin(view.time);
-        fd.time[2] = std::cos(view.time);
-        fd.time[3] = view.deltaTime;
         const SceneLighting& l = view.lighting;
         const Vec3 sun = normalize(l.sunDirection);
         fd.sunDir[0] = sun.x;
@@ -1398,9 +1371,6 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.wind2[0] = static_cast<float>(kTurn / size);
             fd.wind2[1] = static_cast<float>(std::fmod(static_cast<double>(view.time) * speed / size * kTurn, kTurn));
         }
-        fd.origin[0] = view.renderOrigin.x;
-        fd.origin[1] = view.renderOrigin.y;
-        fd.origin[2] = view.renderOrigin.z;
         if (effects_ && effects_->occlusionTexture()) {
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);

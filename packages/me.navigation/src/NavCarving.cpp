@@ -9,6 +9,7 @@
 #include <DetourNavMesh.h>
 #include <DetourNavMeshBuilder.h>
 
+#include "NavDetour.h"
 #include "me/navigation/NavMeshBuild.h"
 #include "me/navigation/NavigationComponents.h"
 
@@ -33,7 +34,7 @@ dtStatus CopyCompressor::decompress(const unsigned char* compressed, const int c
 class CarvedMesh::Process final : public dtTileCacheMeshProcess {
 public:
     struct Links {
-        std::vector<float> verts, radii;
+        std::vector<double> verts, radii;
         std::vector<unsigned short> flags;
         std::vector<unsigned char> areas, dirs;
         std::vector<unsigned int> ids;
@@ -88,9 +89,10 @@ bool CarvedMesh::init(const NavMeshSet& set, const LoadedAgentMesh& shared, std:
     tcp.orig[0] = params.orig[0];
     tcp.orig[1] = params.orig[1];
     tcp.orig[2] = params.orig[2];
-    tcp.cs = set.cellSize;
     tcp.ch = set.cellHeight;
-    tcp.width = tcp.height = static_cast<int>(std::lround(set.tileSize / set.cellSize));
+    const long cells = std::max(1l, std::lround(set.tileSize / set.cellSize));
+    tcp.cs = static_cast<double>(set.tileSize) / static_cast<double>(cells);  // (exactly the mesh's grid of tiles, also far out)
+    tcp.width = tcp.height = static_cast<int>(cells);
     tcp.walkableHeight = type.height;
     tcp.walkableRadius = type.radius;
     tcp.walkableClimb = type.maxClimb;
@@ -171,30 +173,25 @@ void CarvedMesh::tilesOf(const Placed& p, std::set<uint64_t>& out) const {
 bool CarvedMesh::add(EntityId e, const CarveObstacle& o) {
     Placed p;
     p.shape = o;
+    float r = 0.0f;
     dtStatus status;
     if (o.shape == static_cast<uint32_t>(NavShape::Cylinder)) {
-        const float base[3] = {o.position.x, o.position.y - o.halfSize.y, o.position.z};
+        const DtPos base(o.position - Vec3{0.0f, o.halfSize.y, 0.0f});
         status = cache_->addObstacle(base, o.halfSize.x, 2.0f * o.halfSize.y, &p.ref);
-        p.minX = o.position.x - o.halfSize.x;
-        p.maxX = o.position.x + o.halfSize.x;
-        p.minZ = o.position.z - o.halfSize.x;
-        p.maxZ = o.position.z + o.halfSize.x;
+        r = o.halfSize.x;
     } else {
-        const float center[3] = {o.position.x, o.position.y, o.position.z}, half[3] = {o.halfSize.x, o.halfSize.y, o.halfSize.z};
+        const DtPos center(o.position);
+        const double half[3] = {o.halfSize.x, o.halfSize.y, o.halfSize.z};
         status = cache_->addBoxObstacle(center, half, o.yaw, &p.ref);
-        const float r = std::sqrt(o.halfSize.x * o.halfSize.x + o.halfSize.z * o.halfSize.z);
-        p.minX = o.position.x - r;
-        p.maxX = o.position.x + r;
-        p.minZ = o.position.z - r;
-        p.maxZ = o.position.z + r;
+        r = std::sqrt(o.halfSize.x * o.halfSize.x + o.halfSize.z * o.halfSize.z);
     }
     if (dtStatusFailed(status)) return false;  // no room for requests this tick: tried again
     // a margin of the agent's erosion: the tile cache touches the tiles around the obstacle's bounds
-    const float margin = 1.0f;
-    p.minX -= margin;
-    p.maxX += margin;
-    p.minZ -= margin;
-    p.maxZ += margin;
+    r += 1.0f;
+    p.minX = o.position.exactX() - r;
+    p.maxX = o.position.exactX() + r;
+    p.minZ = o.position.exactZ() - r;
+    p.maxZ = o.position.exactZ() + r;
     tilesOf(p, touched_);
     placed_[e] = p;
     upToDate_ = false;

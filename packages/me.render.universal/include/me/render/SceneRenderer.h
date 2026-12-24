@@ -684,8 +684,6 @@ private:
     // Fills movingItems_, and `previous` with where those were in the target's last frame.
     void findMovingItems(Target& target, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);
     std::vector<LastTransform> transforms_;
-    // The render origin moves in steps of this size (m) on the XZ plane (see render()).
-    static constexpr float kRenderOriginStep = 1000.0f;
     std::vector<DrawItem> rebased_;  // this frame's items in render space
     void renderView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     std::vector<Target> targets_ = std::vector<Target>(1, Target{.used = true});
