@@ -37,7 +37,7 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.modelimport.assimp/   model import (editor only)
   me.modeler/              in-editor modeling and graybox: PolyMesh, shapes, operations, CSG (editor only)
   me.versioncontrol.git/   Version Control window (editor only)
-  ...                      terrain, water, navigation, vfx, actions, interactions, projectiles, auth*: see the engine guide
+  ...                      terrain, vegetation, water, navigation, vfx, actions, interactions, projectiles, auth*: see the engine guide
 cmake/Packages.cmake me_add_package (a package library from package.json: entry points, dependencies)
 cmake/Sdk.cmake      installs the SDK (build/<Config>/sdk) for packages built outside the engine; also the deploy layout
 cmake/Dependencies*.cmake  pinned third-party versions (fetched with FetchContent)

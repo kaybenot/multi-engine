@@ -58,7 +58,9 @@ bool isContent(AssetType t) {
         case AssetType::Foliage:
         case AssetType::Action:
         case AssetType::RenderTexture:
-        case AssetType::SoftBody: return true;
+        case AssetType::SoftBody:
+        case AssetType::Vegetation:
+        case AssetType::VegetationMap: return true;
         default: return false;
     }
 }
@@ -137,7 +139,9 @@ const char* assetFolderFor(AssetType type) {
         case AssetType::VolumeProfile: return "Volumes";
         case AssetType::VisualEffect: return "VFX";
         case AssetType::Terrain:
-        case AssetType::TerrainMaterial: return "Terrains";
+        case AssetType::TerrainMaterial:
+        case AssetType::Vegetation:
+        case AssetType::VegetationMap: return "Terrains";
         case AssetType::Map: return "Maps";
         case AssetType::Foliage: return "Foliage";
         case AssetType::Action: return "Actions";
