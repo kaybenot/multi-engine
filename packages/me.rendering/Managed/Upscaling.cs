@@ -111,7 +111,7 @@ public static class Upscaling
         set => NativeSet(2, value is null ? -1f : System.Math.Max(value.Value, 0));
     }
 
-    /// <summary>Who generates the frames: "dlss", "fsr", "xess" or <see cref="Auto"/>; null = the quality level's setting.</summary>
+    /// <summary>Who generates the frames: "dlss", "fsr" or <see cref="Auto"/>; null = the quality level's setting.</summary>
     public static string? FrameGenerator
     {
         get => GetName(1);

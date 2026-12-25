@@ -52,6 +52,7 @@
 #include "me/physics/PhysicsSettings.h"
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
+#include "me/packages/VendorFiles.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/profiler/Recorder.h"
 #include "me/assets/Material.h"
@@ -5999,6 +6000,70 @@ static void testPackageManifestLicense() {
     CHECK(PackageManifest::fromJson(nlohmann::json{{"id", "com.example.unlicensed"}}, none) && none.license.empty());
 }
 
+// A package's vendor files (docs/design/upscaling.md): what package.json may ask to download, and where the files are found.
+static void testVendorFiles() {
+    using nlohmann::json;
+    const std::string hash(64, 'a');
+    const json good{{"id", "com.example.vendor"},
+                    {"vendorFiles",
+                     {{"name", "Example SDK"},
+                      {"version", "1.2.3"},
+                      {"license", "https://example.com/license"},
+                      {"terms", "Keep the notice."},
+                      {"platforms", {"windows"}},
+                      {"downloads",
+                       {{{"url", "https://example.com/a.dll"}, {"sha256", hash}, {"size", 10}, {"file", "a.dll"}},
+                        {{"url", "https://example.com/sdk.zip"}, {"sha256", hash}, {"size", 32}, {"files", {{"bin/x64/b.dll", "b.dll"}, {"license.txt", "b-license.txt"}}}}}}}}};
+    PackageManifest m;
+    CHECK(PackageManifest::fromJson(good, m));
+    CHECK(m.vendorFiles.version == "1.2.3" && m.vendorFiles.downloads.size() == 2 && m.vendorFiles.downloadSize() == 42);
+    CHECK(!m.vendorFiles.downloads[0].archive && m.vendorFiles.downloads[1].archive);
+    CHECK((m.vendorFiles.fileNames() == std::vector<std::string>{"a.dll", "b.dll", "b-license.txt"}));
+    CHECK(m.vendorFiles.runsOn("windows") && !m.vendorFiles.runsOn("linux"));
+    PackageManifest back;
+    CHECK(PackageManifest::fromJson(m.toJson(), back) && back.vendorFiles.toJson() == m.vendorFiles.toJson());
+    PackageManifest none;
+    CHECK(PackageManifest::fromJson(json{{"id", "com.example.plain"}}, none) && none.vendorFiles.empty() && !none.toJson().contains("vendorFiles"));
+
+    // nothing that could not be checked, or could write outside its folder
+    const auto refused = [&](const char* key, const json& value) {
+        json bad = good;
+        bad["vendorFiles"]["downloads"][0][key] = value;
+        PackageManifest out;
+        std::string error;
+        return !PackageManifest::fromJson(bad, out, &error) && !error.empty();
+    };
+    CHECK(refused("url", "http://example.com/a.dll"));
+    CHECK(refused("url", "https://example.com/a.dll\" & del x"));
+    CHECK(refused("sha256", ""));
+    CHECK(refused("sha256", std::string(64, 'x')));
+    CHECK(refused("file", "../a.dll"));
+    CHECK(refused("file", "C:\\a.dll"));
+    json noLicense = good;
+    noLicense["vendorFiles"].erase("license");
+    CHECK(!PackageManifest::fromJson(noLicense, m));
+
+    namespace fs = std::filesystem;
+    const auto setFolder = [](const std::string& folder) {
+#ifdef _WIN32
+        _putenv_s("ME_VENDOR_DIR", folder.c_str());
+#else
+        setenv("ME_VENDOR_DIR", folder.c_str(), 1);
+#endif
+    };
+    const fs::path root = fs::temp_directory_path() / "me_vendor_files_test";
+    fs::remove_all(root);
+    fs::create_directories(root / "com.example.vendor");
+    setFolder(root.string());
+    std::ofstream(root / "com.example.vendor" / "a.dll") << "a";
+    CHECK(findVendorFiles("com.example.vendor", "1.2.3", {"a.dll", "b.dll"}).empty());  // one is missing
+    std::ofstream(root / "com.example.vendor" / "b.dll") << "b";
+    CHECK(findVendorFiles("com.example.vendor", "1.2.3", {"a.dll", "b.dll"}) == root / "com.example.vendor");
+    setFolder("");
+    CHECK(findVendorFiles("com.example.vendor", "1.2.3", {"a.dll", "b.dll"}).empty());
+    fs::remove_all(root);
+}
+
 static void testFuturePackageMetric() {
     auto& recorder = profiler::Recorder::instance();
     recorder.start("Test", 100);
@@ -8875,6 +8940,7 @@ int main(int argc, char** argv) {
         {"C++ sampling", testSampling},
         {"remote profiler", testRemoteProfiler},
         {"package manifest license", testPackageManifestLicense},
+        {"vendor files of a package", testVendorFiles},
         {"a future package's metric", testFuturePackageMetric},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},

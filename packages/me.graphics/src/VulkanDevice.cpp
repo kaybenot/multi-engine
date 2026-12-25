@@ -96,6 +96,7 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
 }
 
 VkImage VulkanContext::nativeImage(rhi::Texture texture) const { return vk(texture); }
+VkImageView VulkanContext::nativeView(rhi::TextureView view) const { return vk(view); }
 
 void VulkanContext::nameObject(rhi::ObjectType type, uint64_t handle, const char* name) {
     VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};

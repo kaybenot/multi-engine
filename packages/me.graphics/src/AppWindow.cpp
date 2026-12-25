@@ -176,10 +176,13 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
 
 #ifndef ME_NO_VULKAN
     // a graphics card vendor's library that stands between the program and Vulkan (DLSS, docs/design/upscaling.md)
-    if (context.backend != rhi::BackendChoice::WebGPU && !SDL_GetHint(SDL_HINT_VULKAN_LIBRARY))
+    static std::string addonLibrary;  // set by a window before this one
+    const char* named = SDL_GetHint(SDL_HINT_VULKAN_LIBRARY);
+    if (context.backend != rhi::BackendChoice::WebGPU && (!named || addonLibrary == named))
         for (VulkanAddon* addon : vulkanAddons())
             if (const std::string library = addon->vulkanLibrary(); !library.empty()) {
                 SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, library.c_str());
+                addonLibrary = library;
                 break;
             }
 #endif

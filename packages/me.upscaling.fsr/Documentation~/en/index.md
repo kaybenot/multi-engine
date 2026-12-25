@@ -1,0 +1,22 @@
+# AMD FSR
+
+AMD FidelityFX Super Resolution for the [Universal Render Pipeline](package:me.render.universal): the scene is drawn smaller and FSR makes the full picture from it and the frames before. **FSR Frame Generation** shows a new frame between two drawn ones. FSR runs on graphics cards of every maker, on Windows with Vulkan; the newest AMD cards run its neural network, others the version made of shaders.
+
+## Turning it on
+
+1. Enable the package in the **Package Manager**.
+2. In its details, under **Vendor files**, read AMD's license, accept it and press **Download** (about 73 MB). The files are kept in your user folder and serve every project on this computer. Restart the editor.
+3. *Project Settings → Rendering → Quality*, in every level that should use it: **Upscaler** → *AMD FSR*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn, **Upscaling sharpness** sharpens the result.
+4. For frame generation set **Generated frames** to 1.
+
+Game builds for Windows get AMD's files and their license in `Vendor/me.upscaling.fsr`. Keep the license there: AMD asks for its notice to come with the libraries.
+
+## Frame generation
+
+- It works in the game's own window: a build, or a client the editor starts as a separate process. The editor's Game view shows only drawn frames.
+- New frames make motion smoother, but input is read once per drawn frame. Start from about 60 drawn frames per second.
+- The interface is drawn over the finished picture; FSR compares the two and keeps the interface sharp.
+- A menu over the whole screen, a loading screen or a split screen shows only drawn frames.
+- FSR puts one new frame between two drawn ones, whatever number is set.
+
+What a player can change in the game, and the other upscalers: [Upscaling and frame generation](upscaling.md).

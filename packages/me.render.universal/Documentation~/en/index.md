@@ -112,7 +112,7 @@ Beyond the grid the analytic fog continues. The passes use the scene's frame set
 | Depth Of Field | After TAA: *Gaussian* (near / far ranges) or *Bokeh* (a thin lens: focus distance, aperture, focal length); a 40-sample disc gather that keeps sharp foregrounds sharp. |
 | Motion Blur | After depth of field: 12 samples along the motion vectors (TAA's; without TAA the camera's are computed). |
 
-Opaque materials read the occlusion and reflections through frame set bindings 16 and 17; transparent ones do not. Each effect can be switched off per quality level. FSR (AMD FidelityFX Super Resolution) is not part of the pipeline yet: below a render scale of 1, TAA upscales.
+Opaque materials read the occlusion and reflections through frame set bindings 16 and 17; transparent ones do not. Each effect can be switched off per quality level. Below a render scale of 1, TAA upscales; DLSS, FSR and XeSS are packages ([upscaling](upscaling.md)).
 
 ## Sun shadows
 
@@ -152,6 +152,8 @@ Chosen per quality level (Project Settings → Quality → Anti-aliasing):
 - **SMAA** (morphological, orthogonal patterns) and **FXAA**: after tonemapping, no history: no ghosting, a little more shimmer.
 - **MSAA 2x / 4x / 8x** (multisampling): the opaque objects (and the depth + normals prepass) are rasterized into multisampled color and depth: lighting runs once per pixel, coverage and depth per sample, so geometry edges are smooth and stable from the first frame, without history or ghosting — the natural choice for a forward renderer. Then, before the sky: **MSAA Far Depth** (the farthest sample: wherever any sample sees the sky) → the sky and clouds are drawn into a *Background* image → **MSAA Resolve** averages the samples weighted by 1 / (1 + luminance) (a tonemapped average: a bright highlight doesn't eat the edge), samples that saw nothing take the background, and writes the nearest sample's depth. Everything after (water, aerial perspective, fog, transparents, post-processing) works on one sample per pixel. GTAO and SSR get sample 0 of the prepass (**MSAA Resolve (prepass)**). What MSAA doesn't smooth: shading aliasing (specular highlights, textures), alpha-clipped edges and transparents. The count is clamped to what the GPU supports (largest ≤ the asked one). If a feature at *BeforeOpaque* already drew into the camera targets, that frame goes without MSAA. Costs: memory (×samples for color and depth) and bandwidth; at 1080p 4x is usually cheaper than TAA's quality per millisecond on forward, 8x rarely worth it.
 - **None**.
+
+An **upscaler** of a graphics card maker (NVIDIA DLSS, AMD FSR, Intel XeSS: packages, see [upscaling and frame generation](upscaling.md)) takes the place of all of these. Your own: derive from `me::render::Upscaler` (`me/render/Upscaler.h`) and add it to `Upscalers::instance()` from a package; `prepare` makes what the sizes need, `record` turns the jittered color, depth and motion into the full picture.
 
 Renderers that are never given a quality level (thumbnails, previews) use no temporal AA.
 

@@ -18,6 +18,7 @@ class VulkanContext;
 
 /// The Vulkan backend of a device, null for another one.
 VulkanContext* vulkanContext(rhi::Device& device);
+uint32_t vulkanVendorId(rhi::Device& device);  ///< of the graphics card (VulkanDeviceRequest::vendorId); 0: another backend
 /// A Vulkan function by name, of the device (or the instance). Packages call Vulkan through these: volk's own pointers
 /// are filled in me.graphics only.
 PFN_vkVoidFunction vulkanFunction(VulkanContext& context, const char* name);

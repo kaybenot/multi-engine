@@ -1,0 +1,10 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "NVIDIA DLSS": "NVIDIA DLSS",
+    "NVIDIA DLSS Super Resolution and DLAA (GeForce RTX), and DLSS Frame Generation with Reflex (GeForce RTX 40 series and newer): the scene is drawn smaller and DLSS makes the full picture of it, and new frames are shown between two drawn ones. Windows, Vulkan. Choose it in Project Settings > Rendering > Quality or from C# (Upscaling). NVIDIA's libraries are downloaded below.": "NVIDIA DLSS Super Resolution i DLAA (GeForce RTX) oraz DLSS Frame Generation z Reflex (GeForce RTX z serii 40 i nowsze): scena jest rysowana mniejsza, a DLSS tworzy z niej pełny obraz i pokazuje nowe klatki między narysowanymi. Windows, Vulkan. Wybierz go w Ustawieniach projektu > Rendering > Jakość albo z C# (Upscaling). Biblioteki NVIDII pobierzesz poniżej.",
+    "NVIDIA's own license: a game may ship the libraries, must show NVIDIA's notice in its credits, and NVIDIA wants to be told before the game comes out. Read it before you accept.": "Własna licencja NVIDII: gra może zawierać te biblioteki, musi pokazać informację NVIDII w napisach końcowych, a NVIDIA chce wiedzieć o grze przed premierą. Przeczytaj ją, zanim ją zaakceptujesz."
+  }
+}

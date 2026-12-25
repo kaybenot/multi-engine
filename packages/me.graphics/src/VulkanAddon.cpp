@@ -26,6 +26,14 @@ VulkanContext* vulkanContext(rhi::Device& device) {
     return device.caps().backend == rhi::Backend::Vulkan ? static_cast<VulkanContext*>(&device) : nullptr;
 }
 
+uint32_t vulkanVendorId(rhi::Device& device) {
+    VulkanContext* context = vulkanContext(device);
+    if (!context) return 0;
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(context->physicalDevice(), &props);
+    return props.vendorID;
+}
+
 PFN_vkVoidFunction vulkanFunction(VulkanContext& context, const char* name) {
     if (PFN_vkVoidFunction f = vkGetDeviceProcAddr(context.device(), name)) return f;
     return vkGetInstanceProcAddr(context.instance(), name);

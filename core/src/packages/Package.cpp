@@ -151,6 +151,7 @@ bool PackageManifest::fromJson(const json& j, PackageManifest& out, std::string*
     if (auto it = j.find("platforms"); it != j.end() && it->is_array())
         for (const auto& p : *it)
             if (p.is_string()) out.platforms.push_back(p.get<std::string>());
+    if (auto it = j.find("vendorFiles"); it != j.end() && !VendorFiles::fromJson(*it, out.vendorFiles, error)) return false;
     if (auto it = j.find("samples"); it != j.end() && it->is_array())
         for (const auto& s : *it) {
             if (!s.is_object() || !s.contains("path")) continue;
@@ -201,6 +202,7 @@ json PackageManifest::toJson() const {
     if (!optional.empty()) j["optionalDependencies"] = optional;
     if (!editorOnly.empty()) j["editorDependencies"] = editorOnly;
     if (!platforms.empty()) j["platforms"] = platforms;
+    if (!vendorFiles.empty()) j["vendorFiles"] = vendorFiles.toJson();
     return j;
 }
 

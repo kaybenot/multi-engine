@@ -1,0 +1,50 @@
+{
+  "id": "me.upscaling.xess",
+  "displayName": "Intel XeSS",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "Intel XeSS Super Resolution: the scene is drawn smaller and XeSS makes the full picture of it. Best on Intel Arc, runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Rendering > Quality or from C# (Upscaling). Intel's library is downloaded below.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.graphics": "^0.4.0",
+    "me.rendering": "^0.4.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "native": [
+    "runtime"
+  ],
+  "vendorFiles": {
+    "name": "Intel XeSS SDK",
+    "version": "3.0.2",
+    "license": "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt",
+    "terms": "Free to use and to ship with games, unmodified; the game keeps Intel's copyright notice and license text.",
+    "platforms": [
+      "windows"
+    ],
+    "downloads": [
+      {
+        "url": "https://raw.githubusercontent.com/intel/xess/v3.0.2/bin/libxess.dll",
+        "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
+        "size": 77795704,
+        "file": "libxess.dll"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/intel/xess/v3.0.2/LICENSE.txt",
+        "sha256": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+        "size": 4194,
+        "file": "Intel-XeSS-license.txt"
+      }
+    ]
+  }
+}

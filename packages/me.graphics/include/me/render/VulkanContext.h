@@ -181,6 +181,7 @@ public:
     // The Vulkan version the device is used at (VK_API_VERSION_1_2 or VK_API_VERSION_1_3).
     uint32_t apiVersion() const { return apiVersion_; }
     VkImage nativeImage(rhi::Texture texture) const;
+    VkImageView nativeView(rhi::TextureView view) const;
     // The UI pass on the swapchain image (AppWindow): dynamic rendering, or a render pass when the
     // device has none (then ImGui is made for swapchainRenderPass()).
     void beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]);
