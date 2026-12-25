@@ -1,10 +1,12 @@
 #include "LightProfile.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
-#include <cstring>
+#include <cstddef>
+#include <locale>
 #include <optional>
+#include <sstream>
+#include <utility>
 
 namespace me {
 namespace {
@@ -50,13 +52,16 @@ bool readLightProfile(std::string_view text, LightProfile& out, std::string* err
     std::string_view how = text.substr(tilt + 5, at - tilt - 5);
     while (!how.empty() && (how.back() == '\r' || how.back() == ' ')) how.remove_suffix(1);
     // numbers from here on, apart by spaces, line ends or commas
+    constexpr std::string_view kApart = " \t\r\n,";
     const auto number = [&]() -> std::optional<float> {
-        while (at < text.size() && std::strchr(" \t\r\n,", text[at])) ++at;
-        if (at < text.size() && text[at] == '+') ++at;
+        at = std::min(text.find_first_not_of(kApart, at), text.size());
+        const size_t end = std::min(text.find_first_of(kApart, at), text.size());
+        // a stream, not std::from_chars: Apple's libc++ has from_chars for floats only from macOS 26 (nor strtof: the language's decimal point)
+        std::istringstream in{std::string(text.substr(at, end - at))};
+        in.imbue(std::locale::classic());
         float v = 0;
-        const auto [end, code] = std::from_chars(text.data() + at, text.data() + text.size(), v);
-        if (code != std::errc() || !std::isfinite(v)) return std::nullopt;
-        at = static_cast<size_t>(end - text.data());
+        if (!(in >> v) || in.peek() != std::istringstream::traits_type::eof() || !std::isfinite(v)) return std::nullopt;
+        at = end;
         return v;
     };
     const auto skip = [&](int count) {
