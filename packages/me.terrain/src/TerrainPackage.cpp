@@ -1,5 +1,6 @@
 // Runtime object of package me.terrain: the Terrain and TerrainVolume components. Terrains need
 // no systems (only a TerrainWorld and changed ground have one): the renderer draws them, physics makes their colliders, queries read the store.
+#include "TerrainBake.h"
 #include "me/packages/Package.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/terrain/TerrainChanges.h"
@@ -17,6 +18,7 @@ class TerrainPackage final : public Package, public WorldHooks {
 public:
     TerrainPackage() {
         TerrainStore::registerLoaders();
+        addBakeGeometrySource(&terrainBakeGeometry);
 #ifdef ME_TERRAIN_RENDERING
         render::registerTerrainRendering();  // the renderer draws terrains while the package is on
 #endif
@@ -25,6 +27,7 @@ public:
 #ifdef ME_TERRAIN_RENDERING
         render::unregisterTerrainRendering();
 #endif
+        removeBakeGeometrySource(&terrainBakeGeometry);
         TerrainStore::unregisterLoaders();
     }
     void configure(const ProjectSettings& settings) override { TerrainStore::instance().configure(settings.get<TerrainSettings>()); }
