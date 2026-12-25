@@ -126,6 +126,8 @@ void put(float out[4], Vec3 v, float w) {
     out[3] = w;
 }
 
+}  // namespace
+
 GpuLight packLight(const RayLight& l) {
     GpuLight g{};
     const Vec3 direction = normalize(l.direction);
@@ -143,6 +145,8 @@ GpuLight packLight(const RayLight& l) {
     put(g.up, cross(right, direction), 0);
     return g;
 }
+
+namespace {
 
 // Which triangles glow, how often each is picked, and how densely that covers the material's surface. The average of the
 // material's emission counts, so that the density is the same all over it and a ray that meets it can tell.
