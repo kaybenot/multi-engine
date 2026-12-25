@@ -584,16 +584,20 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
             const auto average = [&](Vec3 from) {
                 view.cameraPosition = world(from);
                 view.view = lookAt(from, from + Vec3{0, 0, -1}, {0, 1, 0});
-                const auto with = draw();
                 view.environment.fog.enabled = 0;
                 const auto without = draw();
                 view.environment.fog.enabled = 1;
-                Vec3 more;
-                for (size_t i = 0; i < with.size(); i += 4) {
-                    const auto change = [&](size_t k) { return srgbToLinear(static_cast<float>(with[i + k]) / 255.0f) - srgbToLinear(static_cast<float>(without[i + k]) / 255.0f); };
-                    more = more + Vec3{change(0), change(1), change(2)} * (4.0f / static_cast<float>(with.size()));
+                Vec3 most;  // of several frames: each looks at other places within the fog's cells
+                for (int frame = 0; frame < 6; ++frame) {
+                    const auto with = draw();
+                    Vec3 more;
+                    for (size_t i = 0; i < with.size(); i += 4) {
+                        const auto change = [&](size_t k) { return srgbToLinear(static_cast<float>(with[i + k]) / 255.0f) - srgbToLinear(static_cast<float>(without[i + k]) / 255.0f); };
+                        more = more + Vec3{change(0), change(1), change(2)} * (4.0f / static_cast<float>(with.size()));
+                    }
+                    if (more.x > most.x) most = more;
                 }
-                return more;
+                return most;
             };
             // (the boxes are open to the front: from a little inside)
             const Vec3 inLight = average({2.0f, 3.9f, 5.7f}), inDark = average({6.0f, 1.4f, 5.7f});
