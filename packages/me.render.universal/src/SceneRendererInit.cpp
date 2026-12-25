@@ -15,6 +15,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     // pipeline threads; what init() runs right away (sky tables, noise) waits only for its own
     rhi::AsyncPipelines async(device);
     const rhi::Caps& caps = device.caps();
+    setBlockSupport(deviceBlockSupport(caps));  // compressed textures it cannot sample are unpacked while they load
     // the defaults within the tier too (setQuality / setShadowSettings limit what is set later)
     quality_ = tierLimits(quality_, caps.tier);
     shadowSettings_ = tierLimits(shadowSettings_, caps.tier);

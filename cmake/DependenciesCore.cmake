@@ -11,12 +11,58 @@ macro(me_fetch_sources name url)
     FetchContent_MakeAvailable(${name})
 endmacro()
 
+# Single files of a repository (its archive has far more than is used), checked by their SHA-256: they land in <name>'s folder
+# of the build's downloads. The variable <name>_SOURCE_DIR says where; cmake/Sdk.cmake installs the LICENSE among them.
+#   me_fetch_files(<name> <address of the folder> <path>=<sha256> ...)
+# GitHub sometimes refuses single files for a moment (many builds behind one address, as on CI): tried again, later each time.
+function(me_fetch_file url destination hash)
+    if(EXISTS ${destination})
+        file(SHA256 ${destination} _actual)
+        if(_actual STREQUAL hash)
+            return()
+        endif()
+    endif()
+    foreach(_wait 2 5 15 30 60 0)
+        file(DOWNLOAD ${url} ${destination} STATUS _status TLS_VERIFY ON INACTIVITY_TIMEOUT 30)
+        list(GET _status 0 _code)
+        if(_code EQUAL 0)
+            file(SHA256 ${destination} _actual)
+            if(NOT _actual STREQUAL hash)
+                file(REMOVE ${destination})
+                message(FATAL_ERROR "${url}: the SHA-256 is ${_actual}, expected ${hash}")
+            endif()
+            return()
+        endif()
+        file(REMOVE ${destination})
+        if(_wait)
+            message(STATUS "${url}: ${_status}, trying again in ${_wait} s")
+            execute_process(COMMAND ${CMAKE_COMMAND} -E sleep ${_wait})
+        endif()
+    endforeach()
+    message(FATAL_ERROR "${url}: cannot be downloaded (${_status})")
+endfunction()
+
+macro(me_fetch_files name url)
+    set(${name}_SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/${name}-files)
+    foreach(_entry ${ARGN})
+        string(REPLACE "=" ";" _entry "${_entry}")
+        list(GET _entry 0 _file)
+        list(GET _entry 1 _hash)
+        get_filename_component(_file_name ${_file} NAME)
+        me_fetch_file(${url}/${_file} ${${name}_SOURCE_DIR}/${_file_name} ${_hash})
+    endforeach()
+    set_property(GLOBAL APPEND PROPERTY ME_FETCHED_FILES "${name}|${${name}_SOURCE_DIR}")
+endmacro()
+
 # --- nlohmann/json: scenes, prefabs, project files, .meta files ----------------------------
 FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
 FetchContent_MakeAvailable(nlohmann_json)
 
 # --- zstd: compression of content packages (.mepak), shared with the web probe -----------
 include(${CMAKE_CURRENT_LIST_DIR}/DependenciesZstd.cmake)
+
+# --- bcdec: unpacks compressed textures (me.rendering): for devices that cannot sample them and code that looks at texels
+me_fetch_sources(bcdec https://github.com/iOrange/bcdec/archive/80859ed3b7afb1c527a2a99d70c61457bea72d0c.tar.gz)
 
 # --- ENet6: UDP transport for the game server and client (reliable + unreliable channels) ----
 # A maintained fork of ENet 1.3 (the same protocol on the wire) with IPv6: ENet itself is IPv4 only. The commit is

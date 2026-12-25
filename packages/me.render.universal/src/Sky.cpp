@@ -318,7 +318,7 @@ bool Sky::record(const Inputs& in) {
     set4(p.gradMiddle, gs.middle[0], gs.middle[1], gs.middle[2], std::max(gs.intensity, 0.0f));
     set4(p.gradBottom, gs.bottom[0], gs.bottom[1], gs.bottom[2]);
     const auto& cs = env.cubemapSky;
-    set4(p.cubemap, cs.rotation / 360.0f, std::max(cs.intensity, 0.0f), in.panorama ? 1.0f : 0.0f);
+    set4(p.cubemap, cs.rotation / 360.0f, std::max(cs.intensity, 0.0f), in.panorama ? 1.0f : 0.0f, static_cast<float>(std::max(in.panoramaWidth, 1u)));
     set4(p.cubeTint, cs.tint[0], cs.tint[1], cs.tint[2]);
     const float night = physical ? std::max(atm.nightSkyIntensity, 0.0f) : 0.0f;
     set4(p.night, atm.nightSky[0] * night, atm.nightSky[1] * night, atm.nightSky[2] * night);
@@ -476,6 +476,7 @@ bool Sky::record(const Inputs& in) {
                 const float roughness = std::min(1.0f, static_cast<float>(m) / static_cast<float>(kReflectionMips - 1));
                 const float push[8] = {roughness, static_cast<float>(size), 1.0f, 0, 0, 0, 0, 0};
                 PostProcess::SetBindings ps;
+                ps.textures[2] = panorama;
                 ps.textures[3] = cubeSource;
                 ps.layouts[3] = rhi::Layout::General;
                 ps.storage = mipViews[m];
@@ -495,7 +496,7 @@ bool Sky::record(const Inputs& in) {
         b.read(cube, RGUsage::Sampled);
         b.write(harmonics, RGUsage::StorageWrite);
         return [=](RGContext& c) {
-            const float push[8] = {3.0f, 0, 0, 0, 0, 0, 0, 0};  // mip 3: 16 x 16 per face
+            const float push[8] = {static_cast<float>(kCubeSize / 2), 0, 0, 0, 0, 0, 0, 0};
             PostProcess::SetBindings sb;
             sb.textures[3] = cubeView;
             sb.histogram = c.buffer(harmonics);

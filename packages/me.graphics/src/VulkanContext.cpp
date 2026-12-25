@@ -457,6 +457,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     // GPU culling (me.render.universal): indirect draws of instanced batches, several per call
     features.features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
     features.features.multiDrawIndirect = supported.multiDrawIndirect;
+    // compressed textures: every desktop GPU; without it textures are unpacked while they load
+    features.features.textureCompressionBC = supported.textureCompressionBC;
 
     VkPhysicalDeviceFaultFeaturesEXT faultFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     if (deviceFault_) {
@@ -523,6 +525,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     caps_.depthClamp = supported.depthClamp == VK_TRUE;
     caps_.indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
     caps_.multiDrawIndirect = supported.multiDrawIndirect == VK_TRUE;
+    caps_.textureCompressionBC = supported.textureCompressionBC == VK_TRUE;
     caps_.drawIndirectCount = apiVersion_ >= VK_API_VERSION_1_2 && chosen.drawIndirectCount && caps_.multiDrawIndirect && vkCmdDrawIndexedIndirectCount;
     caps_.apiVersion = "Vulkan " + versionText(chosen.apiVersion);
     fillCaps(supported.shaderInt64 == VK_TRUE, chosen.descriptorIndexing && caps_.tier == rhi::Tier::Full);

@@ -64,7 +64,7 @@ The **Visual Environment** volume effect picks the sky: *None* (the camera's bac
 
 After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
 
-Cubemap skies take ordinary 8-bit textures for now: the brightness comes from *Intensity*, not from the file (HDR images are not imported yet). Baked reflection probes and baked lighting are not part of this.
+Cubemap skies take HDR panoramas (`.hdr`, equirectangular: twice as wide as high) and ordinary pictures; *Intensity* is the brightness of a texel of value 1 in nits. Ambient light and reflections average the panorama, so a small sun or lamp in it counts with all of its light (up to 60 million nits). Shadows still come from lights: add a Directional Light where the panorama has its sun. Baked reflection probes and baked lighting are not part of this.
 
 ## Clouds
 

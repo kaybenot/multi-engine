@@ -38,6 +38,7 @@ me_add_package(
         src/MeshArena.cpp
         src/SurfaceUv.cpp
         src/TextureTable.cpp
+        src/TextureUpload.cpp
         src/UiTexturePass.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
@@ -82,7 +83,7 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
                                                      ${PROJECT_SOURCE_DIR}/packages/me.vfx/render ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src)
     # the packages drawing through renderer extensions (water and effects have GPU tests here)
     # me_shadergraph_core: a shader graph made and compiled by the test (per-entity material values)
-    target_link_libraries(render_tests PRIVATE me_render me_render_deferred me_terrain me_vegetation me_water me_vfx me_shadergraph_core)
+    target_link_libraries(render_tests PRIVATE me_render me_render_deferred me_terrain me_vegetation me_water me_vfx me_shadergraph_core me_texture_compression)
     target_compile_definitions(render_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}"
                                                     ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")
     add_dependencies(render_tests me_shaders)

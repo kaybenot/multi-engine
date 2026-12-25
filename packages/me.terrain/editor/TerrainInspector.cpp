@@ -274,11 +274,12 @@ bool TerrainEditor::drawBrushSettings() {
                     w = std::max(1u, w / 2);
                     h = std::max(1u, h / 2);
                 }
-                const uint32_t n = std::min(w, h);
+                const std::vector<uint8_t> pixels = texturePixels(data, level);
+                const uint32_t n = pixels.empty() ? 0 : std::min(w, h);
                 customMask_.resize(size_t{n} * n);
                 for (uint32_t y = 0; y < n; ++y)
                     for (uint32_t x = 0; x < n; ++x) {
-                        const uint8_t* p = &data.mips[level][(size_t{y} * w + x) * 4];
+                        const uint8_t* p = &pixels[(size_t{y} * w + x) * 4];
                         customMask_[size_t{y} * n + x] = static_cast<uint8_t>((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
                     }
             }

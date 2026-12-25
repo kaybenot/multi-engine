@@ -20,8 +20,6 @@ constexpr uint32_t kCompatTag = 0x54504D43;   // "CMPT": the Compat tier's stage
 constexpr uint32_t kWgslTag = 0x4C534757;     // "WGSL": the WebGPU stages follow
 constexpr uint32_t kTableTag = 0x4C425454;    // "TTBL": the Full tier's stages that read the texture table follow
 constexpr uint32_t kGBufferTag = 0x46554247;  // "GBUF": the G-buffer stages follow (Full, Compat, WebGPU)
-constexpr uint32_t kTextureMagic = 0x5845544D;  // "MTEX"
-constexpr uint32_t kTextureVersion = 1;
 
 const char* const kPropertyTypes[] = {"float", "vector2", "vector3", "vector4", "color", "int", "bool", "texture2d"};
 const char* const kTextureDefaults[] = {"white", "black", "gray", "normal"};
@@ -48,7 +46,6 @@ const char* enumName(E value, const char* const (&names)[N]) {
 }
 
 float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
-float linearToSrgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f; }
 
 bool readFile(const fs::path& path, std::vector<char>& bytes, std::string* error) {
     auto in = vfs::open(path);  // loose, or in a game build's content package
@@ -77,8 +74,6 @@ struct Reader {
         return v;
     }
 };
-
-void writeU32(std::ofstream& out, uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); }
 
 std::array<float, 4> toArray(const json& j, std::array<float, 4> fallback) {
     if (j.is_number()) return {j.get<float>(), 0, 0, 0};
@@ -388,95 +383,6 @@ void materialTextures(const CompiledShader& shader, const MaterialFile* material
             if (it != material->textures.end()) id = it->second;
         }
         outBySlot[static_cast<size_t>(p.slot)] = id;
-    }
-}
-
-// ------------------------------------------------------------------------------------------------ texture
-
-bool writeTexture(const fs::path& path, const TextureData& texture, std::string* error) {
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        if (error) *error = "cannot write " + path.string();
-        return false;
-    }
-    writeU32(out, kTextureMagic);
-    writeU32(out, kTextureVersion);
-    writeU32(out, texture.width);
-    writeU32(out, texture.height);
-    writeU32(out, texture.srgb ? 1u : 0u);
-    writeU32(out, static_cast<uint32_t>(texture.mips.size()));
-    for (const auto& mip : texture.mips) {
-        writeU32(out, static_cast<uint32_t>(mip.size()));
-        out.write(reinterpret_cast<const char*>(mip.data()), static_cast<std::streamsize>(mip.size()));
-    }
-    if (!out && error) *error = "write failed: " + path.string();
-    return static_cast<bool>(out);
-}
-
-bool readTexture(const fs::path& path, TextureData& texture, std::string* error) {
-    std::vector<char> bytes;
-    if (!readFile(path, bytes, error)) return false;
-    Reader r{bytes};
-    if (r.u32() != kTextureMagic || r.u32() != kTextureVersion) {
-        if (error) *error = "not a texture (or an old version, reimport it): " + path.string();
-        return false;
-    }
-    texture.width = r.u32();
-    texture.height = r.u32();
-    texture.srgb = r.u32() != 0;
-    const uint32_t mipCount = r.u32();
-    if (!r.ok || mipCount > 20 || texture.width == 0 || texture.height == 0 || texture.width > 32768 || texture.height > 32768) {
-        if (error) *error = "broken texture: " + path.string();
-        return false;
-    }
-    texture.mips.resize(mipCount);
-    uint32_t w = texture.width, h = texture.height;
-    for (auto& mip : texture.mips) {
-        const uint32_t size = r.u32();
-        if (size != w * h * 4) r.ok = false;
-        if (!r.ok) break;
-        mip.resize(size);
-        r.read(mip.data(), size);
-        w = std::max(1u, w / 2);
-        h = std::max(1u, h / 2);
-    }
-    if (!r.ok || texture.mips.empty()) {
-        if (error) *error = "truncated texture: " + path.string();
-        return false;
-    }
-    return true;
-}
-
-void generateMips(TextureData& texture) {
-    if (texture.mips.empty()) return;
-    texture.mips.resize(1);
-    uint32_t w = texture.width, h = texture.height;
-    // sRGB -> linear lookup for averaging colors correctly
-    float toLinear[256];
-    for (int i = 0; i < 256; ++i) toLinear[i] = texture.srgb ? srgbToLinear(static_cast<float>(i) / 255.0f) : static_cast<float>(i) / 255.0f;
-    auto encode = [&](float v) {
-        v = std::clamp(texture.srgb ? linearToSrgb(v) : v, 0.0f, 1.0f);
-        return static_cast<uint8_t>(v * 255.0f + 0.5f);
-    };
-    while (w > 1 || h > 1) {
-        const std::vector<uint8_t>& src = texture.mips.back();
-        const uint32_t nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
-        std::vector<uint8_t> dst(static_cast<size_t>(nw) * nh * 4);
-        for (uint32_t y = 0; y < nh; ++y)
-            for (uint32_t x = 0; x < nw; ++x) {
-                const uint32_t x0 = std::min(x * 2, w - 1), x1 = std::min(x * 2 + 1, w - 1);
-                const uint32_t y0 = std::min(y * 2, h - 1), y1 = std::min(y * 2 + 1, h - 1);
-                const uint8_t* p[4] = {&src[(static_cast<size_t>(y0) * w + x0) * 4], &src[(static_cast<size_t>(y0) * w + x1) * 4],
-                                       &src[(static_cast<size_t>(y1) * w + x0) * 4], &src[(static_cast<size_t>(y1) * w + x1) * 4]};
-                uint8_t* o = &dst[(static_cast<size_t>(y) * nw + x) * 4];
-                for (int c = 0; c < 3; ++c) o[c] = encode((toLinear[p[0][c]] + toLinear[p[1][c]] + toLinear[p[2][c]] + toLinear[p[3][c]]) * 0.25f);
-                o[3] = static_cast<uint8_t>((p[0][3] + p[1][3] + p[2][3] + p[3][3] + 2) / 4);
-            }
-        texture.mips.push_back(std::move(dst));
-        w = nw;
-        h = nh;
     }
 }
 
