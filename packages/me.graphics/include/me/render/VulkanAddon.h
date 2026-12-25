@@ -18,6 +18,11 @@ class VulkanContext;
 
 /// The Vulkan backend of a device, null for another one.
 VulkanContext* vulkanContext(rhi::Device& device);
+/// A Vulkan function by name, of the device (or the instance). Packages call Vulkan through these: volk's own pointers
+/// are filled in me.graphics only.
+PFN_vkVoidFunction vulkanFunction(VulkanContext& context, const char* name);
+PFN_vkGetDeviceProcAddr vulkanDeviceProcAddr();
+PFN_vkGetInstanceProcAddr vulkanInstanceProcAddr();
 
 /// The logical device being made: an add-on asks for extensions, features and queues.
 struct VulkanDeviceRequest {

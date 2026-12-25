@@ -26,6 +26,14 @@ VulkanContext* vulkanContext(rhi::Device& device) {
     return device.caps().backend == rhi::Backend::Vulkan ? static_cast<VulkanContext*>(&device) : nullptr;
 }
 
+PFN_vkVoidFunction vulkanFunction(VulkanContext& context, const char* name) {
+    if (PFN_vkVoidFunction f = vkGetDeviceProcAddr(context.device(), name)) return f;
+    return vkGetInstanceProcAddr(context.instance(), name);
+}
+
+PFN_vkGetDeviceProcAddr vulkanDeviceProcAddr() { return vkGetDeviceProcAddr; }
+PFN_vkGetInstanceProcAddr vulkanInstanceProcAddr() { return vkGetInstanceProcAddr; }
+
 void recordVulkan(VulkanContext& context, rhi::CommandList& cmd, std::function<void(VkCommandBuffer)> commands) {
     using Commands = std::function<void(VkCommandBuffer)>;
     auto* kept = new Commands(std::move(commands));

@@ -648,7 +648,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         color.finalStages = rhi::stage::FragmentShader;
         color.finalAccess = rhi::access::ShaderSampledRead;
         build_.output = graph_.importTexture("Camera Output", {outWidth, outHeight, kColorFormat}, color);
-        build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat, 1, 1, 1, rhi::VisualizeHint::HdrColor});  // HDR, linear, pre-exposed
+        build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat, 1, 1, 1, rhi::VisualizeHint::HdrColor,
+                                                                  upscaler ? rhi::texture_usage::TransferSrc : 0u});  // HDR, linear, pre-exposed
         RGImportedTexture depth;
         depth.image = target.depth.image;
         depth.view = target.depth.view;
@@ -1317,7 +1318,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 b.read(color);
                 b.read(frameDepth);
                 b.read(frameMotion);
-                const RGTexture upscaled = b.create("Upscaled", {outWidth, outHeight, kHdrFormat});
+                const RGTexture upscaled = b.create("Upscaled", {outWidth, outHeight, kHdrFormat, 1, 1, 1, rhi::VisualizeHint::HdrColor,
+                                                                  rhi::texture_usage::TransferSrc | rhi::texture_usage::TransferDst});
                 b.write(upscaled, RGUsage::StorageWrite);
                 build_.color = upscaled;
                 return [this, upscaler, temporalFrame, color, frameDepth, frameMotion, upscaled](RGContext& c) mutable {
