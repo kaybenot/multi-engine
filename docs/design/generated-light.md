@@ -40,6 +40,7 @@ Tiles of a grid that stands still in the world: 4 x 4 x 4 bricks of 3 x 3 x 3 ce
 - **Several at once:** up to six bakes run side by side. Each has one portion of work on the card, and a portion comes back after two or three frames, so a single one would leave the card idle.
 - **Changes while a tile is baked** do not throw the work away: it is shown and baked once more. Otherwise someone who digs without a break would never see new light.
 - **The sun:** a sun that stands still is one direction, exactly. When it has moved by a degree, all tiles are made again with several directions over the sky, and the old ones stay until the new ones are there.
+- **In the renderer** (`ProbeLights`) a tile that takes the place of another shows the old one until the new one is lit by the day, and one that comes where nothing was known fades in without dimming its neighbours. Without that, a dark cave flashed bright each time something was dug.
 - **Cameras** that stand close together share a region; split screen makes one each.
 - **Empty space** takes one brick of 64 probes a tile, 8 m apart. Tiles inside of the ground take nothing.
 
@@ -53,7 +54,7 @@ The bake of scope *Prefab* sees only what lies entirely in the volume's box (`Ba
 
 In the game, the renderer multiplies it with the light of the day. That is right under the open sky and wrong in a cave. When there is a field, the light far away is therefore asked from it at every probe of the prefab (`PlaceLight`):
 
-- **From above, from the sides, from below:** what the field has for surfaces facing there, compared with what they would get under the bare sky. Less: that share of the sky's color. More: the rest on top, from a lamp in front of the window or a wall in the sun.
+- **From above, from the sides, from below:** what the field has for surfaces facing there, compared with what they would get under the bare sky. The sides are asked by the way the light comes in, since a prefab in a hall that is open to one side gets its horizon from there only. Less: that share of the sky's color. More: the rest on top, from a lamp in front of the window or a wall in the sun.
 - **The sun:** by how much of the sky around it can be seen from the place. The field's probes know that only softly, so the edge of a cave's shadow is soft too.
 
 The field leaves out what lies in such boxes (`BakeSceneSettings::without`), so that nothing is counted twice and the probes know the place as it is without the house. The price: a prefab does not darken the ground around it in the field. The renderer's shadows and ambient occlusion do that.
@@ -65,3 +66,20 @@ A job works the light out again when the day has moved by half a degree or two h
 - Only what has the **Static** marker is seen. A door that opens does not let light in, unless the game removes the marker while it moves and sets it again.
 - Beyond the field's range there is the sky's light, as without probes.
 - Noise: 64 rays per probe are few for a small bright window in a dark room. More `Samples` help.
+- A tile that takes the place of another does so in one step: after digging, the light in a cave changes at once, not gradually.
+
+## 6. Measured
+
+In the cloud on a CPU, the card emulated by lavapipe. So the times on the processor say something, those of the card do not.
+
+| What | Result |
+|---|---|
+| Looking at 20 000 static models and 49 pieces of ground | 0.05 ms a frame; 2 ms in the frame that collects a change |
+| A new scene after digging | about 0.2 s, on another thread; the first one 0.8 s |
+| Field, by itself: 32 tiles, then a wall torn down | 8 of the 32 tiles are made again |
+| Main thread of the field | under 3 ms a frame, without the first one, which creates the pipelines |
+| Prefab under the open sky | light 0.433, off by 0.052 from a bake at its place (without the field 0.154) |
+| Prefab in a hall, towards its open side | light 0.137, off by 0.063 (without the field 0.147) |
+| Prefab in a hall, away from its open side | light 0.012, off by 0.010 (without the field 0.245) |
+
+Not measured on a real card yet: the time of a frame while the field fills, how long it takes to be full, and whether a frame is longer when a new scene of rays is uploaded.

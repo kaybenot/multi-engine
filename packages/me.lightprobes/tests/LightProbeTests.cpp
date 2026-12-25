@@ -441,6 +441,170 @@ void testHouse(const Tracing& t) {
     }
 }
 
+uint32_t bricksOf(const ProbeGrid& grid, uint32_t level) {
+    uint32_t n = 0;
+    for (const auto& t : grid.tiles)
+        if (t)
+            for (const auto& b : t->bricks) n += b.level == level;
+    return n;
+}
+
+// Closer probes at the house, wide ones over the meadow: far fewer, and as good as close ones everywhere.
+void testLevels(const Tracing& t) {
+    std::printf("probes that stand closer where they are needed\n");
+    const auto scene = t.scene(house());
+    std::string error;
+    ProbeBakeSettings s;
+    s.center = {4.13f, 11.86f, 3.07f};
+    s.size = {48, 24, 48};
+    s.samples = 256;
+    s.bounces = 6;
+    s.portionMs = 100;
+    std::vector<Receiver> points[4], ground, air;
+    for (int r = 0; r < 4; ++r) points[r] = pointsOf(kRooms[r], 0.4f);
+    for (int i = 0; i < 400; ++i) {
+        const float x = -18.0f + static_cast<float>(i % 20) * 2.2f, z = -18.0f + static_cast<float>(i / 20) * 2.2f;
+        const bool inside = x > -0.4f && x < 8.4f && z > -0.4f && z < 6.4f;
+        if (!inside) ground.push_back({{x, 0.001f, z}, Receiver::Kind::Surface, {0, 1, 0}, static_cast<uint32_t>(i)});
+        air.push_back({{x, 6.5f + static_cast<float>(i * 7 % 16), z}, Receiver::Kind::Surface, normalize(Vec3{0.3f, static_cast<float>(i % 3) - 1.0f, 0.5f}), static_cast<uint32_t>(i)});
+    }
+    const auto traced = [&](const std::vector<Receiver>& at) {
+        auto job = t.tracer.createJob(scene, at, {.samples = 512, .bounces = 6, .portionMs = 100}, &error);
+        CHECK(job != nullptr);
+        job->finish();
+        return job->results();
+    };
+    std::vector<TraceResult> truth[4];
+    for (int r = 0; r < 4; ++r) truth[r] = traced(points[r]);
+    const auto onGround = traced(ground), inAir = traced(air);
+    uint32_t probes[2] = {};
+    Fit fits[2][6];
+    for (int k = 0; k < 2; ++k) {
+        s.widest = k ? 8.0f : 0.0f;
+        const auto start = std::chrono::steady_clock::now();
+        auto bake = ProbeBake::create(t.tracer, t.distances, scene, s, &error);
+        CHECK(bake != nullptr);
+        if (!bake) return;
+        bake->finish();
+        CHECK(bake->error().empty() && bake->grid() && sound(*bake->grid()));
+        if (!bake->grid()) return;
+        const ProbeBake::Stats& st = bake->stats();
+        probes[k] = st.probes;
+        std::printf(" widest %.0f m: %u probes, bricks of 1, 2, 4, 8 m: %u %u %u %u, %.0f KB, %.1f s\n", static_cast<double>(std::max(s.widest, s.spacing)), st.probes, st.levels[0], st.levels[1],
+                    st.levels[2], st.levels[3], static_cast<double>(bake->grid()->bytes()) / 1024, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        ProbeVolume v;
+        v.grid = bake->grid();
+        v.corner = WorldPosition(s.center + probeLayout(s.size, s.spacing).corner);
+        for (int r = 0; r < 4; ++r) fits[k][r] = compare(points[r], truth[r], v);
+        fits[k][4] = compare(ground, onGround, v);
+        fits[k][5] = compare(air, inAir, v);
+        for (int i = 0; i < 6; ++i)
+            std::printf("  %-32s light %.4f, probes %.4f, off by %.4f (worst %.4f)\n", i < 4 ? kRooms[i].name : i == 4 ? "the meadow" : "the air", fits[k][i].truth, fits[k][i].mean, fits[k][i].error,
+                        fits[k][i].worst);
+        if (k == 0) continue;
+        CHECK(bricksOf(*v.grid, 0) > 0 && bricksOf(*v.grid, 1) > 0 && st.levels[2] > 0);
+        // where bricks of two sizes meet there is no line: walks over the meadow and through the air, past the house
+        float light = 0.0f, step = 0.0f;
+        for (int w = 0; w < 24; ++w) {
+            const bool ground2 = w < 8;
+            const float at = -17.0f + static_cast<float>(w % 8) * 5.1f, high = ground2 ? 0.001f : w < 16 ? 5.9f : 9.3f;
+            for (const bool alongX : {true, false}) {
+                float last = -1.0f;
+                for (int i = 0; i < 8000; ++i) {
+                    const float along = -17.0f + static_cast<float>(i) * 0.005f;
+                    const Vec3 p = alongX ? Vec3{along, high, at} : Vec3{at, high, along};
+                    if (p.x > -1.3f && p.x < 9.3f && p.z > -1.3f && p.z < 7.3f && p.y < 5.5f) {
+                        last = -1.0f;
+                        continue;
+                    }
+                    const float now = luminance(sampleProbes({v}, WorldPosition(p), {0, 1, 0}).on({0, 1, 0}));
+                    if (last >= 0.0f) step = std::max(step, std::abs(now - last));
+                    last = now;
+                    light = std::max(light, now);
+                }
+            }
+        }
+        std::printf("  largest step on 5 mm outside: %.4f of %.3f\n", static_cast<double>(step), static_cast<double>(light));
+        CHECK(step < light * 0.02f);
+    }
+    CHECK(probes[1] * 5 < probes[0]);
+    for (int i = 0; i < 6; ++i) CHECK(fits[1][i].error < fits[0][i].error * 1.15f + fits[0][i].truth * 0.02f + 1e-4f);
+}
+
+// The light of another hour, worked out from one bake, against a bake at that hour.
+void testDay(const Tracing& t) {
+    std::printf("the time of day\n");
+    std::string error;
+    RaySceneDesc desc = house();
+    const RayLight sun = desc.lights[0];
+    const RaySky noon = desc.sky;
+    desc.lights.erase(desc.lights.begin());
+    const auto scene = t.scene(desc);
+    ProbeBakeSettings s;
+    s.center = {4.13f, 2.86f, 3.07f};
+    s.size = {11, 6, 11};
+    s.samples = 512;
+    s.bounces = 6;
+    s.portionMs = 100;
+    s.followDay = true;
+    s.suns = render::spreadSuns(16);
+    s.daySamples = 256;
+    s.day = {noon.up, noon.horizon, noon.down, sun.direction * -1.0f, sun.color};
+    const auto start = std::chrono::steady_clock::now();
+    auto bake = ProbeBake::create(t.tracer, t.distances, scene, s, &error);
+    CHECK(bake != nullptr);
+    if (!bake) return;
+    bake->finish();
+    CHECK(bake->error().empty() && bake->grid() && sound(*bake->grid()) && bake->grid()->suns.size() == 16);
+    if (!bake->grid()) return;
+    std::printf("  %.0f KB, %.1f s\n", static_cast<double>(bake->grid()->bytes()) / 1024, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    struct Hour {
+        const char* name;
+        render::DistantLight light;
+    };
+    const Hour hours[] = {{"as it was baked", s.day},
+                          {"evening", {{0.2f, 0.25f, 0.5f}, {0.9f, 0.5f, 0.3f}, {0.1f, 0.1f, 0.1f}, normalize(Vec3{-0.8f, 0.35f, 0.2f}), {3.0f, 1.8f, 0.9f}}},
+                          {"night", {{0.01f, 0.012f, 0.03f}, {0.01f, 0.01f, 0.02f}, {0.003f, 0.003f, 0.003f}, normalize(Vec3{0.3f, -0.8f, 0.1f}), {4, 4, 4}}}};
+    for (const Hour& h : hours) {
+        ProbeVolume v;
+        v.corner = WorldPosition(s.center + probeLayout(s.size, s.spacing).corner);
+        v.grid = changed(*bake->grid(), [&](ProbeTile& tile) {
+            render::RelitTile lit = render::relight(*bake->grid(), tile, h.light);
+            tile.light = std::move(lit.light);
+            tile.scale = lit.scale;
+        });
+        // the same hour, baked: the sun adds only what surfaces reflect of it
+        RaySceneDesc then = desc;
+        then.sky = {h.light.up, h.light.horizon, h.light.down};
+        if (h.light.toSun.y > 0.0f)
+            then.lights.push_back({.type = RayLight::Type::Directional, .direction = h.light.toSun * -1.0f, .color = h.light.sun, .size = 0.005f, .direct = false});
+        ProbeBakeSettings fixed = s;
+        fixed.followDay = false;
+        auto baked = ProbeBake::create(t.tracer, t.distances, t.scene(then), fixed, &error);
+        baked->finish();
+        ProbeVolume want = v;
+        want.grid = baked->grid();
+        double sum = 0.0, off = 0.0;
+        for (int i = 0; i < 4000; ++i) {
+            const Vec3 at{-1.0f + static_cast<float>(i % 20) * 0.5f, 0.1f + static_cast<float>(i / 20 % 10) * 0.53f, -1.5f + static_cast<float>(i / 200) * 0.45f};
+            for (const Vec3 n : {Vec3{0, 1, 0}, Vec3{0, -1, 0}, Vec3{1, 0, 0}, Vec3{0, 0, -1}}) {
+                const double a = static_cast<double>(luminance(sampleProbes({want}, WorldPosition(at), n).on(n))), b = static_cast<double>(luminance(sampleProbes({v}, WorldPosition(at), n).on(n)));
+                sum += a;
+                off += std::abs(a - b);
+            }
+        }
+        std::printf("  %-16s light %.4f, off by %.1f %%\n", h.name, sum / 16000, 100 * off / sum);
+        CHECK(off < sum * 0.12);
+        const auto file = writeProbes([&] {
+            BakedProbes b;
+            b.grid = v.grid;
+            return b;
+        }());
+        const auto back = readProbes(file, &error);
+        CHECK(back && back->grid->suns.size() == 16 && back->grid->tiles[0]->response == v.grid->tiles[0]->response && back->grid->tiles[0]->lamps == v.grid->tiles[0]->lamps);
+    }
+}
+
 // The house without its front wall, lit by nothing but probes, as the renderer draws it: every pixel must be what reading the
 // grid on the CPU says, near the origin, far from it and turned, forward and deferred.
 // Probes placed by hand: light around them, nothing elsewhere, and no light from the next room either.
@@ -506,10 +670,12 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
         WorldPosition at;
         float yaw;
         RenderPath path;
+        bool levels = false;  // probes up to 8 m apart, loaded from a file as the camera needs them
     };
     const Case cases[] = {{"forward", {}, 0.0f, RenderPath::ClusteredForward},
                           {"far away, turned", WorldPosition::at(3e6 + 0.37, 12.5, -7e5), 0.7f, RenderPath::ClusteredForward},
-                          {"deferred", {}, 0.0f, RenderPath::Deferred}};
+                          {"deferred", {}, 0.0f, RenderPath::Deferred},
+                          {"levels, from a file", WorldPosition::at(-4e5, 3, 8e5), -0.4f, RenderPath::ClusteredForward, true}};
     ProbeBakeSettings s;
     s.center = {4.13f, 2.86f, 3.07f};
     s.size = {11, 6, 11};
@@ -517,8 +683,21 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
     s.portionMs = 100;
     auto bake = ProbeBake::create(t.tracer, t.distances, scene, s, &error);
     bake->finish();
-    const Vec3 corner = s.center + probeLayout(s.size, s.spacing).corner;
+    ProbeBakeSettings wide = s;
+    wide.size = {50, 20, 50};
+    wide.widest = 8.0f;
+    wide.tileBricks = 4;
+    auto levels = ProbeBake::create(t.tracer, t.distances, scene, wide, &error);
+    CHECK(levels != nullptr);
+    levels->finish();
+    BakedProbes kept;
+    kept.grid = levels->grid();
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / ("lightprobes_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".lightprobes");
+    CHECK(saveProbes(kept, file, &error));
     for (const Case& c : cases) {
+        const ProbeBakeSettings& baked = c.levels ? wide : s;
+        const std::shared_ptr<const ProbeGrid> grid = c.levels ? levels->grid() : bake->grid();
+        const Vec3 corner = baked.center + probeLayout(baked.size, baked.spacing).corner;
         const Quat turn = quatFromYawPitchRoll(c.yaw);
         const auto world = [&](Vec3 p) { return c.at + rotate(turn, p); };
         render::SceneView view;
@@ -582,19 +761,54 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
         v.corner = world(corner);
         v.rotation = turn;
         v.strength = kUnit;
-        v.grid = changed(*bake->grid(), [](ProbeTile& t) {
+        v.grid = changed(*grid, [](ProbeTile& t) {
             t.scale = 1.0f;
             for (size_t i = 0; i < t.light.size(); ++i) t.light[i] = render::toHalf(i % ProbeGrid::kLightValues < 256 && i % 4 < 3 ? 1.0f : 0.0f);
         });
         view.lighting.probes = {v};
         const auto white = draw();
         double ofSky = 0.0, ofProbes = 0.0;
-        v.grid = bake->grid();
+        v.grid = grid;
         view.lighting.probes = {v};
+        if (c.levels) {
+            const auto opened = lightprobes::openProbes(file, &error, 0);
+            CHECK(opened && opened->grid->source && opened->grid->tiles.empty() && opened->tileBytes > 0);
+            if (!opened) continue;
+            view.lighting.probes[0].grid = opened->grid;
+            view.lighting.probes[0].id = 7;
+            const auto first = draw();
+            // real frames: tiles come in the background, then show over some frames
+            const auto target = renderer.createTarget();
+            renderer.setTarget(target);
+            renderer.ensureTarget(W, H);
+            int frames = 0, still = 0;
+            for (; frames < 2000 && still < 40; ++frames) {
+                app.pollEvents({});
+                app.beginUi();
+                app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
+                still = renderer.probeTiles().waiting == 0 ? still + 1 : 0;
+            }
+            renderer.setTarget(0);
+            renderer.destroyTarget(target);
+            uint32_t there = 0;
+            for (const auto& tile : levels->grid()->tiles) there += tile != nullptr;
+            std::printf("  %d frames until all %u tiles were loaded\n", frames, there);
+            CHECK(still == 40);
+            CHECK(draw() != first);
+        }
         const auto lit = draw();
+        if (c.levels) {
+            // no farther than told
+            view.lighting.probes[0].range = 8.0f;
+            const auto close = draw();
+            size_t less = 0;
+            for (size_t i = 0; i < lit.size(); i += 4) less += lit[i] > close[i] + 8;
+            CHECK(less > lit.size() / 40);
+            view.lighting.probes[0].range = 0.0f;
+        }
         if (c.yaw == 0.0f && c.path == RenderPath::ClusteredForward) {
             save("probes", lit);
-            view.lighting.probes[0].grid = withoutVisibility(*bake->grid());
+            view.lighting.probes[0].grid = withoutVisibility(*grid);
             const auto leaking = draw();
             save("without_visibility", leaking);
 
@@ -718,6 +932,8 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
     }
     app.device().waitIdle();
     renderer.shutdown();
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
 }
 
 int testGpu(render::ContextSettings context, const std::string& picture, bool must) {
@@ -746,6 +962,8 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
         CHECK(distances != nullptr);
         if (distances) {
             testHouse({app.device(), *tracer, *distances});
+            testLevels({app.device(), *tracer, *distances});
+            testDay({app.device(), *tracer, *distances});
             testPoints({app.device(), *tracer, *distances});
             testDrawn(app, {app.device(), *tracer, *distances}, picture);
         }

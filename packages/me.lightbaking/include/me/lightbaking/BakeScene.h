@@ -105,16 +105,22 @@ public:
     const Entry* find(uint64_t key) const;
     uint64_t bytes() const;
     size_t size() const { return entries_.size(); }
-    // For the thread that collects: m from its origin a mesh reaches; very far while that is not known.
-    float radius(uint64_t mesh) const;
-    void setRadius(uint64_t mesh, float radius);
+    /// What the thread that collects remembers of a model, so that it need not be in memory for every scene.
+    struct Known {
+        uint64_t revision = 0;              // of a mesh made in code (RuntimeMeshes)
+        uint64_t version = 0, content = 0;  // of a file: the last load that was looked at, and a number made of what was in it
+        Vec3 min, max;
+        float radius = 0.0f;                // m from its origin
+        std::vector<uint64_t> materials;    // per part; none: it has no parts
+    };
+    std::unordered_map<uint64_t, Known> known;  // by mesh id
+    std::unordered_map<uint64_t, std::pair<uint64_t, raytracing::RayTexture>> pictures;  // small copies of textures by id, with the version they are of
 
 private:
     friend void finishBakeScene(BakeScene& scene, BakeSceneCache& cache);
     bool trees_;
     uint64_t scene_ = 0;
     std::unordered_map<uint64_t, Entry> entries_;
-    std::unordered_map<uint64_t, std::pair<uint64_t, float>> radii_;  // by mesh id: its revision, and the radius
 };
 /// Prepares the meshes a scene collected with a cache still lacks, and drops from the cache what its last two scenes did not use.
 /// Nothing may collect with the same cache meanwhile.
