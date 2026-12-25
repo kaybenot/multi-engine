@@ -26,6 +26,7 @@ std::unique_ptr<Package> createTerrainPackage();
 void testLiveScene();
 void testLiveTerrain();
 void testPackageGeometry();
+void testDrawnAlongCurves(me::render::AppWindow& app);
 
 using namespace me;
 using namespace me::lightbaking;
@@ -320,6 +321,7 @@ int testBake(bool must) {
         }
         app.device().waitIdle();
     }
+    testDrawnAlongCurves(app);
     app.shutdown();
     return 0;
 }

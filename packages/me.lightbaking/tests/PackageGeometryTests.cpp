@@ -12,6 +12,9 @@
 #include "me/lightbaking/LiveScene.h"
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
+#include "me/render/AppWindow.h"
+#include "me/render/SceneRenderer.h"
+#include "me/render/WorldView.h"
 #include "me/rendering/RenderingAssets.h"
 #include "me/splines/SplineToolComponents.h"
 #include "me/terrain/TerrainComponents.h"
@@ -304,4 +307,46 @@ void testPackageGeometry() {
     testAlongCurves();
     testRunningGame();
     VegetationStore::instance().finishJobs();
+}
+
+// The renderer shows what the bake sees: the same objects, and bent meshes made again when the curve changes.
+void testDrawnAlongCurves(render::AppWindow& app) {
+    std::printf("things along curves, drawn\n");
+    const std::unique_ptr<Package> splines = createSplinesPackage();
+    ComponentRegistry reg;
+    registerAll(reg);
+    World w(reg);
+    AssetManager::instance().put<MeshData>(kTwoParts, twoParts());
+    const EntityId road = entity(w, {5, 0, 0});
+    w.add<Spline>(road);
+    w.add<SplineObjects>(road)->mesh = kCube;
+    w.get<SplineObjects>(road)->spacing = 5.0f;
+    w.add<SplineMesh>(road)->mesh = kTwoParts;
+    render::SceneRenderer renderer;
+    std::string error;
+    CHECK(renderer.init(app.device(), ME_SHADER_DIR, &error));
+    const std::vector<render::ItemView> views(1);
+    std::vector<render::DrawItem> items;
+    const auto collect = [&] {
+        items.clear();
+        render::collectExtensionItems(w, renderer, views, items);
+    };
+    collect();
+    CHECK(items.size() == 5);  // three posts, and a rail of two parts
+    if (items.size() == 5) {
+        CHECK(near(items[2].instance.position[2], -10) && near(items[0].instance.position[0], 5));
+        CHECK(items[3].mesh == items[4].mesh && items[3].mesh != items[0].mesh && items[3].firstIndex != items[4].firstIndex);
+        const auto rail = items[3].mesh;
+        w.get<Transform>(road)->position = {7, 0, 0};
+        collect();
+        CHECK(items.size() == 5 && items[3].mesh == rail && near(items[3].instance.position[0], 7));  // moved, not bent again
+        w.get<Spline>(road)->points[1].position = {0, 0, -20};
+        collect();
+        CHECK(items.size() == 7 && items[5].mesh != rail);
+    }
+    w.remove(reg.idOf(kSplineMeshName), road);
+    collect();
+    CHECK(items.size() == 5);
+    app.device().waitIdle();
+    renderer.shutdown();
 }
