@@ -147,6 +147,7 @@ struct GpuLight {
     float up[4];
 };
 static_assert(sizeof(GpuLight) == 96);
+GpuLight packLight(const RayLight& light);
 /// A triangle that glows, picked as often as the light it gives off (an alias table, Vose 1991): a random entry, or its
 /// `other` when a second random number is above `keep`.
 struct GpuEmitter {
