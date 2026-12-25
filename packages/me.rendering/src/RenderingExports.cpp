@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "me/assets/Mesh.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/core/Export.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderingSettings.h"
@@ -133,3 +135,58 @@ extern "C" ME_EXPORT int32_t meRenderingGetMissingPipelinePolicy() {
 extern "C" ME_EXPORT void meRenderingSetMissingPipelinePolicy(int32_t policy) {
     if (const ShaderWarmupBridge* b = shaderWarmupBridge(); b && b->setPolicy) b->setPolicy(policy == 1 ? 1 : 0);
 }
+
+// ---- meshes made by game code (MultiEngine.RuntimeMeshes)
+
+namespace {
+// NativeMesh in RuntimeMeshes.cs.
+struct RuntimeMeshInput {
+    const float* positions;  // 3 per vertex
+    const float* normals;    // null: worked out
+    const float* uvs;        // 2 per vertex; null: 0
+    const uint32_t* colors;  // null: white
+    const uint32_t* indices;
+    const SubMesh* parts;
+    int32_t vertexCount, indexCount, partCount;
+    int32_t use;  // bits: 1 drawn, 2 collides
+};
+}  // namespace
+
+extern "C" ME_EXPORT uint64_t meRuntimeMeshId(const char* name, int32_t length) {
+    return name && length > 0 ? RuntimeMeshes::idOf({name, static_cast<size_t>(length)}) : 0;
+}
+extern "C" ME_EXPORT uint64_t meRuntimeMeshOwner() { return RuntimeMeshes::newOwner(); }
+
+// The mesh's id; 0 with a text (UTF-8, cut to size - 1 bytes) when it is no usable mesh.
+extern "C" ME_EXPORT uint64_t meRuntimeMeshSet(uint64_t owner, const char* name, int32_t length, const RuntimeMeshInput* in, char* error, int32_t errorSize) {
+    std::string problem;
+    uint64_t id = 0;
+    if (!name || length <= 0 || !in) {
+        problem = "no name or no mesh";
+    } else {
+        MeshData mesh;
+        mesh.vertices.resize(static_cast<size_t>(std::max(in->vertexCount, 0)));
+        for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+            MeshVertex& v = mesh.vertices[i];
+            std::memcpy(v.position, in->positions + 3 * i, sizeof(v.position));
+            if (in->normals) std::memcpy(v.normal, in->normals + 3 * i, sizeof(v.normal));
+            v.color = in->colors ? in->colors[i] : 0xFFFFFFFFu;
+            if (in->uvs) std::memcpy(v.uv, in->uvs + 2 * i, sizeof(v.uv));
+        }
+        if (in->indexCount > 0) mesh.indices.assign(in->indices, in->indices + in->indexCount);
+        if (in->partCount > 0) mesh.submeshes.assign(in->parts, in->parts + in->partCount);
+        computeBounds(mesh);
+        if (!in->normals) computeNormals(mesh);
+        id = setRuntimeMesh(owner, {name, static_cast<size_t>(length)}, mesh, (in->use & 1) != 0, (in->use & 2) != 0, &problem);
+    }
+    if (id == 0 && error && errorSize > 0) {
+        const size_t n = std::min(problem.size(), static_cast<size_t>(errorSize - 1));
+        std::memcpy(error, problem.data(), n);
+        error[n] = '\0';
+    }
+    return id;
+}
+
+extern "C" ME_EXPORT int32_t meRuntimeMeshRemove(uint64_t owner, uint64_t id) { return RuntimeMeshes::instance().remove(owner, id) ? 1 : 0; }
+extern "C" ME_EXPORT void meRuntimeMeshRemoveAll(uint64_t owner) { RuntimeMeshes::instance().removeAll(owner); }
+extern "C" ME_EXPORT int32_t meRuntimeMeshExists(uint64_t id) { return RuntimeMeshes::instance().contains(id) ? 1 : 0; }

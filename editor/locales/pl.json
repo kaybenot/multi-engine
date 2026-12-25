@@ -1331,6 +1331,7 @@
     "{}  |  {} cells": "{}  |  {} komórek",
     "{}  |  {} objects": "{}  |  obiektów: {}",
     "{} (built-in)": "{} (wbudowana)",
+  "{} (made by code)": "{} (utworzone przez kod)",
     "{} (cells)": "{} (komórki)",
     "{} (foliage)": "{} (roślinność)",
     "{} (scene view)": "{} (widok sceny)",

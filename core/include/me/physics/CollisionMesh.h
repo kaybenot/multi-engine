@@ -26,6 +26,21 @@ struct CollisionMesh {
 
 inline constexpr uint8_t kCollisionMeshVersion = 1;
 
+// The file's content.
+inline std::string collisionMeshBytes(const CollisionMesh& mesh) {
+    static_assert(sizeof(Vec3) == 3 * sizeof(float));
+    const char magic[6] = {'M', 'E', 'C', 'O', 'L', static_cast<char>(kCollisionMeshVersion)};
+    const auto vc = static_cast<uint32_t>(mesh.vertices.size()), ic = static_cast<uint32_t>(mesh.indices.size());
+    std::string out;
+    out.reserve(sizeof(magic) + 8 + vc * sizeof(Vec3) + ic * sizeof(uint32_t));
+    out.append(magic, sizeof(magic));
+    out.append(reinterpret_cast<const char*>(&vc), 4);
+    out.append(reinterpret_cast<const char*>(&ic), 4);
+    if (vc) out.append(reinterpret_cast<const char*>(mesh.vertices.data()), vc * sizeof(Vec3));
+    if (ic) out.append(reinterpret_cast<const char*>(mesh.indices.data()), ic * sizeof(uint32_t));
+    return out;
+}
+
 inline bool writeCollisionMesh(const std::filesystem::path& path, const CollisionMesh& mesh, std::string* error = nullptr) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
@@ -34,16 +49,8 @@ inline bool writeCollisionMesh(const std::filesystem::path& path, const Collisio
         if (error) *error = "cannot write " + path.string();
         return false;
     }
-    const char magic[6] = {'M', 'E', 'C', 'O', 'L', static_cast<char>(kCollisionMeshVersion)};
-    const auto vc = static_cast<uint32_t>(mesh.vertices.size()), ic = static_cast<uint32_t>(mesh.indices.size());
-    out.write(magic, 6);
-    out.write(reinterpret_cast<const char*>(&vc), 4);
-    out.write(reinterpret_cast<const char*>(&ic), 4);
-    for (const Vec3& v : mesh.vertices) {
-        const float f[3] = {v.x, v.y, v.z};
-        out.write(reinterpret_cast<const char*>(f), sizeof(f));
-    }
-    if (ic) out.write(reinterpret_cast<const char*>(mesh.indices.data()), static_cast<std::streamsize>(ic * sizeof(uint32_t)));
+    const std::string bytes = collisionMeshBytes(mesh);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     if (!out) {
         if (error) *error = "cannot write " + path.string();
         return false;

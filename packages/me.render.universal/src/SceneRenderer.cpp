@@ -1818,6 +1818,7 @@ void SceneRenderer::shutdown() {
     meshBytes_ = 0;
     meshCount_ = 0;
     byAsset_.clear();
+    managedLoads_.reset();
     textures_.clear();
     texturesByAsset_.clear();
     shaders_.clear();
