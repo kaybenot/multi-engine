@@ -760,6 +760,30 @@ static void testAssetManager() {
         CHECK(manager.get<Note>(b) && manager.get<Note>(b)->text == "eight");  // read again when asked for
         manager.setBudget<Note>(0);
     }
+    // an asset that is used through what is in it (a body holds the shape, not the asset) stays, and is not loaded twice
+    {
+        struct Part {
+            std::shared_ptr<int> inside = std::make_shared<int>(0);
+        };
+        std::atomic<int> partReads{0};
+        manager.registerLoader<Part>(
+            [&](const fs::path&, std::string*) {
+                ++partReads;
+                return std::make_shared<Part>();
+            },
+            [](const Part&) { return size_t{10}; }, {}, [](const Part& p) { return p.inside.use_count() > 1; });
+        std::shared_ptr<int> user = manager.get<Part>(a)->inside;
+        CHECK(manager.get<Part>(b) != nullptr);
+        for (int i = 0; i < 3; ++i) manager.pollChanges();
+        manager.setBudget<Part>(5);  // both are too much; only b is unused
+        CHECK(manager.typeStats<Part>().assets == 1 && manager.typeStats<Part>().evicted == 1);
+        manager.trim();
+        CHECK(manager.get<Part>(a)->inside == user && partReads == 2);
+        user.reset();
+        manager.trim();
+        CHECK(manager.typeStats<Part>().assets == 0);
+        manager.unregisterLoader<Part>();
+    }
     // derived data (Library/Imported/<id>.ext) and the assets of a list, whatever their types
     {
         struct Derived {

@@ -397,6 +397,7 @@ struct JoltPhysicsWorld::Impl {
     JoltGlobals& globals;  // first: Jolt (allocator, factory) must be set up before any member below
     Role role;
     PhysicsSettings settings;
+    uint32_t shapesCounted = 0;  // steps, for the statistics
     ObjectPairs pairs;  // the layer matrix (Jolt keeps a reference: declared before the system)
     JointContactFilter jointContacts;  // (also referenced by the system)
     JPH::TempAllocatorImplWithMallocFallback temp;  // (a pile-up that needs more than its block gets it from the heap)
@@ -1776,7 +1777,9 @@ struct JoltPhysicsWorld::Impl {
 
 // ============================================================================ JoltPhysicsWorld
 
-JoltPhysicsWorld::JoltPhysicsWorld(Role role, const PhysicsSettings& settings) : impl_(std::make_unique<Impl>(role, settings)) {}
+JoltPhysicsWorld::JoltPhysicsWorld(Role role, const PhysicsSettings& settings) : impl_(std::make_unique<Impl>(role, settings)) {
+    setShapeMemory(settings.shapeMemory);
+}
 JoltPhysicsWorld::~JoltPhysicsWorld() = default;
 
 SoftBodies& JoltPhysicsWorld::softBodies() { return impl_->softBodies(); }
@@ -1962,6 +1965,8 @@ void JoltPhysicsWorld::step(World& world, float dt) {
     im.ground.trim(dt);
     perf::add(bodies, static_cast<double>(im.bodies.size() + im.ground.loaded()));
     perf::add(active, static_cast<double>(im.system.GetNumActiveBodies(JPH::EBodyType::RigidBody)));
+    static const perf::MetricId shapes = perf::metric("Physics: collision shapes", perf::Unit::Bytes, perf::Kind::Value, "Memory");
+    if (im.shapesCounted++ % 64 == 0) perf::set(shapes, static_cast<double>(shapeMemoryUsed()));  // (it goes through all of them)
     if (err != JPH::EPhysicsUpdateError::None) logWarn("physics: too many bodies near each other, some collisions were left out (error {}): raise Max body pairs / Max contacts in Project Settings > Physics", static_cast<int>(err));
 
     const PhysicsComponents& ids = resolvedComponents<PhysicsComponents>(world.registry());
