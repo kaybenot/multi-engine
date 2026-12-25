@@ -6,6 +6,7 @@
 // Drawing: set 0 is the scene's frame set, set 1 the plant's. Making the pictures (vsPicture, psPack, psShrink): set 0
 // is their own.
 #define ME_TRANSPARENT 0
+#define ME_MATERIAL_TEXTURES 2  // (me_tier.slang)
 #define ME_OBJECT_LIGHT 0  // (me_baselight.slang: plants have no light record)
 #include "me_tier.slang"
 #include "me_lighting.slang"

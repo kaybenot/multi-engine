@@ -141,8 +141,13 @@ MELightmap meLightmapSample(MEBaseLight b)
         else
             o.occlusion = true;
         float4 data = float4(0.5, 0.5, 0.5, 0.0);
+#if ME_LIGHTMAP_DATA
         if (layers.y >= 0.0)
             data = meLightmapData.SampleLevel(meSkySampler, float3(uv, layers.y), 0);
+#else
+        if (o.occlusion)
+            data.a = 1.0;  // (not known: as open as without a map)
+#endif
         o.light += light * layers.w;
         o.bend += (data.rgb * 4.0 - 2.0) * weight;
         o.open += data.a * layers.w;
@@ -345,8 +350,10 @@ float4 meBaseShadowMask(MEBaseLight b)
                 float4 place = meObjectData[row + 1u + 2u * i];
                 float4 layers = meObjectData[row + 2u + 2u * i];
                 float4 texel = float4(1, 1, 1, 1);
+#if ME_LIGHTMAP_DATA
                 if (layers.z >= 0.0)
                     texel = meLightmapData.SampleLevel(meSkySampler, float3(b.uv * place.xy + place.zw, layers.z), 0);
+#endif
                 mask += texel * layers.w;
             }
             return mask;

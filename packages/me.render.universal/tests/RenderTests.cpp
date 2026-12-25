@@ -2802,7 +2802,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         const auto top = gradient.color(static_cast<int>(W / 2), 4);
         std::printf("  gradient sky: top rgb %.3f %.3f %.3f\n", top[0], top[1], top[2]);
         CHECK(top[0] > top[1] && top[0] > top[2]);
-        // as a bake reads it: the same three colors, in nits
+        // as a bake reads it: the same three colors, in nits (after a full round: the sky's light follows a change a few cube faces per frame)
+        for (int i = 0; i < 6; ++i) frame({}, 1.0f);
         SceneRenderer::SkyLight baked;
         CHECK(scene.readSkyLight(baked));
         std::printf("  for a bake: up %.0f %.0f %.0f, horizon %.0f %.0f %.0f, down %.0f %.0f %.0f\n", baked.up.x, baked.up.y, baked.up.z, baked.horizon.x, baked.horizon.y,
@@ -3973,6 +3974,15 @@ void testShaderVariants() {
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(ME_SHADER_DIR, ec)) {
         const std::string name = entry.path().filename().string();
+        if (entry.path().extension() == ".wgsl") {  // a browser gives a shader 16 textures, the renderer's and its own together (me_tier.slang)
+            std::ifstream in(entry.path());
+            int textures = 0;
+            for (std::string line; std::getline(in, line);)
+                textures += line.find("@binding(") != std::string::npos && line.find(": texture_") != std::string::npos && line.find(": texture_storage") == std::string::npos;
+            if (textures > 16) std::printf("  %s: %d textures\n", name.c_str(), textures);
+            CHECK(textures <= 16);
+            continue;
+        }
         if (entry.path().extension() != ".spv") continue;
         const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
         if (!isCompat) {

@@ -142,7 +142,9 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
                                  : variant == 2 ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
                                  : variant == 1 ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
                                                 : " -target spirv";
-            std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) + target +
+            // (what textures of the renderer's a browser's shader has room for beside its own: me_tier.slang)
+            const std::string textures = " -D ME_MATERIAL_TEXTURES=" + std::to_string(result.shader.textureCount);
+            std::string command = editor::quoted(slangc) + " " + editor::quoted(source) + " -I " + editor::quoted(lib) + target + (variant == 2 ? textures : "") +
                                   " -fvk-use-entrypoint-name -entry " + entry +
                                   " -stage " + (stage == 0 ? "vertex" : "fragment") + " -o " + editor::quoted(spv);
             CompiledShader& s = result.shader;

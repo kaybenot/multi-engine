@@ -15,6 +15,7 @@
 //
 // Set 0 is the scene's frame set, set 1 the terrain's.
 #define ME_TRANSPARENT 0
+#define ME_MATERIAL_TEXTURES 4  // (me_tier.slang)
 #define ME_OBJECT_LIGHT 0  // (me_baselight.slang: the ground has no light record)
 #include "me_tier.slang"  // Compat: derivatives as SPIR-V 1.3
 #include "me_lighting.slang"

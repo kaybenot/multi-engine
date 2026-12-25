@@ -134,12 +134,16 @@ float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
 // strength applied: 1 = lit. Only for what the camera's depth buffer shows (not transparent surfaces).
 float meScreenShadow(float3 positionWS)
 {
+#if ME_CONTACT_SHADOWS
     if (meFrame.screenShadows.x < 0.5)
         return 1.0;
     float4 clip = meWorldToClip(positionWS);
     float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
     float s = meScreenShadowMap.SampleLevel(meSkySampler, uv, 0).r;
     return lerp(1.0, s, meFrame.shadowMain.y);
+#else
+    return 1.0;
+#endif
 }
 
 bool meSkyLighting() { return meFrame.sky.x > 0.5; }
@@ -147,6 +151,7 @@ bool meSkyLighting() { return meFrame.sky.x > 0.5; }
 // How much sunlight the volumetric clouds let through to a point (1 = no clouds).
 float meCloudShadow(float3 positionWS)
 {
+#if ME_CLOUD_SHADOWS
     if (meFrame.cloudShadow.x < 0.5)
         return 1.0;
     float3 l = meMainLightDirection();
@@ -157,6 +162,9 @@ float meCloudShadow(float3 positionWS)
     if (any(uv < 0.0) || any(uv > 1.0))
         return 1.0;
     return meCloudShadowMap.SampleLevel(meSkySampler, uv, 0).r;
+#else
+    return 1.0;
+#endif
 }
 
 // Irradiance / pi from the sky's harmonics (L2), in the cube's units.
@@ -576,8 +584,12 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
             continue;
         if (complete)
             b.z -= ME_SSGI_COMPLETE;
-        float4 c = meSsgiNormal.Load(int3(q, 0));
-        float w = meScreenBilateralWeight(bilinear[i] + 1e-4, depth, b.w, normalWS, meOctDecode(c.xy), 40.0);
+#if ME_SSGI_NORMALS
+        float3 normal = meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy);
+#else
+        float3 normal = normalWS;  // (told apart by depth alone)
+#endif
+        float w = meScreenBilateralWeight(bilinear[i] + 1e-4, depth, b.w, normalWS, normal, 40.0);
         sh += a * w;
         cocgVis += b.xyz * w;
         weights += w;
@@ -660,7 +672,7 @@ float3 meIndirectDiffuse(MEBaseLight base, float3 positionWS, float3 normalWS)
 {
     float visibility;
     float3 light = meIndirectDiffuseVisibility(base, positionWS, normalWS, visibility);
-#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
     if (visibility < 0.0 && meFrame.ao.x > 0.5)
     {
         float4 clip = meWorldToClip(positionWS);
@@ -805,8 +817,8 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         coatEnvironment = meBaseReflection(place, positionWS, s.type.geometricNormal, coatR, b.type.coatPerceptual);
 #endif
     }
-#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
-    // screen-space effects of opaque surfaces (from the depth + normals prepass)
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
+    // screen-space effects of opaque surfaces (from the depth + normals prepass; off on the Compat tier: SceneRenderer::tierLimits)
     if (meFrame.ao.x > 0.5 || meFrame.ssr.x > 0.5)
     {
         float4 clip = meWorldToClip(positionWS);

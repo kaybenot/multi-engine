@@ -29,7 +29,16 @@ int g_failures = 0;
 
 std::string quote(const std::string& s) { return "\"" + s + "\""; }
 
-bool compile(const std::string& name, const std::string& source) {
+// Sampled textures a WGSL shader names: a browser gives a fragment shader 16, the renderer's and the material's together.
+int texturesIn(const fs::path& wgsl) {
+    std::ifstream in(wgsl);
+    int count = 0;
+    for (std::string line; std::getline(in, line);)
+        if (line.find("@binding(") != std::string::npos && line.find(": texture_") != std::string::npos && line.find(": texture_storage") == std::string::npos) ++count;
+    return count;
+}
+
+bool compile(const std::string& name, const std::string& source, int textures = 0) {
     const fs::path src = g_work / (name + ".slang");
     {
         std::ofstream out(src);
@@ -53,7 +62,7 @@ bool compile(const std::string& name, const std::string& source) {
         const fs::path log = g_work / (name + "." + entry + suffix + ".log");
         std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + (compat == 2 ? " -target wgsl" : " -target spirv") +
                           (compat == 3   ? " -D ME_TEXTURE_TABLE=1"
-                           : compat == 2 ? " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
+                           : compat == 2 ? " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1 -D ME_MATERIAL_TEXTURES=" + std::to_string(textures)
                            : compat      ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
                           " -stage " + stage + " -o " + quote(spv.string()) + " > " + quote(log.string()) + " 2>&1";
 #ifdef _WIN32
@@ -64,6 +73,10 @@ bool compile(const std::string& name, const std::string& source) {
             std::stringstream text;
             text << in.rdbuf();
             std::cerr << "FAIL " << name << " (" << stage << suffix << "):\n" << text.str() << "\n";
+            return false;
+        }
+        if (compat == 2 && textures <= 6 && texturesIn(spv) > 16) {  // (the renderer's give way down to 10: me_tier.slang)
+            std::cerr << "FAIL " << name << " (" << stage << ", WebGPU): " << texturesIn(spv) << " textures, a browser gives 16\n";
             return false;
         }
         if (compat == 1) {
@@ -113,7 +126,7 @@ bool generateAndCompile(const Graph& g, const std::string& name, NodeId preview 
         for (const CodeGenError& e : r.errors) std::cerr << "FAIL " << name << ": node " << e.node << ": " << e.message << "\n";
         return false;
     }
-    return compile(name, r.source);
+    return compile(name, r.source, r.shader.textureCount);
 }
 
 }  // namespace
@@ -449,7 +462,7 @@ int main(int argc, char** argv) {
             bool mapped = true;
             for (const auto& [line, node] : r.nodeLines) mapped &= g.find(node) != nullptr;
             check(mapped, "code of copied nodes is attributed to nodes of the graph");
-            check(compile("subgraph_live", r.source), "live subgraph graph compiles");
+            check(compile("subgraph_live", r.source, r.shader.textureCount), "live subgraph graph compiles");
         }
         // a subgraph inside itself, a missing one
         {

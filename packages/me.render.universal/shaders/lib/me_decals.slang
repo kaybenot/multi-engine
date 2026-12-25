@@ -24,6 +24,7 @@ bool meHasDecals() { return meFrame.reflectionProbes.w > 0.5; }
 // layers: the rendering layers of the object the surface belongs to (0: it gets no decals).
 void meApplyDecals(inout MESurface s, float3 positionWS, float3 geometryNormalWS, uint layers)
 {
+#if ME_DECALS
     if (!meHasDecals())
         return;
     // The size of a pixel on the surface, once for all decals (their own derivatives would be wrong at the edges of the boxes).
@@ -97,4 +98,5 @@ void meApplyDecals(inout MESurface s, float3 positionWS, float3 geometryNormalWS
             s.emission += emission * a;
         }
     }
+#endif
 }
