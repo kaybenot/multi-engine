@@ -1,4 +1,4 @@
-# Package me.upscaling.xess: Intel XeSS Super Resolution (docs/design/upscaling.md). Only Intel's headers are here
+# Package me.upscaling.xess: Intel XeSS Super Resolution and Frame Generation (docs/design/upscaling.md). Only Intel's headers are here
 # (third_party/xess, MIT); its library is a vendor file of the package, loaded at run time. Built on every desktop
 # platform, so that its code is checked everywhere; it runs on Windows.
 if(NOT ME_BUILD_GRAPHICS)
@@ -7,7 +7,7 @@ endif()
 
 me_add_package(
     TARGET me_upscaling_xess
-    SOURCES src/XessLibrary.cpp src/XessUpscaler.cpp src/XessPackage.cpp
+    SOURCES src/XessLibrary.cpp src/XessUpscaler.cpp src/XefgLibrary.cpp src/XessPresenter.cpp src/XessFrameGenerator.cpp src/XessPackage.cpp
     RUNTIME_FACTORY createXessPackage)
 if(TARGET me_upscaling_xess)
     target_include_directories(me_upscaling_xess SYSTEM PRIVATE third_party/xess)

@@ -858,7 +858,8 @@ RGTexture PostProcess::recordCameraMotion(const TemporalInputs& in) {
     rhi::Buffer uniform = {};
     uint64_t uniformOffset = 0;
     if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
-    const RGTexture motion = g.createTexture("Motion Vectors", {dd.width, dd.height, rhi::Format::RGBA16Float, 1, 1, 1, rhi::VisualizeHint::MotionVectors});
+    const RGTexture motion = g.createTexture("Motion Vectors", {dd.width, dd.height, rhi::Format::RGBA16Float, 1, 1, 1, rhi::VisualizeHint::MotionVectors,
+                                                              rhi::texture_usage::TransferSrc});  // (frame generators may copy it)
     const RGTexture depth = in.depth;
     const uint32_t frameIndex = in.frameIndex;
     g.addPass("Camera Motion", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {

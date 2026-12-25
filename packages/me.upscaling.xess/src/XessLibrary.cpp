@@ -7,7 +7,7 @@
 namespace me::render::xess {
 
 const std::vector<std::string>& files() {
-    static const std::vector<std::string> list = {"libxess.dll"};
+    static const std::vector<std::string> list = {"libxess.dll", "libxess_fg.dll", "libxell.dll"};
     return list;
 }
 

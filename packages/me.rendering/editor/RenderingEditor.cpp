@@ -726,7 +726,7 @@ private:
         }
         if (l.generatedFrames > 0) {
             ui::propertyRow(tr("Frame generator"), tr("Automatic: the one of the upscaler's vendor, else one that runs on the player's card."));
-            choice("##frameGenerator", l.frameGenerator, {{"auto", "Automatic"}, {"dlss", "NVIDIA DLSS"}, {"fsr", "AMD FSR"}}, info.frameGenerators);
+            choice("##frameGenerator", l.frameGenerator, {{"auto", "Automatic"}, {"dlss", "NVIDIA DLSS"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS"}}, info.frameGenerators);
         }
         return changed;
     }

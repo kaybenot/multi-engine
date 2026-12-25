@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Rendering",
-  "description": "Intel XeSS Super Resolution: the scene is drawn smaller and XeSS makes the full picture of it. Best on Intel Arc, runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Quality or from C# (Upscaling). Intel's library is downloaded below.",
+  "description": "Intel XeSS Super Resolution: the scene is drawn smaller and XeSS makes the full picture of it, and XeSS Frame Generation shows new frames between the drawn ones. Best on Intel Arc, runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Quality or from C# (Upscaling). Intel's libraries are downloaded below.",
   "author": "Multi Engine",
   "dependencies": {
     "me.graphics": "^0.4.0",
@@ -38,6 +38,18 @@
         "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
         "size": 77795704,
         "file": "libxess.dll"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/intel/xess/v3.0.2/bin/libxess_fg.dll",
+        "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27",
+        "size": 22957432,
+        "file": "libxess_fg.dll"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/intel/xess/v3.0.2/bin/libxell.dll",
+        "sha256": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
+        "size": 415368,
+        "file": "libxell.dll"
       },
       {
         "url": "https://raw.githubusercontent.com/intel/xess/v3.0.2/LICENSE.txt",

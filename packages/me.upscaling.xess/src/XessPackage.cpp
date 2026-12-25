@@ -1,6 +1,7 @@
-// Runtime object of package me.upscaling.xess: while it exists, XeSS can be chosen as the upscaler. What it needs of the
+// Runtime object of package me.upscaling.xess: while it exists, XeSS can be chosen as the upscaler and as the frame generator. What it needs of the
 // Vulkan device is asked for when the library loads: the device is made before the packages of an editor's project are
 // (docs/design/upscaling.md).
+#include "XessFrameGenerator.h"
 #include "XessUpscaler.h"
 #include "me/core/Log.h"
 #include "me/packages/Package.h"
@@ -12,6 +13,11 @@ namespace {
 
 XessUpscaler& upscaler() {
     static XessUpscaler one;
+    return one;
+}
+
+XessFrameGenerator& frameGenerator() {
+    static XessFrameGenerator one;
     return one;
 }
 
@@ -28,6 +34,7 @@ public:
         out.insert(out.end(), names, names + count);
     }
     void requestDevice(VulkanDeviceRequest& request) override {
+        XessFrameGenerator::requestDevice(request);
         const Library& lib = library();
         uint32_t count = 0;
         const char* const* names = nullptr;
@@ -38,7 +45,10 @@ public:
         if (const xess_result_t r = lib.xessVKGetRequiredDeviceFeatures(request.instance, request.gpu, &features); r < 0)
             logInfo("XeSS: {}", resultText(r));
     }
-    void deviceDestroyed(VulkanContext&) override { upscaler().forgetDevice(); }
+    void deviceDestroyed(VulkanContext&) override {
+        upscaler().forgetDevice();
+        frameGenerator().forgetDevice();
+    }
 };
 XessAddon g_addon;
 
@@ -49,8 +59,14 @@ namespace {
 
 class XessPackage final : public Package {
 public:
-    XessPackage() { render::Upscalers::instance().add(&render::xess::upscaler()); }
-    ~XessPackage() override { render::Upscalers::instance().remove(&render::xess::upscaler()); }
+    XessPackage() {
+        render::Upscalers::instance().add(&render::xess::upscaler());
+        render::FrameGeneration::instance().add(&render::xess::frameGenerator());
+    }
+    ~XessPackage() override {
+        render::FrameGeneration::instance().remove(&render::xess::frameGenerator());
+        render::Upscalers::instance().remove(&render::xess::upscaler());
+    }
 };
 
 }  // namespace

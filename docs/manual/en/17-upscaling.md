@@ -8,7 +8,7 @@ The engine's own way needs nothing: a **render scale** below 1 with TAA. The lib
 |---|---|---|---|
 | [NVIDIA DLSS](package:me.upscaling.dlss) | DLSS Super Resolution, DLAA | up to several new frames (RTX 40 series and newer), with Reflex | GeForce RTX |
 | [AMD FSR](package:me.upscaling.fsr) | FSR | one new frame | cards of every maker |
-| [Intel XeSS](package:me.upscaling.xess) | XeSS Super Resolution | not with Vulkan | cards of every maker, best on Intel Arc |
+| [Intel XeSS](package:me.upscaling.xess) | XeSS Super Resolution | one new frame, on Intel Arc up to several, with Xe Low Latency | cards of every maker, best on Intel Arc |
 
 All of them need Windows and Vulkan. On other systems, in a browser, with WebGPU and on cards that cannot run any, the same settings draw with TAA, so a game can always leave them on.
 
