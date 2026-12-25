@@ -41,6 +41,15 @@ requests merged so far make an update.
    built commit with the archives, the manifest and the `CHANGELOG.md` section as notes. The tag appears only now,
    so a failed build leaves no tag and the next push to `main` tries the release again.
 
+**A fix for a released version** while `main` already has new features (0.8.1 was the first):
+
+1. The fix goes to `main` as always, labelled `skip-changelog`, with a section for the patch version in `CHANGELOG.md`.
+2. A branch from the version's tag gets the same fix, the patch version in both files (`release.py` `set_version`) and the
+   same `CHANGELOG.md` section. The package ABI stays, so packages do not need a rebuild.
+3. Actions > Release > Run workflow on `main` with that commit as `ref`: it builds, tags and publishes that commit.
+
+The version on `main` stays as it is: the next release pull request still counts from the last tag in `main`'s history.
+
 Package versions (`packages/*/package.json`) are not touched: packages are versioned on their own, and their
 `engine` field is the minimum engine version.
 
