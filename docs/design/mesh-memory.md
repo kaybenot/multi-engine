@@ -65,10 +65,18 @@ piece of 2401 vertices ahead and one old piece removed behind about every third 
 (Software Vulkan keeps GPU memory in the process, so resident memory includes it. The asset cache includes the 32 MB of mesh
 data.)
 
-**A real game** (engine 0.8.0, before this change): private bytes rose from 1517 to 1727 MB in 120 s of driving. The model
-files written in 150 s, at the start included, were 65.7 MB of `.mesh` and 21.5 MB of `.col`, so meshes and shapes explain at
-most 87 MB of those 211 MB. The loop above does not rise with the limits on, so it does not show where the rest comes from.
-The game has not been measured with this change.
+**A real game** (engine 0.7.0, private bytes):
+
+| Run | Growth |
+|---|---|
+| driving, 120 s | 211 MB (1.75 MB/s) |
+| driving, the client loads no new meshes, 97 s | 119 MB (1.2 MB/s) |
+| car parked, 97 s | 108 MB (1.1 MB/s) |
+
+The model files written in 150 s of driving, at the start included, were 65.7 MB of `.mesh` and 21.5 MB of `.col`, so meshes and
+shapes explain at most 87 MB of the 211 MB. More than half of the growth is there with the car parked and has another cause, not
+found yet. The loop above does not show it, nor does a small game with C#, a local server and an almost empty map on this engine
+(4.5 MB in 54 s at 68 frames a second, while .NET still compiles). The game has not been measured with this change.
 
 ## Tests
 
