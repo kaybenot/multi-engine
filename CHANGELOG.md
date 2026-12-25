@@ -4,6 +4,10 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.8.1] - 2026-12-25
+
+- Plain fog no longer uses more memory every frame (#145)
+
 ## [0.8.0] - 2026-12-24
 
 - Faster pull request checks: compiler caches that last, tests in parallel (#92)
