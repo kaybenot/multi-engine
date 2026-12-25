@@ -257,6 +257,9 @@ json QualityLevel::write() const {
             {"ssgiQuality", ssgiQuality},
             {"reflectionProbeResolution", reflectionProbeResolution},
             {"reflectionProbeFaces", reflectionProbeFaces},
+            {"refractionLayers", refractionLayers},
+            {"maxDecals", maxDecals},
+            {"decalResolution", decalResolution},
             {"lodPixelError", lodPixelError},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
@@ -301,6 +304,10 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "reflectionProbeResolution", reflectionProbeResolution);
     if (reflectionProbeResolution > 0) reflectionProbeResolution = std::bit_floor(std::clamp<uint32_t>(reflectionProbeResolution, 16, 8192));
     jsonRead(j, "reflectionProbeFaces", reflectionProbeFaces);
+    jsonRead(j, "refractionLayers", refractionLayers);
+    jsonRead(j, "maxDecals", maxDecals);
+    jsonRead(j, "decalResolution", decalResolution);
+    decalResolution = std::bit_floor(std::clamp<uint32_t>(decalResolution, 16, 8192));
     jsonRead(j, "lodPixelError", lodPixelError);
     lodPixelError = std::max(lodPixelError, 0.0f);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
@@ -338,6 +345,9 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.contactShadowSteps = 6;
     low.ssgiQuality = 1;
     low.reflectionProbeResolution = 64;
+    low.refractionLayers = 1;
+    low.maxDecals = 128;
+    low.decalResolution = 256;
     low.lodPixelError = 2.0f;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
@@ -354,6 +364,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.skyUpdateFrames = 6;
     medium.contactShadowSteps = 8;
     medium.ssgiQuality = 2;
+    medium.maxDecals = 256;
     medium.lodPixelError = 1.5f;
     medium.vfxSpawnScale = 0.75f;
     medium.vfxDistanceScale = 0.8f;
@@ -371,6 +382,9 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.lodPixelError = 0.5f;
     ultra.reflectionProbeResolution = 256;
     ultra.reflectionProbeFaces = 2;
+    ultra.refractionLayers = 4;
+    ultra.maxDecals = 2048;
+    ultra.decalResolution = 1024;
     ultra.vfxDistanceScale = 1.5f;
     ultra.vfxParticleBudget = 4u << 20;
     return {low, medium, high, ultra};
@@ -494,6 +508,7 @@ json RenderingSettings::write() const {
             {"occlusionCulling", gpuWorkName(s.occlusionCulling)},
             {"meshArenaMB", s.meshArenaMB},
             {"meshMemoryMB", s.meshMemoryMB},
+            {"maxPlacedDecals", s.maxPlacedDecals},
             {"materialBatching", s.materialBatching},
             {"shadows", s.shadows.write()},
             {"features", featuresJson(s.features)},
@@ -522,6 +537,7 @@ void RenderingSettings::read(const json& j) {
     if (!gpuWorkFromName(gpuWork, s.occlusionCulling)) s.occlusionCulling = GpuWork::Auto;
     jsonRead(j, "meshArenaMB", s.meshArenaMB);
     jsonRead(j, "meshMemoryMB", s.meshMemoryMB);
+    jsonRead(j, "maxPlacedDecals", s.maxPlacedDecals);
     jsonRead(j, "materialBatching", s.materialBatching);
     if (j.is_object() && j.contains("shadows")) s.shadows.read(j["shadows"]);
     s.features.clear();

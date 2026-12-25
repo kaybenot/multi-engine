@@ -47,8 +47,8 @@ if(_oidn_archive)
     install(DIRECTORY ${oidn_SOURCE_DIR}/doc/ DESTINATION licenses/oidn FILES_MATCHING PATTERN "third-party-programs*.txt" PATTERN "LICENSE.txt")
     set(_oidn_editor
         EDITOR_TARGET me_lightbaking_editor
-        EDITOR_SOURCES editor/LightBakingEditor.cpp editor/OidnDenoiser.cpp
-        EDITOR_LINK me_oidn_headers
+        EDITOR_SOURCES editor/LightBakingEditor.cpp
+        EDITOR_LINK me_oidn_denoiser
         EDITOR_FACTORY createLightBakingEditor)
     add_library(me_oidn_headers INTERFACE)
     target_include_directories(me_oidn_headers SYSTEM INTERFACE ${oidn_SOURCE_DIR}/include)
@@ -60,6 +60,15 @@ me_add_package(
     RUNTIME_FACTORY createLightBakingPackage
     ${_oidn_editor})
 
+# A library of its own: whoever bakes has it, also in projects where this package is switched off.
+if(_oidn_archive)
+    add_library(me_oidn_denoiser STATIC editor/OidnDenoiser.cpp)
+    target_include_directories(me_oidn_denoiser PUBLIC editor)
+    target_link_libraries(me_oidn_denoiser PUBLIC me_lightbaking PRIVATE me_oidn_headers)
+    set_target_properties(me_oidn_denoiser PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    me_warnings(me_oidn_denoiser)
+endif()
+
 if(ME_BUILD_TESTS)
     add_executable(lightbaking_tests tests/BakeSceneTests.cpp)
     target_link_libraries(lightbaking_tests PRIVATE me_lightbaking me_terrain)
@@ -67,9 +76,8 @@ if(ME_BUILD_TESTS)
     me_warnings(lightbaking_tests)
     add_test(NAME lightbaking_tests COMMAND lightbaking_tests)
     if(_oidn_archive)
-        add_executable(denoise_tests tests/DenoiseTests.cpp editor/OidnDenoiser.cpp)
-        target_include_directories(denoise_tests PRIVATE editor)
-        target_link_libraries(denoise_tests PRIVATE me_lightbaking me_oidn_headers)
+        add_executable(denoise_tests tests/DenoiseTests.cpp)
+        target_link_libraries(denoise_tests PRIVATE me_oidn_denoiser)
         me_warnings(denoise_tests)
         add_test(NAME denoise_tests COMMAND denoise_tests)
     endif()

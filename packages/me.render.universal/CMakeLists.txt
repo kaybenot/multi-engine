@@ -14,6 +14,8 @@ me_add_package(
         src/SceneRendererTargets.cpp
         src/SceneRendererDraw.cpp
         src/SurfaceLights.cpp
+        src/ProbeLights.cpp
+        src/ProbeGrid.cpp
         src/SceneRendererShadows.cpp
         src/SceneRendererWarmup.cpp
         src/ShaderWarmup.cpp
@@ -28,6 +30,7 @@ me_add_package(
         src/PostProcess.cpp
         src/Sky.cpp
         src/ReflectionProbes.cpp
+        src/Decals.cpp
         src/Fog.cpp
         src/Clouds.cpp
         src/ScreenEffects.cpp
@@ -43,7 +46,7 @@ me_add_package(
         src/TextureUpload.cpp
         src/UiTexturePass.cpp
     EDITOR_TARGET me_render_editor
-    EDITOR_SOURCES editor/ReflectionProbeEditor.cpp
+    EDITOR_SOURCES editor/ReflectionProbeEditor.cpp editor/DecalEditor.cpp
     EDITOR_FACTORY createRenderEditor)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
@@ -67,6 +70,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     skycube:csSkyFaces:compute skycube:csSkyPrefilter:compute skycube:csSkyHarmonics:compute
     skycube:csAerialPerspective:compute
     reflectionprobe:csProbeFace:compute reflectionprobe:csProbeMip:compute reflectionprobe:csProbePrefilter:compute
+    decal:csDecalMap:compute decal:csDecalMip:compute
     fog:csInject:compute fog:csIntegrate:compute fogapply:vsFog:vertex fogapply:psFog:fragment
     cloudnoise:csShapeNoise:compute cloudnoise:csDetailNoise:compute
     clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
@@ -90,7 +94,7 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
                                                      ${PROJECT_SOURCE_DIR}/editor/src)  # StandardLitGraph.h
     # the packages drawing through renderer extensions (water and effects have GPU tests here)
     # me_shadergraph_core: a shader graph made and compiled by the test (per-entity material values)
-    target_link_libraries(render_tests PRIVATE me_render me_render_deferred me_terrain me_vegetation me_water me_vfx me_shadergraph_core me_texture_compression)
+    target_link_libraries(render_tests PRIVATE me_render me_render_deferred me_terrain me_vegetation me_water me_vfx me_shadergraph_core me_mesh_unwrap me_texture_compression)
     target_compile_definitions(render_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}"
                                                     ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")
     add_dependencies(render_tests me_shaders)

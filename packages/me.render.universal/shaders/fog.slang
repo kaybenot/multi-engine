@@ -83,13 +83,14 @@ float fogLightShadow(MELight light, float3 p)
 }
 
 // Light scattered by a unit of fog at p towards the camera (looking along d), per unit of
-// scattering coefficient: sun + ambient + local lights (pre-exposed).
-float3 fogLight(float3 p, float3 d)
+// scattering coefficient: sun + ambient + local lights (pre-exposed). The ambient light is that of `front`, where the ray enters
+// the cell: p, somewhere in the cell, can be behind the wall the cell ends at, and the sky out there must not light the room.
+float3 fogLight(float3 p, float3 front, float3 d)
 {
     float g = fog.scatter.w;
     // shader light values are illuminance / pi
     float3 l = (meMainLightBaked() ? float3(0, 0, 0) : meMainLightColor()) * ME_FOG_PI * fogSunShadow(p) * meCloudShadow(p) * fogPhase(dot(d, meMainLightDirection()), g) * fog.mult.x;
-    l += meBaseAverage(p) * fog.mult.z;
+    l += meBaseAverage(front) * fog.mult.z;
     MEBrdf b;
     b.n = float3(0, 1, 0);
     b.v = b.n;
@@ -166,7 +167,7 @@ void csInject(uint3 id : SV_DispatchThreadID)
     }
     float4 result = float4(0, 0, 0, extinction);
     if (extinction > 0.0)
-        result.rgb = scattering * fogLight(p, d);
+        result.rgb = scattering * fogLight(p, o + d * meFogDistanceOf(float(id.z)), d);
 
     // last frame's value at this point (reprojected), when it is there
     if (fog.mult.w > 0.0)

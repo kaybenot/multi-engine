@@ -14,6 +14,7 @@ NodeLibrary& NodeLibrary::instance() {
         registerMathNodes(l);
         registerArtisticNodes(l);
         registerProceduralNodes(l);
+        registerLayerNodes(l);
         registerUvNodes(l);
         registerUtilityNodes(l);
         registerSubgraphNodes(l);

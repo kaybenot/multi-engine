@@ -1793,6 +1793,8 @@
     "Light sources": "Źródła światła otoczenia",
     "Sky / Ambient Light": "Niebo / światło otoczenia",
     "The object's own light": "Własne światło obiektu",
+    "Light Probes": "Sondy światła",
+    "Light probes": "Sondy światła",
     "Striped: waits for a bake": "W paski: czeka na wypieczenie",
     "Live": "Na żywo",
     "Mixed": "Mieszane",
@@ -1804,6 +1806,20 @@
     "What a bake does with this Static entity. Lightmap: its light is baked. Light probes: it shadows and bounces light, but is lit by light probes (small or finely shaped things). Excluded: the bake does not see it.": "Co wypiekanie robi z tą encją Static. Mapa światła: jej światło jest wypiekane. Sondy światła: rzuca cień i odbija światło, ale sama jest oświetlana sondami (rzeczy małe albo o drobnych kształtach). Pominięty: wypiekanie jej nie widzi.",
     "Times the lightmap texels per meter of the bake's settings: 2 = twice as fine each way, 0.5 = half.": "Mnożnik liczby tekseli mapy światła na metr z ustawień wypiekania: 2 = dwa razy dokładniej w każdą stronę, 0.5 = o połowę mniej.",
     "Reflection probes": "Sondy odbić",
-    "Reflection Probe": "Sonda odbić"
+    "Reflection Probe": "Sonda odbić",
+    "Skin": "Skóra",
+    "Leaves (translucent)": "Liście (prześwitujące)",
+    "Clear coat": "Lakier",
+    "Cloth": "Tkanina",
+    "Glass": "Szkło",
+    "Standard": "Standardowy",
+    "Skin: light spreads under the surface, so the edges of shadows turn soft and red, and shines through thin parts like ears.": "Skóra: światło rozchodzi się pod powierzchnią, więc krawędzie cieni są miękkie i czerwone, a cienkie części, na przykład uszy, prześwitują.",
+    "Leaves: light shines through from the other side. Also for grass, paper and curtains.": "Liście: światło prześwituje z drugiej strony. Także do trawy, papieru i zasłon.",
+    "Clear coat: a smooth layer of lacquer over the surface. For car paint and varnished wood.": "Lakier: gładka warstwa lakieru na powierzchni. Do karoserii samochodów i lakierowanego drewna.",
+    "Cloth: fibers catch the light at the edges. For velvet, wool and felt.": "Tkanina: włókna łapią światło na krawędziach. Do aksamitu, wełny i filcu.",
+    "Glass: shows what is behind it, bent, blurred when it is not smooth, and colored. Always transparent.": "Szkło: pokazuje to, co jest za nim, załamane, rozmyte, gdy nie jest gładkie, i zabarwione. Zawsze przezroczyste.",
+    "Standard: metal, plastic, wood, stone and most other things.": "Standardowy: metal, plastik, drewno, kamień i większość innych rzeczy.",
+    "Placed decals": "Postawione decale",
+    "How many decals left by code (C#: Decals.Place: bullet holes, blood, footprints) a world keeps. When there are more, the oldest fade out. Decals placed in the scene do not count. 0: no limit.": "Ile decali zostawionych przez kod (C#: Decals.Place: dziury po kulach, krew, ślady) trzyma świat. Gdy jest ich więcej, najstarsze zanikają. Decale ustawione w scenie się nie liczą. 0: bez limitu."
   }
 }

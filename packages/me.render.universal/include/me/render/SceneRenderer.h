@@ -90,8 +90,12 @@ class Sky;
 class Fog;
 class Clouds;
 class ReflectionProbes;
+class ProbeLights;
+class Decals;
+struct GpuLight;
 class TerrainRenderer;
 class ScreenEffects;
+struct Frustum;
 class ScreenSpaceGI;
 class UiTexturePass;
 
@@ -300,6 +304,12 @@ public:
         uint64_t captures = 0;
     };
     ReflectionProbeStats reflectionProbeStats() const;
+    /// The decals of the last render(): shown, maps in memory and how many fit; maps made since the start.
+    struct DecalStats {
+        uint32_t shown = 0, maps = 0, capacity = 0;
+        uint64_t made = 0;
+    };
+    DecalStats decalStats() const;
     const RenderStats& stats() const { return stats_; }
     /// Puts the last frame into the performance statistics (me/core/Performance.h): draw calls,
     /// triangles, render passes, the GPU time of every execution of the graph, shadows, the graph's
@@ -347,6 +357,17 @@ public:
     rhi::TextureView colorView() const { return targets_[current_].color.view; }
     rhi::TextureView depthView() const { return targets_[current_].depth.view; }
     rhi::Texture colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
+
+    /// The sky's light as a bake of the scene needs it: nits by direction (up, at the horizon, from below; between them in
+    /// proportion to the height), and what the air leaves of the sun. Of the last picture that was lit by a sky; false when
+    /// none was. Waits for the GPU: for the editor.
+    struct SkyLight {
+        Vec3 up, horizon, down;
+        Vec3 sun{1, 1, 1};
+    };
+    bool readSkyLight(SkyLight& out);
+    /// Where init() found the compiled shaders.
+    const std::string& shaderDirectory() const { return shaderDirectory_; }
     /// The current target's depth as the last render() left it, e.g. to copy it (it can be a transfer source):
     /// D32Float, 0 where nothing was drawn (1 = near), at the render resolution (render scale), in `state`'s layout.
     struct DepthImage {
@@ -408,6 +429,7 @@ private:
         RGTexture cascades, atlas;     // shadow maps (invalid when none)
         rhi::ResourceSet frameSet = {};
         rhi::ResourceSet casterSet = {};
+        rhi::ResourceSet behindSet = {};  // what glass shows (set 2): the last copy of the scene behind it, one pixel without
         size_t frameOffset = 0;
         uint64_t casterInstanceOffset = 0;
         rhi::Buffer ringBuffer = {};
@@ -426,6 +448,7 @@ private:
         bool gpuLights = false, gpuCulling = false;
         rhi::Buffer drivenBuffer = {};       // device local (FrameRing::driven)
         uint64_t clusterOffset = 0, indexOffset = 0;  // the light clusters and their indices in it
+        uint32_t lightsPerCluster = 0;       // places a cluster has there
         uint64_t argsOffset = 0, culledOffset = 0;     // indirect draws (view x batch), culled instances (view x item)
         uint64_t lightBoundsOffset = 0;      // in the ring: GpuLightBounds per light
         uint64_t cullInputOffset = 0;        // in the ring: CullItems, CullViews, the indirect draws' initial values
@@ -648,6 +671,7 @@ private:
         size_t block = SIZE_MAX;
         rhi::ResourceSet textures = {};
         bool table = false;
+        bool behind = false;  // set 2: what is behind glass
     };
     // The pipeline and sets of a draw. ownBlock: every instance is drawn with this material's values, whatever it has (an
     // override material); else shaders that can take the values each instance points to.
@@ -701,6 +725,17 @@ private:
     };
     std::vector<ExtensionTransparent> extensionTransparent_;
     void collectExtensionTransparent();
+    // The transparent draws of a view in their order (the farthest first, queues before): scene items and extensions' draws.
+    struct TransparentDraw {
+        uint32_t index = 0;   // in sorted_, or in extensionTransparent_
+        bool effect = false;
+    };
+    std::vector<TransparentDraw> transparentOrder_;
+    void orderTransparent();
+    // Before which of them the picture is copied for the glass that follows, at most `layers` times (QualityLevel::refractionLayers).
+    std::vector<size_t> glassCopies(uint32_t layers, const Frustum& frustum) const;
+    void drawTransparent(RGContext& c, size_t begin, size_t end);
+    rhi::ResourceSet behindSet(uint32_t frameIndex, rhi::TextureView view);
     // The extension that plays SceneLighting::effects (nullptr: none, package me.vfx is not loaded).
     EffectPlayer* effectPlayer();
     // Motion vectors of the items that moved since the last frame (over the camera's motion).
@@ -796,11 +831,20 @@ private:
     float preExposure_ = 1.0f;
     std::unique_ptr<PostProcess> post_;
     std::unique_ptr<Sky> sky_;
+    struct {
+        uint32_t target = 0;
+        float scale = 0.0f;  // 0: no sky has lit anything yet
+        Vec3 sun{1, 1, 1};
+    } litSky_;  // readSkyLight()
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
     // Reflection probes (src/ReflectionProbes.h): before a view is drawn, the sides of their cubes whose turn it is are, each
     // like a small view of its own into `probeTarget_`.
     std::unique_ptr<ReflectionProbes> reflections_;
+    // Decals (src/Decals.h): the ones a view shows, their materials' maps.
+    std::unique_ptr<Decals> decals_;
+    std::vector<GpuLight> clusterRecords_;  // probes and decals of the view: what the light clusters find besides lights
+    void updateDecals(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, const Mat4& viewProj, uint32_t height);
     TargetHandle probeTarget_ = 0;       // (0: not made yet)
     struct ProbeCapture {
         bool active = false;             // renderView() draws a side of a probe
@@ -813,6 +857,7 @@ private:
     bool cloudsDrawn_ = false;           // by the last view (their shadows on the ground)
     void updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     void drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading);
+    std::unique_ptr<ProbeLights> probes_;  // light probes (src/ProbeLights.h)
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
     // sorted_[first..last) when items is null), its mesh (or how many meshes) and material assets.
     void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr,
@@ -839,6 +884,7 @@ private:
     // asset's size changed. False: no render texture.
     bool copyIntoRenderTexture(rhi::CommandList& cmd, uint64_t assetId, rhi::Texture picture, uint32_t width, uint32_t height);
     rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)
+    rhi::Sampler decalSampler_ = {};  // the same, anisotropic (binding 31)
     // shadows
     ShadowSettings shadowSettings_;
     bool shadowsConfigured_ = false;  // setShadowSettings() was called

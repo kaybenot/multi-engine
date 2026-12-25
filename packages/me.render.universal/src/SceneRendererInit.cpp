@@ -45,7 +45,9 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         shadowCompareSampler_ = device.createSampler(si);
         shadowPointSampler_ = device.createSampler(pi);
         skySampler_ = device.createSampler(ki);
-        if (!shadowCompareSampler_ || !shadowPointSampler_ || !skySampler_) {
+        ki.maxAnisotropy = 8.0f;  // (floors seen at flat angles)
+        decalSampler_ = device.createSampler(ki);
+        if (!decalSampler_ || !shadowCompareSampler_ || !shadowPointSampler_ || !skySampler_) {
             if (error) *error = "sampler (shadows)";
             return false;
         }
@@ -79,7 +81,14 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[23] = {23, rhi::ResourceType::SampledTexture, 1, stages, {}};  // normals, history length
         b[24] = {24, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections: last frame's color with mips
         b[25] = {25, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // per-entity material values (MaterialValues)
-        b[26] = {29, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the cubes of the reflection probes (26-28: light probes)
+        b[26] = {26, rhi::ResourceType::SampledTexture, 1, stages, {}};  // light probes: table
+        b[27] = {27, rhi::ResourceType::SampledTexture, 1, stages, {}};  // their light
+        b[28] = {28, rhi::ResourceType::SampledTexture, 1, stages, {}};  // how far they see
+        b[29] = {29, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the cubes of the reflection probes
+        b[30] = {36, rhi::ResourceType::SampledTexture, 1, stages, {}};  // lightmaps: light
+        b[31] = {37, rhi::ResourceType::SampledTexture, 1, stages, {}};  // lightmaps: directions, openness, shadow masks
+        b[32] = {30, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the maps of the decals
+        b[33] = {31, rhi::ResourceType::Sampler, 1, stages, decalSampler_};
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -358,6 +367,17 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             if (post_) logWarn("reflection probes are unavailable ({})", probeError);
         }
     }
+    decals_ = std::make_unique<Decals>();
+    {
+        std::string decalError;
+        if (!decals_->init(context, post_.get(), &decalError)) {
+            if (!decals_->maps()) {
+                if (error) *error = decalError;
+                return false;
+            }
+            if (post_) logWarn("decals are unavailable ({})", decalError);
+        }
+    }
     effects_ = std::make_unique<ScreenEffects>();
     {
         std::string fxError;
@@ -381,6 +401,8 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             if (post_) logWarn("screen-space global illumination is unavailable ({})", ssgiError);
         }
     }
+    probes_ = std::make_unique<ProbeLights>();
+    if (!probes_->init(context, error)) return false;
     clouds_ = std::make_unique<Clouds>();
     {
         std::string cloudError;

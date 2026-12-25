@@ -17,10 +17,12 @@
 #include "ClusteredForward.h"
 #include "PostProcess.h"
 #include "Clouds.h"
+#include "ProbeLights.h"
 #include "Fog.h"
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
 #include "Sky.h"
+#include "Decals.h"
 #include "ReflectionProbes.h"
 #include "Shadows.h"
 #include "UiTexturePass.h"
@@ -71,7 +73,7 @@ struct FrameData {
     float screen[4];        // width, height, 1 / width, 1 / height (pixels)
     float time[4];          // time, sin(time), cos(time), delta time
     float sunDir[4];        // xyz = towards the light, w = intensity
-    float sunColor[4];      // linear rgb
+    float sunColor[4];      // linear rgb, w = channel in the shadow masks of lightmaps (1-4, 0: none)
     float ambientSky[4];    // linear rgb * intensity
     float ambientEquator[4];
     float ambientGround[4];
@@ -104,9 +106,10 @@ struct FrameData {
     float ssgi[4];          // x = 1 screen-space global illumination (bindings 21-23), y = intensity, zw = its resolution
     float wind[4];          // xy = where the wind blows to (x, z), z = m/s, w = gusts 0..1 (me_wind.slang)
     float wind2[4];         // x = 2 pi / size of the gusts, y = their phase
-    float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip
+    float probes[16];       // light probes (bindings 26-28; ProbeLights::frameData)
+    float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip; w = 1 there are decals (binding 30)
 };
-static_assert(sizeof(FrameData) == 1392);
+static_assert(sizeof(FrameData) == 1456);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -117,7 +120,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 27;
+constexpr uint32_t kFrameBindings = 34;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

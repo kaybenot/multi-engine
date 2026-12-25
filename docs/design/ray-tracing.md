@@ -53,6 +53,7 @@ From a receiver: one lamp or the sun, picked by how much light it would give (re
 - **Units** are the renderer's: a lamp's intensity and falloff are those of `me_lighting.slang`, and the result for a surface is what its color is multiplied by.
 - **Diffuse light only.** A metal's color counts as a painted one's, so that no light is lost. Reflections are the reflection probes' job.
 - **The back of a one-sided surface gives no light**, and the share of paths that met one is part of the result. That is how a baker finds texels and probes inside walls.
+- **Visibility alone** (`TraceSettings::visibility`): the share of up to four chosen lights that arrives (`RayLight::channel`), with soft shadows and without bounces. What shadow masks are made of.
 - **The result** per receiver: light, its direction as spherical harmonics up to L1 (enough for directional lightmaps and probes), the share of sky, and how large the noise still is.
 
 `TraceJob` gives the GPU one portion at a time and starts the next when it is done; `update()` never waits. The size of a portion follows the measured time (`TraceSettings::portionMs`, 8 ms by default), so the editor and the game keep drawing. Nothing is fixed: samples, bounces, candidates, portion time and texture size take any value.

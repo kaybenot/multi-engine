@@ -138,7 +138,8 @@ int copyMsvcRuntime(const fs::path& to) {
 // generate terrains from them (TerrainWorld). .meta files come along: they hold the asset ids.
 // navMeshes: also the navigation meshes (<map>.navmesh/ folders of package me.navigation); clients that run no
 // server and do not ask for them (Project Settings > Navigation > Navigation mesh on clients) do not need them.
-bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error, bool navMeshes = true) {
+// light: also the baked light of the maps (<map>.light/ folders, me.lightbaking); a dedicated server shows nothing.
+bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error, bool navMeshes = true, bool light = true) {
     const fs::path assets = project / "Assets";
     std::error_code ec;
     // Prefab instances in scenes, cells and prefabs follow their prefabs (also changes the editor did not see, such
@@ -163,10 +164,10 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
         AssetType type = fs::is_directory(source, ec) ? AssetType::Folder : AssetDatabase::typeFromExtension(source);
         const fs::path ext = source.extension();
         if (type == AssetType::Model || type == AssetType::Texture || ext == ".cs" || ext == ".slang" || ext == ".terrainmasks") continue;
-        if (!navMeshes) {
-            bool inNavMesh = false;
-            for (const fs::path& part : file.lexically_relative(assets)) inNavMesh |= part.extension() == ".navmesh";
-            if (inNavMesh) continue;
+        if (!navMeshes || !light) {
+            bool left = false;
+            for (const fs::path& part : file.lexically_relative(assets)) left |= (!navMeshes && part.extension() == ".navmesh") || (!light && part.extension() == ".light");
+            if (left) continue;
         }
         if (file == source && (ext == ".scene" || ext == ".prefab" || ext == ".cell")) {
             nlohmann::json data;
@@ -817,7 +818,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         // navigation meshes: the server; a client only with "Navigation mesh on clients" (package me.navigation)
         const nlohmann::json* navigation = p.settings.findSection("Navigation");
         const bool clientNavMesh = navigation && navigation->contains("runtime") && (*navigation)["runtime"].value("clientNavMesh", false);
-        if (!copyContent(p.root, side.dir / "Content", files, error, runsServer || clientNavMesh)) return false;
+        if (!copyContent(p.root, side.dir / "Content", files, error, runsServer || clientNavMesh, client)) return false;
         // what packages own of the content (me.audio: the Audio/ folder of the client, sounds compressed)
         if (in.packageContent && !in.packageContent(side.dir / "Content", client, runsServer, files, error)) return false;
         // animation clips: the server reads their metadata (lengths) too, clients the keys; skeletons: clients pose

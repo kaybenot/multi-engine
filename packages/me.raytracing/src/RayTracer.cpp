@@ -5,6 +5,7 @@
 #include <cstring>
 #include <format>
 
+#include "RayShaders.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
 #include "me/rhi/CommandList.h"
@@ -37,7 +38,16 @@ struct GpuResult {
 };
 static_assert(sizeof(GpuResult) == 64);
 
-std::vector<uint32_t> readShader(const std::string& path, std::string* error) {
+void setColor(float out[4], Vec3 c) {
+    out[0] = c.x;
+    out[1] = c.y;
+    out[2] = c.z;
+    out[3] = 0;
+}
+
+}  // namespace
+
+std::vector<uint32_t> readRayShader(const std::string& path, std::string* error) {
     auto file = vfs::open(path);  // loose, or in a game build's shader package
     if (!file || file->size() == 0) {
         if (error) *error = "shader not found: " + path;
@@ -48,15 +58,6 @@ std::vector<uint32_t> readShader(const std::string& path, std::string* error) {
     file->read(0, words.data(), size);
     return words;
 }
-
-void setColor(float out[4], Vec3 c) {
-    out[0] = c.x;
-    out[1] = c.y;
-    out[2] = c.z;
-    out[3] = 0;
-}
-
-}  // namespace
 
 const char* rayMethodName(RayMethod method) { return method == RayMethod::Hardware ? "ray tracing hardware" : "scene tree"; }
 
@@ -75,10 +76,6 @@ std::unique_ptr<PathTracer> PathTracer::create(Device& device, const std::string
 
 bool PathTracer::init(const std::string& shaderDirectory, std::string* error) {
     const bool hardware = method_ == RayMethod::Hardware;
-    const std::string name = hardware ? "pathtracehw.csPathTrace" : "pathtrace.csPathTrace";
-    const std::vector<uint32_t> code = readShader(shaderDirectory + "/" + name + shaderFileSuffix(device_.caps()), error);
-    if (code.empty()) return false;
-
     const ShaderStages cs = shader_stage::Compute;
     std::vector<ResourceBinding> bindings = {{0, ResourceType::UniformBuffer, 1, cs, {}}};
     for (uint32_t b = hardware ? 2 : 1; b <= 8; ++b) bindings.push_back({b, ResourceType::StorageBuffer, 1, cs, {}});
@@ -91,18 +88,24 @@ bool PathTracer::init(const std::string& shaderDirectory, std::string* error) {
     SamplerDesc sampler;
     sampler.mipmapMode = MipmapMode::Nearest;
     sampler_ = device_.createSampler(sampler);
-    const ShaderModule shader = device_.createShader({code, {}}, name.c_str());
-    if (shader && layout_) {
+    const auto pipeline = [&](const char* entry, const char* label) -> Pipeline {
+        const std::string name = std::string(hardware ? "pathtracehw." : "pathtrace.") + entry;
+        const std::vector<uint32_t> code = readRayShader(shaderDirectory + "/" + name + shaderFileSuffix(device_.caps()), error);
+        const ShaderModule shader = code.empty() || !layout_ ? ShaderModule{} : device_.createShader({code, {}}, name.c_str());
+        if (!shader) return {};
         ComputePipelineDesc desc;
         desc.shader = shader;
-        desc.entry = "csPathTrace";
+        desc.entry = entry;
         desc.layout = layout_;
-        desc.name = hardware ? "Path tracer (ray tracing hardware)" : "Path tracer (scene tree)";
-        pipeline_ = device_.createComputePipeline(desc);
-    }
-    if (shader) device_.destroyShader(shader);
-    if (!pipeline_ || !sampler_) {
-        if (error) *error = "the path tracer's pipeline could not be created";
+        desc.name = label;
+        const Pipeline made = device_.createComputePipeline(desc);
+        device_.destroyShader(shader);
+        return made;
+    };
+    pipeline_ = pipeline("csPathTrace", hardware ? "Path tracer (ray tracing hardware)" : "Path tracer (scene tree)");
+    if (pipeline_) visibilityPipeline_ = pipeline("csLightVisibility", hardware ? "Light visibility (ray tracing hardware)" : "Light visibility (scene tree)");
+    if (!pipeline_ || !visibilityPipeline_ || !sampler_) {
+        if (error && error->empty()) *error = "the path tracer's pipelines could not be created";
         return false;
     }
     return true;
@@ -110,6 +113,7 @@ bool PathTracer::init(const std::string& shaderDirectory, std::string* error) {
 
 PathTracer::~PathTracer() {
     if (pipeline_) device_.destroyPipeline(pipeline_);
+    if (visibilityPipeline_) device_.destroyPipeline(visibilityPipeline_);
     if (sampler_) device_.destroySampler(sampler_);
     // the layouts go at once: nothing that is still running needs them after its set was bound
     if (layout_) device_.destroyPipelineLayout(layout_);
@@ -494,7 +498,7 @@ void TraceJob::submitPortion() {
             cmd.resetQueries(queries_, 0, 2);
             cmd.writeTimestamp(stage::TopOfPipe, queries_, 0);
         }
-        cmd.bindPipeline(BindPoint::Compute, tracer_.pipeline_);
+        cmd.bindPipeline(BindPoint::Compute, settings_.visibility ? tracer_.visibilityPipeline_ : tracer_.pipeline_);
         cmd.bindSets(BindPoint::Compute, tracer_.layout_, 0, {set_});
         cmd.pushConstants(tracer_.layout_, shader_stage::Compute, 0, sizeof p, &p);
         cmd.dispatch((p.receivers + kGroup - 1) / kGroup, 1, 1);
@@ -567,6 +571,16 @@ TraceJob::~TraceJob() {
     if (pool_) device.destroySetPool(pool_);
     for (const Buffer b : {staging_, receivers_, results_, readback_, settingsBuffer_})
         if (b) device.destroyBuffer(b);
+}
+
+std::vector<std::array<float, 4>> TraceJob::visibility() const {
+    std::vector<std::array<float, 4>> out;
+    const auto* in = done_ && receiverCount_ && settings_.visibility ? static_cast<const GpuResult*>(tracer_.device_.mapped(readback_)) : nullptr;
+    if (!in) return out;
+    out.resize(receiverCount_);
+    for (uint32_t i = 0; i < receiverCount_; ++i)  // (light: rays that arrived, alongX: rays)
+        for (int c = 0; c < 4; ++c) out[i][static_cast<size_t>(c)] = in[i].alongX[c] > 0.0f ? in[i].light[c] / in[i].alongX[c] : 1.0f;
+    return out;
 }
 
 }  // namespace me::raytracing

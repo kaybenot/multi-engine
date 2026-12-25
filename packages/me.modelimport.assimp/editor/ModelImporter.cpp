@@ -545,6 +545,7 @@ ImportSettings readImportSettings(const fs::path& modelFile) {
             s.lods.minTriangles = l.value("minTriangles", s.lods.minTriangles);
             s.lods.maxError = l.value("maxError", s.lods.maxError);
         }
+        s.lightmap = readUnwrapSettings(j);
         if (const auto it = j.find("excludeNodes"); it != j.end() && it->is_array())
             for (const auto& name : *it)
                 if (name.is_string() && !name.get<std::string>().empty()) s.excludeNodes.push_back(name.get<std::string>());
@@ -573,6 +574,7 @@ void writeImportSettings(const fs::path& modelFile, const ImportSettings& settin
     if (settings.lods.maxError != usual.maxError) lods["maxError"] = settings.lods.maxError;
     if (lods.empty()) j.erase("lods");
     else j["lods"] = std::move(lods);
+    writeUnwrapSettings(j, settings.lightmap);
     if (settings.convertClips) {
         if (j.contains("animation") && j["animation"].is_object()) {
             j["animation"].erase("convert");
@@ -678,6 +680,7 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
     for (unsigned m = 0; m < scene->mNumMeshes; ++m) bones = bones || scene->mMeshes[m]->HasBones();
     out = ModelImport{};
     out.lods = settings.lods;
+    out.lightmap = settings.lightmap;
     const std::vector<bool> used = excludeNodes(scene, settings, out);
     if (std::find(used.begin(), used.end(), true) == used.end() && scene->mNumAnimations == 0) {
         if (error) *error = "every mesh of the file is excluded (excludeNodes)";
@@ -713,6 +716,9 @@ bool takeCreatedAssets() {
 bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std::string* error) {
     if (const AssetInfo* info = assets.find(id))
         if (!writeMaterials(assets, info->path, model, error, &g_createdAssets)) return false;
+    std::string unwrapError;
+    if (!unwrapMesh(model.mesh, model.lightmap, &unwrapError))
+        logWarn("import: {}: no places in a lightmap: {}", AssetDatabase::idToString(id), unwrapError);
     buildMeshTangents(model.mesh);  // where the file has none
     buildMeshLods(model.mesh, model.lods);
     if (!writeMesh(assets.importedPath(id, ".mesh"), model.mesh, error)) return false;

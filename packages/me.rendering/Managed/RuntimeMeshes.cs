@@ -42,6 +42,13 @@ public sealed class MeshData
     public List<Vector2> Uvs { get; } = new();
     /// <summary>Vertex colors, multiplied with the material's by the default material. Empty: white.</summary>
     public List<Color32> Colors { get; } = new();
+    /// <summary>
+    /// How much of four layers of textures each vertex shows (X = layer 1, ..., W = layer 4, from 0 to 1), for a material with the
+    /// shader Layered Lit or a shader graph with a <i>Layer Weights</i> node: a road's shoulder that passes into grass. What they
+    /// leave up to 1 is the material's base; weights that make more than 1 share it. They take the place of <see cref="Colors"/>: a mesh
+    /// has one or the other. Empty: no layers.
+    /// </summary>
+    public List<Vector4> Layers { get; } = new();
     /// <summary>Three vertices (numbers in <see cref="Positions"/>) for each triangle.</summary>
     public List<int> Indices { get; } = new();
     /// <summary>Parts with materials of their own, which cover the indices in order. Empty: one part, drawn with the <see cref="Model"/>'s material.</summary>
@@ -105,8 +112,24 @@ public sealed class MeshData
         Normals.Clear();
         Uvs.Clear();
         Colors.Clear();
+        Layers.Clear();
         Indices.Clear();
         Parts.Clear();
+    }
+
+    /// <summary>
+    /// The vertex color that stands for the weights of four layers, as <see cref="Layers"/> stores them. Shaders read red, green and blue as
+    /// sRGB, so a weight of 0.5 is not the byte 128.
+    /// </summary>
+    /// <param name="weights">X = layer 1, ..., W = layer 4. Below 0 counts as 0; more than 1 in total is scaled to 1.</param>
+    /// <returns>The color.</returns>
+    public static Color32 LayerColor(Vector4 weights)
+    {
+        Vector4 w = Vector4.Max(weights, Vector4.Zero);
+        w /= MathF.Max(w.X + w.Y + w.Z + w.W, 1);
+        return Color32.FromFloats(Encode(w.X), Encode(w.Y), Encode(w.Z), w.W);
+
+        static float Encode(float c) => c <= 0.0031308f ? c * 12.92f : 1.055f * MathF.Pow(c, 1 / 2.4f) - 0.055f;
     }
 }
 
@@ -197,7 +220,7 @@ public static unsafe class RuntimeMeshes
     /// <param name="name">Any text ("road/12"). Worlds that use the same name mean the same mesh; the newest data counts.</param>
     /// <param name="mesh">Its triangles. They are copied: the object may be changed or used again afterwards.</param>
     /// <returns>The asset, <see cref="IdOf"/> of the name.</returns>
-    /// <exception cref="ArgumentException">Not a mesh: no triangles, an index without a vertex, lists of different lengths, a position that is not a number.</exception>
+    /// <exception cref="ArgumentException">Not a mesh: no triangles, an index without a vertex, lists of different lengths, colors and layers at once, a position that is not a number.</exception>
     /// <exception cref="InvalidOperationException">No world is running here (a constructor, another thread).</exception>
     public static AssetRef Set(string name, MeshData mesh)
     {
@@ -208,6 +231,11 @@ public static unsafe class RuntimeMeshes
         CheckLength(mesh.Normals.Count, vertices, nameof(MeshData.Normals));
         CheckLength(mesh.Uvs.Count, vertices, nameof(MeshData.Uvs));
         CheckLength(mesh.Colors.Count, vertices, nameof(MeshData.Colors));
+        CheckLength(mesh.Layers.Count, vertices, nameof(MeshData.Layers));
+        if (mesh.Colors.Count != 0 && mesh.Layers.Count != 0)
+            throw new ArgumentException("a mesh has Colors or Layers, not both: the weights of the layers are stored as its colors", nameof(mesh));
+        Color32[]? layers = mesh.Layers.Count == 0 ? null : new Color32[vertices];
+        for (int i = 0; layers != null && i < vertices; i++) layers[i] = MeshData.LayerColor(mesh.Layers[i]);
         const int errorSize = 512;
         byte* error = stackalloc byte[errorSize];
         error[0] = 0;
@@ -215,7 +243,7 @@ public static unsafe class RuntimeMeshes
         fixed (byte* n = utf8)
         fixed (Vector3* positions = CollectionsMarshal.AsSpan(mesh.Positions), normals = CollectionsMarshal.AsSpan(mesh.Normals))
         fixed (Vector2* uvs = CollectionsMarshal.AsSpan(mesh.Uvs))
-        fixed (Color32* colors = CollectionsMarshal.AsSpan(mesh.Colors))
+        fixed (Color32* colors = layers ?? CollectionsMarshal.AsSpan(mesh.Colors))
         fixed (int* indices = CollectionsMarshal.AsSpan(mesh.Indices))
         fixed (MeshPart* parts = CollectionsMarshal.AsSpan(mesh.Parts))
         {

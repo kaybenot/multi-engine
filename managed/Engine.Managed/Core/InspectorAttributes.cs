@@ -53,6 +53,8 @@ public enum AssetKind
     VegetationMap = 26,
     /// <summary>Baked reflection probes (.reflectionprobe: what a ReflectionProbe saw when it was baked; package me.rendering).</summary>
     ReflectionProbe = 27,
+    /// <summary>Light probes (.lightprobes: the baked light of a volume of probes; package me.lightprobes).</summary>
+    LightProbes = 28,
 }
 
 /// <summary>

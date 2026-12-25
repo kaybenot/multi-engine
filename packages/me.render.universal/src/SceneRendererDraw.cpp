@@ -524,12 +524,80 @@ void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
 
 // ================================================================================== pictures of surfaces
 
+rhi::ResourceSet SceneRenderer::behindSet(uint32_t frameIndex, rhi::TextureView view) {
+    const rhi::ResourceSet set = allocateInputSet(frameIndex);
+    if (!set) return {};
+    const rhi::ResourceWrite writes[2] = {
+        rhi::textureWrite(0, rhi::ResourceType::CombinedTextureSampler, view ? view : textures_[1].image.view, rhi::Layout::ShaderReadOnly, samplers_[2][1]),
+        rhi::textureWrite(1, rhi::ResourceType::CombinedTextureSampler, shadowMaps_.dummy.view, rhi::Layout::ShaderReadOnly, samplers_[0][1]),
+    };
+    ctx_->updateSet(set, writes);
+    return set;
+}
+
+void SceneRenderer::orderTransparent() {
+    transparentOrder_.clear();
+    // meshes and effects together, back to front (queue first)
+    const Vec3 eye = build_.view->cameraPosition;
+    auto meshFirst = [&](size_t item, const ExtensionTransparentDraw& fx) {
+        const DrawItem& d = sorted_[item];
+        const int queue = shaders_[materials_[d.material].shader].meta->state.queue;
+        if (queue != fx.queue) return queue < fx.queue;
+        const float dx = d.instance.position[0] - eye.x, dy = d.instance.position[1] - eye.y, dz = d.instance.position[2] - eye.z;
+        return dx * dx + dy * dy + dz * dz >= fx.distance2;
+    };
+    size_t item = build_.opaqueCount;
+    for (size_t i = 0; i < extensionTransparent_.size(); ++i) {
+        for (; item < sorted_.size() && meshFirst(item, extensionTransparent_[i].draw); ++item) transparentOrder_.push_back({static_cast<uint32_t>(item), false});
+        transparentOrder_.push_back({static_cast<uint32_t>(i), true});
+    }
+    for (; item < sorted_.size(); ++item) transparentOrder_.push_back({static_cast<uint32_t>(item), false});
+}
+
+std::vector<size_t> SceneRenderer::glassCopies(uint32_t layers, const Frustum& frustum) const {
+    // the first draw of every glass object: its parts next to each other in the order share a copy
+    std::vector<size_t> objects;
+    uint32_t last = 0;
+    bool wasGlass = false;
+    for (size_t i = 0; i < transparentOrder_.size(); ++i) {
+        const TransparentDraw& d = transparentOrder_[i];
+        const bool glass = !d.effect && shaders_[materials_[sorted_[d.index].material].shader].meta->state.surface == SurfaceType::Glass &&
+                           frustum.intersects(Sphere{drawn_[d.index].center, drawn_[d.index].radius}, false);
+        const uint32_t entity = glass ? sorted_[d.index].entity : 0;
+        if (glass && !(wasGlass && entity != 0 && entity == last)) objects.push_back(i);
+        wasGlass = glass;
+        last = entity;
+    }
+    // the farthest one sees the opaque scene; the nearest ones, which cover the most of the picture, what is before them too
+    if (layers < objects.size() && !objects.empty()) {
+        if (layers == 0) return {};
+        objects.erase(objects.begin() + 1, objects.end() - (layers - 1));
+    }
+    return objects;
+}
+
+void SceneRenderer::drawTransparent(RGContext& c, size_t begin, size_t end) {
+    const ExtensionDraw draw = extensionDraw();
+    while (begin < end) {
+        const TransparentDraw& first = transparentOrder_[begin];
+        size_t last = begin + 1;
+        if (first.effect) {
+            const ExtensionTransparent& fx = extensionTransparent_[first.index];
+            extensions_[fx.slot].extension->drawTransparent(c, draw, fx.index);
+        } else {
+            while (last < end && !transparentOrder_[last].effect) ++last;  // (the items' places follow each other)
+            drawRange(c, first.index, first.index + (last - begin), true);
+        }
+        begin = last;
+    }
+}
+
 bool SceneRenderer::recordSurfaces(SurfacePicture& picture) {
     if (picture.items.empty() || picture.views.empty() || picture.width == 0 || picture.height == 0) return false;
     for (const DrawItem& item : picture.items) {
         if (item.mesh >= meshes_.size() || !meshes_[item.mesh].indexCount || item.material >= materials_.size() || !materials_[item.material].alive) return false;
         const ShaderHandle shader = materials_[item.material].shader;
-        if (!shaders_[shader].alive || !gbufferEligible(*shaders_[shader].meta)) return false;
+        if (!shaders_[shader].alive || !surfacePictureEligible(*shaders_[shader].meta)) return false;
         if (!gbufferPipelineFor(shader, kSurfaceFormats, false)) return false;
     }
     static const char* const kNames[3] = {"Surface Color", "Surface Normal", "Surface Emission"};

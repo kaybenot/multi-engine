@@ -158,6 +158,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     if (sky_) sky_->dropTarget(target);
     if (fog_) fog_->dropTarget(target);
     if (clouds_) clouds_->dropTarget(target);
+    if (probes_) probes_->dropTarget(target);
     if (effects_) effects_->dropTarget(target);
     if (ssgi_) ssgi_->dropTarget(target);
     if (shadowPlanner_) shadowPlanner_->dropTarget(target);
@@ -393,8 +394,8 @@ rhi::ResourceSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
             const rhi::PoolSize sizes[4] = {
                 {rhi::ResourceType::UniformBufferDynamic, kSetsPerPool * 2},
                 {rhi::ResourceType::StorageBuffer, kSetsPerPool * 8},
-                {rhi::ResourceType::SampledTexture, kSetsPerPool * 17},
-                {rhi::ResourceType::Sampler, kSetsPerPool * 3},
+                {rhi::ResourceType::SampledTexture, kSetsPerPool * 25},
+                {rhi::ResourceType::Sampler, kSetsPerPool * 4},
             };
             const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
             if (!pool) return {};

@@ -3,17 +3,20 @@
 // transparent surfaces) for the next frame's reflections and global illumination. RGBA16F: rgb = the
 // pre-exposed color, a = the linear view depth of the pixel (what tells the next frame a hole in the
 // history from a surface). Mips: rgb averaged (prefiltered radiance for far samples), a = the top-left
-// depth. Two dispatches like the depth pyramid: mips 0-3 from the image, then mips 4-7 from mip 3.
+// depth. The picture behind glass (recordSceneBehind, docs/design/material-types.md) is made the same way, from the camera
+// image as it is then and the depth buffer. Two dispatches like the depth pyramid: mips 0-3 from the image, then mips 4-7 from mip 3.
 #include "me_tier.slang"
+#include "me_depth.slang"
 #include "me_screen.slang"
 
 struct HistoryParams
 {
-    float4 size;  // xy = size of the source (the camera image, or mip 3)
+    float4 size;        // xy = size of the source (the camera image, or mip 3), z = 1: `pyramid` is the raw depth buffer
+    float4 depthToEye;  // raw depth -> view depth (meScreenEyeDepth)
 };
 [[vk::binding(0, 0)]] ConstantBuffer<HistoryParams> hp;
 [[vk::binding(1, 0)]] Texture2D<float4> source;   // the camera's HDR image, or mip 3 of the history
-[[vk::binding(2, 0)]] Texture2D<float4> pyramid;  // mip 0 of the depth pyramid (first dispatch)
+[[vk::binding(2, 0)]] Texture2D<float4> pyramid;  // mip 0 of the depth pyramid, or the depth buffer (first dispatch)
 [[vk::binding(11, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outMip0;
 [[vk::binding(12, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outMip1;
 [[vk::binding(13, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outMip2;
@@ -40,7 +43,10 @@ void reduce(uint2 group, uint2 thread, bool fromImage)
             // NaN / inf from a broken material must not spread through the mips and the next frame's lighting
             v.rgb = clamp(v.rgb, 0.0, 60000.0);
             v.rgb = any(isnan(v.rgb)) ? float3(0, 0, 0) : v.rgb;
-            v.a = min(pyramid.Load(int3(p, 0)).r, ME_SCREEN_SKY_DEPTH);
+            float depth = pyramid.Load(int3(p, 0)).r;
+            if (hp.size.z > 0.5)
+                depth = meDepthIsFar(depth) ? ME_SCREEN_SKY_DEPTH : meScreenEyeDepth(depth, hp.depthToEye);
+            v.a = min(depth, ME_SCREEN_SKY_DEPTH);
             if (all(base + ME_SCREEN_TAP[i] < sourceSize))
                 outMip0.Store(uint2(base + ME_SCREEN_TAP[i]), v);
         }

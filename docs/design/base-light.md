@@ -1,6 +1,6 @@
 # Base light: where a surface takes the light of its surroundings from
 
-Status: done (package ABI 68). What later work plugs into: light probes, lightmaps, bakes of prefabs, and reflection probes, which are there since ABI 72 ([reflection-probes.md](reflection-probes.md)). This note is about the place they share.
+Status: done (package ABI 68). What plugs into it: [reflection probes](reflection-probes.md) (ABI 72), [lightmaps](lightmaps.md) (ABI 76) and [light probes](light-probes.md) (ABI 77); bakes of prefabs are to follow. This note is about the place they share.
 
 ## 1. The problem
 
@@ -11,7 +11,7 @@ Light reaches a surface in two ways: from the lights drawn this frame (the sun, 
 `shaders/lib/me_baselight.slang` is the only place that chooses. The first source that knows something wins:
 
 1. **the object's own record** (`DrawItem::light`): what a bake or light probes found for this object,
-2. **the place** (probes placed in the world), for every surface and for the air: the functions get a position for this, nothing answers yet,
+2. **the place** (probes placed in the world), for every surface and for the air: the functions ask [light probes](light-probes.md) by position,
 3. **the sky** or the `AmbientLight`.
 
 | Function | Used by | Later sources |
@@ -41,7 +41,7 @@ The one source so far is `SurfaceLightSource::Harmonics` (L0 and L1 of the irrad
 
 ## 4. Passes that see only the screen
 
-Deferred lighting and screen-space GI work from the screen and do not know the object. When an item has a record and one of them runs, the pass **Surface Lights** draws the opaque items again over the finished depth into an RGBA16 uint target: `light` and the place in the lightmap (`uv`, 0 until lightmaps come). Batches without a record are skipped (their pixels keep 0 = none). It uses each material's own vertex stage, so moving vertices match. With MSAA the target is multisampled and screen-space GI gets sample 0.
+Deferred lighting and screen-space GI work from the screen and do not know the object. When an item has a record and one of them runs, the pass **Surface Lights** draws the opaque items again over the finished depth into an RGBA16 uint target: `light` and the place in the lightmap (`uv`). Batches without a record are skipped (their pixels keep 0 = none). It uses each material's own vertex stage, so moving vertices match. With MSAA the target is multisampled and screen-space GI gets sample 0.
 
 Without records the pass does not exist and the shaders do not read its texture (`meSurfaceLightsDrawn`), so a scene without baked light pays for no pass.
 
@@ -77,7 +77,7 @@ Every light has a mode (`LightMode`), which counts only while the world shows ba
 | Mixed | drawn | in the bake | drawn |
 | Baked | in the bake | in the bake | in the bake |
 
-Without a bake every light is live, so a scene looks right before its first bake. A baked sun leaves surfaces, fog and shadow cascades; the sky keeps its sun disc and its color, and water its highlight. Taking the far shadows of still objects from the bake for Mixed lights belongs to lightmaps: there is nothing to take them from yet.
+Without a bake every light is live, so a scene looks right before its first bake. A baked sun leaves surfaces, fog and shadow cascades; the sky keeps its sun disc and its color, and water its highlight. Lightmaps bring the shadows of still objects for Mixed lights: beyond the shadow distance, and for lamps without a shadow map.
 
 ## 7. What gets baked
 
@@ -90,7 +90,7 @@ Scene view, draw mode *Light sources*: the picture in gray, colored by what `meB
 ## 9. Adding a source
 
 - **Per object, one value** (probes sampled on the CPU): fill a `SurfaceLight`, point `DrawItem::light` to it. No shader changes.
-- **Per object, from a texture** (lightmaps): a new `SurfaceLightSource` whose rows hold the place in the atlas. The second UV goes through `meBaseLightOf` and `psSurfaceLight`, which carry `uv` already; `MeshVertex` needs the UV itself (a new version of the mesh file).
+- **Per object, from a texture** (`SurfaceLightSource::Lightmap`, [lightmaps](lightmaps.md)): the rows hold up to four places in texture arrays with their weights. The second UV (`MeshVertex::lightUv`) goes through `meBaseLightOf` and `psSurfaceLight`.
 - **Per place** (probe volumes, reflection probes): answer by position in `meBaseIrradiance` / `meBaseRadiance` / `meBaseAverage` / `meBaseReflection`, after the record and before the sky.
 
 Tests: `render_tests --gpu <out> --base-light-only`.

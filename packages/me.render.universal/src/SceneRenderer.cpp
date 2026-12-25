@@ -295,6 +295,10 @@ void SceneRenderer::bindMaterial(rhi::CommandList& cmd, rhi::Pipeline pipeline, 
         cmd.bindSets(rhi::BindPoint::Graphics, layout_, 3, std::span<const rhi::ResourceSet>(&table, 1));
         bound.table = true;
     }
+    if (shader.state.surface == SurfaceType::Glass && !bound.behind && build_.behindSet) {
+        cmd.bindSets(rhi::BindPoint::Graphics, layout_, 2, std::span<const rhi::ResourceSet>(&build_.behindSet, 1));
+        bound.behind = true;
+    }
 }
 
 rhi::PipelineLayout SceneRenderer::particlePipelineLayout() const {
@@ -441,6 +445,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
     for (SceneFogVolume& f : view.lighting.fogVolumes) f.position = f.position - origin;
     for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
+    for (SceneDecal& d : view.lighting.decals) d.position = d.position - origin;
     // (view.lighting.effects and the extensions' data stay in world space: ExtensionFrame::origin)
     std::vector<DrawItem>& items = rebased_;
     items.assign(worldItems.begin(), worldItems.end());
@@ -543,6 +548,7 @@ bool SceneRenderer::bakeReflectionProbe(const SceneView& world, std::span<const 
     view.cameraPosition = world.cameraPosition - origin;
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
     for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
+    for (SceneDecal& d : view.lighting.decals) d.position = d.position - origin;
     SceneReflectionProbe local = probe;
     local.position = probe.position - origin;
     std::vector<DrawItem> items;
@@ -777,12 +783,17 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         l.castShadows &= !inBake;
     }
 
-    // --- lights -> clusters (the render path), the reflection probes with them
-    std::span<const GpuLight> probes;
-    if (reflections_) probes = reflections_->records();
+    if (probes_) probes_->prepare(cmd, current_, view.lighting.probes, view.renderOrigin, view.cameraPosition, view.farPlane);
+
+    // --- lights -> clusters (the render path), the reflection probes and the decals with them
+    updateDecals(cmd, frameIndex, view, viewProjNoJitter, height_);
+    clusterRecords_.clear();
+    if (reflections_) clusterRecords_ = reflections_->records();
+    if (decals_) clusterRecords_.insert(clusterRecords_.end(), decals_->records().begin(), decals_->records().end());
+    build_.lightsPerCluster = ClusteredLights::kGpuMaxPerCluster + static_cast<uint32_t>(alignUp(clusterRecords_.size(), 64));
     switch (renderPath_) {
         case RenderPath::ClusteredForward:
-        default: clusters_->build(view, scaledLights_, maxLights_, gpuLightsWanted(view), probes); break;
+        default: clusters_->build(view, scaledLights_, maxLights_, gpuLightsWanted(view), clusterRecords_); break;
     }
     ClusteredLights& cl = *clusters_;
     const bool clustered = cl.lights().size() > cl.globalCount();
@@ -812,7 +823,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     if (build_.casterOcclusion)
         for (const bool valid : effects_->shadowPyramid().valid) build_.lastShadowPyramid |= valid;
-    if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false, probes);
+    if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false, clusterRecords_);
     if (build_.gpuLights) {
         // the pass's constants: the projection the clusters were cut with, the depth range, the lights
         const float n = std::max(view.nearPlane, 1e-4f), f = std::max(view.farPlane, n * 1.001f);
@@ -824,7 +835,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         push[17] = f;
         std::memcpy(lightPush_, push, sizeof(push));
         lightPush_[20] = static_cast<uint32_t>(cl.gpuBounds().size());
-        lightPush_[21] = ClusteredLights::kGpuMaxPerCluster;
+        lightPush_[21] = build_.lightsPerCluster;
     }
     lastLightsOnGpu_ = build_.gpuLights;
     lastCulledOnGpu_ = build_.gpuCulling;
@@ -1462,39 +1473,35 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     collectExtensionTransparent();
     if (opaqueCount < sorted_.size() || !extensionTransparent_.empty()) {
-        graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-            b.setColor(0, build_.color, cameraColorLoad(), clearColor);
-            b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
-            readShadows(b);
-            readEnvironment(b);
-            if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
-            for (ExtensionSlot& s : extensions_) s.extension->readTransparent(b);
-            return [this, opaqueCount](RGContext& c) {
-                if (extensionTransparent_.empty()) {
-                    drawRange(c, opaqueCount, sorted_.size(), true);
-                    return;
-                }
-                // meshes and effects together, back to front (queue first)
-                const ExtensionDraw draw = extensionDraw();
-                const Vec3 eye = build_.view->cameraPosition;
-                auto meshFirst = [&](size_t item, const ExtensionTransparentDraw& fx) {
-                    const DrawItem& d = sorted_[item];
-                    const int queue = shaders_[materials_[d.material].shader].meta->state.queue;
-                    if (queue != fx.queue) return queue < fx.queue;
-                    const float dx = d.instance.position[0] - eye.x, dy = d.instance.position[1] - eye.y, dz = d.instance.position[2] - eye.z;
-                    return dx * dx + dy * dy + dz * dz >= fx.distance2;
+        orderTransparent();
+        // glass shows what is behind it: the pass is split where the picture so far is copied for it (material-types.md)
+        // (not in a probe's small pictures: there it shows the surroundings alone)
+        const std::vector<size_t> copies = capture_.active || !effects_ ? std::vector<size_t>{} : glassCopies(quality_.refractionLayers, Frustum::fromViewProj(viewProjNoJitter, true));
+        RGTexture behind;
+        auto addTransparent = [&](size_t begin, size_t end) {
+            graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, build_.color, cameraColorLoad(), clearColor);
+                b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
+                readShadows(b);
+                readEnvironment(b);
+                if (behind) b.read(behind);
+                if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
+                for (ExtensionSlot& s : extensions_) s.extension->readTransparent(b);
+                return [this, begin, end, behind](RGContext& c) {
+                    if (behind)
+                        if (const rhi::ResourceSet set = behindSet(c.frameIndex, c.view(behind))) build_.behindSet = set;
+                    drawTransparent(c, begin, end);
                 };
-                size_t next = opaqueCount;
-                for (const ExtensionTransparent& fx : extensionTransparent_) {
-                    size_t end = next;
-                    while (end < sorted_.size() && meshFirst(end, fx.draw)) ++end;
-                    drawRange(c, next, end, true);
-                    next = end;
-                    extensions_[fx.slot].extension->drawTransparent(c, draw, fx.index);
-                }
-                drawRange(c, next, sorted_.size(), true);
-            };
-        });
+            });
+        };
+        size_t next = 0;
+        for (const size_t at : copies) {
+            if (at > next || !build_.colorStarted || !build_.depthStarted) addTransparent(next, at);  // (an empty scene: cleared first)
+            const RGTexture copy = effects_->recordSceneBehind(graph_, current_, frameIndex, build_.color, build_.depth, inverse(projection), behind);
+            if (copy) behind = copy;
+            next = at;
+        }
+        if (next < transparentOrder_.size()) addTransparent(next, transparentOrder_.size());
     }
     graph_.endGroup();  // Transparent
     runFeatures(InjectionPoint::AfterTransparent);
@@ -1678,7 +1685,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     const size_t valueBytes = valueData_.size() * sizeof(float);
     const size_t materialBytes = (build_.used.size() + 1) * blockStride + valueBytes;
-    const size_t lightBytes = std::max<size_t>(cl.lights().size() * sizeof(GpuLight), sizeof(GpuLight));
+    // the light list ends with the materials of the decals (no cluster names them): the decals say which
+    const size_t decalMaterials = decals_ ? decals_->materials().size() : 0;
+    if (decalMaterials)
+        for (GpuLight& g : cl.lights())
+            if (g.colorType[3] == kGpuLightDecal) g.colorType[0] += static_cast<float>(cl.lights().size());
+    const size_t lightBytes = std::max<size_t>((cl.lights().size() + decalMaterials) * sizeof(GpuLight), sizeof(GpuLight));
     const size_t clusterBytes = clustered && !build_.gpuLights ? cl.clusters().size() * sizeof(uint32_t) : 16;
     const size_t indexBytes = std::max<size_t>(cl.indices().size() * sizeof(uint32_t), 16);
     const size_t shadowViewBytes = std::max<size_t>(planner.views().size(), 1) * sizeof(ShadowViewGpu);
@@ -1712,6 +1724,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     ExtensionLights extensionLights;  // lights the extensions' effects emit (bindings 18, 19)
     for (const ExtensionSlot& s : extensions_)
         if (s.extension->lights(extensionLights)) break;
+    ExtensionLightmaps lightmaps;  // bindings 36, 37
+    for (const ExtensionSlot& s : extensions_)
+        if (s.extension->lightmaps(lightmaps)) break;
     {
         FrameData fd{};
         const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
@@ -1734,6 +1749,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ambientEquator[i] = l.ambientEquator[i] * l.ambientIntensity * toShader;
             fd.ambientGround[i] = l.ambientGround[i] * l.ambientIntensity * toShader;
         }
+        fd.sunColor[3] = static_cast<float>(l.sunCastShadows ? std::clamp(l.sunMaskChannel, -1, 3) + 1 : 0);
         fd.exposure[0] = preExposure_;
         fd.exposure[1] = 1.0f / std::max(preExposure_, 1e-30f);
         fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
@@ -1752,6 +1768,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.wind2[0] = static_cast<float>(kTurn / size);
             fd.wind2[1] = static_cast<float>(std::fmod(static_cast<double>(view.time) * speed / size * kTurn, kTurn));
         }
+        std::memcpy(fd.probes, probes_->frameData(), sizeof(fd.probes));
         if (effects_ && effects_->occlusionTexture()) {
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
@@ -1783,6 +1800,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 fd.sky[1] = fromCube * std::max(env.sky.reflectionIntensity, 0.0f);
                 fd.sky[2] = static_cast<float>(Sky::kReflectionMips - 1);
                 fd.sky[3] = fromCube * std::max(env.sky.ambientIntensity, 0.0f);
+                litSky_.target = current_;
+                litSky_.scale = std::max(env.sky.ambientIntensity, 0.0f) / Sky::kCubeScale;
+                litSky_.sun = {1, 1, 1};
             }
             if (skyBindings.aerialPerspective && !capture_.active) {
                 fd.atmosphere[0] = static_cast<float>(Sky::kAerialSize);
@@ -1795,9 +1815,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 float t[3];
                 Sky::sunTransmittance(env.physicalSky, view.cameraPosition.y, sun, env.physicalSky.sunDiskSize, t);
                 for (int i = 0; i < 3; ++i) fd.sunColor[i] *= t[i];
+                litSky_.sun = {t[0], t[1], t[2]};
             }
         }
         if (reflections_) reflections_->frameData(preExposure_, fd.reflectionProbes);
+        if (decalMaterials) fd.reflectionProbes[3] = 1.0f;
         fd.clusterGrid[0] = static_cast<float>(ClusteredLights::kX);
         fd.clusterGrid[1] = static_cast<float>(ClusteredLights::kY);
         fd.clusterGrid[2] = static_cast<float>(ClusteredLights::kZ);
@@ -1917,6 +1939,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (valueBytes) std::memcpy(data + oMaterials + firstValue * 16, valueData_.data(), valueBytes);
         std::memset(data + oLights, 0, lightBytes);
         if (!cl.lights().empty()) std::memcpy(data + oLights, cl.lights().data(), cl.lights().size() * sizeof(GpuLight));
+        if (decalMaterials) std::memcpy(data + oLights + cl.lights().size() * sizeof(GpuLight), decals_->materials().data(), decalMaterials * sizeof(GpuLight));
         std::memset(data + oClusters, 0, clusterBytes);
         // (the clusters' lights assigned on the GPU: no CPU lists, and in a renderer's first frame not even memory for them)
         if (clustered && !cl.clusters().empty()) std::memcpy(data + oClusters, cl.clusters().data(), clusterBytes);
@@ -1987,14 +2010,14 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             using rhi::ResourceType;
             const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
             const Sky::Bindings sb = sky_->bindings(surroundings);
-            const rhi::ResourceWrite writes[24] = {
+            const rhi::ResourceWrite writes[30] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
                 build_.gpuLights ? rhi::bufferWrite(3, ResourceType::StorageBuffer, build_.drivenBuffer, build_.clusterOffset, size_t{ClusteredLights::kClusters} * 8)
                                  : rhi::bufferWrite(3, ResourceType::StorageBuffer, buffer, base + oClusters, clusterBytes),
                 build_.gpuLights ? rhi::bufferWrite(4, ResourceType::StorageBuffer, build_.drivenBuffer, build_.indexOffset,
-                                                    size_t{ClusteredLights::kClusters} * ClusteredLights::kGpuMaxPerCluster * 4)
+                                                    size_t{ClusteredLights::kClusters} * build_.lightsPerCluster * 4)
                                  : rhi::bufferWrite(4, ResourceType::StorageBuffer, buffer, base + oIndices, indexBytes),
                 rhi::bufferWrite(5, ResourceType::StorageBuffer, buffer, base + oShadowViews, shadowViewBytes),
                 rhi::textureWrite(6, ResourceType::SampledTexture, realShadowMaps ? shadowMaps_.cascades.view : shadowMaps_.dummyArray.view),
@@ -2012,7 +2035,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
+                rhi::textureWrite(26, ResourceType::SampledTexture, probes_->table()),
+                rhi::textureWrite(27, ResourceType::SampledTexture, probes_->light()),
+                rhi::textureWrite(28, ResourceType::SampledTexture, probes_->visibility()),
                 rhi::textureWrite(29, ResourceType::SampledTexture, reflections_->cubes()),
+                rhi::textureWrite(36, ResourceType::SampledTexture, lightmaps.light ? lightmaps.light : sky_->noArray()),
+                rhi::textureWrite(37, ResourceType::SampledTexture, lightmaps.data ? lightmaps.data : sky_->noArray()),
+                rhi::textureWrite(30, ResourceType::SampledTexture, decals_->maps()),
                 // lights of extensions (placeholders without them: the shaders do not read them then)
                 extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
                                        : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2035,6 +2064,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             build_.skinnedBuffer = ring.skinned.buffer;
         }
     }
+    build_.behindSet = behindSet(frameIndex, {});  // glass before (or without) a copy of the scene behind it
     build_.frameSet = frameSet;
     build_.casterSet = casterSet;
     build_.frameOffset = base;  // dynamic offset of the camera's frame data
@@ -2084,6 +2114,10 @@ void SceneRenderer::shutdown() {
         fog_->shutdown();
         fog_.reset();
     }
+    if (probes_) {
+        probes_->shutdown();
+        probes_.reset();
+    }
     if (clouds_) {
         clouds_->shutdown();
         clouds_.reset();
@@ -2095,6 +2129,10 @@ void SceneRenderer::shutdown() {
     if (effects_) {
         effects_->shutdown();
         effects_.reset();
+    }
+    if (decals_) {
+        decals_->shutdown();
+        decals_.reset();
     }
     if (reflections_) {
         reflections_->shutdown();
@@ -2195,7 +2233,8 @@ void SceneRenderer::shutdown() {
     if (shadowCompareSampler_) device.destroySampler(shadowCompareSampler_);
     if (shadowPointSampler_) device.destroySampler(shadowPointSampler_);
     if (skySampler_) device.destroySampler(skySampler_);
-    shadowCompareSampler_ = shadowPointSampler_ = skySampler_ = {};
+    if (decalSampler_) device.destroySampler(decalSampler_);
+    shadowCompareSampler_ = shadowPointSampler_ = skySampler_ = decalSampler_ = {};
     if (timestamps_) device.destroyQueryPool(timestamps_);
     timestamps_ = {};
     gridPipeline_ = {};
@@ -2206,6 +2245,35 @@ void SceneRenderer::shutdown() {
     uiPassFailed_ = false;
     uiQueue_.clear();
     ctx_ = nullptr;
+}
+
+bool SceneRenderer::readSkyLight(SkyLight& out) {
+    const Sky::Bindings sky = sky_ && litSky_.scale > 0.0f ? sky_->bindings(litSky_.target) : Sky::Bindings{};
+    if (!sky.skyLighting) return false;
+    constexpr uint64_t kBytes = 9 * 4 * sizeof(float);
+    const rhi::Buffer copy = ctx_->createBuffer({kBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Sky light"});
+    if (!copy) return false;
+    ctx_->waitIdle();
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        cmd.barrier(rhi::MemoryBarrier{rhi::stage::AllCommands, rhi::access::MemoryWrite, rhi::stage::Copy, rhi::access::TransferRead});
+        cmd.copyBuffer(sky.harmonics, copy, rhi::BufferCopy{0, 0, kBytes});
+    });
+    ctx_->invalidate(copy, 0, kBytes);
+    float h[9][4] = {};
+    if (const void* mapped = ctx_->mapped(copy)) std::memcpy(h, mapped, sizeof h);
+    ctx_->destroyBuffer(copy);
+    // what surfaces facing up, down and to the sides receive (meSkyIrradiance of me_lighting.slang)
+    const auto band = [&](int i) { return Vec3{h[i][0], h[i][1], h[i][2]} * litSky_.scale; };
+    const Vec3 even = band(0) * 0.282095f, upwards = band(1) * 0.488603f, z2 = band(6) * 0.315392f, xy = band(8) * 0.546274f;
+    const Vec3 up = even + upwards - z2 - xy, down = even - upwards - z2 - xy, side = even + z2 * 0.5f + xy * 0.5f;  // (sides: the average all around)
+    // the three colors that give the same: with light h + (up - h) y from a height y, up receives h / 3 + up 2 / 3, a side
+    // 0.576 h + 0.212 (up + down)
+    const auto color = [](Vec3 v) { return Vec3{std::max(v.x, 0.0f), std::max(v.y, 0.0f), std::max(v.z, 0.0f)}; };
+    out.horizon = color((side - (up + down) * 0.3183f) * (1.0f / 0.3634f));
+    out.up = color((up * 3.0f - out.horizon) * 0.5f);
+    out.down = color((down * 3.0f - out.horizon) * 0.5f);
+    out.sun = litSky_.sun;
+    return true;
 }
 
 }  // namespace me::render

@@ -43,6 +43,7 @@ struct PortDef {
     std::array<float, 4> value{0, 0, 0, 0};  // default for unconnected inputs
     Binding binding = Binding::None;
     bool color = false;  // edit the default with a color picker
+    TextureDefault texture = TextureDefault::White;  // Texture2D: what the input reads without one (nodes without an option "Default")
 };
 
 struct OptionDef {
@@ -152,6 +153,7 @@ void registerInputNodes(NodeLibrary& lib);
 void registerMathNodes(NodeLibrary& lib);
 void registerArtisticNodes(NodeLibrary& lib);
 void registerProceduralNodes(NodeLibrary& lib);
+void registerLayerNodes(NodeLibrary& lib);
 void registerUvNodes(NodeLibrary& lib);
 void registerUtilityNodes(NodeLibrary& lib);
 void registerMasterNodes(NodeLibrary& lib);

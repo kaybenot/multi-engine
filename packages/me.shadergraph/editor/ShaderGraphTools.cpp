@@ -12,6 +12,7 @@
 
 #include "Compiler.h"
 #include "Graph.h"
+#include "LayeredLit.h"
 #include "NodeLibrary.h"
 #include "TextureImporter.h"
 #include "me/assets/Material.h"
@@ -55,6 +56,14 @@ std::string relativeTo(EditorContext& ctx, const fs::path& file) {
     std::string s = pathToUtf8(file.lexically_relative(ctx.project().root));
     std::replace(s.begin(), s.end(), '\\', '/');
     return s;
+}
+
+const std::vector<std::string> kSurfaceTypeChoices = {"standard", "skin", "leaves", "clearCoat", "cloth", "glass"};
+
+SurfaceType surfaceTypeArg(const std::string& text) {
+    for (int i = 0; i < kSurfaceTypeCount; ++i)
+        if (text == surfaceTypeId(static_cast<SurfaceType>(i))) return static_cast<SurfaceType>(i);
+    throw ToolError("'" + text + "' is not a material type: standard, skin, leaves, clearCoat, cloth or glass.");
 }
 
 AssetId assetOf(EditorContext& ctx, const std::string& text) {
@@ -140,7 +149,8 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                        "it with file_write.",
         .input = ToolSchema()
                      .string("path", "New file under Assets/, e.g. 'Assets/Shaders/Water.shadergraph'", true)
-                     .choice("model", "Material model (default lit)", {"lit", "unlit", "fullscreen"}),
+                     .choice("model", "Material model (default lit)", {"lit", "unlit", "fullscreen"})
+                     .choice("type", "What a lit surface is made of (default standard); each type adds inputs to the Fragment node, listed in the answer", kSurfaceTypeChoices),
         .handler =
             [&ctx](const ToolArgs& args, ToolCall&) {
                 fs::path file = projectFile(ctx, args.string("path"));
@@ -149,11 +159,28 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                 if (fs::exists(file, ec)) throw ToolError("The file already exists.");
                 fs::create_directories(file.parent_path(), ec);
                 const std::string model = args.string("model", "lit");
-                const Graph graph = makeDefaultGraph(model == "unlit" ? MaterialModel::Unlit : model == "fullscreen" ? MaterialModel::FullScreen : MaterialModel::Lit);
+                Graph graph = makeDefaultGraph(model == "unlit" ? MaterialModel::Unlit : model == "fullscreen" ? MaterialModel::FullScreen : MaterialModel::Lit);
+                if (args.has("type")) {
+                    if (graph.settings.model != MaterialModel::Lit) throw ToolError("Only lit graphs have a type.");
+                    graph.settings.surface = surfaceTypeArg(args.string("type"));
+                }
                 std::string error;
                 if (!saveGraph(file, graph, &error)) throw ToolError(error);
                 ctx.refreshAssets();
-                return ToolResult::json({{"path", relativeTo(ctx, file)}, {"graph", toJson(graph)}});
+                json answer{{"path", relativeTo(ctx, file)}, {"graph", toJson(graph)}};
+                if (const Node* fragment = graph.find(graph.master(false)); fragment && graph.settings.surfaceType() != SurfaceType::Standard) {
+                    std::vector<PortDef> ins, outs;
+                    NodeLibrary::instance().portsOf(*fragment, ins, outs);
+                    json inputs = json::array();
+                    for (size_t i = 0; i < std::size(kSurfaceInputs); ++i)
+                        if (kSurfaceInputs[i].type == graph.settings.surfaceType()) {
+                            json input = portJson(ins[kFirstSurfaceInput + i], true);
+                            input["input"] = kFirstSurfaceInput + i;
+                            inputs.push_back(std::move(input));
+                        }
+                    answer["typeInputs"] = std::move(inputs);  // (their numbers in links to the Fragment node)
+                }
+                return ToolResult::json(answer);
             },
     });
 
@@ -193,11 +220,19 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
             "(colors / vectors as [r, g, b, a], sRGB for colors) and textures by property reference. Standard Lit has _BaseMap, "
             "_BaseColor, _NormalMap (green up), _NormalStrength, _OrmMap (occlusion in red, roughness in green, metallic in blue; "
             "texture_pack_orm makes one from separate maps), _Metallic, _Smoothness, _OcclusionStrength, _EmissionMap and "
-            "_EmissionColor (linear, may exceed 1). The numbers multiply the maps; with a map and no number of yours the map shows as it is. Put it on an entity "
-            "through the Model component's 'material' field (scene_update_entity).",
+            "_EmissionColor (linear, may exceed 1). The numbers multiply the maps; with a map and no number of yours the map shows as it is. "
+            "Shader 'Layered Lit' (created when missing) blends a base and four layers by the mesh's weights (MeshData.Layers in C#, or vertex "
+            "colors), for ground and roads: _BaseMap, _BaseColor, _NormalMap, _NormalStrength, _OrmMap (height in alpha), _Smoothness, _Size "
+            "(meters per repeat), _HeightOffset, _ThreeSides (cliffs), _MeshUv, the same with 1 to 4 after the name for the layers, and "
+            "_HeightBlend, _FarTiling, _FarDistance for all. "
+            "Put it on an entity through the Model component's 'material' field (scene_update_entity). 'type' picks a sibling of Standard Lit with the same "
+            "properties and more: skin (_Subsurface, _SubsurfaceColor, _Thickness: 0 thin like an ear, 1 solid), leaves (_Translucency, "
+            "_TranslucencyColor, _Cutoff; two-sided), clearCoat (_Coat, _CoatSmoothness), cloth (_SheenColor, _SheenRoughness), glass "
+            "(_Transmission, _Ior, _GlassThickness in meters, _AbsorptionColor, _AbsorptionDistance; _BaseColor tints it, _Smoothness below 1 frosts it).",
         .input = ToolSchema()
                      .string("path", "New file under Assets/, e.g. 'Assets/Materials/Red.mat'", true)
-                     .string("shader", "A .shadergraph path or asset id (default: Assets/Shaders/Standard Lit.shadergraph, the engine's lit shader, created when missing)")
+                     .string("shader", "A .shadergraph path or asset id, or 'Layered Lit' (default: Assets/Shaders/Standard Lit.shadergraph, the engine's lit shader, created when missing)")
+                     .choice("type", "Instead of a shader: what it is made of (default standard)", kSurfaceTypeChoices)
                      .object("values", "Property reference -> [x, y, z, w], e.g. {\"_BaseColor\": [1, 0, 0, 1]}")
                      .object("textures", "Property reference -> texture path or asset id"),
         .handler =
@@ -208,7 +243,15 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                 fs::create_directories(file.parent_path(), ec);
                 MaterialFile m;
                 std::string error;
-                if (args.has("shader")) {
+                if (args.has("shader") && args.has("type")) throw ToolError("Give shader or type, not both.");
+                if (args.has("type")) {
+                    const SurfaceType type = surfaceTypeArg(args.string("type"));
+                    if (!ensureSurfaceGraph(ctx.assets(), type, &error)) throw ToolError(error);
+                    m.shader = surfaceGraphId(type);
+                } else if (args.string("shader") == kLayeredLitName) {
+                    if (!ensureLayeredLit(ctx.assets(), &error)) throw ToolError(error);
+                    m.shader = kLayeredLitId;
+                } else if (args.has("shader")) {
                     m.shader = assetOf(ctx, args.string("shader"));
                 } else {
                     if (!ensureStandardLit(ctx.assets(), &error)) throw ToolError(error);
@@ -225,7 +268,7 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                     }
                 if (const json& textures = args.get("textures"); textures.is_object())
                     for (const auto& [ref, v] : textures.items()) m.textures[ref] = assetOf(ctx, v.get<std::string>());
-                if (m.shader == kStandardLitId) setValuesForMaps(m);
+                if (surfaceTypeOfGraph(m.shader)) setValuesForMaps(m);
                 if (!writeMaterialFile(file, m, &error)) throw ToolError(error);
                 ctx.refreshAssets();
                 const AssetInfo* info = ctx.assets().findByPath(file);
@@ -240,14 +283,15 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
         .title = "Pack an ORM map",
         .description =
             "Packs separate grey textures into the one ORM map a Standard Lit material reads as _OrmMap: occlusion in red, roughness "
-            "in green, metallic in blue. Leave out the ones there are none of (they count as white). Models imported from files get "
+            "in green, metallic in blue, and in alpha the height that Layered Lit blends layers by. Leave out the ones there are none of (they count as white). Models imported from files get "
             "theirs by themselves.",
         .input = ToolSchema()
                      .string("path", "New PNG under Assets/, e.g. 'Assets/Textures/Crate_ORM.png'", true)
                      .string("occlusion", "Texture path or asset id")
                      .string("roughness", "Texture path or asset id")
                      .string("smoothness", "Instead of roughness: a smoothness (gloss) texture")
-                     .string("metallic", "Texture path or asset id"),
+                     .string("metallic", "Texture path or asset id")
+                     .string("height", "Texture path or asset id: white stands out where layers of textures meet"),
         .handler =
             [&ctx](const ToolArgs& args, ToolCall&) {
                 fs::path file = projectFile(ctx, args.string("path"));
@@ -258,9 +302,9 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                     return s;
                 };
                 if (args.has("roughness") && args.has("smoothness")) throw ToolError("Give roughness or smoothness, not both.");
-                OrmSources sources{source("occlusion"), source(args.has("smoothness") ? "smoothness" : "roughness"), source("metallic")};
+                OrmSources sources{source("occlusion"), source(args.has("smoothness") ? "smoothness" : "roughness"), source("metallic"), source("height")};
                 sources.roughness.invert = args.has("smoothness");
-                if (sources.occlusion.empty() && sources.roughness.empty() && sources.metallic.empty()) throw ToolError("Give at least one texture.");
+                if (sources.occlusion.empty() && sources.roughness.empty() && sources.metallic.empty() && sources.height.empty()) throw ToolError("Give at least one texture.");
                 std::error_code ec;
                 fs::create_directories(file.parent_path(), ec);
                 std::string error;

@@ -23,6 +23,7 @@ const char* const kCulls[] = {"back", "front", "off"};
 const char* const kDepthTests[] = {"lessEqual", "less", "equal", "greaterEqual", "greater", "notEqual", "always", "never"};
 const char* const kModels[] = {"lit", "unlit", "fullscreen"};
 const char* const kNormalSpaces[] = {"tangent", "object", "world"};
+const char* const kSurfaces[] = {"standard", "skin", "leaves", "clearCoat", "cloth", "glass"};
 
 template <class E, size_t N>
 E enumFrom(const json& j, const char* key, const char* const (&names)[N], E fallback) {
@@ -316,6 +317,7 @@ json toJson(const Graph& g) {
                      {"alphaClip", s.alphaClip},
                      {"normalSpace", enumName(s.normalSpace, kNormalSpaces)},
                      {"queue", s.queue}};
+    if (s.surface != SurfaceType::Standard) j["settings"]["surface"] = enumName(s.surface, kSurfaces);
     json props = json::array();
     for (const Property& p : g.properties) {
         json pj = {{"id", p.id},         {"name", p.name},       {"reference", p.reference}, {"type", enumName(p.type, kPropertyTypes)},
@@ -383,6 +385,7 @@ bool fromJson(const json& j, Graph& g, std::string* error) {
     g.settings.alphaClip = s.value("alphaClip", false);
     g.settings.normalSpace = enumFrom(s, "normalSpace", kNormalSpaces, NormalSpace::Tangent);
     g.settings.queue = s.value("queue", 0);
+    g.settings.surface = enumFrom(s, "surface", kSurfaces, SurfaceType::Standard);
     for (const json& pj : j.value("properties", json::array())) {
         Property p;
         p.id = pj.value("id", "");

@@ -15,9 +15,11 @@
 //
 // Set 0 is the scene's frame set, set 1 the terrain's.
 #define ME_TRANSPARENT 0
+#define ME_MATERIAL_TEXTURES 4  // (me_tier.slang)
 #define ME_OBJECT_LIGHT 0  // (me_baselight.slang: the ground has no light record)
 #include "me_tier.slang"  // Compat: derivatives as SPIR-V 1.3
 #include "me_lighting.slang"
+#include "me_decals.slang"
 
 static const uint TERRAIN_MAX_LAYERS = 16;
 
@@ -242,9 +244,10 @@ struct TerrainLayerSample
 };
 
 // The UDN blend of a tangent-space normal for the three projections (Ben Golus, "Normal Mapping for a Triplanar Shader").
+// Green leans towards the top of the image, and V, which follows the world's axes here, grows down it: y turns around.
 float3 terrainUnpackNormal(float4 t, float strength)
 {
-    float2 xy = (t.xy * 2.0 - 1.0) * strength;
+    float2 xy = (t.xy * 2.0 - 1.0) * float2(strength, -strength);
     return float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
 }
 
@@ -461,6 +464,7 @@ float4 psTerrain(TerrainVaryings v) : SV_Target
         px.surface.metallic = 0.0;
         px.surface.smoothness = 0.2;
     }
+    meApplyDecals(px.surface, v.positionWS, g.normal, 1u);  // (the ground is on layer 0, like a new Model)
     float3 color = meShadeLit(px.surface, v.positionWS, meViewDirection(v.positionWS));
     if (mode == 4)  // wireframe: the patches' quads over the lit terrain
     {

@@ -19,6 +19,7 @@
 //   set 1, 3   the camera depth (the position is rebuilt from it)
 //   set 1, 4   the light records of the objects (the pass Surface Lights, me_baselight.slang)
 // psDeferredLightingMsaa reads the same five with several samples.
+#define ME_MATERIAL_TEXTURES 5  // (me_tier.slang)
 #include "me_core.slang"
 #include "me_lighting.slang"
 #include "me_gbuffer.slang"

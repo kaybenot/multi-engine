@@ -156,6 +156,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::Vegetation: return tr("Vegetation");
         case AssetType::VegetationMap: return tr("Vegetation Map");
         case AssetType::ReflectionProbe: return tr("Reflection Probe");
+        case AssetType::LightProbes: return tr("Light Probes");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }
@@ -415,7 +416,7 @@ bool InspectorPanel::drawFields(const ComponentDesc& desc, uint8_t* data, const 
                 changed = true;
             }
             ImGui::SetItemTooltip("%s", tr("The mouse and fingers reach in-game screens behind this model: for the player's own hands or weapon"));
-        } else if (isModel && f.name == "layers" && f.kind == FieldKind::UInt && f.size == 4) {  // rendering layers: a bit mask
+        } else if ((isModel || desc.name == kDecalName) && f.name == "layers" && f.kind == FieldKind::UInt && f.size == 4) {  // rendering layers: a bit mask
             uint32_t mask;
             std::memcpy(&mask, p, 4);
             if (ui::layerMask("##layers", mask)) {

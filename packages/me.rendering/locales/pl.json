@@ -410,6 +410,12 @@
     "Reflection probes": "Sondy odbić",
     "Pixels along a side of the cubes that shiny surfaces reflect (ReflectionProbe). Twice as many: sharper mirrors, four times the memory (128: 1 MB a probe).": "Liczba pikseli na bok sześcianów, które odbijają błyszczące powierzchnie (ReflectionProbe). Dwa razy więcej: ostrzejsze lustra, cztery razy więcej pamięci (128: 1 MB na sondę).",
     "Probe sides per frame": "Ściany sond na klatkę",
-    "How many of the six sides of a reflection probe are drawn in a frame while the game runs (probes that are live, on demand or not baked). 0: only baked probes are shown.": "Ile z sześciu ścian sondy odbić jest rysowanych w jednej klatce działającej gry (sondy na żywo, na żądanie i niewypieczone). 0: widać tylko wypieczone sondy."
+    "How many of the six sides of a reflection probe are drawn in a frame while the game runs (probes that are live, on demand or not baked). 0: only baked probes are shown.": "Ile z sześciu ścian sondy odbić jest rysowanych w jednej klatce działającej gry (sondy na żywo, na żądanie i niewypieczone). 0: widać tylko wypieczone sondy.",
+    "Glass layers": "Warstwy szkła",
+    "How many times a frame the picture is copied for what shows through glass. Each copy lets one more glass object show the transparent things behind it (other glass, water, particles), the nearest ones first. 0: glass shows the sky and reflection probes instead of the scene.": "Ile razy na klatkę kopiowany jest obraz tego, co widać przez szkło. Każda kopia pozwala jednemu szklanemu obiektowi więcej pokazać przezroczyste rzeczy za nim (inne szkło, wodę, cząsteczki), najpierw najbliższym. 0: szkło zamiast sceny pokazuje niebo i sondy odbić.",
+    "Decals": "Decale",
+    "How many decals a view shows at most, the nearest ones (Decal components and Decals.Place together). 0: none.": "Ile najwyżej decali pokazuje widok, te najbliższe (komponenty Decal i Decals.Place razem). 0: żadnych.",
+    "Decal resolution": "Rozdzielczość decali",
+    "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size. Twice as many: sharper up close, four times the memory (512: 1.3 MB a map).": "Bok obrazków, którymi rysowane są decale, w pikselach: każda mapa ich materiałów jest sprowadzana do tego rozmiaru. Dwa razy więcej: ostrzej z bliska, cztery razy więcej pamięci (512: 1,3 MB na mapę)."
   }
 }

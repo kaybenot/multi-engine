@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "Modeler.h"
+#include "MeshUnwrap.h"
 #include "me/assets/MeshLods.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
@@ -293,6 +294,8 @@ bool ModelerEditor::compileFiles(AssetDatabase& assets, AssetId id, const PolyMe
         return true;
     }
     if (collision) {  // (not while the mesh is being dragged)
+        if (const AssetInfo* info = assets.find(id))
+            if (!unwrapMesh(data, readUnwrapSettings(info->path), &error)) logWarn("modeler: {}: no places in a lightmap: {}", info->relative, error);
         buildMeshTangents(data);
         buildMeshLods(data);
     }

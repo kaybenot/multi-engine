@@ -1707,6 +1707,32 @@ void testStandardLit() {
     assets.close();
     fs::remove_all(root, ec);
 
+    // the siblings for material types: the properties of Standard Lit and those of the type, each with an id of its own
+    {
+        fs::create_directories(root / "Assets", ec);
+        me::AssetDatabase types;
+        CHECK(types.open(root, &error) && surfaceGraphId(me::SurfaceType::Standard) == kStandardLitId && !surfaceTypeOfGraph(5));
+        const struct {
+            me::SurfaceType type;
+            const char *file, *property;
+        } graphs[] = {{me::SurfaceType::Skin, "Standard Skin", "_Subsurface"},      {me::SurfaceType::Leaves, "Standard Leaves", "_Translucency"},
+                      {me::SurfaceType::ClearCoat, "Standard Clear Coat", "_Coat"}, {me::SurfaceType::Cloth, "Standard Cloth", "_SheenColor"},
+                      {me::SurfaceType::Glass, "Standard Glass", "_Transmission"}};
+        for (const auto& g : graphs) {
+            bool written = false;
+            CHECK(ensureSurfaceGraph(types, g.type, &error, &written) && written && surfaceTypeOfGraph(surfaceGraphId(g.type)) == g.type);
+            const me::AssetInfo* asset = types.find(surfaceGraphId(g.type));
+            CHECK(asset && asset->path.stem() == g.file);
+            if (!asset) continue;
+            const nlohmann::json graph = nlohmann::json::parse(std::ifstream(asset->path, std::ios::binary));
+            CHECK(has(graph, g.property) && has(graph, "_BaseMap") && has(graph, "_OrmMap") && graph["settings"].value("surface", "") == surfaceTypeId(g.type));
+            written = false;
+            CHECK(ensureSurfaceGraph(types, g.type, &error, &written) && !written);
+        }
+        types.close();
+        fs::remove_all(root, ec);
+    }
+
     // numbers that would hide a map
     me::MaterialFile m;
     m.textures["_OrmMap"] = 5;
@@ -1778,6 +1804,7 @@ void testOrmMaps() {
     sources.roughness.file = ramp("large.png", 16, true);
     sources.roughness.channel = 3;
     sources.roughness.invert = true;
+    sources.height = OrmSource{root / "large.png"};
     std::string error;
     CHECK(writeOrmMap(sources, root / "orm.png", &error));
     SDL_Surface* loaded = SDL_LoadPNG((root / "orm.png").string().c_str());
@@ -1787,7 +1814,7 @@ void testOrmMaps() {
         const auto* pixels = static_cast<const uint8_t*>(s->pixels);
         for (int x = 0; x < 16; ++x) {
             const uint8_t* p = pixels + 7 * s->pitch + x * 4;
-            CHECK(p[1] == 255 - x * 255 / 15 && p[2] == 255 && p[3] == 255);
+            CHECK(p[1] == 255 - x * 255 / 15 && p[2] == 255 && p[3] == x * 255 / 15);
             CHECK(x == 0 || p[0] >= p[-4]);
         }
         CHECK(pixels[0] == 0 && pixels[15 * 4] == 255 && pixels[8 * 4] > 100 && pixels[8 * 4] < 180);
