@@ -53,6 +53,10 @@ struct Collider {
     // The entity whose body this shape belongs to: one more shape of that body (the parts of a car, a table, an L-shaped
     // wall). kInvalidEntity: its own body. Where it sits, which body counts for what: ColliderParts.h.
     EntityId body = kInvalidEntity;
+    // Mesh, ConvexHull. 1 = the shape is made in the background and the body comes when it is ready, instead of the tick that
+    // first sees the collider waiting for it. Something that moves right where the shape is still makes the tick wait. Of a
+    // body with several shapes: one that says so is enough. docs/design/collision-loading.md
+    uint32_t background = 0;
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };
