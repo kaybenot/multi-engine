@@ -33,8 +33,10 @@ public partial struct LightProbeVolume : IComponent
     [Sync(SyncMode.Reliable)] public Vector3 Size;
     /// <summary>The middle of the box, from the entity.</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Center;
-    /// <summary>Meters between probes, for the next bake.</summary>
+    /// <summary>Meters between probes where they are closest (at walls and objects, and where the light changes), for the next bake.</summary>
     [Sync(SyncMode.Reliable)] public float Spacing;
+    /// <summary>Meters between probes in open places, at most, for the next bake. As small as <see cref="Spacing"/>: as close everywhere.</summary>
+    [Sync(SyncMode.Reliable)] public float Widest;
     /// <summary>Where the box has probes, for the next bake.</summary>
     [Sync(SyncMode.Reliable)] public ProbePlacement Placement;
     /// <summary>Times the baked light.</summary>
@@ -43,14 +45,20 @@ public partial struct LightProbeVolume : IComponent
     [Sync(SyncMode.Reliable)] public float BlendDistance;
     /// <summary>Where volumes overlap the higher one counts. The same: the one with closer probes.</summary>
     [Sync(SyncMode.Reliable)] public int Priority;
+    /// <summary>1: the light follows the sky and the sun as they change. The next bake keeps what it needs for that.</summary>
+    [Sync(SyncMode.Reliable)] public uint FollowDay;
+    /// <summary>Meters from the camera up to which the light is loaded and shown; 0: everywhere.</summary>
+    [Sync(SyncMode.Reliable)] public float LoadDistance;
 
-    /// <summary>10 x 4 x 10 m with a probe every meter.</summary>
+    /// <summary>10 x 4 x 10 m with a probe every meter, and every 8 m where nothing is near.</summary>
     public LightProbeVolume()
     {
         Size = new(10, 4, 10);
         Spacing = 1;
         Intensity = 1;
         BlendDistance = 0.5f;
+        Widest = 8;
+        LoadDistance = 200;
     }
 }
 

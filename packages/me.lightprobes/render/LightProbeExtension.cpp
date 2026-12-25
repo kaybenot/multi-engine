@@ -4,6 +4,7 @@
 #include "LightProbeRendering.h"
 
 #include <algorithm>
+#include <cstdint>
 
 #include "me/lightprobes/LightProbeComponents.h"
 #include "me/lightprobes/ProbeFile.h"
@@ -40,6 +41,8 @@ void collect(const World& world, const WorldHost* client, SceneLighting& lightin
         p.strength = v->intensity;
         p.blendDistance = std::max(v->blendDistance, 0.0f);
         p.priority = v->priority;
+        p.range = std::max(v->loadDistance, 0.0f);
+        p.id = std::max<uint64_t>(reinterpret_cast<uintptr_t>(&world) * 0x9E3779B97F4A7C15ull ^ uint64_t{e}, 1);
         lighting.probes.push_back(std::move(p));
         lighting.baked = true;
     }

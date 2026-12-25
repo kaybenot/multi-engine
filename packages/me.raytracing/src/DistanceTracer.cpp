@@ -252,14 +252,26 @@ void DistanceJob::finish() {
     while (!update()) tracer_.device_.wait(ticket_);
 }
 
-std::vector<DistanceResult> DistanceJob::results() const {
+std::vector<DistanceResult> DistanceJob::sums() const {
     std::vector<DistanceResult> out;
     if (!done_ || count_ == 0) return out;
-    const auto* in = static_cast<const DistanceResult*>(tracer_.device_.mapped(readback_));
-    if (!in) return out;
-    out.assign(in, in + count_);
-    const Solution solution = solve(std::max(settings_.raysPerSide, 1u));
-    for (DistanceResult& r : out) {
+    if (const auto* in = static_cast<const DistanceResult*>(tracer_.device_.mapped(readback_))) out.assign(in, in + count_);
+    return out;
+}
+
+std::vector<DistanceResult> DistanceJob::results() const {
+    std::vector<DistanceResult> out = sums();
+    fitDistances(out, settings_.raysPerSide);
+    return out;
+}
+
+void fitDistances(std::vector<DistanceResult>& results, uint32_t raysPerSide) {
+    static const Solution usual = solve(DistanceSettings{}.raysPerSide);
+    raysPerSide = std::max(raysPerSide, 1u);
+    std::unique_ptr<Solution> other;
+    if (raysPerSide != DistanceSettings{}.raysPerSide) other = std::make_unique<Solution>(solve(raysPerSide));
+    const Solution& solution = other ? *other : usual;
+    for (DistanceResult& r : results) {
         float sums[kTexels];
         std::copy(std::begin(r.nearness), std::end(r.nearness), sums);
         for (uint32_t t = 0; t < kTexels; ++t) {
@@ -269,7 +281,6 @@ std::vector<DistanceResult> DistanceJob::results() const {
             r.nearness[t] = std::max(v, 0.0f);
         }
     }
-    return out;
 }
 
 DistanceJob::~DistanceJob() {
