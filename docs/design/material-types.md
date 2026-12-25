@@ -37,7 +37,7 @@ always inside `#if ME_SURFACE_TYPE`.
 
 | Type | What it adds |
 |---|---|
-| Skin | The cosine of a light loses its corner at the edge of the light: the light fades past it, red farther than green and blue, and is scaled to give back what came. Wide channels use a smoother normal. **Thickness** below 1 lets light from behind through (ears). The shadow is looked up where the light enters, estimated from the curvature of the surface; otherwise the skin's own shadow would cut the soft edge off |
+| Skin | The cosine of a light loses its corner at the edge of the light: the light fades past it, red farther than green and blue, and is scaled to give back what came. Wide channels use a smoother normal. **Thickness** below 1 lets light from behind through (ears). The shadow is looked up where the light enters, estimated from the curvature of the surface; otherwise the skin's own shadow would cut the soft edge off. Flat surfaces have no soft edge |
 | Leaves | Light from the other side, in the leaf's color, strongest when looking towards the light. The shadow is looked up on the lit side. Reflected and passed light together never exceed what came |
 | Clear coat | A second GGX highlight (index of refraction 1.5) on the smooth normal of the mesh, with its own reflection of the surroundings. What it reflects does not reach the paint, and the paint under lacquer reflects less than in air |
 | Cloth | Sheen: the Charlie distribution with Neubelt's visibility (Estevez and Kulla 2017), and what the fibers take away from the cloth under them. The share is a fitted function instead of a lookup texture: off by 0.013 on average, 0.07 at most |
@@ -76,7 +76,7 @@ does; frosted glass blurs far things more than near ones; glass behind glass nee
 
 - One type per material: no lacquered glass, no skin with sheen.
 - Skin spreads light in the shader and not between pixels: small bumps stay a little crisper than in a film render.
-- Glass shows only what is on the screen. It casts a full shadow, without color, unless the model casts none.
+- Glass shows only what is on the screen. Like other transparent materials it casts no shadow, not even a colored one.
 - The path tracer (and with it baked light) treats every type as standard.
 - Simplified copies of plants drawn as pictures (impostors) are not translucent.
 - Not imported from glTF: the coat's own normal map, roughness maps of coat and sheen, the thickness map.

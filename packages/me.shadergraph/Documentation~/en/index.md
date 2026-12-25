@@ -40,7 +40,7 @@ What a surface is made of. Create → **Material of a Type** makes a material re
 | Cloth | velvet, wool, felt | `_SheenColor`, `_SheenMap`, `_SheenRoughness` (map: alpha): light the fibers catch at the edges |
 | Glass | windows, bottles, ice, lenses | `_Transmission`, `_TransmissionMap` (red), `_Ior` index of refraction (water 1.33, glass 1.5, diamond 2.4), `_GlassThickness` in meters, `_AbsorptionColor` after `_AbsorptionDistance` meters |
 
-**Glass.** Base Color tints it, Smoothness below 1 frosts it. A Glass Thickness of 0 is a thin pane: what is behind it stays in place. For a solid ball or a block give the thickness of the model; it grows with the entity's scale. Glass shows what is on the screen; how many glass objects behind one another show each other is **Glass layers** in Project Settings → Quality. Glass casts a shadow like any other model: turn *Cast Shadows* off on windows.
+**Glass.** Base Color tints it, Smoothness below 1 frosts it. A Glass Thickness of 0 is a thin pane: what is behind it stays in place. For a solid ball or a block give the thickness of the model; it grows with the entity's scale. Glass shows what is on the screen; how many glass objects behind one another show each other is **Glass layers** in Project Settings → Quality. Like every transparent material it casts no shadow.
 
 In your own graph pick the **Type** in the graph settings (Lit only): the Fragment node gets the inputs of that type. For AI assistants: `type` of `material_create` and `shadergraph_create`.
 

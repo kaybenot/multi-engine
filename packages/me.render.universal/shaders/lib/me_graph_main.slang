@@ -263,9 +263,16 @@ MESurfaceType meSurfaceTypeOf(SGSurface s, MEGraphInput g)
     t.absorptionColor = s.absorptionColor;
     t.absorptionDistance = s.absorptionDistance;
     t.radius = 0.0;
+    t.spread = 1.0;
 #if ME_SURFACE_TYPE == ME_SURFACE_SKIN
     float bend = length(fwidth(g.normalWS));
-    t.radius = clamp(length(fwidth(g.positionWS)) / max(bend, 1e-5), 0.0, 0.25);
+    float radius = length(fwidth(g.positionWS)) / max(bend, 1e-6);
+    // Light only shows past its edge where the surface bends away. Flatter than a ball of 2 m (of a model at its own size)
+    // it counts as flat: no light past the edge, and thin.
+    float flatness = radius / (2.0 * max(meMax3(abs(g.instance.scale)), 1.0));
+    flatness *= flatness;
+    t.spread = 1.0 / (1.0 + flatness);
+    t.radius = max(radius / (1.0 + flatness * flatness), 0.05);
 #endif
     return t;
 }

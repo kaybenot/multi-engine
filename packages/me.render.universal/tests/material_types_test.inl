@@ -198,7 +198,7 @@ void testMaterialTypes(AppWindow& app, SceneRenderer& scene, const std::string& 
             jump = std::max(jump, std::abs(p(a + 0.02f) - p(a)));
         }
         std::printf("  the largest step across the edge: %.4f\n", jump);
-        CHECK(jump < 0.05f);
+        CHECK(jump < 0.03f);
         const Picture ear = picture({slab({0, 0, 0}, {2, 2, 0.02f}, material(SurfaceType::Skin, {{"_Thickness", number(0)}}))});
         sun({0, 0.2f, -1}, 60000.0f);
         const Picture glowing = picture({slab({0, 0, 0}, {2, 2, 0.02f}, made.back())});

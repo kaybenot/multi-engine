@@ -36,6 +36,7 @@ struct MESurfaceType
     float3 subsurfaceColor; // of each channel (red goes farthest)
     float thickness;        // 1 = no light comes through, 0 = as thin as an ear
     float radius;           // of the surface's curvature (m)
+    float spread;           // 1 = the surface bends, 0 = it is flat: no light past the edge
     // leaves: how much of the light on one side leaves on the other, and its color (x base color)
     float translucency;
     float3 translucencyColor;
@@ -60,6 +61,7 @@ MESurfaceType mePlainSurfaceType(float3 normalWS)
     t.subsurfaceColor = 0;
     t.thickness = 1.0;
     t.radius = 0.0;
+    t.spread = 1.0;
     t.translucency = 0.0;
     t.translucencyColor = 0;
     t.transmission = 0.0;
@@ -136,7 +138,7 @@ void meTypeBrdf(MESurface s, inout MEBrdf b)
     b.f0 = lerp(b.f0, float3(0.028, 0.028, 0.028), 1.0 - saturate(s.metallic));  // (skin: index of refraction 1.4)
     float3 color = saturate(s.type.subsurfaceColor);
     float amount = saturate(s.type.subsurface);
-    t.width = 0.4 * amount * color;
+    t.width = 0.4 * amount * saturate(s.type.spread) * color;
     float thin = 1.0 - saturate(s.type.thickness);
     t.through = amount * color * pow(max(float3(thin, thin, thin), 1e-4), 1.0 + 3.0 * (1.0 - color));
 #elif ME_SURFACE_TYPE == ME_SURFACE_LEAVES
@@ -173,7 +175,7 @@ bool meTypeLit(MEBrdf b, float3 l)
 {
     float x = dot(b.n, l);
 #if ME_SURFACE_TYPE == ME_SURFACE_SKIN
-    return x > -meMax3(b.type.width) || any(b.type.through > 0.002);
+    return x > -3.0 * meMax3(b.type.width) || any(b.type.through > 0.002);
 #elif ME_SURFACE_TYPE == ME_SURFACE_LEAVES
     return x > 0.0 || any(b.type.through > 0.0);
 #elif ME_SURFACE_TYPE == ME_SURFACE_COAT
@@ -195,7 +197,7 @@ void meTypeShadowPlace(MEBrdf b, float3 l, inout float3 p, out float3 n)
 #elif ME_SURFACE_TYPE == ME_SURFACE_SKIN
     float x = dot(b.type.s.geometricNormal, l);
     n = normalize(b.n + l * saturate(1.0 - x) * 1.5);
-    p += l * (2.0 * b.type.s.radius * max(0.15 - x, 0.0));
+    p += l * (2.0 * b.type.s.radius * max(-x, 0.0) + min(0.3 * b.type.s.radius, 0.075) * saturate((0.15 - x) / 0.15));
 #elif ME_SURFACE_TYPE == ME_SURFACE_COAT
     n = b.type.s.geometricNormal;
 #endif
