@@ -303,7 +303,8 @@ struct ProbeBake::Work {
             if (!again) {
                 s.inWall = inWall;
                 s.free = r.free;  // (about the places in the grid)
-                s.rough = s.level > 0 && roughAround(met, distance);
+                // (one inside a slab sees its other side, which may be nobody's business: onBothSides() tells)
+                s.rough = s.level > 0 && !inWall && roughAround(met, distance);
                 if (!inWall) {
                     s.moved = offSurfaces(met, distance);
                     if (lengthSq(s.moved) > 0.0f) off.push_back(of[i]);
