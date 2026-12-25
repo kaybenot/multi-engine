@@ -1205,7 +1205,7 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const auto draw = [&] { frame({}, GpuWork::Off); };
     draw();
     app.device().flushDeferred();
-    const uint64_t before = scene.meshArenaStats().usedBytes, owner = RuntimeMeshes::newOwner(), made = RuntimeMeshes::idOf("made");
+    const uint64_t kept = scene.meshArenaStats().usedBytes, owner = RuntimeMeshes::newOwner(), made = RuntimeMeshes::idOf("made");
     CHECK(scene.meshFor(made) == SceneRenderer::kMeshLoading && scene.meshError(made).empty());
     setRuntimeMesh(owner, "made", makeSphereMesh(0.5f, 32, 16), true, false);
     const MeshHandle handle = scene.meshFor(made);
@@ -1219,14 +1219,14 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const uint64_t bent = addRuntimeMesh(std::make_shared<const MeshData>(makePlaneMesh()));
     CHECK(scene.meshFor(made) == SceneRenderer::kMeshLoading);
     CHECK(scene.meshBuffers(handle, square) && square.indexCount == 6);  // items made before still name it
-    CHECK(scene.meshFor(bent) != handle && scene.meshArenaStats().usedBytes > before);
+    CHECK(scene.meshFor(bent) != handle && scene.meshArenaStats().usedBytes > kept);
     removeRuntimeMesh(bent);
     draw();
     std::this_thread::sleep_for(std::chrono::milliseconds(600));
     draw();
     app.device().flushDeferred();
     draw();
-    CHECK(scene.meshArenaStats().usedBytes == before);
+    CHECK(scene.meshArenaStats().usedBytes == kept);
     scene.setMeshLoader({});
 
     scene.setGpuCulling(GpuWork::Auto);
