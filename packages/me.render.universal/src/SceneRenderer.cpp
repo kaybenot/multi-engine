@@ -66,13 +66,14 @@ void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView&
     const float allowed = quality_.lodPixelError;
     itemLods_.assign(items.size(), 0);
     if (!(allowed > 0.0f)) return;
-    JobSystem::instance().parallelFor(items.size(), 2048, [&](size_t begin, size_t end, unsigned) {
+    JobSystem::instance().parallelFor(items.size(), kLightGrain, [&](size_t begin, size_t end, unsigned) {
         for (size_t i = begin; i < end; ++i) {
             const DrawItem& item = items[i];
             if (item.mesh >= meshes_.size() || meshes_[item.mesh].lods.empty()) continue;
             const GpuMesh& mesh = meshes_[item.mesh];
             const bool posed = item.bones && item.boneCount && item.boneCount == mesh.boneCount;
-            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax);
+            const Sphere s = comesPosed(item) ? instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax)
+                                              : Sphere{cache_->bounds[i].center, cache_->bounds[i].radius};
             const float* scale = item.instance.scale;
             float pixels = pixelsPerMeter * std::max({std::abs(scale[0]), std::abs(scale[1]), std::abs(scale[2])});  // of 1 m of the mesh
             if (!view.orthographic) {
@@ -90,93 +91,170 @@ void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView&
 
 // The order of the draws: opaque items by (queue, shader, materials that share draws, mesh, part), then transparent ones by
 // queue, the farthest first. Keys and places are sorted, not the items: they are big, and there can be tens of thousands.
-std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawItem> items, const Vec3& eye) {
+SceneRenderer::SortedCounts SceneRenderer::sortItems(std::span<const DrawItem> items, const Vec3& eye, bool deferred) {
     ME_PROFILE_SCOPE("Render: sort");
     const uint32_t count = static_cast<uint32_t>(items.size());
-    sortKeys_.resize(count);
-    uint32_t opaque = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        const DrawItem& item = items[i];
-        const ShaderHandle shader = materials_[itemMaterials_[i]].shader;
-        const ShaderRenderState& state = shaders_[shader].meta->state;
-        SortKey& k = sortKeys_[i];
-        const uint64_t queue = static_cast<uint32_t>(state.queue) ^ 0x80000000u;  // (negative ones first)
-        if (state.transparent) {
-            const float dx = item.instance.position[0] - eye.x, dy = item.instance.position[1] - eye.y, dz = item.instance.position[2] - eye.z;
-            k.words[0] = UINT64_MAX;
-            k.words[1] = queue << 32 | uint64_t{~std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz)};
-            k.words[2] = 0;
-        } else {
-            // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
-            uint32_t page = kNoArenaPage >> 1;
-            if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet || item.vertices ? 0x80000000u : 0u);
-            k.words[0] = queue << 32 | shader;
-            k.words[1] = uint64_t{batchMaterial_[itemMaterials_[i]]} << 32 | page;
-            k.words[2] = uint64_t{item.mesh} << 32 | itemIndices(item, itemLods_[i]).first;  // (the part, and which copy of it)
-            ++opaque;
+    std::vector<SortKey>& keys = cache_->keys;
+    std::vector<uint32_t>& order = cache_->order;
+    const uint32_t known = static_cast<uint32_t>(keys.size());  // (items with a key of the last frame, and a place in `order`)
+    keys.resize(count);
+    keyChanged_.assign(count, 0);
+    std::atomic<uint32_t> opaqueCount{0}, gbufferCount{0};
+    JobSystem::instance().parallelFor(count, kLightGrain, [&](size_t begin, size_t end, unsigned) {
+        uint32_t opaque = 0, deferredHere = 0;
+        for (size_t i = begin; i < end; ++i) {
+            const DrawItem& item = items[i];
+            const ShaderHandle shader = materials_[itemMaterials_[i]].shader;
+            const GpuShader& gpuShader = shaders_[shader];
+            const ShaderRenderState& state = gpuShader.meta->state;
+            SortKey k;
+            const uint64_t queue = static_cast<uint32_t>(state.queue) ^ 0x80000000u;  // (negative ones first)
+            if (state.transparent) {
+                const float dx = item.instance.position[0] - eye.x, dy = item.instance.position[1] - eye.y, dz = item.instance.position[2] - eye.z;
+                k.words[0] = UINT64_MAX;
+                k.words[1] = queue << 32 | uint64_t{~std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz)};
+                k.words[2] = 0;
+            } else {
+                // (a shader whose G-buffer pipeline failed is lit forward from the next frame on)
+                const bool gbuffer = deferred && !gpuShader.gbufferFailed && gbufferEligible(*gpuShader.meta);
+                // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
+                uint32_t page = kNoArenaPage >> 1;
+                if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet || item.vertices ? 0x80000000u : 0u);
+                k.words[0] = uint64_t{!gbuffer} << 63 | queue << 31 | shader;
+                k.words[1] = uint64_t{batchMaterial_[itemMaterials_[i]]} << 32 | page;
+                k.words[2] = uint64_t{item.mesh} << 32 | itemIndices(item, itemLods_[i]).first;  // (the part, and which copy of it)
+                ++opaque;
+                deferredHere += gbuffer;
+            }
+            if (i < known && k == keys[i]) continue;
+            keys[i] = k;
+            keyChanged_[i] = 1;
         }
-    }
+        opaqueCount.fetch_add(opaque, std::memory_order_relaxed);
+        gbufferCount.fetch_add(deferredHere, std::memory_order_relaxed);
+    });
+    const SortedCounts counts{opaqueCount.load(), gbufferCount.load()};
+    changedKeys_.clear();
+    for (uint32_t i = 0; i < count; ++i)
+        if (keyChanged_[i]) changedKeys_.push_back(i);
     // (items with the same key stay in the order they came in)
-    auto before = [this](uint32_t a, uint32_t b) {
-        const SortKey &x = sortKeys_[a], &y = sortKeys_[b];
+    auto before = [&keys](uint32_t a, uint32_t b) {
+        const SortKey &x = keys[a], &y = keys[b];
         for (int w = 0; w < 3; ++w)
             if (x.words[w] != y.words[w]) return x.words[w] < y.words[w];
         return a < b;
     };
-    // the order of the last frame is mostly still right: a scene's items rarely change
-    if (sortOrder_.size() != count) {
-        sortOrder_.resize(count);
-        std::iota(sortOrder_.begin(), sortOrder_.end(), 0u);
+    // The items whose key is the last frame's are still in order among themselves: only the others are sorted, and merged in.
+    if (!changedKeys_.empty() || known != count) {
+        std::sort(changedKeys_.begin(), changedKeys_.end(), before);
+        mergedOrder_.clear();
+        mergedOrder_.reserve(count);
+        auto next = changedKeys_.begin();
+        for (const uint32_t i : order) {
+            if (i >= count || keyChanged_[i]) continue;
+            while (next != changedKeys_.end() && before(*next, i)) mergedOrder_.push_back(*next++);
+            mergedOrder_.push_back(i);
+        }
+        mergedOrder_.insert(mergedOrder_.end(), next, changedKeys_.end());
+        order.swap(mergedOrder_);
     }
-    if (!std::is_sorted(sortOrder_.begin(), sortOrder_.end(), before)) std::sort(sortOrder_.begin(), sortOrder_.end(), before);
     sorted_.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        sorted_[i] = items[sortOrder_[i]];
-        sorted_[i].material = itemMaterials_[sortOrder_[i]];
-        sorted_[i].lod = itemLods_[sortOrder_[i]];
-    }
-    return sorted_.begin() + opaque;
+    drawn_.resize(count);
+    // (the items and their bounds are read in another order than they lie in memory: mostly waiting for it, which threads share)
+    constexpr size_t kCopyGrain = 2048;
+    JobSystem::instance().parallelFor(count, kCopyGrain, [&](size_t begin, size_t end, unsigned) {
+        for (size_t k = begin; k < end; ++k) {
+            const uint32_t i = order[k];
+            DrawItem& item = sorted_[k];
+            item = items[i];
+            item.material = itemMaterials_[i];
+            item.lod = itemLods_[i];
+            const ItemBounds& bounds = cache_->bounds[i];
+            const ShaderHandle shader = materials_[item.material].shader;
+            const bool unbounded = shaders_[shader].meta->state.vertexOffset, posed = comesPosed(item);
+            DrawnItem& d = drawn_[k];
+            d.center = bounds.center;
+            d.half = bounds.half;
+            d.radius = bounds.radius;
+            d.flags = 0;
+            if (item.castShadows && meshes_[item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0].indexCount) d.flags |= DrawnItem::Caster;
+            if (unbounded) d.flags |= DrawnItem::Unbounded;
+            if (unbounded || item.instance.wind > 0.0f) d.flags |= DrawnItem::Changing;
+            if (posed) d.flags |= DrawnItem::Posed;
+            if (k > 0) {
+                const uint32_t previous = order[k - 1];  // (sorted_[k - 1] may be another thread's)
+                const DrawItem& last = items[previous];
+                if (last.mesh == item.mesh && batchMaterial_[itemMaterials_[previous]] == batchMaterial_[item.material] && last.firstIndex == item.firstIndex &&
+                    last.indexCount == item.indexCount && itemLods_[previous] == item.lod)
+                    d.flags |= DrawnItem::LikePrevious;
+            }
+            const uint64_t look = posed ? instanceHash(item.instance) : bounds.look;
+            // (its first index: the part, and which copy of it)
+            d.content = mixHash(mixHash(look, uint64_t{meshSerial(item.mesh)} << 32 | item.material), uint64_t{shader} << 32 | itemIndices(item).first);
+        }
+    });
+    return counts;
 }
 
-void SceneRenderer::findMovingItems(Target& target, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous) {
+void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> items, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous) {
     ME_PROFILE_SCOPE("Render: moving objects");
     movingItems_.clear();
     std::vector<LastTransform>& last = target.lastTransforms;
-    if (!temporal) {
-        last.clear();
-        return;
-    }
-    std::vector<LastTransform>& now = transforms_;
-    now.clear();
-    // Items come in nearly the same order every frame: the one after the last match is looked at first, and only when it is
-    // another one are the keys of the last frame searched.
-    size_t next = 0;
+    if (!temporal || cameraCut) last.clear();
+    if (!temporal) return;
+    auto same = [](const SceneInstance& a, const SceneInstance& b) {
+        return std::memcmp(a.position, b.position, sizeof(a.position)) == 0 && a.yaw == b.yaw && a.pitch == b.pitch && a.roll == b.roll &&
+               std::memcmp(a.scale, b.scale, sizeof(a.scale)) == 0;
+    };
+    // The items come in nearly the same order every frame, whatever order they are drawn in. As long as each is where it
+    // was, only the transforms of those that moved are written. From the first that is not, the rest of the list is made
+    // again, and an item that does not follow the last match is searched for by its key.
+    std::vector<std::pair<uint32_t, SceneInstance>> moved;  // place in `items`, where it was
+    std::vector<LastTransform>& rest = transforms_;
+    rest.clear();
+    bool aligned = true;
+    size_t at = 0, next = 0;  // the item's place in `last`; in `rest`, where its last transform is expected
     std::unordered_map<uint64_t, uint32_t> places;
-    for (size_t i = 0; i < sorted_.size(); ++i) {
-        const DrawItem& item = sorted_[i];
+    for (uint32_t i = 0; i < items.size(); ++i) {
+        const DrawItem& item = items[i];
         if (item.entity == 0) continue;
         const uint64_t key = (uint64_t{item.entity} << 32) | (item.mesh * 0x9E3779B1u ^ item.firstIndex);  // (32 bits: the entity's stay its own)
-        now.push_back({key, item.instance});
-        if (cameraCut || last.empty()) continue;
-        if (next >= last.size() || last[next].key != key) {
+        if (aligned && (at >= last.size() || last[at].key != key)) {
+            aligned = false;
+            rest.assign(last.begin() + static_cast<std::ptrdiff_t>(at), last.end());
+            last.resize(at);
+        }
+        if (aligned) {
+            SceneInstance& was = last[at++].instance;
+            if (same(was, item.instance)) continue;
+            moved.push_back({i, was});
+            was = item.instance;
+            continue;
+        }
+        last.push_back({key, item.instance});
+        if (rest.empty()) continue;
+        if (next >= rest.size() || rest[next].key != key) {
             if (places.empty()) {
-                places.reserve(last.size());
-                for (uint32_t k = 0; k < last.size(); ++k) places[last[k].key] = k;
+                places.reserve(rest.size());
+                for (uint32_t k = 0; k < rest.size(); ++k) places[rest[k].key] = k;
             }
             const auto it = places.find(key);
             if (it == places.end()) continue;
             next = it->second;
         }
-        const SceneInstance& a = last[next++].instance;
-        const SceneInstance& b = item.instance;
-        const bool moved = std::memcmp(a.position, b.position, sizeof(a.position)) != 0 || a.yaw != b.yaw || a.pitch != b.pitch || a.roll != b.roll ||
-                           std::memcmp(a.scale, b.scale, sizeof(a.scale)) != 0;
-        if (moved) {
-            movingItems_.push_back(static_cast<uint32_t>(i));
-            previous.push_back(a);
-        }
+        const SceneInstance& was = rest[next++].instance;
+        if (!same(was, item.instance)) moved.push_back({i, was});
     }
-    last.swap(now);
+    if (aligned) last.resize(at);
+    if (moved.empty()) return;
+    // in drawing order
+    std::vector<uint32_t> movedAt(items.size(), UINT32_MAX);
+    for (uint32_t m = 0; m < moved.size(); ++m) movedAt[moved[m].first] = m;
+    for (uint32_t k = 0; k < sorted_.size(); ++k)
+        if (const uint32_t m = movedAt[cache_->order[k]]; m != UINT32_MAX) {
+            movingItems_.push_back(k);
+            previous.push_back(moved[m].second);
+        }
 }
 
 void SceneRenderer::planMaterialBatches(std::span<const MaterialHandle> used) {
@@ -452,37 +530,34 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         // full-screen materials (renderer features) cannot draw meshes: the default instead
         return sh.alive && sh.pipeline && !sh.meta->state.fullScreen && sh.meta->state.vertexSource == 0 ? m : MaterialHandle{0};
     };
-    itemMaterials_.resize(items.size());
-    dropUnusedTextured();
-    for (size_t i = 0; i < items.size(); ++i) {
-        itemMaterials_[i] = validMaterial(items[i].material);
-        if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
+    {
+        ME_PROFILE_SCOPE("Render: materials");
+        itemMaterials_.resize(items.size());
+        dropUnusedTextured();
+        for (size_t i = 0; i < items.size(); ++i) {
+            itemMaterials_[i] = validMaterial(items[i].material);
+            if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
+        }
+        planMaterialBatches(itemMaterials_);
     }
-    planMaterialBatches(itemMaterials_);
+    cache_ = &target.items;
+    updateBounds(items);
     chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
-    const auto firstTransparent = sortItems(items, view.cameraPosition);
-    auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
     // a lighting path (Render path in Project Settings > Rendering, LightingPath.h): the opaque items it can draw go
     // first, in their order; the rest of the opaque items keep theirs after them and are drawn forward
     syncLightingPath();
-    size_t gbufferCount = 0;
+    bool deferredView = false;
     if (lightingPath_) {
         LightingPathView lv;
         lv.samples = msaaSamples();
         lv.orthographic = view.orthographic;
         lv.color = kHdrFormat;
         lv.quality = &quality_;
-        if (lightingPath_->acceptsView(lv)) {
-            // (a shader whose G-buffer pipeline failed is lit forward from the next frame on)
-            const auto firstForward = std::stable_partition(sorted_.begin(), firstTransparent, [&](const DrawItem& i) {
-                const GpuShader& sh = shaderOf(i);
-                return !sh.gbufferFailed && gbufferEligible(*sh.meta);
-            });
-            gbufferCount = static_cast<size_t>(firstForward - sorted_.begin());
-        }
+        deferredView = lightingPath_->acceptsView(lv);
     }
+    const SortedCounts sortedCounts = sortItems(items, view.cameraPosition, deferredView);
+    const size_t gbufferCount = sortedCounts.gbuffer, opaqueCount = sortedCounts.opaque;
     lightingPathItems_ = gbufferCount;
-    const size_t opaqueCount = static_cast<size_t>(firstTransparent - sorted_.begin());
 
     build_ = FrameBuild{};
     build_.gbufferCount = gbufferCount;
@@ -496,11 +571,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     build_.renderHeight = height_;
     // --- moving items (motion vectors): entities whose transform changed since this target's last frame
     std::vector<SceneInstance> prevInstances;
-    findMovingItems(target, temporal, cameraCut, prevInstances);
+    findMovingItems(target, items, temporal, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     surfaceJobs_.clear();
-    for (const DrawItem& item : sorted_) useMaterial(item.material);
+    for (const MaterialHandle m : itemMaterials_) useMaterial(m);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
+    finishDrawnItems();
     planMotionDraws();
     // --- renderer extensions (terrains, water, effects, ...): what they need of this view
     ExtensionFrame extensionFrame;
@@ -1361,18 +1437,19 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t blockStride = alignUp(kMaxMaterialBytes, alignment_);
     const size_t firstValue = (build_.used.size() + 1) * blockStride / 16;
     valueData_.clear();
+    std::vector<float> blockOf(materials_.size(), 0.0f);
+    std::vector<std::pair<uint32_t, float>> ownValues;  // items of sorted_ with values of their own: where those are
     {
-        std::vector<float> blockOf(materials_.size(), 0.0f);
         for (size_t k = 0; k < build_.used.size(); ++k)
             if (shaders_[materials_[build_.used[k]].shader].meta->state.instancedMaterials)
                 blockOf[build_.used[k]] = static_cast<float>(k * blockStride / 16 + 1);
         for (SurfaceJob& job : surfaceJobs_)
             for (DrawItem& item : job.items) item.instance.pad[0] = blockOf[item.material];
-        for (DrawItem& item : sorted_) {
-            item.instance.pad[0] = blockOf[item.material];
+        for (uint32_t i = 0; i < sorted_.size() && cache_->values; ++i) {
+            const DrawItem& item = sorted_[i];
             if (!item.values) continue;
             const size_t first = firstValue + valueData_.size() / 4;
-            if (appendValueBlock(item.material, *item.values, valueData_)) item.instance.pad[0] = static_cast<float>(first + 1);
+            if (appendValueBlock(item.material, *item.values, valueData_)) ownValues.push_back({i, static_cast<float>(first + 1)});
         }
         collectLightRecords(firstValue);
     }
@@ -1633,8 +1710,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             g.params[1] = sv.render ? 1.0f : 0.0f;  // redrawn this frame (debug view "updates")
             std::memcpy(data + oShadowViews + i * sizeof(ShadowViewGpu), &g, sizeof(g));
         }
-        for (size_t i = 0; i < sorted_.size(); ++i)
-            std::memcpy(data + oInstances + i * sizeof(SceneInstance), &sorted_[i].instance, sizeof(SceneInstance));
+        auto own = ownValues.begin();
+        for (uint32_t i = 0; i < sorted_.size(); ++i) {
+            DrawItem& item = sorted_[i];
+            const bool hasOwn = own != ownValues.end() && own->first == i;
+            item.instance.pad[0] = hasOwn ? (own++)->second : blockOf[item.material];
+            std::memcpy(data + oInstances + i * sizeof(SceneInstance), &item.instance, sizeof(SceneInstance));
+        }
         for (size_t i = 0; i < shadowCasters_.size(); ++i)
             std::memcpy(data + oInstances + (sorted_.size() + i) * sizeof(SceneInstance), &sorted_[shadowCasters_[i]].instance,
                         sizeof(SceneInstance));

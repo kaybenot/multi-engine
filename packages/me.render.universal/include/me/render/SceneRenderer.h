@@ -511,6 +511,8 @@ private:
         MaterialHandle material = 0;
         uint64_t buffers = 0;               // buffersOf(): batches with the same ones can share a multi-draw
         bool casters = false;               // has an item that casts shadows
+        bool unbounded = false;             // vertex animation: may be anywhere
+        Vec3 boundsMin, boundsMax;          // of all its items
     };
     // The batches that one indirect call covers: the same pipeline, material, vertex and index buffers.
     struct CullBucket {
@@ -714,7 +716,8 @@ private:
         bool hasPrev = false;
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
-        std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order they were drawn
+        std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order render() got them
+        ItemCache items;
         // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics):
         // of the camera, then per cascade, then per ExtensionCull
         struct HiddenCount {
@@ -729,19 +732,19 @@ private:
         Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
     };
     void destroyHiddenCounts(Target& target);
-    // Fills sorted_ in drawing order; the first transparent item.
-    std::vector<DrawItem>::iterator sortItems(std::span<const DrawItem> items, const Vec3& eye);
+    // Fills sorted_ in drawing order: opaque items, those the lighting path draws first (when `deferred`), then transparent ones.
+    struct SortedCounts {
+        size_t opaque = 0, gbuffer = 0;
+    };
+    SortedCounts sortItems(std::span<const DrawItem> items, const Vec3& eye, bool deferred);
+    std::vector<uint32_t> changedKeys_, mergedOrder_;  // scratch of sortItems
+    std::vector<uint8_t> keyChanged_;
     // Fills itemLods_ (DrawItem::lod of every item).
     void chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter);
     std::vector<uint32_t> itemLods_;
-    struct SortKey {
-        uint64_t words[3];
-    };
-    std::vector<SortKey> sortKeys_;       // per item
-    std::vector<uint32_t> sortOrder_;     // places of the items; kept, as the next frame's is nearly the same
     // Fills movingItems_, and `previous` with where those were in the target's last frame.
-    void findMovingItems(Target& target, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);
-    std::vector<LastTransform> transforms_;
+    void findMovingItems(Target& target, std::span<const DrawItem> items, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);
+    std::vector<LastTransform> transforms_;  // scratch: the last frame's from where the order changed
     std::vector<DrawItem> rebased_;  // this frame's items in render space
     void renderView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     std::vector<Target> targets_ = std::vector<Target>(1, Target{.used = true});
