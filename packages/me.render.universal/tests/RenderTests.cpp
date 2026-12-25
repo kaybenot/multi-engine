@@ -57,6 +57,7 @@
 #include "me/world/Builtins.h"
 #include "CodeGen.h"
 #include "Graph.h"
+#include "LayeredLit.h"
 #include "me/assets/MeshLods.h"
 #include "StandardLitGraph.h"
 #include "SurfaceGraphs.h"
@@ -443,7 +444,7 @@ bool g_baseLightOnly = false;  // --base-light-only: of the GPU tests only where
 bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the plants of me.vegetation
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
-bool g_materialsOnly = false;  // --materials-only: of the GPU tests only the maps of Standard Lit
+bool g_materialsOnly = false;  // --materials-only: of the GPU tests only Standard Lit's maps and Layered Lit
 bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear coat, cloth and glass
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
@@ -973,6 +974,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 
 #include "material_maps_test.inl"
 #include "material_types_test.inl"
+#include "layers_test.inl"
 
 #include "occlusion_test.inl"
 #include "still_test.inl"
@@ -2039,7 +2041,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     scene.ensureTarget(W, H);
     if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly) {
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
-        if (g_materialsOnly) testMaterialMaps(app, scene, outPrefix);
+        if (g_materialsOnly) testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
         if (g_vegetationOnly) testVegetation(app, scene, outPrefix);
         if (g_terrainOnly) {
             testFarDepth(app, scene, outPrefix);
@@ -3212,7 +3214,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
     testSurfaceUv(app, scene, outPrefix);
-    testMaterialMaps(app, scene, outPrefix);
+    testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
     testMaterialTypes(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);

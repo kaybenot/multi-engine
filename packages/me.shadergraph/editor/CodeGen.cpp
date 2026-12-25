@@ -174,6 +174,7 @@ public:
         // the node can say what an empty slot samples (Sample Texture 2D: Type = Normal -> flat normal)
         auto d = node.choices.find("Default");
         if (d != node.choices.end()) sp.textureDefault = static_cast<TextureDefault>(std::clamp(d->second, 0, 3));
+        else if (const std::vector<PortDef>& ins = resolved[node.id].ins; input >= 0 && input < static_cast<int>(ins.size())) sp.textureDefault = ins[static_cast<size_t>(input)].texture;
         auto f = node.choices.find("Filter");
         if (f != node.choices.end()) sp.filter = static_cast<SamplerFilter>(std::clamp(f->second, 0, 2));
         auto w = node.choices.find("Wrap");

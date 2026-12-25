@@ -101,6 +101,7 @@ internal static partial class Program
         Test("world: adding a copy of another entity's component", AddACopyOfAnotherComponent);
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);
         Test("performance: statistics, history, spikes and metrics without allocations", PerformanceWithoutAllocations);
+        Test("meshes made by code: weights of layers", LayerWeights);
         Test("curves: values as in C++, JSON, no allocations", Curves);
         Test("Color32: packing, hex, lerp", ColorValues);
         Test("project settings: the game's sections, settings pages, server-only keys", ProjectSettingsAccess);

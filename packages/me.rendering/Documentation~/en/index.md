@@ -96,6 +96,26 @@ World.Add(e, Collider.FromMesh(ramp));             // package me.physics
 - Far away the mesh is drawn with fewer triangles, like an imported model. The copies are made in the background when it is first drawn, and open edges stay as they are, so pieces of ground next to each other show no gap. Set [MeshData.Simplify](api:MeshData.Simplify) to false for a mesh that you replace all the time.
 - [MeshData.Use](api:MeshData.Use) says what it is for: `MeshUse.Draw` for things nobody bumps into, `MeshUse.Collide` for a coarser mesh that only collides.
 
+### Ground of several textures
+
+A road's shoulder that passes into grass is one mesh with weights: `MeshData.Layers` says how much of four layers each vertex shows, and what they leave is the material's base. The material decides what the layers look like: Create → **Layered Material** makes one with the shader *Layered Lit* ([Shader Graph](package:me.shadergraph)).
+
+```csharp
+// across the road: asphalt is layer 1, gravel layer 2, the base is grass
+for (int i = 0; i <= Steps; i++)
+{
+    float side = MathF.Abs(i / (float)Steps - 0.5f) * Width;       // m from the middle
+    float asphalt = Math.Clamp((3.5f - side) / 0.3f, 0, 1);
+    float gravel = Math.Clamp((5.5f - side) / 1.5f, 0, 1) * (1 - asphalt);
+    mesh.AddVertex(PointAcross(i));
+    mesh.Layers.Add(new Vector4(asphalt, gravel, 0, 0));
+}
+AssetRef road = RuntimeMeshes.Set(name, mesh);
+World.Add(e, new Model { Mesh = road, Material = groundMaterial });  // an AssetRef field set in the Inspector
+```
+
+The layers are placed in the world, so the pieces of a ground fit together without texture coordinates. Weights change between two vertices: put vertices closer together where an edge should be sharp, and give the layers height maps so that stones stand out of the grass instead of fading. A mesh has `Colors` or `Layers`, not both.
+
 The sample **Ground from Code** of [Physics](package:me.physics) has a server and clients that make the same hills, with balls rolling down them.
 
 ## Per-entity material values

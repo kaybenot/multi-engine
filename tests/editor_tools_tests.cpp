@@ -1804,6 +1804,7 @@ void testOrmMaps() {
     sources.roughness.file = ramp("large.png", 16, true);
     sources.roughness.channel = 3;
     sources.roughness.invert = true;
+    sources.height = OrmSource{root / "large.png"};
     std::string error;
     CHECK(writeOrmMap(sources, root / "orm.png", &error));
     SDL_Surface* loaded = SDL_LoadPNG((root / "orm.png").string().c_str());
@@ -1813,7 +1814,7 @@ void testOrmMaps() {
         const auto* pixels = static_cast<const uint8_t*>(s->pixels);
         for (int x = 0; x < 16; ++x) {
             const uint8_t* p = pixels + 7 * s->pitch + x * 4;
-            CHECK(p[1] == 255 - x * 255 / 15 && p[2] == 255 && p[3] == 255);
+            CHECK(p[1] == 255 - x * 255 / 15 && p[2] == 255 && p[3] == x * 255 / 15);
             CHECK(x == 0 || p[0] >= p[-4]);
         }
         CHECK(pixels[0] == 0 && pixels[15 * 4] == 255 && pixels[8 * 4] > 100 && pixels[8 * 4] < 180);
