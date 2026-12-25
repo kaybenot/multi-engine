@@ -250,7 +250,7 @@ private:
 
         notes_.clear();
         const uint32_t unwrapped = unwrapModels();
-        if (unwrapped) notes_.push_back(trf("Lightmap UVs were turned on for {} models.", unwrapped));
+        if (unwrapped) notes_.push_back(trf("Models that got lightmap UVs: {}.", unwrapped));
         World& world = context_->editWorld();
         lightbaking::BakeSceneSettings scene;
         scene.origin = middle(world);
@@ -330,7 +330,7 @@ private:
             logError("lightmaps: {}", summary_);
             result = ToolResult::error(summary_);
         } else {
-            summary_ = trf("Baked in {:.1f} s: {} objects on {} pages, {:.1f} MB.", report.seconds, report.objects, report.pages, static_cast<double>(report.fileBytes) / 1048576.0);
+            summary_ = trf("Baked in {:.1f} s. Objects: {}, pages: {}, {:.1f} MB.", report.seconds, report.objects, report.pages, static_cast<double>(report.fileBytes) / 1048576.0);
             logInfo("lightmaps: {}", summary_);
             const AssetId id = context_->assets().ensure(bakedFile_);
             nlohmann::json meta;
