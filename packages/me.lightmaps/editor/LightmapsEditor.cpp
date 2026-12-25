@@ -2,6 +2,7 @@
 // the inspector of the component, and the tools lightmaps_bake and lightmaps_status.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <format>
