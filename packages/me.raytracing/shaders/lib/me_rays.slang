@@ -43,7 +43,7 @@ struct RtMaterial
     uint baseLayer;
     uint emissionLayer;
     float opacity;
-    uint pad;
+    float glowDensity;  // how often a point of it is picked as a light, per square meter
 };
 static const uint ME_RT_TWO_SIDED = 1;
 static const uint ME_RT_CLIP = 2;
@@ -52,7 +52,7 @@ static const uint ME_RT_NONE = 0xFFFFFFFFu;
 
 [[vk::binding(1, 0)]] StructuredBuffer<uint4> rtNodes;  // five per node; not read with ray queries
 [[vk::binding(2, 0)]] StructuredBuffer<RtVertex> rtVertices;
-[[vk::binding(3, 0)]] StructuredBuffer<uint4> rtTriangles;  // vertices, material slot
+[[vk::binding(3, 0)]] StructuredBuffer<uint4> rtTriangles;  // vertices, material slot; after them the glowing ones (rtGlowAt)
 [[vk::binding(4, 0)]] StructuredBuffer<RtInstance> rtInstances;
 [[vk::binding(5, 0)]] StructuredBuffer<RtMaterial> rtMaterials;
 [[vk::binding(9, 0)]] Texture2DArray<float4> rtTextures;
@@ -82,6 +82,7 @@ struct RtSurface
     float3 faceNormal;     // of the triangle, on the ray's side
     float3 baseColor;
     float3 emission;
+    float glowDensity;     // RtMaterial's
     bool back;             // the ray met the back of a one-sided surface: no light comes from there
 };
 
@@ -385,6 +386,7 @@ RtSurface rtSurface(RtHit hit, float3 direction)
     s.faceNormal = normalize(i.worldToObject[0].xyz * face.x + i.worldToObject[1].xyz * face.y + i.worldToObject[2].xyz * face.z) * side;
     s.normal = normalize(i.worldToObject[0].xyz * normal.x + i.worldToObject[1].xyz * normal.y + i.worldToObject[2].xyz * normal.z) * side;
     s.back = !front && (m.flags & ME_RT_TWO_SIDED) == 0;
+    s.glowDensity = m.glowDensity;
     s.baseColor = m.baseColor * rtTexture(m.baseLayer, uv).rgb;
     s.emission = m.emission * (m.emissionLayer == ME_RT_NONE ? float3(1.0, 1.0, 1.0) : rtTexture(m.emissionLayer, uv).rgb);
     return s;

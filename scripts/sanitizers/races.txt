@@ -5,6 +5,10 @@
 # allocated it looks like a race. (Not called_from_lib: that hides its locks too, and then its waits are reported.)
 race:libphonon.so
 
+# Open Image Denoise is prebuilt too, with the oneTBB library whose threads it works on (denoise_tests): the same as above.
+race:libtbb.so
+race:libOpenImageDenoise
+
 # .NET's runtime is prebuilt too: while it loads assemblies it takes two locks of its own in both orders, on one thread
 # (managed_components_tests).
 deadlock:libcoreclr.so

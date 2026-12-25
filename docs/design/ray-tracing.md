@@ -47,6 +47,8 @@ All buffers together are eight storage buffers, which is what WebGPU guarantees 
 
 From a receiver: one lamp or the sun, picked by how much light it would give (resampled importance sampling over `lightCandidates` lights) and tested with one shadow ray; and one path into the scene, which picks a light the same way at every surface it meets, adds that surface's own glow, and ends in the sky, after `bounces` surfaces, or by chance once it has grown dim (Russian roulette).
 
+**Glowing surfaces** are found in two ways. Paths meet wide ones by themselves. Small bright ones are picked like lamps: `buildRayScene` lists every triangle that glows in a table that gives each as often as the light it sends out (area times its material's average emission), `glowCandidates` of them are compared at every place, and one gets a shadow ray. Each way counts by how likely it was to find the point (multiple importance sampling, balance heuristic), so no light counts twice and neither way gives bright grains. The table's density is one number per material, which is how a path that meets a surface knows it. The table shares the triangles' buffer: WebGPU promises a shader eight storage buffers, and all are in use.
+
 - **Numbers**: Sobol points, scrambled per receiver and dimension (Owen scrambling with a hash, Burley 2020). Any power of two of samples is well spread, and a job may go on where it stopped.
 - **Units** are the renderer's: a lamp's intensity and falloff are those of `me_lighting.slang`, and the result for a surface is what its color is multiplied by.
 - **Diffuse light only.** A metal's color counts as a painted one's, so that no light is lost. Reflections are the reflection probes' job.
@@ -63,14 +65,17 @@ With a GPU, by both ways of tracing rays:
 
 | Scene | Light on paper | Measured |
 |---|---|---|
-| Closed room, walls glow with 1 and reflect half | 2 | 2.015 (2048 samples, expected noise 0.020) |
-| The same, mirrored | 2 | 2.015 |
+| Closed room, walls glow with 1 and reflect half | 2 | 2.011 (2048 samples, expected noise 0.016) |
+| The same, mirrored | 2 | 2.008 |
 | Floor under a sky from 0.5 (horizon) to 1 (up) | 0.8333 | 0.8333 |
 | Lamp of intensity 3, 2 m above | 0.7442 | 0.7442 |
 | 300 lights, 8 looked at per sample | 6 | 5.983 |
 | Below a sunny floor that reflects 0.8 | 0.8 | 0.8000 |
 | Under black leaves with holes over a quarter | 0.25 | 0.254 |
 | Under cloth that stops 0.3 | 0.7 | 0.704 |
+| Glowing sign of 4 cm, 2 m above, 256 samples | 0.1273 | 0.1273 |
+
+A room of glowing pictures, leaves and cloth, with bounces, gives the same light with and without picking them (524 288 samples: 0.4079 and 0.4089, noise 0.0004 and 0.0011).
 
 Then a room with a window, sun, lamp, glowing sign and a plant: hardware rays and the scene tree must agree, and `--gpu <picture>` saves it. 20 000 paths of three bounces through random triangles end the same both ways.
 
@@ -88,5 +93,4 @@ On Mesa's CPU driver (lavapipe), which has ray queries: Full with hardware rays,
 1. **Scene from a map**: static models, terrain and materials of a `World` (Shader Graph materials rendered into the texture layers), lights and the environment.
 2. **Baking**: receivers of lightmap texels and probes in tiles, saved as they are done, re-baked only where something changed.
 3. **Denoising** of lightmaps in the editor.
-4. **Glowing surfaces as lights**: today a small bright sign is found only by chance.
-5. Compaction of acceleration structures, and refitting for moving objects, when live light needs them.
+4. Compaction of acceleration structures, and refitting for moving objects, when live light needs them.

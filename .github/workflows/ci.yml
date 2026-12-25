@@ -126,7 +126,9 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1920x1080x24" bash ./build.sh test 2>&1 | tee build-test.log
       # the path tracer's light in known scenes, on the same CPU driver (no pictures to compare: numbers)
       - name: Ray tracing on the CPU driver
-        run: xvfb-run -a build/linux-debug/bin/raytracing_tests --gpu
+        run: |
+          xvfb-run -a build/linux-debug/bin/raytracing_tests --gpu
+          xvfb-run -a build/linux-debug/bin/lightbaking_tests --gpu
       - uses: ./.github/actions/compiler-cache/save
         if: always()
         with:
