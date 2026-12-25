@@ -38,7 +38,7 @@ the bitangent is on. `cross(normal, tangent) * side` points to the top of the im
 (OpenGL, glTF). 0 means none: the shader works a frame out from derivatives. `.mesh` files are version 5; older ones load without
 tangents, and the editor imports their models once more.
 
-`buildMeshTangents` (`packages/me.rendering/editor/MeshLods.h`) fills in the missing ones and splits the vertices where a mirrored
+`buildMeshTangents` (`me/assets/MeshLods.h`) fills in the missing ones and splits the vertices where a mirrored
 texture meets itself. It runs before the simplified copies, which use the same vertices. Skinning, cloth and models bent along a
 spline carry the tangents along; an entity mirrored by a negative scale is handled in the vertex shader.
 

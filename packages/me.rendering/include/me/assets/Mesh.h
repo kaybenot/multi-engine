@@ -40,7 +40,7 @@ struct SubMesh {
 static_assert(sizeof(SubMesh) == 16);
 
 // A copy of the mesh with fewer triangles, drawn when it is far away: its triangles use the same vertices. Made by the
-// importers (packages/me.rendering/editor/MeshLods.h, docs/design/mesh-lod.md).
+// importers and for meshes made in code (me/assets/MeshLods.h, docs/design/mesh-lod.md).
 struct MeshLod {
     float error = 0.0f;             // m, how far its surface is from the full mesh's at most
     std::vector<uint32_t> indices;
@@ -66,7 +66,9 @@ struct MeshData {
 };
 
 bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::string* error = nullptr);
-std::string meshBytes(const MeshData& mesh);  // what writeMesh() writes
+// What writeMesh() writes. `simplifyWhenRead`: without the mesh's own simplified copies; readMesh() makes them, so whoever draws
+// the mesh pays for them, on the job that loads it (for meshes in memory only, not for files).
+std::string meshBytes(const MeshData& mesh, bool simplifyWhenRead = false);
 bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* error = nullptr);
 void computeBounds(MeshData& mesh);
 void computeNormals(MeshData& mesh);  // smooth: each vertex between the triangles that share it
@@ -112,8 +114,9 @@ bool hasRuntimeMesh(uint64_t id);
 
 // The same for game code (C#: RuntimeMeshes.Set), under a name both ends of a network game work the id out from, with
 // collision, and used like an imported model: me/assets/RuntimeMeshes.h says what an owner is and when it goes. Bounds and
-// normals must be there (computeBounds, computeNormals). 0 with `error` when it is no usable mesh. Any thread.
-uint64_t setRuntimeMesh(uint64_t owner, std::string_view name, const MeshData& mesh, bool draw, bool collide, std::string* error = nullptr);
+// normals must be there (computeBounds, computeNormals). `simplify`: who draws it makes the simplified copies for the distance
+// (meshBytes) unless mesh.lods has some. 0 with `error` when it is no usable mesh. Any thread.
+uint64_t setRuntimeMesh(uint64_t owner, std::string_view name, const MeshData& mesh, bool draw, bool collide, std::string* error = nullptr, bool simplify = false);
 
 inline uint32_t packColor(float r, float g, float b, float a = 1.0f) {
     auto c = [](float v) { return static_cast<uint32_t>(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); };

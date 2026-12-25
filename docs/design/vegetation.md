@@ -88,6 +88,10 @@ query that adds a body takes it alone.
 
 Navigation meshes take the same capsules when they are baked, so agents walk around trunks.
 
+## Without a terrain
+
+Games whose ground is not a terrain place plants themselves: [plants without the engine's terrain](vegetation-without-terrain.md).
+
 ## What it does not do yet
 
 - Pictures of far plants hold color, normal, smoothness and occlusion, but no metalness, glow or depth: far crowns that touch

@@ -8,8 +8,9 @@ for every model.
 ## Decision
 
 - **Made at import.** Every importer that writes a `.mesh` file (model import, the modeler) adds up to six simplified copies
-  with [meshoptimizer](https://github.com/zeux/meshoptimizer) (`packages/me.rendering/editor/MeshLods.h`). Games contain no
-  simplifier. The import settings of a model turn copies off or change them; there is nothing to do by default.
+  with [meshoptimizer](https://github.com/zeux/meshoptimizer) (`me/assets/MeshLods.h`). Files hold the copies, so games do not
+  simplify models while they load. The import settings of a model turn copies off or change them; there is nothing to do by
+  default.
 - **The same vertices.** A copy is a list of indices into the full mesh's vertices. Colors, texture coordinates and skin
   weights stay what they are, animated characters work like the rest, and a copy costs only its indices: all of them
   together at most about as many as the full mesh has.
@@ -53,4 +54,4 @@ object with different copies therefore redraw the shadow maps of lamps near it e
 - Clouds of separate leaves cannot be simplified much without getting thin: far trees need pictures of the tree instead
   (impostors, the next part).
 - A copy's error is measured in the pose the model was imported in.
-- Built-in shapes and meshes made while playing have no copies.
+- Built-in shapes have no copies.

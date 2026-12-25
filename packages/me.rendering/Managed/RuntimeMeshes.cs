@@ -48,6 +48,12 @@ public sealed class MeshData
     public List<MeshPart> Parts { get; } = new();
     /// <summary>What it is for. Ground that is collided with in coarser triangles than it is drawn with is two meshes with two names.</summary>
     public MeshUse Use { get; set; } = MeshUse.DrawAndCollide;
+    /// <summary>
+    /// Far away it is drawn with fewer triangles, as an imported model is (on by default). The copies are made on a background thread
+    /// when the mesh is first drawn, about 30 ms for 10,000 triangles, and a server makes none. Open edges stay as
+    /// they are, so pieces of ground next to each other show no gap. Turn it off for a mesh that is replaced all the time.
+    /// </summary>
+    public bool Simplify { get; set; } = true;
 
     /// <summary>Adds a vertex.</summary>
     /// <param name="position">Where it is.</param>
@@ -92,7 +98,7 @@ public sealed class MeshData
         AddTriangle(a, c, d);
     }
 
-    /// <summary>Empties the lists and keeps their memory, to fill them again. <see cref="Use"/> stays.</summary>
+    /// <summary>Empties the lists and keeps their memory, to fill them again. <see cref="Use"/> and <see cref="Simplify"/> stay.</summary>
     public void Clear()
     {
         Positions.Clear();
@@ -216,7 +222,7 @@ public static unsafe class RuntimeMeshes
             NativeMesh native = new()
             {
                 Positions = positions, Normals = normals, Uvs = uvs, Colors = colors, Indices = indices, Parts = parts,
-                VertexCount = vertices, IndexCount = mesh.Indices.Count, PartCount = mesh.Parts.Count, Use = (int)mesh.Use,
+                VertexCount = vertices, IndexCount = mesh.Indices.Count, PartCount = mesh.Parts.Count, Use = (int)mesh.Use | (mesh.Simplify ? 4 : 0),
             };
             id = NativeSet(owner, n, utf8.Length, &native, error, errorSize);
         }

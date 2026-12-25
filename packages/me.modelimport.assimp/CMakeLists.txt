@@ -5,14 +5,14 @@ endif()
 me_add_package(
     EDITOR_TARGET me_modelimport_editor
     EDITOR_SOURCES editor/ModelImporter.cpp editor/ModelMaterials.cpp editor/ModelImportModule.cpp
-    EDITOR_LINK assimp me_mesh_lods
+    EDITOR_LINK assimp
     EDITOR_FACTORY createModelImportEditor)
 
 if(ME_BUILD_TESTS AND TARGET me_editor)
     # models written by the test, imported into a project of its own
     add_executable(model_import_tests tests/ModelImportTests.cpp editor/ModelImporter.cpp editor/ModelMaterials.cpp)
     target_include_directories(model_import_tests PRIVATE editor)
-    target_link_libraries(model_import_tests PRIVATE me_editor me_animation me_physics me_rendering me_mesh_lods assimp)
+    target_link_libraries(model_import_tests PRIVATE me_editor me_animation me_physics me_rendering assimp)
     me_warnings(model_import_tests)
     add_test(NAME model_import_tests COMMAND model_import_tests)
 endif()

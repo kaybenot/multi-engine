@@ -119,7 +119,7 @@ rhi::ResourceSet GrassRenderer::allocateSet(Frame& f) {
     }
 }
 
-bool GrassRenderer::prepare(const ExtensionFrame& in, const std::vector<VegetationTile>& tiles) {
+bool GrassRenderer::prepare(const ExtensionFrame& in, const PlantsOfWorld& plantsOf) {
     sets_.clear();
     camera_.clear();
     cascades_.assign(in.cascades ? in.cascades->size() : 0, {});
@@ -136,81 +136,75 @@ bool GrassRenderer::prepare(const ExtensionFrame& in, const std::vector<Vegetati
     }
     post_->beginFrame(in.frameIndex);
     plants_.begin(in.frameIndex);
-    VegetationStore& store = VegetationStore::instance();
-    const VegetationSettings settings = store.settings();
+    const VegetationSettings settings = VegetationStore::instance().settings();
     const Frustum frustum = Frustum::fromViewProj(in.viewProj, true);
     const float zoom = std::max(in.lodScale, 0.1f);
 
-    for (const VegetationTile& tile : tiles) {
-        const Vec3 origin = tile.terrain.origin - in.origin;  // render space
+    bool full = false;  // out of memory
+    plantsOf.each([&](const PlantGrid& grid) {
+        const Plant& plant = *grid.plant;
+        if (full || plant.kind != PlantKind::Grass || !(settings.density > 0.0f)) return;
+        const Vec3 origin = grid.origin - WorldPosition(in.origin);  // render space
         const Vec3 eye = in.camera - origin;
-        const float size = tile.terrain.info.size;
-        const float scale = tile.vegetation.distance * settings.distance;
-        for (uint32_t i = 0; i < tile.set->plants.size(); ++i) {
-            const Plant& plant = tile.set->plants[i];
-            if (!plant.enabled || plant.kind != PlantKind::Grass) continue;
-            float reach = plant.drawDistance > 0.0f ? plant.drawDistance * scale : in.farPlane;
-            reach = std::min(reach, in.farPlane);
-            if (!(reach > 0.0f) || !(settings.density > 0.0f)) continue;
-            if (std::max({-eye.x, eye.x - size, -eye.z, eye.z - size}) > reach) continue;
-            const float shadows = plant.shadowDistance < 0.0f ? 0.0f : plant.shadowDistance == 0.0f ? reach : std::min(plant.shadowDistance, reach);
-            const uint32_t blades = std::clamp(plant.blades, 1u, kMaxBlades);
-            const uint32_t side = VegetationStore::cellsPerSide(size, plant);
-            const float cell = size / static_cast<float>(side);
-            const float around = 0.5f * plant.spacing + plant.bladeHeight * plant.scaleMax * 1.4f;  // how far blades get from their place
-            uint32_t set = UINT32_MAX;
-            const auto index = [&](float at) { return static_cast<uint32_t>(std::clamp(std::floor(at / cell), 0.0f, static_cast<float>(side - 1))); };
-            for (uint32_t z = index(eye.z - reach); z <= index(eye.z + reach); ++z)
-                for (uint32_t x = index(eye.x - reach); x <= index(eye.x + reach); ++x) {
-                    const float x0 = static_cast<float>(x) * cell, z0 = static_cast<float>(z) * cell;
-                    const float dx = std::max({x0 - eye.x, eye.x - x0 - cell, 0.0f}), dz = std::max({z0 - eye.z, eye.z - z0 - cell, 0.0f});
-                    const float flat = std::sqrt(dx * dx + dz * dz);
-                    if (flat >= reach) continue;
-                    // (asked for also behind the camera: it is there when the camera turns)
-                    const std::shared_ptr<const PlantCell> plants = store.cell(tile, i, x, z);
-                    if (!plants || plants->plants.empty()) continue;
-                    const float dy = std::max({plants->minHeight - eye.y, eye.y - plants->maxHeight, 0.0f});
-                    const float distance = std::sqrt(flat * flat + dy * dy);
-                    if (distance >= reach) continue;
-                    const Vec3 mn = origin + Vec3{x0 - around, plants->minHeight - around, z0 - around};
-                    const Vec3 mx = origin + Vec3{x0 + cell + around, plants->maxHeight + around, z0 + cell + around};
-                    const bool seen = frustum.intersectsBox(mn, mx, false);
-                    uint32_t casts = 0;
-                    if (distance < shadows)
-                        for (size_t c = 0; c < cascades_.size(); ++c)
-                            if ((*in.cascades)[c].render && (*in.cascades)[c].frustum.intersectsBox(mn, mx, true)) casts |= 1u << c;
-                    if (!seen && !casts) continue;
-                    const PlantBuffers::Cell* gpu = plants_.cell(*plants);
-                    if (!gpu) continue;
-                    const float most = grassShare(distance / reach) * std::min(settings.density, 1.0f) * 1.15f;
-                    const uint32_t count = gpu->count(most);
-                    if (count == 0) continue;
-                    if (set == UINT32_MAX) {
-                        const ParamsGpu p{{origin.x, origin.y, origin.z, reach},
-                                          {plant.bladeHeight, plant.bladeWidth, plant.bend, plant.wind},
-                                          {static_cast<float>(blades), 0.5f * plant.spacing, std::min(settings.density, 1.0f), 0.0f},
-                                          {in.camera.x, in.camera.y, in.camera.z, 0.0f}};
-                        rhi::Buffer buffer;
-                        uint64_t offset = 0;
-                        const rhi::ResourceSet made = allocateSet(f);
-                        if (!made || !post_->uploadParams(in.frameIndex, &p, sizeof(p), buffer, offset)) return false;
-                        const rhi::ResourceWrite w = rhi::bufferWrite(0, rhi::ResourceType::UniformBuffer, buffer, offset, sizeof(p));
-                        device_->updateSet(made, std::span<const rhi::ResourceWrite>(&w, 1));
-                        set = static_cast<uint32_t>(sets_.size());
-                        sets_.push_back(made);
-                    }
-                    const float looks = distance / zoom;
-                    const uint32_t detail = looks < 10.0f ? 0 : looks < 28.0f ? 1 : 2;
-                    const Draw d{set, gpu->buffer, count, detail, blades};
-                    if (seen) camera_.push_back(d);
+        const float reach = std::min(plant.drawDistance > 0.0f ? plant.drawDistance * grid.distance * settings.distance : in.farPlane, in.farPlane);
+        if (!(reach > 0.0f) || grid.distanceTo(eye) > reach) return;
+        const float shadows = plant.shadowDistance < 0.0f ? 0.0f : plant.shadowDistance == 0.0f ? reach : std::min(plant.shadowDistance, reach);
+        const uint32_t blades = std::clamp(plant.blades, 1u, kMaxBlades);
+        const float around = 0.5f * plant.spacing + plant.bladeHeight * plant.scaleMax * 1.4f;  // how far blades get from their place
+        uint32_t set = UINT32_MAX;
+        for (uint32_t z = grid.row(eye.z - reach); z <= grid.row(eye.z + reach); ++z)
+            for (uint32_t x = grid.column(eye.x - reach); x <= grid.column(eye.x + reach); ++x) {
+                const float cell = grid.cell, x0 = grid.x0 + static_cast<float>(x) * cell, z0 = grid.z0 + static_cast<float>(z) * cell;
+                const float flat = grid.distanceTo(eye, x, z);
+                if (flat >= reach) continue;
+                // (asked for also behind the camera: it is there when the camera turns)
+                const std::shared_ptr<const PlantCell> plants = grid.at(x, z, flat);
+                if (!plants || plants->plants.empty()) continue;
+                const float dy = std::max({plants->minHeight - eye.y, eye.y - plants->maxHeight, 0.0f});
+                const float distance = std::sqrt(flat * flat + dy * dy);
+                if (distance >= reach) continue;
+                const Vec3 mn = origin + Vec3{x0 - around, plants->minHeight - around, z0 - around};
+                const Vec3 mx = origin + Vec3{x0 + cell + around, plants->maxHeight + around, z0 + cell + around};
+                const bool seen = frustum.intersectsBox(mn, mx, false);
+                uint32_t casts = 0;
+                if (distance < shadows)
                     for (size_t c = 0; c < cascades_.size(); ++c)
-                        if (casts >> c & 1u) {
-                            cascades_[c].push_back(d);
-                            cascades_[c].back().detail = std::min(detail + 1, kDetails - 1);
-                        }
+                        if ((*in.cascades)[c].render && (*in.cascades)[c].frustum.intersectsBox(mn, mx, true)) casts |= 1u << c;
+                if (!seen && !casts) continue;
+                const PlantBuffers::Cell* gpu = plants_.cell(*plants);
+                if (!gpu) continue;
+                const float most = grassShare(distance / reach) * std::min(settings.density, 1.0f) * 1.15f;
+                const uint32_t count = gpu->count(most);
+                if (count == 0) continue;
+                if (set == UINT32_MAX) {
+                    const ParamsGpu p{{origin.x, origin.y, origin.z, reach},
+                                      {plant.bladeHeight, plant.bladeWidth, plant.bend, plant.wind},
+                                      {static_cast<float>(blades), 0.5f * plant.spacing, std::min(settings.density, 1.0f), 0.0f},
+                                      {in.camera.x, in.camera.y, in.camera.z, 0.0f}};
+                    rhi::Buffer buffer;
+                    uint64_t offset = 0;
+                    const rhi::ResourceSet made = allocateSet(f);
+                    if (!made || !post_->uploadParams(in.frameIndex, &p, sizeof(p), buffer, offset)) {
+                        full = true;
+                        return;
+                    }
+                    const rhi::ResourceWrite w = rhi::bufferWrite(0, rhi::ResourceType::UniformBuffer, buffer, offset, sizeof(p));
+                    device_->updateSet(made, std::span<const rhi::ResourceWrite>(&w, 1));
+                    set = static_cast<uint32_t>(sets_.size());
+                    sets_.push_back(made);
                 }
-        }
-    }
+                const float looks = distance / zoom;
+                const uint32_t detail = looks < 10.0f ? 0 : looks < 28.0f ? 1 : 2;
+                const Draw d{set, gpu->buffer, count, detail, blades};
+                if (seen) camera_.push_back(d);
+                for (size_t c = 0; c < cascades_.size(); ++c)
+                    if (casts >> c & 1u) {
+                        cascades_[c].push_back(d);
+                        cascades_[c].back().detail = std::min(detail + 1, kDetails - 1);
+                    }
+            }
+    });
+    if (full) return false;
 
     plants_.record(*in.graph);
     bool any = !camera_.empty();
