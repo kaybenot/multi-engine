@@ -12,6 +12,7 @@
 
 #include "ColliderEditor.h"
 #include "VehicleEditor.h"
+#include "me/core/VirtualFiles.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
@@ -725,9 +726,8 @@ public:
         if (const Collider* col = world.get<Collider>(e); col && usesModel(*col)) {
             const Model* model = world.get<Model>(e);
             const uint64_t asset = col->mesh ? col->mesh : model ? model->mesh : 0;
-            std::error_code ec;
             if (!asset) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No mesh: pick one, or give the entity a Model."));
-            else if (!std::filesystem::exists(context_->assets().importedPath(asset, ".col"), ec))
+            else if (!vfs::isFile(context_->assets().importedPath(asset, ".col")))
                 ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("This model has no collision mesh yet: reimport it (a 1 m box collides until then)."));
             return false;
         }

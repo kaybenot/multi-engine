@@ -56,7 +56,8 @@ public:
     MeshHandle meshFor(uint64_t assetId);
     // A mesh that is not an asset (previews). Stays until shutdown.
     MeshHandle addMesh(const MeshData& mesh);
-    // Drop a cached mesh (after re-import) so the next meshFor() loads it again.
+    // Drop a cached mesh (after re-import) so the next meshFor() loads it again. Not needed for meshes made by code: the
+    // renderer notices when they change or go.
     void invalidateMesh(uint64_t assetId);
     void invalidateAllMeshes();
     /// Static meshes in shared buffers (the mesh arena, docs/design/mesh-arena.md; Project Settings > Rendering): one
@@ -202,6 +203,11 @@ protected:
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
+    // Meshes that code makes and replaces while the game runs (me/assets/RuntimeMeshes.h, addRuntimeMesh). Changed ones are
+    // read again and take the place of the old content under the same handle; those that are gone are freed a moment later,
+    // when no list of items made before names them.
+    void followRuntimeMeshes();
+    void placeMesh(uint64_t assetId, const MeshData* mesh);  // read in the background (null: it could not be)
     rhi::Buffer meshVertices(const GpuMesh& mesh) const;
     rhi::Buffer meshIndices(const GpuMesh& mesh) const;
     /// The indices an item is drawn with, counted from its mesh's firstIndex: the whole mesh or a part of it, of the full

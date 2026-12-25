@@ -25,6 +25,7 @@
 #include <unordered_map>
 
 #include "me/assets/AssetManager.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
@@ -421,10 +422,12 @@ EntityId partAt(const JPH::Shape* shape, JPH::SubShapeID id, EntityId single) {
     return index < compound->GetNumSubShapes() ? static_cast<EntityId>(compound->GetCompoundUserData(index)) : single;
 }
 
+bool isAbsent(const Collider& c) { return usesModel(c) && isRuntimeMesh(c.mesh) && RuntimeMeshes::instance().collisionRevision(c.mesh) == 0; }
+
 uint64_t colliderKey(const Collider& c, Vec3 scale) {
     // field by field: the struct has padding, and only what makes the shape counts
     const auto shape = static_cast<float>(c.shape);
-    if (usesModel(c)) return hashFloats({scale.x, scale.y, scale.z, shape}) ^ (c.mesh * 0x9E3779B97F4A7C15ull);
+    if (usesModel(c)) return hashFloats({scale.x, scale.y, scale.z, shape}) ^ ((c.mesh + RuntimeMeshes::instance().collisionRevision(c.mesh)) * 0x9E3779B97F4A7C15ull);
     return hashFloats({c.size.x, c.size.y, c.size.z, c.radius, c.height, c.topRadius, c.center.x, c.center.y, c.center.z, c.rotation.x, c.rotation.y,
                        c.rotation.z, c.rotation.w, scale.x, scale.y, scale.z, shape, 0.0f});
 }

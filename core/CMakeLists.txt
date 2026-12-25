@@ -31,6 +31,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/assets/AssetDatabase.cpp
     src/assets/AssetManager.cpp
     src/assets/GeneratedAssets.cpp
+    src/assets/RuntimeMeshes.cpp
     src/assets/AssetAliases.cpp
     src/assets/Scene.cpp
     src/assets/PrefabInstances.cpp

@@ -35,6 +35,7 @@
 #include "WaterRendering.h"
 #include "VfxRendering.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
@@ -1218,6 +1219,35 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     scene.setMeshArena(SceneRenderer::kMeshArenaMegabytes);
     scene.setMeshLoader({});
     scene.invalidateMesh(kAsset);
+
+    // meshes made by game code (me/assets/RuntimeMeshes.h): replaced under the same handle, freed when they are gone
+    scene.setMeshLoader([](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); });
+    const auto draw = [&] { frame({}, GpuWork::Off); };
+    draw();
+    app.device().flushDeferred();
+    const uint64_t kept = scene.meshArenaStats().usedBytes, owner = RuntimeMeshes::newOwner(), made = RuntimeMeshes::idOf("made");
+    CHECK(scene.meshFor(made) == SceneRenderer::kMeshLoading && scene.meshError(made).empty());
+    setRuntimeMesh(owner, "made", makeSphereMesh(0.5f, 32, 16), true, false);
+    const MeshHandle handle = scene.meshFor(made);
+    SceneRenderer::MeshBuffers sphere, square;
+    CHECK(scene.meshBuffers(handle, sphere) && sphere.vertexCount == 33 * 17);
+    setRuntimeMesh(owner, "made", makePlaneMesh(), true, false);
+    CHECK(scene.meshFor(made) == handle);
+    draw();
+    CHECK(scene.meshFor(made) == handle && scene.meshBuffers(handle, square) && square.vertexCount == 4 && square.indexCount == 6);
+    RuntimeMeshes::instance().removeAll(owner);
+    const uint64_t bent = addRuntimeMesh(std::make_shared<const MeshData>(makePlaneMesh()));
+    CHECK(scene.meshFor(made) == SceneRenderer::kMeshLoading);
+    CHECK(scene.meshBuffers(handle, square) && square.indexCount == 6);  // items made before still name it
+    CHECK(scene.meshFor(bent) != handle && scene.meshArenaStats().usedBytes > kept);
+    removeRuntimeMesh(bent);
+    draw();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    draw();
+    app.device().flushDeferred();
+    draw();
+    CHECK(scene.meshArenaStats().usedBytes == kept);
+    scene.setMeshLoader({});
 
     scene.setGpuCulling(GpuWork::Auto);
     app.device().waitIdle();
