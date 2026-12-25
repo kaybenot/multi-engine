@@ -117,9 +117,9 @@ std::shared_ptr<const ProbeTile> readTile(std::string_view bytes, uint32_t stamp
         r.all(t->responseScale, bricks * sources);
         r.all(t->response, bricks * sources * ProbeTile::kResponseBytes);
     }
-    if (!r.ok || !t->valid(tileBricks, suns)) return nullptr;
-    t->index(tileBricks);
-    return t;
+    if (!r.ok || std::any_of(t->bricks.begin(), t->bricks.end(), [](const ProbeTile::Brick& b) { return b.level > 9; })) return nullptr;
+    t->index(tileBricks);  // (what does not fit is left out of it, and found right after)
+    return t->valid(tileBricks, suns) ? t : nullptr;
 }
 
 struct Head {
