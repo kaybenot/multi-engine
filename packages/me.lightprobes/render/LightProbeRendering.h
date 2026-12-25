@@ -8,6 +8,7 @@ class World;
 namespace me::render {
 void registerLightProbeRendering();
 void unregisterLightProbeRendering();
-/// Tiles of the world's LightProbeField that still wait for light: without any, and with the light of before a change. -1: no field yet.
+/// Work the world's LightProbeField still has to do: tiles without light or with the light of before a change, and bakes that run.
+/// 0: all is there. -1: no field yet.
 std::ptrdiff_t lightProbeFieldWaits(const World& world);
 }  // namespace me::render

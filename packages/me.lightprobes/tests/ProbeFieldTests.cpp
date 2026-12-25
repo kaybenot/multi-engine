@@ -446,11 +446,13 @@ void testDrawn(Device& d, const std::string& picture) {
     draw(48, 27, 120, 60);
     std::printf("  full in %.1f s\n", now() - began);
     CHECK(lightProbeFieldWaits(w) == 0);
+    draw(48, 27, 0, 40);
     const double with = shown("with");
     w.destroy(roof);
     draw(48, 27, 120, 60);
     CHECK(lightProbeFieldWaits(w) == 0);
     const double between = brightest;  // (a place whose light is worked out again keeps what it had until then)
+    draw(48, 27, 0, 40);  // (the renderer lights the last tiles in the background)
     const double dug = shown("dug");
     std::printf("  the back of the cave: %.3f without the field, %.3f with it, %.3f with a hole in the roof (%.3f at most meanwhile)\n", without, with, dug, between);
     CHECK(with < without * 0.6 && dug > with * 1.3);

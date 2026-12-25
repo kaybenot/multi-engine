@@ -273,7 +273,7 @@ int g_registered = 0;
 std::ptrdiff_t lightProbeFieldWaits(const World& world) {
     for (FieldExtension* e : FieldExtension::all())
         if (const FieldExtension::Shown* s = e->shown(world); s && s->field)
-            if (const auto stats = s->field->stats(); stats.regions && stats.instances && stats.tiles + stats.missing) return static_cast<std::ptrdiff_t>(stats.missing + stats.stale);
+            if (const auto stats = s->field->stats(); stats.regions && stats.instances && stats.tiles + stats.missing) return static_cast<std::ptrdiff_t>(stats.missing + stats.stale + stats.baking);
     return -1;
 }
 
