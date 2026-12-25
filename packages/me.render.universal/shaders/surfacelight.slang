@@ -30,7 +30,7 @@ uint4 psSurfaceLight(SurfaceLightVaryings v) : SV_Target
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> viewOut;
 
 // The colors of the sources (ME_BASE_*); the editor's legend has the same ones.
-static const float3 kSourceColors[3] = { float3(0.25, 0.55, 1.0), float3(0.2, 0.85, 0.35), float3(0.95, 0.85, 0.2) };
+static const float3 kSourceColors[4] = { float3(0.25, 0.55, 1.0), float3(0.2, 0.85, 0.35), float3(0.95, 0.85, 0.2), float3(0.75, 0.45, 1.0) };
 static const float3 kWaitsColor = float3(1.0, 0.55, 0.1);  // marked for baking, not baked yet
 
 [shader("compute")]
@@ -52,7 +52,7 @@ void csLightSources(uint3 id : SV_DispatchThreadID)
     if (meSurfaceLightsDrawn())
         b = meDecodeBaseLight(surfaceLights.Load(p));
     float3 positionWS = meWorldPositionFromDepth((float2(id.xy) + 0.5) * meFrame.screen.zw, depth);
-    float3 color = kSourceColors[min(meBaseSource(b, positionWS), 2u)];
+    float3 color = kSourceColors[min(meBaseSource(b, positionWS), 3u)];
     // waits for a bake: stripes of its color over what lights it until then
     if ((b.object & ME_BASE_WAITS) != 0u && ((id.x + id.y) / 6u) % 2u == 0u)
         color = kWaitsColor;

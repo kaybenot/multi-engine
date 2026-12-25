@@ -14,6 +14,7 @@
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
 #include "me/rendering/VfxEffect.h"
+#include "me/render/ProbeGrid.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/RendererFeature.h"
@@ -265,6 +266,9 @@ struct SceneLighting {
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
     std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
     std::vector<SceneReflectionProbe> reflectionProbes;  // ReflectionProbe components
+    // Light probes: what surfaces without light of their own, the fog and particles get from their surroundings (me/render/ProbeGrid.h;
+    // world space). Packages add theirs in ExtensionType::collect.
+    std::vector<ProbeVolume> probes;
     std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
     // What renderer extensions collected (me/render/RendererExtension.h), by extension id: each its
     // own type, in world space (terrains: me.terrain, water surfaces: me.water).

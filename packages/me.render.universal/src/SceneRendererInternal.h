@@ -15,6 +15,7 @@
 #include "ClusteredForward.h"
 #include "PostProcess.h"
 #include "Clouds.h"
+#include "ProbeLights.h"
 #include "Fog.h"
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
@@ -102,9 +103,10 @@ struct FrameData {
     float ssgi[4];          // x = 1 screen-space global illumination (bindings 21-23), y = intensity, zw = its resolution
     float wind[4];          // xy = where the wind blows to (x, z), z = m/s, w = gusts 0..1 (me_wind.slang)
     float wind2[4];         // x = 2 pi / size of the gusts, y = their phase
+    float probes[16];       // light probes (bindings 26-28; ProbeLights::frameData)
     float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip
 };
-static_assert(sizeof(FrameData) == 1392);
+static_assert(sizeof(FrameData) == 1456);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -115,7 +117,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 29;
+constexpr uint32_t kFrameBindings = 32;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

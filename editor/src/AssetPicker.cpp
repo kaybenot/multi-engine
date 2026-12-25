@@ -57,6 +57,7 @@ uint32_t assetTypesFromName(std::string_view fieldName) {
         return n.find("material") != std::string::npos ? bit(AssetType::TerrainMaterial) : bit(AssetType::Terrain);
     if (n.find("vfx") != std::string::npos || n.find("effect") != std::string::npos || n.find("particle") != std::string::npos)
         return bit(AssetType::VisualEffect);
+    if (n.find("lightprobe") != std::string::npos) return bit(AssetType::LightProbes);
     if (n.find("profile") != std::string::npos || n.find("volume") != std::string::npos) return bit(AssetType::VolumeProfile);
     if (n.find("document") != std::string::npos || n.find("screen") != std::string::npos || n.find("hud") != std::string::npos ||
         n.find("menu") != std::string::npos)

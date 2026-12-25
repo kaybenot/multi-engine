@@ -563,6 +563,7 @@ void SceneViewPanel::draw() {
             const std::pair<ImU32, const char*> legend[] = {{ui::overlayColor(ui::Hue::Blue), tr("Sky / Ambient Light")},
                                                             {ui::overlayColor(ui::Hue::Green), tr("The object's own light")},
                                                             {ui::overlayColor(ui::Hue::Yellow), tr("Lightmap")},
+                                                            {ui::overlayColor(ui::Hue::Violet), tr("Light probes")},
                                                             {ui::overlayColor(ui::Hue::Orange), tr("Striped: waits for a bake")}};
             const float line = ImGui::GetTextLineHeightWithSpacing(), pad = line * 0.4f;
             float width = 0.0f;

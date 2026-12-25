@@ -4,7 +4,7 @@
 // everything uses it (docs/design/base-light.md):
 //
 //   1. the object's own record (DrawItem::light in C++): a lightmap, a prefab's bake, light probes sampled for it
-//   2. what is known about the place (probes placed in the world): by position, for every surface and for the air
+//   2. what is known about the place (light probes, me_probes.slang): by position, for every surface and for the air
 //   3. the sky, or the AmbientLight's gradient
 //
 // Included by me_lighting.slang, after the functions of the sky it falls back to.
@@ -13,6 +13,7 @@
 // water, particles) save a storage buffer that way (WebGPU has 8 per stage).
 #pragma once
 #include "me_core.slang"
+#include "me_probes.slang"
 
 #ifndef ME_OBJECT_LIGHT
 #define ME_OBJECT_LIGHT 1
@@ -33,6 +34,7 @@ static const uint ME_BASE_WAITS = 0x80000000u;  // marked for baking, but no bak
 static const uint ME_BASE_SKY = 0;        // the sky or the AmbientLight
 static const uint ME_BASE_HARMONICS = 1;  // a record with harmonics of its own
 static const uint ME_BASE_LIGHTMAP = 2;   // a place in the lightmaps (package me.lightmaps)
+static const uint ME_BASE_PROBES = 3;     // light probes around the place (me_probes.slang)
 
 // Lightmaps (docs/design/lightmaps.md): two arrays every baked page is a layer of; placeholders without any.
 //   meLightmapLight  rgb = what the surface shows of the light reaching it (irradiance / pi, nits x ME_LIGHTMAP_SCALE)
@@ -174,7 +176,7 @@ uint meBaseSource(MEBaseLight b, float3 positionWS)
     if (meHasLightRecord(b))
         return uint(meObjectData[meLightRecordRow(b)].x);
 #endif
-    return ME_BASE_SKY;
+    return meProbesAt(positionWS, 0.0).weight > 0.5 ? ME_BASE_PROBES : ME_BASE_SKY;
 }
 
 // True when the base light holds everything that does not move, bounces and the objects' occlusion included (a
@@ -192,65 +194,138 @@ bool meBaseComplete(MEBaseLight b)
 // ------------------------------------------------------------------------------ the light
 // All of them are pre-exposed, like the lights.
 
+// What the place knows, found once for as many questions as there are (screen-space GI asks for many directions).
+struct MEBasePlace
+{
+    MEBaseLight light;
+    MEProbeSample probes;
+#if ME_OBJECT_LIGHT
+    MELightmap map;
+    bool mapped;  // its light is in the lightmaps
+#endif
+};
+MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS)
+{
+    MEBasePlace place;
+    place.light = b;
+#if ME_OBJECT_LIGHT
+    place.mapped = meHasLightRecord(b) && uint(meObjectData[meLightRecordRow(b)].x) == ME_BASE_LIGHTMAP;
+    place.map.light = place.map.bend = 0.0;
+    place.map.open = 0.0;
+    place.map.occlusion = false;
+    if (place.mapped)
+        place.map = meLightmapSample(b);
+    if (meHasLightRecord(b))
+    {
+        place.probes.l0 = place.probes.l1x = place.probes.l1y = place.probes.l1z = 0.0;
+        place.probes.weight = 0.0;
+        return place;
+    }
+#endif
+    place.probes = meProbesAt(positionWS, normalWS);
+    return place;
+}
+
 // For a surface with this normal: irradiance / pi, what diffuse color is multiplied by.
-float3 meBaseIrradiance(MEBaseLight b, float3 positionWS, float3 normalWS)
+float3 meBaseIrradiance(MEBasePlace place, float3 normalWS)
 {
 #if ME_OBJECT_LIGHT
-    if (meBaseSource(b, positionWS) == ME_BASE_LIGHTMAP)
+    if (place.mapped)
     {
-        MELightmap m = meLightmapSample(b);
-        if (m.occlusion)  // the sky's light from where the place is open to it
-            return meAmbient(normalize(m.bend + normalWS)) * (m.open * meObjectData[meLightRecordRow(b)].z);
-        return m.light * max(1.0 + dot(normalWS - b.normal, m.bend), 0.0);
+        if (place.map.occlusion)  // the sky's light from where the place is open to it
+            return meAmbient(normalize(place.map.bend + normalWS)) * (place.map.open * meObjectData[meLightRecordRow(place.light)].z);
+        return place.map.light * max(1.0 + dot(normalWS - place.light.normal, place.map.bend), 0.0);
     }
-    if (meHasLightRecord(b))
-        return meRecordHarmonics(meLightRecordRow(b), normalWS, 1.0);
+    if (meHasLightRecord(place.light))
+        return meRecordHarmonics(meLightRecordRow(place.light), normalWS, 1.0);
 #endif
-    return meAmbient(normalWS);
+    const float w = place.probes.weight;
+    float3 light = w < 0.999 ? meAmbient(normalWS) * (1.0 - w) : 0.0;
+    if (w > 0.0)
+        light += meProbeIrradiance(place.probes, normalWS) * meFrame.exposure.x;
+    return light;
 }
+float3 meBaseIrradiance(MEBaseLight b, float3 positionWS, float3 normalWS) { return meBaseIrradiance(meBasePlace(b, positionWS, normalWS), normalWS); }
 
 // What arrives from one direction (radiance, smooth: for diffuse light). Screen-space GI takes it for the directions
 // the screen says nothing about.
-float3 meBaseRadiance(MEBaseLight b, float3 positionWS, float3 directionWS)
+float3 meBaseRadiance(MEBasePlace place, float3 directionWS)
 {
 #if ME_OBJECT_LIGHT
-    if (meBaseSource(b, positionWS) == ME_BASE_LIGHTMAP)
-        return meLightmapRadiance(b, meLightmapSample(b), directionWS);
-    if (meHasLightRecord(b))
-        return meRecordHarmonics(meLightRecordRow(b), directionWS, 1.5);
+    if (place.mapped)
+        return meLightmapRadiance(place.light, place.map, directionWS);
+    if (meHasLightRecord(place.light))
+        return meRecordHarmonics(meLightRecordRow(place.light), directionWS, 1.5);
 #endif
-    return meSkyLighting() ? meSkyRadiance(directionWS) * meFrame.sky.w : meAmbient(directionWS);
+    const float w = place.probes.weight;
+    float3 light = 0.0;
+    if (w < 0.999)
+        light = (meSkyLighting() ? meSkyRadiance(directionWS) * meFrame.sky.w : meAmbient(directionWS)) * (1.0 - w);
+    if (w > 0.0)
+        light += meProbeRadiance(place.probes, directionWS) * meFrame.exposure.x;
+    return light;
 }
 
 // The average over every direction at a place in the air: fog, water, what scatters light evenly.
-float3 meBaseAverage(float3 positionWS) { return meAmbientAverage(); }
+float3 meBaseAverage(float3 positionWS)
+{
+    const MEProbeSample s = meProbesAt(positionWS, 0.0);
+    return meAmbientAverage() * (1.0 - s.weight) + s.l0 * meFrame.exposure.x;
+}
+
+// The sky reflected along r, for a perceptual roughness (0..1), as this place sees it. Where light probes know the place, the sky
+// is only reflected as far as it is what lights the place from there: a room reflects the light of the room (soft, without a
+// picture), a place outside the sky. In between both, together as bright as the probes say.
+float3 meBaseSkyReflection(MEBasePlace place, float3 r, float perceptualRoughness)
+{
+    const float3 sky = meReflection(r, perceptualRoughness);
+    const float w = place.probes.weight;
+    if (w <= 0.0)
+        return sky;
+    const bool lit = meSkyLighting();
+    const float3 near = meProbeRadiance(place.probes, r) * (meFrame.exposure.x / w);
+    const float measured = meLuminance(near), above = meLuminance(lit ? meSkyRadiance(r) * meFrame.sky.w : meAmbient(r));
+    const float agree = min(measured, above) / max(max(measured, above), 1e-6);  // 1: the light from there is as bright as the sky's
+    const float strength = lit && meFrame.sky.w > 0.0 ? meFrame.sky.y / meFrame.sky.w : 1.0;  // the sky's reflections may be turned up or down
+    const float bright = measured < above ? agree : 1.0 / max(agree, 1e-6);
+    const float3 here = sky * min(agree * bright, 1.0) + near * ((1.0 - agree) * strength);
+    return lerp(sky, here, w);
+}
 
 // The surroundings of a surface reflected along r, for a perceptual roughness (0..1): where screen-space reflections found
 // nothing. Reflection probes (as bright as the base light of this place, where something better than the sky knows it), then
 // what the base light knows of the place, then the sky.
-float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 normalWS, float3 r, float perceptualRoughness)
+float3 meBaseReflection(MEBasePlace place, float3 positionWS, float3 normalWS, float3 r, float perceptualRoughness)
 {
+    float3 rest = 0.0;
     float4 probes = 0.0;
-    uint source = meBaseSource(b, positionWS);
     if (meHasReflectionProbes())
     {
-        float light = source == ME_BASE_SKY ? -1.0 : meLuminance(meBaseIrradiance(b, positionWS, r));
-        probes = meReflectionProbes(positionWS, normalWS, r, perceptualRoughness, light, 8.0);
+        bool known = place.probes.weight > 0.5;
+#if ME_OBJECT_LIGHT
+        if (meHasLightRecord(place.light))
+            known = uint(meObjectData[meLightRecordRow(place.light)].x) != ME_BASE_SKY;
+#endif
+        probes = meReflectionProbes(positionWS, normalWS, r, perceptualRoughness, known ? meLuminance(meBaseIrradiance(place, r)) : -1.0, 8.0);
         if (probes.a > 0.996)
             return probes.rgb;
     }
-    float3 rest = meReflection(r, perceptualRoughness);
 #if ME_OBJECT_LIGHT
     // a lightmap knows how open the place is: a closed room reflects its own light, not the sky
-    if (source == ME_BASE_LIGHTMAP)
+    if (place.mapped)
     {
-        MELightmap m = meLightmapSample(b);
-        rest *= m.open;
-        if (!m.occlusion)
-            rest += meLightmapRadiance(b, m, r) * (1.0 - m.open);
+        rest = meReflection(r, perceptualRoughness) * place.map.open;
+        if (!place.map.occlusion)
+            rest += meLightmapRadiance(place.light, place.map, r) * (1.0 - place.map.open);
     }
+    else
 #endif
+        rest = meBaseSkyReflection(place, r, perceptualRoughness);
     return probes.rgb + rest * (1.0 - probes.a);
+}
+float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 normalWS, float3 r, float perceptualRoughness)
+{
+    return meBaseReflection(meBasePlace(b, positionWS, normalWS), positionWS, normalWS, r, perceptualRoughness);
 }
 
 // How much of the lights with a place in the shadow mask reaches the surface past what stands still (one channel each,

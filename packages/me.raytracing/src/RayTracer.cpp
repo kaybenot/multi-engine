@@ -5,6 +5,7 @@
 #include <cstring>
 #include <format>
 
+#include "RayShaders.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
 #include "me/rhi/CommandList.h"
@@ -37,7 +38,16 @@ struct GpuResult {
 };
 static_assert(sizeof(GpuResult) == 64);
 
-std::vector<uint32_t> readShader(const std::string& path, std::string* error) {
+void setColor(float out[4], Vec3 c) {
+    out[0] = c.x;
+    out[1] = c.y;
+    out[2] = c.z;
+    out[3] = 0;
+}
+
+}  // namespace
+
+std::vector<uint32_t> readRayShader(const std::string& path, std::string* error) {
     auto file = vfs::open(path);  // loose, or in a game build's shader package
     if (!file || file->size() == 0) {
         if (error) *error = "shader not found: " + path;
@@ -48,15 +58,6 @@ std::vector<uint32_t> readShader(const std::string& path, std::string* error) {
     file->read(0, words.data(), size);
     return words;
 }
-
-void setColor(float out[4], Vec3 c) {
-    out[0] = c.x;
-    out[1] = c.y;
-    out[2] = c.z;
-    out[3] = 0;
-}
-
-}  // namespace
 
 const char* rayMethodName(RayMethod method) { return method == RayMethod::Hardware ? "ray tracing hardware" : "scene tree"; }
 
@@ -89,7 +90,7 @@ bool PathTracer::init(const std::string& shaderDirectory, std::string* error) {
     sampler_ = device_.createSampler(sampler);
     const auto pipeline = [&](const char* entry, const char* label) -> Pipeline {
         const std::string name = std::string(hardware ? "pathtracehw." : "pathtrace.") + entry;
-        const std::vector<uint32_t> code = readShader(shaderDirectory + "/" + name + shaderFileSuffix(device_.caps()), error);
+        const std::vector<uint32_t> code = readRayShader(shaderDirectory + "/" + name + shaderFileSuffix(device_.caps()), error);
         const ShaderModule shader = code.empty() || !layout_ ? ShaderModule{} : device_.createShader({code, {}}, name.c_str());
         if (!shader) return {};
         ComputePipelineDesc desc;

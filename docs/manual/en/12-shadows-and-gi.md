@@ -104,7 +104,7 @@ Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the i
 
 ## Light modes and what gets baked
 
-Lights and objects say what a bake of the scene's light does with them. [Lightmaps](package:me.lightmaps) are baked in **Tools > Lightmaps**. Until a scene shows a bake, every light works as *Live*.
+Lights and objects say what a bake of the scene's light does with them. [Lightmaps](package:me.lightmaps) (**Tools > Lightmaps**) hold the baked light of what stands still, [Light Probes](package:me.lightprobes) that of everything that moves and of still things without a lightmap. Until something is baked, every light works as *Live*.
 
 Every light (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) has a **Mode**:
 
@@ -112,7 +112,7 @@ Every light (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) has a *
 |---|---|---|
 | **Live** (default) | drawn every frame, bounces through SSGI | lights that move, blink or are switched |
 | **Mixed** | drawn every frame with its shadows; its bounced light is baked, and so are its shadows beyond the shadow distance | a sun or a main lamp that stands still |
-| **Baked** | all of it is in the bake; it costs nothing in the game and does not light what moves directly | many small lamps that never change |
+| **Baked** | all of it is in the bake and it costs nothing in the game. Where no light probes stand, it lights nothing that moves | many small lamps that never change |
 
 What gets baked: every entity marked **Static** that has a model. To change that for one entity, add the component **Light Baking**:
 
@@ -134,7 +134,7 @@ Each layer covers the ones after it, so no light is counted twice.
 
 ### Reflection probes
 
-Without a probe, interiors reflect the sky (with SSGI, a blur in the light of the room). A **Reflection Probe** remembers what is around one place and shows it in everything shiny inside its box.
+Without a probe, interiors reflect the sky (with SSGI on or where [light probes](package:me.lightprobes) stand, a blur in the light of the room). A **Reflection Probe** remembers what is around one place and shows it in everything shiny inside its box.
 
 1. **Entity → Reflection Probe**, put it in the middle of the room.
 2. Set **Size** to the size of the room, up to the walls: reflections are stretched to the box, so walls and windows appear where they are. For an L-shaped room use two probes.
@@ -155,7 +155,7 @@ probe.RequestRefresh();
 
 - **Blend Distance**: how far outside the box the probe fades into the next one or the sky. Make boxes meet at the door; the transition is then as long as this distance.
 - **Priority**: where boxes overlap, the higher one wins; at the same priority the smaller box does (a mirror hall in a big hall needs no priority).
-- **Brightness Adaptation**: a dark corner reflects less than the middle of the room. The engine needs to know the light of the place for that; for now SSGI tells it, and can only darken.
+- **Brightness Adaptation**: a dark corner reflects less than the middle of the room. The engine needs to know the light of the place for that: [light probes](package:me.lightprobes) tell it, or SSGI, which can only darken.
 - **Box Projection** off: outdoors, where there are no walls to stretch the picture to.
 - The sky is not in the picture. Windows show the sky of now, also at another time of day than the bake.
 

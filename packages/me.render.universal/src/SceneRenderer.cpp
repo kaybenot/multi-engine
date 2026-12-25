@@ -733,6 +733,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         l.castShadows &= !inBake;
     }
 
+    if (probes_) probes_->prepare(cmd, current_, view.lighting.probes, view.renderOrigin, view.cameraPosition, view.farPlane);
+
     // --- lights -> clusters (the render path), the reflection probes with them
     std::span<const GpuLight> probes;
     if (reflections_) probes = reflections_->records();
@@ -1662,6 +1664,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.wind2[0] = static_cast<float>(kTurn / size);
             fd.wind2[1] = static_cast<float>(std::fmod(static_cast<double>(view.time) * speed / size * kTurn, kTurn));
         }
+        std::memcpy(fd.probes, probes_->frameData(), sizeof(fd.probes));
         if (effects_ && effects_->occlusionTexture()) {
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
@@ -1901,7 +1904,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             using rhi::ResourceType;
             const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
             const Sky::Bindings sb = sky_->bindings(surroundings);
-            const rhi::ResourceWrite writes[26] = {
+            const rhi::ResourceWrite writes[29] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1926,6 +1929,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
+                rhi::textureWrite(26, ResourceType::SampledTexture, probes_->table()),
+                rhi::textureWrite(27, ResourceType::SampledTexture, probes_->light()),
+                rhi::textureWrite(28, ResourceType::SampledTexture, probes_->visibility()),
                 rhi::textureWrite(29, ResourceType::SampledTexture, reflections_->cubes()),
                 rhi::textureWrite(36, ResourceType::SampledTexture, lightmaps.light ? lightmaps.light : sky_->noArray()),
                 rhi::textureWrite(37, ResourceType::SampledTexture, lightmaps.data ? lightmaps.data : sky_->noArray()),
@@ -1999,6 +2005,10 @@ void SceneRenderer::shutdown() {
     if (fog_) {
         fog_->shutdown();
         fog_.reset();
+    }
+    if (probes_) {
+        probes_->shutdown();
+        probes_.reset();
     }
     if (clouds_) {
         clouds_->shutdown();

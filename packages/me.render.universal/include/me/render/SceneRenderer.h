@@ -90,6 +90,7 @@ class Sky;
 class Fog;
 class Clouds;
 class ReflectionProbes;
+class ProbeLights;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
@@ -813,6 +814,7 @@ private:
     bool cloudsDrawn_ = false;           // by the last view (their shadows on the ground)
     void updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     void drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading);
+    std::unique_ptr<ProbeLights> probes_;  // light probes (src/ProbeLights.h)
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
     // sorted_[first..last) when items is null), its mesh (or how many meshes) and material assets.
     void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr,

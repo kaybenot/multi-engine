@@ -14,6 +14,8 @@ me_add_package(
         src/SceneRendererTargets.cpp
         src/SceneRendererDraw.cpp
         src/SurfaceLights.cpp
+        src/ProbeLights.cpp
+        src/ProbeGrid.cpp
         src/SceneRendererShadows.cpp
         src/SceneRendererWarmup.cpp
         src/ShaderWarmup.cpp
