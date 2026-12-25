@@ -1483,6 +1483,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 fd.sky[1] = fromCube * std::max(env.sky.reflectionIntensity, 0.0f);
                 fd.sky[2] = static_cast<float>(Sky::kReflectionMips - 1);
                 fd.sky[3] = fromCube * std::max(env.sky.ambientIntensity, 0.0f);
+                litSky_.target = current_;
+                litSky_.scale = std::max(env.sky.ambientIntensity, 0.0f) / Sky::kCubeScale;
+                litSky_.sun = {1, 1, 1};
             }
             if (skyBindings.aerialPerspective) {
                 fd.atmosphere[0] = static_cast<float>(Sky::kAerialSize);
@@ -1495,6 +1498,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 float t[3];
                 Sky::sunTransmittance(env.physicalSky, view.cameraPosition.y, sun, env.physicalSky.sunDiskSize, t);
                 for (int i = 0; i < 3; ++i) fd.sunColor[i] *= t[i];
+                litSky_.sun = {t[0], t[1], t[2]};
             }
         }
         fd.clusterGrid[0] = static_cast<float>(ClusteredLights::kX);
@@ -1889,6 +1893,35 @@ void SceneRenderer::shutdown() {
     uiPassFailed_ = false;
     uiQueue_.clear();
     ctx_ = nullptr;
+}
+
+bool SceneRenderer::readSkyLight(SkyLight& out) {
+    const Sky::Bindings sky = sky_ && litSky_.scale > 0.0f ? sky_->bindings(litSky_.target) : Sky::Bindings{};
+    if (!sky.skyLighting) return false;
+    constexpr uint64_t kBytes = 9 * 4 * sizeof(float);
+    const rhi::Buffer copy = ctx_->createBuffer({kBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Sky light"});
+    if (!copy) return false;
+    ctx_->waitIdle();
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        cmd.barrier(rhi::MemoryBarrier{rhi::stage::AllCommands, rhi::access::MemoryWrite, rhi::stage::Copy, rhi::access::TransferRead});
+        cmd.copyBuffer(sky.harmonics, copy, rhi::BufferCopy{0, 0, kBytes});
+    });
+    ctx_->invalidate(copy, 0, kBytes);
+    float h[9][4] = {};
+    if (const void* mapped = ctx_->mapped(copy)) std::memcpy(h, mapped, sizeof h);
+    ctx_->destroyBuffer(copy);
+    // what surfaces facing up, down and to the sides receive (meSkyIrradiance of me_lighting.slang)
+    const auto band = [&](int i) { return Vec3{h[i][0], h[i][1], h[i][2]} * litSky_.scale; };
+    const Vec3 even = band(0) * 0.282095f, upwards = band(1) * 0.488603f, z2 = band(6) * 0.315392f, xy = band(8) * 0.546274f;
+    const Vec3 up = even + upwards - z2 - xy, down = even - upwards - z2 - xy, side = even + z2 * 0.5f + xy * 0.5f;  // (sides: the average all around)
+    // the three colors that give the same: with light h + (up - h) y from a height y, up receives h / 3 + up 2 / 3, a side
+    // 0.576 h + 0.212 (up + down)
+    const auto color = [](Vec3 v) { return Vec3{std::max(v.x, 0.0f), std::max(v.y, 0.0f), std::max(v.z, 0.0f)}; };
+    out.horizon = color((side - (up + down) * 0.3183f) * (1.0f / 0.3634f));
+    out.up = color((up * 3.0f - out.horizon) * 0.5f);
+    out.down = color((down * 3.0f - out.horizon) * 0.5f);
+    out.sun = litSky_.sun;
+    return true;
 }
 
 }  // namespace me::render

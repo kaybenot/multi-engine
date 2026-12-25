@@ -26,6 +26,21 @@ struct LayoutSettings {
     uint32_t pageSize = 1024;  // a multiple of 16
 };
 
+/// Rectangles in a page: each at the lowest place along the edge of what lies there already (a skyline).
+class PagePacker {
+public:
+    PagePacker(uint32_t width, uint32_t height) : width_(width), height_(height), line_{{0, 0, width}} {}
+    /// False: no room for it.
+    bool place(uint32_t w, uint32_t h, uint32_t& outX, uint32_t& outY);
+
+private:
+    struct Step {
+        uint32_t x, y, width;
+    };
+    uint32_t width_, height_;
+    std::vector<Step> line_;
+};
+
 struct Layout {
     std::vector<LightmapRect> rects;  // per object
     uint32_t pages = 0;

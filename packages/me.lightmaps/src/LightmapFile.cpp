@@ -130,6 +130,7 @@ uint64_t LightmapHeader::textureFileBytes() const {
 
 // ================================================================================== writing
 
+LightmapWriter::LightmapWriter() = default;
 LightmapWriter::~LightmapWriter() {
     if (!stream_) return;
     stream_.reset();

@@ -42,7 +42,7 @@ Measured: with an error of 40% added to every texel, the error against the true 
 
 1. The scene (this note), tested against light worked out on paper.
 2. Denoising (this note). Next: glowing surfaces picked as lights; until then rays find them only by chance.
-3. Lightmaps and light probes, each with a design note of its own.
+3. [Lightmaps](lightmaps.md) (done) and light probes, each with a design note of its own.
 
 ## Not covered yet
 

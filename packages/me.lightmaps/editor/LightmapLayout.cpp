@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
+#include <cstring>
 #include <numeric>
 #include <unordered_map>
 
@@ -150,52 +150,6 @@ void sizeOf(const BakeObject& o, const LayoutSettings& s, uint32_t& width, uint3
     }
 }
 
-// Rectangles in a page: the lowest place along the edge of what lies there already (a skyline).
-class PagePacker {
-public:
-    explicit PagePacker(uint32_t size) : size_(size), line_{{0, 0, size}} {}
-    bool place(uint32_t w, uint32_t h, uint32_t& outX, uint32_t& outY) {
-        size_t best = line_.size();
-        uint32_t bestTop = UINT32_MAX, bestWidth = 0, bestY = 0;
-        for (size_t i = 0; i < line_.size(); ++i) {
-            if (line_[i].x + w > size_) break;
-            uint32_t y = 0, left = w;
-            for (size_t k = i; left > 0; ++k) {
-                y = std::max(y, line_[k].y);
-                left -= std::min(left, line_[k].width);
-            }
-            if (y + h > size_ || y + h > bestTop || (y + h == bestTop && line_[i].width >= bestWidth)) continue;
-            best = i, bestTop = y + h, bestWidth = line_[i].width, bestY = y;
-        }
-        if (best == line_.size()) return false;
-        outX = line_[best].x, outY = bestY;
-        Step top{outX, bestTop, w};
-        line_.insert(line_.begin() + static_cast<std::ptrdiff_t>(best), top);
-        for (size_t i = best + 1; i < line_.size();) {  // what it covers
-            const uint32_t end = outX + w;
-            if (line_[i].x >= end) break;
-            const uint32_t covered = end - line_[i].x;
-            if (line_[i].width > covered) {
-                line_[i].x += covered, line_[i].width -= covered;
-                break;
-            }
-            line_.erase(line_.begin() + static_cast<std::ptrdiff_t>(i));
-        }
-        for (size_t i = 0; i + 1 < line_.size();) {
-            if (line_[i].y == line_[i + 1].y) line_[i].width += line_[i + 1].width, line_.erase(line_.begin() + static_cast<std::ptrdiff_t>(i) + 1);
-            else ++i;
-        }
-        return true;
-    }
-
-private:
-    struct Step {
-        uint32_t x, y, width;
-    };
-    uint32_t size_;
-    std::vector<Step> line_;
-};
-
 uint64_t spread(uint64_t v) {  // 21 bits, two empty ones between each
     v &= 0x1FFFFF;
     v = (v | v << 32) & 0x1F00000000FFFFull;
@@ -206,6 +160,40 @@ uint64_t spread(uint64_t v) {  // 21 bits, two empty ones between each
 }
 
 }  // namespace
+
+bool PagePacker::place(uint32_t w, uint32_t h, uint32_t& outX, uint32_t& outY) {
+    size_t best = line_.size();
+    uint32_t bestTop = UINT32_MAX, bestWidth = 0, bestY = 0;
+    for (size_t i = 0; i < line_.size(); ++i) {
+        if (line_[i].x + w > width_) break;
+        uint32_t y = 0, left = w;
+        for (size_t k = i; left > 0; ++k) {
+            y = std::max(y, line_[k].y);
+            left -= std::min(left, line_[k].width);
+        }
+        if (y + h > height_ || y + h > bestTop || (y + h == bestTop && line_[i].width >= bestWidth)) continue;
+        best = i, bestTop = y + h, bestWidth = line_[i].width, bestY = y;
+    }
+    if (best == line_.size()) return false;
+    outX = line_[best].x, outY = bestY;
+    Step top{outX, bestTop, w};
+    line_.insert(line_.begin() + static_cast<std::ptrdiff_t>(best), top);
+    for (size_t i = best + 1; i < line_.size();) {  // what it covers
+        const uint32_t end = outX + w;
+        if (line_[i].x >= end) break;
+        const uint32_t covered = end - line_[i].x;
+        if (line_[i].width > covered) {
+            line_[i].x += covered, line_[i].width -= covered;
+            break;
+        }
+        line_.erase(line_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    for (size_t i = 0; i + 1 < line_.size();) {
+        if (line_[i].y == line_[i + 1].y) line_[i].width += line_[i + 1].width, line_.erase(line_.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+        else ++i;
+    }
+    return true;
+}
 
 Layout layoutObjects(std::span<const BakeObject> objects, const LayoutSettings& settings) {
     Layout out;
@@ -259,7 +247,7 @@ Layout layoutObjects(std::span<const BakeObject> objects, const LayoutSettings& 
             const LightmapRect &ra = out.rects[a], &rb = out.rects[b];
             return ra.height != rb.height ? ra.height > rb.height : ra.width != rb.width ? ra.width > rb.width : a < b;
         });
-        PagePacker packer(settings.pageSize);
+        PagePacker packer(settings.pageSize, settings.pageSize);
         for (uint32_t i : batch) {
             uint32_t x = 0, y = 0;
             if (!packer.place(out.rects[i].width, out.rects[i].height, x, y)) {
@@ -306,7 +294,7 @@ std::vector<Texel> objectTexels(const BakeObject& object, uint32_t width, uint32
                 const size_t at = static_cast<size_t>(y) * width + static_cast<size_t>(x);
                 Texel& o = out[at];
                 if (clashes && o.chart != Texel::kNone && o.chart != charts[t] && !contested[at]) contested[at] = 1, ++*clashes;
-                float w[3];
+                float w[3] = {};
                 const float d = nearestOnTriangle(c, {static_cast<float>(x) + shiftX, static_cast<float>(y) + shiftY}, w);
                 if (d >= distance[at]) continue;
                 distance[at] = d;

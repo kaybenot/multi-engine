@@ -77,6 +77,9 @@ struct RayLight {
     /// Its light on a receiver itself is part of the result. False: only what surfaces reflect of it (a light the game
     /// adds live).
     bool direct = true;
+    /// TraceSettings::visibility: the number (0-3) its visibility is kept in. Lights that share one must not reach the same places.
+    static constexpr uint32_t kNoChannel = UINT32_MAX;
+    uint32_t channel = kNoChannel;
 };
 
 /// Light from where no surface is, by direction (as the renderer's gradient AmbientLight).
@@ -136,7 +139,7 @@ struct GpuLight {
     float positionRange[4];
     float colorType[4];
     float directionCos[4];
-    float params[4];  // spot: cos(inner); area: half width, half height; z: size, w: 1 two-sided, 2 direct
+    float params[4];  // spot: cos(inner); area: half width, half height; z: size, w: 1 two-sided, 2 direct, 4 x (channel + 1)
     float right[4];
     float up[4];
 };

@@ -322,6 +322,17 @@ public:
     rhi::TextureView colorView() const { return targets_[current_].color.view; }
     rhi::TextureView depthView() const { return targets_[current_].depth.view; }
     rhi::Texture colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
+
+    /// The sky's light as a bake of the scene needs it: nits by direction (up, at the horizon, from below; between them in
+    /// proportion to the height), and what the air leaves of the sun. Of the last picture that was lit by a sky; false when
+    /// none was. Waits for the GPU: for the editor.
+    struct SkyLight {
+        Vec3 up, horizon, down;
+        Vec3 sun{1, 1, 1};
+    };
+    bool readSkyLight(SkyLight& out);
+    /// Where init() found the compiled shaders.
+    const std::string& shaderDirectory() const { return shaderDirectory_; }
     /// The current target's depth as the last render() left it, e.g. to copy it (it can be a transfer source):
     /// D32Float, 0 where nothing was drawn (1 = near), at the render resolution (render scale), in `state`'s layout.
     struct DepthImage {
@@ -761,6 +772,11 @@ private:
     float preExposure_ = 1.0f;
     std::unique_ptr<PostProcess> post_;
     std::unique_ptr<Sky> sky_;
+    struct {
+        uint32_t target = 0;
+        float scale = 0.0f;  // 0: no sky has lit anything yet
+        Vec3 sun{1, 1, 1};
+    } litSky_;  // readSkyLight()
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of

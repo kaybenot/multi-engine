@@ -138,7 +138,7 @@ GpuLight packLight(const RayLight& l) {
     g.params[0] = area ? l.halfWidth : std::cos(l.innerAngle);
     g.params[1] = l.halfHeight;
     g.params[2] = l.type == RayLight::Type::Directional ? std::tan(std::clamp(l.size, 0.0f, 1.5f)) : l.size;
-    g.params[3] = static_cast<float>((l.twoSided ? 1 : 0) | (l.direct ? 2 : 0));
+    g.params[3] = static_cast<float>((l.twoSided ? 1u : 0u) | (l.direct ? 2u : 0u) | (l.channel < 4 ? (l.channel + 1) * 4 : 0u));
     put(g.right, right, 0);
     put(g.up, cross(right, direction), 0);
     return g;

@@ -14,6 +14,13 @@
     "me.graphics": "^0.4.0",
     "me.render.universal": "^0.4.0"
   },
+  "editorDependencies": {
+    "me.graphics": "^0.4.0",
+    "me.lightbaking": "^0.1.0",
+    "me.netcode": "^0.4.0",
+    "me.raytracing": "^0.1.0",
+    "me.render.universal": "^0.4.0"
+  },
   "contexts": [
     "server",
     "client",
@@ -21,7 +28,8 @@
   ],
   "enabledByDefault": true,
   "native": [
-    "runtime"
+    "runtime",
+    "editor"
   ],
   "managed": [
     "MultiEngine.Lightmaps"

@@ -13,7 +13,9 @@ me_add_package(
 # the same path tracer twice: walking the scene's own tree (every GPU), and with ray queries
 me_add_shaders(me_raytracing_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     pathtrace:csPathTrace:compute
-    pathtracehw:csPathTrace:compute:full)
+    pathtrace:csLightVisibility:compute
+    pathtracehw:csPathTrace:compute:full
+    pathtracehw:csLightVisibility:compute:full)
 add_dependencies(me_raytracing me_raytracing_shaders)
 
 # Trees and scene data without a GPU; with one, light in rooms whose answer is known, both ways of tracing rays.

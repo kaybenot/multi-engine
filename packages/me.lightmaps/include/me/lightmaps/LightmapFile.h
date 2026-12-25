@@ -83,7 +83,7 @@ TextureFormat lightmapFormat(LightmapLayer layer);
 /// without it nothing changes.
 class LightmapWriter {
 public:
-    LightmapWriter() = default;
+    LightmapWriter();
     ~LightmapWriter();
     LightmapWriter(const LightmapWriter&) = delete;
     LightmapWriter& operator=(const LightmapWriter&) = delete;
