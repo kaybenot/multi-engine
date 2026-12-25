@@ -12,17 +12,19 @@ rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
         {1, sizeof(SceneInstance), rhi::VertexRate::Instance},
         {2, sizeof(MeshVertex), rhi::VertexRate::Vertex},  // bind pose (skinned meshes: the stored vertices)
     };
-    static const rhi::VertexAttribute attributes[10] = {
+    static const rhi::VertexAttribute attributes[12] = {
         {0, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
         {1, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, normal)},
         {2, 0, rhi::Format::RGBA8Unorm, offsetof(MeshVertex, color)},
         {3, 0, rhi::Format::RG32Float, offsetof(MeshVertex, uv)},
         {4, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, position)},
         {5, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, scale)},
-        {6, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, color)},
+        {6, 1, rhi::Format::RGBA8Unorm, offsetof(SceneInstance, tint)},
         {7, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, roll)},
         {8, 2, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
         {9, 2, rhi::Format::RGB32Float, offsetof(MeshVertex, normal)},
+        {10, 1, rhi::Format::R32Uint, offsetof(SceneInstance, light)},
+        {11, 0, rhi::Format::RGBA8Snorm, offsetof(MeshVertex, tangent)},
     };
     rhi::GraphicsPipelineDesc p;
     p.vertex = desc.vs;
@@ -304,6 +306,41 @@ rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t sa
     s.prepassFailed[slot] = !s.prepassPipeline[slot];
     if (s.prepassPipeline[slot]) recordRecipe(s, PipelineRecipe::Kind::Prepass, ScreenEffects::kNormalFormat, kDepthFormat, -1, 1, -1, 1u << slot);
     return s.prepassPipeline[slot];
+}
+
+rhi::Pipeline PipelineCache::surfaceLightPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
+    if (handle >= shaders_.size() || !shaders_[handle].alive || surfaceLightSpirv_.empty()) return {};
+    GpuShader& s = shaders_[handle];
+    const uint32_t slot = sampleSlot(samples);
+    if (s.lightPipeline[slot] || s.lightFailed[slot]) return s.lightPipeline[slot];
+    const CompiledShader& meta = *s.meta;
+    s.lightFailed[slot] = true;
+    if (meta.state.transparent || meta.state.fullScreen || meta.state.vertexSource != 0) return {};
+    rhi::Device& device = *ctx_;
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, surfaceLightSpirv_, "surfacelight.psSurfaceLight");
+    if (vs && ps) {
+        PipelineDesc d;
+        d.name = meta.name + " (surface light)";
+        d.asset = s.asset;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = "psSurfaceLight";
+        d.state = meta.state;
+        d.color = kSurfaceLightFormat;
+        d.depth = kDepthFormat;
+        d.depthWrite = 0;
+        // the depth has the holes of alpha-clipped surfaces, this fragment stage does not make them
+        d.depthTest = static_cast<int>(meta.state.alphaClip ? DepthTest::Equal : DepthTest::LessEqual);
+        d.samples = 1u << slot;
+        if (background) d.mode = rhi::PipelineMode::Background;
+        s.lightPipeline[slot] = createPipeline(d);
+    }
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    s.lightFailed[slot] = !s.lightPipeline[slot];
+    return s.lightPipeline[slot];
 }
 
 rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<const rhi::Format> colors, uint32_t samples, bool background) {

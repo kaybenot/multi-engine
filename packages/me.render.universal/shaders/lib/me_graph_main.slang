@@ -16,7 +16,7 @@
 //
 // A graph's property reads (meProperty, defined by the generated code with ME_MATERIAL_OVERRIDES)
 // take an entity's own values when its instance carries some: SceneInstance::pad[0] (rollHighlight.z)
-// is the first float4 of them in meMaterialOverrides + 1 (component MaterialValues). Instances without own values point to
+// is the first float4 of them in meObjectData + 1 (component MaterialValues). Instances without own values point to
 // their material's there, so that one draw covers several materials; the block bound for it then has an id below 0.
 // With ME_TEXTURE_TABLE=1 the textures come from the renderer's table (set 3), at places the values hold.
 //
@@ -73,6 +73,9 @@ struct MEVertexInput
     // bind pose (skinned meshes: the vertex before skinning; static meshes: the same as above)
     [[vk::location(8)]] float3 bindPosition;
     [[vk::location(9)]] float3 bindNormal;
+    [[vk::location(10)]] uint light;      // per instance: where its light record is
+    // per vertex too: the tangent and in w the side of the bitangent (-1 / 1); all 0 when the mesh has none
+    [[vk::location(11)]] float4 tangent;
 };
 
 struct MEVaryings
@@ -81,9 +84,11 @@ struct MEVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
+    nointerpolation uint instLight;  // (up to here surfacelight.slang reads them)
     float3 normalOS;
     float3 bindPositionOS;
     float3 bindNormalOS;
+    float4 tangentWS;  // w: the side of the bitangent, 0: the mesh has no tangents
     float4 uv0;
     float4 vertexColor;
     nointerpolation float4 instPosYaw;
@@ -93,7 +98,7 @@ struct MEVaryings
     nointerpolation uint instanceId;
 };
 
-MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight)
+MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight, uint light)
 {
     MEInstance o;
     o.position = positionYaw.xyz;
@@ -103,6 +108,7 @@ MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, fl
     o.tint = tint;
     o.roll = rollHighlight.x;
     o.highlight = rollHighlight.y;
+    o.light = light;
     return o;
 }
 
@@ -116,7 +122,7 @@ float4 meScreenFromClip(float4 clip)
 [shader("vertex")]
 MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint instanceId : SV_VulkanInstanceID)
 {
-    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight);
+    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight, input.light);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(input.rollHighlight.z);  // the entity's own values (MaterialValues), if any
 #endif
@@ -125,12 +131,16 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     g.instance = inst;
     g.positionOS = input.position;
     g.normalOS = normalize(input.normal);
-    g.tangentOS = meFallbackTangent(g.normalOS);
-    g.bitangentOS = cross(g.normalOS, g.tangentOS);
+    const bool hasTangent = input.tangent.w != 0.0;
+    const float tangentSide = input.tangent.w < 0.0 ? -1.0 : 1.0;
+    g.tangentOS = hasTangent ? normalize(input.tangent.xyz) : meFallbackTangent(g.normalOS);
+    g.bitangentOS = cross(g.normalOS, g.tangentOS) * tangentSide;
     g.positionWS = meObjectToWorld(inst, g.positionOS);
     g.normalWS = meObjectToWorldNormal(inst, g.normalOS);
     g.tangentWS = normalize(meObjectToWorldDir(inst, g.tangentOS));
-    g.bitangentWS = cross(g.normalWS, g.tangentWS);
+    // (a mirroring scale turns the cross product around)
+    const float worldSide = inst.scale.x * inst.scale.y * inst.scale.z < 0.0 ? -tangentSide : tangentSide;
+    g.bitangentWS = cross(g.normalWS, g.tangentWS) * worldSide;
     g.bindPositionOS = input.bindPosition;
     g.bindNormalOS = normalize(input.bindNormal);
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
@@ -154,6 +164,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
         o.positionWS += meWindSway(inst.position, o.positionWS, input.rollHighlight.w);
     o.normalOS = vo.normal;
     o.normalWS = meObjectToWorldNormal(inst, vo.normal);
+    o.tangentWS = hasTangent ? float4(normalize(meObjectToWorldDir(inst, vo.tangent)), worldSide) : float4(0, 0, 0, 0);
     o.bindPositionOS = g.bindPositionOS;
     o.bindNormalOS = g.bindNormalOS;
     o.position = meWorldToClip(meIsShadowPass() ? meShadowCasterPosition(o.positionWS) : o.positionWS);
@@ -163,14 +174,16 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instScalePitch = input.scalePitch;
     o.instTint = inst.tint;
     o.instRollHighlight = input.rollHighlight;
+    o.instLight = input.light;
     o.instanceId = instanceId;
     return o;
 }
 
-// What a graph's fragment stage sees, rebuilt from the varyings (t, b: the tangent frame).
+// What a graph's fragment stage sees, rebuilt from the varyings (t, b: the tangent frame a normal map is applied with:
+// normalize(t * x + b * y + normalWS * z)).
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
-    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight);
+    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(v.instRollHighlight.z);
 #endif
@@ -179,8 +192,10 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.instance = inst;
     g.positionOS = v.positionOS;
     g.positionWS = v.positionWS;
-    g.normalWS = normalize(v.normalWS);
+    const float normalLength = max(length(v.normalWS), 1e-8);
+    g.normalWS = v.normalWS / normalLength;
     g.normalOS = normalize(v.normalOS);
+    const float3 frontNormal = g.normalWS;
 #if ME_TWO_SIDED
     if (!frontFace)
     {
@@ -191,9 +206,16 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.bindPositionOS = v.bindPositionOS;
     g.bindNormalOS = normalize(v.bindNormalOS);
     g.uv0 = v.uv0;
-    meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);
-    g.tangentWS = t;
-    g.bitangentWS = b;
+    meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);  // (derivatives: outside of the branch)
+    if (v.tangentWS.w != 0.0 && dot(v.tangentWS.xyz, v.tangentWS.xyz) > 1e-6)
+    {
+        // The mesh's tangents, put together the way MikkTSpace does: programs that bake normal maps expect the interpolated
+        // vectors as they are, without making them unit length or perpendicular again
+        t = v.tangentWS.xyz / normalLength;
+        b = cross(frontNormal, v.tangentWS.xyz) * (v.tangentWS.w < 0.0 ? -1.0 : 1.0);
+    }
+    g.tangentWS = normalize(t);
+    g.bitangentWS = normalize(b);
     g.tangentOS = normalize(meWorldToObjectDir(inst, t));
     g.bitangentOS = normalize(meWorldToObjectDir(inst, b));
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
@@ -231,6 +253,7 @@ MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
     surface.emission = s.emission;
     surface.occlusion = s.occlusion;
     surface.alpha = s.alpha;
+    surface.light = meBaseLightOf(g);
 #if ME_HAS_NORMAL
 #if ME_NORMAL_SPACE == 1
     surface.normalWS = meObjectToWorldNormal(g.instance, s.normal);

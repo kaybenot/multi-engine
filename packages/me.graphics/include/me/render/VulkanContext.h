@@ -92,6 +92,9 @@ public:
     void invalidate(rhi::Buffer buffer, uint64_t offset, uint64_t size) override;
     uint64_t bufferSize(rhi::Buffer buffer) const override;
     uint64_t bufferAddress(rhi::Buffer buffer) const override;
+    uint64_t accelerationStructureAddress(rhi::AccelerationStructure structure) const override;
+    uint64_t accelerationScratchSize(rhi::AccelerationStructure structure) const override;
+    uint64_t accelerationStructureSize(rhi::AccelerationStructure structure) const override;
     rhi::Texture createTextureImpl(const rhi::TextureDesc& desc) override;
     void destroyTextureImpl(rhi::Texture texture) override;
     const rhi::TextureDesc& textureDesc(rhi::Texture texture) const override;
@@ -123,6 +126,8 @@ public:
     void updateSetImpl(rhi::ResourceSet set, std::span<const rhi::ResourceWrite> writes) override;
     rhi::ResourceSet createTableImpl(rhi::ResourceSetLayout layout, uint32_t size) override;
     void destroyTableImpl(rhi::ResourceSet table) override;
+    rhi::AccelerationStructure createAccelerationStructureImpl(const rhi::AccelerationStructureDesc& desc) override;
+    void destroyAccelerationStructureImpl(rhi::AccelerationStructure structure) override;
     rhi::QueryPool createTimestampPool(uint32_t count) override;
     void destroyQueryPool(rhi::QueryPool pool) override;
     bool timestamps(rhi::QueryPool pool, uint32_t first, uint32_t count, uint64_t* out) override;
@@ -206,6 +211,7 @@ private:
     void destroySwapchain();
     bool rebuildSwapchain();
     void fillCaps(bool shaderInt64, bool resourceTables);
+    void buildAccelerationStructure(VkCommandBuffer cmd, rhi::cmd::Op op, const uint8_t* data);
     // Without dynamic rendering: render passes and framebuffers made from a pass's description.
     struct PassKey {
         uint32_t count = 0;  // attachments (colors, then depth)

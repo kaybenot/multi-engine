@@ -23,7 +23,7 @@ namespace me::render::deferred {
 namespace {
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kGBufferBindings = 4;  // three targets + the depth (set 1 of shaders/deferred.slang)
+constexpr uint32_t kGBufferBindings = 5;  // three targets, the depth, the objects' light records (set 1 of shaders/deferred.slang)
 
 std::vector<uint32_t> readShader(const std::string& path, std::string* error) {
     auto file = vfs::open(path);  // loose, or in a game build's shader package
@@ -139,16 +139,19 @@ public:
         const rhi::ResourceSet* frameSet = f.frameSet;
         const size_t* frameOffset = f.frameOffset;
         const rhi::PipelineLayout layout = layout_;
-        const RGTexture depth = f.depth;
+        const RGTexture depth = f.depth, lights = f.surfaceLights;
+        const rhi::TextureView noLights = f.noSurfaceLights;
         DeferredLighting* self = this;
         g.addPass(samples > 1 ? "Deferred Lighting (MSAA)" : "Deferred Lighting", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             if (f.reads) f.reads(b);
             for (const RGTexture t : targets) b.read(t);
             b.read(depth);
+            if (lights) b.read(lights);
             b.setColor(0, f.color, f.colorLoad, f.clearColor);
             return [=](RGContext& c) {
                 if (!*frameSet) return;
-                const rhi::TextureView views[kGBufferBindings] = {c.view(targets[0]), c.view(targets[1]), c.view(targets[2]), c.view(depth)};
+                const rhi::TextureView views[kGBufferBindings] = {c.view(targets[0]), c.view(targets[1]), c.view(targets[2]), c.view(depth),
+                                                                  lights ? c.view(lights) : noLights};
                 const rhi::ResourceSet set = self->writeSet(frameIndex, views);
                 if (!set) return;
                 const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};

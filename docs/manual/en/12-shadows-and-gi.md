@@ -45,6 +45,7 @@ Scene view → the **Draw mode** button (light icon) on the toolbar:
 - **Shadow texel density**: a checker, one square per shadow texel. Big squares near the camera = blurry shadows: lower the *Shadow distance*, raise the *Cascade resolution* or turn on fitting to the depth.
 - **Shadow updates this frame**: cascades drawn this frame bright, kept ones dark; in magenta the surfaces lit by a lamp whose tile was drawn this frame (look for lamps that redraw all the time).
 - **Contact shadows**: the contact shadow mask.
+- **Light sources**: where every surface takes the light of its surroundings from. Blue: the sky or the `AmbientLight`; green: light of its own that the object brings along; orange stripes: marked for baking, but not baked yet.
 
 The Game view always draws normally.
 
@@ -101,15 +102,71 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the indirect light alone), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (red: freshly uncovered).
 
+## Light modes and what gets baked
+
+Lights and objects can already say what a bake of the scene's light should do with them. **The engine cannot bake light yet**, so until then every light works as *Live* and the settings change nothing in the picture.
+
+Every light (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) has a **Mode**:
+
+| Mode | With baked light | For |
+|---|---|---|
+| **Live** (default) | drawn every frame, bounces through SSGI | lights that move, blink or are switched |
+| **Mixed** | drawn every frame with its shadows; its bounced light is baked | a sun or a main lamp that stands still |
+| **Baked** | all of it is in the bake; it costs nothing in the game and does not light what moves directly | many small lamps that never change |
+
+What gets baked: every entity marked **Static** that has a model. To change that for one entity, add the component **Light Baking**:
+
+- **Mode**: *Lightmap* (as without the component), *Light probes* (it shadows and bounces light, but gets no lightmap: small or finely shaped things), *Excluded* (the bake does not see it).
+- **Resolution**: times the lightmap texels per meter. 2 is twice as fine each way, 0.5 half.
+
+The **Light sources** view shows what is marked. How the sources work together: `docs/design/base-light.md` in the engine's repository.
+
 ## Reflections of the surroundings
 
 Every surface reflects its surroundings: non-metals weakly when seen head-on (about 4%) and more and more at grazing angles, metals in the metal's color. Smoothness decides how sharp the reflection is. The engine builds it in layers:
 
 1. **Screen Space Reflections** (map environment → *Screen Space Reflections*): what is on screen — sharp on smooth surfaces, more and more blurred on rough ones (from *Min Smoothness* on, 0.2 by default). It cannot show what is not in the view (e.g. things behind the camera).
-2. **The surroundings from SSGI** (with *Screen Space GI* on): where the surroundings are closed (a room), the reflection has their light and color from the reflection direction (blurred, without detail), not the sky.
-3. **The sky** (the sky's cubemap, blurred by roughness): where the surroundings are open, and without SSGI.
+2. **Reflection probes** (below): in the boxes you place, what is around them, wherever the camera looks.
+3. **The surroundings from SSGI** (with *Screen Space GI* on): where the surroundings are closed (a room), the reflection has their light and color from the reflection direction (blurred, without detail), not the sky.
+4. **The sky** (the sky's cubemap, blurred by roughness): where the surroundings are open, and without SSGI.
 
-There are no reflection probes yet: with SSGI off, interiors reflect the sky; with it, the blurred light of the room.
+Each layer covers the ones after it, so no light is counted twice.
+
+### Reflection probes
+
+Without a probe, interiors reflect the sky (with SSGI, a blur in the light of the room). A **Reflection Probe** remembers what is around one place and shows it in everything shiny inside its box.
+
+1. **Entity → Reflection Probe**, put it in the middle of the room.
+2. Set **Size** to the size of the room, up to the walls: reflections are stretched to the box, so walls and windows appear where they are. For an L-shaped room use two probes.
+3. If furniture stands in the middle, move **Capture Offset** to a free place.
+4. Mark walls and furniture that never move as **Static** and press **Bake** (or **Bake All** for every probe of the scene). Without any Static entity everything in the scene is in the picture.
+
+| Mode | When the picture is taken | Cost in the game |
+|---|---|---|
+| **Baked** (default) | in the editor, into `Assets/Lighting/<scene>` | only reading it |
+| **On demand** | when the probe is first seen, when it moves, and when code asks | six small pictures of the scene, spread over frames |
+| **Live** | again and again; animated models and effects are in it | a small picture of the scene every frame |
+
+```csharp
+// client: the power is back, the room looks different now
+ref var probe = ref world.Get<ReflectionProbe>(room);
+probe.RequestRefresh();
+```
+
+- **Blend Distance**: how far outside the box the probe fades into the next one or the sky. Make boxes meet at the door; the transition is then as long as this distance.
+- **Priority**: where boxes overlap, the higher one wins; at the same priority the smaller box does (a mirror hall in a big hall needs no priority).
+- **Brightness Adaptation**: a dark corner reflects less than the middle of the room. The engine needs to know the light of the place for that; for now SSGI tells it, and can only darken.
+- **Box Projection** off: outdoors, where there are no walls to stretch the picture to.
+- The sky is not in the picture. Windows show the sky of now, also at another time of day than the bake.
+
+*Project Settings → Quality* sets the sharpness (**Reflection probes**: 128 pixels a side by default, 1 MB of graphics memory per probe near the camera) and how much is drawn per frame (**Probe sides per frame**; 0: only baked probes).
+
+| Symptom | What to do |
+|---|---|
+| A wall is reflected in the wrong place | the box is not the size of the room: its sides belong on the walls |
+| Something big and close fills the reflection | *Capture Offset*: the picture is taken inside or right next to furniture |
+| A lamp was switched and the reflection did not change | mode *On demand* and `RequestRefresh()`, or *Live* |
+| Mirrors are blurred | a higher *Reflection probes* quality, then bake again; SSR for what is on screen |
 
 ## Graphics tiers
 

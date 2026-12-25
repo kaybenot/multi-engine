@@ -1197,6 +1197,38 @@ void ScreenEffects::recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex
     });
 }
 
+RGTexture ScreenEffects::recordMsaaLightsResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msLights) {
+    if (!msaaReady()) return {};
+    const RGTextureDesc d = g.desc(msLights);
+    const rhi::Pipeline pipeline = post_->graphicsPipeline("msaa.psResolveLights", d.format);
+    if (!pipeline) return {};
+    post_->beginFrame(frameIndex);
+    const MsaaParams p;
+    rhi::Buffer ub;
+    uint64_t uo;
+    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return {};
+    PostProcess* kit = post_;
+    const RGTexture out = g.createTexture("Surface Lights", {d.width, d.height, d.format});
+    g.addPass("MSAA Resolve (surface lights)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+        b.read(msLights);
+        b.setColor(0, out, RGLoad::DontCare);
+        return [=](RGContext& c) {
+            rhi::ResourceSet set = kit->allocateSet(frameIndex);
+            if (!set) return;
+            PostProcess::SetBindings sb;
+            sb.uniform = ub;
+            sb.uniformOffset = uo;
+            sb.uniformSize = sizeof(MsaaParams);
+            sb.textures[0] = c.view(msLights);
+            kit->writeSet(set, sb);
+            c.cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.draw(3, 1, 0, 0);
+        };
+    });
+    return out;
+}
+
 void ScreenEffects::recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture background, RGTexture depth,
                                        const std::array<float, 4>& clear) {
     if (!msaaReady()) return;

@@ -81,6 +81,13 @@
     "Main Preview": "Podgląd główny",
     "Material": "Materiał",
     "Matrices": "Macierze",
+    "HDR picture: linear values, brighter than white too": "Obraz HDR: wartości liniowe, także jaśniejsze od bieli",
+    "None (exact, 4 to 8 times the memory)": "Brak (dokładnie, 4 do 8 razy więcej pamięci)",
+    "Low (half the memory)": "Niska (połowa pamięci)",
+    "Standard": "Standardowa",
+    "High (slower import)": "Wysoka (wolniejszy import)",
+    "Compression": "Kompresja",
+    "How the graphics card stores the texture. Low suits distant and noisy pictures without transparency; None pixel art and look-up tables. Normal maps and HDR pictures have a format of their own, which Low does not change.": "Jak karta graficzna przechowuje teksturę. Niska pasuje do obrazów odległych i nieregularnych, bez przezroczystości; Brak do pixel artu i tablic wartości. Mapy normalnych i obrazy HDR mają własny format, którego Niska nie zmienia.",
     "Max size": "Maks. rozmiar",
     "Mipmaps": "Mipmapy",
     "Mirror": "Odbicie",
@@ -182,6 +189,15 @@
     "Full Screen": "Pełny ekran",
     "Lit: the engine lights the surface (sun + ambient). Unlit: Base Color is the final color. Full Screen: an effect over the whole image for renderer features (Project Settings > Rendering > Renderer Features > Full Screen Pass); read the image with Blit Source and the depth with Scene Depth.": "Lit: silnik oświetla powierzchnię (słońce + otoczenie). Unlit: Base Color to kolor końcowy. Pełny ekran: efekt na całym obrazie dla renderer features (Ustawienia projektu > Rendering > Renderer Features > Full Screen Pass); obraz odczytasz węzłem Blit Source, a głębię węzłem Scene Depth.",
     "Replace: Base Color becomes the image. Blend: mixed over it by Alpha.": "Replace: Base Color staje się obrazem. Blend: nakładany na obraz według Alpha.",
-    "UV is the position on screen (0..1 from the top left). Blit Source and Scene Depth are in Input > Full Screen.": "UV to pozycja na ekranie (0..1 od lewego górnego rogu). Blit Source i Scene Depth są w Input > Full Screen."
+    "UV is the position on screen (0..1 from the top left). Blit Source and Scene Depth are in Input > Full Screen.": "UV to pozycja na ekranie (0..1 od lewego górnego rogu). Blit Source i Scene Depth są w Input > Full Screen.",
+    "Pack maps...": "Spakuj mapy...",
+    "Makes the ORM map from separate occlusion, roughness and metallic textures: one texture to load and sample instead of three.": "Tworzy mapę ORM z osobnych tekstur okluzji, szorstkości i metaliczności: jedna tekstura do wczytania i próbkowania zamiast trzech.",
+    "Occlusion": "Okluzja",
+    "Smoothness": "Gładkość",
+    "Roughness": "Szorstkość",
+    "Metallic": "Metaliczność",
+    "The second one is a smoothness (gloss) map": "Druga to mapa gładkości (gloss)",
+    "Pack": "Spakuj",
+    "{} exists already.": "{} już istnieje."
   }
 }

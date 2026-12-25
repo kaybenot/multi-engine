@@ -3,6 +3,7 @@
 // transparents, post-processing) works on one sample per pixel:
 //   psResolvePrepass  the prepass's depth + normals -> one sample per pixel for GTAO / SSR
 //                     (sample 0 of both: the depth and the normal of the same surface)
+//   psResolveLights   the light records of the same sample (me_baselight.slang)
 //   psFarDepth        the farthest sample's depth: where any sample sees the sky, the sky and
 //                     the clouds are drawn into the background image
 //   psResolve         color: every sample weighted by 1 / (1 + luminance) (a tonemapped average:
@@ -49,6 +50,11 @@ float psFarDepth(float4 position : SV_Position) : SV_Depth
     for (uint s = 0; s < n; ++s) d = meDepthFarther(d, msDepth.Load(p, int(s)));
     return d;
 }
+
+// The pass Surface Lights (surfacelight.slang): sample 0, the surface psResolvePrepass keeps
+[[vk::binding(1, 0)]] ME_MS_TEXTURE(uint4) msLights;
+[shader("fragment")]
+uint4 psResolveLights(float4 position : SV_Position) : SV_Target { return msLights.Load(int2(position.xy), 0); }
 
 struct ColorDepth
 {

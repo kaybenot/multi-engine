@@ -29,7 +29,7 @@ struct ViewComponents {
     explicit ViewComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
           sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
-          localFog(r, kLocalFogVolumeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName) {}
+          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Model> model;
     ComponentHandle<ServerOnly> serverOnly;
@@ -41,8 +41,11 @@ struct ViewComponents {
     ComponentHandle<SpotLight> spot;
     ComponentHandle<AreaLight> area;
     ComponentHandle<LocalFogVolume> localFog;
+    ComponentHandle<ReflectionProbe> reflectionProbe;
     ComponentHandle<Volume> volume;
     ComponentHandle<MaterialValues> materialValues;
+    ComponentHandle<Static> isStatic;
+    ComponentHandle<LightBaking> lightBaking;
 };
 const ViewComponents& viewComponents(const World& world) { return resolvedComponents<ViewComponents>(world.registry()); }
 
@@ -149,6 +152,13 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
     }
 }
 
+LightBakingRole lightBakingOf(const World& world, EntityId e) {
+    const ViewComponents& c = viewComponents(world);
+    if (c.isStatic.id == kInvalidComponent || !world.has(c.isStatic.id, e)) return {};
+    if (c.model.id == kInvalidComponent || !world.has(c.model.id, e)) return {};
+    return lightBakingOf(true, c.lightBaking.id != kInvalidComponent ? static_cast<const LightBaking*>(world.get(c.lightBaking.id, e)) : nullptr);
+}
+
 ItemView itemView(const SceneView& view) {
     ItemView v;
     v.position = view.cameraPosition;
@@ -182,6 +192,8 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
     const ViewComponents& c = viewComponents(world);
     const ComponentId transformId = c.transform.id, sunId = c.sun.id, ambientId = c.ambient.id;
     out.lights.clear();
+    out.baked = false;
+    out.sunMode = LightMode::Live;
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
         WorldPosition position;
@@ -214,6 +226,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 out.sunDirection = f.forward * -1.0f;  // shaders want the direction towards the light
                 out.sunCastShadows = sun->castShadows != 0;
                 out.sunShadowStrength = sun->shadowStrength;
+                out.sunMode = static_cast<LightMode>(sun->mode);
                 first = false;
                 continue;
             }
@@ -223,6 +236,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.direction = f.forward;
             unpackLinear(sun->color, l.color);
             l.intensity = sun->intensity;
+            l.mode = static_cast<LightMode>(sun->mode);
             out.lights.push_back(l);
         }
     }
@@ -245,6 +259,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.range = p->range;
             l.castShadows = p->castShadows != 0;
             l.shadowStrength = p->shadowStrength;
+            l.mode = static_cast<LightMode>(p->mode);
             out.lights.push_back(l);
         }
     if (const ComponentId id = c.spot.id; id != kInvalidComponent)
@@ -263,6 +278,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.outerAngle = p->outerAngle;
             l.castShadows = p->castShadows != 0;
             l.shadowStrength = p->shadowStrength;
+            l.mode = static_cast<LightMode>(p->mode);
             out.lights.push_back(l);
         }
     if (const ComponentId id = c.area.id; id != kInvalidComponent)
@@ -284,6 +300,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.twoSided = p->twoSided != 0;
             l.castShadows = p->castShadows != 0;
             l.shadowStrength = p->shadowStrength;
+            l.mode = static_cast<LightMode>(p->mode);
             out.lights.push_back(l);
         }
     out.fogVolumes.clear();
@@ -304,6 +321,31 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             fv.noiseScale = v->noiseScale;
             fv.noiseScroll = v->noiseScroll;
             out.fogVolumes.push_back(fv);
+        }
+    out.reflectionProbes.clear();
+    if (const ComponentId id = c.reflectionProbe.id; id != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(id)) {
+            const auto* p = static_cast<const ReflectionProbe*>(world.get(id, e));
+            const Frame f = frameOf(e);
+            SceneReflectionProbe probe;
+            probe.id = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&world)) * 0x9E3779B97F4A7C15ull) ^ e;
+            probe.entity = e;
+            probe.position = f.position;
+            probe.right = f.right;
+            probe.up = f.up;
+            probe.forward = f.forward;
+            probe.size = {std::abs(p->size.x * f.scale.x), std::abs(p->size.y * f.scale.y), std::abs(p->size.z * f.scale.z)};
+            probe.captureOffset = {p->captureOffset.x * f.scale.x, p->captureOffset.y * f.scale.y, p->captureOffset.z * f.scale.z};
+            probe.blendDistance = std::max(p->blendDistance, 0.0f);
+            probe.boxProjection = p->boxProjection != 0;
+            probe.intensity = std::max(p->intensity, 0.0f);
+            probe.brightnessAdaptation = std::clamp(p->brightnessAdaptation, 0.0f, 1.0f);
+            probe.priority = p->priority;
+            probe.drawDistance = p->drawDistance;
+            probe.mode = static_cast<ReflectionProbeMode>(std::min(p->mode, 2u));
+            probe.refreshRequest = p->refreshRequest;
+            probe.baked = p->baked;
+            out.reflectionProbes.push_back(probe);
         }
     // terrains, water surfaces, visual effects, ...: the packages' renderer extensions (each fills its
     // own data; visual effects go to out.effects)

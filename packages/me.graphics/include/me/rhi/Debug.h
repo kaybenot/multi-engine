@@ -58,7 +58,7 @@ struct ReflectedField {
     std::vector<ReflectedField> members;  ///< structs
 };
 
-enum class BindingKind : uint8_t { Unknown, UniformBuffer, StorageBuffer, SampledTexture, StorageTexture, Sampler, CombinedTextureSampler };
+enum class BindingKind : uint8_t { Unknown, UniformBuffer, StorageBuffer, SampledTexture, StorageTexture, Sampler, CombinedTextureSampler, AccelerationStructure };
 const char* bindingKindName(BindingKind kind);
 
 struct ReflectedBinding {
@@ -87,7 +87,7 @@ std::string formatField(const ReflectedField& field, std::span<const uint8_t> da
 
 // ============================================================================== object records
 
-enum class ObjectType : uint8_t { Buffer, Texture, TextureView, Sampler, Shader, SetLayout, PipelineLayout, Pipeline, SetPool, ResourceSet, QueryPool };
+enum class ObjectType : uint8_t { Buffer, Texture, TextureView, Sampler, Shader, SetLayout, PipelineLayout, Pipeline, SetPool, ResourceSet, QueryPool, AccelerationStructure };
 const char* objectTypeName(ObjectType type);
 
 /// A graphics pipeline's fixed state (GraphicsPipelineDesc without the spans).

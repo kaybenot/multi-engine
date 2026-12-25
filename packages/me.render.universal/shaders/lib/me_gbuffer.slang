@@ -54,6 +54,7 @@ bool meDecodeGBuffer(float4 target0, float4 target1, float4 target2, out MESurfa
     s.metallic = saturate(target2.a - 1.0 - 2.0 * step);
     s.emission = target2.rgb;
     s.alpha = 1.0;
+    s.light = meNoBaseLight();  // (not in these targets: the pass Surface Lights has it, me_baselight.slang)
     highlight = step / ME_GBUFFER_HIGHLIGHTS;
     return target2.a >= 0.5;
 }

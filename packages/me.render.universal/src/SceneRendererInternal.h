@@ -11,6 +11,7 @@
 //   GpuDriven.cpp               lights -> clusters and culling on the GPU, indirect draws
 #include "me/render/FrameGeneration.h"
 #include "me/render/SceneRenderer.h"
+#include "me/render/TextureUpload.h"
 #include "me/render/Upscaler.h"
 
 #include "ClusteredForward.h"
@@ -20,6 +21,7 @@
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
 #include "Sky.h"
+#include "ReflectionProbes.h"
 #include "Shadows.h"
 #include "UiTexturePass.h"
 
@@ -28,6 +30,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <cstdio>
 #include <cmath>
@@ -101,8 +104,9 @@ struct FrameData {
     float ssgi[4];          // x = 1 screen-space global illumination (bindings 21-23), y = intensity, zw = its resolution
     float wind[4];          // xy = where the wind blows to (x, z), z = m/s, w = gusts 0..1 (me_wind.slang)
     float wind2[4];         // x = 2 pi / size of the gusts, y = their phase
+    float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip
 };
-static_assert(sizeof(FrameData) == 1376);
+static_assert(sizeof(FrameData) == 1392);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -113,7 +117,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 26;
+constexpr uint32_t kFrameBindings = 27;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

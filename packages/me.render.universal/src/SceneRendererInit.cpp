@@ -15,6 +15,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     // pipeline threads; what init() runs right away (sky tables, noise) waits only for its own
     rhi::AsyncPipelines async(device);
     const rhi::Caps& caps = device.caps();
+    setBlockSupport(deviceBlockSupport(caps));  // compressed textures it cannot sample are unpacked while they load
     // the defaults within the tier too (setQuality / setShadowSettings limit what is set later)
     quality_ = tierLimits(quality_, caps.tier);
     shadowSettings_ = tierLimits(shadowSettings_, caps.tier);
@@ -78,6 +79,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[23] = {23, rhi::ResourceType::SampledTexture, 1, stages, {}};  // normals, history length
         b[24] = {24, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections: last frame's color with mips
         b[25] = {25, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // per-entity material values (MaterialValues)
+        b[26] = {29, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the cubes of the reflection probes (26-28: light probes)
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -167,6 +169,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     {
         std::string prepassError;
         prepassSpirv_ = readSpirv(dir + "prepass.psPrepass" + spv, &prepassError);
+        surfaceLightSpirv_ = readSpirv(dir + "surfacelight.psSurfaceLight" + spv, &prepassError);
         if (prepassSpirv_.empty()) logWarn("the depth prepass is unavailable ({}): no ambient occlusion and screen-space reflections", prepassError);
     }
     defaultPS_ = readSpirv(dir + "default.psMain" + spv, error);
@@ -342,6 +345,17 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
                 return false;
             }
             if (post_) logWarn("the sky is unavailable ({})", skyError);
+        }
+    }
+    reflections_ = std::make_unique<ReflectionProbes>();
+    {
+        std::string probeError;
+        if (!reflections_->init(context, post_.get(), &probeError)) {
+            if (!reflections_->cubes()) {
+                if (error) *error = probeError;
+                return false;
+            }
+            if (post_) logWarn("reflection probes are unavailable ({})", probeError);
         }
     }
     effects_ = std::make_unique<ScreenEffects>();

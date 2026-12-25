@@ -493,20 +493,19 @@ public:
         src << "[[vk::binding(1, 0)]] ConstantBuffer<MEMaterial> meMaterial;\n";
         if (materialId >= 0) {
             // Property reads go through meProperty(): the block of the instance's material, or an entity's own copy of it
-            // (component MaterialValues), is in meMaterialOverrides, selected per instance by me_graph_main.slang.
+            // (component MaterialValues), is in meObjectData (me_core.slang), selected per instance by me_graph_main.slang.
             src << "#define ME_MATERIAL_OVERRIDES 1\n#define ME_MATERIAL_ID " << materialId
                 << "u\n"
-                   "[[vk::binding(25, 0)]] StructuredBuffer<float4> meMaterialOverrides;\n"
                    "static uint meMaterialOverride = 0u;  // first float4 of this instance's values + 1 (0: meMaterial)\n"
                    "void meSelectMaterialOverride(float first)\n{\n"
                    "    uint o = uint(first);\n"
                    "    // only values of the material being drawn (a renderer feature may draw the entity with another one);\n"
                    "    // a draw of several materials says so with an id below 0\n"
-                   "    float4 id = meMaterialOverrides[max(o, 1u) - 1u + ME_MATERIAL_ID];\n"
+                   "    float4 id = meObjectData[max(o, 1u) - 1u + ME_MATERIAL_ID];\n"
                    "    float drawn = meMaterial.p[ME_MATERIAL_ID].x;\n"
                    "    meMaterialOverride = o != 0u && (drawn < 0.0 || id.x == drawn) ? o : 0u;\n}\n"
                    "float4 meProperty(uint k)\n{\n"
-                   "    float4 own = meMaterialOverrides[max(meMaterialOverride, 1u) - 1u + k];\n"
+                   "    float4 own = meObjectData[max(meMaterialOverride, 1u) - 1u + k];\n"
                    "    return meMaterialOverride != 0u ? own : meMaterial.p[k];\n}\n";
         }
         if (textureIndices >= 0) {

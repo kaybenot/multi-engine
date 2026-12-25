@@ -8,6 +8,8 @@ What the world looks like, as plain data that every process shares. This package
 | [Foliage](api:Foliage) | many copies of one model (grass, bushes, trees) drawn without an entity each: the copies are in a `.foliage` file and drawn as instances of one mesh, up to a distance from the camera. Hierarchy → **Convert to Foliage** makes one from entities that show the same model |
 | [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
+| [LightBaking](api:LightBaking) | what a bake of the light does with a `Static` entity: a lightmap (as without the component), light probes only, or nothing; and how fine its lightmap is. Lights have a `Mode` for the same purpose. See the manual, [light modes](shadows-and-gi.md) |
+| [ReflectionProbe](api:ReflectionProbe) | what shiny surfaces in a box reflect: the surroundings of one place in it, baked, taken on demand or live |
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
 | [Volume](api:Volume) | post-processing, sky, fog and clouds for a place or everywhere, from a `.volume` profile. See [Volumes](volumes.md) |
 | [LocalFogVolume](api:LocalFogVolume) | a box of volumetric fog |
@@ -15,7 +17,7 @@ What the world looks like, as plain data that every process shares. This package
 
 Light units are physical (lux, lumens, EV100): see [Volumes](volumes.md#units).
 
-Assets: `.volume` (volume profiles), `.rendertexture` (render textures: a size in pixels; a camera draws the picture, materials and UI images show it), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
+Assets: `.volume` (volume profiles), `.reflectionprobe` (what a reflection probe saw when it was baked), `.rendertexture` (render textures: a size in pixels; a camera draws the picture, materials and UI images show it), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
 
 ## A model's mesh and material
 
@@ -90,6 +92,7 @@ World.Add(e, Collider.FromMesh(ramp));             // package me.physics
 - **Say in the name everything the mesh is made from**: `$"ground/{seed}/{x}/{z}"`. One name then always means one mesh, also when a client is a moment behind the server.
 - `Set` with the same name and other data replaces the mesh: what shows it and what collides with it follows.
 - [RuntimeMeshes.Remove](api:RuntimeMeshes.Remove) frees it, on the graphics card and in physics too. Each world removes what it made, and a world that stops removes everything. A server and a client in one process (play mode, a co-op host) share a mesh; it is there until both have removed it.
+- Far away the mesh is drawn with fewer triangles, like an imported model. The copies are made in the background when it is first drawn, and open edges stay as they are, so pieces of ground next to each other show no gap. Set [MeshData.Simplify](api:MeshData.Simplify) to false for a mesh that you replace all the time.
 - [MeshData.Use](api:MeshData.Use) says what it is for: `MeshUse.Draw` for things nobody bumps into, `MeshUse.Collide` for a coarser mesh that only collides.
 
 The sample **Ground from Code** of [Physics](package:me.physics) has a server and clients that make the same hills, with balls rolling down them.

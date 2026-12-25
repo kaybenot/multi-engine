@@ -93,7 +93,7 @@ void ClusteredLights::buildClusterBounds(const SceneView& view) {
     }
 }
 
-void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights, bool gpu) {
+void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights, bool gpu, std::span<const GpuLight> probes) {
     lights_.clear();
     sources_.clear();
     indices_.clear();
@@ -106,12 +106,12 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
     const float logRatio = std::log(f / n);
     depthScale_ = static_cast<float>(kZ) / logRatio;
     depthBias_ = -static_cast<float>(kZ) * std::log(n) / logRatio;
-    if (lights.empty() || maxLights == 0) return;
+    if ((lights.empty() || maxLights == 0) && probes.empty()) return;
 
     // globals (directional) first, then positional lights - the nearest ones when over the limit
     std::vector<const SceneLight*> positional;
     for (const SceneLight& l : lights) {
-        if (l.intensity <= 0.0f) continue;
+        if (l.intensity <= 0.0f || maxLights == 0) continue;
         if (l.type == LightType::Directional) {
             if (lights_.size() < maxLights) {
                 lights_.push_back(pack(l));
@@ -133,7 +133,7 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
                           [&](const SceneLight* a, const SceneLight* b) { return distance(a) < distance(b); });
         positional.resize(room);
     }
-    if (positional.empty()) return;
+    if (positional.empty() && probes.empty()) return;
 
     if (!gpu) buildClusterBounds(view);
     // Every hit (cluster, light) goes into one flat list while each cluster counts its own; the clusters' lists are
@@ -143,13 +143,15 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
     const Aabb* bounds = bounds_.data();
     uint32_t* counts = clusters_.data();  // [cluster * 2 + 1]
     size_t hitCount = 0;
-    for (const SceneLight* l : positional) {
+    for (size_t entry = 0; entry < probes.size() + positional.size(); ++entry) {
         const uint32_t index = static_cast<uint32_t>(lights_.size());
-        const Vec3 c = transformPoint(view.view, l->position);
-        const float r = l->range;
+        const SceneLight* l = entry < probes.size() ? nullptr : positional[entry - probes.size()];
+        const Vec3 center = l ? Vec3(l->position) : Vec3{probes[entry].positionRange[0], probes[entry].positionRange[1], probes[entry].positionRange[2]};
+        const Vec3 c = transformPoint(view.view, center);
+        const float r = l ? l->range : probes[entry].positionRange[3];
         const float depth = -c.z;
         if (depth + r < n || depth - r > f) continue;
-        lights_.push_back(pack(*l));
+        lights_.push_back(l ? pack(*l) : probes[entry]);
         sources_.push_back(l);
         // depth slices
         auto slice = [&](float d) {

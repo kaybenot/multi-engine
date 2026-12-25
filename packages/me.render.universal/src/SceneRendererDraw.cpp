@@ -187,6 +187,13 @@ bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
 }
 
 void SceneRenderer::planPosed(uint32_t frameIndex) {
+    skinnedOffset_.clear();
+    if (!cache_->posed) {
+        skinJobs_.clear();
+        deformJobs_.clear();
+        skinPaletteBytes_ = deformBytes_ = 0;
+        return;
+    }
     skinnedOffset_.assign(sorted_.size(), kNotSkinned);
     std::vector<std::pair<uint32_t, uint32_t>> deformed, skinned;  // item, its job (the parts of one mesh with several materials share it)
     planDeformed(deformed);

@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -18,6 +18,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,10 +27,13 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
+#include "ClusteredForward.h"
 #include "DeferredLighting.h"
 #include "MeshArena.h"
 #include "Shadows.h"
 #include "Sky.h"
+#include "TextureCompression.h"
+#include "me/render/TextureUpload.h"
 #include "TerrainRendering.h"
 #include "WaterRenderer.h"
 #include "WaterRendering.h"
@@ -51,14 +55,19 @@
 #include "me/render/WorldView.h"
 #include "me/render/ClientFrame.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/ReflectionProbe.h"
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/ShaderTrace.h"
 #include "me/rendering/VfxEffect.h"
+#include "me/rhi/Debug.h"
 #include "me/world/Builtins.h"
 #include "CodeGen.h"
 #include "Graph.h"
+#include "me/assets/MeshLods.h"
+#include "StandardLitGraph.h"
 #include "me/terrain/TerrainStore.h"
 #include "VegetationRendering.h"
+#include "me/vegetation/PlantGrids.h"
 #include "me/vegetation/VegetationStore.h"
 #include "me/terrain/TerrainTiles.h"
 #include "me/testing/Check.h"
@@ -440,12 +449,17 @@ ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
+bool g_stillOnly = false;     // --still-only: of the GPU tests only what a view keeps of its last frame
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
+bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats of textures
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
+bool g_probesOnly = false;     // --reflection-probes-only: of the GPU tests only reflection probes
+bool g_baseLightOnly = false;  // --base-light-only: of the GPU tests only where surfaces take their base light from
 bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the plants of me.vegetation
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
+bool g_materialsOnly = false;  // --materials-only: of the GPU tests only the maps of Standard Lit
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -508,10 +522,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
     in.scale[0] = scale.x;
     in.scale[1] = scale.y;
     in.scale[2] = scale.z;
-    in.color[0] = r;
-    in.color[1] = g;
-    in.color[2] = b;
-    in.color[3] = 1.0f;
+    in.tint = packTint(r, g, b);
     return item;
 }
 
@@ -519,10 +530,13 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "compile_graph.inl"
 #include "surface_uv_test.inl"
 #include "deferred_test.inl"
+#include "base_light_test.inl"
+#include "reflection_probe_test.inl"
 #include "terrain_test.inl"
 #include "vegetation_test.inl"
 #include "upscaling_test.inl"
 #include "vendor_test.inl"
+#include "texture_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
 // and the editor's Game view do): each picture lands where it belongs. The cameras look at nothing, so each shows
@@ -973,7 +987,10 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
     return off;
 }
 
+#include "material_maps_test.inl"
+
 #include "occlusion_test.inl"
+#include "still_test.inl"
 #include "depth_test.inl"
 #include "lod_test.inl"
 
@@ -1251,6 +1268,64 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
 
     scene.setGpuCulling(GpuWork::Auto);
     app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+}
+
+// Effects take their sets from pools that are reset when the frame's slot comes around, so the sets in use stop growing after the
+// first frames. (Plain fog once left one behind every frame: only volumetric fog reset the pools.) Counts sets and not only pools:
+// some drivers give out more sets than a pool was made for.
+void testSetPools(AppWindow& app, SceneRenderer& scene) {
+    std::printf("set pools\n");
+    const uint32_t W = 160, H = 90;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 4, 9};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    const auto frames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            app.pollEvents([](const SDL_Event&) {});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { scene.render(cmd, index, view, {}); });
+        }
+    };
+    const QualityLevel quality = scene.quality();
+    QualityLevel q;
+    q.cloudsQuality = 1;
+    scene.setQuality(q);
+    rhi::DebugRegistry& debug = app.device().debug();
+    debug.setTrackFrameSets(true);
+    struct Case {
+        const char* name;
+        bool fog, volumetric, clouds;
+    };
+    for (const Case& c : {Case{"no effects", false, false, false}, Case{"fog", true, false, false}, Case{"volumetric fog", true, true, false},
+                          Case{"clouds", false, false, true}, Case{"clouds and fog", true, false, true}}) {
+        view.environment = EnvironmentSettings{};
+        view.environment.fog.enabled = c.fog ? 1 : 0;
+        view.environment.fog.volumetric = c.volumetric ? 1 : 0;
+        view.environment.clouds.enabled = c.clouds ? 1 : 0;
+        if (c.clouds) view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+        frames(8);
+        bool fogPass = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) fogPass |= p.name == "Fog" && !p.culled;
+        CHECK(fogPass == c.fog);
+        const size_t sets = debug.count(rhi::ObjectType::ResourceSet), pools = debug.count(rhi::ObjectType::SetPool);
+        frames(80);
+        const size_t setsAfter = debug.count(rhi::ObjectType::ResourceSet), poolsAfter = debug.count(rhi::ObjectType::SetPool);
+        std::printf("  %s: %zu sets in %zu pools, %zu in %zu after 80 more frames\n", c.name, sets, pools, setsAfter, poolsAfter);
+        CHECK(setsAfter < sets + 40);  // (one left behind a frame: 80 more)
+        CHECK(poolsAfter == pools);
+    }
+    debug.setTrackFrameSets(false);
+    scene.setQuality(quality);
     scene.setTarget(0);
     scene.destroyTarget(target);
 }
@@ -1977,7 +2052,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_occlusionOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly) {
+        if (g_materialsOnly) testMaterialMaps(app, scene, outPrefix);
         if (g_vegetationOnly) testVegetation(app, scene, outPrefix);
         if (g_terrainOnly) {
             testFarDepth(app, scene, outPrefix);
@@ -1999,6 +2075,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testGpuDriven(app, scene, outPrefix);
             testMeshArena(app, scene, outPrefix);
             testMeshMemory(app, scene);
+            testSetPools(app, scene);
             testMaterialValues(app, scene, outPrefix);
             testMaterialBatching(app, scene, outPrefix);
             testAnimatedBatching(app, scene, outPrefix);
@@ -2011,7 +2088,11 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testLocalLightShadows(app, scene, outPrefix);
             testCullingOrder(app, scene, outPrefix);
         }
+        if (g_stillOnly || g_occlusionOnly) testStillObjects(app, scene, outPrefix);
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
+        if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
+        if (g_texturesOnly) testTextureFormats(app, scene, outPrefix);
+        if (g_probesOnly) testReflectionProbes(app, scene, outPrefix, compat);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -3137,6 +3218,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
     testSurfaceUv(app, scene, outPrefix);
+    testMaterialMaps(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);
     testTerrainStreaming(app, scene, outPrefix);
@@ -3149,16 +3231,21 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testGpuDriven(app, fresh, outPrefix);
             testMeshArena(app, fresh, outPrefix);
             testMeshMemory(app, fresh);
+            testSetPools(app, fresh);
             testMaterialValues(app, fresh, outPrefix);
             testMaterialBatching(app, fresh, outPrefix);
+            testTextureFormats(app, fresh, outPrefix);
             testAnimatedBatching(app, fresh, outPrefix);
             testDeformedMeshes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
+            testBaseLight(app, fresh, outPrefix, compat);
+            testReflectionProbes(app, fresh, outPrefix, compat);
             testOcclusionCulling(app, fresh, outPrefix);
             testShadowCasterOcclusion(app, fresh, outPrefix);
             testTerrainOcclusion(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);
             testCullingOrder(app, fresh, outPrefix);
+            testStillObjects(app, fresh, outPrefix);
             app.device().waitIdle();
             fresh.shutdown();
         } else {
@@ -3735,6 +3822,77 @@ void testVolumes() {
     CHECK(again == old);
 }
 
+// What a bake of the light does with entities, and the lights' modes on their way to the renderer.
+void testLightBaking() {
+    std::printf("light baking marks\n");
+    CHECK(!lightBakingOf(false, nullptr).contributes);  // what moves is never baked
+    CHECK(lightBakingOf(true, nullptr).contributes && lightBakingOf(true, nullptr).lightmap && lightBakingOf(true, nullptr).resolution == 1.0f);
+
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    auto entity = [&](bool isStatic, bool model) {
+        const EntityId e = world.create();
+        world.add<Transform>(e);
+        if (isStatic) world.add<Static>(e);
+        if (model) world.add<Model>(e);
+        return e;
+    };
+    CHECK(lightBakingOf(world, entity(true, true)).lightmap);
+    CHECK(!lightBakingOf(world, entity(false, true)).contributes);
+    CHECK(!lightBakingOf(world, entity(true, false)).contributes);
+    const EntityId marked = entity(true, true);
+    LightBaking* baking = world.add<LightBaking>(marked);
+    baking->resolution = 4.0f;
+    CHECK(lightBakingOf(world, marked).lightmap && lightBakingOf(world, marked).resolution == 4.0f);
+    baking->resolution = -1.0f;
+    CHECK(lightBakingOf(world, marked).resolution == 1.0f);
+    baking->mode = static_cast<uint32_t>(LightBakingMode::Probes);
+    CHECK(lightBakingOf(world, marked).contributes && !lightBakingOf(world, marked).lightmap);
+    baking->mode = static_cast<uint32_t>(LightBakingMode::Excluded);
+    CHECK(!lightBakingOf(world, marked).contributes);
+
+    // the modes reach the renderer; a world without a sun keeps none of the last one's
+    const EntityId sun = world.create();
+    world.add<Transform>(sun);
+    world.add<DirectionalLight>(sun)->mode = static_cast<uint32_t>(LightMode::Baked);
+    const EntityId lamp = world.create();
+    world.add<Transform>(lamp);
+    world.add<PointLight>(lamp)->mode = static_cast<uint32_t>(LightMode::Mixed);
+    SceneLighting lighting;
+    lighting.sunCastShadows = true;
+    collectLighting(world, lighting);
+    CHECK(lighting.sunMode == LightMode::Baked && lighting.lights.size() == 1 && lighting.lights[0].mode == LightMode::Mixed);
+    CHECK(!lighting.baked && lighting.sunShadows());  // no baked light: everything is live
+    lighting.baked = true;
+    CHECK(lighting.sunBaked() && !lighting.sunShadows());
+    world.destroy(sun);
+    collectLighting(world, lighting);
+    CHECK(!lighting.baked && lighting.sunMode == LightMode::Live);
+
+    // reflection probes: the Transform places, turns and scales the box
+    const EntityId room = world.create();
+    Transform* t = world.add<Transform>(room);
+    t->position = Vec3{10, 2, -4};
+    t->scale = {2, 1, 1};
+    ReflectionProbe* p = world.add<ReflectionProbe>(room);
+    CHECK(p->size.x == 10.0f && p->boxProjection == 1 && p->intensity == 1.0f);  // (defaults as in C#)
+    p->captureOffset = {1, 0, 0.5f};
+    p->mode = static_cast<uint32_t>(ReflectionProbeMode::Live);
+    collectLighting(world, lighting);
+    CHECK(lighting.reflectionProbes.size() == 1);
+    const SceneReflectionProbe& probe = lighting.reflectionProbes[0];
+    CHECK(probe.entity == room && probe.mode == ReflectionProbeMode::Live && probe.size.x == 20.0f && probe.size.y == 4.0f);
+    const Vec3 at = probe.capturePosition();
+    CHECK(std::abs(at.x - 12.0f) < 1e-4f && std::abs(at.y - 2.0f) < 1e-4f && std::abs(at.z + 3.5f) < 1e-4f);
+    world.destroy(room);
+    collectLighting(world, lighting);
+    CHECK(lighting.reflectionProbes.empty());
+}
+
 // Where the .ppm images go: a prefix with a folder is used as given (the folder is created), a bare
 // one lands in render_tests_out next to the executable.
 static std::string outputPrefix(const char* argv0, const std::string& prefix) {
@@ -3752,7 +3910,17 @@ static std::string outputPrefix(const char* argv0, const std::string& prefix) {
 }
 
 // The engine's shaders exist for both tiers, and the Compat ones are SPIR-V 1.3 (a Vulkan 1.1
-// device loads nothing newer; Slang raises the version for some intrinsics, see me_tier.slang).
+// device loads nothing newer; Slang raises the version for some intrinsics, see me_tier.slang). Only shaders with ray
+// queries have no Compat variant: that tier has no rays (me_add_shaders "full").
+bool usesRayQueries(const std::filesystem::path& spirv) {
+    std::ifstream in(spirv, std::ios::binary);
+    in.seekg(5 * sizeof(uint32_t));
+    constexpr uint32_t kOpCapability = 17u | (2u << 16), kRayQuery = 4472;  // capabilities come first in a module
+    for (uint32_t op[2]; in.read(reinterpret_cast<char*>(op), sizeof op) && op[0] == kOpCapability;)
+        if (op[1] == kRayQuery) return true;
+    return false;
+}
+
 void testShaderVariants() {
     namespace fs = std::filesystem;
     std::printf("shader variants\n");
@@ -3763,6 +3931,7 @@ void testShaderVariants() {
         if (entry.path().extension() != ".spv") continue;
         const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
         if (!isCompat) {
+            if (usesRayQueries(entry.path())) continue;
             ++full;
             const fs::path variant = entry.path().parent_path() / (name.substr(0, name.size() - 4) + ".compat.spv");
             if (!fs::exists(variant)) std::printf("  %s: no Compat variant\n", name.c_str());
@@ -3829,6 +3998,10 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
+        else if (std::strcmp(argv[i], "--base-light-only") == 0) g_baseLightOnly = true;
+        else if (std::strcmp(argv[i], "--still-only") == 0) g_stillOnly = true;
+        else if (std::strcmp(argv[i], "--textures-only") == 0) g_texturesOnly = true;
+        else if (std::strcmp(argv[i], "--reflection-probes-only") == 0) g_probesOnly = true;
         else if (std::strcmp(argv[i], "--occlusion-only") == 0) g_occlusionOnly = true;
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--upscaling-only") == 0) g_upscalingOnly = true;
@@ -3837,6 +4010,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
         else if (std::strcmp(argv[i], "--vendors") == 0 && i + 1 < argc) vendorPackages = argv[++i];
+        else if (std::strcmp(argv[i], "--materials-only") == 0) g_materialsOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());
@@ -3854,11 +4028,14 @@ int main(int argc, char** argv) {
     testCascadeFit();
     testAtlas();
     testCache();
+    testReflectionProbeFiles();
+    testReflectionProbeClusters();
     testCulling();
     testReversedProjection();
     testCameras();
     testCameraPlan();
     testVolumes();
+    testLightBaking();
     testSunTransmittance();
     testShaderVariants();
     testShaderTrace();

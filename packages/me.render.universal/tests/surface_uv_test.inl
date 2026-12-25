@@ -140,7 +140,7 @@ void testSurfaceUv(AppWindow& app, SceneRenderer& scene, const std::string& outP
         CHECK(sh && material);
 
         DrawItem item = box(place, scale, 1, 1, 1);
-        if (c.model == MaterialModel::Lit) item.instance.color[0] = item.instance.color[1] = item.instance.color[2] = 0.0f;  // only what it emits
+        if (c.model == MaterialModel::Lit) item.instance.tint &= 0xFF000000u;  // only what it emits
         toYawPitchRoll(rotation, item.instance.yaw, item.instance.pitch, item.instance.roll);
         item.mesh = mesh;
         item.material = material;

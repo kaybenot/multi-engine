@@ -2,6 +2,7 @@
 // noise, local fog volumes) and the light it scatters towards the camera (sun with its shadow
 // map, ambient light, clustered lights), blended with last frame's (reprojected); then every
 // column is integrated from the camera. Set 0 is the scene's frame set, set 1 the fog's.
+#define ME_OBJECT_LIGHT 0  // (me_baselight.slang: the air has no light record)
 #include "me_tier.slang"
 #include "me_depth.slang"
 #include "me_fog.slang"
@@ -87,8 +88,8 @@ float3 fogLight(float3 p, float3 d)
 {
     float g = fog.scatter.w;
     // shader light values are illuminance / pi
-    float3 l = meMainLightColor() * ME_FOG_PI * fogSunShadow(p) * meCloudShadow(p) * fogPhase(dot(d, meMainLightDirection()), g) * fog.mult.x;
-    l += meAmbientAverage() * fog.mult.z;
+    float3 l = (meMainLightBaked() ? float3(0, 0, 0) : meMainLightColor()) * ME_FOG_PI * fogSunShadow(p) * meCloudShadow(p) * fogPhase(dot(d, meMainLightDirection()), g) * fog.mult.x;
+    l += meBaseAverage(p) * fog.mult.z;
     MEBrdf b;
     b.n = float3(0, 1, 0);
     b.v = b.n;
@@ -110,6 +111,8 @@ float3 fogLight(float3 p, float3 d)
         for (uint i = 0; i < cluster.y; ++i)
         {
             MELight light = meLights[meLightIndices[cluster.x + i]];
+            if (!meIsLight(light))
+                continue;
             MELightSample s = meSampleLight(b, light, p);
             if (any(s.radiance > 0))
                 local += s.radiance * fogPhase(dot(d, s.l), g) * fogLightShadow(light, p);

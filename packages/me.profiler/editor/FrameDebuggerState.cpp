@@ -56,6 +56,7 @@ const char* resourceTypeName(rhi::ResourceType t) {
         case rhi::ResourceType::StorageBuffer: return "storage buffer";
         case rhi::ResourceType::UniformBufferDynamic: return "uniform buffer (dynamic)";
         case rhi::ResourceType::StorageBufferDynamic: return "storage buffer (dynamic)";
+        case rhi::ResourceType::AccelerationStructure: return "acceleration structure";
     }
     return "?";
 }

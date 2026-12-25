@@ -1,5 +1,16 @@
 namespace MultiEngine;
 
+/// <summary>What a light does once the scene's light is baked (lightmaps, light probes). Without a bake every light is live.</summary>
+public enum LightMode : uint
+{
+    /// <summary>Drawn every frame, light and shadows. It may move and change; only screen-space GI bounces it.</summary>
+    Live = 0,
+    /// <summary>Drawn every frame, with its bounced light from the bake. It must not move; small changes of it are fine.</summary>
+    Mixed = 1,
+    /// <summary>All of it is in the bake: it costs nothing while the game runs, and lights moving objects through light probes. Changes in the game do nothing.</summary>
+    Baked = 2,
+}
+
 /// <summary>
 /// The sun: light from one direction. Built into the engine (C++: me::DirectionalLight, same name
 /// and layout). The entity's Transform aims it (Yaw/Pitch; the light travels along -Z). The
@@ -23,6 +34,8 @@ public partial struct DirectionalLight : IComponent
     [Sync(SyncMode.Reliable)] public uint CastShadows;
     /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
+    /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
+    [Sync(SyncMode.Reliable)] public LightMode Mode;
 
     /// <summary>A slightly warm white sun of 100000 lux that casts full shadows.</summary>
     public DirectionalLight()
@@ -31,6 +44,7 @@ public partial struct DirectionalLight : IComponent
         Intensity = 100000.0f;
         CastShadows = 1;
         ShadowStrength = 1.0f;
+        Mode = LightMode.Live;
     }
 }
 
@@ -75,6 +89,8 @@ public partial struct PointLight : IComponent
     [Sync(SyncMode.Reliable)] public uint CastShadows;
     /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
+    /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
+    [Sync(SyncMode.Reliable)] public LightMode Mode;
 
     /// <summary>A white light reaching 10 m, without shadows.</summary>
     public PointLight()
@@ -84,6 +100,7 @@ public partial struct PointLight : IComponent
         Range = 10.0f;
         CastShadows = 0;
         ShadowStrength = 1.0f;
+        Mode = LightMode.Live;
     }
 }
 
@@ -105,6 +122,8 @@ public partial struct SpotLight : IComponent
     [Sync(SyncMode.Reliable)] public uint CastShadows;
     /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
+    /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
+    [Sync(SyncMode.Reliable)] public LightMode Mode;
 
     /// <summary>A white cone of about 20°–30° reaching 15 m, without shadows.</summary>
     public SpotLight()
@@ -116,6 +135,7 @@ public partial struct SpotLight : IComponent
         OuterAngle = 0.55f;
         CastShadows = 0;
         ShadowStrength = 1.0f;
+        Mode = LightMode.Live;
     }
 }
 
@@ -150,6 +170,8 @@ public partial struct AreaLight : IComponent
     [Sync(SyncMode.Reliable)] public uint CastShadows;
     /// <summary>How dark its shadows are: 0 = invisible, 1 = full.</summary>
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
+    /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
+    [Sync(SyncMode.Reliable)] public LightMode Mode;
 
     /// <summary>A white 2 × 1 m one-sided rectangle reaching 15 m, without shadows.</summary>
     public AreaLight()
@@ -163,5 +185,38 @@ public partial struct AreaLight : IComponent
         TwoSided = 0;
         CastShadows = 0;
         ShadowStrength = 1.0f;
+        Mode = LightMode.Live;
+    }
+}
+
+/// <summary>How a bake of the scene's light treats an entity (<see cref="LightBaking"/>).</summary>
+public enum LightBakingMode : uint
+{
+    /// <summary>Its light is baked into a lightmap; it shadows others and bounces light onto them.</summary>
+    Lightmap = 0,
+    /// <summary>It shadows and bounces light in the bake, but takes its own light from light probes: small or finely shaped things.</summary>
+    Probes = 1,
+    /// <summary>The bake does not see it.</summary>
+    Excluded = 2,
+}
+
+/// <summary>
+/// Changes how a bake of the scene's light treats an entity marked Static. Without this component every Static entity
+/// with a model gets a lightmap; entities that are not Static are never baked. Read by the editor's bake only, never sent
+/// over the network.
+/// </summary>
+[Component("MultiEngine.LightBaking")]
+public partial struct LightBaking : IComponent
+{
+    /// <summary>A lightmap, light probes, or left out of the bake.</summary>
+    public LightBakingMode Mode;
+    /// <summary>Times the lightmap texels per meter of the bake's settings: 2 = twice as fine each way, 0.5 = half (big plain walls, far things).</summary>
+    public float Resolution;
+
+    /// <summary>A lightmap as fine as the bake's settings say.</summary>
+    public LightBaking()
+    {
+        Mode = LightBakingMode.Lightmap;
+        Resolution = 1.0f;
     }
 }

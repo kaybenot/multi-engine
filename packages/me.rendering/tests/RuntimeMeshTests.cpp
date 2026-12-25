@@ -4,11 +4,15 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
 #include "me/assets/Mesh.h"
+#include "me/assets/MeshLods.h"
 #include "me/assets/RuntimeMeshes.h"
 #include "me/core/JobSystem.h"
 #include "me/core/VirtualFiles.h"
@@ -134,6 +138,67 @@ void testLoading() {
     manager.setHotReload(true);
 }
 
+// Pieces of ground with simplified copies: made by who reads the mesh, and no gap opens between two pieces.
+void testSimplified() {
+    const uint64_t owner = RuntimeMeshes::newOwner();
+    constexpr uint32_t n = 33;
+    const auto piece = [&](float x0) {
+        MeshData m;
+        for (uint32_t z = 0; z < n; ++z)
+            for (uint32_t x = 0; x < n; ++x) {
+                const float fx = x0 + static_cast<float>(x), fz = static_cast<float>(z);
+                m.vertices.push_back({{fx, 0.4f * std::sin(fx * 0.3f) * std::cos(fz * 0.4f), fz}, {0, 1, 0}, 0xFFFFFFFFu, {fx, fz}});
+            }
+        for (uint32_t z = 0; z + 1 < n; ++z)
+            for (uint32_t x = 0; x + 1 < n; ++x) {
+                const uint32_t a = z * n + x, b = a + 1, c = a + n, d = c + 1;
+                m.indices.insert(m.indices.end(), {a, c, b, b, c, d});
+            }
+        computeBounds(m);
+        computeNormals(m);
+        return m;
+    };
+    // the edges only one triangle has
+    const auto edges = [](const std::vector<uint32_t>& indices) {
+        std::map<std::pair<uint32_t, uint32_t>, int> count;
+        for (size_t t = 0; t + 2 < indices.size(); t += 3)
+            for (size_t k = 0; k < 3; ++k) {
+                const uint32_t a = indices[t + k], b = indices[t + (k + 1) % 3];
+                ++count[{std::min(a, b), std::max(a, b)}];
+            }
+        std::erase_if(count, [](const auto& e) { return e.second != 1; });
+        return count;
+    };
+    AssetManager& manager = AssetManager::instance();
+    const MeshData ground = piece(0.0f);
+    const uint64_t id = setRuntimeMesh(owner, "ground", ground, true, true, nullptr, true);
+    const uint64_t revision = meshes().revision(id);
+    const auto read = manager.get<MeshData>(id);
+    CHECK(read && read->indices == ground.indices && read->lods.size() >= 2);
+    if (read) {
+        CHECK(!read->lods.empty() && read->lods.back().indices.size() < ground.indices.size() / 2);
+        for (const MeshLod& lod : read->lods) CHECK(lod.indices.size() < ground.indices.size() && edges(lod.indices) == edges(ground.indices));
+        std::printf("  ground of %zu triangles: %zu simplified copies, the last with %zu\n", ground.indices.size() / 3, read->lods.size(),
+                    read->lods.empty() ? size_t{0} : read->lods.back().indices.size() / 3);
+    }
+    const uint64_t other = RuntimeMeshes::newOwner();
+    // the other world makes the same: nothing changes
+    CHECK(setRuntimeMesh(other, "ground", ground, true, true, nullptr, true) == id && meshes().revision(id) == revision);
+    // not asked for, or copies of its own
+    CHECK(setRuntimeMesh(owner, "whole", ground, true, false) != 0);
+    CHECK(manager.get<MeshData>(RuntimeMeshes::idOf("whole")) && manager.get<MeshData>(RuntimeMeshes::idOf("whole"))->lods.empty());
+    MeshData own = ground;
+    own.lods.push_back({0.5f, {0, 1, 2}, {{0, 3, 0}}});
+    CHECK(setRuntimeMesh(owner, "own", own, true, false, nullptr, true) != 0);
+    const auto kept = manager.get<MeshData>(RuntimeMeshes::idOf("own"));
+    CHECK(kept && kept->lods.size() == 1 && kept->lods[0].indices.size() == 3);
+    // too small to be worth it
+    CHECK(setRuntimeMesh(owner, "small", makeCubeMesh(), true, false, nullptr, true) != 0);
+    CHECK(manager.get<MeshData>(RuntimeMeshes::idOf("small")) && manager.get<MeshData>(RuntimeMeshes::idOf("small"))->lods.empty());
+    meshes().removeAll(owner);
+    meshes().removeAll(other);
+}
+
 void testNormals() {
     MeshData m = makePlaneMesh();
     for (MeshVertex& v : m.vertices) v.normal[1] = 0.0f;
@@ -172,6 +237,13 @@ void measure() {
     for (int i = 0; i < 20; ++i) setRuntimeMesh(owner, "ground/" + std::to_string(i), ground, true, true);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 20;
     std::printf("  a mesh of %zu triangles: %.2f ms\n", ground.indices.size() / 3, ms);
+    // and what the job that loads it pays for its simplified copies
+    setRuntimeMesh(owner, "ground/0", ground, true, true, nullptr, true);
+    MeshData read;
+    const auto reading = std::chrono::steady_clock::now();
+    readMesh(RuntimeMeshes::file(RuntimeMeshes::idOf("ground/0"), ".mesh"), read);
+    std::printf("  its %zu simplified copies, on the job that loads it: %.1f ms\n", read.lods.size(),
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - reading).count());
     meshes().removeAll(owner);
 }
 
@@ -182,6 +254,7 @@ int main() {
     testOwners();
     testBadMeshes();
     testLoading();
+    testSimplified();
     testNormals();
     testThreads();
     measure();

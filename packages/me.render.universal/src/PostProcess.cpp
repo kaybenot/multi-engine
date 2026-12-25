@@ -161,9 +161,7 @@ bool PostProcess::init(rhi::Device& context, const std::string& shaderDirectory,
 
     rhi::SamplerDesc si;
     si.magFilter = si.minFilter = rhi::Filter::Linear;
-    si.mipmapMode = rhi::MipmapMode::Nearest;
-    si.addressU = si.addressV = si.addressW = rhi::AddressMode::ClampToEdge;
-    si.maxLod = 0.0f;
+    si.addressU = si.addressV = si.addressW = rhi::AddressMode::ClampToEdge;  // (mips: a panorama's, for the sky)
     if (!(linear_ = device.createSampler(si))) {
         if (error) *error = "vkCreateSampler (post-processing)";
         return false;

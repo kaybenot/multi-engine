@@ -17,7 +17,8 @@
 //   set 1, 1   G-buffer target 1 (normal, smoothness)
 //   set 1, 2   G-buffer target 2 (emission, coverage + metallic + highlight)
 //   set 1, 3   the camera depth (the position is rebuilt from it)
-// psDeferredLightingMsaa reads the same four with several samples.
+//   set 1, 4   the light records of the objects (the pass Surface Lights, me_baselight.slang)
+// psDeferredLightingMsaa reads the same five with several samples.
 #include "me_core.slang"
 #include "me_lighting.slang"
 #include "me_gbuffer.slang"
@@ -27,11 +28,13 @@
 [[vk::binding(1, 1)]] Sampler2D meGBuffer1;
 [[vk::binding(2, 1)]] Sampler2D meGBuffer2;
 [[vk::binding(3, 1)]] Sampler2D meGBufferDepth;
+[[vk::binding(4, 1)]] Texture2D<uint4> meSurfaceLights;
 
 [[vk::binding(0, 1)]] ME_MS_TEXTURE(float4) meGBufferMs0;
 [[vk::binding(1, 1)]] ME_MS_TEXTURE(float4) meGBufferMs1;
 [[vk::binding(2, 1)]] ME_MS_TEXTURE(float4) meGBufferMs2;
 [[vk::binding(3, 1)]] ME_MS_TEXTURE(float) meGBufferMsDepth;
+[[vk::binding(4, 1)]] ME_MS_TEXTURE(uint4) meSurfaceLightsMs;
 
 struct DeferredVaryings
 {
@@ -50,11 +53,12 @@ DeferredVaryings vsDeferred(uint vertexId : SV_VulkanVertexID)
 }
 
 // A surface of the G-buffer, lit.
-float3 deferredLight(float4 target0, float4 target1, float4 target2, float3 positionWS)
+float3 deferredLight(float4 target0, float4 target1, float4 target2, uint4 light, float3 positionWS)
 {
     MESurface surface;
     float highlight;
     meDecodeGBuffer(target0, target1, target2, surface, highlight);
+    surface.light = meDecodeBaseLight(light);
     float3 color = meShadeLit(surface, positionWS, meViewDirection(positionWS));
     return lerp(color, float3(1.0, 0.65, 0.05), highlight * 0.45);  // editor selection, as psMain does it
 }
@@ -69,7 +73,10 @@ float4 psDeferredLighting(DeferredVaryings v) : SV_Target
     float4 target0 = ME_LOAD(meGBuffer0, texel);
     float4 target1 = ME_LOAD(meGBuffer1, texel);
     float depth = ME_LOAD(meGBufferDepth, texel).r;
-    return float4(deferredLight(target0, target1, target2, meWorldPositionFromDepth(v.uv, depth)), 1.0);
+    uint4 light = uint4(0, 0, 0, 0);
+    if (meSurfaceLightsDrawn())
+        light = meSurfaceLights.Load(texel);
+    return float4(deferredLight(target0, target1, target2, light, meWorldPositionFromDepth(v.uv, depth)), 1.0);
 }
 
 // ------------------------------------------------------------------------------ MSAA
@@ -107,6 +114,7 @@ float3 deferredSamplePosition(int2 pixel, uint s, uint samples)
 struct DeferredSample
 {
     float4 target0, target1, target2;
+    uint4 light;
     float3 position;
     float reach;  // how far apart two samples of one surface can be in this pixel (m)
 };
@@ -117,6 +125,9 @@ DeferredSample deferredSample(int2 pixel, uint s, uint samples)
     o.target0 = meGBufferMs0.Load(pixel, int(s));
     o.target1 = meGBufferMs1.Load(pixel, int(s));
     o.target2 = meGBufferMs2.Load(pixel, int(s));
+    o.light = uint4(0, 0, 0, 0);
+    if (meSurfaceLightsDrawn())
+        o.light = meSurfaceLightsMs.Load(pixel, int(s));
     o.position = deferredSamplePosition(pixel, s, samples);
     // the pixel's size there, and along the view as much as the surface is tilted
     float2 at = float2(pixel) + ME_SAMPLE_POSITIONS[samples - 2 + s] + float2(1.0, 0.0);
@@ -188,7 +199,7 @@ DeferredMsaaOutput psDeferredLightingMsaa(DeferredMsaaVaryings v)
             discard;
     }
     DeferredMsaaOutput o;
-    o.color = float4(deferredLight(first.target0, first.target1, first.target2, middle), 1.0);
+    o.color = float4(deferredLight(first.target0, first.target1, first.target2, first.light, middle), 1.0);
     o.coverage = mask;
     return o;
 }

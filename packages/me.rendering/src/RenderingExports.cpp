@@ -207,7 +207,7 @@ struct RuntimeMeshInput {
     const uint32_t* indices;
     const SubMesh* parts;
     int32_t vertexCount, indexCount, partCount;
-    int32_t use;  // bits: 1 drawn, 2 collides
+    int32_t use;  // bits: 1 drawn, 2 collides, 4 simplified for the distance
 };
 }  // namespace
 
@@ -236,7 +236,7 @@ extern "C" ME_EXPORT uint64_t meRuntimeMeshSet(uint64_t owner, const char* name,
         if (in->partCount > 0) mesh.submeshes.assign(in->parts, in->parts + in->partCount);
         computeBounds(mesh);
         if (!in->normals) computeNormals(mesh);
-        id = setRuntimeMesh(owner, {name, static_cast<size_t>(length)}, mesh, (in->use & 1) != 0, (in->use & 2) != 0, &problem);
+        id = setRuntimeMesh(owner, {name, static_cast<size_t>(length)}, mesh, (in->use & 1) != 0, (in->use & 2) != 0, &problem, (in->use & 4) != 0);
     }
     if (id == 0 && error && errorSize > 0) {
         const size_t n = std::min(problem.size(), static_cast<size_t>(errorSize - 1));

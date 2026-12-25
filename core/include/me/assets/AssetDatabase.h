@@ -36,6 +36,7 @@ enum class AssetType : uint8_t {
     SoftBody,      // .softbody: which points of a model are held and how far others may move (package me.softbody)
     Vegetation,    // .vegetation: the plants that cover terrains and their rules (package me.vegetation)
     VegetationMap, // .vegmap: what was painted onto the vegetation of one terrain (package me.vegetation)
+    ReflectionProbe, // .reflectionprobe: what a reflection probe saw when it was baked (package me.rendering)
 };
 
 struct AssetInfo {

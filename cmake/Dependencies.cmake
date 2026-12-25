@@ -116,19 +116,21 @@ endif()
 set(CMAKE_C_COMPILER_LAUNCHER "${_me_c_launcher}")
 set(CMAKE_CXX_COMPILER_LAUNCHER "${_me_cxx_launcher}")
 
-# --- meshoptimizer: simplified copies of models at import (editor only). Only the parts that are used are compiled.
-me_fetch_sources(meshoptimizer https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz)
-add_library(me_meshoptimizer STATIC
-    ${meshoptimizer_SOURCE_DIR}/src/allocator.cpp
-    ${meshoptimizer_SOURCE_DIR}/src/simplifier.cpp
-    ${meshoptimizer_SOURCE_DIR}/src/vcacheoptimizer.cpp)
-target_include_directories(me_meshoptimizer SYSTEM PUBLIC ${meshoptimizer_SOURCE_DIR}/src)
-# hidden on ELF platforms (static, in several editor libraries), position independent for them
-set_target_properties(me_meshoptimizer PROPERTIES CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
+# --- Texture compression (editor only: games read the result). BC7: the scalar version of bc7e, one file of Basis Universal.
+# BC1 and BC5: rgbcx of bc7enc_rdo.
+me_fetch_files(bc7e https://raw.githubusercontent.com/BinomialLLC/basis_universal/v2_50
+    encoder/basisu_bc7e_scalar.cpp=684b106e6037042bee065694e5956a97ba91cf2b2417c1a44217e0087a5e808f
+    encoder/basisu_bc7e_scalar.h=5395f673cbdb9b4ce5115d18369f36b6002712bf88ac3ce71170cdeace889b79
+    NOTICE=a710c77f53231533f19fbc00e04a7109077f2dec74232b62a96f2ac1a1c04c85
+    LICENSE=065fcf48d6af21c0b75e23be5ed5753aee75c892e1c2cf178fa6736305614a5c)
+me_fetch_sources(rgbcx https://github.com/richgel999/bc7enc_rdo/archive/b9438627eef73a1157e84201b6fa6eb2ffd6d9f0.tar.gz)
+add_library(me_texture_encoders STATIC ${bc7e_SOURCE_DIR}/basisu_bc7e_scalar.cpp ${rgbcx_SOURCE_DIR}/rgbcx.cpp)
+target_include_directories(me_texture_encoders SYSTEM PUBLIC ${bc7e_SOURCE_DIR} ${rgbcx_SOURCE_DIR})
+set_target_properties(me_texture_encoders PROPERTIES CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
-    target_compile_options(me_meshoptimizer PRIVATE /w)
+    target_compile_options(me_texture_encoders PRIVATE /w)
 else()
-    target_compile_options(me_meshoptimizer PRIVATE -w)
+    target_compile_options(me_texture_encoders PRIVATE -w -O2)  # (a Debug editor imports textures too)
 endif()
 
 # --- Slang shader compiler (prebuilt, for the machine that builds; shared with the web build) ---------------------

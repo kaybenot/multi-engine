@@ -134,6 +134,8 @@ bool FrameCapture::prepareCopies(int slot, uint32_t gi, uint32_t pi, CaptureRepl
         using rhi::cmd::Op;
         switch (p.events[i].op) {
             case Op::Native: return fail("the pass has native (Vulkan) commands, which cannot be replayed");
+            case Op::BuildBottomLevel:
+            case Op::BuildTopLevel: return fail("the pass builds acceleration structures, which cannot be replayed");
             case Op::BindPipeline: addUnique(usedPipelines, rhi::readCmd<rhi::cmd::BindPipeline>(d).pipeline); break;
             case Op::PushConstants: addUnique(usedLayouts, rhi::readCmd<rhi::cmd::PushConstants>(d).layout); break;
             case Op::BindSets: {
@@ -899,7 +901,7 @@ const CaptureReplay& FrameCapture::startReplay(uint32_t gi, uint32_t pi, uint32_
         for (const auto& [res, tex] : out.textures)
             if (res == options.probeResource) probed = tex;
         const rhi::TextureDesc* pd = probed ? &obj.copyDesc[probed.value] : nullptr;
-        if (pd && pd->samples <= 1) {
+        if (pd && pd->samples <= 1 && !rhi::isCompressed(pd->format)) {
             if (!obj.probe) obj.probe = device_.createBuffer({16, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Frame capture: pixel history readback"});
             if (obj.probe) {
                 // the probe buffer is reused by every replay of the pass: after the previous copy into it
@@ -946,7 +948,7 @@ const CaptureReplay& FrameCapture::startReplay(uint32_t gi, uint32_t pi, uint32_
 }
 
 bool FrameCapture::readTexel(rhi::Texture texture, const rhi::TextureDesc& desc, uint32_t x, uint32_t y, uint32_t layer, uint32_t mip, float out[4]) {
-    if (!texture || desc.samples > 1) return false;
+    if (!texture || desc.samples > 1 || rhi::isCompressed(desc.format)) return false;
     rhi::Format decodeAs = desc.format;
     if (desc.format == rhi::Format::D32FloatS8Uint) decodeAs = rhi::Format::D32Float;
     if (desc.format == rhi::Format::D24UnormS8Uint) decodeAs = rhi::Format::X8D24Unorm;

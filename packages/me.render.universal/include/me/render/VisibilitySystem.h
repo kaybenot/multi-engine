@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "me/render/MaterialSystem.h"
@@ -17,6 +18,7 @@
 namespace me::render {
 
 class ShadowPlanner;
+struct Sphere;
 
 class VisibilitySystem : public MaterialSystem {
 protected:
@@ -45,6 +47,56 @@ protected:
     // look different, old and new (casterChanges_), so that a kept atlas tile none of them is in is still right.
     void findCasterChanges(size_t opaqueCount);
 
+    // What a target's last frame worked out about its items, so that the next one does the work only for those that changed
+    // (docs/design/still-objects.md). By place in the list handed to render(), which hardly changes from frame to frame.
+    // Nothing has to be told when something changes: an entry holds what it was made from, and is made again when that differs.
+    struct ItemBounds {
+        SceneInstance instance{};          // made from (but for the highlight and pad) ...
+        Vec3 meshMin, meshMax;             // ... and the bounds of the mesh
+        Vec3 center, half;                 // render space: the bounding sphere, half the box around the item
+        float radius = -1.0f;
+        uint64_t look = 0;                 // hash of the instance
+    };
+    struct SortKey {
+        uint64_t words[3];
+        bool operator==(const SortKey&) const = default;
+    };
+    struct ItemCache {
+        std::vector<ItemBounds> bounds;
+        std::vector<SortKey> keys;
+        std::vector<uint32_t> order;       // the items as they are drawn: sorted_[k] is item order[k]
+        bool posed = false;                // some come with bones or vertices of their own ...
+        bool values = false;               // ... or material values
+    };
+    // Brings cache_->bounds up to date. Posed items get none: theirs change every frame.
+    void updateBounds(std::span<const DrawItem> items);
+    // What culling and shadows need of a sorted_ item, side by side: DrawItem is big, and they look at all of them.
+    struct DrawnItem {
+        enum Flags : uint32_t {
+            Caster = 1,        // casts shadows
+            Unbounded = 2,     // its material moves vertices: may be anywhere
+            Changing = 4,      // another picture every frame (wind, moved vertices)
+            LikePrevious = 8,  // the item before it has the same mesh, part, copy and batch of materials
+            Posed = 16,        // comes with bones or vertices (bounds: finishDrawnItems)
+        };
+        Vec3 center, half;     // render space: the bounding sphere, half the box around the item
+        float radius = 0.0f;
+        uint32_t flags = 0;
+        uint64_t content = 0;  // hash of its mesh, material, shader and transform
+    };
+    std::vector<DrawnItem> drawn_;  // per sorted_ item
+    // The bounds of posed items, once it is known which of them are drawn posed (skinnedOffset_).
+    void finishDrawnItems();
+    static uint64_t mixHash(uint64_t h, uint64_t word) {
+        h = (h ^ word) * 0xBF58476D1CE4E5B9ull;
+        return h ^ h >> 31;
+    }
+    static bool comesPosed(const DrawItem& item) { return item.bones || item.vertices; }
+    static uint64_t instanceHash(const SceneInstance& instance);
+    // Items per job of the loops that only look at what is known already: fewer are done before another thread is awake.
+    static constexpr size_t kLightGrain = 8192;
+    ItemCache* cache_ = nullptr;  // of the target being rendered
+
     static constexpr uint32_t kNotSkinned = UINT32_MAX;
     bool skinnedItem(size_t item) const { return item < skinnedOffset_.size() && skinnedOffset_[item] != kNotSkinned; }
 
@@ -66,10 +118,7 @@ protected:
     };
     std::vector<CasterChange> casterChanges_;
     std::vector<ShadowDraw> shadowDraws_;
-    std::vector<float> casterRadius_;            // per sorted_ item: bounding sphere (radius < 0 = not a caster)
     std::vector<uint8_t> casterCascades_;  // per caster: the cascades drawn this frame that it is in (bit per cascade)
-    std::vector<Vec3> casterCenter_;
-    std::vector<uint8_t> casterMoving_;          // scratch: per sorted_ item, 1 = its transform changed this frame
 };
 
 }  // namespace me::render

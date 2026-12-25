@@ -15,6 +15,7 @@
 //
 // Set 0 is the scene's frame set, set 1 the terrain's.
 #define ME_TRANSPARENT 0
+#define ME_OBJECT_LIGHT 0  // (me_baselight.slang: the ground has no light record)
 #include "me_tier.slang"  // Compat: derivatives as SPIR-V 1.3
 #include "me_lighting.slang"
 
@@ -395,6 +396,7 @@ TerrainPixel terrainPixel(TerrainVaryings v, TerrainGeometry g)
     surface.occlusion = 0;
     surface.emission = 0;
     surface.alpha = 1;
+    surface.light = meNoBaseLight();
     for (uint k = 0; k < 4; ++k)
     {
         if (topW[k] <= 0.0)

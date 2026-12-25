@@ -50,6 +50,17 @@ What they do comes from the camera's **volumes** ([Volumes](package:me.rendering
 
 Renderer features before post-processing see the HDR image (values above 1, pre-exposed); after it, the graded image, linear 0..1. In shaders, `meFrame.exposure.x` is the pre-exposure and `meExposed(nits)` turns a physical luminance into the image's scale; emission and unlit colors are not exposed (an emission of 1 shows as white at any exposure).
 
+## Reflection probes
+
+**Entity → Reflection Probe** adds a box in which shiny surfaces reflect what is around it: a room indoors, a yard, a cave. Setting one up, baking and the modes: the manual's *Shadows and global illumination*.
+
+| Pass | What it does |
+|---|---|
+| Reflection Probe Side | One side of one probe, drawn as a small view of the scene (as many per frame as *Quality → Probe sides per frame*), into a cube of its own. |
+| Reflection Probe Filter | After the sixth side: the cube filtered for every roughness (GGX) into the array of all probes. |
+
+The probes of a pixel come from the light clusters, so there can be many in sight, and they work in forward, deferred, on transparent materials, terrain and water. For tools: `SceneRenderer::bakeReflectionProbe`, `reflectionProbeStats`. For AI assistants: `reflection_probes_bake`. Design: `docs/design/reflection-probes.md` in the engine's repository.
+
 ## Sky, ambient light and reflections
 
 The **Visual Environment** volume effect picks the sky: *None* (the camera's background color), *Gradient* (three colors), *Cubemap* (an equirectangular panorama texture; its intensity in nits) or *Physically Based* (an Earth-like atmosphere after Hillaire 2020). Every frame, before the opaque pass:
@@ -64,7 +75,7 @@ The **Visual Environment** volume effect picks the sky: *None* (the camera's bac
 
 After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
 
-Cubemap skies take ordinary 8-bit textures for now: the brightness comes from *Intensity*, not from the file (HDR images are not imported yet). Baked reflection probes and baked lighting are not part of this.
+Cubemap skies take HDR panoramas (`.hdr`, equirectangular: twice as wide as high) and ordinary pictures; *Intensity* is the brightness of a texel of value 1 in nits. Ambient light and reflections average the panorama, so a small sun or lamp in it counts with all of its light (up to 60 million nits). Shadows still come from lights: add a Directional Light where the panorama has its sun.
 
 ## Clouds
 
@@ -137,7 +148,7 @@ The `ScreenSpaceGI` module (`src/ScreenSpaceGI.*`, `shaders/ssgi.slang`; shared 
 | Depth Prepass | + alpha-clipped shaders (their graph's `psShadow`, depth only) |
 | Camera Motion, Object Motion | motion vectors right after the prepass (TAA uses the same ones) |
 | Depth Pyramid | linear view depth, mips 0-7 (a texel of mip k = the depth of pixel texel · 2^k), two dispatches |
-| SSGI Trace | ½ or ¼ resolution: per pixel 1-2 slices, per side `steps` samples within the radius + 2 far ones (stratified in the logarithm of the distance up to half the screen height, a new place every frame); a 32-sector visibility mask with a thickness, and a sample on the same surface as the previous one also covers the angles between them (walls and ceilings without gaps); light of the covered sectors from last frame's color history (filtered, mip by distance; holes in the history checked against mip 0's depth), the sky (`meIndirectFallback`) in the open ones, the sky times the openness in directions past the screen's edge; luminance as spherical harmonics L1 + chroma L0 (YCoCg) |
+| SSGI Trace | ½ or ¼ resolution: per pixel 1-2 slices, per side `steps` samples within the radius + 2 far ones (stratified in the logarithm of the distance up to half the screen height, a new place every frame); a 32-sector visibility mask with a thickness, and a sample on the same surface as the previous one also covers the angles between them (walls and ceilings without gaps); light of the covered sectors from last frame's color history (filtered, mip by distance; holes in the history checked against mip 0's depth), the surface's base light (`meBaseRadiance`: the sky, or what the object brings along) in the open ones, the sky times the openness in directions past the screen's edge; luminance as spherical harmonics L1 + chroma L0 (YCoCg) |
 | SSGI Temporal | reprojection with the motion vectors (a low-resolution texel holds the top-left pixel of its block), rejection by depth and normal, history length per pixel, the luminance's second moment (temporal variance); the history counts as shorter when it is further than 3 σ from the raw samples around the pixel (no clamp) |
 | SSGI Filter | joint bilateral à-trous 3×3 (plane distance, normal, luminance against its noise: 4 σ from the temporal variance or, for a young history, from the filter's taps), 2 steps |
 | Color History | after the opaque objects and the sky (before water, air, fog, transparent surfaces): the next frame's light source, with mips and the depth in alpha |

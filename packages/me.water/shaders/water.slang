@@ -5,6 +5,7 @@
 // crests and along the shore, caustics on what is under it; seen from below with total internal
 // reflection. Then, with the camera under water, the water between the camera and everything.
 // Set 0 is the scene's frame set, set 1 the water's.
+#define ME_OBJECT_LIGHT 0  // (me_baselight.slang: water has no light record)
 #include "me_fog.slang"
 
 struct WaterParams
@@ -126,10 +127,10 @@ float3 waterWorldFromDepth(float2 uv, float depth)
 }
 
 // Light scattered inside the water towards the viewer, per unit of (1 - transmittance).
-float3 waterInScattering()
+float3 waterInScattering(float3 positionWS)
 {
     float3 sun = meMainLightColor() * WATER_PI * saturate(meMainLightDirection().y);
-    return water.color.rgb * (meAmbientAverage() + sun * 0.08);
+    return water.color.rgb * (meBaseAverage(positionWS) + sun * 0.08);
 }
 
 [shader("fragment")]
@@ -151,7 +152,7 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
         float3 nb = dot(n, V) < 0.0 ? -n : n;
         float cosTheta = saturate(dot(nb, V));
         float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
-        float3 deep = waterInScattering();
+        float3 deep = waterInScattering(v.positionWS);
         if (sinTheta > 0.74)  // beyond the critical angle (water -> air, 48.6 degrees)
             return float4(deep, 1);
         float2 uvR = clamp(uv + nb.xz * water.looks.y * 0.05, 0.0, 1.0);
@@ -186,14 +187,14 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
         float caustic = 1.0 + water.misc.x * saturate(below * 0.5) * exp(-below * 0.15) * clamp(-focus * 4.0, -0.6, 3.0);
         refracted *= caustic;
     }
-    float3 underwater = refracted * transmittance + waterInScattering() * (1.0 - transmittance);
+    float3 underwater = refracted * transmittance + waterInScattering(v.positionWS) * (1.0 - transmittance);
 
     // ---- reflection of the sky and the sun
     float roughness = max(1.0 - water.looks.x, 0.02);
     float3 r = reflect(-V, n);
     r.y = abs(r.y);  // a wave never reflects what is under the horizon
     float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
-    float3 reflection = meReflection(r, roughness);
+    float3 reflection = meBaseReflection(meNoBaseLight(), v.positionWS, n, r, roughness);
     if (water.misc.w > 0.5)
     {
         // screen-space reflections of what is above the water (its color and depth before the water)
@@ -246,7 +247,7 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     pattern = saturate(0.5 + pattern * 0.5);
     float breakup = saturate((pattern - (1.0 - max(crestFoam, shore))) * 3.0);  // patches, not a sheet
     float foam = saturate(max(crestFoam * (0.4 + 0.6 * pattern), breakup * 0.85));
-    float3 foamColor = 0.85 * (meAmbient(n) + sunLight * saturate(dot(n, l)));
+    float3 foamColor = 0.85 * (meBaseIrradiance(meNoBaseLight(), v.positionWS, n) + sunLight * saturate(dot(n, l)));
     color = lerp(color, foamColor, foam);
     return float4(min(color, 60000.0), 1);
 }
@@ -275,6 +276,6 @@ float4 psUnderwater(UnderwaterVaryings v) : SV_Target
     float3 t = exp(-distance * waterExtinction());
     // darker with depth below the surface
     float below = max(water.transform.y - meFrame.cameraPos.y, 0.0);
-    float3 light = waterInScattering() * exp(-below * waterExtinction() * 0.5);
+    float3 light = waterInScattering(meFrame.cameraPos.xyz) * exp(-below * waterExtinction() * 0.5);
     return float4(light * (1.0 - t), dot(t, float3(0.333, 0.333, 0.334)));
 }

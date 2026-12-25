@@ -77,11 +77,11 @@ const std::vector<EngineInput>& engineInputs() {
         {"lights.radiance", "Lights", "Additional Radiance", V3, "meAdditionalLightsRadiance(IN.positionWS, IN.normalWS)",
          "The same without N.L."},
         {"lights.count", "Lights", "Light Count", F, "meFrame.clusterDepth.z", "Lights in this view (besides the main light)."},
-        {"ambient.color", "Ambient", "Color", V3, "meAmbient(IN.normalWS)", "Ambient light for the surface normal."},
+        {"ambient.color", "Ambient", "Color", V3, "meBaseIrradiance(meBaseLightOf(IN), IN.positionWS, IN.normalWS)", "Ambient light for the surface normal."},
         {"ambient.sky", "Ambient", "Sky", V3, "meFrame.ambientSky.rgb", ""},
         {"ambient.equator", "Ambient", "Equator", V3, "meFrame.ambientEquator.rgb", ""},
         {"ambient.ground", "Ambient", "Ground", V3, "meFrame.ambientGround.rgb", ""},
-        {"ambient.indirect", "Ambient", "Indirect Light", V3, "meIndirectDiffuse(IN.positionWS, IN.normalWS)",
+        {"ambient.indirect", "Ambient", "Indirect Light", V3, "meIndirectDiffuse(meBaseLightOf(IN), IN.positionWS, IN.normalWS)",
          "Diffuse light from the surroundings: screen-space GI when the map has it, else the ambient light x AO."},
         {"time.time", "Time", "Time", F, "meFrame.time.x", "Seconds."},
         {"time.sin", "Time", "Sine Time", F, "meFrame.time.y", ""},
@@ -405,7 +405,7 @@ void registerInputNodes(NodeLibrary& lib) {
         NodeDef d = node("input.ambient", "Ambient", "Input/Scene", "The scene's ambient light (AmbientLight component): its color for a normal and the gradient colors.");
         d.inputs = {inBound("Normal", V3, Binding::NormalWS)};
         d.outputs = {out("Color", V3), out("Sky", V3), out("Equator", V3), out("Ground", V3)};
-        d.code = "$o0 = meAmbient(normalize($i0));\n$o1 = meFrame.ambientSky.rgb;\n$o2 = meFrame.ambientEquator.rgb;\n$o3 = meFrame.ambientGround.rgb;";
+        d.code = "$o0 = meBaseIrradiance(meBaseLightOf(IN), IN.positionWS, normalize($i0));\n$o1 = meFrame.ambientSky.rgb;\n$o2 = meFrame.ambientEquator.rgb;\n$o3 = meFrame.ambientGround.rgb;";
         d.keywords = {"sky", "environment"};
         lib.add(d);
     }
@@ -417,7 +417,7 @@ void registerInputNodes(NodeLibrary& lib) {
                          "sky / AmbientLight (they are not on the screen-space GI's screen). Visibility: 0..1 (1 without SSGI).");
         d.inputs = {inBound("Position", V3, Binding::PositionWS), inBound("Normal", V3, Binding::NormalWS)};
         d.outputs = {out("Color", V3), out("Visibility", F)};
-        d.code = "$o0 = meIndirectDiffuseVisibility($i0, normalize($i1), $o1);\n$o1 = $o1 < 0.0 ? 1.0 : $o1;";
+        d.code = "$o0 = meIndirectDiffuseVisibility(meBaseLightOf(IN), $i0, normalize($i1), $o1);\n$o1 = $o1 < 0.0 ? 1.0 : $o1;";
         d.keywords = {"global illumination", "gi", "ssgi", "bounce", "ambient occlusion", "swiatlo posrednie"};
         lib.add(d);
     }
