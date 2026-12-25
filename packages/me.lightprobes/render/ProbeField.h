@@ -111,7 +111,7 @@ private:
     std::vector<std::unique_ptr<Region>> regions_;
     float intensity_ = 1.0f, range_ = 64.0f;
     int priority_ = -1;
-    uint64_t nextId_ = 1, baked_ = 0;
+    uint64_t baked_ = 0;
     Vec3 firstSun_;
     bool sunKnown_ = false, sunMoves_ = false;
     std::string error_;

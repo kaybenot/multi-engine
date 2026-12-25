@@ -52,7 +52,9 @@ EntityId box(World& w, WorldPosition at, Vec3 size, Quat turn = {}) {
     t->position = at;
     t->rotation = turn;
     t->scale = size;
-    w.add<Model>(e)->mesh = static_cast<uint64_t>(BuiltinMesh::Cube);
+    auto* m = w.add<Model>(e);
+    m->mesh = static_cast<uint64_t>(BuiltinMesh::Cube);
+    m->tint = 0xFFBCBCBCu;  // half of the light is reflected
     w.add(w.registry().idOf(kStaticName), e);
     return e;
 }
@@ -99,7 +101,9 @@ Vec3 lightAt(const ProbeField& f, const WorldPosition& p, Vec3 normal = {0, 1, 0
     for (ProbeVolume& each : v) each.range = 0;
     const ProbeSample s = sampleProbes(v, p, normal);
     if (s.weight < 0.99f) std::printf("  only %.2f known\n", s.weight);
-    return s.on(normal);
+    // (in proportion: a bright ground is where ProbeSample::on() says more than there is)
+    const Vec3 l = s.light + s.along[0] * normal.x + s.along[1] * normal.y + s.along[2] * normal.z;
+    return {std::max(l.x, 0.0f), std::max(l.y, 0.0f), std::max(l.z, 0.0f)};
 }
 
 void testField(Device& d, PathTracer::Choice choice, bool skyOnly) {
@@ -134,8 +138,8 @@ void testField(Device& d, PathTracer::Choice choice, bool skyOnly) {
     const Vec3 openAir = lightAt(*f, home + Vec3{-8, 2, 0}), closed = lightAt(*f, home + Vec3{8, 1, 0}), below = lightAt(*f, home + Vec3{-8, 0.5f, 0}, {0, -1, 0});
     std::printf("  under the sky %.3f, in the room %.4f, off the ground %.3f\n", luminance(openAir), luminance(closed), luminance(below));
     CHECK(near(luminance(openAir), 1, 0.12f) && luminance(closed) < 0.03f);
-    if (skyOnly) CHECK(luminance(below) < 1.3f && luminance(below) > 0.6f);
-    else CHECK(luminance(below) > 3);  // white ground in the sun
+    if (skyOnly) CHECK(near(luminance(below), 0.5f, 0.1f));
+    else CHECK(near(luminance(below), 2.4f, 0.3f));  // half of the sky and the sun
 
     // nothing happens: no work
     const uint64_t baked = state.baked;
@@ -210,10 +214,15 @@ void testPrefab(Device& d) {
     CHECK(prefab && prefab->tileCount() > 0);
     if (!prefab) return;
 
-    for (const bool hall : {false, true}) {
+    struct Case {
+        const char* name;
+        bool hall;
+        float yaw;
+    };
+    for (const auto& [name, hall, yaw] : {Case{"under the sky", false, 2.0f}, Case{"in a hall, towards its open side", true, 0.3f}, Case{"in a hall, away from it", true, 2.6f}}) {
         World w(reg);
         const WorldPosition at(100, 0, 40);
-        const Quat turn = quatFromYawPitchRoll(2.0f, 0, 0);
+        const Quat turn = quatFromYawPitchRoll(yaw, 0, 0);
         // the world without the prefab, for the field; later with it, for the truth
         box(w, at + Vec3{0, -4, 0}, {80, 3.4f, 80});
         if (hall) {  // open to one side
@@ -257,7 +266,10 @@ void testPrefab(Device& d) {
         if (!all) return;
         ProbeVolume right = v;
         right.grid = all;
-        double off = 0, sum = 0;
+        ProbeVolume bare = v;  // as the renderer lights it without a field
+        bare.grid = prefab;
+        bare.grid = lightPrefab(bare, PlaceLight({}, day, at + middle, 7, turn));
+        double off = 0, sum = 0, without = 0;
         int n = 0;
         for (float x = -2.5f; x <= 2.5f; x += 1)
             for (float y = 0.5f; y <= 3.5f; y += 1)
@@ -266,11 +278,14 @@ void testPrefab(Device& d) {
                         const WorldPosition p = at + rotate(turn, Vec3{x, y, z});
                         const float got = luminance(sampleProbes({v}, p, {}).on(rotate(turn, normal))), want = luminance(sampleProbes({right}, p, {}).on(rotate(turn, normal)));
                         off += std::abs(got - want);
+                        without += std::abs(luminance(sampleProbes({bare}, p, {}).on(rotate(turn, normal))) - want);
                         sum += want;
                         ++n;
                     }
-        std::printf("  %s: light %.3f, off by %.3f (%.0f %%); worked out in %.1f ms\n", hall ? "in a hall" : "under the sky", sum / n, off / n, off / sum * 100, took);
-        CHECK(off / sum < (hall ? 0.35 : 0.2));
+        std::printf("  %s: light %.3f, off by %.3f (without the field by %.3f); worked out in %.1f ms\n", name, sum / n, off / n, without / n, took);
+        // (a dark place is told from the sky, but how the light in it is spread is known only roughly)
+        if (hall) CHECK(off < without * (yaw < 1.0f ? 0.5 : 0.15));
+        else CHECK(off < sum * 0.2);
     }
 }
 

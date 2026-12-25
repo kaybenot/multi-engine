@@ -15,6 +15,13 @@ float smooth(float v, float from, float to) {
 }
 float luminance(Vec3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
 
+// What a surface facing `n` gets, in proportion: exact for a bright ground under a dimmer sky, where ProbeSample::on(), made for
+// single bright directions, says too much from above.
+Vec3 facing(const ProbeSample& s, Vec3 n) {
+    const Vec3 v = s.light + s.along[0] * n.x + s.along[1] * n.y + s.along[2] * n.z;
+    return {std::max(v.x, 0.0f), std::max(v.y, 0.0f), std::max(v.z, 0.0f)};
+}
+
 // The part of a volume near a place, in another light.
 bool relitNear(const ProbeVolume& v, const DistantLight& day, const WorldPosition& center, float radius, ProbeVolume& out) {
     const ProbeGrid& g = *v.grid;
@@ -49,7 +56,8 @@ bool relitNear(const ProbeVolume& v, const DistantLight& day, const WorldPositio
         grid->tiles[i] = std::move(copy);
     }
     out = v;
-    out.range = 0.0f;
+    out.range = out.blendDistance = 0.0f;
+    out.strength = 1.0f;
     out.grid = std::move(grid);
     return any;
 }
@@ -81,7 +89,7 @@ PlaceLight::PlaceLight(const std::vector<ProbeVolume>& around, const DistantLigh
     usual_ = day_;
     usual_.toSun = rotate(conjugate(axes), day_.toSun);
     for (float up = 0.0f; up <= radius; up += std::max(radius * 0.125f, 0.25f))
-        if (DistantLight known; ask(center + Vec3{0, up, 0}, known)) {
+        if (DistantLight known; ask(center + Vec3{0, up, 0}, {}, known)) {
             usual_ = known;
             break;
         }
@@ -104,29 +112,36 @@ Vec3 PlaceLight::open(Vec3 normal) const {
     return sum * (1.0f / weight);
 }
 
-DistantLight PlaceLight::at(const WorldPosition& place) const {
+DistantLight PlaceLight::at(const WorldPosition& place, Vec3 way) const {
     DistantLight out;
-    return ask(place, out) ? out : usual_;
+    return ask(place, way, out) ? out : usual_;
 }
 
-bool PlaceLight::ask(const WorldPosition& place, DistantLight& out) const {
+bool PlaceLight::ask(const WorldPosition& place, Vec3 way, DistantLight& out) const {
     const ProbeSample lit = sampleProbes(lit_, place, {});
     if (!(lit.weight > 0.05f)) return false;
     out = day_;
     out.toSun = rotate(conjugate(turned_), day_.toSun);
     // What comes from a direction there, by what a surface facing it gets: less than under the bare sky, a share of the sky's;
     // more, the rest on top (a lamp in front of the window, a wall in the sun).
-    const auto from = [&](int way, Vec3 sky) {
-        const Vec3 bare = bare_[way], known = lit.on(axes_[way]) + bare * (1.0f - lit.weight);
+    const auto from = [&](Vec3 normal, Vec3 bare, Vec3 sky) {
+        const Vec3 known = facing(lit, normal) + bare * (1.0f - lit.weight);
         const auto one = [](float s, float b, float k) { return k <= b ? (b > 0.0f ? s * std::max(k, 0.0f) / b : 0.0f) : s + (k - b); };
         return Vec3{one(sky.x, bare.x, known.x), one(sky.y, bare.y, known.y), one(sky.z, bare.z, known.z)};
     };
-    out.up = from(0, day_.up);
-    out.down = from(1, day_.down);
-    out.horizon = (from(2, day_.horizon) + from(3, day_.horizon) + from(4, day_.horizon) + from(5, day_.horizon)) * 0.25f;
+    out.up = from(axes_[0], bare_[0], day_.up);
+    out.down = from(axes_[1], bare_[1], day_.down);
+    out.horizon = (from(axes_[2], bare_[2], day_.horizon) + from(axes_[3], bare_[3], day_.horizon) + from(axes_[4], bare_[4], day_.horizon) + from(axes_[5], bare_[5], day_.horizon)) * 0.25f;
+    if (const float one = std::sqrt(lengthSq(way)); one > 1e-3f) {
+        // (between the four sides, the bare sky is as at them)
+        const Vec3 n = way * (1.0f / one);
+        const float side = n.x * n.x + n.z * n.z, share = std::min(one, 1.0f);
+        const Vec3 bare = bare_[2] * side + (n.y > 0.0f ? bare_[0] : bare_[1]) * (1.0f - side);
+        out.horizon = out.horizon * (1.0f - share) + from(rotate(turned_, n), bare, day_.horizon) * share;
+    }
     // The sun, by how much of the sky around it can be seen from there.
     const Vec3 toSun = day_.toSun;
-    const float seen = luminance(sampleProbes(white_, place, {}).on(toSun)) - luminance(sampleProbes(lamps_, place, {}).on(toSun));
+    const float seen = luminance(facing(sampleProbes(white_, place, {}), toSun)) - luminance(facing(sampleProbes(lamps_, place, {}), toSun));
     const float all = std::max(0.5f + 0.5f * toSun.y, 0.05f);  // of a white sky over a black ground
     out.sun = day_.sun * (1.0f - lit.weight * (1.0f - smooth(seen / (all * lit.weight), 0.3f, 0.8f)));
     return true;
@@ -139,6 +154,21 @@ std::shared_ptr<const ProbeGrid> lightPrefab(const ProbeVolume& prefab, const Pl
     out->suns.clear();
     out->tiles.assign(g.tileCount(), nullptr);
     const float side = g.spacing * 3.0f * static_cast<float>(g.tileBricks);
+    // Which way each of its places gets light from the sides: a room with one window that of the window alone.
+    DistantLight sides, none;
+    sides.horizon = {1, 1, 1};
+    std::vector<ProbeVolume> lit(1), dark(1);
+    const float all = std::sqrt(lengthSq(g.size()));
+    relitNear(prefab, sides, prefab.corner, all, lit[0]);
+    relitNear(prefab, none, prefab.corner, all, dark[0]);
+    const auto way = [&](Vec3 local) {
+        const WorldPosition at = prefab.corner + rotate(prefab.rotation, local);
+        const ProbeSample a = sampleProbes(lit, at, {}), b = sampleProbes(dark, at, {});
+        const float light = luminance(a.light) - luminance(b.light);
+        if (!(light > 1e-5f)) return Vec3{};
+        const Vec3 along{luminance(a.along[0] - b.along[0]), luminance(a.along[1] - b.along[1]), luminance(a.along[2] - b.along[2])};
+        return rotate(conjugate(prefab.rotation), along) * (1.0f / light);
+    };
     for (uint32_t i = 0; i < g.tileCount(); ++i) {
         if (!g.has(i)) continue;
         const std::shared_ptr<const ProbeTile> tile = g.tile(i);
@@ -148,7 +178,7 @@ std::shared_ptr<const ProbeGrid> lightPrefab(const ProbeVolume& prefab, const Pl
             continue;
         }
         const Vec3 low = Vec3{static_cast<float>(i % g.tilesX()), static_cast<float>(i / g.tilesX() % g.tilesY()), static_cast<float>(i / (g.tilesX() * g.tilesY()))} * side;
-        RelitTile lit = relight(g, *tile, [&](Vec3 at) { return place.at(prefab.corner + rotate(prefab.rotation, low + at)); });
+        RelitTile lit = relight(g, *tile, [&](Vec3 at) { return place.at(prefab.corner + rotate(prefab.rotation, low + at), way(low + at)); });
         auto copy = std::make_shared<ProbeTile>(*tile);
         copy->light = std::move(lit.light);
         copy->scale = lit.scale;

@@ -45,6 +45,9 @@ struct DistanceResult {
 };
 static_assert(sizeof(DistanceResult) == 171 * 4);
 
+/// Turns the sums a DistanceJob read back into results: work for another thread when there are many.
+void fitDistances(std::vector<DistanceResult>& sums, uint32_t raysPerSide = 4);
+
 /// The direction of a point of the octahedral map (0..1 both ways), in the grid's axes; the shaders' meOctaDirection.
 Vec3 octaDirection(float u, float v);
 
@@ -61,6 +64,8 @@ public:
     bool done() const { return done_; }
     float progress() const { return count_ == 0 || done_ ? 1.0f : static_cast<float>(next_) / static_cast<float>(count_); }
     std::vector<DistanceResult> results() const;  // in the order of the places; empty before done()
+    /// What the GPU wrote, quick to take: fitDistances() makes the results of it, on any thread.
+    std::vector<DistanceResult> sums() const;
 
 private:
     friend class DistanceTracer;

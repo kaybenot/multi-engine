@@ -17,11 +17,12 @@ public:
     PlaceLight(const std::vector<render::ProbeVolume>& around, const render::DistantLight& day, const WorldPosition& center, float radius, const Quat& axes);
     /// Some of the volumes know something there.
     bool any() const { return any_; }
-    render::DistantLight at(const WorldPosition& place) const;
+    /// `way`: where the light from the sides reaches the place from, along `axes` (0: from all sides alike), at most of length 1.
+    render::DistantLight at(const WorldPosition& place, Vec3 way = {}) const;
 
 private:
     Vec3 open(Vec3 normal) const;  // what a surface gets under the bare sky
-    bool ask(const WorldPosition& place, render::DistantLight& out) const;
+    bool ask(const WorldPosition& place, Vec3 way, render::DistantLight& out) const;
     render::DistantLight day_, usual_;  // usual_: where the probes know nothing (a cellar)
     Vec3 axes_[6], bare_[6];            // the ways light comes from (up, down, four sides), and what faces them under the bare sky
     Quat turned_;

@@ -4,6 +4,7 @@
 #include "LightProbeRendering.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -17,6 +18,7 @@
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/render/RendererExtension.h"
+#include "me/render/SceneRenderer.h"
 #include "me/render/SceneTypes.h"
 #include "me/runtime/WorldHost.h"
 #include "me/world/Builtins.h"
@@ -82,6 +84,7 @@ public:
     struct Shown {
         std::unique_ptr<lightprobes::ProbeField> field;
         DistantLight day;
+        bool known = false;  // `day` is what the renderer lights with; else what the lights of the world say
         std::chrono::steady_clock::time_point last{}, seen{};
         std::map<EntityId, PlacedPrefab> prefabs;
     };
@@ -123,6 +126,10 @@ public:
                 failed_ = true;
                 return;
             }
+        }
+        if (DistantLight now; renderer_->distantLight(now)) {
+            shown.day = now;
+            shown.known = true;
         }
         lightprobes::ProbeFieldSettings s;
         s.spacing = wanted->spacing;
@@ -217,7 +224,7 @@ FieldExtension::Shown* collectField(const World& world, SceneLighting& lighting)
     // (this hook does not say which renderer asks: a world has a field in one of them)
     for (FieldExtension* e : FieldExtension::all())
         if (FieldExtension::Shown* s = e->shown(world)) {
-            s->day = distantLight(lighting);
+            if (!s->known) s->day = distantLight(lighting);
             if (s->field) s->field->collect(lighting.probes);
             std::erase_if(s->prefabs, [&](const auto& p) { return !p.second.job.valid() && s->last - p.second.seen > std::chrono::seconds(3); });
             return s;
@@ -251,7 +258,8 @@ void collect(const World& world, const WorldHost* client, SceneLighting& lightin
         p.strength = v->intensity;
         p.blendDistance = std::max(v->blendDistance, 0.0f);
         p.priority = v->priority;
-        p.id = e;
+        p.range = std::max(v->loadDistance, 0.0f);
+        p.id = std::max<uint64_t>(reinterpret_cast<uintptr_t>(&world) * 0x9E3779B97F4A7C15ull ^ uint64_t{e}, 1);
         if (shown && !field.empty() && !p.grid->suns.empty() && v->scope == static_cast<uint32_t>(ProbeScope::Prefab)) lightAtItsPlace(*shown, e, field, p);
         lighting.probes.push_back(std::move(p));
         lighting.baked = true;

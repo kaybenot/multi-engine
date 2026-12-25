@@ -109,6 +109,7 @@ public:
     };
 
 private:
+    friend std::shared_ptr<render::ProbeGrid> packProbes(const ProbeLayout& layout, float spacing, const std::vector<Probe>& probes, Stats* stats);
     struct Work;  // what its jobs on other threads share with it: it may be dropped at any time
     ProbeBake(raytracing::PathTracer& tracer, raytracing::DistanceTracer& distances, std::shared_ptr<raytracing::RayScene> scene, const ProbeBakeSettings& settings);
     bool fail(std::string why);
@@ -116,7 +117,7 @@ private:
     bool startLight(std::string* why);
     void background(void (*piece)(Work&));
 
-    enum class Stage : uint8_t { Preparing, Distances, Moving, MovedDistances, Light, Choosing, Packing, Done };
+    enum class Stage : uint8_t { Preparing, Distances, MovedDistances, Light, Choosing, Packing, Done };
     raytracing::PathTracer& tracer_;
     raytracing::DistanceTracer& distances_;
     std::shared_ptr<raytracing::RayScene> scene_;

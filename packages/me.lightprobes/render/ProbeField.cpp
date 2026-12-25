@@ -1,8 +1,8 @@
 #include "ProbeField.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <numbers>
 
 namespace me::lightprobes {
 namespace {
@@ -14,6 +14,8 @@ constexpr size_t kAtOnce = 6;        // bakes of tiles: each has one portion of 
 constexpr float kFramesOfWork = 3;   // about as many frames pass from handing in a portion to the next one
 constexpr float kIdle = 2.0f;        // s a region stays without a camera
 constexpr uint64_t kFieldIds = 0x50F1'E1D0'0000'0000ull;
+
+std::atomic<uint64_t> g_generations{0};  // (a renderer tells volumes of all worlds apart by it)
 
 int64_t tileOf(double v, double side) { return static_cast<int64_t>(std::floor(v / side)); }
 
@@ -122,7 +124,7 @@ void ProbeField::updateRegion(const World& world, Region& r, const ProbeFieldSet
     const bool spread = !s.skyOnly && sunMoves_ && s.suns > 0;
     if (r.generations.empty() || r.generations.back().spacing != s.spacing || r.generations.back().skyOnly != s.skyOnly || r.generations.back().spread != spread) {
         Generation g;
-        g.id = nextId_++;
+        g.id = ++g_generations;
         g.spacing = s.spacing;
         g.skyOnly = s.skyOnly;
         g.spread = spread;

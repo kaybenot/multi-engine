@@ -10,10 +10,13 @@ void registerLightProbeComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(LightProbeVolume, size, Vec3, Reliable),
                                                               ME_FIELD(LightProbeVolume, center, Vec3, Reliable),
                                                               ME_FIELD(LightProbeVolume, spacing, Float, Reliable),
+                                                              ME_FIELD(LightProbeVolume, widest, Float, Reliable),
                                                               ME_FIELD(LightProbeVolume, placement, UInt, Reliable),
                                                               ME_FIELD(LightProbeVolume, intensity, Float, Reliable),
                                                               ME_FIELD(LightProbeVolume, blendDistance, Float, Reliable),
                                                               ME_FIELD(LightProbeVolume, priority, Int, Reliable),
+                                                              ME_FIELD(LightProbeVolume, followDay, UInt, Reliable),
+                                                              ME_FIELD(LightProbeVolume, loadDistance, Float, Reliable),
                                                               ME_FIELD(LightProbeVolume, scope, UInt, Reliable),
                                                           });
     registry.add<LightProbeField>(kLightProbeFieldName, {

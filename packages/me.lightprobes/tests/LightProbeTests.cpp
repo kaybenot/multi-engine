@@ -39,6 +39,7 @@ using namespace me::lightprobes;
 using namespace me::raytracing;
 using render::ProbeGrid;
 using render::ProbeSample;
+using render::ProbeTile;
 using render::ProbeVolume;
 using render::sampleProbes;
 using render::SceneLighting;
@@ -61,6 +62,31 @@ DistanceResult openAir() {
     for (float& n : r.nearness) n = 0.25f;
     r.free = (1u << 27) - 1;
     return r;
+}
+
+// A grid with every tile changed.
+template <class F>
+std::shared_ptr<ProbeGrid> changed(const ProbeGrid& grid, F&& change) {
+    auto out = std::make_shared<ProbeGrid>(grid);
+    for (auto& tile : out->tiles) {
+        if (!tile) continue;
+        auto copy = std::make_shared<ProbeTile>(*tile);
+        change(*copy);
+        tile = std::move(copy);
+    }
+    return out;
+}
+std::shared_ptr<ProbeGrid> withoutVisibility(const ProbeGrid& grid) {
+    return changed(grid, [](ProbeTile& t) {
+        for (auto& b : t.bricks) b.guarded = 0;
+    });
+}
+// It can be drawn, tiles included.
+bool sound(const ProbeGrid& grid) {
+    if (!grid.valid()) return false;
+    for (const auto& tile : grid.tiles)
+        if (tile && !tile->valid(grid.tileBricks, grid.suns.size())) return false;
+    return true;
 }
 
 // Light that depends on the place, so that every probe is told from its neighbours.
@@ -86,7 +112,7 @@ void testGrid() {
     CHECK(near(l.corner.x, -3.0f, 1e-5f) && near(l.size.z, 15.0f, 1e-5f));
     auto probes = openProbes(l);
     auto grid = packProbes(l, 1.0f, probes);
-    CHECK(grid->valid() && grid->bricks.size() == 10 && grid->visibility.empty());
+    CHECK(sound(*grid) && grid->tiles.size() == 1 && grid->brickCount() == 10 && grid->tiles[0]->visibility.empty());
     ProbeVolume v;
     v.grid = grid;
     v.corner = WorldPosition::at(1e6, 5, 0);
@@ -115,7 +141,7 @@ void testGrid() {
     grid = packProbes(l, 1.0f, probes);
     v.grid = grid;
     v.blendDistance = 0;
-    CHECK(grid->scale > 1.0f && near(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 1.5f}, {}).light.x / 2e6f, 1.0f, 2e-3f));
+    CHECK(grid->tiles[0]->scale > 1.0f && near(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 1.5f}, {}).light.x / 2e6f, 1.0f, 2e-3f));
 
     // half floats
     for (const float f : {0.0f, 1.0f, -2.5f, 6.1e-5f, 3e-6f, 65504.0f, 0.333251953125f}) CHECK(near(render::fromHalf(render::toHalf(f)), f, std::abs(f) * 1e-3f + 3e-8f));
@@ -126,7 +152,7 @@ void testGrid() {
     for (size_t i = 0; i < probes.size(); ++i) probes[i].wanted = i / (7 * 4) < 3;  // z = 0, 1, 2
     grid = packProbes(l, 1.0f, probes);
     v.grid = grid;
-    CHECK(grid->bricks.size() == 2 && grid->corners.size() == 128 && !grid->visibility.empty());
+    CHECK(grid->brickCount() == 2 && grid->tiles[0]->corners.size() == 128 && !grid->tiles[0]->visibility.empty());
     CHECK(near(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 1.5f}, {}).weight, 1.0f, 1e-3f));
     CHECK(near(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 2.75f}, {}).weight, 0.25f, 1e-3f));
     CHECK(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 4}, {}).weight == 0.0f);
@@ -145,14 +171,15 @@ void testFiles() {
     const std::string bytes = writeProbes(b);
     std::string error;
     const auto back = readProbes(bytes, &error);
-    CHECK(back && back->corner.y == 2.0f && back->samples == 77 && back->probes == 99 && back->grid->light == b.grid->light && back->grid->visibility == b.grid->visibility && back->grid->corners.size() == b.grid->corners.size());
-    CHECK(back && back->grid->bricks[0].guarded == b.grid->bricks[0].guarded && back->grid->bricks[0].guarded != 0);
+    CHECK(back && back->corner.y == 2.0f && back->samples == 77 && back->probes == 99 && back->grid->tiles[0]->light == b.grid->tiles[0]->light && back->grid->tiles[0]->visibility == b.grid->tiles[0]->visibility &&
+          back->grid->tiles[0]->corners.size() == b.grid->tiles[0]->corners.size());
+    CHECK(back && back->grid->tiles[0]->bricks[0].guarded == b.grid->tiles[0]->bricks[0].guarded && back->grid->tiles[0]->bricks[0].guarded != 0);
     // cut short, and with every byte of its head changed: refused or read, never worse
     for (size_t n = 0; n < bytes.size(); n += n < 200 ? 1 : 997) CHECK(!readProbes(bytes.substr(0, n), &error));
     for (size_t i = 0; i < 180; ++i) {
         std::string bad = bytes;
         bad[i] = static_cast<char>(bad[i] ^ 0x7F);
-        if (const auto p = readProbes(bad)) CHECK(p->grid->valid());
+        if (const auto p = readProbes(bad)) CHECK(sound(*p->grid));
     }
     std::string newer = bytes;
     newer[8] = 9;
@@ -389,7 +416,7 @@ void testHouse(const Tracing& t) {
         const auto start = std::chrono::steady_clock::now();
         bake->finish();
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        CHECK(bake->grid() && bake->error().empty() && bake->grid()->valid());
+        CHECK(bake->grid() && bake->error().empty() && sound(*bake->grid()));
         const ProbeBake::Stats& st = bake->stats();
         std::printf(" spacing %.1f, yaw %.1f: %u probes (%u in walls), %u bricks, %u of %u cells guarded, %.0f KB, noise %.3f, %.1f s\n", c.spacing, c.yaw, st.probes, st.inWalls, st.bricks,
                     st.guardedCells, st.bricks * 27, static_cast<double>(bake->grid()->bytes()) / 1024, st.noise, seconds);
@@ -398,10 +425,8 @@ void testHouse(const Tracing& t) {
         v.rotation = s.rotation;
         v.corner = WorldPosition(s.center + rotate(s.rotation, probeLayout(s.size, s.spacing).corner));
         // the same light read as plain probes do: only between the eight around, whatever stands there
-        auto open = std::make_shared<ProbeGrid>(*bake->grid());
-        for (auto& b : open->bricks) b.guarded = 0;
         ProbeVolume plain = v;
-        plain.grid = open;
+        plain.grid = withoutVisibility(*bake->grid());
         for (int r = 0; r < 4; ++r) {
             const Fit f = compare(points[r], truth[r], v), p = compare(points[r], truth[r], plain);
             std::printf("  %-32s light %.4f, probes %.4f, off by %.4f (worst %.4f); without visibility %.4f, off by %.4f (worst %.4f)\n", kRooms[r].name, f.truth, f.mean, f.error,
@@ -437,9 +462,9 @@ void testPoints(const Tracing& t) {
     if (!all || !some) return;
     all->finish();
     some->finish();
-    CHECK(some->error().empty() && some->grid() && some->grid()->valid());
+    CHECK(some->error().empty() && some->grid() && sound(*some->grid()));
     if (!some->grid()) return;
-    CHECK(some->stats().probes < all->stats().probes / 10 && some->grid()->bricks.size() < all->grid()->bricks.size());
+    CHECK(some->stats().probes < all->stats().probes / 10 && some->grid()->brickCount() < all->grid()->brickCount());
     ProbeVolume a, b;
     a.grid = all->grid();
     b.grid = some->grid();
@@ -557,10 +582,10 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
         v.corner = world(corner);
         v.rotation = turn;
         v.strength = kUnit;
-        auto even = std::make_shared<ProbeGrid>(*bake->grid());
-        even->scale = 1.0f;
-        for (size_t i = 0; i < even->light.size(); ++i) even->light[i] = render::toHalf(i % ProbeGrid::kLightValues < 256 && i % 4 < 3 ? 1.0f : 0.0f);
-        v.grid = even;
+        v.grid = changed(*bake->grid(), [](ProbeTile& t) {
+            t.scale = 1.0f;
+            for (size_t i = 0; i < t.light.size(); ++i) t.light[i] = render::toHalf(i % ProbeGrid::kLightValues < 256 && i % 4 < 3 ? 1.0f : 0.0f);
+        });
         view.lighting.probes = {v};
         const auto white = draw();
         double ofSky = 0.0, ofProbes = 0.0;
@@ -569,9 +594,7 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
         const auto lit = draw();
         if (c.yaw == 0.0f && c.path == RenderPath::ClusteredForward) {
             save("probes", lit);
-            auto plain = std::make_shared<ProbeGrid>(*bake->grid());
-            for (auto& b : plain->bricks) b.guarded = 0;
-            view.lighting.probes[0].grid = plain;
+            view.lighting.probes[0].grid = withoutVisibility(*bake->grid());
             const auto leaking = draw();
             save("without_visibility", leaking);
 
