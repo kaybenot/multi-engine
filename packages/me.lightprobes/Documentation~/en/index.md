@@ -91,13 +91,13 @@ public struct Blackout : IComponent
 
 public sealed class BlackoutSystem : ServerSystem
 {
-    public override void OnUpdate()
+    public override void OnTick(float dt)
     {
         foreach (var (house, blackout) in World.Query<Blackout>())
         {
             if (!World.Has<LightProbeVolume>(house)) continue;
             ref LightProbeVolume probes = ref World.Get<LightProbeVolume>(house);
-            probes.Intensity = Math.Max(probes.Intensity - Time.DeltaTime / Math.Max(blackout.Seconds, 0.01f), 0);
+            probes.Intensity = Math.Max(probes.Intensity - dt / Math.Max(blackout.Seconds, 0.01f), 0);
         }
     }
 }
