@@ -4,8 +4,8 @@ me_add_package(
     TARGET me_rendering
     SOURCES
         src/Mesh.cpp
-        src/MeshLods.cpp
         src/BakeGeometry.cpp
+        src/MeshLods.cpp
         src/Foliage.cpp
         src/ReflectionProbe.cpp
         src/RenderingAssets.cpp

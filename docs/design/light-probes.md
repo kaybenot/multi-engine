@@ -2,7 +2,7 @@
 
 Part 7 of the lighting plan. Builds on [base light](base-light.md) (where surfaces ask), [ray tracing](ray-tracing.md) (the path tracer) and [light baking](light-baking.md) (the scene of a map).
 
-Status: done (package `me.lightprobes`, package ABI 73). Adaptive probes, bakes of prefabs for generated worlds and live light are to use the same grid.
+Status: done (package `me.lightprobes`, package ABI 76). Adaptive probes, bakes of prefabs for generated worlds and live light are to use the same grid.
 
 ## 1. Decision
 
