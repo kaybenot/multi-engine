@@ -60,6 +60,7 @@ struct PlayerSettings {
     int windowHeight = 900;
     bool fullscreen = false;
     bool vsync = true;
+    int frameRateLimit = 0;       // at most this many frames per second; 0 = no limit (C#: DisplaySettings.FrameRateLimit)
     // Where game clients keep Prefs (C#): false = the player's user folder (%APPDATA%\Company\Game),
     // true = Saved/ next to the executable (portable games, USB sticks).
     bool prefsInGameFolder = false;

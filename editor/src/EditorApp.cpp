@@ -1210,6 +1210,14 @@ void EditorApp::startPlay() {
     packages_.configure(project_.settings);
     if (!play_.start(*managedModule_, &packages_)) return;
     play_.setInputClient(nullptr);
+    {  // the frame rate limit as a build starts with it: the first client's stored choice, else the project's (the game's code changes it)
+        int32_t limit = project_.settings.player.frameRateLimit;
+        json prefs;
+        if (DisplayPrefs display; scene::readJson(project_.root / "Saved" / "Prefs" / "Client0.json", prefs) && readDisplayPrefs(prefs, display) &&
+                                  display.frameRateLimit >= 0)
+            limit = display.frameRateLimit;
+        setFrameRateLimit(limit);
+    }
     game_.playStarted();
     // Like a real game: the Game view shows (and controls) the first client; the Scene view and the
     // Hierarchy show the same client's world (PlayService::start).
@@ -1256,6 +1264,7 @@ void EditorApp::stopPlay() {
     if (!play_.running()) return;
     play_.setInputClient(nullptr);
     setActiveQualityLevel(-1);  // the game's quality choice ends with it (a build starts at the default too)
+    setFrameRateLimit(0);
     game_.playStopping();
     events_.reset();
     play_.stop();

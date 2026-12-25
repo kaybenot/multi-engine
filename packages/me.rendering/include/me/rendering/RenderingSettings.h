@@ -385,15 +385,17 @@ const ShaderWarmupBridge* shaderWarmupBridge();
 
 /// The player's display settings (C#: DisplaySettings): stored in the client's prefs.json under these keys and
 /// read by the game client at start, before the window opens (like "graphics.api"). Missing keys: Project
-/// Settings > Player (window size, Fullscreen = borderless, V-Sync).
+/// Settings > Player (window size, Fullscreen = borderless, V-Sync, frame rate limit).
 inline constexpr const char* kDisplayModePrefsKey = "display.windowMode";    ///< "windowed", "borderless", "fullscreen"
 inline constexpr const char* kDisplayResolutionPrefsKey = "display.resolution";  ///< "1920x1080" (pixels)
 inline constexpr const char* kDisplayVsyncPrefsKey = "display.vsync";          ///< true / false
+inline constexpr const char* kDisplayFrameRateLimitPrefsKey = "display.frameRateLimit";  ///< frames per second, 0 = no limit
 struct DisplayPrefs {
     int32_t mode = -1;    ///< 0 windowed, 1 borderless, 2 fullscreen; -1 not set
     int32_t width = 0;    ///< 0 not set
     int32_t height = 0;
     int32_t vsync = -1;   ///< 0 / 1; -1 not set
+    int32_t frameRateLimit = -1;  ///< 0 = no limit; -1 not set
 };
 /// Reads the display keys of a prefs.json object; wrong values count as not set. True when any key was set.
 bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out);
@@ -414,6 +416,12 @@ struct DisplayBridge {
 };
 void setDisplayBridge(const DisplayBridge* bridge);  ///< null: none (the bridge must outlive its use)
 const DisplayBridge* displayBridge();
+
+/// The most frames per second this process draws, 0 = no limit (C#: DisplaySettings.FrameRateLimit). Set at start by the
+/// game client, and by the editor for its play mode (Project Settings > Player, the player's prefs); game code changes
+/// it any time, on any thread. Their main loops read it before every frame (me/core/FrameLimiter.h).
+void setFrameRateLimit(int32_t fps);  ///< below 0: no limit
+int32_t frameRateLimit();
 
 /// Emitted into the game world when a warm-up has finished (C#: ShaderWarmupCompleted).
 struct ShaderWarmupCompleted {
