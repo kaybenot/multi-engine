@@ -28,6 +28,7 @@ if(ME_BUILD_TESTS)
         target_link_libraries(terrain_bodies_tests PRIVATE me_core me_physics)
         me_warnings(terrain_bodies_tests)
         add_test(NAME terrain_bodies_tests COMMAND terrain_bodies_tests)
+        set_tests_properties(terrain_bodies_tests PROPERTIES RUN_SERIAL ON)  # it measures the time of a step
     endif()
     add_executable(path_joint_tests tests/PathJointTests.cpp)
     target_link_libraries(path_joint_tests PRIVATE me_physics me_netcode me_core)
