@@ -30,6 +30,7 @@
 #include "ClusteredForward.h"
 #include "DeferredLighting.h"
 #include "MeshArena.h"
+#include "SceneRendererInternal.h"
 #include "Shadows.h"
 #include "Sky.h"
 #include "TextureCompression.h"
@@ -3997,6 +3998,23 @@ bool usesRayQueries(const std::filesystem::path& spirv) {
     return false;
 }
 
+// Passes without a fragment stage run a material's vertex shader with meDepthOnly set (me_graph_main.slang).
+void testDepthOnlyVertices() {
+    std::printf("vertex shaders of depth-only passes\n");
+    using namespace scene_detail;
+    std::string error;
+    const std::vector<uint32_t> code = readSpirv(std::string(ME_SHADER_DIR) + "/default.vsMain.spv", &error);
+    CHECK(!code.empty());
+    const std::vector<uint32_t> depthOnly = withConstant(code, kDepthOnlyConstant, true);
+    CHECK(depthOnly.size() == code.size());
+    size_t changed = 0;
+    for (size_t i = 0; i < std::min(code.size(), depthOnly.size()); ++i) changed += code[i] != depthOnly[i];
+    CHECK(changed == 1);  // (0: the shader has lost the constant, and shadows cost more than they need)
+    CHECK(withConstant(depthOnly, kDepthOnlyConstant, false) == code);
+    CHECK(withConstant(code, kDepthOnlyConstant + 1000, true) == code);
+    CHECK(withConstant({0x12345678, 1, 2, 3, 4, 5}, kDepthOnlyConstant, true) == (std::vector<uint32_t>{0x12345678, 1, 2, 3, 4, 5}));
+}
+
 void testShaderVariants() {
     namespace fs = std::filesystem;
     std::printf("shader variants\n");
@@ -4126,6 +4144,7 @@ int main(int argc, char** argv) {
     testLightBaking();
     testSunTransmittance();
     testShaderVariants();
+    testDepthOnlyVertices();
     testShaderTrace();
     // what the packages register when they are loaded: terrains, water, effects
     registerTerrainRendering();

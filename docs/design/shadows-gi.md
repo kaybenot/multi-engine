@@ -158,6 +158,7 @@ Stage 2 added global illumination on probes with software ray tracing in a dista
 - With no new features enabled: depth fitting (on by default) costs one small compute; the rest zero passes. Verification: `scripts/render-bench-ab.ps1` against `build\sgi-baseline`.
 - Budgets ("High", RTX 3070, an upper-mid-range card from 2020; for a mid-range card with fewer units the cost is ~1.5–2×, to be adjusted in stage 4): contact shadows ≤ 0.3 ms, RT shadows with denoising ≤ 1.5 ms.
 - Server: none of this concerns the server (the renderer is client-side only), no new dependencies.
+- Opaque casters are drawn without a fragment stage, by the material's own vertex shader with the specialization constant `meDepthOnly` set (`me_graph_main.slang`): only the position is left, a graph's displacement and the wind included. Without it NVIDIA's driver reads every vertex input although nothing uses it: the lightmaps' second UV alone cost 0.3 ms of 3.0 ms in `render_bench`'s `many` (RTX 3070). WebGPU does without the constant.
 
 ## 8. Tests
 
