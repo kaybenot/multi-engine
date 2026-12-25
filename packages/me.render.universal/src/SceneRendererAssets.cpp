@@ -2,6 +2,7 @@
 
 #include <atomic>
 
+#include "me/assets/RuntimeMeshes.h"
 #include "me/rendering/RenderComponents.h"
 
 namespace me::render {
@@ -199,6 +200,15 @@ size_t GpuResources::loadingAssets() const {
 
 void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
     ME_PROFILE_SCOPE("Assets: upload loaded");
+    followRuntimeMeshes();
+    if (managedLoads_ && !managedLoads_->gone.empty()) {
+        const auto old = std::chrono::steady_clock::now() - std::chrono::milliseconds(500);
+        std::erase_if(managedLoads_->gone, [&](const auto& g) {
+            if (g.second > old) return false;
+            freeMesh(meshes_[g.first]);
+            return true;
+        });
+    }
     if (arena_) arena_->trim();
     static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
     perf::Measure measure(uploads);
@@ -218,11 +228,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
             const uint64_t id = it->first;
             const std::shared_ptr<const MeshData> mesh = it->second.get();
             it = managedLoads_->meshes.erase(it);
-            MeshHandle handle = mesh && !mesh->indices.empty() ? upload(*mesh) : 0;
-            if (handle) meshes_[handle].asset = id;
-            else if (mesh && mesh->indices.empty()) handle = kMeshNone;  // read but empty: an animation-only model, nothing to draw
-            else handle = meshFailed(id);
-            byAsset_[id] = handle;
+            placeMesh(id, mesh.get());
             meshes = true;
             spent = std::chrono::steady_clock::now() - start > budget;
         }
@@ -255,11 +261,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
             texturesByAsset_[d.id] = d.ok ? storeTexture(d.tex, d.id) : 0;
             textures = true;
         } else {
-            MeshHandle handle = d.ok && !d.mesh.indices.empty() ? upload(d.mesh) : 0;
-            if (handle) meshes_[handle].asset = d.id;
-            else if (d.ok && d.mesh.indices.empty()) handle = kMeshNone;  // read but empty: an animation-only model
-            else handle = meshFailed(d.id);
-            byAsset_[d.id] = handle;
+            placeMesh(d.id, d.ok ? &d.mesh : nullptr);
             meshes = true;
         }
         if (std::chrono::steady_clock::now() - start > budget) break;
@@ -287,10 +289,81 @@ std::string GpuResources::meshError(uint64_t assetId) const {
     return it == meshErrors_.end() ? std::string() : it->second;
 }
 
+namespace {
+// Which content a mesh made by code has: 0 when there is none (yet, or any more).
+uint64_t runtimeRevision(uint64_t assetId) {
+    if (isRuntimeMesh(assetId)) return RuntimeMeshes::instance().drawnRevision(assetId);
+    return hasRuntimeMesh(assetId) ? 1 : 0;  // addRuntimeMesh: one content for good
+}
+}  // namespace
+
+void GpuResources::placeMesh(uint64_t assetId, const MeshData* mesh) {
+    const auto it = byAsset_.find(assetId);
+    const MeshHandle old = it != byAsset_.end() && it->second != kMeshNone && it->second != errorMesh_ ? it->second : 0;
+    MeshHandle handle = mesh && !mesh->indices.empty() ? upload(*mesh) : 0;
+    if (handle) {
+        if (old) {  // the new content under the old handle: items of this frame name it
+            std::swap(meshes_[old], meshes_[handle]);
+            freeMesh(meshes_[handle]);
+            if (handle + 1 == meshes_.size()) meshes_.pop_back();
+            handle = old;
+        }
+        meshes_[handle].asset = assetId;
+    } else if (mesh && mesh->indices.empty()) {
+        handle = kMeshNone;  // read but empty: an animation-only model, nothing to draw
+    } else if (isRuntimeMesh(assetId) && runtimeRevision(assetId) == 0) {
+        return;  // removed while it was read
+    } else {
+        handle = meshFailed(assetId);
+    }
+    byAsset_[assetId] = handle;
+}
+
+void GpuResources::followRuntimeMeshes() {
+    if (!managedLoads_ || managedLoads_->runtime.empty()) return;
+    const uint64_t generation = RuntimeMeshes::instance().generation();
+    if (managedLoads_->runtimeGeneration == generation) return;
+    managedLoads_->runtimeGeneration = generation;
+    for (auto it = managedLoads_->runtime.begin(); it != managedLoads_->runtime.end();) {
+        const uint64_t id = it->first, revision = runtimeRevision(id);
+        if (revision == it->second) {
+            ++it;
+            continue;
+        }
+        managedLoads_->meshes.erase(id);  // a read of the old content on its way
+        if (async_) async_->meshTickets.erase(id);
+        if (revision == 0) {
+            if (const auto known = byAsset_.find(id); known != byAsset_.end()) {
+                if (known->second != 0 && known->second != kMeshNone && known->second != errorMesh_)
+                    managedLoads_->gone.emplace_back(known->second, std::chrono::steady_clock::now());
+                byAsset_.erase(known);
+            }
+            meshErrors_.erase(id);
+            it = managedLoads_->runtime.erase(it);
+            continue;
+        }
+        it->second = revision;
+        ++it;
+        if (!byAsset_.contains(id)) continue;  // meshFor() asks for it
+        if (managedAssets()) {
+            registerRenderingAssetLoaders();
+            managedLoads_->meshes[id] = async_ ? AssetManager::instance().load<MeshData>(id) : AssetManager::instance().loadNow<MeshData>(id);
+        } else if (loader_ && async_) {
+            async_->request(false, id, loader_, {});
+        } else if (MeshData data; loader_ && loader_(id, data)) {
+            placeMesh(id, &data);
+        }
+    }
+}
+
 MeshHandle GpuResources::meshFor(uint64_t assetId) {
     if (assetId == 0) return kMeshNone;  // "none": nothing is drawn
+    followRuntimeMeshes();
     auto it = byAsset_.find(assetId);
     if (it != byAsset_.end()) return it->second;
+    const uint64_t revision = runtimeRevision(assetId);
+    if (revision) managedLoads().runtime[assetId] = revision;
+    else if (isRuntimeMesh(assetId)) return kMeshLoading;  // game code has not made it yet
     MeshHandle handle = 0;
     MeshData data;
     const bool builtin = builtinMesh(assetId, data);
@@ -332,23 +405,24 @@ void GpuResources::invalidateMesh(uint64_t assetId) {
     meshErrors_.erase(assetId);
     auto it = byAsset_.find(assetId);
     if (it == byAsset_.end()) return;
-    if (it->second != 0 && it->second != errorMesh_) {
-        GpuMesh& m = meshes_[it->second];
-        releaseMeshBuffers(m);
-        if (m.skinSet) {
-            std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = skinMeshPools_;
-            const rhi::ResourceSetPool pool = m.skinPool;
-            rhi::Device* device = ctx_;
-            rhi::ResourceSet set = m.skinSet;
-            ctx_->defer([pools, pool, device, set] {
-                if (pools && !pools->empty()) device->freeSet(pool, set);  // (empty: shut down, the pools are gone)
-            });
-            m.skinSet = {};
-        }
-        m.indexCount = 0;
-        m.boneCount = 0;
-    }
+    if (it->second != 0 && it->second != kMeshNone && it->second != errorMesh_) freeMesh(meshes_[it->second]);
     byAsset_.erase(it);
+}
+
+void GpuResources::freeMesh(GpuMesh& m) {
+    releaseMeshBuffers(m);
+    if (m.skinSet) {
+        std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = skinMeshPools_;
+        const rhi::ResourceSetPool pool = m.skinPool;
+        rhi::Device* device = ctx_;
+        rhi::ResourceSet set = m.skinSet;
+        ctx_->defer([pools, pool, device, set] {
+            if (pools && !pools->empty()) device->freeSet(pool, set);  // (empty: shut down, the pools are gone)
+        });
+        m.skinSet = {};
+    }
+    m.indexCount = 0;
+    m.boneCount = 0;
 }
 
 void GpuResources::invalidateAllMeshes() {

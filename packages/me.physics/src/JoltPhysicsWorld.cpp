@@ -1833,6 +1833,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         if (own) im.shapes.push_back(im.partOf(world, ids, e, *own, t->scale, {}));
         if (!im.parts.empty())
             if (const auto it = im.parts.find(e); it != im.parts.end()) im.shapes.insert(im.shapes.end(), it->second.begin(), it->second.end());
+        std::erase_if(im.shapes, [](const ColliderPart& p) { return isAbsent(p.collider); });
         if (im.shapes.empty()) return;
         const uint32_t layer = im.shapes[0].collider.layer;
         Transform shown = *t;
@@ -2279,6 +2280,7 @@ size_t JoltPhysicsWorld::raycastAll(const WorldPosition& origin, Vec3 direction,
 
 size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosition& position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out,
                                       size_t capacity, EntityId ignore, uint32_t layerMask) const {
+    if (isAbsent(collider)) return 0;
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
@@ -2292,6 +2294,7 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosit
 
 size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, const WorldPosition& position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
                                          uint32_t layerMask) const {
+    if (isAbsent(collider)) return 0;
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, *shape, com, out, capacity, ignore, layerMask);

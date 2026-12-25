@@ -277,6 +277,9 @@ public:
     // Read everything again at the next use (the editor after it imported files, a tool that wrote assets).
     void invalidate(AssetId id);
     void invalidateAll();
+    // The content behind the id is another one now, or gone (me/assets/RuntimeMeshes.h): what is loaded or being loaded is forgotten,
+    // whatever its type, and the next load() reads anew. Holders keep what they have.
+    void forget(AssetId id);
     // Forget the assets of one type (settings they were made with changed). `alsoPut`: those of put() too.
     template <class T>
     void invalidateAll(bool alsoPut) {

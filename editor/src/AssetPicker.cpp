@@ -12,6 +12,7 @@
 #include "Thumbnails.h"
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
@@ -115,6 +116,8 @@ bool AssetPicker::field(const char* id, uint64_t& value, uint32_t mask, bool rea
         name = trf("{} (built-in)", tr(builtinMeshName(value)));
     } else if (!info && builtinMaterialName(value)) {  // the engine's default material
         name = trf("{} (built-in)", tr(builtinMaterialName(value)));
+    } else if (RuntimeMeshes::instance().contains(value)) {  // a mesh the running game made
+        name = trf("{} (made by code)", RuntimeMeshes::instance().name(value));
     } else if (!info) {
         name = trf("Missing ({})", AssetDatabase::idToString(value));
         nameColor = ui::color(ui::Role::Bad);
