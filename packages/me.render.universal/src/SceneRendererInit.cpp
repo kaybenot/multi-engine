@@ -138,22 +138,10 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     if (!createGpuDriven(shaderDirectory)) logWarn("GPU light assignment and culling are unavailable: both run on the CPU");
 
     // --- samplers [filter][wrap]
-    for (int f = 0; f < 3; ++f)
-        for (int w = 0; w < 3; ++w) {
-            rhi::SamplerDesc si;
-            si.magFilter = f == 0 ? rhi::Filter::Nearest : rhi::Filter::Linear;
-            si.minFilter = si.magFilter;
-            si.mipmapMode = f == 2 ? rhi::MipmapMode::Linear : rhi::MipmapMode::Nearest;
-            const rhi::AddressMode mode = w == 0   ? rhi::AddressMode::Repeat
-                                          : w == 1 ? rhi::AddressMode::ClampToEdge
-                                                   : rhi::AddressMode::MirroredRepeat;
-            si.addressU = si.addressV = si.addressW = mode;
-            samplers_[f][w] = device.createSampler(si);
-            if (!samplers_[f][w]) {
-                if (error) *error = "sampler";
-                return false;
-            }
-        }
+    if (!createSamplers(0.0f)) {
+        if (error) *error = "sampler";
+        return false;
+    }
     // --- built-in textures: white, black, gray, flat normal (1x1)
     const uint8_t pixels[4][4] = {{255, 255, 255, 255}, {0, 0, 0, 255}, {128, 128, 128, 255}, {128, 128, 255, 255}};
     for (const auto& p : pixels) {

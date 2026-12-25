@@ -27,6 +27,8 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.graphics/             RHI (me/rhi) + Vulkan backend, RenderGraph, AppWindow (SDL3 + ImGui), API choice at startup
   me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP; in a browser emdawnwebgpu), web/: the renderer probe
   me.render.universal/     SceneRenderer, clustered forward, shadows, renderer features, Slang shaders, MultiEngine.Rendering.Universal (C#)
+  me.upscaling.dlss/, .fsr/, .xess/  NVIDIA DLSS, AMD FSR, Intel XeSS: upscalers and frame generators (the vendors' libraries are
+                           downloaded: "vendorFiles" in package.json)
   me.raytracing/           rays through a scene on the GPU (hardware or its own tree) and a path tracer: the base of light baking
   me.lightbaking/          the scene of a map as a bake sees it (static models, terrains, materials, lights): lightmaps and probes start from it
   me.animation/            skeletons, clips, AnimationPlayer, blend trees, Animator, client-side poses, MultiEngine.Animation (C#)

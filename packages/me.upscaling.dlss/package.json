@@ -1,0 +1,56 @@
+{
+  "id": "me.upscaling.dlss",
+  "displayName": "NVIDIA DLSS",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "NVIDIA DLSS Super Resolution and DLAA (GeForce RTX), and DLSS Frame Generation with Reflex (GeForce RTX 40 series and newer): the scene is drawn smaller and DLSS makes the full picture of it, and new frames are shown between two drawn ones. Windows, Vulkan. Choose it in Project Settings > Quality or from C# (Upscaling). NVIDIA's libraries are downloaded below.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.graphics": "^0.4.0",
+    "me.rendering": "^0.4.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "native": [
+    "runtime"
+  ],
+  "vendorFiles": {
+    "name": "NVIDIA Streamline SDK (DLSS, Reflex)",
+    "version": "2.14.16",
+    "license": "https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt",
+    "terms": "NVIDIA's own license: a game may ship the libraries, must show NVIDIA's notice in its credits, and NVIDIA wants to be told before the game comes out. Read it before you accept.",
+    "platforms": [
+      "windows"
+    ],
+    "downloads": [
+      {
+        "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+        "sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
+        "size": 276016170,
+        "files": {
+          "bin/x64/sl.interposer.dll": "sl.interposer.dll",
+          "bin/x64/sl.common.dll": "sl.common.dll",
+          "bin/x64/sl.dlss.dll": "sl.dlss.dll",
+          "bin/x64/sl.dlss_g.dll": "sl.dlss_g.dll",
+          "bin/x64/sl.reflex.dll": "sl.reflex.dll",
+          "bin/x64/sl.pcl.dll": "sl.pcl.dll",
+          "bin/x64/NvLowLatencyVk.dll": "NvLowLatencyVk.dll",
+          "bin/x64/nvngx_dlss.dll": "nvngx_dlss.dll",
+          "bin/x64/nvngx_dlssg.dll": "nvngx_dlssg.dll",
+          "bin/x64/nvngx_dlss.license.txt": "nvngx_dlss.license.txt",
+          "bin/x64/reflex.license.txt": "reflex.license.txt"
+        }
+      }
+    ]
+  }
+}

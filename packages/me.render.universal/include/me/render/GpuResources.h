@@ -3,6 +3,7 @@
 // images, the meshes and textures made from assets, and how their files get there - on first use inside the
 // frame, or read in the background (setAsyncLoading) and uploaded a few milliseconds per frame. It knows
 // nothing about materials, pipelines or what a frame draws; the layers above use its handles.
+#include <array>
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -10,6 +11,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "me/render/SceneTypes.h"
@@ -252,7 +254,10 @@ protected:
     rhi::Device* ctx_ = nullptr;
     MeshLoader loader_;
     AssetLoader assetLoader_;
-    rhi::Sampler samplers_[3][3] = {};  // [filter][wrap]
+    rhi::Sampler samplers_[3][3] = {};  // [filter][wrap], with mipBias_
+    bool createSamplers(float mipBias);  // samplers_ for a mip bias (made once per bias)
+    std::vector<std::pair<float, std::array<rhi::Sampler, 9>>> samplerSets_;
+    float mipBias_ = 0.0f;
     MeshHandle errorMesh_ = 0;
     std::unordered_map<uint64_t, std::string> meshErrors_;
     std::vector<GpuMesh> meshes_;                        // index = MeshHandle (0 = cube)

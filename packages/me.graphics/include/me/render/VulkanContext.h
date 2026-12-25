@@ -35,6 +35,8 @@ struct SDL_Window;
 
 namespace me::render {
 
+class VulkanAddon;
+class VulkanFrameGenerator;
 
 class VulkanContext final : public rhi::Device {
 public:
@@ -159,6 +161,24 @@ public:
     VkDevice device() const { return device_; }
     VkQueue queue() const { return queue_; }
     uint32_t queueFamily() const { return queueFamily_; }
+    /// queue() may be used by one thread at a time: a library that submits to it from a thread of its own holds this
+    /// meanwhile, as the backend does.
+    std::mutex& queueMutex() { return queueMutex_; }
+    /// Queues nobody but add-ons uses (VulkanDeviceRequest::extraQueues).
+    struct ExtraQueue {
+        VkQueue queue = VK_NULL_HANDLE;
+        uint32_t family = 0, index = 0;
+        VkQueueFlags flags = 0;
+        bool present = false;  ///< can show the window's images
+    };
+    const std::vector<ExtraQueue>& extraQueues() const { return extraQueues_; }
+    VkSurfaceKHR surface() const { return surface_; }
+    SDL_Window* window() const { return window_; }
+    VkExtent2D swapchainExtent() const { return swapchainExtent_; }
+    /// Who makes the window's swapchain and presents (VulkanAddon.h; null: Vulkan itself), from the next frame on.
+    void setFrameGenerator(VulkanFrameGenerator* generator);
+    /// Waits until the GPU and a frame generator's threads are done with everything.
+    void idle();
     VmaAllocator allocator() const { return allocator_; }
     VkFormat swapchainFormat() const { return swapchainFormat_; }
     uint32_t swapchainImageCount() const { return static_cast<uint32_t>(swapchainImages_.size()); }
@@ -166,6 +186,7 @@ public:
     // The Vulkan version the device is used at (VK_API_VERSION_1_2 or VK_API_VERSION_1_3).
     uint32_t apiVersion() const { return apiVersion_; }
     VkImage nativeImage(rhi::Texture texture) const;
+    VkImageView nativeView(rhi::TextureView view) const;
     // The UI pass on the swapchain image (AppWindow): dynamic rendering, or a render pass when the
     // device has none (then ImGui is made for swapchainRenderPass()).
     void beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]);
@@ -242,7 +263,12 @@ private:
     VkPhysicalDevice gpu_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
+    std::mutex queueMutex_;
     uint32_t queueFamily_ = 0;
+    std::vector<ExtraQueue> extraQueues_;
+    std::vector<VulkanAddon*> addonsTold_;             // deviceCreated() was called
+    VulkanFrameGenerator* generator_ = nullptr;        // made the current swapchain
+    VulkanFrameGenerator* nextGenerator_ = nullptr;    // makes the next one
     VmaAllocator allocator_ = VK_NULL_HANDLE;
     std::string gpuName_;
     uint32_t apiVersion_ = 0;
@@ -315,6 +341,7 @@ private:
     std::vector<VkBufferMemoryBarrier2> bufferBarriers_;
     std::vector<VkMemoryBarrier2> memoryBarriers_;
     std::unordered_map<uint64_t, VkDescriptorPool> tablePools_;  // of the resource tables (createTable), one each
+    float maxLodBias_ = 2.0f;        // maxSamplerLodBias
     uint32_t maxIndirectDraws_ = 1;  // records per native call (maxDrawIndirectCount); longer multi-draws are split
     std::vector<VkBuffer> vertexBuffers_;
     std::vector<VkDeviceSize> vertexOffsets_;

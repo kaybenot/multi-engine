@@ -27,6 +27,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/packages/Package.cpp
     src/packages/PackageRegistry.cpp
     src/packages/PackageSigning.cpp
+    src/packages/VendorFiles.cpp
     src/assets/AssetDatabase.cpp
     src/assets/AssetManager.cpp
     src/assets/GeneratedAssets.cpp
