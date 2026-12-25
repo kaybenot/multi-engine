@@ -25,10 +25,23 @@ One package, `me.lightbaking`, turns a world into the scene that light is traced
 
 `Assets/Maps/<map>.light/`, next to the map as navigation meshes are, with a folder per kind.
 
+## Denoising
+
+A path tracer's result is grainy until it has thousands of samples; a denoiser gives a clean lightmap from far fewer.
+
+- `denoise()` takes an image and its mask of valid texels and returns one of the same size. Empty texels get the light around them first, so they do not darken the edges of surfaces.
+- The denoiser itself is set from outside (`setDenoiser`). The editor library of the package brings [Open Image Denoise](https://www.openimagedenoise.org/) with its network trained for lightmaps, both for light and for its direction (L1 harmonics divided by L0). Games ship without it: about 55 MB they would never use.
+- It is a prebuilt library, loaded at the first bake, on the processor only. Its parts for graphics cards need another 40 MB and drivers of their own.
+- Platforms without a build of it (Linux on ARM) and a denoiser that fails leave the image as traced, with an error that says so.
+
+Considered: a denoiser of our own in compute (a-trous wavelets). It would run anywhere, but blurs what the network keeps, and lightmaps are baked where the library exists.
+
+Measured: with an error of 40% added to every texel, the error against the true image falls to about a tenth (`denoise_tests`). Not measured: the time for a large page.
+
 ## Stages
 
 1. The scene (this note), tested against light worked out on paper.
-2. Denoising, and glowing surfaces picked as lights.
+2. Denoising (this note). Next: glowing surfaces picked as lights; until then rays find them only by chance.
 3. Lightmaps and light probes, each with a design note of its own.
 
 ## Not covered yet

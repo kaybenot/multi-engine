@@ -40,7 +40,7 @@ install(FILES README.md LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
 # licenses/<library>/. A library the build did not fetch (e.g. no editor, no Steam Audio) is skipped.
 include(FetchContent)
 foreach(dep SDL3 vulkan_headers volk vma imgui imguizmo assimp meshoptimizer slang dawn nlohmann_json enet6 monocypher zstd jolt
-            recastnavigation miniaudio signalsmith_linear signalsmith_stretch libogg libvorbis tinysoundfont steamaudio moltenvk)
+            recastnavigation miniaudio signalsmith_linear signalsmith_stretch libogg libvorbis tinysoundfont steamaudio moltenvk oidn)
     FetchContent_GetProperties(${dep})
     string(TOLOWER ${dep} _dep_lc)
     if(NOT ${_dep_lc}_POPULATED OR NOT EXISTS "${${_dep_lc}_SOURCE_DIR}")
