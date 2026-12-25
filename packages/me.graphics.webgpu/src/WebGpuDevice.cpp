@@ -165,6 +165,7 @@ WGPUVertexFormat vertexFormat(rhi::Format f) {
         case rhi::Format::RGBA8Unorm: return WGPUVertexFormat_Unorm8x4;
         case rhi::Format::RGBA8Snorm: return WGPUVertexFormat_Snorm8x4;
         case rhi::Format::RG16Float: return WGPUVertexFormat_Float16x2;
+        case rhi::Format::RG16Unorm: return WGPUVertexFormat_Unorm16x2;
         case rhi::Format::RGBA16Float: return WGPUVertexFormat_Float16x4;
         case rhi::Format::R32Uint: return WGPUVertexFormat_Uint32;
         case rhi::Format::RG8Unorm: return WGPUVertexFormat_Unorm8x2;

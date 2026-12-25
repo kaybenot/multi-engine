@@ -218,17 +218,18 @@ float meCascadeShadow(uint c, float3 positionWS, float3 n, float sinL, float tan
 // Both shader stages; normalWS moves the lookup off the surface (normal bias). Over the last 15% of a cascade's
 // slice the shadow blends into the next cascade's (two lookups there only), so the seams do not show; not into a
 // cascade many times coarser (docs/design/shadows-gi.md §3.7).
-float meMainLightShadow(float3 positionWS, float3 normalWS)
+// far: how much reaches it where no cascade does (the shadow mask of a lightmap); the cascades fade into it.
+float meMainLightShadow(float3 positionWS, float3 normalWS, float far)
 {
     uint count = uint(meFrame.shadowMain.x);
     if (count == 0)
-        return 1.0;
+        return far;
     float viewDepth = -meWorldToView(positionWS).z;
     if (viewDepth >= meFrame.shadowFade.x)
-        return 1.0;
+        return far;
     uint c = meCascadeIndex(positionWS);
     if (c >= count)
-        return 1.0;
+        return far;
     float3 n = normalize(normalWS);
     float nl = saturate(dot(n, meFrame.sunDir.xyz));
     float sinL = sqrt(saturate(1.0 - nl * nl));
@@ -243,7 +244,7 @@ float meMainLightShadow(float3 positionWS, float3 normalWS)
             break;
     }
     if (!covered)
-        return 1.0;
+        return far;
     if (c + 1 < count)
     {
         float start = c > 0 ? meFrame.cascadeSplits[c - 1] : 0.0;
@@ -264,8 +265,9 @@ float meMainLightShadow(float3 positionWS, float3 normalWS)
         }
     }
     float fade = saturate((meFrame.shadowFade.x - viewDepth) * meFrame.shadowFade.y);
-    return lerp(1.0, s, meFrame.shadowMain.y * fade);
+    return lerp(far, lerp(1.0, s, meFrame.shadowMain.y), fade);
 }
+float meMainLightShadow(float3 positionWS, float3 normalWS) { return meMainLightShadow(positionWS, normalWS, 1.0); }
 
 // ------------------------------------------------------------------------------ local lights
 // One atlas tile: 1 = lit, 0 = in shadow (no strength applied). view = index into meShadowViews.

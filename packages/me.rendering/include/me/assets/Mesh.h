@@ -18,8 +18,9 @@ struct MeshVertex {
     uint32_t color;  // RGBA8 (material base color baked per vertex for now)
     float uv[2];
     uint32_t tangent;  // packTangent(): where the texture's U grows, for normal maps. 0: none, shaders work it out per pixel
+    uint16_t lightUv[2];  // its place in the object's lightmap, 0..65535 = 0..1: no two triangles share one. All 0 in a mesh without
 };
-static_assert(sizeof(MeshVertex) == 40);
+static_assert(sizeof(MeshVertex) == 44);
 
 // Skinned meshes: which bones move a vertex and how much (parallel to MeshData::vertices).
 // Up to four influences; weights are unorm16 and add up to 65535. Bone indices point into the
@@ -61,6 +62,8 @@ struct MeshData {
     // physics, navigation and sound use that one.
     std::vector<MeshLod> lods;
 
+    /// It can have a lightmap: its vertices have places in one (MeshVertex::lightUv).
+    bool hasLightUvs() const;
     bool skinned() const { return boneCount > 0 && skin.size() == vertices.size() && !vertices.empty(); }
 };
 
@@ -69,7 +72,7 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
 void computeBounds(MeshData& mesh);
 // Format version of a .mesh file (0 if it is not one): importers redo older files.
 uint32_t meshFileVersion(const std::filesystem::path& path);
-inline constexpr uint32_t kMeshFileVersion = 5;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents
+inline constexpr uint32_t kMeshFileVersion = 6;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents, 6: places in a lightmap
 
 // Placeholder: unit cube standing on the ground (y from 0 to 1), white.
 MeshData makeCubeMesh();
@@ -128,5 +131,8 @@ inline bool unpackTangent(uint32_t packed, Vec3& t, bool& mirrored) {
     mirrored = c(24) < 0;
     return true;
 }
+
+// MeshVertex::lightUv of a place in the lightmap (0..1).
+inline uint16_t packLightUv(float v) { return static_cast<uint16_t>(v <= 0 ? 0 : v >= 1 ? 65535 : v * 65535.0f + 0.5f); }
 
 }  // namespace me

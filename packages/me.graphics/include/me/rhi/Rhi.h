@@ -82,6 +82,7 @@ enum class Format : uint32_t {
     BGRA8Srgb = 50,
     RGB10A2Unorm = 64,
     R16Float = 76,
+    RG16Unorm = 77,  // vertices only (no texture format in WebGPU)
     RG16Float = 83,
     RGBA16Uint = 95,
     RGBA16Float = 97,

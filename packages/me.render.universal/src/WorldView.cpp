@@ -187,12 +187,19 @@ void collectExtensionItems(const World& world, SceneRenderer& renderer, const st
         if (type.items) type.items(world, renderer, views, out);
 }
 
+void lightDrawItems(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& items) {
+    if (items.empty()) return;
+    for (const ExtensionType& type : RendererExtensionRegistry::instance().types())
+        if (type.light) type.light(world, renderer, views, items);
+}
+
 void collectLighting(const World& world, SceneLighting& out, const ClientHost* client) {
     const ViewComponents& c = viewComponents(world);
     const ComponentId transformId = c.transform.id, sunId = c.sun.id, ambientId = c.ambient.id;
     out.lights.clear();
     out.baked = false;
     out.sunMode = LightMode::Live;
+    out.sunMaskChannel = -1;
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
         WorldPosition position;

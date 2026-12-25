@@ -67,6 +67,8 @@ public:
         bool aerialPerspective = false;
     };
     Bindings bindings(uint32_t target) const;
+    // A 1x1 texture array: what stands in for array textures a view does not have.
+    rhi::TextureView noArray() const { return dummyArrayView_; }
     // Graph handles of this frame's resources (invalid when unused): passes that sample them
     // (opaque, transparent) declare reads so the graph orders them after the sky's passes.
     RGTexture cubeTexture() const { return frameCube_; }

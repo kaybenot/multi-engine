@@ -67,6 +67,16 @@ using TextureHandle = uint32_t;   // 0..3 = built-in white, black, gray, flat no
 // Where an object's own light comes from (ME_BASE_* in shaders/lib/me_baselight.slang).
 enum class SurfaceLightSource : uint8_t {
     Harmonics = 1,  // the same light over the whole object, by direction
+    Lightmap = 2,   // a place in the lightmaps an extension brings (RendererExtension::lightmaps), read with the mesh's second uv
+};
+
+// A layer of the lightmaps an object is on, and its place there: uv = MeshVertex::lightUv x scale + offset.
+struct LightmapPlace {
+    float scale[2] = {1, 1}, offset[2] = {0, 0};
+    int light = -1;      // layer of ExtensionLightmaps::light; -1: no light, only how open the place is (then the sky lights it)
+    int direction = -1;  // layer of ExtensionLightmaps::data with the directions and the openness; -1: the same light for every normal
+    int mask = -1;       // layer of ExtensionLightmaps::data with the shadow mask (SceneLight::maskChannel); -1: none
+    float weight = 1.0f; // the weights of an object's places add up to 1
 };
 
 // The light from its surroundings an object brings along, instead of the sky's: what a bake or light probes found for
@@ -80,6 +90,9 @@ struct SurfaceLight {
     // Harmonics: rgb (linear) of L0 and L1 (y, z, x) of the irradiance / pi in every direction, in nits (what a white surface
     // facing that way shows), with the usual normalization: a light of c from everywhere is L0 = c / 0.282095.
     float harmonics[4][3] = {};
+    // Lightmap: up to four places mixed (two sets, each its page and the page's small version while the page comes).
+    LightmapPlace maps[4];
+    uint32_t mapCount = 0;
 };
 
 struct DrawItem {
@@ -173,6 +186,7 @@ struct SceneLight {
     bool castShadows = false;            // point / spot / area (extra directional lights never do)
     float shadowStrength = 1.0f;
     LightMode mode = LightMode::Live;
+    int maskChannel = -1;                // 0-3: its channel in the shadow masks of the lightmaps (Mixed lights), -1: none
 };
 
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
@@ -216,6 +230,7 @@ struct SceneLighting {
     bool sunCastShadows = true;
     float sunShadowStrength = 1.0f;
     LightMode sunMode = LightMode::Live;
+    int sunMaskChannel = -1;  // as SceneLight::maskChannel: the shadows beyond the shadow distance come from there
     // The world shows baked light: what is in it is not drawn again (lights of LightMode::Baked; the sky keeps its sun).
     // Set by whoever loaded the bake (ExtensionType::collect, after the lights). Without it every light is live.
     bool baked = false;

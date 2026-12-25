@@ -54,7 +54,8 @@ GpuLight pack(const SceneLight& l) {
         default: break;
     }
     const Vec3 right = normalize(l.right), up = normalize(l.up);
-    set4(g.right, right.x, right.y, right.z, 0);
+    g.params[3] = static_cast<float>(l.castShadows ? std::clamp(l.maskChannel, -1, 3) + 1 : 0);
+    set4(g.right, right.x, right.y, right.z, l.shadowStrength);  // (of the shadow mask, until it gets a shadow map)
     set4(g.up, up.x, up.y, up.z, 0);
     return g;
 }

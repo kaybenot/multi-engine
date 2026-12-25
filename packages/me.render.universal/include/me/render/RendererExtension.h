@@ -33,6 +33,7 @@
 //   transparentDraws()         its draws in the transparent pass; the renderer orders them with the
 //   drawTransparent()          scene's transparent items (queue, then far to near) and calls back
 //   lights()                   lights its effects emit, for every lit material ("extension lights": frame set bindings 18, 19)
+//   lightmaps()                the textures of baked light every lit material reads (bindings 36, 37)
 //   particlePipelineLayout()   the pipeline layout of shaders whose vertices are particles
 //   effects()                  the one that plays SceneLighting::effects answers the renderer's effect API
 // and when something changes: invalidateAsset(), dropTarget().
@@ -161,6 +162,14 @@ struct ExtensionLights {
     bool binned = false;      // this view has such lights (FrameData::extensionLights)
 };
 
+/// Lightmaps an extension brings (package me.lightmaps): every lit material reads them where an object's SurfaceLight says
+/// (SurfaceLightSource::Lightmap). Layers and what a texel holds: shaders/lib/me_baselight.slang.
+struct ExtensionLightmaps {
+    rhi::TextureView light = {};  // binding 36, a 2D array: irradiance / pi x kLightmapScale (nits)
+    rhi::TextureView data = {};   // binding 37, a 2D array: directions with openness, and shadow masks
+};
+inline constexpr float kLightmapScale = 0.25f;  // (keeps white in ten suns inside a half float)
+
 /// What the renderer's effect API (SceneRenderer::effectStats, effectError, prewarmEffect; the error mesh
 /// where a broken effect plays) asks the extension that plays SceneLighting::effects (package me.vfx).
 class EffectPlayer {
@@ -231,6 +240,7 @@ public:
     virtual void transparentDraws(std::vector<ExtensionTransparentDraw>& /*out*/) const {}
     virtual void drawTransparent(RGContext& /*c*/, const ExtensionDraw& /*d*/, uint32_t /*index*/) {}
     virtual bool lights(ExtensionLights& /*out*/) const { return false; }  // true: it has such lights (the first one wins)
+    virtual bool lightmaps(ExtensionLightmaps& /*out*/) const { return false; }  // true: it has them (the first one wins)
     virtual rhi::PipelineLayout particlePipelineLayout() const { return {}; }
     virtual void invalidateAsset(uint64_t /*asset*/) {}  // an asset changed on disk (0: all of them)
     virtual void dropTarget(uint32_t /*target*/) {}      // a render target is gone: what was kept for it
@@ -268,6 +278,9 @@ struct ExtensionType {
     // they get everything an entity's model has (levels of detail, culling on the GPU, shadows, batching). Positions are
     // world space. Keep the order the same from frame to frame.
     std::function<void(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& out)> items;
+    // Gives objects their own light (DrawItem::light where nothing has given one yet, waitsForBake) once per frame, when every
+    // item is collected, in the order of the types: what is exact for a surface (lightmaps) before what is near it.
+    std::function<void(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& items)> light;
     // Functions of the package the renderer calls (a type the two agree on).
     std::shared_ptr<const void> services;
     /// The lowest renderer tier it runs on (docs/design/rhi.md): Compat (every device) or Full

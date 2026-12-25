@@ -38,7 +38,8 @@ struct MELight
     float4 positionRange;  // xyz = world position, w = range (0 for directional)
     float4 colorType;      // rgb = linear color * intensity, w = type (ME_LIGHT_*)
     float4 directionCos;   // xyz = where the light points (spot / area / directional), w = cos(outer angle)
-    float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided
+    float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided;
+                           // w = its channel in the shadow masks of lightmaps (1-4, 0: none)
     float4 right;          // area: xyz = right axis; w = shadow strength
     float4 up;             // area: xyz = up axis; w = first shadow view + 1 (0 = no shadows)
 };
@@ -106,7 +107,12 @@ bool meMainLightBaked() { return meFrame.ao.w > 0.5; }
 [[vk::binding(20, 0)]] Texture2D<float4> meScreenShadowMap;      // main light: contact shadows (r: 1 lit, 0 shadowed; white: none)
 // screen-space global illumination (shaders/ssgi.slang), at its low resolution:
 [[vk::binding(21, 0)]] Texture2D<float4> meSsgiLight;   // luminance as spherical harmonics: L0, L1 (x, y, z)
-[[vk::binding(22, 0)]] Texture2D<float4> meSsgiChroma;  // Co, Cg (L0), visibility (ambient occlusion), view depth
+// Co, Cg (L0), visibility (ambient occlusion; + ME_SSGI_COMPLETE where the base light is complete), view depth
+[[vk::binding(22, 0)]] Texture2D<float4> meSsgiChroma;
+// Two kinds of pixels share the map and are never mixed: most hold all the light from around them; those whose base light
+// is complete (lightmaps) only what moving objects add to it, and in the visibility what they cover of it.
+static const float ME_SSGI_COMPLETE = 2.0;
+bool meSsgiIsComplete(float visibility) { return visibility > 0.5 * ME_SSGI_COMPLETE + 0.5; }
 [[vk::binding(23, 0)]] Texture2D<float4> meSsgiNormal;  // the normal (octahedral, rg), history (b: meSsgiHistoryFrames), luminance moment
 // The history length (frames) of meSsgiNormal.b; above it (b / 64) the frames since the pixel last saw a moving object.
 float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
@@ -406,11 +412,12 @@ MELightSample meSampleLight(MEBrdf b, MELight light, float3 p)
 }
 
 // How much of a point / spot / area light reaches p: 1 = lit, 0 = in shadow (strength applied).
-float meLocalLightShadow(MELight light, float3 p, float3 n)
+// mask: the surface's shadow mask (meBaseShadowMask), for lights that have no shadow map in this frame.
+float meLocalLightShadow(MELight light, float3 p, float3 n, float4 mask)
 {
     uint first = uint(light.up.w);
     if (first == 0)
-        return 1.0;
+        return lerp(1.0, meMaskChannel(mask, light.params.w), light.right.w);
     float3 d = p - light.positionRange.xyz;
     uint view = first - 1;
     if (uint(light.colorType.w) != ME_LIGHT_SPOT)
@@ -419,38 +426,41 @@ float meLocalLightShadow(MELight light, float3 p, float3 n)
     return lerp(1.0, s, light.right.w);
 }
 
-float3 meShadeLight(MEBrdf b, MELight light, float3 p)
+float meLocalLightShadow(MELight light, float3 p, float3 n) { return meLocalLightShadow(light, p, n, float4(1, 1, 1, 1)); }
+
+float3 meShadeLight(MEBrdf b, MELight light, float3 p, float4 mask)
 {
     MELightSample s = meSampleLight(b, light, p);
     if (all(s.radiance <= 0))
         return 0;
-    s.radiance *= meLocalLightShadow(light, p, b.n);
+    s.radiance *= meLocalLightShadow(light, p, b.n, mask);
     return meDirect(b, s.l, s.specularL, s.specularA, s.specularNorm, s.radiance);
 }
 
 // Sum of every point / spot / area / extra directional light at a surface point.
-float3 meAdditionalLights(MEBrdf b, float3 positionWS)
+float3 meAdditionalLights(MEBrdf b, float3 positionWS, float4 mask)
 {
     float3 sum = 0;
     uint globals = meGlobalLightCount();
     for (uint i = 0; i < globals; ++i)
-        sum += meShadeLight(b, meLights[i], positionWS);
+        sum += meShadeLight(b, meLights[i], positionWS, mask);
     bool extensions = meHasExtensionLights();
     if (meLightCount() > globals || extensions)
     {
         uint index = meClusterIndex(positionWS);
         uint2 cluster = meLightCount() > globals ? meClusters[index] : uint2(0, 0);
         for (uint i = 0; i < cluster.y; ++i)
-            sum += meShadeLight(b, meLights[meLightIndices[cluster.x + i]], positionWS);
+            sum += meShadeLight(b, meLights[meLightIndices[cluster.x + i]], positionWS, mask);
         if (extensions)
         {
             uint n = meExtensionLightCount(index);
             for (uint i = 0; i < n; ++i)
-                sum += meShadeLight(b, meExtensionLight(index, i), positionWS);
+                sum += meShadeLight(b, meExtensionLight(index, i), positionWS, mask);
         }
     }
     return sum;
 }
+float3 meAdditionalLights(MEBrdf b, float3 positionWS) { return meAdditionalLights(b, positionWS, float4(1, 1, 1, 1)); }
 
 // Diffuse-only light of the additional lights (shader graph nodes, toon shading):
 // sum of light color * attenuation * N.L, and the same without N.L (for custom ramps).
@@ -506,8 +516,9 @@ bool meSsgiEnabled() { return meFrame.ssgi.x > 0.5; }
 // The screen-space GI of a point, upsampled from its low resolution: the 4 texels around the point
 // weighted bilinearly x by depth (the point's own view depth against each texel's) x by normal; when
 // none matches (a thin object only the full resolution sees), the texel of the nearest depth.
-// sh: luminance harmonics (L0, L1), cocgVis: chroma (L0) and visibility.
-void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 cocgVis)
+// sh: luminance harmonics (L0, L1), cocgVis: chroma (L0) and visibility. complete: this surface's base light is
+// (meBaseComplete); only texels of its kind count. False: there is none.
+bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 sh, out float3 cocgVis)
 {
     float4 clip = meWorldToClip(positionWS);
     float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
@@ -526,6 +537,10 @@ void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 
         int2 q = clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), int2(size) - 1);
         float4 a = meSsgiLight.Load(int3(q, 0));
         float4 b = meSsgiChroma.Load(int3(q, 0));
+        if (meSsgiIsComplete(b.z) != complete)
+            continue;
+        if (complete)
+            b.z -= ME_SSGI_COMPLETE;
         float4 c = meSsgiNormal.Load(int3(q, 0));
         float w = meScreenBilateralWeight(bilinear[i] + 1e-4, depth, b.w, normalWS, meOctDecode(c.xy), 40.0);
         sh += a * w;
@@ -549,6 +564,7 @@ void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 
         sh = nearestSh;
         cocgVis = nearestCocg;
     }
+    return nearest < 1e30;
 }
 
 // The screen-space GI harmonics evaluated in a direction through a lobe whose band-1 factor is a1: 2 / 3 is the
@@ -590,9 +606,13 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
     {
         float4 sh;
         float3 cocgVis;
-        meSsgiSample(positionWS, normalWS, sh, cocgVis);
+        bool complete = meBaseComplete(light);
+        bool found = meSsgiSample(positionWS, normalWS, complete, sh, cocgVis);
         visibility = saturate(cocgVis.z);
-        return meSsgiIrradiance(sh, cocgVis.xy, normalWS) * meFrame.ssgi.y;
+        float3 indirect = meSsgiIrradiance(sh, cocgVis.xy, normalWS) * meFrame.ssgi.y;
+        if (complete || !found)  // (complete: the map holds only what moving objects add)
+            indirect += meBaseIrradiance(light, positionWS, normalWS) * visibility;
+        return indirect;
     }
 #endif
     return meBaseIrradiance(light, positionWS, normalWS);
@@ -656,6 +676,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 {
     MEBrdf b = meBrdf(s, viewDirWS);
 
+    float4 mask = meBaseShadowMask(s.light);
     // main light (shadow looked up only where the surface faces it)
     float3 l = meMainLightDirection();
     float3 sun = meMainLightColor();
@@ -663,7 +684,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         sun = 0;
     else if (dot(b.n, l) > 0 && any(sun > 0))
     {
-        float shadow = meMainLightShadow(positionWS, b.n);
+        float shadow = meMainLightShadow(positionWS, b.n, lerp(1.0, meMaskChannel(mask, meFrame.sunColor.w), meFrame.shadowMain.y));
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
         shadow = min(shadow, meScreenShadow(positionWS));  // contact shadows: what the cascades are too coarse for
 #endif
@@ -671,7 +692,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     }
     float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
     // point / spot / area lights of this pixel's cluster
-    direct += meAdditionalLights(b, positionWS);
+    direct += meAdditionalLights(b, positionWS, mask);
 
     // ambient: diffuse from the normal, specular from the reflection direction
     float3 r = reflect(-b.v, b.n);
@@ -687,9 +708,13 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         // (sharp, specular-occluded) where they are open. The visibility is in the harmonics already (no AO on top)
         float4 sh;
         float3 cocgVis;
-        meSsgiSample(positionWS, b.n, sh, cocgVis);
+        bool complete = meBaseComplete(s.light);
+        bool found = meSsgiSample(positionWS, b.n, complete, sh, cocgVis);
         visibility = saturate(cocgVis.z);
         indirect = meSsgiIrradiance(sh, cocgVis.xy, b.n) * meFrame.ssgi.y;
+        // (over a complete base light the map holds only what moving objects add; the light itself is this sharp)
+        if (complete || !found)
+            indirect += meBaseIrradiance(s.light, positionWS, b.n) * visibility;
         float3 surroundings = meSsgiReflection(sh, cocgVis.xy, r, b.a) * meFrame.ssgi.y;
         environment = surroundings * (1.0 - visibility) + environment * meSpecularOcclusion(b.NdotV, visibility, b.perceptual);
         direct *= lerp(1.0, visibility, meFrame.ao.y);

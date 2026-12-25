@@ -76,6 +76,7 @@ struct MEVertexInput
     [[vk::location(10)]] uint light;      // per instance: where its light record is
     // per vertex too: the tangent and in w the side of the bitangent (-1 / 1); all 0 when the mesh has none
     [[vk::location(11)]] float4 tangent;
+    [[vk::location(12)]] float2 lightUv;  // per vertex: the place in the object's lightmap (0..1)
 };
 
 struct MEVaryings
@@ -84,7 +85,8 @@ struct MEVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint instLight;  // (up to here surfacelight.slang reads them)
+    nointerpolation uint instLight;
+    float2 lightUv;  // (up to here surfacelight.slang reads them)
     float3 normalOS;
     float3 bindPositionOS;
     float3 bindNormalOS;
@@ -146,6 +148,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
     g.viewDirWS = meViewDirection(g.positionWS);
     g.uv0 = float4(input.uv, 0, 0);
+    g.lightUv = input.lightUv;
     g.vertexColor = float4(meSRGBToLinear(input.color.rgb), input.color.a);
     g.color = g.vertexColor * inst.tint;
     g.clipPos = meWorldToClip(g.positionWS);
@@ -175,6 +178,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instTint = inst.tint;
     o.instRollHighlight = input.rollHighlight;
     o.instLight = input.light;
+    o.lightUv = input.lightUv;
     o.instanceId = instanceId;
     return o;
 }
@@ -206,6 +210,7 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.bindPositionOS = v.bindPositionOS;
     g.bindNormalOS = normalize(v.bindNormalOS);
     g.uv0 = v.uv0;
+    g.lightUv = v.lightUv;
     meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);  // (derivatives: outside of the branch)
     if (v.tangentWS.w != 0.0 && dot(v.tangentWS.xyz, v.tangentWS.xyz) > 1e-6)
     {

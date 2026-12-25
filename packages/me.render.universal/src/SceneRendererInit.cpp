@@ -79,6 +79,8 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[23] = {23, rhi::ResourceType::SampledTexture, 1, stages, {}};  // normals, history length
         b[24] = {24, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections: last frame's color with mips
         b[25] = {25, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // per-entity material values (MaterialValues)
+        b[26] = {36, rhi::ResourceType::SampledTexture, 1, stages, {}};  // lightmaps: light
+        b[27] = {37, rhi::ResourceType::SampledTexture, 1, stages, {}};  // lightmaps: directions, openness, shadow masks
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";

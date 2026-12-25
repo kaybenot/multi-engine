@@ -195,7 +195,9 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float historyMip = sp.trace2.w - 1.0;
     float pyramidMip = sp.light.w - 1.0;
     float bounce = sp.light.x;
-    float fallbackScale = complete ? 1.0 : sp.light.y;
+    // over a complete base light only what moving objects change is collected (the light itself is added where the surface is
+    // lit, at full resolution): directions nothing moving covers add nothing
+    float fallbackScale = complete ? 0.0 : sp.light.y;
     float noiseSlice = ssgiNoise(float2(id.xy), sp.trace2.y);
     float noiseStep = ssgiHash(id.xy, sp.trace2.y);
 
@@ -397,7 +399,9 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 float theta = (float(g) + 0.5) / 4.0 * SSGI_PI - SSGI_PI * 0.5 + n;
                 float3 dirView = V * cos(theta) + ortho * sin(theta);
                 float3 dirWS = normalize(mul(invView, float4(dirView, 0.0)).xyz);
-                float3 light = meBaseRadiance(base, positionWS, dirWS) * fallbackScale;
+                float3 light = 0;
+                if (!complete)
+                    light = meBaseRadiance(base, positionWS, dirWS) * fallbackScale;
                 float w = sectorAngle * groupSin[g] * sliceMeasure;
                 ssgiAdd(sh, light, dirWS, open * w);
                 ssgiAdd(offSh, light, dirWS, off * w);
@@ -412,7 +416,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     sh.cocg += offSh.cocg * openness;
     // covered sectors without a valid history: the average light of the covered ones with it, or (little known)
     // the fallback toward the normal times the openness
-    float3 around = meBaseRadiance(base, positionWS, nWS) * (fallbackScale * openness);
+    float3 around = meBaseRadiance(base, positionWS, nWS) * (complete ? 1.0 : fallbackScale * openness);
     float3 holeLight = knownWeight > 1e-6 ? lerp(around, knownLight / knownWeight, saturate(knownWeight / (0.1 * SSGI_PI))) : around;
     float3 ycc = meRgbToYCoCg(holeLight);
     sh.y += ycc.x * holeBasis;
@@ -420,6 +424,8 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float visibility = total > 0.0 ? saturate((visOpen + visOff * openness) / total) : 1.0;
     outA.Store(id.xy, sh.y);
     // a moving object covered more than 1% of the hemisphere (2 pi): the depth's sign tells the accumulation
+    if (complete)
+        visibility += ME_SSGI_COMPLETE;  // the later passes and the upsampling mix pixels of one kind only
     outB.Store(id.xy, float4(sh.cocg, visibility, dynamicWeight > 0.0628 ? -depth : depth));
 }
 
@@ -444,7 +450,7 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, float cap, out float wei
             if (any(q < 0) || any(q >= size))
                 continue;
             float qd = abs(tex3.Load(int3(q, 0)).w);
-            if (meScreenIsSky(qd))
+            if (meScreenIsSky(qd) || meSsgiIsComplete(tex3.Load(int3(q, 0)).z) != meSsgiIsComplete(tex3.Load(int3(id, 0)).z))
                 continue;
             int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
             float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qd, sp.uvToView);
@@ -498,7 +504,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             float4 hb = tex5.Load(int3(q, 0));
             float4 hc = tex6.Load(int3(q, 0));
             float w = bilinear[i] * meScreenHistoryWeight(depth, hb.w, normal, meOctDecode(hc.xy));
-            if (w <= 0.0)
+            if (w <= 0.0 || meSsgiIsComplete(hb.z) != meSsgiIsComplete(rawB.z))
                 continue;
             histA += tex4.Load(int3(q, 0)) * w;
             histB += hb * w;
@@ -606,7 +612,7 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
             continue;
         float4 a = tex2.Load(int3(q, 0));
         float4 b = tex3.Load(int3(q, 0));
-        if (meScreenIsSky(b.w))
+        if (meScreenIsSky(b.w) || meSsgiIsComplete(b.z) != meSsgiIsComplete(b0.z))
             continue;
         float4 c = tex4.Load(int3(q, 0));
         float2 uvq = (float2(ssgiFullPixel(uint2(q))) + 0.5) * sp.full.zw;

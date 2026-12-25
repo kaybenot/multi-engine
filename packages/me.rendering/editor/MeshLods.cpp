@@ -63,8 +63,9 @@ void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings) {
     const std::vector<unsigned char> lock = lockSeams(mesh, parts);
 
     // what else should look the same: the shading normal, the texture's place, the color
-    constexpr size_t kAttributes = 8;
-    const float weights[kAttributes] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.1f, 0.1f, 0.1f};
+    constexpr size_t kAttributes = 10;
+    const float lightWeight = mesh.hasLightUvs() ? 0.5f : 0.0f;  // the place in the lightmap: the light would slide otherwise
+    const float weights[kAttributes] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.1f, 0.1f, 0.1f, lightWeight, lightWeight};
     std::vector<float> attributes(vertexCount * kAttributes);
     for (size_t v = 0; v < vertexCount; ++v) {
         const MeshVertex& in = mesh.vertices[v];
@@ -72,6 +73,7 @@ void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings) {
         for (int i = 0; i < 3; ++i) a[i] = in.normal[i];
         for (int i = 0; i < 2; ++i) a[3 + i] = in.uv[i];
         for (int i = 0; i < 3; ++i) a[5 + i] = static_cast<float>((in.color >> (i * 8)) & 255) / 255.0f;
+        for (int i = 0; i < 2; ++i) a[8 + i] = static_cast<float>(in.lightUv[i]) / 65535.0f;
     }
     const float* positions = mesh.vertices[0].position;
     const float size = meshopt_simplifyScale(positions, vertexCount, sizeof(MeshVertex));

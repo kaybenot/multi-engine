@@ -1409,6 +1409,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     ExtensionLights extensionLights;  // lights the extensions' effects emit (bindings 18, 19)
     for (const ExtensionSlot& s : extensions_)
         if (s.extension->lights(extensionLights)) break;
+    ExtensionLightmaps lightmaps;  // bindings 36, 37
+    for (const ExtensionSlot& s : extensions_)
+        if (s.extension->lightmaps(lightmaps)) break;
     {
         FrameData fd{};
         const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
@@ -1431,6 +1434,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ambientEquator[i] = l.ambientEquator[i] * l.ambientIntensity * toShader;
             fd.ambientGround[i] = l.ambientGround[i] * l.ambientIntensity * toShader;
         }
+        fd.sunColor[3] = static_cast<float>(l.sunCastShadows ? std::clamp(l.sunMaskChannel, -1, 3) + 1 : 0);
         fd.exposure[0] = preExposure_;
         fd.exposure[1] = 1.0f / std::max(preExposure_, 1e-30f);
         fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
@@ -1676,7 +1680,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
             const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[23] = {
+            const rhi::ResourceWrite writes[25] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1701,6 +1705,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
+                rhi::textureWrite(36, ResourceType::SampledTexture, lightmaps.light ? lightmaps.light : sky_->noArray()),
+                rhi::textureWrite(37, ResourceType::SampledTexture, lightmaps.data ? lightmaps.data : sky_->noArray()),
                 // lights of extensions (placeholders without them: the shaders do not read them then)
                 extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
                                        : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
