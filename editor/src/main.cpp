@@ -34,6 +34,7 @@
 #include "EditorApp.h"
 #include "EditorSettings.h"
 #include "LogBuffer.h"
+#include "VendorInstall.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
@@ -217,6 +218,7 @@ int main(int argc, char** argv) {
     // the Frame Debugger: pass labels and object names in graphics debuggers, every texture copyable
     settings.context.debugMarkers = true;
     settings.context.frameCapture = true;
+    editor::loadGraphicsAddons(options);
     render::AppWindow window;
     std::string error;
     if (!window.init(settings, &error)) {

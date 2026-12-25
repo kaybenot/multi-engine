@@ -182,6 +182,7 @@ private:
     std::vector<ItemView> itemViews_;  // collectGameItems(): the cameras of this frame
     bool hasCamera_ = false;
     Camera screenSettings_;    // the screen's camera: what it leaves out (cameraQuality)
+    std::string screenUpscaler_;  // SceneRenderer::lastUpscaler() of the screen's view
     bool drawScreen_ = false;  // a camera fills the screen (view_ is drawn into the caller's target)
     bool collected_ = false;
     // the other cameras

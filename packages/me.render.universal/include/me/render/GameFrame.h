@@ -18,6 +18,10 @@
 
 namespace me::render {
 
+/// Turns the upscaling settings of a quality level into what the renderer draws with on this device: the upscaler that runs
+/// (Upscalers::choose; none does: the engine's temporal anti-aliasing), its render scale, temporal anti-aliasing on.
+QualityLevel upscaledQuality(const QualityLevel& quality, rhi::Device& device);
+
 // The quality a camera draws with: the game's level without what the camera leaves out (Camera::effects), its render scale
 // times the camera's. An effect the level has off stays off. Only settings that belong to one view change: those of things all
 // views share (water, visual effects, the sky's update rate, shadow map sizes) stay the level's, so cameras of different
@@ -45,6 +49,10 @@ bool buildGameView(const GameViewParams& params, SceneView& view);
 void applyGameQuality(SceneRenderer& renderer, const RenderingSettings& settings);
 // Back to the project's settings (the editor's Scene view shares the renderer with the Game view).
 void applyProjectQuality(SceneRenderer& renderer, const RenderingSettings& settings);
+
+/// Every frame, after the game's view: asks for the quality level's frame generation (`generate`: the view fills the game's
+/// window; else it stops) and tells what runs (upscalingInfo()). quality null: no game is drawn.
+void updateUpscaling(rhi::Device& device, const QualityLevel* quality, std::string_view upscaler, bool generate);
 
 // Draws the view. warmupFrame: the frame of a map's shader warm-up, where every pipeline it needs is made
 // side by side instead of one after another (docs/design/pipeline-cache.md).

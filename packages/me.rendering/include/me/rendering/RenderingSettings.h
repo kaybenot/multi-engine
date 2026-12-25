@@ -1,6 +1,7 @@
 #pragma once
 // Project Settings > Rendering (ProjectSettings/Rendering.json).
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -113,6 +114,19 @@ constexpr uint32_t msaaSamples(AntiAliasing aa) {
     return aa == AntiAliasing::MSAA2 ? 2u : aa == AntiAliasing::MSAA4 ? 4u : aa == AntiAliasing::MSAA8 ? 8u : 1u;
 }
 
+/// How much smaller than the screen an upscaler's picture is drawn (QualityLevel::upscaleQuality).
+enum class UpscaleQuality : uint8_t {
+    NativeAA,          ///< full size: the upscaler only smooths edges (DLAA, FSR Native AA, XeSS AA)
+    Quality,           ///< 1 / 1.5 of the width and height
+    Balanced,          ///< 1 / 1.7
+    Performance,       ///< 1 / 2
+    UltraPerformance,  ///< 1 / 3
+    Custom,            ///< QualityLevel::renderScale
+};
+const char* upscaleQualityName(UpscaleQuality quality);  // "native", "quality", ...
+/// The render scale of a quality; `custom` for UpscaleQuality::Custom.
+float upscaleRenderScale(UpscaleQuality quality, float custom);
+
 // What the GPU may spend: one entry of Project Settings > Rendering > Quality. Games offer them
 // as graphics options (C#: GraphicsSettings.QualityLevel). How things look (exposure, bloom strength,
 // fog density, ...) is the volumes' job (Volume components, .volume profiles), not this.
@@ -124,6 +138,14 @@ struct QualityLevel {
     AntiAliasing antiAliasing = AntiAliasing::TAA;
     float renderScale = 1.0f;            // 0.5..1: rendered smaller and upscaled by TAA (else bilinear)
     float taaSharpness = 0.5f;           // 0..1
+    /// An upscaler of a package (docs/design/upscaling.md) in place of the anti-aliasing: "" none, "auto" the best one
+    /// for the player's graphics card, "dlss", "fsr", "xess". Where it cannot run another one does, else TAA upscales.
+    std::string upscaler;
+    UpscaleQuality upscaleQuality = UpscaleQuality::Quality;  ///< in place of renderScale, with an upscaler
+    float upscaleSharpness = 0.0f;       // 0..1, for upscalers that can sharpen (FSR)
+    /// Frame generation: new frames between two drawn ones (0 off, 1 = twice the frame rate, ...; at most what the card can).
+    uint32_t generatedFrames = 0;
+    std::string frameGenerator = "auto";  ///< "auto" (the upscaler's own when there is one), "dlss", "fsr", "xess"
     bool volumetricFog = true;           // Fog > Volumetric (else the analytic height fog only)
     uint32_t fogTileSize = 8;            // pixels per froxel column (8 or 16)
     uint32_t fogSlices = 64;             // depth slices of the froxel grid (32..128)
@@ -250,7 +272,36 @@ struct ShadowOverrides {
     int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..3 low..high (C#: GraphicsSettings.ScreenSpaceGI)
 };
 ShadowOverrides& shadowOverrides();
-/// A quality level with the player's overrides applied (screen-space GI).
+
+/// The player's changes to the quality level's upscaling and frame generation (C#: GraphicsSettings.Upscaler, ...).
+struct UpscalingOverrides {
+    std::optional<std::string> upscaler;  ///< "" = none
+    int quality = -1;                     ///< UpscaleQuality
+    float sharpness = -1.0f;
+    int generatedFrames = -1;
+    std::optional<std::string> frameGenerator;
+};
+UpscalingOverrides& upscalingOverrides();
+
+/// What upscaling this process can do and does (C#: GraphicsSettings.Upscalers, a settings menu). Set by whoever draws
+/// the game's view.
+struct UpscalingInfo {
+    struct Entry {
+        std::string id, name;
+        bool available = false;
+        std::string reason;      ///< why not, in words for the player
+        uint32_t maxFrames = 0;  ///< frame generators: the most frames between two drawn ones
+        bool operator==(const Entry&) const = default;
+    };
+    std::vector<Entry> upscalers, frameGenerators;
+    std::string upscaler;          ///< in use now ("" none)
+    std::string frameGenerator;    ///< in use now ("" none)
+    uint32_t generatedFrames = 0;  ///< per drawn frame, now
+};
+void setUpscalingInfo(UpscalingInfo info);
+const UpscalingInfo& upscalingInfo();
+
+/// A quality level with the player's overrides applied (screen-space GI, upscaling).
 QualityLevel withQualityOverrides(const QualityLevel& level);
 /// The project's shadow settings with the player's overrides applied.
 ShadowSettings withShadowOverrides(const ShadowSettings& project);

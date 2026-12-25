@@ -41,6 +41,7 @@ me_add_package(
         src/MeshArena.cpp
         src/SurfaceUv.cpp
         src/TextureTable.cpp
+        src/Upscaler.cpp
         src/TextureUpload.cpp
         src/UiTexturePass.cpp
     EDITOR_TARGET me_render_editor
