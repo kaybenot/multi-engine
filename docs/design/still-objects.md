@@ -51,20 +51,29 @@ anti-aliasing the objects given motion vectors are exactly those that moved.
 
 ## Results
 
-`render_bench --scene road --zones`: a road with 4500 objects that stand still, a mirror and a camera that drives. Software
-renderer in a 4-core container, 320x180, 10th percentile of CPU time per frame in ms. The machine is slow and noisy, so only
-the ratios mean something:
+`render_bench` at 1920x1080 on a Ryzen 7 5800X with an RTX 3070, the old and the new build in turns, median CPU time per frame
+in ms (in brackets the lowest and highest round). A game was running on the machine at the same time, so the differences say
+more than the values. GPU time did not change.
 
-| Zone | Before | After |
-|---|---|---|
-| Bounds (new) | | 0.10 |
-| Model detail | 0.29 | 0.10 |
-| Sorting | 0.32 | 0.32 |
-| Moving objects | 0.12 | 0.07 |
-| Culling plan | 0.49 | 0.17 |
-| Draw batches | 0.10 | 0.13 |
-| Shadow planning | 0.54 | 0.10 |
-| Shadow caster changes | 0.18 | 0.04 |
-| The whole `Render: scene` | 3.92 | 2.45 |
+| Scene | Before | After | |
+|---|---|---|---|
+| road: 4500 still objects, a mirror, a driving camera | 2.68 [2.53-2.75] | 1.71 [1.60-1.79] | -36% |
+| many: 6000 objects | 1.22 [1.21-1.29] | 1.06 [1.04-1.09] | -13% |
+| city: 24,600 objects | 2.78 [2.63-2.81] | 2.85 [2.75-2.87] | the same |
 
-Sorting takes as long as before because it now also writes the compact list.
+Median per zone (`--zones`):
+
+| Zone | road before | road after | city before | city after |
+|---|---|---|---|---|
+| Bounds (new) | | 0.07 | | 0.12 |
+| Moving objects | 0.48 | 0.05 | 0.29 | 0.15 |
+| Shadow planning | 0.31 | 0.08 | 0.33 | 0.25 |
+| Culling plan | 0.29 | 0.13 | 0.28 | 0.08 |
+| Shadow caster changes | 0.08 | 0.05 | 0.13 | 0.19 |
+| Model detail | 0.25 | 0.22 | 0.06 | 0.05 |
+| Sorting, with the compact list | 0.30 | 0.30 | 0.51 | 1.10 |
+
+In the city, making the compact list ate what the other zones saved: items and bounds are read in drawing order, so nearly
+every one is a cache miss. Since that measurement, threads share the keys and the list (`sortItems`). In a 4-core container
+with a software renderer that took sorting in the city from 3.2 to 1.6 ms and the whole `Render: scene` from 8.5 to 6.7; it
+has not been measured on the RTX 3070 yet.
