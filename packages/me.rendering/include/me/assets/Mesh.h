@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "me/core/Types.h"
@@ -68,8 +69,10 @@ struct MeshData {
 };
 
 bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::string* error = nullptr);
+std::string meshBytes(const MeshData& mesh);  // what writeMesh() writes
 bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* error = nullptr);
 void computeBounds(MeshData& mesh);
+void computeNormals(MeshData& mesh);  // smooth: each vertex between the triangles that share it
 // Format version of a .mesh file (0 if it is not one): importers redo older files.
 uint32_t meshFileVersion(const std::filesystem::path& path);
 inline constexpr uint32_t kMeshFileVersion = 6;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents, 6: places in a lightmap
@@ -104,10 +107,16 @@ uint64_t gridMeshId(uint32_t columns, uint32_t rows, bool oneSided = false);
 uint64_t tubeMeshId(uint32_t segments, uint32_t sides);
 
 // Meshes made while running, which are no file and follow from no id: a guard rail bent along a curve (package me.splines).
-// The id works wherever builtinMesh() is asked, a Model's mesh included, until it is removed. A renderer that has drawn it
-// keeps its copy until SceneRenderer::invalidateMesh(). Any thread.
+// The id works wherever builtinMesh() is asked, a Model's mesh included, until it is removed: renderers that have drawn it
+// notice and free their copies. Any thread.
 uint64_t addRuntimeMesh(std::shared_ptr<const MeshData> mesh);
 void removeRuntimeMesh(uint64_t id);
+bool hasRuntimeMesh(uint64_t id);
+
+// The same for game code (C#: RuntimeMeshes.Set), under a name both ends of a network game work the id out from, with
+// collision, and used like an imported model: me/assets/RuntimeMeshes.h says what an owner is and when it goes. Bounds and
+// normals must be there (computeBounds, computeNormals). 0 with `error` when it is no usable mesh. Any thread.
+uint64_t setRuntimeMesh(uint64_t owner, std::string_view name, const MeshData& mesh, bool draw, bool collide, std::string* error = nullptr);
 
 inline uint32_t packColor(float r, float g, float b, float a = 1.0f) {
     auto c = [](float v) { return static_cast<uint32_t>(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); };

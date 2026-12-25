@@ -71,6 +71,30 @@ A model asset is usually set in the editor (drag a model into the scene, or pick
 
 Colors are packed sRGB `0xAABBGGRR` (red in the lowest byte), the format the GPU reads directly.
 
+## Meshes made by code
+
+A game that generates its world (roads, caves, ground, buildings) makes the meshes itself. [RuntimeMeshes](api:RuntimeMeshes) gives one a name, and the [AssetRef](api:AssetRef) it returns goes wherever an imported model does: `Model.Mesh`, the mesh of a `Collider`, `Foliage.Mesh`. No file is written.
+
+```csharp
+var mesh = new MeshData();
+int a = mesh.AddVertex(new Vector3(0, 0, 0)), b = mesh.AddVertex(new Vector3(0, 0, 4));
+int c = mesh.AddVertex(new Vector3(4, 1, 4)), d = mesh.AddVertex(new Vector3(4, 1, 0));
+mesh.AddQuad(a, b, c, d);                          // counter-clockwise, seen from above
+AssetRef ramp = RuntimeMeshes.Set("ramp/1", mesh);
+
+World.Add(e, new Model { Mesh = ramp });
+World.Add(e, Collider.FromMesh(ramp));             // package me.physics
+```
+
+- [MeshData](api:MeshData) is a set of lists: positions, normals (left empty, smooth ones are worked out), texture coordinates, colors, indices, and parts with materials of their own. It belongs to no world, so fill it on another thread when that takes long: `MeshData mesh = await Task.Run(() => BuildRoad(seed, piece));`, then `RuntimeMeshes.Set`.
+- **The mesh does not go over the network, its name does.** The server and the clients make the same mesh from the same numbers (a seed, a place): the server to collide with, a client to draw it and to predict its player. A mesh that is not made yet is not drawn and collides with nothing; it shows up as soon as it is made.
+- **Say in the name everything the mesh is made from**: `$"ground/{seed}/{x}/{z}"`. One name then always means one mesh, also when a client is a moment behind the server.
+- `Set` with the same name and other data replaces the mesh: what shows it and what collides with it follows.
+- [RuntimeMeshes.Remove](api:RuntimeMeshes.Remove) frees it, on the graphics card and in physics too. Each world removes what it made, and a world that stops removes everything. A server and a client in one process (play mode, a co-op host) share a mesh; it is there until both have removed it.
+- [MeshData.Use](api:MeshData.Use) says what it is for: `MeshUse.Draw` for things nobody bumps into, `MeshUse.Collide` for a coarser mesh that only collides.
+
+The sample **Ground from Code** of [Physics](package:me.physics) has a server and clients that make the same hills, with balls rolling down them.
+
 ## Per-entity material values
 
 A **MaterialValues** component changes up to four properties of the entity's material for that entity only, without a material per entity: team colors, a hit flash, a dissolve amount, a poster with its own picture. In the Inspector pick the properties from the material's list and set their values. From code:

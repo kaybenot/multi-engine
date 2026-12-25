@@ -107,6 +107,7 @@ World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another mod
 - Static colliders (no `RigidBody`, or `Static`) and kinematic ones collide exactly. Dynamic bodies collide with the mesh's convex hull, because Jolt does not simulate concave meshes.
 - `Transform.Scale` scales the mesh, and `Center` is not used.
 - A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
+- A mesh that game code made ([RuntimeMeshes.Set](api:RuntimeMeshes.Set)) works the same way, for `Mesh` and `ConvexHull`, without a file: see [Meshes made by code](package:me.rendering). A server and a client each make it; until then the collider has no body, and when the mesh is replaced, the shape of the body follows. Make the ground before you put things on it. The **Ground from Code** sample does this for hills with balls on them.
 
 ### Meshes added while the game runs
 

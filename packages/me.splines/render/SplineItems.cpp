@@ -48,15 +48,10 @@ struct KeyHash {
 
 // (the thread that draws only)
 std::unordered_map<Key, Shown, KeyHash> g_shown;
-std::vector<uint64_t> g_gone;                           // meshes that are no longer there, in order
-std::unordered_map<const SceneRenderer*, size_t> g_dropped;  // how many of them each renderer has let go of
 Clock::time_point g_tidied;
 
 void drop(Shown& s) {
-    for (const Shown::Part& p : s.parts) {
-        removeRuntimeMesh(p.mesh);
-        g_gone.push_back(p.mesh);
-    }
+    for (const Shown::Part& p : s.parts) removeRuntimeMesh(p.mesh);
     s.parts.clear();
 }
 
@@ -152,9 +147,6 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
                 for (const DrawItem& part : parts) place(out.emplace_back(part), spline.position + rotate(spline.rotation, p.origin), spline.rotation, 1.0f);
             }
         });
-    // the GPU's copies of meshes that are gone
-    size_t& dropped = g_dropped[&renderer];
-    for (; dropped < g_gone.size(); ++dropped) renderer.invalidateMesh(g_gone[dropped]);
 }
 
 int g_registered = 0;

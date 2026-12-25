@@ -349,6 +349,10 @@ struct GpuResources::AsyncLoads {
 struct GpuResources::ManagedLoads {
     std::unordered_map<uint64_t, AssetRef<MeshData>> meshes;
     std::unordered_map<uint64_t, AssetRef<TextureData>> textures;
+    // meshes made by code that this renderer has or is reading: which content
+    std::unordered_map<uint64_t, uint64_t> runtime;
+    uint64_t runtimeGeneration = 0;
+    std::vector<std::pair<MeshHandle, std::chrono::steady_clock::time_point>> gone;  // freed a moment later
 };
 
 }  // namespace me::render

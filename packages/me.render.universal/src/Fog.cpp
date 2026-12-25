@@ -494,6 +494,9 @@ void Fog::recordApply(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTe
     rhi::Buffer ub = {};
     uint64_t uo = 0;
     const FogParams p{};
+    // plain fog has no volumetric part that began the frame already: without this its sets would never be used again
+    post_->beginFrame(frameIndex);
+    beginFrame(frameIndex);
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
     const RGTexture volume = frameVolume_;
     const rhi::PipelineLayout layout = layout_;
