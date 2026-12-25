@@ -15,6 +15,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/rendering/Foliage.h"
+#include "me/rendering/PlacedDecals.h"
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
@@ -29,7 +30,7 @@ struct ViewComponents {
     explicit ViewComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
           sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
-          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName) {}
+          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), decal(r, kDecalName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Model> model;
     ComponentHandle<ServerOnly> serverOnly;
@@ -42,6 +43,7 @@ struct ViewComponents {
     ComponentHandle<AreaLight> area;
     ComponentHandle<LocalFogVolume> localFog;
     ComponentHandle<ReflectionProbe> reflectionProbe;
+    ComponentHandle<Decal> decal;
     ComponentHandle<Volume> volume;
     ComponentHandle<MaterialValues> materialValues;
     ComponentHandle<Static> isStatic;
@@ -354,6 +356,47 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             probe.baked = p->baked;
             out.reflectionProbes.push_back(probe);
         }
+    out.decals.clear();
+    auto addDecal = [&](const Decal& d, WorldPosition position, const Vec3& right, const Vec3& up, const Vec3& scale) {
+        SceneDecal s;
+        s.position = position;
+        s.right = right;
+        s.up = up;
+        s.size = {std::abs(d.size.x * scale.x), std::abs(d.size.y * scale.y), std::abs(d.size.z * scale.z)};
+        s.material = d.material;
+        unpackLinear(d.color, s.color);
+        s.opacity = d.opacity * static_cast<float>(d.color >> 24) / 255.0f;
+        s.emission = d.emission;
+        s.affectsColor = d.affectsColor != 0;
+        s.affectsNormal = d.affectsNormal != 0;
+        s.affectsSmoothness = d.affectsSmoothness != 0;
+        s.maxAngle = d.maxAngle;
+        s.depthFade = d.depthFade;
+        s.drawDistance = d.drawDistance;
+        s.priority = d.priority;
+        s.layers = d.layers;
+        out.decals.push_back(s);
+    };
+    if (const ComponentId id = c.decal.id; id != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(id)) {
+            const Frame f = frameOf(e);
+            addDecal(*static_cast<const Decal*>(world.get(id, e)), f.position, f.right, f.up, f.scale);
+        }
+    static thread_local std::vector<PlacedDecal> placed;
+    PlacedDecals::instance().collect(&world, placed);
+    for (const PlacedDecal& p : placed) {
+        WorldPosition position = p.position;
+        Quat rotation = p.rotation;
+        if (p.attachedTo != kInvalidEntity) {
+            const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, p.attachedTo)) : nullptr;
+            if (!stored) continue;
+            Transform t = *stored;
+            if (client) client->sampleTransform(p.attachedTo, t);
+            position = t.position + rotate(t.rotation, Vec3(p.position));
+            rotation = t.rotation * p.rotation;
+        }
+        addDecal(p.decal, position, rotate(rotation, Vec3{1, 0, 0}), rotate(rotation, Vec3{0, 1, 0}), Vec3{1, 1, 1});
+    }
     // terrains, water surfaces, visual effects, ...: the packages' renderer extensions (each fills its
     // own data; visual effects go to out.effects)
     out.effects.clear();

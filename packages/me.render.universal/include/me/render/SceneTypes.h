@@ -53,7 +53,8 @@ struct SceneInstance {
     float pitch;
     uint32_t tint = 0xFFFFFFFFu;  // sRGB, multiplied with vertex colors (packTint)
     uint32_t light;   // set by the renderer: where the object's own light is (DrawItem::light; shaders/lib/me_baselight.slang)
-    uint32_t spare[2];
+    uint32_t layers;  // set by the renderer: DrawItem::layers, for the decals on it (0: it gets none)
+    uint32_t spare;
     float roll;
     float highlight;  // 0..1, selection glow
     float pad[1];     // set by the renderer (the item's MaterialValues: first float4 of them + 1)
@@ -103,7 +104,7 @@ struct DrawItem {
     SceneInstance instance{};
     Vec3 positionRest;        // what rounding instance.position left out (WorldPosition::rest): places it exactly far from the origin
     bool castShadows = true;  // drawn into shadow maps (opaque materials only)
-    uint32_t layers = 1;      // rendering layers (Model::layers): renderer features filter by them
+    uint32_t layers = 1;      // rendering layers (Model::layers): renderer features and decals filter by them
     // Skinned meshes: this frame's bone palette (boneCount x 12 floats, rows of 3x4 matrices; must
     // stay valid until render() returns) and the posed mesh's bounds in model space. Null: the mesh
     // is drawn as stored. Ignored when the mesh is not skinned or has another bone count.
@@ -246,6 +247,21 @@ struct SceneReflectionProbe {
     WorldPosition capturePosition() const { return position + right * captureOffset.x + up * captureOffset.y - forward * captureOffset.z; }
 };
 
+// A decal in the world: a Decal component, or one placed by code (PlacedDecals).
+struct SceneDecal {
+    WorldPosition position;                               // the middle of the box
+    Vec3 right{1, 0, 0}, up{0, 1, 0};                     // unit axes of the picture; it is seen from their cross product's side
+    Vec3 size{1, 1, 0.5f};                                // meters (scale applied): width, height, depth
+    uint64_t material = 0;
+    float color[3] = {1, 1, 1};                           // linear
+    float opacity = 1.0f, emission = 1.0f;
+    bool affectsColor = true, affectsNormal = true, affectsSmoothness = true;
+    float maxAngle = 80.0f, depthFade = 0.25f;
+    float drawDistance = 100.0f;                          // 0: always shown
+    int32_t priority = 0;
+    uint32_t layers = 0xFFFFFFFFu;
+};
+
 struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
@@ -269,6 +285,7 @@ struct SceneLighting {
     // Light probes: what surfaces without light of their own, the fog and particles get from their surroundings (me/render/ProbeGrid.h;
     // world space). Packages add theirs in ExtensionType::collect.
     std::vector<ProbeVolume> probes;
+    std::vector<SceneDecal> decals;                      // Decal components, then the ones placed by code, the newest last
     std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
     // What renderer extensions collected (me/render/RendererExtension.h), by extension id: each its
     // own type, in world space (terrains: me.terrain, water surfaces: me.water).

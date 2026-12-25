@@ -60,6 +60,7 @@ bool SurfaceUv::at(const SurfaceCamera& camera, const SurfacePoint& point, float
     in.varyings[kInstScalePitch] = {i.scale[0], i.scale[1], i.scale[2], i.pitch};
     in.varyings[kInstTint] = {srgbToLinear(tintChannel(i.tint, 0)), srgbToLinear(tintChannel(i.tint, 1)), srgbToLinear(tintChannel(i.tint, 2)), tintChannel(i.tint, 3)};
     in.varyings[kInstRollHighlight] = {i.roll, i.highlight, 0.0f, i.wind};  // (z = 0: the values are in `block_`)
+    in.varyings[kInstLight] = {};
     in.frontFace = point.front;
     const Mat4& m = camera.viewProj_;
     float clip[4];

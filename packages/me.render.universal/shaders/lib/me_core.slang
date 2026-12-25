@@ -77,7 +77,7 @@ struct MEFrame
     // layers, z = 1 / (4 y), w = 1 / depth of the light's texture; [3] x = 1 / (52 y), y = the table's row of the coarse grid's first cell
     float4 probes[4];
     // reflection probes (me_reflectionprobes.slang; binding 29)
-    float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip
+    float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip; w = 1 there are decals
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

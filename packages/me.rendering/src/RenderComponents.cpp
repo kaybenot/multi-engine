@@ -196,6 +196,21 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                              ME_FIELD(ReflectionProbe, refreshRequest, UInt, Reliable),
                                                              ME_FIELD_ASSET(ReflectionProbe, baked, Reliable, ME_ASSET_TYPE(ReflectionProbe)),
                                                         });
+    registry.add<Decal>(kDecalName, {
+                                        ME_FIELD(Decal, size, Vec3, Reliable),
+                                        ME_FIELD(Decal, color, UInt, Reliable),
+                                        ME_FIELD(Decal, opacity, Float, Reliable),
+                                        ME_FIELD(Decal, emission, Float, Reliable),
+                                        ME_FIELD(Decal, affectsColor, UInt, Reliable),
+                                        ME_FIELD(Decal, affectsNormal, UInt, Reliable),
+                                        ME_FIELD(Decal, affectsSmoothness, UInt, Reliable),
+                                        ME_FIELD(Decal, maxAngle, Float, Reliable),
+                                        ME_FIELD(Decal, depthFade, Float, Reliable),
+                                        ME_FIELD(Decal, drawDistance, Float, Reliable),
+                                        ME_FIELD(Decal, priority, Int, Reliable),
+                                        ME_FIELD(Decal, layers, UInt, Reliable),
+                                        ME_FIELD_ASSET(Decal, material, Reliable, ME_ASSET_TYPE(Material) | ME_ASSET_TYPE(ShaderGraph)),
+                                    });
     // The sun and the ambient light light the whole world: every client gets them.
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);
@@ -216,6 +231,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
     registry.setCategory(kVolumeName, "Rendering/Environment");
     registry.setCategory(kLocalFogVolumeName, "Rendering/Environment");
     registry.setCategory(kReflectionProbeName, "Rendering/Lights");
+    registry.setCategory(kDecalName, "Rendering");
 }
 
 LightBakingRole lightBakingOf(bool isStatic, const LightBaking* settings) {

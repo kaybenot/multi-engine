@@ -11,7 +11,7 @@ struct SurfaceLightVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint2 instLight;
+    nointerpolation uint3 instLight;
     float2 lightUv;
 };
 

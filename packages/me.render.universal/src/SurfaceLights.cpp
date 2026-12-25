@@ -16,9 +16,11 @@ constexpr uint32_t kMaxPlaces = 4;               // of a lightmap record
 
 // ================================================================================== records
 
+// (and the layers decals ask for: what else an instance is given only for being drawn)
 void SceneRenderer::collectLightRecords(size_t firstRow) {
     lightRecords_.clear();
     for (DrawItem& item : sorted_) {
+        item.instance.layers = item.layers;
         item.instance.light = item.waitsForBake ? kWaitsForBake : 0u;
         if (!item.light) continue;
         auto [it, added] = lightRecords_.try_emplace(item.light, 0u);

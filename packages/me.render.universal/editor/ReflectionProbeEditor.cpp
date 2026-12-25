@@ -1,6 +1,6 @@
 // Editor part of package me.render.universal: reflection probes (docs/design/reflection-probes.md). Entity > Reflection
 // Probe, the component in the inspector (Bake, Bake all, Refresh), its box in the scene view, baking into .reflectionprobe
-// files, and the tool reflection_probes_bake for AI assistants.
+// files, and the tool reflection_probes_bake for AI assistants. Decals (DecalEditor.h) are the other thing in this library.
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "DecalEditor.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
@@ -34,8 +35,15 @@ namespace {
 
 class ReflectionProbeEditor final : public EditorPackage {
 public:
+    void attach(EditorContext& context) override {
+        EditorPackage::attach(context);
+        decals_.attach(context);
+    }
+    void registerPaletteTools(ScenePalette& palette) override { decals_.registerPaletteTools(palette); }
+
     void drawMenu(Menu menu) override {
         if (menu != Menu::Entity) return;
+        decals_.drawMenu();
         if (ImGui::MenuItem(tr("Reflection Probe"))) {
             const EntityId e = context_->createEntity("Reflection Probe");
             World& world = context_->editWorld();
@@ -48,7 +56,7 @@ public:
     // ================================================================ inspector
     bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) override {
         static const std::vector<const char*> kModes = {"Baked", "On demand", "Live"};
-        if (c.name != kReflectionProbeName) return false;
+        if (c.name != kReflectionProbeName) return decals_.customizeField(c, f, out);
         const auto* p = reinterpret_cast<const ReflectionProbe*>(data);
         if (f.name == "size") {
             out.tooltip = "Meters: the box in which surfaces reflect this probe, placed, turned and scaled by the Transform. Make it as big as the room, up to its "
@@ -124,6 +132,7 @@ public:
 
     // ================================================================ scene view
     void drawSceneOverlay(const SceneOverlay& view) override {
+        decals_.drawSceneOverlay(view);
         if (!view.world) return;
         const ComponentId probeId = view.world->registry().idOf(kReflectionProbeName), transformId = view.world->registry().idOf(kTransformName);
         if (probeId == kInvalidComponent || transformId == kInvalidComponent) return;
@@ -262,6 +271,7 @@ public:
     }
 
 private:
+    DecalEditor decals_;
     struct Job {
         EntityId entity = kInvalidEntity;
     };

@@ -111,6 +111,8 @@ struct SceneToolInput {
     bool focused = false;       // the Scene window has the keyboard
     ImVec2 mouse;
     Vec3 rayOrigin, rayDirection;  // through the mouse
+    // The nearest hit of a ray with what packages draw themselves (EditorPackage::raycastScene: terrains).
+    std::function<bool(Vec3 origin, Vec3 direction, float& distance)> raycastPackages;
     // The editor's transform tool and snapping (toolbar): 0 move, 1 rotate, 2 scale.
     int gizmoOperation = 0;
     bool gizmoLocal = false;

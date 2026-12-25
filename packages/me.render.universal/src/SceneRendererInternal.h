@@ -20,6 +20,7 @@
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
 #include "Sky.h"
+#include "Decals.h"
 #include "ReflectionProbes.h"
 #include "Shadows.h"
 #include "UiTexturePass.h"
@@ -104,7 +105,7 @@ struct FrameData {
     float wind[4];          // xy = where the wind blows to (x, z), z = m/s, w = gusts 0..1 (me_wind.slang)
     float wind2[4];         // x = 2 pi / size of the gusts, y = their phase
     float probes[16];       // light probes (bindings 26-28; ProbeLights::frameData)
-    float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip
+    float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip; w = 1 there are decals (binding 30)
 };
 static_assert(sizeof(FrameData) == 1456);
 
@@ -117,7 +118,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 32;
+constexpr uint34_t kFrameBindings = 34;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

@@ -44,7 +44,7 @@ float4 meReflectionProbes(float3 positionWS, float3 normalWS, float3 r, float pe
     {
         MELight probe = meLights[meLightIndices[cluster.x + i]];
         if (uint(probe.colorType.w) != ME_LIGHT_PROBE)
-            break;  // (the lights follow the probes)
+            break;  // (decals and lights follow the probes)
         float3x3 axes = float3x3(probe.right.xyz, probe.up.xyz, cross(probe.right.xyz, probe.up.xyz));  // world -> box
         float3 p = mul(axes, positionWS - probe.positionRange.xyz);
         float3 halfSize = probe.params.xyz;
