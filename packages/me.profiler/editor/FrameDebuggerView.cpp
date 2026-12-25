@@ -88,6 +88,8 @@ const char* opName(rhi::cmd::Op op) {
         case Op::BeginLabel: return "BeginLabel";
         case Op::EndLabel: return "EndLabel";
         case Op::Marker: return "Marker";
+        case Op::BuildBottomLevel: return "BuildBottomLevel";
+        case Op::BuildTopLevel: return "BuildTopLevel";
         case Op::ObjectTag: return "ObjectTag";
     }
     return "?";

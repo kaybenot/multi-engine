@@ -27,6 +27,7 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.graphics/             RHI (me/rhi) + Vulkan backend, RenderGraph, AppWindow (SDL3 + ImGui), API choice at startup
   me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP; in a browser emdawnwebgpu), web/: the renderer probe
   me.render.universal/     SceneRenderer, clustered forward, shadows, renderer features, Slang shaders, MultiEngine.Rendering.Universal (C#)
+  me.raytracing/           rays through a scene on the GPU (hardware or its own tree) and a path tracer: the base of light baking
   me.animation/            skeletons, clips, AnimationPlayer, blend trees, Animator, client-side poses, MultiEngine.Animation (C#)
   me.animation.studio/     Animation Studio: the workspace for posing (IK within joint limits), keying and rig editing (editor only)
   me.audio/                AudioEngine (miniaudio), sound events, mixer and snapshots, Audio Designer, MultiEngine.Audio (C#)

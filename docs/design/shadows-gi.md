@@ -166,6 +166,7 @@ Stage 2 added global illumination on probes with software ray tracing in a dista
 
 ## 9. Open issues
 
+- **Update:** steps 1 and 2 of the plan below (ray queries in the RHI, Full-only shaders) are done with the path tracer: [ray-tracing.md](ray-tracing.md). Ray traced sun shadows are not.
 - **Ray query (stage 3): not done in this task.** The scope turned out comparable to stages 1 and 2 (probe GI) together, and a shortcut version (e.g. without BLAS compaction, without denoising, without alpha clip) would give worse shadows than the cascades after stage 1. The plan, ready for a separate task:
   1. **RHI** (`me.graphics`): `Caps::rayQuery`; `rhi::AccelerationStructure` handles; `Device::createBlas(BlasDesc: vertex / index buffers, ranges, compact / update flags)`, `createTlas(maxInstances)`, `blasCompactedSize`; list commands `buildBlas`, `refitBlas`, `buildTlas(instance buffer)`, `compactBlas`; a resource type `ResourceType::AccelerationStructure` in sets. Vulkan: `VK_KHR_acceleration_structure` + `VK_KHR_deferred_host_operations` + `VK_KHR_ray_query` (+ the existing BDA), the features `accelerationStructure`, `rayQuery`; compaction size queries. WebGPU and Compat: `rayQuery = false`, the commands do not exist in their lists (the backend rejects them in debug). Logged in `client.log` and F3: "ray query: yes / no (reason)".
   2. **Full-only shaders**: `me_add_shaders` with a `FULL_ONLY` option (no `.compat.spv` and `.wgsl`), loaded only with `rayQuery`; Slang `RayQuery<RAY_FLAG_...>` → SPIR-V `SPV_KHR_ray_query`.
