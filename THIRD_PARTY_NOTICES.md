@@ -31,6 +31,9 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [Recast & Detour](https://github.com/recastnavigation/recastnavigation) | 1.6.0 (Detour altered by the build: calculates in `double`) | Zlib | `me.navigation` |
 | [Open Asset Import Library (assimp)](https://github.com/assimp/assimp) | 6.0.5 | BSD-3-Clause | model import (editor only) |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | simplified copies of models at import (editor only) |
+| bc7e_scalar of [Basis Universal](https://github.com/BinomialLLC/basis_universal) | 2.50 | Apache-2.0 | texture compression at import: BC7 (editor only) |
+| rgbcx of [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) | commit b943862 | MIT OR Unlicense | texture compression at import: BC1, BC5 (editor only) |
+| [bcdec](https://github.com/iOrange/bcdec) | commit 80859ed | MIT OR Unlicense | unpacks compressed textures (`me.rendering`) |
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.26 | Unlicense OR MIT-0 | `me.audio` |
 | [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear) | 0.6.4 | MIT | `me.audio` (time stretching) |
 | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) | 1.4.0 | MIT | `me.audio` (time stretching) |

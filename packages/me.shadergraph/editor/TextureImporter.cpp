@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 
 #include <nlohmann/json.hpp>
 
+#include "TextureCompression.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/editor/TextureNames.h"
@@ -44,25 +46,21 @@ fs::path metaOf(const fs::path& file) {
     return m;
 }
 
-// Halves an RGBA8 image (box filter) until both sides fit `maxSize`.
-void shrink(std::vector<uint8_t>& pixels, uint32_t& w, uint32_t& h, uint32_t maxSize) {
-    while (w > maxSize || h > maxSize) {
-        const uint32_t nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
-        std::vector<uint8_t> out(static_cast<size_t>(nw) * nh * 4);
-        for (uint32_t y = 0; y < nh; ++y)
-            for (uint32_t x = 0; x < nw; ++x)
-                for (int c = 0; c < 4; ++c) {
-                    const uint32_t x0 = std::min(x * 2, w - 1), x1 = std::min(x * 2 + 1, w - 1);
-                    const uint32_t y0 = std::min(y * 2, h - 1), y1 = std::min(y * 2 + 1, h - 1);
-                    const int sum = pixels[(static_cast<size_t>(y0) * w + x0) * 4 + c] + pixels[(static_cast<size_t>(y0) * w + x1) * 4 + c] +
-                                    pixels[(static_cast<size_t>(y1) * w + x0) * 4 + c] + pixels[(static_cast<size_t>(y1) * w + x1) * 4 + c];
-                    out[(static_cast<size_t>(y) * nw + x) * 4 + c] = static_cast<uint8_t>((sum + 2) / 4);
-                }
-        pixels = std::move(out);
-        w = nw;
-        h = nh;
-    }
+// Averaging normals makes them shorter: the smaller mips point as far as the full size again.
+void normalizeMips(TextureData& t) {
+    for (size_t m = 1; m < t.mips.size(); ++m)
+        for (size_t i = 0; i + 3 < t.mips[m].size(); i += 4) {
+            uint8_t* p = &t.mips[m][i];
+            float n[3];
+            for (int c = 0; c < 3; ++c) n[c] = static_cast<float>(p[c]) / 127.5f - 1.0f;
+            const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (length < 1e-3f) continue;
+            for (int c = 0; c < 3; ++c) p[c] = static_cast<uint8_t>(std::clamp((n[c] / length + 1.0f) * 127.5f + 0.5f, 0.0f, 255.0f));
+        }
 }
+
+constexpr const char* kKinds[] = {"color", "normal", "data"};
+constexpr const char* kCompressions[] = {"none", "low", "standard", "high"};
 
 // The kind of a new texture, by what its name says it is.
 TextureKind kindOfName(const fs::path& file) {
@@ -94,6 +92,9 @@ TextureSettings readTextureSettings(const fs::path& file) {
         const nlohmann::json t = j["texture"];
         const std::string kind = t.value("kind", "color");
         s.kind = kind == "normal" ? TextureKind::NormalMap : kind == "data" ? TextureKind::Data : TextureKind::Color;
+        const std::string compression = t.value("compression", "standard");
+        for (int i = 0; i < 4; ++i)
+            if (compression == kCompressions[i]) s.compression = static_cast<TextureCompression>(i);
         s.mipmaps = t.value("mipmaps", true);
         s.maxSize = std::clamp(t.value("maxSize", 4096), 1, 16384);
     }
@@ -103,7 +104,8 @@ TextureSettings readTextureSettings(const fs::path& file) {
 void writeTextureSettings(const fs::path& file, const TextureSettings& s) {
     nlohmann::json j;
     scene::readJson(metaOf(file), j);  // keep the guid
-    j["texture"] = {{"kind", s.kind == TextureKind::NormalMap ? "normal" : s.kind == TextureKind::Data ? "data" : "color"},
+    j["texture"] = {{"kind", kKinds[static_cast<int>(s.kind)]},
+                    {"compression", kCompressions[static_cast<int>(s.compression)]},
                     {"mipmaps", s.mipmaps},
                     {"maxSize", s.maxSize}};
     scene::writeJson(metaOf(file), j);
@@ -119,22 +121,54 @@ bool importTexture(const fs::path& file, const TextureSettings& settings, Textur
     in.seekg(0);
     in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     int w = 0, h = 0, channels = 0;
-    stbi_uc* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &channels, 4);
+    const int size = static_cast<int>(bytes.size());
+    const bool hdr = stbi_is_hdr_from_memory(bytes.data(), size) != 0;
+    void* pixels = hdr ? static_cast<void*>(stbi_loadf_from_memory(bytes.data(), size, &w, &h, &channels, 4))
+                       : static_cast<void*>(stbi_load_from_memory(bytes.data(), size, &w, &h, &channels, 4));
     if (!pixels) {
         if (error) *error = std::string("cannot decode the image: ") + stbi_failure_reason();
         return false;
     }
-    std::vector<uint8_t> rgba(pixels, pixels + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-    stbi_image_free(pixels);
-    uint32_t width = static_cast<uint32_t>(w), height = static_cast<uint32_t>(h);
-    shrink(rgba, width, height, static_cast<uint32_t>(settings.maxSize));
     out = TextureData{};
-    out.width = width;
-    out.height = height;
-    out.srgb = settings.kind == TextureKind::Color;
-    out.mips.push_back(std::move(rgba));
-    if (settings.mipmaps) generateMips(out);
-    return true;
+    out.width = static_cast<uint32_t>(w);
+    out.height = static_cast<uint32_t>(h);
+    out.srgb = !hdr && settings.kind == TextureKind::Color;
+    const size_t values = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
+    if (hdr) {  // half floats from here on
+        out.format = TextureFormat::RGBA16F;
+        std::vector<uint8_t> halves(values * 2);
+        for (size_t i = 0; i < values; ++i) {
+            const uint16_t v = floatToHalf(std::max(static_cast<const float*>(pixels)[i], 0.0f));
+            std::memcpy(&halves[i * 2], &v, 2);
+        }
+        out.mips.push_back(std::move(halves));
+    } else {
+        out.mips.emplace_back(static_cast<const uint8_t*>(pixels), static_cast<const uint8_t*>(pixels) + values);
+    }
+    stbi_image_free(pixels);
+
+    // too big: the mips above the largest size allowed are left out
+    const uint32_t most = static_cast<uint32_t>(settings.maxSize);
+    if (settings.mipmaps || out.width > most || out.height > most) generateMips(out);
+    while (out.mips.size() > 1 && (out.width > most || out.height > most)) {
+        out.mips.erase(out.mips.begin());
+        out.width = std::max(1u, out.width / 2);
+        out.height = std::max(1u, out.height / 2);
+    }
+    if (!settings.mipmaps) out.mips.resize(1);
+
+    const bool compress = settings.compression != TextureCompression::None && out.width >= 4 && out.height >= 4;  // (tiny ones: gradients, single colors)
+    const TextureQuality quality = settings.compression == TextureCompression::High ? TextureQuality::High : TextureQuality::Normal;
+    if (hdr) return compress ? compressTexture(out, TextureFormat::BC6H, quality, error) : packHdr(out);
+    if (settings.kind == TextureKind::NormalMap) normalizeMips(out);
+    if (!compress) return true;
+    TextureFormat format = settings.kind == TextureKind::NormalMap ? TextureFormat::BC5 : TextureFormat::BC7;
+    if (format == TextureFormat::BC7 && settings.compression == TextureCompression::Low) {
+        bool opaque = true;  // BC1 has no alpha
+        for (size_t i = 3; opaque && i < out.mips[0].size(); i += 4) opaque = out.mips[0][i] == 255;
+        if (opaque) format = TextureFormat::BC1;
+    }
+    return compressTexture(out, format, quality, error);
 }
 
 AssetId createOrmMap(AssetDatabase& assets, const editor::OrmSources& sources, const fs::path& target, std::string* error) {
@@ -152,7 +186,7 @@ std::vector<AssetId> importOutdatedTextures(AssetDatabase& assets, bool force) {
         if (info->type != AssetType::Texture || info->path.extension() == ".dds") continue;
         const fs::path target = assets.importedPath(info->id, ".tex");
         std::error_code ec;
-        bool outdated = force || !fs::exists(target, ec);
+        bool outdated = force || !textureFileIsCurrent(target);  // missing, or made by an earlier engine
         if (!outdated) {
             const auto built = fs::last_write_time(target, ec);
             outdated = fs::last_write_time(info->path, ec) > built || fs::last_write_time(metaOf(info->path), ec) > built;
@@ -161,7 +195,8 @@ std::vector<AssetId> importOutdatedTextures(AssetDatabase& assets, bool force) {
         TextureData texture;
         std::string error;
         if (importTexture(info->path, readTextureSettings(info->path), texture, &error) && writeTexture(target, texture, &error)) {
-            logInfo("import: {} ({}x{}, {} mips)", info->relative, texture.width, texture.height, texture.mips.size());
+            logInfo("import: {} ({}x{}, {} mips, {}, {} KB)", info->relative, texture.width, texture.height, texture.mips.size(),
+                    textureFormatName(texture.format), (texture.bytes() + 1023) / 1024);
             changed.push_back(info->id);
         } else {
             logError("import: {}: {}", info->relative, error);

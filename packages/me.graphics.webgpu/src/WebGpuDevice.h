@@ -465,6 +465,5 @@ private:
 // Formats and enums (WebGpuDevice.cpp).
 WGPUTextureFormat toWgpu(rhi::Format format);
 bool isDepthOrStencil(WGPUTextureFormat format);
-uint32_t blockBytes(rhi::Format format);
 
 }  // namespace me::webgpu

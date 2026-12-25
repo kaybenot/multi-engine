@@ -414,7 +414,7 @@ bool Thumbnails::renderTexture(rhi::CommandList& cmd, AssetId texture, int tile)
         w = std::max(1u, w / 2);
         h = std::max(1u, h / 2);
     }
-    const std::vector<uint8_t>& src = data.mips[level];
+    const std::vector<uint8_t> src = texturePixels(data, level);
     if (src.size() < static_cast<size_t>(w) * h * 4) return false;
     // fit (keep the aspect ratio) on a checkerboard, so transparency is visible
     std::vector<uint8_t> pixels(kTile * kTile * 4);

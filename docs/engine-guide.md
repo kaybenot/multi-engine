@@ -322,7 +322,7 @@ Package `me.shadergraph` (editor only). You build shaders from blocks (nodes), a
 ```
 Assets/Water.shadergraph   graph (JSON)        -> Library/Imported/<id>.shader  (SPIR-V + property list)
 Assets/Water.mat           graph + values      (e.g. another colour, another texture)
-Assets/Waves.png           texture             -> Library/Imported/<id>.tex     (RGBA8 + mipmaps)
+Assets/Waves.png           texture             -> Library/Imported/<id>.tex     (compressed: BC7, BC5, BC6H; + mipmaps)
 Assets/MyNodes.slang       custom nodes        (functions marked // @node)
 ```
 

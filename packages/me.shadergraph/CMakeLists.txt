@@ -30,7 +30,7 @@ me_add_package(
         editor/GraphEditor.cpp
         editor/ShaderGraphModule.cpp
         editor/ShaderGraphTools.cpp
-    EDITOR_LINK me_shadergraph_core
+    EDITOR_LINK me_shadergraph_core me_texture_compression
     EDITOR_FACTORY createShaderGraphEditor)
 # stb_image ships with assimp (contrib/stb)
 target_include_directories(me_shadergraph_editor PRIVATE ${assimp_SOURCE_DIR}/contrib/stb)

@@ -732,6 +732,30 @@ private:
         return t->desc.type == rhi::TextureType::Tex3D ? std::max(r.depth, 1u) : std::max(r.layerCount, 1u);
     }
 
+    // Buffers hold compressed textures as rows of 4 x 4 blocks, and WebGPU copies whole blocks: the size of a mip that ends
+    // inside of a block is given rounded up. For other formats a block is one texel.
+    struct CopyRows {
+        uint32_t used = 0;       // bytes of one row that are copied
+        uint32_t rowBytes = 0;   // from one row to the next in the buffer
+        uint32_t rows = 0;       // rows copied per layer
+        uint32_t imageRows = 0;  // rows from one layer to the next in the buffer
+        WGPUExtent3D size{};
+    };
+    static WGPUExtent3D copySize(const TextureRec* t, const rhi::TextureRegion& r) {
+        const uint32_t block = rhi::isCompressed(t->desc.format) ? 4 : 1;
+        return {(r.width + block - 1) / block * block, (r.height + block - 1) / block * block, layersOf(t, r)};
+    }
+    static CopyRows copyRows(const TextureRec* t, const rhi::BufferTextureCopy& r) {
+        const uint32_t block = rhi::isCompressed(t->desc.format) ? 4 : 1, bytes = rhi::bytesPerBlock(t->desc.format);
+        CopyRows c;
+        c.size = copySize(t, r.texture);
+        c.used = c.size.width / block * bytes;
+        c.rows = c.size.height / block;
+        c.rowBytes = r.bufferRowLength ? (r.bufferRowLength + block - 1) / block * bytes : c.used;
+        c.imageRows = r.bufferImageHeight ? (r.bufferImageHeight + block - 1) / block : c.rows;
+        return c;
+    }
+
     void copyBufferToTexture(const uint8_t* d) {
         const auto c = rhi::readCmd<rhi::cmd::CopyBufferTexture>(d);
         BufferRec* b = rec<BufferRec>(c.buffer.value);
@@ -739,14 +763,10 @@ private:
         if (!b || !t) return;
         outsidePasses();
         const uint8_t* p = d + sizeof(rhi::cmd::CopyBufferTexture);
-        const uint32_t bpp = blockBytes(t->desc.format);
         for (uint32_t i = 0; i < c.count; ++i) {
             const auto r = rhi::readCmd<rhi::BufferTextureCopy>(p + i * sizeof(rhi::BufferTextureCopy));
-            const uint32_t rowTexels = r.bufferRowLength ? r.bufferRowLength : r.texture.width;
-            const uint32_t imageRows = r.bufferImageHeight ? r.bufferImageHeight : r.texture.height;
-            const uint32_t rowBytes = rowTexels * bpp;
-            const uint32_t layers = layersOf(t, r.texture);
-            const WGPUExtent3D size{r.texture.width, r.texture.height, layers};
+            const auto [used, rowBytes, rowCount, imageRows, size] = copyRows(t, r);
+            const uint32_t layers = size.depthOrArrayLayers;
             WGPUTexelCopyTextureInfo dst = textureInfo(t, r.texture);
             WGPUTexelCopyBufferInfo src = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
             if (rowBytes % 256 == 0) {
@@ -763,21 +783,20 @@ private:
                 warnOnce(warned, "a buffer -> texture copy with unaligned rows from GPU memory is skipped");
                 continue;
             }
-            const uint32_t used = r.texture.width * bpp;
             const uint32_t pitch = static_cast<uint32_t>(alignUp(used, 256));
-            const uint32_t rows = r.texture.height * layers;
+            const uint32_t rows = rowCount * layers;
             repack_.assign(uint64_t{pitch} * rows, 0);
             for (uint32_t layer = 0; layer < layers; ++layer)
-                for (uint32_t y = 0; y < r.texture.height; ++y) {
+                for (uint32_t y = 0; y < rowCount; ++y) {
                     const uint64_t from = r.bufferOffset + (uint64_t{layer} * imageRows + y) * rowBytes;
                     if (from + used > b->gpuSize) continue;
-                    std::memcpy(repack_.data() + (uint64_t{layer} * r.texture.height + y) * pitch, b->shadow + from, used);
+                    std::memcpy(repack_.data() + (uint64_t{layer} * rowCount + y) * pitch, b->shadow + from, used);
                 }
             const auto [staging, offset] = d_.stage(seg_, repack_.data(), repack_.size());
             src.buffer = staging;
             src.layout.offset = offset;
             src.layout.bytesPerRow = pitch;
-            src.layout.rowsPerImage = r.texture.height;
+            src.layout.rowsPerImage = rowCount;
             wgpuCommandEncoderCopyBufferToTexture(enc_, &src, &dst, &size);
         }
     }
@@ -789,14 +808,10 @@ private:
         if (!b || !t) return;
         outsidePasses();
         const uint8_t* p = d + sizeof(rhi::cmd::CopyBufferTexture);
-        const uint32_t bpp = blockBytes(t->desc.format);
         for (uint32_t i = 0; i < c.count; ++i) {
             const auto r = rhi::readCmd<rhi::BufferTextureCopy>(p + i * sizeof(rhi::BufferTextureCopy));
-            const uint32_t rowTexels = r.bufferRowLength ? r.bufferRowLength : r.texture.width;
-            const uint32_t imageRows = r.bufferImageHeight ? r.bufferImageHeight : r.texture.height;
-            const uint32_t rowBytes = rowTexels * bpp;
-            const uint32_t layers = layersOf(t, r.texture);
-            const WGPUExtent3D size{r.texture.width, r.texture.height, layers};
+            const auto [used, rowBytes, rowCount, imageRows, size] = copyRows(t, r);
+            const uint32_t layers = size.depthOrArrayLayers;
             WGPUTexelCopyTextureInfo src = textureInfo(t, r.texture);
             WGPUTexelCopyBufferInfo dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
             if (rowBytes % 256 == 0) {
@@ -816,9 +831,9 @@ private:
             }
             // into a staging buffer with 256-byte rows, spread into the buffer's CPU copy when done
             WebGpuDevice::Scatter s;
-            s.rowBytes = r.texture.width * bpp;
+            s.rowBytes = used;
             s.stagingPitch = static_cast<uint32_t>(alignUp(s.rowBytes, 256));
-            s.rows = r.texture.height * layers;
+            s.rows = rowCount * layers;
             s.stagingSize = alignUp(uint64_t{s.stagingPitch} * s.rows, 4);
             WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
             bd.size = s.stagingSize;
@@ -831,7 +846,7 @@ private:
             dst.buffer = s.staging;
             dst.layout.offset = 0;
             dst.layout.bytesPerRow = s.stagingPitch;
-            dst.layout.rowsPerImage = r.texture.height;
+            dst.layout.rowsPerImage = rowCount;
             wgpuCommandEncoderCopyTextureToBuffer(enc_, &src, &dst, &size);
             (void)imageRows;
             d_.scatters_.push_back(s);
@@ -848,7 +863,7 @@ private:
         for (uint32_t i = 0; i < c.count; ++i) {
             const auto r = rhi::readCmd<rhi::TextureCopy>(p + i * sizeof(rhi::TextureCopy));
             const WGPUTexelCopyTextureInfo s = textureInfo(src, r.src), t = textureInfo(dst, r.dst);
-            const WGPUExtent3D size{r.src.width, r.src.height, layersOf(src, r.src)};
+            const WGPUExtent3D size = copySize(src, r.src);
             wgpuCommandEncoderCopyTextureToTexture(enc_, &s, &t, &size);
         }
     }

@@ -90,16 +90,31 @@ enum class Format : uint32_t {
     RGB32Float = 106,
     RGBA32Float = 109,
     RG11B10Float = 122,
+    RGB9E5Float = 123,   // sampled only: linear HDR, one exponent for the three channels
     D16Unorm = 124,
     X8D24Unorm = 125,
     D32Float = 126,
     D16UnormS8Uint = 128,
     D24UnormS8Uint = 129,
     D32FloatS8Uint = 130,
+    // Blocks of 4 x 4 texels, sampled only (Caps::textureCompressionBC)
+    BC1Unorm = 133,
+    BC1Srgb = 134,
+    BC5Unorm = 141,
+    BC6HUfloat = 143,
+    BC7Unorm = 145,
+    BC7Srgb = 146,
 };
+/// Stored as blocks of 4 x 4 texels. Copies cover whole blocks: x and y are multiples of 4, width and height too unless
+/// they reach the edge of the mip (its size is given in texels, not rounded up).
+constexpr bool isCompressed(Format f) { return f >= Format::BC1Unorm && f <= Format::BC7Srgb; }
+bool isSrgb(Format f);
 bool isDepthFormat(Format f);
 bool hasStencil(Format f);
 uint32_t bytesPerPixel(Format f);  // uncompressed formats (4 for unknown ones)
+uint32_t bytesPerBlock(Format f);  // of a compressed format; one texel of the others
+/// Bytes of a picture of this size with nothing between its rows.
+uint64_t levelBytes(Format f, uint32_t width, uint32_t height);
 struct TextureDesc;
 /// About how much memory a texture takes: every mip, layer, slice and sample (no alignment or padding).
 uint64_t textureBytes(const TextureDesc& desc);
@@ -660,6 +675,10 @@ struct Caps {
     uint32_t maxTimestampQueries = UINT32_MAX;
     uint32_t uniformOffsetAlignment = 256;  // dynamic / bound uniform buffer offsets
     uint32_t storageOffsetAlignment = 256;
+    // The BC formats can be sampled: every desktop GPU; phones mostly cannot.
+    bool textureCompressionBC = false;
+    // Textures of compressed formats have sides that are multiples of 4 (their smaller mips may not). WebGPU's rule.
+    bool compressedSizesInBlocks = false;
     uint64_t maxStorageBufferRange = 128ull << 20;  // the most bytes one storage buffer binding covers
     float maxAnisotropy = 1.0f;
     // MSAA sample counts (bit n: 2^n samples) usable for color and depth targets that are sampled later

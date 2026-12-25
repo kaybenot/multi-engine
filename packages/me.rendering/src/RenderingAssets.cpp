@@ -78,7 +78,7 @@ AssetLoaderSet& loaders() {
             manager.registerLoader<TextureData>(
                 [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<TextureData> {
                     auto data = std::make_shared<TextureData>();
-                    return readTexture(file, *data, error) ? data : nullptr;
+                    return readTextureForDevice(file, *data, error) ? data : nullptr;
                 },
                 [](const TextureData& t) {
                     size_t bytes = sizeof(TextureData);

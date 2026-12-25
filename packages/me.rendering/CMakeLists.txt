@@ -8,6 +8,7 @@ me_add_package(
         src/RenderingAssets.cpp
         src/VfxEffect.cpp
         src/Material.cpp
+        src/Texture.cpp
         src/ShaderTrace.cpp
         src/RenderComponents.cpp
         src/SkinnedPose.cpp
@@ -20,6 +21,24 @@ me_add_package(
     EDITOR_TARGET me_rendering_editor
     EDITOR_SOURCES editor/RenderingEditor.cpp
     EDITOR_FACTORY createRenderingEditor)
+
+target_include_directories(me_rendering SYSTEM PRIVATE ${bcdec_SOURCE_DIR})
+
+# Texture compression (editor/TextureCompression.h), for the texture importer and what the editor bakes: a static library
+# without UI, so the tests use it too.
+if(TARGET me_texture_encoders)
+    add_library(me_texture_compression STATIC editor/TextureCompression.cpp editor/Bc6h.cpp)
+    target_include_directories(me_texture_compression PUBLIC editor)
+    target_link_libraries(me_texture_compression PUBLIC me_rendering PRIVATE me_texture_encoders)
+    set_target_properties(me_texture_compression PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    me_warnings(me_texture_compression)
+    if(ME_BUILD_TESTS)
+        add_executable(texture_tests tests/TextureTests.cpp)
+        target_link_libraries(texture_tests PRIVATE me_texture_compression)
+        me_warnings(texture_tests)
+        add_test(NAME texture_tests COMMAND texture_tests)
+    endif()
+endif()
 
 # Simplified copies of models (editor/MeshLods.h), for the importers that write .mesh files: a static library without UI,
 # so the tests use it too.

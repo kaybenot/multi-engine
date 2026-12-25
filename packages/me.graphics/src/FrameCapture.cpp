@@ -197,7 +197,7 @@ uint32_t FrameCapture::snapshotTexture(rhi::CommandList& cmd, uint32_t resource,
     s.depth = desc.type == rhi::TextureType::Tex3D ? mipSize(desc.depth, s.mip) : 1u;
     const uint32_t samples = std::max(desc.samples, 1u);
     for (uint32_t m = 0; m < s.mipCount; ++m)
-        s.bytes += uint64_t{mipSize(s.width, m)} * mipSize(s.height, m) * mipSize(s.depth, m) * s.layerCount * samples * rhi::bytesPerPixel(desc.format);
+        s.bytes += rhi::levelBytes(desc.format, mipSize(s.width, m), mipSize(s.height, m)) * mipSize(s.depth, m) * s.layerCount * samples;
     const uint32_t index = static_cast<uint32_t>(snapshots.size());
     const rhi::Caps& caps = device_.caps();
     if (layout == rhi::Layout::Undefined) s.skipped = "no content yet";
@@ -206,6 +206,8 @@ uint32_t FrameCapture::snapshotTexture(rhi::CommandList& cmd, uint32_t resource,
     else if (caps.backend == rhi::Backend::WebGPU && samples > 1) s.skipped = "WebGPU cannot copy multisampled textures";
     else if (caps.backend == rhi::Backend::WebGPU && (desc.format == rhi::Format::X8D24Unorm || desc.format == rhi::Format::D24UnormS8Uint))
         s.skipped = "WebGPU cannot copy 24-bit depth";
+    else if (caps.compressedSizesInBlocks && rhi::isCompressed(desc.format) && (s.width % 4 || s.height % 4))
+        s.skipped = "WebGPU has no compressed textures of this size";
     else if (snapshotBytes + s.bytes > settings_.memoryLimit) {
         s.skipped = "capture memory limit reached";
         if (!memoryWarned_) warnings.push_back(std::format("the capture memory limit ({} MB) was reached: later snapshots were skipped",

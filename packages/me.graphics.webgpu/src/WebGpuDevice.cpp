@@ -360,6 +360,13 @@ WGPUTextureFormat toWgpu(rhi::Format f) {
         case rhi::Format::RG32Float: return WGPUTextureFormat_RG32Float;
         case rhi::Format::RGBA32Float: return WGPUTextureFormat_RGBA32Float;
         case rhi::Format::RG11B10Float: return WGPUTextureFormat_RG11B10Ufloat;
+        case rhi::Format::RGB9E5Float: return WGPUTextureFormat_RGB9E5Ufloat;
+        case rhi::Format::BC1Unorm: return WGPUTextureFormat_BC1RGBAUnorm;
+        case rhi::Format::BC1Srgb: return WGPUTextureFormat_BC1RGBAUnormSrgb;
+        case rhi::Format::BC5Unorm: return WGPUTextureFormat_BC5RGUnorm;
+        case rhi::Format::BC6HUfloat: return WGPUTextureFormat_BC6HRGBUfloat;
+        case rhi::Format::BC7Unorm: return WGPUTextureFormat_BC7RGBAUnorm;
+        case rhi::Format::BC7Srgb: return WGPUTextureFormat_BC7RGBAUnormSrgb;
         case rhi::Format::D16Unorm: return WGPUTextureFormat_Depth16Unorm;
         case rhi::Format::X8D24Unorm: return WGPUTextureFormat_Depth24Plus;
         case rhi::Format::D32Float: return WGPUTextureFormat_Depth32Float;
@@ -374,8 +381,6 @@ bool isDepthOrStencil(WGPUTextureFormat f) {
     return f == WGPUTextureFormat_Depth16Unorm || f == WGPUTextureFormat_Depth24Plus || f == WGPUTextureFormat_Depth24PlusStencil8 ||
            f == WGPUTextureFormat_Depth32Float || f == WGPUTextureFormat_Depth32FloatStencil8 || f == WGPUTextureFormat_Stencil8;
 }
-
-uint32_t blockBytes(rhi::Format f) { return rhi::bytesPerPixel(f); }
 
 // ================================================================================ device
 
@@ -620,6 +625,8 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     caps_.storageOffsetAlignment = limits_.minStorageBufferOffsetAlignment;
     caps_.maxStorageBufferRange = limits_.maxStorageBufferBindingSize;
     caps_.maxAnisotropy = 16.0f;
+    caps_.textureCompressionBC = wgpuDeviceHasFeature(device_, WGPUFeatureName_TextureCompressionBC);
+    caps_.compressedSizesInBlocks = true;
     caps_.msaaSampleCounts = 1u | 4u;  // 1 and 4 samples
     // debug groups and markers (labels of objects are given at creation)
     caps_.debugMarkers = settings.debugMarkers || settings.validation;

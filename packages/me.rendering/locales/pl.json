@@ -169,7 +169,7 @@
     "Intensity (nits)": "Intensywność (nity)",
     "Luminance of a color value of 1.": "Luminancja wartości koloru 1.",
     "Panorama": "Panorama",
-    "An equirectangular (2:1) image (.png / .jpg). Its brightness comes from Intensity (HDR files are not imported yet).": "Obraz equirectangular (2:1) (.png / .jpg). Jasność daje Intensity (pliki HDR nie są jeszcze importowane).",
+    "An equirectangular (2:1) picture: .hdr keeps its real brightness, .png and .jpg end at white.": "Obraz równoodległościowy (2:1): .hdr zachowuje prawdziwą jasność, .png i .jpg kończą się na bieli.",
     "Rotation": "Obrót",
     "Luminance of a texel value of 1.": "Luminancja teksela o wartości 1.",
     "Planet Radius (km)": "Promień planety (km)",

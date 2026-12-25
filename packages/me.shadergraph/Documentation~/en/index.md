@@ -30,6 +30,21 @@ A project's Standard Lit is replaced by a newer engine's only when nobody edited
 
 New textures are imported as normal maps or data when their name says so (`_Normal`, `_Roughness`, `_Metallic`, `_AO`, `_ORM`, ...); **Texture type** in the Inspector changes it.
 
+## Textures
+
+Selecting a texture in the Project window shows how it is imported:
+
+| Setting | |
+|---|---|
+| **Texture type** | *Color (sRGB)* for pictures, *Normal map*, *Data* for masks, roughness and other numbers. Files named `..._n`, `..._normal` start as normal maps. An `.hdr` picture is always linear color. |
+| **Compression** | How the graphics card stores it. *Standard* takes 1 byte per texel, a quarter of the uncompressed size, and is hard to tell from the original. *Low* takes half of that and suits distant or noisy pictures without transparency. *High* looks longer for the best result: the import is slower, the size the same. *None* keeps every value (4 bytes per texel): pixel art, look-up tables. |
+| **Mipmaps** | Smaller copies for textures seen from afar. Keep them on for everything in the world. |
+| **Max size** | Bigger pictures are halved until they fit. |
+
+Below the preview are the format and the size in graphics memory. Normal maps keep only x and y (shown red and green): the *Normal* output of *Sample Texture 2D* calculates z.
+
+HDR pictures keep values brighter than white: a panorama in a *Cubemap Sky* lights the scene with its real contrast ([Universal Render Pipeline](package:me.render.universal)). On devices that cannot sample compressed textures (most phones' browsers) they are unpacked while they load; the game's files stay the same.
+
 ## Usage example: a material
 
 1. Project panel → Create → **Lit Shader Graph**, double-click it.

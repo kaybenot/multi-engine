@@ -381,8 +381,8 @@ void ProfilerEditor::takeMemorySnapshot() {
         item.kind = target ? "Render targets" : "Textures";
         item.creator = info.createdAt.substr(0, info.createdAt.rfind(':'));
         item.bytes = rhi::textureBytes(d);
-        item.detail = std::format("{}x{}{}{}, {} B/px", d.width, d.height, d.layers > 1 ? std::format(" x{}", d.layers) : std::string(),
-                                  d.mips > 1 ? std::format(", {} mips", d.mips) : std::string(), rhi::bytesPerPixel(d.format));
+        item.detail = std::format("{}x{}{}{}, {:g} B/px", d.width, d.height, d.layers > 1 ? std::format(" x{}", d.layers) : std::string(),
+                                  d.mips > 1 ? std::format(", {} mips", d.mips) : std::string(), rhi::bytesPerBlock(d.format) / (rhi::isCompressed(d.format) ? 16.0 : 1.0));
         snap.items.push_back(std::move(item));
     }
     for (const auto& [buffer, info] : device.debug().buffers()) {
