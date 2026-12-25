@@ -680,11 +680,7 @@ int main(int argc, char** argv) {
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
-#ifdef __EMSCRIPTEN__
-    const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
-#else
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
-#endif
     if (gpu || !skip || !*skip || *skip == '0')
         if (testGpu(context, picture, only, gpu) != 0) return 1;
     return me::testing::report("livelight_tests");

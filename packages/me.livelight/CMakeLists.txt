@@ -21,7 +21,8 @@ me_add_package_rendering(
         livelight:csLiveSun:compute:full)
 
 # Rooms, doors, thin walls and mirrors, measured in the picture. Without a graphics card that traces rays: skipped.
-if(ME_BUILD_TESTS)
+# Not in Web builds: a browser traces no rays, and the graph compiler (me_shadergraph_core) is not built there.
+if(ME_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_executable(livelight_tests tests/LiveLightTests.cpp)
     target_include_directories(livelight_tests PRIVATE render ${PROJECT_SOURCE_DIR}/editor/src)  # StandardLitGraph.h
     # me_shadergraph_core: a mirror, made and compiled by the test
