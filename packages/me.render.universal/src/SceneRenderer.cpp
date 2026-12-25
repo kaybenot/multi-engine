@@ -1811,6 +1811,7 @@ void SceneRenderer::shutdown() {
     shadowMaps_ = ShadowMaps{};
     meshes_.clear();
     byAsset_.clear();
+    managedLoads_.reset();
     textures_.clear();
     texturesByAsset_.clear();
     shaders_.clear();
