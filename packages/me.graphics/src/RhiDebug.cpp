@@ -1306,6 +1306,12 @@ bool decodeTexel(Format format, const uint8_t* p, float out[4]) {
             std::memcpy(out, p, static_cast<size_t>(n) * 4);
             return true;
         }
+        case F::RGBA16Uint: {
+            uint16_t v[4];
+            std::memcpy(v, p, 8);
+            for (int i = 0; i < 4; ++i) out[i] = static_cast<float>(v[i]);
+            return true;
+        }
         case F::R32Uint: {
             uint32_t v;
             std::memcpy(&v, p, 4);

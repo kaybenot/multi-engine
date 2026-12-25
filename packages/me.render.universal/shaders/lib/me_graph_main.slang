@@ -16,7 +16,7 @@
 //
 // A graph's property reads (meProperty, defined by the generated code with ME_MATERIAL_OVERRIDES)
 // take an entity's own values when its instance carries some: SceneInstance::pad[0] (rollHighlight.z)
-// is the first float4 of them in meMaterialOverrides + 1 (component MaterialValues). Instances without own values point to
+// is the first float4 of them in meObjectData + 1 (component MaterialValues). Instances without own values point to
 // their material's there, so that one draw covers several materials; the block bound for it then has an id below 0.
 // With ME_TEXTURE_TABLE=1 the textures come from the renderer's table (set 3), at places the values hold.
 //
@@ -73,6 +73,7 @@ struct MEVertexInput
     // bind pose (skinned meshes: the vertex before skinning; static meshes: the same as above)
     [[vk::location(8)]] float3 bindPosition;
     [[vk::location(9)]] float3 bindNormal;
+    [[vk::location(10)]] uint light;      // per instance: where its light record is
 };
 
 struct MEVaryings
@@ -81,6 +82,7 @@ struct MEVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
+    nointerpolation uint instLight;  // (up to here surfacelight.slang reads them)
     float3 normalOS;
     float3 bindPositionOS;
     float3 bindNormalOS;
@@ -93,7 +95,7 @@ struct MEVaryings
     nointerpolation uint instanceId;
 };
 
-MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight)
+MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight, uint light)
 {
     MEInstance o;
     o.position = positionYaw.xyz;
@@ -103,6 +105,7 @@ MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, fl
     o.tint = tint;
     o.roll = rollHighlight.x;
     o.highlight = rollHighlight.y;
+    o.light = light;
     return o;
 }
 
@@ -116,7 +119,7 @@ float4 meScreenFromClip(float4 clip)
 [shader("vertex")]
 MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint instanceId : SV_VulkanInstanceID)
 {
-    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight);
+    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight, input.light);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(input.rollHighlight.z);  // the entity's own values (MaterialValues), if any
 #endif
@@ -163,6 +166,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instScalePitch = input.scalePitch;
     o.instTint = inst.tint;
     o.instRollHighlight = input.rollHighlight;
+    o.instLight = input.light;
     o.instanceId = instanceId;
     return o;
 }
@@ -170,7 +174,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
 // What a graph's fragment stage sees, rebuilt from the varyings (t, b: the tangent frame).
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
-    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight);
+    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(v.instRollHighlight.z);
 #endif
@@ -231,6 +235,7 @@ MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
     surface.emission = s.emission;
     surface.occlusion = s.occlusion;
     surface.alpha = s.alpha;
+    surface.light = meBaseLightOf(g);
 #if ME_HAS_NORMAL
 #if ME_NORMAL_SPACE == 1
     surface.normalWS = meObjectToWorldNormal(g.instance, s.normal);

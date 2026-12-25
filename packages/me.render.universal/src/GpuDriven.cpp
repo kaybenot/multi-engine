@@ -170,7 +170,7 @@ bool SceneRenderer::partsOcclusionWanted(uint32_t parts) const {
 bool SceneRenderer::casterOcclusionWanted(const SceneView& view, size_t opaqueCount) const {
     if (!casterOcclusion_ || !occlusionWanted(opaqueCount)) return false;
     const SceneLighting& lighting = view.lighting;
-    if (!shadowsConfigured_ || !shadowSettings_.enabled || !lighting.sunCastShadows || lighting.sunIntensity <= 0.0f || lighting.sunShadowStrength <= 0.0f) return false;
+    if (!shadowsConfigured_ || !shadowSettings_.enabled || !lighting.sunShadows()) return false;
     return occlusionCulling_ == GpuWork::On || ctx_->caps().multiDrawIndirect;
 }
 
@@ -960,6 +960,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
                 case CulledPass::Camera: pipeline = pipelineFor(mat, colorFormat, depthFormat, -1, -1, -1, samples); break;
                 case CulledPass::GBuffer: pipeline = gbufferPipelineFor(material.shader, colorFormats, samples, backgroundFor(mat)); break;
                 case CulledPass::Prepass: pipeline = prepassPipelineFor(material.shader, samples, backgroundFor(mat)); break;
+                case CulledPass::SurfaceLights: pipeline = surfaceLightPipelineFor(material.shader, samples, backgroundFor(mat)); break;
                 case CulledPass::Shadow: pipeline = shadowPipelineFor(material.shader, backgroundFor(mat)); break;
             }
         }

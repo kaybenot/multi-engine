@@ -29,6 +29,7 @@ float4 psMain(MEFullscreenVaryings v) : SV_Target
     g.instance.tint = float4(1, 1, 1, 1);
     g.instance.roll = 0;
     g.instance.highlight = 0;
+    g.instance.light = 0;
     g.positionOS = positionWS;
     g.positionWS = positionWS;
     g.normalOS = float3(0, 1, 0);

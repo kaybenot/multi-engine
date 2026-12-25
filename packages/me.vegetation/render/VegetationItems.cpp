@@ -43,7 +43,7 @@ const std::vector<SceneInstance>& instancesOf(const PlantCell& cell) {
             in.position[2] = p.position.z;
             toYawPitchRoll(p.rotation, in.yaw, in.pitch, in.roll);
             in.scale[0] = in.scale[1] = in.scale[2] = p.scale;
-            for (int k = 0; k < 4; ++k) in.color[k] = static_cast<float>((p.color >> (k * 8)) & 255) / 255.0f;
+            in.tint = p.color;
         }
     }
     return c.instances;
@@ -186,10 +186,9 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
                         const bool shadows = plant.shadowDistance == 0.0f || distance < plant.shadowDistance;
                         for (const DrawItem& part : parts) {
                             DrawItem& item = out.emplace_back(part);
-                            const float tint[4] = {part.instance.color[0], part.instance.color[1], part.instance.color[2], part.instance.color[3]};
                             item.instance = in;
                             item.positionRest = at.rest;
-                            for (int c = 0; c < 4; ++c) item.instance.color[c] *= tint[c];
+                            item.instance.tint = multiplyTints(in.tint, part.instance.tint);
                             item.castShadows = shadows;
                             item.instance.wind = plant.wind;
                         }

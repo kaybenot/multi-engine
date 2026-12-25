@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --cameras-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --base-light-only | --cameras-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -423,6 +423,7 @@ bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light 
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
+bool g_baseLightOnly = false;  // --base-light-only: of the GPU tests only where surfaces take their base light from
 bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the plants of me.vegetation
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
@@ -488,10 +489,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
     in.scale[0] = scale.x;
     in.scale[1] = scale.y;
     in.scale[2] = scale.z;
-    in.color[0] = r;
-    in.color[1] = g;
-    in.color[2] = b;
-    in.color[3] = 1.0f;
+    in.tint = packTint(r, g, b);
     return item;
 }
 
@@ -499,6 +497,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "compile_graph.inl"
 #include "surface_uv_test.inl"
 #include "deferred_test.inl"
+#include "base_light_test.inl"
 #include "terrain_test.inl"
 #include "vegetation_test.inl"
 
@@ -1833,7 +1832,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly) {
         if (g_vegetationOnly) testVegetation(app, scene, outPrefix);
         if (g_terrainOnly) {
             testFarDepth(app, scene, outPrefix);
@@ -1866,6 +1865,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCullingOrder(app, scene, outPrefix);
         }
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
+        if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -3007,6 +3007,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testAnimatedBatching(app, fresh, outPrefix);
             testDeformedMeshes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
+            testBaseLight(app, fresh, outPrefix, compat);
             testOcclusionCulling(app, fresh, outPrefix);
             testShadowCasterOcclusion(app, fresh, outPrefix);
             testTerrainOcclusion(app, fresh, outPrefix);
@@ -3587,6 +3588,58 @@ void testVolumes() {
     CHECK(again == old);
 }
 
+// What a bake of the light does with entities, and the lights' modes on their way to the renderer.
+void testLightBaking() {
+    std::printf("light baking marks\n");
+    CHECK(!lightBakingOf(false, nullptr).contributes);  // what moves is never baked
+    CHECK(lightBakingOf(true, nullptr).contributes && lightBakingOf(true, nullptr).lightmap && lightBakingOf(true, nullptr).resolution == 1.0f);
+
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    auto entity = [&](bool isStatic, bool model) {
+        const EntityId e = world.create();
+        world.add<Transform>(e);
+        if (isStatic) world.add<Static>(e);
+        if (model) world.add<Model>(e);
+        return e;
+    };
+    CHECK(lightBakingOf(world, entity(true, true)).lightmap);
+    CHECK(!lightBakingOf(world, entity(false, true)).contributes);
+    CHECK(!lightBakingOf(world, entity(true, false)).contributes);
+    const EntityId marked = entity(true, true);
+    LightBaking* baking = world.add<LightBaking>(marked);
+    baking->resolution = 4.0f;
+    CHECK(lightBakingOf(world, marked).lightmap && lightBakingOf(world, marked).resolution == 4.0f);
+    baking->resolution = -1.0f;
+    CHECK(lightBakingOf(world, marked).resolution == 1.0f);
+    baking->mode = static_cast<uint32_t>(LightBakingMode::Probes);
+    CHECK(lightBakingOf(world, marked).contributes && !lightBakingOf(world, marked).lightmap);
+    baking->mode = static_cast<uint32_t>(LightBakingMode::Excluded);
+    CHECK(!lightBakingOf(world, marked).contributes);
+
+    // the modes reach the renderer; a world without a sun keeps none of the last one's
+    const EntityId sun = world.create();
+    world.add<Transform>(sun);
+    world.add<DirectionalLight>(sun)->mode = static_cast<uint32_t>(LightMode::Baked);
+    const EntityId lamp = world.create();
+    world.add<Transform>(lamp);
+    world.add<PointLight>(lamp)->mode = static_cast<uint32_t>(LightMode::Mixed);
+    SceneLighting lighting;
+    lighting.sunCastShadows = true;
+    collectLighting(world, lighting);
+    CHECK(lighting.sunMode == LightMode::Baked && lighting.lights.size() == 1 && lighting.lights[0].mode == LightMode::Mixed);
+    CHECK(!lighting.baked && lighting.sunShadows());  // no baked light: everything is live
+    lighting.baked = true;
+    CHECK(lighting.sunBaked() && !lighting.sunShadows());
+    world.destroy(sun);
+    collectLighting(world, lighting);
+    CHECK(!lighting.baked && lighting.sunMode == LightMode::Live);
+}
+
 // Where the .ppm images go: a prefix with a folder is used as given (the folder is created), a bare
 // one lands in render_tests_out next to the executable.
 static std::string outputPrefix(const char* argv0, const std::string& prefix) {
@@ -3692,6 +3745,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
+        else if (std::strcmp(argv[i], "--base-light-only") == 0) g_baseLightOnly = true;
         else if (std::strcmp(argv[i], "--occlusion-only") == 0) g_occlusionOnly = true;
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
@@ -3715,6 +3769,7 @@ int main(int argc, char** argv) {
     testCameras();
     testCameraPlan();
     testVolumes();
+    testLightBaking();
     testSunTransmittance();
     testShaderVariants();
     testShaderTrace();

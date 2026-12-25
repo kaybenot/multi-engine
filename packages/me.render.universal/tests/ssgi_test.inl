@@ -164,7 +164,7 @@ void testScreenSpaceGI(AppWindow& app, SceneRenderer& scene, const std::string& 
     items.push_back(lamp);
     const Vec3 nearLamp{-0.9f, 0.0f, -0.3f};  // the floor in front of the box (not behind it)
     view.environment.ssgi.enabled = 1;
-    items.back().instance.color[3] = 0.0f;  // the lamp off (no emission)
+    items.back().instance.tint &= 0x00FFFFFFu;  // the lamp off (no emission)
     view.environment.ssgi.enabled = 0;
     view.cut = true;
     const Image closedSky = frame(4);
@@ -184,7 +184,7 @@ void testScreenSpaceGI(AppWindow& app, SceneRenderer& scene, const std::string& 
     // let some of it in: docs/design/ssgi.md section 19)
     std::printf("  sealed room: floor %.3f (sky only %.3f)\n", lum(dark, corner), lum(closedSky, corner));
     CHECK(lum(dark, corner) < 0.9f * lum(closedSky, corner));  // (display values: about 4/5 of the light)
-    items.back().instance.color[3] = 1.0f;
+    items.back().instance.tint |= 0xFF000000u;
     view.cut = true;
     const Image lit60 = frame(60);
     const Image lit120 = frame(60);

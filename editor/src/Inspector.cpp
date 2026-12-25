@@ -221,6 +221,9 @@ FieldWidget InspectorPanel::fieldWidget(const ComponentDesc& desc, const FieldDe
     const bool isCamera = desc.name == kCameraName;
     static const std::vector<const char*> kAreaShapes = {"Rectangle", "Disc"};
     static const std::vector<const char*> kProjections = {"Perspective", "Orthographic"};
+    static const std::vector<const char*> kLightModes = {"Live", "Mixed", "Baked"};
+    static const std::vector<const char*> kBakingModes = {"Lightmap", "Light probes", "Excluded"};
+    const bool isBaking = desc.name == kLightBakingName;
     FieldWidget widget;
     if (isTransform && f.name == "rotation") widget.tooltip = "X: pitch (up / down), Y: yaw (around the vertical axis), Z: roll, in degrees.";
     else if (isModel && f.name == "tint") widget.kind = FieldWidget::Kind::Color;
@@ -229,6 +232,18 @@ FieldWidget InspectorPanel::fieldWidget(const ComponentDesc& desc, const FieldDe
     else if (isLight && f.name == "shape") {
         widget.kind = FieldWidget::Kind::Enum;
         widget.options = kAreaShapes;
+    } else if (isLight && f.name == "mode") {
+        widget.kind = FieldWidget::Kind::Enum;
+        widget.options = kLightModes;
+        widget.tooltip = "Once the scene's light is baked. Live: drawn every frame, may move. Mixed: drawn every frame, its bounced light is baked. "
+                         "Baked: all of it is in the bake, costs nothing in the game. Without a bake every light is live.";
+    } else if (isBaking && f.name == "mode") {
+        widget.kind = FieldWidget::Kind::Enum;
+        widget.options = kBakingModes;
+        widget.tooltip = "What a bake does with this Static entity. Lightmap: its light is baked. Light probes: it shadows and bounces light, but is lit "
+                         "by light probes (small or finely shaped things). Excluded: the bake does not see it.";
+    } else if (isBaking && f.name == "resolution") {
+        widget.tooltip = "Times the lightmap texels per meter of the bake's settings: 2 = twice as fine each way, 0.5 = half.";
     } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
     else if (isLight && f.name == "intensity") {
         // physical units (scene version 2): what one unit means depends on the light

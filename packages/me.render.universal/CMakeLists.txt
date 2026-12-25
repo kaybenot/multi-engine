@@ -13,6 +13,7 @@ me_add_package(
         src/SceneRendererAssets.cpp
         src/SceneRendererTargets.cpp
         src/SceneRendererDraw.cpp
+        src/SurfaceLights.cpp
         src/SceneRendererShadows.cpp
         src/SceneRendererWarmup.cpp
         src/ShaderWarmup.cpp
@@ -62,13 +63,13 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     fog:csInject:compute fog:csIntegrate:compute fogapply:vsFog:vertex fogapply:psFog:fragment
     cloudnoise:csShapeNoise:compute cloudnoise:csDetailNoise:compute
     clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
-    prepass:psPrepass:fragment screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
+    prepass:psPrepass:fragment surfacelight:psSurfaceLight:fragment surfacelight:csLightSources:compute screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
     screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
     screenpyramid:csDepthPyramid0:compute screenpyramid:csDepthPyramid1:compute
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
     ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute
-    msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
+    msaa:psResolvePrepass:fragment msaa:psResolveLights:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
     uitexture:vsUi:vertex uitexture:psUi:fragment uimask:vsUiMask:vertex uimask:psUiMask:fragment
     debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)
 add_dependencies(me_render me_shaders)
