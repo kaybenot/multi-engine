@@ -82,8 +82,9 @@ def release_embed(release: dict, repo_url: str) -> dict:
 def published_release(repo: str, run: dict):
     """The release this attempt of the run published. Release workflows tag the commit they built, and a repeated run of a
     released commit publishes nothing, so the release must be newer than the start of the attempt."""
+    by_hand = run["name"] == "Release" and run.get("event") == "workflow_dispatch"  # may release another commit than main's
     for release in api(f"/repos/{repo}/releases?per_page=10") or []:
-        if release["draft"] or release["target_commitish"] != run["head_sha"]:
+        if release["draft"] or (release["target_commitish"] != run["head_sha"] and not by_hand):
             continue
         if release["published_at"] >= run["run_started_at"]:  # both are ISO 8601 in UTC
             return release
