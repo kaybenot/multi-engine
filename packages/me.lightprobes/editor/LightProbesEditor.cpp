@@ -157,6 +157,11 @@ public:
         if (n == "center") return tip(TR_NOOP("The middle of the box, from the entity."));
         if (n == "spacing") return tip(TR_NOOP("Meters between probes where they are closest: at walls and objects and where the light changes. Half of it: up to eight times the probes."), 0.05f, FLT_MAX);
         if (n == "widest") return out.label = tr("Widest Spacing"), tip(TR_NOOP("Meters between probes in open places, at most. The bake chooses where they stand closer. As small as Spacing: as close everywhere."), 0.0f, FLT_MAX);
+        if (n == "scope") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("The world around it"), TR_NOOP("Prefab")};
+            return tip(TR_NOOP("What the bake sees. Prefab: only what lies entirely in the box, so that the prefab can be placed and turned anywhere. It takes the light of the day there, and that of a Light Probe Field around it."));
+        }
         if (n == "followDay") return out.kind = FieldWidget::Kind::Checkbox, out.label = tr("Follow the Day"), tip(TR_NOOP("The baked light changes with the sky and the sun while the game runs. Takes a longer bake and more memory."));
         if (n == "loadDistance") return tip(TR_NOOP("Meters from the camera up to which the light is loaded and shown. 0: everywhere."), 0.0f, FLT_MAX);
         if (n == "placement") {
@@ -201,7 +206,7 @@ public:
             ImGui::DragFloat(tr("Tolerance (%)"), &q.tolerance, 0.1f, 0.1f, 100.0f, "%.1f");
             hint(tr("How far the light between probes may be off before they stand closer. Less: more probes."));
         }
-        if (v->followDay) {
+        if (followsDay(*v)) {
             ImGui::DragInt(tr("Sun Directions"), &q.sunDirections, 0.1f, 0, 1024);
             hint(tr("Places of the sun that are baked, spread over the sky: between them the light goes over from one to the next. 0: only the sky changes."));
             ImGui::DragInt(tr("Samples per Direction"), &q.daySamples, 4.0f, 1, INT32_MAX);
@@ -326,8 +331,10 @@ private:
         const auto differ = [](float x, float y) { return std::abs(x - y) > 1e-3f; };
         return differ(v.size.x, b.size.x) || differ(v.size.y, b.size.y) || differ(v.size.z, b.size.z) || differ(v.center.x, b.center.x) || differ(v.center.y, b.center.y) ||
                differ(v.center.z, b.center.z) || differ(v.spacing, b.spacing) || v.placement != b.placement ||
-               lightprobes::widestLevel(v.spacing, v.widest) != lightprobes::widestLevel(b.spacing, b.widest) || (v.followDay != 0) != (b.followDay != 0);
+               lightprobes::widestLevel(v.spacing, v.widest) != lightprobes::widestLevel(b.spacing, b.widest) || followsDay(v) != (b.followDay != 0);
     }
+    // (a prefab does not know the sky and the sun it will stand under)
+    static bool followsDay(const LightProbeVolume& v) { return v.followDay != 0 || v.scope == static_cast<uint32_t>(ProbeScope::Prefab); }
 
     // Beside the map (or the scene, the prefab) that is edited.
     fs::path folder(std::string* why) const {
@@ -421,6 +428,7 @@ private:
         // (the scene counts from the middle of the box: rays are floats)
         lightbaking::BakeSceneSettings scene;
         scene.origin = t->position + rotate(rotation, v->center);
+        if (v->scope == static_cast<uint32_t>(ProbeScope::Prefab)) scene.only = lightbaking::BakeBox{scene.origin, rotation, v->size * 0.5f};
         EnvironmentSettings env;
         render::collectEnvironment(world, kInvalidEntity, scene.origin, context_->projectSettings().get<RenderingSettings>().defaultVolumeProfile, env);
         render::SceneRenderer::SkyLight sky;
@@ -437,7 +445,7 @@ private:
                     break;  // (the main one)
                 }
         lightprobes::ProbeBakeSettings& s = running_.settings;
-        if (v->followDay) {
+        if (followsDay(*v)) {
             s.followDay = true;
             s.suns = render::spreadSuns(static_cast<uint32_t>(running_.quality.sunDirections));
             s.daySamples = static_cast<uint32_t>(running_.quality.daySamples);
@@ -455,7 +463,8 @@ private:
                 seen.lightEntities.erase(seen.lightEntities.begin());
             }
         }
-        if (seen.desc.instances.empty()) running_.notes.push_back(tr("Nothing stands in the way of light: mark what never moves as Static."));
+        if (seen.desc.instances.empty() && scene.only) running_.notes.push_back(tr("Nothing lies entirely in the box: make it larger, and mark the prefab's walls as Static."));
+        else if (seen.desc.instances.empty()) running_.notes.push_back(tr("Nothing stands in the way of light: mark what never moves as Static."));
         if (seen.desc.lights.empty() && !(lengthSq(s.day.sun) > 0.0f)) running_.notes.push_back(tr("Only the sky was baked: set the mode of lights to Baked or Mixed."));
         running_.notes.insert(running_.notes.end(), seen.notes.begin(), seen.notes.end());
 
@@ -509,7 +518,7 @@ private:
         baked->spacing = from.spacing;
         baked->widest = from.widest;
         baked->placement = from.placement;
-        baked->followDay = from.followDay ? 1 : 0;
+        baked->followDay = followsDay(from) ? 1 : 0;
         baked->tileBytes = grid->bytes();
         baked->samples = running_.settings.samples;
         baked->probes = stats.probes;
@@ -706,7 +715,7 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
                        "particles, fog, water and everything else without baked light of its own takes its surrounding light from the probes, by "
                        "position. Probes stand Spacing apart at walls and objects and up to Widest Spacing where nothing is near. Entities with the Static marker stand in the light's way and reflect it; lights count by their mode (Baked: all "
                        "of it, Mixed: only what surfaces reflect, Live: nothing), as do the sky and glowing materials. Returns the same as "
-                       "lightprobes_status, with notes about what could not be used. A volume with followDay = 1 is baked so that its light "
+                       "lightprobes_status, with notes about what could not be used. A volume with scope = 1 (a prefab) sees only what lies entirely in its box. One with followDay = 1 is baked so that its light "
                        "follows the sky and the sun: the sun's mode should be Mixed then.",
         .input = ToolSchema()
                      .integer("entity", "The entity with the LightProbeVolume (default: all of the scene's volumes)")

@@ -76,6 +76,10 @@
     "Places of the sun every probe keeps once the sun moves. 0: a moving sun is not reflected.": "Położenia słońca, które trzyma każda sonda, gdy słońce się rusza. 0: ruszające się słońce się nie odbija.",
     "Of a frame, about, while there is something to work out.": "Mniej więcej tyle z klatki, dopóki jest co liczyć.",
     "Times the light.": "Mnożnik światła.",
-    "Where volumes overlap the higher one counts. -1: volumes baked in the editor count first.": "Gdzie obszary się nakładają, liczy się wyższy. -1: najpierw liczą się obszary wypieczone w edytorze."
+    "Where volumes overlap the higher one counts. -1: volumes baked in the editor count first.": "Gdzie obszary się nakładają, liczy się wyższy. -1: najpierw liczą się obszary wypieczone w edytorze.",
+    "Nothing lies entirely in the box: make it larger, and mark the prefab's walls as Static.": "Nic nie leży w całości w pudle: powiększ je i oznacz ściany prefaba jako Static.",
+    "The world around it": "Świat wokół",
+    "Prefab": "Prefab",
+    "What the bake sees. Prefab: only what lies entirely in the box, so that the prefab can be placed and turned anywhere. It takes the light of the day there, and that of a Light Probe Field around it.": "Co widzi wypiek. Prefab: tylko to, co w całości leży w pudle, więc prefab można postawić i obrócić dowolnie. Na miejscu bierze światło pory dnia i światło pola sond światła, które jest wokół."
   }
 }
