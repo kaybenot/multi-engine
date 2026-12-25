@@ -1,4 +1,5 @@
 #include "ModelImporter.h"
+#include "ModelMaterials.h"
 
 #include "me/animation/Bvh.h"
 #include "me/animation/ClipConversion.h"
@@ -19,11 +20,9 @@
 #include <assimp/scene.h>
 #include <nlohmann/json.hpp>
 
-#include "me/assets/Material.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
-#include "me/editor/StandardLit.h"
 #include "me/physics/CollisionMesh.h"
 
 namespace me::editor {
@@ -77,8 +76,10 @@ aiColor4D baseColor(const aiScene* scene, const aiMesh* mesh) {
     return base;
 }
 
-// The vertex attributes every path shares (position / normal given in the mesh's final space).
-MeshVertex makeVertex(const aiColor4D& base, const aiMesh* mesh, unsigned i, Vec3 position, Vec3 normal) {
+Vec3 toVec3(const aiVector3D& v) { return {v.x, v.y, v.z}; }
+
+// The vertex attributes every path shares (position / normal / tangent / bitangent given in the mesh's final space).
+MeshVertex makeVertex(const aiColor4D& base, const aiMesh* mesh, unsigned i, Vec3 position, Vec3 normal, Vec3 tangent, Vec3 bitangent) {
     MeshVertex v{};
     v.position[0] = position.x;
     v.position[1] = position.y;
@@ -96,6 +97,8 @@ MeshVertex makeVertex(const aiColor4D& base, const aiMesh* mesh, unsigned i, Vec
         v.uv[0] = mesh->mTextureCoords[0][i].x;
         v.uv[1] = mesh->mTextureCoords[0][i].y;
     }
+    const float length = std::sqrt(lengthSq(tangent));  // 0 or not a number: buildMeshTangents makes one
+    if (length > 1e-6f && std::isfinite(length)) v.tangent = packTangent(tangent * (1.0f / length), dot(cross(normal, tangent), bitangent) < 0);
     return v;
 }
 
@@ -113,88 +116,6 @@ struct PartRange {
     int slot = -1;  // index into the file's materials as collected (-1: none)
     uint32_t first = 0, count = 0;
 };
-
-std::string safeFileName(std::string s) {
-    for (char& c : s)
-        if (c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*' || static_cast<unsigned char>(c) < 32) c = '_';
-    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
-    return s.empty() ? std::string("Material") : s;
-}
-
-int collectTexture(const aiScene* scene, const aiMaterial* mat, std::initializer_list<aiTextureType> types, const fs::path& dir,
-                   const std::string& stem, bool normal, ModelImport& out, std::unordered_map<std::string, int>& known) {
-    aiString path;
-    bool found = false;
-    for (aiTextureType type : types)
-        if (mat->GetTextureCount(type) > 0 && mat->GetTexture(type, 0, &path) == AI_SUCCESS && path.length > 0) {
-            found = true;
-            break;
-        }
-    if (!found) return -1;
-    const std::string key = path.C_Str();
-    if (auto it = known.find(key); it != known.end()) return it->second;
-    ImportedTexture t;
-    t.normalMap = normal;
-    std::string name = pathToUtf8(pathFromUtf8(key).filename());
-    if (const aiTexture* embedded = scene->GetEmbeddedTexture(path.C_Str())) {
-        if (embedded->mHeight != 0) return -1;  // raw texels (rare): not supported
-        const auto* bytes = reinterpret_cast<const uint8_t*>(embedded->pcData);
-        t.data.assign(bytes, bytes + embedded->mWidth);
-        const std::string hint = embedded->achFormatHint[0] ? embedded->achFormatHint : "png";
-        if (name.empty() || key[0] == '*') name = stem + "_" + std::string(mat->GetName().C_Str()) + (normal ? "_normal" : "_color");
-        if (pathFromUtf8(name).extension().empty()) name += "." + hint;
-    } else {
-        const fs::path rel = pathFromUtf8(key);
-        std::error_code ec;
-        for (const fs::path& candidate : {rel.is_absolute() ? rel : dir / rel, dir / rel.filename(), dir / (stem + ".fbm") / rel.filename()})
-            if (fs::is_regular_file(candidate, ec)) {
-                t.file = candidate;
-                break;
-            }
-        if (t.file.empty()) {
-            logWarn("import: texture '{}' of material '{}' not found next to the model", key, mat->GetName().C_Str());
-            return -1;
-        }
-    }
-    t.name = safeFileName(name);
-    out.textures.push_back(std::move(t));
-    known[key] = static_cast<int>(out.textures.size() - 1);
-    return known[key];
-}
-
-// The file's materials, if any of them has a texture (otherwise colors stay baked into the
-// vertices and the model needs no materials). Fills out.materials (one per aiMaterial).
-bool collectMaterials(const aiScene* scene, const fs::path& source, ModelImport& out) {
-    out.textures.clear();
-    out.materials.clear();
-    const fs::path dir = source.parent_path();
-    const std::string stem = pathToUtf8(source.stem());
-    std::unordered_map<std::string, int> known;
-    bool textured = false;
-    for (unsigned m = 0; m < scene->mNumMaterials; ++m) {
-        const aiMaterial* mat = scene->mMaterials[m];
-        ImportedMaterial im;
-        im.name = mat->GetName().length ? mat->GetName().C_Str() : "Material " + std::to_string(m + 1);
-        im.baseMap = collectTexture(scene, mat, {aiTextureType_BASE_COLOR, aiTextureType_DIFFUSE}, dir, stem, false, out, known);
-        im.normalMap = collectTexture(scene, mat, {aiTextureType_NORMALS, aiTextureType_NORMAL_CAMERA}, dir, stem, true, out, known);
-        aiColor4D c(1, 1, 1, 1);
-        if (mat->Get(AI_MATKEY_BASE_COLOR, c) != AI_SUCCESS) mat->Get(AI_MATKEY_COLOR_DIFFUSE, c);
-        // with a texture the color only tints it: exporters often write grey or black there
-        im.baseColor = im.baseMap >= 0 ? std::array<float, 4>{1, 1, 1, std::clamp(c.a, 0.0f, 1.0f)}
-                                       : std::array<float, 4>{std::clamp(c.r, 0.0f, 1.0f), std::clamp(c.g, 0.0f, 1.0f), std::clamp(c.b, 0.0f, 1.0f),
-                                                              std::clamp(c.a, 0.0f, 1.0f)};
-        float metallic = 0, roughness = 0;
-        if (mat->Get(AI_MATKEY_METALLIC_FACTOR, metallic) == AI_SUCCESS) im.metallic = std::clamp(metallic, 0.0f, 1.0f);
-        if (mat->Get(AI_MATKEY_ROUGHNESS_FACTOR, roughness) == AI_SUCCESS) im.smoothness = std::clamp(1.0f - roughness, 0.0f, 1.0f);
-        textured = textured || im.baseMap >= 0;
-        out.materials.push_back(std::move(im));
-    }
-    if (!textured) {
-        out.textures.clear();
-        out.materials.clear();
-    }
-    return textured;
-}
 
 // Regroups the indices by material: one SubMesh per used material, out.materials in the same order.
 void finishParts(MeshData& md, const std::vector<PartRange>& ranges, ModelImport& out) {
@@ -230,10 +151,13 @@ bool importStatic(const aiScene* scene, const RootTransform& root, ModelImport& 
         if (!(mesh->mPrimitiveTypes & aiPrimitiveType_TRIANGLE)) continue;
         const uint32_t first = static_cast<uint32_t>(out.vertices.size());
         const aiColor4D base = textured ? aiColor4D(1, 1, 1, 1) : baseColor(scene, mesh);  // textured: the material has the color
+        const bool tangents = mesh->HasTangentsAndBitangents() && mesh->HasTextureCoords(0);
         for (unsigned i = 0; i < mesh->mNumVertices; ++i) {
             const aiVector3D& p = mesh->mVertices[i];
             const Vec3 n = mesh->HasNormals() ? Vec3{mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z} : Vec3{0, 1, 0};
-            out.vertices.push_back(makeVertex(base, mesh, i, anim::rotate(root.rotation, Vec3{p.x, p.y, p.z} * root.scale), anim::rotate(root.rotation, n)));
+            const Vec3 t = tangents ? anim::rotate(root.rotation, toVec3(mesh->mTangents[i])) : Vec3{};
+            const Vec3 b = tangents ? anim::rotate(root.rotation, toVec3(mesh->mBitangents[i])) : Vec3{};
+            out.vertices.push_back(makeVertex(base, mesh, i, anim::rotate(root.rotation, toVec3(p) * root.scale), anim::rotate(root.rotation, n), t, b));
         }
         const uint32_t start = static_cast<uint32_t>(out.indices.size());
         appendFaces(mesh, first, out.indices);
@@ -495,11 +419,15 @@ bool importSkinned(const aiScene* scene, const RootTransform& root, const Import
             }
             const uint32_t first = static_cast<uint32_t>(md.vertices.size());
             const aiColor4D base = !out.materials.empty() ? aiColor4D(1, 1, 1, 1) : baseColor(scene, mesh);
+            const bool tangents = mesh->HasTangentsAndBitangents() && mesh->HasTextureCoords(0);
             for (unsigned i = 0; i < mesh->mNumVertices; ++i) {
                 const aiVector3D& p = mesh->mVertices[i];
                 const Vec3 n = mesh->HasNormals() ? Vec3{mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z} : Vec3{0, 1, 0};
                 const Vec3 position = X.point({p.x, p.y, p.z});
-                md.vertices.push_back(makeVertex(base, mesh, i, position, transformNormal(invX, n)));
+                // directions in the surface move with the matrix itself
+                const Vec3 t = tangents ? X.vector(toVec3(mesh->mTangents[i])) : Vec3{};
+                const Vec3 b = tangents ? X.vector(toVec3(mesh->mBitangents[i])) : Vec3{};
+                md.vertices.push_back(makeVertex(base, mesh, i, position, transformNormal(invX, n), t, b));
 
                 auto& inf = influences[i];
                 if (inf.empty()) inf.push_back({1.0f, jointOf[ni]});  // not skinned: follows its node
@@ -755,7 +683,7 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
         if (error) *error = "every mesh of the file is excluded (excludeNodes)";
         return false;
     }
-    collectMaterials(scene, source, out);  // before PreTransformVertices: it keeps material indices anyway
+    collectMaterials(*scene, source, out);  // before PreTransformVertices: it keeps material indices anyway
     if (bones || scene->mNumAnimations > 0) {
         const bool ok = importSkinned(scene, root, settings, pathToUtf8(source.stem()), used, out, error);
         out.fileScale = fileScale;
@@ -774,64 +702,6 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
 namespace {
 bool g_createdAssets = false;
 
-// The model's textures and materials as assets: "<model> Materials/" next to the model. Existing
-// files are kept (materials may have been edited); textures already under Assets/ are used where
-// they are.
-bool writeMaterials(AssetDatabase& assets, const fs::path& modelFile, ModelImport& model, std::string* error) {
-    if (model.materials.empty() || model.mesh.submeshes.size() != model.materials.size()) return true;
-    if (!ensureStandardLit(assets, error, &g_createdAssets)) return false;
-    const fs::path folder = modelFile.parent_path() / (pathToUtf8(modelFile.stem()) + " Materials");
-    std::error_code ec;
-    fs::create_directories(folder, ec);
-    const fs::path assetsDir = assets.assetsDir().lexically_normal();
-    std::vector<AssetId> textureIds(model.textures.size(), 0);
-    auto textureId = [&](int index) -> AssetId {
-        if (index < 0 || static_cast<size_t>(index) >= model.textures.size()) return 0;
-        if (textureIds[static_cast<size_t>(index)]) return textureIds[static_cast<size_t>(index)];
-        const ImportedTexture& t = model.textures[static_cast<size_t>(index)];
-        fs::path target = folder / pathFromUtf8(t.name);
-        const fs::path source = t.file.lexically_normal();
-        const auto rel = source.lexically_relative(assetsDir);
-        if (!t.file.empty() && !rel.empty() && *rel.begin() != "..") {
-            target = source;  // already an asset
-        } else if (!fs::exists(target, ec)) {
-            if (!t.data.empty()) {
-                std::ofstream out(target, std::ios::binary);
-                out.write(reinterpret_cast<const char*>(t.data.data()), static_cast<std::streamsize>(t.data.size()));
-            } else {
-                fs::copy_file(t.file, target, ec);
-            }
-            g_createdAssets = true;
-        }
-        const AssetId id = assets.ensure(target);
-        if (t.normalMap) {  // linear data, not a color (the texture importer reads this)
-            nlohmann::json meta;
-            scene::readJson(metaOf(target), meta);
-            if (!meta.contains("texture")) {
-                meta["texture"] = {{"kind", "normal"}, {"mipmaps", true}, {"maxSize", 4096}};
-                scene::writeJson(metaOf(target), meta);
-            }
-        }
-        return textureIds[static_cast<size_t>(index)] = id;
-    };
-    for (size_t i = 0; i < model.materials.size(); ++i) {
-        const ImportedMaterial& m = model.materials[i];
-        const fs::path target = folder / pathFromUtf8(safeFileName(m.name) + ".mat");
-        if (!fs::exists(target, ec)) {
-            MaterialFile mat;
-            mat.shader = kStandardLitId;
-            mat.values["_BaseColor"] = m.baseColor;
-            mat.values["_Metallic"] = {m.metallic, 0, 0, 0};
-            mat.values["_Smoothness"] = {m.smoothness, 0, 0, 0};
-            if (const AssetId base = textureId(m.baseMap)) mat.textures["_BaseMap"] = base;
-            if (const AssetId normal = textureId(m.normalMap)) mat.textures["_NormalMap"] = normal;
-            if (!writeMaterialFile(target, mat, error)) return false;
-            g_createdAssets = true;
-        }
-        model.mesh.submeshes[i].material = assets.ensure(target);
-    }
-    return true;
-}
 }  // namespace
 
 bool takeCreatedAssets() {
@@ -842,7 +712,8 @@ bool takeCreatedAssets() {
 
 bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std::string* error) {
     if (const AssetInfo* info = assets.find(id))
-        if (!writeMaterials(assets, info->path, model, error)) return false;
+        if (!writeMaterials(assets, info->path, model, error, &g_createdAssets)) return false;
+    buildMeshTangents(model.mesh);  // where the file has none
     buildMeshLods(model.mesh, model.lods);
     if (!writeMesh(assets.importedPath(id, ".mesh"), model.mesh, error)) return false;
     const fs::path skel = assets.importedPath(id, ".skel"), clips = assets.importedPath(id, ".anim");

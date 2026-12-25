@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --cameras-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --cameras-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --materials-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -16,6 +16,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -49,6 +50,8 @@
 #include "me/world/Builtins.h"
 #include "CodeGen.h"
 #include "Graph.h"
+#include "MeshLods.h"
+#include "StandardLitGraph.h"
 #include "me/terrain/TerrainStore.h"
 #include "VegetationRendering.h"
 #include "me/vegetation/VegetationStore.h"
@@ -426,6 +429,7 @@ bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred
 bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the plants of me.vegetation
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
+bool g_materialsOnly = false;  // --materials-only: of the GPU tests only the maps of Standard Lit
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -950,6 +954,8 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
     }
     return off;
 }
+
+#include "material_maps_test.inl"
 
 #include "occlusion_test.inl"
 #include "depth_test.inl"
@@ -1833,7 +1839,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_materialsOnly) {
+        if (g_materialsOnly) testMaterialMaps(app, scene, outPrefix);
         if (g_vegetationOnly) testVegetation(app, scene, outPrefix);
         if (g_terrainOnly) {
             testFarDepth(app, scene, outPrefix);
@@ -2991,6 +2998,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
     testSurfaceUv(app, scene, outPrefix);
+    testMaterialMaps(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);
     testTerrainStreaming(app, scene, outPrefix);
@@ -3687,6 +3695,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
+        else if (std::strcmp(argv[i], "--materials-only") == 0) g_materialsOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());

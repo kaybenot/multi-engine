@@ -2,13 +2,20 @@
 // an error that grows and is true, parts that keep meeting where they met, files that round-trip and older files that still load.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
+#include <string>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 #include "MeshLods.h"
+#include "me/core/Math.h"
 #include "me/testing/Check.h"
 
 using namespace me;
@@ -120,18 +127,28 @@ void testFiles() {
     for (size_t i = 0; i < std::min(r.lods.size(), m.lods.size()); ++i)
         CHECK(r.lods[i].error == m.lods[i].error && r.lods[i].indices == m.lods[i].indices && r.lods[i].parts.size() == m.lods[i].parts.size());
 
-    // a file of version 3 has no copies: everything before them, with the older number
+    // files of earlier versions: no tangents (5), no copies (4)
     MeshData plain = m;
     plain.lods.clear();
     CHECK(writeMesh(dir / "b.mesh", plain, &error));
-    std::filesystem::resize_file(dir / "b.mesh", std::filesystem::file_size(dir / "b.mesh") - sizeof(uint32_t));
     {
-        std::fstream f(dir / "b.mesh", std::ios::binary | std::ios::in | std::ios::out);
+        std::ifstream in(dir / "b.mesh", std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        const std::string end(reinterpret_cast<const char*>(plain.indices.data()), plain.indices.size() * sizeof(uint32_t));
+        const size_t indices = bytes.find(end), vertices = indices - plain.vertices.size() * sizeof(MeshVertex);
+        CHECK(indices != std::string::npos);
+        std::string old = bytes.substr(0, vertices);
         const uint32_t three = 3;
-        f.seekp(4);
-        f.write(reinterpret_cast<const char*>(&three), sizeof(three));
+        std::memcpy(old.data() + 4, &three, sizeof(three));
+        for (size_t v = 0; v < plain.vertices.size(); ++v) old += bytes.substr(vertices + v * sizeof(MeshVertex), offsetof(MeshVertex, tangent));
+        old += bytes.substr(indices, bytes.size() - indices - sizeof(uint32_t));
+        std::ofstream(dir / "b.mesh", std::ios::binary) << old;
     }
-    CHECK(readMesh(dir / "b.mesh", r, &error) && r.lods.empty() && r.indices == m.indices);
+    CHECK(meshFileVersion(dir / "b.mesh") == 3);
+    CHECK(readMesh(dir / "b.mesh", r, &error) && r.lods.empty() && r.indices == m.indices && r.vertices.size() == m.vertices.size());
+    for (size_t v = 0; v < std::min(r.vertices.size(), m.vertices.size()); ++v)
+        CHECK(r.vertices[v].tangent == 0 && std::memcmp(&r.vertices[v], &m.vertices[v], offsetof(MeshVertex, tangent)) == 0);
 
     // cut off or pointing outside the vertices: an error, not a crash
     std::filesystem::resize_file(dir / "a.mesh", std::filesystem::file_size(dir / "a.mesh") - 40);
@@ -142,9 +159,101 @@ void testFiles() {
     std::filesystem::remove_all(dir);
 }
 
+// A flat strip of two quads side by side, facing up. The texture runs along +X on the first, and back on the second when
+// `mirrored`; its top is at -Z.
+MeshData strip(bool mirrored) {
+    MeshData m;
+    const float u[3] = {0.0f, 1.0f, mirrored ? 0.0f : 2.0f};
+    for (int x = 0; x < 3; ++x)
+        for (int z = 0; z < 2; ++z) {
+            MeshVertex v{};
+            v.position[0] = static_cast<float>(x);
+            v.position[2] = static_cast<float>(z);
+            v.normal[1] = 1.0f;
+            v.color = 0xffffffffu;
+            v.uv[0] = u[x];
+            v.uv[1] = static_cast<float>(z);
+            m.vertices.push_back(v);
+        }
+    m.indices = {0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5};
+    return m;
+}
+
+void testTangents() {
+    Vec3 t;
+    bool mirrored = false;
+    CHECK(!unpackTangent(0, t, mirrored));
+    for (const Vec3 d : {Vec3{1, 0, 0}, Vec3{0, -1, 0}, normalize(Vec3{0.3f, -0.5f, 0.8f})})
+        for (const bool side : {false, true}) {
+            CHECK(unpackTangent(packTangent(d, side), t, mirrored) && mirrored == side);
+            CHECK(lengthSq(t - d) < 1e-4f);
+        }
+
+    MeshData plain = strip(false);
+    buildMeshTangents(plain);
+    CHECK(plain.vertices.size() == 6);
+    for (const MeshVertex& v : plain.vertices) {
+        CHECK(unpackTangent(v.tangent, t, mirrored) && t.x > 0.99f && !mirrored);
+        CHECK((cross(Vec3{0, 1, 0}, t) * (mirrored ? -1.0f : 1.0f)).z < -0.99f);  // to the top of the image
+    }
+
+    MeshData insideOut = strip(false);  // the triangles the other way round than the normals: the same
+    for (size_t i = 0; i < insideOut.indices.size(); i += 3) std::swap(insideOut.indices[i + 1], insideOut.indices[i + 2]);
+    buildMeshTangents(insideOut);
+    CHECK(insideOut.vertices.size() == 6);
+    for (size_t v = 0; v < 6; ++v) CHECK(insideOut.vertices[v].tangent == plain.vertices[v].tangent);
+
+    // where a mirrored texture turns around the two sides cannot share a vertex; weights go along
+    MeshData both = strip(true);
+    both.boneCount = 2;
+    for (uint16_t v = 0; v < 6; ++v) both.skin.push_back({{static_cast<uint16_t>(v / 2 == 1), 0, 0, 0}, {65535, 0, 0, 0}});
+    buildMeshTangents(both);
+    CHECK(both.vertices.size() == 8 && both.skin.size() == 8 && both.indices.size() == 12);
+    for (size_t i = 0; i < both.indices.size(); ++i) {
+        const MeshVertex& v = both.vertices[both.indices[i]];
+        CHECK(unpackTangent(v.tangent, t, mirrored) && mirrored == (i >= 6) && (i < 6 ? t.x > 0.99f : t.x < -0.99f));
+        CHECK((cross(Vec3{0, 1, 0}, t) * (mirrored ? -1.0f : 1.0f)).z < -0.99f);
+        CHECK(both.skin[both.indices[i]].joints[0] == (v.position[0] == 1.0f ? 1 : 0));
+    }
+    const std::vector<uint32_t> indices = both.indices;
+    buildMeshTangents(both);  // done already
+    CHECK(both.vertices.size() == 8 && both.indices == indices);
+
+    // the file's own stay; no texture coordinates: none
+    MeshData own = strip(false);
+    for (MeshVertex& v : own.vertices) v.tangent = packTangent({0, 0, 1}, true);
+    buildMeshTangents(own);
+    for (const MeshVertex& v : own.vertices) CHECK(v.tangent == packTangent({0, 0, 1}, true));
+    MeshData bare = strip(false);
+    for (MeshVertex& v : bare.vertices) v.uv[0] = v.uv[1] = 0.0f;
+    buildMeshTangents(bare);
+    for (const MeshVertex& v : bare.vertices) CHECK(v.tangent == 0);
+    MeshData empty;
+    buildMeshTangents(empty);
+
+    // copies made afterwards and the file keep them
+    MeshData sphere = makeSphereMesh(1.0f, 96, 48);
+    buildMeshTangents(sphere);
+    buildMeshLods(sphere);
+    CHECK(sphere.lods.size() >= 3);
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "me_mesh_tangent_test.mesh";
+    std::string error;
+    MeshData read;
+    CHECK(writeMesh(file, sphere, &error) && meshFileVersion(file) == kMeshFileVersion && readMesh(file, read, &error) && read.vertices.size() == sphere.vertices.size());
+    size_t without = 0;
+    for (size_t v = 0; v < read.vertices.size(); ++v) {
+        CHECK(read.vertices[v].tangent == sphere.vertices[v].tangent);
+        without += read.vertices[v].tangent == 0;
+    }
+    std::printf("  sphere: %zu of %zu vertices without a tangent\n", without, read.vertices.size());
+    CHECK(without <= 2 * 97);  // (corners at the poles that no triangle uses)
+    std::filesystem::remove(file);
+}
+
 }  // namespace
 
 int main() {
+    testTangents();
     testSphere();
     testParts();
     testSmall();

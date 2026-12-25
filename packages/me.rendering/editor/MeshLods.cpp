@@ -7,6 +7,8 @@
 
 #include <meshoptimizer.h>
 
+#include "me/core/Math.h"
+
 namespace me {
 namespace {
 
@@ -101,6 +103,64 @@ void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings) {
         triangles = now;
         lod.error = error;
         mesh.lods.push_back(std::move(lod));
+    }
+}
+
+void buildMeshTangents(MeshData& mesh) {
+    const size_t vertexCount = mesh.vertices.size();
+    // the triangles that need them
+    std::vector<uint32_t> corners, indices;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const uint32_t* v = &mesh.indices[t];
+        if (mesh.vertices[v[0]].tangent && mesh.vertices[v[1]].tangent && mesh.vertices[v[2]].tangent) continue;
+        const float *a = mesh.vertices[v[0]].uv, *b = mesh.vertices[v[1]].uv, *c = mesh.vertices[v[2]].uv;
+        if (a[0] == b[0] && a[1] == b[1] && a[0] == c[0] && a[1] == c[1]) continue;  // no texture coordinates
+        // seen from the side its normals point to, whichever way round the triangle is (parts mirrored by a negative scale)
+        const auto position = [&](uint32_t k) { return Vec3{mesh.vertices[v[k]].position[0], mesh.vertices[v[k]].position[1], mesh.vertices[v[k]].position[2]}; };
+        const auto normal = [&](uint32_t k) { return Vec3{mesh.vertices[v[k]].normal[0], mesh.vertices[v[k]].normal[1], mesh.vertices[v[k]].normal[2]}; };
+        const bool inside = dot(cross(position(1) - position(0), position(2) - position(0)), normal(0) + normal(1) + normal(2)) < 0.0f;
+        for (const uint32_t k : {0u, inside ? 2u : 1u, inside ? 1u : 2u}) {
+            corners.push_back(static_cast<uint32_t>(t) + k);
+            indices.push_back(v[k]);
+        }
+    }
+    if (indices.empty()) return;
+    // V grows downwards in the engine; the bitangent has to point to the top of the image (packTangent)
+    std::vector<float> uvs(vertexCount * 2);
+    for (size_t v = 0; v < vertexCount; ++v) {
+        uvs[v * 2] = mesh.vertices[v].uv[0];
+        uvs[v * 2 + 1] = 1.0f - mesh.vertices[v].uv[1];
+    }
+    std::vector<float> tangents(indices.size() * 4);
+    meshopt_generateTangents(tangents.data(), indices.data(), indices.size(), mesh.vertices[0].position, vertexCount, sizeof(MeshVertex), mesh.vertices[0].normal,
+                             sizeof(MeshVertex), uvs.data(), sizeof(float) * 2, meshopt_TangentCompatible | meshopt_TangentZeroFallback);
+    std::unordered_map<uint64_t, uint32_t> copies;  // (vertex, tangent) -> the vertex that has it
+    const bool skinned = mesh.skinned();
+    for (size_t i = 0; i < indices.size(); ++i) {
+        const float* t = &tangents[i * 4];
+        const uint32_t v = indices[i];
+        const Vec3 direction{t[0], t[1], t[2]};
+        if (!(lengthSq(direction) > 0.25f)) continue;  // no area on the texture
+        const uint32_t packed = packTangent(direction, t[3] < 0.0f);
+        const uint64_t key = (uint64_t{v} << 32) | packed;
+        auto it = copies.find(key);
+        if (it == copies.end()) {
+            uint32_t to = v;
+            if (mesh.vertices[v].tangent == 0) {
+                mesh.vertices[v].tangent = packed;
+            } else if (mesh.vertices[v].tangent != packed) {
+                to = static_cast<uint32_t>(mesh.vertices.size());
+                MeshVertex copy = mesh.vertices[v];
+                copy.tangent = packed;
+                mesh.vertices.push_back(copy);
+                if (skinned) {
+                    const SkinVertex weights = mesh.skin[v];
+                    mesh.skin.push_back(weights);
+                }
+            }
+            it = copies.emplace(key, to).first;
+        }
+        mesh.indices[corners[i]] = it->second;
     }
 }
 

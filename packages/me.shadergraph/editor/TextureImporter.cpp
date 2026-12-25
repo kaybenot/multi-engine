@@ -9,6 +9,7 @@
 
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/editor/TextureNames.h"
 
 // stb_image comes with assimp (contrib/stb). Static: its symbols stay private to this file, so
 // they never clash with assimp's own copy.
@@ -63,19 +64,31 @@ void shrink(std::vector<uint8_t>& pixels, uint32_t& w, uint32_t& h, uint32_t max
     }
 }
 
-// Names that usually mean "normal map" (the default kind of a new texture).
-bool looksLikeNormalMap(const fs::path& file) {
+// The kind of a new texture, by what its name says it is.
+TextureKind kindOfName(const fs::path& file) {
+    using editor::TextureRole;
     std::string name = file.stem().string();
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     for (const char* tag : {"normal", "_nrm", "_nor"})
-        if (name.find(tag) != std::string::npos) return true;
-    return name.size() > 2 && name.compare(name.size() - 2, 2, "_n") == 0;
+        if (name.find(tag) != std::string::npos) return TextureKind::NormalMap;
+    if (name.size() > 2 && name.compare(name.size() - 2, 2, "_n") == 0) return TextureKind::NormalMap;
+    const editor::TextureName parsed = editor::parseTextureName(file);
+    if (parsed.guess) return TextureKind::Color;
+    switch (parsed.role) {
+        case TextureRole::Occlusion:
+        case TextureRole::Roughness:
+        case TextureRole::Smoothness:
+        case TextureRole::Metallic:
+        case TextureRole::MetallicSmoothness:
+        case TextureRole::Orm: return TextureKind::Data;
+        default: return TextureKind::Color;
+    }
 }
 }  // namespace
 
 TextureSettings readTextureSettings(const fs::path& file) {
     TextureSettings s;
-    s.kind = looksLikeNormalMap(file) ? TextureKind::NormalMap : TextureKind::Color;
+    s.kind = kindOfName(file);
     nlohmann::json j;
     if (scene::readJson(metaOf(file), j) && j.contains("texture")) {
         const nlohmann::json t = j["texture"];
@@ -122,6 +135,15 @@ bool importTexture(const fs::path& file, const TextureSettings& settings, Textur
     out.mips.push_back(std::move(rgba));
     if (settings.mipmaps) generateMips(out);
     return true;
+}
+
+AssetId createOrmMap(AssetDatabase& assets, const editor::OrmSources& sources, const fs::path& target, std::string* error) {
+    if (!editor::writeOrmMap(sources, target, error)) return 0;
+    const AssetId id = assets.ensure(target);
+    TextureSettings settings = readTextureSettings(target);
+    settings.kind = TextureKind::Data;
+    writeTextureSettings(target, settings);
+    return id;
 }
 
 std::vector<AssetId> importOutdatedTextures(AssetDatabase& assets, bool force) {

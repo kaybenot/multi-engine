@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <utility>
 
 #include "ModelImporter.h"
 #include "me/editor/EditorUi.h"
@@ -217,7 +218,7 @@ public:
                 "Imports a model file under Assets/ (FBX, glTF/GLB, OBJ, DAE, 3DS, PLY, STL) again, optionally with a new import "
                 "scale (e.g. 0.01 for models made in centimetres), and returns its size in metres (bounds), vertex and triangle "
                 "counts, and for skinned / animated models the bone count and the animation clips (names for AnimationPlayer.Clip, "
-                "lengths in seconds). Use it to check that a model has a sensible size before placing it.",
+                "lengths in seconds), and the materials with the textures they were given. Use it to check that a model has a sensible size before placing it.",
             .input = ToolSchema()
                          .string("path", "The model, e.g. 'Assets/Models/Tree.fbx'", true)
                          .number("scale", "New import scale (kept in the model's .meta)")
@@ -294,6 +295,11 @@ public:
                             nlohmann::json mj{{"name", m.name}, {"material", mat ? mat->relative : ""}};
                             if (m.baseMap >= 0) mj["baseMap"] = model.textures[static_cast<size_t>(m.baseMap)].name;
                             if (m.normalMap >= 0) mj["normalMap"] = model.textures[static_cast<size_t>(m.normalMap)].name;
+                            if (m.emissionMap >= 0) mj["emissionMap"] = model.textures[static_cast<size_t>(m.emissionMap)].name;
+                            const std::pair<const char*, const ImportedChannel*> maps[] = {
+                                {"occlusionMap", &m.occlusion}, {"roughnessMap", &m.roughness}, {"metallicMap", &m.metal}};
+                            for (const auto& [key, c] : maps)
+                                if (c->texture >= 0) mj[key] = model.textures[static_cast<size_t>(c->texture)].name;
                             mats.push_back(std::move(mj));
                         }
                         out["materials"] = mats;
