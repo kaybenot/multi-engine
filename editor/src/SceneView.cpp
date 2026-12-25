@@ -559,19 +559,19 @@ void SceneViewPanel::draw() {
     // --- what modules draw in the scene (collider wireframes, ...)
     {
         if (shadowDebug_ == render::SceneRenderer::ShadowDebugView::LightSources) {
-            // what the view's colors mean (they are the shader's: surfacelight.slang, not the theme's)
-            const std::pair<ImU32, const char*> legend[] = {{IM_COL32(64, 140, 255, 255), tr("Sky / Ambient Light")},
-                                                            {IM_COL32(51, 217, 89, 255), tr("The object's own light")},
-                                                            {IM_COL32(255, 140, 26, 255), tr("Striped: waits for a bake")}};
+            // what the view's colors mean (surfacelight.slang has the same blue, green and orange)
+            const std::pair<ImU32, const char*> legend[] = {{ui::overlayColor(ui::Hue::Blue), tr("Sky / Ambient Light")},
+                                                            {ui::overlayColor(ui::Hue::Green), tr("The object's own light")},
+                                                            {ui::overlayColor(ui::Hue::Orange), tr("Striped: waits for a bake")}};
             const float line = ImGui::GetTextLineHeightWithSpacing(), pad = line * 0.4f;
             float width = 0.0f;
             for (const auto& [color, text] : legend) width = std::max(width, ImGui::CalcTextSize(text).x);
             const ImVec2 at(origin_.x + size_.x - width - line - pad * 5, origin_.y + size_.y - line * static_cast<float>(std::size(legend)) - pad * 3);
-            draw->AddRectFilled(at, ImVec2(at.x + width + line + pad * 3, at.y + line * static_cast<float>(std::size(legend)) + pad), IM_COL32(0, 0, 0, 160), 4.0f);
+            draw->AddRectFilled(at, ImVec2(at.x + width + line + pad * 3, at.y + line * static_cast<float>(std::size(legend)) + pad), ui::color(ui::Role::PictureShade, 0.67f), ui::rounding(ui::Shape::Popup));
             for (size_t i = 0; i < std::size(legend); ++i) {
                 const ImVec2 p(at.x + pad, at.y + pad * 0.5f + line * static_cast<float>(i));
                 draw->AddRectFilled(ImVec2(p.x, p.y + line * 0.15f), ImVec2(p.x + line * 0.7f, p.y + line * 0.85f), legend[i].first);
-                draw->AddText(ImVec2(p.x + line, p.y), IM_COL32(255, 255, 255, 255), legend[i].second);
+                draw->AddText(ImVec2(p.x + line, p.y), ui::color(ui::Role::PictureText), legend[i].second);
             }
         }
         SceneOverlay overlay;
