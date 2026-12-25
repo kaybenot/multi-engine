@@ -300,8 +300,8 @@ endfunction()
 # <file>.<entry>.compat.spv for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1), <file>.<entry>.wgsl for
 # WebGPU (with ME_WITH_WEBGPU), with the engine's shader library on the include
 # path, and before it <source_dir>/lib when it exists: a package's own shader library (me.vfx: me_vfx*.slang),
-# which may include the engine's but not the other way round. Entries: file:entry:stage
-# (file = <source_dir>/<file>.slang). Creates the target <name>.
+# which may include the engine's but not the other way round. Entries: file:entry:stage[:full]
+# (file = <source_dir>/<file>.slang; "full": no Compat tier or WebGPU variant). Creates the target <name>.
 #   me_add_shaders(me_terrain_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders terrain:vsTerrain:vertex ...)
 # Slang warnings the engine's shaders trigger by design: 39001 (explicit binding overlap: in WGSL a combined
 # sampler becomes a texture and a sampler, and me.graphics.webgpu maps both back to the one RHI slot) and 15205
@@ -348,7 +348,15 @@ function(me_add_shaders name source_dir)
         list(GET _parts 0 _file)
         list(GET _parts 1 _entry)
         list(GET _parts 2 _stage)
+        # a fourth part, "full": only for the Full tier (ray queries need Vulkan 1.3 devices)
+        set(_full_only FALSE)
+        if("full" IN_LIST _parts)
+            set(_full_only TRUE)
+        endif()
         set(_src ${source_dir}/${_file}.slang)
+        if(ME_PLATFORM_WEB AND _full_only)
+            continue()
+        endif()
         if(ME_PLATFORM_WEB)
             # the browser has WebGPU only: the WGSL variant alone
             set(_wgsl ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.wgsl)
@@ -361,6 +369,9 @@ function(me_add_shaders name source_dir)
         _me_slangc(${_out} ${_src} "slangc ${_file}.slang (${_entry})" "${_lib}"
             -target spirv -entry ${_entry} -stage ${_stage})
         list(APPEND _spv_outputs ${_out})
+        if(_full_only)
+            continue()
+        endif()
         # the Compat tier (docs/design/rhi.md): SPIR-V 1.3 (Vulkan 1.1) with ME_TIER_COMPAT defined
         set(_compat ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.compat.spv)
         _me_slangc(${_compat} ${_src} "slangc ${_file}.slang (${_entry}, Compat)" "${_lib}"

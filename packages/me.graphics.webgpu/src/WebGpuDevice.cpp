@@ -605,6 +605,7 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     caps_.backend = rhi::Backend::WebGPU;
     caps_.tier = rhi::Tier::Compat;
     caps_.tierReason = "WebGPU (the Compat tier)";
+    caps_.rayQueryReason = "WebGPU has no ray queries";
     caps_.nativeRenderPasses = false;
     caps_.legacyBarriers = false;
     caps_.adapterName = text(info.device);

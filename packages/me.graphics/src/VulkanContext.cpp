@@ -384,6 +384,33 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             calibratedTimestamps_ = true;
         }
     }
+    // Ray queries (docs/design/ray-tracing.md): optional, Full tier only (they need buffer device addresses).
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    rayQueryFeatures.pNext = &accelerationFeatures;
+    if (caps_.tier != rhi::Tier::Full) caps_.rayQueryReason = "not in the Compat tier";
+    else {
+        uint32_t count = 0;
+        vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &count, nullptr);
+        std::vector<VkExtensionProperties> available(count);
+        vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &count, available.data());
+        const char* const needed[] = {VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+        for (const char* name : needed)
+            if (std::none_of(available.begin(), available.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; }))
+                caps_.rayQueryReason += (caps_.rayQueryReason.empty() ? "no " : ", ") + std::string(name);
+        if (caps_.rayQueryReason.empty()) {
+            VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            query.pNext = &rayQueryFeatures;
+            vkGetPhysicalDeviceFeatures2(gpu_, &query);
+            caps_.rayQuery = rayQueryFeatures.rayQuery && accelerationFeatures.accelerationStructure;
+            caps_.rayQueryReason = caps_.rayQuery ? "the device has VK_KHR_ray_query" : "the driver has VK_KHR_ray_query turned off";
+        }
+        if (caps_.rayQuery) {
+            deviceExtensions.insert(deviceExtensions.end(), std::begin(needed), std::end(needed));
+            accelerationFeatures.accelerationStructureCaptureReplay = accelerationFeatures.accelerationStructureIndirectBuild = VK_FALSE;
+            accelerationFeatures.accelerationStructureHostCommands = accelerationFeatures.descriptorBindingAccelerationStructureUpdateAfterBind = VK_FALSE;
+        }
+    }
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = useDynamicRendering_ ? VK_TRUE : VK_FALSE;
     f13.synchronization2 = useSync2_ ? VK_TRUE : VK_FALSE;
@@ -438,6 +465,10 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         faultFeatures.deviceFault = VK_TRUE;
         faultFeatures.pNext = features.pNext;
         features.pNext = &faultFeatures;
+    }
+    if (caps_.rayQuery) {
+        accelerationFeatures.pNext = features.pNext;
+        features.pNext = &rayQueryFeatures;
     }
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &features;
@@ -508,8 +539,9 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     setPipelineThreads(settings_.pipelineCache.threads);
     loadPipelineCache();
     if (!createSwapchain(error)) return false;
-    logInfo("Vulkan: {} (Vulkan {}, tier {}: {}; {}, {}; validation {})", gpuName_, versionText(chosen.apiVersion), rhi::tierName(caps_.tier),
+    logInfo("Vulkan: {} (Vulkan {}, tier {}: {}; {}, {}; ray tracing {}: {}; validation {})", gpuName_, versionText(chosen.apiVersion), rhi::tierName(caps_.tier),
             caps_.tierReason, useDynamicRendering_ ? "dynamic rendering" : "render passes", useSync2_ ? "synchronization2" : "classic barriers",
+            caps_.rayQuery ? "on" : "off", caps_.rayQueryReason,
             settings_.validation ? "on" : "off");
     return true;
 }

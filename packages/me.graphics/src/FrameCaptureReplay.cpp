@@ -134,6 +134,8 @@ bool FrameCapture::prepareCopies(int slot, uint32_t gi, uint32_t pi, CaptureRepl
         using rhi::cmd::Op;
         switch (p.events[i].op) {
             case Op::Native: return fail("the pass has native (Vulkan) commands, which cannot be replayed");
+            case Op::BuildBottomLevel:
+            case Op::BuildTopLevel: return fail("the pass builds acceleration structures, which cannot be replayed");
             case Op::BindPipeline: addUnique(usedPipelines, rhi::readCmd<rhi::cmd::BindPipeline>(d).pipeline); break;
             case Op::PushConstants: addUnique(usedLayouts, rhi::readCmd<rhi::cmd::PushConstants>(d).layout); break;
             case Op::BindSets: {
