@@ -18,6 +18,22 @@ FetchContent_MakeAvailable(nlohmann_json)
 # --- zstd: compression of content packages (.mepak), shared with the web probe -----------
 include(${CMAKE_CURRENT_LIST_DIR}/DependenciesZstd.cmake)
 
+# --- meshoptimizer: simplified copies of meshes, at import and for meshes made in code. Only the parts that are used are
+# compiled.
+me_fetch_sources(meshoptimizer https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz)
+add_library(me_meshoptimizer STATIC
+    ${meshoptimizer_SOURCE_DIR}/src/allocator.cpp
+    ${meshoptimizer_SOURCE_DIR}/src/simplifier.cpp
+    ${meshoptimizer_SOURCE_DIR}/src/vcacheoptimizer.cpp)
+target_include_directories(me_meshoptimizer SYSTEM PUBLIC ${meshoptimizer_SOURCE_DIR}/src)
+# hidden on ELF platforms, position independent for the package's library
+set_target_properties(me_meshoptimizer PROPERTIES CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(me_meshoptimizer PRIVATE /w)
+else()
+    target_compile_options(me_meshoptimizer PRIVATE -w)
+endif()
+
 # --- ENet6: UDP transport for the game server and client (reliable + unreliable channels) ----
 # A maintained fork of ENet 1.3 (the same protocol on the wire) with IPv6: ENet itself is IPv4 only. The commit is
 # v6.1.4 plus a fix for peers that time out while they are being disconnected.

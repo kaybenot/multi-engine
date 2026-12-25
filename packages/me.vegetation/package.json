@@ -1,10 +1,10 @@
 {
   "id": "me.vegetation",
   "displayName": "Vegetation",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "engine": "0.6.0",
   "category": "Rendering",
-  "description": "Forests, bushes, stones and grass on terrains without an entity for any of them: a vegetation set lists plants and where they grow (terrain layers, height, slope, patches), a brush adds and removes them on top of the rules, and every process works out the same plants from it. Plants are made near the camera and near what moves, so a world of any size takes the same memory. Tree trunks and stones collide on the server and the clients.",
+  "description": "Forests, bushes, stones and grass on terrains without an entity for any of them: a vegetation set lists plants and where they grow (terrain layers, height, slope, patches), a brush adds and removes them on top of the rules, and every process works out the same plants from it. Plants are made near the camera and near what moves, so a world of any size takes the same memory. Tree trunks and stones collide on the server and the clients. Games whose ground is not a terrain place plants and grass from C#.",
   "author": "Multi Engine",
   "license": "MIT",
   "dependencies": {

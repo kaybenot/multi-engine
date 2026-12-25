@@ -1,5 +1,6 @@
 #pragma once
-// Makes the simplified copies of a mesh (MeshData::lods): an import step, run by every importer that writes .mesh files.
+// Makes the simplified copies of a mesh (MeshData::lods): an import step, run by every importer that writes .mesh files, and
+// for the meshes a game makes while it runs (in a background job: some milliseconds for 10 000 triangles).
 // Each copy uses the vertices of the full mesh and only has fewer triangles, so skin weights, colors and texture
 // coordinates stay what they were. docs/design/mesh-lod.md
 #include <cstdint>

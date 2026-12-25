@@ -30,7 +30,7 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | 5.7.0 | MIT | `me.physics` |
 | [Recast & Detour](https://github.com/recastnavigation/recastnavigation) | 1.6.0 (Detour altered by the build: calculates in `double`) | Zlib | `me.navigation` |
 | [Open Asset Import Library (assimp)](https://github.com/assimp/assimp) | 6.0.5 | BSD-3-Clause | model import (editor only) |
-| [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | simplified copies of models at import (editor only) |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | simplified copies of models at import and of meshes made in code |
 | [miniaudio](https://github.com/mackron/miniaudio) | 0.11.26 | Unlicense OR MIT-0 | `me.audio` |
 | [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear) | 0.6.4 | MIT | `me.audio` (time stretching) |
 | [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) | 1.4.0 | MIT | `me.audio` (time stretching) |

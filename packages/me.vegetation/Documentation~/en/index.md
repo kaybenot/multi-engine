@@ -1,6 +1,6 @@
 # Vegetation
 
-Forests, bushes and stones on terrains, without an entity for any of them. A **vegetation file** lists the plants and says where each grows; the server, every client and the editor work out the same plants from it. Nothing is stored per plant, so a forest of millions costs a few lines, and a world of any size takes the memory of what is near the cameras and near what moves.
+Forests, bushes and stones without an entity for any of them, on terrains and on ground a game makes itself ([below](#without-a-terrain)). A **vegetation file** lists the plants and says where each grows; the server, every client and the editor work out the same plants from it. Nothing is stored per plant, so a forest of millions costs a few lines, and a world of any size takes the memory of what is near the cameras and near what moves.
 
 Select a terrain and use Entity → **Vegetation on Terrain** (or add the component [Vegetation](api:Vegetation)). It makes a `.vegetation` file next to the terrain's; neighboring terrains can share it, and with the same **Seed** their forests continue each other across the border.
 
@@ -51,6 +51,28 @@ if (Physics.Raycast(origin, direction, 3, out var hit) &&
 [Vegetation.Near](api:Vegetation.Near) finds the plant that stands nearest to a point, the same on the server and on clients. `plant.Id` names it for good: it stays the same after a restart, as long as its kind and spacing do.
 
 A dedicated server works out plants from the terrain's data, so a map with colliding plants keeps the terrains around its players in memory there (Project Settings → Terrain → Memory for unused terrains).
+
+## Without a terrain
+
+Worlds whose ground is not the engine's terrain (meshes made in code, tiles, islands) place plants from C#. The game says where they stand, for each piece of its world, and they are drawn like the ones above: no entities, levels of detail, flat pictures far away, wind, trunks to bump into.
+
+```csharp
+// a piece of 64 x 64 m has just been made; HeightAt is the game's own function
+var trees = new PlantPlace[200];
+for (int i = 0; i < trees.Length; ++i)
+{
+    float x = random.NextSingle() * 64, z = random.NextSingle() * 64;
+    trees[i] = new PlantPlace(new Vector3(x, HeightAt(x, z), z), yaw: random.NextSingle() * 6.28f, scale: 0.8f + 0.4f * random.NextSingle());
+}
+Plants.Place(piece, new PlantModel(OakModel) { Name = "Oak", CollisionRadius = 0.3f }, trees);
+Plants.PlaceGrass(piece, new GrassLook(), GroundHeights.Sample(0, 0, 64, 64, 1, HeightAt));
+```
+
+- `piece` is an entity, usually the one with the ground's mesh. Positions count from it. The plants follow when it moves, and go when it is destroyed. [Remove](api:PlantPatch.Remove) takes them away earlier.
+- [Plants.Place](api:Plants.Place) takes one kind of plant at a time. Large pieces are fine: far parts of them are left out on their own.
+- [Plants.PlaceGrass](api:Plants.PlaceGrass) spreads blades over the heights of the ground, in the background and only near the camera. Use the samples of the ground's mesh, or the grass floats over it. An amount per sample keeps roads clear, and `float.NaN` as a height means there is no ground.
+- Plants are not sent over the network. The client places what is seen. The server places the plants that have a `CollisionRadius`, with the same places as the client.
+- The distances and the density in Project Settings → **Vegetation** count here too, and `Vegetation.Near` finds these plants: `plant.Id.Terrain` is the piece and `plant.Id.X` the index in the list.
 
 ## With entities
 

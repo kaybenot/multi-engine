@@ -138,7 +138,6 @@ private:
     VegetationSettings settings_;
     std::unordered_map<Key, Entry, KeyHash> cells_;
     size_t bytes_ = 0, jobs_ = 0;
-    uint64_t serial_ = 0;
     std::chrono::steady_clock::time_point trimmed_{};
     double spent_ = 0.0;  // editing: seconds of making cells since the last trim()
     std::unordered_map<uint64_t, std::shared_ptr<VegetationSet>> sets_;  // edited here
@@ -153,7 +152,7 @@ ME_EXPORT std::vector<VegetationTile> vegetationIn(const World& world);
 // A plant near a place, e.g. the tree an axe hit: the nearest one (its foot) within `radius` m on the ground plane.
 struct PlantHit {
     bool found = false;
-    uint32_t entity = 0;   // the terrain with the vegetation
+    uint32_t entity = 0;   // the terrain with the vegetation, or the entity it was placed on (PlacedPlants.h)
     PlantKey key;
     std::string name;      // Plant::name
     uint64_t mesh = 0;

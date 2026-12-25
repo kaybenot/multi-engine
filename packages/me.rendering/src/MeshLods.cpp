@@ -1,4 +1,4 @@
-#include "MeshLods.h"
+#include "me/assets/MeshLods.h"
 
 #include <algorithm>
 #include <cmath>

@@ -51,6 +51,7 @@
 #include "Graph.h"
 #include "me/terrain/TerrainStore.h"
 #include "VegetationRendering.h"
+#include "me/vegetation/PlantGrids.h"
 #include "me/vegetation/VegetationStore.h"
 #include "me/terrain/TerrainTiles.h"
 #include "me/testing/Check.h"

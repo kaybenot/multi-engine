@@ -38,7 +38,7 @@ struct SubMesh {
 static_assert(sizeof(SubMesh) == 16);
 
 // A copy of the mesh with fewer triangles, drawn when it is far away: its triangles use the same vertices. Made by the
-// importers (packages/me.rendering/editor/MeshLods.h, docs/design/mesh-lod.md).
+// importers and for meshes made in code (me/assets/MeshLods.h, docs/design/mesh-lod.md).
 struct MeshLod {
     float error = 0.0f;             // m, how far its surface is from the full mesh's at most
     std::vector<uint32_t> indices;
