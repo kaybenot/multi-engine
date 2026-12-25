@@ -13,6 +13,7 @@
 //
 // Positions are floats: in a big world the caller counts them from a point near what it bakes.
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,12 +23,17 @@
 
 namespace me::raytracing {
 
+struct PreparedMesh;
+
 struct RayMesh {
     std::vector<Vec3> positions;
     std::vector<Vec3> normals;            // for shading; empty: the triangles' own
     std::vector<float> uvs;               // two per vertex; empty: 0, 0
     std::vector<uint32_t> indices;        // three per triangle, counter-clockwise from its front
     std::vector<uint32_t> materialSlots;  // per triangle: which of the instance's materials; empty: the first
+    /// Prepared before (prepareMesh): everything above is not read. A scene that is made again and again, as in a running
+    /// game, prepares only the meshes that are new.
+    std::shared_ptr<const PreparedMesh> prepared;
 };
 
 /// An image materials take their colors from: RGBA8, colors in sRGB, repeated outside 0..1.
@@ -141,6 +147,7 @@ struct GpuLight {
     float up[4];
 };
 static_assert(sizeof(GpuLight) == 96);
+GpuLight packLight(const RayLight& light);
 /// A triangle that glows, picked as often as the light it gives off (an alias table, Vose 1991): a random entry, or its
 /// `other` when a second random number is above `keep`.
 struct GpuEmitter {
@@ -149,6 +156,18 @@ struct GpuEmitter {
     uint32_t other;
 };
 static_assert(sizeof(GpuEmitter) == 16);
+
+/// What a mesh is in every scene: its vertices, its triangles and the tree over them. Building the tree is most of the work.
+struct PreparedMesh {
+    std::vector<GpuVertex> vertices;
+    std::vector<GpuTriangle> triangles;  // vertices counted from the mesh's first
+    WideBvh tree;
+    bool trees = false;
+    Bounds bounds;
+    uint64_t bytes() const { return vertices.size() * sizeof(GpuVertex) + triangles.size() * sizeof(GpuTriangle) + tree.nodes.size() * sizeof(WideNode) + tree.order.size() * sizeof(tree.order[0]); }
+};
+/// None (and `error`) for a mesh that cannot be used. `trees`: as RayBuildSettings::trees of the scenes it is for. Any thread.
+std::shared_ptr<const PreparedMesh> prepareMesh(const RayMesh& mesh, bool trees, std::string* error = nullptr);
 
 struct RaySceneData {
     struct Mesh {

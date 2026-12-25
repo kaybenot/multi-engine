@@ -708,14 +708,18 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         float4 probes = meReflectionProbes(positionWS, b.n, r, b.perceptual, meLuminance(meSsgiIrradiance(sh, cocgVis.xy, r)) * meFrame.ssgi.y, 1.0);
         environment = probes.rgb;
         if (probes.a < 0.996)
-            environment += (surroundings * (1.0 - visibility) + meReflection(r, b.perceptual) * meSpecularOcclusion(b.NdotV, visibility, b.perceptual)) * (1.0 - probes.a);
+        {
+            float3 sky = meProbesOn() ? meBaseSkyReflection(meBasePlace(s.light, positionWS, b.n), r, b.perceptual) : meReflection(r, b.perceptual);
+            environment += (surroundings * (1.0 - visibility) + sky * meSpecularOcclusion(b.NdotV, visibility, b.perceptual)) * (1.0 - probes.a);
+        }
         direct *= lerp(1.0, visibility, meFrame.ao.y);
     }
     else
 #endif
     {
-        indirect = meBaseIrradiance(s.light, positionWS, b.n);
-        environment = meBaseReflection(s.light, positionWS, b.n, r, b.perceptual);
+        const MEBasePlace place = meBasePlace(s.light, positionWS, b.n);
+        indirect = meBaseIrradiance(place, b.n);
+        environment = meBaseReflection(place, positionWS, b.n, r, b.perceptual);
     }
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     // screen-space effects of opaque surfaces (from the depth + normals prepass)

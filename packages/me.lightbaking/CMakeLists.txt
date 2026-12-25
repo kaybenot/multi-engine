@@ -56,12 +56,12 @@ endif()
 
 me_add_package(
     TARGET me_lightbaking
-    SOURCES src/BakeScene.cpp src/Denoise.cpp src/LightBakingPackage.cpp
+    SOURCES src/BakeScene.cpp src/Denoise.cpp src/LiveScene.cpp src/LightBakingPackage.cpp
     RUNTIME_FACTORY createLightBakingPackage
     ${_oidn_editor})
 
 if(ME_BUILD_TESTS)
-    add_executable(lightbaking_tests tests/BakeSceneTests.cpp)
+    add_executable(lightbaking_tests tests/BakeSceneTests.cpp tests/LiveSceneTests.cpp)
     target_link_libraries(lightbaking_tests PRIVATE me_lightbaking me_terrain)
     target_compile_definitions(lightbaking_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
     me_warnings(lightbaking_tests)

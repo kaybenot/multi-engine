@@ -16,6 +16,7 @@
 #include <string_view>
 
 #include "me/core/Log.h"
+#include "me/raytracing/DistanceTracer.h"
 #include "me/raytracing/RayTracer.h"
 #include "me/render/AppWindow.h"
 #ifdef ME_WEBGPU_BACKEND
@@ -580,6 +581,54 @@ void compareMethods(const Tracing& tree, const Tracing& hardware) {
     CHECK(differ < a.size() / 200);  // edges, and paths whose rounding took them past another one
 }
 
+// How far places see (DistanceTracer): on and between the texels a wall is where it is.
+void testDistances(const Tracing& t) {
+    std::printf(" how far places see\n");
+    std::string error;
+    auto distances = DistanceTracer::create(t.device, ME_SHADER_DIR, t.tracer.method(), &error);
+    CHECK(distances != nullptr);
+    if (!distances) return;
+    RaySceneDesc desc;
+    desc.materials.push_back({});
+    desc.meshes.push_back(box({-0.8f, -6, -10}, {10, 10, 10}, true));  // a room seen from inside: a wall 0.8 m to the left, the floor 6 m below
+    desc.meshes.push_back(box({1.0f, 0.5f, -0.5f}, {1.4f, 3.5f, 0.5f}, false));
+    desc.instances = {{0, Mat4::identity(), {0}}, {1, Mat4::identity(), {0}}};
+    RaySceneData data;
+    CHECK(buildRayScene(desc, {.trees = t.tracer.needsTrees()}, data, &error));
+    auto job = distances->createJob(t.tracer.createScene(std::move(data), &error), {{{0, 0, 0}, 2.0f}, {{1.2f, 2, 0}, 2.0f}}, {}, &error);
+    CHECK(job && !job->update());
+    if (!job) return;
+    job->finish();
+    const std::vector<DistanceResult> r = job->results();
+    CHECK(r.size() == 2);
+    if (r.size() != 2) return;
+    constexpr uint32_t kLast = DistanceResult::kSide - 1;
+    // The octahedron's edge between z > 0 and z < 0 runs through the middle of texel squares; there filtering cuts the corner a little.
+    float onFaces = 0.0f, atEdges = 0.0f;
+    uint32_t looked = 0;
+    for (uint32_t y = 0; y <= kLast * 3; ++y)
+        for (uint32_t x = 0; x <= kLast * 3; ++x) {
+            const float u = static_cast<float>(x) / (kLast * 3), v = static_cast<float>(y) / (kLast * 3);
+            const Vec3 d = octaDirection(u, v);
+            if (d.x > -0.5f) continue;  // towards the wall
+            const uint32_t tx = std::min(x / 3, kLast - 1), ty = std::min(y / 3, kLast - 1);
+            const float fx = static_cast<float>(x) / 3 - static_cast<float>(tx), fy = static_cast<float>(y) / 3 - static_cast<float>(ty);
+            const auto texel = [&](uint32_t i, uint32_t j) { return r[0].nearness[j * DistanceResult::kSide + i]; };
+            const float nearness = (texel(tx, ty) * (1 - fx) + texel(tx + 1, ty) * fx) * (1 - fy) + (texel(tx, ty + 1) * (1 - fx) + texel(tx + 1, ty + 1) * fx) * fy;
+            const float sum = std::abs(d.x) + std::abs(d.y) + std::abs(d.z), expected = -d.x / 0.4f / sum;  // 0.4 steps away
+            const int sum12 = std::abs(static_cast<int>(tx) * 2 + 1 - static_cast<int>(kLast)) + std::abs(static_cast<int>(ty) * 2 + 1 - static_cast<int>(kLast));
+            float& worst = sum12 == static_cast<int>(kLast) ? atEdges : onFaces;
+            worst = std::max(worst, std::abs(nearness - expected) / expected);
+            ++looked;
+        }
+    std::printf("  a wall 0.4 steps away: %u directions, off by %.2f %% at most, %.2f %% at the edges; the place in the block sees %.0f %% backs\n", looked, static_cast<double>(onFaces) * 100,
+                static_cast<double>(atEdges) * 100, r[1].back / 655.35);
+    CHECK(looked > 200 && onFaces < 0.04f && atEdges < 0.08f);
+    const auto free = [&](int x, int y, int z) { return ((r[0].free >> ((x + 1) + 3 * (y + 1) + 9 * (z + 1))) & 1u) != 0; };
+    CHECK(!free(-1, 0, 0) && !free(-1, 1, 1) && free(1, 0, 0) && free(0, 0, 1) && free(0, -1, 0));
+    CHECK(!free(1, 1, 0) && r[0].back == 0 && r[1].back > 65000);
+}
+
 int testGpu(render::ContextSettings context, const std::string& picture, bool must) {
     std::printf("gpu\n");
     setLogSink(sink);
@@ -618,6 +667,7 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
             const Tracing t{device, *tracer};
             testKnownLight(t);
             testGlow(t);
+            testDistances(t);
             rooms.push_back(testRoomLight(t, picture));
         }
         if (tree && hardware) {

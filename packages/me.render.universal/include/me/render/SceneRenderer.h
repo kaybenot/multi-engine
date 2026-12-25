@@ -90,6 +90,7 @@ class Sky;
 class Fog;
 class Clouds;
 class ReflectionProbes;
+class ProbeLights;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
@@ -338,6 +339,25 @@ public:
     rhi::TextureView colorView() const { return targets_[current_].color.view; }
     rhi::TextureView depthView() const { return targets_[current_].depth.view; }
     rhi::Texture colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
+
+    /// The sky's light as a bake of the scene needs it: nits by direction (up, at the horizon, from below; between them in
+    /// proportion to the height), and what the air leaves of the sun. Of the last picture that was lit by a sky; false when
+    /// none was. Waits for the GPU: for the editor.
+    struct SkyLight {
+        Vec3 up, horizon, down;
+        Vec3 sun{1, 1, 1};
+    };
+    bool readSkyLight(SkyLight& out);
+    /// The sky and the sun probes that follow the day are lit with, in the world's axes, as of the last frames. False: not known
+    /// yet. The first call has it kept from the next frame on. Never waits.
+    bool distantLight(DistantLight& out) const;
+    /// Of all views: tiles of light probes on the graphics card, and those on their way (being loaded or lit anew).
+    struct ProbeTiles {
+        uint32_t shown = 0, waiting = 0;
+    };
+    ProbeTiles probeTiles() const;
+    /// Where init() found the compiled shaders.
+    const std::string& shaderDirectory() const { return shaderDirectory_; }
     /// The current target's depth as the last render() left it, e.g. to copy it (it can be a transfer source):
     /// D32Float, 0 where nothing was drawn (1 = near), at the render resolution (render scale), in `state`'s layout.
     struct DepthImage {
@@ -780,6 +800,26 @@ private:
     float preExposure_ = 1.0f;
     std::unique_ptr<PostProcess> post_;
     std::unique_ptr<Sky> sky_;
+    struct {
+        uint32_t target = 0;
+        float scale = 0.0f;  // 0: no sky has lit anything yet
+        Vec3 sun{1, 1, 1};
+    } litSky_;  // readSkyLight()
+    struct SkyCopy {  // of the sky's light, read when its frame is done
+        rhi::Buffer buffer;
+        bool written = false;
+        uint64_t frame = 0;
+        float scale = 0.0f;
+        Vec3 sun;
+    };
+    SkyCopy skyCopies_[rhi::Device::kFramesInFlight];
+    std::optional<DistantLight> day_;     // of the last frame that asked for it
+    mutable bool dayWanted_ = false;      // distantLight() was called
+    SkyLight skyNow_;
+    bool skyKnown_ = false;
+    static void skyColors(const float (&harmonics)[9][4], float scale, SkyLight& out);
+    std::optional<DistantLight> lightOfDay(uint32_t frameIndex, const SceneView& view);
+    void keepSkyLight(rhi::CommandList& cmd, uint32_t frameIndex);
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
     // Reflection probes (src/ReflectionProbes.h): before a view is drawn, the sides of their cubes whose turn it is are, each
@@ -797,6 +837,7 @@ private:
     bool cloudsDrawn_ = false;           // by the last view (their shadows on the ground)
     void updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     void drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading);
+    std::unique_ptr<ProbeLights> probes_;  // light probes (src/ProbeLights.h)
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
     // sorted_[first..last) when items is null), its mesh (or how many meshes) and material assets.
     void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr,

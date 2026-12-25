@@ -1,6 +1,6 @@
 # Base light: where a surface takes the light of its surroundings from
 
-Status: done (package ABI 68). What later work plugs into: light probes, lightmaps, bakes of prefabs, and reflection probes, which are there since ABI 72 ([reflection-probes.md](reflection-probes.md)). This note is about the place they share.
+Status: done (package ABI 68). What plugs into it: [reflection probes](reflection-probes.md) (ABI 72) and [light probes](light-probes.md) (ABI 77); lightmaps and bakes of prefabs are to follow. This note is about the place they share.
 
 ## 1. The problem
 
@@ -11,7 +11,7 @@ Light reaches a surface in two ways: from the lights drawn this frame (the sun, 
 `shaders/lib/me_baselight.slang` is the only place that chooses. The first source that knows something wins:
 
 1. **the object's own record** (`DrawItem::light`): what a bake or light probes found for this object,
-2. **the place** (probes placed in the world), for every surface and for the air: the functions get a position for this, nothing answers yet,
+2. **the place** (probes placed in the world), for every surface and for the air: the functions ask [light probes](light-probes.md) by position,
 3. **the sky** or the `AmbientLight`.
 
 | Function | Used by | Later sources |

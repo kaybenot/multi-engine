@@ -79,7 +79,10 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[23] = {23, rhi::ResourceType::SampledTexture, 1, stages, {}};  // normals, history length
         b[24] = {24, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections: last frame's color with mips
         b[25] = {25, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // per-entity material values (MaterialValues)
-        b[26] = {29, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the cubes of the reflection probes (26-28: light probes)
+        b[26] = {26, rhi::ResourceType::SampledTexture, 1, stages, {}};  // light probes: table
+        b[27] = {27, rhi::ResourceType::SampledTexture, 1, stages, {}};  // their light
+        b[28] = {28, rhi::ResourceType::SampledTexture, 1, stages, {}};  // how far they see
+        b[29] = {29, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the cubes of the reflection probes
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -393,6 +396,8 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             if (post_) logWarn("screen-space global illumination is unavailable ({})", ssgiError);
         }
     }
+    probes_ = std::make_unique<ProbeLights>();
+    if (!probes_->init(context, error)) return false;
     clouds_ = std::make_unique<Clouds>();
     {
         std::string cloudError;

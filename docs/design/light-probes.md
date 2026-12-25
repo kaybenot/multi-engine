@@ -1,0 +1,90 @@
+# Light probes
+
+Part 7 of the lighting plan. Builds on [base light](base-light.md) (where surfaces ask), [ray tracing](ray-tracing.md) (the path tracer) and [light baking](light-baking.md) (the scene of a map).
+
+Status: done (package `me.lightprobes`, package ABI 77). Adaptive probes, bakes of prefabs for generated worlds and live light are to use the same grid.
+
+## 1. Decision
+
+**One sparse grid of probes on the graphics card, asked per pixel, with a map of what every probe sees.** Everything without baked light of its own takes its surrounding light from it by position: characters, particles, fog, water, glass, terrains, small props.
+
+- Probes placed by hand are not a second system: they choose which parts of a grid exist.
+- Nothing is sampled per object. A long corridor, a train or a large creature gets the right light in every place, and nothing pops when an object crosses from one probe to the next.
+- Light may not pass walls. That decided most of the design (section 4).
+
+## 2. What was considered
+
+| Way | Why not |
+|---|---|
+| Tetrahedra between hand-placed probes, one sample per object | The common older way. One light over a whole object, tetrahedra through walls, and placing probes by hand everywhere |
+| A dense 3D texture per volume | Memory goes to air and to the inside of walls; no answer to walls |
+| Moving probes until none is near a wall, no visibility (validity masks) | Helps with walls thicker than a cell. A 10 cm wall in a 1 m grid still leaks |
+| Mean distance and its variance per direction (Chebyshev, as DDGI) | Built first. With 6 x 6 texels a dark room next to 3.7 of light got 0.07 to 0.33 of it: the variance test never says a clear no |
+| Distance fields | The withdrawn probe GI ([shadows-gi.md](shadows-gi.md) §9): thin walls are thinner than its voxels |
+
+## 3. The grid
+
+- **Bricks** of 4 x 4 x 4 probes cover 3 x 3 x 3 cells; neighbours store their shared outer probes twice, so the GPU's own filtering works inside a brick. Bricks in which every probe is inside a wall are left out, and with hand-placed probes those near none of them.
+- `level` in a brick is for adaptive probes: it covers 2^level bricks a side with probes as many times farther apart. The shader reads it already; bakes write 0.
+- **Light**: L0 and L1 of the irradiance in color, 12 half floats (24 bytes) in three blocks of one RGBA16F 3D texture. A surface reads it with Geomerics' nonlinear reconstruction, which keeps light from one side on that side.
+- **Volumes** place grids in the world with a position and a rotation. Moving one costs nothing: its light and its directions turn with it.
+- **Finding the volume**: a coarse grid of 16 m cells and larger around all volumes lists those in each cell, in order (priority, then closer probes, then smaller boxes). At its sides a volume gives way to the next one, at the end to the sky.
+
+Three textures in the frame set (bindings 26 to 28): a table (RGBA32F: cells, volumes, bricks, probes), the light, the maps. No storage buffer, because WebGPU's 8 per stage are used up.
+
+## 4. Keeping light out of rooms
+
+**Guarded cells.** The bake asks every pair of neighbours whether they see each other. A cell whose 8 probes all do is read with three filtered fetches. Only the others (typically a third) take their probes one by one.
+
+**Maps of nearness.** For each probe of a guarded cell an octahedral map says how near what stands that way is: 1 / (|x| + |y| + |z|) of the place a ray meets. In this measure a plane is *linear* over every face of the octahedron. Bilinear filtering then puts a wall exactly where it is, where a map of distances bends it. The map has an odd side and its outer texels lie on the octahedron's edges, so that the planes between the faces, where walls along the grid bend, fall on texels.
+
+- The texels are fitted to all rays by least squares: filtered, the map comes as close to the rays as it can.
+- 13 x 13 texels. 7 x 7 left a visible strip of light under the ceiling of dark rooms.
+- Bricks share the maps of probes they have in common, and probes of unguarded cells have none.
+
+**Weights.** A probe counts with its trilinear weight times e^(-40 x), x = how far the place lies behind what the map holds (as a share of the way there), plus how far the probe lies under the surface that asks. Nothing is cut off: where no probe sees a place, the one that is hidden least speaks for it, so no black spots appear.
+
+**Probes at walls and in them.**
+
+- A probe closer to a surface than 0.2 cells is measured a little off it. A wall 2 cm away is a cliff between two texels: which side a place is on was lost there, and corners of rooms showed bright dots.
+- A probe inside a wall takes the light of its neighbours, so that filtered cells may read it. If those stand on both sides of the wall its cells are guarded, and it is asked last.
+- Surfaces ask from 0.2 cells in front of them.
+
+## 5. Measured
+
+A house of 8 x 6 m with outer walls of 10 cm and an inner one of 5 cm, light of 3.7 outside, two rooms without any light (`lightprobes_tests`). Average and worst light on the surfaces of the dark rooms, where 0 is right:
+
+| Probes every | Without visibility | With it | Worst place |
+|---|---|---|---|
+| 0.6 m | 0.16, 0.27 | 0.0000 | 0.0000 |
+| 1.0 m | 0.32, 0.42 | 0.0000 | 0.0000 |
+| 1.0 m, turned by 0.5 rad | 0.25, 0.52 | 0.0000 | 0.0054 |
+| 1.5 m | 0.28, 0.73 | 0.0001 | 0.0388 |
+
+- The house takes 227 KB at 1 m (1183 places) and 846 KB at 0.6 m.
+- The picture that is drawn matches the same lookup on the CPU to 0.005 (forward, deferred, 3000 km from the origin and turned).
+- Not measured: time per frame on a real graphics card. All runs were on a software driver.
+
+## 6. The bake
+
+`ProbeBake` (render/ProbeBake.h), a portion of GPU time per frame:
+
+1. distances of all probes: which are in walls, which see each other;
+2. those at walls are moved off them and measured again;
+3. light of all that are not in walls, by the path tracer;
+4. packing into bricks, on another thread.
+
+The scene comes from `collectBakeScene`, the sky from what the renderer drew last. The result is a `.lightprobes` file next to the map (`<map>.light/probes/`), relative to the volume's entity, so every copy of a prefab shares it.
+
+## 7. With the other light
+
+- **Records win.** An object with a lightmap or a light of its own never asks the probes.
+- **Screen-space GI** brings the near surroundings with their occlusion; the probes fill the directions the screen says nothing about, in place of the sky. No light counts twice.
+- **Lights by mode**: *Baked* lights are in the probes entirely, *Mixed* ones with what surfaces reflect of them, *Live* ones not at all.
+
+## 8. Not covered
+
+- **Pictures in reflections.** Where probes stand, `meBaseReflection` keeps the sky's reflection as far as the sky is as bright as what the probes measured from there, and fills the rest with the probes' light: a dark room no longer reflects the sky, but a mirror in it shows soft light, not the room. That is what reflection probes and screen-space reflections are for.
+- **Vegetation and spline items** do not shadow the bake yet (see light baking).
+- **Doors.** The maps are baked: a door that opens lets no light in. Live light (part 12) is meant for that.
+- **Hairlines at corners.** In a closed, black room with 8 cm walls, automatic exposure can make single pixels right in the corners show light from outside.

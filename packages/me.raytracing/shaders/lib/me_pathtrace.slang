@@ -38,7 +38,7 @@ struct RtScene
 {
     float4 skyUp;
     float4 skyHorizon;
-    float4 skyDown;
+    float4 skyDown;     // w: 1 glowing surfaces give light, 0 they do not
     uint lightCount;
     uint bounces;       // surfaces a path may visit
     uint candidates;    // lights looked at per place when there are more
@@ -338,7 +338,7 @@ RtPath rtFollow(RtRay ray, float density, inout RtSampler numbers)
             path.back = bounce == 0;
             break;
         }
-        path.light += through * s.emission * rtGlowShare(s, ray.direction, hit.t, density);
+        path.light += through * s.emission * rtSettings.skyDown.w * rtGlowShare(s, ray.direction, hit.t, density);
         through *= s.baseColor;
         const float most = max(through.x, max(through.y, through.z));
         if (!(most > 0.0))
