@@ -30,11 +30,22 @@ The renderer's own meshes: structures are built over the vertex buffers that are
 - **Terrain** is not a mesh of the renderer. It comes through `BakeGeometry.h`, the way a bake gets it, in tiles of 32 m (`LiveGround`), and the oldest tile is asked for again every 8 frames, so an edited terrain follows within seconds.
 - **Materials** at a hit are simpler than on screen: base color, emission, their textures and the alpha clip, found by the names of the properties (`MaterialSystem::materialLook`). What a graph computes from other inputs is not followed. That only shows off the screen: where a hit is visible, its real color of the last frame is taken.
 - Transparent objects are not in it.
+- **What did not change is kept.** Every item's transform, mesh and look stay from frame to frame, and only items that differ from the last frame are worked out again, on several threads. Before that, a forest of 29,000 objects cost 3.6 ms of CPU time per frame on the RTX 3070's computer.
 
-## 4. Light at a hit
+## 4. The rays and the light they find
+
+**Directions.** A window the sun shines through is a few percent of all directions and most of the light. With a ray in any direction, one pixel in twenty finds it, and the filter turns those pixels into blotches on walls and ceilings (seen on the RTX 3070, not in the averages of the tests).
+
+- **Guided rays**: each 8 x 8 pixels remember from which of 64 directions (equal parts of the sphere) their light came. Half of the rays go there, the others as before: half of them even over the hemisphere, half by the cosine. A ray counts by the chance of both ways together, so a wrong memory makes the light slower to find, never wrong. Every direction keeps a chance.
+- **Spread**: neighbors take different directions (Roberts' R2 sequence along a Hilbert curve), so a few pixels together see the whole hemisphere.
+- **Four filter passes** (SSGI: three).
+
+A guided ray can count for up to 2, its share of the sky too. The mark of pixels with a complete base light in SSGI's visibility channel is 4 for that reason. With the former 2, the filter took such pixels for lightmapped ones and left them out: a wall beside open ground came out 39 % too bright.
+
+**At a hit:**
 
 1. **The screen**: last frame's color where the hit is on it (depth and normal agree). This brings every further bounce, particle lights and what graphs compute.
-2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps and bounces and how much of the sun reaches it, in nits, so exposure and a turning sun do not spoil it. Places that rays asked for in a frame are updated in the next: a few points inside of the place, and for each the sun, one lamp out of 16 picked by what it would give, and one ray further that reads the cache again.
+2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps and bounces and how much of the sun reaches it, in nits, so exposure and a turning sun do not spoil it. Places that rays asked for in a frame are updated in the next: a few points inside of the place, and for each the sun, one lamp out of 16 picked by what it would give, and four rays further that read the cache again (eight while the place is young).
 3. **A place nobody asked for yet** begins with what the same spot has in another size. Without one: rays to the sun and a lamp right there, and either the probes of the place or one more bounce.
 
 **Walls.** Two rooms may share a cell of the cache. A place counts only for points its anchor sees, which costs one short ray. The second room gets a second place, and a third one lights its hits by itself.
@@ -57,7 +68,7 @@ What did not work:
 
 The *Live Light* effect of a volume holds what belongs to a map: intensity, range, bounce, detail, settling, reflections, sun shadows. The quality level holds what belongs to a computer: quality, places kept, updates per frame, characters. None of them is a hard limit. A player chooses with `GraphicsSettings.LiveLight`.
 
-Memory: 52 bytes per place (256 k places: 13 MB), and the structures of the meshes.
+Memory: 52 bytes per place (256 k places: 13 MB), 8 bytes per ray for its directions (two frames, 7 MB at 1440p), and the structures of the meshes.
 
 ## 7. Measured (`livelight_tests`)
 
@@ -65,15 +76,16 @@ On a software driver at 320 x 180, against the path tracer of `me.raytracing` wi
 
 | | Path tracer | Live | Typical pixel | Changes from frame to frame |
 |---|---|---|---|---|
-| Room with a window to the sun | 0.341 | 0.326 to 0.339 | 0.92 to 0.98 of it | 0.9 % |
-| Room with a red lamp | 0.406 | 0.387 to 0.404 | 0.96 to 1.00 of it | 0.2 % |
+| Room with a window to the sun | 0.341 | 0.337 | 0.97 of it | 0.3 % |
+| Room with a red lamp | 0.406 | 0.390 | 0.96 of it | 0.2 % |
 | Both rooms without light | 0 | 0 | | 0 |
 
-- **A door** between the bright and a dark room: half of the light is there after a quarter of a second, 85 % after a second. Shut again, a quarter is left after a second and a tenth after two.
-- The dim room behind the door came out 3 to 20 % too bright in so small a picture, because places are up to a metre large there. With places as small as at 1080p it is within 6 %.
+- **A door** between the bright and a dark room: half of the light is there after a quarter of a second, 80 % after a second. Shut again, a quarter is left after a second and a tenth after two.
+- The dim room behind the door comes out within 5 %.
 - **Camera cuts**: the first frame in a room never seen has 0.7 of its final light, back in a known one 0.9.
-- **Walking**: the picture differs by 4 to 5 % from one taken standing there.
+- **Walking**: the picture differs by about 3 % from one taken standing there.
 - **A mirror** shows a wall behind the camera to 3 %.
+- **A dense forest** (`render_bench --scene forest`): the shaded trunks and crowns are much darker than with SSGI. A picture with whole paths (five bounces, no cache, no screen) shows the same as live light, within the last digit. SSGI does not know what is off the screen and takes sky for it.
 - The Vulkan validation layers are silent in the test and in four scenes of `render_bench` (terrain, 200 animated characters, a forest, an interior).
 
 ## 8. To be measured on a real card
