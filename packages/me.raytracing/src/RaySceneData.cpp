@@ -144,11 +144,86 @@ GpuLight packLight(const RayLight& l) {
     return g;
 }
 
+// Which triangles glow, how often each is picked, and how densely that covers the material's surface. The average of the
+// material's emission counts, so that the density is the same all over it and a ray that meets it can tell.
+void findEmitters(RaySceneData& out) {
+    std::vector<Vec3> average(out.textureLayers, Vec3{});
+    const size_t texels = size_t{out.textureSize} * out.textureSize;
+    std::vector<uint8_t> known(out.textureLayers, 0);
+    float linear[256];
+    for (int i = 0; i < 256; ++i) linear[i] = srgbToLinear(static_cast<float>(i) / 255.0f);
+    bool any = false;
+    for (GpuMaterial& m : out.materials) {
+        Vec3 e{std::max(m.emission[0], 0.0f), std::max(m.emission[1], 0.0f), std::max(m.emission[2], 0.0f)};
+        if (e.x + e.y + e.z > 0.0f && m.emissionLayer != UINT32_MAX) {
+            Vec3& a = average[m.emissionLayer];
+            if (!known[m.emissionLayer]) {
+                known[m.emissionLayer] = 1;
+                double sum[3] = {};
+                const uint8_t* p = out.texels.data() + size_t{m.emissionLayer} * texels * 4;
+                for (size_t i = 0; i < texels; ++i, p += 4)
+                    for (int c = 0; c < 3; ++c) sum[c] += linear[p[c]];
+                const double n = static_cast<double>(texels);
+                a = {static_cast<float>(sum[0] / n), static_cast<float>(sum[1] / n), static_cast<float>(sum[2] / n)};
+            }
+            e = {e.x * a.x, e.y * a.y, e.z * a.z};
+        }
+        m.glowDensity = 0.2126f * e.x + 0.7152f * e.y + 0.0722f * e.z;  // its brightness, until the sum is known
+        if (!std::isfinite(m.glowDensity)) m.glowDensity = 0.0f;
+        any = any || m.glowDensity > 0.0f;
+    }
+    if (!any) return;
+
+    std::vector<double> power;
+    double total = 0.0;
+    for (uint32_t i = 0; i < out.instances.size(); ++i) {
+        const GpuInstance& in = out.instances[i];
+        const RaySceneData::Mesh& mesh = out.meshes[out.instanceMesh[i]];
+        for (uint32_t t = mesh.firstTriangle; t < mesh.firstTriangle + mesh.triangleCount; ++t) {
+            const GpuTriangle& tri = out.triangles[t];
+            const float brightness = out.materials[in.firstMaterial + tri.slot].glowDensity;
+            if (!(brightness > 0.0f)) continue;
+            const float* a = out.vertices[tri.vertices[0]].position;
+            const auto edge = [&](int corner) {
+                const float* b = out.vertices[tri.vertices[corner]].position;
+                const Vec3 d{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+                const float* m = in.objectToWorld;
+                return Vec3{m[0] * d.x + m[1] * d.y + m[2] * d.z, m[4] * d.x + m[5] * d.y + m[6] * d.z, m[8] * d.x + m[9] * d.y + m[10] * d.z};
+            };
+            const double p = 0.5 * std::sqrt(static_cast<double>(lengthSq(cross(edge(1), edge(2))))) * brightness;
+            if (!(p > 0.0) || !std::isfinite(p)) continue;
+            out.emitters.push_back({i, t, 1.0f, 0});
+            power.push_back(p);
+            total += p;
+        }
+    }
+    for (GpuMaterial& m : out.materials) m.glowDensity = total > 0.0 ? static_cast<float>(m.glowDensity / total) : 0.0f;
+
+    std::vector<uint32_t> less, more;
+    const double scale = static_cast<double>(power.size()) / total;
+    for (uint32_t i = 0; i < power.size(); ++i) {
+        out.emitters[i].other = i;
+        power[i] *= scale;
+        (power[i] < 1.0 ? less : more).push_back(i);
+    }
+    while (!less.empty() && !more.empty()) {
+        const uint32_t l = less.back(), m = more.back();
+        less.pop_back();
+        out.emitters[l].keep = static_cast<float>(power[l]);
+        out.emitters[l].other = m;
+        power[m] -= 1.0 - power[l];
+        if (power[m] < 1.0) {
+            more.pop_back();
+            less.push_back(m);
+        }
+    }
+}
+
 }  // namespace
 
 uint64_t RaySceneData::bytes() const {
     return vertices.size() * sizeof(GpuVertex) + triangles.size() * sizeof(GpuTriangle) + instances.size() * sizeof(GpuInstance) +
-           materials.size() * sizeof(GpuMaterial) + lights.size() * sizeof(GpuLight) + nodes.size() * sizeof(WideNode) + texels.size();
+           materials.size() * sizeof(GpuMaterial) + lights.size() * sizeof(GpuLight) + emitters.size() * sizeof(GpuEmitter) + nodes.size() * sizeof(WideNode) + texels.size();
 }
 
 bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, RaySceneData& out, std::string* error) {
@@ -312,6 +387,8 @@ bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, R
     }
     for (const RayLight& l : desc.lights) out.lights.push_back(packLight(l));
     out.sky = desc.sky;
+    findEmitters(out);
+    if (out.triangles.size() + out.emitters.size() > UINT32_MAX) return fail("more glowing triangles than 32-bit numbers can count");
     return true;
 }
 

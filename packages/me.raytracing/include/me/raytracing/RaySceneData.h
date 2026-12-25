@@ -132,7 +132,7 @@ struct GpuMaterial {
     uint32_t flags;  // 1 two-sided, 2 clip, 4 coverage
     uint32_t baseLayer, emissionLayer;  // of the texture array; UINT32_MAX: none
     float opacity;
-    uint32_t pad;
+    float glowDensity;  // how often a point of it is picked as a light, per square meter (0: never)
 };
 static_assert(sizeof(GpuMaterial) == 48);
 struct GpuLight {
@@ -144,6 +144,14 @@ struct GpuLight {
     float up[4];
 };
 static_assert(sizeof(GpuLight) == 96);
+/// A triangle that glows, picked as often as the light it gives off (an alias table, Vose 1991): a random entry, or its
+/// `other` when a second random number is above `keep`.
+struct GpuEmitter {
+    uint32_t instance, triangle;  // in RaySceneData's arrays
+    float keep;
+    uint32_t other;
+};
+static_assert(sizeof(GpuEmitter) == 16);
 
 struct RaySceneData {
     struct Mesh {
@@ -159,6 +167,7 @@ struct RaySceneData {
     std::vector<uint32_t> instanceSource; // per instance: its place in RaySceneDesc::instances
     std::vector<GpuMaterial> materials;
     std::vector<GpuLight> lights;
+    std::vector<GpuEmitter> emitters;
     std::vector<WideNode> nodes;          // empty without trees; the scene's tree starts at 0
     uint32_t textureSize = 0, textureLayers = 0;
     std::vector<uint8_t> texels;          // textureLayers images of textureSize x textureSize, RGBA8

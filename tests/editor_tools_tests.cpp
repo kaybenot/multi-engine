@@ -52,6 +52,8 @@
 #include "me/editor/StandardLit.h"
 #include "me/editor/TextureNames.h"
 #include "me/editor/I18n.h"
+#include "me/rendering/Environment.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/testing/Check.h"
 
 using namespace me;
@@ -610,6 +612,41 @@ static void testNewProjectGameTypes() {
         Project loaded;
         CHECK(Project::load(parent / c.name, loaded, &error) && loaded.settings.player.gameType == c.type);
     }
+    // A new project looks good from the start: a sun, and a sky volume with the project's own Day.volume (its id is
+    // made with the project and written to the .meta). Every ready-made look is a valid profile.
+    std::vector<std::string> dayIds;
+    for (const char* name : {"OnlineGame", "SoloGame"}) {
+        const fs::path volumes = parent / name / "Assets" / "Volumes";
+        for (const char* look : {"Day", "Sunset", "Night", "Interior"}) {
+            const json file = json::parse(read(volumes / (std::string(look) + ".volume")), nullptr, false);
+            VolumeProfile profile;
+            std::vector<std::string> warnings;
+            profile.read(file, &warnings);
+            CHECK(warnings.empty());
+            for (const std::string& w : warnings) std::printf("  %s: %s\n", look, w.c_str());
+            EnvironmentSettings env;
+            applyVolumeProfile(env, profile, 1.0f);
+            CHECK(env.sky.type == static_cast<int32_t>(SkyType::Physical) && env.exposure.mode == static_cast<int32_t>(ExposureMode::Automatic));
+            CHECK(env.tonemapping.mode != static_cast<int32_t>(TonemapMode::None) && env.ambientOcclusion.intensity > 0.0f);
+        }
+        const json meta = json::parse(read(volumes / "Day.volume.meta"), nullptr, false);
+        CHECK(meta.is_object() && AssetDatabase::idFromString(meta.value("guid", std::string())) != 0);
+        CHECK(meta.is_object() && meta.value("type", std::string()) == AssetDatabase::typeName(AssetType::VolumeProfile));
+        const json sceneFile = json::parse(read(parent / name / "Assets" / "Scenes" / "Main.scene"), nullptr, false);
+        CHECK(sceneFile.is_object() && sceneFile.contains("entities"));
+        int suns = 0, skies = 0;
+        if (sceneFile.is_object())
+            for (const json& e : sceneFile.value("entities", json::array())) {
+                const json& components = e["components"];
+                if (components.contains(kDirectionalLightName)) ++suns;
+                if (!components.contains(kVolumeName)) continue;
+                ++skies;
+                CHECK(components[kVolumeName].value("profile", std::string()) == meta.value("guid", std::string()));
+            }
+        CHECK(suns == 1 && skies == 1);
+        dayIds.push_back(meta.value("guid", std::string()));
+    }
+    CHECK(dayIds[0] != dayIds[1]);
     // the singleplayer variant tells how to start and save a local game
     std::string text = "{{GAME_INTRO}}\n{{GAME_START}}";
     fillAiGuide(text, "Solo", GameType::Singleplayer);

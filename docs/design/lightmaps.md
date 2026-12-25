@@ -45,6 +45,8 @@ An object is known by **its mesh and where it stands**, not by its entity. One t
 
 Memory does not grow with the map: one page is traced, one is being finished.
 
+Glowing materials light the scene like lamps do ([ray tracing](ray-tracing.md), Glowing surfaces).
+
 **The sky.** The bake reads back the light of the sky the renderer has made (`SceneRenderer::readSkyLight`), so the physical sky, a gradient and an HDR panorama are all baked as they are drawn. The sun loses in the air what it loses in the picture.
 
 **Occlusion only** is a scene without lamps under a white sky, one bounce, with rays as long as the chosen distance. It uses the same path from start to end.
@@ -103,5 +105,4 @@ The component `Lightmaps` (`data`, `next`, `blend`, `strength`, `memoryMB`, `fad
 - Only the open scene is baked: other scenes of the same map and closed cells of a large one do not cast shadows into it yet.
 - Terrains shadow and bounce light but get no lightmap; they are to use light probes.
 - Baking again only where something changed.
-- Glowing surfaces are found by chance (see [ray tracing](ray-tracing.md)): small bright ones need many samples.
 - ASTC for phones, together with the other textures.

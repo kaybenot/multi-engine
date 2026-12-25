@@ -32,6 +32,12 @@ struct ColliderPart {
     ColliderPlace place;  // in the body's space
 };
 
+// How much memory the shapes made from models may take before those that no body uses are dropped (0: no limit;
+// PhysicsSettings::shapeMemory). For the whole process, like the shapes: the last call counts.
+void setShapeMemory(uint32_t megabytes);
+// What they take now, in bytes.
+size_t shapeMemoryUsed();
+
 // The shape of a collider; its origin is the entity's origin. Shared: equal colliders get the same shape, in every world.
 JoltShape colliderShape(const Collider& c, Vec3 scale, ShapeUse use);
 

@@ -1,0 +1,39 @@
+{
+  "effects": {
+    "ambientOcclusion": {
+      "intensity": 1.0
+    },
+    "bloom": {
+      "intensity": 0.2
+    },
+    "colorAdjustments": {
+      "contrast": 12.0,
+      "saturation": 25.0
+    },
+    "exposure": {
+      "compensation": 0.4,
+      "maxEV": 14.0,
+      "minEV": 2.0,
+      "mode": "Automatic"
+    },
+    "physicalSky": {
+      "groundAlbedo": [
+        0.19,
+        0.22,
+        0.25
+      ]
+    },
+    "sky": {
+      "ambientIntensity": 0.35,
+      "reflectionIntensity": 0.35,
+      "type": "Physically Based"
+    },
+    "ssgi": {
+      "enabled": true
+    },
+    "tonemapping": {
+      "mode": "AgX"
+    }
+  },
+  "version": 1
+}

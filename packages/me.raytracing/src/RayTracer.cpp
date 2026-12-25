@@ -26,7 +26,7 @@ struct SceneBlock {
     float skyUp[4], skyHorizon[4], skyDown[4];
     uint32_t lightCount, bounces, candidates, seed;
     float rayLength;
-    uint32_t pad[3];
+    uint32_t emitterCount, firstEmitter, emitterCandidates;
 };
 static_assert(sizeof(SceneBlock) == 80);
 struct Portion {
@@ -147,6 +147,14 @@ bool RayScene::create(RaySceneData&& data, std::string* error) {
     };
     instanceCount_ = data.instances.size();
     lightCount_ = static_cast<uint32_t>(data.lights.size());
+    // The glowing triangles go after the others in one buffer: WebGPU promises a shader eight storage buffers, all in use.
+    static_assert(sizeof(GpuEmitter) == sizeof(GpuTriangle));
+    emitterCount_ = static_cast<uint32_t>(data.emitters.size());
+    firstEmitter_ = static_cast<uint32_t>(data.triangles.size());
+    if (emitterCount_) {
+        data.triangles.resize(data.triangles.size() + data.emitters.size());
+        std::memcpy(data.triangles.data() + firstEmitter_, data.emitters.data(), data.emitters.size() * sizeof(GpuEmitter));
+    }
     sky_ = data.sky;
     const bool hardware = method_ == RayMethod::Hardware;
 
@@ -416,6 +424,9 @@ bool TraceJob::create(const std::vector<Receiver>& receivers, std::string* error
     block.candidates = settings_.lightCandidates;
     block.seed = settings_.seed;
     block.rayLength = settings_.rayLength;
+    block.emitterCount = settings_.glowCandidates ? scene_->emitterCount_ : 0;
+    block.firstEmitter = scene_->firstEmitter_;
+    block.emitterCandidates = settings_.glowCandidates;
     std::memcpy(device.mapped(settingsBuffer_), &block, sizeof block);
     device.flush(settingsBuffer_, 0, sizeof block);
 

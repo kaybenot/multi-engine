@@ -283,7 +283,11 @@ int main(int argc, char** argv) {
     testCollect();
     testFoliage();
     testTerrain();
+#ifdef __EMSCRIPTEN__
+    const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
+#else
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
+#endif
     if (gpu || !skip || !*skip || *skip == '0')
         if (testBake(gpu) != 0) return 1;
     return me::testing::report("lightbaking_tests");

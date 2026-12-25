@@ -55,6 +55,6 @@ None of them has an upper limit. `RayBuildSettings::textureSize` (256) is the si
 
 ## What it leaves out
 
-Light is diffuse: mirrors and glossy metals reflect like painted surfaces of their color. Small, very bright glowing surfaces take many samples; a light in the same place is cheaper.
+Light is diffuse: mirrors and glossy metals reflect like painted surfaces of their color. Glowing surfaces of any size light their surroundings; a picture that glows only in a few spots of a large surface takes more samples.
 
 How it works: `docs/design/ray-tracing.md` in the engine repository.

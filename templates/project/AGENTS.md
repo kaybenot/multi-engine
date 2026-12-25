@@ -16,7 +16,7 @@ compilation stay right.
 | `Scripts/Server` (Game.Server) | `ServerSystem` classes: all game logic (server is authoritative) |
 | `Scripts/Client` (Game.Client) | `ClientSystem` classes: presentation, input, UI |
 | `Scripts/Editor` (Game.Editor) | editor extensions (`MultiEngine.Editor`: windows, menu items, toolbar buttons, inspectors); loaded only by the editor, never in the game |
-| `Assets/` | content only, never C# or sounds: `Scenes/`, `Prefabs/`, `Models/`, `Textures/`, `Materials/`, `Shaders/`, `Animations/`, `Data/`; each file has a `.meta` with its asset id |
+| `Assets/` | content only, never C# or sounds: `Scenes/`, `Prefabs/`, `Models/`, `Textures/`, `Materials/`, `Shaders/`, `Volumes/` (sky, exposure, post-processing), `Animations/`, `Data/`; each file has a `.meta` with its asset id |
 | `Audio/` | the sound project (package me.audio): `Sources/` (wav, ogg, flac, mp3), `Events/` (`.audioevent`: what game code plays), `Mixer.json`, `audio.project.json`; files have `.meta` asset ids too |
 | `ProjectSettings/` | change with `project_settings_set`, not by hand |
 | `Library/`, `Builds/`, `obj/`, `bin/` | generated: never edit |
