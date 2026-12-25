@@ -2,7 +2,7 @@
 
 Part 12 of the lighting plan. Builds on [screen-space GI](ssgi.md) (accumulation, filter, how materials read it), [light probes](light-probes.md) (what is known of a place before any ray went there) and the renderer extensions.
 
-Status: done (package `me.livelight`, package ABI 87). **Not measured on a real graphics card yet**: every number here comes from a software driver. Section 8 lists what to measure.
+Status: done (package `me.livelight`, package ABI 87). Measured on an NVIDIA RTX 3070 (section 8); AMD and Intel cards were not tried.
 
 ## 1. Decision
 
@@ -81,21 +81,34 @@ On a software driver at 320 x 180, against the path tracer of `me.raytracing` wi
 | Both rooms without light | 0 | 0 | | 0 |
 
 - **A door** between the bright and a dark room: half of the light is there after a quarter of a second, 80 % after a second. Shut again, a quarter is left after a second and a tenth after two.
-- The dim room behind the door comes out within 5 %.
+- The dim room behind the door comes out within 5 % here, less exactly on a graphics card (section 8).
 - **Camera cuts**: the first frame in a room never seen has 0.7 of its final light, back in a known one 0.9.
 - **Walking**: the picture differs by about 3 % from one taken standing there.
 - **A mirror** shows a wall behind the camera to 3 %.
 - **A dense forest** (`render_bench --scene forest`): the shaded trunks and crowns are much darker than with SSGI. A picture with whole paths (five bounces, no cache, no screen) shows the same as live light, within the last digit. SSGI does not know what is off the screen and takes sky for it.
 - The Vulkan validation layers are silent in the test and in four scenes of `render_bench` (terrain, 200 animated characters, a forest, an interior).
 
-## 8. To be measured on a real card
+## 8. On a graphics card
 
-On the RTX 3070, before this is recommended to anyone:
+NVIDIA RTX 3070, driver 616.92, Windows, `render_bench --size 2560x1440 --no-images`, the best of three runs of 200 frames. Times of the whole frame on the GPU in ms, and of recording it on the CPU in brackets. *High* is `--ssgi 3`; the levels of live light are `--live 1`, `2` and `3`, the last column `--live 2 --live-sun`.
 
-1. Frame time: `render_bench --scene interior --no-images`, then the same with `--ssgi 3`, `--live 1`, `--live 2`, `--live 3` and `--live 2 --live-sun`. The same for `outdoor`, `forest`, `crowd` and `city`. The passes are called *Live Light Scene*, *Live Light Places*, *Live Light*, *Live Reflections* and *Live Sun Shadows*. The aim is about 2 ms at 1440p on *Medium*.
-2. How many places are updated in a frame, and whether 16 k are enough in a large scene.
-3. `livelight_tests --gpu --validation` on the NVIDIA driver.
-4. A look at a room in the editor: a door, a lamp switched on and off, a mirror, walking.
+| Scene | Neither | SSGI *High* | Live *Low* | Live *Medium* | Live *High* | *Medium*, sun by rays |
+|---|---|---|---|---|---|---|
+| `interior` | 2.4 (0.3) | 5.4 (0.4) | 3.1 (0.4) | 4.7 (0.5) | 5.3 (0.5) | 4.5 (0.5) |
+| `forest` | 2.8 (2.2) | 5.5 (2.1) | 4.1 (2.9) | 5.3 (3.0) | 6.4 (3.0) | 5.8 (3.0) |
+| `crowd` | 3.9 (0.4) | 6.7 (0.6) | 5.4 (0.8) | 6.5 (0.8) | 7.1 (0.8) | 6.6 (0.7) |
+| `outdoor` | 5.3 (0.6) | 6.8 (0.6) | 5.5 (0.6) | 6.1 (0.7) | 6.1 (0.6) | 6.1 (0.6) |
+| `city` | 3.3 (2.3) | 5.8 (2.3) | 4.3 (2.9) | 5.4 (2.9) | 6.0 (2.9) | 5.7 (2.9) |
+| `interior`, 1080p | 1.5 (0.2) | 3.1 (0.2) | 2.0 (0.3) | 2.6 (0.3) | 2.8 (0.3) | 2.7 (0.3) |
+| `city`, 1080p | 2.3 (2.1) | 3.7 (2.3) | 3.2 (2.7) | 3.8 (2.8) | 4.1 (2.8) | 3.9 (2.8) |
+
+- *Medium* costs 0.8 to 2.6 ms at 1440p, about what SSGI *High* costs or less. The aim of 2 ms is not reached everywhere. Runs in the interior and the forest differ by up to 0.6 ms, so smaller differences there mean nothing.
+- Of the passes on *Medium*, the rays take 0.2 to 0.9 ms, the filter 0.4 to 0.6, the scene 0.1 to 0.4, the places 0.03 to 0.5 and reflections 0.1 to 0.2 (once 0.4).
+- The first version, measured on the same card, took 3.6 ms more CPU time in the forest and 2.3 ms in the city. Now it is 0.8 and 0.6 ms (section 3).
+- Video memory at 1440p on *Medium*, first version: 308 MiB more than with neither in the interior, 357 MiB in the city.
+- `livelight_tests --gpu --validation`: 59 checks, none failed, no messages. The dim room behind the door settled at 0.83 of the truth in one run and 1.21 in another.
+- **Seen in the pictures**: no blotches; very faint, large unevenness on a white ceiling. Contact shadows under furniture are weaker than with SSGI. The sun's shadows by rays are grainy at wide edges.
+- Not looked at yet: flicker while the camera moves, and a room in the editor.
 
 ## 9. Not covered
 
