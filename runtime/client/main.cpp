@@ -440,6 +440,7 @@ ClientRun runClient(int argc, char** argv) {
     renderer.setGpuCulling(rendering.gpuCulling);
     renderer.setOcclusionCulling(rendering.occlusionCulling);
     renderer.setMeshArena(rendering.meshArenaMB);
+    renderer.setMeshMemory(rendering.meshMemoryMB);
     renderer.setMaterialBatching(rendering.materialBatching);
     renderer.setShadowSettings(rendering.shadows);
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features

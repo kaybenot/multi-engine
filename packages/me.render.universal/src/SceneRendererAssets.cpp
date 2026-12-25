@@ -1,5 +1,6 @@
 #include "SceneRendererInternal.h"
 
+#include <algorithm>
 #include <atomic>
 
 #include "me/rendering/RenderComponents.h"
@@ -7,6 +8,9 @@
 namespace me::render {
 
 // ================================================================================== buffers & meshes
+
+// A dropped mesh's handle waits this long before another mesh gets it: items made before the drop may still be drawn.
+constexpr uint64_t kMeshHandleFrames = 3;
 
 GpuResources::GpuResources() = default;
 GpuResources::~GpuResources() = default;
@@ -153,8 +157,65 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     }
     gpu.boundsMin = mesh.boundsMin;
     gpu.boundsMax = mesh.boundsMax;
-    meshes_.push_back(gpu);
-    return static_cast<MeshHandle>(meshes_.size() - 1);
+    gpu.bytes = vbytes + ibytes + sbytes;
+    gpu.serial = ++meshSerial_;
+    meshBytes_ += gpu.bytes;
+    ++meshCount_;
+    MeshHandle handle = static_cast<MeshHandle>(meshes_.size());
+    if (!freeMeshes_.empty() && freeMeshes_.front().frame + kMeshHandleFrames < ctx_->frameNumber()) {
+        handle = freeMeshes_.front().mesh;
+        freeMeshes_.pop_front();
+        meshes_[handle] = std::move(gpu);
+    } else {
+        meshes_.push_back(std::move(gpu));
+        meshUsed_.push_back(0);
+    }
+    meshUsed_[handle] = meshClock_;
+    return handle;
+}
+
+void GpuResources::dropMesh(MeshHandle mesh) {
+    GpuMesh& m = meshes_[mesh];
+    releaseMeshBuffers(m);
+    if (m.skinSet) {
+        std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = skinMeshPools_;
+        const rhi::ResourceSetPool pool = m.skinPool;
+        rhi::Device* device = ctx_;
+        rhi::ResourceSet set = m.skinSet;
+        ctx_->defer([pools, pool, device, set] {
+            if (pools && !pools->empty()) device->freeSet(pool, set);  // (empty: shut down, the pools are gone)
+        });
+    }
+    meshBytes_ -= m.bytes;
+    --meshCount_;
+    m = GpuMesh{};  // (no indices: an item that still has the handle draws the placeholder)
+    freeMeshes_.push_back({mesh, ctx_->frameNumber()});
+}
+
+void GpuResources::freeUnusedMeshes(std::span<const DrawItem> items) {
+    const auto now = std::chrono::steady_clock::now();
+    if (meshFrame_.time_since_epoch().count()) meshTime_ += std::min(std::chrono::duration<float>(now - meshFrame_).count(), kMeshTick);
+    meshFrame_ = now;
+    if (meshTime_ >= kMeshTick) {
+        meshTime_ = 0.0f;
+        ++meshClock_;
+    }
+    for (const DrawItem& item : items) useMesh(item.mesh);
+    constexpr uint32_t kSweep = 5;  // (twice a second)
+    if (meshMemory_ == 0 || meshBytes_ <= meshMemory_ || meshClock_ - meshesSwept_ < kSweep) return;
+    ME_PROFILE_SCOPE("Assets: drop unused meshes");
+    meshesSwept_ = meshClock_;
+    const uint32_t keep = static_cast<uint32_t>(std::max(meshKeepSeconds_, 0.0f) / kMeshTick) + 1;  // (a tick that has just begun is no tick)
+    std::vector<MeshHandle> unused;
+    for (MeshHandle h = 1; h < meshes_.size(); ++h)
+        if (meshClock_ - meshUsed_[h] > keep && meshes_[h].asset && h != errorMesh_) unused.push_back(h);
+    std::sort(unused.begin(), unused.end(), [this](MeshHandle a, MeshHandle b) { return meshUsed_[a] < meshUsed_[b]; });
+    for (const MeshHandle h : unused) {
+        if (meshBytes_ <= meshMemory_) break;
+        byAsset_.erase(meshes_[h].asset);
+        dropMesh(h);
+        ++meshesDropped_;
+    }
 }
 
 rhi::ResourceSet GpuResources::allocateSkinSet(rhi::ResourceSetPool& pool) {
@@ -290,7 +351,10 @@ std::string GpuResources::meshError(uint64_t assetId) const {
 MeshHandle GpuResources::meshFor(uint64_t assetId) {
     if (assetId == 0) return kMeshNone;  // "none": nothing is drawn
     auto it = byAsset_.find(assetId);
-    if (it != byAsset_.end()) return it->second;
+    if (it != byAsset_.end()) {
+        useMesh(it->second);
+        return it->second;
+    }
     MeshHandle handle = 0;
     MeshData data;
     const bool builtin = builtinMesh(assetId, data);
@@ -332,22 +396,7 @@ void GpuResources::invalidateMesh(uint64_t assetId) {
     meshErrors_.erase(assetId);
     auto it = byAsset_.find(assetId);
     if (it == byAsset_.end()) return;
-    if (it->second != 0 && it->second != errorMesh_) {
-        GpuMesh& m = meshes_[it->second];
-        releaseMeshBuffers(m);
-        if (m.skinSet) {
-            std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = skinMeshPools_;
-            const rhi::ResourceSetPool pool = m.skinPool;
-            rhi::Device* device = ctx_;
-            rhi::ResourceSet set = m.skinSet;
-            ctx_->defer([pools, pool, device, set] {
-                if (pools && !pools->empty()) device->freeSet(pool, set);  // (empty: shut down, the pools are gone)
-            });
-            m.skinSet = {};
-        }
-        m.indexCount = 0;
-        m.boneCount = 0;
-    }
+    if (it->second != 0 && it->second != errorMesh_ && it->second != kMeshNone) dropMesh(it->second);
     byAsset_.erase(it);
 }
 
