@@ -120,7 +120,7 @@ MyGame/
 
 A project does not contain the path to the engine. The editor writes it to `Library/Engine.props` when it opens the project. Without the editor (e.g. on a CI server), the environment variable `MULTI_ENGINE_DIR` is enough.
 
-Every file in `Assets/` gets a `.meta` file with a stable id. Components refer to models and prefabs by that id (`AssetRef` in C#), so renaming or moving a file breaks nothing. You create a new project in the editor (File → New Project...) from a template in `templates/`.
+Every file in `Assets/` gets a `.meta` file with a stable id. Components refer to models and prefabs by that id (`AssetRef` in C#), so renaming or moving a file breaks nothing. You create a new project in the editor (File → New Project...) from a template in `templates/`. It starts with a sun, a sky, automatic exposure, tonemapping and ambient occlusion, and with ready-made profiles for day, sunset, night and interiors ([Volumes](../packages/me.rendering/Documentation~/en/volumes.md)).
 
 ### Content packages
 
@@ -589,7 +589,7 @@ Physics is the `me.physics` package (`packages/me.physics`), which a project wit
 
 | Component | What it does |
 |---|---|
-| `Collider` | Shape: box, sphere, capsule, cylinder, tapered capsule and cylinder (cones), convex hull, plane or mesh (`Mesh`: the model's triangles from `Library/Imported/<id>.col`, exact for stairs, ramps and level geometry; dynamic bodies collide with its convex hull). Size times `Transform.Scale`, offset `Center`, turned by `Rotation`. `Body` makes it one more shape of another entity's body (tables, cars, turrets; [design](design/collider-shapes.md)). Without a `RigidBody` it is a static object: a wall, a tree, a floor. An entity with a collider but no model is invisible in the game (a collision area only); the editor shows it as an outline. |
+| `Collider` | Shape: box, sphere, capsule, cylinder, tapered capsule and cylinder (cones), convex hull, plane or mesh (`Mesh`: the model's triangles from `Library/Imported/<id>.col`, exact for stairs, ramps and level geometry; dynamic bodies collide with its convex hull; `Background`: the shape is made on other threads and the body comes when it is ready, `Physics.Preload` makes it ahead). Size times `Transform.Scale`, offset `Center`, turned by `Rotation`. `Body` makes it one more shape of another entity's body (tables, cars, turrets; [design](design/collider-shapes.md)). Without a `RigidBody` it is a static object: a wall, a tree, a floor. An entity with a collider but no model is invisible in the game (a collision area only); the editor shows it as an outline. |
 | `RigidBody` | Motion: `Static`, `Kinematic` (moved by game code through `Transform`, e.g. doors or platforms, and pushes other bodies) or `Dynamic` (simulated: falls, collides, can be pushed). Mass, friction, restitution, damping, gravity, rotation lock. `Velocity` can be written to throw a body. |
 | `CharacterController` | A walking character (Jolt CharacterVirtual): slopes (`MaxSlope`), stairs (`StepHeight`), gravity, jumping, air control, pushing crates. Players control it through input with prediction (see [Player movement prediction](#player-movement-prediction)). NPCs go where server code sets `Move`. Writing `Velocity` on the server is a knockback. |
 | `AlwaysRelevant` | The entity reaches every client regardless of distance (floor, terrain, large colliders). |

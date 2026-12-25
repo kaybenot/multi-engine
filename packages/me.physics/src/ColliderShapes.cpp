@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Collision/Shape/TaperedCylinderShape.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -27,6 +28,7 @@
 #include "me/assets/RuntimeMeshes.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
+#include "me/core/VirtualFiles.h"
 #include "me/physics/CollisionMesh.h"
 #include "me/physics/JoltPhysics.h"
 
@@ -48,13 +50,7 @@ bool isIdentity(const Quat& q) { return std::abs(q.x) <= 1e-6f && std::abs(q.y) 
 // shared by every body using that model and every physics world of the process; made again when
 // the file changes (the model was edited or reimported). They are assets of the AssetManager
 // (me/assets/AssetManager.h): the triangle mesh and the convex hull of a file are two of them, each made
-// when a body first needs it.
-struct MeshShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
-struct HullShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
+// when a body first needs it, and the box around its vertices is a third (ColliderShapes.h).
 
 // The triangles of a collision file (hull: their convex hull, for dynamic bodies).
 JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool hull, std::string* error) {
@@ -95,9 +91,42 @@ JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool
     return result.Get();
 }
 
+// Only the vertices of a collision file (CollisionMesh.h).
+std::shared_ptr<MeshBoundsAsset> readMeshBounds(const std::filesystem::path& file, std::string* error) {
+    constexpr size_t kHeader = 6 + 2 * sizeof(uint32_t);
+    std::string bytes;
+    if (!vfs::read(file, bytes, error)) return nullptr;
+    uint32_t count = 0;
+    if (bytes.size() >= kHeader) std::memcpy(&count, bytes.data() + 6, sizeof(count));
+    if (count == 0 || bytes.compare(0, 5, "MECOL") != 0 || static_cast<uint8_t>(bytes[5]) != kCollisionMeshVersion || bytes.size() < kHeader + size_t{count} * 12) {
+        if (error) *error = file.string() + ": not a collision mesh";
+        return nullptr;
+    }
+    auto bounds = std::make_shared<MeshBoundsAsset>();
+    float low[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, high[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    const char* at = bytes.data() + kHeader;
+    for (uint32_t i = 0; i < count; ++i, at += 12) {
+        float v[3];
+        std::memcpy(v, at, sizeof(v));
+        for (int a = 0; a < 3; ++a) {
+            low[a] = std::min(low[a], v[a]);
+            high[a] = std::max(high[a], v[a]);
+        }
+    }
+    bounds->low = {low[0], low[1], low[2]};
+    bounds->high = {high[0], high[1], high[2]};
+    return bounds;
+}
+
 template <class T>
 size_t shapeBytes(const T& asset) {
     return sizeof(T) + (asset.shape ? asset.shape->GetStats().mSizeBytes : 0);
+}
+
+// Bodies keep Jolt's shape, not the asset it came in: Jolt's count says whether anything but the asset holds it.
+template <class T>
+bool shapeInUse(const T& asset) {
+    return asset.shape && asset.shape->GetRefCount() > 1;
 }
 
 AssetLoaderSet& shapeLoaders() {
@@ -113,19 +142,21 @@ AssetLoaderSet& shapeLoaders() {
                     asset->shape = buildMeshShape(file, false, error);
                     return asset->shape ? asset : nullptr;
                 },
-                shapeBytes<MeshShapeAsset>, options);
+                shapeBytes<MeshShapeAsset>, options, shapeInUse<MeshShapeAsset>);
             manager.registerLoader<HullShapeAsset>(
                 [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HullShapeAsset> {
                     auto asset = std::make_shared<HullShapeAsset>();
                     asset->shape = buildMeshShape(file, true, error);
                     return asset->shape ? asset : nullptr;
                 },
-                shapeBytes<HullShapeAsset>, options);
+                shapeBytes<HullShapeAsset>, options, shapeInUse<HullShapeAsset>);
+            manager.registerLoader<MeshBoundsAsset>(readMeshBounds, [](const MeshBoundsAsset& a) { return sizeof(a); }, options);
             physics::registerHeightFieldLoaders(manager, ensureJolt);
         },
         [](AssetManager& manager) {
             manager.unregisterLoader<MeshShapeAsset>();
             manager.unregisterLoader<HullShapeAsset>();
+            manager.unregisterLoader<MeshBoundsAsset>();
             physics::unregisterHeightFieldLoaders(manager);
         });
     return set;
@@ -145,6 +176,8 @@ JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
     const auto loaded = manager.loadFresh<MeshShapeAsset>(asset).get();
     return loaded ? loaded->shape : nullptr;
 }
+
+bool wantsHull(const Collider& c, ShapeUse use) { return use == ShapeUse::Dynamic || static_cast<ColliderShape>(c.shape) == ColliderShape::ConvexHull; }
 
 // A hash of floats, two at a time: it runs for every collider every tick (fnv1a64 goes byte by byte).
 template <size_t N>
@@ -241,11 +274,22 @@ void addParts(Settings& settings, const std::vector<ColliderPart>& parts, ShapeU
 
 }  // namespace
 
+void setShapeMemory(uint32_t megabytes) {
+    shapeLoaders().ensure();
+    const size_t bytes = size_t{megabytes} << 20;
+    AssetManager::instance().setBudget<MeshShapeAsset>(bytes);
+    AssetManager::instance().setBudget<HullShapeAsset>(bytes);  // (of its own: hulls are a few hundred points at most)
+}
+
+size_t shapeMemoryUsed() {
+    const AssetManager& manager = AssetManager::instance();
+    return manager.typeStats<MeshShapeAsset>().bytes + manager.typeStats<HullShapeAsset>().bytes;
+}
+
 JoltShape colliderShape(const Collider& c, Vec3 scale, ShapeUse use) {
     ensureJolt();
     if (usesModel(c)) {  // (shared by file)
-        const bool hull = use == ShapeUse::Dynamic || static_cast<ColliderShape>(c.shape) == ColliderShape::ConvexHull;
-        if (const JoltShape shape = meshShape(c.mesh, hull)) {
+        if (const JoltShape shape = meshShape(c.mesh, wantsHull(c, use))) {
             const JPH::Vec3 s = safeScale(scale);
             if (s.IsClose(JPH::Vec3::sReplicate(1.0f), 1e-12f)) return shape;
             auto scaled = JPH::ScaledShapeSettings(shape, s).Create();
@@ -275,6 +319,77 @@ JoltShape compoundShape(const std::vector<ColliderPart>& parts, ShapeUse use) {
         return first();
     }
     return result.Get();
+}
+
+bool shapesReady(const std::vector<ColliderPart>& parts, ShapeUse use, ShapesLoading& loading) {
+    if (std::none_of(parts.begin(), parts.end(), [](const ColliderPart& p) { return p.collider.background != 0 && usesModel(p.collider); })) return true;
+    shapeLoaders().ensure();
+    AssetManager& manager = AssetManager::instance();
+    bool ready = true;
+    for (const ColliderPart& p : parts) {
+        if (!usesModel(p.collider) || !p.collider.mesh) continue;
+        // the box first: it is read before the shape is made
+        AssetRef<MeshBoundsAsset> bounds = manager.load<MeshBoundsAsset>(p.collider.mesh);
+        AssetState state;
+        if (wantsHull(p.collider, use)) {
+            loading.hulls.push_back(manager.load<HullShapeAsset>(p.collider.mesh));
+            state = loading.hulls.back().state();
+        } else {
+            loading.meshes.push_back(manager.load<MeshShapeAsset>(p.collider.mesh));
+            state = loading.meshes.back().state();
+        }
+        loading.bounds.push_back(std::move(bounds));
+        ready = ready && state != AssetState::Loading;  // (no such file: nothing to wait for)
+    }
+    return ready;
+}
+
+bool shapesBounds(const std::vector<ColliderPart>& parts, ShapeUse use, bool now, Vec3& low, Vec3& high) {
+    AssetManager& manager = AssetManager::instance();
+    JPH::AABox all;
+    for (const ColliderPart& p : parts) {
+        JPH::AABox box;
+        if (usesModel(p.collider) && p.collider.mesh) {
+            const auto bounds = (now ? manager.loadNow<MeshBoundsAsset>(p.collider.mesh) : manager.load<MeshBoundsAsset>(p.collider.mesh)).get();
+            if (!bounds) return false;
+            box = JPH::AABox(toJ(bounds->low), toJ(bounds->high)).Scaled(safeScale(p.scale));
+        } else {
+            box = colliderShape(p.collider, p.scale, use)->GetLocalBounds();
+            box.Translate(colliderShape(p.collider, p.scale, use)->GetCenterOfMass());
+        }
+        all.Encapsulate(box.Transformed(JPH::Mat44::sRotationTranslation(toJ(p.place.rotation), toJ(p.place.position))));
+    }
+    if (!all.IsValid()) return false;
+    low = {all.mMin.GetX(), all.mMin.GetY(), all.mMin.GetZ()};
+    high = {all.mMax.GetX(), all.mMax.GetY(), all.mMax.GetZ()};
+    return true;
+}
+
+void MissingShape::load() const {
+    if (hull) AssetManager::instance().loadNow<HullShapeAsset>(mesh);
+    else AssetManager::instance().loadNow<MeshShapeAsset>(mesh);
+}
+
+void missingShapes(const std::vector<ColliderPart>& parts, ShapeUse use, std::vector<MissingShape>& out) {
+    for (const ColliderPart& p : parts) {
+        if (!usesModel(p.collider) || !p.collider.mesh) continue;
+        const MissingShape m{p.collider.mesh, wantsHull(p.collider, use)};
+        if (!collisionLoaded(m.mesh, m.hull) && std::find(out.begin(), out.end(), m) == out.end()) out.push_back(m);
+    }
+}
+
+void preloadCollision(uint64_t mesh, bool hull) {
+    if (!mesh) return;
+    shapeLoaders().ensure();
+    AssetManager& manager = AssetManager::instance();
+    manager.load<MeshBoundsAsset>(mesh);
+    if (hull) manager.load<HullShapeAsset>(mesh);
+    else manager.load<MeshShapeAsset>(mesh);
+}
+
+bool collisionLoaded(uint64_t mesh, bool hull) {
+    const AssetManager& manager = AssetManager::instance();
+    return mesh && (hull ? manager.find<HullShapeAsset>(mesh).ready() : manager.find<MeshShapeAsset>(mesh).ready());
 }
 
 JPH::Ref<JPH::MutableCompoundShape> movableCompoundShape(const std::vector<ColliderPart>& parts, ShapeUse use) {

@@ -1234,6 +1234,99 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     scene.destroyTarget(target);
 }
 
+// The memory of meshes (GpuResources::setMeshMemory): a way past hundreds of different meshes, a few at a time. Without a limit
+// all of them stay; with one, those left behind go, those in use never, and one that comes back is loaded again.
+void testMeshMemory(AppWindow& app, SceneRenderer& scene) {
+    std::printf("mesh memory\n");
+    const uint32_t W = 320, H = 180;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 4, 9};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    constexpr uint64_t kFirst = 0x6d656d6f72790000ull;
+    constexpr int kMeshes = 80, kShown = 4;
+    int loads = 0;
+    scene.setMeshLoader([&](uint64_t id, MeshData& out) {
+        if (id < kFirst || id >= kFirst + kMeshes) return false;
+        ++loads;
+        out = makeSphereMesh(0.8f, 96 + static_cast<int>(id - kFirst) % 8, 64);  // about 0.4 MB
+        return true;
+    });
+    const auto frame = [&](const std::vector<DrawItem>& items) {
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        app.device().flushDeferred();
+    };
+    const auto shown = [&](int first) {
+        std::vector<DrawItem> items;
+        for (int i = 0; i < kShown; ++i) {
+            DrawItem item = box({2.0f * static_cast<float>(i) - 3.0f, 0, 0}, {1, 1, 1}, 0.8f, 0.6f, 0.4f);
+            item.mesh = scene.meshFor(kFirst + static_cast<uint64_t>((first + i) % kMeshes));
+            items.push_back(item);
+        }
+        return items;
+    };
+    const SceneRenderer::MeshMemoryStats before = scene.meshMemoryStats();
+    const uint32_t beforeMB = static_cast<uint32_t>(before.bytes >> 20);
+    const std::vector<DrawItem> held = shown(0);  // drawn all the way with the handles from here: in use, though nobody asks for them
+    for (const uint32_t limit : {0u, beforeMB + 6}) {
+        scene.setMeshMemory(limit, 0.2f);
+        loads = 0;
+        uint64_t most = 0, mostArena = 0;
+        for (int first = kShown; first + kShown <= kMeshes; first += kShown) {
+            std::vector<DrawItem> items = shown(first);
+            const uint32_t serial = scene.meshSerial(items[0].mesh);
+            items.insert(items.end(), held.begin(), held.end());
+            for (int i = 0; i < 3; ++i) {
+                frame(items);
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            }
+            most = std::max(most, scene.meshMemoryStats().bytes);
+            mostArena = std::max(mostArena, scene.meshArenaStats().bytes);
+            for (const DrawItem& item : items) {
+                SceneRenderer::MeshBuffers buffers;
+                CHECK(scene.meshBuffers(item.mesh, buffers) && buffers.vertices && buffers.indexCount > 0);
+            }
+            CHECK(scene.meshSerial(items[0].mesh) == serial && scene.meshFor(kFirst + static_cast<uint64_t>(first)) == items[0].mesh);
+        }
+        const SceneRenderer::MeshMemoryStats now = scene.meshMemoryStats();
+        std::printf("  limit %u MB (%u MB before): up to %.1f MB of meshes, %.1f MB of shared buffers; %u meshes, %llu dropped, %d loads\n", limit, beforeMB,
+                    static_cast<double>(most) / 1048576.0, static_cast<double>(mostArena) / 1048576.0, now.meshes, static_cast<unsigned long long>(now.dropped - before.dropped), loads);
+        if (limit) {
+            CHECK(now.dropped > before.dropped && now.bytes < (uint64_t{limit} + 3) << 20);
+            const int was = loads;
+            const uint64_t gone = kFirst + kShown;  // the first ones passed: long gone
+            const MeshHandle again = scene.meshFor(gone);
+            SceneRenderer::MeshBuffers buffers;
+            CHECK(loads == was + 1 && scene.meshBuffers(again, buffers) && buffers.indexCount > 0);
+        } else {
+            CHECK(loads == kMeshes - kShown && now.dropped == before.dropped && now.meshes == before.meshes + kMeshes);
+        }
+    }
+    // a pause (a window that is not drawn) is no time in which a mesh was not used
+    scene.setMeshMemory(1, 0.2f);
+    const std::vector<DrawItem> items = shown(0);
+    frame(items);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    const uint32_t serial = scene.meshSerial(items[0].mesh);
+    frame(items);
+    CHECK(serial != 0 && scene.meshSerial(items[0].mesh) == serial);
+
+    scene.setMeshMemory(SceneRenderer::kMeshMemoryMegabytes);
+    for (int i = 0; i < kMeshes; ++i) scene.invalidateMesh(kFirst + static_cast<uint64_t>(i));
+    CHECK(scene.meshMemoryStats().bytes <= before.bytes);
+    scene.setMeshLoader({});
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+}
+
 // Per-entity material values (component MaterialValues): a shader graph made here (an unlit graph whose
 // Base Color is the property _Color, red), compiled with slangc; boxes of one mesh and material, some with
 // their own _Color. Drawn on the CPU path and with GPU culling: each box shows its own color, in one draw call.
@@ -1883,6 +1976,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_drivenOnly) {
             testGpuDriven(app, scene, outPrefix);
             testMeshArena(app, scene, outPrefix);
+            testMeshMemory(app, scene);
             testMaterialValues(app, scene, outPrefix);
             testMaterialBatching(app, scene, outPrefix);
             testAnimatedBatching(app, scene, outPrefix);
@@ -3032,6 +3126,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (fresh.init(app.device(), ws.shaderDirectory, &error)) {
             testGpuDriven(app, fresh, outPrefix);
             testMeshArena(app, fresh, outPrefix);
+            testMeshMemory(app, fresh);
             testMaterialValues(app, fresh, outPrefix);
             testMaterialBatching(app, fresh, outPrefix);
             testAnimatedBatching(app, fresh, outPrefix);

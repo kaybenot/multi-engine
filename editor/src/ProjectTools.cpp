@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <random>
 #include <regex>
 #include <sstream>
@@ -250,6 +251,19 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
         return false;
     }
     const std::string ns = toIdentifier(name);
+    // {{ID:Assets/...}} in the template: the asset id of another of its files (the scene's volume profile). Every
+    // project gets ids of its own, written to the files' .meta below.
+    std::map<std::string, AssetId> ids;
+    auto fillAssetIds = [&](std::string& text) {
+        static constexpr std::string_view kOpen = "{{ID:";
+        for (size_t at = text.find(kOpen); at != std::string::npos; at = text.find(kOpen, at)) {
+            const size_t end = text.find("}}", at);
+            if (end == std::string::npos) break;
+            AssetId& id = ids[text.substr(at + kOpen.size(), end - at - kOpen.size())];
+            if (id == 0) id = AssetDatabase::newId();
+            text.replace(at, end + 2 - at, AssetDatabase::idToString(id));
+        }
+    };
 
     for (auto it = fs::recursive_directory_iterator(templ, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         const fs::path rel = it->path().lexically_relative(templ);
@@ -270,6 +284,7 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
         if (rel == "AGENTS.md" || rel == "CLAUDE.md") fillAiGuide(text, name, gameType);
         replaceAll(text, "{{NAME}}", name);
         replaceAll(text, "{{NAMESPACE}}", ns);
+        fillAssetIds(text);
         if (!writeText(target, text)) {
             if (error) *error = "cannot write " + target.string();
             return false;
@@ -278,6 +293,11 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
     if (ec) {
         if (error) *error = ec.message();
         return false;
+    }
+    for (const auto& [asset, id] : ids) {
+        const fs::path file = root / asset;
+        const char* type = AssetDatabase::typeName(AssetDatabase::typeFromExtension(file));
+        if (!scene::writeJson(fs::path(file) += ".meta", nlohmann::json{{"guid", AssetDatabase::idToString(id)}, {"type", type}}, error)) return false;
     }
     writeText(root / (name + ".sln"), makeSolution());
     fs::create_directories(root / "Assets" / "Models", ec);

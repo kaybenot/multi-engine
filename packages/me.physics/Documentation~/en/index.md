@@ -109,6 +109,21 @@ World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another mod
 - A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
 - A mesh that game code made ([RuntimeMeshes.Set](api:RuntimeMeshes.Set)) works the same way, for `Mesh` and `ConvexHull`, without a file: see [Meshes made by code](package:me.rendering). A server and a client each make it; until then the collider has no body, and when the mesh is replaced, the shape of the body follows. Make the ground before you put things on it. The **Ground from Code** sample does this for hills with balls on them.
 
+### Meshes added while the game runs
+
+Making the shape of a large mesh takes milliseconds, and the tick that first sees the collider waits for it. At a map's start nobody notices; when a world is built around the players as they move, it is a hitch. `Background` = 1 makes the shape on other threads, and the body comes when it is ready:
+
+```csharp
+World.Add(piece, Collider.FromMesh(ground) with { Background = 1 });
+```
+
+- Where a character or a moving body is right at the shape (about 2 m, more when it is fast), the tick still waits, so nothing falls through ground that appears under it.
+- Until the body is there, nothing collides with it and queries (`Raycast`, `Overlap`, ...) do not find it. Usually that is a tick or two; add geometry before anybody can shoot at it.
+- A dynamic body waits in place until its shape is ready. A body whose `Mesh` changes keeps the old shape until the new one is there. A zone reports nothing before its shape is ready.
+- `Background` counts for the whole body when [several colliders](#several-colliders-on-one-body) make it.
+
+`Physics.Preload(mesh)` makes a shape before there is a collider, and `Physics.IsLoaded(mesh)` says whether it is ready. A collider whose shape is loaded gets its body in the next tick, also without `Background`. Preload the convex hull (`convexHull: true`) for dynamic bodies. The collision file must exist when you ask.
+
 ## Bodies
 
 A [RigidBody](api:RigidBody) works without any setup. These fields are for the bodies that need more:
@@ -507,6 +522,7 @@ Project Settings → **Physics**: gravity, simulation rate (collision steps per 
 - **Surfaces.** The friction and restitution of colliders with neither a `RigidBody` nor a `PhysicsSurface`, and the impact speed below which nothing bounces.
 - **Sleeping.** How long and how slowly a body has to lie before it falls asleep. 0 s: bodies never sleep.
 - **Terrain collision memory.** Per map. A map whose terrains need more has the collision of a terrain in memory only while a character or a moving body is on it or heads there, or a ray, sweep or overlap reaches it; the ones not needed lately are dropped. Queries and movement give the same results as with everything loaded. 0: every terrain is loaded with the map. See [large worlds](package:me.terrain).
+- **Collision shape memory.** 256 MB by default, for the whole process. The shapes that *Mesh* and *Convex Hull* colliders make from models are shared and stay in memory after the last body that used them is gone, so that the next one costs nothing. When they take more than this, those that no body uses any more are dropped, the ones not used for the longest time first, and made again when a body needs them. Shapes in use always stay. 0: no limit. "Physics: collision shapes" in the performance statistics (Memory) says what they take.
 - **Solver.** Speed and position iterations: more make high stacks and long chains firmer and cost CPU. *Max body pairs* and *Max contacts* follow the number of bodies when 0; raise them for a pile in which everything touches everything.
 
 ## Notes

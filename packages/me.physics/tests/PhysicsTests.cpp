@@ -1,13 +1,21 @@
 // Bodies (continuous collision detection, locked axes, center of mass, pushes, sleep), surfaces (friction, bounce, belts, one-way
 // platforms), collision events and the queries that return everything they hit. docs/design/physics-bodies.md
 //   physics_tests [--only TEXT]
+#include <algorithm>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
+#include <string>
 #include <string_view>
 #include <vector>
 
+#include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
+#include "me/physics/CollisionMesh.h"
+#include "me/core/Performance.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/assets/RuntimeMeshes.h"
 #include "me/physics/CollisionMesh.h"
@@ -881,6 +889,88 @@ void testFarFromOrigin() {
     }
 }
 
+// ---------------------------------------------------------------- memory
+
+// A drive over ground made of meshes, a new one ahead for one left behind: what is behind goes when the shapes take more than
+// PhysicsSettings::shapeMemory, what bodies stand on never, and no shape in use is made twice.
+void testShapeMemory() {
+    namespace fs = std::filesystem;
+    constexpr int kPieces = 60, kAhead = 6;
+    constexpr uint32_t kCells = 64;
+    const fs::path dir = fs::temp_directory_path() / ("me_shape_memory_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "Assets");
+    uintmax_t fileBytes = 0;
+    {
+        AssetDatabase assets;
+        CHECK(assets.open(dir));
+        setActiveAssets(&assets);
+        AssetManager& manager = AssetManager::instance();
+        const auto idOf = [](int piece) { return 5000 + static_cast<uint64_t>(piece); };
+        for (int p = 0; p < kPieces; ++p) {
+            CollisionMesh m;
+            for (uint32_t z = 0; z <= kCells; ++z)
+                for (uint32_t x = 0; x <= kCells; ++x)
+                    m.vertices.push_back({static_cast<float>(x), std::sin(static_cast<float>(x + z) * 0.2f + static_cast<float>(p)), static_cast<float>(z)});
+            for (uint32_t z = 0; z < kCells; ++z)
+                for (uint32_t x = 0; x < kCells; ++x) {
+                    const uint32_t a = z * (kCells + 1) + x, b = a + 1, c = a + kCells + 1, d = c + 1;
+                    for (const uint32_t i : {a, c, b, b, c, d}) m.indices.push_back(i);
+                }
+            std::string error;
+            fs::create_directories(assets.importedPath(idOf(p), ".col").parent_path());
+            CHECK(writeCollisionMesh(assets.importedPath(idOf(p), ".col"), m, &error));
+            fileBytes += fs::file_size(assets.importedPath(idOf(p), ".col"));
+        }
+        const auto megabytes = [] {
+            return perf::current(perf::metric("Physics: collision shapes", perf::Unit::Bytes, perf::Kind::Value, "Memory")) / 1048576.0;
+        };
+        double grown = 0.0;
+        for (const uint32_t limit : {0u, 1u}) {
+            manager.invalidateAll();
+            PhysicsSettings settings;
+            settings.shapeMemory = limit;
+            Scene s(settings);
+            const uint64_t loads = manager.stats().loads;
+            std::vector<EntityId> ground;
+            double most = 0.0;
+            for (int p = 0; p < kPieces; ++p) {
+                const EntityId e = s.box({64.0f * static_cast<float>(p), 0, 0}, {1, 1, 1});
+                s.at<Collider>(e).shape = static_cast<uint32_t>(ColliderShape::Mesh);
+                s.at<Collider>(e).mesh = idOf(p);
+                ground.push_back(e);
+                if (p >= kAhead) s.world.destroy(ground[static_cast<size_t>(p - kAhead)]);
+                for (int t = 0; t < 64; ++t) s.tick();
+                most = std::max(most, megabytes());
+                RaycastHit hit;  // everything that is there still collides
+                for (int q = std::max(0, p - kAhead + 1); q <= p; ++q) CHECK(s.physics.raycast({64.0f * static_cast<float>(q) + 30.3f, 20, 30.4f}, {0, -1, 0}, 40.0f, hit));
+            }
+            CHECK(manager.stats().loads - loads == kPieces);  // (none in use was dropped and read again)
+            std::printf("  %d pieces of ground (%.1f MB of files), %d at a time, limit %u MB: shapes took up to %.2f MB, %.2f MB at the end\n", kPieces,
+                        static_cast<double>(fileBytes) / 1048576.0, kAhead, limit, most, megabytes());
+            if (limit == 0) grown = most;
+            else CHECK(most < grown / 3.0);
+            // the same place again: its shape is made again
+            const EntityId back = s.box({0, 0, 0}, {1, 1, 1});
+            s.at<Collider>(back).shape = static_cast<uint32_t>(ColliderShape::Mesh);
+            s.at<Collider>(back).mesh = idOf(0);
+            s.tick();
+            RaycastHit hit;
+            CHECK(s.physics.raycast({30.3f, 20, 30.4f}, {0, -1, 0}, 40.0f, hit) && hit.entity == back);
+            CHECK(manager.stats().loads - loads == (limit == 0 ? kPieces : kPieces + 1));
+        }
+        manager.invalidateAll();
+        setActiveAssets(nullptr);
+    }
+    PhysicsSettings p;  // (the limit is the process's)
+    p.shapeMemory = 12;
+    PhysicsSettings q;
+    q.read(p.write());
+    CHECK(q.shapeMemory == 12);
+    JoltPhysicsWorld reset(PhysicsWorld::Role::Client, PhysicsSettings{});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 // Colliders of meshes that game code makes (me/assets/RuntimeMeshes.h): nothing until they are there, then their triangles.
@@ -973,6 +1063,7 @@ int main(int argc, char** argv) {
         {"meshes made by game code", testRuntimeMeshes},
         {"settings", testSettings},
         {"far from the origin", testFarFromOrigin},
+        {"memory of shapes made from models", testShapeMemory},
     };
     for (const Test& test : tests) {
         if (!only.empty() && std::string_view(test.name).find(only) == std::string_view::npos) continue;

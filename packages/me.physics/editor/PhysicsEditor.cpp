@@ -91,6 +91,11 @@ public:
                 out.tooltip = TR_NOOP("The model whose triangles collide. Empty: the entity's Model.");
                 return true;
             }
+            if (f.name == "background") {
+                out.kind = mesh ? FieldWidget::Kind::Checkbox : FieldWidget::Kind::Hidden;
+                out.tooltip = TR_NOOP("The shape is made in the background and the body comes when it is ready, instead of the game waiting for it. For geometry added while the game runs.");
+                return true;
+            }
             if (f.name == "size" && shape == ColliderShape::Plane) {
                 out.tooltip = TR_NOOP("How far the ground reaches along X and Z (the larger one both ways).");
                 return true;
@@ -1122,6 +1127,8 @@ public:
         number(tr("Max contacts (server)"), p.maxContacts, 64.0f, 0, 1 << 26, tr("Pairs of bodies that touch at once; more than this and some fall through each other. 0: half of the bodies."));
         ImGui::SeparatorText(tr("Terrain"));
         number(tr("Terrain collision memory (MB)"), p.terrainCollisionMemory, 4.0f, 0, 1 << 20, tr("Per map. A world whose terrains need more has them loaded only around moving things and where the game looks (rays, overlaps); those not needed lately are dropped. 0: every terrain is loaded with the map."));
+        ImGui::SeparatorText(tr("Models"));
+        number(tr("Collision shape memory (MB)"), p.shapeMemory, 4.0f, 0, 1 << 20, tr("Shapes made from models (Mesh and Convex Hull colliders). When they take more, those that no body uses any more are dropped and made again when they are needed. Shapes in use always stay. 0: no limit."));
         return changed;
     }
 
