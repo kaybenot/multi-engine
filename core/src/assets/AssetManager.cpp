@@ -103,11 +103,21 @@ struct AssetManager::Impl {
         return info->path;
     }
 
+    // Nobody holds the asset, nor (AssetManager::registerLoader(), `held`) what is in it (exclusive lock held).
+    static bool unused(const Type& t, const SlotPtr& slot) {
+        if (slot.use_count() != 1 || slot->pinned || slot->reloading.load(std::memory_order_acquire) ||
+            slot->state.load(std::memory_order_acquire) == AssetState::Loading)
+            return false;
+        if (!t.loader.held) return true;
+        std::lock_guard slotLock(slot->mutex);
+        return !slot->value || !t.loader.held(slot->value.get());
+    }
+
     // Unused assets of a type beyond its budget, least recently used first (exclusive lock held).
     void enforceBudget(Type& t) {
         if (t.budget == 0) return;
         size_t bytes = 0;
-        std::vector<detail::AssetSlot*> unused;
+        std::vector<const SlotPtr*> old;
         const uint64_t tick = useTick.load(std::memory_order_relaxed);
         auto look = [&](const SlotPtr& slot) {
             if (slot->state.load(std::memory_order_acquire) != AssetState::Ready) return;
@@ -115,18 +125,18 @@ struct AssetManager::Impl {
                 std::lock_guard slotLock(slot->mutex);
                 bytes += slot->bytes;
             }
-            if (slot.use_count() == 1 && !slot->pinned && !slot->reloading.load(std::memory_order_relaxed) &&
-                slot->lastTick.load(std::memory_order_relaxed) + 1 < tick)
-                unused.push_back(slot.get());
+            if (slot->lastTick.load(std::memory_order_relaxed) + 1 < tick) old.push_back(&slot);
         };
         for (const auto& [id, slot] : t.byId) look(slot);
         for (const auto& [file, slot] : t.byFile) look(slot);
         if (bytes <= t.budget) return;
-        std::sort(unused.begin(), unused.end(), [](const detail::AssetSlot* a, const detail::AssetSlot* b) {
-            return a->lastTick.load(std::memory_order_relaxed) < b->lastTick.load(std::memory_order_relaxed);
+        std::sort(old.begin(), old.end(), [](const SlotPtr* a, const SlotPtr* b) {
+            return (*a)->lastTick.load(std::memory_order_relaxed) < (*b)->lastTick.load(std::memory_order_relaxed);
         });
-        for (detail::AssetSlot* slot : unused) {
+        for (const SlotPtr* entry : old) {
             if (bytes <= t.budget) break;
+            if (!unused(t, *entry)) continue;
+            detail::AssetSlot* slot = entry->get();
             bytes -= std::min(bytes, slot->bytes);
             ++t.evicted;
             if (slot->byFile) t.byFile.erase(fileKey(slot->file));
@@ -656,11 +666,8 @@ void AssetManager::trim(unsigned keepRecent) {
     for (auto& [type, t] : impl_->types) {
         auto drop = [&](auto& table) {
             for (auto it = table.begin(); it != table.end();) {
-                const detail::AssetSlot& slot = *it->second;
-                const bool unused = it->second.use_count() == 1 && !slot.pinned && slot.state.load(std::memory_order_acquire) != AssetState::Loading &&
-                                    !slot.reloading.load(std::memory_order_acquire);
-                const bool old = slot.lastUsed.load(std::memory_order_relaxed) + keepRecent <= clock;
-                it = unused && old ? table.erase(it) : std::next(it);
+                const bool old = it->second->lastUsed.load(std::memory_order_relaxed) + keepRecent <= clock;
+                it = old && Impl::unused(*t, it->second) ? table.erase(it) : std::next(it);
             }
         };
         drop(t->byId);
