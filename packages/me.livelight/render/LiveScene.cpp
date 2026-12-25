@@ -1,11 +1,14 @@
 #include "LiveScene.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
 
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
+#include "me/core/Profiler.h"
 
 namespace me::render {
 namespace {
@@ -14,6 +17,8 @@ constexpr uint64_t kScratchBytes = 32ull << 20;  // for building several meshes 
 constexpr uint64_t kForgetFrames = 300;          // structures of meshes nobody saw for so long
 constexpr uint32_t kSeen = 1, kCasts = 2;        // instance masks (LIVE_SEEN, LIVE_CASTS)
 constexpr uint32_t kVertexColor = 1, kTwoSided = 2, kClip = 4, kMoves = 8;  // ME_LIVE_*
+constexpr size_t kItemGrain = 1024;              // items a job looks at
+static_assert(sizeof(MeshVertex) == 44);        // LIVE_VERTEX in shaders/livelight.slang
 constexpr rhi::BufferUsage kInput = rhi::buffer_usage::AccelerationStructureInput | rhi::buffer_usage::DeviceAddress | rhi::buffer_usage::Storage;
 
 // Rows of the matrix a mesh instance is drawn with (me_core.slang: meObjectToWorld).
@@ -31,6 +36,8 @@ void rowsOf(const SceneInstance& i, float out[12]) {
     column(2, 0, 0, i.scale[2]);
     for (int r = 0; r < 3; ++r) out[r * 4 + 3] = i.position[r];
 }
+
+uint64_t partOf(uint32_t entity, uint32_t firstIndex) { return (uint64_t{entity} << 32) | firstIndex; }
 
 // What was built is read by `next` (builds use the scratch memory of those before them again).
 void built(rhi::CommandList& cmd, rhi::Stages next) {
@@ -89,7 +96,9 @@ void LiveScene::shutdown() {
         frame.clear();
     }
     destroy(scratch_);
-    motion_.clear();
+    items_.clear();
+    looks_.clear();
+    view_ = nullptr;
     slot_ = nullptr;
     device_ = nullptr;
 }
@@ -98,95 +107,197 @@ void LiveScene::nextFrame() {
     frame_ = device_->frameNumber();
     nextSlot_ = 0;
     trianglesLeft_ = settings_.trianglesPerFrame;
-    std::erase_if(meshes_, [&](auto& m) {
+    const size_t erased = std::erase_if(meshes_, [&](auto& m) {
         if (m.second.used + kForgetFrames > frame_) return false;
         if (m.second.structure) device_->destroyAccelerationStructure(m.second.structure);
         return true;
     });
+    if (erased)
+        for (const auto& view : items_)
+            for (Kept& k : view->now) k.entry = nullptr;
     std::erase_if(ground_, [&](auto& g) {
         if (g.second.used + 4 > frame_) return false;
         if (g.second.structure) device_->destroyAccelerationStructure(g.second.structure);
         for (Buffer* b : {&g.second.vertices, &g.second.indices, &g.second.staging}) destroy(*b);
         return true;
     });
-    if (frame_ % 64 == 0) std::erase_if(motion_, [&](const auto& m) { return m.second.frame + 64 < frame_; });
+}
+
+const MaterialLook& LiveScene::lookOf(MaterialHandle material) {
+    if (material >= looks_.size()) looks_.resize(size_t{material} + 1);
+    Look& l = looks_[material];
+    if (l.frame != frame_ + 1) {
+        l.look = renderer_->materialLook(material, nullptr);
+        l.look.transparent = renderer_->isTransparent(material);
+        l.frame = frame_ + 1;
+    }
+    return l.look;
+}
+
+// A part of the frame's items, on any thread: what is still as it was in the last frame keeps what was worked out.
+void LiveScene::known(size_t begin, size_t end, std::span<const DrawItem> items, Items& all, bool inPlace, const ExtensionFrame& frame) {
+    const Vec3 shift = frame.origin - all.origin;  // the render origin moved: everything has another place in it
+    const bool sameOrigin = lengthSq(shift) == 0.0f;
+    std::ptrdiff_t offset = 0;  // items that came or went in front of these
+    for (size_t i = begin; i < end; ++i) {
+        const DrawItem& item = items[i];
+        const SceneInstance& in = item.instance;
+        Kept& k = all.now[i];
+        const Kept* before = nullptr;
+        if (inPlace) {
+            if (k.valid && k.entity == item.entity && k.mesh.firstIndex == item.firstIndex) before = &k;
+        } else {
+            const auto here = static_cast<std::ptrdiff_t>(i), at = here + offset;
+            if (at >= 0 && at < static_cast<std::ptrdiff_t>(all.last.size())) {
+                const Kept& l = all.last[static_cast<size_t>(at)];
+                if (l.valid && l.entity == item.entity && l.mesh.firstIndex == item.firstIndex) before = &l;
+            }
+            if (!before && item.entity)
+                if (const auto it = all.byEntity.find(partOf(item.entity, item.firstIndex)); it != all.byEntity.end()) {
+                    before = &all.last[it->second];
+                    offset = static_cast<std::ptrdiff_t>(it->second) - here;
+                }
+        }
+
+        SceneRenderer::MeshBuffers buffers;
+        if (!renderer_->meshBuffers(item.mesh, buffers)) {
+            k = Kept{};
+            k.entity = item.entity;
+            k.mesh.firstIndex = item.firstIndex;
+            all.near[i] = 0;
+            continue;
+        }
+        rhi::Buffer vertices;
+        uint64_t vertexOffset = 0;
+        const bool posed = renderer_->skinnedVertices(i, frameIndex_, vertices, vertexOffset);
+        const MeshKey mesh{item.mesh, item.firstIndex, item.indexCount ? item.indexCount : buffers.indexCount};
+        const float position[4] = {in.position[0], in.position[1], in.position[2], in.yaw}, scale[4] = {in.scale[0], in.scale[1], in.scale[2], in.pitch};
+        const bool same = before && sameOrigin && !posed && !before->posed && before->mesh == mesh && before->material == item.material && before->tint == in.tint &&
+                          before->roll == in.roll && std::memcmp(before->position, position, sizeof(position)) == 0 && std::memcmp(before->scale, scale, sizeof(scale)) == 0;
+        const bool seen = before != nullptr;
+        if (same) {
+            if (!inPlace) k = *before;
+            k.moves = false;
+        } else {
+            Kept old;
+            if (before) {
+                old = *before;
+                before = &old;
+            }
+            k.moves = posed;
+            if (before && !posed && item.entity) {
+                for (int c = 0; c < 3 && !k.moves; ++c)
+                    k.moves = std::abs(before->position[c] - (&shift.x)[c] - position[c]) > 1e-3f || std::abs(before->scale[c] - scale[c]) > 1e-5f;
+                k.moves |= std::abs(before->position[3] - position[3]) > 1e-5f || std::abs(before->scale[3] - scale[3]) > 1e-5f || std::abs(before->roll - in.roll) > 1e-5f;
+            }
+            std::copy_n(position, 4, k.position);
+            std::copy_n(scale, 4, k.scale);
+            k.roll = in.roll;
+            k.tint = in.tint;
+            k.entity = item.entity;
+            k.material = item.material;
+            k.entry = before && before->mesh == mesh ? before->entry : nullptr;
+            k.mesh = mesh;
+            k.posed = posed;
+            k.valid = true;
+            Vec3 lo = item.boundsMin, hi = item.boundsMax;
+            if (!posed) renderer_->meshBounds(item.mesh, lo, hi);
+            const float largest = std::max({std::abs(in.scale[0]), std::abs(in.scale[1]), std::abs(in.scale[2])});
+            k.radius = (std::sqrt(lengthSq((lo + hi) * 0.5f)) + std::sqrt(lengthSq((hi - lo) * 0.5f))) * largest;
+            rowsOf(in, k.rows);
+            for (int c = 0; c < 3; ++c) k.color[c] = srgbToLinear(static_cast<float>((in.tint >> (8 * c)) & 255u) / 255.0f);
+        }
+        k.seen = seen;
+        // how far, how big
+        const Vec3 d = Vec3{position[0], position[1], position[2]} - frame.camera;
+        k.distance = std::max(std::sqrt(lengthSq(d)) - k.radius, 0.0f);
+        all.near[i] = k.distance <= settings_.range && k.radius >= 0.003f * k.distance;
+    }
 }
 
 void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, const LiveGround* ground) {
+    ME_PROFILE_SCOPE("Render: live light scene");
     settings_ = settings;
     frameIndex_ = frame.frameIndex;
-    const uint64_t before = frame_;
     if (frame_ != device_->frameNumber()) nextFrame();
     auto& slots = slots_[frameIndex_];
     if (nextSlot_ == slots.size()) slots.push_back(std::make_unique<Slot>());
+    if (nextSlot_ == items_.size()) items_.push_back(std::make_unique<Items>());
+    view_ = items_[nextSlot_].get();
     slot_ = slots[nextSlot_++].get();
     origin_ = frame.origin;
-    objects_.clear();
     stats_ = {};
 
     const std::span<const DrawItem> items = renderer_->frameItems();
-    uint32_t known = 0, asked = 0;
+    Items& all = *view_;
+    // Items that came or went put the others at other places of the list: then they are found by their entity.
+    std::atomic<bool> shifted = items.size() != all.now.size();
+    if (!shifted)
+        JobSystem::instance().parallelFor(items.size(), kItemGrain * 4, [&](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end && !shifted.load(std::memory_order_relaxed); ++i)
+                if (all.now[i].entity != items[i].entity || all.now[i].mesh.firstIndex != items[i].firstIndex) shifted = true;
+        });
+    const bool inPlace = !shifted, first = all.now.empty();
+    if (!inPlace) {
+        std::swap(all.now, all.last);
+        all.now.resize(items.size());
+        all.near.resize(items.size());
+        all.byEntity.clear();
+        all.byEntity.reserve(all.last.size());
+        for (size_t i = 0; i < all.last.size(); ++i)
+            if (all.last[i].valid && all.last[i].entity) all.byEntity.emplace(partOf(all.last[i].entity, all.last[i].mesh.firstIndex), static_cast<uint32_t>(i));
+    }
+    JobSystem::instance().parallelFor(items.size(), kItemGrain, [&](size_t begin, size_t end, unsigned) { known(begin, end, items, all, inPlace, frame); });
+    all.origin = frame.origin;
+
+    // --- which of them the scene has
+    uint32_t asked = 0, seen = 0;
+    posed_.clear();
+    waiting_.clear();
+    inside_.clear();
     for (size_t i = 0; i < items.size(); ++i) {
-        const DrawItem& item = items[i];
-        SceneRenderer::MeshBuffers buffers;
-        if (!renderer_->meshBuffers(item.mesh, buffers) || renderer_->isTransparent(item.material)) continue;
-        // how far, how big
-        rhi::Buffer posedVertices;
-        uint64_t posedOffset = 0;
-        const bool posed = renderer_->skinnedVertices(i, frameIndex_, posedVertices, posedOffset);
-        Vec3 lo = item.boundsMin, hi = item.boundsMax;
-        if (!posed) renderer_->meshBounds(item.mesh, lo, hi);
-        const SceneInstance& in = item.instance;
-        const float scale = std::max({std::abs(in.scale[0]), std::abs(in.scale[1]), std::abs(in.scale[2])});
-        const float radius = (std::sqrt(lengthSq((lo + hi) * 0.5f)) + std::sqrt(lengthSq((hi - lo) * 0.5f))) * scale;  // around its position
-        const Vec3 d = Vec3{in.position[0], in.position[1], in.position[2]} - frame.camera;
-        const float distance = std::max(std::sqrt(lengthSq(d)) - radius, 0.0f);
-        if (distance > settings.range || radius < 0.003f * distance) continue;
-
-        Object o;
-        o.item = i;
-        o.mesh = {item.mesh, item.firstIndex, item.indexCount ? item.indexCount : buffers.indexCount};
-        o.distance2 = distance * distance;
-        o.posed = posed;
-        o.moves = posed;
-        if (item.entity) {
-            const Vec3 at = Vec3{in.position[0], in.position[1], in.position[2]} + frame.origin;
-            const float now[9] = {at.x, at.y, at.z, in.yaw, in.pitch, in.roll, in.scale[0], in.scale[1], in.scale[2]};
-            Motion& m = motion_[(uint64_t{item.entity} << 32) | item.firstIndex];
-            if (m.frame != frame_) {
-                bool same = m.frame != 0;
-                for (int k = 0; k < 9 && same; ++k) same = std::abs(m.at[k] - now[k]) <= (k < 3 ? 1e-3f : 1e-5f);
-                m.moved = m.frame != 0 && !same;
-                known += same;
-                ++asked;
-                m.frame = frame_;
-                std::copy_n(now, 9, m.at);
-            }
-            o.moves |= m.moved;
+        if (!all.near[i]) continue;
+        Kept& k = all.now[i];
+        asked += k.entity != 0;
+        seen += k.entity != 0 && k.seen;
+        if (k.mesh.indexCount < 3 || lookOf(k.material).transparent) continue;
+        if (k.posed) {
+            posed_.push_back(static_cast<uint32_t>(i));
+            continue;
         }
-        objects_.push_back(o);
+        if (!k.entry) k.entry = &meshes_[k.mesh];
+        Mesh& m = *k.entry;
+        m.used = frame_;
+        if (m.checked != frame_ + 1) {
+            m.checked = frame_ + 1;
+            SceneRenderer::MeshBuffers b;
+            renderer_->meshBuffers(k.mesh.mesh, b);
+            const uint32_t serial = renderer_->meshSerial(k.mesh.mesh);
+            if (m.structure && m.serial != serial) {  // another mesh has this handle now, or it was loaded again
+                device_->destroyAccelerationStructure(m.structure);
+                m.structure = {};
+            }
+            m.serial = serial;
+            m.vertices = device_->bufferAddress(b.vertices) + b.vertexOffset();
+            m.indices = device_->bufferAddress(b.indices) + b.indexOffset() + uint64_t{k.mesh.firstIndex} * 4;
+            m.triangles = k.mesh.indexCount / 3;
+        }
+        if (!m.structure) waiting_.push_back(static_cast<uint32_t>(i));
+        inside_.push_back(static_cast<uint32_t>(i));
     }
-    replaced_ = before != UINT64_MAX && asked > 0 && known * 2 < asked;
+    replaced_ = !first && asked > 0 && seen * 2 < asked;
 
-    // the nearest characters (each with all of its parts)
-    std::vector<size_t> characters;
-    for (size_t i = 0; i < objects_.size(); ++i)
-        if (objects_[i].posed) characters.push_back(i);
-    std::sort(characters.begin(), characters.end(), [&](size_t a, size_t b) { return objects_[a].distance2 < objects_[b].distance2; });
+    // the nearest characters (each with all of its parts); near meshes get their structures first
+    const auto nearer = [&](uint32_t a, uint32_t b) { return all.now[a].distance < all.now[b].distance; };
+    std::sort(posed_.begin(), posed_.end(), nearer);
+    std::sort(waiting_.begin(), waiting_.end(), nearer);
     std::unordered_set<uint32_t> kept;
-    std::vector<bool> drop(objects_.size(), false);
-    for (const size_t i : characters) {
-        const uint32_t entity = items[objects_[i].item].entity;
+    std::erase_if(posed_, [&](uint32_t i) {
+        const uint32_t entity = all.now[i].entity;
         if (kept.size() < settings.characters) kept.insert(entity);
-        drop[i] = !kept.contains(entity);
-    }
+        return !kept.contains(entity);
+    });
     stats_.characters = static_cast<uint32_t>(kept.size());
-    size_t end = 0;
-    for (size_t i = 0; i < objects_.size(); ++i)
-        if (!drop[i]) objects_[end++] = objects_[i];
-    objects_.resize(end);
-    // near ones first: they get their structures first
-    std::stable_sort(objects_.begin(), objects_.end(), [](const Object& a, const Object& b) { return a.distance2 < b.distance2; });
 
     groundHere_.clear();
     if (ground)
@@ -201,6 +312,9 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
 
 bool LiveScene::build(rhi::CommandList& cmd) {
     using namespace rhi;
+    ME_PROFILE_SCOPE("Render: live light structures");
+    if (!view_) return false;
+    const std::vector<Kept>& kept = view_->now;
     const std::span<const DrawItem> items = renderer_->frameItems();
     const uint64_t align = device_->caps().accelerationScratchAlignment;
     struct Build {
@@ -208,15 +322,15 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         AccelerationGeometry geometry;
     };
     std::vector<Build> builds;
-    const auto geometryOf = [](const Object& o, const SceneRenderer::MeshBuffers& b) {
+    const auto geometryOf = [](const Kept& k, const SceneRenderer::MeshBuffers& b) {
         AccelerationGeometry g;
         g.vertices = b.vertices;
         g.vertexOffset = b.vertexOffset();
         g.vertexStride = sizeof(MeshVertex);
         g.vertexCount = b.vertexCount;
         g.indices = b.indices;
-        g.indexOffset = b.indexOffset() + uint64_t{o.mesh.firstIndex} * 4;
-        g.indexCount = o.mesh.indexCount;
+        g.indexOffset = b.indexOffset() + uint64_t{k.mesh.firstIndex} * 4;
+        g.indexCount = k.mesh.indexCount;
         g.opaque = false;  // (instances whose material has no holes say so themselves)
         return g;
     };
@@ -249,66 +363,61 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         g.built = static_cast<bool>(g.structure);
     }
 
-    // --- structures of meshes that have none yet, of characters in this frame's pose
-    std::vector<AccelerationStructure> structures(objects_.size());
-    std::vector<uint64_t> vertexAddress(objects_.size());
-    size_t posed = 0;
-    for (size_t i = 0; i < objects_.size(); ++i) {
-        const Object& o = objects_[i];
+    // --- structures of characters in this frame's pose, of meshes that have none yet
+    struct PosedItem {
+        AccelerationStructure structure;
+        uint64_t vertices = 0, indices = 0;
+    };
+    std::vector<PosedItem> characters(posed_.size());
+    for (size_t n = 0; n < posed_.size(); ++n) {
+        const Kept& k = kept[posed_[n]];
         SceneRenderer::MeshBuffers b;
-        if (!renderer_->meshBuffers(o.mesh.mesh, b) || o.mesh.indexCount < 3) continue;
-        AccelerationGeometry geometry = geometryOf(o, b);
-        if (o.posed) {
-            if (!renderer_->skinnedVertices(o.item, frameIndex_, geometry.vertices, geometry.vertexOffset)) continue;
-            if (posed == slot_->posed.size()) slot_->posed.emplace_back();
-            Posed& p = slot_->posed[posed++];
-            if (!p.structure || p.vertices < geometry.vertexCount || p.indices < geometry.indexCount) {
-                if (p.structure) device_->destroyAccelerationStructure(p.structure);
-                p.vertices = std::max(p.vertices, geometry.vertexCount);
-                p.indices = std::max(p.indices, geometry.indexCount);
-                AccelerationGeometry most = geometry;
-                most.vertexCount = p.vertices;
-                most.indexCount = p.indices;
-                AccelerationStructureDesc desc;
-                desc.geometries = {&most, 1};
-                desc.fastBuild = true;
-                desc.name = "Live light character";
-                p.structure = device_->createAccelerationStructure(desc);
-                if (!p.structure) p = Posed{};
-            }
-            if (!p.structure) continue;
-            structures[i] = p.structure;
-            builds.push_back({p.structure, geometry});
-        } else {
-            Mesh& m = meshes_[o.mesh];
-            const uint32_t serial = renderer_->meshSerial(o.mesh.mesh);
-            if (m.structure && m.serial != serial) {  // another mesh has this handle now, or it was loaded again
-                device_->destroyAccelerationStructure(m.structure);
-                m = Mesh{};
-            }
-            m.used = frame_;
-            if (!m.structure) {
-                const uint64_t triangles = geometry.indexCount / 3;
-                if (trianglesLeft_ == 0) {
-                    ++stats_.waiting;
-                    continue;
-                }
-                trianglesLeft_ -= std::min(trianglesLeft_, triangles);
-                AccelerationStructureDesc desc;
-                desc.geometries = {&geometry, 1};
-                desc.name = "Live light mesh";
-                m.structure = device_->createAccelerationStructure(desc);
-                m.serial = serial;
-                if (!m.structure) continue;
-                builds.push_back({m.structure, geometry});
-            }
-            structures[i] = m.structure;
+        if (!renderer_->meshBuffers(k.mesh.mesh, b)) continue;
+        AccelerationGeometry geometry = geometryOf(k, b);
+        if (!renderer_->skinnedVertices(posed_[n], frameIndex_, geometry.vertices, geometry.vertexOffset)) continue;
+        if (n >= slot_->posed.size()) slot_->posed.resize(n + 1);
+        Posed& p = slot_->posed[n];
+        if (!p.structure || p.vertices < geometry.vertexCount || p.indices < geometry.indexCount) {
+            if (p.structure) device_->destroyAccelerationStructure(p.structure);
+            p.vertices = std::max(p.vertices, geometry.vertexCount);
+            p.indices = std::max(p.indices, geometry.indexCount);
+            AccelerationGeometry most = geometry;
+            most.vertexCount = p.vertices;
+            most.indexCount = p.indices;
+            AccelerationStructureDesc desc;
+            desc.geometries = {&most, 1};
+            desc.fastBuild = true;
+            desc.name = "Live light character";
+            p.structure = device_->createAccelerationStructure(desc);
+            if (!p.structure) p = Posed{};
         }
-        vertexAddress[i] = device_->bufferAddress(geometry.vertices) + geometry.vertexOffset;
+        if (!p.structure) continue;
+        builds.push_back({p.structure, geometry});
+        characters[n] = {p.structure, device_->bufferAddress(geometry.vertices) + geometry.vertexOffset, device_->bufferAddress(geometry.indices) + geometry.indexOffset};
+    }
+    for (const uint32_t i : waiting_) {
+        const Kept& k = kept[i];
+        Mesh& m = *k.entry;
+        if (m.structure) continue;  // (an item before this one had it built)
+        SceneRenderer::MeshBuffers b;
+        if (trianglesLeft_ == 0 || !renderer_->meshBuffers(k.mesh.mesh, b)) {
+            ++stats_.waiting;
+            continue;
+        }
+        const AccelerationGeometry geometry = geometryOf(k, b);
+        trianglesLeft_ -= std::min<uint64_t>(trianglesLeft_, m.triangles);
+        AccelerationStructureDesc desc;
+        desc.geometries = {&geometry, 1};
+        desc.name = "Live light mesh";
+        m.structure = device_->createAccelerationStructure(desc);
+        m.address = m.structure ? device_->accelerationStructureAddress(m.structure) : 0;
+        if (m.structure) builds.push_back({m.structure, geometry});
     }
 
+    if (!waiting_.empty()) std::erase_if(inside_, [&](uint32_t i) { return !kept[i].entry->structure; });
+
     // --- the view's objects
-    const uint32_t most = static_cast<uint32_t>(objects_.size() + groundHere_.size());
+    const uint32_t most = static_cast<uint32_t>(inside_.size() + posed_.size() + groundHere_.size());
     if (!slot_->top || slot_->capacity < most) {
         if (slot_->top) device_->destroyAccelerationStructure(slot_->top);
         slot_->capacity = std::max({most, slot_->capacity * 2, 256u});
@@ -334,41 +443,51 @@ bool LiveScene::build(rhi::CommandList& cmd) {
 
     auto* places = reinterpret_cast<AccelerationInstance*>(slot_->places.mapped);
     auto* records = reinterpret_cast<LiveInstance*>(slot_->records.mapped);
-    uint32_t count = 0;
-    const auto add = [&](AccelerationStructure structure, const float rows[12], uint32_t mask, const LiveInstance& look) {
+    const auto write = [&](uint32_t at, uint64_t structure, const float rows[12], uint32_t mask, const LiveInstance& look) {
         AccelerationInstance p;
         std::copy_n(rows, 12, p.transform);
-        p.customIndex = count;
+        p.customIndex = at;
         p.mask = mask;
         p.flags = acceleration_instance::DisableCulling | (look.flags & kClip ? 0u : acceleration_instance::ForceOpaque);
-        p.structure = device_->accelerationStructureAddress(structure);
-        std::memcpy(&places[count], &p, sizeof(p));
-        std::memcpy(&records[count], &look, sizeof(look));
-        ++count;
+        p.structure = structure;
+        std::memcpy(&places[at], &p, sizeof(p));
+        std::memcpy(&records[at], &look, sizeof(look));
     };
-    for (size_t i = 0; i < objects_.size(); ++i) {
-        if (!structures[i]) continue;
-        const Object& o = objects_[i];
-        const DrawItem& item = items[o.item];
-        SceneRenderer::MeshBuffers b;
-        renderer_->meshBuffers(o.mesh.mesh, b);
-        const MaterialLook look = renderer_->materialLook(item.material, item.values);
+    const auto writeItem = [&](uint32_t at, const Kept& k, const DrawItem& item, const MaterialLook& look, uint64_t structure, uint64_t vertices, uint64_t indices) {
         LiveInstance r;
-        r.vertices = vertexAddress[i];
-        r.indices = device_->bufferAddress(b.indices) + b.indexOffset() + uint64_t{o.mesh.firstIndex} * 4;
+        r.vertices = vertices;
+        r.indices = indices;
         for (int c = 0; c < 3; ++c) {
-            const float tint = srgbToLinear(static_cast<float>((item.instance.tint >> (8 * c)) & 255u) / 255.0f);
-            r.baseColor[c] = look.baseColor[c] * tint;
+            r.baseColor[c] = look.baseColor[c] * k.color[c];
             r.emission[c] = look.emission[c];
         }
         r.baseMap = look.baseMap;
         r.emissionMap = look.emissionMap;
         r.cutoff = look.cutoff;
         r.smoothness = look.vertexColor ? 0.25f : look.smoothness;  // (default.slang)
-        r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip ? kClip : 0u) | (o.moves ? kMoves : 0u);
-        float rows[12];
-        rowsOf(item.instance, rows);
-        add(structures[i], rows, kSeen | (item.castShadows ? kCasts : 0u), r);
+        r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip ? kClip : 0u) | (k.moves ? kMoves : 0u);
+        write(at, structure, k.rows, kSeen | (item.castShadows ? kCasts : 0u), r);
+    };
+    JobSystem::instance().parallelFor(inside_.size(), kItemGrain, [&](size_t begin, size_t end, unsigned) {
+        for (size_t at = begin; at < end; ++at) {
+            const uint32_t i = inside_[at];
+            const Kept& k = kept[i];
+            const Mesh& m = *k.entry;
+            if (!items[i].values) writeItem(static_cast<uint32_t>(at), k, items[i], looks_[k.material].look, m.address, m.vertices, m.indices);
+        }
+    });
+    for (size_t at = 0; at < inside_.size(); ++at) {  // values of their own: the renderer looks them up, on this thread
+        const uint32_t i = inside_[at];
+        if (!items[i].values) continue;
+        const Mesh& m = *kept[i].entry;
+        writeItem(static_cast<uint32_t>(at), kept[i], items[i], renderer_->materialLook(kept[i].material, items[i].values), m.address, m.vertices, m.indices);
+    }
+    uint32_t count = static_cast<uint32_t>(inside_.size());
+    for (size_t n = 0; n < posed_.size(); ++n) {
+        if (!characters[n].structure) continue;
+        const size_t i = posed_[n];
+        writeItem(count++, kept[i], items[i], renderer_->materialLook(kept[i].material, items[i].values), device_->accelerationStructureAddress(characters[n].structure), characters[n].vertices,
+                  characters[n].indices);
     }
     for (const uint64_t id : groundHere_) {
         const GroundMesh& g = ground_[id];
@@ -379,7 +498,7 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         r.vertices = device_->bufferAddress(g.vertices.buffer);
         r.indices = device_->bufferAddress(g.indices.buffer);
         r.flags = kVertexColor;
-        add(g.structure, rows, kSeen | kCasts, r);
+        write(count++, device_->accelerationStructureAddress(g.structure), rows, kSeen | kCasts, r);
     }
     if (count) {
         device_->flush(slot_->places.buffer, 0, uint64_t{count} * sizeof(AccelerationInstance));

@@ -56,6 +56,17 @@ enum class BlendMode : uint8_t { Alpha, Premultiply, Additive, Multiply };
 enum class CullMode : uint8_t { Back, Front, Off };
 enum class DepthTest : uint8_t { LessEqual, Less, Equal, GreaterEqual, Greater, NotEqual, Always, Never };
 
+// What a lit surface is made of beyond the standard metallic material (me_surface_types.slang, docs/design/material-types.md).
+enum class SurfaceType : uint8_t {
+    Standard = 0,
+    Skin = 1,       // light spreads under the surface and shines through thin parts
+    Leaves = 2,     // light shines through from the other side: leaves, grass, paper, curtains
+    ClearCoat = 3,  // a layer of lacquer over the surface: car paint, varnished wood
+    Cloth = 4,      // fibers catch the light at the edges: velvet, wool, felt
+    Glass = 5,      // shows what is behind it, bent, blurred and colored; always transparent
+};
+inline constexpr int kSurfaceTypeCount = 6;
+
 struct ShaderRenderState {
     bool transparent = false;  // drawn after opaque geometry, sorted back to front, blended
     BlendMode blend = BlendMode::Alpha;
@@ -76,6 +87,7 @@ struct ShaderRenderState {
     bool instancedMaterials = false;
     // The shader reads the vertex before skinning (the Position and Normal nodes in bind pose). True when not known.
     bool bindPose = true;
+    SurfaceType surface = SurfaceType::Standard;
 };
 
 // ShaderRenderState::vertexSource

@@ -53,7 +53,8 @@ struct SceneInstance {
     float pitch;
     uint32_t tint = 0xFFFFFFFFu;  // sRGB, multiplied with vertex colors (packTint)
     uint32_t light;   // set by the renderer: where the object's own light is (DrawItem::light; shaders/lib/me_baselight.slang)
-    uint32_t spare[2];
+    uint32_t layers;  // set by the renderer: DrawItem::layers, for the decals on it (0: it gets none)
+    uint32_t spare;
     float roll;
     float highlight;  // 0..1, selection glow
     float pad[1];     // set by the renderer (the item's MaterialValues: first float4 of them + 1)
@@ -69,6 +70,16 @@ using TextureHandle = uint32_t;   // 0..3 = built-in white, black, gray, flat no
 // Where an object's own light comes from (ME_BASE_* in shaders/lib/me_baselight.slang).
 enum class SurfaceLightSource : uint8_t {
     Harmonics = 1,  // the same light over the whole object, by direction
+    Lightmap = 2,   // a place in the lightmaps an extension brings (RendererExtension::lightmaps), read with the mesh's second uv
+};
+
+// A layer of the lightmaps an object is on, and its place there: uv = MeshVertex::lightUv x scale + offset.
+struct LightmapPlace {
+    float scale[2] = {1, 1}, offset[2] = {0, 0};
+    int light = -1;      // layer of ExtensionLightmaps::light; -1: no light, only how open the place is (then the sky lights it)
+    int direction = -1;  // layer of ExtensionLightmaps::data with the directions and the openness; -1: the same light for every normal
+    int mask = -1;       // layer of ExtensionLightmaps::data with the shadow mask (SceneLight::maskChannel); -1: none
+    float weight = 1.0f; // the weights of an object's places add up to 1
 };
 
 // The light from its surroundings an object brings along, instead of the sky's: what a bake or light probes found for
@@ -82,6 +93,9 @@ struct SurfaceLight {
     // Harmonics: rgb (linear) of L0 and L1 (y, z, x) of the irradiance / pi in every direction, in nits (what a white surface
     // facing that way shows), with the usual normalization: a light of c from everywhere is L0 = c / 0.282095.
     float harmonics[4][3] = {};
+    // Lightmap: up to four places mixed (two sets, each its page and the page's small version while the page comes).
+    LightmapPlace maps[4];
+    uint32_t mapCount = 0;
 };
 
 struct DrawItem {
@@ -90,7 +104,7 @@ struct DrawItem {
     SceneInstance instance{};
     Vec3 positionRest;        // what rounding instance.position left out (WorldPosition::rest): places it exactly far from the origin
     bool castShadows = true;  // drawn into shadow maps (opaque materials only)
-    uint32_t layers = 1;      // rendering layers (Model::layers): renderer features filter by them
+    uint32_t layers = 1;      // rendering layers (Model::layers): renderer features and decals filter by them
     // Skinned meshes: this frame's bone palette (boneCount x 12 floats, rows of 3x4 matrices; must
     // stay valid until render() returns) and the posed mesh's bounds in model space. Null: the mesh
     // is drawn as stored. Ignored when the mesh is not skinned or has another bone count.
@@ -176,6 +190,7 @@ struct SceneLight {
     float shadowStrength = 1.0f;
     LightMode mode = LightMode::Live;
     bool inBase = false;  // set by the renderer: a loaded bake holds it (drawn anyway: only for opaque surfaces, RendererExtension::tracesLight)
+    int maskChannel = -1;                // 0-3: its channel in the shadow masks of the lightmaps (Mixed lights), -1: none
 };
 
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
@@ -233,6 +248,21 @@ struct SceneReflectionProbe {
     WorldPosition capturePosition() const { return position + right * captureOffset.x + up * captureOffset.y - forward * captureOffset.z; }
 };
 
+// A decal in the world: a Decal component, or one placed by code (PlacedDecals).
+struct SceneDecal {
+    WorldPosition position;                               // the middle of the box
+    Vec3 right{1, 0, 0}, up{0, 1, 0};                     // unit axes of the picture; it is seen from their cross product's side
+    Vec3 size{1, 1, 0.5f};                                // meters (scale applied): width, height, depth
+    uint64_t material = 0;
+    float color[3] = {1, 1, 1};                           // linear
+    float opacity = 1.0f, emission = 1.0f;
+    bool affectsColor = true, affectsNormal = true, affectsSmoothness = true;
+    float maxAngle = 80.0f, depthFade = 0.25f;
+    float drawDistance = 100.0f;                          // 0: always shown
+    int32_t priority = 0;
+    uint32_t layers = 0xFFFFFFFFu;
+};
+
 struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
@@ -240,6 +270,7 @@ struct SceneLighting {
     bool sunCastShadows = true;
     float sunShadowStrength = 1.0f;
     LightMode sunMode = LightMode::Live;
+    int sunMaskChannel = -1;  // as SceneLight::maskChannel: the shadows beyond the shadow distance come from there
     // The world shows baked light: what is in it is not drawn again (lights of LightMode::Baked; the sky keeps its sun).
     // Set by whoever loaded the bake (ExtensionType::collect, after the lights). Without it every light is live.
     bool baked = false;
@@ -255,6 +286,7 @@ struct SceneLighting {
     // Light probes: what surfaces without light of their own, the fog and particles get from their surroundings (me/render/ProbeGrid.h;
     // world space). Packages add theirs in ExtensionType::collect.
     std::vector<ProbeVolume> probes;
+    std::vector<SceneDecal> decals;                      // Decal components, then the ones placed by code, the newest last
     std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
     // What renderer extensions collected (me/render/RendererExtension.h), by extension id: each its
     // own type, in world space (terrains: me.terrain, water surfaces: me.water).

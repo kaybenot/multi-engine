@@ -154,7 +154,10 @@ private:
 
 /// Whether opaque items drawn with this shader can go to a lighting path: it has a G-buffer stage, draws meshes
 /// (not particles, not full screen), is opaque and keeps the standard depth state (written, tested less or
-/// less-or-equal; other tests rely on the forward pass's order). Its cull mode and alpha clip do not matter.
+/// less-or-equal; other tests rely on the forward pass's order). Its cull mode and alpha clip do not matter. Only the
+/// standard surface type: a G-buffer has no room for what skin, leaves, clear coat and cloth add, they are lit forward.
 bool gbufferEligible(const CompiledShader& shader);
+/// Whether SceneRenderer::recordSurfaces can draw it: the same, but of any surface type (what a type adds is left out).
+bool surfacePictureEligible(const CompiledShader& shader);
 
 }  // namespace me::render

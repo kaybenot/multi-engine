@@ -1,0 +1,38 @@
+{
+  "id": "me.lightmaps",
+  "displayName": "Lightmaps",
+  "version": "0.1.0",
+  "engine": "0.8.0",
+  "category": "Rendering",
+  "description": "Light worked out in the editor and stored in textures over the still parts of a map: lamps, the sun and the sky after any number of bounces, with soft shadows, at the cost of two texture reads. Directional, so normal maps stay visible; shadow masks for lights that are drawn live near the camera; occlusion alone; two bakes (day and night) mixed while the game runs. Pages load around the camera. Screen-space GI adds what moving objects change.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.rendering": "^0.4.0"
+  },
+  "optionalDependencies": {
+    "me.graphics": "^0.4.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "editorDependencies": {
+    "me.graphics": "^0.4.0",
+    "me.lightbaking": "^0.1.0",
+    "me.netcode": "^0.4.0",
+    "me.raytracing": "^0.1.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.Lightmaps"
+  ],
+  "libraries": ["me.render.universal", "me.graphics", "SDL3", "imgui"]
+}

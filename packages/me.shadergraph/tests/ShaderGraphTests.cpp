@@ -13,6 +13,7 @@
 #include "CodeGen.h"
 #include "CustomNodes.h"
 #include "Graph.h"
+#include "LayeredLit.h"
 #include "NodeLibrary.h"
 #include "Subgraph.h"
 
@@ -28,7 +29,16 @@ int g_failures = 0;
 
 std::string quote(const std::string& s) { return "\"" + s + "\""; }
 
-bool compile(const std::string& name, const std::string& source) {
+// Sampled textures a WGSL shader names: a browser gives a fragment shader 16, the renderer's and the material's together.
+int texturesIn(const fs::path& wgsl) {
+    std::ifstream in(wgsl);
+    int count = 0;
+    for (std::string line; std::getline(in, line);)
+        if (line.find("@binding(") != std::string::npos && line.find(": texture_") != std::string::npos && line.find(": texture_storage") == std::string::npos) ++count;
+    return count;
+}
+
+bool compile(const std::string& name, const std::string& source, int textures = 0) {
     const fs::path src = g_work / (name + ".slang");
     {
         std::ofstream out(src);
@@ -52,7 +62,7 @@ bool compile(const std::string& name, const std::string& source) {
         const fs::path log = g_work / (name + "." + entry + suffix + ".log");
         std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + (compat == 2 ? " -target wgsl" : " -target spirv") +
                           (compat == 3   ? " -D ME_TEXTURE_TABLE=1"
-                           : compat == 2 ? " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
+                           : compat == 2 ? " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1 -D ME_MATERIAL_TEXTURES=" + std::to_string(textures)
                            : compat      ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
                           " -stage " + stage + " -o " + quote(spv.string()) + " > " + quote(log.string()) + " 2>&1";
 #ifdef _WIN32
@@ -63,6 +73,10 @@ bool compile(const std::string& name, const std::string& source) {
             std::stringstream text;
             text << in.rdbuf();
             std::cerr << "FAIL " << name << " (" << stage << suffix << "):\n" << text.str() << "\n";
+            return false;
+        }
+        if (compat == 2 && textures <= 6 && texturesIn(spv) > 16) {  // (the renderer's give way down to 10: me_tier.slang)
+            std::cerr << "FAIL " << name << " (" << stage << ", WebGPU): " << texturesIn(spv) << " textures, a browser gives 16\n";
             return false;
         }
         if (compat == 1) {
@@ -112,7 +126,7 @@ bool generateAndCompile(const Graph& g, const std::string& name, NodeId preview 
         for (const CodeGenError& e : r.errors) std::cerr << "FAIL " << name << ": node " << e.node << ": " << e.message << "\n";
         return false;
     }
-    return compile(name, r.source);
+    return compile(name, r.source, r.shader.textureCount);
 }
 
 }  // namespace
@@ -274,6 +288,24 @@ int main(int argc, char** argv) {
               "a graph inside a tool answer loads");
     }
 
+    // --- material types: every input of the Fragment node is connected, in all variants
+    for (int type = 0; type < kSurfaceTypeCount; ++type) {
+        Graph g = makeDefaultGraph(MaterialModel::Lit);
+        g.settings.surface = static_cast<SurfaceType>(type);
+        const std::string name = "surface_type_" + std::to_string(type);
+        const NodeId color = g.add("input.color", 0, 0);
+        std::vector<PortDef> ins, outs;
+        lib.portsOf(*g.find(g.master(false)), ins, outs, &g);
+        check(ins.size() == kFirstSurfaceInput + std::size(kSurfaceInputs), name + ": inputs of the Fragment node");
+        for (int i = kFirstSurfaceInput; i < static_cast<int>(ins.size()); ++i) check(g.connect(color, 0, g.master(false), i), name + ": " + ins[static_cast<size_t>(i)].name);
+        check(generateAndCompile(g, name), name);
+        const CodeGenResult r = generate(g, {name});
+        check(r.shader.state.surface == g.settings.surface && r.shader.state.transparent == (g.settings.surface == SurfaceType::Glass), name + ": the shader's state");
+        Graph back;
+        check(fromJson(toJson(g), back) && back.settings.surface == g.settings.surface && toJson(back) == toJson(g), name + ": JSON round trip");
+        check(toJson(g)["settings"].contains("surface") == (type != 0), name + ": only written when it is not the standard one");
+    }
+
     // --- custom function node (inline)
     {
         Graph g = makeDefaultGraph(MaterialModel::Lit);
@@ -284,6 +316,46 @@ int main(int argc, char** argv) {
         node->texts["Body"] = "Mask = Amount;\nOut = Color * Tex.Sample(float2(0.5, 0.5)).rgb * Mask;";
         check(g.connect(n, 0, g.master(false), 0), "custom function connects");
         check(generateAndCompile(g, "custom_inline"), "custom function (inline)");
+    }
+
+    // --- Layered Lit: the engine's graph of layers, the same file in every project
+    {
+        const Graph g = makeLayeredLitGraph();
+        check(toJson(g) == toJson(makeLayeredLitGraph()), "Layered Lit is always the same");
+        Graph back;
+        check(fromJson(toJson(g), back) && toJson(back) == toJson(g), "Layered Lit: JSON round trip");
+        const CodeGenResult r = generate(g, {"layered_lit"});
+        const ShaderProperty *normal = r.shader.find("_NormalMap4"), *base = r.shader.find("_BaseMap");
+        check(r.ok() && r.shader.textureCount == 15 && normal && normal->textureDefault == TextureDefault::Normal && base &&
+                  r.shader.find("_ThreeSides2") && r.shader.find("_HeightBlend") && r.shader.find(std::string(kTextureIndicesReference) + "3"),
+              "Layered Lit: five sets of maps, and room for them in the texture table");
+        check(generateAndCompile(g, "layered_lit"), "Layered Lit compiles");
+        // written into a project once; an edited file stays as it is
+        const fs::path root = g_work / "layered_project";
+        fs::remove_all(root);
+        fs::create_directories(root / "Assets");
+        std::string error;
+        bool created = false;
+        {
+            AssetDatabase assets;
+            check(assets.open(root, &error) && ensureLayeredLit(assets, &error, &created) && created, "Layered Lit is written into a project");
+            created = false;
+            check(ensureLayeredLit(assets, &error, &created) && !created, "... once");
+        }
+        const fs::path file = root / "Assets/Shaders/Layered Lit.shadergraph";
+        check(loadGraph(file, back) && toJson(back) == toJson(g), "the file is the graph");
+        std::ofstream(file, std::ios::binary) << "{}";
+        AssetDatabase again;
+        check(again.open(root, &error) && ensureLayeredLit(again, &error) && again.find(kLayeredLitId) && fs::file_size(file) == 2, "an edited Layered Lit is kept");
+        // a node whose maps nobody picked: no bumps (white would lean the normal)
+        Graph single = makeDefaultGraph(MaterialModel::Lit);
+        const NodeId layer = single.add("layers.add", 0, 0), blend = single.add("layers.blend", 0, 0);
+        for (int port = 0; port < 3; ++port) single.connect(layer, port, blend, port);
+        single.connect(blend, 0, single.master(false), 0);
+        single.connect(blend, 1, single.master(false), 1);
+        const CodeGenResult s = generate(single, {"one_layer"});
+        const ShaderProperty* bumps = s.shader.find("_Tex" + std::to_string(layer) + "_5");
+        check(s.ok() && bumps && bumps->textureDefault == TextureDefault::Normal, "Add Layer: an empty normal map is flat");
     }
 
     // --- loops are refused
@@ -390,7 +462,7 @@ int main(int argc, char** argv) {
             bool mapped = true;
             for (const auto& [line, node] : r.nodeLines) mapped &= g.find(node) != nullptr;
             check(mapped, "code of copied nodes is attributed to nodes of the graph");
-            check(compile("subgraph_live", r.source), "live subgraph graph compiles");
+            check(compile("subgraph_live", r.source, r.shader.textureCount), "live subgraph graph compiles");
         }
         // a subgraph inside itself, a missing one
         {

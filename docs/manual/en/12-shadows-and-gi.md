@@ -118,14 +118,14 @@ It is an addition for strong cards. What each player sees:
 
 ## Light modes and what gets baked
 
-Lights and objects say what a bake of the scene's light should do with them. The package [Light Probes](package:me.lightprobes) bakes light for everything that moves, and for still things without a lightmap. Until something is baked, every light works as *Live* and the settings change nothing in the picture.
+Lights and objects say what a bake of the scene's light does with them. [Lightmaps](package:me.lightmaps) (**Tools > Lightmaps**) hold the baked light of what stands still, [Light Probes](package:me.lightprobes) that of everything that moves and of still things without a lightmap. Until something is baked, every light works as *Live*.
 
 Every light (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) has a **Mode**:
 
 | Mode | With baked light | For |
 |---|---|---|
 | **Live** (default) | drawn every frame, bounces through SSGI | lights that move, blink or are switched |
-| **Mixed** | drawn every frame with its shadows; its bounced light is baked | a sun or a main lamp that stands still |
+| **Mixed** | drawn every frame with its shadows; its bounced light is baked, and so are its shadows beyond the shadow distance | a sun or a main lamp that stands still |
 | **Baked** | all of it is in the bake and it costs nothing in the game. Where no light probes stand, it lights nothing that moves | many small lamps that never change |
 
 What gets baked: every entity marked **Static** that has a model. To change that for one entity, add the component **Light Baking**:

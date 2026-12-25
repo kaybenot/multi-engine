@@ -10,7 +10,7 @@ struct aiScene;
 
 namespace me::editor {
 
-// Fills out.textures and out.materials (one per aiMaterial) when a material has a texture or, in glTF files, glows.
+// Fills out.textures and out.materials (one per aiMaterial) when a material has a texture or, in glTF files, glows or has a type of its own (glass, ...).
 // Otherwise the model keeps its colors in the vertices and needs no materials: false.
 bool collectMaterials(const aiScene& scene, const std::filesystem::path& source, ModelImport& out);
 

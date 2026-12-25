@@ -88,6 +88,26 @@ struct GraphSettings {
     bool alphaClip = false;
     NormalSpace normalSpace = NormalSpace::Tangent;
     int queue = 0;
+    SurfaceType surface = SurfaceType::Standard;  // (Lit only)
+
+    SurfaceType surfaceType() const { return model == MaterialModel::Lit ? surface : SurfaceType::Standard; }
+    bool glass() const { return surfaceType() == SurfaceType::Glass; }
+    bool isTransparent() const { return transparent || glass(); }  // (glass is drawn over what shows through it)
+};
+
+// The Fragment node's inputs that belong to one surface type, in the node's order after the first eight, which every lit
+// surface has. (Their numbers are in graph files: new ones go to the end.)
+struct SurfaceInput {
+    SurfaceType type;
+    const char* field;  // of SGSurface in the generated shader
+};
+inline constexpr int kFirstSurfaceInput = 8;
+inline constexpr SurfaceInput kSurfaceInputs[] = {
+    {SurfaceType::ClearCoat, "coat"},          {SurfaceType::ClearCoat, "coatSmoothness"},     {SurfaceType::Cloth, "sheenColor"},
+    {SurfaceType::Cloth, "sheenRoughness"},    {SurfaceType::Skin, "subsurface"},              {SurfaceType::Skin, "subsurfaceColor"},
+    {SurfaceType::Skin, "thickness"},          {SurfaceType::Leaves, "translucency"},          {SurfaceType::Leaves, "translucencyColor"},
+    {SurfaceType::Glass, "transmission"},      {SurfaceType::Glass, "ior"},                    {SurfaceType::Glass, "depth"},
+    {SurfaceType::Glass, "absorptionColor"},   {SurfaceType::Glass, "absorptionDistance"},
 };
 
 // An output of a subgraph: an input of its Output node, an output of the nodes that use it.

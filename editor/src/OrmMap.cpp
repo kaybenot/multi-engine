@@ -72,17 +72,17 @@ bool readChannel(const OrmSource& source, Channel& out, std::string* error) {
 }  // namespace
 
 bool writeOrmMap(const OrmSources& sources, const fs::path& target, std::string* error) {
-    const OrmSource* const from[3] = {&sources.occlusion, &sources.roughness, &sources.metallic};
-    Channel channels[3];
+    const OrmSource* const from[4] = {&sources.occlusion, &sources.roughness, &sources.metallic, &sources.height};
+    Channel channels[4];
     int width = 1, height = 1;
-    for (int c = 0; c < 3; ++c) {
+    for (int c = 0; c < 4; ++c) {
         if (from[c]->empty()) continue;
         if (!readChannel(*from[c], channels[c], error)) return false;
         width = std::max(width, channels[c].width);
         height = std::max(height, channels[c].height);
     }
     std::vector<uint8_t> rgba(static_cast<size_t>(width) * static_cast<size_t>(height) * 4, 255);
-    for (size_t c = 0; c < 3; ++c) {
+    for (size_t c = 0; c < 4; ++c) {
         const Channel& in = channels[c];
         if (in.values.empty()) continue;
         if (in.width == width && in.height == height) {

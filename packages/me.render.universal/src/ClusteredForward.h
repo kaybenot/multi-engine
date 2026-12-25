@@ -37,20 +37,21 @@ public:
     static constexpr uint32_t kClusters = kX * kY * kZ;
 
     // The most lights one cluster keeps when the GPU assigns them (the CPU keeps every one): a pixel looping over
-    // more would be far too slow anyway. The GPU's index buffer has this many slots per cluster.
+    // more would be far too slow anyway. The GPU's index buffer has this many slots per cluster, and one more for every
+    // probe and decal of the view.
     static constexpr uint32_t kGpuMaxPerCluster = 256;
 
     // Assigns lights to clusters for this view. maxLights: lights beyond it are dropped (the
     // ones farthest from the camera). gpu: only the lights and their bounds (gpuBounds()); the GPU
     // fills the clusters (clusters() and indices() stay empty).
-    // probes: reflection probes ready for the shaders (type kGpuLightProbe; positionRange: middle and radius of what they
-    // reach). They are found through the clusters like lights: right after the globals in the list, so first in every
-    // cluster, in the order given (it covers: ReflectionProbes.cpp). Not counted against maxLights.
-    void build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights, bool gpu = false, std::span<const GpuLight> probes = {});
+    // records: reflection probes, then decals, ready for the shaders (types kGpuLightProbe and kGpuLightDecal; positionRange:
+    // middle and radius of what they reach). They are found through the clusters like lights: right after the globals in the list, so first in every
+    // cluster, in the order given (what covers what: ReflectionProbes.cpp, Decals.cpp). Not counted against maxLights.
+    void build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights, bool gpu = false, std::span<const GpuLight> records = {});
 
     const std::vector<GpuLight>& lights() const { return lights_; }       // globals first
     std::vector<GpuLight>& lights() { return lights_; }                   // (shadow indices are patched in)
-    const std::vector<const SceneLight*>& sources() const { return sources_; }  // the SceneLight of each entry (null: a probe)
+    const std::vector<const SceneLight*>& sources() const { return sources_; }  // the SceneLight of each entry (null: a probe, a decal)
     const std::vector<uint32_t>& clusters() const { return clusters_; }   // 2 per cluster: first, count
     const std::vector<uint32_t>& indices() const { return indices_; }
     const std::vector<GpuLightBounds>& gpuBounds() const { return gpuBounds_; }  // build(..., gpu = true)

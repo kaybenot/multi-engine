@@ -111,6 +111,8 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
 
 // What packages add to the objects of a world near these cameras (ExtensionType::items: the trees of me.vegetation).
 void collectExtensionItems(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& out);
+// After every item is there: the light baked for them (ExtensionType::light). The same views.
+void lightDrawItems(const World& world, SceneRenderer& renderer, const std::vector<ItemView>& views, std::vector<DrawItem>& items);
 ItemView itemView(const SceneView& view);
 
 // What the pose source needs to know of a view (package me.animation poses models outside every view less often):

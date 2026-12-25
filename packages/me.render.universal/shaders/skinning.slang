@@ -1,7 +1,7 @@
 // GPU skinning: deforms a skinned mesh with this frame's bone palette, once per frame, into a
 // vertex buffer every pass (camera, shadow maps, renderer features) then draws like a static mesh.
 //   set 0: binding 0 the palette (3 float4 rows per bone, model space x inverse bind),
-//          binding 1 the output vertices (MeshVertex layout, 40 bytes)
+//          binding 1 the output vertices (MeshVertex layout, 44 bytes)
 //   set 1: binding 0 the mesh's vertices (bind pose), binding 1 its SkinVertex stream (16 bytes:
 //          4 x uint16 bone index, 4 x unorm16 weight)
 // One dispatch poses every instance of a mesh (docs/design/draw-call-batching.md): their palettes follow each other, and so
@@ -25,7 +25,7 @@ struct SkinParams
 [[vk::binding(0, 1)]] ByteAddressBuffer skinVertices;
 [[vk::binding(1, 1)]] ByteAddressBuffer skinWeights;
 
-static const uint kVertexBytes = 40;
+static const uint kVertexBytes = 44;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -79,4 +79,5 @@ void csSkin(uint3 id : SV_DispatchThreadID)
     skinOutput.Store3(dst, asuint(p));
     skinOutput.Store3(dst + 12, asuint(n));
     skinOutput.Store4(dst + 24, uint4(tail.xyz, packedTangent));
+    skinOutput.Store(dst + 40, 0u);  // (what moves has no lightmap)
 }

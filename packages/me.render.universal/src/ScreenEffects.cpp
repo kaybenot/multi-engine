@@ -575,35 +575,58 @@ void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t
     }
     if (!ensure(t.history, "Color History", d.width, d.height, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst))
         return;
+    const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "Color History", t.history, false);
+    frameHistory_ = {};
+    if (!recordColorMips(g, frameIndex, "Color History", color, framePyramid_, nullptr, t.history, history)) return;
+    t.history.valid = true;
+    t.historyMips = true;  // (also the depth in alpha)
+    t.historyExposure = preExposure;
+}
+
+RGTexture ScreenEffects::recordSceneBehind(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, RGTexture depth, const Mat4& invProj, RGTexture behind) {
+    if (!ready_ || !color || !depth) return {};
+    ME_PROFILE_SCOPE("Render: scene behind glass");
+    MipImage& image = targets_[target].behind;
+    if (!behind) {
+        const RGTextureDesc d = g.desc(color);
+        if (!ensure(image, "Scene Behind Glass", d.width, d.height, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled)) return {};
+        behind = import(g, "Scene Behind Glass", image, false);
+    }
+    return recordColorMips(g, frameIndex, "Scene Behind Glass", color, depth, &invProj, image, behind) ? behind : RGTexture{};
+}
+
+// color with mips and the view depth in alpha (shaders/screenhistory.slang). depth: mip 0 of the depth pyramid, or with
+// invProj the depth buffer.
+bool ScreenEffects::recordColorMips(RenderGraph& g, uint32_t frameIndex, const char* name, RGTexture color, RGTexture depth, const Mat4* invProj, const MipImage& image,
+                                    RGTexture target) {
     const rhi::Pipeline first = screenPipeline("screenhistory.csColorHistory0"), second = screenPipeline("screenhistory.csColorHistory1");
-    if (!first || !second) return;
+    if (!first || !second) return false;
+    const RGTextureDesc d = g.desc(color);
     struct HistoryParams {
-        float size[4];
+        float size[4], depthToEye[4];
     } p0{}, p1{};
-    set4(p0.size, static_cast<float>(d.width), static_cast<float>(d.height));
+    set4(p0.size, static_cast<float>(d.width), static_cast<float>(d.height), invProj ? 1.0f : 0.0f);
+    if (invProj) depthToEye(*invProj, p0.depthToEye);
     const uint32_t w3 = std::max(d.width >> 3, 1u), h3 = std::max(d.height >> 3, 1u);
     set4(p1.size, static_cast<float>(w3), static_cast<float>(h3));
     rhi::Buffer ub0, ub1;
     uint64_t uo0, uo1;
-    if (!uploadParams(frameIndex, &p0, sizeof(p0), ub0, uo0) || !uploadParams(frameIndex, &p1, sizeof(p1), ub1, uo1)) return;
-    const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "Color History", t.history, false);
-    frameHistory_ = {};
-    const RGTexture pyramid = framePyramid_;
-    const MipImage img = t.history;
+    if (!uploadParams(frameIndex, &p0, sizeof(p0), ub0, uo0) || !uploadParams(frameIndex, &p1, sizeof(p1), ub1, uo1)) return false;
+    const MipImage img = image;
     const uint32_t count = img.mipCount;
     const bool chain = count > 4;
     ScreenEffects* self = this;
-    g.addPass("Color History", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+    g.addPass(name, RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(color);
-        b.read(pyramid);
-        b.readWrite(history, RGUsage::StorageReadWrite);
+        b.read(depth);
+        b.readWrite(target, RGUsage::StorageReadWrite);
         return [=](RGContext& c) {
             ScreenBindings s0;
             s0.uniform = ub0;
             s0.uniformOffset = uo0;
             s0.uniformSize = sizeof(HistoryParams);
             s0.textures[0] = c.view(color);
-            s0.textures[1] = c.view(pyramid);
+            s0.textures[1] = c.view(depth);
             for (uint32_t m = 0; m < 4; ++m) s0.storage[m] = m < count ? img.mips[m] : rhi::TextureView{};
             self->screenDispatch(c.cmd, first, self->screenSet(frameIndex, s0), (d.width + 15) / 16, (d.height + 15) / 16);
             if (!chain) return;
@@ -623,9 +646,7 @@ void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t
             self->screenDispatch(c.cmd, second, self->screenSet(frameIndex, s1), (w3 + 15) / 16, (h3 + 15) / 16);
         };
     });
-    t.history.valid = true;
-    t.historyMips = true;  // (also the depth in alpha)
-    t.historyExposure = preExposure;
+    return true;
 }
 
 void ScreenEffects::destroy(Image& image) {
@@ -641,6 +662,7 @@ void ScreenEffects::destroyTarget(TargetState& t) {
     destroy(t.ssr);
     destroy(t.reflections);
     destroy(t.history);
+    destroy(t.behind);
     destroy(t.pyramid);
     destroy(t.occlusion);
     destroy(t.contact);

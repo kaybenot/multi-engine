@@ -12,6 +12,7 @@
 #include "me_core.slang"
 #include "me_shadows.slang"
 #include "me_screen.slang"
+#include "me_surface_types.slang"
 
 struct MESurface
 {
@@ -23,6 +24,9 @@ struct MESurface
     float occlusion;    // ambient occlusion 0..1
     float alpha;
     MEBaseLight light;  // the light it brings along (meNoBaseLight() for most: me_baselight.slang)
+#if ME_SURFACE_TYPE
+    MESurfaceType type; // what its material type adds (me_surface_types.slang)
+#endif
 };
 
 // ------------------------------------------------------------------------------ light data
@@ -32,6 +36,7 @@ static const uint ME_LIGHT_RECT = 2;         // area light, rectangle
 static const uint ME_LIGHT_DISC = 3;         // area light, disc
 static const uint ME_LIGHT_DIRECTIONAL = 4;  // extra directional lights (the first one is the main light)
 static const uint ME_LIGHT_PROBE = 5;        // no light: a reflection probe (me_reflectionprobes.slang), first in every cluster
+static const uint ME_LIGHT_DECAL = 6;        // no light: a decal (me_decals.slang), after the probes in every cluster
 
 // Must match GpuLight in packages/me.render.universal/src/ClusteredForward.h.
 struct MELight
@@ -39,21 +44,25 @@ struct MELight
     float4 positionRange;  // xyz = world position, w = range (0 for directional)
     float4 colorType;      // rgb = linear color * intensity, w = type (ME_LIGHT_*)
     float4 directionCos;   // xyz = where the light points (spot / area / directional), w = cos(outer angle)
-    float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided
+    float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided;
+                           // w = its channel in the shadow masks of lightmaps (1-4, 0: none), -1: a Baked light that opaque
+                           // surfaces take live in this view (meLightInBase)
     float4 right;          // area: xyz = right axis; w = shadow strength
     float4 up;             // area: xyz = up axis; w = first shadow view + 1 (0 = no shadows)
-    // params.w = 1: a Baked light that opaque surfaces take live in this view (meLightInBase)
     // Reflection probes: positionRange = middle of the box, radius of what it reaches; colorType.x = its cube, y = intensity,
     // z = brightness adaptation; directionCos = where the picture was taken from the middle (along the axes), blend distance;
     // params = half the size, w = 1 box projection; right, up = axes, right.w = 1 fully shown (draw distance)
+    // Decals: positionRange = middle and radius of the box; colorType.x = the record with its material, y = opacity (0..255)
+    // x 65536 + layers 0-15, z = emission; directionCos = color, cosine of the steepest angle; params = half the size, the part
+    // of the depth that fades; right, up = axes, right.w = layers 16-31 x 8 + what it changes (1 color, 2 normal, 4 smoothness)
 };
-bool meIsLight(MELight l) { return uint(l.colorType.w) != ME_LIGHT_PROBE; }
+bool meIsLight(MELight l) { return uint(l.colorType.w) < ME_LIGHT_PROBE; }
 // While light is found with rays (RendererExtension::tracesLight), opaque surfaces take nothing from a bake, Baked lights reach
 // them live. What is not opaque still has the bake as its base light, those lights in it.
 bool meLightInBase(MELight l)
 {
 #if defined(ME_TRANSPARENT) && ME_TRANSPARENT
-    return l.params.w > 0.5;
+    return l.params.w < -0.5;
 #else
     return false;
 #endif
@@ -131,7 +140,13 @@ bool meMainLightBaked()
 [[vk::binding(20, 0)]] Texture2D<float4> meScreenShadowMap;      // main light: contact shadows (r: 1 lit, 0 shadowed; white: none)
 // screen-space global illumination (shaders/ssgi.slang), at its low resolution:
 [[vk::binding(21, 0)]] Texture2D<float4> meSsgiLight;   // luminance as spherical harmonics: L0, L1 (x, y, z)
-[[vk::binding(22, 0)]] Texture2D<float4> meSsgiChroma;  // Co, Cg (L0), visibility (ambient occlusion), view depth
+// Co, Cg (L0), visibility (ambient occlusion; + ME_SSGI_COMPLETE where the base light is complete), view depth
+[[vk::binding(22, 0)]] Texture2D<float4> meSsgiChroma;
+// Two kinds of pixels share the map and are never mixed: most hold all the light from around them; those whose base light
+// is complete (lightmaps) only what moving objects add to it, and in the visibility what they cover of it.
+// (4: far above what one pixel's visibility can be. A single guided ray counts for up to 2, me.livelight csLiveTrace.)
+static const float ME_SSGI_COMPLETE = 4.0;
+bool meSsgiIsComplete(float visibility) { return visibility > 0.5 * ME_SSGI_COMPLETE + 0.5; }
 [[vk::binding(23, 0)]] Texture2D<float4> meSsgiNormal;  // the normal (octahedral, rg), history (b: meSsgiHistoryFrames), luminance moment
 // The history length (frames) of meSsgiNormal.b; above it (b / 64) the frames since the pixel last saw a moving object.
 float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
@@ -140,12 +155,16 @@ float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
 // strength applied: 1 = lit. Only for what the camera's depth buffer shows (not transparent surfaces).
 float meScreenShadow(float3 positionWS)
 {
+#if ME_CONTACT_SHADOWS
     if (meFrame.screenShadows.x < 0.5)
         return 1.0;
     float4 clip = meWorldToClip(positionWS);
     float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
     float s = meScreenShadowMap.SampleLevel(meSkySampler, uv, 0).r;
     return lerp(1.0, s, meFrame.shadowMain.y);
+#else
+    return 1.0;
+#endif
 }
 
 bool meSkyLighting() { return meFrame.sky.x > 0.5; }
@@ -153,6 +172,7 @@ bool meSkyLighting() { return meFrame.sky.x > 0.5; }
 // How much sunlight the volumetric clouds let through to a point (1 = no clouds).
 float meCloudShadow(float3 positionWS)
 {
+#if ME_CLOUD_SHADOWS
     if (meFrame.cloudShadow.x < 0.5)
         return 1.0;
     float3 l = meMainLightDirection();
@@ -163,6 +183,9 @@ float meCloudShadow(float3 positionWS)
     if (any(uv < 0.0) || any(uv > 1.0))
         return 1.0;
     return meCloudShadowMap.SampleLevel(meSkySampler, uv, 0).r;
+#else
+    return 1.0;
+#endif
 }
 
 // Irradiance / pi from the sky's harmonics (L2), in the cube's units.
@@ -296,6 +319,9 @@ struct MEBrdf
     float3 f0;
     float perceptual;  // perceptual roughness
     float a;           // roughness
+#if ME_SURFACE_TYPE
+    MEBrdfType type;
+#endif
 };
 
 MEBrdf meBrdf(MESurface s, float3 viewDirWS)
@@ -309,6 +335,9 @@ MEBrdf meBrdf(MESurface s, float3 viewDirWS)
     float metallic = saturate(s.metallic);
     b.f0 = lerp(float3(0.04, 0.04, 0.04), s.baseColor, metallic);
     b.diffuseColor = s.baseColor * (1.0 - metallic);
+#if ME_SURFACE_TYPE
+    meTypeBrdf(s, b);
+#endif
     return b;
 }
 
@@ -432,11 +461,12 @@ MELightSample meSampleLight(MEBrdf b, MELight light, float3 p)
 }
 
 // How much of a point / spot / area light reaches p: 1 = lit, 0 = in shadow (strength applied).
-float meLocalLightShadow(MELight light, float3 p, float3 n)
+// mask: the surface's shadow mask (meBaseShadowMask), for lights that have no shadow map in this frame.
+float meLocalLightShadow(MELight light, float3 p, float3 n, float4 mask)
 {
     uint first = uint(light.up.w);
     if (first == 0)
-        return 1.0;
+        return lerp(1.0, meMaskChannel(mask, light.params.w), light.right.w);
     float3 d = p - light.positionRange.xyz;
     uint view = first - 1;
     if (uint(light.colorType.w) != ME_LIGHT_SPOT)
@@ -445,24 +475,35 @@ float meLocalLightShadow(MELight light, float3 p, float3 n)
     return lerp(1.0, s, light.right.w);
 }
 
-float3 meShadeLight(MEBrdf b, MELight light, float3 p)
+float meLocalLightShadow(MELight light, float3 p, float3 n) { return meLocalLightShadow(light, p, n, float4(1, 1, 1, 1)); }
+
+float3 meShadeLight(MEBrdf b, MELight light, float3 p, float4 mask)
 {
     if (meLightInBase(light))
         return 0;
     MELightSample s = meSampleLight(b, light, p);
     if (all(s.radiance <= 0))
         return 0;
-    s.radiance *= meLocalLightShadow(light, p, b.n);
+#if ME_SURFACE_TYPE
+    if (!meTypeLit(b, s.l))
+        return 0;
+    float3 place = p, n;
+    meTypeShadowPlace(b, s.l, place, n);
+    s.radiance *= meLocalLightShadow(light, place, n, mask);
+    return meTypeLight(b, light, s, p);
+#else
+    s.radiance *= meLocalLightShadow(light, p, b.n, mask);
     return meDirect(b, s.l, s.specularL, s.specularA, s.specularNorm, s.radiance);
+#endif
 }
 
 // Sum of every point / spot / area / extra directional light at a surface point.
-float3 meAdditionalLights(MEBrdf b, float3 positionWS)
+float3 meAdditionalLights(MEBrdf b, float3 positionWS, float4 mask)
 {
     float3 sum = 0;
     uint globals = meGlobalLightCount();
     for (uint i = 0; i < globals; ++i)
-        sum += meShadeLight(b, meLights[i], positionWS);
+        sum += meShadeLight(b, meLights[i], positionWS, mask);
     bool extensions = meHasExtensionLights();
     if (meLightCount() > globals || extensions)
     {
@@ -472,17 +513,18 @@ float3 meAdditionalLights(MEBrdf b, float3 positionWS)
         {
             MELight light = meLights[meLightIndices[cluster.x + i]];
             if (meIsLight(light))
-                sum += meShadeLight(b, light, positionWS);
+                sum += meShadeLight(b, light, positionWS, mask);
         }
         if (extensions)
         {
             uint n = meExtensionLightCount(index);
             for (uint i = 0; i < n; ++i)
-                sum += meShadeLight(b, meExtensionLight(index, i), positionWS);
+                sum += meShadeLight(b, meExtensionLight(index, i), positionWS, mask);
         }
     }
     return sum;
 }
+float3 meAdditionalLights(MEBrdf b, float3 positionWS) { return meAdditionalLights(b, positionWS, float4(1, 1, 1, 1)); }
 
 // Diffuse-only light of the additional lights (shader graph nodes, toon shading):
 // sum of light color * attenuation * N.L, and the same without N.L (for custom ramps).
@@ -542,8 +584,9 @@ bool meSsgiEnabled() { return meFrame.ssgi.x > 0.5; }
 // The screen-space GI of a point, upsampled from its low resolution: the 4 texels around the point
 // weighted bilinearly x by depth (the point's own view depth against each texel's) x by normal; when
 // none matches (a thin object only the full resolution sees), the texel of the nearest depth.
-// sh: luminance harmonics (L0, L1), cocgVis: chroma (L0) and visibility.
-void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 cocgVis)
+// sh: luminance harmonics (L0, L1), cocgVis: chroma (L0) and visibility. complete: this surface's base light is
+// (meBaseComplete); only texels of its kind count. False: there is none.
+bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 sh, out float3 cocgVis)
 {
     float4 clip = meWorldToClip(positionWS);
     float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
@@ -562,8 +605,16 @@ void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 
         int2 q = clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), int2(size) - 1);
         float4 a = meSsgiLight.Load(int3(q, 0));
         float4 b = meSsgiChroma.Load(int3(q, 0));
-        float4 c = meSsgiNormal.Load(int3(q, 0));
-        float w = meScreenBilateralWeight(bilinear[i] + 1e-4, depth, b.w, normalWS, meOctDecode(c.xy), 40.0);
+        if (meSsgiIsComplete(b.z) != complete)
+            continue;
+        if (complete)
+            b.z -= ME_SSGI_COMPLETE;
+#if ME_SSGI_NORMALS
+        float3 normal = meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy);
+#else
+        float3 normal = normalWS;  // (told apart by depth alone)
+#endif
+        float w = meScreenBilateralWeight(bilinear[i] + 1e-4, depth, b.w, normalWS, normal, 40.0);
         sh += a * w;
         cocgVis += b.xyz * w;
         weights += w;
@@ -585,6 +636,7 @@ void meSsgiSample(float3 positionWS, float3 normalWS, out float4 sh, out float3 
         sh = nearestSh;
         cocgVis = nearestCocg;
     }
+    return nearest < 1e30;
 }
 
 // The screen-space GI harmonics evaluated in a direction through a lobe whose band-1 factor is a1: 2 / 3 is the
@@ -626,9 +678,13 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
     {
         float4 sh;
         float3 cocgVis;
-        meSsgiSample(positionWS, normalWS, sh, cocgVis);
+        bool complete = meBaseComplete(light);
+        bool found = meSsgiSample(positionWS, normalWS, complete, sh, cocgVis);
         visibility = saturate(cocgVis.z);
-        return meSsgiIrradiance(sh, cocgVis.xy, normalWS) * meFrame.ssgi.y;
+        float3 indirect = meSsgiIrradiance(sh, cocgVis.xy, normalWS) * meFrame.ssgi.y;
+        if (complete || !found)  // (complete: the map holds only what moving objects add)
+            indirect += meBaseIrradiance(light, positionWS, normalWS) * visibility;
+        return indirect;
     }
 #endif
     return meBaseIrradiance(light, positionWS, normalWS);
@@ -641,7 +697,7 @@ float3 meIndirectDiffuse(MEBaseLight base, float3 positionWS, float3 normalWS)
 {
     float visibility;
     float3 light = meIndirectDiffuseVisibility(base, positionWS, normalWS, visibility);
-#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
     if (visibility < 0.0 && meFrame.ao.x > 0.5)
     {
         float4 clip = meWorldToClip(positionWS);
@@ -702,10 +758,46 @@ float meSpecularOcclusion(float NdotV, float visibility, float perceptualRoughne
     return saturate(pow(NdotV + visibility, exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility);
 }
 
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+// The surroundings a surface with the normal n reflects along r, with screen-space GI (sh, cocg, visibility: its sample):
+// its light in the reflection direction where the surroundings are closed (a room reflects the room, not the sky), the
+// sky's cubemap (sharp, specular-occluded) where they are open. A complete base light (a lightmap) knows the surroundings and
+// their brightness itself: the GI then holds only what moving objects change.
+float3 meSsgiEnvironment(MEBasePlace place, bool complete, float3 positionWS, float3 n, float NdotV, float3 r, float perceptual, float4 sh, float2 cocg, float visibility)
+{
+    float3 surroundings = meSsgiReflection(sh, cocg, r, perceptual * perceptual) * meFrame.ssgi.y;
+    float open = meSpecularOcclusion(NdotV, visibility, perceptual);
+    if (complete)
+        return surroundings * (1.0 - visibility) + meBaseReflection(place, positionWS, n, r, perceptual) * open;
+    // reflection probes in front of both, not brighter than the light the GI found around here. Only darker: in directions
+    // that are not on screen the GI guesses the sky, which would make a room's reflections glow
+    float4 probes = meReflectionProbes(positionWS, n, r, perceptual, meLuminance(meSsgiIrradiance(sh, cocg, r)) * meFrame.ssgi.y, 1.0);
+    float3 environment = probes.rgb;
+    if (probes.a < 0.996)
+        environment += (surroundings * (1.0 - visibility) + meBaseSkyReflection(place, r, perceptual) * open) * (1.0 - probes.a);
+    return environment;
+}
+
+// The screen-space reflection (if any) over what the surroundings reflect: from the min smoothness on (faded in over
+// 0.15), blurred for the roughness.
+float3 meOverSsr(float3 environment, float2 uv, float smoothness, float roughness)
+{
+    float fade = saturate((smoothness - meFrame.ssr.y) / 0.15);
+    if (fade <= 0.0)
+        return environment;
+    float4 ssr = meReflectionsResolve(uv, roughness);
+    return lerp(environment, ssr.rgb, ssr.a * fade);
+}
+#endif
+
 float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 {
     MEBrdf b = meBrdf(s, viewDirWS);
 
+    float4 mask = meBaseShadowMask(s.light);
+#if ME_SURFACE_TYPE
+    float3 direct = meTypeMainLight(b, positionWS, mask);
+#else
     // main light (shadow looked up only where the surface faces it)
     float3 l = meMainLightDirection();
     float3 sun = meMainLightColor();
@@ -714,58 +806,63 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     else if (dot(b.n, l) > 0 && any(sun > 0))
     {
 #if defined(ME_TRANSPARENT) && ME_TRANSPARENT
-        float shadow = meMainLightShadow(positionWS, b.n);
+        float shadow = meMainLightShadow(positionWS, b.n, lerp(1.0, meMaskChannel(mask, meFrame.sunColor.w), meFrame.shadowMain.y));
 #else
         float shadow = meScreenShadow(positionWS);  // the whole shadow (traced), or contact shadows: what the cascades are too coarse for
 #if !ME_TIER_COMPAT  // (rays need the Full tier)
         if (meFrame.screenShadows.x < 1.5)
 #endif
-            shadow = min(shadow, meMainLightShadow(positionWS, b.n));
+            shadow = min(shadow, meMainLightShadow(positionWS, b.n, lerp(1.0, meMaskChannel(mask, meFrame.sunColor.w), meFrame.shadowMain.y)));
 #endif
         sun *= shadow * meCloudShadow(positionWS);
     }
     float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
+#endif
     // point / spot / area lights of this pixel's cluster
-    direct += meAdditionalLights(b, positionWS);
+    direct += meAdditionalLights(b, positionWS, mask);
 
     // ambient: diffuse from the normal, specular from the reflection direction
     float3 r = reflect(-b.v, b.n);
     float3 environment;
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+    float3 coatR = reflect(-b.v, s.type.geometricNormal);  // (the lacquer is smooth where the surface under it is not)
+    float3 coatEnvironment = 0;
+#endif
     float occlusion = saturate(s.occlusion);
+    const MEBasePlace place = meBasePlace(s.light, positionWS, b.n);
     float3 indirect;
     float visibility = -1.0;  // the screen-space GI's (-1: none, GTAO and the base light)
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     if (meSsgiEnabled())
     {
-        // screen-space GI: diffuse light for the normal, and the surroundings' reflection: its light in the reflection
-        // direction where the surroundings are closed (a room reflects the room, not the sky), the sky's cubemap
-        // (sharp, specular-occluded) where they are open. The visibility is in the harmonics already (no AO on top)
+        // screen-space GI: diffuse light for the normal, and the surroundings' reflection. The visibility is in the
+        // harmonics already (no AO on top)
         float4 sh;
         float3 cocgVis;
-        meSsgiSample(positionWS, b.n, sh, cocgVis);
+        const bool complete = meBaseComplete(s.light);
+        bool found = meSsgiSample(positionWS, b.n, complete, sh, cocgVis);
         visibility = saturate(cocgVis.z);
         indirect = meSsgiIrradiance(sh, cocgVis.xy, b.n) * meFrame.ssgi.y;
-        float3 surroundings = meSsgiReflection(sh, cocgVis.xy, r, b.a) * meFrame.ssgi.y;
-        // reflection probes in front of both, not brighter than the light the GI found around here. Only darker: in directions
-        // that are not on screen the GI guesses the sky, which would make a room's reflections glow
-        float4 probes = meReflectionProbes(positionWS, b.n, r, b.perceptual, meLuminance(meSsgiIrradiance(sh, cocgVis.xy, r)) * meFrame.ssgi.y, 1.0);
-        environment = probes.rgb;
-        if (probes.a < 0.996)
-        {
-            float3 sky = meProbesOn() ? meBaseSkyReflection(meBasePlace(s.light, positionWS, b.n), r, b.perceptual) : meReflection(r, b.perceptual);
-            environment += (surroundings * (1.0 - visibility) + sky * meSpecularOcclusion(b.NdotV, visibility, b.perceptual)) * (1.0 - probes.a);
-        }
+        // (over a complete base light the map holds only what moving objects add; the light itself is this sharp)
+        if (complete || !found)
+            indirect += meBaseIrradiance(place, b.n) * visibility;
+        environment = meSsgiEnvironment(place, complete, positionWS, b.n, b.NdotV, r, b.perceptual, sh, cocgVis.xy, visibility);
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+        coatEnvironment = meSsgiEnvironment(place, complete, positionWS, s.type.geometricNormal, b.type.coatNdotV, coatR, b.type.coatPerceptual, sh, cocgVis.xy, visibility);
+#endif
         direct *= lerp(1.0, visibility, meFrame.ao.y);
     }
     else
 #endif
     {
-        const MEBasePlace place = meBasePlace(s.light, positionWS, b.n);
         indirect = meBaseIrradiance(place, b.n);
         environment = meBaseReflection(place, positionWS, b.n, r, b.perceptual);
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+        coatEnvironment = meBaseReflection(place, positionWS, s.type.geometricNormal, coatR, b.type.coatPerceptual);
+#endif
     }
-#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
-    // screen-space effects of opaque surfaces (from the depth + normals prepass)
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
+    // screen-space effects of opaque surfaces (from the depth + normals prepass; off on the Compat tier: SceneRenderer::tierLimits)
     if (meFrame.ao.x > 0.5 || meFrame.ssr.x > 0.5)
     {
         float4 clip = meWorldToClip(positionWS);
@@ -778,18 +875,22 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         }
         if (meFrame.ssr.x > 0.5)
         {
-            // from the min smoothness on (faded in over 0.15), blurred for the roughness
-            float fade = saturate((s.smoothness - meFrame.ssr.y) / 0.15);
-            if (fade > 0.0)
-            {
-                float4 ssr = meReflectionsResolve(uv, b.a);
-                environment = lerp(environment, ssr.rgb, ssr.a * fade);
-            }
+            environment = meOverSsr(environment, uv, s.smoothness, b.a);
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+            coatEnvironment = meOverSsr(coatEnvironment, uv, s.type.coatSmoothness, b.type.coatA);
+#endif
         }
     }
 #endif
+#if ME_SURFACE_TYPE
+#if ME_SURFACE_TYPE != ME_SURFACE_COAT
+    float3 coatEnvironment = 0;
+#endif
+    float3 ambient = meTypeAmbient(b, s.light, positionWS, indirect, environment, coatEnvironment, visibility < 0.0 ? 1.0 : visibility) * occlusion;
+#else
     float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
     float3 ambient = (b.diffuseColor * indirect + ambientSpecular) * occlusion;
+#endif
 
     return direct + ambient + s.emission;
 }

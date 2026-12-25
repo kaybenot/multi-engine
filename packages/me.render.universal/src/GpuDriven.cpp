@@ -352,7 +352,7 @@ bool SceneRenderer::reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount) {
     build_.asideParts = build_.casterOcclusion ? 1 + ShadowPlanner::kMaxCascades : 1;
     if (build_.gpuLights) {
         region(build_.clusterOffset, size_t{ClusteredLights::kClusters} * 8);
-        region(build_.indexOffset, size_t{ClusteredLights::kClusters} * ClusteredLights::kGpuMaxPerCluster * 4);
+        region(build_.indexOffset, size_t{ClusteredLights::kClusters} * build_.lightsPerCluster * 4);
     }
     if (build_.gpuCulling) {
         const size_t views = mostCullViews(), batches = cullBatches_.size();
@@ -587,7 +587,7 @@ bool SceneRenderer::writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t ba
             rhi::bufferWrite(0, rhi::ResourceType::StorageBuffer, ringBuffer, build_.lightBoundsOffset, bytes),
             rhi::bufferWrite(1, rhi::ResourceType::StorageBuffer, build_.drivenBuffer, build_.clusterOffset, size_t{ClusteredLights::kClusters} * 8),
             rhi::bufferWrite(2, rhi::ResourceType::StorageBuffer, build_.drivenBuffer, build_.indexOffset,
-                             size_t{ClusteredLights::kClusters} * ClusteredLights::kGpuMaxPerCluster * 4),
+                             size_t{ClusteredLights::kClusters} * build_.lightsPerCluster * 4),
         };
         ctx_->updateSet(build_.lightSet, writes);
         at += alignUp(bytes, alignment_);

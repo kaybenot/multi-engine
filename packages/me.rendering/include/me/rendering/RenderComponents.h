@@ -296,6 +296,26 @@ struct ReflectionProbe {
     uint64_t baked = 0;                // AssetId of the .reflectionprobe file
 };
 
+/// A picture thrown onto whatever surfaces are in its box (docs/design/decals.md): dirt, cracks, blood, markings. The
+/// Transform places, rotates and scales the box; the picture goes along its forward axis (-Z), its top towards the up axis.
+/// The material gives the picture: the maps and values of Standard Lit are read by their names (_BaseMap, _NormalMap,
+/// _OrmMap, ...), a graph's own nodes do not run.
+struct Decal {
+    Vec3 size{1.0f, 1.0f, 0.5f};     // meters: width, height, and how deep the box reaches (half in front, half behind)
+    uint32_t color = 0xFFFFFFFF;     // RGBA8 (sRGB), multiplied with the material's color
+    float opacity = 1.0f;            // 0..1
+    float emission = 1.0f;           // a multiplier of the material's emission; 0: none
+    uint32_t affectsColor = 1;       // the surface's color becomes the decal's
+    uint32_t affectsNormal = 1;      // the decal's normal map bends the surface's normal
+    uint32_t affectsSmoothness = 1;  // smoothness and metallic become the decal's
+    float maxAngle = 80.0f;          // degrees between the surface and the picture's plane beyond which nothing is shown (fades before); 180: all
+    float depthFade = 0.25f;         // 0..1: the part of the box's depth over which the decal fades out towards both ends
+    float drawDistance = 100.0f;     // meters from the camera beyond which it is not shown; 0: always shown
+    int32_t priority = 0;            // the higher one covers the others
+    uint32_t layers = 0xFFFFFFFF;    // which objects get it (matched against Model::layers)
+    uint64_t material = 0;           // AssetId of a .mat / .shadergraph; 0 = none (shown in magenta)
+};
+
 inline constexpr const char* kModelName = "MultiEngine.Model";
 inline constexpr const char* kMaterialValuesName = "MultiEngine.MaterialValues";
 inline constexpr const char* kDirectionalLightName = "MultiEngine.DirectionalLight";
@@ -308,6 +328,7 @@ inline constexpr const char* kCameraName = "MultiEngine.Camera";
 inline constexpr const char* kVolumeName = "MultiEngine.Volume";
 inline constexpr const char* kLocalFogVolumeName = "MultiEngine.LocalFogVolume";
 inline constexpr const char* kReflectionProbeName = "MultiEngine.ReflectionProbe";
+inline constexpr const char* kDecalName = "MultiEngine.Decal";
 
 void registerRenderComponents(ComponentRegistry& registry);
 

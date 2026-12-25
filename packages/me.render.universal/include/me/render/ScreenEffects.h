@@ -99,6 +99,10 @@ public:
     // linear depth in alpha and the prefiltered mips (SSGI's far samples, SSR on rough surfaces), for the next
     // frame's SSR and SSGI. Needs this frame's depth pyramid.
     void recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure);
+    // The camera's picture as it is now, with the linear depth in alpha and mips: what shows through glass drawn after it
+    // (shaders/lib/me_surface_types.slang). One image per target: `behind` = what an earlier call of this view returned
+    // is made again. Invalid: not possible.
+    RGTexture recordSceneBehind(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, RGTexture depth, const Mat4& invProj, RGTexture behind);
     // The last frame's color history in this frame's graph (imported once per view), invalid when
     // there is none yet. Its rgb was pre-exposed with colorHistoryExposure().
     RGTexture colorHistory(RenderGraph& g, uint32_t target);
@@ -220,7 +224,7 @@ private:
     };
     struct TargetState {
         Image ao, ssr, reflections, contact;  // reflections: ssr with traced ones
-        MipImage pyramid, history, occlusion;
+        MipImage pyramid, history, occlusion, behind;
         Mat4 occlusionViewProj;                             // what the occlusion pyramid's depth was drawn with
         uint32_t occlusionWidth = 0, occlusionHeight = 0;   // the depth buffer it was made for
         bool historyMips = false;  // the history's mips 1+ hold this content too
@@ -240,6 +244,7 @@ private:
     void destroyTarget(TargetState& t);
     void destroy(Image& image);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
+    bool recordColorMips(RenderGraph& g, uint32_t frameIndex, const char* name, RGTexture color, RGTexture depth, const Mat4* invProj, const MipImage& image, RGTexture target);
     bool createPlaceholder(Image& image, const char* name, float value);
 
     rhi::Device* ctx_ = nullptr;

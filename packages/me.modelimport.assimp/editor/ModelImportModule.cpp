@@ -121,6 +121,11 @@ public:
             ui::dragFloat(tr("Largest error (share of the size)"), &settings.lods.maxError, 0.001f, 0.0f, 1.0f, "%.3f");
             changed |= ImGui::IsItemDeactivatedAfterEdit();
         }
+        if (!skinned) {
+            changed |= ImGui::Checkbox(tr("Lightmap UVs"), &settings.lightmap.enabled);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Gives every triangle a place of its own in a lightmap. Baking lightmaps turns it on for the models that need it."));
+        }
         if (info.path.extension() == ".bvh" || info.path.extension() == ".BVH") {  // motion capture: which frame is the rest pose
             int rest = settings.restFrame;
             ImGui::SetNextItemWidth(120);
@@ -226,6 +231,7 @@ public:
                          .boolean("convertUnits", "Convert the file's unit to meters (default on; FBX in centimeters)")
                          .boolean("convertClips", "Convert the takes to editable Studio clips in '<Model> Animations' (default on)")
                          .boolean("lods", "Make simplified copies, drawn when the model is far away (default on)")
+                         .boolean("lightmapUvs", "Give every triangle a place of its own in a lightmap (default off; baking lightmaps turns it on where it is needed)")
                          .choice("rootMotion", "inPlace (default: walks stay on their entity, their speed is kept as rootSpeed) or keep", {"inPlace", "keep"})
                          .stringArray("excludeNodes", "Nodes whose meshes are left out, by name (* and ? match): packs that put every weapon / helmet variant in one file. [] = none. The result lists meshNodes"),
             .timeoutSeconds = 120,
@@ -248,6 +254,7 @@ public:
                     if (args.has("convertUnits")) settings.convertUnits = args.boolean("convertUnits", true), changed = true;
                     if (args.has("convertClips")) settings.convertClips = args.boolean("convertClips", true), changed = true;
                     if (args.has("lods")) settings.lods.enabled = args.boolean("lods", true), changed = true;
+                    if (args.has("lightmapUvs")) settings.lightmap.enabled = args.boolean("lightmapUvs", true), changed = true;
                     if (args.has("excludeNodes")) {
                         settings.excludeNodes.clear();
                         for (const auto& name : args.get("excludeNodes"))
@@ -281,7 +288,8 @@ public:
                                        {"fileUnitInMeters", model.fileScale},
                                        {"rotateY", settings.rotateY},
                                        {"vertices", mesh.vertices.size()},
-                                       {"triangles", mesh.indices.size() / 3}};
+                                       {"triangles", mesh.indices.size() / 3},
+                                       {"lightmapUvs", mesh.hasLightUvs()}};
                     if (!mesh.lods.empty()) {
                         nlohmann::json lods = nlohmann::json::array();
                         for (const MeshLod& lod : mesh.lods) lods.push_back({{"triangles", lod.indices.size() / 3}, {"error", lod.error}});

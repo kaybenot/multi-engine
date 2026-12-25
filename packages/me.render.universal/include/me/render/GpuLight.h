@@ -16,6 +16,7 @@ struct GpuLight {
 static_assert(sizeof(GpuLight) == 96);
 GpuLight packLight(const SceneLight& light);  // (its intensity as it is: shaderIntensity() makes it the shaders')
 inline constexpr float kGpuLightProbe = 5.0f;  // colorType[3] of a reflection probe (ME_LIGHT_PROBE in me_lighting.slang), after the LightTypes
+inline constexpr float kGpuLightDecal = 6.0f;  // of a decal (ME_LIGHT_DECAL)
 
 // Lux and lumens to what a white surface shows (nits), times the exposure the picture is drawn with.
 inline float shaderIntensity(const SceneLight& l, float preExposure) {

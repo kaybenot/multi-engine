@@ -72,7 +72,10 @@ private:
     struct Mesh {
         rhi::AccelerationStructure structure = {};
         uint32_t serial = 0;
-        uint64_t used = 0;  // device frame
+        uint64_t used = 0;      // device frame
+        uint64_t checked = 0;   // device frame `vertices`, `indices` and `address` are of
+        uint64_t vertices = 0, indices = 0, address = 0;
+        uint32_t triangles = 0;
     };
     struct GroundMesh {
         Buffer vertices, indices, staging;
@@ -92,17 +95,35 @@ private:
         Buffer places, records;  // AccelerationInstance, LiveInstance
         std::vector<Posed> posed;
     };
-    struct Object {
-        size_t item = 0;       // of frameItems()
+    // What is known of an item of the frame, kept from frame to frame: only what changed is worked out again.
+    struct Kept {
+        // what it was worked out from
+        float position[4] = {}, scale[4] = {};  // with yaw and pitch (SceneInstance)
+        float roll = 0;
+        uint32_t tint = 0, entity = 0, material = 0;
         MeshKey mesh{};
-        float distance2 = 0.0f;
-        bool posed = false, moves = false;
+        // what follows
+        float radius = 0;  // around its position
+        float rows[12] = {};
+        float color[3] = {};
+        Mesh* entry = nullptr;  // of meshes_
+        // this frame
+        float distance = 0;
+        bool valid = false, posed = false, moves = false, seen = false;
     };
-    struct Motion {
-        float at[9] = {};
+    struct Items {
+        std::vector<Kept> now, last;  // last: only filled when items changed their places in the list
+        std::vector<uint8_t> near;    // 1: in the scene
+        std::unordered_map<uint64_t, uint32_t> byEntity;  // of `last`, made when it is needed
+        Vec3 origin;
         uint64_t frame = 0;
-        bool moved = false;
     };
+    struct Look {
+        uint64_t frame = 0;
+        MaterialLook look;
+    };
+    const MaterialLook& lookOf(MaterialHandle material);
+    void known(size_t begin, size_t end, std::span<const DrawItem> items, Items& all, bool inPlace, const ExtensionFrame& frame);
     void destroy(Buffer& b);
     bool scratch(uint64_t bytes);
     void nextFrame();
@@ -111,7 +132,10 @@ private:
     rhi::Device* device_ = nullptr;
     std::unordered_map<MeshKey, Mesh, MeshKeyHash> meshes_;
     std::unordered_map<uint64_t, GroundMesh> ground_;
-    std::unordered_map<uint64_t, Motion> motion_;  // by entity and part
+    std::vector<std::unique_ptr<Items>> items_;  // by view of the frame
+    Items* view_ = nullptr;                      // the one gather() was called for last
+    std::vector<Look> looks_;                    // by material
+    std::vector<uint32_t> posed_, waiting_;      // items: characters, and what has no structure yet (near ones first)
     std::vector<std::unique_ptr<Slot>> slots_[rhi::Device::kFramesInFlight];
     size_t nextSlot_ = 0;
     Slot* slot_ = nullptr;
@@ -119,7 +143,7 @@ private:
     uint64_t frame_ = UINT64_MAX;  // device frame
     uint32_t frameIndex_ = 0;
     Settings settings_;
-    std::vector<Object> objects_;
+    std::vector<uint32_t> inside_;               // items in the scene, without characters: their order there
     std::vector<uint64_t> groundHere_;  // keys of ground_
     Vec3 origin_;
     uint64_t trianglesLeft_ = 0;

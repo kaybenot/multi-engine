@@ -29,13 +29,13 @@ struct LiveParams
     float4 cache;      // x = size of the smallest places (m), y = distance up to which they are used (m), z = frames a place averages, w = lamps looked at
     float4 shift;      // xyz = render space -> the cache's space; w = pixel size at 1 m
     float4 reflect_;   // x = min smoothness, y = 1 screen-space reflections are there, zw = 1 / size of the reflections
-    float4 sun;        // x = the sun's half angle (radians)
+    float4 sun;        // x = the sun's half angle (radians), y = share of the rays that go where light came from in the last frame, z = groups of pixels in a row
     uint4 table;       // x = places - 1 (a power of two), y = places a frame may update, z = frame, w = frames a place is kept
     uint4 counts;      // x = lamps, y = which request list this frame writes (0, 1), z = first place csLiveSweep looks at, w = room in a list
 };
 struct LiveInstance
 {
-    uint2 vertices;    // address of its first vertex (MeshVertex: 40 bytes)
+    uint2 vertices;    // address of its first vertex (MeshVertex: LIVE_VERTEX words)
     uint2 indices;     // address of its first triangle
     float3 baseColor;
     uint baseMap;      // place in the texture table + 1 (0: none)
@@ -81,9 +81,13 @@ struct LivePlace
 [[vk::binding(15, 1)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outB;
 [[vk::binding(16, 1)]] [[vk::image_format("rgba8")]] RWTexture2D<float4> outShadow;
 
+[[vk::binding(17, 1)]] StructuredBuffer<float> liveGuideBefore;  // for every 8 x 8 pixels: how much light comes from which directions
+[[vk::binding(18, 1)]] RWStructuredBuffer<float> liveGuide;
+
 [[vk::binding(0, 2)]] Sampler2D liveTextures[];
 
 static const float LIVE_PI = 3.14159265358979;
+static const uint LIVE_VERTEX = 11;      // 4-byte words of a MeshVertex
 static const uint LIVE_NONE = 0xFFFFFFFFu;
 static const uint LIVE_BUCKET = 8;       // places a key can be in
 static const uint LIVE_LIST = 4;         // where the request lists begin
@@ -113,12 +117,31 @@ LiveRandom liveRandom(uint a, uint b)
     r.state = liveHash(a ^ liveHash(b));
     return r;
 }
-// The same pixel's numbers fill the square evenly over the frames (Roberts' R2 sequence, another start in every pixel).
+// Numbers that fill the square evenly over the frames of a pixel and over the pixels next to each other, which the filter puts
+// together: Roberts' R2 sequence along a Hilbert curve (as in XeGTAO, Jimenez et al. 2016 / Intel).
 float2 liveSequence(uint2 pixel, uint frame, uint ray)
 {
-    LiveRandom r = liveRandom(pixel.x | (pixel.y << 16), 7u);
-    const float2 start = r.next2();
-    return frac(start + float((frame * uint(lp.trace.x) + ray) & 1023u) * float2(0.7548776662466927, 0.5698402909980532));
+    uint x = pixel.x & 63u, y = pixel.y & 63u, along = 0;
+    for (uint side = 32u; side > 0u; side >>= 1u)
+    {
+        const uint right = (x & side) != 0 ? 1u : 0u, up = (y & side) != 0 ? 1u : 0u;
+        along += side * side * ((3u * right) ^ up);
+        if (up == 0)
+        {
+            if (right == 1)
+            {
+                x = 63u - x;
+                y = 63u - y;
+            }
+            const uint t = x;
+            x = y;
+            y = t;
+        }
+    }
+    LiveRandom r = liveRandom((pixel.x >> 6) | ((pixel.y >> 6) << 16), 7u);  // (another start for every 64 x 64 pixels)
+    const uint n = (along + 288u * ((frame * uint(lp.trace.x) + ray) & 1023u)) & 0xFFFFFu;
+    // in whole numbers: a float has too few digits left for the fraction of a large one
+    return frac(r.next2() + float2(uint2(3242174889u, 2447445414u) * n) * (1.0 / 4294967296.0));
 }
 float3x3 liveBasis(float3 n)  // rows: two tangents and n (Duff et al. 2017)
 {
@@ -153,7 +176,7 @@ float2 liveUv(LiveInstance i, uint triangle, float2 w)
 {
     let index = (uint*)(uint64_t(i.indices.x) | (uint64_t(i.indices.y) << 32));
     let v = (float*)(uint64_t(i.vertices.x) | (uint64_t(i.vertices.y) << 32));
-    const uint a = index[triangle * 3] * 10, b = index[triangle * 3 + 1] * 10, c = index[triangle * 3 + 2] * 10;
+    const uint a = index[triangle * 3] * LIVE_VERTEX, b = index[triangle * 3 + 1] * LIVE_VERTEX, c = index[triangle * 3 + 2] * LIVE_VERTEX;
     return float2(v[a + 7], v[a + 8]) * (1.0 - w.x - w.y) + float2(v[b + 7], v[b + 8]) * w.x + float2(v[c + 7], v[c + 8]) * w.y;
 }
 bool liveStops(uint instance, uint triangle, float2 w)
@@ -230,7 +253,7 @@ LiveSurface liveSurface(LiveHit h, float3 origin, float3 direction, float cone)
     let index = (uint*)(uint64_t(i.indices.x) | (uint64_t(i.indices.y) << 32));
     let v = (float*)(uint64_t(i.vertices.x) | (uint64_t(i.vertices.y) << 32));
     let bits = (uint*)v;
-    const uint a = index[h.triangle * 3] * 10, b = index[h.triangle * 3 + 1] * 10, c = index[h.triangle * 3 + 2] * 10;
+    const uint a = index[h.triangle * 3] * LIVE_VERTEX, b = index[h.triangle * 3 + 1] * LIVE_VERTEX, c = index[h.triangle * 3 + 2] * LIVE_VERTEX;
     const float3 w = float3(1.0 - h.uv.x - h.uv.y, h.uv);
     const float3 pa = float3(v[a], v[a + 1], v[a + 2]), pb = float3(v[b], v[b + 1], v[b + 2]), pc = float3(v[c], v[c + 1], v[c + 2]);
     const float3 n = float3(v[a + 3], v[a + 4], v[a + 5]) * w.x + float3(v[b + 3], v[b + 4], v[b + 5]) * w.y + float3(v[c + 3], v[c + 4], v[c + 5]) * w.z;
@@ -624,7 +647,7 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
     const float3x3 basis = liveBasis(n);
     const float away = length(anchor - meFrame.cameraPos.xyz);
     // a young place gets more rays: what it says first is what others begin with
-    const uint rays = m.count < 8.0 ? 4u : 2u;
+    const uint rays = m.count < 8.0 ? 8u : 4u;
     float sun = 0.0;
     float3 light = 0.0;
     for (uint r = 0; r < rays; ++r)
@@ -731,66 +754,128 @@ bool liveOnScreen(LiveSurface s, float cone, out float3 color)
     return true;
 }
 
+// Where the light comes from, for the 64 pixels of a group together: LIVE_BINS directions around them, each as large as the
+// others. A window the sun shines through is a few percent of all directions and most of the light: without this one ray in
+// twenty would find it.
+static const uint LIVE_BINS = 64;
+groupshared float liveBefore[LIVE_BINS];
+groupshared uint liveFound[LIVE_BINS];
+
+uint liveBin(float3 d)
+{
+    const uint z = min(uint((d.y * 0.5 + 0.5) * 8.0), 7u);
+    const uint phi = min(uint((atan2(d.z, d.x) / (2.0 * LIVE_PI) + 0.5) * 8.0), 7u);
+    return z * 8 + phi;
+}
+float3 liveInBin(uint bin, float2 u)
+{
+    const float y = (float(bin / 8) + u.x) / 4.0 - 1.0, phi = ((float(bin % 8) + u.y) / 8.0 - 0.5) * 2.0 * LIVE_PI, side = sqrt(max(1.0 - y * y, 0.0));
+    return float3(side * cos(phi), y, side * sin(phi));
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csLiveTrace(uint3 id : SV_DispatchThreadID)
+void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex)
 {
-    if (any(id.xy >= uint2(lp.low.xy)))
-        return;
+    const uint groups = uint(lp.sun.z);
+    const int2 middle = min(int2(group.xy * 8 + 4) * int(lp.trace.w), int2(lp.full.xy) - 1);
+    float share = lp.sun.y;
+    uint from = 0;
+    if (share > 0.0)
+    {
+        const float2 before = meScreenReproject((float2(middle) + 0.5) * lp.full.zw, motionMap.Load(int3(middle, 0)).xy);
+        const uint2 tile = uint2(clamp(int2(before * lp.low.xy) / 8, int2(0, 0), (int2(lp.low.xy) + 7) / 8 - 1));
+        from = (tile.y * groups + tile.x) * LIVE_BINS;
+    }
+    liveBefore[index] = share > 0.0 ? liveGuideBefore[from + index] : 0.0;
+    liveFound[index] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    float total = 0.0;
+    for (uint k = 0; k < LIVE_BINS; ++k)
+        total += liveBefore[k];
+    if (!(total > 0.0))
+        share = 0.0;
+    const float least = total * (0.1 / float(LIVE_BINS));  // (every direction keeps a chance: something may have appeared there)
+
     const int2 fp = min(int2(id.xy) * int(lp.trace.w), int2(lp.full.xy) - 1);
     LivePixel px;
-    if (!livePixel(fp, px))
+    if (all(id.xy < uint2(lp.low.xy)))
     {
-        outA[id.xy] = 0;
-        outB[id.xy] = float4(0, 0, 1, ME_SCREEN_SKY_DEPTH);
-        return;
-    }
-    LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z);
-    const float3x3 basis = liveBasis(px.normal);
-    const uint rays = uint(lp.trace.x);
-    float4 sh = 0.0;
-    float2 cocg = 0.0;
-    float open = 0.0;  // the share of the sky: what it shows of itself in reflections
-    bool moving = false;
-    for (uint r = 0; r < rays; ++r)
-    {
-        // directions by how much they matter for the light on the surface in harmonics L0 + L1: (1 + 2 cos) / 4 pi. Every ray then
-        // counts the same, and none much (half of them even over the hemisphere, half by the cosine)
-        float2 u = liveSequence(id.xy, lp.table.z, r);
-        float z;
-        if (u.x < 0.5)
-            z = max(u.x * 2.0, 1e-3);
-        else
-            z = max(sqrt(u.x * 2.0 - 1.0), 1e-3);
-        const float phi = 2.0 * LIVE_PI * u.y, side = sqrt(max(1.0 - z * z, 0.0));
-        const float3 direction = normalize(mul(float3(side * cos(phi), side * sin(phi), z), basis));
-        const float weight = 4.0 * LIVE_PI / (1.0 + 2.0 * z);
-        const LiveHit h = liveTrace(px.origin, direction, 0.0, lp.trace.y);
-        float3 light;
-        if (h.t < 0.0)
+        if (livePixel(fp, px))
         {
-            light = liveSky(direction);
-            open += 1.0;
+            LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z);
+            const float3x3 basis = liveBasis(px.normal);
+            const uint rays = uint(lp.trace.x);
+            float4 sh = 0.0;
+            float2 cocg = 0.0;
+            float open = 0.0;  // the share of the sky: what it shows of itself in reflections
+            bool moving = false;
+            for (uint r = 0; r < rays; ++r)
+            {
+                // Directions by how much they matter for the light on the surface in harmonics L0 + L1, (1 + 2 cos) / 4 pi (half of
+                // them even over the hemisphere, half by the cosine), or by where the light came from. Counted by the chance of
+                // both together, so neither can be wrong about the light, only slower to find it.
+                float2 u = liveSequence(id.xy, lp.table.z, r);
+                float3 direction;
+                if (u.x < share)
+                {
+                    float at = u.x / share * total * 1.1;
+                    uint bin = 0;
+                    for (; bin < LIVE_BINS - 1 && at >= liveBefore[bin] + least; ++bin)
+                        at -= liveBefore[bin] + least;
+                    direction = liveInBin(bin, float2(saturate(at / (liveBefore[bin] + least)), u.y));
+                }
+                else
+                {
+                    u.x = (u.x - share) / (1.0 - share);
+                    const float z = max(u.x < 0.5 ? u.x * 2.0 : sqrt(u.x * 2.0 - 1.0), 1e-3);
+                    const float phi = 2.0 * LIVE_PI * u.y, side = sqrt(max(1.0 - z * z, 0.0));
+                    direction = normalize(mul(float3(side * cos(phi), side * sin(phi), z), basis));
+                }
+                const float cosine = dot(direction, px.normal);
+                if (cosine <= 0.0)
+                    continue;  // (behind the surface: another pixel's light)
+                const float matters = (1.0 + 2.0 * cosine) / (4.0 * LIVE_PI);
+                float chance = matters * (1.0 - share);
+                if (share > 0.0)
+                    chance += share * (liveBefore[liveBin(direction)] + least) / (total * 1.1) * (float(LIVE_BINS) / (4.0 * LIVE_PI));
+                const LiveHit h = liveTrace(px.origin, direction, 0.0, lp.trace.y);
+                float3 light;
+                if (h.t < 0.0)
+                {
+                    light = liveSky(direction);
+                    open += matters / chance;
+                }
+                else
+                {
+                    const float cone = h.t * 0.25;
+                    const LiveSurface s = liveSurface(h, px.origin, direction, cone);
+                    if (s.back)
+                        light = 0.0;
+                    else if (!liveOnScreen(s, cone, light))
+                        light = liveRadiance(s, px.depth + h.t, false, random) * meFrame.exposure.x;
+                    moving = moving || (s.moves && h.t < lp.trace.z);
+                }
+                const float bright = meLuminance(light);
+                if (bright > lp.history.z)
+                    light *= lp.history.z / bright;
+                InterlockedAdd(liveFound[liveBin(direction)], uint(min(bright, lp.history.z) * (matters / chance) * 4096.0));
+                const float3 ycc = meRgbToYCoCg(light) / (chance * float(rays));
+                sh += ycc.x * float4(0.282095, 0.488603 * direction);
+                cocg += ycc.yz * 0.282095;
+            }
+            outA[id.xy] = sh;
+            outB[id.xy] = float4(cocg, open / float(rays), moving ? -px.depth : px.depth);  // (as csSsgiTrace: negative = saw a moving object)
         }
         else
         {
-            const float cone = h.t * 0.25;
-            const LiveSurface s = liveSurface(h, px.origin, direction, cone);
-            if (s.back)
-                light = 0.0;
-            else if (!liveOnScreen(s, cone, light))
-                light = liveRadiance(s, px.depth + h.t, false, random) * meFrame.exposure.x;
-            moving = moving || (s.moves && h.t < lp.trace.z);
+            outA[id.xy] = 0;
+            outB[id.xy] = float4(0, 0, 1, ME_SCREEN_SKY_DEPTH);
         }
-        const float bright = meLuminance(light);
-        if (bright > lp.history.z)
-            light *= lp.history.z / bright;
-        const float3 ycc = meRgbToYCoCg(light) * (weight / float(rays));
-        sh += ycc.x * float4(0.282095, 0.488603 * direction);
-        cocg += ycc.yz * 0.282095;
     }
-    outA[id.xy] = sh;
-    outB[id.xy] = float4(cocg, open / float(rays), moving ? -px.depth : px.depth);  // (as csSsgiTrace: negative = saw a moving object)
+    GroupMemoryBarrierWithGroupSync();
+    const float found = float(liveFound[index]) / 4096.0;
+    liveGuide[(group.y * groups + group.x) * LIVE_BINS + index] = share > 0.0 ? lerp(liveBefore[index], found, 0.1) : found;
 }
 
 // ------------------------------------------------------------------------------ reflections

@@ -22,6 +22,8 @@ struct LiveParams {
 static_assert(sizeof(LiveParams) == 11 * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
+constexpr uint64_t kGuideBytes = 64 * 4;  // LIVE_BINS directions of 8 x 8 pixels
+constexpr float kGuidedShare = 0.5f;      // of the rays
 constexpr uint32_t kSweepParts = 32;      // the whole table in so many frames
 constexpr uint32_t kFramesKept = 180;     // a place nobody asks for
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
@@ -100,6 +102,7 @@ bool LiveLight::init(SceneRenderer& renderer, const ExtensionInit& in, std::stri
     for (uint32_t i = 8; i <= 12; ++i) bind(i, ResourceType::SampledTexture);
     bind(13, ResourceType::Sampler);
     for (uint32_t i = 14; i <= 16; ++i) bind(i, ResourceType::StorageTexture);
+    for (uint32_t i = 17; i <= 18; ++i) bind(i, ResourceType::StorageBuffer);
     setLayout_ = device_->createSetLayout(b, "Live light");
     const rhi::ResourceSetLayout sets[3] = {in.frameSetLayout, setLayout_, in.textureTableLayout};
     if (setLayout_) layout_ = device_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 3), {}, "Live light"});
@@ -141,6 +144,9 @@ void LiveLight::shutdown() {
         f = Frame{};
     }
     for (Buffer* b : {&keys_, &places_, &requests_, &arguments_}) destroy(*b);
+    for (Guide& guide : guides_)
+        for (Buffer& b : guide.buffers) destroy(b);
+    guides_.clear();
     if (sampler_) device_->destroySampler(sampler_);
     if (layout_) device_->destroyPipelineLayout(layout_);
     if (setLayout_) device_->destroySetLayout(setLayout_);
@@ -177,7 +183,7 @@ rhi::ResourceSet LiveLight::allocateSet() {
     for (;; ++f.pool) {
         if (f.pool == f.pools.size()) {
             const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kPassesPerPool},      {rhi::ResourceType::AccelerationStructure, kPassesPerPool},
-                                           {rhi::ResourceType::StorageBuffer, kPassesPerPool * 6},  {rhi::ResourceType::SampledTexture, kPassesPerPool * 5},
+                                           {rhi::ResourceType::StorageBuffer, kPassesPerPool * 8},  {rhi::ResourceType::SampledTexture, kPassesPerPool * 5},
                                            {rhi::ResourceType::Sampler, kPassesPerPool},            {rhi::ResourceType::StorageTexture, kPassesPerPool * 3}};
             const rhi::ResourceSetPool pool = device_->createSetPool(kPassesPerPool, sizes);
             if (!pool) return {};
@@ -233,7 +239,7 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
     t.reflections = s.reflections != 0;
     t.sunShadows = s.sunShadows != 0;
     t.divisor = quality == 1 ? 4 : 2;
-    t.filterPasses = quality == 1 ? 4 : 3;
+    t.filterPasses = 4;
     t.maxHistory = 32;
     t.intensity = std::max(s.intensity, 0.0f);
     t.minSmoothness = std::clamp(s.minSmoothness, 0.0f, 1.0f);
@@ -256,6 +262,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         frame.used = 0;
         for (const rhi::ResourceSetPool p : frame.pools) device_->resetSetPool(p);
         frame.pool = 0;
+        nextGuide_ = 0;
     }
     auto v = std::make_shared<View>();
     v->frame = in.frame;
@@ -393,13 +400,34 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
     const RGTextureDesc low = g.desc(lightA);
     set4(v->params.low, low.width, low.height, 1.0f / static_cast<float>(low.width), 1.0f / static_cast<float>(low.height));
     v->params.trace[3] = in.frame->quality->liveLightQuality == 1 ? 4.0f : 2.0f;
+    // where the light came from in this view's last frame
+    if (nextGuide_ == guides_.size()) guides_.emplace_back();
+    Guide& guide = guides_[nextGuide_++];
+    const uint32_t groupsX = (low.width + 7) / 8, groupsY = (low.height + 7) / 8;
+    if (guide.width != low.width || guide.height != low.height || !guide.buffers[0].buffer || !guide.buffers[1].buffer) {
+        for (Buffer& b : guide.buffers) {
+            destroy(b);
+            b.size = uint64_t{groupsX} * groupsY * kGuideBytes;
+            b.buffer = device_->createBuffer({b.size, rhi::buffer_usage::Storage, rhi::Memory::GpuOnly, "Live light directions"});
+            if (!b.buffer) return false;
+        }
+        guide.width = low.width;
+        guide.height = low.height;
+        guide.used = UINT64_MAX;
+    }
+    const bool guided = guide.used + 1 == device_->frameNumber() && !in.cut;
+    guide.used = device_->frameNumber();
+    guide.now ^= 1u;
+    const rhi::Buffer now = guide.buffers[guide.now].buffer, before = guide.buffers[guide.now ^ 1u].buffer;
+    v->params.sun[1] = guided ? kGuidedShare : 0.0f;
+    v->params.sun[2] = static_cast<float>(groupsX);
     g.addPass("Live Light", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         for (const RGTexture t : {v->pyramid, v->normals, v->motion, v->history}) b.read(t);
         if (in.frame->reads) in.frame->reads(b);
         b.write(lightA);
         b.write(lightB);
         b.sideEffects();  // (asks the cache for places)
-        return [this, v, lightA, lightB, low](RGContext& c) {
+        return [this, v, lightA, lightB, now, before, groupsX, groupsY](RGContext& c) {
             if (!v->built) return;
             using rhi::ResourceType;
             const rhi::ResourceWrite own[] = {rhi::textureWrite(8, ResourceType::SampledTexture, c.view(v->pyramid)),
@@ -407,8 +435,10 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
                                               rhi::textureWrite(10, ResourceType::SampledTexture, c.view(v->motion)),
                                               rhi::textureWrite(11, ResourceType::SampledTexture, c.view(v->history)),
                                               rhi::textureWrite(14, ResourceType::StorageTexture, c.view(lightA), rhi::Layout::General),
-                                              rhi::textureWrite(15, ResourceType::StorageTexture, c.view(lightB), rhi::Layout::General)};
-            dispatch(c.cmd, *v, Trace, own, (low.width + 7) / 8, (low.height + 7) / 8);
+                                              rhi::textureWrite(15, ResourceType::StorageTexture, c.view(lightB), rhi::Layout::General),
+                                              rhi::bufferWrite(17, ResourceType::StorageBuffer, before),
+                                              rhi::bufferWrite(18, ResourceType::StorageBuffer, now)};
+            dispatch(c.cmd, *v, Trace, own, groupsX, groupsY);
             computeBarrier(c.cmd);
         };
     });

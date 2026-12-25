@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -54,6 +54,7 @@
 #include "me/render/SurfaceUv.h"
 #include "me/render/WorldView.h"
 #include "me/render/ClientFrame.h"
+#include "me/rendering/PlacedDecals.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/ReflectionProbe.h"
 #include "me/rendering/RenderingAssets.h"
@@ -63,8 +64,10 @@
 #include "me/world/Builtins.h"
 #include "CodeGen.h"
 #include "Graph.h"
+#include "LayeredLit.h"
 #include "me/assets/MeshLods.h"
 #include "StandardLitGraph.h"
+#include "SurfaceGraphs.h"
 #include "me/terrain/TerrainStore.h"
 #include "VegetationRendering.h"
 #include "me/vegetation/PlantGrids.h"
@@ -454,12 +457,14 @@ bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' 
 bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats of textures
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
 bool g_probesOnly = false;     // --reflection-probes-only: of the GPU tests only reflection probes
+bool g_decalsOnly = false;     // --decals-only: of the GPU tests only decals
 bool g_baseLightOnly = false;  // --base-light-only: of the GPU tests only where surfaces take their base light from
 bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the plants of me.vegetation
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
+bool g_materialsOnly = false;  // --materials-only: of the GPU tests only Standard Lit's maps, Layered Lit and normal maps placed in the world
+bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear coat, cloth and glass
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
-bool g_materialsOnly = false;  // --materials-only: of the GPU tests only the maps of Standard Lit
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -532,6 +537,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "deferred_test.inl"
 #include "base_light_test.inl"
 #include "reflection_probe_test.inl"
+#include "decal_test.inl"
 #include "terrain_test.inl"
 #include "vegetation_test.inl"
 #include "upscaling_test.inl"
@@ -988,6 +994,9 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 }
 
 #include "material_maps_test.inl"
+#include "material_types_test.inl"
+#include "layers_test.inl"
+#include "world_normals_test.inl"
 
 #include "occlusion_test.inl"
 #include "still_test.inl"
@@ -2052,8 +2061,12 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly) {
-        if (g_materialsOnly) testMaterialMaps(app, scene, outPrefix);
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly) {
+        if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
+        if (g_materialsOnly) {
+            testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
+            testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
+        }
         if (g_vegetationOnly) testVegetation(app, scene, outPrefix);
         if (g_terrainOnly) {
             testFarDepth(app, scene, outPrefix);
@@ -2093,6 +2106,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
         if (g_texturesOnly) testTextureFormats(app, scene, outPrefix);
         if (g_probesOnly) testReflectionProbes(app, scene, outPrefix, compat);
+        if (g_decalsOnly) testDecals(app, scene, outPrefix, compat);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -2788,6 +2802,15 @@ int testGpu(const std::string& outPrefix, bool validation) {
         const auto top = gradient.color(static_cast<int>(W / 2), 4);
         std::printf("  gradient sky: top rgb %.3f %.3f %.3f\n", top[0], top[1], top[2]);
         CHECK(top[0] > top[1] && top[0] > top[2]);
+        // as a bake reads it: the same three colors, in nits (after a full round: the sky's light follows a change a few cube faces per frame)
+        for (int i = 0; i < 6; ++i) frame({}, 1.0f);
+        SceneRenderer::SkyLight baked;
+        CHECK(scene.readSkyLight(baked));
+        std::printf("  for a bake: up %.0f %.0f %.0f, horizon %.0f %.0f %.0f, down %.0f %.0f %.0f\n", baked.up.x, baked.up.y, baked.up.z, baked.horizon.x, baked.horizon.y,
+                    baked.horizon.z, baked.down.x, baked.down.y, baked.down.z);
+        CHECK(baked.up.x > 5000 && baked.up.x < 9000 && baked.up.x > 2 * baked.up.y && baked.up.z < 2000);
+        CHECK(baked.horizon.y > 5000 && baked.horizon.y > 2 * baked.horizon.x && baked.down.z > 5000 && baked.down.z > 2 * baked.down.y);
+        CHECK(baked.sun.x == 1.0f);
         // the sky's ambient light can be turned off: the AmbientLight's again
         view = mainView;
         view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
@@ -3218,7 +3241,9 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
     testSurfaceUv(app, scene, outPrefix);
-    testMaterialMaps(app, scene, outPrefix);
+    testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
+    testMaterialTypes(app, scene, outPrefix);
+    testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);
     testTerrainStreaming(app, scene, outPrefix);
@@ -3240,6 +3265,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testDeferred(app, fresh, outPrefix);
             testBaseLight(app, fresh, outPrefix, compat);
             testReflectionProbes(app, fresh, outPrefix, compat);
+            testDecals(app, fresh, outPrefix, compat);
             testOcclusionCulling(app, fresh, outPrefix);
             testShadowCasterOcclusion(app, fresh, outPrefix);
             testTerrainOcclusion(app, fresh, outPrefix);
@@ -3891,6 +3917,26 @@ void testLightBaking() {
     world.destroy(room);
     collectLighting(world, lighting);
     CHECK(lighting.reflectionProbes.empty());
+
+    // decals: the Transform places, turns and scales the box; placed ones come after the components
+    const EntityId stain = world.create();
+    t = world.add<Transform>(stain);
+    t->position = Vec3{3, 0, 0};
+    t->scale = {2, 1, 1};
+    Decal* d = world.add<Decal>(stain);
+    CHECK(d->size.x == 1.0f && d->affectsColor == 1 && d->opacity == 1.0f && d->layers == 0xFFFFFFFFu);  // (defaults as in C#)
+    d->color = 0x80FFFFFFu;
+    PlacedDecal placed;
+    placed.position = Vec3{0, 1, 0};
+    placed.attachedTo = stain;
+    PlacedDecals::instance().place(&world, placed);
+    collectLighting(world, lighting);
+    CHECK(lighting.decals.size() == 2);
+    CHECK(lighting.decals[0].size.x == 2.0f && std::abs(lighting.decals[0].opacity - 128.0f / 255.0f) < 1e-4f);
+    CHECK(Vec3(lighting.decals[1].position).x == 3.0f && Vec3(lighting.decals[1].position).y == 1.0f && lighting.decals[1].size.x == 1.0f);
+    world.destroy(stain);  // what is attached goes with it
+    collectLighting(world, lighting);
+    CHECK(lighting.decals.empty() && PlacedDecals::instance().count(&world) == 0);
 }
 
 // Where the .ppm images go: a prefix with a folder is used as given (the folder is created), a bare
@@ -3928,6 +3974,15 @@ void testShaderVariants() {
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(ME_SHADER_DIR, ec)) {
         const std::string name = entry.path().filename().string();
+        if (entry.path().extension() == ".wgsl") {  // a browser gives a shader 16 textures, the renderer's and its own together (me_tier.slang)
+            std::ifstream in(entry.path());
+            int textures = 0;
+            for (std::string line; std::getline(in, line);)
+                textures += line.find("@binding(") != std::string::npos && line.find(": texture_") != std::string::npos && line.find(": texture_storage") == std::string::npos;
+            if (textures > 16) std::printf("  %s: %d textures\n", name.c_str(), textures);
+            CHECK(textures <= 16);
+            continue;
+        }
         if (entry.path().extension() != ".spv") continue;
         const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
         if (!isCompat) {
@@ -4002,6 +4057,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--still-only") == 0) g_stillOnly = true;
         else if (std::strcmp(argv[i], "--textures-only") == 0) g_texturesOnly = true;
         else if (std::strcmp(argv[i], "--reflection-probes-only") == 0) g_probesOnly = true;
+        else if (std::strcmp(argv[i], "--decals-only") == 0) g_decalsOnly = true;
         else if (std::strcmp(argv[i], "--occlusion-only") == 0) g_occlusionOnly = true;
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--upscaling-only") == 0) g_upscalingOnly = true;
@@ -4011,6 +4067,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
         else if (std::strcmp(argv[i], "--vendors") == 0 && i + 1 < argc) vendorPackages = argv[++i];
         else if (std::strcmp(argv[i], "--materials-only") == 0) g_materialsOnly = true;
+        else if (std::strcmp(argv[i], "--material-types-only") == 0) g_materialTypesOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());

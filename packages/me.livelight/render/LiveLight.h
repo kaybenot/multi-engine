@@ -38,6 +38,13 @@ private:
         size_t pool = 0;
         uint64_t number = UINT64_MAX;
     };
+    // Where a view's light came from in its last frame (LIVE_BINS directions for every 8 x 8 pixels), by its turn in the frame.
+    struct Guide {
+        Buffer buffers[2];
+        uint32_t width = 0, height = 0;  // pixels
+        uint32_t now = 0;
+        uint64_t used = UINT64_MAX;      // device frame
+    };
     struct View;  // what the passes of a view share
     void destroy(Buffer& b);
     uint8_t* upload(uint64_t bytes, rhi::Buffer& buffer, uint64_t& offset);
@@ -67,6 +74,8 @@ private:
     uint32_t tick_ = 0;          // frames it was used
     uint32_t sweepAt_ = 0;
     uint64_t updated_ = UINT64_MAX;  // device frame of the last update
+    std::vector<Guide> guides_;
+    size_t nextGuide_ = 0;
     std::shared_ptr<View> view_;     // of the render() that is recording
 };
 

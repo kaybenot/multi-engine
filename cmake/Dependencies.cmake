@@ -116,6 +116,18 @@ endif()
 set(CMAKE_C_COMPILER_LAUNCHER "${_me_c_launcher}")
 set(CMAKE_CXX_COMPILER_LAUNCHER "${_me_cxx_launcher}")
 
+# --- xatlas: places in a lightmap for the triangles of a model (editor only)
+me_fetch_sources(xatlas https://github.com/jpcy/xatlas/archive/f700c7790aaa030e794b52ba7791a05c085faf0c.tar.gz)
+add_library(me_xatlas STATIC ${xatlas_SOURCE_DIR}/source/xatlas/xatlas.cpp)
+target_include_directories(me_xatlas SYSTEM PUBLIC ${xatlas_SOURCE_DIR}/source/xatlas)
+target_compile_definitions(me_xatlas PRIVATE XA_MULTITHREADED=0)  # the importers have their own threads
+set_target_properties(me_xatlas PROPERTIES CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(me_xatlas PRIVATE /w)
+else()
+    target_compile_options(me_xatlas PRIVATE -w)
+endif()
+
 # --- Texture compression (editor only: games read the result). BC7: the scalar version of bc7e, one file of Basis Universal.
 # BC1 and BC5: rgbcx of bc7enc_rdo.
 me_fetch_files(bc7e https://raw.githubusercontent.com/BinomialLLC/basis_universal/v2_50

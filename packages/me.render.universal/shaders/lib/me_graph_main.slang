@@ -30,6 +30,7 @@
 #include "me_core.slang"
 #include "me_wind.slang"
 #include "me_lighting.slang"
+#include "me_decals.slang"
 #include "me_fog.slang"
 #include "me_gbuffer.slang"
 
@@ -73,9 +74,10 @@ struct MEVertexInput
     // bind pose (skinned meshes: the vertex before skinning; static meshes: the same as above)
     [[vk::location(8)]] float3 bindPosition;
     [[vk::location(9)]] float3 bindNormal;
-    [[vk::location(10)]] uint light;      // per instance: where its light record is
+    [[vk::location(10)]] uint2 light;     // per instance: x = where its light record is, y = its rendering layers
     // per vertex too: the tangent and in w the side of the bitangent (-1 / 1); all 0 when the mesh has none
     [[vk::location(11)]] float4 tangent;
+    [[vk::location(12)]] float2 lightUv;  // per vertex: the place in the object's lightmap (0..1)
 };
 
 struct MEVaryings
@@ -84,7 +86,8 @@ struct MEVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint instLight;  // (up to here surfacelight.slang reads them)
+    nointerpolation uint3 instLight;  // x = light record, y = instance id, z = rendering layers (one place for three: browsers have 16, and one goes to the front face)
+    float2 lightUv;  // (up to here surfacelight.slang reads them)
     float3 normalOS;
     float3 bindPositionOS;
     float3 bindNormalOS;
@@ -95,7 +98,6 @@ struct MEVaryings
     nointerpolation float4 instScalePitch;
     nointerpolation float4 instTint;
     nointerpolation float4 instRollHighlight;
-    nointerpolation uint instanceId;
 };
 
 MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight, uint light)
@@ -122,7 +124,7 @@ float4 meScreenFromClip(float4 clip)
 [shader("vertex")]
 MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint instanceId : SV_VulkanInstanceID)
 {
-    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight, input.light);
+    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight, input.light.x);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(input.rollHighlight.z);  // the entity's own values (MaterialValues), if any
 #endif
@@ -146,6 +148,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
     g.viewDirWS = meViewDirection(g.positionWS);
     g.uv0 = float4(input.uv, 0, 0);
+    g.lightUv = input.lightUv;
     g.vertexColor = float4(meSRGBToLinear(input.color.rgb), input.color.a);
     g.color = g.vertexColor * inst.tint;
     g.clipPos = meWorldToClip(g.positionWS);
@@ -174,8 +177,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instScalePitch = input.scalePitch;
     o.instTint = inst.tint;
     o.instRollHighlight = input.rollHighlight;
-    o.instLight = input.light;
-    o.instanceId = instanceId;
+    o.instLight = uint3(input.light.x, instanceId, input.light.y);
+    o.lightUv = input.lightUv;
     return o;
 }
 
@@ -183,7 +186,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
 // normalize(t * x + b * y + normalWS * z)).
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
-    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight);
+    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight.x);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(v.instRollHighlight.z);
 #endif
@@ -206,6 +209,7 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.bindPositionOS = v.bindPositionOS;
     g.bindNormalOS = normalize(v.bindNormalOS);
     g.uv0 = v.uv0;
+    g.lightUv = v.lightUv;
     meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);  // (derivatives: outside of the branch)
     if (v.tangentWS.w != 0.0 && dot(v.tangentWS.xyz, v.tangentWS.xyz) > 1e-6)
     {
@@ -226,7 +230,7 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.pixelPos = float4(v.position.xy, v.position.z, 1);
     g.screenPos = float4(v.position.x * meFrame.screen.z, 1.0 - v.position.y * meFrame.screen.w, v.position.z, 1);
     g.frontFace = frontFace;
-    g.instanceId = v.instanceId;
+    g.instanceId = v.instLight.y;
     g.vertexId = 0;
     return g;
 }
@@ -242,9 +246,45 @@ void psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace)
         discard;
 }
 
+#if ME_SURFACE_TYPE
+// What the graph's material type adds (me_surface_types.slang): the generated SGSurface has these outputs only then.
+MESurfaceType meSurfaceTypeOf(SGSurface s, MEGraphInput g)
+{
+    MESurfaceType t;
+    t.geometricNormal = g.normalWS;
+    t.coat = s.coat;
+    t.coatSmoothness = s.coatSmoothness;
+    t.sheenColor = s.sheenColor;
+    t.sheenRoughness = s.sheenRoughness;
+    t.subsurface = s.subsurface;
+    t.subsurfaceColor = s.subsurfaceColor;
+    t.thickness = s.thickness;
+    t.translucency = s.translucency;
+    t.translucencyColor = s.translucencyColor;
+    t.transmission = s.transmission;
+    t.ior = s.ior;
+    t.depth = s.depth * meMax3(abs(g.instance.scale));
+    t.absorptionColor = s.absorptionColor;
+    t.absorptionDistance = s.absorptionDistance;
+    t.radius = 0.0;
+    t.spread = 1.0;
+#if ME_SURFACE_TYPE == ME_SURFACE_SKIN
+    float bend = length(fwidth(g.normalWS));
+    float radius = length(fwidth(g.positionWS)) / max(bend, 1e-6);
+    // Light only shows past its edge where the surface bends away. Flatter than a ball of 2 m (of a model at its own size)
+    // it counts as flat: no light past the edge, and thin.
+    float flatness = radius / (2.0 * max(meMax3(abs(g.instance.scale)), 1.0));
+    flatness *= flatness;
+    t.spread = 1.0 / (1.0 + flatness);
+    t.radius = max(radius / (1.0 + flatness * flatness), 0.05);
+#endif
+    return t;
+}
+#endif
+
 // The surface a lit graph's lighting sees (psMain lights it, psGBuffer stores it): the graph's outputs with the
-// normal in world space (t, b: the tangent frame of meFragmentInput).
-MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
+// normal in world space (t, b: the tangent frame of meFragmentInput) and the decals on it (layers: the object's).
+MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b, uint layers)
 {
     MESurface surface;
     surface.baseColor = max(s.baseColor, 0.0);
@@ -265,6 +305,10 @@ MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
 #else
     surface.normalWS = g.normalWS;
 #endif
+#if ME_SURFACE_TYPE
+    surface.type = meSurfaceTypeOf(s, g);
+#endif
+    meApplyDecals(surface, g.positionWS, g.normalWS, layers);
     return surface;
 }
 
@@ -285,7 +329,9 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 #if ME_UNLIT
     float3 color = s.baseColor;
 #else
-    float3 color = meShadeLit(meLitSurface(s, g, t, b), g.positionWS, g.viewDirWS);
+    MESurface surface = meLitSurface(s, g, t, b, v.instLight.z);
+    s.alpha = surface.alpha;
+    float3 color = meShadeLit(surface, g.positionWS, g.viewDirWS);
 #endif
 
     float3 outColor = color;  // the camera color is linear HDR (post-processing encodes it)
@@ -293,6 +339,13 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 #if ME_TRANSPARENT
     outColor = meApplyAtmosphere(outColor, g.positionWS);  // opaque surfaces get these in passes after they are drawn
     outColor = meApplyFog(outColor, g.positionWS);
+#if ME_SURFACE_TYPE == ME_SURFACE_GLASS && !ME_UNLIT
+    // what is behind the glass, the air in front of the glass included: its picture has that air already
+    MEGlass glass = meGlass(surface, g.positionWS, g.viewDirWS);
+    float3 air = meApplyFog(meApplyAtmosphere(float3(0, 0, 0), g.positionWS), g.positionWS);
+    outColor += (glass.color - air * glass.through) * (1.0 - 0.45 * inst.highlight);
+    outColor = max(outColor, 0.0);
+#endif
     float alpha = saturate(s.alpha);
 #if ME_PREMULTIPLY
     outColor *= alpha;
@@ -316,6 +369,6 @@ MEGBufferOutput psGBuffer(MEVaryings v, bool frontFace : SV_IsFrontFace)
     if (s.alpha < s.alphaClip)
         discard;
 #endif
-    return meEncodeGBuffer(meLitSurface(s, g, t, b), g.instance.highlight);
+    return meEncodeGBuffer(meLitSurface(s, g, t, b, v.instLight.z), g.instance.highlight);
 }
 #endif
