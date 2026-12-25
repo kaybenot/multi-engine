@@ -242,6 +242,35 @@ void psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace)
         discard;
 }
 
+#if ME_SURFACE_TYPE
+// What the graph's material type adds (me_surface_types.slang): the generated SGSurface has these outputs only then.
+MESurfaceType meSurfaceTypeOf(SGSurface s, MEGraphInput g)
+{
+    MESurfaceType t;
+    t.geometricNormal = g.normalWS;
+    t.coat = s.coat;
+    t.coatSmoothness = s.coatSmoothness;
+    t.sheenColor = s.sheenColor;
+    t.sheenRoughness = s.sheenRoughness;
+    t.subsurface = s.subsurface;
+    t.subsurfaceColor = s.subsurfaceColor;
+    t.thickness = s.thickness;
+    t.translucency = s.translucency;
+    t.translucencyColor = s.translucencyColor;
+    t.transmission = s.transmission;
+    t.ior = s.ior;
+    t.depth = s.depth * meMax3(abs(g.instance.scale));
+    t.absorptionColor = s.absorptionColor;
+    t.absorptionDistance = s.absorptionDistance;
+    t.radius = 0.0;
+#if ME_SURFACE_TYPE == ME_SURFACE_SKIN
+    float bend = length(fwidth(g.normalWS));
+    t.radius = clamp(length(fwidth(g.positionWS)) / max(bend, 1e-5), 0.0, 0.25);
+#endif
+    return t;
+}
+#endif
+
 // The surface a lit graph's lighting sees (psMain lights it, psGBuffer stores it): the graph's outputs with the
 // normal in world space (t, b: the tangent frame of meFragmentInput).
 MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
@@ -265,6 +294,9 @@ MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
 #else
     surface.normalWS = g.normalWS;
 #endif
+#if ME_SURFACE_TYPE
+    surface.type = meSurfaceTypeOf(s, g);
+#endif
     return surface;
 }
 
@@ -285,7 +317,8 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 #if ME_UNLIT
     float3 color = s.baseColor;
 #else
-    float3 color = meShadeLit(meLitSurface(s, g, t, b), g.positionWS, g.viewDirWS);
+    MESurface surface = meLitSurface(s, g, t, b);
+    float3 color = meShadeLit(surface, g.positionWS, g.viewDirWS);
 #endif
 
     float3 outColor = color;  // the camera color is linear HDR (post-processing encodes it)
@@ -293,6 +326,13 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 #if ME_TRANSPARENT
     outColor = meApplyAtmosphere(outColor, g.positionWS);  // opaque surfaces get these in passes after they are drawn
     outColor = meApplyFog(outColor, g.positionWS);
+#if ME_SURFACE_TYPE == ME_SURFACE_GLASS && !ME_UNLIT
+    // what is behind the glass, the air in front of the glass included: its picture has that air already
+    MEGlass glass = meGlass(surface, g.positionWS, g.viewDirWS);
+    float3 air = meApplyFog(meApplyAtmosphere(float3(0, 0, 0), g.positionWS), g.positionWS);
+    outColor += (glass.color - air * glass.through) * (1.0 - 0.45 * inst.highlight);
+    outColor = max(outColor, 0.0);
+#endif
     float alpha = saturate(s.alpha);
 #if ME_PREMULTIPLY
     outColor *= alpha;

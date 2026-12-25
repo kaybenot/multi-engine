@@ -1,6 +1,6 @@
 #include "me/editor/StandardLit.h"
 
-#include "StandardLitGraph.h"
+#include "SurfaceGraphs.h"
 
 #include <cmath>
 #include <filesystem>
@@ -12,6 +12,7 @@
 #include "me/assets/Material.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 
 namespace me::editor {
@@ -74,6 +75,63 @@ bool ensureStandardLit(AssetDatabase& assets, std::string* error, bool* created)
     assets.ensure(path);
     if (created) *created = true;
     return true;
+}
+
+uint64_t surfaceGraphId(SurfaceType type) { return kStandardLitId + static_cast<uint64_t>(type); }
+
+std::optional<SurfaceType> surfaceTypeOfGraph(uint64_t graph) {
+    if (graph < kStandardLitId || graph - kStandardLitId >= static_cast<uint64_t>(kSurfaceTypeCount)) return std::nullopt;
+    return static_cast<SurfaceType>(graph - kStandardLitId);
+}
+
+bool ensureSurfaceGraph(AssetDatabase& assets, SurfaceType type, std::string* error, bool* created) {
+    if (type == SurfaceType::Standard) return ensureStandardLit(assets, error, created);
+    const AssetId id = surfaceGraphId(type);
+    if (assets.find(id)) return true;
+    const fs::path path = assets.assetsDir() / "Shaders" / (std::string(surfaceGraphName(type)) + ".shadergraph");
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    if (!fs::exists(path, ec)) {
+        std::ofstream out(path, std::ios::binary);
+        out << surfaceGraph(type).dump(2) << "\n";
+        if (!out) {
+            if (error) *error = "cannot write " + pathToUtf8(path);
+            return false;
+        }
+    }
+    fs::path meta = path;
+    meta += ".meta";
+    scene::writeJson(meta, json{{"guid", AssetDatabase::idToString(id)}, {"type", "shader graph"}});
+    assets.ensure(path);
+    if (created) *created = true;
+    return true;
+}
+
+const char* surfaceTypeName(SurfaceType type) {
+    switch (type) {
+        case SurfaceType::Skin: return tr("Skin");
+        case SurfaceType::Leaves: return tr("Leaves (translucent)");
+        case SurfaceType::ClearCoat: return tr("Clear coat");
+        case SurfaceType::Cloth: return tr("Cloth");
+        case SurfaceType::Glass: return tr("Glass");
+        default: return tr("Standard");
+    }
+}
+
+const char* surfaceTypeHint(SurfaceType type) {
+    switch (type) {
+        case SurfaceType::Skin: return tr("Skin: light spreads under the surface, so the edges of shadows turn soft and red, and shines through thin parts like ears.");
+        case SurfaceType::Leaves: return tr("Leaves: light shines through from the other side. Also for grass, paper and curtains.");
+        case SurfaceType::ClearCoat: return tr("Clear coat: a smooth layer of lacquer over the surface. For car paint and varnished wood.");
+        case SurfaceType::Cloth: return tr("Cloth: fibers catch the light at the edges. For velvet, wool and felt.");
+        case SurfaceType::Glass: return tr("Glass: shows what is behind it, bent, blurred when it is not smooth, and colored. Always transparent.");
+        default: return tr("Standard: metal, plastic, wood, stone and most other things.");
+    }
+}
+
+const char* surfaceTypeId(SurfaceType type) {
+    static constexpr const char* kIds[kSurfaceTypeCount] = {"standard", "skin", "leaves", "clearCoat", "cloth", "glass"};
+    return kIds[static_cast<size_t>(type)];
 }
 
 void setValuesForMaps(MaterialFile& material) {

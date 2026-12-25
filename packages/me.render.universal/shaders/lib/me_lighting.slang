@@ -12,6 +12,7 @@
 #include "me_core.slang"
 #include "me_shadows.slang"
 #include "me_screen.slang"
+#include "me_surface_types.slang"
 
 struct MESurface
 {
@@ -23,6 +24,9 @@ struct MESurface
     float occlusion;    // ambient occlusion 0..1
     float alpha;
     MEBaseLight light;  // the light it brings along (meNoBaseLight() for most: me_baselight.slang)
+#if ME_SURFACE_TYPE
+    MESurfaceType type; // what its material type adds (me_surface_types.slang)
+#endif
 };
 
 // ------------------------------------------------------------------------------ light data
@@ -276,6 +280,9 @@ struct MEBrdf
     float3 f0;
     float perceptual;  // perceptual roughness
     float a;           // roughness
+#if ME_SURFACE_TYPE
+    MEBrdfType type;
+#endif
 };
 
 MEBrdf meBrdf(MESurface s, float3 viewDirWS)
@@ -289,6 +296,9 @@ MEBrdf meBrdf(MESurface s, float3 viewDirWS)
     float metallic = saturate(s.metallic);
     b.f0 = lerp(float3(0.04, 0.04, 0.04), s.baseColor, metallic);
     b.diffuseColor = s.baseColor * (1.0 - metallic);
+#if ME_SURFACE_TYPE
+    meTypeBrdf(s, b);
+#endif
     return b;
 }
 
@@ -430,8 +440,17 @@ float3 meShadeLight(MEBrdf b, MELight light, float3 p)
     MELightSample s = meSampleLight(b, light, p);
     if (all(s.radiance <= 0))
         return 0;
+#if ME_SURFACE_TYPE
+    if (!meTypeLit(b, s.l))
+        return 0;
+    float3 place = p, n;
+    meTypeShadowPlace(b, s.l, place, n);
+    s.radiance *= meLocalLightShadow(light, place, n);
+    return meTypeLight(b, light, s, p);
+#else
     s.radiance *= meLocalLightShadow(light, p, b.n);
     return meDirect(b, s.l, s.specularL, s.specularA, s.specularNorm, s.radiance);
+#endif
 }
 
 // Sum of every point / spot / area / extra directional light at a surface point.
@@ -664,10 +683,41 @@ float meSpecularOcclusion(float NdotV, float visibility, float perceptualRoughne
     return saturate(pow(NdotV + visibility, exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility);
 }
 
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+// The surroundings a surface with the normal n reflects along r, with screen-space GI (sh, cocg, visibility: its sample):
+// its light in the reflection direction where the surroundings are closed (a room reflects the room, not the sky), the
+// sky's cubemap (sharp, specular-occluded) where they are open.
+float3 meSsgiEnvironment(float3 positionWS, float3 n, float NdotV, float3 r, float perceptual, float4 sh, float2 cocg, float visibility)
+{
+    float3 surroundings = meSsgiReflection(sh, cocg, r, perceptual * perceptual) * meFrame.ssgi.y;
+    // reflection probes in front of both, not brighter than the light the GI found around here. Only darker: in directions
+    // that are not on screen the GI guesses the sky, which would make a room's reflections glow
+    float4 probes = meReflectionProbes(positionWS, n, r, perceptual, meLuminance(meSsgiIrradiance(sh, cocg, r)) * meFrame.ssgi.y, 1.0);
+    float3 environment = probes.rgb;
+    if (probes.a < 0.996)
+        environment += (surroundings * (1.0 - visibility) + meReflection(r, perceptual) * meSpecularOcclusion(NdotV, visibility, perceptual)) * (1.0 - probes.a);
+    return environment;
+}
+
+// The screen-space reflection (if any) over what the surroundings reflect: from the min smoothness on (faded in over
+// 0.15), blurred for the roughness.
+float3 meOverSsr(float3 environment, float2 uv, float smoothness, float roughness)
+{
+    float fade = saturate((smoothness - meFrame.ssr.y) / 0.15);
+    if (fade <= 0.0)
+        return environment;
+    float4 ssr = meReflectionsResolve(uv, roughness);
+    return lerp(environment, ssr.rgb, ssr.a * fade);
+}
+#endif
+
 float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 {
     MEBrdf b = meBrdf(s, viewDirWS);
 
+#if ME_SURFACE_TYPE
+    float3 direct = meTypeMainLight(b, positionWS);
+#else
     // main light (shadow looked up only where the surface faces it)
     float3 l = meMainLightDirection();
     float3 sun = meMainLightColor();
@@ -682,33 +732,34 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         sun *= shadow * meCloudShadow(positionWS);
     }
     float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
+#endif
     // point / spot / area lights of this pixel's cluster
     direct += meAdditionalLights(b, positionWS);
 
     // ambient: diffuse from the normal, specular from the reflection direction
     float3 r = reflect(-b.v, b.n);
     float3 environment;
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+    float3 coatR = reflect(-b.v, s.type.geometricNormal);  // (the lacquer is smooth where the surface under it is not)
+    float3 coatEnvironment = 0;
+#endif
     float occlusion = saturate(s.occlusion);
     float3 indirect;
     float visibility = -1.0;  // the screen-space GI's (-1: none, GTAO and the base light)
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     if (meSsgiEnabled())
     {
-        // screen-space GI: diffuse light for the normal, and the surroundings' reflection: its light in the reflection
-        // direction where the surroundings are closed (a room reflects the room, not the sky), the sky's cubemap
-        // (sharp, specular-occluded) where they are open. The visibility is in the harmonics already (no AO on top)
+        // screen-space GI: diffuse light for the normal, and the surroundings' reflection. The visibility is in the
+        // harmonics already (no AO on top)
         float4 sh;
         float3 cocgVis;
         meSsgiSample(positionWS, b.n, sh, cocgVis);
         visibility = saturate(cocgVis.z);
         indirect = meSsgiIrradiance(sh, cocgVis.xy, b.n) * meFrame.ssgi.y;
-        float3 surroundings = meSsgiReflection(sh, cocgVis.xy, r, b.a) * meFrame.ssgi.y;
-        // reflection probes in front of both, not brighter than the light the GI found around here. Only darker: in directions
-        // that are not on screen the GI guesses the sky, which would make a room's reflections glow
-        float4 probes = meReflectionProbes(positionWS, b.n, r, b.perceptual, meLuminance(meSsgiIrradiance(sh, cocgVis.xy, r)) * meFrame.ssgi.y, 1.0);
-        environment = probes.rgb;
-        if (probes.a < 0.996)
-            environment += (surroundings * (1.0 - visibility) + meReflection(r, b.perceptual) * meSpecularOcclusion(b.NdotV, visibility, b.perceptual)) * (1.0 - probes.a);
+        environment = meSsgiEnvironment(positionWS, b.n, b.NdotV, r, b.perceptual, sh, cocgVis.xy, visibility);
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+        coatEnvironment = meSsgiEnvironment(positionWS, s.type.geometricNormal, b.type.coatNdotV, coatR, b.type.coatPerceptual, sh, cocgVis.xy, visibility);
+#endif
         direct *= lerp(1.0, visibility, meFrame.ao.y);
     }
     else
@@ -716,6 +767,9 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     {
         indirect = meBaseIrradiance(s.light, positionWS, b.n);
         environment = meBaseReflection(s.light, positionWS, b.n, r, b.perceptual);
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+        coatEnvironment = meBaseReflection(s.light, positionWS, s.type.geometricNormal, coatR, b.type.coatPerceptual);
+#endif
     }
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     // screen-space effects of opaque surfaces (from the depth + normals prepass)
@@ -731,18 +785,22 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         }
         if (meFrame.ssr.x > 0.5)
         {
-            // from the min smoothness on (faded in over 0.15), blurred for the roughness
-            float fade = saturate((s.smoothness - meFrame.ssr.y) / 0.15);
-            if (fade > 0.0)
-            {
-                float4 ssr = meReflectionsResolve(uv, b.a);
-                environment = lerp(environment, ssr.rgb, ssr.a * fade);
-            }
+            environment = meOverSsr(environment, uv, s.smoothness, b.a);
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+            coatEnvironment = meOverSsr(coatEnvironment, uv, s.type.coatSmoothness, b.type.coatA);
+#endif
         }
     }
 #endif
+#if ME_SURFACE_TYPE
+#if ME_SURFACE_TYPE != ME_SURFACE_COAT
+    float3 coatEnvironment = 0;
+#endif
+    float3 ambient = meTypeAmbient(b, s.light, positionWS, indirect, environment, coatEnvironment, visibility < 0.0 ? 1.0 : visibility) * occlusion;
+#else
     float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
     float3 ambient = (b.diffuseColor * indirect + ambientSpecular) * occlusion;
+#endif
 
     return direct + ambient + s.emission;
 }

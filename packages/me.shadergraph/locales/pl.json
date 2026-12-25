@@ -198,6 +198,8 @@
     "Metallic": "Metaliczność",
     "The second one is a smoothness (gloss) map": "Druga to mapa gładkości (gloss)",
     "Pack": "Spakuj",
-    "{} exists already.": "{} już istnieje."
+    "{} exists already.": "{} już istnieje.",
+    "Material of a Type": "Materiał danego typu",
+    "(pick a type)": "(wybierz typ)"
   }
 }

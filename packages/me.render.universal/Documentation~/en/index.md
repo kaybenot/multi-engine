@@ -77,6 +77,16 @@ After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Per
 
 Cubemap skies take HDR panoramas (`.hdr`, equirectangular: twice as wide as high) and ordinary pictures; *Intensity* is the brightness of a texel of value 1 in nits. Ambient light and reflections average the panorama, so a small sun or lamp in it counts with all of its light (up to 60 million nits). Shadows still come from lights: add a Directional Light where the panorama has its sun.
 
+## Glass
+
+What shows through [glass materials](package:me.shadergraph) is a copy of the picture, taken before the glass is drawn, with blurred mips for frosted glass.
+
+| Pass | What it does |
+|---|---|
+| Scene Behind Glass | Color and depth so far, and their mips. Before the nearest glass objects, at most *Quality → Glass layers* times a frame; none without glass in sight. |
+
+With 0 layers and in pictures of reflection probes glass shows the sky and the probes. Types of materials (skin, leaves, clear coat, cloth, glass) are drawn with the forward shader in both lighting paths. Design: `docs/design/material-types.md` in the engine repository.
+
 ## Clouds
 
 **Volumetric Clouds** (physically based sky only; quality level *clouds* 1–3) are a layer between two spheres around the planet (*Bottom Altitude*, *Thickness*). Their shape comes from tileable 3D noise generated at startup (Perlin-Worley and Worley, 64³ and 32³) and a weather map - a texture (r = coverage, g = type: stratus .. cumulus) or procedural noise thresholded by *Coverage* - moved by the wind. The passes:

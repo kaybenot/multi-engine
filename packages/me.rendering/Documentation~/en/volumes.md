@@ -113,4 +113,4 @@ VolumeProfiles.Reset(lowHealth);
 
 ## Quality levels
 
-Project Settings → **Quality** lists what the GPU may spend (Low, Medium, High, Ultra by default): post-processing, bloom quality, the grading LUT size, anti-aliasing, render scale (above 1: supersampling), volumetric fog resolution, clouds and water quality, ambient occlusion, reflections, depth of field, motion blur. Games offer them as graphics options with [GraphicsSettings.QualityLevel](api:GraphicsSettings). Volumes say how things look; quality levels say how much it may cost.
+Project Settings → **Quality** lists what the GPU may spend (Low, Medium, High, Ultra by default): post-processing, bloom quality, the grading LUT size, anti-aliasing, render scale (above 1: supersampling), volumetric fog resolution, clouds and water quality, ambient occlusion, reflections, depth of field, motion blur, glass layers (how many times a frame the picture is copied for what shows through [glass](package:me.shadergraph)). Games offer them as graphics options with [GraphicsSettings.QualityLevel](api:GraphicsSettings). Volumes say how things look; quality levels say how much it may cost.

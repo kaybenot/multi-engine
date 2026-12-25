@@ -274,6 +274,24 @@ int main(int argc, char** argv) {
               "a graph inside a tool answer loads");
     }
 
+    // --- material types: every input of the Fragment node is connected, in all variants
+    for (int type = 0; type < kSurfaceTypeCount; ++type) {
+        Graph g = makeDefaultGraph(MaterialModel::Lit);
+        g.settings.surface = static_cast<SurfaceType>(type);
+        const std::string name = "surface_type_" + std::to_string(type);
+        const NodeId color = g.add("input.color", 0, 0);
+        std::vector<PortDef> ins, outs;
+        lib.portsOf(*g.find(g.master(false)), ins, outs, &g);
+        check(ins.size() == kFirstSurfaceInput + std::size(kSurfaceInputs), name + ": inputs of the Fragment node");
+        for (int i = kFirstSurfaceInput; i < static_cast<int>(ins.size()); ++i) check(g.connect(color, 0, g.master(false), i), name + ": " + ins[static_cast<size_t>(i)].name);
+        check(generateAndCompile(g, name), name);
+        const CodeGenResult r = generate(g, {name});
+        check(r.shader.state.surface == g.settings.surface && r.shader.state.transparent == (g.settings.surface == SurfaceType::Glass), name + ": the shader's state");
+        Graph back;
+        check(fromJson(toJson(g), back) && back.settings.surface == g.settings.surface && toJson(back) == toJson(g), name + ": JSON round trip");
+        check(toJson(g)["settings"].contains("surface") == (type != 0), name + ": only written when it is not the standard one");
+    }
+
     // --- custom function node (inline)
     {
         Graph g = makeDefaultGraph(MaterialModel::Lit);

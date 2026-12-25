@@ -207,6 +207,56 @@ void addSiblings(TextureCollector& textures, ImportedMaterial& im) {
         im.roughness = {both, 3, true};
     }
 }
+
+// Linear, as glTF files have it, to the sRGB of a color property.
+std::array<float, 4> colorValue(const aiColor3D& c) {
+    const auto encode = [](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+    };
+    return {encode(c.r), encode(c.g), encode(c.b), 1.0f};
+}
+
+// What a material is made of (docs/design/material-types.md). A material has one type here: glass before lacquer before cloth.
+void collectType(TextureCollector& textures, const aiMaterial& mat, ImportedMaterial& im) {
+    float transmission = 0, coat = 0;
+    aiColor3D sheen(0, 0, 0);
+    mat.Get(AI_MATKEY_TRANSMISSION_FACTOR, transmission);
+    mat.Get(AI_MATKEY_CLEARCOAT_FACTOR, coat);
+    mat.Get(AI_MATKEY_SHEEN_COLOR_FACTOR, sheen);
+    const auto number = [&](const char* property, float v) { im.typeValues[property] = {v, 0, 0, 0}; };
+    const auto map = [&](const char* property, aiTextureType type, Kind kind, const char* suffix) {
+        if (const int texture = textures.collect(mat, {type}, kind, suffix); texture >= 0) im.typeMaps[property] = texture;
+    };
+    if (transmission > 0.0f) {
+        im.surface = SurfaceType::Glass;
+        number("_Transmission", std::min(transmission, 1.0f));
+        map("_TransmissionMap", aiTextureType_TRANSMISSION, Kind::Data, "_transmission");
+        float ior = 1.5f, thickness = 0, distance = 0;
+        aiColor3D absorption(1, 1, 1);
+        if (mat.Get(AI_MATKEY_REFRACTI, ior) == AI_SUCCESS && ior >= 1.0f) number("_Ior", ior);
+        if (mat.Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, thickness) == AI_SUCCESS && thickness > 0.0f) number("_GlassThickness", thickness);
+        if (mat.Get(AI_MATKEY_VOLUME_ATTENUATION_DISTANCE, distance) == AI_SUCCESS && std::isfinite(distance) && distance > 0.0f && distance < 1e6f &&
+            mat.Get(AI_MATKEY_VOLUME_ATTENUATION_COLOR, absorption) == AI_SUCCESS) {
+            im.typeValues["_AbsorptionColor"] = colorValue(absorption);
+            number("_AbsorptionDistance", distance);
+        }
+    } else if (coat > 0.0f) {
+        im.surface = SurfaceType::ClearCoat;
+        number("_Coat", std::min(coat, 1.0f));
+        float roughness = 0;
+        mat.Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR, roughness);
+        number("_CoatSmoothness", std::clamp(1.0f - roughness, 0.0f, 1.0f));
+        map("_CoatMap", aiTextureType_CLEARCOAT, Kind::Data, "_coat");
+    } else if (std::max({sheen.r, sheen.g, sheen.b}) > 0.0f) {
+        im.surface = SurfaceType::Cloth;
+        im.typeValues["_SheenColor"] = colorValue(sheen);
+        float roughness = 0;
+        mat.Get(AI_MATKEY_SHEEN_ROUGHNESS_FACTOR, roughness);
+        number("_SheenRoughness", std::clamp(roughness, 0.0f, 1.0f));
+        map("_SheenMap", aiTextureType_SHEEN, Kind::Color, "_sheen");
+    }
+}
 }  // namespace
 
 int ImportedMaterial::readyOrm() const {
@@ -221,7 +271,7 @@ bool collectMaterials(const aiScene& scene, const fs::path& source, ModelImport&
     const std::string extension = lower(pathToUtf8(source.extension()));
     const bool gltf = extension == ".gltf" || extension == ".glb";
     TextureCollector textures(scene, source, out);
-    bool glows = false;
+    bool glows = false, typed = false;
     for (unsigned m = 0; m < scene.mNumMaterials; ++m) {
         const aiMaterial& mat = *scene.mMaterials[m];
         ImportedMaterial im;
@@ -255,6 +305,8 @@ bool collectMaterials(const aiScene& scene, const fs::path& source, ModelImport&
             im.occlusion.texture = textures.collect(mat, {aiTextureType_LIGHTMAP}, Kind::Data, "_occlusion");
             mat.Get(AI_MATKEY_GLTF_TEXTURE_SCALE(aiTextureType_NORMALS, 0), im.normalStrength);
             mat.Get(AI_MATKEY_GLTF_TEXTURE_STRENGTH(aiTextureType_LIGHTMAP, 0), im.occlusionStrength);
+            collectType(textures, mat, im);
+            typed = typed || im.surface != SurfaceType::Standard;
         } else {
             if (im.normalMap < 0) {  // OBJ and FBX "bump" is a height map or, more and more often, a normal map
                 aiString bump;
@@ -271,7 +323,7 @@ bool collectMaterials(const aiScene& scene, const fs::path& source, ModelImport&
         glows = glows || (gltf && std::max({im.emission[0], im.emission[1], im.emission[2]}) > 0.0f);
         out.materials.push_back(std::move(im));
     }
-    if (out.textures.empty() && !glows) out.materials.clear();
+    if (out.textures.empty() && !glows && !typed) out.materials.clear();
     return !out.materials.empty();
 }
 
@@ -407,7 +459,7 @@ private:
 
     MaterialFile material(const ImportedMaterial& m) {
         MaterialFile mat;
-        mat.shader = kStandardLitId;
+        mat.shader = surfaceGraphId(m.surface);
         mat.values["_BaseColor"] = m.baseColor;
         mat.values["_Metallic"] = {m.metallic, 0, 0, 0};
         mat.values["_Smoothness"] = {m.smoothness, 0, 0, 0};
@@ -428,6 +480,9 @@ private:
         }
         if (const AssetId emission = texture(m.emissionMap)) mat.textures["_EmissionMap"] = emission;
         if (std::max({m.emission[0], m.emission[1], m.emission[2]}) > 0.0f) mat.values["_EmissionColor"] = {m.emission[0], m.emission[1], m.emission[2], 1};
+        for (const auto& [property, value] : m.typeValues) mat.values[property] = value;
+        for (const auto& [property, index] : m.typeMaps)
+            if (const AssetId map = texture(index)) mat.textures[property] = map;
         return mat;
     }
 
@@ -450,7 +505,7 @@ private:
         for (const auto& [name, id] : mat.textures)
             if (name != "_BaseMap" && name != "_NormalMap") return false;
         if (!sameTexture("_BaseMap", m.baseMap) || !sameTexture("_NormalMap", m.normalMap)) return false;
-        const bool news = m.hasOrm() || m.emissionMap >= 0 || m.normalStrength != 1.0f || std::max({m.emission[0], m.emission[1], m.emission[2]}) > 0.0f ||
+        const bool news = m.surface != SurfaceType::Standard || m.hasOrm() || m.emissionMap >= 0 || m.normalStrength != 1.0f || std::max({m.emission[0], m.emission[1], m.emission[2]}) > 0.0f ||
                           (m.normalMap >= 0 && !mat.textures.contains("_NormalMap"));
         return news;
     }
@@ -467,6 +522,8 @@ private:
 bool writeMaterials(AssetDatabase& assets, const fs::path& modelFile, ModelImport& model, std::string* error, bool* created) {
     if (model.materials.empty() || model.mesh.submeshes.size() != model.materials.size()) return true;
     if (!ensureStandardLit(assets, error, created)) return false;
+    for (const ImportedMaterial& m : model.materials)
+        if (!ensureSurfaceGraph(assets, m.surface, error, created)) return false;
     MaterialWriter writer(assets, modelFile, model, created);
     for (size_t i = 0; i < model.materials.size(); ++i)
         if (!writer.write(model.materials[i], model.mesh.submeshes[i].material, error)) return false;

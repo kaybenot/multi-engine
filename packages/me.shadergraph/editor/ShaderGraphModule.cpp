@@ -174,6 +174,14 @@ public:
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem(tr("Material"))) createMaterial(folder, 0);
+        if (ImGui::BeginMenu(tr("Material of a Type"))) {
+            for (int i = 0; i < kSurfaceTypeCount; ++i) {
+                const SurfaceType type = static_cast<SurfaceType>(i);
+                if (ImGui::MenuItem(surfaceTypeName(type))) createMaterialOfType(folder, type);
+                ImGui::SetItemTooltip("%s", surfaceTypeHint(type));
+            }
+            ImGui::EndMenu();
+        }
     }
 
     void drawFileContextMenu(const AssetInfo& asset) override {
@@ -370,9 +378,18 @@ private:
         if (const AssetInfo* info = context_->assets().findByPath(file)) openGraph(info->id);
     }
 
-    void createMaterial(const fs::path& folder, AssetId shader) {
-        std::string stem = "New Material";
-        if (const AssetInfo* graph = shader ? context_->assets().find(shader) : nullptr) stem = pathToUtf8(graph->path.stem()) + " Material";
+    void createMaterialOfType(const fs::path& folder, SurfaceType type) {
+        std::string error;
+        if (!ensureSurfaceGraph(context_->assets(), type, &error)) {
+            logError("{}", error);
+            return;
+        }
+        createMaterial(folder, surfaceGraphId(type), "New Material");
+    }
+
+    void createMaterial(const fs::path& folder, AssetId shader, std::string stem = {}) {
+        if (const AssetInfo* graph = shader && stem.empty() ? context_->assets().find(shader) : nullptr) stem = pathToUtf8(graph->path.stem()) + " Material";
+        if (stem.empty()) stem = "New Material";
         const fs::path file = uniqueFile(folder, stem, ".mat");
         MaterialFile m;
         m.shader = shader;
@@ -440,7 +457,7 @@ private:
     // A texture of the material. Standard Lit: a new map shows as it is, whatever the defaults of the numbers beside it are.
     void setMap(const std::string& reference, AssetId texture) {
         material_.textures[reference] = texture;
-        if (material_.shader != kStandardLitId) return;
+        if (!surfaceTypeOfGraph(material_.shader)) return;
         if (texture) setValuesForMaps(material_);
         else resetValuesForMap(material_, reference);
     }
@@ -525,6 +542,28 @@ private:
         if (material_.shader) {
             ImGui::SameLine();
             if (ui::smallButton(tr("Edit"))) openGraph(material_.shader);
+        }
+        // what it is made of: one of the engine's graphs, which share their properties, so the maps and values stay
+        if (const auto type = surfaceTypeOfGraph(material_.shader); type || !material_.shader) {
+            if (ImGui::BeginCombo(tr("Type"), type ? surfaceTypeName(*type) : tr("(pick a type)"))) {
+                for (int i = 0; i < kSurfaceTypeCount; ++i) {
+                    const SurfaceType t = static_cast<SurfaceType>(i);
+                    if (ImGui::Selectable(surfaceTypeName(t), type == t) && type != t) {
+                        std::string error;
+                        bool created = false;
+                        if (ensureSurfaceGraph(context_->assets(), t, &error, &created)) {
+                            material_.shader = surfaceGraphId(t);
+                            write = true;
+                            refreshAssets_ |= created;  // (not here: it may replace the asset this inspector is drawing)
+                        } else {
+                            logError("{}", error);
+                        }
+                    }
+                    ImGui::SetItemTooltip("%s", surfaceTypeHint(t));
+                }
+                ImGui::EndCombo();
+            }
+            if (type) ImGui::SetItemTooltip("%s", surfaceTypeHint(*type));
         }
         // when its pipeline is not compiled yet during gameplay (docs/design/pipeline-cache.md)
         {

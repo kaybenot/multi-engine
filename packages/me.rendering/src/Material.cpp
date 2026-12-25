@@ -110,7 +110,8 @@ std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader) {
                      {"depthTest", enumName(s.depthTest, kDepthTests)}, {"alphaClip", s.alphaClip},
                      {"queue", s.queue},                       {"vertexOffset", s.vertexOffset},
                      {"fullScreen", s.fullScreen},             {"vertexSource", s.vertexSource},
-                     {"instancedMaterials", s.instancedMaterials}, {"bindPose", s.bindPose}};
+                     {"instancedMaterials", s.instancedMaterials}, {"bindPose", s.bindPose},
+                     {"surface", static_cast<int>(s.surface)}};
     json props = json::array();
     for (const ShaderProperty& p : shader.properties) {
         json j = {{"name", p.name},       {"reference", p.reference}, {"type", enumName(p.type, kPropertyTypes)},
@@ -263,6 +264,8 @@ bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader&
     s.vertexSource = state.value("vertexSource", static_cast<uint8_t>(0));
     s.instancedMaterials = state.value("instancedMaterials", false);
     s.bindPose = state.value("bindPose", true);
+    const int surface = state.value("surface", 0);
+    s.surface = surface >= 0 && surface < kSurfaceTypeCount ? static_cast<SurfaceType>(surface) : SurfaceType::Standard;
     shader.properties.clear();
     for (const json& j : meta.value("properties", json::array())) {
         ShaderProperty p;

@@ -108,6 +108,10 @@ void testEligibility() {
     s.state.depthTest = DepthTest::Always;
     CHECK(!gbufferEligible(s));  // relies on the forward pass's order
     s.state.depthTest = DepthTest::LessEqual;
+    s.state.surface = SurfaceType::Skin;
+    CHECK(!gbufferEligible(s));  // the G-buffer has no room for what a material type adds
+    s.state.surface = SurfaceType::Standard;
+    CHECK(gbufferEligible(s));
     s.state.depthWrite = false;
     CHECK(!gbufferEligible(s));
     s.state.depthWrite = true;

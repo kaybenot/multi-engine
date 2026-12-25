@@ -6,12 +6,14 @@
 //   <id>.anim   the animation clips of the file, package me.animation
 #include <array>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "me/animation/AnimationClip.h"
 #include "me/animation/Skeleton.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/MeshLods.h"
 
@@ -81,6 +83,11 @@ struct ImportedMaterial {
     // (red, green, blue: glTF) is used as it is, everything else is packed into "<name>_ORM.png".
     ImportedChannel occlusion, roughness, metal;
     float fileMetallic = 0.0f, fileSmoothness = 0.3f;  // what the file's numbers say, maps or not
+    // Clear coat, sheen and glass of glTF files (KHR_materials_*): the material's type, and the values and maps it adds
+    // to those of Standard Lit, by property.
+    SurfaceType surface = SurfaceType::Standard;
+    std::map<std::string, std::array<float, 4>> typeValues;
+    std::map<std::string, int> typeMaps;
 
     bool hasOrm() const { return occlusion.texture >= 0 || roughness.texture >= 0 || metal.texture >= 0; }
     // The texture that already is an ORM map for this material, or -1. (Its red channel may not be occlusion: then

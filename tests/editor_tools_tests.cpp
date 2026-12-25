@@ -1707,6 +1707,32 @@ void testStandardLit() {
     assets.close();
     fs::remove_all(root, ec);
 
+    // the siblings for material types: the properties of Standard Lit and those of the type, each with an id of its own
+    {
+        fs::create_directories(root / "Assets", ec);
+        me::AssetDatabase types;
+        CHECK(types.open(root, &error) && surfaceGraphId(me::SurfaceType::Standard) == kStandardLitId && !surfaceTypeOfGraph(5));
+        const struct {
+            me::SurfaceType type;
+            const char *file, *property;
+        } graphs[] = {{me::SurfaceType::Skin, "Standard Skin", "_Subsurface"},      {me::SurfaceType::Leaves, "Standard Leaves", "_Translucency"},
+                      {me::SurfaceType::ClearCoat, "Standard Clear Coat", "_Coat"}, {me::SurfaceType::Cloth, "Standard Cloth", "_SheenColor"},
+                      {me::SurfaceType::Glass, "Standard Glass", "_Transmission"}};
+        for (const auto& g : graphs) {
+            bool written = false;
+            CHECK(ensureSurfaceGraph(types, g.type, &error, &written) && written && surfaceTypeOfGraph(surfaceGraphId(g.type)) == g.type);
+            const me::AssetInfo* asset = types.find(surfaceGraphId(g.type));
+            CHECK(asset && asset->path.stem() == g.file);
+            if (!asset) continue;
+            const nlohmann::json graph = nlohmann::json::parse(std::ifstream(asset->path, std::ios::binary));
+            CHECK(has(graph, g.property) && has(graph, "_BaseMap") && has(graph, "_OrmMap") && graph["settings"].value("surface", "") == surfaceTypeId(g.type));
+            written = false;
+            CHECK(ensureSurfaceGraph(types, g.type, &error, &written) && !written);
+        }
+        types.close();
+        fs::remove_all(root, ec);
+    }
+
     // numbers that would hide a map
     me::MaterialFile m;
     m.textures["_OrmMap"] = 5;

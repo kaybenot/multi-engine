@@ -92,6 +92,7 @@ class Clouds;
 class ReflectionProbes;
 class TerrainRenderer;
 class ScreenEffects;
+struct Frustum;
 class ScreenSpaceGI;
 class UiTexturePass;
 
@@ -399,6 +400,7 @@ private:
         RGTexture cascades, atlas;     // shadow maps (invalid when none)
         rhi::ResourceSet frameSet = {};
         rhi::ResourceSet casterSet = {};
+        rhi::ResourceSet behindSet = {};  // what glass shows (set 2): the last copy of the scene behind it, one pixel without
         size_t frameOffset = 0;
         uint64_t casterInstanceOffset = 0;
         rhi::Buffer ringBuffer = {};
@@ -639,6 +641,7 @@ private:
         size_t block = SIZE_MAX;
         rhi::ResourceSet textures = {};
         bool table = false;
+        bool behind = false;  // set 2: what is behind glass
     };
     // The pipeline and sets of a draw. ownBlock: every instance is drawn with this material's values, whatever it has (an
     // override material); else shaders that can take the values each instance points to.
@@ -692,6 +695,17 @@ private:
     };
     std::vector<ExtensionTransparent> extensionTransparent_;
     void collectExtensionTransparent();
+    // The transparent draws of a view in their order (the farthest first, queues before): scene items and extensions' draws.
+    struct TransparentDraw {
+        uint32_t index = 0;   // in sorted_, or in extensionTransparent_
+        bool effect = false;
+    };
+    std::vector<TransparentDraw> transparentOrder_;
+    void orderTransparent();
+    // Before which of them the picture is copied for the glass that follows, at most `layers` times (QualityLevel::refractionLayers).
+    std::vector<size_t> glassCopies(uint32_t layers, const Frustum& frustum) const;
+    void drawTransparent(RGContext& c, size_t begin, size_t end);
+    rhi::ResourceSet behindSet(uint32_t frameIndex, rhi::TextureView view);
     // The extension that plays SceneLighting::effects (nullptr: none, package me.vfx is not loaded).
     EffectPlayer* effectPlayer();
     // Motion vectors of the items that moved since the last frame (over the camera's motion).

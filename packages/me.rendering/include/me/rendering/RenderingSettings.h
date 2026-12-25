@@ -145,6 +145,10 @@ struct QualityLevel {
     /// How many sides of their cubes are drawn per frame while probes are captured in the game (Live, On Demand, not baked);
     /// a cube has six. 0: only baked probes are shown.
     uint32_t reflectionProbeFaces = 1;
+    /// Glass (docs/design/material-types.md): how many times a view's picture is copied for it. Each copy lets one more glass
+    /// object show the transparent things behind it (other glass, water, particles), nearest objects first. 1: glass shows only
+    /// what is behind the farthest one. 0: no copies, glass shows the sky and reflection probes instead of the scene.
+    uint32_t refractionLayers = 2;
     /// Simplified copies of models (docs/design/mesh-lod.md): a model is drawn with the simplest copy whose error is
     /// smaller than this many pixels. 0: always the full model.
     float lodPixelError = 1.0f;
