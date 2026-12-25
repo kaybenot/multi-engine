@@ -83,6 +83,12 @@ After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Per
 
 Cubemap skies take HDR panoramas (`.hdr`, equirectangular: twice as wide as high) and ordinary pictures; *Intensity* is the brightness of a texel of value 1 in nits. Ambient light and reflections average the panorama, so a small sun or lamp in it counts with all of its light (up to 60 million nits). Shadows still come from lights: add a Directional Light where the panorama has its sun.
 
+## Patterns of lights
+
+A texture used as the [cookie of a light](package:me.rendering) in a view becomes a layer of the array the maps of decals are in (set 0, binding 30), so a pixel reads the pattern of any light without a texture more: a browser's shader has room for 16. Its size is *Quality → Decal resolution*. Layers are filled before the view is drawn, when a light first uses a texture and when the texture is imported anew; render textures work too (a projector showing what a camera sees) and are copied for every view.
+
+`meSampleLight` applies a light's pattern, `meMainLightPattern(positionWS)` is the main light's (`me_lightpatterns.slang`). Design: `docs/design/light-patterns.md` in the engine repository.
+
 ## Glass
 
 What shows through [glass materials](package:me.shadergraph) is a copy of the picture, taken before the glass is drawn, with blurred mips for frosted glass.

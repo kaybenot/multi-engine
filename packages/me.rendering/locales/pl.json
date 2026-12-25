@@ -416,6 +416,6 @@
     "Decals": "Decale",
     "How many decals a view shows at most, the nearest ones (Decal components and Decals.Place together). 0: none.": "Ile najwyżej decali pokazuje widok, te najbliższe (komponenty Decal i Decals.Place razem). 0: żadnych.",
     "Decal resolution": "Rozdzielczość decali",
-    "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size. Twice as many: sharper up close, four times the memory (512: 1.3 MB a map).": "Bok obrazków, którymi rysowane są decale, w pikselach: każda mapa ich materiałów jest sprowadzana do tego rozmiaru. Dwa razy więcej: ostrzej z bliska, cztery razy więcej pamięci (512: 1,3 MB na mapę)."
+    "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size, and so are the patterns of lights (Cookie). Twice as many: sharper up close, four times the memory (512: 1.3 MB a map).": "Bok obrazków, którymi rysowane są decale, w pikselach: każda mapa ich materiałów jest sprowadzana do tego rozmiaru, tak samo wzory świateł (Cookie). Dwa razy więcej: ostrzej z bliska, cztery razy więcej pamięci (512: 1,3 MB na mapę)."
   }
 }

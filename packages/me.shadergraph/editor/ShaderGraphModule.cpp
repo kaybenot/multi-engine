@@ -701,10 +701,8 @@ private:
         texturePreview_ = TexturePreview{};
     }
 
-    void drawTextureInspector(const AssetInfo& asset) {
-        TextureSettings s = readTextureSettings(asset.path);
+    bool drawTextureSettings(const AssetInfo& asset, TextureSettings& s) {
         bool c = false;
-        ImGui::SeparatorText(tr("Import"));
         int kind = static_cast<int>(s.kind);
         const char* kinds[] = {tr("Color (sRGB)"), tr("Normal map"), tr("Data (linear: masks, roughness, ...)")};
         const bool hdr = asset.path.extension() == ".hdr";  // always linear color
@@ -721,6 +719,16 @@ private:
             if (sizes[i] == s.maxSize) index = i;
         const char* sizeNames[] = {"32", "64", "128", "256", "512", "1024", "2048", "4096", "8192", "16384"};
         if (ImGui::Combo(tr("Max size"), &index, sizeNames, 10)) s.maxSize = sizes[index], c = true;
+        return c;
+    }
+
+    void drawTextureInspector(const AssetInfo& asset) {
+        TextureSettings s = readTextureSettings(asset.path);
+        bool c = false;
+        ImGui::SeparatorText(tr("Import"));
+        const bool profile = asset.path.extension() == ".ies" || asset.path.extension() == ".IES";
+        if (profile) ImGui::TextWrapped("%s", tr("Light profile: how bright a real lamp is in each direction. Choose it as the Cookie of a Point or Spot Light; the light's Intensity stays its brightness."));
+        else c = drawTextureSettings(asset, s);
         if (c) {
             writeTextureSettings(asset.path, s);
             context_->refreshAssets();  // re-imports: the .meta is newer than the texture

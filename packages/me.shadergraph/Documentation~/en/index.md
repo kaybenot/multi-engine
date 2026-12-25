@@ -8,7 +8,7 @@ Shaders built from nodes in the editor. A graph is turned into [Slang](https://s
 | **Unlit** | flat color, effects, UI-like objects |
 | **Full Screen** | post-processing for a Full Screen Pass renderer feature: *Blit Source* is the image so far, *Scene Depth* the depth ([Universal Render Pipeline](package:me.render.universal)) |
 
-The package also imports textures (PNG, JPG, TGA, BMP, HDR; as color, normal map or data) and edits materials (`.mat`: a graph plus property values). It is an editor package: games contain the compiled shaders and imported textures, never the graph editor or the compiler.
+The package also imports textures (PNG, JPG, TGA, BMP, HDR; as color, normal map or data; `.ies` files of lamps as light profiles) and edits materials (`.mat`: a graph plus property values). It is an editor package: games contain the compiled shaders and imported textures, never the graph editor or the compiler.
 
 ## Standard Lit: a material without making a graph
 
@@ -72,7 +72,7 @@ Selecting a texture in the Project window shows how it is imported:
 
 | Setting | |
 |---|---|
-| **Texture type** | *Color (sRGB)* for pictures, *Normal map*, *Data* for masks, roughness and other numbers. New textures start as normal maps or data when their name says so (`_Normal`, `_Roughness`, `_Metallic`, `_AO`, `_ORM`, ...). An `.hdr` picture is always linear color. |
+| **Texture type** | *Color (sRGB)* for pictures, *Normal map*, *Data* for masks, roughness and other numbers. New textures start as normal maps or data when their name says so (`_Normal`, `_Roughness`, `_Metallic`, `_AO`, `_ORM`, ...). An `.hdr` picture is always linear color. An `.ies` file has no settings: it becomes the light profile of a lamp ([patterns of lights](package:me.rendering)). |
 | **Compression** | How the graphics card stores it. *Standard* takes 1 byte per texel, a quarter of the uncompressed size, and is hard to tell from the original. *Low* takes half of that and suits distant or noisy pictures without transparency. *High* looks longer for the best result: the import is slower, the size the same. *None* keeps every value (4 bytes per texel): pixel art, look-up tables. |
 | **Mipmaps** | Smaller copies for textures seen from afar. Keep them on for everything in the world. |
 | **Max size** | Bigger pictures are halved until they fit. |

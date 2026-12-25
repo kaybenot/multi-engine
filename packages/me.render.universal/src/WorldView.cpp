@@ -203,6 +203,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
     out.baked = false;
     out.sunMode = LightMode::Live;
     out.sunMaskChannel = -1;
+    out.sunCookie = 0;
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
         WorldPosition position;
@@ -236,6 +237,11 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 out.sunCastShadows = sun->castShadows != 0;
                 out.sunShadowStrength = sun->shadowStrength;
                 out.sunMode = static_cast<LightMode>(sun->mode);
+                out.sunCookie = sun->cookie;
+                out.sunCookieSize = sun->cookieSize;
+                out.sunPosition = f.position;
+                out.sunRight = f.right;
+                out.sunUp = f.up;
                 first = false;
                 continue;
             }
@@ -246,6 +252,11 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             unpackLinear(sun->color, l.color);
             l.intensity = sun->intensity;
             l.mode = static_cast<LightMode>(sun->mode);
+            l.position = f.position;
+            l.right = f.right;
+            l.up = f.up;
+            l.cookie = sun->cookie;
+            l.cookieSize = sun->cookieSize;
             out.lights.push_back(l);
         }
     }
@@ -262,7 +273,12 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             SceneLight l;
             l.id = e;
             l.type = LightType::Point;
-            l.position = frameOf(e).position;
+            const Frame f = frameOf(e);
+            l.position = f.position;
+            l.direction = f.forward;
+            l.right = f.right;
+            l.up = f.up;
+            l.cookie = p->cookie;
             unpackLinear(p->color, l.color);
             l.intensity = p->intensity;
             l.range = p->range;
@@ -285,6 +301,9 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.range = p->range;
             l.innerAngle = p->innerAngle;
             l.outerAngle = p->outerAngle;
+            l.right = f.right;
+            l.up = f.up;
+            l.cookie = p->cookie;
             l.castShadows = p->castShadows != 0;
             l.shadowStrength = p->shadowStrength;
             l.mode = static_cast<LightMode>(p->mode);

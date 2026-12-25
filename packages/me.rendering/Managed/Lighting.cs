@@ -36,6 +36,10 @@ public partial struct DirectionalLight : IComponent
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
     /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
     [Sync(SyncMode.Reliable)] public LightMode Mode;
+    /// <summary>How many meters the cookie covers before it repeats.</summary>
+    [Sync(SyncMode.Reliable)] public float CookieSize;
+    /// <summary>A texture whose pattern covers the light: shadows of leaves or clouds, a grating. It repeats every <see cref="CookieSize"/> meters around the entity and moves with it. <see cref="AssetRef.None"/>: none.</summary>
+    [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
 
     /// <summary>A slightly warm white sun of 100000 lux that casts full shadows.</summary>
     public DirectionalLight()
@@ -45,6 +49,8 @@ public partial struct DirectionalLight : IComponent
         CastShadows = 1;
         ShadowStrength = 1.0f;
         Mode = LightMode.Live;
+        CookieSize = 10.0f;
+        Cookie = AssetRef.None;
     }
 }
 
@@ -91,6 +97,8 @@ public partial struct PointLight : IComponent
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
     /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
     [Sync(SyncMode.Reliable)] public LightMode Mode;
+    /// <summary>What the light casts: a texture as a panorama around it, or an .ies light profile of a real lamp (hanging along the entity's -Y). <see cref="AssetRef.None"/>: none.</summary>
+    [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
 
     /// <summary>A white light reaching 10 m, without shadows.</summary>
     public PointLight()
@@ -101,6 +109,7 @@ public partial struct PointLight : IComponent
         CastShadows = 0;
         ShadowStrength = 1.0f;
         Mode = LightMode.Live;
+        Cookie = AssetRef.None;
     }
 }
 
@@ -124,6 +133,8 @@ public partial struct SpotLight : IComponent
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
     /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
     [Sync(SyncMode.Reliable)] public LightMode Mode;
+    /// <summary>What the light casts: a texture as a picture over the cone, or an .ies light profile of a real lamp (around the forward axis). <see cref="AssetRef.None"/>: none.</summary>
+    [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
 
     /// <summary>A white cone of about 20°–30° reaching 15 m, without shadows.</summary>
     public SpotLight()
@@ -136,6 +147,7 @@ public partial struct SpotLight : IComponent
         CastShadows = 0;
         ShadowStrength = 1.0f;
         Mode = LightMode.Live;
+        Cookie = AssetRef.None;
     }
 }
 

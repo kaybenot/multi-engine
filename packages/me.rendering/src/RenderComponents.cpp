@@ -101,6 +101,8 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(DirectionalLight, castShadows, UInt, Reliable),
                                                               ME_FIELD(DirectionalLight, shadowStrength, Float, Reliable),
                                                               ME_FIELD(DirectionalLight, mode, UInt, Reliable),
+                                                              ME_FIELD(DirectionalLight, cookieSize, Float, Reliable),
+                                                              ME_FIELD_ASSET(DirectionalLight, cookie, Reliable, ME_ASSET_TYPE(Texture)),
                                                           });
     registry.add<PointLight>(kPointLightName, {
                                                   ME_FIELD(PointLight, color, UInt, Reliable),
@@ -109,6 +111,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                   ME_FIELD(PointLight, castShadows, UInt, Reliable),
                                                   ME_FIELD(PointLight, shadowStrength, Float, Reliable),
                                                   ME_FIELD(PointLight, mode, UInt, Reliable),
+                                                  ME_FIELD_ASSET(PointLight, cookie, Reliable, ME_ASSET_TYPE(Texture)),
                                               });
     registry.add<SpotLight>(kSpotLightName, {
                                                 ME_FIELD(SpotLight, color, UInt, Reliable),
@@ -119,6 +122,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(SpotLight, castShadows, UInt, Reliable),
                                                 ME_FIELD(SpotLight, shadowStrength, Float, Reliable),
                                                 ME_FIELD(SpotLight, mode, UInt, Reliable),
+                                                ME_FIELD_ASSET(SpotLight, cookie, Reliable, ME_ASSET_TYPE(Texture)),
                                             });
     registry.add<AreaLight>(kAreaLightName, {
                                                 ME_FIELD(AreaLight, color, UInt, Reliable),
