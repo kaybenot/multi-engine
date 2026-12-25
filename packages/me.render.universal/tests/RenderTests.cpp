@@ -5,7 +5,9 @@
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
+// --vendors <packages folder>: only the real DLSS, FSR and XeSS, on a graphics card (vendor_test.inl).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <thread>
@@ -20,6 +22,7 @@
 #include <string_view>
 #include <vector>
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
@@ -35,6 +38,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
+#include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
 #include "me/render/Upscaler.h"
 #include "me/render/VulkanAddon.h"
@@ -57,6 +61,17 @@
 #include "me/vegetation/VegetationStore.h"
 #include "me/terrain/TerrainTiles.h"
 #include "me/testing/Check.h"
+#ifdef _WIN32  // the screen, for vendor_test.inl
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#undef near
+#undef far
+#endif
 
 using namespace me;
 using namespace me::render;
@@ -506,6 +521,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "terrain_test.inl"
 #include "vegetation_test.inl"
 #include "upscaling_test.inl"
+#include "vendor_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
 // and the editor's Game view do): each picture lands where it belongs. The cameras look at nothing, so each shows
@@ -3680,7 +3696,7 @@ void testShaderTrace() {
 }
 
 int main(int argc, char** argv) {
-    std::string gpuOut, vfxDir;
+    std::string gpuOut, vfxDir, vendorPackages;
     bool validation = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
@@ -3695,6 +3711,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
+        else if (std::strcmp(argv[i], "--vendors") == 0 && i + 1 < argc) vendorPackages = argv[++i];
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());
@@ -3702,6 +3719,11 @@ int main(int argc, char** argv) {
 #ifdef ME_WEBGPU_BACKEND
     registerWebGpuBackend();
 #endif
+    if (!vendorPackages.empty()) {  // (alone: the packages take part in making the device)
+        testVendors(vendorPackages, outputPrefix(argv[0], gpuOut.empty() ? std::string("vendors") : gpuOut), validation);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     testRangeAllocator();
     testCascades();
     testCascadeFit();
