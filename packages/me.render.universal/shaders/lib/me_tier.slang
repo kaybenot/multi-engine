@@ -76,6 +76,40 @@ float meLoadLevel(int4 c) { return float(c.w); }
 #define ME_DEPTH_TEXTURE(T) T<float>
 #endif
 
+// Browsers let a fragment shader read 16 textures, the renderer's and the material's together. Some of the renderer's give way
+// in WGSL when a material brings many (ME_MATERIAL_TEXTURES: how many; shader graphs get it from the compiler, other shaders
+// define it before their includes), what is missed least first: contact shadows, the normals screen-space GI is told apart by,
+// the clouds' shadows, decals, the directions of lightmaps. Ambient occlusion and screen-space reflections are off on the
+// Compat tier, so its shaders do not name them (me_lighting.slang). shadergraph_tests counts.
+#ifndef ME_MATERIAL_TEXTURES
+#define ME_MATERIAL_TEXTURES 0
+#endif
+#if ME_BACKEND_WEBGPU
+#if defined(ME_TRANSPARENT) && ME_TRANSPARENT  // 5 of the sun, the sky and reflection probes, the air's 2, light probes 3, decals 1, lightmaps 2
+#define ME_FRAME_TEXTURES 13
+#define ME_SCREEN_TEXTURES 0
+#else  // the screen's 4 instead of the air's 2
+#define ME_FRAME_TEXTURES 15
+#define ME_SCREEN_TEXTURES 2  // (of the screen's 4 these can give way)
+#endif
+#if defined(ME_OBJECT_LIGHT) && !ME_OBJECT_LIGHT
+#define ME_TEXTURES_OVER (ME_FRAME_TEXTURES - 2 + ME_MATERIAL_TEXTURES - 16)
+#else
+#define ME_TEXTURES_OVER (ME_FRAME_TEXTURES + ME_MATERIAL_TEXTURES - 16)
+#endif
+#define ME_CONTACT_SHADOWS (ME_TEXTURES_OVER <= 0)
+#define ME_SSGI_NORMALS (ME_TEXTURES_OVER <= 1)
+#define ME_CLOUD_SHADOWS (ME_TEXTURES_OVER <= ME_SCREEN_TEXTURES)
+#define ME_DECALS (ME_TEXTURES_OVER <= ME_SCREEN_TEXTURES + 1)
+#define ME_LIGHTMAP_DATA (ME_TEXTURES_OVER <= ME_SCREEN_TEXTURES + 2)
+#else
+#define ME_CONTACT_SHADOWS 1
+#define ME_SSGI_NORMALS 1
+#define ME_CLOUD_SHADOWS 1
+#define ME_DECALS 1
+#define ME_LIGHTMAP_DATA 1
+#endif
+
 #if ME_TIER_COMPAT && !ME_BACKEND_WEBGPU
 // Screen-space derivatives as the SPIR-V 1.0 instructions: Slang's own ddx / ddy / fwidth raise a
 // fragment shader's SPIR-V version to 1.4, which a Vulkan 1.1 device cannot load.

@@ -562,6 +562,7 @@ void SceneViewPanel::draw() {
             // what the view's colors mean (surfacelight.slang has the same ones)
             const std::pair<ImU32, const char*> legend[] = {{ui::overlayColor(ui::Hue::Blue), tr("Sky / Ambient Light")},
                                                             {ui::overlayColor(ui::Hue::Green), tr("The object's own light")},
+                                                            {ui::overlayColor(ui::Hue::Yellow), tr("Lightmap")},
                                                             {ui::overlayColor(ui::Hue::Violet), tr("Light probes")},
                                                             {ui::overlayColor(ui::Hue::Orange), tr("Striped: waits for a bake")}};
             const float line = ImGui::GetTextLineHeightWithSpacing(), pad = line * 0.4f;
@@ -771,6 +772,10 @@ void SceneViewPanel::draw() {
         tool.focused = ImGui::IsWindowFocused();
         tool.mouse = ImGui::GetMousePos();
         viewportRay(tool.mouse, tool.rayOrigin, tool.rayDirection);
+        tool.raycastPackages = [this](Vec3 origin, Vec3 direction, float& distance) {
+            EntityId hit = kInvalidEntity;
+            return packageRaycast(origin, direction, distance, hit);
+        };
         tool.gizmoOperation = gizmoOperation_;
         tool.gizmoLocal = gizmoLocal_;
         tool.snap = snap_;
@@ -941,6 +946,7 @@ void SceneViewPanel::render(rhi::CommandList& cmd, uint32_t frameIndex) {
     // what packages add near the camera (trees): not entities, so nothing to pick
     if (const World* world = context_.editor.viewedWorld()) {
         render::collectExtensionItems(*world, renderer, {render::itemView(view)}, drawItems_);
+        render::lightDrawItems(*world, renderer, {render::itemView(view)}, drawItems_);
         const SkinPoseView poseView = render::skinPoseView(view);  // (what this view shows is posed every frame, as in the game's)
         if (SkinPoseSource* source = skinPoseSource()) source->viewed(*world, &poseView, 1);
     }

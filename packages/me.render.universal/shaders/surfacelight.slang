@@ -11,13 +11,14 @@ struct SurfaceLightVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint instLight;
+    nointerpolation uint3 instLight;
+    float2 lightUv;
 };
 
 [shader("fragment")]
 uint4 psSurfaceLight(SurfaceLightVaryings v) : SV_Target
 {
-    return meEncodeBaseLight(meObjectBaseLight(v.instLight, float2(0, 0)));
+    return meEncodeBaseLight(meObjectBaseLight(v.instLight.x, v.lightUv, normalize(v.normalWS)));
 }
 
 // ------------------------------------------------------------------------------ the editor's view
@@ -51,7 +52,7 @@ void csLightSources(uint3 id : SV_DispatchThreadID)
     if (meSurfaceLightsDrawn())
         b = meDecodeBaseLight(surfaceLights.Load(p));
     float3 positionWS = meWorldPositionFromDepth((float2(id.xy) + 0.5) * meFrame.screen.zw, depth);
-    float3 color = kSourceColors[min(meBaseSource(b, positionWS), 2u)];
+    float3 color = kSourceColors[min(meBaseSource(b, positionWS), 3u)];
     // waits for a bake: stripes of its color over what lights it until then
     if ((b.object & ME_BASE_WAITS) != 0u && ((id.x + id.y) / 6u) % 2u == 0u)
         color = kWaitsColor;

@@ -6,13 +6,16 @@
 //   <id>.anim   the animation clips of the file, package me.animation
 #include <array>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "me/animation/AnimationClip.h"
 #include "me/animation/Skeleton.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
+#include "MeshUnwrap.h"
 #include "me/assets/MeshLods.h"
 
 namespace me::editor {
@@ -40,6 +43,7 @@ struct ImportSettings {
     // "lods": {"enabled": true, "count": 6, "reduction": 0.5, "minTriangles": 64, "maxError": 0.1}: simplified copies for
     // drawing the model far away (docs/design/mesh-lod.md); only what differs from the defaults is written
     MeshLodSettings lods;
+    UnwrapSettings lightmap;  // "lightmap" (MeshUnwrap.h): places in a lightmap for its triangles
 };
 
 // A model file this package imports: AssetType::Model but not the modeler's .polymesh.
@@ -81,6 +85,11 @@ struct ImportedMaterial {
     // (red, green, blue: glTF) is used as it is, everything else is packed into "<name>_ORM.png".
     ImportedChannel occlusion, roughness, metal;
     float fileMetallic = 0.0f, fileSmoothness = 0.3f;  // what the file's numbers say, maps or not
+    // Clear coat, sheen and glass of glTF files (KHR_materials_*): the material's type, and the values and maps it adds
+    // to those of Standard Lit, by property.
+    SurfaceType surface = SurfaceType::Standard;
+    std::map<std::string, std::array<float, 4>> typeValues;
+    std::map<std::string, int> typeMaps;
 
     bool hasOrm() const { return occlusion.texture >= 0 || roughness.texture >= 0 || metal.texture >= 0; }
     // The texture that already is an ORM map for this material, or -1. (Its red channel may not be occlusion: then
@@ -90,6 +99,7 @@ struct ImportedMaterial {
 
 struct ModelImport {
     MeshLodSettings lods;           // how writeModelImport() simplifies the mesh (from the import settings)
+    UnwrapSettings lightmap;        // the same for its places in a lightmap
     MeshData mesh;                  // skinned (mesh.skin) when the skeleton is not empty
     anim::Skeleton skeleton;        // empty: a static model (its node transforms are baked in)
     anim::AnimationClipSet clips;

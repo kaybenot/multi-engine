@@ -10,6 +10,7 @@ What the world looks like, as plain data that every process shares. This package
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
 | [LightBaking](api:LightBaking) | what a bake of the light does with a `Static` entity: a lightmap (as without the component), light probes only, or nothing; and how fine its lightmap is. Lights have a `Mode` for the same purpose. See the manual, [light modes](shadows-and-gi.md) |
 | [ReflectionProbe](api:ReflectionProbe) | what shiny surfaces in a box reflect: the surroundings of one place in it, baked, taken on demand or live |
+| [Decal](api:Decal) | a picture thrown onto the surfaces in a box: dirt, cracks, markings; marks from code: [Decals](api:Decals) (manual: [Decals](decals.md)) |
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
 | [Volume](api:Volume) | post-processing, sky, fog and clouds for a place or everywhere, from a `.volume` profile. See [Volumes](volumes.md) |
 | [LocalFogVolume](api:LocalFogVolume) | a box of volumetric fog |
@@ -95,6 +96,26 @@ World.Add(e, Collider.FromMesh(ramp));             // package me.physics
 - Far away the mesh is drawn with fewer triangles, like an imported model. The copies are made in the background when it is first drawn, and open edges stay as they are, so pieces of ground next to each other show no gap. Set [MeshData.Simplify](api:MeshData.Simplify) to false for a mesh that you replace all the time.
 - [MeshData.Use](api:MeshData.Use) says what it is for: `MeshUse.Draw` for things nobody bumps into, `MeshUse.Collide` for a coarser mesh that only collides.
 
+### Ground of several textures
+
+A road's shoulder that passes into grass is one mesh with weights: `MeshData.Layers` says how much of four layers each vertex shows, and what they leave is the material's base. The material decides what the layers look like: Create → **Layered Material** makes one with the shader *Layered Lit* ([Shader Graph](package:me.shadergraph)).
+
+```csharp
+// across the road: asphalt is layer 1, gravel layer 2, the base is grass
+for (int i = 0; i <= Steps; i++)
+{
+    float side = MathF.Abs(i / (float)Steps - 0.5f) * Width;       // m from the middle
+    float asphalt = Math.Clamp((3.5f - side) / 0.3f, 0, 1);
+    float gravel = Math.Clamp((5.5f - side) / 1.5f, 0, 1) * (1 - asphalt);
+    mesh.AddVertex(PointAcross(i));
+    mesh.Layers.Add(new Vector4(asphalt, gravel, 0, 0));
+}
+AssetRef road = RuntimeMeshes.Set(name, mesh);
+World.Add(e, new Model { Mesh = road, Material = groundMaterial });  // an AssetRef field set in the Inspector
+```
+
+The layers are placed in the world, so the pieces of a ground fit together without texture coordinates. Weights change between two vertices: put vertices closer together where an edge should be sharp, and give the layers height maps so that stones stand out of the grass instead of fading. A mesh has `Colors` or `Layers`, not both.
+
 The sample **Ground from Code** of [Physics](package:me.physics) has a server and clients that make the same hills, with balls rolling down them.
 
 ## Per-entity material values
@@ -115,11 +136,11 @@ A texture property takes a texture or a render texture; an empty one means the m
 
 ## Rendering layers
 
-`Model.Layers` is a bit mask (layer 0 = 1, layer 1 = 2, ...). It does not hide anything by itself: renderer features use it to pick objects, e.g. draw layer 1 again as an outline or through walls (Project Settings → Rendering → Renderer Features).
+`Model.Layers` is a bit mask (layer 0 = 1, layer 1 = 2, ...). It does not hide anything by itself: decals (`Decal.Layers`) and renderer features use it to pick objects, e.g. draw layer 1 again as an outline or through walls (Project Settings → Rendering → Renderer Features).
 
 ## Settings
 
-Project Settings → **Rendering**: background color, field of view, render path, light limits, shadows (cascades, resolution, filtering: hardware PCF or PCSS soft shadows, local light atlas and caching, bias), the list of **renderer features**, **light assignment** and **culling** (Auto, CPU or GPU: on Auto, views with many lights sort them into clusters in a compute shader, and large scenes are culled on the GPU and drawn with multi-draw indirect where the device can), the **mesh arena** (how big the buffers that static meshes share get, so that one call draws different meshes; see [graphics hardware](graphics-hardware.md)), **mesh memory** (how much the meshes on the graphics card may take before unused ones are dropped), **material batching** (one call draws objects with different materials of one shader graph), the **Graphics API** (what a game client tries first: Auto = Vulkan, and WebGPU with the package [Graphics (WebGPU)](package:me.graphics.webgpu) when Vulkan cannot run) and **Full tier** (off: game clients use the Compat tier on every computer, to see how the game looks on older graphics cards). They are stored here, in the data package, so that a dedicated server build carries the same settings file; only clients use them.
+Project Settings → **Rendering**: background color, field of view, render path, light limits, shadows (cascades, resolution, filtering: hardware PCF or PCSS soft shadows, local light atlas and caching, bias), the list of **renderer features**, **light assignment** and **culling** (Auto, CPU or GPU: on Auto, views with many lights sort them into clusters in a compute shader, and large scenes are culled on the GPU and drawn with multi-draw indirect where the device can), the **mesh arena** (how big the buffers that static meshes share get, so that one call draws different meshes; see [graphics hardware](graphics-hardware.md)), **mesh memory** (how much the meshes on the graphics card may take before unused ones are dropped), **placed decals** (how many marks from code a world keeps), **material batching** (one call draws objects with different materials of one shader graph), the **Graphics API** (what a game client tries first: Auto = Vulkan, and WebGPU with the package [Graphics (WebGPU)](package:me.graphics.webgpu) when Vulkan cannot run) and **Full tier** (off: game clients use the Compat tier on every computer, to see how the game looks on older graphics cards). They are stored here, in the data package, so that a dedicated server build carries the same settings file; only clients use them.
 
 ## The graphics device (C#)
 

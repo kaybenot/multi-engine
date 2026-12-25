@@ -13,6 +13,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/StandardLit.h"
 #include "me/render/SceneRenderer.h"
 
 namespace me::shadergraph {
@@ -691,10 +692,19 @@ void GraphEditor::drawGraphSettings() {
         ::me::editor::ui::hint(tr("UV is the position on screen (0..1 from the top left). Blit Source and Scene Depth are in Input > Full Screen."));
         return;
     }
-    int surface = s.transparent ? 1 : 0;
+    if (s.model == MaterialModel::Lit) {
+        int type = static_cast<int>(s.surface);
+        const char* types[kSurfaceTypeCount];
+        for (int i = 0; i < kSurfaceTypeCount; ++i) types[i] = editor::surfaceTypeName(static_cast<SurfaceType>(i));
+        if (ImGui::Combo(tr("Type"), &type, types, kSurfaceTypeCount)) s.surface = static_cast<SurfaceType>(type), c = true;
+        ImGui::SetItemTooltip("%s", editor::surfaceTypeHint(s.surface));
+    }
+    int surface = s.isTransparent() ? 1 : 0;
     const char* surfaces[] = {tr("Opaque"), tr("Transparent")};
+    ImGui::BeginDisabled(s.glass());  // (always drawn over what shows through it)
     if (ImGui::Combo(tr("Surface"), &surface, surfaces, 2)) s.transparent = surface == 1, c = true;
-    if (s.transparent) {
+    ImGui::EndDisabled();
+    if (s.transparent && !s.glass()) {
         int blend = static_cast<int>(s.blend);
         const char* blends[] = {tr("Alpha"), tr("Premultiply"), tr("Additive"), tr("Multiply")};
         if (ImGui::Combo(tr("Blend"), &blend, blends, 4)) s.blend = static_cast<BlendMode>(blend), c = true;
@@ -927,12 +937,13 @@ std::vector<PortDef> GraphEditor::visibleInputs(const Node& node, std::vector<bo
     std::vector<PortDef> ins, outs;
     NodeLibrary::instance().portsOf(node, ins, outs, &graph_);
     visible.assign(ins.size(), true);
-    if (node.type == "master.fragment" && ins.size() == 8) {
+    if (node.type == "master.fragment" && ins.size() == kFirstSurfaceInput + std::size(kSurfaceInputs)) {
         const bool lit = graph_.settings.model == MaterialModel::Lit;
         const bool fullScreen = graph_.settings.model == MaterialModel::FullScreen;
         for (int i = 1; i <= 5; ++i) visible[static_cast<size_t>(i)] = lit;
-        visible[6] = graph_.settings.transparent || (graph_.settings.alphaClip && !fullScreen);
+        visible[6] = graph_.settings.isTransparent() || (graph_.settings.alphaClip && !fullScreen);
         visible[7] = graph_.settings.alphaClip && !fullScreen;
+        for (size_t i = 0; i < std::size(kSurfaceInputs); ++i) visible[kFirstSurfaceInput + i] = kSurfaceInputs[i].type == graph_.settings.surfaceType();
         if (lit) ins[1].name = graph_.settings.normalSpace == NormalSpace::Tangent  ? "Normal (Tangent Space)"
                                : graph_.settings.normalSpace == NormalSpace::Object ? "Normal (Object Space)"
                                                                                      : "Normal (World Space)";

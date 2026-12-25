@@ -10,7 +10,9 @@
 #include "me/assets/RuntimeMeshes.h"
 #include "me/core/Export.h"
 #include "me/rendering/Environment.h"
+#include "me/rendering/PlacedDecals.h"
 #include "me/rendering/RenderingSettings.h"
+#include "me/runtime/WorldHost.h"
 
 using namespace me;
 
@@ -249,3 +251,24 @@ extern "C" ME_EXPORT uint64_t meRuntimeMeshSet(uint64_t owner, const char* name,
 extern "C" ME_EXPORT int32_t meRuntimeMeshRemove(uint64_t owner, uint64_t id) { return RuntimeMeshes::instance().remove(owner, id) ? 1 : 0; }
 extern "C" ME_EXPORT void meRuntimeMeshRemoveAll(uint64_t owner) { RuntimeMeshes::instance().removeAll(owner); }
 extern "C" ME_EXPORT int32_t meRuntimeMeshExists(uint64_t id) { return RuntimeMeshes::instance().contains(id) ? 1 : 0; }
+
+// ---- decals placed by game code (MultiEngine.Decals): host is the WorldHost of the calling client
+
+extern "C" ME_EXPORT uint64_t meDecalPlace(void* host, const Decal* decal, const float* position6, const float* rotation4, uint32_t attachedTo, float lifetime, float fadeOut) {
+    if (!host || !decal || !position6 || !rotation4) return 0;
+    PlacedDecal d;
+    d.decal = *decal;
+    d.position = worldPosition(position6);
+    d.rotation = {rotation4[0], rotation4[1], rotation4[2], rotation4[3]};
+    d.attachedTo = attachedTo;
+    d.lifetime = lifetime;
+    d.fadeOut = fadeOut;
+    return PlacedDecals::instance().place(&worldHostOf(host)->hostWorld(), d);
+}
+extern "C" ME_EXPORT int32_t meDecalRemove(uint64_t id) { return PlacedDecals::instance().remove(id) ? 1 : 0; }
+extern "C" ME_EXPORT void meDecalClear(void* host) {
+    if (host) PlacedDecals::instance().clear(&worldHostOf(host)->hostWorld());
+}
+extern "C" ME_EXPORT int32_t meDecalCount(void* host) {
+    return host ? static_cast<int32_t>(PlacedDecals::instance().count(&worldHostOf(host)->hostWorld())) : 0;
+}

@@ -800,6 +800,13 @@ void ProjectSettingsPanel::draw() {
             }
             help(tr("When the meshes on the GPU take more than this, those that nothing has shown for some seconds are dropped and loaded "
                     "again when they are needed. Meshes in use always stay. 0: no limit."));
+            int placedDecals = static_cast<int>(std::min<uint32_t>(r.maxPlacedDecals, INT_MAX));
+            if (ui::sliderInt(tr("Placed decals"), &placedDecals, 0, 8192, "%d", 0)) {
+                r.maxPlacedDecals = static_cast<uint32_t>(placedDecals);
+                changed = true;
+            }
+            help(tr("How many decals left by code (C#: Decals.Place: bullet holes, blood, footprints) a world keeps. When there are more, "
+                    "the oldest fade out. Decals placed in the scene do not count. 0: no limit."));
             changed |= ImGui::Checkbox(tr("Material batching"), &r.materialBatching);
             help(tr("Objects whose materials use the same shader graph are drawn with one call; each keeps the values and textures of its "
                     "own material. Without texture tables (WebGPU, older GPUs) only materials with the same textures share a call. "

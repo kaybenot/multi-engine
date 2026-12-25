@@ -61,6 +61,12 @@ Renderer features before post-processing see the HDR image (values above 1, pre-
 
 The probes of a pixel come from the light clusters, so there can be many in sight, and they work in forward, deferred, on transparent materials, terrain and water. For tools: `SceneRenderer::bakeReflectionProbe`, `reflectionProbeStats`. For AI assistants: `reflection_probes_bake`. Design: `docs/design/reflection-probes.md` in the engine's repository.
 
+## Decals
+
+A [Decal](api:Decal) changes the surfaces in its box before they are lit, so it works in forward, deferred, with MSAA, on terrain and on transparent materials, and costs no extra draw calls. How to use them: the manual's [Decals](decals.md).
+
+The shader finds the decals of a pixel through the light clusters. The maps of their materials are copied into one texture array (pass-free: a few compute dispatches when a material comes into sight), so any number of materials needs one texture. *Quality → Decals* and *Decal resolution* set how many are shown and how sharp they are. A shader of a package that lights its own surfaces calls `meApplyDecals` (`lib/me_decals.slang`) between filling `MESurface` and lighting it. For tools: `SceneRenderer::decalStats`. Design: `docs/design/decals.md` in the engine's repository.
+
 ## Sky, ambient light and reflections
 
 The **Visual Environment** volume effect picks the sky: *None* (the camera's background color), *Gradient* (three colors), *Cubemap* (an equirectangular panorama texture; its intensity in nits) or *Physically Based* (an Earth-like atmosphere after Hillaire 2020). Every frame, before the opaque pass:
@@ -76,6 +82,16 @@ The **Visual Environment** volume effect picks the sky: *None* (the camera's bac
 After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
 
 Cubemap skies take HDR panoramas (`.hdr`, equirectangular: twice as wide as high) and ordinary pictures; *Intensity* is the brightness of a texel of value 1 in nits. Ambient light and reflections average the panorama, so a small sun or lamp in it counts with all of its light (up to 60 million nits). Shadows still come from lights: add a Directional Light where the panorama has its sun.
+
+## Glass
+
+What shows through [glass materials](package:me.shadergraph) is a copy of the picture, taken before the glass is drawn, with blurred mips for frosted glass.
+
+| Pass | What it does |
+|---|---|
+| Scene Behind Glass | Color and depth so far, and their mips. Before the nearest glass objects, at most *Quality → Glass layers* times a frame; none without glass in sight. |
+
+With 0 layers and in pictures of reflection probes glass shows the sky and the probes. Types of materials (skin, leaves, clear coat, cloth, glass) are drawn with the forward shader in both lighting paths. Design: `docs/design/material-types.md` in the engine repository.
 
 ## Clouds
 

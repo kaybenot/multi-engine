@@ -39,6 +39,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Vegetation", ".
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Splines", "..\packages\me.splines\Managed\MultiEngine.Splines.csproj", "{8A2D6F40-51B7-4C3E-9E08-6B1F4D7C2A95}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Lightmaps", "..\packages\me.lightmaps\Managed\MultiEngine.Lightmaps.csproj", "{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.LightProbes", "..\packages\me.lightprobes\Managed\MultiEngine.LightProbes.csproj", "{5C1F0B7E-93D4-4A86-B2E1-7D60C8A4F319}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "MultiEngine.Vfx", "..\packages\me.vfx\Managed\MultiEngine.Vfx.csproj", "{3C7A51E2-9B4D-4E86-A1F0-5D2B8C6E7F19}"
@@ -275,6 +277,18 @@ Global
 		{8A2D6F40-51B7-4C3E-9E08-6B1F4D7C2A95}.Release|x64.Build.0 = Release|Any CPU
 		{8A2D6F40-51B7-4C3E-9E08-6B1F4D7C2A95}.Release|x86.ActiveCfg = Release|Any CPU
 		{8A2D6F40-51B7-4C3E-9E08-6B1F4D7C2A95}.Release|x86.Build.0 = Release|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Debug|x64.Build.0 = Debug|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Debug|x86.Build.0 = Debug|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Release|x64.ActiveCfg = Release|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Release|x64.Build.0 = Release|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Release|x86.ActiveCfg = Release|Any CPU
+		{3E7B91C4-2D5A-4F60-8B1C-94A6E0D37F52}.Release|x86.Build.0 = Release|Any CPU
 		{5C1F0B7E-93D4-4A86-B2E1-7D60C8A4F319}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{5C1F0B7E-93D4-4A86-B2E1-7D60C8A4F319}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{5C1F0B7E-93D4-4A86-B2E1-7D60C8A4F319}.Debug|x64.ActiveCfg = Debug|Any CPU

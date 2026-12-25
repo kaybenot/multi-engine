@@ -1,5 +1,7 @@
 # Maps in materials
 
+> The ORM map's alpha may hold a height: [layered surfaces](layered-surfaces.md) blend by it. Standard Lit ignores it.
+
 Standard Lit, the material of imported models, had a color and a normal map; metallic and smoothness were one number for the
 whole surface, and occlusion and emission maps did not exist. The model import dropped what files say about them, and a model
 without a color texture got no materials at all. Now a model with a full set of maps looks right without anyone touching it.
@@ -76,5 +78,5 @@ maps...**). For AI assistants: `material_create` does the same, `texture_pack_or
 
 - Models have one set of texture coordinates: a map that uses the second is left out, with a warning.
 - Occlusion darkens the surrounding light only, not the sun and lamps.
-- glTF's specular, clearcoat, sheen and transmission are not read (material types are another part of the plan).
+- glTF's specular is not read. (Clearcoat, sheen and transmission are, as [material types](material-types.md).)
 - 4 more bytes per vertex: 11% more memory for vertices. The frame time on a graphics card has not been measured.

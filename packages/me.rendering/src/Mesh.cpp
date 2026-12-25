@@ -42,6 +42,10 @@ struct LodHeader {
 };
 }  // namespace
 
+bool MeshData::hasLightUvs() const {
+    return std::any_of(vertices.begin(), vertices.end(), [](const MeshVertex& v) { return v.lightUv[0] != 0 || v.lightUv[1] != 0; });
+}
+
 void computeBounds(MeshData& mesh) {
     constexpr float inf = std::numeric_limits<float>::infinity();
     Vec3 mn{inf, inf, inf}, mx{-inf, -inf, -inf};
@@ -126,15 +130,15 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     }
     mesh.vertices.resize(h.vertexCount);
     mesh.indices.resize(h.indexCount);
-    if (h.version >= 5) {
+    if (h.version >= 6) {
         in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(h.vertexCount * sizeof(MeshVertex)));
-    } else {  // the same vertex without a tangent, which was added at its end
-        constexpr size_t kOldVertex = offsetof(MeshVertex, tangent);
+    } else {  // the same vertex without what was added at its end: the place in a lightmap, before version 5 the tangent too
+        const size_t kOldVertex = h.version >= 5 ? offsetof(MeshVertex, lightUv) : offsetof(MeshVertex, tangent);
         std::vector<char> old(h.vertexCount * kOldVertex);
         in.read(old.data(), static_cast<std::streamsize>(old.size()));
         for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            mesh.vertices[v] = MeshVertex{};
             std::memcpy(&mesh.vertices[v], old.data() + v * kOldVertex, kOldVertex);
-            mesh.vertices[v].tangent = 0;
         }
     }
     in.read(reinterpret_cast<char*>(mesh.indices.data()), static_cast<std::streamsize>(h.indexCount * sizeof(uint32_t)));
@@ -227,6 +231,11 @@ MeshData makeCubeMesh() {
             v.color = 0xFFFFFFFF;
             v.uv[0] = (k == 1 || k == 2) ? 1.0f : 0.0f;
             v.uv[1] = (k >= 2) ? 1.0f : 0.0f;
+            // the lightmap: the sides in 3 x 2 fields with a gap between them
+            constexpr float kGap = 1.0f / 32.0f;
+            const float width = (1.0f - 2.0f * kGap) / 3.0f, height = (1.0f - kGap) / 2.0f;
+            v.lightUv[0] = packLightUv(static_cast<float>(f % 3) * (width + kGap) + v.uv[0] * width);
+            v.lightUv[1] = packLightUv(static_cast<float>(f / 3) * (height + kGap) + v.uv[1] * height);
             mesh.vertices.push_back(v);
         }
         for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) mesh.indices.push_back(base + i);
@@ -255,6 +264,8 @@ MeshData makeSphereMesh(float radius, int segments, int rings) {
             vert.color = 0xFFFFFFFF;
             vert.uv[0] = u;
             vert.uv[1] = v;
+            vert.lightUv[0] = packLightUv(u);
+            vert.lightUv[1] = packLightUv(v);
             mesh.vertices.push_back(vert);
         }
     }
@@ -275,10 +286,22 @@ namespace {
 struct ProfilePoint {
     float r, y, nr, ny;
 };
-void revolve(MeshData& mesh, const std::vector<ProfilePoint>& profile, int segments) {
+// Where a surface of revolution goes in the lightmap: unrolled into the field [x, x + w] x [y, y + h] (by the length along the
+// profile), or a flat disc around the field's middle.
+struct LightField {
+    float x = 0, y = 0, w = 1, h = 1;
+    bool disc = false;
+};
+void revolve(MeshData& mesh, const std::vector<ProfilePoint>& profile, int segments, const LightField& field = {}) {
     constexpr float kPi = 3.14159265358979f;
     const uint32_t first = static_cast<uint32_t>(mesh.vertices.size());
     const uint32_t row = static_cast<uint32_t>(segments + 1);
+    std::vector<float> along(profile.size(), 0.0f);  // the length of the profile up to each point
+    float widest = 1e-6f;
+    for (size_t i = 0; i < profile.size(); ++i) {
+        if (i > 0) along[i] = along[i - 1] + std::hypot(profile[i].r - profile[i - 1].r, profile[i].y - profile[i - 1].y);
+        widest = std::max(widest, profile[i].r);
+    }
     for (size_t i = 0; i < profile.size(); ++i) {
         const ProfilePoint& pp = profile[i];
         for (int s = 0; s <= segments; ++s) {
@@ -294,6 +317,10 @@ void revolve(MeshData& mesh, const std::vector<ProfilePoint>& profile, int segme
             v.color = 0xFFFFFFFF;
             v.uv[0] = u;
             v.uv[1] = profile.size() > 1 ? static_cast<float>(i) / static_cast<float>(profile.size() - 1) : 0.0f;
+            const float lu = field.disc ? 0.5f + 0.5f * sn * pp.r / widest : u;
+            const float lv = field.disc ? 0.5f + 0.5f * cs * pp.r / widest : along[i] / std::max(along.back(), 1e-6f);
+            v.lightUv[0] = packLightUv(field.x + field.w * lu);
+            v.lightUv[1] = packLightUv(field.y + field.h * lv);
             mesh.vertices.push_back(v);
         }
     }
@@ -478,9 +505,9 @@ bool builtinMesh(uint64_t assetId, MeshData& out) {
         case BuiltinMesh::Cube: out = makeCubeMesh(); break;
         case BuiltinMesh::Cylinder:
             out = MeshData{};
-            revolve(out, {{0.0f, 1.0f, 0.0f, 1.0f}, {0.5f, 1.0f, 0.0f, 1.0f}}, 48);    // top
-            revolve(out, {{0.5f, 1.0f, 1.0f, 0.0f}, {0.5f, 0.0f, 1.0f, 0.0f}}, 48);    // side
-            revolve(out, {{0.5f, 0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, 0.0f, -1.0f}}, 48);  // bottom
+            revolve(out, {{0.0f, 1.0f, 0.0f, 1.0f}, {0.5f, 1.0f, 0.0f, 1.0f}}, 48, {0.0f, 0.65f, 0.35f, 0.35f, true});    // top
+            revolve(out, {{0.5f, 1.0f, 1.0f, 0.0f}, {0.5f, 0.0f, 1.0f, 0.0f}}, 48, {0.0f, 0.0f, 1.0f, 0.6f});    // side
+            revolve(out, {{0.5f, 0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, 0.0f, -1.0f}}, 48, {0.5f, 0.65f, 0.35f, 0.35f, true});  // bottom
             break;
         case BuiltinMesh::Capsule: {
             out = MeshData{};
@@ -528,6 +555,8 @@ MeshData makePlaneMesh(float size) {
         v.color = 0xFFFFFFFF;
         v.uv[0] = uvs[i][0];
         v.uv[1] = uvs[i][1];
+        v.lightUv[0] = packLightUv(v.uv[0]);
+        v.lightUv[1] = packLightUv(v.uv[1]);
         mesh.vertices.push_back(v);
     }
     for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) mesh.indices.push_back(i);

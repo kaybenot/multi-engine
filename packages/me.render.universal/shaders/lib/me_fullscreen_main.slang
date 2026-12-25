@@ -43,6 +43,7 @@ float4 psMain(MEFullscreenVaryings v) : SV_Target
     g.viewVectorWS = meFrame.cameraPos.xyz - positionWS;
     g.viewDirWS = normalize(g.viewVectorWS + float3(0, 1e-6, 0));
     g.uv0 = float4(v.uv, 0, 0);
+    g.lightUv = float2(0, 0);
     g.vertexColor = float4(1, 1, 1, 1);
     g.color = float4(1, 1, 1, 1);
     g.clipPos = float4(v.uv * 2.0 - 1.0, depth, 1);

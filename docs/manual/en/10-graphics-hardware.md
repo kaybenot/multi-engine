@@ -47,6 +47,8 @@ The project's and the player's settings are preferences: when that API cannot ru
 | Light assignment and culling on the GPU (multi-draw indirect) | yes | yes; on WebGPU a draw call per batch instead of multi-draw |
 | Occlusion culling | yes | yes |
 
+**Textures on WebGPU, browsers included.** A shader there reads at most 16 textures, the renderer's and the material's together. A lit material with one texture gets everything; one with more goes without some of the renderer's, in this order: contact shadows, a detail of screen-space global illumination (its normals), cloud shadows, decals, the directions of lightmaps. A see-through material keeps everything up to 3 textures. A lit material with more than 6 textures does not work on WebGPU: put maps together in the channels of one texture, or use a texture array.
+
 The renderer applies these limits itself; `SceneRenderer::quality()` returns what it really draws. A game may hide options that are not there on Compat (`Graphics.Tier == GraphicsTier.Compat`).
 
 ## Work on the GPU: lights and culling

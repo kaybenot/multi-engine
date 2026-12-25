@@ -14,6 +14,7 @@
 //
 // update() keeps one portion of work on the GPU and starts the next when it is done, as big as fits into
 // TraceSettings::portionMs: an editor or a game goes on drawing beside it.
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -72,6 +73,9 @@ struct TraceSettings {
     std::optional<RaySky> sky;                    // in place of the scene's
     std::optional<std::vector<RayLight>> lights;  // in place of the scene's (empty: none)
     bool glow = true;                             // false: its glowing surfaces give no light
+    /// Not the light that arrives, but how much of every light with a RayLight::channel is visible: TraceJob::visibility().
+    /// Receivers are surfaces.
+    bool visibility = false;
 };
 
 class PathTracer;
@@ -152,6 +156,9 @@ public:
     float progress() const;  // 0..1
     /// The results, in the order of the receivers (empty before done()).
     std::vector<TraceResult> results() const;
+    /// With TraceSettings::visibility: the share of the light of each channel that nothing is in the way of (1 where no light
+    /// of the channel reaches).
+    std::vector<std::array<float, 4>> visibility() const;
 
     struct Stats {
         uint32_t portions = 0;
@@ -214,7 +221,7 @@ private:
     RayMethod method_ = RayMethod::Tree;
     rhi::ResourceSetLayout setLayout_;
     rhi::PipelineLayout layout_;
-    rhi::Pipeline pipeline_;
+    rhi::Pipeline pipeline_, visibilityPipeline_;
     rhi::Sampler sampler_;
 };
 

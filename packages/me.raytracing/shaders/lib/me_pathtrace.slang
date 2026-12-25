@@ -15,7 +15,7 @@ struct RtLight
     float4 positionRange;
     float4 colorType;     // w: 0 point, 1 spot, 2 rectangle, 3 disc, 4 directional
     float4 directionCos;
-    float4 params;        // spot: x cos(inner); area: x half width, y half height; z: size, w: 1 two-sided + 2 direct
+    float4 params;        // spot: x cos(inner); area: x half width, y half height; z: size, w: 1 two-sided + 2 direct + 4 x (channel + 1)
     float4 right;
     float4 up;
 };
@@ -441,5 +441,49 @@ void csPathTrace(uint3 id : SV_DispatchThreadID)
         sum = rtResults[at];
     for (uint i = 0; i < rtPortion.samples; ++i)
         rtSample(receiver, rtPortion.firstSample + i, sum);
+    rtResults[at] = sum;
+}
+
+// How much of the lights that have a channel is visible from receivers (shadow masks): light counts the rays that arrive,
+// alongX all of them.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csLightVisibility(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= rtPortion.receivers)
+        return;
+    const uint at = rtPortion.firstReceiver + id.x;
+    const RtReceiver receiver = rtReceivers[at];
+    const float3 p = rtLeave(receiver.position, receiver.direction);
+    float4 seen = 0.0, rays = 0.0;
+    if (rtPortion.firstSample > 0)
+    {
+        seen = rtResults[at].light;
+        rays = rtResults[at].alongX;
+    }
+    for (uint i = 0; i < rtSettings.lightCount; ++i)
+    {
+        const RtLight light = rtLights[i];
+        const uint channel = uint(light.params.w) >> 2;
+        float3 l;
+        if (channel == 0 || !(rtLuminance(rtLightAt(light, p, l)) > 0.0))
+            continue;
+        const uint seed = rtHash(rtHashCombine(rtHashCombine(rtSettings.seed, receiver.seed), i));
+        for (uint s = 0; s < rtPortion.samples; ++s)
+        {
+            RtSampler numbers;
+            numbers.index = rtPortion.firstSample + s;
+            numbers.seed = seed;
+            numbers.pair = 0;
+            const bool blocked = rtBlocked(rtShadowRay(light, p, numbers.next2()), rtHash(seed ^ (numbers.index * 0x9E3779B1u)));
+            seen[channel - 1] += blocked ? 0.0 : 1.0;
+            rays[channel - 1] += 1.0;
+        }
+    }
+    RtResult sum;
+    sum.light = seen;
+    sum.alongX = rays;
+    sum.alongY = 0.0;
+    sum.alongZ = 0.0;
     rtResults[at] = sum;
 }
