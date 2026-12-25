@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "engine": "0.8.0",
   "category": "Rendering",
-  "description": "The scene of a map as light travels through it: static models, foliage and terrains with their materials, the lights and the sky, ready for the path tracer of me.raytracing. What lightmaps and light probes are baked from, so that they agree about a map's light.",
+  "description": "The scene of a map as light travels through it: static models, foliage and terrains with their materials, the lights and the sky, ready for the path tracer of me.raytracing. What lightmaps and light probes are baked from, so that they agree about a map's light. In the editor also a denoiser for lightmaps (Open Image Denoise).",
   "author": "Multi Engine",
   "license": "MIT",
   "dependencies": {
@@ -20,6 +20,7 @@
   ],
   "enabledByDefault": false,
   "native": [
-    "runtime"
+    "runtime",
+    "editor"
   ]
 }

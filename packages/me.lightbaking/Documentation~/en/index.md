@@ -34,6 +34,17 @@ From here on it is [ray tracing](package:me.raytracing). `surfaceLight(result)` 
 
 Bakes are kept next to the map: `lightFolder(map, assets)` gives `Assets/Maps/Overworld.light` for `Overworld.map`.
 
+## Taking the noise out
+
+```cpp
+#include "me/lightbaking/Denoise.h"
+
+std::vector<float> clean;
+if (!denoise({DenoiseKind::Light, width, height, pixels, valid}, clean, &error)) logWarn("{}", error);   // a worker thread
+```
+
+`pixels` is linear RGB, `valid` marks the texels that lie on a surface. `DenoiseKind::Direction` is for directional values from -1 to 1. If it fails, `clean` is the image as it was, with its empty texels filled. The editor has a denoiser (Open Image Denoise); a game has none, unless it sets one with `setDenoiser`.
+
 ## Geometry of other packages
 
 A package that draws something without a Model component adds it to bakes with `addBakeGeometrySource` (`me/rendering/BakeGeometry.h`), as terrains do. Vegetation and models placed along splines are not in the bake yet.
