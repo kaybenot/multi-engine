@@ -12,9 +12,9 @@ using render::ProbeGrid;
 
 constexpr float kReach = 2.0f;           // how far a probe looks around, in spacings: any point of a cell is nearer
 constexpr float kInWall = 0.25f;         // a probe that sees this share of backs is inside something
+constexpr float kMargin = 0.2f;          // spacings a probe keeps off surfaces, if it can
 constexpr size_t kPortion = 1u << 17;    // probes in one job: its buffers stay small
-constexpr uint32_t kSide = DistanceResult::kSide;
-static_assert(kSide == ProbeGrid::kMapSide);
+static_assert(DistanceResult::kSide == ProbeGrid::kMapSide);
 
 float luminance(Vec3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
 
@@ -64,14 +64,48 @@ bool onBothSides(const std::vector<ProbeBake::Probe>& probes, const Dims& d, int
     return groups > 1;
 }
 
-// A probe's texels of the visibility map.
-void writeMap(uint16_t* out /* its first texel */, const ProbeBake::Probe& p, bool between) {
-    for (uint32_t y = 0; y < kSide; ++y)
-        for (uint32_t x = 0; x < kSide; ++x) {
-            float value = !p.wanted ? ProbeGrid::kUnknown : between ? ProbeGrid::kInWall : 0.0f;
-            if (p.wanted && !p.inWall) value = std::max(p.around.nearness[y * kSide + x], 1e-3f);
-            out[size_t{y} * ProbeGrid::kMapWidth + x] = render::toHalf(value);
+/// Moves the probes that stand right at a surface off it. (All a map holds of a wall 2 cm away is a cliff between two texels:
+/// which side of it a place is on gets lost.)
+std::vector<uint32_t> moveOffSurfaces(std::vector<ProbeBake::Probe>& probes, const std::vector<uint32_t>& of) {
+    constexpr uint32_t kSide = DistanceResult::kSide;
+    Vec3 directions[kSide * kSide];
+    for (uint32_t i = 0; i < kSide * kSide; ++i)
+        directions[i] = octaDirection(static_cast<float>(i % kSide) / (kSide - 1), static_cast<float>(i / kSide) / (kSide - 1));
+    struct Step {
+        Vec3 way;
+        float length;
+    };
+    std::vector<Step> steps;  // short ones first
+    for (const float length : {0.1f, 0.2f, 0.3f})
+        for (int i = 0; i < 27; ++i)
+            if (i != 13) steps.push_back({normalize(Vec3{static_cast<float>(i % 3 - 1), static_cast<float>(i / 3 % 3 - 1), static_cast<float>(i / 9 - 1)}), length});
+    std::vector<uint32_t> moved;
+    for (const uint32_t at : of) {
+        ProbeBake::Probe& p = probes[at];
+        Vec3 met[kSide * kSide];  // where the ways end
+        float distance[kSide * kSide], clear = 1e30f;
+        for (uint32_t i = 0; i < kSide * kSide; ++i) {
+            const Vec3 d = directions[i];
+            distance[i] = 1.0f / (std::max(p.around.nearness[i], 1e-3f) * (std::abs(d.x) + std::abs(d.y) + std::abs(d.z)));
+            met[i] = d * distance[i];
+            clear = std::min(clear, distance[i]);
         }
+        if (clear >= kMargin) continue;
+        float best = clear + 0.02f;
+        for (const Step& s : steps) {
+            float room = 1e30f;
+            for (uint32_t i = 0; i < kSide * kSide && room > best; ++i) {
+                room = std::min(room, std::sqrt(lengthSq(met[i] - s.way * s.length)));
+                if (dot(directions[i], s.way) > 0.95f && distance[i] < s.length + best) room = 0.0f;  // (nothing in the way there)
+            }
+            if (room <= best) continue;
+            best = room;
+            p.moved = s.way * s.length;
+            if (best >= kMargin) break;
+        }
+        if (lengthSq(p.moved) > 0.0f) moved.push_back(at);
+    }
+    return moved;
 }
 
 }  // namespace
@@ -151,6 +185,7 @@ std::shared_ptr<ProbeGrid> packProbes(const ProbeLayout& layout, float spacing, 
                 brightest = std::max({brightest, std::abs(v.x), std::abs(v.y), std::abs(v.z)});
     grid->scale = brightest > 30000.0f ? brightest / 30000.0f : 1.0f;
 
+    std::vector<uint32_t> mapOf(probes.size(), ProbeGrid::kNone);  // per probe: its map, once some brick needed it
     ProbeBake::Stats made;
     for (uint32_t bz = 0; bz < layout.bricks[2]; ++bz)
         for (uint32_t by = 0; by < layout.bricks[1]; ++by)
@@ -160,7 +195,7 @@ std::shared_ptr<ProbeGrid> packProbes(const ProbeLayout& layout, float spacing, 
                 bool any = false;
                 for (uint32_t i = 0; i < 64 && !any; ++i) any = probes[probeAt(i)].wanted && !probes[probeAt(i)].inWall;
                 if (!any) continue;
-                ProbeGrid::Brick brick{bx, by, bz, 0, 0, ProbeGrid::kNoVisibility};
+                ProbeGrid::Brick brick{bx, by, bz, 0, 0, ProbeGrid::kNone};
                 for (int cz = 0; cz < 3; ++cz)
                     for (int cy = 0; cy < 3; ++cy)
                         for (int cx = 0; cx < 3; ++cx) {
@@ -180,11 +215,28 @@ std::shared_ptr<ProbeGrid> packProbes(const ProbeLayout& layout, float spacing, 
                             if (guarded) brick.guarded |= 1u << (cx + 3 * cy + 9 * cz), ++made.guardedCells;
                         }
                 if (brick.guarded) {
-                    brick.visibility = static_cast<uint32_t>(grid->visibility.size() / ProbeGrid::kVisibilityTexels);
-                    const size_t first = grid->visibility.size();
-                    grid->visibility.resize(first + ProbeGrid::kVisibilityTexels);
-                    for (uint32_t i = 0; i < 64; ++i)
-                        writeMap(grid->visibility.data() + first + (size_t{i >> 3} * ProbeGrid::kMapWidth + size_t{i & 7}) * kSide, probes[probeAt(i)], between[probeAt(i)] != 0);
+                    brick.probes = static_cast<uint32_t>(grid->corners.size() / ProbeGrid::kBrickProbes);
+                    for (uint32_t i = 0; i < 64; ++i) {
+                        const size_t at = probeAt(i);
+                        const Probe& p = probes[at];
+                        uint32_t map = !p.wanted ? ProbeGrid::kUnknown : !p.inWall ? 0 : between[at] ? ProbeGrid::kInWall : ProbeGrid::kOpen;
+                        if (map == 0) {
+                            // (only what a guarded cell asks for)
+                            const uint32_t x = i & 3, y = (i >> 2) & 3, z = i >> 4;
+                            bool asked = false;
+                            for (uint32_t c = 0; c < 8 && !asked; ++c) {
+                                const uint32_t cx = x - (c & 1), cy = y - ((c >> 1) & 1), cz = z - (c >> 2);
+                                asked = cx < 3 && cy < 3 && cz < 3 && ((brick.guarded >> (cx + 3 * cy + 9 * cz)) & 1u);
+                            }
+                            if (!asked) map = ProbeGrid::kOpen;
+                            else if (mapOf[at] != ProbeGrid::kNone) map = mapOf[at];
+                            else {
+                                map = mapOf[at] = static_cast<uint32_t>(grid->visibility.size() / ProbeGrid::kMapTexels);
+                                for (const float near : p.around.nearness) grid->visibility.push_back(render::toHalf(near));
+                            }
+                        }
+                        grid->corners.push_back({map, map < ProbeGrid::kOpen ? p.moved : Vec3{}});
+                    }
                 }
                 const size_t first = grid->light.size();
                 grid->light.resize(first + ProbeGrid::kLightValues);
@@ -250,6 +302,7 @@ std::unique_ptr<ProbeBake> ProbeBake::create(PathTracer& tracer, DistanceTracer&
 }
 
 ProbeBake::~ProbeBake() {
+    if (moving_.valid()) moving_.wait();
     if (packing_.valid()) packing_.wait();
 }
 
@@ -264,7 +317,9 @@ bool ProbeBake::fail(std::string why) {
 float ProbeBake::progress() const {
     const auto share = [&](float running) { return places_.empty() ? 1.0f : (static_cast<float>(next_) + static_cast<float>(running_) * running) / static_cast<float>(places_.size()); };
     switch (stage_) {
-        case Stage::Distances: return 0.1f * share(distanceJob_ ? distanceJob_->progress() : 0.0f);
+        case Stage::Distances: return 0.06f * share(distanceJob_ ? distanceJob_->progress() : 0.0f);
+        case Stage::Moving: return 0.06f;
+        case Stage::MovedDistances: return 0.06f + 0.04f * share(distanceJob_ ? distanceJob_->progress() : 0.0f);
         case Stage::Light: return 0.1f + 0.88f * share(lightJob_ ? lightJob_->progress() : 0.0f);
         case Stage::Packing: return 0.98f;
         case Stage::Done: break;
@@ -276,8 +331,12 @@ void ProbeBake::takeDistances() {
     const std::vector<DistanceResult> results = distanceJob_->results();
     for (size_t i = 0; i < results.size(); ++i) {
         Probe& p = probes_[places_[next_ + i]];
-        p.around = results[i];
-        p.inWall = static_cast<float>(results[i].back) / 65535.0f > kInWall;
+        const bool inWall = static_cast<float>(results[i].back) / 65535.0f > kInWall;
+        if (stage_ == Stage::Distances) {
+            p.around = results[i];
+            p.inWall = inWall;
+        } else if (inWall) p.moved = {};  // (through something thin that no ray met)
+        else std::copy(std::begin(results[i].nearness), std::end(results[i].nearness), p.around.nearness);  // (`free` is about the places in the grid)
     }
     distanceJob_.reset();
 }
@@ -301,10 +360,16 @@ bool ProbeBake::update() {
     const Dims d(layout_);
     const auto placeOf = [&](uint32_t at) {
         const Vec3 local = layout_.corner + Vec3{static_cast<float>(at % static_cast<uint32_t>(d.x)), static_cast<float>(at / static_cast<uint32_t>(d.x) % static_cast<uint32_t>(d.y)),
-                                                 static_cast<float>(at / static_cast<uint32_t>(d.x) / static_cast<uint32_t>(d.y))} * settings_.spacing;
+                                                 static_cast<float>(at / static_cast<uint32_t>(d.x) / static_cast<uint32_t>(d.y))} * settings_.spacing + probes_[at].moved * settings_.spacing;
         return settings_.center + rotate(settings_.rotation, local);
     };
-    if (stage_ == Stage::Distances) {
+    if (stage_ == Stage::Moving) {
+        if (moving_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        places_ = moving_.get();
+        next_ = 0;
+        stage_ = Stage::MovedDistances;
+    }
+    if (stage_ == Stage::Distances || stage_ == Stage::MovedDistances) {
         if (distanceJob_) {
             if (!distanceJob_->update()) return false;
             takeDistances();
@@ -322,8 +387,15 @@ bool ProbeBake::update() {
             distanceJob_ = distances_.createJob(scene_, places, s, &why);
             return distanceJob_ ? false : fail(why);
         }
-        std::erase_if(places_, [&](uint32_t at) { return probes_[at].inWall; });
         next_ = 0;
+        if (stage_ == Stage::Distances) {
+            std::erase_if(places_, [&](uint32_t at) { return probes_[at].inWall; });
+            lit_ = std::move(places_);
+            stage_ = Stage::Moving;
+            moving_ = std::async(std::launch::async, [this] { return moveOffSurfaces(probes_, lit_); });
+            return false;
+        }
+        places_ = std::move(lit_);
         stage_ = Stage::Light;
     }
     if (stage_ == Stage::Light) {
@@ -364,6 +436,7 @@ void ProbeBake::finish() {
     while (!update()) {
         if (distanceJob_) distanceJob_->finish();
         else if (lightJob_) lightJob_->finish();
+        else if (moving_.valid()) moving_.wait();
         else if (packing_.valid()) packing_.wait();
     }
 }

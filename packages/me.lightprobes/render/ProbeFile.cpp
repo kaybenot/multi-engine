@@ -13,10 +13,12 @@ namespace {
 using render::ProbeGrid;
 
 // "MEPROBES", uint32 version (1); then little endian: floats corner, size, center (3 each), spacing of the volume; uint32
-// placement, samples, probes in walls; floats spacing, scale; uint32 bricks x, y, z, bricks stored, maps; per brick 6 x
-// uint32 (x, y, z, level, guarded, map); the light and the maps (half floats). (Content packages compress it.)
+// placement, samples, probes in walls; floats spacing, scale; uint32 bricks x, y, z, bricks stored, those with maps, maps; per
+// brick 6 x uint32 (x, y, z, level, guarded, probes); corners (uint32 map,
+// 3 floats each); the light and the maps (half floats). (Content packages compress it.)
 constexpr char kMagic[8] = {'M', 'E', 'P', 'R', 'O', 'B', 'E', 'S'};
 constexpr uint32_t kVersion = 1;
+static_assert(sizeof(ProbeGrid::Corner) == 16);
 static_assert(std::endian::native == std::endian::little);
 
 template <class T>
@@ -69,9 +71,11 @@ std::string writeProbes(const BakedProbes& p) {
     put(out, p.spacing);
     for (const uint32_t v : {p.placement, p.samples, p.inWalls}) put(out, v);
     for (const float v : {g.spacing, g.scale}) put(out, v);
-    for (const uint32_t v : {g.bricksX, g.bricksY, g.bricksZ, static_cast<uint32_t>(g.bricks.size()), static_cast<uint32_t>(g.visibility.size() / ProbeGrid::kVisibilityTexels)}) put(out, v);
+    for (const uint32_t v : {g.bricksX, g.bricksY, g.bricksZ, static_cast<uint32_t>(g.bricks.size()), static_cast<uint32_t>(g.corners.size() / ProbeGrid::kBrickProbes),
+                             static_cast<uint32_t>(g.visibility.size() / ProbeGrid::kMapTexels)}) put(out, v);
     for (const ProbeGrid::Brick& b : g.bricks)
-        for (const uint32_t v : {b.x, b.y, b.z, b.level, b.guarded, b.visibility}) put(out, v);
+        for (const uint32_t v : {b.x, b.y, b.z, b.level, b.guarded, b.probes}) put(out, v);
+    out.append(reinterpret_cast<const char*>(g.corners.data()), g.corners.size() * sizeof(ProbeGrid::Corner));
     out.append(reinterpret_cast<const char*>(g.light.data()), g.light.size() * sizeof(uint16_t));
     out.append(reinterpret_cast<const char*>(g.visibility.data()), g.visibility.size() * sizeof(uint16_t));
     return out;
@@ -100,15 +104,17 @@ std::shared_ptr<BakedProbes> readProbes(const std::string& bytes, std::string* e
     grid->bricksX = r.get<uint32_t>();
     grid->bricksY = r.get<uint32_t>();
     grid->bricksZ = r.get<uint32_t>();
-    const uint64_t bricks = r.get<uint32_t>(), maps = r.get<uint32_t>();
+    const uint64_t bricks = r.get<uint32_t>(), lists = r.get<uint32_t>(), maps = r.get<uint32_t>();
     // (before anything is allocated: the file must be as long as it says)
-    if (!r.ok || bytes.size() - r.at != bricks * (6 * 4 + ProbeGrid::kLightValues * 2) + maps * ProbeGrid::kVisibilityTexels * 2) return no("damaged light probes: bake them again");
+    if (!r.ok || bytes.size() - r.at != bricks * (6 * 4 + ProbeGrid::kLightValues * 2) + lists * ProbeGrid::kBrickProbes * sizeof(ProbeGrid::Corner) + maps * ProbeGrid::kMapTexels * 2) return no("damaged light probes: bake them again");
     grid->bricks.resize(static_cast<size_t>(bricks));
     for (ProbeGrid::Brick& b : grid->bricks)
-        for (uint32_t* v : {&b.x, &b.y, &b.z, &b.level, &b.guarded, &b.visibility}) *v = r.get<uint32_t>();
+        for (uint32_t* v : {&b.x, &b.y, &b.z, &b.level, &b.guarded, &b.probes}) *v = r.get<uint32_t>();
+    grid->corners.resize(static_cast<size_t>(lists) * ProbeGrid::kBrickProbes);
+    r.read(grid->corners.data(), grid->corners.size() * sizeof(ProbeGrid::Corner));
     grid->light.resize(static_cast<size_t>(bricks) * ProbeGrid::kLightValues);
     r.read(grid->light.data(), grid->light.size() * 2);
-    grid->visibility.resize(static_cast<size_t>(maps) * ProbeGrid::kVisibilityTexels);
+    grid->visibility.resize(static_cast<size_t>(maps) * ProbeGrid::kMapTexels);
     r.read(grid->visibility.data(), grid->visibility.size() * 2);
     if (!r.ok || !grid->valid()) return no("damaged light probes: bake them again");
     out->grid = std::move(grid);

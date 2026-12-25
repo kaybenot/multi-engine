@@ -25,12 +25,13 @@ float fromHalf(uint16_t h) {
 bool ProbeGrid::valid() const {
     if (!(spacing > 0.0f) || !(scale > 0.0f) || !std::isfinite(spacing) || !std::isfinite(scale)) return false;
     if (uint64_t{bricksX} * bricksY * bricksZ > (1u << 24)) return false;  // (what the table's floats can count)
-    if (light.size() != bricks.size() * size_t{kLightValues} || visibility.size() % kVisibilityTexels != 0) return false;
-    const size_t maps = visibility.size() / kVisibilityTexels;
-    return std::all_of(bricks.begin(), bricks.end(), [&](const Brick& b) {
-        return b.x < bricksX && b.y < bricksY && b.z < bricksZ && b.level < 10 && (b.guarded >> kBrickCells) == 0 &&
-               (b.guarded == 0 || b.visibility < maps) && (b.visibility == kNoVisibility || b.visibility < maps);
-    });
+    if (light.size() != bricks.size() * size_t{kLightValues} || visibility.size() % kMapTexels != 0 || corners.size() % kBrickProbes != 0) return false;
+    const size_t maps = visibility.size() / kMapTexels, lists = corners.size() / kBrickProbes;
+    return std::all_of(corners.begin(), corners.end(), [&](const Corner& c) { return (c.map < maps || c.map >= kOpen) && lengthSq(c.moved) <= 3.0f; }) &&
+           std::all_of(bricks.begin(), bricks.end(), [&](const Brick& b) {
+               return b.x < bricksX && b.y < bricksY && b.z < bricksZ && b.level < 10 && (b.guarded >> kBrickCells) == 0 &&
+                      (b.probes < lists || (b.guarded == 0 && b.probes == kNone));
+           });
 }
 
 // ================================================================================== reading a grid on the CPU
@@ -97,22 +98,24 @@ void addVolume(const ProbeGrid& grid, Vec3 local, Vec3 normal, float blendDistan
         float weight = w;
         if (guarded) {
             if (w < 1e-7f) continue;
-            Vec3 to{b[0] - static_cast<float>(q[0]), b[1] - static_cast<float>(q[1]), b[2] - static_cast<float>(q[2])};
-            const float far = std::sqrt(lengthSq(to));
-            to = far > 1e-4f ? to * (1.0f / far) : Vec3{0, 0, 1};
-            float u, v;
-            octa(to, u, v);
-            const uint16_t* map = grid.visibility.data() + size_t{brick->visibility} * ProbeGrid::kVisibilityTexels + size_t{probe >> 3} * ProbeGrid::kMapSide * ProbeGrid::kMapWidth +
-                                  size_t{probe & 7} * ProbeGrid::kMapSide;
-            constexpr uint32_t last = ProbeGrid::kMapSide - 1;
-            const float x = u * static_cast<float>(last), y = v * static_cast<float>(last);
-            const uint32_t tx = std::min(static_cast<uint32_t>(x), last - 1), ty = std::min(static_cast<uint32_t>(y), last - 1);
-            const float fx = x - static_cast<float>(tx), fy = y - static_cast<float>(ty);
-            const auto texel = [&](uint32_t i0, uint32_t i1) { return fromHalf(map[size_t{i1} * ProbeGrid::kMapWidth + i0]); };
-            const float near = (texel(tx, ty) * (1 - fx) + texel(tx + 1, ty) * fx) * (1 - fy) + (texel(tx, ty + 1) * (1 - fx) + texel(tx + 1, ty + 1) * fx) * fy;
-            if (near < -1.5f) continue;
-            if (near < 0.0f) weight = w * 1e-26f;
-            else if (near > 0.0f) {
+            const ProbeGrid::Corner& corner = grid.corners[size_t{brick->probes} * ProbeGrid::kBrickProbes + probe];
+            const uint32_t of = corner.map;
+            if (of == ProbeGrid::kUnknown) continue;
+            if (of == ProbeGrid::kInWall) weight = w * 1e-26f;
+            else if (of != ProbeGrid::kOpen) {
+                Vec3 to{b[0] - static_cast<float>(q[0]), b[1] - static_cast<float>(q[1]), b[2] - static_cast<float>(q[2])};
+                to = to - corner.moved;
+                const float far = std::sqrt(lengthSq(to));
+                to = far > 1e-4f ? to * (1.0f / far) : Vec3{0, 0, 1};
+                float u, v;
+                octa(to, u, v);
+                const uint16_t* map = grid.visibility.data() + size_t{of} * ProbeGrid::kMapTexels;
+                constexpr uint32_t last = ProbeGrid::kMapSide - 1;
+                const float x = u * static_cast<float>(last), y = v * static_cast<float>(last);
+                const uint32_t tx = std::min(static_cast<uint32_t>(x), last - 1), ty = std::min(static_cast<uint32_t>(y), last - 1);
+                const float fx = x - static_cast<float>(tx), fy = y - static_cast<float>(ty);
+                const auto texel = [&](uint32_t i0, uint32_t i1) { return fromHalf(map[size_t{i1} * ProbeGrid::kMapSide + i0]); };
+                const float near = (texel(tx, ty) * (1 - fx) + texel(tx + 1, ty) * fx) * (1 - fy) + (texel(tx, ty + 1) * (1 - fx) + texel(tx + 1, ty + 1) * fx) * fy;
                 const float behind = std::max((std::abs(to.x) + std::abs(to.y) + std::abs(to.z)) * far * near - 1.0f, 0.0f);
                 const float under = std::max((to.x * n[0] + to.y * n[1] + to.z * n[2]) * far - offset, 0.0f);
                 weight = w * std::exp(-std::min((behind + under) * ProbeGrid::kHides, 50.0f));
@@ -143,7 +146,7 @@ Vec3 ProbeSample::on(Vec3 n) const {
 ProbeSample sampleProbes(const std::vector<ProbeVolume>& volumes, const WorldPosition& position, Vec3 normal) {
     std::vector<const ProbeVolume*> order;
     for (const ProbeVolume& v : volumes)
-        if (v.grid && v.grid->valid() && v.strength >= 0.0f) order.push_back(&v);
+        if (v.grid && v.strength >= 0.0f) order.push_back(&v);
     std::stable_sort(order.begin(), order.end(), [](const ProbeVolume* a, const ProbeVolume* b) { return probeVolumeBefore(*a, *b); });
     ProbeSample sum;
     for (const ProbeVolume* v : order) {

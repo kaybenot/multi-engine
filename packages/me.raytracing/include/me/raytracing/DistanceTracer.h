@@ -31,7 +31,7 @@ struct DistanceSettings {
 };
 
 struct DistanceResult {
-    static constexpr uint32_t kSide = 7;  // texels a side of the octahedral map; the outer ones lie on its edges
+    static constexpr uint32_t kSide = 13;  // texels a side of the octahedral map; the outer ones lie on its edges
     /// Per texel, row by row: how near what stands that way is, as 1 / (|x| + |y| + |z|) of the place a ray meets, in steps from
     /// here along the grid's axes. In this measure a wall is linear over each face of the octahedron, so bilinear filtering
     /// keeps it where it is, and the texels lie on the planes between the faces, where walls along the grid bend in it. They are
@@ -43,7 +43,7 @@ struct DistanceResult {
     /// Share of the rays that met a surface from behind, 65535 = all.
     uint32_t back = 0;
 };
-static_assert(sizeof(DistanceResult) == 51 * 4);
+static_assert(sizeof(DistanceResult) == 171 * 4);
 
 /// The direction of a point of the octahedral map (0..1 both ways), in the grid's axes; the shaders' meOctaDirection.
 Vec3 octaDirection(float u, float v);

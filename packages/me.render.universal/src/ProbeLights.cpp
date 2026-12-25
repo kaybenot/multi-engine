@@ -16,7 +16,8 @@ constexpr uint32_t kCoarseCells[3] = {32, 16, 32};
 constexpr uint64_t kKeepFrames = 600;        // a grid nobody asked for stays this long
 constexpr uint32_t kMostDepth = 2048;        // of a 3D texture, on every device
 constexpr uint32_t kMostLayers = 256;
-constexpr uint32_t kMapWidth = ProbeGrid::kMapWidth;
+constexpr uint32_t kMapsABrick = 4;           // maps a side of a layer for each brick a side of one
+constexpr uint32_t kMapSide = ProbeGrid::kMapSide;
 
 struct Box {
     Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
@@ -181,9 +182,9 @@ ProbeLights::Resident* ProbeLights::resident(const std::shared_ptr<const ProbeGr
     r.grid = grid;
     r.bricks.resize(grid->bricks.size());
     for (uint32_t& slot : r.bricks) slot = brickSlots_.take();
-    r.maps.resize(grid->visibility.size() / ProbeGrid::kVisibilityTexels);
+    r.maps.resize(grid->visibility.size() / ProbeGrid::kMapTexels);
     for (uint32_t& slot : r.maps) slot = mapSlots_.take();
-    r.lines = std::max((grid->bricksX * grid->bricksY * grid->bricksZ + kRow - 1) / kRow, 1u);
+    r.lines = std::max((grid->bricksX * grid->bricksY * grid->bricksZ + static_cast<uint32_t>(grid->corners.size()) + kRow - 1) / kRow, 1u);
     r.line = lines_.take(r.lines);
     return &residents_.emplace(grid.get(), std::move(r)).first->second;
 }
@@ -210,24 +211,25 @@ bool ProbeLights::ensureTextures() {
     // layers of side x side bricks: small scenes take little, large ones stay inside what a texture may have
     const uint32_t bricks = std::max(brickSlots_.next, 1u), maps = std::max(mapSlots_.next, 1u);
     uint32_t side = side_;
-    const auto layers = [&](uint32_t count) { return (count + side * side - 1) / (side * side); };
-    while (side < 32 && std::max(layers(bricks), layers(maps)) > 16) side *= 2;
-    if (layers(bricks) > kMostDepth / 12 || layers(maps) > kMostLayers) {
+    const auto layers = [&](uint32_t count, uint32_t each) { return (count + side * side * each - 1) / (side * side * each); };
+    constexpr uint32_t kMapsLayer = kMapsABrick * kMapsABrick;
+    while (side < 32 && std::max(layers(bricks, 1), layers(maps, kMapsLayer)) > 16) side *= 2;
+    if (layers(bricks, 1) > kMostDepth / 12 || layers(maps, kMapsLayer) > kMostLayers) {
         if (!saidFull_) logError("light probes: more bricks of probes than the graphics card's textures can hold: the probes are not drawn (wider spacing or fewer volumes)");
         saidFull_ = true;
         return false;
     }
     const auto grown = [](uint32_t need, uint32_t have, uint32_t most) { return need <= have ? have : std::min(std::max(need, have + have / 2), most); };
     const bool anew = side != side_ || light_.desc.width != side * 4;
-    const uint32_t lightLayers = grown(layers(bricks), anew ? 0 : light_.desc.depth / 12, kMostDepth / 12);
-    const uint32_t mapLayers = grown(layers(maps), anew ? 0 : visibility_.desc.layers, kMostLayers);
+    const uint32_t lightLayers = grown(layers(bricks, 1), anew ? 0 : light_.desc.depth / 12, kMostDepth / 12);
+    const uint32_t mapLayers = grown(layers(maps, kMapsLayer), anew ? 0 : visibility_.desc.layers, kMostLayers);
     const uint32_t lines = std::bit_ceil(std::max(static_cast<uint32_t>(lines_.used.size()), 1u));
     side_ = side;
     bool ok = true, lost = false;
     if (anew || lightLayers != light_.desc.depth / 12)
         ok &= createImage(light_, "Light probes: light", rhi::TextureType::Tex3D, rhi::Format::RGBA16Float, side * 4, side * 4, lightLayers * 12, 1), lost = true;
     if (anew || mapLayers != visibility_.desc.layers)
-        ok &= createImage(visibility_, "Light probes: visibility", rhi::TextureType::Tex2D, rhi::Format::R16Float, side * kMapWidth, side * kMapWidth, 1, mapLayers), lost = true;
+        ok &= createImage(visibility_, "Light probes: visibility", rhi::TextureType::Tex2D, rhi::Format::R16Float, side * kMapsABrick * kMapSide, side * kMapsABrick * kMapSide, 1, mapLayers), lost = true;
     if (table_.desc.width != kRow || table_.desc.height < lines)
         ok &= createImage(table_, "Light probes: table", rhi::TextureType::Tex2D, rhi::Format::RGBA32Float, kRow, lines, 1, 1), lost = true;
     if (lost) {
@@ -244,6 +246,13 @@ bool ProbeLights::ensureTextures() {
 void ProbeLights::stageResident(const Resident& r) {
     const ProbeGrid& g = *r.grid;
     std::vector<float> index(size_t{r.lines} * kRow * 4, 0.0f);
+    const uint32_t lists = g.bricksX * g.bricksY * g.bricksZ;  // the row where `corners` begin
+    for (size_t i = 0; i < g.corners.size(); ++i) {
+        const ProbeGrid::Corner& c = g.corners[i];
+        const float of = c.map == ProbeGrid::kUnknown ? -2.0f : c.map == ProbeGrid::kInWall ? -1.0f : c.map == ProbeGrid::kOpen ? 0.0f : static_cast<float>(r.maps[c.map] + 1);
+        const float row[4] = {of, c.moved.x, c.moved.y, c.moved.z};
+        std::memcpy(&index[(lists + i) * 4], row, sizeof row);
+    }
     for (size_t i = 0; i < g.bricks.size(); ++i) {
         const ProbeGrid::Brick& b = g.bricks[i];
         const uint32_t slot = r.bricks[i];
@@ -254,7 +263,7 @@ void ProbeLights::stageResident(const Resident& r) {
         copy.texture.width = copy.texture.height = 4;
         copy.texture.depth = 12;
         stage(light_, g.light.data() + i * ProbeGrid::kLightValues, ProbeGrid::kLightValues * 2, copy);
-        const float entry[4] = {static_cast<float>(slot + 1), b.visibility == ProbeGrid::kNoVisibility ? 0.0f : static_cast<float>(r.maps[b.visibility] + 1),
+        const float entry[4] = {static_cast<float>(slot + 1), b.probes == ProbeGrid::kNone ? 0.0f : static_cast<float>(r.line * kRow + lists + b.probes * ProbeGrid::kBrickProbes),
                                 static_cast<float>((b.guarded & 0x3FFFu) | (b.level << 14)), static_cast<float>(b.guarded >> 14)};
         const uint32_t covers = 1u << b.level;
         for (uint32_t z = b.z; z < std::min(b.z + covers, g.bricksZ); ++z)
@@ -262,14 +271,26 @@ void ProbeLights::stageResident(const Resident& r) {
                 for (uint32_t x = b.x; x < std::min(b.x + covers, g.bricksX); ++x)
                     std::memcpy(&index[(x + size_t{g.bricksX} * (y + size_t{g.bricksY} * z)) * 4], entry, sizeof entry);
     }
-    for (size_t i = 0; i < r.maps.size(); ++i) {
+    // maps in slots beside each other go in one copy
+    const uint32_t across = side_ * kMapsABrick;
+    std::vector<uint16_t> texels;
+    for (size_t i = 0; i < r.maps.size();) {
         const uint32_t slot = r.maps[i];
+        size_t end = i + 1;
+        while (end < r.maps.size() && r.maps[end] == slot + (end - i) && r.maps[end] % across != 0) ++end;
+        const size_t count = end - i, width = count * kMapSide;
+        texels.resize(width * kMapSide);
+        for (size_t m = 0; m < count; ++m)
+            for (size_t y = 0; y < kMapSide; ++y)
+                std::memcpy(&texels[y * width + m * kMapSide], g.visibility.data() + (i + m) * ProbeGrid::kMapTexels + y * kMapSide, kMapSide * 2);
         rhi::BufferTextureCopy copy;
-        copy.texture.x = static_cast<int32_t>(slot % side_ * kMapWidth);
-        copy.texture.y = static_cast<int32_t>(slot / side_ % side_ * kMapWidth);
-        copy.texture.baseLayer = slot / (side_ * side_);
-        copy.texture.width = copy.texture.height = kMapWidth;
-        stage(visibility_, g.visibility.data() + i * ProbeGrid::kVisibilityTexels, ProbeGrid::kVisibilityTexels * 2, copy);
+        copy.texture.x = static_cast<int32_t>(slot % across * kMapSide);
+        copy.texture.y = static_cast<int32_t>(slot / across % across * kMapSide);
+        copy.texture.baseLayer = slot / (across * across);
+        copy.texture.width = static_cast<uint32_t>(width);
+        copy.texture.height = kMapSide;
+        stage(visibility_, texels.data(), texels.size() * 2, copy);
+        i = end;
     }
     rhi::BufferTextureCopy copy;
     copy.texture.y = static_cast<int32_t>(r.line);
@@ -421,7 +442,7 @@ void ProbeLights::prepare(rhi::CommandList& cmd, uint32_t target, const std::vec
     const float data[16] = {offset.x, offset.y, offset.z, 1.0f / t.cell,
                             t.corner.x, t.corner.y, t.corner.z, static_cast<float>(t.dims[0] | (t.dims[1] << 8) | (t.dims[2] << 16)),
                             1.0f, side, 1.0f / (4.0f * side), 1.0f / static_cast<float>(light_.desc.depth),
-                            1.0f / (static_cast<float>(kMapWidth) * side), static_cast<float>(t.line * kRow), 0.0f, 0.0f};
+                            1.0f / (static_cast<float>(kMapsABrick * kMapSide) * side), static_cast<float>(t.line * kRow), 0.0f, 0.0f};
     std::memcpy(frameData_, data, sizeof data);
 }
 

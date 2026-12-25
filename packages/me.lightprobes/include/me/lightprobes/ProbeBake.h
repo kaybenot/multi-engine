@@ -8,6 +8,7 @@
 //
 // What keeps light out of places it does not reach:
 //   - a probe inside a wall is not lit but takes its neighbours' light, so that the GPU's filtering may read it
+//   - a probe right at a wall is measured a little off it, where its map can tell the wall from what is beside it
 //   - a cell whose probes do not see each other (a wall, a floor between them), or whose probe inside a wall has neighbours on
 //     both sides of it, is guarded: there the probes are asked one by one, each with a map of how far it sees
 //   - a brick in which no probe is outside of walls is left out
@@ -76,6 +77,7 @@ public:
     /// What is known of a probe; packing them into a grid needs no GPU (packProbes, for tests).
     struct Probe {
         raytracing::DistanceResult around{};
+        Vec3 moved;      // where it is measured, in spacings from its place along the grid's axes: off a wall it stands at
         Vec3 l0, l1[3];  // in the grid's axes
         bool wanted = false, inWall = false;
     };
@@ -87,7 +89,7 @@ private:
     void takeDistances();
     void takeLight();
 
-    enum class Stage : uint8_t { Distances, Light, Packing, Done };
+    enum class Stage : uint8_t { Distances, Moving, MovedDistances, Light, Packing, Done };
     raytracing::PathTracer& tracer_;
     raytracing::DistanceTracer& distances_;
     std::shared_ptr<raytracing::RayScene> scene_;
@@ -97,7 +99,9 @@ private:
     Stage stage_ = Stage::Distances;
     size_t next_ = 0, running_ = 0;           // of places_: finished, in the job
     std::vector<uint32_t> places_;            // the probes a stage works on
+    std::vector<uint32_t> lit_;               // those outside of walls
     std::vector<Probe> probes_;               // all of the box, x first
+    std::future<std::vector<uint32_t>> moving_;  // which probes were moved
     std::unique_ptr<raytracing::DistanceJob> distanceJob_;
     std::unique_ptr<raytracing::TraceJob> lightJob_;
     struct Packed {

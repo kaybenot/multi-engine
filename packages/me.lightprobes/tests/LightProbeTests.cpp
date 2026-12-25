@@ -1,6 +1,7 @@
 // Tests of me.lightprobes.
 //   lightprobes_tests                   files, packing and reading a grid, then the GPU part when there is a GPU (ME_TEST_SKIP_GPU=1: not)
-//   lightprobes_tests --gpu             a missing GPU is a failure
+//   lightprobes_tests --gpu [picture]   a missing GPU is a failure, and the house is saved as the path tracer, the probes and
+//                                       probes without visibility light it: <picture>_*.ppm
 //   --tier=compat, --rhi=webgpu ...     as every program of the engine; --validation: with the API's validation
 // The GPU part bakes a house with thin walls and compares what the probes say on its walls, floors and ceilings with what the
 // path tracer finds there: rooms without a light must stay dark, however bright it is behind the wall.
@@ -12,13 +13,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 
+#include "DeferredLighting.h"
 #include "me/core/Log.h"
 #include "me/lightprobes/ProbeBake.h"
 #include "me/lightprobes/ProbeFile.h"
 #include "me/render/AppWindow.h"
+#include "me/render/SceneRenderer.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
 #endif
@@ -115,7 +119,7 @@ void testGrid() {
     for (size_t i = 0; i < probes.size(); ++i) probes[i].wanted = i / (7 * 4) < 3;  // z = 0, 1, 2
     grid = packProbes(l, 1.0f, probes);
     v.grid = grid;
-    CHECK(grid->bricks.size() == 2 && grid->visibility.size() == 2 * ProbeGrid::kVisibilityTexels);
+    CHECK(grid->bricks.size() == 2 && grid->corners.size() == 128 && !grid->visibility.empty());
     CHECK(near(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 1.5f}, {}).weight, 1.0f, 1e-3f));
     CHECK(near(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 2.75f}, {}).weight, 0.25f, 1e-3f));
     CHECK(sampleProbes({v}, v.corner + Vec3{1.5f, 1.5f, 4}, {}).weight == 0.0f);
@@ -133,7 +137,7 @@ void testFiles() {
     const std::string bytes = writeProbes(b);
     std::string error;
     const auto back = readProbes(bytes, &error);
-    CHECK(back && back->corner.y == 2.0f && back->samples == 77 && back->grid->light == b.grid->light && back->grid->visibility == b.grid->visibility);
+    CHECK(back && back->corner.y == 2.0f && back->samples == 77 && back->grid->light == b.grid->light && back->grid->visibility == b.grid->visibility && back->grid->corners.size() == b.grid->corners.size());
     CHECK(back && back->grid->bricks[0].guarded == b.grid->bricks[0].guarded && back->grid->bricks[0].guarded != 0);
     // cut short, and with every byte of its head changed: refused or read, never worse
     for (size_t n = 0; n < bytes.size(); n += n < 200 ? 1 : 997) CHECK(!readProbes(bytes.substr(0, n), &error));
@@ -192,26 +196,38 @@ const Room kRooms[4] = {{"down left, a window to the sun", {kWall, 0.05f, kWall}
                         {"up left, a red lamp", {kWall, 2.7f, kWall}, {4, 5.2f, 6 - kWall}},
                         {"up right, no light", {4 + kInner, 2.7f, kWall}, {8 - kWall, 5.2f, 6 - kWall}}};
 
+struct Box {
+    Vec3 lo, hi;
+    uint32_t material = 0;
+};
+constexpr size_t kFront = 5;  // the wall towards the viewer: left out to look inside
+const std::vector<Box>& houseBoxes() {
+    static const std::vector<Box> boxes = {
+        {{-30, -1, -30}, {38, 0, 36}, 1},  // the ground
+        {{0, -0.5f, 0}, {8, 0.05f, 6}},
+        {{0, 2.6f, 0}, {8, 2.7f, 6}},
+        {{0, 5.2f, 0}, {8, 5.3f, 6}},
+        {{0, 0, 0}, {8, 5.3f, kWall}},
+        {{0, 0, 6 - kWall}, {8, 5.3f, 6}},
+        {{8 - kWall, 0, 0}, {8, 5.3f, 6}},
+        {{4, 0, 0}, {4 + kInner, 5.3f, 6}},
+        // the left wall, with a window of 2 x 1.2 m downstairs
+        {{0, 2.6f, 0}, {kWall, 5.3f, 6}},
+        {{0, 0, 0}, {kWall, 1.0f, 6}},
+        {{0, 2.2f, 0}, {kWall, 2.7f, 6}},
+        {{0, 0, 0}, {kWall, 2.7f, 2}},
+        {{0, 0, 4}, {kWall, 2.7f, 6}},
+    };
+    return boxes;
+}
+
 RaySceneDesc house() {
     RaySceneDesc d;
     d.materials = {{.baseColor = {0.7f, 0.7f, 0.7f}}, {.baseColor = {0.35f, 0.4f, 0.25f}}};
     d.sky = {{0.8f, 1.0f, 1.3f}, {0.9f, 0.9f, 0.9f}, {0.3f, 0.3f, 0.3f}};
     d.lights.push_back({.type = RayLight::Type::Directional, .direction = normalize(Vec3{0.6f, -0.7f, 0.35f}), .color = {4.0f, 3.8f, 3.4f}, .size = 0.005f});
     d.lights.push_back({.type = RayLight::Type::Point, .position = {2, 4.4f, 3}, .color = {3.0f, 0.3f, 0.2f}, .range = 8, .size = 0.05f});
-    addBox(d, {-30, -1, -30}, {38, 0, 36}, 1);  // the ground
-    addBox(d, {0, -0.5f, 0}, {8, 0.05f, 6}, 0);
-    addBox(d, {0, 2.6f, 0}, {8, 2.7f, 6}, 0);
-    addBox(d, {0, 5.2f, 0}, {8, 5.3f, 6}, 0);
-    addBox(d, {0, 0, 0}, {8, 5.3f, kWall}, 0);
-    addBox(d, {0, 0, 6 - kWall}, {8, 5.3f, 6}, 0);
-    addBox(d, {8 - kWall, 0, 0}, {8, 5.3f, 6}, 0);
-    addBox(d, {4, 0, 0}, {4 + kInner, 5.3f, 6}, 0);
-    // the left wall, with a window of 2 x 1.2 m downstairs
-    addBox(d, {0, 2.6f, 0}, {kWall, 5.3f, 6}, 0);
-    addBox(d, {0, 0, 0}, {kWall, 1.0f, 6}, 0);
-    addBox(d, {0, 2.2f, 0}, {kWall, 2.7f, 6}, 0);
-    addBox(d, {0, 0, 0}, {kWall, 2.7f, 2}, 0);
-    addBox(d, {0, 0, 4}, {kWall, 2.7f, 6}, 0);
+    for (const Box& b : houseBoxes()) addBox(d, b.lo, b.hi, b.material);
     return d;
 }
 
@@ -315,8 +331,8 @@ void testHouse(const Tracing& t) {
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         CHECK(bake->grid() && bake->error().empty() && bake->grid()->valid());
         const ProbeBake::Stats& st = bake->stats();
-        std::printf(" spacing %.1f, yaw %.1f: %u probes (%u in walls), %u bricks, %u of %u cells guarded, noise %.3f, %.1f s\n", c.spacing, c.yaw, st.probes, st.inWalls, st.bricks,
-                    st.guardedCells, st.bricks * 27, st.noise, seconds);
+        std::printf(" spacing %.1f, yaw %.1f: %u probes (%u in walls), %u bricks, %u of %u cells guarded, %.0f KB, noise %.3f, %.1f s\n", c.spacing, c.yaw, st.probes, st.inWalls, st.bricks,
+                    st.guardedCells, st.bricks * 27, static_cast<double>(bake->grid()->bytes()) / 1024, st.noise, seconds);
         ProbeVolume v;
         v.grid = bake->grid();
         v.rotation = s.rotation;
@@ -340,7 +356,203 @@ void testHouse(const Tracing& t) {
     }
 }
 
-int testGpu(render::ContextSettings context, bool must) {
+// The house without its front wall, lit by nothing but probes, as the renderer draws it: every pixel must be what reading the
+// grid on the CPU says, near the origin, far from it and turned, forward and deferred.
+void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& picture) {
+    std::printf("the house, drawn\n");
+    std::string error;
+    const RaySceneDesc desc = house();
+    const auto scene = t.scene(desc);
+    // what a pixel sees
+    RaySceneDesc open;
+    open.materials = desc.materials;
+    for (size_t i = 0; i < houseBoxes().size(); ++i)
+        if (i != kFront) addBox(open, houseBoxes()[i].lo, houseBoxes()[i].hi, houseBoxes()[i].material);
+    RaySceneData seen;
+    CHECK(buildRayScene(open, {}, seen, &error));
+
+    render::SceneRenderer renderer;
+    if (!renderer.init(app.device(), ME_SHADER_DIR, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    const uint32_t W = picture.empty() ? 320 : 960, H = picture.empty() ? 180 : 540;
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    constexpr float kUnit = 10000.0f / 3.14159265f;  // nits the light 1 of the bake is shown with
+    struct Case {
+        const char* name;
+        WorldPosition at;
+        float yaw;
+        RenderPath path;
+    };
+    const Case cases[] = {{"forward", {}, 0.0f, RenderPath::ClusteredForward},
+                          {"far away, turned", WorldPosition::at(3e6 + 0.37, 12.5, -7e5), 0.7f, RenderPath::ClusteredForward},
+                          {"deferred", {}, 0.0f, RenderPath::Deferred}};
+    ProbeBakeSettings s;
+    s.center = {4.13f, 2.86f, 3.07f};
+    s.size = {11, 6, 11};
+    s.samples = 256;
+    s.portionMs = 100;
+    auto bake = ProbeBake::create(t.tracer, t.distances, scene, s, &error);
+    bake->finish();
+    const Vec3 corner = s.center + probeLayout(s.size, s.spacing).corner;
+    for (const Case& c : cases) {
+        const Quat turn = quatFromYawPitchRoll(c.yaw);
+        const auto world = [&](Vec3 p) { return c.at + rotate(turn, p); };
+        render::SceneView view;
+        const Vec3 eye{4, 2.8f, 14.5f};
+        view.cameraPosition = world(eye);
+        const Vec3 at = view.cameraPosition;
+        view.view = lookAt({}, rotate(turn, {0, 0, -1}), {0, 1, 0});  // (the place apart: floats cannot hold both far away)
+        for (int r = 0; r < 3; ++r) view.view.m[3][r] = -(view.view.m[0][r] * at.x + view.view.m[1][r] * at.y + view.view.m[2][r] * at.z);
+        view.fovY = 0.75f;
+        view.farPlane = 300.0f;
+        const float aspect = static_cast<float>(W) / static_cast<float>(H);
+        view.projection = perspective(view.fovY, aspect, view.nearPlane, view.farPlane);
+        view.drawGrid = false;
+        view.lighting.sunIntensity = 0.0f;
+        view.environment.exposure.mode = 0;
+        view.environment.exposure.fixedEV = 12.0f;
+        view.environment.bloom.intensity = 0.0f;
+        std::vector<render::DrawItem> items;
+        for (size_t i = 0; i < houseBoxes().size(); ++i) {
+            if (i == kFront) continue;
+            const Box& b = houseBoxes()[i];
+            render::DrawItem item;
+            const WorldPosition p = world(Vec3{(b.lo.x + b.hi.x) * 0.5f, b.lo.y, (b.lo.z + b.hi.z) * 0.5f});  // (the built-in cube stands on its position)
+            const Vec3 size = b.hi - b.lo;
+            const float position[3] = {p.x, p.y, p.z}, scale[3] = {size.x, size.y, size.z};
+            std::copy(position, position + 3, item.instance.position);
+            std::copy(scale, scale + 3, item.instance.scale);
+            item.instance.yaw = c.yaw;
+            item.positionRest = p.rest;
+            item.instance.tint = render::packTint(0.7f, 0.7f, 0.7f);
+            items.push_back(item);
+        }
+        const auto draw = [&] {
+            const auto target = renderer.createTarget();
+            renderer.setTarget(target);
+            renderer.ensureTarget(W, H);
+            renderer.setQuality(quality);
+            renderer.setRenderPath(c.path);
+            for (int f = 0; f < 2; ++f) {
+                view.cut = f == 0;
+                app.device().immediate([&](rhi::CommandList& cmd) { renderer.render(cmd, 0, view, items); });
+            }
+            auto pixels = rhi::readTexture(app.device(), renderer.colorImage(), W, H);
+            app.device().waitIdle();
+            renderer.setTarget(0);
+            renderer.destroyTarget(target);
+            return pixels;
+        };
+        const auto save = [&](const char* what, const std::vector<uint8_t>& rgba) {
+            if (picture.empty()) return;
+            std::ofstream out(picture + "_" + what + ".ppm", std::ios::binary);
+            out << "P6\n" << W << " " << H << "\n255\n";
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4) out.write(reinterpret_cast<const char*>(&rgba[i]), 3);
+        };
+        // Light 1 from everywhere, out of probes: what the light 1 looks like. The same as a white sky, but for its reflections
+        // (which probes leave to the sky and the reflection probes).
+        view.lighting.ambientIntensity = 10000.0f;
+        for (int k = 0; k < 3; ++k) view.lighting.ambientSky[k] = view.lighting.ambientEquator[k] = view.lighting.ambientGround[k] = 1.0f;
+        const auto sky = draw();
+        view.lighting.ambientIntensity = 0.0f;
+        ProbeVolume v;
+        v.corner = world(corner);
+        v.rotation = turn;
+        v.strength = kUnit;
+        auto even = std::make_shared<ProbeGrid>(*bake->grid());
+        even->scale = 1.0f;
+        for (size_t i = 0; i < even->light.size(); ++i) even->light[i] = render::toHalf(i % ProbeGrid::kLightValues < 256 && i % 4 < 3 ? 1.0f : 0.0f);
+        v.grid = even;
+        view.lighting.probes = {v};
+        const auto white = draw();
+        double ofSky = 0.0, ofProbes = 0.0;
+        v.grid = bake->grid();
+        view.lighting.probes = {v};
+        const auto lit = draw();
+        if (c.yaw == 0.0f && c.path == RenderPath::ClusteredForward) {
+            save("probes", lit);
+            auto plain = std::make_shared<ProbeGrid>(*bake->grid());
+            for (auto& b : plain->bricks) b.guarded = 0;
+            view.lighting.probes[0].grid = plain;
+            const auto leaking = draw();
+            save("without_visibility", leaking);
+        }
+        // the same on the CPU
+        uint32_t checked = 0, off = 0;
+        double difference = 0.0;
+        std::vector<Receiver> receivers;
+        std::vector<uint32_t> pixelOf;
+        const float ty = std::tan(view.fovY * 0.5f), tx = ty * aspect;
+        const auto linear = [](uint8_t value) { return srgbToLinear(static_cast<float>(value) / 255.0f); };
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) {
+                const Vec3 d = normalize(Vec3{((static_cast<float>(x) + 0.5f) / static_cast<float>(W) * 2 - 1) * tx, (1 - (static_cast<float>(y) + 0.5f) / static_cast<float>(H) * 2) * ty, -1});
+                const RayHit hit = traceNearest(seen, eye, d);
+                if (hit.t < 0.0f) continue;
+                const Vec3 p = eye + d * hit.t;
+                const RayMesh& mesh = open.meshes[seen.instanceMesh[hit.instance]];
+                // (the sides of a box: the normal is the axis along which the place is on its surface)
+                Vec3 n;
+                const Vec3 lo = mesh.positions[0];
+                Vec3 hi = lo;
+                for (const Vec3 q : mesh.positions) hi = {std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                float best = 1e30f;
+                const auto side = [&](float distance, Vec3 normal) {
+                    if (dot(normal, d) < 0.0f && std::abs(distance) < best) best = std::abs(distance), n = normal;
+                };
+                side(p.x - lo.x, {-1, 0, 0});
+                side(p.x - hi.x, {1, 0, 0});
+                side(p.y - lo.y, {0, -1, 0});
+                side(p.y - hi.y, {0, 1, 0});
+                side(p.z - lo.z, {0, 0, -1});
+                side(p.z - hi.z, {0, 0, 1});
+                const uint32_t pixel = y * W + x;
+                if (!picture.empty()) {
+                    receivers.push_back({p + n * 0.001f, Receiver::Kind::Surface, n, pixel});
+                    pixelOf.push_back(pixel);
+                }
+                const ProbeSample sample = sampleProbes({v}, world(p), rotate(turn, n));
+                const Vec3 want = sample.on(rotate(turn, n)) * (1.0f / kUnit);
+                const float rgb[3] = {want.x, want.y, want.z};
+                bool different = false;
+                for (uint32_t k = 0; k < 3; ++k) {
+                    const float one = linear(white[size_t{pixel} * 4 + k]), expected = std::min(one * rgb[k], 1.0f);
+                    const float is = static_cast<float>(lit[size_t{pixel} * 4 + k]) / 255.0f, be = linearToSrgb(expected);
+                    difference += std::abs(is - be);
+                    different |= std::abs(is - be) > 0.04f;
+                }
+                if (sample.weight > 0.99f) ofSky += linear(sky[size_t{pixel} * 4]), ofProbes += linear(white[size_t{pixel} * 4]);
+                ++checked;
+                off += different;
+            }
+        std::printf("  %-18s %u pixels, off by %.4f on average, %.2f %% by more than 0.04; light 1 is %.3f of a white sky\n", c.name, checked, difference / checked / 3,
+                    100.0 * off / checked, ofProbes / ofSky);
+        CHECK(ofProbes > ofSky * 0.92 && ofProbes < ofSky * 1.001);
+        CHECK(checked > W * H / 3 && difference / checked / 3 < 0.006 && off < checked / 100);
+        if (!picture.empty() && c.yaw == 0.0f && c.path == RenderPath::ClusteredForward) {
+            auto job = t.tracer.createJob(scene, receivers, {.samples = 64, .bounces = 6, .portionMs = 100}, &error);
+            job->finish();
+            const auto truth = job->results();
+            auto image = lit;
+            for (size_t i = 0; i < truth.size(); ++i) {
+                const float rgb[3] = {truth[i].light.x, truth[i].light.y, truth[i].light.z};
+                for (uint32_t k = 0; k < 3; ++k) {
+                    const size_t at2 = size_t{pixelOf[i]} * 4 + k;
+                    image[at2] = static_cast<uint8_t>(std::clamp(linearToSrgb(std::min(linear(white[at2]) * rgb[k], 1.0f)), 0.0f, 1.0f) * 255.0f + 0.5f);
+                }
+            }
+            save("path_traced", image);
+        }
+    }
+    app.device().waitIdle();
+    renderer.shutdown();
+}
+
+int testGpu(render::ContextSettings context, const std::string& picture, bool must) {
     std::printf("gpu\n");
     setLogSink(sink);
     render::AppWindowSettings ws;
@@ -357,13 +569,17 @@ int testGpu(render::ContextSettings context, bool must) {
         std::printf("  no GPU test: %s\n", error.c_str());
         return must ? 1 : 0;
     }
+    render::deferred::registerDeferredLighting();
     g_apiErrors = 0;
     {
         auto tracer = PathTracer::create(app.device(), ws.shaderDirectory, PathTracer::Choice::Auto, &error);
         auto distances = tracer ? DistanceTracer::create(app.device(), ws.shaderDirectory, tracer->method(), &error) : nullptr;
         if (!distances) std::printf("  %s\n", error.c_str());
         CHECK(distances != nullptr);
-        if (distances) testHouse({app.device(), *tracer, *distances});
+        if (distances) {
+            testHouse({app.device(), *tracer, *distances});
+            testDrawn(app, {app.device(), *tracer, *distances}, picture);
+        }
         app.device().waitIdle();
     }
     CHECK(g_apiErrors == 0);
@@ -379,10 +595,14 @@ int main(int argc, char** argv) {
     render::registerWebGpuBackend();
 #endif
     render::ContextSettings context;
+    std::string picture;
     bool gpu = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--gpu") gpu = true;
+        if (arg == "--gpu") {
+            gpu = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') picture = argv[++i];
+        }
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; render::parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
@@ -390,6 +610,6 @@ int main(int argc, char** argv) {
     testFiles();
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
     if (gpu || !skip || !*skip || *skip == '0')
-        if (testGpu(context, gpu) != 0) return 1;
+        if (testGpu(context, picture, gpu) != 0) return 1;
     return me::testing::report("lightprobes_tests");
 }

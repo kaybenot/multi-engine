@@ -16,18 +16,17 @@ namespace me::render {
 struct ProbeGrid {
     static constexpr uint32_t kBrickProbes = 64, kBrickCells = 27;
     static constexpr uint32_t kLightValues = kBrickProbes * 12;       // half floats of a brick
-    static constexpr uint32_t kMapSide = 7, kMapWidth = 8 * kMapSide;  // texels a side of a probe's visibility, and of a brick's
-    static constexpr uint32_t kVisibilityTexels = kMapWidth * kMapWidth;
-    static constexpr uint32_t kNoVisibility = UINT32_MAX;
+    static constexpr uint32_t kMapSide = 13, kMapTexels = kMapSide * kMapSide;  // of a probe's map of what is around it
+    static constexpr uint32_t kNone = UINT32_MAX;
     static constexpr float kOffSurface = 0.2f;                        // probes are asked this far off a surface, in spacings
 
     struct Brick {
         uint32_t x = 0, y = 0, z = 0;  // its place, counted in the smallest bricks
         uint32_t level = 0;            // it covers 2^level of them a side, with probes 2^level times as far apart
         /// A bit per cell (x + 3 y + 9 z): something stands between its probes, so they are asked one by one and only those
-        /// that see the place answer (needs `visibility`).
+        /// that see the place answer (needs `corners`).
         uint32_t guarded = 0;
-        uint32_t visibility = kNoVisibility;  // which of the maps in ProbeGrid::visibility
+        uint32_t probes = kNone;       // which 64 of ProbeGrid::corners are its probes
     };
 
     float spacing = 1.0f;           // m between the probes of the smallest bricks
@@ -38,18 +37,24 @@ struct ProbeGrid {
     /// averaged over all directions; L1: twice the average of light times direction, along the grid's axes. A surface facing
     /// n receives (irradiance / pi) L0 + dot(L1, n).
     std::vector<uint16_t> light;
-    /// Per map 56 x 56 half floats: 8 x 8 probes (x + 4 y + 16 z, row by row) of 7 x 7 texels, an octahedral map whose
-    /// outer texels lie on its edges (raytracing::DistanceResult). How near what stands there is: 1 / (|x| + |y| + |z|) of the place a ray that way meets,
-    /// from the probe in spacings of the brick, along the grid's axes (a wall is linear in it, so filtering keeps it exact).
-    /// A place is seen when 1 over its own |x| + |y| + |z| is at least that. 0: the probe is inside something, holds its
-    /// neighbours' light and counts like one that sees everything (all around it is one side of a wall).
+    /// What a guarded cell asks a probe by.
+    struct Corner {
+        uint32_t map = kOpen;  // which of `visibility` (neighbouring bricks share them), or one of these:
+        Vec3 moved;            // where it was measured, in spacings of the brick from its place in the grid: off a wall it stands at
+    };
+    static constexpr uint32_t kUnknown = UINT32_MAX;     // it knows nothing: the place belongs to other probes or the sky
+    static constexpr uint32_t kInWall = UINT32_MAX - 1;  // it is inside a wall between two sides: the last to be asked
+    static constexpr uint32_t kOpen = UINT32_MAX - 2;    // it is inside something, holds its neighbours' light and counts like one that sees everything
+    std::vector<Corner> corners;  // 64 per brick with guarded cells
+    /// Per map 13 x 13 half floats, row by row: an octahedral map of how near what stands that way is, 1 / (|x| + |y| + |z|) of
+    /// the place a ray meets, from the probe in spacings of the brick, along the grid's axes. A wall is linear in it, so
+    /// filtering keeps it exact; the outer texels lie on the octahedron's edges. (raytracing::DistanceResult)
+    /// A place is seen when 1 over its own |x| + |y| + |z| is at least that.
     std::vector<uint16_t> visibility;
-    static constexpr float kInWall = -1.0f;    // all of a probe's texels: it is inside a wall between two sides
-    static constexpr float kUnknown = -2.0f;   // it knows nothing: the place belongs to other probes or the sky
     static constexpr float kHides = 40.0f;     // how fast a probe loses its say (e^-) as a place lies behind what hides it
 
     Vec3 size() const { return Vec3{static_cast<float>(bricksX), static_cast<float>(bricksY), static_cast<float>(bricksZ)} * (3.0f * spacing); }
-    uint64_t bytes() const { return bricks.size() * sizeof(Brick) + (light.size() + visibility.size()) * 2; }
+    uint64_t bytes() const { return bricks.size() * sizeof(Brick) + corners.size() * sizeof(Corner) + (light.size() + visibility.size()) * 2; }
     /// False: the parts do not fit together (a broken file); nothing of it may be drawn then.
     bool valid() const;
 };
@@ -75,7 +80,7 @@ struct ProbeSample {
     float weight = 0.0f; // how much of the place the probes know; the rest is the sky's (the light above is already times this)
     Vec3 on(Vec3 normal) const;  // what a surface facing `normal` receives
 };
-/// `normal`: of the surface the light is for; 0 for a place in the air.
+/// `normal`: of the surface the light is for; 0 for a place in the air. The grids must be valid().
 ProbeSample sampleProbes(const std::vector<ProbeVolume>& volumes, const WorldPosition& position, Vec3 normal);
 
 /// Half floats, as the textures take them.

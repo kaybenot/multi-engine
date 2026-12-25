@@ -55,7 +55,7 @@ private:
     struct Resident {  // a grid whose bricks are in the textures
         std::shared_ptr<const ProbeGrid> grid;
         std::vector<uint32_t> bricks, maps;  // slots
-        uint32_t line = 0, lines = 0;        // its index of bricks in the table
+        uint32_t line = 0, lines = 0;        // its index of bricks and their probes in the table
         uint64_t lastUsed = 0;
         bool uploaded = false;
     };

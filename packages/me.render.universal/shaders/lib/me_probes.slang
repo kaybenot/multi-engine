@@ -10,10 +10,11 @@
 #pragma once
 #include "me_core.slang"
 
-// Rows of RGBA32F, ME_PROBE_ROW to a line (ProbeLights.cpp): cells of the coarse grid, lists of volumes, volumes, bricks.
+// Rows of RGBA32F, ME_PROBE_ROW to a line (ProbeLights.cpp): cells of the coarse grid, lists of volumes, volumes, bricks,
+// the probes of bricks with guarded cells.
 [[vk::binding(26, 0)]] Texture2D<float4> meProbeTable;
 [[vk::binding(27, 0)]] Texture3D<float4> meProbeLight;            // bricks, 4 x 4 x 12 texels: three parts of 4 x 4 x 4
-[[vk::binding(28, 0)]] Texture2DArray<float4> meProbeVisibility;  // bricks of 8 x 8 maps of 7 x 7 texels: how near things are (ProbeGrid.h)
+[[vk::binding(28, 0)]] Texture2DArray<float4> meProbeVisibility;  // maps of 13 x 13 texels: how near things are (ProbeGrid.h)
 static const uint ME_PROBE_ROW = 1024;
 
 // The light at a place: a surface facing n gets l0 + dot(l1, n) in the simplest reading; l0 is the average over all directions
@@ -83,9 +84,8 @@ void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
     }
     else
     {
-        const uint map = uint(brick.y) - 1;
-        const float2 mapAt = float2(float(map % side), float((map / side) % side)) * 56.0;
-        const float mapLayer = float(map / (side * side));
+        const uint maps = uint(brick.y);  // the first of the 64 rows about its probes
+        const uint mapSide = side * 4;    // maps a side of a layer
         const float3 f = b - float3(c);
         float total = 0.0;
         known = 0.0;
@@ -97,24 +97,27 @@ void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
             const float w = w3.x * w3.y * w3.z;
             if (w < 1e-7)
                 continue;
-            const float3 to = b - float3(q);
-            const float far = length(to);
-            const float3 d = far > 1e-4 ? to / far : float3(0, 0, 1);
             const uint probe = q.x + 4 * q.y + 16 * q.z;
-            const float2 texel = mapAt + float2(float(probe & 7), float(probe >> 3)) * 7.0 + 0.5 + meProbeOcta(d) * 6.0;
-            const float near = meProbeVisibility.SampleLevel(meSkySampler, float3(texel * meFrame.probes[3].x, mapLayer), 0).x;
-            if (near < -1.5)  // a probe that knows nothing: out of the reach of those placed by hand
+            const float4 how = meProbeRow(maps + probe);  // its map, and how far off its place it was measured
+            const float of = how.x;
+            if (of < -1.5)  // a probe that knows nothing: out of the reach of those placed by hand
                 continue;
             known += w;
             // How far the place is behind what stands that way (as a share of the way there), and how far the probe is under the
             // surface (cells): both let it count less and less, never quite nothing. Where no probe sees the place the least
-            // hidden one speaks for it.
-            float hidden = 60.0;  // (inside a wall)
-            if (near >= 0.0)
+            // hidden one speaks for it. (0: inside something, with the light of what is around it; below: inside a wall)
+            float hidden = of < -0.5 ? 60.0 : 0.0;
+            if (of > 0.5)
             {
+                const float3 to = b - float3(q) - how.yzw;
+                const float far = length(to);
+                const float3 d = far > 1e-4 ? to / far : float3(0, 0, 1);
+                const uint map = uint(of) - 1;
+                const float2 texel = float2(float(map % mapSide), float((map / mapSide) % mapSide)) * 13.0 + 0.5 + meProbeOcta(d) * 12.0;
+                const float near = meProbeVisibility.SampleLevel(meSkySampler, float3(texel * meFrame.probes[3].x, float(map / (mapSide * mapSide))), 0).x;
                 const float behind = max((abs(to.x) + abs(to.y) + abs(to.z)) * near - 1.0, 0.0);
                 const float under = max(dot(to, normal) - offset, 0.0);
-                hidden = near > 0.0 ? min((behind + under) * more.y, 50.0) : 0.0;
+                hidden = min((behind + under) * more.y, 50.0);
             }
             const float weight = w * exp(-hidden);
             const int4 load = int4(int3(at + q), 0);

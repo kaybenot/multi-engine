@@ -4,7 +4,7 @@
 #include "me_rays.slang"
 #include "me_raysampling.slang"
 
-static const uint DISTANCE_SIDE = 7;  // DistanceResult::kSide
+static const uint DISTANCE_SIDE = 13;  // DistanceResult::kSide
 
 struct DistanceSettings
 {
