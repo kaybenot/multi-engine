@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 
+#include "me/assets/RuntimeMeshes.h"
 #include "me/rendering/RenderComponents.h"
 
 namespace me::render {
@@ -260,6 +261,15 @@ size_t GpuResources::loadingAssets() const {
 
 void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
     ME_PROFILE_SCOPE("Assets: upload loaded");
+    followRuntimeMeshes();
+    if (managedLoads_ && !managedLoads_->gone.empty()) {
+        const auto old = std::chrono::steady_clock::now() - std::chrono::milliseconds(500);
+        std::erase_if(managedLoads_->gone, [&](const auto& g) {
+            if (g.second > old) return false;
+            dropMesh(g.first);
+            return true;
+        });
+    }
     if (arena_) arena_->trim();
     static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
     perf::Measure measure(uploads);
@@ -279,11 +289,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
             const uint64_t id = it->first;
             const std::shared_ptr<const MeshData> mesh = it->second.get();
             it = managedLoads_->meshes.erase(it);
-            MeshHandle handle = mesh && !mesh->indices.empty() ? upload(*mesh) : 0;
-            if (handle) meshes_[handle].asset = id;
-            else if (mesh && mesh->indices.empty()) handle = kMeshNone;  // read but empty: an animation-only model, nothing to draw
-            else handle = meshFailed(id);
-            byAsset_[id] = handle;
+            placeMesh(id, mesh.get());
             meshes = true;
             spent = std::chrono::steady_clock::now() - start > budget;
         }
@@ -316,11 +322,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
             texturesByAsset_[d.id] = d.ok ? storeTexture(d.tex, d.id) : 0;
             textures = true;
         } else {
-            MeshHandle handle = d.ok && !d.mesh.indices.empty() ? upload(d.mesh) : 0;
-            if (handle) meshes_[handle].asset = d.id;
-            else if (d.ok && d.mesh.indices.empty()) handle = kMeshNone;  // read but empty: an animation-only model
-            else handle = meshFailed(d.id);
-            byAsset_[d.id] = handle;
+            placeMesh(d.id, d.ok ? &d.mesh : nullptr);
             meshes = true;
         }
         if (std::chrono::steady_clock::now() - start > budget) break;
@@ -348,13 +350,86 @@ std::string GpuResources::meshError(uint64_t assetId) const {
     return it == meshErrors_.end() ? std::string() : it->second;
 }
 
+namespace {
+// Which content a mesh made by code has: 0 when there is none (yet, or any more).
+uint64_t runtimeRevision(uint64_t assetId) {
+    if (isRuntimeMesh(assetId)) return RuntimeMeshes::instance().drawnRevision(assetId);
+    return hasRuntimeMesh(assetId) ? 1 : 0;  // addRuntimeMesh: one content for good
+}
+}  // namespace
+
+void GpuResources::placeMesh(uint64_t assetId, const MeshData* mesh) {
+    const auto it = byAsset_.find(assetId);
+    const MeshHandle old = it != byAsset_.end() && it->second != kMeshNone && it->second != errorMesh_ ? it->second : 0;
+    MeshHandle handle = mesh && !mesh->indices.empty() ? upload(*mesh) : 0;
+    if (handle) {
+        if (old) {  // the new content under the old handle: items of this frame name it
+            std::swap(meshes_[old], meshes_[handle]);
+            dropMesh(handle);
+            useMesh(old);
+            handle = old;
+        }
+        meshes_[handle].asset = assetId;
+    } else if (mesh && mesh->indices.empty()) {
+        handle = kMeshNone;  // read but empty: an animation-only model, nothing to draw
+    } else if (isRuntimeMesh(assetId) && runtimeRevision(assetId) == 0) {
+        return;  // removed while it was read
+    } else {
+        handle = meshFailed(assetId);
+    }
+    byAsset_[assetId] = handle;
+}
+
+void GpuResources::followRuntimeMeshes() {
+    if (!managedLoads_ || managedLoads_->runtime.empty()) return;
+    const uint64_t generation = RuntimeMeshes::instance().generation();
+    if (managedLoads_->runtimeGeneration == generation) return;
+    managedLoads_->runtimeGeneration = generation;
+    for (auto it = managedLoads_->runtime.begin(); it != managedLoads_->runtime.end();) {
+        const uint64_t id = it->first, revision = runtimeRevision(id);
+        if (revision == it->second) {
+            ++it;
+            continue;
+        }
+        managedLoads_->meshes.erase(id);  // a read of the old content on its way
+        if (async_) async_->meshTickets.erase(id);
+        if (revision == 0) {
+            if (const auto known = byAsset_.find(id); known != byAsset_.end()) {
+                if (known->second != 0 && known->second != kMeshNone && known->second != errorMesh_) {
+                    meshes_[known->second].asset = 0;  // (freeUnusedMeshes() leaves it to this list)
+                    managedLoads_->gone.emplace_back(known->second, std::chrono::steady_clock::now());
+                }
+                byAsset_.erase(known);
+            }
+            meshErrors_.erase(id);
+            it = managedLoads_->runtime.erase(it);
+            continue;
+        }
+        it->second = revision;
+        ++it;
+        if (!byAsset_.contains(id)) continue;  // meshFor() asks for it
+        if (managedAssets()) {
+            registerRenderingAssetLoaders();
+            managedLoads_->meshes[id] = async_ ? AssetManager::instance().load<MeshData>(id) : AssetManager::instance().loadNow<MeshData>(id);
+        } else if (loader_ && async_) {
+            async_->request(false, id, loader_, {});
+        } else if (MeshData data; loader_ && loader_(id, data)) {
+            placeMesh(id, &data);
+        }
+    }
+}
+
 MeshHandle GpuResources::meshFor(uint64_t assetId) {
     if (assetId == 0) return kMeshNone;  // "none": nothing is drawn
+    followRuntimeMeshes();
     auto it = byAsset_.find(assetId);
     if (it != byAsset_.end()) {
         useMesh(it->second);
         return it->second;
     }
+    const uint64_t revision = runtimeRevision(assetId);
+    if (revision) managedLoads().runtime[assetId] = revision;
+    else if (isRuntimeMesh(assetId)) return kMeshLoading;  // game code has not made it yet
     MeshHandle handle = 0;
     MeshData data;
     const bool builtin = builtinMesh(assetId, data);
@@ -442,63 +517,24 @@ void GpuResources::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
 // ================================================================================== textures
 
 TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asset) {
+    if (!data.flat()) {
+        logError("texture {}: layers and cube maps cannot be used as a material's texture", AssetDatabase::idToString(asset));
+        return 0;
+    }
     GpuTexture tex;
     tex.width = data.width;
     tex.height = data.height;
     tex.asset = asset;
-    tex.serial = ++textureSerial_;
-    const uint32_t mips = static_cast<uint32_t>(data.mips.size());
-    const rhi::Format format = data.srgb ? rhi::Format::RGBA8Srgb : rhi::Format::RGBA8Unorm;
-    size_t total = 0;
-    for (const auto& m : data.mips) total += m.size();
-    Buffer staging;
-    if (mips == 0 || !createImage(tex.image, "Texture", format, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color,
-                                  data.width, data.height, mips) ||
-        !createBuffer(staging, "Upload staging", total, rhi::buffer_usage::TransferSrc, true)) {
-        logError("texture upload failed ({}x{})", data.width, data.height);
+    tex.image.image = createTexture(*ctx_, data);
+    if (!tex.image.image) return 0;
+    rhi::ViewDesc vd;
+    vd.mipCount = static_cast<uint32_t>(data.mips.size());
+    tex.image.view = ctx_->createView(tex.image.image, vd);
+    if (!tex.image.view) {
         destroyImageLater(tex.image);
-        destroyBufferLater(staging);
         return 0;
     }
-    std::vector<rhi::BufferTextureCopy> copies;
-    size_t offset = 0;
-    uint32_t w = data.width, h = data.height;
-    for (uint32_t i = 0; i < mips; ++i) {
-        std::memcpy(static_cast<uint8_t*>(staging.mapped) + offset, data.mips[i].data(), data.mips[i].size());
-        rhi::BufferTextureCopy c{};
-        c.bufferOffset = offset;
-        c.texture.mip = i;
-        c.texture.width = w;
-        c.texture.height = h;
-        copies.push_back(c);
-        offset += data.mips[i].size();
-        w = std::max(1u, w / 2);
-        h = std::max(1u, h / 2);
-    }
-    ctx_->flush(staging.buffer, 0, total);
-    rhi::Texture image = tex.image.image;
-    rhi::Buffer src = staging.buffer;
-    ctx_->immediate([&](rhi::CommandList& cmd) {
-        rhi::TextureBarrier b;
-        b.texture = image;
-        b.srcStages = rhi::stage::None;
-        b.dstStages = rhi::stage::AllTransfer;
-        b.dstAccess = rhi::access::TransferWrite;
-        b.oldLayout = rhi::Layout::Undefined;
-        b.newLayout = rhi::Layout::TransferDst;
-        b.mipCount = mips;
-        b.layerCount = 1;
-        cmd.barrier(b);
-        cmd.copyBufferToTexture(src, image, rhi::Layout::TransferDst, copies);
-        b.srcStages = rhi::stage::AllTransfer;
-        b.srcAccess = rhi::access::TransferWrite;
-        b.dstStages = rhi::stage::FragmentShader | rhi::stage::VertexShader;
-        b.dstAccess = rhi::access::ShaderSampledRead;
-        b.oldLayout = rhi::Layout::TransferDst;
-        b.newLayout = rhi::Layout::ShaderReadOnly;
-        cmd.barrier(b);
-    });
-    destroyBufferLater(staging);
+    tex.serial = ++textureSerial_;
     textures_.push_back(tex);
     return static_cast<TextureHandle>(textures_.size() - 1);
 }

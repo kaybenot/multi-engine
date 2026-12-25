@@ -50,7 +50,7 @@ public unsafe partial struct Vegetation : IComponent
 
     /// <summary>
     /// The plant that stands nearest to a point, measured along the ground: the tree an axe hit, the bush berries are picked
-    /// from. The same on the server and on clients. In a large world the first question about a place may wait until its
+    /// from. The same on the server and on clients, also for plants the game placed itself (<see cref="Plants.Place"/>). In a large world the first question about a place may wait until its
     /// terrain is read (<c>Terrain.Load</c>).
     /// </summary>
     /// <param name="position">A world point (its Y does not matter).</param>
@@ -78,16 +78,18 @@ public unsafe partial struct Vegetation : IComponent
     }
 }
 
-/// <summary>Which plant of a world: the same on the server and on every client, also after a restart.</summary>
-/// <param name="Terrain">The terrain it grows on.</param>
-/// <param name="Plant">The kind: its id in the .vegetation file.</param>
-/// <param name="X">Its square of the ground, counted from the world's origin in steps of the plant's spacing.</param>
-/// <param name="Z">Its square along Z.</param>
+/// <summary>Which plant of a world: on a terrain the same on the server and on every client, also after a restart.</summary>
+/// <param name="Terrain">The terrain it grows on, or the entity the game placed it on (<see cref="Plants.Place"/>).</param>
+/// <param name="Plant">The kind: its id in the .vegetation file. Placed by the game: the patch
+/// (<see cref="PlantPatch.PlantKind"/>), a number that is another one on every computer.</param>
+/// <param name="X">Its square of the ground, counted from the world's origin in steps of the plant's spacing. Placed by the
+/// game: its index in the list.</param>
+/// <param name="Z">Its square along Z (placed by the game: 0).</param>
 public readonly record struct PlantId(EntityId Terrain, uint Plant, int X, int Z);
 
 /// <summary>A plant (<see cref="Vegetation.Near"/>).</summary>
 /// <param name="Id">Which one it is.</param>
-/// <param name="Name">The name of its kind in the .vegetation file ("Oak").</param>
+/// <param name="Name">The name of its kind in the .vegetation file ("Oak"), or <see cref="PlantModel.Name"/>.</param>
 /// <param name="Model">The model it shows.</param>
 /// <param name="Position">Where it stands (world).</param>
 /// <param name="Rotation">How it is turned.</param>

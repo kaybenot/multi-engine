@@ -168,10 +168,10 @@ float3 meBaseAverage(float3 positionWS)
     return meAmbientAverage() * (1.0 - s.weight) + s.l0 * meFrame.exposure.x;
 }
 
-// The surroundings reflected along r, for a perceptual roughness (0..1): where screen-space reflections found nothing.
-// Where light probes know the place, the sky is only reflected as far as it is what lights the place from there: a room reflects
-// the light of the room (soft, without a picture), a place outside the sky. In between both, together as bright as the probes say.
-float3 meBaseReflection(MEBasePlace place, float3 r, float perceptualRoughness)
+// The sky reflected along r, for a perceptual roughness (0..1), as this place sees it. Where light probes know the place, the sky
+// is only reflected as far as it is what lights the place from there: a room reflects the light of the room (soft, without a
+// picture), a place outside the sky. In between both, together as bright as the probes say.
+float3 meBaseSkyReflection(MEBasePlace place, float3 r, float perceptualRoughness)
 {
     const float3 sky = meReflection(r, perceptualRoughness);
     const float w = place.probes.weight;
@@ -179,15 +179,30 @@ float3 meBaseReflection(MEBasePlace place, float3 r, float perceptualRoughness)
         return sky;
     const bool lit = meSkyLighting();
     const float3 near = meProbeRadiance(place.probes, r) * (meFrame.exposure.x / w);
-    const float3 luminance = float3(0.2126, 0.7152, 0.0722);
-    const float measured = dot(near, luminance), above = dot(lit ? meSkyRadiance(r) * meFrame.sky.w : meAmbient(r), luminance);
+    const float measured = meLuminance(near), above = meLuminance(lit ? meSkyRadiance(r) * meFrame.sky.w : meAmbient(r));
     const float agree = min(measured, above) / max(max(measured, above), 1e-6);  // 1: the light from there is as bright as the sky's
     const float strength = lit && meFrame.sky.w > 0.0 ? meFrame.sky.y / meFrame.sky.w : 1.0;  // the sky's reflections may be turned up or down
     const float bright = measured < above ? agree : 1.0 / max(agree, 1e-6);
     const float3 here = sky * min(agree * bright, 1.0) + near * ((1.0 - agree) * strength);
     return lerp(sky, here, w);
 }
+
+// The surroundings of a surface reflected along r, for a perceptual roughness (0..1): where screen-space reflections found
+// nothing. Reflection probes (as bright as the base light of this place, where something better than the sky knows it), then
+// the sky.
+float3 meBaseReflection(MEBasePlace place, float3 positionWS, float3 normalWS, float3 r, float perceptualRoughness)
+{
+    if (!meHasReflectionProbes())
+        return meBaseSkyReflection(place, r, perceptualRoughness);
+    bool known = place.probes.weight > 0.5;
+#if ME_OBJECT_LIGHT
+    if (meHasLightRecord(place.light))
+        known = uint(meObjectData[meLightRecordRow(place.light)].x) != ME_BASE_SKY;
+#endif
+    float4 probes = meReflectionProbes(positionWS, normalWS, r, perceptualRoughness, known ? meLuminance(meBaseIrradiance(place, r)) : -1.0, 8.0);
+    return probes.a > 0.996 ? probes.rgb : probes.rgb + meBaseSkyReflection(place, r, perceptualRoughness) * (1.0 - probes.a);
+}
 float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 normalWS, float3 r, float perceptualRoughness)
 {
-    return meBaseReflection(meBasePlace(b, positionWS, normalWS), r, perceptualRoughness);
+    return meBaseReflection(meBasePlace(b, positionWS, normalWS), positionWS, normalWS, r, perceptualRoughness);
 }

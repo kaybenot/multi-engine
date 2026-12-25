@@ -78,6 +78,7 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::SoftBody: return {"SB"};
         case AssetType::Vegetation: return {"PLANTS"};
         case AssetType::VegetationMap: return {"PLANTMAP"};
+        case AssetType::ReflectionProbe: return {"PROBE"};
         case AssetType::LightProbes: return {"PROBES"};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
@@ -358,6 +359,7 @@ void ContentBrowserPanel::draw() {
         {static_cast<int>(AssetType::Action), TR_NOOP("Actions")}, {static_cast<int>(AssetType::RenderTexture), TR_NOOP("Render textures")},
         {static_cast<int>(AssetType::SoftBody), TR_NOOP("Soft bodies")},
         {static_cast<int>(AssetType::Vegetation), TR_NOOP("Vegetation")}, {static_cast<int>(AssetType::VegetationMap), TR_NOOP("Vegetation maps")},
+        {static_cast<int>(AssetType::ReflectionProbe), TR_NOOP("Reflection probes")},
         {static_cast<int>(AssetType::LightProbes), TR_NOOP("Light probes")},
         {static_cast<int>(AssetType::Script), TR_NOOP("C# scripts")}, {static_cast<int>(AssetType::Text), TR_NOOP("Text and data")},
     };

@@ -70,6 +70,17 @@ class Manifest(unittest.TestCase):
         self.assertEqual(m["assets"][0]["editor"], "bin/editor")
 
 
+class MergeCandidates(unittest.TestCase):
+    def test_heads_of_joined_branches(self):
+        # main: old - M; M joins the branch J, which merged the heads A and B, and `old`, which is released already
+        answers = {
+            ("rev-list", "--first-parent", "v1.0.0..HEAD"): "M",
+            ("rev-list", "v1.0.0..HEAD"): "M\nJ2\nJ1\nA\nB",
+            ("rev-list", "--merges", "--parents", "v1.0.0..HEAD"): "M main J2\nJ2 J1 B\nJ1 A old",
+        }
+        self.assertEqual(release.merge_candidates("v1.0.0", lambda *a: answers[a]), ["M", "J2", "B"])
+
+
 class GitHubUrls(unittest.TestCase):
     def test_urls(self):
         import os

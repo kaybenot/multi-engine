@@ -11,6 +11,7 @@
 #include <fstream>
 
 #include "FrameDebuggerView.h"
+#include "me/assets/Texture.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
@@ -34,6 +35,32 @@ rhi::Format decodeFormat(rhi::Format f) {
     if (f == rhi::Format::D24UnormS8Uint) return rhi::Format::X8D24Unorm;
     if (f == rhi::Format::D16UnormS8Uint) return rhi::Format::D16Unorm;
     return f;
+}
+
+// Blocks of 4 x 4 texels as RGBA floats (decodeTexel reads single texels).
+std::vector<float> decodeBlocks(rhi::Format format, const uint8_t* blocks, uint32_t width, uint32_t height) {
+    TextureData t;
+    t.width = width;
+    t.height = height;
+    t.srgb = false;  // (the values stay encoded here, decodeTexel makes them linear)
+    switch (format) {
+        case rhi::Format::BC1Unorm:
+        case rhi::Format::BC1Srgb: t.format = TextureFormat::BC1; break;
+        case rhi::Format::BC5Unorm: t.format = TextureFormat::BC5; break;
+        case rhi::Format::BC6HUfloat: t.format = TextureFormat::BC6H; break;
+        case rhi::Format::BC7Unorm:
+        case rhi::Format::BC7Srgb: t.format = TextureFormat::BC7; break;
+        default: return {};
+    }
+    t.mips.emplace_back(blocks, blocks + rhi::levelBytes(format, width, height));
+    if (!decompressTexture(t)) return {};
+    const rhi::Format plain = t.format == TextureFormat::RGB9E5 ? rhi::Format::RGB9E5Float : rhi::isSrgb(format) ? rhi::Format::RGBA8Srgb : rhi::Format::RGBA8Unorm;
+    std::vector<float> rgba(size_t{width} * height * 4);
+    for (size_t i = 0; i < size_t{width} * height; ++i) {
+        rhi::decodeTexel(plain, t.mips[0].data() + i * 4, &rgba[i * 4]);
+        if (format == rhi::Format::BC5Unorm) rgba[i * 4 + 2] = 0.0f;  // (what shaders read: two channels)
+    }
+    return rgba;
 }
 
 std::filesystem::path exportPath(EditorContext& context, const std::string& name, const char* extension) {
@@ -194,7 +221,7 @@ bool FrameDebuggerView::readTextureAsync(rhi::Texture texture, const rhi::Textur
     rhi::Device& device = context_.renderer().device();
     const uint32_t width = std::max(1u, desc.width >> mip), height = std::max(1u, desc.height >> mip);
     const uint32_t bpp = copiedBytesPerTexel(desc.format);
-    const uint64_t bytes = uint64_t{width} * height * bpp;
+    const uint64_t bytes = rhi::isCompressed(desc.format) ? rhi::levelBytes(desc.format, width, height) : uint64_t{width} * height * bpp;
     Readback r;
     r.bytes = bytes;
     r.buffer = device.createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Frame Debugger: texel readback"});
@@ -233,7 +260,9 @@ bool FrameDebuggerView::readTextureAsync(rhi::Texture texture, const rhi::Textur
     const rhi::Format format = decodeFormat(desc.format);
     r.done = [done = std::move(done), width, height, bpp, format](const uint8_t* p, uint64_t) {
         std::vector<float> rgba;
-        if (p) {
+        if (p && rhi::isCompressed(format)) {
+            rgba = decodeBlocks(format, p, width, height);
+        } else if (p) {
             rgba.resize(size_t{width} * height * 4);
             for (size_t i = 0; i < size_t{width} * height; ++i)
                 if (!rhi::decodeTexel(format, p + i * bpp, &rgba[i * 4])) {

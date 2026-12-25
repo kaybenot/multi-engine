@@ -86,6 +86,8 @@ add_library(me_editor SHARED
     src/ScenePoints.cpp
     src/SplineEditor.cpp
     src/StandardLit.cpp
+    src/OrmMap.cpp
+    src/TextureNames.cpp
     src/Controls.cpp
     src/AssetDocument.cpp
     src/code/CodeDocument.cpp
@@ -107,6 +109,8 @@ set(_editor_paths
     ME_MANAGED_DIR="${ME_MANAGED_DIR}"
     ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     ME_BINARY_DIR="${CMAKE_BINARY_DIR}")
+# stb_image (OrmMap.cpp) ships with assimp (contrib/stb)
+target_include_directories(me_editor PRIVATE ${assimp_SOURCE_DIR}/contrib/stb)
 target_compile_definitions(me_editor PRIVATE ${_editor_paths})
 if(WIN32)
     target_link_libraries(me_editor PRIVATE dbghelp)  # crash reports (minidumps)

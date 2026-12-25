@@ -1,5 +1,7 @@
 #include "ContactRules.h"
 
+#include "GroundSeams.h"
+
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/EstimateCollisionResponse.h>
@@ -154,7 +156,8 @@ JPH::ValidateResult ContactRules::OnContactValidate(const JPH::Body& a, const JP
     return JPH::ValidateResult::AcceptContact;  // (this one only: other parts of the bodies are asked about too)
 }
 
-bool ContactRules::OnContactValidate(const JPH::CharacterVirtual*, const JPH::CharacterContact& contact) {
+bool ContactRules::OnContactValidate(const JPH::CharacterVirtual* character, const JPH::CharacterContact& contact) {
+    if (seams_.walksOver(*character, contact)) return false;
     if (!anyOneWay_) return true;
     const JPH::Body* body = anyPart_ ? system_.GetBodyLockInterfaceNoLock().TryGetBody(contact.mBodyB) : nullptr;
     const Surface* s = body ? surfaceOf(*body, contact.mSubShapeIDB) : surfaceOf(static_cast<EntityId>(contact.mUserData));

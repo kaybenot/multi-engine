@@ -25,12 +25,14 @@
 #include <unordered_map>
 
 #include "me/assets/AssetManager.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
 #include "me/physics/CollisionMesh.h"
 #include "me/physics/JoltPhysics.h"
 
+#include "GroundSeams.h"
 #include "TerrainBodies.h"
 
 namespace me {
@@ -67,21 +69,12 @@ JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool
         for (const Vec3& v : mesh.vertices) points.push_back(JPH::Vec3(v.x, v.y, v.z));
         result = JPH::ConvexHullShapeSettings(points).Create();
     } else {
-        JPH::VertexList vertices;
-        vertices.reserve(mesh.vertices.size());
-        for (const Vec3& v : mesh.vertices) vertices.push_back(JPH::Float3(v.x, v.y, v.z));
-        JPH::IndexedTriangleList triangles;
-        triangles.reserve(mesh.indices.size() / 3);
-        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-            const uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
-            if (a == b || b == c || a == c) continue;
-            triangles.push_back(JPH::IndexedTriangle(a, b, c));
-        }
-        if (triangles.empty()) {
+        const JPH::MeshShapeSettings settings = physics::meshSettings(mesh);
+        if (settings.mIndexedTriangles.empty()) {
             if (error) *error = file.filename().string() + " has no triangles";
             return nullptr;
         }
-        result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
+        result = settings.Create();
     }
     if (result.HasError()) {
         if (error) *error = "mesh collider of " + file.filename().string() + ": " + result.GetError().c_str();
@@ -421,10 +414,12 @@ EntityId partAt(const JPH::Shape* shape, JPH::SubShapeID id, EntityId single) {
     return index < compound->GetNumSubShapes() ? static_cast<EntityId>(compound->GetCompoundUserData(index)) : single;
 }
 
+bool isAbsent(const Collider& c) { return usesModel(c) && isRuntimeMesh(c.mesh) && RuntimeMeshes::instance().collisionRevision(c.mesh) == 0; }
+
 uint64_t colliderKey(const Collider& c, Vec3 scale) {
     // field by field: the struct has padding, and only what makes the shape counts
     const auto shape = static_cast<float>(c.shape);
-    if (usesModel(c)) return hashFloats({scale.x, scale.y, scale.z, shape}) ^ (c.mesh * 0x9E3779B97F4A7C15ull);
+    if (usesModel(c)) return hashFloats({scale.x, scale.y, scale.z, shape}) ^ ((c.mesh + RuntimeMeshes::instance().collisionRevision(c.mesh)) * 0x9E3779B97F4A7C15ull);
     return hashFloats({c.size.x, c.size.y, c.size.z, c.radius, c.height, c.topRadius, c.center.x, c.center.y, c.center.z, c.rotation.x, c.rotation.y,
                        c.rotation.z, c.rotation.w, scale.x, scale.y, scale.z, shape, 0.0f});
 }

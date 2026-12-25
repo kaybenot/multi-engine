@@ -5,7 +5,7 @@
 //      -> Library/Imported/<id>.shader   CompiledShader: SPIR-V + property list + render state
 //   Assets/Foo.mat           MaterialFile (JSON): a shader graph + values for its properties
 //   Assets/Foo.png           texture source
-//      -> Library/Imported/<id>.tex      TextureData: RGBA8 with mipmaps
+//      -> Library/Imported/<id>.tex      TextureData: compressed blocks (or plain texels) with mipmaps (Texture.h)
 //
 // Like meshes, shader graphs and textures are converted in the editor only: games never compile
 // shaders or decode PNGs at run time. A Model component points at a .mat (or directly at a
@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/Texture.h"
 
 namespace me {
 
@@ -214,20 +215,5 @@ std::array<float, 4> shaderValue(const ShaderProperty& property, std::array<floa
 void materialTextures(const CompiledShader& shader, const MaterialFile* material, std::vector<AssetId>& outBySlot);
 
 const char* propertyTypeName(ShaderPropertyType type);
-
-// ------------------------------------------------------------------------------------------------
-// Texture (.tex): RGBA8, with its mip chain.
-
-struct TextureData {
-    uint32_t width = 0;
-    uint32_t height = 0;
-    bool srgb = true;  // color data (false for normal maps, masks, data)
-    std::vector<std::vector<uint8_t>> mips;  // mips[0] = width*height*4 bytes, then halves
-};
-
-bool writeTexture(const std::filesystem::path& path, const TextureData& texture, std::string* error = nullptr);
-bool readTexture(const std::filesystem::path& path, TextureData& texture, std::string* error = nullptr);
-// Box-filters mips[0] down to 1x1 (keeps mips[0]); sRGB data is averaged in linear space.
-void generateMips(TextureData& texture);
 
 }  // namespace me

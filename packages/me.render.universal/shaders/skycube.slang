@@ -16,7 +16,7 @@
 
 struct SkyPush
 {
-    float4 a;  // prefilter: x = roughness, y = mip size, z = source mip count
+    float4 a;  // prefilter: x = roughness, y = mip size, z = source mip count; harmonics: x = samples per face side
 };
 [[vk::push_constant]] ConstantBuffer<SkyPush> push;
 
@@ -37,13 +37,23 @@ float3 cubeDir(uint face, float2 uv)
     return normalize(d);
 }
 
+// The panorama around a direction, averaged (its mips) over about `solidAngle`: a small sun counts wherever its texels lie.
+float3 panorama(float3 dir, float solidAngle)
+{
+    if (sky.cubemap.z < 0.5)
+        return 0;
+    float texel = 4.0 * ATM_PI * ATM_PI / (sky.cubemap.w * sky.cubemap.w);  // solid angle of a texel at its horizon
+    float mip = max(0.5 * log2(solidAngle / texel), 0.0);
+    return tex2.SampleLevel(skyEquirectUv(dir), mip).rgb * sky.cubemap.y * sky.cubeTint.rgb;
+}
+
 float3 skyLuminance(float3 dir)
 {
     uint type = uint(sky.sky0.x);
     if (type == 1)
         return skyGradient(dir);
     if (type == 2)
-        return sky.cubemap.z > 0.5 ? tex2.SampleLevel(skyEquirectUv(dir), 0).rgb * sky.cubemap.y * sky.cubeTint.rgb : 0;
+        return panorama(dir, 4.0 * ATM_PI / (6.0 * sky.faces.z * sky.faces.z));
     MEAtmosphere a = sky.atmosphere;
     float3 p = sky.camera.xyz;
     float h = length(p);
@@ -126,7 +136,9 @@ void csSkyPrefilter(uint3 id : SV_DispatchThreadID)
         float saTexel = 4.0 * ATM_PI / (6.0 * baseSize * baseSize);
         float saSample = 1.0 / (kSamples * pdf + 1e-4);
         float mip = roughness == 0 ? 0 : clamp(0.5 * log2(saSample / saTexel) + 1.0, 0.0, push.a.z - 1.0);
-        sum += cube.SampleLevel(l, mip).rgb * ndl;
+        // a panorama has all of its mips (the cube's are being written): a lobe's part of it, averaged, instead of one texel
+        float3 light = uint(sky.sky0.x) == 2 ? min(panorama(l, saSample * 4.0) * sky.sky0.z, 60000.0) : cube.SampleLevel(l, mip).rgb;
+        sum += light * ndl;
         weight += ndl;
     }
     outArray.Store(uint3(id.xy, face), float4(sum / max(weight, 1e-4), 1));
@@ -154,20 +166,20 @@ void shSet(uint i, int k, float3 v) { sSH[i][k] = v; }
 [numthreads(256, 1, 1)]
 void csSkyHarmonics(uint index : SV_GroupIndex)
 {
-    const uint kSize = 16;  // texels per face side sampled (from a mip of that size: push.a.x)
+    uint size = uint(push.a.x);  // samples per face side: half of the cube's, each the average of the 4 texels around it
     float3 c[9];
     for (int k = 0; k < 9; ++k)
         c[k] = 0;
     float total = 0;
-    for (uint t = index; t < 6 * kSize * kSize; t += 256)
+    for (uint t = index; t < 6 * size * size; t += 256)
     {
-        uint face = t / (kSize * kSize);
-        uint xy = t % (kSize * kSize);
-        float2 uv = (float2(xy % kSize, xy / kSize) + 0.5) / kSize;
+        uint face = t / (size * size);
+        uint xy = t % (size * size);
+        float2 uv = (float2(xy % size, xy / size) + 0.5) / size;
         float3 d = cubeDir(face, uv);
         float2 q = uv * 2.0 - 1.0;
-        float w = 4.0 / pow(1.0 + dot(q, q), 1.5) * (4.0 / (kSize * kSize));  // solid angle of the texel
-        float3 l = cube.SampleLevel(d, push.a.x).rgb * w;
+        float w = 4.0 / pow(1.0 + dot(q, q), 1.5) * (4.0 / (size * size));  // solid angle of the texel
+        float3 l = cube.SampleLevel(d, 0).rgb * w;
         c[0] += l * 0.282095;
         c[1] += l * 0.488603 * d.y;
         c[2] += l * 0.488603 * d.z;

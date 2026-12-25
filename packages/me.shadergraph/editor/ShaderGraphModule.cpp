@@ -9,6 +9,7 @@
 // Materials are assigned in the Model component (field "material"), or by dragging a material
 // from the Project panel onto a model in the scene view.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -31,6 +32,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/StandardLit.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/world/World.h"
@@ -79,6 +81,7 @@ struct TexturePreview {
     rhi::TextureView view = {};
     uint64_t set = 0;  // ImGui texture
     uint32_t width = 0, height = 0;
+    std::string stored;  // the format and size in graphics memory
 };
 
 class ShaderGraphModule final : public EditorPackage {
@@ -100,7 +103,13 @@ public:
         releaseTexturePreview();
     }
 
-    void update(float dt) override { time_ += dt; }
+    void update(float dt) override {
+        time_ += dt;
+        if (refreshAssets_) {
+            refreshAssets_ = false;
+            context_->refreshAssets();
+        }
+    }
 
     // ------------------------------------------------------------------ import
     bool importsFile(const fs::path& file) const override {
@@ -428,6 +437,66 @@ private:
         return cachedShaderOk_ ? &cachedShader_ : nullptr;
     }
 
+    // A texture of the material. Standard Lit: a new map shows as it is, whatever the defaults of the numbers beside it are.
+    void setMap(const std::string& reference, AssetId texture) {
+        material_.textures[reference] = texture;
+        if (material_.shader != kStandardLitId) return;
+        if (texture) setValuesForMaps(material_);
+        else resetValuesForMap(material_, reference);
+    }
+
+    // "Pack maps...": an ORM map from separate occlusion, roughness and metallic textures. True when the material got one.
+    bool drawOrmPopup(const AssetInfo& asset) {
+        if (ui::smallButton(tr("Pack maps..."))) {
+            ormTextures_ = {};
+            ormSmoothness_ = false;
+            ormError_.clear();
+            ImGui::OpenPopup("##orm");
+        }
+        ImGui::SetItemTooltip("%s", tr("Makes the ORM map from separate occlusion, roughness and metallic textures: one texture to load and sample instead of three."));
+        if (!ImGui::BeginPopup("##orm")) return false;
+        bool packed = false;
+        const char* labels[] = {tr("Occlusion"), ormSmoothness_ ? tr("Smoothness") : tr("Roughness"), tr("Metallic")};
+        for (size_t i = 0; i < ormTextures_.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+            textureCombo("##source", ormTextures_[i], tr("(none)"));
+            ImGui::SameLine();
+            ImGui::TextUnformatted(labels[i]);
+            ImGui::PopID();
+        }
+        ImGui::Checkbox(tr("The second one is a smoothness (gloss) map"), &ormSmoothness_);
+        if (!ormError_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", ormError_.c_str());
+        ImGui::BeginDisabled(ormTextures_[0] == 0 && ormTextures_[1] == 0 && ormTextures_[2] == 0);
+        if (ui::button(tr("Pack"))) {
+            const auto source = [&](size_t i, bool invert) {
+                OrmSource s;
+                if (const AssetInfo* info = ormTextures_[i] ? context_->assets().find(ormTextures_[i]) : nullptr) s.file = info->path;
+                s.invert = invert;
+                return s;
+            };
+            const fs::path target = asset.path.parent_path() / pathFromUtf8(pathToUtf8(asset.path.stem()) + "_ORM.png");
+            if (std::error_code ec; fs::exists(target, ec) && !isMapOfMaterial(target)) {
+                ormError_ = trf("{} exists already.", pathToUtf8(target.filename()));
+            } else if (const AssetId id = createOrmMap(context_->assets(), {source(0, false), source(1, ormSmoothness_), source(2, false)}, target, &ormError_)) {
+                setMap("_OrmMap", id);
+                refreshAssets_ = true;  // (not here: it may replace the asset this inspector is drawing)
+                packed = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+        return packed;
+    }
+
+    // The ORM map this material uses now: packing again replaces it.
+    bool isMapOfMaterial(const fs::path& file) const {
+        const auto it = material_.textures.find("_OrmMap");
+        const AssetInfo* info = context_->assets().findByPath(file);
+        return info && it != material_.textures.end() && it->second == info->id;
+    }
+
     void drawMaterialInspector(const AssetInfo& asset) {
         loadMaterial(asset);
         render::SceneRenderer& renderer = context_->renderer();
@@ -487,9 +556,10 @@ private:
                 if (p.type == ShaderPropertyType::Texture2D) {
                     AssetId t = material_.textures.count(p.reference) ? material_.textures[p.reference] : p.texture;
                     ImGui::SetNextItemWidth(ImGui::CalcItemWidth());
-                    if (textureCombo("##tex", t, tr("(none)"))) material_.textures[p.reference] = t, write = true;
+                    if (textureCombo("##tex", t, tr("(none)"))) setMap(p.reference, t), write = true;
                     ImGui::SameLine();
                     ImGui::TextUnformatted(p.name.c_str());
+                    if (p.reference == "_OrmMap") write |= drawOrmPopup(asset);
                 } else {
                     std::array<float, 4> v = material_.values.count(p.reference) ? material_.values[p.reference] : p.value;
                     bool c = false;
@@ -526,6 +596,7 @@ private:
                 if (overridden) {
                     ImGui::SameLine();
                     if (ui::smallButton(tr("reset"))) {
+                        if (p.type == ShaderPropertyType::Texture2D) setMap(p.reference, 0);
                         material_.values.erase(p.reference);
                         material_.textures.erase(p.reference);
                         write = true;
@@ -573,7 +644,13 @@ private:
         ImGui::SeparatorText(tr("Import"));
         int kind = static_cast<int>(s.kind);
         const char* kinds[] = {tr("Color (sRGB)"), tr("Normal map"), tr("Data (linear: masks, roughness, ...)")};
-        if (ImGui::Combo(tr("Texture type"), &kind, kinds, 3)) s.kind = static_cast<TextureKind>(kind), c = true;
+        const bool hdr = asset.path.extension() == ".hdr";  // always linear color
+        if (hdr) ImGui::TextDisabled("%s", tr("HDR picture: linear values, brighter than white too"));
+        else if (ImGui::Combo(tr("Texture type"), &kind, kinds, 3)) s.kind = static_cast<TextureKind>(kind), c = true;
+        int compression = static_cast<int>(s.compression);
+        const char* compressions[] = {tr("None (exact, 4 to 8 times the memory)"), tr("Low (half the memory)"), tr("Standard"), tr("High (slower import)")};
+        if (ImGui::Combo(tr("Compression"), &compression, compressions, 4)) s.compression = static_cast<TextureCompression>(compression), c = true;
+        ImGui::SetItemTooltip("%s", tr("How the graphics card stores the texture. Low suits distant and noisy pictures without transparency; None pixel art and look-up tables. Normal maps and HDR pictures have a format of their own, which Low does not change."));
         c |= ImGui::Checkbox(tr("Mipmaps"), &s.mipmaps);
         static const int sizes[] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384};
         int index = 7;
@@ -593,9 +670,13 @@ private:
             texturePreview_.asset = asset.id;
             texturePreview_.view = context_->renderer().textureView(asset.id, &texturePreview_.width, &texturePreview_.height);
             if (texturePreview_.view) texturePreview_.set = me::render::uiAddTexture(texturePreview_.view);
+            if (TextureData data; readTexture(context_->assets().importedPath(asset.id, ".tex"), data))
+                texturePreview_.stored = std::format("{}, {}", textureFormatName(data.format),
+                                                     data.bytes() < (1u << 20) ? std::format("{:.1f} KB", static_cast<double>(data.bytes()) / 1024.0)
+                                                                               : std::format("{:.1f} MB", static_cast<double>(data.bytes()) / 1048576.0));
         }
         if (texturePreview_.set) {
-            ImGui::TextDisabled("%s", trf("{} x {}", texturePreview_.width, texturePreview_.height).c_str());
+            ImGui::TextDisabled("%s", (trf("{} x {}", texturePreview_.width, texturePreview_.height) + ", " + texturePreview_.stored).c_str());
             const float w = std::min(ImGui::GetContentRegionAvail().x, 320.0f);
             const float h = w * static_cast<float>(texturePreview_.height) / static_cast<float>(std::max(texturePreview_.width, 1u));
             ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(texturePreview_.set))), ImVec2(w, h));
@@ -635,6 +716,11 @@ private:
     fs::file_time_type cachedMaterialTime_{};
     MaterialFile material_;
     bool materialDirty_ = false;
+    // its "Pack maps..." popup: occlusion, roughness, metallic
+    std::array<AssetId, 3> ormTextures_{};
+    bool ormSmoothness_ = false;
+    std::string ormError_;
+    bool refreshAssets_ = false;  // at the next update
     AssetId cachedShaderId_ = 0;
     fs::file_time_type cachedShaderTime_{};
     CompiledShader cachedShader_;

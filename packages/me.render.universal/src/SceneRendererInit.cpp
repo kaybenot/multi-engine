@@ -15,6 +15,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     // pipeline threads; what init() runs right away (sky tables, noise) waits only for its own
     rhi::AsyncPipelines async(device);
     const rhi::Caps& caps = device.caps();
+    setBlockSupport(deviceBlockSupport(caps));  // compressed textures it cannot sample are unpacked while they load
     // the defaults within the tier too (setQuality / setShadowSettings limit what is set later)
     quality_ = tierLimits(quality_, caps.tier);
     shadowSettings_ = tierLimits(shadowSettings_, caps.tier);
@@ -81,6 +82,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[26] = {26, rhi::ResourceType::SampledTexture, 1, stages, {}};  // light probes: table
         b[27] = {27, rhi::ResourceType::SampledTexture, 1, stages, {}};  // their light
         b[28] = {28, rhi::ResourceType::SampledTexture, 1, stages, {}};  // how far they see
+        b[29] = {29, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the cubes of the reflection probes
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -358,6 +360,17 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
                 return false;
             }
             if (post_) logWarn("the sky is unavailable ({})", skyError);
+        }
+    }
+    reflections_ = std::make_unique<ReflectionProbes>();
+    {
+        std::string probeError;
+        if (!reflections_->init(context, post_.get(), &probeError)) {
+            if (!reflections_->cubes()) {
+                if (error) *error = probeError;
+                return false;
+            }
+            if (post_) logWarn("reflection probes are unavailable ({})", probeError);
         }
     }
     effects_ = std::make_unique<ScreenEffects>();

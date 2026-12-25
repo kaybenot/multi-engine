@@ -74,6 +74,11 @@ class Messages(unittest.TestCase):
         self.assertEqual(embed["title"], "Engine 1.0.0 is out")
         self.assertIn("([#22](https://github.com/me/engine/pull/22))", embed["description"])
 
+    def test_release_of_an_older_version(self):  # started by hand on main for a commit of another branch
+        [(channel, embed)] = self.of_run(run(name="Release", event="workflow_dispatch"), [release(target_commitish="b" * 40)])
+        self.assertEqual(channel, discord.NEWS)
+        self.assertEqual(self.of_run(run(name="CI", event="workflow_dispatch"), [release(target_commitish="b" * 40)]), [])
+
     def test_release_is_posted_once(self):
         self.assertEqual(self.of_run(run(run_started_at="2027-01-02T10:00:00Z"), [release()]), [])
         self.assertEqual(self.of_run(run(), [release(draft=True)]), [])

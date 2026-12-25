@@ -9,6 +9,7 @@ What the world looks like, as plain data that every process shares. This package
 | [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
 | [LightBaking](api:LightBaking) | what a bake of the light does with a `Static` entity: a lightmap (as without the component), light probes only, or nothing; and how fine its lightmap is. Lights have a `Mode` for the same purpose. See the manual, [light modes](shadows-and-gi.md) |
+| [ReflectionProbe](api:ReflectionProbe) | what shiny surfaces in a box reflect: the surroundings of one place in it, baked, taken on demand or live |
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
 | [Volume](api:Volume) | post-processing, sky, fog and clouds for a place or everywhere, from a `.volume` profile. See [Volumes](volumes.md) |
 | [LocalFogVolume](api:LocalFogVolume) | a box of volumetric fog |
@@ -16,7 +17,7 @@ What the world looks like, as plain data that every process shares. This package
 
 Light units are physical (lux, lumens, EV100): see [Volumes](volumes.md#units).
 
-Assets: `.volume` (volume profiles), `.rendertexture` (render textures: a size in pixels; a camera draws the picture, materials and UI images show it), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
+Assets: `.volume` (volume profiles), `.reflectionprobe` (what a reflection probe saw when it was baked), `.rendertexture` (render textures: a size in pixels; a camera draws the picture, materials and UI images show it), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
 
 ## A model's mesh and material
 
@@ -70,6 +71,31 @@ public sealed class LampSystem : ServerSystem
 A model asset is usually set in the editor (drag a model into the scene, or pick it in the Inspector), or held in an [AssetRef](api:AssetRef) field of your own component and copied into `Model.Mesh`. The **Orbiting Lights** sample builds a whole scene this way.
 
 Colors are packed sRGB `0xAABBGGRR` (red in the lowest byte), the format the GPU reads directly.
+
+## Meshes made by code
+
+A game that generates its world (roads, caves, ground, buildings) makes the meshes itself. [RuntimeMeshes](api:RuntimeMeshes) gives one a name, and the [AssetRef](api:AssetRef) it returns goes wherever an imported model does: `Model.Mesh`, the mesh of a `Collider`, `Foliage.Mesh`. No file is written.
+
+```csharp
+var mesh = new MeshData();
+int a = mesh.AddVertex(new Vector3(0, 0, 0)), b = mesh.AddVertex(new Vector3(0, 0, 4));
+int c = mesh.AddVertex(new Vector3(4, 1, 4)), d = mesh.AddVertex(new Vector3(4, 1, 0));
+mesh.AddQuad(a, b, c, d);                          // counter-clockwise, seen from above
+AssetRef ramp = RuntimeMeshes.Set("ramp/1", mesh);
+
+World.Add(e, new Model { Mesh = ramp });
+World.Add(e, Collider.FromMesh(ramp));             // package me.physics
+```
+
+- [MeshData](api:MeshData) is a set of lists: positions, normals (left empty, smooth ones are worked out), texture coordinates, colors, indices, and parts with materials of their own. It belongs to no world, so fill it on another thread when that takes long: `MeshData mesh = await Task.Run(() => BuildRoad(seed, piece));`, then `RuntimeMeshes.Set`.
+- **The mesh does not go over the network, its name does.** The server and the clients make the same mesh from the same numbers (a seed, a place): the server to collide with, a client to draw it and to predict its player. A mesh that is not made yet is not drawn and collides with nothing; it shows up as soon as it is made.
+- **Say in the name everything the mesh is made from**: `$"ground/{seed}/{x}/{z}"`. One name then always means one mesh, also when a client is a moment behind the server.
+- `Set` with the same name and other data replaces the mesh: what shows it and what collides with it follows.
+- [RuntimeMeshes.Remove](api:RuntimeMeshes.Remove) frees it, on the graphics card and in physics too. Each world removes what it made, and a world that stops removes everything. A server and a client in one process (play mode, a co-op host) share a mesh; it is there until both have removed it.
+- Far away the mesh is drawn with fewer triangles, like an imported model. The copies are made in the background when it is first drawn, and open edges stay as they are, so pieces of ground next to each other show no gap. Set [MeshData.Simplify](api:MeshData.Simplify) to false for a mesh that you replace all the time.
+- [MeshData.Use](api:MeshData.Use) says what it is for: `MeshUse.Draw` for things nobody bumps into, `MeshUse.Collide` for a coarser mesh that only collides.
+
+The sample **Ground from Code** of [Physics](package:me.physics) has a server and clients that make the same hills, with balls rolling down them.
 
 ## Per-entity material values
 

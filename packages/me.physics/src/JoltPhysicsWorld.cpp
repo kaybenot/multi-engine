@@ -62,6 +62,7 @@
 
 #include "BodySettings.h"
 #include "ContactRules.h"
+#include "GroundSeams.h"
 #include "PathJoint.h"
 #include "ShapeQueries.h"
 #include "PlacedBodies.h"
@@ -403,7 +404,8 @@ struct JoltPhysicsWorld::Impl {
     JointContactFilter jointContacts;  // (also referenced by the system)
     JPH::TempAllocatorImplWithMallocFallback temp;  // (a pile-up that needs more than its block gets it from the heap)
     JPH::PhysicsSystem system;
-    physics::ContactRules contacts{system, jointContacts};
+    physics::GroundSeams seams{system};
+    physics::ContactRules contacts{system, jointContacts, seams};
     std::mutex pushesMutex;
     std::vector<Push> pushes;
     std::unordered_map<EntityId, BodyRec> bodies;
@@ -1925,6 +1927,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     im.jointContacts.ignored.clear();
     im.unmade.clear();
     im.waitingNow.clear();
+    im.seams.clear();
     // `own`: the entity's own Collider (null: a body made of parts only).
     auto sync = [&](EntityId e, const Collider* own) {
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
@@ -1933,6 +1936,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         if (own) im.shapes.push_back(im.partOf(world, ids, e, *own, t->scale, {}));
         if (!im.parts.empty())
             if (const auto it = im.parts.find(e); it != im.parts.end()) im.shapes.insert(im.shapes.end(), it->second.begin(), it->second.end());
+        std::erase_if(im.shapes, [](const ColliderPart& p) { return isAbsent(p.collider); });
         if (im.shapes.empty()) return;
         const uint32_t layer = im.shapes[0].collider.layer;
         Transform shown = *t;
@@ -1948,6 +1952,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     };
     for (EntityId e : world.entitiesWith(colliderId)) {
         const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
+        if (c->seamless && !c->trigger && static_cast<ColliderShape>(c->shape) == ColliderShape::Mesh) im.seams.add(e);
         if (c->body != kInvalidEntity && im.partEntities.count(e)) continue;  // a shape of another entity's body
         if (c->ignore != kInvalidEntity) im.jointContacts.ignored[e] = {c->ignore, c->internal != 0};
         if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
@@ -2389,6 +2394,7 @@ size_t JoltPhysicsWorld::raycastAll(const WorldPosition& origin, Vec3 direction,
 
 size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosition& position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out,
                                       size_t capacity, EntityId ignore, uint32_t layerMask) const {
+    if (isAbsent(collider)) return 0;
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
@@ -2402,6 +2408,7 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosit
 
 size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, const WorldPosition& position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
                                          uint32_t layerMask) const {
+    if (isAbsent(collider)) return 0;
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, *shape, com, out, capacity, ignore, layerMask);

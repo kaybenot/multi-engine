@@ -5,7 +5,7 @@
 #include <fstream>
 
 #include "Modeler.h"
-#include "MeshLods.h"
+#include "me/assets/MeshLods.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
@@ -292,7 +292,10 @@ bool ModelerEditor::compileFiles(AssetDatabase& assets, AssetId id, const PolyMe
         fs::remove(assets.importedPath(id, ".col"), ec);
         return true;
     }
-    if (collision) buildMeshLods(data);  // (not while the mesh is being dragged)
+    if (collision) {  // (not while the mesh is being dragged)
+        buildMeshTangents(data);
+        buildMeshLods(data);
+    }
     if (!writeMesh(assets.importedPath(id, ".mesh"), data, &error)) {
         logError("modeler: {}", error);
         return false;

@@ -163,6 +163,7 @@ WGPUVertexFormat vertexFormat(rhi::Format f) {
         case rhi::Format::RGB32Float: return WGPUVertexFormat_Float32x3;
         case rhi::Format::RGBA32Float: return WGPUVertexFormat_Float32x4;
         case rhi::Format::RGBA8Unorm: return WGPUVertexFormat_Unorm8x4;
+        case rhi::Format::RGBA8Snorm: return WGPUVertexFormat_Snorm8x4;
         case rhi::Format::RG16Float: return WGPUVertexFormat_Float16x2;
         case rhi::Format::RGBA16Float: return WGPUVertexFormat_Float16x4;
         case rhi::Format::R32Uint: return WGPUVertexFormat_Uint32;
@@ -345,6 +346,7 @@ WGPUTextureFormat toWgpu(rhi::Format f) {
         case rhi::Format::R8Uint: return WGPUTextureFormat_R8Uint;
         case rhi::Format::RG8Unorm: return WGPUTextureFormat_RG8Unorm;
         case rhi::Format::RGBA8Unorm: return WGPUTextureFormat_RGBA8Unorm;
+        case rhi::Format::RGBA8Snorm: return WGPUTextureFormat_RGBA8Snorm;
         case rhi::Format::RGBA8Srgb: return WGPUTextureFormat_RGBA8UnormSrgb;
         case rhi::Format::BGRA8Unorm: return WGPUTextureFormat_BGRA8Unorm;
         case rhi::Format::BGRA8Srgb: return WGPUTextureFormat_BGRA8UnormSrgb;
@@ -358,6 +360,13 @@ WGPUTextureFormat toWgpu(rhi::Format f) {
         case rhi::Format::RG32Float: return WGPUTextureFormat_RG32Float;
         case rhi::Format::RGBA32Float: return WGPUTextureFormat_RGBA32Float;
         case rhi::Format::RG11B10Float: return WGPUTextureFormat_RG11B10Ufloat;
+        case rhi::Format::RGB9E5Float: return WGPUTextureFormat_RGB9E5Ufloat;
+        case rhi::Format::BC1Unorm: return WGPUTextureFormat_BC1RGBAUnorm;
+        case rhi::Format::BC1Srgb: return WGPUTextureFormat_BC1RGBAUnormSrgb;
+        case rhi::Format::BC5Unorm: return WGPUTextureFormat_BC5RGUnorm;
+        case rhi::Format::BC6HUfloat: return WGPUTextureFormat_BC6HRGBUfloat;
+        case rhi::Format::BC7Unorm: return WGPUTextureFormat_BC7RGBAUnorm;
+        case rhi::Format::BC7Srgb: return WGPUTextureFormat_BC7RGBAUnormSrgb;
         case rhi::Format::D16Unorm: return WGPUTextureFormat_Depth16Unorm;
         case rhi::Format::X8D24Unorm: return WGPUTextureFormat_Depth24Plus;
         case rhi::Format::D32Float: return WGPUTextureFormat_Depth32Float;
@@ -372,8 +381,6 @@ bool isDepthOrStencil(WGPUTextureFormat f) {
     return f == WGPUTextureFormat_Depth16Unorm || f == WGPUTextureFormat_Depth24Plus || f == WGPUTextureFormat_Depth24PlusStencil8 ||
            f == WGPUTextureFormat_Depth32Float || f == WGPUTextureFormat_Depth32FloatStencil8 || f == WGPUTextureFormat_Stencil8;
 }
-
-uint32_t blockBytes(rhi::Format f) { return rhi::bytesPerPixel(f); }
 
 // ================================================================================ device
 
@@ -619,6 +626,8 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     caps_.storageOffsetAlignment = limits_.minStorageBufferOffsetAlignment;
     caps_.maxStorageBufferRange = limits_.maxStorageBufferBindingSize;
     caps_.maxAnisotropy = 16.0f;
+    caps_.textureCompressionBC = wgpuDeviceHasFeature(device_, WGPUFeatureName_TextureCompressionBC);
+    caps_.compressedSizesInBlocks = true;
     caps_.msaaSampleCounts = 1u | 4u;  // 1 and 4 samples
     // debug groups and markers (labels of objects are given at creation)
     caps_.debugMarkers = settings.debugMarkers || settings.validation;

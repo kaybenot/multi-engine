@@ -112,6 +112,8 @@ float3 fogLight(float3 p, float3 front, float3 d)
         for (uint i = 0; i < cluster.y; ++i)
         {
             MELight light = meLights[meLightIndices[cluster.x + i]];
+            if (!meIsLight(light))
+                continue;
             MELightSample s = meSampleLight(b, light, p);
             if (any(s.radiance > 0))
                 local += s.radiance * fogPhase(dot(d, s.l), g) * fogLightShadow(light, p);

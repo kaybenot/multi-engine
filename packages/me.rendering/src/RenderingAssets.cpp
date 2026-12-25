@@ -11,6 +11,7 @@
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/rendering/Environment.h"
+#include "me/rendering/ReflectionProbe.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/core/VirtualFiles.h"
 
@@ -39,6 +40,21 @@ AssetLoaderSet& loaders() {
                     return readRenderTexture(file, *asset, error) ? asset : nullptr;
                 },
                 nullptr, renderTexture);
+            AssetLoaderOptions probe;
+            probe.kind = AssetType::ReflectionProbe;
+            probe.budget = size_t{32} << 20;
+            probe.label = "reflection probe";
+            manager.registerLoader<ReflectionProbeAsset>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<ReflectionProbeAsset> {
+                    auto asset = std::make_shared<ReflectionProbeAsset>();
+                    return readReflectionProbe(file, *asset, error) ? asset : nullptr;
+                },
+                [](const ReflectionProbeAsset& asset) {
+                    size_t bytes = sizeof(ReflectionProbeAsset);
+                    for (const auto& mip : asset.mips) bytes += mip.capacity() * 2;
+                    return bytes;
+                },
+                probe);
             AssetLoaderOptions profile;
             profile.kind = AssetType::VolumeProfile;
             profile.label = "volume profile";
@@ -80,7 +96,7 @@ AssetLoaderSet& loaders() {
             manager.registerLoader<TextureData>(
                 [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<TextureData> {
                     auto data = std::make_shared<TextureData>();
-                    return readTexture(file, *data, error) ? data : nullptr;
+                    return readTextureForDevice(file, *data, error) ? data : nullptr;
                 },
                 [](const TextureData& t) {
                     size_t bytes = sizeof(TextureData);
@@ -123,6 +139,7 @@ AssetLoaderSet& loaders() {
         [](AssetManager& manager) {
             manager.unregisterLoader<FoliageAsset>();
             manager.unregisterLoader<RenderTextureAsset>();
+            manager.unregisterLoader<ReflectionProbeAsset>();
             manager.unregisterLoader<VolumeProfile>();
             manager.unregisterLoader<MeshData>();
             manager.unregisterLoader<TextureData>();
@@ -190,6 +207,12 @@ std::shared_ptr<const RenderTextureAsset> renderTextureAsset(uint64_t id) {
     if (!info || info->type != AssetType::RenderTexture) return nullptr;  // (asked of every texture: no warnings for the others)
     loaders().ensure();
     return AssetManager::instance().get<RenderTextureAsset>(id);
+}
+
+std::shared_ptr<const ReflectionProbeAsset> reflectionProbeAsset(uint64_t id) {
+    if (id == 0) return nullptr;
+    loaders().ensure();
+    return AssetManager::instance().get<ReflectionProbeAsset>(id);
 }
 
 std::shared_ptr<const FoliageAsset> foliageAsset(uint64_t id) {
