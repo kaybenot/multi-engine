@@ -1,3 +1,4 @@
+#include <atomic>
 #include <bit>
 #include <numeric>
 #include <unordered_map>
@@ -369,6 +370,11 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
     renderView(cmd, frameIndex, view, items);
 }
 
+uint32_t SceneRenderer::Target::nextView() {
+    static std::atomic<uint32_t> next{1};
+    return next.fetch_add(1);
+}
+
 void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     ME_PROFILE_SCOPE("Render: scene");
     Target& target = targets_[current_];
@@ -391,9 +397,47 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     // temporal anti-aliasing: a sub-pixel jitter every frame, last frame's camera for motion vectors
     const bool temporal = quality_.antiAliasing == AntiAliasing::TAA && post_ != nullptr;
+    // an upscaler of a graphics card vendor does it in place of the engine's (Upscaler.h)
+    TemporalFrame temporalFrame;
+    temporalFrame.frame = ctx_->frameNumber();
+    temporalFrame.view = target.view;
+    temporalFrame.frameIndex = frameIndex;
+    temporalFrame.renderWidth = width_;
+    temporalFrame.renderHeight = height_;
+    temporalFrame.outputWidth = outWidth;
+    temporalFrame.outputHeight = outHeight;
+    temporalFrame.sharpness = quality_.upscaleSharpness;
+    temporalFrame.deltaTime = view.deltaTime;
+    temporalFrame.nearClip = view.nearPlane;
+    temporalFrame.farClip = view.farPlane;
+    Upscaler* upscaler = temporal && !view.orthographic && !quality_.upscaler.empty() ? Upscalers::instance().find(quality_.upscaler) : nullptr;
+    if (upscaler) {
+        std::string error;
+        if (!upscaler->prepare(*ctx_, temporalFrame, &error)) {
+            if (target.failedUpscaler != upscaler->id())
+                logWarn("{} cannot scale {}x{} up to {}x{}, temporal anti-aliasing does: {}", upscaler->name(), width_, height_, outWidth, outHeight, error);
+            target.failedUpscaler = upscaler->id();
+            upscaler = nullptr;
+        } else {
+            target.failedUpscaler.clear();
+        }
+    }
+    const std::string_view upscalerId = upscaler ? upscaler->id() : "";
+    const bool upscalerChanged = target.upscaler != upscalerId;
+    if (upscalerChanged) {
+        dropUpscaler(target);
+        target.upscaler = upscalerId;
+    }
+    lastUpscaler_ = upscalerId;
+    // frame generation needs the motion of everything, with any anti-aliasing
+    const bool generate = generateFrames_ && post_ && !view.orthographic && FrameGeneration::instance().frames() > 0;
+    const bool objectMotion = temporal || (generate && me::msaaSamples(quality_.antiAliasing) <= 1);
     float jitterX = 0.0f, jitterY = 0.0f;
     if (temporal) {
-        const uint32_t i = target.frame++ % 8 + 1;
+        const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : 8u;
+        const uint32_t i = target.frame++ % phases + 1;
+        temporalFrame.jitterX = halton(i, 2) - 0.5f;
+        temporalFrame.jitterY = halton(i, 3) - 0.5f;
         jitterX = (halton(i, 2) - 0.5f) * 2.0f / static_cast<float>(width_);
         jitterY = (halton(i, 3) - 0.5f) * 2.0f / static_cast<float>(height_);
     }
@@ -403,7 +447,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // a cut: the caller says so, the camera jumped, or this target was not drawn for a while (a view that was
     // hidden, e.g. the editor's Game view behind another tab): last frame's histories (anti-aliasing, motion,
     // screen-space GI) are too old to reproject
-    const bool cameraCut = view.cut || !target.hasPrev || target.prevAA != quality_.antiAliasing ||
+    const bool cameraCut = view.cut || !target.hasPrev || target.prevAA != quality_.antiAliasing || upscalerChanged ||
                            lengthSq(view.cameraPosition - target.prevCamera) > 50.0f * 50.0f || std::abs(view.time - target.prevTime) > 0.5f;
     const Mat4 prevViewProj = target.hasPrev && !cameraCut ? target.prevViewProj : viewProjNoJitter;
 
@@ -490,7 +534,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     build_.renderHeight = height_;
     // --- moving items (motion vectors): entities whose transform changed since this target's last frame
     std::vector<SceneInstance> prevInstances;
-    findMovingItems(target, temporal, cameraCut, prevInstances);
+    findMovingItems(target, objectMotion, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     surfaceJobs_.clear();
     for (const DrawItem& item : sorted_) useMaterial(item.material);
@@ -1112,7 +1156,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             });
         }
     }
-    if (temporal && !build_.motion) recordMotionVectors();
+    if (objectMotion && !build_.motion) recordMotionVectors();
     // the sky where nothing was drawn, then the air in front of what was
     if (msaa) {
         // the sky + clouds behind every pixel any sample sees them through, then the samples averaged over it
@@ -1243,7 +1287,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         // motion blur without TAA: the camera's motion vectors
         const bool wantMotionBlur = effects_ && post_ && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
-        if (wantMotionBlur && !build_.motion) {
+        if ((wantMotionBlur || generate) && !build_.motion) {
             PostProcess::TemporalInputs t;
             t.graph = &graph_;
             t.target = current_;
@@ -1255,7 +1299,36 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             build_.motion = post_->recordCameraMotion(t);
         }
         // temporal anti-aliasing: this frame + the history -> the output's size (upscaling below a render scale of 1)
-        if (temporal && build_.motion) {
+        const RGTexture frameDepth = build_.depth, frameMotion = build_.motion;
+        temporalFrame.preExposure = preExposure_;
+        temporalFrame.reset = cameraCut;
+        temporalFrame.verticalFov = 2.0f * std::atan(1.0f / std::max(std::abs(cameraProjection.m[1][1]), 1e-6f));
+        temporalFrame.aspect = std::abs(cameraProjection.m[1][1] / cameraProjection.m[0][0]);
+        temporalFrame.cameraPosition = view.cameraPosition;
+        temporalFrame.cameraRight = {view.view.m[0][0], view.view.m[1][0], view.view.m[2][0]};
+        temporalFrame.cameraUp = {view.view.m[0][1], view.view.m[1][1], view.view.m[2][1]};
+        temporalFrame.cameraForward = {-view.view.m[0][2], -view.view.m[1][2], -view.view.m[2][2]};
+        temporalFrame.worldToView = view.view;
+        temporalFrame.projection = cameraProjection;
+        temporalFrame.previousViewProjection = prevViewProj;
+        if (upscaler && build_.motion) {
+            const RGTexture color = build_.color;
+            graph_.addPass("Upscale", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+                b.read(color);
+                b.read(frameDepth);
+                b.read(frameMotion);
+                const RGTexture upscaled = b.create("Upscaled", {outWidth, outHeight, kHdrFormat});
+                b.write(upscaled, RGUsage::StorageWrite);
+                build_.color = upscaled;
+                return [this, upscaler, temporalFrame, color, frameDepth, frameMotion, upscaled](RGContext& c) mutable {
+                    temporalFrame.color = {c.image(color), c.view(color)};
+                    temporalFrame.depth = {c.image(frameDepth), c.view(frameDepth)};
+                    temporalFrame.motion = {c.image(frameMotion), c.view(frameMotion)};
+                    temporalFrame.output = {c.image(upscaled), c.view(upscaled)};
+                    upscaler->record(*ctx_, c.cmd, temporalFrame);
+                };
+            });
+        } else if (temporal && build_.motion) {
             PostProcess::TemporalInputs t;
             t.graph = &graph_;
             t.target = current_;
@@ -1318,6 +1391,25 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             ctx.frameIndex_ = frameIndex;
             ctx.blit("Final", build_.color, build_.output);
         }
+    }
+
+    // frame generation: what it needs of the finished view (the UI is drawn over it later)
+    if (generate && build_.motion) {
+        const RGTexture depth = build_.depth, motion = build_.motion, output = build_.output;
+        graph_.addPass("Frame Generation", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            b.read(depth);
+            b.read(motion);
+            b.read(output);
+            b.sideEffects();
+            return [this, temporalFrame, depth, motion, output](RGContext& c) mutable {
+                FrameGeneration& generation = FrameGeneration::instance();
+                if (!generation.active() || generation.frames() == 0) return;
+                temporalFrame.depth = {c.image(depth), c.view(depth)};
+                temporalFrame.motion = {c.image(motion), c.view(motion)};
+                temporalFrame.hudless = {c.image(output), c.view(output)};
+                generation.active()->prepare(*ctx_, c.cmd, temporalFrame, generation.frames());
+            };
+        });
     }
 
     // --- this call's data in the frame ring: frame (camera + one per shadow view), material
@@ -1763,6 +1855,7 @@ void SceneRenderer::shutdown() {
     }
     graph_.shutdown();
     for (Target& t : targets_) {
+        dropUpscaler(t);
         destroyImageLater(t.color);
         destroyImageLater(t.depth);
         destroyHiddenCounts(t);
@@ -1819,11 +1912,11 @@ void SceneRenderer::shutdown() {
     materialsByAsset_.clear();
     textured_.clear();
     if (gridPipeline_) device.destroyPipeline(gridPipeline_);
-    for (auto& row : samplers_)
-        for (rhi::Sampler& s : row) {
-            if (s) device.destroySampler(s);
-            s = {};
-        }
+    for (auto& [bias, set] : samplerSets_)
+        for (rhi::Sampler s : set) device.destroySampler(s);
+    samplerSets_.clear();
+    for (auto& row : samplers_) std::fill(std::begin(row), std::end(row), rhi::Sampler{});
+    mipBias_ = 0.0f;
     if (texturePools_) {
         for (const rhi::ResourceSetPool pool : *texturePools_) device.destroySetPool(pool);  // frees every set
         texturePools_->clear();  // pending deferred frees: nothing left to free

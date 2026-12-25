@@ -79,6 +79,7 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
     caps_.storageOffsetAlignment = static_cast<uint32_t>(props.limits.minStorageBufferOffsetAlignment);
     caps_.maxStorageBufferRange = props.limits.maxStorageBufferRange;
     caps_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
+    maxLodBias_ = props.limits.maxSamplerLodBias;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
     caps_.maxIndirectDraws = maxIndirectDraws_;
     if (resourceTables) {
@@ -259,7 +260,7 @@ rhi::Sampler VulkanContext::createSampler(const rhi::SamplerDesc& d) {
     si.addressModeU = static_cast<VkSamplerAddressMode>(d.addressU);
     si.addressModeV = static_cast<VkSamplerAddressMode>(d.addressV);
     si.addressModeW = static_cast<VkSamplerAddressMode>(d.addressW);
-    si.mipLodBias = d.mipLodBias;
+    si.mipLodBias = std::clamp(d.mipLodBias, -maxLodBias_, maxLodBias_);
     si.anisotropyEnable = d.maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
     si.maxAnisotropy = std::min(d.maxAnisotropy, caps_.maxAnisotropy);
     si.compareEnable = d.compare ? VK_TRUE : VK_FALSE;

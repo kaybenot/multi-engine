@@ -19,6 +19,7 @@
 
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/render/VulkanAddon.h"
 
 namespace me::render {
 namespace {
@@ -218,6 +219,12 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     }
     if (hasInstanceExtension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) && volkGetInstanceVersion() < VK_API_VERSION_1_1)
         extensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    // packages with a graphics card vendor's library (upscalers, frame generation)
+    std::vector<std::string> addonExtensions;
+    for (VulkanAddon* addon : vulkanAddons()) addon->instanceExtensions(addonExtensions);
+    for (const std::string& name : addonExtensions)
+        if (std::none_of(extensions.begin(), extensions.end(), [&](const char* e) { return name == e; }) && hasInstanceExtension(name.c_str()))
+            extensions.push_back(name.c_str());
     if (settings_.validation) {
         if (hasLayer("VK_LAYER_KHRONOS_validation")) {
             layers.push_back("VK_LAYER_KHRONOS_validation");
@@ -339,19 +346,20 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     }
 
     // --- logical device with the features the renderer is built on
-    float priority = 1.0f;
+    const float priorities[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
     VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qci.queueFamilyIndex = queueFamily_;
     qci.queueCount = 1;
-    qci.pQueuePriorities = &priority;
+    qci.pQueuePriorities = priorities;
 
     std::vector<const char*> deviceExtensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<VkExtensionProperties> available;
     {
         // optional: memory budgets (performance statistics, the profiler's memory) and timestamps
         // calibrated against the CPU clock (the profiler's GPU track)
         uint32_t count = 0;
         vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &count, nullptr);
-        std::vector<VkExtensionProperties> available(count);
+        available.resize(count);
         vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &count, available.data());
         auto has = [&](const char* name) {
             for (const VkExtensionProperties& e : available)
@@ -384,6 +392,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             calibratedTimestamps_ = true;
         }
     }
+    VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};  // only with add-ons
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = useDynamicRendering_ ? VK_TRUE : VK_FALSE;
     f13.synchronization2 = useSync2_ ? VK_TRUE : VK_FALSE;
@@ -437,16 +446,92 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         faultFeatures.pNext = features.pNext;
         features.pNext = &faultFeatures;
     }
+    // packages with a vendor's library: their extensions, features and queues
+    std::vector<VkDeviceQueueCreateInfo> queueInfos = {qci};
+    if (!vulkanAddons().empty() && apiVersion_ >= VK_API_VERSION_1_2) {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(gpu_, &props);
+        VulkanDeviceRequest request;
+        request.instance = instance_;
+        request.gpu = gpu_;
+        request.vendorId = props.vendorID;
+        request.apiVersion = apiVersion_;
+        request.features = &features;
+        request.enable = [&](const char* name) {
+            for (const char* e : deviceExtensions)
+                if (std::strcmp(e, name) == 0) return true;
+            for (const VkExtensionProperties& e : available)
+                if (std::strcmp(e.extensionName, name) == 0) {
+                    deviceExtensions.push_back(e.extensionName);
+                    return true;
+                }
+            return false;
+        };
+        // What these libraries' compute shaders look for and use when the card has it (half floats, wide waves, ...).
+        VkPhysicalDeviceVulkan13Features has13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceVulkan12Features has12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceVulkan11Features has11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+        VkPhysicalDeviceFeatures2 all{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        all.pNext = &has11;
+        has11.pNext = &has12;
+        if (apiVersion_ >= VK_API_VERSION_1_3) has12.pNext = &has13;
+        vkGetPhysicalDeviceFeatures2(gpu_, &all);
+        f11.storageBuffer16BitAccess = has11.storageBuffer16BitAccess;
+        f11.uniformAndStorageBuffer16BitAccess = has11.uniformAndStorageBuffer16BitAccess;
+        f12.shaderFloat16 = has12.shaderFloat16;
+        f12.shaderInt8 = has12.shaderInt8;
+        f12.storageBuffer8BitAccess = has12.storageBuffer8BitAccess;
+        f12.uniformAndStorageBuffer8BitAccess = has12.uniformAndStorageBuffer8BitAccess;
+        f12.timelineSemaphore = has12.timelineSemaphore;
+        f12.descriptorIndexing = has12.descriptorIndexing;
+        f12.shaderStorageBufferArrayNonUniformIndexing = has12.shaderStorageBufferArrayNonUniformIndexing;
+        f12.shaderSubgroupExtendedTypes = has12.shaderSubgroupExtendedTypes;
+        f12.scalarBlockLayout = has12.scalarBlockLayout;
+        f12.vulkanMemoryModel = has12.vulkanMemoryModel;
+        f12.vulkanMemoryModelDeviceScope = has12.vulkanMemoryModelDeviceScope;
+        f13.subgroupSizeControl = has13.subgroupSizeControl;
+        f13.computeFullSubgroups = has13.computeFullSubgroups;
+        f13.shaderIntegerDotProduct = has13.shaderIntegerDotProduct;
+        features.features.shaderInt16 = supported.shaderInt16;
+        features.features.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
+        features.features.shaderStorageImageReadWithoutFormat = supported.shaderStorageImageReadWithoutFormat;
+        features.features.shaderStorageImageExtendedFormats = supported.shaderStorageImageExtendedFormats;
+        f11.pNext = features.pNext;
+        features.pNext = &f11;
+        for (VulkanAddon* addon : vulkanAddons()) addon->requestDevice(request);
+
+        if (request.extraQueues) {
+            uint32_t n = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(gpu_, &n, nullptr);
+            std::vector<VkQueueFamilyProperties> families(n);
+            vkGetPhysicalDeviceQueueFamilyProperties(gpu_, &n, families.data());
+            queueInfos.clear();
+            for (uint32_t family = 0; family < n; ++family) {
+                const VkQueueFlags flags = families[family].queueFlags;
+                const bool ours = family == queueFamily_;
+                // (video and optical flow queues are of no use here)
+                if (!ours && !(flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT))) continue;
+                VkDeviceQueueCreateInfo info = qci;
+                info.queueFamilyIndex = family;
+                info.queueCount = std::min(families[family].queueCount, ours ? 4u : 2u);
+                queueInfos.push_back(info);
+                VkBool32 present = VK_FALSE;
+                vkGetPhysicalDeviceSurfaceSupportKHR(gpu_, family, surface_, &present);
+                for (uint32_t i = ours ? 1 : 0; i < info.queueCount; ++i) extraQueues_.push_back({VK_NULL_HANDLE, family, i, flags, present == VK_TRUE});
+            }
+        }
+    }
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &features;
-    dci.queueCreateInfoCount = 1;
-    dci.pQueueCreateInfos = &qci;
+    dci.queueCreateInfoCount = static_cast<uint32_t>(queueInfos.size());
+    dci.pQueueCreateInfos = queueInfos.data();
     dci.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
     dci.ppEnabledExtensionNames = deviceExtensions.data();
     if (!check(vkCreateDevice(gpu_, &dci, nullptr, &device_), "vkCreateDevice", error)) return false;
     volkLoadDevice(device_);
     aliasVulkanFunctions();
     vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
+    for (ExtraQueue& q : extraQueues_) vkGetDeviceQueue(device_, q.family, q.index, &q.queue);
 
     // --- memory allocator
     VmaVulkanFunctions vmaFns{};
@@ -508,7 +593,25 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     logInfo("Vulkan: {} (Vulkan {}, tier {}: {}; {}, {}; validation {})", gpuName_, versionText(chosen.apiVersion), rhi::tierName(caps_.tier),
             caps_.tierReason, useDynamicRendering_ ? "dynamic rendering" : "render passes", useSync2_ ? "synchronization2" : "classic barriers",
             settings_.validation ? "on" : "off");
+    addonsTold_ = vulkanAddons();
+    for (VulkanAddon* addon : addonsTold_) addon->deviceCreated(*this);
     return true;
+}
+
+// The frame generator takes over presenting (or gives it back): the swapchain is made again through it.
+void VulkanContext::setFrameGenerator(VulkanFrameGenerator* generator) {
+    if (generator == nextGenerator_) return;
+    nextGenerator_ = generator;
+    swapchainDirty_ = true;
+}
+
+// The generator that made the swapchain presents on threads and queues of its own: they stop first.
+void VulkanContext::idle() {
+    if (generator_) generator_->waitIdle(*this);
+    std::unique_lock lock(queueMutex_);
+    const VkResult r = vkDeviceWaitIdle(device_);
+    lock.unlock();
+    checkLost(r, "waiting for the GPU");
 }
 
 bool VulkanContext::createSwapchain(std::string* error) {
@@ -568,14 +671,29 @@ bool VulkanContext::createSwapchain(std::string* error) {
     sci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     sci.presentMode = presentMode;
     sci.clipped = VK_TRUE;
-    if (!check(vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_), "vkCreateSwapchainKHR", error)) return false;
+    generator_ = nextGenerator_;
+    if (generator_) {
+        std::string why;
+        if (const VkResult r = generator_->createSwapchain(*this, sci, &swapchain_, &why); r != VK_SUCCESS || !swapchain_) {
+            // presented the plain way: the game goes on without the generated frames
+            VulkanFrameGenerator* failed = generator_;
+            generator_ = nextGenerator_ = nullptr;
+            swapchain_ = VK_NULL_HANDLE;
+            FrameGeneration::instance().failed(failed, why.empty() ? std::string("its swapchain: ") + resultName(r) : why);
+        }
+    }
+    FrameGeneration::instance().setActive(generator_);
+    if (!generator_ && !check(vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_), "vkCreateSwapchainKHR", error)) return false;
 
     swapchainFormat_ = chosen.format;
     swapchainExtent_ = extent;
     uint32_t count = 0;
-    vkGetSwapchainImagesKHR(device_, swapchain_, &count, nullptr);
+    auto images = [&](VkImage* out) {
+        return generator_ ? generator_->swapchainImages(*this, swapchain_, &count, out) : vkGetSwapchainImagesKHR(device_, swapchain_, &count, out);
+    };
+    images(nullptr);
     swapchainImages_.resize(count);
-    vkGetSwapchainImagesKHR(device_, swapchain_, &count, swapchainImages_.data());
+    images(swapchainImages_.data());
     swapchainViews_.resize(count);
     renderFinished_.resize(count);
     for (uint32_t i = 0; i < count; ++i) {
@@ -666,12 +784,15 @@ void VulkanContext::destroySwapchain() {
     swapchainViews_.clear();
     renderFinished_.clear();
     swapchainImages_.clear();
-    if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+    if (swapchain_ && generator_) generator_->destroySwapchain(*this, swapchain_);
+    else if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = VK_NULL_HANDLE;
+    generator_ = nullptr;
+    FrameGeneration::instance().setActive(nullptr);
 }
 
 bool VulkanContext::rebuildSwapchain() {
-    vkDeviceWaitIdle(device_);
+    idle();
     destroySwapchain();
     std::string error;
     if (!createSwapchain(&error)) {
@@ -731,7 +852,8 @@ bool VulkanContext::beginFrame(Frame& out) {
     {
         ME_PROFILE_WAIT("Acquire swapchain image");
         const auto t0 = Clock::now();
-        r = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired, VK_NULL_HANDLE, &imageIndex_);
+        r = generator_ ? generator_->acquire(*this, swapchain_, f.imageAcquired, &imageIndex_)
+                       : vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired, VK_NULL_HANDLE, &imageIndex_);
         frameTimes_.acquireMs = ms(t0);
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -828,7 +950,10 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         const VkCommandBuffer commands[] = {f.cmd, f.targetCmd};
         si.commandBufferCount = 2;
         si.pCommandBuffers = commands;
-        if (const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight); s != VK_SUCCESS) {
+        std::unique_lock queueLock(queueMutex_);
+        const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight);
+        queueLock.unlock();
+        if (s != VK_SUCCESS) {
             logError("Vulkan: frame submit failed: {}", resultName(s));
             checkLost(s, "submitting a frame");
         }
@@ -847,7 +972,10 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     // Two batches of one submission: a semaphore holds back everything in its batch, so the frame's commands go first
     // without it. (In one batch the first color pass may stand still until the display gives the image back, and
     // the frame's GPU time then changes with the moment the frame was sent, not with the work in it.)
+    FrameGeneration& generation = FrameGeneration::instance();
+    generation.marker(FrameMarker::RenderSubmitStart, frameNumber_);
     VkResult submitted;
+    std::unique_lock queueLock(queueMutex_);
     if (!useSync2_) {  // Vulkan 1.1
         const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo si[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SUBMIT_INFO}};
@@ -882,6 +1010,8 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         submits[1].pSignalSemaphoreInfos = &signal;
         submitted = vkQueueSubmit2(queue_, 2, submits, f.inFlight);
     }
+    queueLock.unlock();
+    generation.marker(FrameMarker::RenderSubmitEnd, frameNumber_);
     if (submitted != VK_SUCCESS) {
         logError("Vulkan: frame submit failed: {}", resultName(submitted));
         checkLost(submitted, "submitting a frame");
@@ -898,7 +1028,14 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     {
         ME_PROFILE_WAIT("Present");  // with vsync: may wait for the display
         const auto presentStart = std::chrono::steady_clock::now();
-        r = vkQueuePresentKHR(queue_, &present);
+        generation.marker(FrameMarker::PresentStart, frameNumber_);
+        if (generator_) {  // (it may submit to our queue itself, through submitShared)
+            r = generator_->present(*this, queue_, present);
+        } else {
+            std::lock_guard lock(queueMutex_);
+            r = vkQueuePresentKHR(queue_, &present);
+        }
+        generation.marker(FrameMarker::PresentEnd, frameNumber_);
         frameTimes_.presentMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;
@@ -924,7 +1061,7 @@ bool VulkanContext::ensureOffscreenTarget() {
     if (offscreenTexture_) {
         const rhi::TextureDesc& d = textureDesc(offscreenTexture_);
         if (d.width == offscreenExtent_.width && d.height == offscreenExtent_.height) return true;
-        vkDeviceWaitIdle(device_);
+        idle();
         destroyOffscreenTarget();
     }
     if (swapchainFormat_ == VK_FORMAT_UNDEFINED) swapchainFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
@@ -969,7 +1106,7 @@ void VulkanContext::destroyOffscreenTarget() {
 
 bool VulkanContext::readOffscreen(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
     if (!offscreenTexture_ || !offscreenDrawn_) return false;
-    vkDeviceWaitIdle(device_);  // the frame that drew it is done
+    idle();  // the frame that drew it is done
     width = offscreenExtent_.width;
     height = offscreenExtent_.height;
     const uint64_t bytes = uint64_t{width} * height * 4;
@@ -1022,6 +1159,7 @@ void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& reco
     record(cmd, list);
     vkEndCommandBuffer(cmd);
     VkResult submitted;
+    std::unique_lock queueLock(queueMutex_);
     if (useSync2_) {
         VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cmdInfo.commandBuffer = cmd;
@@ -1035,6 +1173,7 @@ void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& reco
         si.pCommandBuffers = &cmd;
         submitted = vkQueueSubmit(queue_, 1, &si, immediateFence_);
     }
+    queueLock.unlock();
     if (submitted != VK_SUCCESS) {
         logError("Vulkan: one-off submit failed: {}", resultName(submitted));
         checkLost(submitted, "a one-off submit");
@@ -1069,7 +1208,10 @@ uint64_t VulkanContext::submitAsync(const std::function<void(rhi::CommandList&)>
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &a.cmd;
-    if (const VkResult r = vkQueueSubmit(queue_, 1, &si, a.fence); r != VK_SUCCESS) {
+    std::unique_lock queueLock(queueMutex_);
+    const VkResult r = vkQueueSubmit(queue_, 1, &si, a.fence);
+    queueLock.unlock();
+    if (r != VK_SUCCESS) {
         logError("Vulkan: one-off submit failed: {}", resultName(r));
         checkLost(r, "a background submit");
         vkFreeCommandBuffers(device_, immediatePool_, 1, &a.cmd);
@@ -1139,12 +1281,12 @@ void VulkanContext::checkLost(VkResult result, const char* where) {
 }
 
 void VulkanContext::waitIdle() {
-    if (device_) checkLost(vkDeviceWaitIdle(device_), "waiting for the GPU");
+    if (device_) idle();
 }
 
 void VulkanContext::flushDeferred() {
     if (!device_) return;
-    vkDeviceWaitIdle(device_);
+    idle();
     for (FrameData& f : frames_) {
         auto deletions = std::move(f.deletions);
         f.deletions.clear();
@@ -1163,7 +1305,7 @@ void VulkanContext::shutdown() {
     if (!instance_) return;
     if (device_) {
         stopPipelineThreads();  // background compiles finish (they use the device and the cache)
-        vkDeviceWaitIdle(device_);
+        idle();
         destroyOffscreenTarget();  // its image is freed with the deletions below
         flushDeferred();
         for (FrameData& f : frames_) {
@@ -1177,6 +1319,9 @@ void VulkanContext::shutdown() {
         vkDestroyCommandPool(device_, immediatePool_, nullptr);
         vkDestroyFence(device_, immediateFence_, nullptr);
         destroySwapchain();
+        for (VulkanAddon* addon : addonsTold_)
+            if (std::find(vulkanAddons().begin(), vulkanAddons().end(), addon) != vulkanAddons().end()) addon->deviceDestroyed(*this);
+        addonsTold_.clear();
         for (const FramebufferEntry& e : framebuffers_) vkDestroyFramebuffer(device_, e.framebuffer, nullptr);
         framebuffers_.clear();
         for (const auto& [key, pass] : renderPasses_) vkDestroyRenderPass(device_, pass, nullptr);
@@ -1196,6 +1341,7 @@ void VulkanContext::shutdown() {
             doomedLayouts_.clear();
             jobUses_.clear();
         }
+        extraQueues_.clear();
         if (allocator_) vmaDestroyAllocator(allocator_);
         vkDestroyDevice(device_, nullptr);
     }

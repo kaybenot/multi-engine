@@ -37,6 +37,7 @@ me_add_package(
         src/MeshArena.cpp
         src/SurfaceUv.cpp
         src/TextureTable.cpp
+        src/Upscaler.cpp
         src/UiTexturePass.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default

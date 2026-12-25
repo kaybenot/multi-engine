@@ -1,0 +1,54 @@
+#include "me/render/VulkanAddon.h"
+
+#include <algorithm>
+
+#include "me/render/VulkanContext.h"
+
+namespace me::render {
+namespace {
+
+std::vector<VulkanAddon*>& addons() {
+    static std::vector<VulkanAddon*> list;
+    return list;
+}
+
+}  // namespace
+
+void registerVulkanAddon(VulkanAddon* addon) {
+    if (addon && std::find(addons().begin(), addons().end(), addon) == addons().end()) addons().push_back(addon);
+}
+
+void unregisterVulkanAddon(VulkanAddon* addon) { std::erase(addons(), addon); }
+
+const std::vector<VulkanAddon*>& vulkanAddons() { return addons(); }
+
+VulkanContext* vulkanContext(rhi::Device& device) {
+    return device.caps().backend == rhi::Backend::Vulkan ? static_cast<VulkanContext*>(&device) : nullptr;
+}
+
+void recordVulkan(VulkanContext& context, rhi::CommandList& cmd, std::function<void(VkCommandBuffer)> commands) {
+    using Commands = std::function<void(VkCommandBuffer)>;
+    auto* kept = new Commands(std::move(commands));
+    cmd.native([](void* native, void* user) { (*static_cast<Commands*>(user))(static_cast<VkCommandBuffer>(native)); }, kept);
+    context.defer([kept] { delete kept; });
+}
+
+VkResult VulkanFrameGenerator::createSwapchain(VulkanContext& context, const VkSwapchainCreateInfoKHR& info, VkSwapchainKHR* swapchain, std::string*) {
+    return vkCreateSwapchainKHR(context.device(), &info, nullptr, swapchain);
+}
+
+void VulkanFrameGenerator::destroySwapchain(VulkanContext& context, VkSwapchainKHR swapchain) {
+    vkDestroySwapchainKHR(context.device(), swapchain, nullptr);
+}
+
+VkResult VulkanFrameGenerator::swapchainImages(VulkanContext& context, VkSwapchainKHR swapchain, uint32_t* count, VkImage* images) {
+    return vkGetSwapchainImagesKHR(context.device(), swapchain, count, images);
+}
+
+VkResult VulkanFrameGenerator::acquire(VulkanContext& context, VkSwapchainKHR swapchain, VkSemaphore semaphore, uint32_t* image) {
+    return vkAcquireNextImageKHR(context.device(), swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, image);
+}
+
+VkResult VulkanFrameGenerator::present(VulkanContext&, VkQueue queue, const VkPresentInfoKHR& info) { return vkQueuePresentKHR(queue, &info); }
+
+}  // namespace me::render
