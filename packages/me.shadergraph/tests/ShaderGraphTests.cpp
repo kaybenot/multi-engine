@@ -13,6 +13,7 @@
 #include "CodeGen.h"
 #include "CustomNodes.h"
 #include "Graph.h"
+#include "LayeredLit.h"
 #include "NodeLibrary.h"
 #include "Subgraph.h"
 
@@ -284,6 +285,46 @@ int main(int argc, char** argv) {
         node->texts["Body"] = "Mask = Amount;\nOut = Color * Tex.Sample(float2(0.5, 0.5)).rgb * Mask;";
         check(g.connect(n, 0, g.master(false), 0), "custom function connects");
         check(generateAndCompile(g, "custom_inline"), "custom function (inline)");
+    }
+
+    // --- Layered Lit: the engine's graph of layers, the same file in every project
+    {
+        const Graph g = makeLayeredLitGraph();
+        check(toJson(g) == toJson(makeLayeredLitGraph()), "Layered Lit is always the same");
+        Graph back;
+        check(fromJson(toJson(g), back) && toJson(back) == toJson(g), "Layered Lit: JSON round trip");
+        const CodeGenResult r = generate(g, {"layered_lit"});
+        const ShaderProperty *normal = r.shader.find("_NormalMap4"), *base = r.shader.find("_BaseMap");
+        check(r.ok() && r.shader.textureCount == 15 && normal && normal->textureDefault == TextureDefault::Normal && base &&
+                  r.shader.find("_ThreeSides2") && r.shader.find("_HeightBlend") && r.shader.find(std::string(kTextureIndicesReference) + "3"),
+              "Layered Lit: five sets of maps, and room for them in the texture table");
+        check(generateAndCompile(g, "layered_lit"), "Layered Lit compiles");
+        // written into a project once; an edited file stays as it is
+        const fs::path root = g_work / "layered_project";
+        fs::remove_all(root);
+        fs::create_directories(root / "Assets");
+        std::string error;
+        bool created = false;
+        {
+            AssetDatabase assets;
+            check(assets.open(root, &error) && ensureLayeredLit(assets, &error, &created) && created, "Layered Lit is written into a project");
+            created = false;
+            check(ensureLayeredLit(assets, &error, &created) && !created, "... once");
+        }
+        const fs::path file = root / "Assets/Shaders/Layered Lit.shadergraph";
+        check(loadGraph(file, back) && toJson(back) == toJson(g), "the file is the graph");
+        std::ofstream(file, std::ios::binary) << "{}";
+        AssetDatabase again;
+        check(again.open(root, &error) && ensureLayeredLit(again, &error) && again.find(kLayeredLitId) && fs::file_size(file) == 2, "an edited Layered Lit is kept");
+        // a node whose maps nobody picked: no bumps (white would lean the normal)
+        Graph single = makeDefaultGraph(MaterialModel::Lit);
+        const NodeId layer = single.add("layers.add", 0, 0), blend = single.add("layers.blend", 0, 0);
+        for (int port = 0; port < 3; ++port) single.connect(layer, port, blend, port);
+        single.connect(blend, 0, single.master(false), 0);
+        single.connect(blend, 1, single.master(false), 1);
+        const CodeGenResult s = generate(single, {"one_layer"});
+        const ShaderProperty* bumps = s.shader.find("_Tex" + std::to_string(layer) + "_5");
+        check(s.ok() && bumps && bumps->textureDefault == TextureDefault::Normal, "Add Layer: an empty normal map is flat");
     }
 
     // --- loops are refused

@@ -543,3 +543,5 @@ float2 meParallaxOffset(MEGraphInput IN, float2 uv, float height, float amplitud
     float3 vt = normalize(float3(dot(v, IN.tangentWS), dot(v, IN.bitangentWS), dot(v, IN.normalWS)));
     return uv + vt.xy / max(vt.z, 0.05) * (height - 0.5) * amplitude;
 }
+
+#include "me_layers.slang"

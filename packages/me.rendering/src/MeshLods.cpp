@@ -62,16 +62,16 @@ void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings) {
     if (parts.empty()) parts.push_back({0, static_cast<uint32_t>(mesh.indices.size()), 0});
     const std::vector<unsigned char> lock = lockSeams(mesh, parts);
 
-    // what else should look the same: the shading normal, the texture's place, the color
-    constexpr size_t kAttributes = 8;
-    const float weights[kAttributes] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.1f, 0.1f, 0.1f};
+    // what else should look the same: the shading normal, the texture's place, the color (its alpha too: a layer's weight)
+    constexpr size_t kAttributes = 9;
+    const float weights[kAttributes] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.1f, 0.1f, 0.1f, 0.1f};
     std::vector<float> attributes(vertexCount * kAttributes);
     for (size_t v = 0; v < vertexCount; ++v) {
         const MeshVertex& in = mesh.vertices[v];
         float* a = &attributes[v * kAttributes];
         for (int i = 0; i < 3; ++i) a[i] = in.normal[i];
         for (int i = 0; i < 2; ++i) a[3 + i] = in.uv[i];
-        for (int i = 0; i < 3; ++i) a[5 + i] = static_cast<float>((in.color >> (i * 8)) & 255) / 255.0f;
+        for (int i = 0; i < 4; ++i) a[5 + i] = static_cast<float>((in.color >> (i * 8)) & 255) / 255.0f;
     }
     const float* positions = mesh.vertices[0].position;
     const unsigned int options = meshopt_SimplifyPrune | meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute | (settings.keepEdges ? static_cast<unsigned int>(meshopt_SimplifyLockBorder) : 0u);

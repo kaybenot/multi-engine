@@ -1,6 +1,7 @@
 #pragma once
 // Packs separate occlusion, roughness and metallic images into the one ORM map materials read (red: occlusion, green:
-// roughness, blue: metallic, as in glTF): one texture to load and sample instead of three. docs/design/material-maps.md
+// roughness, blue: metallic, as in glTF; alpha: height): one texture to load and sample instead of three or four.
+// docs/design/material-maps.md
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -19,6 +20,7 @@ struct OrmSource {
 
 struct OrmSources {
     OrmSource occlusion, roughness, metallic;
+    OrmSource height;  // in alpha: which parts stand out where layers of textures meet (Layered Lit). Without it alpha is 1
 };
 
 // Writes the packed image as a PNG, as large as the largest of the images (smaller ones are scaled up). False when an

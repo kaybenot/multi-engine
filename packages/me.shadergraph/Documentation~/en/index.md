@@ -28,6 +28,28 @@ A map you set in the Inspector shows as it is: Metallic goes to 1, Smoothness to
 
 A project's Standard Lit is replaced by a newer engine's only when nobody edited it.
 
+## Layered Lit: textures that pass into each other
+
+Create → **Layered Material** makes a material that blends a base and four layers, each with its own maps: ground, roads, rock with moss. It uses `Assets/Shaders/Layered Lit.shadergraph`, which is written into the project the first time.
+
+**Which layer shows where** comes from the mesh. In C#, [MeshData.Layers](api:MeshData.Layers) has four weights for each vertex ([Rendering](package:me.rendering) has an example). On an imported model paint the vertex colors: red, green, blue and alpha are layers 1 to 4. What they leave up to 1 is the base.
+
+| Property (of the base, and with 1 to 4 after the reference of each layer) | Reference | What it does |
+|---|---|---|
+| Base Map, Color, Normal Map, Normal Strength | `_BaseMap`, `_BaseColor`, `_NormalMap`, `_NormalStrength` | as in Standard Lit |
+| ORM Map | `_OrmMap` | occlusion, roughness, metallic, and the **height** in alpha: what is high shows through first where layers meet. **Pack maps...** makes it from separate textures |
+| Smoothness | `_Smoothness` | as in Standard Lit; 0 shows the map as it is |
+| Size | `_Size` | meters per repeat of the textures |
+| Height Offset | `_HeightOffset` | pushes the layer up or down where it meets others |
+| Three Sides | `_ThreeSides` | projects the textures from the sides too: cliffs do not stretch them. Up to three times the texture reads on slopes |
+| Mesh UV | `_MeshUv` | the mesh's texture coordinates instead of the place in the world: a road whose markings follow its curve. Size 1 shows the texture once from 0 to 1 |
+
+For all of them: **Height Blend** (`_HeightBlend`, 0 = only the weights decide, 1 = hard edges along the heights), **Far Tiling** and **Far Distance** (`_FarTiling`, `_FarDistance`: how much of a four times larger copy is mixed in, and from how many meters, so that the repetition does not show).
+
+The graph is made of three nodes that work in every graph (menu **Layers**): *Layer Weights* → a chain of *Add Layer* nodes → *Blend Layers*. Copy it to change the look, or build your own: weights from a noise, the slope or a painted texture, or more layers. A material has room for 16 textures, and a layer of weight 0 costs nothing.
+
+Properties named `Heading/Name` in a graph's blackboard stand under a foldable heading in the material's Inspector.
+
 ## Textures
 
 Selecting a texture in the Project window shows how it is imported:
