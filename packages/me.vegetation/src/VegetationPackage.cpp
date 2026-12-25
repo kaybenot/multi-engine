@@ -7,6 +7,7 @@
 #include "me/vegetation/PlacedPlants.h"
 #include "me/vegetation/VegetationComponents.h"
 #include "me/vegetation/VegetationStore.h"
+#include "VegetationBake.h"
 #include "VegetationColliders.h"
 #ifdef ME_VEGETATION_RENDERING
 #include "../render/VegetationRendering.h"
@@ -20,6 +21,7 @@ public:
     VegetationPackage() {
         VegetationStore::registerLoaders();
         registerVegetationColliders();  // package me.physics makes bodies of them
+        addBakeGeometrySource(&vegetationBakeGeometry);
         addTerrainWorldPart(kVegetationName);  // generated terrains are covered like the entity they come from
 #ifdef ME_VEGETATION_RENDERING
         render::registerVegetationRendering();  // the renderer draws plants while the package is on
@@ -29,6 +31,7 @@ public:
 #ifdef ME_VEGETATION_RENDERING
         render::unregisterVegetationRendering();
 #endif
+        removeBakeGeometrySource(&vegetationBakeGeometry);
         removeTerrainWorldPart(kVegetationName);
         unregisterVegetationColliders();
         VegetationStore::unregisterLoaders();

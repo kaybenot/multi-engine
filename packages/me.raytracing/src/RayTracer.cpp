@@ -408,24 +408,36 @@ bool TraceJob::create(const std::vector<Receiver>& receivers, std::string* error
         return true;
     }
     const uint64_t receiverBytes = receivers.size() * sizeof(Receiver), resultBytes = receivers.size() * sizeof(GpuResult);
-    staging_ = device.createBuffer({receiverBytes, buffer_usage::TransferSrc, Memory::Upload, "Path tracer receivers upload"});
+    std::vector<GpuLight> lights;  // of this job alone
+    if (settings_.lights)
+        for (const RayLight& l : *settings_.lights) lights.push_back(packLight(l));
+    lightBytes_ = lights.size() * sizeof(GpuLight);
+    staging_ = device.createBuffer({receiverBytes + lightBytes_, buffer_usage::TransferSrc, Memory::Upload, "Path tracer receivers upload"});
+    if (lightBytes_) {
+        lights_ = device.createBuffer({lightBytes_, buffer_usage::Storage | buffer_usage::TransferDst, Memory::GpuOnly, "Path tracer lights"});
+        if (!lights_) return fail("no memory for the path tracer's lights");
+    }
     receivers_ = device.createBuffer({receiverBytes, buffer_usage::Storage | buffer_usage::TransferDst, Memory::GpuOnly, "Path tracer receivers"});
     results_ = device.createBuffer({resultBytes, buffer_usage::Storage | buffer_usage::TransferSrc, Memory::GpuOnly, "Path tracer results"});
     readback_ = device.createBuffer({resultBytes, buffer_usage::TransferDst, Memory::Readback, "Path tracer results readback"});
     settingsBuffer_ = device.createBuffer({sizeof(SceneBlock), buffer_usage::Uniform, Memory::Upload, "Path tracer settings"});
     if (!staging_ || !receivers_ || !results_ || !readback_ || !settingsBuffer_) return fail("no memory for the path tracer's receivers and results");
-    std::memcpy(device.mapped(staging_), receivers.data(), receiverBytes);
-    device.flush(staging_, 0, receiverBytes);
+    auto* staged = static_cast<uint8_t*>(device.mapped(staging_));
+    std::memcpy(staged, receivers.data(), receiverBytes);
+    if (lightBytes_) std::memcpy(staged + receiverBytes, lights.data(), lightBytes_);
+    device.flush(staging_, 0, receiverBytes + lightBytes_);
     SceneBlock block{};
-    setColor(block.skyUp, scene_->sky_.up);
-    setColor(block.skyHorizon, scene_->sky_.horizon);
-    setColor(block.skyDown, scene_->sky_.down);
-    block.lightCount = scene_->lightCount_;
+    const RaySky& sky = settings_.sky ? *settings_.sky : scene_->sky_;
+    setColor(block.skyUp, sky.up);
+    setColor(block.skyHorizon, sky.horizon);
+    setColor(block.skyDown, sky.down);
+    block.skyDown[3] = settings_.glow ? 1.0f : 0.0f;
+    block.lightCount = settings_.lights ? static_cast<uint32_t>(lights.size()) : scene_->lightCount_;
     block.bounces = settings_.bounces;
     block.candidates = settings_.lightCandidates;
     block.seed = settings_.seed;
     block.rayLength = settings_.rayLength;
-    block.emitterCount = settings_.glowCandidates ? scene_->emitterCount_ : 0;
+    block.emitterCount = settings_.glow && settings_.glowCandidates ? scene_->emitterCount_ : 0;
     block.firstEmitter = scene_->firstEmitter_;
     block.emitterCandidates = settings_.glowCandidates;
     std::memcpy(device.mapped(settingsBuffer_), &block, sizeof block);
@@ -438,7 +450,7 @@ bool TraceJob::create(const std::vector<Receiver>& receivers, std::string* error
     if (pool_) set_ = device.allocateSet(pool_, tracer_.setLayout_);
     if (!set_) return fail("no resource set for the path tracer");
     std::vector<ResourceWrite> writes = {bufferWrite(0, ResourceType::UniformBuffer, settingsBuffer_)};
-    for (int i = hardware ? 1 : 0; i < RayScene::BufferCount; ++i) writes.push_back(bufferWrite(1 + i, ResourceType::StorageBuffer, scene_->buffers_[i]));
+    for (int i = hardware ? 1 : 0; i < RayScene::BufferCount; ++i) writes.push_back(bufferWrite(1 + i, ResourceType::StorageBuffer, i == RayScene::Lights && lights_ ? lights_ : scene_->buffers_[i]));
     writes.push_back(bufferWrite(7, ResourceType::StorageBuffer, receivers_));
     writes.push_back(bufferWrite(8, ResourceType::StorageBuffer, results_));
     writes.push_back(textureWrite(9, ResourceType::SampledTexture, scene_->textureView_));
@@ -491,7 +503,9 @@ void TraceJob::submitPortion() {
     const bool last = samplesDone_ == settings_.samples;
     portionPaths_ = uint64_t{p.receivers} * p.samples;
     ticket_ = device.submitAsync([&](CommandList& cmd) {
-        if (staging_) cmd.copyBuffer(staging_, receivers_, BufferCopy{0, 0, uint64_t{receiverCount_} * sizeof(Receiver)});
+        const uint64_t receiverBytes = uint64_t{receiverCount_} * sizeof(Receiver);
+        if (staging_) cmd.copyBuffer(staging_, receivers_, BufferCopy{0, 0, receiverBytes});
+        if (staging_ && lightBytes_) cmd.copyBuffer(staging_, lights_, BufferCopy{receiverBytes, 0, lightBytes_});
         cmd.barrier(MemoryBarrier{stage::Copy | stage::ComputeShader, access::TransferWrite | access::ShaderWrite, stage::ComputeShader,
                                   access::ShaderRead | access::ShaderWrite});
         if (queries_) {
@@ -569,7 +583,7 @@ TraceJob::~TraceJob() {
     if (running_) device.wait(ticket_);
     if (queries_) device.destroyQueryPool(queries_);
     if (pool_) device.destroySetPool(pool_);
-    for (const Buffer b : {staging_, receivers_, results_, readback_, settingsBuffer_})
+    for (const Buffer b : {staging_, receivers_, results_, readback_, settingsBuffer_, lights_})
         if (b) device.destroyBuffer(b);
 }
 

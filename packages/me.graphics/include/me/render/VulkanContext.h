@@ -239,6 +239,7 @@ private:
     std::mutex jobUsesMutex_;
     std::unordered_map<uint64_t, int> jobUses_;            // shader module / layout -> compiles using it
     std::unordered_set<uint64_t> doomedShaders_, doomedLayouts_;  // destroyed once no compile uses them
+    std::vector<VkSampler> doomedSamplers_;  // destroyed once nothing compiles (layouts do not say which samplers they have)
     // The persistent pipeline cache
     void loadPipelineCache();
     rhi::pipeline_cache::Identity cacheIdentity() const;

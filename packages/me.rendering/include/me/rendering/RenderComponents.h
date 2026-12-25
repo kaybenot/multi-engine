@@ -88,6 +88,8 @@ struct DirectionalLight {
     uint32_t castShadows = 1;     // 1: the main light casts shadows
     float shadowStrength = 1.0f;  // 0 = no darkening, 1 = full shadow
     uint32_t mode = 0;            // LightMode
+    float cookieSize = 10.0f;     // meters: the cookie repeats every so far
+    uint64_t cookie = 0;          // AssetId of a texture: a pattern over the light (leaves, clouds, a grating); it moves with the entity
 };
 
 // Local lights. Their Transform places them (position; spot and area lights shine along the
@@ -105,6 +107,7 @@ struct PointLight {
     uint32_t castShadows = 0;
     float shadowStrength = 1.0f;
     uint32_t mode = 0;            // LightMode
+    uint64_t cookie = 0;          // AssetId of a texture: a panorama around the light, or an .ies light profile (its lamp hangs along the entity's -Y)
 };
 
 struct SpotLight {
@@ -116,6 +119,7 @@ struct SpotLight {
     uint32_t castShadows = 0;
     float shadowStrength = 1.0f;
     uint32_t mode = 0;            // LightMode
+    uint64_t cookie = 0;          // AssetId of a texture: a picture over the cone, or an .ies light profile around the forward axis
 };
 
 enum class AreaShape : uint32_t { Rectangle = 0, Disc = 1 };

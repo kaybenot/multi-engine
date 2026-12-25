@@ -10,6 +10,7 @@
 #include <format>
 #include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -46,12 +47,15 @@ namespace fs = std::filesystem;
 using lightprobes::BakedProbes;
 using lightprobes::ProbeBake;
 using render::ProbeGrid;
+using render::ProbeTile;
 constexpr const char* kPackageId = "me.lightprobes";
 constexpr const char* kExtension = ".lightprobes";
 
 /// How a volume is baked: kept in the .meta of its file, so that the next bake is like the last one.
 struct BakeQuality {
     int samples = 512, bounces = 8;
+    float tolerance = 5.0f;                // percent the light between probes may be off by
+    int sunDirections = 16, daySamples = 128;  // for volumes that follow the day
     float portionMs = 8.0f;
 };
 
@@ -107,6 +111,11 @@ public:
                 context_->editWorld().add<LightProbe>(e);
                 context_->markSceneChanged();
             }
+        if (item(tr("Light Probe Field"), tr("Probes around the cameras, worked out while the game runs: for generated worlds.")))
+            if (const EntityId e = context_->createEntity("Light Probe Field"); e != kInvalidEntity) {
+                context_->editWorld().add<LightProbeField>(e);
+                context_->markSceneChanged();
+            }
         ImGui::Separator();
         ImGui::BeginDisabled(busy() || volumes().empty());
         if (item(tr("Bake All Volumes"), tr("Bakes every Light Probe Volume of the scene, one after another."))) enqueue(volumes());
@@ -124,11 +133,37 @@ public:
             return true;
         };
         if (c.name == kLightProbeName && n == "range") return tip(TR_NOOP("Meters around it in which the volume's probes are baked. The 8 nearest ones always are."), 0.0f, FLT_MAX);
+        if (c.name == kLightProbeFieldName) {
+            if (n == "spacing") return tip(TR_NOOP("Meters between probes. Half of it: eight times the work."), 0.1f, FLT_MAX);
+            if (n == "range") return tip(TR_NOOP("Meters around a camera, on the ground, that get probes. Beyond, the light of the sky takes over."), 1.0f, FLT_MAX);
+            if (n == "height") return tip(TR_NOOP("Meters above and below a camera that get probes."), 1.0f, FLT_MAX);
+            if (n == "reach") return tip(TR_NOOP("Meters around a change of the world in which probes are worked out again."), 0.0f, FLT_MAX);
+            if (n == "quality") {
+                out.kind = FieldWidget::Kind::Enum;
+                out.options = {TR_NOOP("Auto"), TR_NOOP("Full"), TR_NOOP("Sky only")};
+                return tip(TR_NOOP("Full: the sky, the sun and lamps, with what surfaces reflect of them. Sky only: how much of the sky every place sees, with few rays. Auto: Full on cards that trace rays in hardware."));
+            }
+            if (n == "samples") return tip(TR_NOOP("Rays per probe for each kind of light. More: less noise, more time until the light is there."), 1.0f, FLT_MAX);
+            if (n == "bounces") return tip(TR_NOOP("Surfaces light visits at most."), 1.0f, FLT_MAX);
+            if (n == "suns") return tip(TR_NOOP("Places of the sun every probe keeps once the sun moves. 0: a moving sun is not reflected."));
+            if (n == "gpuTime") return out.label = tr("GPU (ms)"), tip(TR_NOOP("Of a frame, about, while there is something to work out."), 0.05f, FLT_MAX);
+            if (n == "intensity") return tip(TR_NOOP("Times the light."), 0.0f, FLT_MAX);
+            if (n == "priority") return tip(TR_NOOP("Where volumes overlap the higher one counts. -1: volumes baked in the editor count first."));
+            return false;
+        }
         if (c.name != kLightProbeVolumeName) return false;
         if (n == "data") return out.label = tr("Baked Light"), out.assetTypes = 1u << static_cast<uint32_t>(AssetType::LightProbes), tip(TR_NOOP("The light it shows (.lightprobes). It moves and turns with the entity: every copy of a prefab uses the same file."));
         if (n == "size") return tip(TR_NOOP("Meters, along the entity's axes. The scale of the entity does not count."));
         if (n == "center") return tip(TR_NOOP("The middle of the box, from the entity."));
-        if (n == "spacing") return tip(TR_NOOP("Meters between probes. Half of it: eight times the probes."), 0.05f, FLT_MAX);
+        if (n == "spacing") return tip(TR_NOOP("Meters between probes where they are closest: at walls and objects and where the light changes. Half of it: up to eight times the probes."), 0.05f, FLT_MAX);
+        if (n == "widest") return out.label = tr("Widest Spacing"), tip(TR_NOOP("Meters between probes in open places, at most. The bake chooses where they stand closer. As small as Spacing: as close everywhere."), 0.0f, FLT_MAX);
+        if (n == "scope") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("The world around it"), TR_NOOP("Prefab")};
+            return tip(TR_NOOP("What the bake sees. Prefab: only what lies entirely in the box, so that the prefab can be placed and turned anywhere. It takes the light of the day there, and that of a Light Probe Field around it."));
+        }
+        if (n == "followDay") return out.kind = FieldWidget::Kind::Checkbox, out.label = tr("Follow the Day"), tip(TR_NOOP("The baked light changes with the sky and the sun while the game runs. Takes a longer bake and more memory."));
+        if (n == "loadDistance") return tip(TR_NOOP("Meters from the camera up to which the light is loaded and shown. 0: everywhere."), 0.0f, FLT_MAX);
         if (n == "placement") {
             out.kind = FieldWidget::Kind::Enum;
             out.options = {TR_NOOP("Everywhere"), TR_NOOP("Near Light Probes")};
@@ -152,11 +187,10 @@ public:
         const std::shared_ptr<const BakedProbes> baked = lightprobes::probesOf(v->data);
         const lightprobes::ProbeLayout layout = lightprobes::probeLayout(v->size, v->spacing);
         if (baked) {
-            const ProbeGrid& g = *baked->grid;
-            ImGui::TextDisabled("%s", trf("{} probes, {:.0f} KB, {} in walls", baked->probes, static_cast<double>(g.bytes()) / 1024.0, baked->inWalls).c_str());
+            ImGui::TextDisabled("%s", trf("{} probes, {:.0f} KB, {} in walls", baked->probes, static_cast<double>(baked->tileBytes) / 1024.0, baked->inWalls).c_str());
             if (outOfDate(*v, *baked)) warn(tr("The box or its probes changed since the bake: bake it again."));
         } else if (!v->data) {
-            ImGui::TextDisabled("%s", trf("Not baked yet. {} places for probes.", layout.probes()).c_str());
+            ImGui::TextDisabled("%s", trf("Not baked yet. At most {} probes.", layout.probes()).c_str());
         }
         if (v->placement == static_cast<uint32_t>(ProbePlacement::Points) && pointsIn(world, e).empty())
             warn(tr("No Light Probe entity stands in the box: Entity > Light Probes > Light Probe."));
@@ -168,11 +202,24 @@ public:
         hint(tr("Paths of light per probe. More: less noise, more time."));
         ImGui::DragInt(tr("Bounces"), &q.bounces, 0.1f, 1, INT32_MAX);
         hint(tr("Surfaces light visits at most. Bright closed rooms need more, open places hardly notice."));
+        if (lightprobes::widestLevel(v->spacing, v->widest) > 0) {
+            ImGui::DragFloat(tr("Tolerance (%)"), &q.tolerance, 0.1f, 0.1f, 100.0f, "%.1f");
+            hint(tr("How far the light between probes may be off before they stand closer. Less: more probes."));
+        }
+        if (followsDay(*v)) {
+            ImGui::DragInt(tr("Sun Directions"), &q.sunDirections, 0.1f, 0, 1024);
+            hint(tr("Places of the sun that are baked, spread over the sky: between them the light goes over from one to the next. 0: only the sky changes."));
+            ImGui::DragInt(tr("Day Samples"), &q.daySamples, 4.0f, 1, INT32_MAX);
+            hint(tr("Paths of light per probe for the sky's colors and each place of the sun."));
+        }
         ImGui::DragFloat(tr("GPU (ms)"), &q.portionMs, 0.1f, 0.5f, 1000.0f, "%.1f");
         hint(tr("More: the bake is done sooner, the editor moves less smoothly meanwhile."));
         ImGui::EndDisabled();
         q.samples = std::max(q.samples, 1);
         q.bounces = std::max(q.bounces, 1);
+        q.tolerance = std::max(q.tolerance, 0.1f);
+        q.sunDirections = std::max(q.sunDirections, 0);
+        q.daySamples = std::max(q.daySamples, 1);
         if (busy()) {
             ImGui::ProgressBar(progress(), ImVec2(-90.0f, 0));
             ImGui::SameLine();
@@ -283,8 +330,11 @@ private:
     static bool outOfDate(const LightProbeVolume& v, const BakedProbes& b) {
         const auto differ = [](float x, float y) { return std::abs(x - y) > 1e-3f; };
         return differ(v.size.x, b.size.x) || differ(v.size.y, b.size.y) || differ(v.size.z, b.size.z) || differ(v.center.x, b.center.x) || differ(v.center.y, b.center.y) ||
-               differ(v.center.z, b.center.z) || differ(v.spacing, b.spacing) || v.placement != b.placement;
+               differ(v.center.z, b.center.z) || differ(v.spacing, b.spacing) || v.placement != b.placement ||
+               lightprobes::widestLevel(v.spacing, v.widest) != lightprobes::widestLevel(b.spacing, b.widest) || followsDay(v) != (b.followDay != 0);
     }
+    // (a prefab does not know the sky and the sun it will stand under)
+    static bool followsDay(const LightProbeVolume& v) { return v.followDay != 0 || v.scope == static_cast<uint32_t>(ProbeScope::Prefab); }
 
     // Beside the map (or the scene, the prefab) that is edited.
     fs::path folder(std::string* why) const {
@@ -328,8 +378,14 @@ private:
         nlohmann::json meta;
         if (info && scene::readJson(metaOf(info->path), meta) && meta.is_object() && meta.contains("bake") && meta["bake"].is_object()) {
             const nlohmann::json& b = meta["bake"];
-            if (b.contains("samples") && b["samples"].is_number()) it->second.samples = static_cast<int>(std::clamp(b["samples"].get<double>(), 1.0, 2e9));
-            if (b.contains("bounces") && b["bounces"].is_number()) it->second.bounces = static_cast<int>(std::clamp(b["bounces"].get<double>(), 1.0, 2e9));
+            const auto number = [&](const char* key, double least, double most, auto& to) {
+                if (b.contains(key) && b[key].is_number()) to = static_cast<std::decay_t<decltype(to)>>(std::clamp(b[key].template get<double>(), least, most));
+            };
+            number("samples", 1.0, 2e9, it->second.samples);
+            number("bounces", 1.0, 2e9, it->second.bounces);
+            number("tolerance", 0.1, 100.0, it->second.tolerance);
+            number("sunDirections", 0.0, 1024.0, it->second.sunDirections);
+            number("daySamples", 1.0, 2e9, it->second.daySamples);
         }
         return it->second;
     }
@@ -372,6 +428,7 @@ private:
         // (the scene counts from the middle of the box: rays are floats)
         lightbaking::BakeSceneSettings scene;
         scene.origin = t->position + rotate(rotation, v->center);
+        if (v->scope == static_cast<uint32_t>(ProbeScope::Prefab)) scene.only = lightbaking::BakeBox{scene.origin, rotation, v->size * 0.5f};
         EnvironmentSettings env;
         render::collectEnvironment(world, kInvalidEntity, scene.origin, context_->projectSettings().get<RenderingSettings>().defaultVolumeProfile, env);
         render::SceneRenderer::SkyLight sky;
@@ -387,15 +444,36 @@ private:
                     l.color = {l.color.x * sky.sun.x, l.color.y * sky.sun.y, l.color.z * sky.sun.z};
                     break;  // (the main one)
                 }
-        if (seen.desc.instances.empty()) running_.notes.push_back(tr("Nothing stands in the way of light: mark what never moves as Static."));
-        if (seen.desc.lights.empty()) running_.notes.push_back(tr("Only the sky was baked: set the mode of lights to Baked or Mixed."));
+        lightprobes::ProbeBakeSettings& s = running_.settings;
+        if (followsDay(*v)) {
+            s.followDay = true;
+            s.suns = render::spreadSuns(static_cast<uint32_t>(running_.quality.sunDirections));
+            s.daySamples = static_cast<uint32_t>(running_.quality.daySamples);
+            s.day.up = seen.desc.sky.up;
+            s.day.horizon = seen.desc.sky.horizon;
+            s.day.down = seen.desc.sky.down;
+            // The sun of the day is not one of the lamps: what it adds is worked out as it moves.
+            const ComponentId sun = world.registry().idOf(kDirectionalLightName);
+            if (sun != kInvalidComponent && !seen.desc.lights.empty() && !world.entitiesWith(sun).empty() && seen.lightEntities.front() == world.entitiesWith(sun).front()) {
+                const raytracing::RayLight& l = seen.desc.lights.front();
+                s.day.toSun = l.direction * -1.0f;
+                s.day.sun = l.color;
+                if (l.direct) running_.notes.push_back(tr("The sun moves with the day, so only what surfaces reflect of it was baked: set its mode to Mixed."));
+                seen.desc.lights.erase(seen.desc.lights.begin());
+                seen.lightEntities.erase(seen.lightEntities.begin());
+            }
+        }
+        if (seen.desc.instances.empty() && scene.only) running_.notes.push_back(tr("Nothing lies entirely in the box: make it larger, and mark the prefab's walls as Static."));
+        else if (seen.desc.instances.empty()) running_.notes.push_back(tr("Nothing stands in the way of light: mark what never moves as Static."));
+        if (seen.desc.lights.empty() && !(lengthSq(s.day.sun) > 0.0f)) running_.notes.push_back(tr("Only the sky was baked: set the mode of lights to Baked or Mixed."));
         running_.notes.insert(running_.notes.end(), seen.notes.begin(), seen.notes.end());
 
-        lightprobes::ProbeBakeSettings& s = running_.settings;
         s.center = {};
         s.rotation = rotation;
         s.size = v->size;
         s.spacing = v->spacing;
+        s.widest = v->widest;
+        s.tolerance = running_.quality.tolerance * 0.01f;
         s.everywhere = v->placement != static_cast<uint32_t>(ProbePlacement::Points);
         s.samples = static_cast<uint32_t>(running_.quality.samples);
         s.bounces = static_cast<uint32_t>(running_.quality.bounces);
@@ -438,7 +516,10 @@ private:
         baked->size = from.size;
         baked->center = from.center;
         baked->spacing = from.spacing;
+        baked->widest = from.widest;
         baked->placement = from.placement;
+        baked->followDay = followsDay(from) ? 1 : 0;
+        baked->tileBytes = grid->bytes();
         baked->samples = running_.settings.samples;
         baked->probes = stats.probes;
         baked->inWalls = stats.inWalls;
@@ -446,7 +527,8 @@ private:
         const AssetId id = context_->assets().ensure(running_.file);
         nlohmann::json meta;
         if (scene::readJson(metaOf(running_.file), meta) && meta.is_object()) {
-            meta["bake"] = {{"samples", running_.quality.samples}, {"bounces", running_.quality.bounces}};
+            meta["bake"] = {{"samples", running_.quality.samples}, {"bounces", running_.quality.bounces}, {"tolerance", running_.quality.tolerance},
+                            {"sunDirections", running_.quality.sunDirections}, {"daySamples", running_.quality.daySamples}};
             scene::writeJson(metaOf(running_.file), meta);
         }
         quality_[id] = running_.quality;
@@ -502,7 +584,8 @@ private:
             if (const auto baked = lightprobes::probesOf(v->data, true)) {
                 j["probes"] = baked->probes;
                 j["probesInWalls"] = baked->inWalls;
-                j["bytes"] = baked->grid->bytes();
+                j["bytes"] = baked->tileBytes;
+                j["followsDay"] = baked->followDay != 0;
                 j["samples"] = baked->samples;
                 j["outOfDate"] = outOfDate(*v, *baked);
                 if (const AssetInfo* info = context_->assets().find(v->data)) j["file"] = pathToUtf8(info->path.lexically_relative(context_->project().root));
@@ -529,8 +612,17 @@ private:
                 if (!(i & bit)) view.line(corner(i), corner(i | bit), color);
     }
 
+    // Where a view looks from: the place that is in the middle of the picture at no distance. None: it has no such place.
+    static std::optional<Vec3> eyeOf(const render::Mat4& viewProj) {
+        const auto row = [&](int r) { return Vec3{viewProj.m[0][r], viewProj.m[1][r], viewProj.m[2][r]}; };
+        const Vec3 x = row(0), y = row(1), w = row(3);
+        const float all = dot(x, cross(y, w));
+        if (std::abs(all) < 1e-12f) return std::nullopt;
+        return (cross(y, w) * viewProj.m[3][0] + cross(w, x) * viewProj.m[3][1] + cross(x, y) * viewProj.m[3][3]) * (-1.0f / all);
+    }
+
     // The baked probes as dots in their light; before the bake the places they will have. Only where they do not cover each other.
-    static void drawProbes(const SceneOverlay& view, const LightProbeVolume& v, const Transform& t) {
+    void drawProbes(const SceneOverlay& view, const LightProbeVolume& v, const Transform& t) {
         const Quat rotation = normalize(t.rotation);
         const std::shared_ptr<const BakedProbes> baked = lightprobes::probesOf(v.data);
         const bool fresh = baked && !outOfDate(v, *baked);
@@ -559,27 +651,36 @@ private:
             return;
         }
         const ProbeGrid& g = *baked->grid;
-        float brightest = 1e-6f;
-        for (size_t i = 0; i < g.light.size(); i += 4)
-            if (i % ProbeGrid::kLightValues < 256)
-                for (size_t k = 0; k < 3; ++k) brightest = std::max(brightest, render::fromHalf(g.light[i + k]));
-        for (size_t b = 0; b < g.bricks.size(); ++b) {
-            const ProbeGrid::Brick& brick = g.bricks[b];
-            const float spacing = g.spacing * static_cast<float>(1u << brick.level);
-            for (uint32_t i = 0; i < ProbeGrid::kBrickProbes; ++i) {
-                const uint32_t map = brick.probes == ProbeGrid::kNone ? ProbeGrid::kOpen : g.corners[size_t{brick.probes} * ProbeGrid::kBrickProbes + i].map;
-                if (map == ProbeGrid::kUnknown || map == ProbeGrid::kInWall) continue;
-                const uint32_t x = i & 3, y = (i >> 2) & 3, z = i >> 4;
-                // (shared ones once)
-                const Vec3 local = baked->corner + Vec3{static_cast<float>(brick.x), static_cast<float>(brick.y), static_cast<float>(brick.z)} * (g.spacing * 3.0f) +
-                                   Vec3{static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)} * spacing;
-                if (!place(local, spacing, at, radius)) continue;
-                const uint16_t* l = &g.light[b * ProbeGrid::kLightValues + size_t{i} * 4];
-                const auto shown = [&](int k) { return linearToSrgb(std::clamp(render::fromHalf(l[k]) / brightest * 2.0f, 0.0f, 1.0f)); };
-                view.draw->AddCircleFilled(at, radius, ImGui::ColorConvertFloat4ToU32(ImVec4(shown(0), shown(1), shown(2), 1.0f)), 12);
-                view.draw->AddCircle(at, radius, ui::color(ui::Role::PictureShade, 0.5f), 12);
+        const float side = g.spacing * 3.0f * static_cast<float>(g.tileBricks);
+        const std::optional<Vec3> eye = eyeOf(view.viewProj);
+        const float reach = side + g.spacing * static_cast<float>(1u << 6) * 100.0f;
+        float brightest = 1e-6f;  // of what is in sight
+        for (uint32_t i = 0; i < g.tileCount(); ++i) {
+            const Vec3 corner = baked->corner + Vec3{static_cast<float>(i % g.tilesX()), static_cast<float>(i / g.tilesX() % g.tilesY()), static_cast<float>(i / g.tilesX() / g.tilesY())} * side;
+            const Vec3 middle = t.position + rotate(rotation, corner + Vec3{0.5f, 0.5f, 0.5f} * side);
+            // (farther away its probes cover each other)
+            if (!g.has(i) || (eye && lengthSq(middle - *eye) > reach * reach)) continue;
+            const std::shared_ptr<const render::ProbeTile> tile = g.tile(i);
+            if (!tile) continue;  // (it is being read)
+            for (size_t b = 0; b < tile->bricks.size(); ++b) {
+                const ProbeGrid::Brick& brick = tile->bricks[b];
+                const float spacing = g.spacing * static_cast<float>(1u << brick.level);
+                for (uint32_t k = 0; k < ProbeGrid::kBrickProbes; ++k) {
+                    const uint32_t map = brick.probes == ProbeGrid::kNone ? ProbeTile::kOpen : tile->corners[size_t{brick.probes} * ProbeGrid::kBrickProbes + k].map;
+                    if (map == ProbeTile::kUnknown || map == ProbeTile::kInWall) continue;
+                    const uint16_t* l = &tile->light[b * ProbeGrid::kLightValues + size_t{k} * 4];
+                    const Vec3 light = Vec3{render::fromHalf(l[0]), render::fromHalf(l[1]), render::fromHalf(l[2])} * tile->scale;
+                    const Vec3 local = corner + Vec3{static_cast<float>(brick.x), static_cast<float>(brick.y), static_cast<float>(brick.z)} * (g.spacing * 3.0f) +
+                                       Vec3{static_cast<float>(k & 3), static_cast<float>((k >> 2) & 3), static_cast<float>(k >> 4)} * spacing;
+                    if (!place(local, spacing, at, radius)) continue;
+                    brightest = std::max({brightest, light.x, light.y, light.z});
+                    const auto shown = [&](float c) { return linearToSrgb(std::clamp(c / brightest_ * 2.0f, 0.0f, 1.0f)); };
+                    view.draw->AddCircleFilled(at, radius, ImGui::ColorConvertFloat4ToU32(ImVec4(shown(light.x), shown(light.y), shown(light.z), 1.0f)), 12);
+                    view.draw->AddCircle(at, radius, ui::color(ui::Role::PictureShade, 0.5f), 12);
+                }
             }
         }
+        brightest_ = brightest;
     }
 
     struct Built {
@@ -603,6 +704,7 @@ private:
     std::unordered_map<EntityId, Report> reports_;
     std::unordered_map<uint64_t, BakeQuality> quality_;  // per file (0: volumes without one)
     std::vector<Waiting> waiting_;
+    float brightest_ = 1.0f;  // of the probes in sight, a frame ago
 };
 
 void LightProbesEditor::registerTools(ToolRegistry& tools) {
@@ -611,13 +713,15 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
         .title = "Bake light probes",
         .description = "Bakes the light of Light Probe Volumes of the edited scene (package me.lightprobes) and waits until it is done. Characters, "
                        "particles, fog, water and everything else without baked light of its own takes its surrounding light from the probes, by "
-                       "position. Entities with the Static marker stand in the light's way and reflect it; lights count by their mode (Baked: all "
+                       "position. Probes stand Spacing apart at walls and objects and up to Widest Spacing where nothing is near. Entities with the Static marker stand in the light's way and reflect it; lights count by their mode (Baked: all "
                        "of it, Mixed: only what surfaces reflect, Live: nothing), as do the sky and glowing materials. Returns the same as "
-                       "lightprobes_status, with notes about what could not be used.",
+                       "lightprobes_status, with notes about what could not be used. A volume with scope = 1 (a prefab) sees only what lies entirely in its box. One with followDay = 1 is baked so that its light "
+                       "follows the sky and the sun: the sun's mode should be Mixed then.",
         .input = ToolSchema()
                      .integer("entity", "The entity with the LightProbeVolume (default: all of the scene's volumes)")
                      .integer("samples", "Paths of light per probe (default: as in its last bake, at first 512)")
-                     .integer("bounces", "Surfaces light visits at most (default: as in its last bake, at first 8)"),
+                     .integer("bounces", "Surfaces light visits at most (default: as in its last bake, at first 8)")
+                     .number("tolerance", "Percent the light between probes may be off by before they stand closer (default: as in its last bake, at first 5)"),
         .timeoutSeconds = 3600,
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
@@ -635,6 +739,7 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
                     BakeQuality& q = qualityOf(world.get<LightProbeVolume>(e)->data);
                     q.samples = static_cast<int>(std::clamp<int64_t>(args.integer("samples", q.samples), 1, INT32_MAX));
                     q.bounces = static_cast<int>(std::clamp<int64_t>(args.integer("bounces", q.bounces), 1, INT32_MAX));
+                    q.tolerance = static_cast<float>(std::clamp(args.number("tolerance", static_cast<double>(q.tolerance)), 0.1, 100.0));
                 }
                 enqueue(which);
                 waiting_.push_back({call.defer(), which});

@@ -109,8 +109,10 @@ struct FrameData {
     float wind2[4];         // x = 2 pi / size of the gusts, y = their phase
     float probes[16];       // light probes (bindings 26-28; ProbeLights::frameData)
     float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip; w = 1 there are decals (binding 30)
+    float sunPattern[3][4]; // the main light's pattern: right (w = its layer + 1, 0: none), up (w = 1 / its size), position
+    float lightPatterns[4]; // x = pixels along a side of the maps they are in (binding 30), y = their last mip
 };
-static_assert(sizeof(FrameData) == 1456);
+static_assert(sizeof(FrameData) == 1520);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {

@@ -79,7 +79,7 @@ float meLoadLevel(int4 c) { return float(c.w); }
 // Browsers let a fragment shader read 16 textures, the renderer's and the material's together. Some of the renderer's give way
 // in WGSL when a material brings many (ME_MATERIAL_TEXTURES: how many; shader graphs get it from the compiler, other shaders
 // define it before their includes), what is missed least first: contact shadows, the normals screen-space GI is told apart by,
-// the clouds' shadows, decals, the directions of lightmaps. Ambient occlusion and screen-space reflections are off on the
+// the clouds' shadows, decals (and the patterns of lights in the same texture), the directions of lightmaps. Ambient occlusion and screen-space reflections are off on the
 // Compat tier, so its shaders do not name them (me_lighting.slang). shadergraph_tests counts.
 #ifndef ME_MATERIAL_TEXTURES
 #define ME_MATERIAL_TEXTURES 0

@@ -78,6 +78,9 @@ struct MEFrame
     float4 probes[4];
     // reflection probes (me_reflectionprobes.slang; binding 29)
     float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip; w = 1 there are decals
+    // patterns cast by lights (me_lightpatterns.slang): layers of the decals' maps, binding 30
+    float4 sunPattern[3];    // the main light's: right (w = its layer + 1, 0: none), up (w = 1 / its size in m), the light's position
+    float4 lightPatterns;    // x = pixels along a side of the decals' maps, y = their last mip
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

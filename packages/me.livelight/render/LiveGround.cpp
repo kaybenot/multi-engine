@@ -34,7 +34,8 @@ void LiveGround::collect(const World& world, std::pair<int64_t, int64_t> key, Ti
     collectBakeGeometry(world, region, found);
     tile.pieces.clear();
     for (const BakeGeometry& g : found) {
-        if (!g.mesh || g.mesh->indices.empty()) continue;
+        // (what has a model or a material: things along curves are among the drawn items already, plants are not in the scene)
+        if (!g.mesh || g.mesh->indices.empty() || g.model || g.material) continue;
         auto piece = std::make_shared<LiveGroundPiece>();
         piece->id = ids++;
         piece->origin = region.origin;

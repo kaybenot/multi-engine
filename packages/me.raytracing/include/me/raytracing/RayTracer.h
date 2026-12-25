@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,10 @@ struct TraceSettings {
     /// Not the light that arrives, but how much of every light with a RayLight::channel is visible: TraceJob::visibility().
     /// Receivers are surfaces.
     bool visibility = false;
+    // The same scene in another light, for this job alone:
+    std::optional<RaySky> sky;                    // in place of the scene's
+    std::optional<std::vector<RayLight>> lights;  // in place of the scene's (empty: none)
+    bool glow = true;                             // false: its glowing surfaces give no light
 };
 
 class PathTracer;
@@ -181,7 +186,8 @@ private:
     uint64_t ticket_ = 0;
     bool running_ = false, copied_ = false, done_ = false;
     Stats stats_;
-    rhi::Buffer settingsBuffer_, receivers_, results_, readback_, staging_;
+    rhi::Buffer settingsBuffer_, receivers_, results_, readback_, staging_, lights_;
+    uint64_t lightBytes_ = 0;
     rhi::ResourceSetPool pool_;
     rhi::ResourceSet set_;
     rhi::QueryPool queries_;

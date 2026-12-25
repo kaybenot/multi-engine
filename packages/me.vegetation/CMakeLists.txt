@@ -4,7 +4,7 @@
 # Plants a game places itself, without the engine's terrain: src/PlacedPlants.cpp, docs/design/vegetation-without-terrain.md
 me_add_package(
     TARGET me_vegetation
-    SOURCES src/VegetationSet.cpp src/VegetationMap.cpp src/Scatter.cpp src/VegetationStore.cpp src/PlacedPlants.cpp src/VegetationComponents.cpp src/VegetationColliders.cpp src/VegetationExports.cpp src/VegetationPackage.cpp
+    SOURCES src/VegetationSet.cpp src/VegetationMap.cpp src/Scatter.cpp src/VegetationStore.cpp src/PlacedPlants.cpp src/VegetationComponents.cpp src/VegetationBake.cpp src/VegetationColliders.cpp src/VegetationExports.cpp src/VegetationPackage.cpp
     RUNTIME_FACTORY createVegetationPackage
     EDITOR_TARGET me_vegetation_editor
     EDITOR_SOURCES editor/VegetationEditor.cpp editor/VegetationInspector.cpp

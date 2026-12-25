@@ -180,7 +180,7 @@ struct QualityLevel {
     /// Decals (docs/design/decals.md): the most drawn at once in a view, the nearest ones first. 0: no decals on this level.
     uint32_t maxDecals = 512;
     /// Pixels along a side of the maps decals are drawn with (a power of two; 512 is 1.4 MB of video memory per map, a
-    /// material has one to three). Larger pictures are shrunk to it.
+    /// material has one to three). Larger pictures are shrunk to it. The patterns of lights (cookies) have this size too.
     uint32_t decalResolution = 512;
     /// Simplified copies of models (docs/design/mesh-lod.md): a model is drawn with the simplest copy whose error is
     /// smaller than this many pixels. 0: always the full model.

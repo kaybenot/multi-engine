@@ -103,6 +103,7 @@ struct LiveNavMesh::Job {
     std::vector<Place> places;
     float ms = 0.0f;
     std::atomic<bool> cancel{false}, done{false};
+    bool collected = false;  // collect() took its tiles (the instance's thread only)
     JobSystem::Handle handle;
 
     void run() {
@@ -474,6 +475,7 @@ bool LiveNavMesh::start(const World& world) {
 void LiveNavMesh::collect(std::vector<std::vector<uint64_t>>& changed) {
     for (const auto& job : jobs_) {
         if (!job->done.load(std::memory_order_acquire)) continue;
+        job->collected = true;
         for (Job::Place& p : job->places) {
             const auto it = tiles_.find(tileKey(p.x, p.z));
             if (it == tiles_.end()) continue;
@@ -495,7 +497,7 @@ void LiveNavMesh::collect(std::vector<std::vector<uint64_t>>& changed) {
             stats_.msPerTile = stats_.made == 1 ? ms : stats_.msPerTile * 0.95f + ms * 0.05f;
         }
     }
-    std::erase_if(jobs_, [](const auto& job) { return job->done.load(std::memory_order_acquire); });
+    std::erase_if(jobs_, [](const auto& job) { return job->collected; });  // (not `done`: another may have ended since)
     for (auto it = tiles_.begin(); it != tiles_.end();) {
         Tile& t = it->second;
         if (t.generated || t.kept || t.building) {

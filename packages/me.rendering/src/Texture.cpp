@@ -35,7 +35,7 @@ namespace fs = std::filesystem;
 namespace {
 constexpr uint32_t kMagic = 0x5845544D;  // "MTEX"
 constexpr uint32_t kVersion = 2;         // 1: RGBA8 only (width, height, sRGB, mips)
-constexpr uint32_t kFlagSrgb = 1, kFlagCube = 2;
+constexpr uint32_t kFlagSrgb = 1, kFlagCube = 2, kFlagLightProfile = 4;
 constexpr uint32_t kMaxSide = 32768, kMaxLayers = 16384;
 
 float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
@@ -158,7 +158,7 @@ bool writeTexture(const fs::path& path, const TextureData& texture, std::string*
     put(texture.width);
     put(texture.height);
     put(texture.layers);
-    put((texture.srgb ? kFlagSrgb : 0) | (texture.cube ? kFlagCube : 0));
+    put((texture.srgb ? kFlagSrgb : 0) | (texture.cube ? kFlagCube : 0) | (texture.lightProfile ? kFlagLightProfile : 0));
     put(static_cast<uint32_t>(texture.format));
     put(static_cast<uint32_t>(texture.mips.size()));
     for (const auto& mip : texture.mips) out.write(reinterpret_cast<const char*>(mip.data()), static_cast<std::streamsize>(mip.size()));
@@ -193,6 +193,7 @@ bool readTexture(const fs::path& path, TextureData& texture, std::string* error)
     const uint32_t flags = get();
     texture.srgb = (flags & kFlagSrgb) != 0;
     texture.cube = version >= 2 && (flags & kFlagCube) != 0;
+    texture.lightProfile = version >= 2 && (flags & kFlagLightProfile) != 0;
     const uint32_t format = version >= 2 ? get() : 0;
     const uint32_t mipCount = get();
     if (!ok || mipCount == 0 || mipCount > 16 || texture.width == 0 || texture.height == 0 || texture.width > kMaxSide || texture.height > kMaxSide ||

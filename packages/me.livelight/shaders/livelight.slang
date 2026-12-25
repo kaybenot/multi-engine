@@ -468,7 +468,7 @@ struct LiveLight
 float3 liveTotal(LiveLight l, float3 p, float3 n)
 {
     const float facing = saturate(dot(n, meMainLightDirection()));
-    return l.light + (facing > 0.0 && l.sun > 0.0 ? liveSunNits() * (l.sun * facing * meCloudShadow(p)) : 0.0);
+    return l.light + (facing > 0.0 && l.sun > 0.0 ? liveSunNits() * (l.sun * facing * meCloudShadow(p)) * meMainLightPattern(p) : 0.0);
 }
 
 // The light at a point the cache does not know: rays from here, and for what comes from further away the base light.

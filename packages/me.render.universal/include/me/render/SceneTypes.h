@@ -191,6 +191,10 @@ struct SceneLight {
     LightMode mode = LightMode::Live;
     bool inBase = false;  // set by the renderer: a loaded bake holds it (drawn anyway: only for opaque surfaces, RendererExtension::tracesLight)
     int maskChannel = -1;                // 0-3: its channel in the shadow masks of the lightmaps (Mixed lights), -1: none
+    uint64_t cookie = 0;                 // texture: the pattern it casts (not area lights); right, up: how it is turned
+    float cookieSize = 10.0f;            // directional: the pattern repeats every so many meters
+    int32_t patternLayer = -1;           // set by the renderer: its layer in the decals' maps, -1: none
+    bool patternRound = false;           // around the light (a light profile)
 };
 
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
@@ -271,6 +275,10 @@ struct SceneLighting {
     float sunShadowStrength = 1.0f;
     LightMode sunMode = LightMode::Live;
     int sunMaskChannel = -1;  // as SceneLight::maskChannel: the shadows beyond the shadow distance come from there
+    uint64_t sunCookie = 0;         // texture: a pattern over the sun's light (shadows of leaves, clouds, a window's bars)
+    float sunCookieSize = 10.0f;    // m
+    WorldPosition sunPosition;      // where the pattern's middle is (nothing else asks where the sun is)
+    Vec3 sunRight{1, 0, 0}, sunUp{0, 1, 0};
     // The world shows baked light: what is in it is not drawn again (lights of LightMode::Baked; the sky keeps its sun).
     // Set by whoever loaded the bake (ExtensionType::collect, after the lights). Without it every light is live.
     bool baked = false;

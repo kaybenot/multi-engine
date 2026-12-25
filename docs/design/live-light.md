@@ -2,7 +2,7 @@
 
 Part 12 of the lighting plan. Builds on [screen-space GI](ssgi.md) (accumulation, filter, how materials read it), [light probes](light-probes.md) (what is known of a place before any ray went there) and the renderer extensions.
 
-Status: done (package `me.livelight`, package ABI 83). **Not measured on a real graphics card yet**: every number here comes from a software driver. Section 8 lists what to measure.
+Status: done (package `me.livelight`, package ABI 87). **Not measured on a real graphics card yet**: every number here comes from a software driver. Section 8 lists what to measure.
 
 ## 1. Decision
 

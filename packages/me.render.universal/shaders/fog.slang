@@ -89,7 +89,7 @@ float3 fogLight(float3 p, float3 front, float3 d)
 {
     float g = fog.scatter.w;
     // shader light values are illuminance / pi
-    float3 l = (meMainLightInBase() ? float3(0, 0, 0) : meMainLightColor()) * ME_FOG_PI * fogSunShadow(p) * meCloudShadow(p) * fogPhase(dot(d, meMainLightDirection()), g) * fog.mult.x;
+    float3 l = (meMainLightInBase() ? float3(0, 0, 0) : meMainLightColor()) * ME_FOG_PI * fogSunShadow(p) * meCloudShadow(p) * meMainLightPattern(p) * fogPhase(dot(d, meMainLightDirection()), g) * fog.mult.x;
     l += meBaseAverage(front) * fog.mult.z;
     MEBrdf b;
     b.n = float3(0, 1, 0);

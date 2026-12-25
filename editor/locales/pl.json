@@ -1820,6 +1820,10 @@
     "Glass: shows what is behind it, bent, blurred when it is not smooth, and colored. Always transparent.": "Szkło: pokazuje to, co jest za nim, załamane, rozmyte, gdy nie jest gładkie, i zabarwione. Zawsze przezroczyste.",
     "Standard: metal, plastic, wood, stone and most other things.": "Standardowy: metal, plastik, drewno, kamień i większość innych rzeczy.",
     "Placed decals": "Postawione decale",
-    "How many decals left by code (C#: Decals.Place: bullet holes, blood, footprints) a world keeps. When there are more, the oldest fade out. Decals placed in the scene do not count. 0: no limit.": "Ile decali zostawionych przez kod (C#: Decals.Place: dziury po kulach, krew, ślady) trzyma świat. Gdy jest ich więcej, najstarsze zanikają. Decale ustawione w scenie się nie liczą. 0: bez limitu."
+    "How many decals left by code (C#: Decals.Place: bullet holes, blood, footprints) a world keeps. When there are more, the oldest fade out. Decals placed in the scene do not count. 0: no limit.": "Ile decali zostawionych przez kod (C#: Decals.Place: dziury po kulach, krew, ślady) trzyma świat. Gdy jest ich więcej, najstarsze zanikają. Decale ustawione w scenie się nie liczą. 0: bez limitu.",
+    "A pattern over the light: shadows of leaves, clouds, a grating. It repeats and moves with the entity.": "Wzór na świetle: cienie liści, chmur, kraty. Powtarza się i porusza razem z encją.",
+    "What the lamp casts: a panorama around it, or the .ies file of a real lamp (its bottom points along the entity's -Y).": "Co rzuca lampa: panorama wokół niej albo plik .ies prawdziwej lampy (jej spód jest skierowany wzdłuż osi -Y encji).",
+    "What the lamp casts: a picture over the cone, or the .ies file of a real lamp (around the forward axis; open the cone wide enough for it).": "Co rzuca lampa: obraz na całym stożku albo plik .ies prawdziwej lampy (wokół osi świecenia; otwórz stożek dość szeroko).",
+    "How many meters the cookie covers before it repeats.": "Ile metrów obejmuje wzór, zanim się powtórzy."
   }
 }
