@@ -17,7 +17,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
 
     // what wants shadows: the main light, and the visible local lights that cast them
     const SceneLighting& lighting = view.lighting;
-    const bool sun = lighting.sunShadows();
+    const bool sun = sunShadowsHere(lighting);
     // the sun direction of the shadows: the real one, or one following it in steps (edges stand still between them)
     const Vec3 realSun = normalize(lighting.sunDirection);
     if (settings.sunDirectionStep <= 0.0f || dot(shadowSun_, shadowSun_) < 0.5f || cut ||

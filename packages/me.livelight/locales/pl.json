@@ -1,0 +1,9 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Live Light": "Światło na żywo",
+    "Light from the surroundings and reflections found with rays every frame, also of what is not on screen: an open door, a lamp that moves, a sun that sets light a room at once, without a bake. For graphics cards with ray tracing; every other one keeps showing the map's bake, light probes, screen-space GI and reflections. Turned on per map with the Live Light effect of a volume.": "Światło otoczenia i odbicia wyznaczane promieniami co klatkę, także od tego, czego nie ma na ekranie: otwarte drzwi, przesuwana lampa czy zachodzące słońce od razu oświetlają pokój, bez wypiekania. Dla kart graficznych z ray tracingiem; wszystkie inne dalej pokazują wypieczone światło mapy, sondy światła, oświetlenie pośrednie (SSGI) i odbicia. Włączane na mapie efektem Światło na żywo w obszarze."
+  }
+}

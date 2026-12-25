@@ -16,8 +16,6 @@
 namespace me {
 namespace {
 
-constexpr uint32_t kColorSize = 256;  // texels a side: reflected light needs no more
-
 Vec3 linearColor(uint32_t rgba8) {
     const auto c = [&](int shift) { return srgbToLinear(static_cast<float>((rgba8 >> shift) & 255) / 255.0f); };
     return {c(0), c(8), c(16)};
@@ -100,14 +98,15 @@ void terrainBakeGeometry(const World& world, const BakeRegion& region, std::vect
         g.transform.m[3][2] = corner.z;
 
         const std::shared_ptr<TerrainMaterial> material = store.material(c.material);
-        if (material && !material->layers.empty()) {
+        if (material && !material->layers.empty() && region.colorSize > 0) {
+            const uint32_t side = region.colorSize;
             std::vector<Vec3> colors;
             for (const TerrainLayer& l : material->layers) colors.push_back(layerColor(l));
-            g.colorWidth = g.colorHeight = kColorSize;
-            g.color.reserve(size_t{kColorSize} * kColorSize * 4);
-            for (uint32_t y = 0; y < kColorSize; ++y)
-                for (uint32_t x = 0; x < kColorSize; ++x) {
-                    const float px = (static_cast<float>(x) + 0.5f) / kColorSize * full->size(), pz = (static_cast<float>(y) + 0.5f) / kColorSize * full->size();
+            g.colorWidth = g.colorHeight = side;
+            g.color.reserve(size_t{side} * side * 4);
+            for (uint32_t y = 0; y < side; ++y)
+                for (uint32_t x = 0; x < side; ++x) {
+                    const float px = (static_cast<float>(x) + 0.5f) / static_cast<float>(side) * full->size(), pz = (static_cast<float>(y) + 0.5f) / static_cast<float>(side) * full->size();
                     float painted[TerrainData::kMaxLayers] = {}, weights[TerrainMaterial::kMaxLayers] = {};
                     full->paintWeights(px, pz, painted);
                     // (the noise of the rules goes on across terrains: world meters)

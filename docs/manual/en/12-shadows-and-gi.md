@@ -102,6 +102,20 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the indirect light alone), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (red: freshly uncovered).
 
+## Live light (ray tracing)
+
+SSGI knows only what is on screen. On graphics cards with ray tracing the package [Live Light](package:me.livelight) finds the light with rays instead: from the sunlit wall behind the camera, through a door that just opened, from a lamp around the corner. Smooth surfaces also reflect what is not on screen.
+
+**How to turn it on:** the map's environment → **Live Light → Enabled**. Quality per quality level: *Project Settings → Quality → Live light* (off on Low). In the game: `GraphicsSettings.LiveLight`, and `GraphicsSettings.LiveLightSupported` says whether the card can.
+
+It is an addition for strong cards. What each player sees:
+
+| The player's card | Light from the surroundings | Reflections |
+|---|---|---|
+| with ray tracing, live light on | rays; baked light for glass, particles, fog | the screen, then rays, then probes |
+| any other | lightmaps and light probes where baked, SSGI for what is near | the screen, then reflection probes |
+| weak (SSGI off) | lightmaps and light probes where baked, else the sky | reflection probes, the sky |
+
 ## Light modes and what gets baked
 
 Lights and objects say what a bake of the scene's light should do with them. The package [Light Probes](package:me.lightprobes) bakes light for everything that moves, and for still things without a lightmap. Until something is baked, every light works as *Live* and the settings change nothing in the picture.

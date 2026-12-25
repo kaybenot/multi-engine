@@ -182,6 +182,7 @@ ShadowOverrides& shadowOverrides() {
 QualityLevel withQualityOverrides(const QualityLevel& level) {
     QualityLevel q = level;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 3);
+    if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
     return q;
 }
 
@@ -215,6 +216,10 @@ json QualityLevel::write() const {
             {"skyUpdateFrames", skyUpdateFrames},
             {"contactShadowSteps", contactShadowSteps},
             {"ssgiQuality", ssgiQuality},
+            {"liveLightQuality", liveLightQuality},
+            {"liveLightPlaces", liveLightPlaces},
+            {"liveLightUpdates", liveLightUpdates},
+            {"liveLightCharacters", liveLightCharacters},
             {"reflectionProbeResolution", reflectionProbeResolution},
             {"reflectionProbeFaces", reflectionProbeFaces},
             {"lodPixelError", lodPixelError},
@@ -249,6 +254,13 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
     jsonRead(j, "ssgiQuality", ssgiQuality);
     ssgiQuality = std::min<uint32_t>(ssgiQuality, 3);
+    jsonRead(j, "liveLightQuality", liveLightQuality);
+    liveLightQuality = std::min<uint32_t>(liveLightQuality, 3);
+    jsonRead(j, "liveLightPlaces", liveLightPlaces);
+    liveLightPlaces = std::bit_ceil(std::clamp<uint32_t>(liveLightPlaces, 1u << 10, 1u << 26));  // (what buffers can hold)
+    jsonRead(j, "liveLightUpdates", liveLightUpdates);
+    liveLightUpdates = std::max<uint32_t>(liveLightUpdates, 64);
+    jsonRead(j, "liveLightCharacters", liveLightCharacters);
     jsonRead(j, "reflectionProbeResolution", reflectionProbeResolution);
     if (reflectionProbeResolution > 0) reflectionProbeResolution = std::bit_floor(std::clamp<uint32_t>(reflectionProbeResolution, 16, 8192));
     jsonRead(j, "reflectionProbeFaces", reflectionProbeFaces);
@@ -288,6 +300,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.skyUpdateFrames = 8;
     low.contactShadowSteps = 6;
     low.ssgiQuality = 1;
+    low.liveLightQuality = 0;
     low.reflectionProbeResolution = 64;
     low.lodPixelError = 2.0f;
     low.vfxSpawnScale = 0.5f;
@@ -305,6 +318,9 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.skyUpdateFrames = 6;
     medium.contactShadowSteps = 8;
     medium.ssgiQuality = 2;
+    medium.liveLightQuality = 1;
+    medium.liveLightUpdates = 8u << 10;
+    medium.liveLightCharacters = 16;
     medium.lodPixelError = 1.5f;
     medium.vfxSpawnScale = 0.75f;
     medium.vfxDistanceScale = 0.8f;
@@ -320,6 +336,10 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.skyUpdateFrames = 2;
     ultra.contactShadowSteps = 16;
     ultra.lodPixelError = 0.5f;
+    ultra.liveLightQuality = 3;
+    ultra.liveLightPlaces = 1u << 19;
+    ultra.liveLightUpdates = 32u << 10;
+    ultra.liveLightCharacters = 64;
     ultra.reflectionProbeResolution = 256;
     ultra.reflectionProbeFaces = 2;
     ultra.vfxDistanceScale = 1.5f;

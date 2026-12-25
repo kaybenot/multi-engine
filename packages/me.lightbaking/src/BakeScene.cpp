@@ -78,7 +78,7 @@ public:
     // Terrains, and whatever else packages have.
     void geometry() {
         std::vector<BakeGeometry> all;
-        collectBakeGeometry(world_, {settings_.origin, settings_.range, settings_.groundCell}, all);
+        collectBakeGeometry(world_, {.origin = settings_.origin, .range = settings_.range, .groundCell = settings_.groundCell}, all);
         for (BakeGeometry& g : all) {
             const LightBakingRole role = roleOf(g.entity, true);
             if (!g.mesh || g.mesh->indices.empty() || !role.contributes) continue;

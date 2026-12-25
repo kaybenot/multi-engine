@@ -89,7 +89,7 @@ float3 fogLight(float3 p, float3 front, float3 d)
 {
     float g = fog.scatter.w;
     // shader light values are illuminance / pi
-    float3 l = (meMainLightBaked() ? float3(0, 0, 0) : meMainLightColor()) * ME_FOG_PI * fogSunShadow(p) * meCloudShadow(p) * fogPhase(dot(d, meMainLightDirection()), g) * fog.mult.x;
+    float3 l = (meMainLightInBase() ? float3(0, 0, 0) : meMainLightColor()) * ME_FOG_PI * fogSunShadow(p) * meCloudShadow(p) * fogPhase(dot(d, meMainLightDirection()), g) * fog.mult.x;
     l += meBaseAverage(front) * fog.mult.z;
     MEBrdf b;
     b.n = float3(0, 1, 0);
@@ -103,6 +103,8 @@ float3 fogLight(float3 p, float3 front, float3 d)
     uint globals = meGlobalLightCount();
     for (uint i = 0; i < globals; ++i)
     {
+        if (meLights[i].params.w > 0.5)
+            continue;  // in the probes' light
         MELightSample s = meSampleLight(b, meLights[i], p);
         local += s.radiance * fogPhase(dot(d, s.l), g);
     }
@@ -112,7 +114,7 @@ float3 fogLight(float3 p, float3 front, float3 d)
         for (uint i = 0; i < cluster.y; ++i)
         {
             MELight light = meLights[meLightIndices[cluster.x + i]];
-            if (!meIsLight(light))
+            if (!meIsLight(light) || light.params.w > 0.5)
                 continue;
             MELightSample s = meSampleLight(b, light, p);
             if (any(s.radiance > 0))

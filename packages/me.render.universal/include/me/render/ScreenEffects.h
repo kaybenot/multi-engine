@@ -5,6 +5,7 @@
 // descriptor layout and per-frame resources.
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -47,7 +48,9 @@ public:
     void recordOcclusion(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                          RGTexture normals, bool temporal = true);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
-                           RGTexture normals, float preExposure);
+                           RGTexture normals, float preExposure, const std::function<bool(RGTexture screen, RGTexture out)>& traced = {}, bool screen = true);
+    // traced: fills `out` with `screen` (this frame's SSR, may be none) and what rays found in addition
+    // (RendererExtension::recordTracedReflections). screen: false: no screen-space reflections, only traced ones.
     // ---- shared screen-space resources (docs/design/ssgi.md §3), per target
     // Starts a view: forgets the graph handles of the last one (call before recording its passes).
     void beginView();
@@ -161,6 +164,9 @@ public:
     void recordContactShadows(RenderGraph& g, uint32_t target, uint32_t frameIndex, const ContactShadowSettings& s, uint32_t steps,
                               const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, RGTexture normals, bool temporal);
     rhi::TextureView contactShadowView(uint32_t target) const;  // white when off
+    // The same image filled by somebody else (RendererExtension::recordTracedShadows).
+    void recordTracedShadows(RenderGraph& g, uint32_t target, uint32_t width, uint32_t height, const std::function<bool(RGTexture out)>& trace);
+    bool shadowsTraced() const { return frameContact_ && contactTraced_; }
     RGTexture contactShadowTexture() const { return frameContact_; }
 
     // ---- MSAA (shaders/msaa.slang): multisampled targets -> one sample per pixel
@@ -213,18 +219,22 @@ private:
         size_t pool = 0;
     };
     struct TargetState {
-        Image ao, ssr, contact;
+        Image ao, ssr, reflections, contact;  // reflections: ssr with traced ones
         MipImage pyramid, history, occlusion;
         Mat4 occlusionViewProj;                             // what the occlusion pyramid's depth was drawn with
         uint32_t occlusionWidth = 0, occlusionHeight = 0;   // the depth buffer it was made for
         bool historyMips = false;  // the history's mips 1+ hold this content too
         bool aoActive = false, ssrActive = false, contactActive = false;
+        bool reflectionsTraced = false, reflectionHistory = false;  // reflections is bound in place of ssr; they read the color history
         float historyExposure = 0.0f;
         float ssrExposureRatio = 0.0f;  // this frame's pre-exposure over the history's that SSR reflects
         uint32_t frame = 0;
         uint32_t contactFrame = 0;  // contact shadows: the noise turns every frame (its own sequence: AO keeps its own)
         RangeSlot range[rhi::Device::kFramesInFlight];
     };
+    // The reflections found on the screen (SSR): recordReflections' first step.
+    void recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
+                                 RGTexture depth, RGTexture normals, float preExposure);
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format = rhi::Format::RGBA16Float,
                 rhi::VisualizeHint visualize = rhi::VisualizeHint::None);
     void destroyTarget(TargetState& t);
@@ -237,6 +247,7 @@ private:
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;
     RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_, frameOcclusionPyramid_, frameShadowPyramid_;
+    bool contactTraced_ = false;  // frameContact_ holds the whole shadow of the main light
     MipImage shadowPyramidImage_;
     ShadowPyramid shadowPyramid_;
     Vec3 shadowPyramidOrigin_;

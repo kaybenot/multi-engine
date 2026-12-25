@@ -196,7 +196,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     const bool wasActive = t.active;
     t.active = false;
     const ScreenSpaceGISettings& s = in.env->ssgi;
-    if (!s.enabled || in.quality == 0 || !in.pyramid || !in.normals || !in.motion || !in.frameSet || !in.frameOffset) {
+    if ((!in.traced && (!s.enabled || in.quality == 0)) || !in.pyramid || !in.normals || !in.motion || !in.frameSet || !in.frameOffset) {
         if (wasActive) {  // off: forget the history (a fresh start when it comes back)
             for (int i = 0; i < 2; ++i) t.historyA[i].valid = t.historyB[i].valid = t.historyC[i].valid = false;
         }
@@ -205,7 +205,12 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     ME_PROFILE_SCOPE("Render: screen-space GI");
     RenderGraph& g = *in.graph;
     RGGroup group(g, "SSGI");
-    const Quality q = qualityFor(in.quality);
+    Quality q = qualityFor(in.quality ? in.quality : 3u);
+    if (in.traced) {
+        q.divisor = std::clamp(in.traced->divisor, 1u, 8u);
+        q.filterPasses = std::clamp(in.traced->filterPasses, 1u, kMaxFilterPasses);
+        q.maxHistory = std::clamp(in.traced->maxHistory, 1u, 63u);  // (its image has 6 bits for them)
+    }
     const RGTextureDesc full = g.desc(in.pyramid);
     const uint32_t lw = std::max(1u, (full.width + q.divisor - 1) / q.divisor), lh = std::max(1u, (full.height + q.divisor - 1) / q.divisor);
     const uint32_t cur = t.current ^ 1u, prev = t.current;
@@ -239,14 +244,14 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, kAntiLag, static_cast<float>(in.debug));
     // the history's pre-exposure against this frame's (the accumulated light is in the
     // units of the frame it was made in)
-    set4(p.filter, 0.0f, 0.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
+    set4(p.filter, in.traced ? 0.25f : 1.0f, in.traced ? 4.0f : 0.5f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
-    rhi::Buffer ub[3];
-    uint64_t uo[3];
+    rhi::Buffer ub[1 + kMaxFilterPasses];
+    uint64_t uo[1 + kMaxFilterPasses];
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;
-    for (uint32_t i = 0; i < q.filterPasses && i < 2; ++i) {
+    for (uint32_t i = 0; i < q.filterPasses; ++i) {
         SsgiParams f = p;
-        set4(f.filter, static_cast<float>(1u << i), kLuminanceTolerance, static_cast<float>(in.debug));
+        set4(f.filter, static_cast<float>(1u << i), kLuminanceTolerance, static_cast<float>(in.debug), in.traced ? 1.0f : 0.0f);
         if (!effects_->uploadParams(in.frameIndex, &f, sizeof(f), ub[1 + i], uo[1 + i])) return false;
     }
 
@@ -289,27 +294,29 @@ bool ScreenSpaceGI::record(const Inputs& in) {
 
     // --- trace
     const ScreenEffects::ScreenBindings traceParams = params(0);
-    g.addPass("SSGI Trace", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
-        if (reads) reads(b);
-        b.read(pyramid);
-        b.read(normals);
-        b.read(motion);  // (samples on moving objects: their last position, and the pixel's history kept short)
-        if (history) b.read(history);
-        if (lights) b.read(lights);
-        b.write(rawA, RGUsage::StorageWrite);
-        b.write(rawB, RGUsage::StorageWrite);
-        return [=](RGContext& c) {
-            ScreenEffects::ScreenBindings sb = traceParams;
-            sb.textures[0] = c.view(pyramid);
-            sb.textures[1] = c.view(normals);
-            sb.textures[2] = history ? c.view(history) : rhi::TextureView{};
-            sb.textures[3] = lights ? c.view(lights) : noLights;
-            sb.textures[7] = c.view(motion);
-            sb.storage[0] = c.view(rawA);
-            sb.storage[1] = c.view(rawB);
-            dispatch(c, tracePipe, sb);
-        };
-    });
+    if (!(in.traced && in.trace && in.trace(rawA, rawB))) {
+        g.addPass("SSGI Trace", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            if (reads) reads(b);
+            b.read(pyramid);
+            b.read(normals);
+            b.read(motion);  // (samples on moving objects: their last position, and the pixel's history kept short)
+            if (history) b.read(history);
+            if (lights) b.read(lights);
+            b.write(rawA, RGUsage::StorageWrite);
+            b.write(rawB, RGUsage::StorageWrite);
+            return [=](RGContext& c) {
+                ScreenEffects::ScreenBindings sb = traceParams;
+                sb.textures[0] = c.view(pyramid);
+                sb.textures[1] = c.view(normals);
+                sb.textures[2] = history ? c.view(history) : rhi::TextureView{};
+                sb.textures[3] = lights ? c.view(lights) : noLights;
+                sb.textures[7] = c.view(motion);
+                sb.storage[0] = c.view(rawA);
+                sb.storage[1] = c.view(rawB);
+                dispatch(c, tracePipe, sb);
+            };
+        });
+    }
     // --- temporal accumulation
     g.addPass("SSGI Temporal", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         if (reads) reads(b);
@@ -344,7 +351,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     });
     // --- spatial filter: accumulated -> (temporary ->) the final images
     RGTexture srcA = accA, srcB = accB;
-    const uint32_t passes = std::clamp(q.filterPasses, 1u, 2u);
+    const uint32_t passes = q.filterPasses;
     for (uint32_t i = 0; i < passes; ++i) {
         const bool last = i + 1 == passes;
         const RGTexture dstA = last ? outA : g.createTexture("SSGI Filter A", {lw, lh, kHdr});
@@ -377,7 +384,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     frameLight_ = outA;
     frameChroma_ = outB;
     frameNormal_ = accC;
-    set4(frameData_, 1.0f, std::max(s.intensity, 0.0f), static_cast<float>(lw), static_cast<float>(lh));
+    set4(frameData_, 1.0f, std::max(in.traced ? in.traced->intensity : s.intensity, 0.0f), static_cast<float>(lw), static_cast<float>(lh));
     return true;
 }
 

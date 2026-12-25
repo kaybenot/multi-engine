@@ -38,7 +38,9 @@ void set4(float out[4], float x, float y, float z, float w) {
     out[3] = w;
 }
 
-GpuLight pack(const SceneLight& l) {
+}  // namespace
+
+GpuLight packLight(const SceneLight& l) {
     GpuLight g{};
     const Vec3 dir = normalize(l.direction);
     const float range = std::max(l.range, 0.001f);
@@ -56,10 +58,9 @@ GpuLight pack(const SceneLight& l) {
     const Vec3 right = normalize(l.right), up = normalize(l.up);
     set4(g.right, right.x, right.y, right.z, 0);
     set4(g.up, up.x, up.y, up.z, 0);
+    g.params[3] = l.inBase ? 1.0f : 0.0f;
     return g;
 }
-
-}  // namespace
 
 void ClusteredLights::buildClusterBounds(const SceneView& view) {
     const float n = std::max(view.nearPlane, 1e-4f), f = std::max(view.farPlane, n * 1.001f);
@@ -114,7 +115,7 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
         if (l.intensity <= 0.0f || maxLights == 0) continue;
         if (l.type == LightType::Directional) {
             if (lights_.size() < maxLights) {
-                lights_.push_back(pack(l));
+                lights_.push_back(packLight(l));
                 sources_.push_back(&l);
             }
         } else if (l.range > 0.0f) {
@@ -151,7 +152,7 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
         const float r = l ? l->range : probes[entry].positionRange[3];
         const float depth = -c.z;
         if (depth + r < n || depth - r > f) continue;
-        lights_.push_back(l ? pack(*l) : probes[entry]);
+        lights_.push_back(l ? packLight(*l) : probes[entry]);
         sources_.push_back(l);
         // depth slices
         auto slice = [&](float d) {

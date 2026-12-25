@@ -9,6 +9,7 @@
 //   SceneRendererDraw.cpp       drawing ranges of items, motion vectors, GPU skinning, extensions, the grid
 //   SceneRendererShadows.cpp    planning and recording the shadow pass
 //   GpuDriven.cpp               lights -> clusters and culling on the GPU, indirect draws
+#include "me/render/GpuLight.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/TextureUpload.h"
 
@@ -240,14 +241,6 @@ inline Mat4 jittered(Mat4 p, float x, float y) {
         p.m[c][1] += y * p.m[c][3];
     }
     return p;
-}
-inline float shaderIntensity(const SceneLight& l, float preExposure) {
-    switch (l.type) {
-        case LightType::Directional: return l.intensity / kPi * preExposure;
-        case LightType::Rect:
-        case LightType::Disc: return l.intensity / (kPi * kPi * (l.twoSided ? 2.0f : 1.0f)) * preExposure;
-        default: return l.intensity / (4.0f * kPi * kPi) * preExposure;
-    }
 }
 
 }  // namespace scene_detail

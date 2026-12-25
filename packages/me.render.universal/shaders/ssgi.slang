@@ -29,7 +29,7 @@ struct SsgiParams
     float4 trace2;    // x = slices, y = frame (noise), z = history exposure ratio (0: no color history), w = history mips
     float4 light;     // x = bounce (screen light multiplier), y = fallback multiplier, z = full / low pixels (2, 4), w = depth pyramid mips
     float4 temporal;  // x = max history (frames), y = 1: no history (reset), z = anti-lag (times the noise), w = debug (2: raw)
-    float4 filter;    // filter passes: x = a-trous step (low-res pixels), y = luminance tolerance (times its noise), z = debug (1, 2: no filter);
+    float4 filter;    // accumulation: x = how much a history grows per frame after its 4th, y = how many times its mean a sample may exceed it by; filter passes: x = a-trous step (low-res pixels), y = luminance tolerance (times its noise), z = debug (1, 2: no filter), w = 1: the noise of the pixels around counts too;
                       // trace / temporal: w = this frame's pre-exposure over the history's
 };
 [[vk::binding(0, 1)]] ConstantBuffer<SsgiParams> sp;
@@ -525,14 +525,14 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             // few frames knows its variance; a younger one is short anyway.
             //
             // Fireflies: a raw sample far above what the history knows (more than 8 sigma of its own noise plus half
-            // its mean) is cut down to that, unless the light changed. (When the sun is partly hidden, auto exposure
+            // its mean; four times it for light found with rays, one per pixel) is cut down to that, unless the light changed. (When the sun is partly hidden, auto exposure
             // brightens the image and the few sunlit patches left become very bright samples that rarely hit: single
             // bright pixels. The anti-lag counted one of them in its neighbors' average as a change of the light and
             // shortened their histories, which showed it almost whole.)
             if (histLength >= 4.0)
             {
                 float sigmaHistory = sqrt(max(histMoment - histA.x * histA.x, 0.0));
-                float cap = histA.x + 8.0 * sigmaHistory + 0.5 * abs(histA.x) + 1e-4;
+                float cap = histA.x + 8.0 * sigmaHistory + sp.filter.y * abs(histA.x) + 1e-4;
                 float tapsWeight;
                 float mean = ssgiRawMean(id.xy, depth, normal, cap, tapsWeight);
                 float sigma = sigmaHistory / sqrt(max(tapsWeight, 1.0));
@@ -552,7 +552,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             }
             dynamic = dynamicNow ? SSGI_DYNAMIC_FRAMES : max(dynamicPrev - 1.0, 0.0);
             float cap = lerp(sp.temporal.x, min(SSGI_DYNAMIC_HISTORY, sp.temporal.x), dynamic / SSGI_DYNAMIC_FRAMES);
-            histLen = min(histLength + 1.0, cap);
+            histLen = min(histLength + (histLength < 4.0 ? 1.0 : sp.filter.x), cap);  // (light found with rays grows over some frames, bounce by bounce)
             float alpha = 1.0 / histLen;
             outAv = lerp(histA, rawA, alpha);
             outBv = float4(lerp(histB.xyz, rawB.xyz, alpha), depth);
@@ -596,7 +596,7 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
     float4 ta[9];
     float4 tb[9];
     float tw[9];  // kernel x geometry
-    float sumG = 0.0, sumY = 0.0, sumY2 = 0.0;
+    float sumG = 0.0, sumY = 0.0, sumY2 = 0.0, sumV = 0.0;
     for (int k = 0; k < 9; ++k)
     {
         int x = k % 3 - 1, y = k / 3 - 1;
@@ -623,6 +623,7 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
         sumG += w;
         sumY += a.x * w;
         sumY2 += a.x * a.x * w;
+        sumV += max(c.w - a.x * a.x, 0.0) * w;
     }
     // the luminance's noise: over time (from about 4 frames of history on), the taps' spread while it is younger
     float variance = max(c0.w - a0.x * a0.x, 0.0);
@@ -631,6 +632,10 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
         float m = sumY / sumG;
         float spatial = max(sumY2 / sumG - m * m, 0.0);
         variance = lerp(max(variance, spatial), variance, saturate((history - 1.0) / 3.0));
+        // one ray per pixel: a pixel none of whose rays met the small bright thing its neighbors met has no noise of its own, and
+        // stayed a dark speck between them
+        if (sp.filter.w > 0.5)
+            variance = max(variance, sumV / sumG);
     }
     float tolerance = sp.filter.y * sqrt(variance) + 0.05 * abs(a0.x) + 1e-5;
     float4 sumA = 0, sumB = 0;

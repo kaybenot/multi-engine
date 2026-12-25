@@ -42,11 +42,22 @@ struct MELight
     float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided
     float4 right;          // area: xyz = right axis; w = shadow strength
     float4 up;             // area: xyz = up axis; w = first shadow view + 1 (0 = no shadows)
+    // params.w = 1: a Baked light that opaque surfaces take live in this view (meLightInBase)
     // Reflection probes: positionRange = middle of the box, radius of what it reaches; colorType.x = its cube, y = intensity,
     // z = brightness adaptation; directionCos = where the picture was taken from the middle (along the axes), blend distance;
     // params = half the size, w = 1 box projection; right, up = axes, right.w = 1 fully shown (draw distance)
 };
 bool meIsLight(MELight l) { return uint(l.colorType.w) != ME_LIGHT_PROBE; }
+// While light is found with rays (RendererExtension::tracesLight), opaque surfaces take nothing from a bake, Baked lights reach
+// them live. What is not opaque still has the bake as its base light, those lights in it.
+bool meLightInBase(MELight l)
+{
+#if defined(ME_TRANSPARENT) && ME_TRANSPARENT
+    return l.params.w > 0.5;
+#else
+    return false;
+#endif
+}
 
 [[vk::binding(2, 0)]] StructuredBuffer<MELight> meLights;
 [[vk::binding(3, 0)]] StructuredBuffer<uint2> meClusters;    // x = first index into meLightIndices, y = count
@@ -95,7 +106,16 @@ uint meClusterIndex(float3 positionWS)
 float3 meMainLightDirection() { return normalize(meFrame.sunDir.xyz); }  // towards the light
 float3 meMainLightColor() { return meFrame.sunColor.rgb * meFrame.sunDir.w; }
 // The main light is baked: surfaces have it in their base light (it still lights the sky, the clouds and water).
-bool meMainLightBaked() { return meFrame.ao.w > 0.5; }
+// ao.w: 1 baked, 0.25 baked, but opaque surfaces take it live (meLightInBase)
+bool meMainLightInBase() { return meFrame.ao.w > 0.1; }
+bool meMainLightBaked()
+{
+#if defined(ME_TRANSPARENT) && ME_TRANSPARENT
+    return meMainLightInBase();
+#else
+    return meFrame.ao.w > 0.5;
+#endif
+}
 
 // The sky (src/Sky.cpp): a prefiltered cubemap (one GGX roughness per mip), its irradiance as
 // spherical harmonics, the aerial perspective volume. Placeholders when there is no sky.
@@ -427,6 +447,8 @@ float meLocalLightShadow(MELight light, float3 p, float3 n)
 
 float3 meShadeLight(MEBrdf b, MELight light, float3 p)
 {
+    if (meLightInBase(light))
+        return 0;
     MELightSample s = meSampleLight(b, light, p);
     if (all(s.radiance <= 0))
         return 0;
@@ -479,6 +501,8 @@ void meAdditionalLightsDiffuse(float3 positionWS, float3 normalWS, out float3 li
     uint globals = meGlobalLightCount();
     for (uint i = 0; i < globals; ++i)
     {
+        if (meLightInBase(meLights[i]))
+            continue;
         MELightSample s = meSampleLight(b, meLights[i], positionWS);
         lit += s.radiance * saturate(dot(b.n, s.l));
         radiance += s.radiance;
@@ -489,7 +513,7 @@ void meAdditionalLightsDiffuse(float3 positionWS, float3 normalWS, out float3 li
         for (uint i = 0; i < cluster.y; ++i)
         {
             MELight light = meLights[meLightIndices[cluster.x + i]];
-            if (!meIsLight(light))
+            if (!meIsLight(light) || meLightInBase(light))
                 continue;
             MELightSample s = meSampleLight(b, light, positionWS);
             if (any(s.radiance > 0))
@@ -632,6 +656,8 @@ float3 meIndirectDiffuse(float3 positionWS, float3 normalWS) { return meIndirect
 // around it (half resolution: where their rays hit in last frame's image, the cone's footprint there, confidence),
 // each read from last frame's color at the mip of its cone (half-angle tan ~ alpha) and weighted by its
 // confidence. rgb = reflected light (this frame's pre-exposure), a = confidence (bilinear).
+// A texel with a negative confidence holds the color itself, what a ray found off the screen (RendererExtension::
+// recordTracedReflections): a mirror's picture, so it fades out where a surface is too rough for one.
 float4 meReflectionsResolve(float2 uv, float roughness)
 {
     uint w, h;
@@ -643,17 +669,25 @@ float4 meReflectionsResolve(float2 uv, float roughness)
     float coneTan = max(roughness, 0.0);
     float3 sum = 0;
     float confidence = 0.0;
+    const float sharp = 1.0 - saturate((roughness - 0.1) / 0.15);
     for (int i = 0; i < 4; ++i)
     {
         float4 hit = meReflectionsMap.Load(int3(clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), size - 1), 0));
+        if (hit.w < 0.0)
+        {
+            float w = bilinear[i] * saturate(-hit.w) * sharp;
+            sum += hit.rgb * w;
+            confidence += w;
+            continue;
+        }
         float wgt = bilinear[i] * saturate(hit.w);
         if (wgt <= 0.0)
             continue;
         float mip = clamp(log2(max(hit.z * coneTan, 1.0)), 0.0, meFrame.ssr.w);
-        sum += meReflectionHistory.SampleLevel(meSkySampler, hit.xy, mip).rgb * wgt;
+        sum += meReflectionHistory.SampleLevel(meSkySampler, hit.xy, mip).rgb * (wgt * meFrame.ssr.z);
         confidence += wgt;
     }
-    float3 color = confidence > 1e-5 ? sum / confidence * meFrame.ssr.z : float3(0, 0, 0);
+    float3 color = confidence > 1e-5 ? sum / confidence : float3(0, 0, 0);
     return float4(min(color, 60000.0), confidence);
 }
 
@@ -675,9 +709,12 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         sun = 0;
     else if (dot(b.n, l) > 0 && any(sun > 0))
     {
+#if defined(ME_TRANSPARENT) && ME_TRANSPARENT
         float shadow = meMainLightShadow(positionWS, b.n);
-#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
-        shadow = min(shadow, meScreenShadow(positionWS));  // contact shadows: what the cascades are too coarse for
+#else
+        float shadow = meScreenShadow(positionWS);  // the whole shadow (traced), or contact shadows: what the cascades are too coarse for
+        if (meFrame.screenShadows.x < 1.5)
+            shadow = min(shadow, meMainLightShadow(positionWS, b.n));
 #endif
         sun *= shadow * meCloudShadow(positionWS);
     }

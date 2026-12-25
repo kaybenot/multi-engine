@@ -639,6 +639,7 @@ void ScreenEffects::destroy(Image& image) {
 void ScreenEffects::destroyTarget(TargetState& t) {
     destroy(t.ao);
     destroy(t.ssr);
+    destroy(t.reflections);
     destroy(t.history);
     destroy(t.pyramid);
     destroy(t.occlusion);
@@ -747,12 +748,13 @@ rhi::TextureView ScreenEffects::occlusionView(uint32_t target) const {
 
 rhi::TextureView ScreenEffects::reflectionsView(uint32_t target) const {
     auto it = targets_.find(target);
-    return it != targets_.end() && it->second.ssrActive ? it->second.ssr.view : black_.view;
+    if (it == targets_.end() || !it->second.ssrActive) return black_.view;
+    return it->second.reflectionsTraced ? it->second.reflections.view : it->second.ssr.view;
 }
 
 rhi::TextureView ScreenEffects::reflectionHistoryView(uint32_t target) const {
     auto it = targets_.find(target);
-    return it != targets_.end() && it->second.ssrActive && it->second.history.view ? it->second.history.view : black_.view;
+    return it != targets_.end() && it->second.ssrActive && it->second.reflectionHistory && it->second.history.view ? it->second.history.view : black_.view;
 }
 
 float ScreenEffects::reflectionsExposureRatio(uint32_t target) const {
@@ -896,6 +898,7 @@ void ScreenEffects::resetDepthRange(uint32_t target) {
 void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32_t frameIndex, const ContactShadowSettings& s, uint32_t steps,
                                          const Camera& cam, const Mat4& invProj, Vec3 towardsSun, RGTexture depth, RGTexture normals, bool temporal) {
     frameContact_ = {};
+    contactTraced_ = false;
     TargetState& t = targets_[target];
     t.contactActive = false;
     if (!ready_ || !depth || steps == 0) return;
@@ -944,6 +947,19 @@ void ScreenEffects::recordContactShadows(RenderGraph& g, uint32_t target, uint32
     });
     frameContact_ = out;
     t.contactActive = true;
+}
+
+void ScreenEffects::recordTracedShadows(RenderGraph& g, uint32_t target, uint32_t width, uint32_t height, const std::function<bool(RGTexture out)>& trace) {
+    frameContact_ = {};
+    contactTraced_ = false;
+    TargetState& t = targets_[target];
+    t.contactActive = false;
+    if (!ready_ || !ensure(t.contact, "Contact Shadows", width, height, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA8Unorm))
+        return;
+    const RGTexture out = import(g, "Traced Shadows", t.contact, false);
+    if (!trace(out)) return;
+    frameContact_ = out;
+    contactTraced_ = t.contactActive = true;
 }
 
 rhi::TextureView ScreenEffects::contactShadowView(uint32_t target) const {
@@ -1017,13 +1033,30 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
 }
 
 void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
-                                      RGTexture depth, RGTexture normals, float preExposure) {
+                                      RGTexture depth, RGTexture normals, float preExposure,
+                                      const std::function<bool(RGTexture screen, RGTexture out)>& traced, bool screen) {
     frameSSR_ = {};
     TargetState& t = targets_[target];
-    t.ssrActive = false;
+    t.ssrActive = t.reflectionsTraced = t.reflectionHistory = false;
+    t.ssrExposureRatio = 0.0f;
+    if (!ready_ || !depth || !normals) return;
+    if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, preExposure);
+    if (!traced) return;
+    const RGTextureDesc full = g.desc(depth);
+    if (!ensure(t.reflections, "Reflections", std::max(1u, full.width / 2), std::max(1u, full.height / 2),
+                rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA16Float, rhi::VisualizeHint::HdrColor))
+        return;
+    const RGTexture out = import(g, "Reflections (Traced)", t.reflections, false);
+    if (!traced(frameSSR_, out)) return;
+    frameSSR_ = out;
+    t.ssrActive = t.reflectionsTraced = true;
+}
+
+void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env,
+                                            const Camera& cam, RGTexture depth, RGTexture normals, float preExposure) {
     // no image of last frame yet: nothing to reflect (next frame will have one). Materials blur the reflection with its
     // mips (their roughness), so a history without them (made before SSR was on) does not count either.
-    if (!ready_ || !depth || !normals || !t.history.valid || !t.historyMips || t.historyExposure <= 0.0f) return;
+    if (!t.history.valid || !t.historyMips || t.historyExposure <= 0.0f) return;
     const RGTexture history = colorHistory(g, target);  // shared with SSGI (imported once per view)
     if (!history) return;
     ME_PROFILE_SCOPE("Render: screen-space reflections");
@@ -1065,7 +1098,7 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
         };
     });
     frameSSR_ = out;
-    t.ssrActive = true;
+    t.ssrActive = t.reflectionHistory = true;
 }
 
 // ================================================================================== lens effects

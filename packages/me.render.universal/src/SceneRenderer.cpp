@@ -487,6 +487,7 @@ void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, c
     quality_.ambientOcclusion = quality_.screenSpaceReflections = quality_.motionBlur = quality_.depthOfField = false;
     quality_.contactShadowSteps = 0;
     quality_.ssgiQuality = 0;
+    quality_.liveLightQuality = 0;
     quality_.skyUpdateFrames = 1;
 
     SceneView sideView = view;
@@ -724,13 +725,27 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         s.extension->beginView(extensionFrame);
     }
 
+    // light found with rays (an extension's): the bakes and Baked lights are then those of what is not opaque
+    if (!capture_.active && !view.orthographic && ssgi_ && effects_ && !prepassSpirv_.empty()) {
+        for (ExtensionSlot& s : extensions_) {
+            extensionData(s);
+            build_.traced = s.extension->tracesLight(extensionFrame);
+            if (!build_.traced.any()) continue;
+            build_.tracer = s.extension.get();
+            break;
+        }
+    }
+    if (build_.traced.light) build_.lightRecords = false;
+
     // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
     preExposure_ = capture_.active ? capture_.preExposure : post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
     scaledLights_.assign(view.lighting.lights.begin(), view.lighting.lights.end());
     for (SceneLight& l : scaledLights_) {
         const bool inBake = view.lighting.baked && l.mode == LightMode::Baked;  // (what a loaded bake holds is not drawn again)
-        l.intensity = inBake ? 0.0f : shaderIntensity(l, preExposure_);
-        l.castShadows &= !inBake;
+        const bool drawn = !inBake || build_.traced.light;
+        l.intensity = drawn ? shaderIntensity(l, preExposure_) : 0.0f;
+        l.castShadows &= drawn;
+        l.inBase = inBake;
     }
 
     if (probes_) probes_->prepare(cmd, current_, view.lighting.probes, view.renderOrigin, view.cameraPosition, view.farPlane);
@@ -1148,9 +1163,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
     // screen-space global illumination (docs/design/ssgi.md): replaces GTAO, needs the prepass (with alpha clip)
-    const bool wantSSGI = ssgi_ && effects_ && view.environment.ssgi.enabled && quality_.ssgiQuality > 0 && !view.orthographic &&
+    const ExtensionTracing& traced = build_.traced;
+    const bool wantTraced = build_.tracer && anyOpaque;
+    const bool wantSSGI = ssgi_ && effects_ && ((view.environment.ssgi.enabled && quality_.ssgiQuality > 0) || traced.light) && !view.orthographic &&
                           !prepassSpirv_.empty() && anyOpaque;
-    if (wantSSGI) prepassAlphaClip_ = true;
+    if (wantSSGI || wantTraced) prepassAlphaClip_ = true;
     ScreenSpaceGI::Inputs ssgiOff;  // off for this view: placeholders in the frame set, the history forgotten
     ssgiOff.graph = &graph_;
     ssgiOff.target = current_;
@@ -1189,7 +1206,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         effects_->recordContactShadows(graph_, current_, frameIndex, contact, wantContact && depth ? quality_.contactShadowSteps : 0, fxCamera,
                                        inverse(projection), view.lighting.sunDirection, depth, normals, temporal);
     };
-    if ((wantAO || wantSSR || wantContact || wantSSGI) && !prepassSpirv_.empty() && anyOpaque) {
+    if ((wantAO || wantSSR || wantContact || wantSSGI || wantTraced) && !prepassSpirv_.empty() && anyOpaque) {
         // one sample per pixel for the effects: the target drawn into, with MSAA sample 0 of it
         const RGTexture depthTarget = msaa ? msDepth : build_.depth;
         const RGTexture normals =
@@ -1233,11 +1250,27 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         graph_.setTexture("CameraNormals", normals);
         // the depth pyramid shared by SSR and SSGI (docs/design/ssgi.md §3.1; SSR: for the color history's mips)
         const RGTexture pyramid =
-            wantSSGI || wantSSR ? effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection)) : RGTexture{};
+            wantSSGI || wantSSR || wantTraced ? effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection)) : RGTexture{};
         // SSGI accumulates over frames before the opaque objects: the motion vectors (camera, then moving
         // objects) right after the prepass, which has every opaque surface then; TAA uses the same ones
+        if (pyramid && (wantSSGI || wantTraced)) recordMotionVectors();
+        ExtensionTraceInputs rays;  // what an extension that finds light with rays gets
+        if (pyramid && wantTraced) {
+            for (ExtensionSlot& s : extensions_)
+                if (s.extension.get() == build_.tracer) extensionData(s);
+            rays.frame = &extensionFrame;
+            rays.depthPyramid = pyramid;
+            rays.normals = normals;
+            rays.motion = build_.motion;
+            const float before = effects_->colorHistoryExposure(current_);
+            if (!cameraCut && before > 0.0f && effects_->colorHistoryHasMips(current_)) rays.colorHistory = effects_->colorHistory(graph_, current_);
+            if (rays.colorHistory) rays.historyExposure = preExposure_ / before;
+            rays.colorHistoryMips = effects_->colorHistoryMips(current_);
+            rays.preExposure = preExposure_;
+            rays.invProj = inverse(projection);
+            rays.cut = cameraCut;
+        }
         if (pyramid && wantSSGI) {
-            recordMotionVectors();
             ScreenSpaceGI::Inputs si;
             si.graph = &graph_;
             si.target = current_;
@@ -1257,6 +1290,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.frameSet = &build_.frameSet;
             si.frameOffset = &build_.frameOffset;
             si.reads = readEnvironment;
+            if (rays.frame && traced.light) {
+                si.traced = &traced;
+                si.trace = [&](RGTexture a, RGTexture b) { return build_.tracer->recordTracedLight(rays, a, b); };
+            }
             ssgi_->record(si);
         }
         // without AO / SSR the prepass is there for contact shadows alone: the calls below then only
@@ -1265,9 +1302,14 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const bool gtao = wantAO && !wantSSGI;
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, gtao ? build_.depth : RGTexture{},
                                   gtao ? normals : RGTexture{}, temporal);
-        effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, wantSSR ? build_.depth : RGTexture{},
-                                    wantSSR ? normals : RGTexture{}, preExposure_);
-        recordContact(build_.depth, normals);
+        const bool traceReflections = rays.frame && traced.reflections, reflecting = wantSSR || traceReflections;
+        std::function<bool(RGTexture, RGTexture)> addTraced;
+        if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
+        effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
+                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR);
+        if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
+            effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
+        if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
     } else if (effects_) {
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
@@ -1355,7 +1397,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     // this frame's opaque scene + sky for the next frame's SSR: before the water, the air, the fog and the
     // transparent surfaces (their color does not belong to the surfaces in the depth buffer)
-    if ((wantSSR || wantSSGI) && build_.colorStarted)
+    if ((wantSSR || wantSSGI || wantTraced) && build_.colorStarted)
         effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_);  // (with mips: SSGI, SSR on rough surfaces)
     for (ExtensionSlot& s : extensions_)
         if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
@@ -1666,19 +1708,20 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
         if (build_.surfaceLightsDrawn) fd.ao[2] = 1.0f;
-        if (l.sunBaked()) fd.ao[3] = 1.0f;
+        if (l.sunBaked()) fd.ao[3] = build_.traced.light ? 0.25f : 1.0f;
         if (extensionLights.binned && extensionLights.binStride > 1) {
             fd.extensionLights[0] = 1.0f;
             fd.extensionLights[1] = static_cast<float>(extensionLights.binStride - 1);
         }
-        if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = 1.0f;
+        if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = effects_->shadowsTraced() ? 2.0f : 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
             std::memcpy(fd.ssgi, ssgi_->frameData(), sizeof(fd.ssgi));
-            fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);  // its visibility instead of GTAO's
+            // its visibility instead of GTAO's (light found with rays: that is the share of the sky, not what is close)
+            fd.ao[1] = build_.traced.light ? 0.0f : std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
-            fd.ssr[1] = std::clamp(env.ssr.minSmoothness, 0.0f, 0.99f);
+            fd.ssr[1] = std::clamp(build_.traced.reflections ? build_.traced.minSmoothness : env.ssr.minSmoothness, 0.0f, 0.99f);
             fd.ssr[2] = effects_->reflectionsExposureRatio(current_);
             fd.ssr[3] = static_cast<float>(effects_->colorHistoryMips(current_) - 1);
         }

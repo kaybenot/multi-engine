@@ -124,7 +124,8 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     }
     if (caps.resourceTables > 0) {
         // set 3: the textures of all materials (TextureTable), indexed by the shaders of shader graphs
-        rhi::ResourceBinding b{0, rhi::ResourceType::CombinedTextureSampler, caps.resourceTables, rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, {}};
+        rhi::ResourceBinding b{0, rhi::ResourceType::CombinedTextureSampler, caps.resourceTables,
+                               rhi::shader_stage::Vertex | rhi::shader_stage::Fragment | rhi::shader_stage::Compute, {}};
         b.table = true;
         textureTableLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(&b, 1), "material textures (table)");
         if (textureTableLayout_) textureTable_ = std::make_unique<TextureTable>(device, textureTableLayout_);

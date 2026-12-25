@@ -7,6 +7,7 @@
 //                [--size <width>x<height>] [--zones] (the CPU time of every zone of the renderer)
 //                [--idle] (the GPU is done before each frame starts: steady CPU times where the "GPU" is this processor too)
 //                [--probes ondemand|live] (eight reflection probes around the camera; live: one side drawn per frame)
+//                [--live [1..3]] [--live-sun] (light found with rays at this quality, and the sun's shadows too; ray tracing units needed)
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -53,6 +54,9 @@
 #include "me/render/WebGpuBackend.h"
 #endif
 #include "me/render/SceneRenderer.h"
+#ifdef ME_LIVE_LIGHT
+#include "LiveLightRendering.h"
+#endif
 #include "me/terrain/TerrainStore.h"
 #include "me/rendering/VfxEffect.h"
 #include "CodeGen.h"
@@ -457,6 +461,7 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
             cpu = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() + statsMs;
         });
         s.view.cut = false;
+        if (f == 0 && s.view.environment.liveLight.enabled) app.device().waitPipelines();  // (its pipelines are compiled in the background)
         if (f < warmup) continue;
         // what the frame cost the CPU to record: building + recording the list, and its translation
         // into native commands by the backend (at submit)
@@ -551,6 +556,8 @@ int main(int argc, char** argv) {
     bool noPrepass = false;
     int msaa = 0;
     int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
+    int live = 0;   // --live [1..3]: light found with rays (docs/design/live-light.md) in every scene at this quality; --live-sun: the sun's shadows too
+    bool liveSun = false;
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool materialBatching = true;  // --material-batching off: a draw per material
@@ -603,6 +610,11 @@ int main(int argc, char** argv) {
             ssgi = 3;
             if (i + 1 < argc && argv[i + 1][0] != '-') ssgi = std::clamp(std::atoi(argv[++i]), 0, 3);
         }
+        else if (std::strcmp(argv[i], "--live") == 0) {
+            live = 2;
+            if (i + 1 < argc && argv[i + 1][0] != '-') live = std::clamp(std::atoi(argv[++i]), 0, 3);
+        }
+        else if (std::strcmp(argv[i], "--live-sun") == 0) liveSun = true;
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
         else if (std::strcmp(argv[i], "--probes") == 0 && i + 1 < argc)
             probes = static_cast<int>(std::strcmp(argv[++i], "live") == 0 ? ReflectionProbeMode::Live : ReflectionProbeMode::OnDemand);
@@ -614,7 +626,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|road|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|road|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--ssgi [0..3]] [--live [1..3]] [--live-sun] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -627,6 +639,9 @@ int main(int argc, char** argv) {
     registerWaterRendering();
     registerVfxRendering();
     deferred::registerDeferredLighting();
+#ifdef ME_LIVE_LIGHT
+    if (live > 0) registerLiveLight();
+#endif
 #ifdef ME_WEBGPU_BACKEND
     registerWebGpuBackend();
 #endif
@@ -646,6 +661,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     profiling::setThreadName("Main");
+    if (live > 0 && !app.device().caps().rayQuery) std::printf("--live: %s\n", app.device().caps().rayQueryReason.c_str());
     if (g_profile) {  // recording the whole run (the newest frames are kept, as in the editor)
         profiler::Recorder::instance().setSampling(g_sample);
         profiler::Recorder::instance().start("Bench", 600);
@@ -742,6 +758,11 @@ int main(int argc, char** argv) {
         if (ssgi >= 0) {
             s.view.environment.ssgi.enabled = ssgi > 0 ? 1 : 0;
             s.quality.ssgiQuality = static_cast<uint32_t>(ssgi);
+        }
+        if (live > 0) {
+            s.view.environment.liveLight.enabled = 1;
+            s.view.environment.liveLight.sunShadows = liveSun ? 1 : 0;
+            s.quality.liveLightQuality = static_cast<uint32_t>(live);
         }
         if (crowdStatic && s.name == "crowd")
             for (DrawItem& it : s.items)
