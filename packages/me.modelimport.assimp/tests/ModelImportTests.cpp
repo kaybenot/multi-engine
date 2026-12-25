@@ -308,6 +308,27 @@ void testOldMaterials() {
     CHECK(!kept.textures.contains("_OrmMap") && near(value(kept, "_Smoothness"), 0.2f));
 }
 
+// The project's folder by another name: a link here, a short name ("RUNNER~1") on Windows.
+void testOtherPath() {
+    std::printf("a project reached through a link\n");
+    TestProject p("real");
+    const fs::path link = fs::temp_directory_path() / "me_model_import_tests" / "link";
+    std::error_code ec;
+    fs::remove(link, ec);
+    fs::create_directory_symlink(p.root, link, ec);
+    if (ec) return;  // Windows asks for a right to make links
+    p.image("base.png", {200, 100, 50, 255});
+    p.text("crate.gltf", gltfSquare(p, "crate", {{"name", "Crate"}, {"pbrMetallicRoughness", {{"baseColorTexture", {{"index", 0}}}}}}, {"base.png"}).dump());
+    const AssetId texture = p.assets.ensure(p.file("base.png"));
+    const fs::path real = p.root;
+    p.root = link;
+    p.import("crate.gltf");
+    CHECK(p.material("crate Materials/Crate.mat").textures["_BaseMap"] == texture);
+    CHECK(!fs::exists(p.file("crate Materials/base.png")));  // it is an asset already: no copy
+    p.root = real;
+    fs::remove(link, ec);
+}
+
 void testTangents() {
     std::printf("tangents\n");
     TestProject p("tangents");
@@ -362,6 +383,7 @@ int main() {
     testWhoGetsMaterials();
     testSiblings();
     testOldMaterials();
+    testOtherPath();
     testTangents();
     std::error_code ec;
     fs::remove_all(fs::temp_directory_path() / "me_model_import_tests", ec);

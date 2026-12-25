@@ -309,8 +309,14 @@ private:
     }
 
     bool inAssets(const fs::path& file) const {
-        const fs::path rel = file.lexically_normal().lexically_relative(assetsDir_);
-        return !rel.empty() && *rel.begin() != "..";
+        const auto below = [&](const fs::path& path) {
+            const fs::path rel = path.lexically_relative(assetsDir_);
+            return !rel.empty() && *rel.begin() != "..";
+        };
+        if (below(file.lexically_normal())) return true;
+        std::error_code ec;  // the same folder by another name: a link, or a short name of Windows ("RUNNER~1")
+        const fs::path real = fs::weakly_canonical(file, ec);
+        return !ec && below(real);
     }
 
     // Images that are not colors say so in their .meta (the texture importer reads it).
