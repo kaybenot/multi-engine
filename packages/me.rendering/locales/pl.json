@@ -374,6 +374,10 @@
     "Times the quality level's render scale: 0.5 draws half the pixels in each direction and scales the picture up, 2 draws twice as many.": "Mnoży skalę renderowania z poziomu jakości: 0,5 rysuje połowę pikseli w każdym kierunku i powiększa obraz, 2 rysuje dwa razy więcej.",
     "Model detail (pixels)": "Szczegółowość modeli (piksele)",
     "Far models are drawn with fewer triangles, as long as their shape changes by less than this many pixels. Higher: faster. 0: always the full model.": "Dalekie modele są rysowane z mniejszą liczbą trójkątów, dopóki ich kształt zmienia się o mniej niż tyle pikseli. Więcej: szybciej. 0: zawsze pełny model.",
-    "What the GPU may spend. Games offer these levels as graphics options (C#: GraphicsSettings.QualityLevel); how things look is the job of Volume components and their profiles.": "Na ile może sobie pozwolić GPU. Gry udostępniają te poziomy jako opcje grafiki (C#: GraphicsSettings.QualityLevel); o wyglądzie decydują komponenty Volume i ich profile."
+    "What the GPU may spend. Games offer these levels as graphics options (C#: GraphicsSettings.QualityLevel); how things look is the job of Volume components and their profiles.": "Na ile może sobie pozwolić GPU. Gry udostępniają te poziomy jako opcje grafiki (C#: GraphicsSettings.QualityLevel); o wyglądzie decydują komponenty Volume i ich profile.",
+    "Reflection probes": "Sondy odbić",
+    "Pixels along a side of the cubes that shiny surfaces reflect (ReflectionProbe). Twice as many: sharper mirrors, four times the memory (128: 1 MB a probe).": "Liczba pikseli na bok sześcianów, które odbijają błyszczące powierzchnie (ReflectionProbe). Dwa razy więcej: ostrzejsze lustra, cztery razy więcej pamięci (128: 1 MB na sondę).",
+    "Probe sides per frame": "Ściany sond na klatkę",
+    "How many of the six sides of a reflection probe are drawn in a frame while the game runs (probes that are live, on demand or not baked). 0: only baked probes are shown.": "Ile z sześciu ścian sondy odbić jest rysowanych w jednej klatce działającej gry (sondy na żywo, na żądanie i niewypieczone). 0: widać tylko wypieczone sondy."
   }
 }

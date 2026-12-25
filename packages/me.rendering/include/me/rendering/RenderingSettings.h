@@ -139,6 +139,12 @@ struct QualityLevel {
     /// Screen-space global illumination (when the map turns it on): 0 off (GTAO and the sky's ambient light),
     /// 1 low (quarter resolution), 2 medium (half resolution, one direction), 3 high (half resolution, two directions).
     uint32_t ssgiQuality = 3;
+    /// Reflection probes (docs/design/reflection-probes.md): pixels along a side of their cubes (a power of two, 16 or more;
+    /// 128 is about 1 MB of video memory per probe). 0: no reflection probes on this level.
+    uint32_t reflectionProbeResolution = 128;
+    /// How many sides of their cubes are drawn per frame while probes are captured in the game (Live, On Demand, not baked);
+    /// a cube has six. 0: only baked probes are shown.
+    uint32_t reflectionProbeFaces = 1;
     /// Simplified copies of models (docs/design/mesh-lod.md): a model is drawn with the simplest copy whose error is
     /// smaller than this many pixels. 0: always the full model.
     float lodPixelError = 1.0f;

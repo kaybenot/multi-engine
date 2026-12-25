@@ -105,6 +105,7 @@ private:
     friend class GrassRenderer;
     friend class ImpostorRenderer;
     friend class ScreenEffects;
+    friend class ReflectionProbes;
     struct TargetState {
         Buffer exposure;                                   // GPU: float4 (exposure, EV100, -, valid)
         Buffer readback[rhi::Device::kFramesInFlight];   // host copies of it

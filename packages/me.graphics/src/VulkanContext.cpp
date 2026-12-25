@@ -425,6 +425,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     VkPhysicalDeviceFeatures supported{};
     vkGetPhysicalDeviceFeatures(gpu_, &supported);
     features.features.depthClamp = supported.depthClamp;
+    features.features.imageCubeArray = supported.imageCubeArray;  // reflection probes (every desktop GPU)
     // 64-bit integers in shaders: buffer device addresses (VFX Graph: sampling meshes' vertices)
     features.features.shaderInt64 = caps_.tier == rhi::Tier::Full ? supported.shaderInt64 : VK_FALSE;
     // GPU culling (me.render.universal): indirect draws of instanced batches, several per call

@@ -78,6 +78,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[23] = {23, rhi::ResourceType::SampledTexture, 1, stages, {}};  // normals, history length
         b[24] = {24, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections: last frame's color with mips
         b[25] = {25, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // per-entity material values (MaterialValues)
+        b[26] = {29, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the cubes of the reflection probes (26-28: light probes)
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -355,6 +356,17 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
                 return false;
             }
             if (post_) logWarn("the sky is unavailable ({})", skyError);
+        }
+    }
+    reflections_ = std::make_unique<ReflectionProbes>();
+    {
+        std::string probeError;
+        if (!reflections_->init(context, post_.get(), &probeError)) {
+            if (!reflections_->cubes()) {
+                if (error) *error = probeError;
+                return false;
+            }
+            if (post_) logWarn("reflection probes are unavailable ({})", probeError);
         }
     }
     effects_ = std::make_unique<ScreenEffects>();

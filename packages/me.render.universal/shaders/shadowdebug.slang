@@ -111,7 +111,7 @@ float4 psShadowDebug(MEFullscreenVaryings v) : SV_Target
             {
                 MELight light = meLights[meLightIndices[cluster.x + i]];
                 uint first = uint(light.up.w);
-                if (first == 0)
+                if (first == 0 || !meIsLight(light))
                     continue;
                 float3 d = p - light.positionRange.xyz;
                 if (dot(d, d) > light.positionRange.w * light.positionRange.w)

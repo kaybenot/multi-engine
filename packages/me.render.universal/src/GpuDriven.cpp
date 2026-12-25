@@ -157,13 +157,13 @@ bool SceneRenderer::gpuCullingWanted(size_t opaqueCount) const {
 }
 
 bool SceneRenderer::occlusionWanted(size_t opaqueCount) const {
-    if (occlusionCulling_ == GpuWork::Off || !cullLatePipeline_ || !effects_) return false;
+    if (occlusionCulling_ == GpuWork::Off || !cullLatePipeline_ || !effects_ || capture_.active) return false;
     return occlusionCulling_ == GpuWork::On || opaqueCount >= kOcclusionFrom;
 }
 
 // Parts of extensions alone (a terrain with few objects on it): the scene's items may stay on the CPU then.
 bool SceneRenderer::partsOcclusionWanted(uint32_t parts) const {
-    if (occlusionCulling_ == GpuWork::Off || gpuCulling_ == GpuWork::Off || !cullPipeline_ || !cullLatePipeline_ || !effects_ || parts == 0) return false;
+    if (occlusionCulling_ == GpuWork::Off || gpuCulling_ == GpuWork::Off || !cullPipeline_ || !cullLatePipeline_ || !effects_ || parts == 0 || capture_.active) return false;
     return occlusionCulling_ == GpuWork::On || parts >= kOcclusionFromParts;
 }
 
