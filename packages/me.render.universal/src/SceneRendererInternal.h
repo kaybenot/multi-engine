@@ -69,7 +69,7 @@ struct FrameData {
     float screen[4];        // width, height, 1 / width, 1 / height (pixels)
     float time[4];          // time, sin(time), cos(time), delta time
     float sunDir[4];        // xyz = towards the light, w = intensity
-    float sunColor[4];      // linear rgb
+    float sunColor[4];      // linear rgb, w = channel in the shadow masks of lightmaps (1-4, 0: none)
     float ambientSky[4];    // linear rgb * intensity
     float ambientEquator[4];
     float ambientGround[4];
@@ -115,7 +115,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 27;
+constexpr uint32_t kFrameBindings = 29;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

@@ -65,7 +65,8 @@ float4 psShadowDebug(MEFullscreenVaryings v) : SV_Target
             return float4(0.3, 0.0, 0.3, 1.0);  // off in this view: magenta
         float4 sh;
         float3 cocgVis;
-        meSsgiSample(p, n, sh, cocgVis);
+        if (!meSsgiSample(p, n, false, sh, cocgVis))
+            meSsgiSample(p, n, true, sh, cocgVis);  // (a surface with a lightmap: what moving objects change)
         if (view == 8)
             return float4(cocgVis.zzz * 0.6, 1.0);
         if (view == 9)

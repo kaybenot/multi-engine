@@ -406,6 +406,7 @@ float4 psMain(VfxVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
     g.viewDirWS = meViewDirection(g.positionWS);
     g.uv0 = v.uv0;
+    g.lightUv = float2(0, 0);
     g.vertexColor = v.color;
     g.color = v.color;
     g.clipPos = meWorldToClip(g.positionWS);

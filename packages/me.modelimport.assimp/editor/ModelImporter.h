@@ -13,6 +13,7 @@
 #include "me/animation/Skeleton.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Mesh.h"
+#include "MeshUnwrap.h"
 #include "me/assets/MeshLods.h"
 
 namespace me::editor {
@@ -40,6 +41,7 @@ struct ImportSettings {
     // "lods": {"enabled": true, "count": 6, "reduction": 0.5, "minTriangles": 64, "maxError": 0.1}: simplified copies for
     // drawing the model far away (docs/design/mesh-lod.md); only what differs from the defaults is written
     MeshLodSettings lods;
+    UnwrapSettings lightmap;  // "lightmap" (MeshUnwrap.h): places in a lightmap for its triangles
 };
 
 // A model file this package imports: AssetType::Model but not the modeler's .polymesh.
@@ -90,6 +92,7 @@ struct ImportedMaterial {
 
 struct ModelImport {
     MeshLodSettings lods;           // how writeModelImport() simplifies the mesh (from the import settings)
+    UnwrapSettings lightmap;        // the same for its places in a lightmap
     MeshData mesh;                  // skinned (mesh.skin) when the skeleton is not empty
     anim::Skeleton skeleton;        // empty: a static model (its node transforms are baked in)
     anim::AnimationClipSet clips;

@@ -1,5 +1,6 @@
 // The shader warm-up of SceneRenderer (docs/design/pipeline-cache.md): pipelines asked for before
 // they are needed, compiled on the pipeline threads (rhi::AsyncPipelines). Nothing here runs per frame.
+#include <algorithm>
 #include <charconv>
 #include <format>
 
@@ -12,6 +13,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Hash.h"
 #include "me/core/Profiler.h"
+#include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
 
 namespace me::render {
@@ -105,6 +107,10 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
     }
     if (ensureShadowMaps()) shadowPipelineFor(shader);
     if (lightingPath_ && gbufferEligible(*shaders_[shader].meta)) gbufferPipelineFor(shader, lightingPath_->gbufferFormats(), samples);
+    // objects with baked light: the pass Surface Lights, for what sees only the screen
+    const auto& types = RendererExtensionRegistry::instance().types();
+    if ((lightingPath_ || quality_.ssgiQuality > 0) && std::any_of(types.begin(), types.end(), [](const ExtensionType& t) { return bool(t.light); }))
+        surfaceLightPipelineFor(shader, samples);
     // the DrawRenderers variants of renderer features (prewarmFeatures)
     for (const FeatureVariant& v : featureVariants_) prewarmFeatureVariant(shader, v);
 }

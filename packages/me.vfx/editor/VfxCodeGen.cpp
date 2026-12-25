@@ -429,7 +429,7 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
         s += "    g.normalWS = float3(0, 1, 0);\n    g.normalOS = float3(0, 1, 0);\n    g.tangentWS = float3(1, 0, 0);\n    g.tangentOS = float3(1, 0, 0);\n";
         s += "    g.bitangentWS = float3(0, 0, 1);\n    g.bitangentOS = float3(0, 0, 1);\n    g.bindPositionOS = P.position;\n    g.bindNormalOS = float3(0, 1, 0);\n";
         s += "    g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;\n    g.viewDirWS = meViewDirection(g.positionWS);\n";
-        s += "    g.uv0 = float4(0.5, 0.5, 0.5, 0.5);\n    g.vertexColor = float4(P.color, P.alpha);\n    g.color = g.vertexColor;\n";
+        s += "    g.uv0 = float4(0.5, 0.5, 0.5, 0.5);\n    g.lightUv = float2(0, 0);\n    g.vertexColor = float4(P.color, P.alpha);\n    g.color = g.vertexColor;\n";
         s += "    g.clipPos = meWorldToClip(g.positionWS);\n    g.screenPos = float4(g.clipPos.xy / max(abs(g.clipPos.w), 1e-6) * float2(0.5, -0.5) + 0.5, 0, 1);\n";
         s += "    g.pixelPos = float4(g.screenPos.x * meFrame.screen.x, (1.0 - g.screenPos.y) * meFrame.screen.y, 0, 1);\n";
         s += "    g.frontFace = true;\n    g.instanceId = P.particleId;\n    g.vertexId = 0;\n    return g;\n}\n\n";

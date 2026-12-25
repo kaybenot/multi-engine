@@ -37,6 +37,8 @@
     "Copies of the model with fewer triangles, drawn when it is far away (Project Settings > Rendering > Model detail says how soon). Physics and navigation keep the full model.": "Kopie modelu z mniejszą liczbą trójkątów, rysowane gdy jest daleko (Ustawienia projektu > Rendering > Szczegółowość modeli mówi, jak wcześnie). Fizyka i nawigacja używają pełnego modelu.",
     "Copies": "Liczba kopii",
     "Triangles kept by each": "Trójkąty zostające w każdej",
-    "Largest error (share of the size)": "Największy błąd (część rozmiaru)"
+    "Largest error (share of the size)": "Największy błąd (część rozmiaru)",
+    "Lightmap UVs": "UV mapy światła",
+    "Gives every triangle a place of its own in a lightmap. Baking lightmaps turns it on for the models that need it.": "Daje każdemu trójkątowi własne miejsce na mapie światła. Wypiekanie map światła włącza to samo w modelach, które tego potrzebują."
   }
 }

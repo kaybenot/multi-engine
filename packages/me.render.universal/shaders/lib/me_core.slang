@@ -22,7 +22,7 @@ struct MEFrame
     float4 screen;        // width, height, 1 / width, 1 / height (pixels)
     float4 time;          // time, sin(time), cos(time), delta time
     float4 sunDir;        // xyz = towards the light, w = intensity
-    float4 sunColor;      // linear rgb
+    float4 sunColor;      // linear rgb, w = its channel in the shadow masks of lightmaps (1-4, 0: none)
     float4 ambientSky;    // linear rgb (intensity applied)
     float4 ambientEquator;
     float4 ambientGround;
@@ -237,6 +237,7 @@ struct MEGraphInput
     float3 viewDirWS;    // normalized, towards the camera
     float3 viewVectorWS; // camera position - position (not normalized)
     float4 uv0;
+    float2 lightUv;      // the mesh's second uv: the place in the object's lightmap (0..1)
     float4 vertexColor;  // the mesh's vertex color (linear)
     float4 color;        // vertex color * the entity's tint (linear): what the default material shows
     float4 clipPos;

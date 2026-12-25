@@ -378,7 +378,7 @@ rhi::ResourceSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
             const rhi::PoolSize sizes[4] = {
                 {rhi::ResourceType::UniformBufferDynamic, kSetsPerPool * 2},
                 {rhi::ResourceType::StorageBuffer, kSetsPerPool * 8},
-                {rhi::ResourceType::SampledTexture, kSetsPerPool * 17},
+                {rhi::ResourceType::SampledTexture, kSetsPerPool * 21},
                 {rhi::ResourceType::Sampler, kSetsPerPool * 3},
             };
             const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);

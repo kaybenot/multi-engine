@@ -76,6 +76,7 @@ struct MEVertexInput
     [[vk::location(10)]] uint light;      // per instance: where its light record is
     // per vertex too: the tangent and in w the side of the bitangent (-1 / 1); all 0 when the mesh has none
     [[vk::location(11)]] float4 tangent;
+    [[vk::location(12)]] float2 lightUv;  // per vertex: the place in the object's lightmap (0..1)
 };
 
 struct MEVaryings
@@ -84,7 +85,8 @@ struct MEVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint instLight;  // (up to here surfacelight.slang reads them)
+    nointerpolation uint2 instLight;  // x: its light record, y: instanceId (one place for both: browsers have 16, and one goes to the front face)
+    float2 lightUv;  // (up to here surfacelight.slang reads them)
     float3 normalOS;
     float3 bindPositionOS;
     float3 bindNormalOS;
@@ -95,7 +97,6 @@ struct MEVaryings
     nointerpolation float4 instScalePitch;
     nointerpolation float4 instTint;
     nointerpolation float4 instRollHighlight;
-    nointerpolation uint instanceId;
 };
 
 MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight, uint light)
@@ -146,6 +147,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
     g.viewDirWS = meViewDirection(g.positionWS);
     g.uv0 = float4(input.uv, 0, 0);
+    g.lightUv = input.lightUv;
     g.vertexColor = float4(meSRGBToLinear(input.color.rgb), input.color.a);
     g.color = g.vertexColor * inst.tint;
     g.clipPos = meWorldToClip(g.positionWS);
@@ -174,8 +176,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instScalePitch = input.scalePitch;
     o.instTint = inst.tint;
     o.instRollHighlight = input.rollHighlight;
-    o.instLight = input.light;
-    o.instanceId = instanceId;
+    o.instLight = uint2(input.light, instanceId);
+    o.lightUv = input.lightUv;
     return o;
 }
 
@@ -183,7 +185,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
 // normalize(t * x + b * y + normalWS * z)).
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
-    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight);
+    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight.x);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(v.instRollHighlight.z);
 #endif
@@ -206,6 +208,7 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.bindPositionOS = v.bindPositionOS;
     g.bindNormalOS = normalize(v.bindNormalOS);
     g.uv0 = v.uv0;
+    g.lightUv = v.lightUv;
     meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);  // (derivatives: outside of the branch)
     if (v.tangentWS.w != 0.0 && dot(v.tangentWS.xyz, v.tangentWS.xyz) > 1e-6)
     {
@@ -226,7 +229,7 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.pixelPos = float4(v.position.xy, v.position.z, 1);
     g.screenPos = float4(v.position.x * meFrame.screen.z, 1.0 - v.position.y * meFrame.screen.w, v.position.z, 1);
     g.frontFace = frontFace;
-    g.instanceId = v.instanceId;
+    g.instanceId = v.instLight.y;
     g.vertexId = 0;
     return g;
 }

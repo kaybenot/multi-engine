@@ -1,6 +1,7 @@
 // The base light objects bring along (DrawItem::light, docs/design/base-light.md): their records in the buffer of frame set
 // binding 25, the pass that puts them on the screen, and the debug view of where every surface takes its light from.
 // The shaders' side: shaders/lib/me_baselight.slang, shaders/surfacelight.slang.
+#include <algorithm>
 #include <bit>
 
 #include "SceneRendererInternal.h"
@@ -9,7 +10,8 @@ namespace me::render {
 
 namespace {
 constexpr uint32_t kWaitsForBake = 0x80000000u;  // ME_BASE_WAITS
-constexpr uint32_t kRecordRows = 5;              // of a harmonics record
+constexpr uint32_t kMaxRecord = 0x7FFFFu;         // ME_BASE_RECORD: rows the pass Surface Lights can point to
+constexpr uint32_t kMaxPlaces = 4;               // of a lightmap record
 }  // namespace
 
 // ================================================================================== records
@@ -22,11 +24,27 @@ void SceneRenderer::collectLightRecords(size_t firstRow) {
         auto [it, added] = lightRecords_.try_emplace(item.light, 0u);
         if (added) {
             const SurfaceLight& l = *item.light;
-            it->second = static_cast<uint32_t>(firstRow + valueData_.size() / 4 + 1);
-            float rows[kRecordRows][4] = {{static_cast<float>(l.source), l.complete ? 1.0f : 0.0f, l.strength, 0.0f}};
-            for (int k = 0; k < 4; ++k)
-                for (int c = 0; c < 3; ++c) rows[1 + k][c] = l.harmonics[k][c];
-            valueData_.insert(valueData_.end(), &rows[0][0], &rows[0][0] + kRecordRows * 4);
+            const size_t record = firstRow + valueData_.size() / 4 + 1;
+            if (record > kMaxRecord) continue;  // (8 MB of values and records in one view: the rest gets the light of the place)
+            it->second = static_cast<uint32_t>(record);
+            const bool lightmap = l.source == SurfaceLightSource::Lightmap;
+            const uint32_t places = lightmap ? std::min(l.mapCount, kMaxPlaces) : 0;
+            float rows[1 + 2 * kMaxPlaces][4] = {{static_cast<float>(l.source), l.complete ? 1.0f : 0.0f, l.strength, static_cast<float>(places)}};
+            size_t count = 5;
+            if (lightmap) {
+                for (uint32_t k = 0; k < places; ++k) {
+                    const LightmapPlace& m = l.maps[k];
+                    const float place[4] = {m.scale[0], m.scale[1], m.offset[0], m.offset[1]};
+                    const float layers[4] = {static_cast<float>(m.light), static_cast<float>(m.direction), static_cast<float>(m.mask), m.weight};
+                    std::copy(place, place + 4, rows[1 + 2 * k]);
+                    std::copy(layers, layers + 4, rows[2 + 2 * k]);
+                }
+                count = 1 + 2 * places;
+            } else {
+                for (int k = 0; k < 4; ++k)
+                    for (int c = 0; c < 3; ++c) rows[1 + k][c] = l.harmonics[k][c];
+            }
+            valueData_.insert(valueData_.end(), &rows[0][0], &rows[0][0] + count * 4);
         }
         item.instance.light |= it->second;
     }

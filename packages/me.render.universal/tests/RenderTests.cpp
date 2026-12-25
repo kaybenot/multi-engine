@@ -2766,6 +2766,14 @@ int testGpu(const std::string& outPrefix, bool validation) {
         const auto top = gradient.color(static_cast<int>(W / 2), 4);
         std::printf("  gradient sky: top rgb %.3f %.3f %.3f\n", top[0], top[1], top[2]);
         CHECK(top[0] > top[1] && top[0] > top[2]);
+        // as a bake reads it: the same three colors, in nits
+        SceneRenderer::SkyLight baked;
+        CHECK(scene.readSkyLight(baked));
+        std::printf("  for a bake: up %.0f %.0f %.0f, horizon %.0f %.0f %.0f, down %.0f %.0f %.0f\n", baked.up.x, baked.up.y, baked.up.z, baked.horizon.x, baked.horizon.y,
+                    baked.horizon.z, baked.down.x, baked.down.y, baked.down.z);
+        CHECK(baked.up.x > 5000 && baked.up.x < 9000 && baked.up.x > 2 * baked.up.y && baked.up.z < 2000);
+        CHECK(baked.horizon.y > 5000 && baked.horizon.y > 2 * baked.horizon.x && baked.down.z > 5000 && baked.down.z > 2 * baked.down.y);
+        CHECK(baked.sun.x == 1.0f);
         // the sky's ambient light can be turned off: the AmbientLight's again
         view = mainView;
         view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);

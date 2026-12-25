@@ -477,7 +477,7 @@ void vfxEmitLight(float3 positionWS, float3 color, float lumens, float range)
 // ------------------------------------------------------------------------------ meshes
 // Position: Mesh. vfxMeshInfo (this frame, written by the renderer): 0..2 the mesh's model ->
 // world rows (float bits), 3.x triangles, 4 = device addresses of the vertices (MeshVertex,
-// 40 bytes: position, normal, ...) and of the indices (uint32). The Compat tier has no device
+// 44 bytes: position, normal, ...) and of the indices (uint32). The Compat tier has no device
 // addresses: the buffers are bound (set 3, bindings 16 / 17) and 4.x / 4.z say where the mesh
 // starts in them (in floats / in indices).
 #if defined(VFX_SIMULATION) && defined(VFX_MESH_SAMPLING) && VFX_MESH_SAMPLING
@@ -495,12 +495,12 @@ float3 vfxSampleMesh(uint seed, uint salt, out float3 normalWS)
     uint t = min(uint(vfxRandom(seed, salt) * float(triangles)), triangles - 1);
 #if ME_TIER_COMPAT
 #define vertices(i) vfxMeshVertices[i]
-    uint i0 = vfxMeshIndices[a.z + t * 3] * 10 + a.x, i1 = vfxMeshIndices[a.z + t * 3 + 1] * 10 + a.x, i2 = vfxMeshIndices[a.z + t * 3 + 2] * 10 + a.x;
+    uint i0 = vfxMeshIndices[a.z + t * 3] * 11 + a.x, i1 = vfxMeshIndices[a.z + t * 3 + 1] * 11 + a.x, i2 = vfxMeshIndices[a.z + t * 3 + 2] * 11 + a.x;
 #else
     float* vertexData = (float*)((uint64_t(a.y) << 32) | uint64_t(a.x));
     uint* indices = (uint*)((uint64_t(a.w) << 32) | uint64_t(a.z));
 #define vertices(i) vertexData[i]
-    uint i0 = indices[t * 3] * 10, i1 = indices[t * 3 + 1] * 10, i2 = indices[t * 3 + 2] * 10;
+    uint i0 = indices[t * 3] * 11, i1 = indices[t * 3 + 1] * 11, i2 = indices[t * 3 + 2] * 11;
 #endif
     // a uniform point in the triangle
     float r1 = sqrt(vfxRandom(seed, salt + 1u)), r2 = vfxRandom(seed, salt + 2u);

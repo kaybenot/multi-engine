@@ -56,8 +56,11 @@ bool filesBelow(const fs::path& folder, std::vector<fs::path>& out, std::string*
 
 bool isSound(const std::string& extension) { return extension == ".wav" || extension == ".flac" || extension == ".ogg" || extension == ".mp3"; }
 
-// What a map's package may take: only the picture and the sound read these files. (.acoustics: baked echoes, me.audio)
-bool isMapData(const std::string& extension) { return extension == ".mesh" || extension == ".tex" || extension == ".acoustics" || isSound(extension); }
+// What a map's package may take: only the picture and the sound read these files. (.acoustics: baked echoes, me.audio; .lightmap: baked
+// light, me.lightmaps)
+bool isMapData(const std::string& extension) {
+    return extension == ".mesh" || extension == ".tex" || extension == ".acoustics" || extension == ".lightmap" || isSound(extension);
+}
 
 int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -259,7 +262,7 @@ bool findMapContent(const fs::path& sideDir, MapContent& out, std::string* error
     for (auto& [id, node] : nodes) {
         for (const fs::path& file : node.files) {
             const std::string extension = lower(utf8(file.extension()));
-            if (extension == ".tex" || extension == ".acoustics" || isSound(extension)) continue;
+            if (extension == ".tex" || extension == ".acoustics" || extension == ".lightmap" || isSound(extension)) continue;
             if (!readFile(content / file, bytes)) continue;
             finder.find(bytes, [&](AssetId ref) {
                 if (ref != id) node.refs.push_back(ref);

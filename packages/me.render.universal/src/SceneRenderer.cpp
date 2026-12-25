@@ -1618,6 +1618,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     ExtensionLights extensionLights;  // lights the extensions' effects emit (bindings 18, 19)
     for (const ExtensionSlot& s : extensions_)
         if (s.extension->lights(extensionLights)) break;
+    ExtensionLightmaps lightmaps;  // bindings 36, 37
+    for (const ExtensionSlot& s : extensions_)
+        if (s.extension->lightmaps(lightmaps)) break;
     {
         FrameData fd{};
         const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
@@ -1640,6 +1643,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ambientEquator[i] = l.ambientEquator[i] * l.ambientIntensity * toShader;
             fd.ambientGround[i] = l.ambientGround[i] * l.ambientIntensity * toShader;
         }
+        fd.sunColor[3] = static_cast<float>(l.sunCastShadows ? std::clamp(l.sunMaskChannel, -1, 3) + 1 : 0);
         fd.exposure[0] = preExposure_;
         fd.exposure[1] = 1.0f / std::max(preExposure_, 1e-30f);
         fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
@@ -1689,6 +1693,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 fd.sky[1] = fromCube * std::max(env.sky.reflectionIntensity, 0.0f);
                 fd.sky[2] = static_cast<float>(Sky::kReflectionMips - 1);
                 fd.sky[3] = fromCube * std::max(env.sky.ambientIntensity, 0.0f);
+                litSky_.target = current_;
+                litSky_.scale = std::max(env.sky.ambientIntensity, 0.0f) / Sky::kCubeScale;
+                litSky_.sun = {1, 1, 1};
             }
             if (skyBindings.aerialPerspective && !capture_.active) {
                 fd.atmosphere[0] = static_cast<float>(Sky::kAerialSize);
@@ -1701,6 +1708,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 float t[3];
                 Sky::sunTransmittance(env.physicalSky, view.cameraPosition.y, sun, env.physicalSky.sunDiskSize, t);
                 for (int i = 0; i < 3; ++i) fd.sunColor[i] *= t[i];
+                litSky_.sun = {t[0], t[1], t[2]};
             }
         }
         if (reflections_) reflections_->frameData(preExposure_, fd.reflectionProbes);
@@ -1893,7 +1901,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             using rhi::ResourceType;
             const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
             const Sky::Bindings sb = sky_->bindings(surroundings);
-            const rhi::ResourceWrite writes[24] = {
+            const rhi::ResourceWrite writes[26] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1919,6 +1927,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
                 rhi::textureWrite(29, ResourceType::SampledTexture, reflections_->cubes()),
+                rhi::textureWrite(36, ResourceType::SampledTexture, lightmaps.light ? lightmaps.light : sky_->noArray()),
+                rhi::textureWrite(37, ResourceType::SampledTexture, lightmaps.data ? lightmaps.data : sky_->noArray()),
                 // lights of extensions (placeholders without them: the shaders do not read them then)
                 extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
                                        : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2111,6 +2121,35 @@ void SceneRenderer::shutdown() {
     uiPassFailed_ = false;
     uiQueue_.clear();
     ctx_ = nullptr;
+}
+
+bool SceneRenderer::readSkyLight(SkyLight& out) {
+    const Sky::Bindings sky = sky_ && litSky_.scale > 0.0f ? sky_->bindings(litSky_.target) : Sky::Bindings{};
+    if (!sky.skyLighting) return false;
+    constexpr uint64_t kBytes = 9 * 4 * sizeof(float);
+    const rhi::Buffer copy = ctx_->createBuffer({kBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Sky light"});
+    if (!copy) return false;
+    ctx_->waitIdle();
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        cmd.barrier(rhi::MemoryBarrier{rhi::stage::AllCommands, rhi::access::MemoryWrite, rhi::stage::Copy, rhi::access::TransferRead});
+        cmd.copyBuffer(sky.harmonics, copy, rhi::BufferCopy{0, 0, kBytes});
+    });
+    ctx_->invalidate(copy, 0, kBytes);
+    float h[9][4] = {};
+    if (const void* mapped = ctx_->mapped(copy)) std::memcpy(h, mapped, sizeof h);
+    ctx_->destroyBuffer(copy);
+    // what surfaces facing up, down and to the sides receive (meSkyIrradiance of me_lighting.slang)
+    const auto band = [&](int i) { return Vec3{h[i][0], h[i][1], h[i][2]} * litSky_.scale; };
+    const Vec3 even = band(0) * 0.282095f, upwards = band(1) * 0.488603f, z2 = band(6) * 0.315392f, xy = band(8) * 0.546274f;
+    const Vec3 up = even + upwards - z2 - xy, down = even - upwards - z2 - xy, side = even + z2 * 0.5f + xy * 0.5f;  // (sides: the average all around)
+    // the three colors that give the same: with light h + (up - h) y from a height y, up receives h / 3 + up 2 / 3, a side
+    // 0.576 h + 0.212 (up + down)
+    const auto color = [](Vec3 v) { return Vec3{std::max(v.x, 0.0f), std::max(v.y, 0.0f), std::max(v.z, 0.0f)}; };
+    out.horizon = color((side - (up + down) * 0.3183f) * (1.0f / 0.3634f));
+    out.up = color((up * 3.0f - out.horizon) * 0.5f);
+    out.down = color((down * 3.0f - out.horizon) * 0.5f);
+    out.sun = litSky_.sun;
+    return true;
 }
 
 }  // namespace me::render
