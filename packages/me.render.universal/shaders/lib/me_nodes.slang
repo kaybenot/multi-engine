@@ -530,7 +530,10 @@ float3 meTriplanarNormal(Sampler2D tex, float3 position, float3 normal, float ti
     float3 tx = meNormalUnpack(tex.Sample(p.zy));
     float3 ty = meNormalUnpack(tex.Sample(p.xz));
     float3 tz = meNormalUnpack(tex.Sample(p.xy));
-    // whiteout blend onto the world axes
+    // whiteout blend onto the world axes. Green leans towards the top of the image, and V grows down it
+    tx.y = -tx.y;
+    ty.y = -ty.y;
+    tz.y = -tz.y;
     tx = float3(tx.xy + normal.zy, abs(tx.z) * normal.x);
     ty = float3(ty.xy + normal.xz, abs(ty.z) * normal.y);
     tz = float3(tz.xy + normal.xy, abs(tz.z) * normal.z);

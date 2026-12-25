@@ -243,9 +243,10 @@ struct TerrainLayerSample
 };
 
 // The UDN blend of a tangent-space normal for the three projections (Ben Golus, "Normal Mapping for a Triplanar Shader").
+// Green leans towards the top of the image, and V, which follows the world's axes here, grows down it: y turns around.
 float3 terrainUnpackNormal(float4 t, float strength)
 {
-    float2 xy = (t.xy * 2.0 - 1.0) * strength;
+    float2 xy = (t.xy * 2.0 - 1.0) * float2(strength, -strength);
     return float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
 }
 
