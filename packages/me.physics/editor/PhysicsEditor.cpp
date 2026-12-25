@@ -12,6 +12,7 @@
 
 #include "ColliderEditor.h"
 #include "VehicleEditor.h"
+#include "me/core/VirtualFiles.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
@@ -725,9 +726,8 @@ public:
         if (const Collider* col = world.get<Collider>(e); col && usesModel(*col)) {
             const Model* model = world.get<Model>(e);
             const uint64_t asset = col->mesh ? col->mesh : model ? model->mesh : 0;
-            std::error_code ec;
             if (!asset) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No mesh: pick one, or give the entity a Model."));
-            else if (!std::filesystem::exists(context_->assets().importedPath(asset, ".col"), ec))
+            else if (!vfs::isFile(context_->assets().importedPath(asset, ".col")))
                 ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("This model has no collision mesh yet: reimport it (a 1 m box collides until then)."));
             return false;
         }
@@ -1127,6 +1127,8 @@ public:
         number(tr("Max contacts (server)"), p.maxContacts, 64.0f, 0, 1 << 26, tr("Pairs of bodies that touch at once; more than this and some fall through each other. 0: half of the bodies."));
         ImGui::SeparatorText(tr("Terrain"));
         number(tr("Terrain collision memory (MB)"), p.terrainCollisionMemory, 4.0f, 0, 1 << 20, tr("Per map. A world whose terrains need more has them loaded only around moving things and where the game looks (rays, overlaps); those not needed lately are dropped. 0: every terrain is loaded with the map."));
+        ImGui::SeparatorText(tr("Models"));
+        number(tr("Collision shape memory (MB)"), p.shapeMemory, 4.0f, 0, 1 << 20, tr("Shapes made from models (Mesh and Convex Hull colliders). When they take more, those that no body uses any more are dropped and made again when they are needed. Shapes in use always stay. 0: no limit."));
         return changed;
     }
 

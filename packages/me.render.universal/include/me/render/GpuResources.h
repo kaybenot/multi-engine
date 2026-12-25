@@ -3,8 +3,11 @@
 // images, the meshes and textures made from assets, and how their files get there - on first use inside the
 // frame, or read in the background (setAsyncLoading) and uploaded a few milliseconds per frame. It knows
 // nothing about materials, pipelines or what a frame draws; the layers above use its handles.
+#include <chrono>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -51,7 +54,8 @@ public:
     MeshHandle meshFor(uint64_t assetId);
     // A mesh that is not an asset (previews). Stays until shutdown.
     MeshHandle addMesh(const MeshData& mesh);
-    // Drop a cached mesh (after re-import) so the next meshFor() loads it again.
+    // Drop a cached mesh (after re-import) so the next meshFor() loads it again. Not needed for meshes made by code: the
+    // renderer notices when they change or go.
     void invalidateMesh(uint64_t assetId);
     void invalidateAllMeshes();
     /// Static meshes in shared buffers (the mesh arena, docs/design/mesh-arena.md; Project Settings > Rendering): one
@@ -68,6 +72,25 @@ public:
         uint32_t grown = 0;
     };
     MeshArenaStats meshArenaStats() const;
+    /// How much GPU memory meshes may take before unused ones are dropped (MB, 0: no limit; Project Settings > Rendering >
+    /// Mesh memory). Used is what meshFor() was asked for or what an item was drawn with in the last `keepSeconds` of
+    /// drawing; the rest goes, least recently used first, and is loaded again when meshFor() is asked for it. Meshes of
+    /// addMesh() stay. So a handle kept from an earlier frame may be gone: ask meshFor() every frame. Cheap to call every frame.
+    void setMeshMemory(uint32_t megabytes, float keepSeconds = kMeshKeepSeconds) {
+        meshMemory_ = uint64_t{megabytes} << 20;
+        meshKeepSeconds_ = keepSeconds;
+    }
+    static constexpr uint32_t kMeshMemoryMegabytes = 512;
+    static constexpr float kMeshKeepSeconds = 5.0f;
+    struct MeshMemoryStats {
+        uint32_t meshes = 0;  // on the GPU
+        uint64_t bytes = 0;   // of their vertices, indices and skin weights
+        uint64_t dropped = 0;  // meshes dropped because they took more than setMeshMemory() allows
+    };
+    MeshMemoryStats meshMemoryStats() const { return {meshCount_, meshBytes_, meshesDropped_}; }
+    /// Which mesh a handle shows now (0: none): another number when the mesh was loaded again or the handle is another
+    /// mesh's. For what is kept of a mesh (a picture, a shadow) and must notice that.
+    uint32_t meshSerial(MeshHandle mesh) const { return mesh < meshes_.size() ? meshes_[mesh].serial : 0; }
     // Local-space bounds of a mesh (for picking / framing).
     void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
     // The parts of a mesh with their own materials (empty: one part, the default material).
@@ -151,6 +174,8 @@ protected:
         uint32_t indexCount = 0;     // of the full mesh, which comes first
         uint32_t allIndices = 0;     // with its simplified copies, which follow it
         uint32_t vertexCount = 0;
+        uint32_t serial = 0;         // meshSerial()
+        uint64_t bytes = 0;
         uint64_t asset = 0;
         Vec3 boundsMin, boundsMax;
         std::vector<SubMesh> submeshes;
@@ -176,6 +201,11 @@ protected:
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
+    // Meshes that code makes and replaces while the game runs (me/assets/RuntimeMeshes.h, addRuntimeMesh). Changed ones are
+    // read again and take the place of the old content under the same handle; those that are gone are freed a moment later,
+    // when no list of items made before names them.
+    void followRuntimeMeshes();
+    void placeMesh(uint64_t assetId, const MeshData* mesh);  // read in the background (null: it could not be)
     rhi::Buffer meshVertices(const GpuMesh& mesh) const;
     rhi::Buffer meshIndices(const GpuMesh& mesh) const;
     /// The indices an item is drawn with, counted from its mesh's firstIndex: the whole mesh or a part of it, of the full
@@ -183,6 +213,27 @@ protected:
     IndexRange itemIndices(const DrawItem& item) const { return itemIndices(item, item.lod); }
     IndexRange itemIndices(const DrawItem& item, uint32_t lod) const;
     void releaseMeshBuffers(GpuMesh& mesh);  // its own ones and its room in the arena (once the GPU is done)
+    void dropMesh(MeshHandle mesh);          // the mesh is gone; its handle is given to another one some frames later
+    void useMesh(MeshHandle mesh) {
+        if (mesh < meshUsed_.size()) meshUsed_[mesh] = meshClock_;
+    }
+    // At the start of a render(), before anything looks at its items: they are used, and unused meshes beyond the memory
+    // limit are dropped.
+    void freeUnusedMeshes(std::span<const DrawItem> items);
+    uint64_t meshMemory_ = uint64_t{kMeshMemoryMegabytes} << 20;
+    float meshKeepSeconds_ = kMeshKeepSeconds;
+    uint64_t meshBytes_ = 0, meshesDropped_ = 0;
+    uint32_t meshCount_ = 0, meshSerial_ = 0;
+    static constexpr float kMeshTick = 0.1f;  // s
+    std::vector<uint32_t> meshUsed_;          // index = MeshHandle: meshClock_ when it was last used
+    uint32_t meshClock_ = 0, meshesSwept_ = 0;  // ticks of drawing (a pause does not count: nothing was used in it)
+    float meshTime_ = 0.0f;                     // s of the tick that runs
+    std::chrono::steady_clock::time_point meshFrame_;
+    struct FreeMesh {
+        MeshHandle mesh = 0;
+        uint64_t frame = 0;  // Device::frameNumber() when it was dropped
+    };
+    std::deque<FreeMesh> freeMeshes_;  // the oldest first
     std::unique_ptr<MeshArena> arena_;       // null until the first static mesh
     uint32_t arenaMegabytes_ = kMeshArenaMegabytes;
     bool useArena() const;

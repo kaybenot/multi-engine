@@ -35,7 +35,79 @@
         }
       },
       "id": 1
+    },
+    {
+      "components": {
+        "MultiEngine.DirectionalLight": {
+          "castShadows": 1,
+          "color": 4293260031,
+          "intensity": 100000,
+          "shadowStrength": 1
+        },
+        "MultiEngine.Name": {
+          "text": "Sun"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            10,
+            0
+          ],
+          "rotation": [
+            -0.3797726,
+            0.3547752,
+            0.1605653,
+            0.8391222
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "id": 2
+    },
+    {
+      "components": {
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Sky"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Volume": {
+          "blendDistance": 0,
+          "layers": 1,
+          "priority": 0,
+          "profile": "{{ID:Assets/Volumes/Day.volume}}",
+          "shape": 0,
+          "size": [
+            10,
+            10,
+            10
+          ],
+          "weight": 1
+        }
+      },
+      "id": 3
     }
   ],
-  "version": 3
+  "version": 4
 }

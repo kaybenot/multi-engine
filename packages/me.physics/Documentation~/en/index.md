@@ -107,6 +107,7 @@ World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another mod
 - Static colliders (no `RigidBody`, or `Static`) and kinematic ones collide exactly. Dynamic bodies collide with the mesh's convex hull, because Jolt does not simulate concave meshes.
 - `Transform.Scale` scales the mesh, and `Center` is not used.
 - A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
+- A mesh that game code made ([RuntimeMeshes.Set](api:RuntimeMeshes.Set)) works the same way, for `Mesh` and `ConvexHull`, without a file: see [Meshes made by code](package:me.rendering). A server and a client each make it; until then the collider has no body, and when the mesh is replaced, the shape of the body follows. Make the ground before you put things on it. The **Ground from Code** sample does this for hills with balls on them.
 
 ### Meshes added while the game runs
 
@@ -521,6 +522,7 @@ Project Settings → **Physics**: gravity, simulation rate (collision steps per 
 - **Surfaces.** The friction and restitution of colliders with neither a `RigidBody` nor a `PhysicsSurface`, and the impact speed below which nothing bounces.
 - **Sleeping.** How long and how slowly a body has to lie before it falls asleep. 0 s: bodies never sleep.
 - **Terrain collision memory.** Per map. A map whose terrains need more has the collision of a terrain in memory only while a character or a moving body is on it or heads there, or a ray, sweep or overlap reaches it; the ones not needed lately are dropped. Queries and movement give the same results as with everything loaded. 0: every terrain is loaded with the map. See [large worlds](package:me.terrain).
+- **Collision shape memory.** 256 MB by default, for the whole process. The shapes that *Mesh* and *Convex Hull* colliders make from models are shared and stay in memory after the last body that used them is gone, so that the next one costs nothing. When they take more than this, those that no body uses any more are dropped, the ones not used for the longest time first, and made again when a body needs them. Shapes in use always stay. 0: no limit. "Physics: collision shapes" in the performance statistics (Memory) says what they take.
 - **Solver.** Speed and position iterations: more make high stacks and long chains firmer and cost CPU. *Max body pairs* and *Max contacts* follow the number of bodies when 0; raise them for a pile in which everything touches everything.
 
 ## Notes

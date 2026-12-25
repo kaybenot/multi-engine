@@ -32,7 +32,8 @@
 //
 // Memory. Loaders say how many bytes an asset takes. A type may have a budget (setBudget<T>()): when its
 // assets take more, those that nobody holds and that were not used lately are dropped, least recently used
-// first (they load again when asked for). trim() drops everything nobody holds (a map change).
+// first (they load again when asked for). trim() drops everything nobody holds (a map change). Some assets are used
+// through something they contain (a body keeps Jolt's shape, not the asset): their loader says so (`held`).
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -153,13 +154,17 @@ public:
 
     // How assets of type T are read from a file: returns the asset, or null with `error`. Called on job threads
     // (several at once for different files): it must not touch anything but its file. `bytes` (optional) says
-    // how much memory an asset takes, for the statistics, budgets and trim().
+    // how much memory an asset takes, for the statistics, budgets and trim(). `held` (optional) says that something
+    // still uses what is in the asset although nobody holds the asset itself: dropping it would free nothing, and the
+    // next one to ask would load it a second time. Called under a lock, from any thread: it only looks.
     template <class T>
     void registerLoader(std::function<std::shared_ptr<T>(const std::filesystem::path& file, std::string* error)> load,
-                        std::function<size_t(const T&)> bytes = nullptr, const AssetLoaderOptions& options = {}) {
+                        std::function<size_t(const T&)> bytes = nullptr, const AssetLoaderOptions& options = {},
+                        std::function<bool(const T&)> held = nullptr) {
         Loader loader;
         loader.load = [load = std::move(load)](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<void> { return load(file, error); };
         if (bytes) loader.bytes = [bytes = std::move(bytes)](const void* value) { return bytes(*static_cast<const T*>(value)); };
+        if (held) loader.held = [held = std::move(held)](const void* value) { return held(*static_cast<const T*>(value)); };
         setLoader(std::type_index(typeid(T)), std::move(loader), options);
     }
     // Also forgets the type's assets (the package that knows how to free them is going away).
@@ -277,6 +282,9 @@ public:
     // Read everything again at the next use (the editor after it imported files, a tool that wrote assets).
     void invalidate(AssetId id);
     void invalidateAll();
+    // The content behind the id is another one now, or gone (me/assets/RuntimeMeshes.h): what is loaded or being loaded is forgotten,
+    // whatever its type, and the next load() reads anew. Holders keep what they have.
+    void forget(AssetId id);
     // Forget the assets of one type (settings they were made with changed). `alsoPut`: those of put() too.
     template <class T>
     void invalidateAll(bool alsoPut) {
@@ -340,6 +348,7 @@ private:
     struct Loader {
         std::function<std::shared_ptr<void>(const std::filesystem::path&, std::string*)> load;
         std::function<size_t(const void*)> bytes;
+        std::function<bool(const void*)> held;
         std::string importedExtension, extension, label;
         AssetType kind = AssetType::Unknown;
         bool checkKind = true;

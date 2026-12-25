@@ -22,6 +22,13 @@ me_add_package(
     EDITOR_SOURCES editor/RenderingEditor.cpp
     EDITOR_FACTORY createRenderingEditor)
 
+if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
+    add_executable(runtime_mesh_tests tests/RuntimeMeshTests.cpp)
+    target_link_libraries(runtime_mesh_tests PRIVATE me_core me_rendering)
+    me_warnings(runtime_mesh_tests)
+    add_test(NAME runtime_mesh_tests COMMAND runtime_mesh_tests)
+endif()
+
 # Simplified copies of models (editor/MeshLods.h), for the importers that write .mesh files: a static library without UI,
 # so the tests use it too.
 if(TARGET me_meshoptimizer)

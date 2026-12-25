@@ -398,6 +398,7 @@ struct JoltPhysicsWorld::Impl {
     JoltGlobals& globals;  // first: Jolt (allocator, factory) must be set up before any member below
     Role role;
     PhysicsSettings settings;
+    uint32_t shapesCounted = 0;  // steps, for the statistics
     ObjectPairs pairs;  // the layer matrix (Jolt keeps a reference: declared before the system)
     JointContactFilter jointContacts;  // (also referenced by the system)
     JPH::TempAllocatorImplWithMallocFallback temp;  // (a pile-up that needs more than its block gets it from the heap)
@@ -1871,7 +1872,9 @@ struct JoltPhysicsWorld::Impl {
 
 // ============================================================================ JoltPhysicsWorld
 
-JoltPhysicsWorld::JoltPhysicsWorld(Role role, const PhysicsSettings& settings) : impl_(std::make_unique<Impl>(role, settings)) {}
+JoltPhysicsWorld::JoltPhysicsWorld(Role role, const PhysicsSettings& settings) : impl_(std::make_unique<Impl>(role, settings)) {
+    setShapeMemory(settings.shapeMemory);
+}
 JoltPhysicsWorld::~JoltPhysicsWorld() = default;
 
 SoftBodies& JoltPhysicsWorld::softBodies() { return impl_->softBodies(); }
@@ -1930,6 +1933,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         if (own) im.shapes.push_back(im.partOf(world, ids, e, *own, t->scale, {}));
         if (!im.parts.empty())
             if (const auto it = im.parts.find(e); it != im.parts.end()) im.shapes.insert(im.shapes.end(), it->second.begin(), it->second.end());
+        std::erase_if(im.shapes, [](const ColliderPart& p) { return isAbsent(p.collider); });
         if (im.shapes.empty()) return;
         const uint32_t layer = im.shapes[0].collider.layer;
         Transform shown = *t;
@@ -2067,6 +2071,8 @@ void JoltPhysicsWorld::step(World& world, float dt) {
     im.ground.trim(dt);
     perf::add(bodies, static_cast<double>(im.bodies.size() + im.ground.loaded()));
     perf::add(active, static_cast<double>(im.system.GetNumActiveBodies(JPH::EBodyType::RigidBody)));
+    static const perf::MetricId shapes = perf::metric("Physics: collision shapes", perf::Unit::Bytes, perf::Kind::Value, "Memory");
+    if (im.shapesCounted++ % 64 == 0) perf::set(shapes, static_cast<double>(shapeMemoryUsed()));  // (it goes through all of them)
     if (err != JPH::EPhysicsUpdateError::None) logWarn("physics: too many bodies near each other, some collisions were left out (error {}): raise Max body pairs / Max contacts in Project Settings > Physics", static_cast<int>(err));
 
     const PhysicsComponents& ids = resolvedComponents<PhysicsComponents>(world.registry());
@@ -2384,6 +2390,7 @@ size_t JoltPhysicsWorld::raycastAll(const WorldPosition& origin, Vec3 direction,
 
 size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosition& position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out,
                                       size_t capacity, EntityId ignore, uint32_t layerMask) const {
+    if (isAbsent(collider)) return 0;
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     if (impl_->ground.partial() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
@@ -2397,6 +2404,7 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, const WorldPosit
 
 size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, const WorldPosition& position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
                                          uint32_t layerMask) const {
+    if (isAbsent(collider)) return 0;
     const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     return overlapShape(impl_->system, impl_->ground, impl_->jointContacts.ignored, *shape, com, out, capacity, ignore, layerMask);

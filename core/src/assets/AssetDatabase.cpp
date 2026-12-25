@@ -1,5 +1,6 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/GeneratedAssets.h"
+#include "me/assets/RuntimeMeshes.h"
 
 #include <algorithm>
 #include <cctype>
@@ -132,7 +133,7 @@ AssetId AssetDatabase::idFromString(std::string_view text) {
 AssetId AssetDatabase::newId() {
     static std::mt19937_64 rng{std::random_device{}() ^ (static_cast<uint64_t>(std::random_device{}()) << 32)};
     AssetId id = 0;
-    while (id == 0) id = rng();
+    while (id == 0 || (id >> 48 >= 0x4D45 && id >> 48 <= 0x4D48)) id = rng();  // (those are the engine's: isBuiltinAsset(), me/assets/Mesh.h)
     return id;
 }
 
@@ -327,6 +328,7 @@ bool AssetDatabase::readText(AssetId id, std::string& out) const {
 }
 
 fs::path AssetDatabase::importedPath(AssetId id, const char* extension) const {
+    if (isRuntimeMesh(id)) return RuntimeMeshes::file(id, extension);
     if (fs::path generated = GeneratedAssets::instance().file(id, extension); !generated.empty()) return generated;
     return libraryDir() / "Imported" / (idToString(id) + extension);
 }

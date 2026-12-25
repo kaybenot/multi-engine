@@ -68,6 +68,11 @@
       "displayName": "Several Colliders",
       "description": "A table made of a top and four legs that loses a leg and tips over, a tank with a turning turret (a ray names the part it hits), and barrels that roll. Press Play after importing.",
       "path": "Samples~/SeveralColliders"
+    },
+    {
+      "displayName": "Ground from Code",
+      "description": "Hills that no file holds: the server makes their meshes (RuntimeMeshes.Set) to collide with, every client makes the same ones to draw, and balls roll down them. Every twelve seconds a new landscape takes the place of the old one. Press Play after importing.",
+      "path": "Samples~/GroundFromCode"
     }
   ]
 }
