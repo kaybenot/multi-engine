@@ -28,5 +28,13 @@
   "managed": [
     "MultiEngine.Vegetation"
   ],
-  "libraries": ["me.render.universal", "me.graphics", "SDL3", "imgui"]
+  "libraries": ["me.render.universal", "me.graphics", "SDL3", "imgui"],
+  "samples": [
+    {
+      "displayName": "Woods from Code",
+      "description": "Hills with a path, firs and grass without a terrain and without a file: the server makes the ground's meshes (RuntimeMeshes.Set) and places the trunks (Plants.Place) that balls bounce off, every client makes the same ones to look at, with grass (Plants.PlaceGrass). Press Play after importing.",
+      "path": "Samples~/WoodsFromCode",
+      "packages": ["me.physics"]
+    }
+  ]
 }

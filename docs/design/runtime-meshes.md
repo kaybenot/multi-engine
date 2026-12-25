@@ -67,6 +67,13 @@ Say in the name everything the mesh is made from: `ground/{seed}/{x}/{z}`. One n
 ahead. Replacing the content under one name is for changes that every side makes at its own time (a client's preview, an editor tool); in a
 server and a client that share a process, the newest content counts for both.
 
+## Simplified copies
+
+`MeshData.Simplify` (on by default) gives the mesh simplified copies for the distance, like an imported model
+([mesh LOD](mesh-lod.md)). The bytes in memory only say that they are wanted; `readMesh()` makes them, on the job that loads the
+mesh for drawing. Open edges stay as they are, so pieces next to each other show no gap. Why it is done there:
+[plants without a terrain](vegetation-without-terrain.md#meshes-made-in-code).
+
 ## Costs
 
 Making a mesh is a copy and a check: 0.3 ms for 20,000 triangles on the build machine (a cloud CPU). The collision shape is built when a body first needs it, as for an
@@ -75,6 +82,5 @@ collision bytes and the other way round.
 
 ## Not in it
 
-- Simplified copies for the distance: `MeshData::lods` is carried through, but nothing makes them for these meshes yet.
 - Skinned meshes.
 - Reading a mesh back from C#.

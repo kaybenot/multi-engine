@@ -74,6 +74,8 @@ Plants.PlaceGrass(piece, new GrassLook(), GroundHeights.Sample(0, 0, 64, 64, 1, 
 - Plants are not sent over the network. The client places what is seen. The server places the plants that have a `CollisionRadius`, with the same places as the client.
 - The distances and the density in Project Settings → **Vegetation** count here too, and `Vegetation.Near` finds these plants: `plant.Id.Terrain` is the piece and `plant.Id.X` the index in the list.
 
+The sample **Woods from Code** makes such a world: ground, firs, grass, and balls that roll into the trunks.
+
 ## With entities
 
 Trees that do something (burn, grow, hold an owl's nest) are better as entities or prefabs. The component *Foliage* of the package Rendering stays for a fixed list of instances placed by a tool.

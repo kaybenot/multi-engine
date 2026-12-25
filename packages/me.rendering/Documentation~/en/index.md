@@ -90,6 +90,7 @@ World.Add(e, Collider.FromMesh(ramp));             // package me.physics
 - **Say in the name everything the mesh is made from**: `$"ground/{seed}/{x}/{z}"`. One name then always means one mesh, also when a client is a moment behind the server.
 - `Set` with the same name and other data replaces the mesh: what shows it and what collides with it follows.
 - [RuntimeMeshes.Remove](api:RuntimeMeshes.Remove) frees it, on the graphics card and in physics too. Each world removes what it made, and a world that stops removes everything. A server and a client in one process (play mode, a co-op host) share a mesh; it is there until both have removed it.
+- Far away the mesh is drawn with fewer triangles, like an imported model. The copies are made in the background when it is first drawn, and open edges stay as they are, so pieces of ground next to each other show no gap. Set [MeshData.Simplify](api:MeshData.Simplify) to false for a mesh that you replace all the time.
 - [MeshData.Use](api:MeshData.Use) says what it is for: `MeshUse.Draw` for things nobody bumps into, `MeshUse.Collide` for a coarser mesh that only collides.
 
 The sample **Ground from Code** of [Physics](package:me.physics) has a server and clients that make the same hills, with balls rolling down them.

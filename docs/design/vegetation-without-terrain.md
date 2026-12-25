@@ -46,7 +46,15 @@ that can be bumped into, the client all of them.
 ## Meshes made in code
 
 Models get simplified copies at import ([mesh LOD](mesh-lod.md)). A tree or a piece of ground made in code had none. The
-simplifier is now part of `me.rendering` itself instead of the editor (`me/assets/MeshLods.h`).
+simplifier is now part of `me.rendering` itself instead of the editor (`me/assets/MeshLods.h`), and `MeshData.Simplify` in C# (on
+by default) asks for the copies of a mesh made with `RuntimeMeshes.Set` ([meshes from game code](runtime-meshes.md)).
+
+- **Who draws the mesh makes the copies**, on the background job that loads it. `Set` stays as cheap as it was, the server
+  never pays, and the mesh is uploaded once. The price: a new mesh shows a little later, 61 ms for 20,000 triangles on the
+  build machine. A mesh that is replaced keeps its old look until then. Turn `Simplify` off for one that changes all the time.
+- **Open edges stay** (`MeshLodSettings::keepEdges`). Ground is made in pieces, each its own mesh, and two neighbors may be
+  drawn with different copies: an edge that moved in one of them would open a gap. A piece therefore keeps the triangles
+  along its edges; 2048 triangles of rolling ground go down to 138, not further.
 
 ## What it does not do
 
