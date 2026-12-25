@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <string_view>
 
@@ -184,6 +185,48 @@ void testFiles() {
     std::string newer = bytes;
     newer[8] = 9;
     CHECK(!readProbes(newer, &error) && error.find("newer") != std::string::npos);
+}
+
+// A file whose tiles are read in the background as they are asked for.
+void testStreaming() {
+    std::printf("tiles from a file\n");
+    const ProbeLayout l = probeLayout({30, 6, 30}, 1.0f);
+    BakedProbes b;
+    b.grid = packProbes(l, 1.0f, openProbes(l));
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / ("lightprobes_tiles_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".lightprobes");
+    std::string error;
+    CHECK(saveProbes(b, file, &error));
+    const auto whole = lightprobes::openProbes(file, &error);  // (small files are read at once)
+    CHECK(whole && !whole->grid->source && sound(*whole->grid) && whole->grid->brickCount() == b.grid->brickCount());
+    const auto opened = lightprobes::openProbes(file, &error, 0);
+    CHECK(opened && opened->grid->source && opened->grid->valid() && opened->grid->tileCount() == 4 && opened->tileBytes > 0);
+    if (opened) {
+        std::vector<std::shared_ptr<const ProbeTile>> held(opened->grid->tileCount());
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        for (size_t missing = held.size(); missing > 0 && std::chrono::steady_clock::now() < until;) {
+            missing = 0;
+            for (uint32_t i = 0; i < held.size(); ++i)
+                if (!held[i] && !(held[i] = opened->grid->tile(i))) ++missing;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        for (uint32_t i = 0; i < held.size(); ++i) CHECK(held[i] && held[i]->light == b.grid->tiles[i]->light && opened->grid->tile(i) == held[i]);
+        CHECK(!opened->grid->has(99) && !opened->grid->tile(99));
+    }
+    // the file is replaced while the game has it open: its tiles do not mix with those of before
+    const auto old = lightprobes::openProbes(file, &error, 0);
+    auto other = openProbes(l);
+    for (auto& p : other) p.l0 = p.l0 * 3.0f;
+    b.grid = packProbes(l, 1.0f, other);
+    CHECK(saveProbes(b, file, &error));
+    if (old) {
+        for (int i = 0; i < 30000 && old->grid->has(0); ++i) {
+            CHECK(old->grid->tile(0) == nullptr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(!old->grid->has(0));
+    }
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
 }
 
 // A volume of a world as the renderer gets it: it goes where its entity goes (a prefab that is placed or driven around).
@@ -995,6 +1038,7 @@ int main(int argc, char** argv) {
     }
     testGrid();
     testFiles();
+    testStreaming();
     testWorld();
 #ifdef __EMSCRIPTEN__
     const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU

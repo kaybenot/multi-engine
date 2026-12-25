@@ -30,7 +30,7 @@
     "How far the light between probes may be off before they stand closer. Less: more probes.": "O ile światło między sondami może się mylić, zanim staną gęściej. Mniej: więcej sond.",
     "Sun Directions": "Kierunki słońca",
     "Places of the sun that are baked, spread over the sky: between them the light goes over from one to the next. 0: only the sky changes.": "Wypiekane położenia słońca, rozłożone po niebie: pomiędzy nimi światło przechodzi z jednego w drugie. 0: zmienia się tylko niebo.",
-    "Samples per Direction": "Próbki na kierunek",
+    "Day Samples": "Próbki dnia",
     "Paths of light per probe for the sky's colors and each place of the sun.": "Ścieżki światła na sondę dla kolorów nieba i każdego położenia słońca.",
     "The sun moves with the day, so only what surfaces reflect of it was baked: set its mode to Mixed.": "Słońce porusza się z porą dnia, więc wypieczono tylko to, co odbijają od niego powierzchnie: ustaw jego tryb na Mixed.",
     "Times the baked light.": "Mnożnik wypieczonego światła.",

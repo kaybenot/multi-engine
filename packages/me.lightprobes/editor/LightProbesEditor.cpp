@@ -181,7 +181,7 @@ public:
         if (v->followDay) {
             ImGui::DragInt(tr("Sun Directions"), &q.sunDirections, 0.1f, 0, 1024);
             hint(tr("Places of the sun that are baked, spread over the sky: between them the light goes over from one to the next. 0: only the sky changes."));
-            ImGui::DragInt(tr("Samples per Direction"), &q.daySamples, 4.0f, 1, INT32_MAX);
+            ImGui::DragInt(tr("Day Samples"), &q.daySamples, 4.0f, 1, INT32_MAX);
             hint(tr("Paths of light per probe for the sky's colors and each place of the sun."));
         }
         ImGui::DragFloat(tr("GPU (ms)"), &q.portionMs, 0.1f, 0.5f, 1000.0f, "%.1f");
