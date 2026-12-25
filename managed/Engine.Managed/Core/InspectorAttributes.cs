@@ -51,6 +51,8 @@ public enum AssetKind
     Vegetation = 25,
     /// <summary>Vegetation maps (.vegmap: what was painted onto the vegetation of one terrain; package me.vegetation).</summary>
     VegetationMap = 26,
+    /// <summary>Light probes (.lightprobes: the baked light of a volume of probes; package me.lightprobes).</summary>
+    LightProbes = 28,
 }
 
 /// <summary>

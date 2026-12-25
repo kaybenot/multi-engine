@@ -279,7 +279,8 @@ void GameWarmup::preloadMap(const std::string& name) {
                                                     AssetType::Animation,   AssetType::AudioEvent,   AssetType::Prefab,        AssetType::Action,
                                                     AssetType::UiDocument,  AssetType::UiStyleSheet, AssetType::Foliage,       AssetType::VolumeProfile,
                                                     AssetType::Terrain,     AssetType::TerrainMaterial, AssetType::VisualEffect,
-                                                    AssetType::Vegetation,  AssetType::VegetationMap,   AssetType::SoftBody};
+                                                    AssetType::Vegetation,  AssetType::VegetationMap,   AssetType::SoftBody,
+                                                    AssetType::LightProbes};
     preloaded_ = manager.preloadSet(mapAssetReferences(*map, setup_.content, *setup_.assets, types));
 }
 

@@ -29,7 +29,7 @@ uint4 psSurfaceLight(SurfaceLightVaryings v) : SV_Target
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> viewOut;
 
 // The colors of the sources (ME_BASE_*); the editor's legend has the same ones.
-static const float3 kSourceColors[3] = { float3(0.25, 0.55, 1.0), float3(0.2, 0.85, 0.35), float3(1.0, 0.85, 0.2) };
+static const float3 kSourceColors[4] = { float3(0.25, 0.55, 1.0), float3(0.2, 0.85, 0.35), float3(0.95, 0.85, 0.2), float3(0.75, 0.45, 1.0) };
 static const float3 kWaitsColor = float3(1.0, 0.55, 0.1);  // marked for baking, not baked yet
 
 [shader("compute")]

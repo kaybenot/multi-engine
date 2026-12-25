@@ -14,6 +14,14 @@
     "me.raytracing": "^0.1.0",
     "me.render.universal": "^0.4.0"
   },
+  "editorDependencies": {
+    "me.lightbaking": "^0.1.0",
+    "me.graphics": "^0.4.0",
+    "me.raytracing": "^0.1.0",
+    "me.render.universal": "^0.4.0",
+    "me.rendering": "^0.4.0",
+    "me.netcode": "^0.4.0"
+  },
   "contexts": [
     "server",
     "client",

@@ -249,7 +249,7 @@ bool Sky::createCube(TargetState& t) {
     avd.mipCount = 1;
     avd.layerCount = kAerialSize;
     if (!(t.aerial.view = ctx_->createView(t.aerial.image, avd))) return false;
-    return post_->createBuffer(t.harmonics, "Sky: harmonics", 9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false);
+    return post_->createBuffer(t.harmonics, "Sky: harmonics", 9 * 16, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst | rhi::buffer_usage::TransferSrc, false);
 }
 
 Sky::Bindings Sky::bindings(uint32_t target) const {

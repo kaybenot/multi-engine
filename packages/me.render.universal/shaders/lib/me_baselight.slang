@@ -32,7 +32,7 @@ static const uint ME_BASE_WAITS = 0x80000000u;  // marked for baking, but no bak
 // Where a base light comes from (SurfaceLightSource in C++, me/render/SceneTypes.h).
 static const uint ME_BASE_SKY = 0;        // the sky or the AmbientLight
 static const uint ME_BASE_HARMONICS = 1;  // a record with harmonics of its own
-static const uint ME_BASE_PROBES = 2;     // light probes around the place (me_probes.slang)
+static const uint ME_BASE_PROBES = 3;     // light probes around the place (me_probes.slang)
 
 // A surface without a record.
 MEBaseLight meNoBaseLight()

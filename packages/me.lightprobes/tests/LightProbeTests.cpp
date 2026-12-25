@@ -19,14 +19,19 @@
 
 #include "DeferredLighting.h"
 #include "me/core/Log.h"
+#include "me/lightprobes/LightProbeComponents.h"
 #include "me/lightprobes/ProbeBake.h"
 #include "me/lightprobes/ProbeFile.h"
 #include "me/render/AppWindow.h"
+#include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
 #endif
 #include "me/testing/Check.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+#include "../render/LightProbeRendering.h"
 
 using namespace me;
 using namespace me::lightprobes;
@@ -35,6 +40,7 @@ using render::ProbeGrid;
 using render::ProbeSample;
 using render::ProbeVolume;
 using render::sampleProbes;
+using render::SceneLighting;
 
 namespace {
 
@@ -149,6 +155,58 @@ void testFiles() {
     std::string newer = bytes;
     newer[8] = 9;
     CHECK(!readProbes(newer, &error) && error.find("newer") != std::string::npos);
+}
+
+// A volume of a world as the renderer gets it: it goes where its entity goes (a prefab that is placed or driven around).
+void testWorld() {
+    std::printf("worlds\n");
+    ComponentRegistry registry;
+    registerBuiltins(registry);
+    registerLightProbeComponents(registry);
+    registry.finalize();
+    CHECK(registry.get(registry.idOf(kLightProbeVolumeName)).alwaysRelevant);
+    World world(registry);
+    const EntityId e = world.create();
+    Transform* t = world.add<Transform>(e);
+    LightProbeVolume* v = world.add<LightProbeVolume>(e);
+    render::registerLightProbeRendering();
+    const auto shown = [&] {
+        SceneLighting lighting;
+        for (const render::ExtensionType& type : render::RendererExtensionRegistry::instance().types())
+            if (std::string_view(type.id) == "me.lightprobes") {
+                std::shared_ptr<void> none;
+                type.collect(world, nullptr, lighting, none);
+            }
+        return lighting;
+    };
+    CHECK(shown().probes.empty() && !shown().baked);  // not baked yet
+
+    const ProbeLayout l = probeLayout({3, 3, 3}, 1.0f);
+    auto probes = openProbes(l);
+    auto baked = std::make_shared<BakedProbes>();
+    baked->grid = packProbes(l, 1.0f, probes);
+    baked->corner = Vec3{0, 1.5f, 0} + l.corner;  // (the volume's center is 1.5 m above its entity)
+    constexpr uint64_t kAsset = 0x7E57;
+    putProbes(kAsset, baked);
+    v->data = kAsset;
+    v->intensity = 2.0f;
+    t->position = WorldPosition::at(5e5, 3, 0);
+    SceneLighting lighting = shown();
+    CHECK(lighting.baked && lighting.probes.size() == 1);
+    const Vec3 inside{0.25f, 2.0f, -0.5f};  // of the entity: probe (1.75, 2, 1)
+    const auto light = [&](const SceneLighting& of) { return sampleProbes(of.probes, t->position + rotate(t->rotation, inside), {}); };
+    CHECK(near(light(lighting).light.x, 2 * 2.75f, 5e-3f) && near(light(lighting).light.z, 2 * 2.0f, 5e-3f));
+    t->position = WorldPosition::at(-2e6, 40, 1e6);
+    t->rotation = quatFromYawPitchRoll(1.1f, 0.3f, -0.4f);
+    t->scale = {3, 3, 3};  // (does not count)
+    const Vec3 across = light(lighting).light;
+    CHECK(across.x == 0.0f);  // nothing there before
+    lighting = shown();
+    CHECK(near(light(lighting).light.x, 2 * 2.75f, 1e-2f) && near(light(lighting).light.y, 2 * 3.0f, 1e-2f) && near(light(lighting).light.z, 2 * 2.0f, 1e-2f));
+    v->intensity = 0.0f;  // dark, not gone: the sky does not come in
+    lighting = shown();
+    CHECK(light(lighting).light.x == 0.0f && light(lighting).weight > 0.999f);
+    render::unregisterLightProbeRendering();
 }
 
 // ================================================================================ with a GPU
@@ -358,6 +416,41 @@ void testHouse(const Tracing& t) {
 
 // The house without its front wall, lit by nothing but probes, as the renderer draws it: every pixel must be what reading the
 // grid on the CPU says, near the origin, far from it and turned, forward and deferred.
+// Probes placed by hand: light around them, nothing elsewhere, and no light from the next room either.
+void testPoints(const Tracing& t) {
+    std::printf("probes placed by hand\n");
+    const auto scene = t.scene(house());
+    ProbeBakeSettings s;
+    s.center = {4, 2.7f, 3};
+    s.size = {12, 6, 12};
+    s.spacing = 0.7f;
+    s.samples = 64;
+    s.portionMs = 100;
+    std::string error;
+    auto all = ProbeBake::create(t.tracer, t.distances, scene, s, &error);
+    s.everywhere = false;
+    s.points = {{{2, 4, 3}, 0.8f}, {{6, 1.3f, 3}, 0.0f}};  // under the lamp, and one in the dark
+    auto some = ProbeBake::create(t.tracer, t.distances, scene, s, &error);
+    CHECK(all && some);
+    if (!all || !some) return;
+    all->finish();
+    some->finish();
+    CHECK(some->error().empty() && some->grid() && some->grid()->valid());
+    if (!some->grid()) return;
+    CHECK(some->stats().probes < all->stats().probes / 10 && some->grid()->bricks.size() < all->grid()->bricks.size());
+    ProbeVolume a, b;
+    a.grid = all->grid();
+    b.grid = some->grid();
+    a.corner = b.corner = WorldPosition{} + (s.center + probeLayout(s.size, s.spacing).corner);
+    const auto at = [&](const ProbeVolume& v, Vec3 p) { return sampleProbes({v}, WorldPosition{} + p, {}); };
+    const ProbeSample whole = at(a, {2, 4, 3}), lamp = at(b, {2, 4, 3}), dark = at(b, {6, 1.3f, 3}), far = at(b, {2, 1.3f, 3});
+    std::printf("  %u probes instead of %u; under the lamp %.3f (all of them %.3f), in the dark %.4f\n", some->stats().probes, all->stats().probes,
+                static_cast<double>(lamp.light.x), static_cast<double>(whole.light.x), static_cast<double>(dark.light.x));
+    CHECK(lamp.weight > 0.999f && near(lamp.light.x / whole.light.x, 1.0f, 0.15f));
+    CHECK(dark.weight > 0.999f && luminance(dark.light) < 1e-3f);
+    CHECK(far.weight == 0.0f);
+}
+
 void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& picture) {
     std::printf("the house, drawn\n");
     std::string error;
@@ -480,6 +573,34 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
             view.lighting.probes[0].grid = plain;
             const auto leaking = draw();
             save("without_visibility", leaking);
+
+            // fog takes its light where it is: red in the room with the lamp, dark in the room beside it
+            render::SceneView outside = view;
+            view.lighting.probes[0].grid = bake->grid();
+            view.environment.fog.enabled = view.environment.fog.volumetric = 1;
+            view.environment.fog.meanFreePath = 3.0f;
+            view.environment.fog.temporalBlend = 0.0f;
+            view.environment.fog.maxHeight = 1000.0f;
+            const auto average = [&](Vec3 from) {
+                view.cameraPosition = world(from);
+                view.view = lookAt(from, from + Vec3{0, 0, -1}, {0, 1, 0});
+                const auto with = draw();
+                view.environment.fog.enabled = 0;
+                const auto without = draw();
+                view.environment.fog.enabled = 1;
+                Vec3 more;
+                for (size_t i = 0; i < with.size(); i += 4) {
+                    const auto change = [&](size_t k) { return srgbToLinear(static_cast<float>(with[i + k]) / 255.0f) - srgbToLinear(static_cast<float>(without[i + k]) / 255.0f); };
+                    more = more + Vec3{change(0), change(1), change(2)} * (4.0f / static_cast<float>(with.size()));
+                }
+                return more;
+            };
+            // (the boxes are open to the front: from a little inside)
+            const Vec3 inLight = average({2.0f, 3.9f, 5.7f}), inDark = average({6.0f, 1.4f, 5.7f});
+            std::printf("  fog adds %.3f %.3f %.3f beside the lamp, %.4f %.4f %.4f in the dark room\n", static_cast<double>(inLight.x), static_cast<double>(inLight.y), static_cast<double>(inLight.z),
+                        static_cast<double>(inDark.x), static_cast<double>(inDark.y), static_cast<double>(inDark.z));
+            CHECK(std::abs(inDark.x) < 2e-3f && std::abs(inDark.y) < 2e-3f && std::abs(inLight.x) + std::abs(inLight.y) > 0.01f);
+            view = outside;
         }
         // the same on the CPU
         uint32_t checked = 0, off = 0;
@@ -578,6 +699,7 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
         CHECK(distances != nullptr);
         if (distances) {
             testHouse({app.device(), *tracer, *distances});
+            testPoints({app.device(), *tracer, *distances});
             testDrawn(app, {app.device(), *tracer, *distances}, picture);
         }
         app.device().waitIdle();
@@ -608,6 +730,7 @@ int main(int argc, char** argv) {
     }
     testGrid();
     testFiles();
+    testWorld();
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
     if (gpu || !skip || !*skip || *skip == '0')
         if (testGpu(context, picture, gpu) != 0) return 1;
