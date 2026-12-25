@@ -169,7 +169,7 @@ std::vector<EnvironmentParam> makeParams() {
     add(kGradientSky, "bottom", "Bottom", K::Color, ME_ENV_OFFSET(gradientSky.bottom));
     add(kGradientSky, "diffusion", "Horizon Sharpness", K::Float, ME_ENV_OFFSET(gradientSky.diffusion), 0.1f, 10);
     add(kGradientSky, "intensity", "Intensity (nits)", K::Float, ME_ENV_OFFSET(gradientSky.intensity), 1, 100000, "Luminance of a color value of 1.", {}, true);
-    add(kCubemapSky, "texture", "Panorama", K::Texture, ME_ENV_OFFSET(cubemapSky.texture), 0, 0, "An equirectangular (2:1) image (.png / .jpg). Its brightness comes from Intensity (HDR files are not imported yet).");
+    add(kCubemapSky, "texture", "Panorama", K::Texture, ME_ENV_OFFSET(cubemapSky.texture), 0, 0, "An equirectangular (2:1) picture: .hdr keeps its real brightness, .png and .jpg end at white.");
     add(kCubemapSky, "rotation", "Rotation", K::Float, ME_ENV_OFFSET(cubemapSky.rotation), 0, 360);
     add(kCubemapSky, "intensity", "Intensity (nits)", K::Float, ME_ENV_OFFSET(cubemapSky.intensity), 1, 100000, "Luminance of a texel value of 1.", {}, true);
     add(kCubemapSky, "tint", "Tint", K::Color, ME_ENV_OFFSET(cubemapSky.tint));

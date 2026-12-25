@@ -578,7 +578,7 @@ private:
         if (hdr) ImGui::TextDisabled("%s", tr("HDR picture: linear values, brighter than white too"));
         else if (ImGui::Combo(tr("Texture type"), &kind, kinds, 3)) s.kind = static_cast<TextureKind>(kind), c = true;
         int compression = static_cast<int>(s.compression);
-        const char* compressions[] = {tr("None (exact, 4 to 8 times the memory)"), tr("Low (half the memory of Standard)"), tr("Standard"), tr("High (slower import)")};
+        const char* compressions[] = {tr("None (exact, 4 to 8 times the memory)"), tr("Low (half the memory)"), tr("Standard"), tr("High (slower import)")};
         if (ImGui::Combo(tr("Compression"), &compression, compressions, 4)) s.compression = static_cast<TextureCompression>(compression), c = true;
         ImGui::SetItemTooltip("%s", tr("How the graphics card stores the texture. Low suits distant and noisy pictures without transparency; None pixel art and look-up tables. Normal maps and HDR pictures have a format of their own, which Low does not change."));
         c |= ImGui::Checkbox(tr("Mipmaps"), &s.mipmaps);

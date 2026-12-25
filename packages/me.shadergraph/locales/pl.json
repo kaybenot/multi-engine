@@ -83,7 +83,7 @@
     "Matrices": "Macierze",
     "HDR picture: linear values, brighter than white too": "Obraz HDR: wartości liniowe, także jaśniejsze od bieli",
     "None (exact, 4 to 8 times the memory)": "Brak (dokładnie, 4 do 8 razy więcej pamięci)",
-    "Low (half the memory of Standard)": "Niska (połowa pamięci standardowej)",
+    "Low (half the memory)": "Niska (połowa pamięci)",
     "Standard": "Standardowa",
     "High (slower import)": "Wysoka (wolniejszy import)",
     "Compression": "Kompresja",
