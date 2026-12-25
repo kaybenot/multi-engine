@@ -45,7 +45,8 @@ requests merged so far make an update.
 
 1. The fix goes to `main` as always, labelled `skip-changelog`, with a section for the patch version in `CHANGELOG.md`.
 2. A branch from the version's tag gets the same fix, the patch version in both files (`release.py` `set_version`) and the
-   same `CHANGELOG.md` section. The package ABI stays, so packages do not need a rebuild.
+   same `CHANGELOG.md` section. The package ABI stays, so packages do not need a rebuild. Push it before the next step; GitHub
+   deletes a branch whose pull request was merged, so do not count on an old one being there.
 3. Actions > Release > Run workflow on `main` with that commit as `ref`: it builds, tags and publishes that commit.
 
 The version on `main` stays as it is: the next release pull request still counts from the last tag in `main`'s history.
