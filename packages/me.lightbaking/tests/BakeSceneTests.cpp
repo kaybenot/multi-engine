@@ -23,6 +23,9 @@ namespace me {
 std::unique_ptr<Package> createTerrainPackage();
 }
 
+void testLiveScene();
+void testLiveTerrain();
+
 using namespace me;
 using namespace me::lightbaking;
 using namespace me::raytracing;
@@ -212,6 +215,51 @@ void testTerrain() {
     CHECK(collectBakeScene(w, {}, s) && s.desc.instances.empty());
 }
 
+// As a running game asks: nothing waits, meshes are prepared later and once.
+void testCached() {
+    std::printf("with a cache\n");
+    ComponentRegistry reg;
+    registerAll(reg);
+    World w(reg);
+    model(w, {4, 0, 0}, {2, 3, 1});
+    const EntityId red = model(w, {-4, 0, 0}, {1, 1, 1});
+    w.get<Model>(red)->material = kLeaves;
+    model(w, {500, 0, 0}, {1, 1, 1});
+    const EntityId e = w.create();
+    w.add<Transform>(e)->position = {-128, -4, -128};
+    auto* t = w.add<Terrain>(e);
+    t->data = kTerrain;
+    t->material = kTerrain + 1;
+    BakeSceneCache cache(true);
+    BakeSceneSettings settings{.range = 60, .groundCell = 1.0f, .cache = &cache};
+    BakeScene s, plain;
+    CHECK(collectBakeScene(w, {.range = 60, .groundCell = 1.0f}, plain));
+    CHECK(collectBakeScene(w, settings, s) && !s.missing && s.stamps.size() == s.desc.instances.size());
+    const size_t pieces = s.desc.instances.size() - 2;
+    CHECK(pieces == 4);  // 64 m each, around the middle
+    finishBakeScene(s, cache);
+    CHECK(s.pending.empty() && cache.size() == pieces + 1 && cache.bytes() > 0);
+    RaySceneData data, expected;
+    std::string error;
+    CHECK(buildRayScene(s.desc, {}, data, &error) && buildRayScene(plain.desc, {}, expected, &error));
+    for (int i = 0; i < 400; ++i) {
+        const Vec3 from{static_cast<float>(i % 20) * 5 - 47.7f, 30, static_cast<float>(i / 20) * 5 - 47.3f};
+        const float a = traceNearest(data, from, {0.1f, -1, 0.05f}).t, b = traceNearest(expected, from, {0.1f, -1, 0.05f}).t;
+        CHECK(near(a, b, 1e-3f));
+    }
+    const std::vector<uint64_t> stamps = s.stamps;
+    BakeScene again;
+    CHECK(collectBakeScene(w, settings, again) && again.stamps == stamps);
+    for (const BakeScene::Pending& p : again.pending) CHECK(cache.has(p.key));
+    finishBakeScene(again, cache);
+    CHECK(again.desc.meshes[0].prepared == s.desc.meshes[0].prepared);
+
+    // one prefab alone, turned, and everything but it
+    const BakeBox box{{4, 1.5f, 0}, quatFromYawPitchRoll(kPi, 0, 0), {1.1f, 1.6f, 0.6f}};
+    CHECK(collectBakeScene(w, {.only = box}, s) && s.desc.instances.size() == 1 && near(s.desc.instances[0].objectToWorld.m[3][0], 4, 1e-5f));
+    CHECK(collectBakeScene(w, {.without = {box}}, s) && s.desc.instances.size() == 3);
+}
+
 // A lamp over a floor and the sun on a wall, in lumens and lux: the numbers of the renderer.
 int testBake(bool must) {
     std::printf("gpu\n");
@@ -286,6 +334,9 @@ int main(int argc, char** argv) {
     testCollect();
     testFoliage();
     testTerrain();
+    testCached();
+    testLiveScene();
+    testLiveTerrain();
 #ifdef __EMSCRIPTEN__
     const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
 #else

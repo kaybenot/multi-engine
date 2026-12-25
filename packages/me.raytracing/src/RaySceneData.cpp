@@ -28,26 +28,23 @@ uint32_t packNormal(Vec3 n) {
 }
 
 struct BuiltMesh {
-    std::vector<GpuVertex> vertices;
-    std::vector<GpuTriangle> triangles;  // vertices counted from the mesh's first
-    WideBvh tree;
-    Bounds bounds;
+    std::shared_ptr<const PreparedMesh> mesh;
     std::string error;
 };
 
-void buildMesh(const RayMesh& mesh, bool trees, BuiltMesh& out) {
+void buildMesh(const RayMesh& mesh, bool trees, PreparedMesh& out, std::string& error) {
     const size_t vertexCount = mesh.positions.size(), triangleCount = mesh.indices.size() / 3;
-    if (mesh.indices.size() % 3 != 0) out.error = "the number of indices is not a multiple of three";
-    else if (!mesh.normals.empty() && mesh.normals.size() != vertexCount) out.error = "it needs a normal for every vertex or none";
-    else if (!mesh.uvs.empty() && mesh.uvs.size() != vertexCount * 2) out.error = "it needs two uv numbers for every vertex or none";
-    else if (!mesh.materialSlots.empty() && mesh.materialSlots.size() != triangleCount) out.error = "it needs a material slot for every triangle or none";
-    for (size_t i = 0; i < vertexCount && out.error.empty(); ++i)
-        if (!finite(mesh.positions[i])) out.error = std::format("the position of vertex {} is not a number", i);
-    for (size_t i = 0; i < mesh.indices.size() && out.error.empty(); ++i)
-        if (mesh.indices[i] >= vertexCount) out.error = std::format("index {} names vertex {} of {}", i, mesh.indices[i], vertexCount);
-    for (size_t i = 0; i < mesh.materialSlots.size() && out.error.empty(); ++i)  // (a slot is a place in a list as long as the highest one)
-        if (mesh.materialSlots[i] >= triangleCount) out.error = std::format("triangle {} has material slot {}, more than it has triangles", i, mesh.materialSlots[i]);
-    if (!out.error.empty() || triangleCount == 0) return;
+    if (mesh.indices.size() % 3 != 0) error = "the number of indices is not a multiple of three";
+    else if (!mesh.normals.empty() && mesh.normals.size() != vertexCount) error = "it needs a normal for every vertex or none";
+    else if (!mesh.uvs.empty() && mesh.uvs.size() != vertexCount * 2) error = "it needs two uv numbers for every vertex or none";
+    else if (!mesh.materialSlots.empty() && mesh.materialSlots.size() != triangleCount) error = "it needs a material slot for every triangle or none";
+    for (size_t i = 0; i < vertexCount && error.empty(); ++i)
+        if (!finite(mesh.positions[i])) error = std::format("the position of vertex {} is not a number", i);
+    for (size_t i = 0; i < mesh.indices.size() && error.empty(); ++i)
+        if (mesh.indices[i] >= vertexCount) error = std::format("index {} names vertex {} of {}", i, mesh.indices[i], vertexCount);
+    for (size_t i = 0; i < mesh.materialSlots.size() && error.empty(); ++i)  // (a slot is a place in a list as long as the highest one)
+        if (mesh.materialSlots[i] >= triangleCount) error = std::format("triangle {} has material slot {}, more than it has triangles", i, mesh.materialSlots[i]);
+    if (!error.empty() || triangleCount == 0) return;
 
     const auto corner = [&](size_t t, int c) { return mesh.positions[mesh.indices[t * 3 + c]]; };
     const bool flat = mesh.normals.empty();  // every triangle gets corners of its own, with its normal
@@ -69,6 +66,7 @@ void buildMesh(const RayMesh& mesh, bool trees, BuiltMesh& out) {
         for (int c = 0; c < 3; ++c) boxes[t].add(corner(t, c));
         out.bounds.add(boxes[t]);
     }
+    out.trees = trees;
     if (trees) out.tree = buildWideBvh(boxes, 3);
     out.triangles.resize(triangleCount);
     for (size_t i = 0; i < triangleCount; ++i) {
@@ -81,6 +79,10 @@ void buildMesh(const RayMesh& mesh, bool trees, BuiltMesh& out) {
 
 // The image at `size` x `size`: the average of the pixels under each new one, of their light (not of their sRGB numbers).
 void resample(const RayTexture& in, uint32_t size, uint8_t* out) {
+    if (in.width == size && in.height == size) {
+        std::memcpy(out, in.rgba.data(), in.rgba.size());
+        return;
+    }
     float linear[256];
     for (int i = 0; i < 256; ++i) linear[i] = srgbToLinear(static_cast<float>(i) / 255.0f);
     for (uint32_t y = 0; y < size; ++y)
@@ -226,6 +228,15 @@ uint64_t RaySceneData::bytes() const {
            materials.size() * sizeof(GpuMaterial) + lights.size() * sizeof(GpuLight) + emitters.size() * sizeof(GpuEmitter) + nodes.size() * sizeof(WideNode) + texels.size();
 }
 
+std::shared_ptr<const PreparedMesh> prepareMesh(const RayMesh& mesh, bool trees, std::string* error) {
+    auto out = std::make_shared<PreparedMesh>();
+    std::string why;
+    buildMesh(mesh, trees, *out, why);
+    if (why.empty()) return out;
+    if (error) *error = std::move(why);
+    return nullptr;
+}
+
 bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, RaySceneData& out, std::string* error) {
     out = {};
     const auto fail = [&](std::string why) {
@@ -249,14 +260,19 @@ bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, R
     // ---- meshes, side by side
     std::vector<BuiltMesh> built(desc.meshes.size());
     JobSystem::instance().parallelFor(built.size(), 1, [&](size_t begin, size_t end, unsigned) {
-        for (size_t i = begin; i < end; ++i) buildMesh(desc.meshes[i], settings.trees, built[i]);
+        for (size_t i = begin; i < end; ++i) {
+            const RayMesh& m = desc.meshes[i];
+            const bool ready = m.prepared && (m.prepared->trees || !settings.trees || m.prepared->triangles.empty());
+            if (m.prepared && !ready) built[i].error = "it was prepared without the tree this scene needs";
+            else built[i].mesh = ready ? m.prepared : prepareMesh(m, settings.trees, &built[i].error);
+        }
     });
     uint64_t vertexCount = 0, triangleCount = 0, nodeCount = 0;
     for (size_t i = 0; i < built.size(); ++i) {
         if (!built[i].error.empty()) return fail(std::format("mesh {}: {}", i, built[i].error));
-        vertexCount += built[i].vertices.size();
-        triangleCount += built[i].triangles.size();
-        nodeCount += built[i].tree.nodes.size();
+        vertexCount += built[i].mesh->vertices.size();
+        triangleCount += built[i].mesh->triangles.size();
+        nodeCount += built[i].mesh->tree.nodes.size();
     }
     if (vertexCount > UINT32_MAX || triangleCount > UINT32_MAX || nodeCount > UINT32_MAX / 5) return fail("more vertices or triangles than 32-bit numbers can count");
 
@@ -266,7 +282,7 @@ bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, R
     std::vector<GpuInstance> packed;
     for (uint32_t i = 0; i < desc.instances.size(); ++i) {
         const RayInstance& in = desc.instances[i];
-        const BuiltMesh& mesh = built[in.mesh];
+        const PreparedMesh& mesh = *built[in.mesh].mesh;
         GpuInstance g{};
         if (mesh.triangles.empty() || !invert(in.objectToWorld, g.worldToObject)) continue;
         for (int r = 0; r < 3; ++r)
@@ -289,7 +305,7 @@ bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, R
     WideBvh top;
     if (settings.trees) top = buildWideBvh(boxes, 1);
     uint32_t deepest = 0;
-    for (const BuiltMesh& m : built) deepest = std::max(deepest, m.tree.depth);
+    for (const BuiltMesh& m : built) deepest = std::max(deepest, m.mesh->tree.depth);
     if (top.depth + deepest > kMaxDepth) return fail("the scene's tree is too deep");
 
     // ---- everything one after the other, with places counted from the start of the scene
@@ -298,7 +314,8 @@ bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, R
     out.triangles.reserve(triangleCount);
     out.nodes = std::move(top.nodes);
     out.nodes.reserve(out.nodes.size() + nodeCount);
-    for (BuiltMesh& m : built) {
+    for (BuiltMesh& of : built) {
+        const PreparedMesh& m = *of.mesh;
         RaySceneData::Mesh at;
         at.firstVertex = static_cast<uint32_t>(out.vertices.size());
         at.vertexCount = static_cast<uint32_t>(m.vertices.size());
@@ -311,13 +328,13 @@ bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, R
             for (uint32_t& v : t.vertices) v += at.firstVertex;
             out.triangles.push_back(t);
         }
-        for (WideNode n : m.tree.nodes) {
+        if (settings.trees) for (WideNode n : m.tree.nodes) {
             n.words[4] += at.rootNode;
             n.words[5] += at.firstTriangle;
             out.nodes.push_back(n);
         }
         out.meshes.push_back(at);
-        m = {};
+        of = {};
     }
 
     // ---- textures: only what a material uses
