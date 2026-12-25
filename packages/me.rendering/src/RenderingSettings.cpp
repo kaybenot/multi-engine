@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
@@ -214,6 +215,8 @@ json QualityLevel::write() const {
             {"skyUpdateFrames", skyUpdateFrames},
             {"contactShadowSteps", contactShadowSteps},
             {"ssgiQuality", ssgiQuality},
+            {"reflectionProbeResolution", reflectionProbeResolution},
+            {"reflectionProbeFaces", reflectionProbeFaces},
             {"lodPixelError", lodPixelError},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
@@ -246,6 +249,9 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
     jsonRead(j, "ssgiQuality", ssgiQuality);
     ssgiQuality = std::min<uint32_t>(ssgiQuality, 3);
+    jsonRead(j, "reflectionProbeResolution", reflectionProbeResolution);
+    if (reflectionProbeResolution > 0) reflectionProbeResolution = std::bit_floor(std::clamp<uint32_t>(reflectionProbeResolution, 16, 8192));
+    jsonRead(j, "reflectionProbeFaces", reflectionProbeFaces);
     jsonRead(j, "lodPixelError", lodPixelError);
     lodPixelError = std::max(lodPixelError, 0.0f);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
@@ -282,6 +288,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.skyUpdateFrames = 8;
     low.contactShadowSteps = 6;
     low.ssgiQuality = 1;
+    low.reflectionProbeResolution = 64;
     low.lodPixelError = 2.0f;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
@@ -313,6 +320,8 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.skyUpdateFrames = 2;
     ultra.contactShadowSteps = 16;
     ultra.lodPixelError = 0.5f;
+    ultra.reflectionProbeResolution = 256;
+    ultra.reflectionProbeFaces = 2;
     ultra.vfxDistanceScale = 1.5f;
     ultra.vfxParticleBudget = 4u << 20;
     return {low, medium, high, ultra};

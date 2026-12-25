@@ -37,7 +37,7 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
         if (shader) out = *shader;
         return shader != nullptr;
     };
-    loader.texture = [db](uint64_t id, TextureData& out) { return readTexture(db->importedPath(id, ".tex"), out); };
+    loader.texture = [db](uint64_t id, TextureData& out) { return readTextureForDevice(db->importedPath(id, ".tex"), out); };
     loader.effect = [db](uint64_t id, vfx::CompiledEffect& out) {
         if (db != activeAssets()) return vfx::readCompiledEffect(db->importedPath(id, ".vfxc"), out);
         registerRenderingAssetLoaders();
@@ -66,13 +66,14 @@ void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView&
     const float allowed = quality_.lodPixelError;
     itemLods_.assign(items.size(), 0);
     if (!(allowed > 0.0f)) return;
-    JobSystem::instance().parallelFor(items.size(), 2048, [&](size_t begin, size_t end, unsigned) {
+    JobSystem::instance().parallelFor(items.size(), kLightGrain, [&](size_t begin, size_t end, unsigned) {
         for (size_t i = begin; i < end; ++i) {
             const DrawItem& item = items[i];
             if (item.mesh >= meshes_.size() || meshes_[item.mesh].lods.empty()) continue;
             const GpuMesh& mesh = meshes_[item.mesh];
             const bool posed = item.bones && item.boneCount && item.boneCount == mesh.boneCount;
-            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax);
+            const Sphere s = comesPosed(item) ? instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax)
+                                              : Sphere{cache_->bounds[i].center, cache_->bounds[i].radius};
             const float* scale = item.instance.scale;
             float pixels = pixelsPerMeter * std::max({std::abs(scale[0]), std::abs(scale[1]), std::abs(scale[2])});  // of 1 m of the mesh
             if (!view.orthographic) {
@@ -90,93 +91,170 @@ void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView&
 
 // The order of the draws: opaque items by (queue, shader, materials that share draws, mesh, part), then transparent ones by
 // queue, the farthest first. Keys and places are sorted, not the items: they are big, and there can be tens of thousands.
-std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawItem> items, const Vec3& eye) {
+SceneRenderer::SortedCounts SceneRenderer::sortItems(std::span<const DrawItem> items, const Vec3& eye, bool deferred) {
     ME_PROFILE_SCOPE("Render: sort");
     const uint32_t count = static_cast<uint32_t>(items.size());
-    sortKeys_.resize(count);
-    uint32_t opaque = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        const DrawItem& item = items[i];
-        const ShaderHandle shader = materials_[itemMaterials_[i]].shader;
-        const ShaderRenderState& state = shaders_[shader].meta->state;
-        SortKey& k = sortKeys_[i];
-        const uint64_t queue = static_cast<uint32_t>(state.queue) ^ 0x80000000u;  // (negative ones first)
-        if (state.transparent) {
-            const float dx = item.instance.position[0] - eye.x, dy = item.instance.position[1] - eye.y, dz = item.instance.position[2] - eye.z;
-            k.words[0] = UINT64_MAX;
-            k.words[1] = queue << 32 | uint64_t{~std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz)};
-            k.words[2] = 0;
-        } else {
-            // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
-            uint32_t page = kNoArenaPage >> 1;
-            if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet || item.vertices ? 0x80000000u : 0u);
-            k.words[0] = queue << 32 | shader;
-            k.words[1] = uint64_t{batchMaterial_[itemMaterials_[i]]} << 32 | page;
-            k.words[2] = uint64_t{item.mesh} << 32 | itemIndices(item, itemLods_[i]).first;  // (the part, and which copy of it)
-            ++opaque;
+    std::vector<SortKey>& keys = cache_->keys;
+    std::vector<uint32_t>& order = cache_->order;
+    const uint32_t known = static_cast<uint32_t>(keys.size());  // (items with a key of the last frame, and a place in `order`)
+    keys.resize(count);
+    keyChanged_.assign(count, 0);
+    std::atomic<uint32_t> opaqueCount{0}, gbufferCount{0};
+    JobSystem::instance().parallelFor(count, kLightGrain, [&](size_t begin, size_t end, unsigned) {
+        uint32_t opaque = 0, deferredHere = 0;
+        for (size_t i = begin; i < end; ++i) {
+            const DrawItem& item = items[i];
+            const ShaderHandle shader = materials_[itemMaterials_[i]].shader;
+            const GpuShader& gpuShader = shaders_[shader];
+            const ShaderRenderState& state = gpuShader.meta->state;
+            SortKey k;
+            const uint64_t queue = static_cast<uint32_t>(state.queue) ^ 0x80000000u;  // (negative ones first)
+            if (state.transparent) {
+                const float dx = item.instance.position[0] - eye.x, dy = item.instance.position[1] - eye.y, dz = item.instance.position[2] - eye.z;
+                k.words[0] = UINT64_MAX;
+                k.words[1] = queue << 32 | uint64_t{~std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz)};
+                k.words[2] = 0;
+            } else {
+                // (a shader whose G-buffer pipeline failed is lit forward from the next frame on)
+                const bool gbuffer = deferred && !gpuShader.gbufferFailed && gbufferEligible(*gpuShader.meta);
+                // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
+                uint32_t page = kNoArenaPage >> 1;
+                if (item.mesh < meshes_.size()) page = std::min(meshes_[item.mesh].arenaPage, page) | (meshes_[item.mesh].skinSet || item.vertices ? 0x80000000u : 0u);
+                k.words[0] = uint64_t{!gbuffer} << 63 | queue << 31 | shader;
+                k.words[1] = uint64_t{batchMaterial_[itemMaterials_[i]]} << 32 | page;
+                k.words[2] = uint64_t{item.mesh} << 32 | itemIndices(item, itemLods_[i]).first;  // (the part, and which copy of it)
+                ++opaque;
+                deferredHere += gbuffer;
+            }
+            if (i < known && k == keys[i]) continue;
+            keys[i] = k;
+            keyChanged_[i] = 1;
         }
-    }
+        opaqueCount.fetch_add(opaque, std::memory_order_relaxed);
+        gbufferCount.fetch_add(deferredHere, std::memory_order_relaxed);
+    });
+    const SortedCounts counts{opaqueCount.load(), gbufferCount.load()};
+    changedKeys_.clear();
+    for (uint32_t i = 0; i < count; ++i)
+        if (keyChanged_[i]) changedKeys_.push_back(i);
     // (items with the same key stay in the order they came in)
-    auto before = [this](uint32_t a, uint32_t b) {
-        const SortKey &x = sortKeys_[a], &y = sortKeys_[b];
+    auto before = [&keys](uint32_t a, uint32_t b) {
+        const SortKey &x = keys[a], &y = keys[b];
         for (int w = 0; w < 3; ++w)
             if (x.words[w] != y.words[w]) return x.words[w] < y.words[w];
         return a < b;
     };
-    // the order of the last frame is mostly still right: a scene's items rarely change
-    if (sortOrder_.size() != count) {
-        sortOrder_.resize(count);
-        std::iota(sortOrder_.begin(), sortOrder_.end(), 0u);
+    // The items whose key is the last frame's are still in order among themselves: only the others are sorted, and merged in.
+    if (!changedKeys_.empty() || known != count) {
+        std::sort(changedKeys_.begin(), changedKeys_.end(), before);
+        mergedOrder_.clear();
+        mergedOrder_.reserve(count);
+        auto next = changedKeys_.begin();
+        for (const uint32_t i : order) {
+            if (i >= count || keyChanged_[i]) continue;
+            while (next != changedKeys_.end() && before(*next, i)) mergedOrder_.push_back(*next++);
+            mergedOrder_.push_back(i);
+        }
+        mergedOrder_.insert(mergedOrder_.end(), next, changedKeys_.end());
+        order.swap(mergedOrder_);
     }
-    if (!std::is_sorted(sortOrder_.begin(), sortOrder_.end(), before)) std::sort(sortOrder_.begin(), sortOrder_.end(), before);
     sorted_.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        sorted_[i] = items[sortOrder_[i]];
-        sorted_[i].material = itemMaterials_[sortOrder_[i]];
-        sorted_[i].lod = itemLods_[sortOrder_[i]];
-    }
-    return sorted_.begin() + opaque;
+    drawn_.resize(count);
+    // (the items and their bounds are read in another order than they lie in memory: mostly waiting for it, which threads share)
+    constexpr size_t kCopyGrain = 2048;
+    JobSystem::instance().parallelFor(count, kCopyGrain, [&](size_t begin, size_t end, unsigned) {
+        for (size_t k = begin; k < end; ++k) {
+            const uint32_t i = order[k];
+            DrawItem& item = sorted_[k];
+            item = items[i];
+            item.material = itemMaterials_[i];
+            item.lod = itemLods_[i];
+            const ItemBounds& bounds = cache_->bounds[i];
+            const ShaderHandle shader = materials_[item.material].shader;
+            const bool unbounded = shaders_[shader].meta->state.vertexOffset, posed = comesPosed(item);
+            DrawnItem& d = drawn_[k];
+            d.center = bounds.center;
+            d.half = bounds.half;
+            d.radius = bounds.radius;
+            d.flags = 0;
+            if (item.castShadows && meshes_[item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0].indexCount) d.flags |= DrawnItem::Caster;
+            if (unbounded) d.flags |= DrawnItem::Unbounded;
+            if (unbounded || item.instance.wind > 0.0f) d.flags |= DrawnItem::Changing;
+            if (posed) d.flags |= DrawnItem::Posed;
+            if (k > 0) {
+                const uint32_t previous = order[k - 1];  // (sorted_[k - 1] may be another thread's)
+                const DrawItem& last = items[previous];
+                if (last.mesh == item.mesh && batchMaterial_[itemMaterials_[previous]] == batchMaterial_[item.material] && last.firstIndex == item.firstIndex &&
+                    last.indexCount == item.indexCount && itemLods_[previous] == item.lod)
+                    d.flags |= DrawnItem::LikePrevious;
+            }
+            const uint64_t look = posed ? instanceHash(item.instance) : bounds.look;
+            // (its first index: the part, and which copy of it)
+            d.content = mixHash(mixHash(look, uint64_t{meshSerial(item.mesh)} << 32 | item.material), uint64_t{shader} << 32 | itemIndices(item).first);
+        }
+    });
+    return counts;
 }
 
-void SceneRenderer::findMovingItems(Target& target, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous) {
+void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> items, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous) {
     ME_PROFILE_SCOPE("Render: moving objects");
     movingItems_.clear();
     std::vector<LastTransform>& last = target.lastTransforms;
-    if (!temporal) {
-        last.clear();
-        return;
-    }
-    std::vector<LastTransform>& now = transforms_;
-    now.clear();
-    // Items come in nearly the same order every frame: the one after the last match is looked at first, and only when it is
-    // another one are the keys of the last frame searched.
-    size_t next = 0;
+    if (!temporal || cameraCut) last.clear();
+    if (!temporal) return;
+    auto same = [](const SceneInstance& a, const SceneInstance& b) {
+        return std::memcmp(a.position, b.position, sizeof(a.position)) == 0 && a.yaw == b.yaw && a.pitch == b.pitch && a.roll == b.roll &&
+               std::memcmp(a.scale, b.scale, sizeof(a.scale)) == 0;
+    };
+    // The items come in nearly the same order every frame, whatever order they are drawn in. As long as each is where it
+    // was, only the transforms of those that moved are written. From the first that is not, the rest of the list is made
+    // again, and an item that does not follow the last match is searched for by its key.
+    std::vector<std::pair<uint32_t, SceneInstance>> moved;  // place in `items`, where it was
+    std::vector<LastTransform>& rest = transforms_;
+    rest.clear();
+    bool aligned = true;
+    size_t at = 0, next = 0;  // the item's place in `last`; in `rest`, where its last transform is expected
     std::unordered_map<uint64_t, uint32_t> places;
-    for (size_t i = 0; i < sorted_.size(); ++i) {
-        const DrawItem& item = sorted_[i];
+    for (uint32_t i = 0; i < items.size(); ++i) {
+        const DrawItem& item = items[i];
         if (item.entity == 0) continue;
         const uint64_t key = (uint64_t{item.entity} << 32) | (item.mesh * 0x9E3779B1u ^ item.firstIndex);  // (32 bits: the entity's stay its own)
-        now.push_back({key, item.instance});
-        if (cameraCut || last.empty()) continue;
-        if (next >= last.size() || last[next].key != key) {
+        if (aligned && (at >= last.size() || last[at].key != key)) {
+            aligned = false;
+            rest.assign(last.begin() + static_cast<std::ptrdiff_t>(at), last.end());
+            last.resize(at);
+        }
+        if (aligned) {
+            SceneInstance& was = last[at++].instance;
+            if (same(was, item.instance)) continue;
+            moved.push_back({i, was});
+            was = item.instance;
+            continue;
+        }
+        last.push_back({key, item.instance});
+        if (rest.empty()) continue;
+        if (next >= rest.size() || rest[next].key != key) {
             if (places.empty()) {
-                places.reserve(last.size());
-                for (uint32_t k = 0; k < last.size(); ++k) places[last[k].key] = k;
+                places.reserve(rest.size());
+                for (uint32_t k = 0; k < rest.size(); ++k) places[rest[k].key] = k;
             }
             const auto it = places.find(key);
             if (it == places.end()) continue;
             next = it->second;
         }
-        const SceneInstance& a = last[next++].instance;
-        const SceneInstance& b = item.instance;
-        const bool moved = std::memcmp(a.position, b.position, sizeof(a.position)) != 0 || a.yaw != b.yaw || a.pitch != b.pitch || a.roll != b.roll ||
-                           std::memcmp(a.scale, b.scale, sizeof(a.scale)) != 0;
-        if (moved) {
-            movingItems_.push_back(static_cast<uint32_t>(i));
-            previous.push_back(a);
-        }
+        const SceneInstance& was = rest[next++].instance;
+        if (!same(was, item.instance)) moved.push_back({i, was});
     }
-    last.swap(now);
+    if (aligned) last.resize(at);
+    if (moved.empty()) return;
+    // in drawing order
+    std::vector<uint32_t> movedAt(items.size(), UINT32_MAX);
+    for (uint32_t m = 0; m < moved.size(); ++m) movedAt[moved[m].first] = m;
+    for (uint32_t k = 0; k < sorted_.size(); ++k)
+        if (const uint32_t m = movedAt[cache_->order[k]]; m != UINT32_MAX) {
+            movingItems_.push_back(k);
+            previous.push_back(moved[m].second);
+        }
 }
 
 void SceneRenderer::planMaterialBatches(std::span<const MaterialHandle> used) {
@@ -321,7 +399,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
                 in.pitch = se.pitch;
                 in.roll = se.roll;
                 for (int k = 0; k < 3; ++k) in.scale[k] = 0.5f;
-                in.color[0] = in.color[1] = in.color[2] = in.color[3] = 1.0f;
+                in.tint = 0xFFFFFFFFu;
                 drawable_.push_back(d);
             }
         worldItems = drawable_;
@@ -333,6 +411,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
         target.origin = origin;
     }
     if (origin.x == 0.0f && origin.z == 0.0f) {  // near the world's center: render space is world space
+        updateReflectionProbes(cmd, frameIndex, world, worldItems);
         renderView(cmd, frameIndex, world, worldItems);
         return;
     }
@@ -360,6 +439,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
     }
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
     for (SceneFogVolume& f : view.lighting.fogVolumes) f.position = f.position - origin;
+    for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
     // (view.lighting.effects and the extensions' data stay in world space: ExtensionFrame::origin)
     std::vector<DrawItem>& items = rebased_;
     items.assign(worldItems.begin(), worldItems.end());
@@ -369,7 +449,122 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
         item.instance.position[1] += rest.y;
         item.instance.position[2] = item.instance.position[2] - origin.z + rest.z;
     }
+    updateReflectionProbes(cmd, frameIndex, view, items);
     renderView(cmd, frameIndex, view, items);
+}
+
+// ---- reflection probes: the sides of their cubes whose turn it is, before the view that shows them
+
+void SceneRenderer::updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
+    if (!reflections_) return;
+    reflections_->beginView(cmd, view, quality_);
+    drawProbeSides(cmd, frameIndex, view, items, loadingAssets() > 0);
+}
+
+void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading) {
+    std::optional<ReflectionProbes::Side> side = reflections_->nextSide(cmd, loading);
+    if (!side) return;
+    ME_PROFILE_SCOPE("Render: reflection probes");
+    const TargetHandle target = current_;
+    if (probeTarget_ == 0) probeTarget_ = createTarget();
+    // what a picture must not change for the view it is drawn for
+    beginRingFrame(frameIndex);
+    const bool timed = std::exchange(rings_[frameIndex].timed, true);  // (the frame's GPU time is the view's)
+    const RenderStats stats = stats_;
+    const QualityLevel quality = quality_;
+    const float exposure = preExposure_;
+    const ShadowDebugView debug = std::exchange(shadowDebug_, ShadowDebugView::None);
+    const std::string label(graph_.label());
+    graph_.setLabel("Reflection probes");
+
+    capture_.active = true;
+    capture_.view = target;
+    capture_.clouds = cloudsDrawn_;
+    capture_.ownSky = sky_ && !sky_->bindings(target).skyLighting;
+    capture_.preExposure = post_ ? post_->preExposure(target, view.environment, frameIndex) : 1.0f / kPi;
+    quality_.antiAliasing = AntiAliasing::None;
+    quality_.renderScale = 1.0f;
+    quality_.ambientOcclusion = quality_.screenSpaceReflections = quality_.motionBlur = quality_.depthOfField = false;
+    quality_.contactShadowSteps = 0;
+    quality_.ssgiQuality = 0;
+    quality_.skyUpdateFrames = 1;
+
+    SceneView sideView = view;
+    sideView.orthographic = false;
+    sideView.fovY = 1.57079633f;
+    sideView.nearPlane = std::min(view.nearPlane, 0.05f);
+    sideView.projection = perspective(sideView.fovY, 1.0f, sideView.nearPlane, sideView.farPlane);
+    sideView.drawGrid = false;
+    sideView.cut = true;
+    sideView.deltaTime = 0.0f;
+    std::vector<DrawItem> drawn;
+    bool still = false, filled = false;
+    for (; side; side = reflections_->nextSide(cmd, loading)) {
+        if (!filled || still != side->still) {
+            still = side->still;
+            filled = true;
+            drawn.clear();
+            for (const DrawItem& i : items) {
+                if (still && (i.bones || i.vertices)) continue;
+                drawn.push_back(i);
+                drawn.back().instance.highlight = 0.0f;  // (the editor's selection)
+            }
+            sideView.lighting.effects = still ? std::vector<SceneEffect>{} : view.lighting.effects;
+        }
+        current_ = probeTarget_;
+        ensureTarget(side->size, side->size);
+        sideView.cameraPosition = side->position;
+        sideView.view = lookAt(side->position, side->position + side->forward, side->up);
+        renderView(cmd, frameIndex, sideView, drawn);
+    }
+
+    capture_ = ProbeCapture{};
+    current_ = target;
+    quality_ = quality;
+    preExposure_ = exposure;
+    shadowDebug_ = debug;
+    stats_ = stats;
+    rings_[frameIndex].timed = timed;
+    graph_.setLabel(label);
+}
+
+bool SceneRenderer::bakeReflectionProbe(const SceneView& world, std::span<const DrawItem> worldItems, const SceneReflectionProbe& probe, uint32_t resolution,
+                                        ReflectionProbeAsset& out) {
+    if (!ctx_ || !reflections_ || !reflections_->ready()) return false;
+    const Vec3 origin = renderOriginOf(probe.position);
+    SceneView view = world;
+    view.renderOrigin = origin;
+    view.cameraPosition = world.cameraPosition - origin;
+    for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
+    for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
+    SceneReflectionProbe local = probe;
+    local.position = probe.position - origin;
+    std::vector<DrawItem> items;
+    items.reserve(worldItems.size());
+    for (const DrawItem& i : worldItems) {
+        if (i.mesh == kMeshLoading || i.mesh == kMeshNone || i.mesh == errorMesh_) continue;
+        DrawItem& item = items.emplace_back(i);
+        item.instance.position[0] = i.instance.position[0] - origin.x + i.positionRest.x;
+        item.instance.position[1] += i.positionRest.y;
+        item.instance.position[2] = i.instance.position[2] - origin.z + i.positionRest.z;
+    }
+    ctx_->waitIdle();  // (this frame slot's memory is used again)
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        reflections_->beginView(cmd, view, quality_);
+        reflections_->beginBake(local, origin, resolution);
+        drawProbeSides(cmd, 0, view, items, false);
+    });
+    return reflections_->readBack(out);
+}
+
+void SceneRenderer::refreshReflectionProbes() {
+    if (reflections_) reflections_->refresh();
+}
+
+SceneRenderer::ReflectionProbeStats SceneRenderer::reflectionProbeStats() const {
+    if (!reflections_) return {};
+    const ReflectionProbes::Stats s = reflections_->stats();
+    return {s.shown, s.waiting, s.slots, s.captures};
 }
 
 void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
@@ -452,52 +647,53 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         // full-screen materials (renderer features) cannot draw meshes: the default instead
         return sh.alive && sh.pipeline && !sh.meta->state.fullScreen && sh.meta->state.vertexSource == 0 ? m : MaterialHandle{0};
     };
-    itemMaterials_.resize(items.size());
-    dropUnusedTextured();
-    for (size_t i = 0; i < items.size(); ++i) {
-        itemMaterials_[i] = validMaterial(items[i].material);
-        if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
+    {
+        ME_PROFILE_SCOPE("Render: materials");
+        itemMaterials_.resize(items.size());
+        dropUnusedTextured();
+        for (size_t i = 0; i < items.size(); ++i) {
+            itemMaterials_[i] = validMaterial(items[i].material);
+            if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
+        }
+        planMaterialBatches(itemMaterials_);
     }
-    planMaterialBatches(itemMaterials_);
+    cache_ = &target.items;
+    updateBounds(items);
     chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
-    const auto firstTransparent = sortItems(items, view.cameraPosition);
-    auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
     // a lighting path (Render path in Project Settings > Rendering, LightingPath.h): the opaque items it can draw go
     // first, in their order; the rest of the opaque items keep theirs after them and are drawn forward
     syncLightingPath();
-    size_t gbufferCount = 0;
+    bool deferredView = false;
     if (lightingPath_) {
         LightingPathView lv;
         lv.samples = msaaSamples();
         lv.orthographic = view.orthographic;
         lv.color = kHdrFormat;
         lv.quality = &quality_;
-        if (lightingPath_->acceptsView(lv)) {
-            // (a shader whose G-buffer pipeline failed is lit forward from the next frame on)
-            const auto firstForward = std::stable_partition(sorted_.begin(), firstTransparent, [&](const DrawItem& i) {
-                const GpuShader& sh = shaderOf(i);
-                return !sh.gbufferFailed && gbufferEligible(*sh.meta);
-            });
-            gbufferCount = static_cast<size_t>(firstForward - sorted_.begin());
-        }
+        deferredView = lightingPath_->acceptsView(lv);
     }
+    const SortedCounts sortedCounts = sortItems(items, view.cameraPosition, deferredView);
+    const size_t gbufferCount = sortedCounts.gbuffer, opaqueCount = sortedCounts.opaque;
     lightingPathItems_ = gbufferCount;
-    const size_t opaqueCount = static_cast<size_t>(firstTransparent - sorted_.begin());
 
     build_ = FrameBuild{};
     build_.gbufferCount = gbufferCount;
     build_.view = &view;
     build_.frameIndex = frameIndex;
     build_.opaqueCount = opaqueCount;
+    build_.lightRecords = std::any_of(sorted_.begin(), sorted_.begin() + static_cast<std::ptrdiff_t>(opaqueCount), [this](const DrawItem& d) {
+        return d.light || (d.waitsForBake && shadowDebug_ == ShadowDebugView::LightSources);
+    });
     build_.renderWidth = width_;
     build_.renderHeight = height_;
     // --- moving items (motion vectors): entities whose transform changed since this target's last frame
     std::vector<SceneInstance> prevInstances;
-    findMovingItems(target, temporal, cameraCut, prevInstances);
+    findMovingItems(target, items, temporal, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     surfaceJobs_.clear();
-    for (const DrawItem& item : sorted_) useMaterial(item.material);
+    for (const MaterialHandle m : itemMaterials_) useMaterial(m);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
+    finishDrawnItems();
     planMotionDraws();
     // --- renderer extensions (terrains, water, effects, ...): what they need of this view
     ExtensionFrame extensionFrame;
@@ -529,14 +725,20 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
 
     // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
-    preExposure_ = post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
+    preExposure_ = capture_.active ? capture_.preExposure : post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
     scaledLights_.assign(view.lighting.lights.begin(), view.lighting.lights.end());
-    for (SceneLight& l : scaledLights_) l.intensity = shaderIntensity(l, preExposure_);
+    for (SceneLight& l : scaledLights_) {
+        const bool inBake = view.lighting.baked && l.mode == LightMode::Baked;  // (what a loaded bake holds is not drawn again)
+        l.intensity = inBake ? 0.0f : shaderIntensity(l, preExposure_);
+        l.castShadows &= !inBake;
+    }
 
-    // --- lights -> clusters (the render path)
+    // --- lights -> clusters (the render path), the reflection probes with them
+    std::span<const GpuLight> probes;
+    if (reflections_) probes = reflections_->records();
     switch (renderPath_) {
         case RenderPath::ClusteredForward:
-        default: clusters_->build(view, scaledLights_, maxLights_, gpuLightsWanted(view)); break;
+        default: clusters_->build(view, scaledLights_, maxLights_, gpuLightsWanted(view), probes); break;
     }
     ClusteredLights& cl = *clusters_;
     const bool clustered = cl.lights().size() > cl.globalCount();
@@ -566,7 +768,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     if (build_.casterOcclusion)
         for (const bool valid : effects_->shadowPyramid().valid) build_.lastShadowPyramid |= valid;
-    if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false);
+    if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false, probes);
     if (build_.gpuLights) {
         // the pass's constants: the projection the clusters were cut with, the depth range, the lights
         const float n = std::max(view.nearPlane, 1e-4f), f = std::max(view.farPlane, n * 1.001f);
@@ -743,7 +945,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     runFeatures(InjectionPoint::AfterShadows);
     graph_.beginGroup("Environment");
     // --- the sky: LUTs, its cubemap and harmonics (ambient + reflections), the aerial perspective
-    const bool skyRecorded = sky_ && view.environment.sky.type != static_cast<int32_t>(SkyType::None) && [&] {
+    // (a side of a reflection probe is lit by the sky of the view it is drawn for; the sky itself is not in its picture)
+    const bool skyRecorded = sky_ && (!capture_.active || capture_.ownSky) && view.environment.sky.type != static_cast<int32_t>(SkyType::None) && [&] {
         Sky::Inputs si;
         si.graph = &graph_;
         si.target = current_;
@@ -757,7 +960,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         for (int i = 0; i < 3; ++i) si.sunColor[i] = view.lighting.sunColor[i];
         si.preExposure = preExposure_;
         if (view.environment.sky.type == static_cast<int32_t>(SkyType::Cubemap) && view.environment.cubemapSky.texture)
-            si.panorama = textureView(view.environment.cubemapSky.texture);
+            si.panorama = textureView(view.environment.cubemapSky.texture, &si.panoramaWidth);
         return sky_->record(si);
     }();
     auto readSky = [this, skyRecorded](RGBuilder& b) {
@@ -767,7 +970,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (const RGBuffer h = sky_->harmonicsBuffer()) b.read(h);
     };
     // --- clouds: their shadow map on the ground, the volumetric clouds at a reduced resolution
-    const bool cloudsRecorded = clouds_ && [&] {
+    const bool cloudsRecorded = clouds_ && !capture_.active && [&] {
         Clouds::Inputs ci;
         ci.graph = &graph_;
         ci.target = current_;
@@ -791,13 +994,14 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         ci.cubeScale = Sky::kCubeScale;
         return clouds_->record(ci);
     }();
+    if (!capture_.active) cloudsDrawn_ = cloudsRecorded;
     // everything materials read through the frame set besides the shadow maps
     auto readEnvironment = [this, readSky, cloudsRecorded](RGBuilder& b) {
         readSky(b);
         if (cloudsRecorded && clouds_->shadowTexture()) b.read(clouds_->shadowTexture());
     };
     // --- fog: its frame data, the volumetric froxels (lit by the shadow maps, the sky and the lights)
-    const bool fogRecorded = fog_ && [&] {
+    const bool fogRecorded = fog_ && !capture_.active && [&] {
         Fog::Inputs fi;
         fi.graph = &graph_;
         fi.target = current_;
@@ -920,6 +1124,18 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         lf.stats = &stats_;
     }
     bool gbufferDrawn = false;
+    // the objects' light records on the screen (me_baselight.slang), once the depth is complete: for the lighting path (all
+    // samples), screen-space GI and the debug view (one per pixel)
+    RGTexture surfaceLights, oneSurfaceLight;
+    auto drawnLights = [&] {
+        if (!surfaceLights && build_.lightRecords) surfaceLights = recordSurfaceLights(msaa ? msDepth : build_.depth, msaa ? samples : 1);
+        return surfaceLights;
+    };
+    auto resolvedLights = [&] {
+        if (!oneSurfaceLight && drawnLights())
+            oneSurfaceLight = msaa ? effects_->recordMsaaLightsResolve(graph_, frameIndex, surfaceLights) : surfaceLights;
+        return oneSurfaceLight;
+    };
     auto recordGBuffer = [&] {
         gbufferDrawn = true;
         const bool started = msaa ? msDepthStarted : build_.depthStarted;
@@ -1029,6 +1245,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.pyramid = pyramid;
             si.normals = normals;
             si.motion = build_.motion;
+            si.surfaceLights = resolvedLights();
+            si.noSurfaceLights = noSurfaceLights(1);
             si.invProj = inverse(projection);
             si.preExposure = preExposure_;
             si.pyramidMips = effects_->depthPyramidMips(current_);
@@ -1078,6 +1296,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             readEnvironment(b);
             readScreenEffects(b);
         };
+        lf.surfaceLights = drawnLights();
+        if (!lf.surfaceLights) lf.noSurfaceLights = noSurfaceLights(lf.samples);
         lightingPath_->recordLighting(lf);
     }
     // (without a prepass or a lighting path's G-buffer before it, occlusion culling splits this pass)
@@ -1146,12 +1366,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         for (ExtensionSlot& s : extensions_)
             if (s.active && s.extension->cameraInside()) s.extension->recordCameraInside(graph_, build_.color, build_.depth);
     // the depth range this frame sees (opaque objects, terrains, water): next frames fit the cascades to it
-    if (effects_ && shadowSettings_.fitToDepth && !planner.cascades().empty() && !view.orthographic && build_.depthStarted)
+    if (effects_ && !capture_.active && shadowSettings_.fitToDepth && !planner.cascades().empty() && !view.orthographic && build_.depthStarted)
         effects_->recordDepthRange(graph_, current_, frameIndex, build_.depth, inverse(projection), view.nearPlane,
                                    std::min(view.farPlane, shadowSettings_.distance));
     graph_.endGroup();  // Atmosphere
     // the shadows' debug views (editor): tints the picture after the opaque objects
-    if (shadowDebug_ != ShadowDebugView::None && shadowDebugMaterial_ && build_.colorStarted && build_.depthStarted) {
+    if (shadowDebug_ != ShadowDebugView::None && shadowDebug_ != ShadowDebugView::LightSources && shadowDebugMaterial_ && build_.colorStarted && build_.depthStarted) {
         RGGroup group(graph_, "Debug Views");
         const std::array<float, 4> mode{static_cast<float>(shadowDebug_), 0, 0, 0};
         std::array<float, 4> drawn{};
@@ -1172,6 +1392,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         ctx.height_ = height_;
         ctx.frameIndex_ = frameIndex;
         ctx.fullScreen("Shadow Debug", shadowDebugMaterial_, build_.color, build_.color);
+    }
+    if (shadowDebug_ == ShadowDebugView::LightSources && build_.colorStarted && build_.depthStarted) {
+        RGGroup group(graph_, "Debug Views");
+        recordLightSourcesView(frameIndex, resolvedLights());
     }
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
@@ -1232,7 +1456,15 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     runFeatures(InjectionPoint::BeforePostProcessing);
     // --- post-processing: HDR camera color -> the output (or, when features run after it, a
     // linear image they work on, encoded into the output at the end)
-    {
+    if (capture_.active) {  // a side of a reflection probe: the light itself goes into its cube
+        if (!build_.colorStarted || !build_.depthStarted)
+            graph_.addPass("Clear", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, build_.color, cameraColorLoad(), clearColor);
+                b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
+                return {};
+            });
+        reflections_->recordSide(graph_, frameIndex, build_.color, build_.depth, preExposure_);
+    } else {
         RGGroup group(graph_, "Post-processing");
         bool featuresAfter = false;
         for (const ActiveFeature& f : features_)
@@ -1306,7 +1538,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     runFeatures(InjectionPoint::AfterPostProcessing);
     runFeatures(InjectionPoint::AfterRendering);
-    if (build_.color != build_.output) {
+    if (build_.color != build_.output && !capture_.active) {
         RGGroup group(graph_, "Output");
         // linear (features after post-processing, or no post-processing at all): encode into the output
         if (post_) {
@@ -1334,19 +1566,21 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t blockStride = alignUp(kMaxMaterialBytes, alignment_);
     const size_t firstValue = (build_.used.size() + 1) * blockStride / 16;
     valueData_.clear();
+    std::vector<float> blockOf(materials_.size(), 0.0f);
+    std::vector<std::pair<uint32_t, float>> ownValues;  // items of sorted_ with values of their own: where those are
     {
-        std::vector<float> blockOf(materials_.size(), 0.0f);
         for (size_t k = 0; k < build_.used.size(); ++k)
             if (shaders_[materials_[build_.used[k]].shader].meta->state.instancedMaterials)
                 blockOf[build_.used[k]] = static_cast<float>(k * blockStride / 16 + 1);
         for (SurfaceJob& job : surfaceJobs_)
             for (DrawItem& item : job.items) item.instance.pad[0] = blockOf[item.material];
-        for (DrawItem& item : sorted_) {
-            item.instance.pad[0] = blockOf[item.material];
+        for (uint32_t i = 0; i < sorted_.size() && cache_->values; ++i) {
+            const DrawItem& item = sorted_[i];
             if (!item.values) continue;
             const size_t first = firstValue + valueData_.size() / 4;
-            if (appendValueBlock(item.material, *item.values, valueData_)) item.instance.pad[0] = static_cast<float>(first + 1);
+            if (appendValueBlock(item.material, *item.values, valueData_)) ownValues.push_back({i, static_cast<float>(first + 1)});
         }
+        collectLightRecords(firstValue);
     }
     const size_t valueBytes = valueData_.size() * sizeof(float);
     const size_t materialBytes = (build_.used.size() + 1) * blockStride + valueBytes;
@@ -1411,7 +1645,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
         const EnvironmentSettings& env = view.environment;
         if (fogRecorded) std::memcpy(fd.fog, fog_->frameData(), sizeof(fd.fog));
-        if (cloudsRecorded) std::memcpy(fd.clouds, clouds_->frameData(), sizeof(fd.clouds));
+        if (cloudsRecorded || (capture_.active && capture_.clouds)) std::memcpy(fd.clouds, clouds_->frameData(), sizeof(fd.clouds));
         {
             const WindSettings& wind = env.wind;
             constexpr double kTurn = 6.283185307179586;
@@ -1428,6 +1662,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
+        if (build_.surfaceLightsDrawn) fd.ao[2] = 1.0f;
+        if (l.sunBaked()) fd.ao[3] = 1.0f;
         if (extensionLights.binned && extensionLights.binStride > 1) {
             fd.extensionLights[0] = 1.0f;
             fd.extensionLights[1] = static_cast<float>(extensionLights.binStride - 1);
@@ -1444,8 +1680,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ssr[3] = static_cast<float>(effects_->colorHistoryMips(current_) - 1);
         }
         // the sky: ambient light and reflections from its cubemap, the air (physically based sky)
-        const Sky::Bindings skyBindings = sky_ ? sky_->bindings(current_) : Sky::Bindings{};
-        if (skyRecorded) {
+        const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
+        const Sky::Bindings skyBindings = sky_ ? sky_->bindings(surroundings) : Sky::Bindings{};
+        if (skyRecorded || (capture_.active && skyBindings.skyLighting)) {
             if (skyBindings.skyLighting && env.sky.ambientFromSky) {
                 const float fromCube = preExposure_ / Sky::kCubeScale;
                 fd.sky[0] = 1.0f;
@@ -1453,7 +1690,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 fd.sky[2] = static_cast<float>(Sky::kReflectionMips - 1);
                 fd.sky[3] = fromCube * std::max(env.sky.ambientIntensity, 0.0f);
             }
-            if (skyBindings.aerialPerspective) {
+            if (skyBindings.aerialPerspective && !capture_.active) {
                 fd.atmosphere[0] = static_cast<float>(Sky::kAerialSize);
                 fd.atmosphere[1] = Sky::kAerialDistance;
                 fd.atmosphere[2] = l.sunIntensity * std::exp2(env.sky.exposure) * preExposure_;
@@ -1466,6 +1703,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 for (int i = 0; i < 3; ++i) fd.sunColor[i] *= t[i];
             }
         }
+        if (reflections_) reflections_->frameData(preExposure_, fd.reflectionProbes);
         fd.clusterGrid[0] = static_cast<float>(ClusteredLights::kX);
         fd.clusterGrid[1] = static_cast<float>(ClusteredLights::kY);
         fd.clusterGrid[2] = static_cast<float>(ClusteredLights::kZ);
@@ -1603,8 +1841,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             g.params[1] = sv.render ? 1.0f : 0.0f;  // redrawn this frame (debug view "updates")
             std::memcpy(data + oShadowViews + i * sizeof(ShadowViewGpu), &g, sizeof(g));
         }
-        for (size_t i = 0; i < sorted_.size(); ++i)
-            std::memcpy(data + oInstances + i * sizeof(SceneInstance), &sorted_[i].instance, sizeof(SceneInstance));
+        auto own = ownValues.begin();
+        for (uint32_t i = 0; i < sorted_.size(); ++i) {
+            DrawItem& item = sorted_[i];
+            const bool hasOwn = own != ownValues.end() && own->first == i;
+            item.instance.pad[0] = hasOwn ? (own++)->second : blockOf[item.material];
+            std::memcpy(data + oInstances + i * sizeof(SceneInstance), &item.instance, sizeof(SceneInstance));
+        }
         for (size_t i = 0; i < shadowCasters_.size(); ++i)
             std::memcpy(data + oInstances + (sorted_.size() + i) * sizeof(SceneInstance), &sorted_[shadowCasters_[i]].instance,
                         sizeof(SceneInstance));
@@ -1648,8 +1891,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const rhi::Buffer buffer = ring.buffer.buffer;
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
-            const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[23] = {
+            const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
+            const Sky::Bindings sb = sky_->bindings(surroundings);
+            const rhi::ResourceWrite writes[24] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1665,7 +1909,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(11, ResourceType::SampledTexture, sb.aerial),
                 rhi::bufferWrite(12, ResourceType::StorageBuffer, sb.harmonics),
                 rhi::textureWrite(14, ResourceType::SampledTexture, fog_->volumeView(current_)),
-                rhi::textureWrite(15, ResourceType::SampledTexture, clouds_->shadowView(current_)),
+                rhi::textureWrite(15, ResourceType::SampledTexture, clouds_->shadowView(surroundings)),
                 rhi::textureWrite(16, ResourceType::SampledTexture, effects_->occlusionView(current_)),
                 rhi::textureWrite(17, ResourceType::SampledTexture, effects_->reflectionsView(current_)),
                 rhi::textureWrite(20, ResourceType::SampledTexture, effects_->contactShadowView(current_)),
@@ -1674,6 +1918,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
+                rhi::textureWrite(29, ResourceType::SampledTexture, reflections_->cubes()),
                 // lights of extensions (placeholders without them: the shaders do not read them then)
                 extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
                                        : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1733,6 +1978,7 @@ void SceneRenderer::shutdown() {
     rhi::Device& device = *ctx_;
     ctx_->waitIdle();
     destroyFeatures();
+    destroySurfaceLights();
     shutdownLightingPath();
     shutdownExtensions();  // first: they destroy shaders and materials of their own (effects)
     extensionsVersion_ = 0;  // a renderer that is set up again makes them again
@@ -1756,6 +2002,11 @@ void SceneRenderer::shutdown() {
         effects_->shutdown();
         effects_.reset();
     }
+    if (reflections_) {
+        reflections_->shutdown();
+        reflections_.reset();
+    }
+    probeTarget_ = 0;
     if (sky_) {
         sky_->shutdown();
         sky_.reset();
@@ -1802,6 +2053,8 @@ void SceneRenderer::shutdown() {
         if (s.pipeline) device.destroyPipeline(s.pipeline);
         if (s.shadowPipeline) device.destroyPipeline(s.shadowPipeline);
         for (rhi::Pipeline p : s.prepassPipeline)
+            if (p) device.destroyPipeline(p);
+        for (rhi::Pipeline p : s.lightPipeline)
             if (p) device.destroyPipeline(p);
         for (rhi::Pipeline p : s.gbufferPipeline)
             if (p) device.destroyPipeline(p);

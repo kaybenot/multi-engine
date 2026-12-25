@@ -65,6 +65,7 @@ using Pipeline = Handle<struct PipelineTag>;  // graphics or compute
 using ResourceSet = Handle<struct ResourceSetTag>;
 using ResourceSetPool = Handle<struct ResourceSetPoolTag>;
 using QueryPool = Handle<struct QueryPoolTag>;
+using AccelerationStructure = Handle<struct AccelerationStructureTag>;  // what rays are traced through (Caps::rayQuery)
 
 // ============================================================================== enums
 // Values are Vulkan's (the Vulkan backend casts; others translate with tables).
@@ -75,12 +76,14 @@ enum class Format : uint32_t {
     R8Uint = 13,
     RG8Unorm = 16,
     RGBA8Unorm = 37,
+    RGBA8Snorm = 38,
     RGBA8Srgb = 43,
     BGRA8Unorm = 44,
     BGRA8Srgb = 50,
     RGB10A2Unorm = 64,
     R16Float = 76,
     RG16Float = 83,
+    RGBA16Uint = 95,
     RGBA16Float = 97,
     R32Uint = 98,
     R32Float = 100,
@@ -88,16 +91,31 @@ enum class Format : uint32_t {
     RGB32Float = 106,
     RGBA32Float = 109,
     RG11B10Float = 122,
+    RGB9E5Float = 123,   // sampled only: linear HDR, one exponent for the three channels
     D16Unorm = 124,
     X8D24Unorm = 125,
     D32Float = 126,
     D16UnormS8Uint = 128,
     D24UnormS8Uint = 129,
     D32FloatS8Uint = 130,
+    // Blocks of 4 x 4 texels, sampled only (Caps::textureCompressionBC)
+    BC1Unorm = 133,
+    BC1Srgb = 134,
+    BC5Unorm = 141,
+    BC6HUfloat = 143,
+    BC7Unorm = 145,
+    BC7Srgb = 146,
 };
+/// Stored as blocks of 4 x 4 texels. Copies cover whole blocks: x and y are multiples of 4, width and height too unless
+/// they reach the edge of the mip (its size is given in texels, not rounded up).
+constexpr bool isCompressed(Format f) { return f >= Format::BC1Unorm && f <= Format::BC7Srgb; }
+bool isSrgb(Format f);
 bool isDepthFormat(Format f);
 bool hasStencil(Format f);
 uint32_t bytesPerPixel(Format f);  // uncompressed formats (4 for unknown ones)
+uint32_t bytesPerBlock(Format f);  // of a compressed format; one texel of the others
+/// Bytes of a picture of this size with nothing between its rows.
+uint64_t levelBytes(Format f, uint32_t width, uint32_t height);
 struct TextureDesc;
 /// About how much memory a texture takes: every mip, layer, slice and sample (no alignment or padding).
 uint64_t textureBytes(const TextureDesc& desc);
@@ -134,6 +152,7 @@ inline constexpr Stages BottomOfPipe = 0x2000;
 inline constexpr Stages Host = 0x4000;
 inline constexpr Stages AllGraphics = 0x8000;
 inline constexpr Stages AllCommands = 0x10000;
+inline constexpr Stages AccelerationStructureBuild = 0x2000000;  // Caps::rayQuery only
 inline constexpr Stages Copy = 0x100000000ull;
 inline constexpr Stages Resolve = 0x200000000ull;
 inline constexpr Stages Blit = 0x400000000ull;
@@ -160,6 +179,8 @@ inline constexpr Access HostRead = 0x2000;
 inline constexpr Access HostWrite = 0x4000;
 inline constexpr Access MemoryRead = 0x8000;
 inline constexpr Access MemoryWrite = 0x10000;
+inline constexpr Access AccelerationStructureRead = 0x200000;   // Caps::rayQuery only: builds that read one, shaders that trace
+inline constexpr Access AccelerationStructureWrite = 0x400000;
 inline constexpr Access ShaderSampledRead = 0x100000000ull;
 inline constexpr Access ShaderStorageRead = 0x200000000ull;
 inline constexpr Access ShaderStorageWrite = 0x400000000ull;
@@ -193,6 +214,8 @@ inline constexpr BufferUsage Index = 0x40;
 inline constexpr BufferUsage Vertex = 0x80;
 inline constexpr BufferUsage Indirect = 0x100;
 inline constexpr BufferUsage DeviceAddress = 0x20000;  // Full tier only (Device::bufferAddress)
+// What acceleration structures are built from (vertices, indices, instances); with DeviceAddress. Caps::rayQuery only.
+inline constexpr BufferUsage AccelerationStructureInput = 0x80000;
 }  // namespace buffer_usage
 
 using ShaderStages = uint32_t;
@@ -240,6 +263,7 @@ enum class ResourceType : uint32_t {
     StorageBuffer = 7,
     UniformBufferDynamic = 8,
     StorageBufferDynamic = 9,
+    AccelerationStructure = 1000150000,  // a top level one, for ray queries (Caps::rayQuery)
 };
 
 enum class Filter : uint32_t { Nearest = 0, Linear = 1 };
@@ -492,6 +516,7 @@ struct ResourceWrite {
     TextureView view;
     Layout layout = Layout::ShaderReadOnly;
     Sampler sampler;
+    AccelerationStructure accelerationStructure;
 };
 
 // Shorthands for the common writes.
@@ -515,9 +540,59 @@ inline ResourceWrite textureWrite(uint32_t binding, ResourceType type, TextureVi
     return w;
 }
 
+inline ResourceWrite accelerationStructureWrite(uint32_t binding, AccelerationStructure structure) {
+    ResourceWrite w;
+    w.binding = binding;
+    w.type = ResourceType::AccelerationStructure;
+    w.accelerationStructure = structure;
+    return w;
+}
+
 struct PoolSize {
     ResourceType type = ResourceType::UniformBuffer;
     uint32_t count = 0;
+};
+
+// ============================================================================== ray tracing
+// Hardware ray tracing (Caps::rayQuery, docs/design/ray-tracing.md): triangles go into bottom level structures, instances
+// of those into a top level one, and a shader of any stage asks it what a ray hits (ray queries: no ray tracing pipelines).
+// Without rayQuery a shader walks a tree of its own: package me.raytracing has both behind one interface.
+
+/// Triangles of a bottom level structure: positions (three floats at the start of every vertex) and 32-bit indices.
+/// Buffers need BufferUsage::AccelerationStructureInput | DeviceAddress; they may go once the build is done.
+struct AccelerationGeometry {
+    Buffer vertices;
+    uint64_t vertexOffset = 0;  // bytes
+    uint32_t vertexStride = 12;
+    uint32_t vertexCount = 0;
+    Buffer indices;
+    uint64_t indexOffset = 0;  // bytes
+    uint32_t indexCount = 0;
+    bool opaque = true;  // false: a ray query stops at its triangles and lets the shader decide (alpha clip)
+};
+
+/// One instance of a top level structure, as the GPU reads it (VkAccelerationStructureInstanceKHR).
+struct AccelerationInstance {
+    float transform[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // object to world, three rows of four
+    uint32_t customIndex : 24 = 0;                               // what the shader gets (CommittedInstanceID)
+    uint32_t mask : 8 = 0xFF;                                    // a ray sees it when (mask & the ray's mask) != 0
+    uint32_t reserved : 24 = 0;
+    uint32_t flags : 8 = 0;     // acceleration_instance::*
+    uint64_t structure = 0;     // Device::accelerationStructureAddress of a bottom level one
+};
+static_assert(sizeof(AccelerationInstance) == 64);
+namespace acceleration_instance {
+inline constexpr uint32_t DisableCulling = 0x1;  // both sides of the triangles are hit whatever the ray asks for
+inline constexpr uint32_t ForceOpaque = 0x4;     // whatever the geometry says
+inline constexpr uint32_t ForceNonOpaque = 0x8;
+}  // namespace acceleration_instance
+
+struct AccelerationStructureDesc {
+    bool topLevel = false;
+    std::span<const AccelerationGeometry> geometries;  // bottom level: only the counts and strides matter here
+    uint32_t maxInstances = 0;                         // top level
+    bool fastBuild = false;  // built often (moving things): a quicker build, slower rays
+    const char* name = nullptr;
 };
 
 // ============================================================================== commands' data
@@ -651,6 +726,11 @@ struct Caps {
     // Vulkan: descriptor indexing of Vulkan 1.2, Full tier only; WebGPU: no.
     uint32_t resourceTables = 0;
     bool bufferDeviceAddress = false;  // Full only
+    // Shaders can trace rays with the GPU's ray tracing units (createAccelerationStructure, ray queries). Vulkan:
+    // VK_KHR_ray_query and VK_KHR_acceleration_structure, Full tier only; WebGPU: no.
+    bool rayQuery = false;
+    std::string rayQueryReason;  // why (not), e.g. "no VK_KHR_ray_query"
+    uint32_t accelerationScratchAlignment = 256;  // offsets into the scratch buffer of builds
     bool timestamps = false;           // GPU timing of passes
     float timestampPeriodNs = 1.0f;
     // The most queries one timestamp pool (createTimestampPool) can have. WebGPU: 4095 (a query set
@@ -658,6 +738,10 @@ struct Caps {
     uint32_t maxTimestampQueries = UINT32_MAX;
     uint32_t uniformOffsetAlignment = 256;  // dynamic / bound uniform buffer offsets
     uint32_t storageOffsetAlignment = 256;
+    // The BC formats can be sampled: every desktop GPU; phones mostly cannot.
+    bool textureCompressionBC = false;
+    // Textures of compressed formats have sides that are multiples of 4 (their smaller mips may not). WebGPU's rule.
+    bool compressedSizesInBlocks = false;
     uint64_t maxStorageBufferRange = 128ull << 20;  // the most bytes one storage buffer binding covers
     float maxAnisotropy = 1.0f;
     // MSAA sample counts (bit n: 2^n samples) usable for color and depth targets that are sampled later
@@ -793,6 +877,26 @@ public:
     ResourceSet createTable(ResourceSetLayout layout, uint32_t size);
     void destroyTable(ResourceSet table);  // deferred
 
+    // ---- ray tracing (Caps::rayQuery; without it: none, 0)
+    /// Room for an acceleration structure like `desc`; CommandList::build* fills it.
+    AccelerationStructure createAccelerationStructure(const AccelerationStructureDesc& desc);
+    void destroyAccelerationStructure(AccelerationStructure structure);  // deferred
+    /// What AccelerationInstance::structure is.
+    virtual uint64_t accelerationStructureAddress(AccelerationStructure structure) const {
+        (void)structure;
+        return 0;
+    }
+    /// Bytes of scratch memory a build needs (a GpuOnly buffer with Storage | DeviceAddress).
+    virtual uint64_t accelerationScratchSize(AccelerationStructure structure) const {
+        (void)structure;
+        return 0;
+    }
+    /// Bytes the structure takes on the GPU.
+    virtual uint64_t accelerationStructureSize(AccelerationStructure structure) const {
+        (void)structure;
+        return 0;
+    }
+
     // ---- GPU timing
     virtual QueryPool createTimestampPool(uint32_t count) = 0;
     virtual void destroyQueryPool(QueryPool pool) = 0;  // deferred
@@ -892,6 +996,11 @@ protected:
         return {};
     }
     virtual void destroyTableImpl(ResourceSet table) { (void)table; }
+    virtual AccelerationStructure createAccelerationStructureImpl(const AccelerationStructureDesc& desc) {
+        (void)desc;
+        return {};
+    }
+    virtual void destroyAccelerationStructureImpl(AccelerationStructure structure) { (void)structure; }
     // Background compilation (Caps::backgroundPipelines): a record in the Pending state whose
     // compile job the backend gives to runPipelineJob(). Backends without it never get these calls.
     virtual Pipeline createGraphicsPipelineAsyncImpl(const GraphicsPipelineDesc& desc) { return createGraphicsPipelineImpl(desc); }

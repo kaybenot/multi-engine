@@ -302,6 +302,93 @@ void testVegetation(AppWindow& app, SceneRenderer& scene, const std::string& out
     std::printf("  its shadows: %llu triangles (without %llu)\n", static_cast<unsigned long long>(stats.shadowTriangles), static_cast<unsigned long long>(without.shadowTriangles));
     CHECK(stats.shadowTriangles > without.shadowTriangles + 10000);
 
+    // ---- the same plants without the terrain's rules: placed by the game, on an entity of their own
+    {
+        PlacedPlants& placed = PlacedPlants::instance();
+        const auto compare = [&](const char* what, const Image& rules, const Image& own, double most) {
+            const double share = static_cast<double>(differing(rules, own)) / static_cast<double>(own.rgba.size() / 4);
+            std::printf("  %s placed by the game: %.2f%% of the pixels differ\n", what, 100.0 * share);
+            own.writePpm(outPrefix + "_placed_" + what + ".ppm");
+            CHECK(share < most);
+        };
+        world.get<Volume>(air)->profile = blow(0.0f);
+        const EntityId piece = world.create();
+        const Vec3 corner{0.0f, 3.0f, 0.0f};
+        world.add<Transform>(piece)->position = corner;
+
+        // grass: the ground's heights at the terrain's own samples, the same seed
+        for (const EntityId e : planted) world.get<Vegetation>(e)->set = meadowId;
+        const Image rules = draw(true);
+        const uint64_t rulesTriangles = stats.triangles;
+        const auto tufts = [&] {  // by their square
+            std::map<std::pair<int32_t, int32_t>, Vec3> all;
+            plantsIn(world).each([&](const PlantGrid& g) {
+                const Vec3 from = view.position - Vec3(g.origin);
+                for (uint32_t z = 0; z < g.rows; ++z)
+                    for (uint32_t x = 0; x < g.columns; ++x)
+                        if (g.distanceTo(from, x, z) < 60.0f)
+                            for (const PlantInstance& p : g.at(x, z, 0.0f, true)->plants) all[{p.x, p.z}] = g.origin + p.position;
+            });
+            return all;
+        };
+        const auto byRules = tufts();
+        for (const EntityId e : planted) world.get<Vegetation>(e)->set = 0;
+        GroundGrid grid{0.0f, 0.0f, 2.0f, 257, 257, {}, {}};
+        for (uint32_t z = 0; z < grid.rows; ++z)
+            for (uint32_t x = 0; x < grid.columns; ++x)
+                grid.heights.push_back(ground(corner.x + 2.0f * static_cast<float>(x), corner.z + 2.0f * static_cast<float>(z)) - corner.y);
+        Plant blades = meadow.plants[0];
+        blades.shadowDistance = -1.0f;
+        const uint64_t lawn = placed.addGrass(world, piece, blades, grid, 1);
+        CHECK(lawn != 0);
+        const Image own = draw(true);
+        CHECK(differing(earth, own) > own.rgba.size() / 4 / 4);
+        // the same tufts, each within centimeters: the terrain has its own way between samples and its own normals, which moves
+        // thin blades by a pixel here and there
+        const auto byGame = tufts();
+        size_t shared = 0;
+        float apart = 0.0f;
+        for (const auto& [square, foot] : byGame)
+            if (const auto it = byRules.find(square); it != byRules.end()) {
+                ++shared;
+                apart = std::max(apart, std::sqrt(distanceSq(foot, it->second)));
+            }
+        std::printf("  grass by rules and by the game: %zu tufts in common, at most %.4f m apart, %llu and %llu triangles\n", shared, apart,
+                    static_cast<unsigned long long>(rulesTriangles), static_cast<unsigned long long>(stats.triangles));
+        CHECK(shared > 50000 && apart < 0.03f);
+        // (a cell of the piece is as large as one of the terrain, and begins where one does: the same ones are near)
+        CHECK(stats.triangles == rulesTriangles);
+        compare("grass", rules, own, 0.03);
+        CHECK(placed.remove(lawn));
+        CHECK(differing(earth, draw(true)) == 0);
+
+        // trees, near ones as models and far ones as pictures
+        at->position = {256.0f, ground(256, 256) + 14.0f, 256.0f};
+        set.plants[0].drawDistance = 0.0f;  // (which ones are left out far away is drawn by lot)
+        set.plants[1].drawDistance = 0.0f;
+        CHECK(set.save(root / "Assets" / "all.vegetation", &error));
+        const uint64_t allId = assets.ensure(root / "Assets" / "all.vegetation");
+        for (const EntityId e : planted) world.get<Vegetation>(e)->set = allId;
+        const Image woods = draw(true);
+        const RenderStats woodsStats = stats;
+        std::vector<PlantPlace> places[2];
+        plantsIn(world).each([&](const PlantGrid& g) {
+            for (uint32_t z = 0; z < g.rows; ++z)
+                for (uint32_t x = 0; x < g.columns; ++x)
+                    for (const PlantInstance& p : g.at(x, z, 0.0f, true)->plants) places[g.index].push_back({(g.origin + p.position) - WorldPosition(corner), p.rotation, p.scale, p.color});
+        });
+        for (const EntityId e : planted) world.get<Vegetation>(e)->set = 0;
+        for (size_t k = 0; k < 2; ++k) CHECK(placed.add(world, piece, set.plants[k], places[k]) != 0);
+        const Image game = draw(true);
+        std::printf("  %zu trees and %zu stones: %u instances in %u draws, %llu triangles (by rules %u, %u, %llu)\n", places[0].size(), places[1].size(), stats.instances,
+                    stats.drawCalls, static_cast<unsigned long long>(stats.triangles), woodsStats.instances, woodsStats.drawCalls, static_cast<unsigned long long>(woodsStats.triangles));
+        compare("trees", woods, game, 0.01);
+        CHECK(stats.triangles < woodsStats.triangles * 11 / 10 && stats.triangles * 11 / 10 > woodsStats.triangles);
+        world.destroy(piece);
+        CHECK(collected({view}).empty() && placed.in(world).empty());
+        placed.forget(world);
+    }
+
     scene.setQuality(qualityBefore);
     scene.setTarget(0);
     scene.destroyTarget(output);

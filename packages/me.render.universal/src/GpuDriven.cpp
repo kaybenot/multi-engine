@@ -44,6 +44,11 @@ constexpr size_t kTileChunkBytes = 16u << 20;
 // The bytes of a bit field (meBitFieldSize in shaders/lib/me_cullbits.slang).
 constexpr size_t bitFieldBytes(size_t n) { return ((n + 31) / 32 + (n + 1023) / 1024) * 4; }
 
+void grow(Vec3& boundsMin, Vec3& boundsMax, const Vec3& lo, const Vec3& hi) {
+    boundsMin = {std::min(boundsMin.x, lo.x), std::min(boundsMin.y, lo.y), std::min(boundsMin.z, lo.z)};
+    boundsMax = {std::max(boundsMax.x, hi.x), std::max(boundsMax.y, hi.y), std::max(boundsMax.z, hi.z)};
+}
+
 uint32_t groups64(size_t n) { return static_cast<uint32_t>((n + 63) / 64); }
 
 // Waits of the culling passes: the draws of earlier culling have read their arguments and instances before they are
@@ -157,30 +162,31 @@ bool SceneRenderer::gpuCullingWanted(size_t opaqueCount) const {
 }
 
 bool SceneRenderer::occlusionWanted(size_t opaqueCount) const {
-    if (occlusionCulling_ == GpuWork::Off || !cullLatePipeline_ || !effects_) return false;
+    if (occlusionCulling_ == GpuWork::Off || !cullLatePipeline_ || !effects_ || capture_.active) return false;
     return occlusionCulling_ == GpuWork::On || opaqueCount >= kOcclusionFrom;
 }
 
 // Parts of extensions alone (a terrain with few objects on it): the scene's items may stay on the CPU then.
 bool SceneRenderer::partsOcclusionWanted(uint32_t parts) const {
-    if (occlusionCulling_ == GpuWork::Off || gpuCulling_ == GpuWork::Off || !cullPipeline_ || !cullLatePipeline_ || !effects_ || parts == 0) return false;
+    if (occlusionCulling_ == GpuWork::Off || gpuCulling_ == GpuWork::Off || !cullPipeline_ || !cullLatePipeline_ || !effects_ || parts == 0 || capture_.active) return false;
     return occlusionCulling_ == GpuWork::On || parts >= kOcclusionFromParts;
 }
 
 bool SceneRenderer::casterOcclusionWanted(const SceneView& view, size_t opaqueCount) const {
     if (!casterOcclusion_ || !occlusionWanted(opaqueCount)) return false;
     const SceneLighting& lighting = view.lighting;
-    if (!shadowsConfigured_ || !shadowSettings_.enabled || !lighting.sunCastShadows || lighting.sunIntensity <= 0.0f || lighting.sunShadowStrength <= 0.0f) return false;
+    if (!shadowsConfigured_ || !shadowSettings_.enabled || !lighting.sunShadows()) return false;
     return occlusionCulling_ == GpuWork::On || ctx_->caps().multiDrawIndirect;
 }
 
 void SceneRenderer::planBatches(size_t opaqueCount) {
+    ME_PROFILE_SCOPE("Render: draw batches");
     cullBatches_.clear();
     size_t first = 0;
     while (first < opaqueCount) {
         size_t last = first + 1;
         if (!skinnedItem(first))
-            while (last < opaqueCount && sameDraw(first, last)) ++last;
+            while (last < opaqueCount && (drawn_[last].flags & DrawnItem::LikePrevious) && !skinnedItem(last)) ++last;  // (sameDraw())
         const DrawItem& head = sorted_[first];
         const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
         const GpuMesh& mesh = meshes_[h];
@@ -195,7 +201,7 @@ void SceneRenderer::planBatches(size_t opaqueCount) {
         b.mesh = h;
         b.material = head.material;
         b.buffers = buffersOf(first, h, head.material);
-        for (size_t i = first; i < last && !b.casters; ++i) b.casters = sorted_[i].castShadows && mesh.indexCount;
+        for (size_t i = first; i < last && !b.casters; ++i) b.casters = (drawn_[i].flags & DrawnItem::Caster) != 0;
         cullBatches_.push_back(b);
         first = last;
     }
@@ -210,18 +216,11 @@ void SceneRenderer::planBuckets() {
     shadowBuckets_.clear();
     batchBuckets_.assign(cullBatches_.size() * kBucketWords, kNoBucket);
     const uint32_t most = build_.compactDraws ? std::max(ctx_->caps().maxIndirectDraws, 1u) : UINT32_MAX;
-    const auto* items = reinterpret_cast<const CullItemGpu*>(cullItems_.data());
     auto add = [&](CullBucket& bucket, const CullBatch& b) {
         bucket.instances += b.count;
         bucket.triangles += uint64_t{b.indexCount / 3} * b.count;
-        for (uint32_t i = b.first; i < b.first + b.count; ++i) {
-            const CullItemGpu& c = items[i];
-            bucket.unbounded |= (c.flags & kCullNever) != 0;
-            const Vec3 center{c.sphere[0], c.sphere[1], c.sphere[2]}, half{c.extent[0], c.extent[1], c.extent[2]};
-            const Vec3 lo = center - half, hi = center + half;
-            bucket.boundsMin = {std::min(bucket.boundsMin.x, lo.x), std::min(bucket.boundsMin.y, lo.y), std::min(bucket.boundsMin.z, lo.z)};
-            bucket.boundsMax = {std::max(bucket.boundsMax.x, hi.x), std::max(bucket.boundsMax.y, hi.y), std::max(bucket.boundsMax.z, hi.z)};
-        }
+        bucket.unbounded |= b.unbounded;
+        grow(bucket.boundsMin, bucket.boundsMax, b.boundsMin, b.boundsMax);
     };
     auto runs = [&](std::vector<CullBucket>& buckets, bool shadow) {
         const uint32_t count = static_cast<uint32_t>(cullBatches_.size());
@@ -407,35 +406,37 @@ void SceneRenderer::planCulling(const SceneView& view, const Mat4& viewProj, siz
         opaqueCount = 0;
         cullBatches_.clear();
     }
-    std::vector<uint32_t> batchOf(opaqueCount, 0);
-    for (uint32_t b = 0; b < cullBatches_.size(); ++b)
-        for (uint32_t i = 0; i < cullBatches_[b].count; ++i) batchOf[cullBatches_[b].first + i] = b;
     cullItems_.resize(opaqueCount * sizeof(CullItemGpu));
     auto* items = reinterpret_cast<CullItemGpu*>(cullItems_.data());
-    JobSystem::instance().parallelFor(opaqueCount, 2048, [&](size_t begin, size_t end, unsigned) {
-        for (size_t i = begin; i < end; ++i) {
-            const DrawItem& item = sorted_[i];
-            const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
-            const GpuMesh& mesh = meshes_[h];
-            const bool posed = skinnedItem(i);
-            Vec3 half;
-            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax, &half);
-            CullItemGpu& c = items[i];
-            c = CullItemGpu{};
-            c.sphere[0] = s.center.x;
-            c.sphere[1] = s.center.y;
-            c.sphere[2] = s.center.z;
-            c.sphere[3] = s.radius;
-            c.extent[0] = half.x;
-            c.extent[1] = half.y;
-            c.extent[2] = half.z;
-            c.extent[3] = 0.0f;
-            c.batch = batchOf[i];
-            c.first = cullBatches_[c.batch].first;
-            if (item.castShadows && mesh.indexCount) c.flags |= kCullCaster;
-            // vertex animation (wind, waves) moves vertices outside the mesh's bounds: never culled
-            const ShaderHandle shader = materials_[item.material].shader;
-            if (shaders_[shader].meta && shaders_[shader].meta->state.vertexOffset) c.flags |= kCullNever;
+    // (whole batches per job: about kLightGrain items, a batch may have more)
+    const size_t batchGrain = std::max<size_t>(1, cullBatches_.size() * kLightGrain / std::max<size_t>(opaqueCount, 1));
+    JobSystem::instance().parallelFor(cullBatches_.size(), batchGrain, [&](size_t begin, size_t end, unsigned) {
+        for (size_t b = begin; b < end; ++b) {
+            CullBatch& batch = cullBatches_[b];
+            batch.unbounded = false;
+            batch.boundsMin = {1e30f, 1e30f, 1e30f};
+            batch.boundsMax = {-1e30f, -1e30f, -1e30f};
+            for (uint32_t i = batch.first; i < batch.first + batch.count; ++i) {
+                const DrawnItem& d = drawn_[i];
+                CullItemGpu c;
+                c.sphere[0] = d.center.x;
+                c.sphere[1] = d.center.y;
+                c.sphere[2] = d.center.z;
+                c.sphere[3] = d.radius;
+                c.extent[0] = d.half.x;
+                c.extent[1] = d.half.y;
+                c.extent[2] = d.half.z;
+                c.extent[3] = 0.0f;
+                c.batch = static_cast<uint32_t>(b);
+                c.first = batch.first;
+                if (d.flags & DrawnItem::Caster) c.flags |= kCullCaster;
+                if (d.flags & DrawnItem::Unbounded) {  // (wind, waves move vertices outside the mesh's bounds: never culled)
+                    c.flags |= kCullNever;
+                    batch.unbounded = true;
+                }
+                grow(batch.boundsMin, batch.boundsMax, d.center - d.half, d.center + d.half);
+                items[i] = c;
+            }
         }
     });
     if (build_.gpuCulling) planBuckets();
@@ -960,6 +961,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
                 case CulledPass::Camera: pipeline = pipelineFor(mat, colorFormat, depthFormat, -1, -1, -1, samples); break;
                 case CulledPass::GBuffer: pipeline = gbufferPipelineFor(material.shader, colorFormats, samples, backgroundFor(mat)); break;
                 case CulledPass::Prepass: pipeline = prepassPipelineFor(material.shader, samples, backgroundFor(mat)); break;
+                case CulledPass::SurfaceLights: pipeline = surfaceLightPipelineFor(material.shader, samples, backgroundFor(mat)); break;
                 case CulledPass::Shadow: pipeline = shadowPipelineFor(material.shader, backgroundFor(mat)); break;
             }
         }

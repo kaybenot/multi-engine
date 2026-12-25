@@ -57,6 +57,9 @@ struct Collider {
     // first sees the collider waiting for it. Something that moves right where the shape is still makes the tick wait. Of a
     // body with several shapes: one that says so is enough. docs/design/collision-loading.md
     uint32_t background = 0;
+    // Mesh: 1 = the ground goes on past the border of this mesh (another piece of it lies there), so nothing bumps into the
+    // border. Edges inside the mesh (a curb, a ledge) stay as they are. Terrains side by side need nothing.
+    uint32_t seamless = 0;
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };

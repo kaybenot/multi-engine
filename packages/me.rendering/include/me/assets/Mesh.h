@@ -18,8 +18,9 @@ struct MeshVertex {
     float normal[3];
     uint32_t color;  // RGBA8 (material base color baked per vertex for now)
     float uv[2];
+    uint32_t tangent;  // packTangent(): where the texture's U grows, for normal maps. 0: none, shaders work it out per pixel
 };
-static_assert(sizeof(MeshVertex) == 36);
+static_assert(sizeof(MeshVertex) == 40);
 
 // Skinned meshes: which bones move a vertex and how much (parallel to MeshData::vertices).
 // Up to four influences; weights are unorm16 and add up to 65535. Bone indices point into the
@@ -39,7 +40,7 @@ struct SubMesh {
 static_assert(sizeof(SubMesh) == 16);
 
 // A copy of the mesh with fewer triangles, drawn when it is far away: its triangles use the same vertices. Made by the
-// importers (packages/me.rendering/editor/MeshLods.h, docs/design/mesh-lod.md).
+// importers and for meshes made in code (me/assets/MeshLods.h, docs/design/mesh-lod.md).
 struct MeshLod {
     float error = 0.0f;             // m, how far its surface is from the full mesh's at most
     std::vector<uint32_t> indices;
@@ -65,13 +66,15 @@ struct MeshData {
 };
 
 bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::string* error = nullptr);
-std::string meshBytes(const MeshData& mesh);  // what writeMesh() writes
+// What writeMesh() writes. `simplifyWhenRead`: without the mesh's own simplified copies; readMesh() makes them, so whoever draws
+// the mesh pays for them, on the job that loads it (for meshes in memory only, not for files).
+std::string meshBytes(const MeshData& mesh, bool simplifyWhenRead = false);
 bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* error = nullptr);
 void computeBounds(MeshData& mesh);
 void computeNormals(MeshData& mesh);  // smooth: each vertex between the triangles that share it
 // Format version of a .mesh file (0 if it is not one): importers redo older files.
 uint32_t meshFileVersion(const std::filesystem::path& path);
-inline constexpr uint32_t kMeshFileVersion = 4;  // 2: skin, 3: submeshes, 4: simplified copies
+inline constexpr uint32_t kMeshFileVersion = 5;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents
 
 // Placeholder: unit cube standing on the ground (y from 0 to 1), white.
 MeshData makeCubeMesh();
@@ -111,12 +114,31 @@ bool hasRuntimeMesh(uint64_t id);
 
 // The same for game code (C#: RuntimeMeshes.Set), under a name both ends of a network game work the id out from, with
 // collision, and used like an imported model: me/assets/RuntimeMeshes.h says what an owner is and when it goes. Bounds and
-// normals must be there (computeBounds, computeNormals). 0 with `error` when it is no usable mesh. Any thread.
-uint64_t setRuntimeMesh(uint64_t owner, std::string_view name, const MeshData& mesh, bool draw, bool collide, std::string* error = nullptr);
+// normals must be there (computeBounds, computeNormals). `simplify`: who draws it makes the simplified copies for the distance
+// (meshBytes) unless mesh.lods has some. 0 with `error` when it is no usable mesh. Any thread.
+uint64_t setRuntimeMesh(uint64_t owner, std::string_view name, const MeshData& mesh, bool draw, bool collide, std::string* error = nullptr, bool simplify = false);
 
 inline uint32_t packColor(float r, float g, float b, float a = 1.0f) {
     auto c = [](float v) { return static_cast<uint32_t>(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f); };
     return c(r) | (c(g) << 8) | (c(b) << 16) | (c(a) << 24);
+}
+
+// MeshVertex::tangent, RGBA8 snorm: a unit vector and in the last byte which way the bitangent goes. The bitangent is
+// cross(normal, tangent) * sign and points to the top of the image (normal maps with green up, as in glTF).
+inline uint32_t packTangent(Vec3 t, bool mirrored) {
+    auto c = [](float v) {
+        const float s = (v <= -1 ? -1.0f : v >= 1 ? 1.0f : v) * 127.0f;
+        return static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(s < 0 ? s - 0.5f : s + 0.5f)));
+    };
+    return c(t.x) | (c(t.y) << 8) | (c(t.z) << 16) | (c(mirrored ? -1.0f : 1.0f) << 24);
+}
+// The vector (about unit length) and whether it is mirrored; false when the vertex has none.
+inline bool unpackTangent(uint32_t packed, Vec3& t, bool& mirrored) {
+    if (packed == 0) return false;
+    auto c = [packed](int shift) { return static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>(packed >> shift))) / 127.0f; };
+    t = {c(0), c(8), c(16)};
+    mirrored = c(24) < 0;
+    return true;
 }
 
 }  // namespace me

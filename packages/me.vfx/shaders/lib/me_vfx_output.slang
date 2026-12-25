@@ -392,6 +392,7 @@ float4 psMain(VfxVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     g.instance.tint = v.color;
     g.instance.roll = 0;
     g.instance.highlight = 0;
+    g.instance.light = 0;
     g.positionWS = v.positionWS;
     g.positionOS = v.positionWS - vfxCenterWS(P);
     g.normalWS = normalize(frontFace ? v.normalWS : -v.normalWS);
@@ -442,6 +443,7 @@ float4 psMain(VfxVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     surface.emission = s.emission;
     surface.occlusion = s.occlusion;
     surface.alpha = alpha;
+    surface.light = meNoBaseLight();
 #if ME_HAS_NORMAL
     surface.normalWS = normalize(g.tangentWS * s.normal.x + g.bitangentWS * s.normal.y + g.normalWS * s.normal.z);
 #else

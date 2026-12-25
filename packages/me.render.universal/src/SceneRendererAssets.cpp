@@ -517,63 +517,24 @@ void GpuResources::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
 // ================================================================================== textures
 
 TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asset) {
+    if (!data.flat()) {
+        logError("texture {}: layers and cube maps cannot be used as a material's texture", AssetDatabase::idToString(asset));
+        return 0;
+    }
     GpuTexture tex;
     tex.width = data.width;
     tex.height = data.height;
     tex.asset = asset;
-    tex.serial = ++textureSerial_;
-    const uint32_t mips = static_cast<uint32_t>(data.mips.size());
-    const rhi::Format format = data.srgb ? rhi::Format::RGBA8Srgb : rhi::Format::RGBA8Unorm;
-    size_t total = 0;
-    for (const auto& m : data.mips) total += m.size();
-    Buffer staging;
-    if (mips == 0 || !createImage(tex.image, "Texture", format, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color,
-                                  data.width, data.height, mips) ||
-        !createBuffer(staging, "Upload staging", total, rhi::buffer_usage::TransferSrc, true)) {
-        logError("texture upload failed ({}x{})", data.width, data.height);
+    tex.image.image = createTexture(*ctx_, data);
+    if (!tex.image.image) return 0;
+    rhi::ViewDesc vd;
+    vd.mipCount = static_cast<uint32_t>(data.mips.size());
+    tex.image.view = ctx_->createView(tex.image.image, vd);
+    if (!tex.image.view) {
         destroyImageLater(tex.image);
-        destroyBufferLater(staging);
         return 0;
     }
-    std::vector<rhi::BufferTextureCopy> copies;
-    size_t offset = 0;
-    uint32_t w = data.width, h = data.height;
-    for (uint32_t i = 0; i < mips; ++i) {
-        std::memcpy(static_cast<uint8_t*>(staging.mapped) + offset, data.mips[i].data(), data.mips[i].size());
-        rhi::BufferTextureCopy c{};
-        c.bufferOffset = offset;
-        c.texture.mip = i;
-        c.texture.width = w;
-        c.texture.height = h;
-        copies.push_back(c);
-        offset += data.mips[i].size();
-        w = std::max(1u, w / 2);
-        h = std::max(1u, h / 2);
-    }
-    ctx_->flush(staging.buffer, 0, total);
-    rhi::Texture image = tex.image.image;
-    rhi::Buffer src = staging.buffer;
-    ctx_->immediate([&](rhi::CommandList& cmd) {
-        rhi::TextureBarrier b;
-        b.texture = image;
-        b.srcStages = rhi::stage::None;
-        b.dstStages = rhi::stage::AllTransfer;
-        b.dstAccess = rhi::access::TransferWrite;
-        b.oldLayout = rhi::Layout::Undefined;
-        b.newLayout = rhi::Layout::TransferDst;
-        b.mipCount = mips;
-        b.layerCount = 1;
-        cmd.barrier(b);
-        cmd.copyBufferToTexture(src, image, rhi::Layout::TransferDst, copies);
-        b.srcStages = rhi::stage::AllTransfer;
-        b.srcAccess = rhi::access::TransferWrite;
-        b.dstStages = rhi::stage::FragmentShader | rhi::stage::VertexShader;
-        b.dstAccess = rhi::access::ShaderSampledRead;
-        b.oldLayout = rhi::Layout::TransferDst;
-        b.newLayout = rhi::Layout::ShaderReadOnly;
-        cmd.barrier(b);
-    });
-    destroyBufferLater(staging);
+    tex.serial = ++textureSerial_;
     textures_.push_back(tex);
     return static_cast<TextureHandle>(textures_.size() - 1);
 }
@@ -778,6 +739,8 @@ void MaterialSystem::destroyShader(ShaderHandle handle) {
     if (shadowPipeline) device.destroyPipeline(shadowPipeline);
     for (rhi::Pipeline prepassPipeline : s.prepassPipeline)
         if (prepassPipeline) device.destroyPipeline(prepassPipeline);
+    for (rhi::Pipeline p : s.lightPipeline)
+        if (p) device.destroyPipeline(p);
     for (rhi::Pipeline p : s.gbufferPipeline)
         if (p) device.destroyPipeline(p);
     for (const PipelineVariant& v : s.variants)

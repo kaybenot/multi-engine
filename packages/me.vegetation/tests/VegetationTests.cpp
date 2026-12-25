@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <thread>
@@ -18,6 +19,7 @@
 #include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/testing/Check.h"
+#include "me/vegetation/PlantGrids.h"
 #include "me/vegetation/Scatter.h"
 #include "me/vegetation/VegetationStore.h"
 #include "me/world/Builtins.h"
@@ -351,6 +353,137 @@ void testCells(const fs::path& dir) {
     setActiveAssets(nullptr);
 }
 
+// Plants a game places itself, without a terrain.
+void testPlaced() {
+    std::printf("placed by the game\n");
+    PlacedPlants& placed = PlacedPlants::instance();
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerTerrainComponents(reg);
+    registerVegetationComponents(reg);
+    reg.finalize();
+    World world(reg), other(reg);
+    const EntityId piece = world.create();
+    const WorldPosition corner = WorldPosition::at(1000000.25, 20.0, -64.0);  // (far away: positions stay exact)
+    world.add<Transform>(piece)->position = corner;
+
+    Plant oak;
+    oak.name = "Oak";
+    oak.mesh = 77;
+    oak.collision = true;
+    oak.collisionRadius = 0.5f;
+    std::vector<PlantPlace> places;
+    for (int i = 0; i < 2000; ++i) places.push_back({{static_cast<float>(i % 50) * 10.0f, 1.0f, static_cast<float>(i / 50) * 10.0f}, {}, 1.0f + static_cast<float>(i % 3), 0xFF00FF00u});
+    places[7].scale = 0.0f;  // these two are not there
+    places[8].position.y = std::numeric_limits<float>::quiet_NaN();
+    places[9].rotation = {0, 0, 0, 0};  // (as a C# default: upright)
+    const uint64_t id = placed.add(world, piece, oak, places);
+    CHECK(id != 0 && placed.has(id) && placed.in(world).size() == 1 && placed.in(other).empty());
+    CHECK(placed.add(world, 12345, oak, places) == 0 && placed.add(world, piece, oak, {}) == 0);
+    CHECK(placed.add(world, piece, oak, std::span(places).subspan(7, 2)) == 0);
+
+    const auto count = [](const World& w) {
+        size_t plants = 0;
+        plantsIn(w).each([&](const PlantGrid& g) {
+            for (uint32_t z = 0; z < g.rows; ++z)
+                for (uint32_t x = 0; x < g.columns; ++x)
+                    if (const auto c = g.at(x, z, 0.0f, true)) plants += c->plants.size();
+        });
+        return plants;
+    };
+    CHECK(count(world) == 1998);
+    std::set<int32_t> seen;
+    std::set<uint64_t> serials;
+    int outside = 0, unsorted = 0, cells = 0;
+    plantsIn(world).each([&](const PlantGrid& g) {
+        CHECK(g.entity == piece && g.patch && g.origin.exactX() == 1000000.25);
+        for (uint32_t z = 0; z < g.rows; ++z)
+            for (uint32_t x = 0; x < g.columns; ++x) {
+                const auto c = g.at(x, z, 0.0f);
+                ++cells;
+                serials.insert(c->serial);
+                for (size_t i = 0; i < c->plants.size(); ++i) {
+                    const PlantInstance& p = c->plants[i];
+                    seen.insert(p.x);
+                    outside += g.distanceTo(p.position, x, z) > 1e-3f;
+                    unsorted += i > 0 && p.order < c->plants[i - 1].order;
+                    CHECK(lengthSq(p.position - places[static_cast<size_t>(p.x)].position) == 0.0f && p.color == 0xFF00FF00u && std::abs(p.rotation.w - 1.0f) < 1e-6f);
+                }
+            }
+    });
+    CHECK(seen.size() == 1998 && outside == 0 && unsorted == 0 && cells > 1 && cells < 200 && serials.size() == static_cast<size_t>(cells));
+
+    // the tree an axe hit; it moves with its entity
+    const PlantHit hit = plantNear(world, corner + Vec3{120.3f, 5.0f, 30.2f}, 1.0f, true);
+    CHECK(hit.found && hit.entity == piece && hit.name == "Oak" && hit.mesh == 77 && hit.key == (PlantKey{static_cast<uint32_t>(id), 3 * 50 + 12, 0}));
+    CHECK(!plantNear(world, corner + Vec3{125.0f, 0.0f, 35.0f}, 1.0f).found);
+    world.get<Transform>(piece)->position = {0, 0, 0};
+    CHECK(plantNear(world, {120.3f, 0, 30.2f}, 1.0f).found);
+    world.get<Transform>(piece)->position = corner;
+
+    // few plants far apart: not a cell for every bit of ground between them
+    const PlantPlace apart[2] = {{{0, 0, 0}, {}}, {{1.0e7f, 0, 1.0e7f}, {}}};
+    const uint64_t two = placed.add(world, piece, oak, apart);
+    CHECK(two != 0 && count(world) == 2000);
+    CHECK(placed.remove(two) && !placed.remove(two) && !placed.has(two) && count(world) == 1998);
+
+    // grass: on the ground, also where two pieces meet; nothing in the hole and on the road
+    const auto high = [](float x, float z) { return 2.0f * std::sin(x * 0.1f) + 0.1f * z; };
+    const auto pieceOf = [&](float ox, bool hole) {
+        GroundGrid g{0.0f, 0.0f, 1.0f, 65, 33, {}, {}};
+        for (uint32_t z = 0; z < g.rows; ++z)
+            for (uint32_t x = 0; x < g.columns; ++x) {
+                const bool gone = hole && x == 20 && z == 20;
+                g.heights.push_back(gone ? std::numeric_limits<float>::quiet_NaN() : high(ox + static_cast<float>(x), static_cast<float>(z)));
+                g.amounts.push_back(hole && x < 10 ? 0.0f : 1.0f);
+            }
+        return g;
+    };
+    Plant grass;
+    grass.kind = PlantKind::Grass;
+    grass.id = 1;
+    grass.spacing = 0.5f;
+    grass.slopeMax = 80.0f;
+    const EntityId left = other.create(), right = other.create();
+    other.add<Transform>(left)->position = {-64.0f, 0, 0};
+    other.add<Transform>(right);
+    CHECK(placed.addGrass(other, left, grass, pieceOf(-64.0f, false), 3) != 0);
+    const uint64_t second = placed.addGrass(other, right, grass, pieceOf(0.0f, true), 3);
+    CHECK(second != 0);
+    GroundGrid broken = pieceOf(0.0f, false);
+    broken.heights.pop_back();
+    CHECK(placed.addGrass(other, right, grass, broken, 3) == 0);
+    std::map<Place, int> squares;
+    int floating = 0, wrong = 0;
+    plantsIn(other).each([&](const PlantGrid& g) {
+        CHECK(!g.at(0, 0, 0.0f));  // (in the background)
+        placed.finishJobs();
+        CHECK(g.at(0, 0, 0.0f) != nullptr);
+        for (uint32_t z = 0; z < g.rows; ++z)
+            for (uint32_t x = 0; x < g.columns; ++x)
+                for (const PlantInstance& p : g.at(x, z, 0.0f, true)->plants) {
+                    ++squares[{p.x, p.z}];
+                    const Vec3 at = g.origin + p.position;
+                    floating += std::abs(at.y - high(at.x, at.z)) > 0.02f;
+                    wrong += at.x > 0.0f && (at.x < 9.0f || (std::abs(at.x - 20.0f) < 1.0f && std::abs(at.z - 20.0f) < 1.0f));
+                }
+    });
+    int missing = 0, twice = 0;
+    for (int z = 0; z < 63; ++z)
+        for (int x = -127; x < 0; ++x) missing += !squares.count({x, z});
+    for (const auto& [place, n] : squares) twice += n > 1;
+    CHECK(floating == 0 && wrong == 0 && missing == 0 && twice == 0 && squares.size() > 14000);
+
+    // gone with the entity, and with the world
+    other.destroy(right);
+    CHECK(placed.in(other).size() == 1 && !placed.has(second));
+    placed.forget(other);
+    CHECK(placed.in(other).empty());
+    CHECK(placed.has(id));
+    placed.forget(world);
+    CHECK(!placed.has(id) && !placed.remove(id));
+}
+
 }  // namespace
 
 int main() {
@@ -360,6 +493,7 @@ int main() {
     testFiles(dir);
     testScatter();
     testCells(dir);
+    testPlaced();
     std::error_code ec;
     fs::remove_all(dir, ec);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);

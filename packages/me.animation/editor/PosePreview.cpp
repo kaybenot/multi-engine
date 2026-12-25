@@ -244,8 +244,7 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
         render::DrawItem item;
         item.mesh = plane_;
         item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
-        for (float& c : item.instance.color) c = 0.5f;
-        item.instance.color[3] = 1.0f;
+        item.instance.tint = render::packTint(0.5f, 0.5f, 0.5f);
         items.push_back(item);
     }
     palettes_.resize(figures.size());
@@ -260,9 +259,8 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
         item.instance.position[1] = f.offset.y;
         item.instance.position[2] = f.offset.z;
         item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
-        for (float& c : item.instance.color) c = 1.0f;
         if (f.tinted) {
-            item.instance.color[0] = 0.55f, item.instance.color[1] = 0.8f, item.instance.color[2] = 1.0f;
+            item.instance.tint = render::packTint(0.55f, 0.8f, 1.0f);
             item.instance.highlight = 0.6f;
         }
         if (f.skeleton && f.pose.size() == f.skeleton->bones.size()) {
@@ -283,8 +281,7 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
             }
         }
         if (f.ghost > 0.0f) {
-            item.instance.color[0] = f.ghostColor.x, item.instance.color[1] = f.ghostColor.y, item.instance.color[2] = f.ghostColor.z;
-            item.instance.color[3] = std::min(f.ghost, 1.0f);
+            item.instance.tint = render::packTint(f.ghostColor.x, f.ghostColor.y, f.ghostColor.z, f.ghost);
             item.instance.highlight = 0.0f;
             item.castShadows = false;
             if (const render::MaterialHandle ghost = renderer_->ghostMaterial()) {
@@ -325,7 +322,6 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
         item.instance.position[0] = p.transform.m[0][3];
         item.instance.position[1] = p.transform.m[1][3];
         item.instance.position[2] = p.transform.m[2][3];
-        for (float& c : item.instance.color) c = 1.0f;
         Model m;
         m.mesh = p.model;
         m.material = p.material ? p.material : static_cast<uint64_t>(BuiltinMaterial::DefaultLit);

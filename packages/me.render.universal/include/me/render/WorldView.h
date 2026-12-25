@@ -38,9 +38,7 @@ inline DrawItem makeDrawItem(SceneRenderer& renderer, const Transform& t, const 
         item.material = renderer.materialFor(model->material);
         item.castShadows = (model->flags & kModelNoShadowCasting) == 0;
         item.layers = model->layers;
-        for (int i = 0; i < 4; ++i) in.color[i] = static_cast<float>((model->tint >> (i * 8)) & 255) / 255.0f;
-    } else {
-        in.color[0] = in.color[1] = in.color[2] = in.color[3] = 1.0f;
+        in.tint = model->tint;
     }
     return item;
 }
@@ -118,6 +116,9 @@ ItemView itemView(const SceneView& view);
 // What the pose source needs to know of a view (package me.animation poses models outside every view less often):
 // `camera` the Camera entity it is of, none for a free one.
 SkinPoseView skinPoseView(const SceneView& view, EntityId camera = kInvalidEntity);
+
+// What a bake of the light does with an entity (its Static marker, Model and LightBaking component).
+LightBakingRole lightBakingOf(const World& world, EntityId e);
 
 // True for entities that are only a light (any light component, no Model).
 bool isLightOnly(const World& world, EntityId e, ComponentId modelId);

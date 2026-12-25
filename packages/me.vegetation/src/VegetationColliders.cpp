@@ -18,6 +18,7 @@
 #include "me/terrain/TerrainData.h"
 #include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainStore.h"
+#include "me/vegetation/PlantGrids.h"
 #include "me/vegetation/VegetationStore.h"
 #include "me/world/World.h"
 
@@ -242,17 +243,112 @@ std::shared_ptr<const StaticColliderField> plantsOf(const World& world, const st
     return std::make_shared<PlantField>(std::move(tiles));
 }
 
+// The plants a game placed itself (PlacedPlants.h), as they were when it was made: patches do not change.
+class PlacedField final : public StaticColliderField {
+public:
+    explicit PlacedField(std::vector<PlacedPlants::Placed> placed) : placed_(std::move(placed)) {
+        for (const PlacedPlants::Placed& p : placed_) {
+            reach_ = std::max(reach_, p.patch->overhang());
+            square_ = std::max({square_, p.patch->cell * static_cast<float>(p.patch->columns), p.patch->cell * static_cast<float>(p.patch->rows)});
+        }
+        for (uint32_t i = 0; i < placed_.size(); ++i) forSquares(rectOf(placed_[i]), [&](uint64_t key) { squares_[key].push_back(i); });
+    }
+
+    bool sameAs(const std::vector<PlacedPlants::Placed>& placed) const {
+        return std::equal(placed.begin(), placed.end(), placed_.begin(), placed_.end(),
+                          [](const auto& a, const auto& b) { return a.patch == b.patch && distanceSq(a.origin, b.origin) == 0.0f; });
+    }
+
+    void collect(const StaticColliderRect& rect, std::vector<StaticCapsule>& out) const override {
+        forCells(rect, [&](const PlacedPlants::Placed& p, const PlantCell& cell) {
+            const Plant& kind = p.patch->plant;
+            for (const PlantInstance& i : cell.plants) {
+                const WorldPosition foot = p.origin + i.position;
+                if (foot.x < rect.x0 || foot.x >= rect.x1 || foot.z < rect.z0 || foot.z >= rect.z1) continue;
+                out.push_back({p.patch->entity, foot, i.rotation, kind.collisionRadius * i.scale, kind.collisionHeight * i.scale, {}, false});
+            }
+        });
+    }
+
+    bool heights(const StaticColliderRect& rect, float& low, float& high) const override {
+        bool any = false;
+        forCells(rect, [&](const PlacedPlants::Placed& p, const PlantCell& cell) {
+            const float tall = cell.maxScale * std::max(p.patch->plant.collisionHeight, 2.0f * p.patch->plant.collisionRadius);
+            const float a = p.origin.y + cell.minHeight - tall, b = p.origin.y + cell.maxHeight + tall;  // (one may hang from a ceiling)
+            low = any ? std::min(low, a) : a;
+            high = any ? std::max(high, b) : b;
+            any = true;
+        });
+        return any;
+    }
+
+    float reach() const override { return reach_; }
+
+private:
+    static StaticColliderRect rectOf(const PlacedPlants::Placed& p) {
+        const float x = p.origin.x + p.patch->x0, z = p.origin.z + p.patch->z0;
+        return {x, z, x + p.patch->cell * static_cast<float>(p.patch->columns), z + p.patch->cell * static_cast<float>(p.patch->rows)};
+    }
+    // The squares of the index (as large as the largest patch: each is in four of them at most).
+    template <class Each>
+    void forSquares(const StaticColliderRect& r, Each&& each) const {
+        const auto square = [this](float v) { return static_cast<int64_t>(std::clamp(std::floor(v / square_), -1.0e9f, 1.0e9f)); };
+        for (int64_t z = square(r.z0); z <= square(r.z1); ++z)
+            for (int64_t x = square(r.x0); x <= square(r.x1); ++x) each(uint64_t{static_cast<uint32_t>(x)} << 32 | static_cast<uint32_t>(z));
+    }
+    template <class Each>
+    void forCells(const StaticColliderRect& r, Each&& each) const {
+        std::vector<uint32_t> found;
+        forSquares(r, [&](uint64_t key) {
+            if (const auto it = squares_.find(key); it != squares_.end()) found.insert(found.end(), it->second.begin(), it->second.end());
+        });
+        std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        for (const uint32_t i : found) {
+            const PlacedPlants::Placed& p = placed_[i];
+            const PlantPatch& patch = *p.patch;
+            // (a little more: rounding may put a plant next to its cell's border on the other side of the rectangle's)
+            const double left = p.origin.exactX() + static_cast<double>(patch.x0), back = p.origin.exactZ() + static_cast<double>(patch.z0);
+            const auto index = [&](float at, double from) { return std::floor((static_cast<double>(at) - from) / static_cast<double>(patch.cell)); };
+            const double x0 = index(r.x0 - 0.01f, left), x1 = index(r.x1 + 0.01f, left), z0 = index(r.z0 - 0.01f, back), z1 = index(r.z1 + 0.01f, back);
+            const double lastX = patch.columns - 1.0, lastZ = patch.rows - 1.0;
+            // (what stands on the last border belongs to the last cell)
+            if (x1 < 0.0 || z1 < 0.0 || x0 > lastX + 1.0 || z0 > lastZ + 1.0) continue;
+            for (auto z = static_cast<uint32_t>(std::clamp(z0, 0.0, lastZ)); z <= static_cast<uint32_t>(std::min(z1, lastZ)); ++z)
+                for (auto x = static_cast<uint32_t>(std::clamp(x0, 0.0, lastX)); x <= static_cast<uint32_t>(std::min(x1, lastX)); ++x)
+                    if (const std::shared_ptr<const PlantCell> cell = patch.at(x, z); cell && !cell->plants.empty()) each(p, *cell);
+        }
+    }
+
+    std::vector<PlacedPlants::Placed> placed_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> squares_;
+    float square_ = 32.0f, reach_ = 0.0f;
+};
+
+std::shared_ptr<const StaticColliderField> placedOf(const World& world, const std::shared_ptr<const StaticColliderField>& last) {
+    std::vector<PlacedPlants::Placed> placed = PlacedPlants::instance().in(world);
+    std::erase_if(placed, [](const PlacedPlants::Placed& p) { return !(p.patch->overhang() > 0.0f); });
+    if (placed.empty()) return nullptr;
+    if (last && static_cast<const PlacedField*>(last.get())->sameAs(placed)) return last;
+    return std::make_shared<PlacedField>(std::move(placed));
+}
+
 int g_registered = 0;
 constexpr const char* kId = "me.vegetation";
+constexpr const char* kPlacedId = "me.vegetation.placed";
 
 }  // namespace
 
 void registerVegetationColliders() {
-    if (g_registered++ == 0) addStaticColliderSource(kId, plantsOf);
+    if (g_registered++ > 0) return;
+    addStaticColliderSource(kId, plantsOf);
+    addStaticColliderSource(kPlacedId, placedOf);
 }
 
 void unregisterVegetationColliders() {
-    if (g_registered > 0 && --g_registered == 0) removeStaticColliderSource(kId);
+    if (g_registered == 0 || --g_registered > 0) return;
+    removeStaticColliderSource(kId);
+    removeStaticColliderSource(kPlacedId);
 }
 
 }  // namespace me

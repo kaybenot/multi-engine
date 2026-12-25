@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Rays through a scene on the GPU, and a path tracer on top: the light that arrives at points of the scene (lightmap texels, light probes, pixels) after any number of bounces, from the sky, lamps, the sun and glowing surfaces. Uses the graphics card's ray tracing units (Vulkan ray queries), and a tree of the scene walked in a compute shader on cards without them. What light baking is built on.": "Promienie przez scenę na karcie graficznej i oparty na nich path tracer: światło, które dociera do punktów sceny (tekseli lightmapy, light probe'ów, pikseli) po dowolnej liczbie odbić, z nieba, lamp, słońca i świecących powierzchni. Korzysta z jednostek śledzenia promieni karty (ray query w Vulkanie), a na kartach bez nich przechodzi drzewo sceny w compute shaderze. Na tym opiera się wypiekanie światła."
+  }
+}

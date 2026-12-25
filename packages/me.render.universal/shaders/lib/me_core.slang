@@ -55,7 +55,9 @@ struct MEFrame
     float4 cloudShadow;  // x = 1 on, yz = world xz of the map's center, w = 1 / its size (m)
     float4 cloudShadow2; // x = world y of the clouds' base
     // screen-space effects (me_lighting.slang)
-    float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light
+    float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light,
+                         // z = 1 the pass Surface Lights was drawn (me_baselight.slang),
+                         // w = 1 the main light is in the base light of surfaces already (LightMode::Baked)
     float4 ssr;          // x = 1 screen-space reflections (bindings 17, 24), y = min smoothness, z = history exposure ratio, w = its last mip
     // lights of renderer extensions, e.g. particle lights (me_lighting.slang)
     float4 extensionLights; // x = 1 lights of renderer extensions in the cluster bins (bindings 18, 19), y = lights per cluster
@@ -70,9 +72,15 @@ struct MEFrame
     // the wind (me_wind.slang)
     float4 wind;          // xy = where it blows to (x, z; unit length), z = m/s, w = gusts 0..1
     float4 wind2;         // x = 2 pi / size of the gusts (1/m), y = how far they have come (radians)
+    // reflection probes (me_reflectionprobes.slang; binding 29)
+    float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
+
+// Data of materials and objects, one after another: the values of every material drawn this frame, entities' own values
+// (component MaterialValues, meProperty in generated shaders) and the objects' light records (me_baselight.slang).
+[[vk::binding(25, 0)]] StructuredBuffer<float4> meObjectData;
 
 static const float ME_PI = 3.14159265358979;
 
@@ -128,6 +136,7 @@ struct MEInstance
     float4 tint;      // linear rgba
     float roll;
     float highlight;  // editor selection glow 0..1
+    uint light;       // the light it brings along (me_baselight.slang: MEBaseLight::object)
 };
 
 float3 meRotate(float3 v, float yaw, float pitch, float roll)
@@ -248,6 +257,7 @@ float3 meFallbackTangent(float3 n)
 
 // Per-pixel tangent frame from screen-space derivatives of position and uv
 // (C. Schueler, "Followup: Normal Mapping Without Precomputed Tangents"). Fragment stage only.
+// t: where U grows; b: towards the top of the image, where V falls (normal maps have green up).
 void meCotangentFrame(float3 n, float3 p, float2 uv, out float3 t, out float3 b)
 {
     float3 dp1 = ddx(p);
@@ -258,9 +268,11 @@ void meCotangentFrame(float3 n, float3 p, float2 uv, out float3 t, out float3 b)
     float3 dp1perp = cross(n, dp1);
     float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-    float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    // T and B are the gradients of U and V times dot(dp1, dp2perp), which is negative where the screen's y goes down
+    float side = dot(dp1, dp2perp) < 0.0 ? -1.0 : 1.0;
+    float invmax = side * rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
     t = T * invmax;
-    b = B * invmax;
+    b = B * -invmax;
     if (dot(t, t) < 1e-8)
     {
         t = meFallbackTangent(n);

@@ -88,6 +88,8 @@ const char* opName(rhi::cmd::Op op) {
         case Op::BeginLabel: return "BeginLabel";
         case Op::EndLabel: return "EndLabel";
         case Op::Marker: return "Marker";
+        case Op::BuildBottomLevel: return "BuildBottomLevel";
+        case Op::BuildTopLevel: return "BuildTopLevel";
         case Op::ObjectTag: return "ObjectTag";
     }
     return "?";
@@ -133,6 +135,7 @@ const char* captureFormatName(rhi::Format f) {
         case F::RGB10A2Unorm: return "RGB10A2Unorm";
         case F::R16Float: return "R16Float";
         case F::RG16Float: return "RG16Float";
+        case F::RGBA16Uint: return "RGBA16Uint";
         case F::RGBA16Float: return "RGBA16Float";
         case F::R32Uint: return "R32Uint";
         case F::R32Float: return "R32Float";
@@ -140,6 +143,13 @@ const char* captureFormatName(rhi::Format f) {
         case F::RGB32Float: return "RGB32Float";
         case F::RGBA32Float: return "RGBA32Float";
         case F::RG11B10Float: return "RG11B10Float";
+        case F::RGB9E5Float: return "RGB9E5Float";
+        case F::BC1Unorm: return "BC1Unorm";
+        case F::BC1Srgb: return "BC1Srgb";
+        case F::BC5Unorm: return "BC5Unorm";
+        case F::BC6HUfloat: return "BC6HUfloat";
+        case F::BC7Unorm: return "BC7Unorm";
+        case F::BC7Srgb: return "BC7Srgb";
         case F::D16Unorm: return "D16Unorm";
         case F::X8D24Unorm: return "X8D24Unorm";
         case F::D32Float: return "D32Float";

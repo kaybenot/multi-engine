@@ -6,6 +6,7 @@
 // Drawing: set 0 is the scene's frame set, set 1 the plant's. Making the pictures (vsPicture, psPack, psShrink): set 0
 // is their own.
 #define ME_TRANSPARENT 0
+#define ME_OBJECT_LIGHT 0  // (me_baselight.slang: plants have no light record)
 #include "me_tier.slang"
 #include "me_lighting.slang"
 #include "me_screen.slang"
@@ -157,6 +158,7 @@ float4 psImpostor(ImpostorVaryings v) : SV_Target
     surface.occlusion = s.occlusion;
     surface.emission = 0;
     surface.alpha = 1;
+    surface.light = meNoBaseLight();
     return float4(meShadeLit(surface, v.positionWS, meViewDirection(v.positionWS)), 1.0);
 }
 

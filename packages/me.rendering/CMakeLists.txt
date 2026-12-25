@@ -4,10 +4,13 @@ me_add_package(
     TARGET me_rendering
     SOURCES
         src/Mesh.cpp
+        src/MeshLods.cpp
         src/Foliage.cpp
+        src/ReflectionProbe.cpp
         src/RenderingAssets.cpp
         src/VfxEffect.cpp
         src/Material.cpp
+        src/Texture.cpp
         src/ShaderTrace.cpp
         src/RenderComponents.cpp
         src/SkinnedPose.cpp
@@ -21,25 +24,36 @@ me_add_package(
     EDITOR_SOURCES editor/RenderingEditor.cpp
     EDITOR_FACTORY createRenderingEditor)
 
-if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
-    add_executable(runtime_mesh_tests tests/RuntimeMeshTests.cpp)
-    target_link_libraries(runtime_mesh_tests PRIVATE me_core me_rendering)
-    me_warnings(runtime_mesh_tests)
-    add_test(NAME runtime_mesh_tests COMMAND runtime_mesh_tests)
+# Simplified copies of meshes (me/assets/MeshLods.h): the importers make them, and games for the meshes they make in code.
+target_link_libraries(me_rendering PRIVATE me_meshoptimizer)
+
+target_include_directories(me_rendering SYSTEM PRIVATE ${bcdec_SOURCE_DIR})
+
+# Texture compression (editor/TextureCompression.h), for the texture importer and what the editor bakes: a static library
+# without UI, so the tests use it too.
+if(TARGET me_texture_encoders)
+    add_library(me_texture_compression STATIC editor/TextureCompression.cpp editor/Bc6h.cpp)
+    target_include_directories(me_texture_compression PUBLIC editor)
+    target_link_libraries(me_texture_compression PUBLIC me_rendering PRIVATE me_texture_encoders)
+    set_target_properties(me_texture_compression PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    me_warnings(me_texture_compression)
+    if(ME_BUILD_TESTS)
+        add_executable(texture_tests tests/TextureTests.cpp)
+        target_link_libraries(texture_tests PRIVATE me_texture_compression)
+        me_warnings(texture_tests)
+        add_test(NAME texture_tests COMMAND texture_tests)
+    endif()
 endif()
 
-# Simplified copies of models (editor/MeshLods.h), for the importers that write .mesh files: a static library without UI,
-# so the tests use it too.
-if(TARGET me_meshoptimizer)
-    add_library(me_mesh_lods STATIC editor/MeshLods.cpp)
-    target_include_directories(me_mesh_lods PUBLIC editor)
-    target_link_libraries(me_mesh_lods PUBLIC me_rendering PRIVATE me_meshoptimizer)
-    set_target_properties(me_mesh_lods PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    me_warnings(me_mesh_lods)
-    if(ME_BUILD_TESTS)
-        add_executable(mesh_lod_tests tests/MeshLodTests.cpp)
-        target_link_libraries(mesh_lod_tests PRIVATE me_mesh_lods)
-        me_warnings(mesh_lod_tests)
-        add_test(NAME mesh_lod_tests COMMAND mesh_lod_tests)
+if(ME_BUILD_TESTS)
+    add_executable(mesh_lod_tests tests/MeshLodTests.cpp)
+    target_link_libraries(mesh_lod_tests PRIVATE me_rendering)
+    me_warnings(mesh_lod_tests)
+    add_test(NAME mesh_lod_tests COMMAND mesh_lod_tests)
+    if(NOT ME_PLATFORM_WEB)
+        add_executable(runtime_mesh_tests tests/RuntimeMeshTests.cpp)
+        target_link_libraries(runtime_mesh_tests PRIVATE me_core me_rendering)
+        me_warnings(runtime_mesh_tests)
+        add_test(NAME runtime_mesh_tests COMMAND runtime_mesh_tests)
     endif()
 endif()

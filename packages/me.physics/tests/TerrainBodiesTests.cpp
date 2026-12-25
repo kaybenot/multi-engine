@@ -417,32 +417,40 @@ void testSoftBodiesFarAbove(const AssetDatabase& assets) {
         }
     std::string error;
     CHECK(writeHeightFieldCollision(assets.importedPath(kValley, ".hcol"), hf, &error));
-    const auto fastestStep = [&](float y) {
-        World world(registry());
-        JoltPhysicsWorld physics(PhysicsWorld::Role::Client, Scene::settings(64));
-        const EntityId terrain = world.create();
-        world.add<Transform>(terrain);
-        world.add<Terrain>(terrain)->data = kValley;
-        const EntityId e = world.create();
-        const Vec3 at{kSize * 0.5f, y, kSize * 0.5f};
-        world.add<Transform>(e)->position = at;
-        SoftBodyDesc desc;
-        desc.shape = clothShape(16);
-        desc.tuning.gravityScale = 0.0f;
-        SoftBodies& soft = physics.softBodies();
-        CHECK(soft.put(e, desc, at, Quat{}));
+    struct Cloth {
+        World world{registry()};
+        JoltPhysicsWorld physics{PhysicsWorld::Role::Client, Scene::settings(64)};
+        EntityId entity{};
         double best = 1e9;
-        for (int i = 0; i < 20; ++i) {
+        explicit Cloth(float y) {
+            const EntityId terrain = world.create();
+            world.add<Transform>(terrain);
+            world.add<Terrain>(terrain)->data = kValley;
+            entity = world.create();
+            const Vec3 at{kSize * 0.5f, y, kSize * 0.5f};
+            world.add<Transform>(entity)->position = at;
+            SoftBodyDesc desc;
+            desc.shape = clothShape(16);
+            desc.tuning.gravityScale = 0.0f;
+            CHECK(physics.softBodies().put(entity, desc, at, Quat{}));
+        }
+        void step() {
             physics.sync(world, kDt);
-            soft.addImpulse(e, {0.01f, 0, 0});  // (or it falls asleep)
+            SoftBodies& soft = physics.softBodies();
+            soft.addImpulse(entity, {0.01f, 0, 0});  // (or it falls asleep)
             const auto start = std::chrono::steady_clock::now();
             soft.step(kDt);
             best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         }
-        CHECK(!soft.sleeping(e));
-        return best;
     };
-    const double near = fastestStep(2.0f), far = fastestStep(kHigh);
+    // in turns: a machine that gets busy halfway slows down both
+    Cloth low(2.0f), high(kHigh);
+    for (int i = 0; i < 60; ++i) {
+        low.step();
+        high.step();
+    }
+    CHECK(!low.physics.softBodies().sleeping(low.entity) && !high.physics.softBodies().sleeping(high.entity));
+    const double near = low.best, far = high.best;
     std::printf("  a step of cloth 2 m above the ground: %.3f ms, %.0f m above it: %.3f ms\n", near, kHigh, far);
     CHECK(far < near * 3.0);
 }

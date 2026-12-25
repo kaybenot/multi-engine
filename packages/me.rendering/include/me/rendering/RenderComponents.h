@@ -66,6 +66,14 @@ enum ModelFlags : uint32_t {
 // lumens, the camera's exposure in EV100 (Volume > Exposure). Scenes saved before (version 1,
 // where intensity 1 meant "the sun") are converted when they are loaded.
 
+// What a light does once the scene's light is baked (lightmaps, light probes); docs/design/base-light.md. Without a bake
+// every light is live.
+enum class LightMode : uint32_t {
+    Live = 0,   // drawn every frame, light and shadows; only screen-space GI bounces it. It may move and change
+    Mixed = 1,  // drawn every frame; its bounced light is baked. It must not move, small changes of it are fine
+    Baked = 2,  // all of it is in the bake: costs nothing while the game runs, lights moving objects through light probes
+};
+
 // The sun: light coming from one direction, with no position. The entity's Transform aims it
 // (yaw/pitch; the light travels along the entity's forward axis, -Z). The renderer uses the
 // first one it finds; shaders read it as the "Main Light" (Shader Graph: Main Light node).
@@ -79,6 +87,7 @@ struct DirectionalLight {
     float intensity = 100000.0f;  // lux (a clear day ~100000, overcast ~10000, full moon ~0.3)
     uint32_t castShadows = 1;     // 1: the main light casts shadows
     float shadowStrength = 1.0f;  // 0 = no darkening, 1 = full shadow
+    uint32_t mode = 0;            // LightMode
 };
 
 // Local lights. Their Transform places them (position; spot and area lights shine along the
@@ -95,6 +104,7 @@ struct PointLight {
     float range = 10.0f;          // meters
     uint32_t castShadows = 0;
     float shadowStrength = 1.0f;
+    uint32_t mode = 0;            // LightMode
 };
 
 struct SpotLight {
@@ -105,6 +115,7 @@ struct SpotLight {
     float outerAngle = 0.55f;     // radians: no light outside, smooth in between
     uint32_t castShadows = 0;
     float shadowStrength = 1.0f;
+    uint32_t mode = 0;            // LightMode
 };
 
 enum class AreaShape : uint32_t { Rectangle = 0, Disc = 1 };
@@ -120,7 +131,29 @@ struct AreaLight {
     uint32_t twoSided = 0;        // 1: lights both sides
     uint32_t castShadows = 0;     // shadows from the light's center (like a point light)
     float shadowStrength = 1.0f;
+    uint32_t mode = 0;            // LightMode
 };
+
+// How a bake of the scene's light treats an entity. Without it: every Static entity with a model is baked with a lightmap,
+// everything else is left out. Read by the editor's bake only: never replicated.
+enum class LightBakingMode : uint32_t {
+    Lightmap = 0,  // its own light is baked into a lightmap; it shadows others and bounces light onto them
+    Probes = 1,    // it shadows and bounces in the bake, but takes its light from light probes (small or finely shaped things)
+    Excluded = 2,  // the bake does not see it
+};
+struct LightBaking {
+    uint32_t mode = 0;         // LightBakingMode
+    float resolution = 1.0f;   // times the lightmap texels per meter of the bake's settings (2: twice as fine each way)
+};
+
+// What a bake does with an entity (lightBakingOf).
+struct LightBakingRole {
+    bool contributes = false;  // it shadows and bounces light in the bake
+    bool lightmap = false;     // and has a lightmap of its own ...
+    float resolution = 1.0f;   // ... this much finer than the bake's settings say
+};
+// isStatic: the entity has the Static marker (what moves is never baked); settings: its LightBaking, or null.
+LightBakingRole lightBakingOf(bool isStatic, const LightBaking* settings);
 
 // Light coming from everywhere (sky / horizon / ground gradient), the "Ambient" of shaders.
 // A sky with "Ambient From Sky" (Volume > Visual Environment) replaces it.
@@ -237,6 +270,32 @@ struct LocalFogVolume {
     Vec3 noiseScroll{0.3f, 0.0f, 0.1f};  // m/s
 };
 
+/// When a reflection probe takes its picture (ReflectionProbe::mode).
+enum class ReflectionProbeMode : uint32_t {
+    Baked = 0,     ///< in the editor, into a .reflectionprobe file: costs nothing while the game runs. Without a file: once, when it is first seen
+    OnDemand = 1,  ///< in the game when it is first seen, then whenever refreshRequest changes (C#: ReflectionProbe.RequestRefresh) or it moves
+    Live = 2,      ///< in the game, again and again
+};
+
+/// What shiny surfaces in a box reflect (docs/design/reflection-probes.md): the surroundings of one place in it, stretched to
+/// the box so that walls, windows and floors appear where they are. The Transform places, rotates and scales the box; make it
+/// the size of the room. Screen-space reflections go first where they find something, the sky fills what the probe saw of it
+/// and everything outside of probes. The brightness follows the light of the place a surface is in where that light is known
+/// (screen-space GI, light probes, lightmaps).
+struct ReflectionProbe {
+    Vec3 size{10.0f, 4.0f, 10.0f};     // meters: the box, up to the walls of the room
+    Vec3 captureOffset{0, 0, 0};       // meters from the middle of the box (along its axes): where the picture is taken
+    float blendDistance = 0.25f;       // meters outside the box over which the probe fades out
+    uint32_t boxProjection = 1;        // stretched to the box; 0: as if everything were far away (outdoors)
+    float intensity = 1.0f;            // a multiplier
+    float brightnessAdaptation = 1.0f; // 0..1: how much its brightness follows the light of the place a surface is in
+    int32_t priority = 0;              // where boxes overlap the higher one covers the others; the same: the smaller box
+    float drawDistance = 100.0f;       // meters from the camera to the box beyond which it is not shown; 0: always shown
+    uint32_t mode = 0;                 // ReflectionProbeMode
+    uint32_t refreshRequest = 0;       // a change takes a new picture, in every mode
+    uint64_t baked = 0;                // AssetId of the .reflectionprobe file
+};
+
 inline constexpr const char* kModelName = "MultiEngine.Model";
 inline constexpr const char* kMaterialValuesName = "MultiEngine.MaterialValues";
 inline constexpr const char* kDirectionalLightName = "MultiEngine.DirectionalLight";
@@ -244,9 +303,11 @@ inline constexpr const char* kAmbientLightName = "MultiEngine.AmbientLight";
 inline constexpr const char* kPointLightName = "MultiEngine.PointLight";
 inline constexpr const char* kSpotLightName = "MultiEngine.SpotLight";
 inline constexpr const char* kAreaLightName = "MultiEngine.AreaLight";
+inline constexpr const char* kLightBakingName = "MultiEngine.LightBaking";
 inline constexpr const char* kCameraName = "MultiEngine.Camera";
 inline constexpr const char* kVolumeName = "MultiEngine.Volume";
 inline constexpr const char* kLocalFogVolumeName = "MultiEngine.LocalFogVolume";
+inline constexpr const char* kReflectionProbeName = "MultiEngine.ReflectionProbe";
 
 void registerRenderComponents(ComponentRegistry& registry);
 

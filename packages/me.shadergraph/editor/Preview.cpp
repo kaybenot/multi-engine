@@ -133,7 +133,6 @@ void Preview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float 
     item.mesh = meshes_[static_cast<int>(shape)];
     item.material = asset_ ? renderer_->materialFor(asset_) : material_;
     render::SceneInstance& in = item.instance;
-    for (float& c : in.color) c = 1.0f;
     in.scale[0] = in.scale[1] = in.scale[2] = 1.0f;
     if (shape == Shape::Cube) {
         in.position[1] = -0.4f;

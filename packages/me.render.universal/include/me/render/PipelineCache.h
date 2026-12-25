@@ -90,6 +90,8 @@ protected:
         bool shadowFailed = false;
         rhi::Pipeline prepassPipeline[4] = {};  // depth + normals prepass (1, 2, 4, 8 samples), created on first use
         bool prepassFailed[4] = {};
+        rhi::Pipeline lightPipeline[4] = {};    // the pass Surface Lights, per sample count, created on first use
+        bool lightFailed[4] = {};
         // the G-buffer of a lighting path (LightingPath.h): the shader's psGBuffer into these targets, made on first use
         rhi::Pipeline gbufferPipeline[4] = {};    // per sample count: 1, 2, 4, 8
         std::vector<rhi::Format> gbufferFormats;  // what it was made for (other formats: made again)
@@ -127,6 +129,8 @@ protected:
                                        bool background = false);
     rhi::Pipeline shadowPipelineFor(ShaderHandle shader, bool background = false);
     rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
+    // The pass Surface Lights (shaders/surfacelight.slang): over the finished depth.
+    rhi::Pipeline surfaceLightPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
     // The G-buffer stage of a shader into these color targets + kDepthFormat (LightingPath.h). None for shaders
     // gbufferEligible() refuses.
     rhi::Pipeline gbufferPipelineFor(ShaderHandle shader, std::span<const rhi::Format> colors, uint32_t samples, bool background = false);
@@ -147,7 +151,9 @@ protected:
     rhi::ResourceSetLayout inputSetLayout_ = {};  // set 2: pass inputs
     std::vector<uint32_t> defaultVS_, defaultPS_;  // SPIR-V of the default shader
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass
+    std::vector<uint32_t> surfaceLightSpirv_;  // surfacelight.psSurfaceLight
     bool prepassAlphaClip_ = false;  // this frame's prepass also draws alpha-clipped shaders (screen-space GI)
+    static constexpr rhi::Format kSurfaceLightFormat = rhi::Format::RGBA16Uint;
     bool depthClamp_ = false;
     uint32_t msaaSupported_ = 1;  // sample counts (bit n: 2^n samples) of color + depth targets, sampled
     ShaderHandle errorShader_ = 0;
