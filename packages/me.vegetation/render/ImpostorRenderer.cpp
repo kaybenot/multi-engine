@@ -55,11 +55,11 @@ Mat4 pictureView(Vec3 d, Vec3 center, float distance) {
     return v;
 }
 
-uint64_t keyOf(const std::vector<DrawItem>& parts) {
+uint64_t keyOf(const SceneRenderer& renderer, const std::vector<DrawItem>& parts) {
     uint64_t h = 1469598103934665603ull;
     const auto add = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
     for (const DrawItem& p : parts) {
-        add(p.mesh);
+        add(renderer.meshSerial(p.mesh));
         add(p.material);
         add(p.firstIndex);
         add(p.indexCount);
@@ -159,7 +159,7 @@ ImpostorRenderer::Model ImpostorRenderer::model(const std::vector<DrawItem>& par
     if (!renderer_ || parts.empty()) return {};
     for (const DrawItem& p : parts)
         if (p.mesh == GpuResources::kMeshLoading || p.mesh == GpuResources::kMeshNone || renderer_->isErrorMesh(p.mesh)) return {};
-    const uint64_t key = keyOf(parts);
+    const uint64_t key = keyOf(*renderer_, parts);
     Pictures& p = pictures_[key];
     p.used = device_->frameNumber();
     if (p.parts.empty()) {

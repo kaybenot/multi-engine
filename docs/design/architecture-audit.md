@@ -124,7 +124,7 @@ What was added to `AssetManager` to make this possible:
 | `put<T>` | an asset given from memory (the editor shows what is being edited; a test without a file); without a file it stays "pinned" |
 | `generation<T>()` | a per-type change counter (reload, `put`, invalidation): systems that keep things made from assets compare it once per frame |
 | `refresh()` | the same check as `pollChanges()`, but immediately and on the calling thread (tests, tools) |
-| `setBudget<T>` / `typeStats<T>` | a per-type memory budget: over the budget, assets that nobody holds and that were not used in the last two frames are dropped, least recently used first |
+| `setBudget<T>` / `typeStats<T>` | a per-type memory budget: over the budget, assets that nobody holds and that were not used in the last two frames are dropped, least recently used first; a loader's `held` says when something still uses what is in an asset ([mesh memory](mesh-memory.md)) |
 | `preloadSet(ids)` → `AssetSet` | a background load of everything the registered loaders make from a list of assets (by asset kind), kept in memory as long as the set lives |
 | `AssetLoaderSet` | registering a package's loaders: when the `Package` object starts, unregistered in its destructor; the facades call `ensure()` so that code without a package object (tests, tools) works too |
 
