@@ -56,5 +56,6 @@ void csLightSources(uint3 id : SV_DispatchThreadID)
     if ((b.object & ME_BASE_WAITS) != 0u && ((id.x + id.y) / 6u) % 2u == 0u)
         color = kWaitsColor;
     float l = dot(scene.rgb, float3(0.2126, 0.7152, 0.0722));
+    l = l / (1.0 + l);  // (sunlit surfaces keep their color)
     viewOut.Store(id.xy, float4(lerp(float3(l, l, l), color * (0.25 + l), 0.65), scene.a));
 }

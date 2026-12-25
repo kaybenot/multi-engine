@@ -566,7 +566,7 @@ void SceneViewPanel::draw() {
             const float line = ImGui::GetTextLineHeightWithSpacing(), pad = line * 0.4f;
             float width = 0.0f;
             for (const auto& [color, text] : legend) width = std::max(width, ImGui::CalcTextSize(text).x);
-            const ImVec2 at(origin_.x + pad * 2, origin_.y + size_.y - line * static_cast<float>(std::size(legend)) - pad * 3);
+            const ImVec2 at(origin_.x + size_.x - width - line - pad * 5, origin_.y + size_.y - line * static_cast<float>(std::size(legend)) - pad * 3);
             draw->AddRectFilled(at, ImVec2(at.x + width + line + pad * 3, at.y + line * static_cast<float>(std::size(legend)) + pad), IM_COL32(0, 0, 0, 160), 4.0f);
             for (size_t i = 0; i < std::size(legend); ++i) {
                 const ImVec2 p(at.x + pad, at.y + pad * 0.5f + line * static_cast<float>(i));

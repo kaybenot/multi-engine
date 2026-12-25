@@ -1308,8 +1308,8 @@ WGPUTextureView WebGpuDevice::dummyView(const WGPUBindGroupLayoutEntry& e) {
         switch (e.texture.sampleType) {
             case WGPUTextureSampleType_Depth: format = WGPUTextureFormat_Depth32Float; break;
             case WGPUTextureSampleType_UnfilterableFloat: format = WGPUTextureFormat_R32Float; break;
-            case WGPUTextureSampleType_Uint: format = WGPUTextureFormat_R32Uint; break;
-            case WGPUTextureSampleType_Sint: format = WGPUTextureFormat_R32Sint; break;
+            case WGPUTextureSampleType_Uint: format = e.texture.multisampled ? WGPUTextureFormat_RGBA16Uint : WGPUTextureFormat_R32Uint; break;  // (R32 has no samples)
+            case WGPUTextureSampleType_Sint: format = e.texture.multisampled ? WGPUTextureFormat_RGBA16Sint : WGPUTextureFormat_R32Sint; break;
             default: break;
         }
     }
@@ -1417,8 +1417,8 @@ WGPUBindGroup WebGpuDevice::bindGroup(SetRec* set, PipelineRec& p, uint32_t g, W
                         le.texture.viewDimension = r.dimension;
                         le.texture.multisampled = r.multisampled;
                         le.texture.sampleType = r.kind == WgslResource::Kind::DepthTexture ? WGPUTextureSampleType_Depth
-                                                : r.multisampled                           ? WGPUTextureSampleType_UnfilterableFloat
-                                                                                           : r.sampleType;
+                                                : r.multisampled && r.sampleType == WGPUTextureSampleType_Float ? WGPUTextureSampleType_UnfilterableFloat
+                                                                                                                : r.sampleType;
                     }
                     e.textureView = dummyView(le);
                 }

@@ -47,6 +47,8 @@ Without records the pass does not exist and the shaders do not read its texture 
 
 Not done: writing the same values during the prepass or the G-buffer pass, as one more target. That saves the second drawing of the geometry, but adds a target to the pipelines of every material. Worth deciding with measurements from a scene that is mostly lightmapped.
 
+The pass's pipelines are made the first time an object with a record is drawn, not in the warm-up at start: today no project has such objects. The first package that brings baked light should add them to the warm-up (`SceneRenderer::prewarmEngine`).
+
 ## 5. Screen-space GI on top, never twice
 
 - **Not complete** (the sky, probes sampled for an object, a prefab's bake): screen-space GI brings the near surroundings with their occlusion, the base light fills the directions the screen says nothing about. As it was with the sky.

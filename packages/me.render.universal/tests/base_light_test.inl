@@ -185,7 +185,7 @@ void testBaseLight(AppWindow& app, SceneRenderer& scene, const std::string& outP
 
     // --- screen-space GI: a complete record has the still objects in it already, so between such objects it changes nothing;
     //     one that is not complete gets the near surroundings from the screen, like the sky's light
-    if (!compat) {
+    {
         std::vector<DrawItem> corner = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.6f, 0.6f, 0.6f), box({0, 0, -2}, {12, 5, 0.3f}, 0.6f, 0.6f, 0.6f)};
         items = corner;
         const Vec3 crease{0, 0.02f, -1.6f}, open{0, 0, 3.0f};
