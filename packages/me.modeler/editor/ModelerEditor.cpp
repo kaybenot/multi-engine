@@ -292,7 +292,10 @@ bool ModelerEditor::compileFiles(AssetDatabase& assets, AssetId id, const PolyMe
         fs::remove(assets.importedPath(id, ".col"), ec);
         return true;
     }
-    if (collision) buildMeshLods(data);  // (not while the mesh is being dragged)
+    if (collision) {  // (not while the mesh is being dragged)
+        buildMeshTangents(data);
+        buildMeshLods(data);
+    }
     if (!writeMesh(assets.importedPath(id, ".mesh"), data, &error)) {
         logError("modeler: {}", error);
         return false;

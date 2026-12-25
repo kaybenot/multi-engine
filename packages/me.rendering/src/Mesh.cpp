@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -122,7 +123,17 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     }
     mesh.vertices.resize(h.vertexCount);
     mesh.indices.resize(h.indexCount);
-    in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(h.vertexCount * sizeof(MeshVertex)));
+    if (h.version >= 5) {
+        in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(h.vertexCount * sizeof(MeshVertex)));
+    } else {  // the same vertex without a tangent, which was added at its end
+        constexpr size_t kOldVertex = offsetof(MeshVertex, tangent);
+        std::vector<char> old(h.vertexCount * kOldVertex);
+        in.read(old.data(), static_cast<std::streamsize>(old.size()));
+        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            std::memcpy(&mesh.vertices[v], old.data() + v * kOldVertex, kOldVertex);
+            mesh.vertices[v].tangent = 0;
+        }
+    }
     in.read(reinterpret_cast<char*>(mesh.indices.data()), static_cast<std::streamsize>(h.indexCount * sizeof(uint32_t)));
     mesh.skin.resize(sh.skinCount);
     mesh.boneCount = sh.skinCount ? sh.boneCount : 0;

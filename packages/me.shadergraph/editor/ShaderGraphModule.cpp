@@ -9,6 +9,7 @@
 // Materials are assigned in the Model component (field "material"), or by dragging a material
 // from the Project panel onto a model in the scene view.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -31,6 +32,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/StandardLit.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/world/World.h"
@@ -101,7 +103,13 @@ public:
         releaseTexturePreview();
     }
 
-    void update(float dt) override { time_ += dt; }
+    void update(float dt) override {
+        time_ += dt;
+        if (refreshAssets_) {
+            refreshAssets_ = false;
+            context_->refreshAssets();
+        }
+    }
 
     // ------------------------------------------------------------------ import
     bool importsFile(const fs::path& file) const override {
@@ -429,6 +437,66 @@ private:
         return cachedShaderOk_ ? &cachedShader_ : nullptr;
     }
 
+    // A texture of the material. Standard Lit: a new map shows as it is, whatever the defaults of the numbers beside it are.
+    void setMap(const std::string& reference, AssetId texture) {
+        material_.textures[reference] = texture;
+        if (material_.shader != kStandardLitId) return;
+        if (texture) setValuesForMaps(material_);
+        else resetValuesForMap(material_, reference);
+    }
+
+    // "Pack maps...": an ORM map from separate occlusion, roughness and metallic textures. True when the material got one.
+    bool drawOrmPopup(const AssetInfo& asset) {
+        if (ui::smallButton(tr("Pack maps..."))) {
+            ormTextures_ = {};
+            ormSmoothness_ = false;
+            ormError_.clear();
+            ImGui::OpenPopup("##orm");
+        }
+        ImGui::SetItemTooltip("%s", tr("Makes the ORM map from separate occlusion, roughness and metallic textures: one texture to load and sample instead of three."));
+        if (!ImGui::BeginPopup("##orm")) return false;
+        bool packed = false;
+        const char* labels[] = {tr("Occlusion"), ormSmoothness_ ? tr("Smoothness") : tr("Roughness"), tr("Metallic")};
+        for (size_t i = 0; i < ormTextures_.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+            textureCombo("##source", ormTextures_[i], tr("(none)"));
+            ImGui::SameLine();
+            ImGui::TextUnformatted(labels[i]);
+            ImGui::PopID();
+        }
+        ImGui::Checkbox(tr("The second one is a smoothness (gloss) map"), &ormSmoothness_);
+        if (!ormError_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", ormError_.c_str());
+        ImGui::BeginDisabled(ormTextures_[0] == 0 && ormTextures_[1] == 0 && ormTextures_[2] == 0);
+        if (ui::button(tr("Pack"))) {
+            const auto source = [&](size_t i, bool invert) {
+                OrmSource s;
+                if (const AssetInfo* info = ormTextures_[i] ? context_->assets().find(ormTextures_[i]) : nullptr) s.file = info->path;
+                s.invert = invert;
+                return s;
+            };
+            const fs::path target = asset.path.parent_path() / pathFromUtf8(pathToUtf8(asset.path.stem()) + "_ORM.png");
+            if (std::error_code ec; fs::exists(target, ec) && !isMapOfMaterial(target)) {
+                ormError_ = trf("{} exists already.", pathToUtf8(target.filename()));
+            } else if (const AssetId id = createOrmMap(context_->assets(), {source(0, false), source(1, ormSmoothness_), source(2, false)}, target, &ormError_)) {
+                setMap("_OrmMap", id);
+                refreshAssets_ = true;  // (not here: it may replace the asset this inspector is drawing)
+                packed = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+        return packed;
+    }
+
+    // The ORM map this material uses now: packing again replaces it.
+    bool isMapOfMaterial(const fs::path& file) const {
+        const auto it = material_.textures.find("_OrmMap");
+        const AssetInfo* info = context_->assets().findByPath(file);
+        return info && it != material_.textures.end() && it->second == info->id;
+    }
+
     void drawMaterialInspector(const AssetInfo& asset) {
         loadMaterial(asset);
         render::SceneRenderer& renderer = context_->renderer();
@@ -488,9 +556,10 @@ private:
                 if (p.type == ShaderPropertyType::Texture2D) {
                     AssetId t = material_.textures.count(p.reference) ? material_.textures[p.reference] : p.texture;
                     ImGui::SetNextItemWidth(ImGui::CalcItemWidth());
-                    if (textureCombo("##tex", t, tr("(none)"))) material_.textures[p.reference] = t, write = true;
+                    if (textureCombo("##tex", t, tr("(none)"))) setMap(p.reference, t), write = true;
                     ImGui::SameLine();
                     ImGui::TextUnformatted(p.name.c_str());
+                    if (p.reference == "_OrmMap") write |= drawOrmPopup(asset);
                 } else {
                     std::array<float, 4> v = material_.values.count(p.reference) ? material_.values[p.reference] : p.value;
                     bool c = false;
@@ -527,6 +596,7 @@ private:
                 if (overridden) {
                     ImGui::SameLine();
                     if (ui::smallButton(tr("reset"))) {
+                        if (p.type == ShaderPropertyType::Texture2D) setMap(p.reference, 0);
                         material_.values.erase(p.reference);
                         material_.textures.erase(p.reference);
                         write = true;
@@ -646,6 +716,11 @@ private:
     fs::file_time_type cachedMaterialTime_{};
     MaterialFile material_;
     bool materialDirty_ = false;
+    // its "Pack maps..." popup: occlusion, roughness, metallic
+    std::array<AssetId, 3> ormTextures_{};
+    bool ormSmoothness_ = false;
+    std::string ormError_;
+    bool refreshAssets_ = false;  // at the next update
     AssetId cachedShaderId_ = 0;
     fs::file_time_type cachedShaderTime_{};
     CompiledShader cachedShader_;

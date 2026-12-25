@@ -76,6 +76,7 @@ enum class Format : uint32_t {
     R8Uint = 13,
     RG8Unorm = 16,
     RGBA8Unorm = 37,
+    RGBA8Snorm = 38,
     RGBA8Srgb = 43,
     BGRA8Unorm = 44,
     BGRA8Srgb = 50,
