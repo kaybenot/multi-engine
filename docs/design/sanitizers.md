@@ -33,7 +33,7 @@ CI runs both in the `sanitizers` job on Linux for every pull request and every p
 ## 3. Suppressions
 
 `scripts/sanitizers/races.txt` and `leaks.txt` list what is ignored, each entry with its reason. They are for
-third-party code without sanitizer support (Steam Audio and .NET's runtime are prebuilt libraries), not for the engine: a finding in the
+third-party code without sanitizer support (Steam Audio, Open Image Denoise with oneTBB, and .NET's runtime are prebuilt libraries), not for the engine: a finding in the
 engine gets fixed. `ignore.txt` is Clang's list for the compiler: undefined behaviour in third-party sources is not
 reported.
 
