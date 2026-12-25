@@ -4,6 +4,7 @@ me_add_package(
     TARGET me_rendering
     SOURCES
         src/Mesh.cpp
+        src/BakeGeometry.cpp
         src/Foliage.cpp
         src/RenderingAssets.cpp
         src/VfxEffect.cpp

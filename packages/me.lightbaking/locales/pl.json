@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "The scene of a map as light travels through it: static models, foliage and terrains with their materials, the lights and the sky, ready for the path tracer of me.raytracing. What lightmaps and light probes are baked from, so that they agree about a map's light.": "Scena mapy tak, jak przechodzi przez nią światło: nieruchome modele, roślinność i tereny ze swoimi materiałami, światła i niebo, gotowe dla path tracera z me.raytracing. Z niej wypieka się lightmapy i light probe'y, więc światło mapy jest w nich takie samo."
+  }
+}

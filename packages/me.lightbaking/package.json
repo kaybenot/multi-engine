@@ -1,0 +1,25 @@
+{
+  "id": "me.lightbaking",
+  "displayName": "Light Baking",
+  "version": "0.1.0",
+  "engine": "0.8.0",
+  "category": "Rendering",
+  "description": "The scene of a map as light travels through it: static models, foliage and terrains with their materials, the lights and the sky, ready for the path tracer of me.raytracing. What lightmaps and light probes are baked from, so that they agree about a map's light.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.graphics": "^0.4.0",
+    "me.raytracing": "^0.1.0",
+    "me.render.universal": "^0.4.0",
+    "me.rendering": "^0.4.0",
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": [
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "native": [
+    "runtime"
+  ]
+}
