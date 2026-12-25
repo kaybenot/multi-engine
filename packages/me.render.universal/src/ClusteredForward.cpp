@@ -53,6 +53,11 @@ GpuLight pack(const SceneLight& l) {
         case LightType::Disc: set4(g.params, std::max(l.width, 0.0f) * 0.5f, std::max(l.width, 0.0f) * 0.5f, l.twoSided ? 1.0f : 0.0f, 0); break;
         default: break;
     }
+    if (l.patternLayer >= 0 && l.type != LightType::Rect && l.type != LightType::Disc) {
+        g.params[1] = static_cast<float>(l.patternLayer + 1) * (l.patternRound && l.type == LightType::Spot ? -1.0f : 1.0f);
+        g.params[2] = 1.0f / std::max(l.cookieSize, 0.001f);
+        if (l.patternRound && l.type == LightType::Directional) g.params[1] = 0.0f;
+    }
     const Vec3 right = normalize(l.right), up = normalize(l.up);
     g.params[3] = static_cast<float>(l.castShadows ? std::clamp(l.maskChannel, -1, 3) + 1 : 0);
     set4(g.right, right.x, right.y, right.z, l.shadowStrength);  // (of the shadow mask, until it gets a shadow map)

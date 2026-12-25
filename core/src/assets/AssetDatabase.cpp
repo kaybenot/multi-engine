@@ -51,7 +51,8 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".fbx" || ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".dae" || ext == ".3ds" || ext == ".ply" ||
         ext == ".stl" || ext == ".polymesh" || ext == ".bvh")  // .polymesh: an editable mesh of the modeler (package me.modeler)
         return AssetType::Model;
-    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".dds")
+    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".dds" ||
+        ext == ".ies")  // .ies: how a real lamp shines, imported as the texture of a light (package me.shadergraph)
         return AssetType::Texture;
     if (ext == ".scene") return AssetType::Scene;
     if (ext == ".shadergraph" || ext == ".shadersubgraph") return AssetType::ShaderGraph;  // package me.shadergraph

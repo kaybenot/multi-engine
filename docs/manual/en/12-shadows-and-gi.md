@@ -114,6 +114,8 @@ Every light (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) has a *
 | **Mixed** | drawn every frame with its shadows; its bounced light is baked, and so are its shadows beyond the shadow distance | a sun or a main lamp that stands still |
 | **Baked** | all of it is in the bake and it costs nothing in the game. Where no light probes stand, it lights nothing that moves | many small lamps that never change |
 
+Worlds that are generated or changed while playing get theirs in the game: a [Light Probe Field](package:me.lightprobes) keeps probes around the cameras up to date.
+
 What gets baked: every entity marked **Static** that has a model. To change that for one entity, add the component **Light Baking**:
 
 - **Mode**: *Lightmap* (as without the component), *Light probes* (it shadows and bounces light, but gets no lightmap: small or finely shaped things), *Excluded* (the bake does not see it).

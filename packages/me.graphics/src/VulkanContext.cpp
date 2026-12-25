@@ -467,6 +467,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     // GPU culling (me.render.universal): indirect draws of instanced batches, several per call
     features.features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
     features.features.multiDrawIndirect = supported.multiDrawIndirect;
+    features.features.samplerAnisotropy = supported.samplerAnisotropy;  // (the limit is 1 without it)
     // compressed textures: every desktop GPU; without it textures are unpacked while they load
     features.features.textureCompressionBC = supported.textureCompressionBC;
 
@@ -1373,6 +1374,8 @@ void VulkanContext::shutdown() {
             std::lock_guard lock(jobUsesMutex_);  // postponed destructions (no compile is left)
             for (uint64_t h : doomedShaders_) vkDestroyShaderModule(device_, reinterpret_cast<VkShaderModule>(static_cast<uintptr_t>(h)), nullptr);
             for (uint64_t h : doomedLayouts_) vkDestroyPipelineLayout(device_, reinterpret_cast<VkPipelineLayout>(static_cast<uintptr_t>(h)), nullptr);
+            for (VkSampler s : doomedSamplers_) vkDestroySampler(device_, s, nullptr);
+            doomedSamplers_.clear();
             doomedShaders_.clear();
             doomedLayouts_.clear();
             jobUses_.clear();

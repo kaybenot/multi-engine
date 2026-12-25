@@ -143,7 +143,7 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     float3 V = view / max(viewDistance, 1e-4);
     float2 uv = v.position.xy * water.size.zw;
     float3 l = meMainLightDirection();
-    float3 sunLight = meMainLightColor() * meMainLightShadow(v.positionWS, n) * meCloudShadow(v.positionWS);
+    float3 sunLight = meMainLightColor() * meMainLightShadow(v.positionWS, n) * meCloudShadow(v.positionWS) * meMainLightPattern(v.positionWS);
     float3 extinction = waterExtinction();
 
     if (!frontFace || water.misc.z > 0.5)

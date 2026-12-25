@@ -2,16 +2,17 @@
 // by me_baselight.slang only; everything else asks there.
 //
 // Probes stand in grids (volumes that may be placed, turned and moved). A grid is stored in bricks of 4 x 4 x 4 probes (3 x 3 x 3
-// cells; neighbours share their outer probes), only where there is something to know. A pixel finds its volumes in a coarse
-// grid over the world, its brick in the volume's index, and blends the 8 probes around it:
+// cells; neighbours share their outer probes), only where there is something to know, larger ones where nothing is near. Bricks
+// are kept in tiles, those around the camera are loaded. A pixel finds its volumes in a coarse grid over the world, its tile in
+// the volume's directory, its brick in the tile's index, and blends the 8 probes around it:
 //   - in most cells with the GPU's own filtering, three fetches (probes inside walls hold their neighbours' light)
 //   - in cells where something stands between the probes ("guarded") one by one, leaving out those that do not see the pixel:
 //     every probe has a small map of what stands around it. That is what keeps light out of the next room.
 #pragma once
 #include "me_core.slang"
 
-// Rows of RGBA32F, ME_PROBE_ROW to a line (ProbeLights.cpp): cells of the coarse grid, lists of volumes, volumes, bricks,
-// the probes of bricks with guarded cells.
+// Rows of RGBA32F, ME_PROBE_ROW to a line (ProbeLights.cpp): cells of the coarse grid, lists of volumes, volumes, their
+// tiles, the bricks of tiles, the probes of bricks with guarded cells.
 [[vk::binding(26, 0)]] Texture2D<float4> meProbeTable;
 [[vk::binding(27, 0)]] Texture3D<float4> meProbeLight;            // bricks, 4 x 4 x 12 texels: three parts of 4 x 4 x 4
 [[vk::binding(28, 0)]] Texture2DArray<float4> meProbeVisibility;  // maps of 13 x 13 texels: how near things are (ProbeGrid.h)
@@ -43,9 +44,9 @@ float2 meProbeOcta(float3 d)
 void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
 {
     const float4 r0 = meProbeRow(row), r1 = meProbeRow(row + 1), r2 = meProbeRow(row + 2);
-    const float4 size = meProbeRow(row + 3);   // cells, first row of the bricks
-    const float4 about = meProbeRow(row + 4);  // bricks along x and y, 1 / width of the edge (cells), strength
-    const float4 more = meProbeRow(row + 5);   // how far off the surface it is asked (cells), how fast hidden probes fade, spacing
+    const float4 size = meProbeRow(row + 3);   // cells, first row of the tiles
+    const float4 about = meProbeRow(row + 4);  // tiles along x, along y * 256 + bricks a side of a tile, 1 / width of the edge (cells), strength
+    const float4 more = meProbeRow(row + 5);   // how far off the surface it is asked (cells), how fast hidden probes fade, spacing, range (m)
     // in cells of the grid
     float3 g = float3(dot(r0, float4(p, 1.0)), dot(r1, float4(p, 1.0)), dot(r2, float4(p, 1.0)));
     const float3 inside = min(g, size.xyz - g);
@@ -57,9 +58,29 @@ void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
     const float offset = more.x * dot(normal, normal);
     g += normal * more.x;
     g = clamp(g, 0.0, size.xyz - 1e-3);
-    const uint3 cell = uint3(g);
-    const uint3 place = cell / 3;
-    const float4 brick = meProbeRow(uint(size.w) + place.x + uint(about.x) * (place.y + uint(about.y) * place.z));
+    const uint3 place = uint3(g) / 3;  // its smallest brick
+    const uint tileBricks = uint(about.y) & 255, tilesY = uint(about.y) >> 8;
+    const uint3 tile = place / tileBricks;
+    const float4 entry = meProbeRow(uint(size.w) + tile.x + uint(about.x) * (tile.y + tilesY * tile.z));
+    if (entry.x < 0.5)
+        return;
+    // A tile is lit as far as its neighbours are there: its corners hold how far (tiles that arrive late come in softly).
+    float there = 1.0;
+    if (min(entry.z, entry.w) < 16777215.0)
+    {
+        const float3 t = saturate((g / 3.0 - float3(tile * tileBricks)) / float(tileBricks));
+        const uint low = uint(entry.z), high = uint(entry.w);
+        const float4 a = float4(low & 63, (low >> 6) & 63, (low >> 12) & 63, low >> 18), b1 = float4(high & 63, (high >> 6) & 63, (high >> 12) & 63, high >> 18);
+        const float4 z = lerp(a, b1, t.z);
+        const float2 y = lerp(z.xy, z.zw, t.y);
+        there = lerp(y.x, y.y, t.x) / 63.0;
+    }
+    if (more.w > 0.0)
+        there *= saturate((1.0 - length(p - meFrame.probes[0].xyz - meFrame.cameraPos.xyz) / more.w) * 5.0);
+    const uint index = uint(entry.x) - 1, fine = index & 63;  // the index' cells are 2^fine of the smallest bricks
+    const uint side0 = tileBricks >> fine;
+    const uint3 within = (place - tile * tileBricks) >> fine;
+    const float4 brick = meProbeRow(index - fine + within.x + side0 * (within.y + side0 * within.z));
     if (brick.x < 0.5)
         return;
     const uint bitsLow = uint(brick.z), bitsHigh = uint(brick.w);
@@ -133,8 +154,8 @@ void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
         t1 *= over;
         t2 *= over;
     }
-    const float take = (1.0 - sum.weight) * known * saturate(edge * about.z);
-    const float k = take * about.w;
+    const float take = (1.0 - sum.weight) * known * there * saturate(edge * about.z);
+    const float k = take * about.w * entry.y;
     // the harmonics are in the grid's axes: turned into the world's
     const float3 lx = float3(t0.w, t1.xy), ly = float3(t1.zw, t2.x), lz = t2.yzw;
     const float turn = k * more.z;

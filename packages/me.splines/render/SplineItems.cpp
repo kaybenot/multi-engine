@@ -2,19 +2,16 @@
 
 #include <chrono>
 #include <memory>
-#include <string_view>
 #include <unordered_map>
 #include <vector>
 
-#include "me/assets/AssetManager.h"
+#include "../src/ShownAlong.h"
 #include "me/core/Hash.h"
-#include "me/core/Profiler.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/WorldView.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingAssets.h"
-#include "me/splines/AlongSpline.h"
 #include "me/world/World.h"
 
 namespace me::render {
@@ -22,13 +19,9 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// What one component shows, in the curve's space. Made again when the component, the curve or the model changes, not when
-// the curve's entity moves.
+// The bent meshes of a component as the renderer has them.
 struct Shown {
-    uint64_t settings = 0;
-    std::shared_ptr<const SplineCurve> curve;
-    std::shared_ptr<const MeshData> model;  // bent meshes
-    std::vector<SplineObject> objects;
+    std::shared_ptr<const ShownAlong> from;
     struct Part {
         Vec3 origin;
         uint64_t mesh = 0;  // addRuntimeMesh
@@ -39,11 +32,10 @@ struct Shown {
 struct Key {
     const World* world = nullptr;
     EntityId entity = 0;
-    bool mesh = false;
     bool operator==(const Key&) const = default;
 };
 struct KeyHash {
-    size_t operator()(const Key& k) const { return static_cast<size_t>(hashCombine(reinterpret_cast<uintptr_t>(k.world), uint64_t{k.entity} << 1 | (k.mesh ? 1u : 0u))); }
+    size_t operator()(const Key& k) const { return static_cast<size_t>(hashCombine(reinterpret_cast<uintptr_t>(k.world), k.entity)); }
 };
 
 // (the thread that draws only)
@@ -63,24 +55,6 @@ void tidy(Clock::time_point now) {
         drop(entry.second);
         return true;
     });
-}
-
-template <class Component>
-uint64_t settingsOf(const Component& c) {
-    return fnv1a64(std::string_view(reinterpret_cast<const char*>(&c), sizeof(c)));
-}
-
-// The model to bend: a built-in one, or a file when it has been read.
-std::shared_ptr<const MeshData> modelOf(uint64_t asset) {
-    static std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> builtins;
-    if (const auto it = builtins.find(asset); it != builtins.end()) return it->second;
-    if (builtinMeshName(asset)) {
-        auto made = std::make_shared<MeshData>();
-        if (!builtinMesh(asset, *made)) return nullptr;
-        return builtins[asset] = std::move(made);
-    }
-    registerRenderingAssetLoaders();
-    return AssetManager::instance().load<MeshData>(asset).get();
 }
 
 void addModel(SceneRenderer& renderer, uint64_t mesh, uint64_t material, uint32_t flags, uint32_t layers, std::vector<DrawItem>& parts) {
@@ -113,15 +87,9 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
             const auto& c = *static_cast<const SplineObjects*>(data);
             const PlacedSpline spline = c.mesh ? placedSpline(world, splineOf(c.spline, e)) : PlacedSpline{};
             if (!spline) return;
-            Shown& s = g_shown[{&world, e, false}];
-            s.used = now;
-            if (const uint64_t settings = settingsOf(c); s.settings != settings || s.curve != spline.curve) {
-                s.settings = settings;
-                s.curve = spline.curve;
-                s.objects = objectsAlong(*spline.curve, c);
-            }
+            const std::shared_ptr<const ShownAlong> shown = shownAlong(world, e, c, spline.curve);
             addModel(renderer, c.mesh, c.material, c.flags, c.layers, parts);
-            for (const SplineObject& o : s.objects)
+            for (const SplineObject& o : shown->objects)
                 for (const DrawItem& part : parts) place(out.emplace_back(part), spline.position + rotate(spline.rotation, o.position), spline.rotation * o.rotation, o.scale);
         });
     if (meshes != kInvalidComponent)
@@ -129,19 +97,15 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
             const auto& c = *static_cast<const SplineMesh*>(data);
             const PlacedSpline spline = c.mesh ? placedSpline(world, splineOf(c.spline, e)) : PlacedSpline{};
             if (!spline) return;
-            const std::shared_ptr<const MeshData> model = modelOf(c.mesh);
-            Shown& s = g_shown[{&world, e, true}];
+            const std::shared_ptr<const MeshData> model = modelToBend(c.mesh);
+            Shown& s = g_shown[{&world, e}];
             s.used = now;
-            if (model) {  // (a file being read again: as it was)
-                if (const uint64_t settings = settingsOf(c); s.settings != settings || s.curve != spline.curve || s.model != model) {
-                    ME_PROFILE_SCOPE("Splines: bending a mesh");
+            if (model)  // (a file being read again: as it was)
+                if (std::shared_ptr<const ShownAlong> shown = shownAlong(world, e, c, spline.curve, model); s.from != shown) {
                     drop(s);
-                    s.settings = settings;
-                    s.curve = spline.curve;
-                    s.model = model;
-                    for (BentMesh& bent : bendAlong(*spline.curve, c, *model)) s.parts.push_back({bent.origin, addRuntimeMesh(std::make_shared<const MeshData>(std::move(bent.mesh)))});
+                    for (const ShownAlong::Part& p : shown->parts) s.parts.push_back({p.origin, addRuntimeMesh(p.mesh)});
+                    s.from = std::move(shown);
                 }
-            }
             for (const Shown::Part& p : s.parts) {
                 addModel(renderer, p.mesh, c.material, c.flags, c.layers, parts);
                 for (const DrawItem& part : parts) place(out.emplace_back(part), spline.position + rotate(spline.rotation, p.origin), spline.rotation, 1.0f);

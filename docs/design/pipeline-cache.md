@@ -67,7 +67,7 @@ VulkanContext ── one VkPipelineCache from a file (header validation) ── 
 - `Immediate`: compiled in the call (as before);
 - `Background`: a record in the "compiling" state, a job on the pipeline threads. `rhi::pipelineReady(p)` (one atomic read) says when it is ready. A frame that binds it earlier waits at submission (translating `bindPipeline`): if the job has not started yet, it runs on the frame's thread; if it is running, the thread waits (zone "Pipeline compile (waiting)"). A failed background compilation: draws with that pipeline are skipped (like an empty handle today).
 
-Destroying a compiling pipeline: the job destroys the result itself. Shader modules and layouts used by the job are destroyed after it ends.
+Destroying a compiling pipeline: the job destroys the result itself. Shader modules and layouts used by the job are destroyed after it ends, samplers once nothing compiles (a layout may have them as immutable samplers).
 
 ### 3.3. Phases, statistics, warnings
 

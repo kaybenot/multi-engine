@@ -1,5 +1,7 @@
 // Runtime object of package me.splines: the components, what moves along curves in every world, and what stands along
 // them for physics and the renderer.
+#include "ShownAlong.h"
+#include "SplineBake.h"
 #include "SplineColliders.h"
 #include "SplineFollowSystem.h"
 #include "me/packages/Package.h"
@@ -16,6 +18,7 @@ class SplinesPackage final : public Package, public WorldHooks {
 public:
     SplinesPackage() {
         registerSplineColliders();
+        addBakeGeometrySource(&splineBakeGeometry);
 #ifdef ME_SPLINES_RENDERING
         render::registerSplineItems();
 #endif
@@ -24,6 +27,8 @@ public:
 #ifdef ME_SPLINES_RENDERING
         render::unregisterSplineItems();
 #endif
+        removeBakeGeometrySource(&splineBakeGeometry);
+        forgetShownAlong();
         unregisterSplineColliders();
     }
     void registerComponents(ComponentRegistry& registry) override { registerSplineToolComponents(registry); }

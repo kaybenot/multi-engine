@@ -64,6 +64,10 @@ A model bends where it has vertices. A plank with corners only at its ends stays
 
 `Collision = Box` puts boxes of `CollisionSize` along the curve, short where it bends and long where it is straight. Bodies and characters walk on them, and so do agents of the navigation mesh.
 
+## Baked light
+
+Objects and bent models shade and reflect light in a [bake](package:me.lightbaking) when the entity with their component is **Static**. Leave the marker off when the curve moves.
+
 ## Followers
 
 - `Speed` in m/s (negative: backwards), or `Duration` in seconds from one end to the other. With a duration, `Progress` is a [Curve](api:Curve) of how far along it is (0 to 1) at which part of the time (0 to 1): draw it in the inspector for a train that brakes before the station.

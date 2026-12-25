@@ -102,6 +102,8 @@ public:
     // Which image textureView() gives now (0: none). A texture that is read again or changes its size gets a new number, while
     // the handle of its view can be one that was used before.
     uint64_t textureSerial(uint64_t assetId);
+    // The texture is the light profile of an IES file (TextureData::lightProfile).
+    bool lightProfile(uint64_t assetId);
 
     // ---- render textures: what cameras draw into (Camera::targetTexture, .rendertexture assets)
     // A render texture is a texture like the others for materials and UI images (textureFor(), textureView()): an
@@ -197,6 +199,7 @@ protected:
         Image image;
         uint32_t width = 1, height = 1;
         uint64_t asset = 0;
+        bool lightProfile = false;   // TextureData::lightProfile
         bool renderTexture = false;  // what cameras draw into (a copy destination), not a file
         uint64_t serial = 0;         // which image this is (handles of views are used again, serials are not)
     };

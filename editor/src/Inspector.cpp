@@ -246,6 +246,13 @@ FieldWidget InspectorPanel::fieldWidget(const ComponentDesc& desc, const FieldDe
                          "by light probes (small or finely shaped things). Excluded: the bake does not see it.";
     } else if (isBaking && f.name == "resolution") {
         widget.tooltip = "Times the lightmap texels per meter of the bake's settings: 2 = twice as fine each way, 0.5 = half.";
+    } else if (isLight && f.name == "cookie") {
+        widget.tooltip = desc.name == kDirectionalLightName ? "A pattern over the light: shadows of leaves, clouds, a grating. It repeats and moves with the entity."
+                         : desc.name == kPointLightName     ? "What the lamp casts: a panorama around it, or the .ies file of a real lamp (its bottom points along the entity's -Y)."
+                                                            : "What the lamp casts: a picture over the cone, or the .ies file of a real lamp (around the forward axis; open the cone "
+                                                              "wide enough for it).";
+    } else if (isLight && f.name == "cookieSize") {
+        widget.tooltip = "How many meters the cookie covers before it repeats.";
     } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
     else if (isLight && f.name == "intensity") {
         // physical units (scene version 2): what one unit means depends on the light

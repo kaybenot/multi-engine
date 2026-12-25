@@ -1,0 +1,523 @@
+// Tests of the light of worlds that are made while the game runs (docs/design/generated-light.md):
+//   probefield_tests          a field of probes in a world that is dug and built in, and a prefab baked on its own put into it
+//                             (needs a GPU; without one, or with ME_TEST_SKIP_GPU=1, nothing is tested)
+//   probefield_tests --gpu [picture]   a missing GPU is a failure, and the valley is saved: <picture>_without.ppm, _with, _dug
+//   --only=field|sky|prefab|drawn      one of the parts
+//   --tier=compat, --rhi=webgpu ...  as every program of the engine; --validation: with the API's validation
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#include "../render/LightProbeRendering.h"
+#include "../render/PlaceLight.h"
+#include "../render/ProbeField.h"
+#include "me/assets/AssetManager.h"
+#include "me/assets/Mesh.h"
+#include "me/assets/RuntimeMeshes.h"
+#include "me/core/Log.h"
+#include "me/lightprobes/LightProbeComponents.h"
+#include "me/netcode/NetComponents.h"
+#include "me/render/AppWindow.h"
+#include "me/render/RendererExtension.h"
+#include "me/render/SceneRenderer.h"
+#include "me/render/WorldView.h"
+#ifdef ME_WEBGPU_BACKEND
+#include "me/render/WebGpuBackend.h"
+#endif
+#include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingAssets.h"
+#include "me/testing/Check.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+using namespace me;
+using namespace me::lightprobes;
+using namespace me::raytracing;
+using namespace me::render;
+
+namespace {
+
+int g_apiErrors = 0;
+void sink(LogLevel level, std::string_view text) {
+    if (level >= LogLevel::Warn) std::printf("  log: %.*s\n", static_cast<int>(text.size()), text.data());
+    if (level >= LogLevel::Error) ++g_apiErrors;
+}
+bool near(float a, float b, float tolerance) { return std::abs(a - b) <= tolerance; }
+float luminance(Vec3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
+double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+EntityId box(World& w, WorldPosition at, Vec3 size, Quat turn = {}) {
+    const EntityId e = w.create();
+    auto* t = w.add<Transform>(e);
+    t->position = at;
+    t->rotation = turn;
+    t->scale = size;
+    auto* m = w.add<Model>(e);
+    m->mesh = static_cast<uint64_t>(BuiltinMesh::Cube);
+    m->tint = 0xFFBCBCBCu;  // half of the light is reflected
+    w.add(w.registry().idOf(kStaticName), e);
+    return e;
+}
+
+// A room of 6 x 4 x 6 m around `at` (its floor's middle), walls 0.5 m thick. Its parts; the last one is the wall towards +z.
+std::vector<EntityId> room(World& w, const WorldPosition& at, Quat turn = {}) {
+    const auto part = [&](Vec3 from, Vec3 size) { return box(w, at + rotate(turn, from), size, turn); };
+    return {part({0, -0.5f, 0}, {7, 0.5f, 7}), part({0, 4, 0}, {7, 0.5f, 7}), part({-3.25f, 0, 0}, {0.5f, 4, 7}), part({3.25f, 0, 0}, {0.5f, 4, 7}),
+            part({0, 0, -3.25f}, {6, 4, 0.5f}), part({0, 0, 3.25f}, {6, 4, 0.5f})};
+}
+
+DistantLight noon() {
+    DistantLight d;
+    d.up = d.horizon = {1, 1, 1};
+    d.down = {0.2f, 0.2f, 0.2f};
+    d.toSun = normalize(Vec3{0.3f, 1, 0.2f});
+    d.sun = {4, 4, 4};
+    return d;
+}
+
+struct Device {
+    AppWindow& app;
+    std::string shaders;
+};
+
+// Frames until everything around the camera is as the world is. The longest of them on this thread, in ms.
+double settle(ProbeField& f, const World& w, const WorldPosition& camera, const ProbeFieldSettings& s, const DistantLight& day, double seconds = 60) {
+    double longest = 0;
+    int calm = 0;
+    for (const double end = now() + seconds; now() < end && calm < 12;) {
+        const double from = now();
+        f.update(w, std::span(&camera, 1), s, day, 0.05f);
+        longest = std::max(longest, (now() - from) * 1e3);
+        const ProbeField::Stats state = f.stats();
+        calm = state.missing || state.stale || state.baking ? 0 : calm + 1;
+        if (calm) std::this_thread::sleep_for(std::chrono::milliseconds(10));  // (is the world the same still?)
+    }
+    CHECK(calm >= 12);
+    return longest;
+}
+Vec3 lightAt(const ProbeField& f, const WorldPosition& p, Vec3 normal = {0, 1, 0}) {
+    std::vector<ProbeVolume> v;
+    f.collect(v);
+    for (ProbeVolume& each : v) each.range = 0;
+    const ProbeSample s = sampleProbes(v, p, normal);
+    if (s.weight < 0.99f) std::printf("  only %.2f known\n", s.weight);
+    // (in proportion: a bright ground is where ProbeSample::on() says more than there is)
+    const Vec3 l = s.light + s.along[0] * normal.x + s.along[1] * normal.y + s.along[2] * normal.z;
+    return {std::max(l.x, 0.0f), std::max(l.y, 0.0f), std::max(l.z, 0.0f)};
+}
+
+void testField(Device& d, PathTracer::Choice choice, bool skyOnly) {
+    std::printf("a field of probes, %s, %s\n", choice == PathTracer::Choice::Tree ? "its own tree" : "the card's way", skyOnly ? "sky only" : "full");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerLightProbeComponents(reg);
+    reg.finalize();
+    World w(reg);
+    const WorldPosition home = WorldPosition::at(1'000'000.0, 0, 48.0);
+    box(w, home + Vec3{0, -4, 0}, {120, 3.5f, 120});  // the ground, up to -0.5
+    const std::vector<EntityId> walls = room(w, home + Vec3{8, 0, 0});
+    std::string error;
+    auto f = ProbeField::create(d.app.device(), d.shaders, &error, choice);
+    CHECK(f != nullptr);
+    if (!f) return;
+    ProbeFieldSettings s;
+    s.spacing = 1.0f;
+    s.range = 14;
+    s.height = 6;
+    s.reach = 8;
+    s.skyOnly = skyOnly;
+    s.gpuMs = 200;
+    const DistantLight day = noon();
+    double from = now();
+    const double hitch = settle(*f, w, home, s, day);
+    ProbeField::Stats state = f->stats();
+    std::printf("  %zu tiles in %.1f s, the longest frame %.1f ms, scene %.0f KB, probes %.0f KB\n", state.tiles, now() - from, hitch, static_cast<double>(state.sceneBytes) / 1024,
+                static_cast<double>(state.probeBytes) / 1024);
+    const Vec3 openAir = lightAt(*f, home + Vec3{-8, 2, 0}), closed = lightAt(*f, home + Vec3{8, 1, 0}), below = lightAt(*f, home + Vec3{-8, 0.5f, 0}, {0, -1, 0});
+    std::printf("  under the sky %.3f, in the room %.4f, off the ground %.3f\n", luminance(openAir), luminance(closed), luminance(below));
+    CHECK(near(luminance(openAir), 1, 0.12f) && luminance(closed) < 0.03f);
+    if (skyOnly) CHECK(near(luminance(below), 0.5f, 0.1f));
+    else CHECK(near(luminance(below), 2.4f, 0.3f));  // half of the sky and the sun
+
+    // nothing happens: no work
+    const uint64_t baked = state.baked;
+    settle(*f, w, home, s, day);
+    CHECK(f->stats().baked == baked);
+
+    // a wall is torn down
+    w.destroy(walls.back());
+    from = now();
+    settle(*f, w, home, s, day);
+    state = f->stats();
+    const Vec3 opened = lightAt(*f, home + Vec3{8, 1, 2}, {0, 0, 1});
+    std::printf("  opened: %.3f, %llu of %zu tiles again in %.1f s\n", luminance(opened), static_cast<unsigned long long>(state.baked - baked), state.tiles, now() - from);
+    CHECK(luminance(opened) > 0.5f && state.baked > baked && state.baked - baked < state.tiles);
+    // and built up again
+    box(w, home + Vec3{8, 0, 3.25f}, {6, 4, 0.5f});
+    settle(*f, w, home, s, day);
+    CHECK(luminance(lightAt(*f, home + Vec3{8, 1, 0})) < 0.03f);
+
+    // the camera goes on: what is still near keeps its probes
+    const uint64_t before = f->stats().baked;
+    settle(*f, w, home + Vec3{12, 0, 0}, s, day);
+    state = f->stats();
+    std::printf("  12 m on: %llu tiles more of %zu\n", static_cast<unsigned long long>(state.baked - before), state.tiles);
+    CHECK(state.baked > before && state.baked - before < state.tiles * 2 / 3);
+    CHECK(near(luminance(lightAt(*f, home + Vec3{20, 2, 0})), 1, 0.12f));
+    CHECK(f->error().empty());
+    if (!f->error().empty()) std::printf("  error: %s\n", f->error().c_str());
+}
+
+// A room without its wall, baked alone, then turned and put under the sky and into a dark hall; what its probes say must be what
+// a bake of that world finds there.
+void testPrefab(Device& d) {
+    std::printf("a prefab with its own bake\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerLightProbeComponents(reg);
+    reg.finalize();
+    std::string error;
+    auto tracer = PathTracer::create(d.app.device(), d.shaders, PathTracer::Choice::Auto, &error);
+    auto distances = tracer ? DistanceTracer::create(d.app.device(), d.shaders, tracer->method(), &error) : nullptr;
+    CHECK(tracer && distances);
+    if (!tracer || !distances) return;
+    const DistantLight day = noon();
+    const Vec3 size{7.5f, 5, 7.5f}, middle{0, 1.75f, 0};
+    const auto bake = [&](const World& w, const lightbaking::BakeSceneSettings& settings, ProbeBakeSettings b) {
+        lightbaking::BakeScene seen;
+        CHECK(lightbaking::collectBakeScene(w, settings, seen, &error));
+        RaySceneData data;
+        CHECK(buildRayScene(seen.desc, {.trees = tracer->needsTrees()}, data, &error));
+        auto job = ProbeBake::create(*tracer, *distances, tracer->createScene(std::move(data), &error), b, &error);
+        CHECK(job != nullptr);
+        if (!job) return std::shared_ptr<const ProbeGrid>();
+        job->finish();
+        return job->grid();
+    };
+    ProbeBakeSettings b;
+    b.size = size;
+    b.spacing = 0.5f;
+    b.samples = 1;
+    b.bounces = 6;
+    b.followDay = true;
+    b.suns = spreadSuns(16);
+    b.daySamples = 256;
+    b.day = day;
+    World workshop(reg);
+    const std::vector<EntityId> parts = room(workshop, {});
+    workshop.destroy(parts.back());
+    const auto prefab = bake(workshop, {.origin = WorldPosition(middle), .sky = RaySky{}}, b);
+    CHECK(prefab && prefab->tileCount() > 0);
+    if (!prefab) return;
+
+    struct Case {
+        const char* name;
+        bool hall;
+        float yaw;
+    };
+    for (const auto& [name, hall, yaw] : {Case{"under the sky", false, 2.0f}, Case{"in a hall, towards its open side", true, 0.3f}, Case{"in a hall, away from it", true, 2.6f}}) {
+        World w(reg);
+        const WorldPosition at(100, 0, 40);
+        const Quat turn = quatFromYawPitchRoll(yaw, 0, 0);
+        // the world without the prefab, for the field; later with it, for the truth
+        box(w, at + Vec3{0, -4, 0}, {80, 3.4f, 80});
+        if (hall) {  // open to one side
+            box(w, at + Vec3{0, 12, 0}, {42, 1, 42});
+            box(w, at + Vec3{-20.5f, -0.6f, 0}, {1, 12.6f, 42});
+            box(w, at + Vec3{20.5f, -0.6f, 0}, {1, 12.6f, 42});
+            box(w, at + Vec3{0, -0.6f, -20.5f}, {42, 12.6f, 1});
+        }
+        ProbeFieldSettings s;
+        s.range = 16;
+        s.height = 8;
+        s.gpuMs = 200;
+        s.samples = 256;
+        auto f = ProbeField::create(d.app.device(), d.shaders, &error);
+        CHECK(f != nullptr);
+        if (!f) return;
+        settle(*f, w, at, s, day);
+        std::vector<ProbeVolume> field;
+        f->collect(field);
+        ProbeVolume v;
+        v.grid = prefab;
+        v.rotation = turn;
+        v.corner = at + rotate(turn, middle - prefab->size() * 0.5f);
+        const double from = now();
+        const PlaceLight place(field, day, at + middle, 7, turn);
+        v.grid = lightPrefab(v, place);
+        const double took = (now() - from) * 1e3;
+        CHECK(place.any() && v.grid);
+        if (!v.grid) return;
+
+        for (const EntityId e : room(w, at, turn))
+            if (lengthSq(w.get<Transform>(e)->position - (at + rotate(turn, Vec3{0, 0, 3.25f}))) < 0.01f) {
+                w.destroy(e);
+                break;
+            }
+        ProbeBakeSettings truth = b;
+        truth.center = middle;
+        truth.rotation = turn;
+        truth.suns = {day.toSun};
+        const auto all = bake(w, {.origin = at, .sky = RaySky{}}, truth);
+        if (!all) return;
+        ProbeVolume right = v;
+        right.grid = all;
+        ProbeVolume bare = v;  // as the renderer lights it without a field
+        bare.grid = prefab;
+        bare.grid = lightPrefab(bare, PlaceLight({}, day, at + middle, 7, turn));
+        double off = 0, sum = 0, without = 0;
+        int n = 0;
+        for (float x = -2.5f; x <= 2.5f; x += 1)
+            for (float y = 0.5f; y <= 3.5f; y += 1)
+                for (float z = -2.5f; z <= 2.5f; z += 1)
+                    for (const Vec3 normal : {Vec3{0, 1, 0}, Vec3{0, 0, 1}, Vec3{0, 0, -1}}) {
+                        const WorldPosition p = at + rotate(turn, Vec3{x, y, z});
+                        const float got = luminance(sampleProbes({v}, p, {}).on(rotate(turn, normal))), want = luminance(sampleProbes({right}, p, {}).on(rotate(turn, normal)));
+                        off += std::abs(got - want);
+                        without += std::abs(luminance(sampleProbes({bare}, p, {}).on(rotate(turn, normal))) - want);
+                        sum += want;
+                        ++n;
+                    }
+        std::printf("  %s: light %.3f, off by %.3f (without the field by %.3f); worked out in %.1f ms\n", name, sum / n, off / n, without / n, took);
+        // (a dark place is told from the sky, but how the light in it is spread is known only roughly)
+        if (hall) CHECK(off < without * (yaw < 1.0f ? 0.5 : 0.15));
+        else CHECK(off < sum * 0.2);
+    }
+}
+
+// A generated valley with a cave as a game shows it, through the package's renderer extension: without the field the cave is lit by
+// the sky, with it it is dark at the back, and light when a hole is dug into its roof.
+void testDrawn(Device& d, const std::string& picture) {
+    std::printf("a generated valley, drawn\n");
+    registerRenderingAssetLoaders();
+    registerLightProbeRendering();
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerLightProbeComponents(reg);
+    reg.finalize();
+    World w(reg);
+    auto hills = std::make_shared<MeshData>();
+    constexpr int n = 96;
+    const auto height = [](float x, float z) {
+        const float valley = std::min(std::abs(x) * 0.35f, 9.0f);
+        return valley + 0.5f * std::sin(x * 0.31f + z * 0.17f) + 0.35f * std::sin(z * 0.43f) - 0.6f;
+    };
+    for (int z = 0; z <= n; ++z)
+        for (int x = 0; x <= n; ++x) {
+            const float px = static_cast<float>(x - n / 2), pz = static_cast<float>(z - n / 2);
+            MeshVertex v{};
+            v.position[0] = px, v.position[1] = height(px, pz), v.position[2] = pz;
+            const Vec3 normal = normalize(Vec3{height(px - 0.5f, pz) - height(px + 0.5f, pz), 1, height(px, pz - 0.5f) - height(px, pz + 0.5f)});
+            v.normal[0] = normal.x, v.normal[1] = normal.y, v.normal[2] = normal.z;
+            v.color = 0xFF4E8A6Au;
+            hills->vertices.push_back(v);
+        }
+    for (int z = 0; z < n; ++z)
+        for (int x = 0; x < n; ++x) {
+            const auto a = static_cast<uint32_t>(z * (n + 1) + x), b = a + 1, c = a + n + 1, e = c + 1;
+            for (const uint32_t i : {a, c, b, b, c, e}) hills->indices.push_back(i);
+        }
+    computeBounds(*hills);
+    std::string error;
+    const uint64_t mesh = setRuntimeMesh(RuntimeMeshes::newOwner(), "valley", *hills, true, false, &error);  // as RuntimeMeshes.Set does
+    CHECK(mesh != 0);
+    const EntityId ground = w.create();
+    w.add<Transform>(ground);
+    w.add<Model>(ground)->mesh = mesh;
+    w.add(reg.idOf(kStaticName), ground);
+    // the cave: rock over the valley, 8 m wide, 5 m high and 20 m deep, closed at the back
+    const auto rock = [&](Vec3 at, Vec3 size) {
+        const EntityId e = box(w, at, size);
+        w.get<Model>(e)->tint = 0xFF7C94A8u;
+        return e;
+    };
+    rock({-6, -2, -10}, {4, 9, 20});
+    rock({6, -2, -10}, {4, 9, 20});
+    rock({0, -2, -21}, {16, 9, 2});
+    rock({0, 5, -3}, {8, 2, 6});
+    const EntityId roof = rock({0, 5, -9}, {8, 2, 6});
+    rock({0, 5, -16}, {8, 2, 8});
+    rock({1.5f, -1, -13}, {1.2f, 2.6f, 1.2f});
+    const EntityId sun = w.create();
+    w.add<Transform>(sun)->rotation = quatFromYawPitchRoll(0.5f, -0.9f, 0);
+    auto* l = w.add<DirectionalLight>(sun);
+    *l = {};
+    l->intensity = 100000;
+    l->mode = static_cast<uint32_t>(LightMode::Mixed);
+
+    SceneRenderer renderer;
+    if (!renderer.init(d.app.device(), d.shaders, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    renderer.setMeshLoader([](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); });
+    CHECK(d.app.setOffscreen(true, 64, 64));  // (whole frames: what arrives does so over some of them)
+    renderer.setShadowSettings({});  // (without any there are no shadows)
+    const Vec3 eye{-1.5f, 1.6f, 1.5f}, to{0.5f, 1.4f, -12};
+    SceneView view;
+    view.cameraPosition = eye;
+    view.view = lookAt(eye, to, {0, 1, 0});
+    view.fovY = 1.2f;
+    view.drawGrid = false;
+    collectEnvironment(w, kInvalidEntity, eye, 0, view.environment);
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 13.0f;
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    // the average of a part of the picture, 0..1
+    const auto part = [](const std::vector<uint8_t>& p, uint32_t width, uint32_t rows, float x0, float y0, float x1, float y1) {
+        double sum = 0;
+        size_t count = 0;
+        for (auto y = static_cast<uint32_t>(y0 * static_cast<float>(rows)); y < static_cast<uint32_t>(y1 * static_cast<float>(rows)); ++y)
+            for (auto x = static_cast<uint32_t>(x0 * static_cast<float>(width)); x < static_cast<uint32_t>(x1 * static_cast<float>(width)); ++x, ++count) {
+                const uint8_t* c = &p[(size_t{y} * width + x) * 4];
+                sum += srgbToLinear(static_cast<float>(c[1]) / 255.0f);
+            }
+        return sum / static_cast<double>(std::max<size_t>(count, 1));
+    };
+    const auto back = [&](const std::vector<uint8_t>& p, uint32_t width, uint32_t rows) { return part(p, width, rows, 0.47f, 0.4f, 0.5f, 0.48f); };  // of the cave
+    double brightest = 0;  // that it was in a frame of the last draw()
+    const auto draw = [&](uint32_t width, uint32_t rows, double seconds, int least) {
+        brightest = 0;
+        // (`seconds`: the most it takes; done when the field waited for light and has all of it)
+        bool waited = false;
+        std::ptrdiff_t waits = -1;
+        const auto target = renderer.createTarget();
+        renderer.setTarget(target);
+        renderer.ensureTarget(width, rows);
+        renderer.setQuality(quality);
+        view.projection = perspective(view.fovY, static_cast<float>(width) / static_cast<float>(rows), view.nearPlane, view.farPlane);
+        uint32_t frame = 0;
+        for (const double end = now() + seconds; (now() < end && !(waited && waits == 0)) || static_cast<int>(frame) < least; ++frame) {
+            view.cut = frame == 0;
+            view.lighting = {};
+            collectLighting(w, view.lighting);
+            waits = lightProbeFieldWaits(w);
+            waited |= waits > 0;
+            std::vector<DrawItem> items;
+            collectDrawItems(w, renderer, nullptr, items);
+            collectExtensionItems(w, renderer, {{eye, view.farPlane, 1.0f}}, items);
+            d.app.pollEvents({});
+            d.app.beginUi();
+            d.app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { renderer.render(cmd, index, view, items); });
+            if (seconds > 0) brightest = std::max(brightest, back(rhi::readTexture(d.app.device(), renderer.colorImage(), width, rows), width, rows));
+        }
+        auto pixels = rhi::readTexture(d.app.device(), renderer.colorImage(), width, rows);
+        d.app.device().waitIdle();
+        renderer.setTarget(0);
+        renderer.destroyTarget(target);
+        return pixels;
+    };
+    const auto shown = [&](const char* name) {
+        if (!picture.empty()) {
+            const auto rgba = draw(960, 540, 0, 8);
+            std::ofstream out(picture + "_" + name + ".ppm", std::ios::binary);
+            out << "P6\n960 540\n255\n";
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4) out.write(reinterpret_cast<const char*>(&rgba[i]), 3);
+        }
+        return back(draw(160, 90, 0, 6), 160, 90);
+    };
+    const double without = shown("without");
+    const EntityId field = w.create();
+    auto* f = w.add<LightProbeField>(field);
+    *f = {};
+    f->spacing = 2.0f;
+    f->range = 32;
+    f->height = 6;
+    f->samples = 32;
+    f->bounces = 3;
+    f->gpuTime = 100;
+    f->quality = static_cast<uint32_t>(ProbeFieldQuality::Full);
+    const double began = now();
+    draw(48, 27, 120, 60);
+    std::printf("  full in %.1f s\n", now() - began);
+    CHECK(lightProbeFieldWaits(w) == 0);
+    draw(48, 27, 0, 40);
+    const double with = shown("with");
+    w.destroy(roof);
+    draw(48, 27, 120, 60);
+    CHECK(lightProbeFieldWaits(w) == 0);
+    const double between = brightest;  // (a place whose light is worked out again keeps what it had until then)
+    draw(48, 27, 0, 40);  // (the renderer lights the last tiles in the background)
+    const double dug = shown("dug");
+    std::printf("  the back of the cave: %.3f without the field, %.3f with it, %.3f with a hole in the roof (%.3f at most meanwhile)\n", without, with, dug, between);
+    CHECK(with < without * 0.6 && dug > with * 1.3);
+    CHECK(between < without * 0.5);
+    d.app.device().waitIdle();
+    renderer.shutdown();
+    unregisterLightProbeRendering();
+    unregisterRenderingAssetLoaders();
+}
+
+int testGpu(ContextSettings context, const std::string& picture, const std::string& only, bool must) {
+    AppWindowSettings ws;
+    ws.title = "probefield_tests";
+    ws.width = 320;
+    ws.height = 200;
+    ws.context = std::move(context);
+    ws.context.vsync = false;
+    ws.shaderDirectory = ME_SHADER_DIR;
+    ws.errorDialogs = false;
+    AppWindow app;
+    std::string error;
+    if (!app.init(ws, &error)) {
+        std::printf("  no GPU test: %s\n", error.c_str());
+        return must ? 1 : 0;
+    }
+    setLogSink(sink);
+    g_apiErrors = 0;
+    {
+        Device d{app, ws.shaderDirectory};
+        if (only.empty() || only == "field") testField(d, PathTracer::Choice::Auto, false);
+        if (only.empty() || only == "sky") testField(d, PathTracer::Choice::Tree, true);
+        if (only.empty() || only == "prefab") testPrefab(d);
+        if (only.empty() || only == "drawn") testDrawn(d, picture);
+        app.device().waitIdle();
+    }
+    CHECK(g_apiErrors == 0);
+    app.shutdown();
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 1024);
+#ifdef ME_WEBGPU_BACKEND
+    registerWebGpuBackend();
+#endif
+    bool gpu = false;
+    std::string picture, only;
+    ContextSettings context;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--gpu") == 0) {
+            gpu = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') picture = argv[++i];
+        }
+        else if (std::strcmp(argv[i], "--validation") == 0) context.validation = true;
+        else if (std::strncmp(argv[i], "--only=", 7) == 0) only = argv[i] + 7;
+        else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
+    }
+#ifdef __EMSCRIPTEN__
+    const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
+#else
+    const char* skip = std::getenv("ME_TEST_SKIP_GPU");
+#endif
+    if (gpu || !skip || !*skip || *skip == '0')
+        if (testGpu(std::move(context), picture, only, gpu) != 0) return 1;
+    return me::testing::report("probefield_tests");
+}

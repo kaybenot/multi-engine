@@ -32,6 +32,10 @@ Far away, where a plant is small on the screen, a flat picture stands for its mo
 
 Project Settings → **Vegetation** multiplies the distances of all plants, thins them out (**Density**, for slower computers: what characters bump into stays the same) and sets how much memory plants may keep when nothing shows them.
 
+## Baked light
+
+Plants shade and reflect light in a [bake](package:me.lightbaking), and in the light probes a game works out while it runs. Those of a terrain are always in it, plants placed from C# when their entity is **Static**. A **Light Baking** component on the terrain or the entity can exclude them. Grass is left out.
+
 ## Grass and wind
 
 **Add Grass** adds blades instead of a model: a few in every place, their height, width, bend and two colors. They are drawn only near the camera (80 m unless you change it), get simpler with distance and cast no shadows unless **Shadows** says so. The rules and the brush work on grass as on every plant.

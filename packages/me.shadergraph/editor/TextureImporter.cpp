@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "LightProfile.h"
 #include "TextureCompression.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
@@ -120,6 +121,13 @@ bool importTexture(const fs::path& file, const TextureSettings& settings, Textur
     std::vector<unsigned char> bytes(static_cast<size_t>(in.tellg()));
     in.seekg(0);
     in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (file.extension() == ".ies" || file.extension() == ".IES") {
+        LightProfile profile;
+        if (!readLightProfile(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()), profile, error)) return false;
+        out = lightProfileTexture(profile);
+        generateMips(out);
+        return packHdr(out);
+    }
     int w = 0, h = 0, channels = 0;
     const int size = static_cast<int>(bytes.size());
     const bool hdr = stbi_is_hdr_from_memory(bytes.data(), size) != 0;
