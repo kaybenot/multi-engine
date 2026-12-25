@@ -1,0 +1,21 @@
+{
+  "id": "me.raytracing",
+  "displayName": "Ray Tracing",
+  "version": "0.1.0",
+  "engine": "0.8.0",
+  "category": "Rendering",
+  "description": "Rays through a scene on the GPU, and a path tracer on top: the light that arrives at points of the scene (lightmap texels, light probes, pixels) after any number of bounces, from the sky, lamps, the sun and glowing surfaces. Uses the graphics card's ray tracing units (Vulkan ray queries), and a tree of the scene walked in a compute shader on cards without them. What light baking is built on.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.graphics": "^0.4.0"
+  },
+  "contexts": [
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "native": [
+    "runtime"
+  ]
+}

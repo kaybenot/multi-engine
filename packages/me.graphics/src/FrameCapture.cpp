@@ -41,6 +41,8 @@ CaptureEventKind kindOf(rhi::cmd::Op op) {
         case Op::CopyTextureToBuffer:
         case Op::CopyTexture:
         case Op::FillBuffer:
+        case Op::BuildBottomLevel:
+        case Op::BuildTopLevel:
         case Op::UpdateBuffer: return CaptureEventKind::Copy;
         case Op::ClearColor:
         case Op::ClearDepth:

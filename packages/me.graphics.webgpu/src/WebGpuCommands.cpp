@@ -358,6 +358,8 @@ private:
                 else wgpuCommandEncoderInsertDebugMarker(enc_, text);
                 break;
             }
+            case Op::BuildBottomLevel:
+            case Op::BuildTopLevel: break;  // no ray queries (Caps::rayQuery)
             case Op::ObjectTag: break;  // for the Frame Debugger only
         }
     }

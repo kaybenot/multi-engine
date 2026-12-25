@@ -3782,7 +3782,17 @@ static std::string outputPrefix(const char* argv0, const std::string& prefix) {
 }
 
 // The engine's shaders exist for both tiers, and the Compat ones are SPIR-V 1.3 (a Vulkan 1.1
-// device loads nothing newer; Slang raises the version for some intrinsics, see me_tier.slang).
+// device loads nothing newer; Slang raises the version for some intrinsics, see me_tier.slang). Only shaders with ray
+// queries have no Compat variant: that tier has no rays (me_add_shaders "full").
+bool usesRayQueries(const std::filesystem::path& spirv) {
+    std::ifstream in(spirv, std::ios::binary);
+    in.seekg(5 * sizeof(uint32_t));
+    constexpr uint32_t kOpCapability = 17u | (2u << 16), kRayQuery = 4472;  // capabilities come first in a module
+    for (uint32_t op[2]; in.read(reinterpret_cast<char*>(op), sizeof op) && op[0] == kOpCapability;)
+        if (op[1] == kRayQuery) return true;
+    return false;
+}
+
 void testShaderVariants() {
     namespace fs = std::filesystem;
     std::printf("shader variants\n");
@@ -3793,6 +3803,7 @@ void testShaderVariants() {
         if (entry.path().extension() != ".spv") continue;
         const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
         if (!isCompat) {
+            if (usesRayQueries(entry.path())) continue;
             ++full;
             const fs::path variant = entry.path().parent_path() / (name.substr(0, name.size() - 4) + ".compat.spv");
             if (!fs::exists(variant)) std::printf("  %s: no Compat variant\n", name.c_str());

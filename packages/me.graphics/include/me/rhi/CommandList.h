@@ -56,6 +56,8 @@ enum class Op : uint16_t {
     BeginLabel,  // a named group of commands (Frame Debugger tree, graphics debuggers)
     EndLabel,
     Marker,      // a named point
+    BuildBottomLevel,  // acceleration structures (Caps::rayQuery)
+    BuildTopLevel,
     ObjectTag,   // who the next draw belongs to (entities, mesh, material); only in frame captures
 };
 
@@ -138,6 +140,20 @@ struct CopyBufferTexture {  // + BufferTextureCopy[count]
 struct CopyTexture {  // + TextureCopy[count]
     Texture src, dst;
     Layout srcLayout, dstLayout;
+    uint32_t count, pad;
+};
+struct BuildBottomLevel {  // + AccelerationGeometry[count]
+    AccelerationStructure structure;
+    Buffer scratch;
+    uint64_t scratchOffset;
+    uint32_t count, pad;
+};
+struct BuildTopLevel {
+    AccelerationStructure structure;
+    Buffer instances;  // AccelerationInstance[count]
+    uint64_t instancesOffset;
+    Buffer scratch;
+    uint64_t scratchOffset;
     uint32_t count, pad;
 };
 struct FillBuffer {
@@ -327,6 +343,22 @@ public:
         p = write(p, &c, sizeof c);
         p = write(p, attachments.data(), attachments.size_bytes());
         write(p, rects.data(), rects.size_bytes());
+    }
+
+    // ---- ray tracing (Caps::rayQuery)
+    /// Builds a bottom level structure from triangles (the counts at most those it was created with). Builds without a
+    /// barrier between them run side by side: each needs its own part of the scratch buffer (scratchOffset a multiple of
+    /// Caps::accelerationScratchAlignment, Device::accelerationScratchSize bytes). A barrier from
+    /// AccelerationStructureBuild / AccelerationStructureWrite goes before what reads the structure.
+    void buildBottomLevel(AccelerationStructure structure, std::span<const AccelerationGeometry> geometries, Buffer scratch, uint64_t scratchOffset = 0) {
+        uint8_t* p = begin(cmd::Op::BuildBottomLevel, sizeof(cmd::BuildBottomLevel) + geometries.size_bytes());
+        const cmd::BuildBottomLevel c{structure, scratch, scratchOffset, static_cast<uint32_t>(geometries.size()), 0};
+        p = write(p, &c, sizeof c);
+        write(p, geometries.data(), geometries.size_bytes());
+    }
+    /// Builds a top level structure from `count` AccelerationInstance records (offset: a multiple of 16).
+    void buildTopLevel(AccelerationStructure structure, Buffer instances, uint64_t instancesOffset, uint32_t count, Buffer scratch, uint64_t scratchOffset = 0) {
+        put(cmd::Op::BuildTopLevel, cmd::BuildTopLevel{structure, instances, instancesOffset, scratch, scratchOffset, count, 0});
     }
 
     // ---- GPU timing
