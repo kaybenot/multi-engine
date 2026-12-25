@@ -66,6 +66,9 @@ With `followDay` each probe stores, besides the light of the lamps, its share of
 - The largest step on 5 mm outside the house is 0.2 % of the light: no line where sizes meet.
 - Other hours worked out from one bake are off by 6 % on average against a bake at that hour, with the sun between two baked places, and by 0.2 % at night.
 - A picture drawn with tiles from a file matches the lookup on the CPU as closely as one from memory (0.005).
+- A scene without probes, 640 x 360, `render_bench --scene simple` through Dawn: 0.89 s a frame on SwiftShader against 0.67 s before
+  light probes, the shader's part for probes alone 0.13 s of it. A processor drawing the picture runs both sides of a branch, so it pays for
+  the probes' code in every lit pixel. A graphics card should skip the branch, which depends on the frame only: not measured.
 - Not measured: time per frame, time of relighting and of uploads on a real graphics card.
 
 ## 6. The file
