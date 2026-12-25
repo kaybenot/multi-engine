@@ -129,7 +129,7 @@ Every surface reflects its surroundings: non-metals weakly when seen head-on (ab
 2. **The surroundings from SSGI** (with *Screen Space GI* on): where the surroundings are closed (a room), the reflection has their light and color from the reflection direction (blurred, without detail), not the sky.
 3. **The sky** (the sky's cubemap, blurred by roughness): where the surroundings are open, and without SSGI.
 
-There are no reflection probes yet: with SSGI off, interiors reflect the sky; with it, the blurred light of the room.
+There are no reflection probes yet: interiors reflect the blurred light of the room with SSGI on or where [light probes](package:me.lightprobes) stand, else the sky.
 
 ## Graphics tiers
 

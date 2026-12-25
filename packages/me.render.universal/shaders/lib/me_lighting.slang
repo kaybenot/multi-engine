@@ -675,7 +675,8 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 
     // ambient: diffuse from the normal, specular from the reflection direction
     float3 r = reflect(-b.v, b.n);
-    float3 environment = meBaseReflection(s.light, positionWS, r, b.perceptual);
+    MEBasePlace place = meBasePlace(s.light, positionWS, b.n);
+    float3 environment = meBaseReflection(place, r, b.perceptual);
     float occlusion = saturate(s.occlusion);
     float3 indirect;
     float visibility = -1.0;  // the screen-space GI's (-1: none, GTAO and the base light)
@@ -697,7 +698,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     else
 #endif
     {
-        indirect = meBaseIrradiance(s.light, positionWS, b.n);
+        indirect = meBaseIrradiance(place, b.n);
     }
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     // screen-space effects of opaque surfaces (from the depth + normals prepass)

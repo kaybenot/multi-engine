@@ -194,7 +194,7 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     float3 r = reflect(-V, n);
     r.y = abs(r.y);  // a wave never reflects what is under the horizon
     float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
-    float3 reflection = meBaseReflection(meNoBaseLight(), v.positionWS, r, roughness);
+    float3 reflection = meBaseReflection(meNoBaseLight(), v.positionWS, n, r, roughness);
     if (water.misc.w > 0.5)
     {
         // screen-space reflections of what is above the water (its color and depth before the water)

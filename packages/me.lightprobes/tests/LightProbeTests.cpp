@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <string_view>
 
 #include "DeferredLighting.h"
@@ -140,10 +141,11 @@ void testFiles() {
     b.grid = packProbes(l, 1.0f, probes);
     b.corner = {1, 2, 3};
     b.samples = 77;
+    b.probes = 99;
     const std::string bytes = writeProbes(b);
     std::string error;
     const auto back = readProbes(bytes, &error);
-    CHECK(back && back->corner.y == 2.0f && back->samples == 77 && back->grid->light == b.grid->light && back->grid->visibility == b.grid->visibility && back->grid->corners.size() == b.grid->corners.size());
+    CHECK(back && back->corner.y == 2.0f && back->samples == 77 && back->probes == 99 && back->grid->light == b.grid->light && back->grid->visibility == b.grid->visibility && back->grid->corners.size() == b.grid->corners.size());
     CHECK(back && back->grid->bricks[0].guarded == b.grid->bricks[0].guarded && back->grid->bricks[0].guarded != 0);
     // cut short, and with every byte of its head changed: refused or read, never worse
     for (size_t n = 0; n < bytes.size(); n += n < 200 ? 1 : 997) CHECK(!readProbes(bytes.substr(0, n), &error));
@@ -546,8 +548,7 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
             out << "P6\n" << W << " " << H << "\n255\n";
             for (size_t i = 0; i + 3 < rgba.size(); i += 4) out.write(reinterpret_cast<const char*>(&rgba[i]), 3);
         };
-        // Light 1 from everywhere, out of probes: what the light 1 looks like. The same as a white sky, but for its reflections
-        // (which probes leave to the sky and the reflection probes).
+        // Light 1 from everywhere, out of probes: what the light 1 looks like. The same as a white sky, reflections included.
         view.lighting.ambientIntensity = 10000.0f;
         for (int k = 0; k < 3; ++k) view.lighting.ambientSky[k] = view.lighting.ambientEquator[k] = view.lighting.ambientGround[k] = 1.0f;
         const auto sky = draw();
@@ -604,6 +605,21 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
             std::printf("  fog adds %.3f %.3f %.3f beside the lamp, %.4f %.4f %.4f in the dark room\n", static_cast<double>(inLight.x), static_cast<double>(inLight.y), static_cast<double>(inLight.z),
                         static_cast<double>(inDark.x), static_cast<double>(inDark.y), static_cast<double>(inDark.z));
             CHECK(std::abs(inDark.x) < 2e-3f && std::abs(inDark.y) < 2e-3f && std::abs(inLight.x) + std::abs(inLight.y) > 0.01f);
+            // under a white sky the dark room does not even reflect it (without the probes everything in it does)
+            view.environment.fog.enabled = 0;
+            view.lighting.ambientIntensity = 10000.0f;
+            const auto brightness = [&] {
+                const auto rgba = draw();
+                double sum = 0.0;
+                for (size_t i = 0; i < rgba.size(); i += 4) sum += srgbToLinear(static_cast<float>(rgba[i + 1]) / 255.0f);
+                return sum * 4 / static_cast<double>(rgba.size());
+            };
+            const auto probes = std::exchange(view.lighting.probes, {});
+            const double open = brightness();
+            view.lighting.probes = probes;
+            const double closed = brightness();
+            std::printf("  the dark room under a white sky: %.4f, without probes %.4f\n", closed, open);
+            CHECK(open > 0.3 && closed < 0.002);
             view = outside;
         }
         // the same on the CPU
@@ -641,7 +657,11 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
                     pixelOf.push_back(pixel);
                 }
                 const ProbeSample sample = sampleProbes({v}, world(p), rotate(turn, n));
-                const Vec3 want = sample.on(rotate(turn, n)) * (1.0f / kUnit);
+                // (a white, rough surface: 6 % of what it shows are reflections, of the light from where they point)
+                const Vec3 mirrored = rotate(turn, d - n * (2.0f * dot(d, n)));
+                Vec3 from = sample.light + (sample.along[0] * mirrored.x + sample.along[1] * mirrored.y + sample.along[2] * mirrored.z) * 1.5f;
+                from = {std::max(from.x, 0.0f), std::max(from.y, 0.0f), std::max(from.z, 0.0f)};
+                const Vec3 want = (sample.on(rotate(turn, n)) * 0.94f + from * 0.06f) * (1.0f / kUnit);
                 const float rgb[3] = {want.x, want.y, want.z};
                 bool different = false;
                 for (uint32_t k = 0; k < 3; ++k) {
@@ -656,7 +676,7 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
             }
         std::printf("  %-18s %u pixels, off by %.4f on average, %.2f %% by more than 0.04; light 1 is %.3f of a white sky\n", c.name, checked, difference / checked / 3,
                     100.0 * off / checked, ofProbes / ofSky);
-        CHECK(ofProbes > ofSky * 0.92 && ofProbes < ofSky * 1.001);
+        CHECK(std::abs(ofProbes / ofSky - 1.0) < 0.01);
         CHECK(checked > W * H / 3 && difference / checked / 3 < 0.006 && off < checked / 100);
         if (!picture.empty() && c.yaw == 0.0f && c.path == RenderPath::ClusteredForward) {
             auto job = t.tracer.createJob(scene, receivers, {.samples = 64, .bounces = 6, .portionMs = 100}, &error);

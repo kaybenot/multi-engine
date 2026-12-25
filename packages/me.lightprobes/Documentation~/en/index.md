@@ -71,7 +71,7 @@ The component is replicated: change it on the server and everyone sees it. A new
 
 - **Lightmaps** win: a surface that has one does not ask the probes.
 - **Screen Space GI** adds the near surroundings, and the probes give what the screen does not show. No light counts twice.
-- **Reflections** are not in the probes: metals still reflect the sky.
+- **Reflections** get the probes' light, soft and without a picture: a metal in a closed room reflects the light of the room instead of the sky, but not the things in it.
 
 The **Light sources** draw mode of the Scene view paints what the probes light violet.
 

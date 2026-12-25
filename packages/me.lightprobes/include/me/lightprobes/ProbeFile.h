@@ -19,6 +19,7 @@ struct BakedProbes {
     float spacing = 1.0f;
     uint32_t placement = 0;
     uint32_t samples = 0;    // paths per probe
+    uint32_t probes = 0;     // measured (bricks side by side store those between them more than once)
     uint32_t inWalls = 0;    // probes inside of walls
 
     size_t bytes() const { return sizeof(*this) + (grid ? static_cast<size_t>(grid->bytes()) : 0); }

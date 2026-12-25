@@ -153,7 +153,7 @@ public:
         const lightprobes::ProbeLayout layout = lightprobes::probeLayout(v->size, v->spacing);
         if (baked) {
             const ProbeGrid& g = *baked->grid;
-            ImGui::TextDisabled("%s", trf("{} probes, {:.0f} KB, {} in walls", g.bricks.size() * ProbeGrid::kBrickProbes, static_cast<double>(g.bytes()) / 1024.0, baked->inWalls).c_str());
+            ImGui::TextDisabled("%s", trf("{} probes, {:.0f} KB, {} in walls", baked->probes, static_cast<double>(g.bytes()) / 1024.0, baked->inWalls).c_str());
             if (outOfDate(*v, *baked)) warn(tr("The box or its probes changed since the bake: bake it again."));
         } else if (!v->data) {
             ImGui::TextDisabled("%s", trf("Not baked yet. {} places for probes.", layout.probes()).c_str());
@@ -168,7 +168,7 @@ public:
         hint(tr("Paths of light per probe. More: less noise, more time."));
         ImGui::DragInt(tr("Bounces"), &q.bounces, 0.1f, 1, INT32_MAX);
         hint(tr("Surfaces light visits at most. Bright closed rooms need more, open places hardly notice."));
-        ImGui::DragFloat(tr("GPU time per frame (ms)"), &q.portionMs, 0.1f, 0.5f, 1000.0f, "%.1f");
+        ImGui::DragFloat(tr("GPU (ms)"), &q.portionMs, 0.1f, 0.5f, 1000.0f, "%.1f");
         hint(tr("More: the bake is done sooner, the editor moves less smoothly meanwhile."));
         ImGui::EndDisabled();
         q.samples = std::max(q.samples, 1);
@@ -440,6 +440,7 @@ private:
         baked->spacing = from.spacing;
         baked->placement = from.placement;
         baked->samples = running_.settings.samples;
+        baked->probes = stats.probes;
         baked->inWalls = stats.inWalls;
         if (!lightprobes::saveProbes(*baked, running_.file, &error)) return ended(e, false, error);
         const AssetId id = context_->assets().ensure(running_.file);
@@ -499,7 +500,7 @@ private:
             const auto* v = world.get<LightProbeVolume>(e);
             nlohmann::json j = {{"entity", e}, {"name", nameOf(world, e)}, {"baked", v->data != 0}};
             if (const auto baked = lightprobes::probesOf(v->data, true)) {
-                j["probes"] = baked->grid->bricks.size() * ProbeGrid::kBrickProbes;
+                j["probes"] = baked->probes;
                 j["probesInWalls"] = baked->inWalls;
                 j["bytes"] = baked->grid->bytes();
                 j["samples"] = baked->samples;

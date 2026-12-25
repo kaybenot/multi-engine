@@ -33,7 +33,7 @@
     "Paths of light per probe. More: less noise, more time.": "Ścieżki światła na sondę. Więcej: mniej szumu, więcej czasu.",
     "Bounces": "Odbicia",
     "Surfaces light visits at most. Bright closed rooms need more, open places hardly notice.": "Ile powierzchni światło odwiedza najwyżej. Jasne zamknięte pokoje potrzebują więcej, otwarte miejsca prawie tego nie widzą.",
-    "GPU time per frame (ms)": "Czas GPU na klatkę (ms)",
+    "GPU (ms)": "GPU (ms)",
     "More: the bake is done sooner, the editor moves less smoothly meanwhile.": "Więcej: wypiekanie skończy się szybciej, a edytor działa w tym czasie mniej płynnie.",
     "Cancel": "Anuluj",
     "Bake Again": "Wypiecz ponownie",

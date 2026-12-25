@@ -19,7 +19,7 @@ Light reaches a surface in two ways: from the lights drawn this frame (the sun, 
 | `meBaseIrradiance(light, position, normal)` | materials (`meIndirectDiffuse`, `meShadeLit`), forward and deferred | lightmaps, light probes |
 | `meBaseRadiance(light, position, direction)` | screen-space GI, for directions the screen says nothing about | the same |
 | `meBaseAverage(position)` | fog; what scatters light evenly | light probes |
-| `meBaseReflection(light, position, r, roughness)` | materials, where screen-space reflections found nothing | reflection probes |
+| `meBaseReflection(light, position, normal, r, roughness)` | materials, where screen-space reflections found nothing | reflection probes |
 | `meBaseComplete(light)` | screen-space GI: does the light hold the still surroundings already? | set by each source |
 | `meBaseSource(light, position)` | the Light Sources view | a number and a color per source |
 

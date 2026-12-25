@@ -69,7 +69,7 @@ std::string writeProbes(const BakedProbes& p) {
     put(out, kVersion);
     for (const Vec3 v : {p.corner, p.size, p.center}) put(out, v);
     put(out, p.spacing);
-    for (const uint32_t v : {p.placement, p.samples, p.inWalls}) put(out, v);
+    for (const uint32_t v : {p.placement, p.samples, p.probes, p.inWalls}) put(out, v);
     for (const float v : {g.spacing, g.scale}) put(out, v);
     for (const uint32_t v : {g.bricksX, g.bricksY, g.bricksZ, static_cast<uint32_t>(g.bricks.size()), static_cast<uint32_t>(g.corners.size() / ProbeGrid::kBrickProbes),
                              static_cast<uint32_t>(g.visibility.size() / ProbeGrid::kMapTexels)}) put(out, v);
@@ -98,6 +98,7 @@ std::shared_ptr<BakedProbes> readProbes(const std::string& bytes, std::string* e
     out->spacing = r.get<float>();
     out->placement = r.get<uint32_t>();
     out->samples = r.get<uint32_t>();
+    out->probes = r.get<uint32_t>();
     out->inWalls = r.get<uint32_t>();
     grid->spacing = r.get<float>();
     grid->scale = r.get<float>();
