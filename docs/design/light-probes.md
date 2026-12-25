@@ -87,4 +87,4 @@ The scene comes from `collectBakeScene`, the sky from what the renderer drew las
 - **Pictures in reflections.** Where probes stand, `meBaseReflection` keeps the sky's reflection as far as the sky is as bright as what the probes measured from there, and fills the rest with the probes' light: a dark room no longer reflects the sky, but a mirror in it shows soft light, not the room. That is what reflection probes and screen-space reflections are for.
 - **Vegetation and spline items** do not shadow the bake yet (see light baking).
 - **Doors.** The maps are baked: a door that opens lets no light in. Live light (part 12) is meant for that.
-- **Hairlines at corners.** In a closed, black room with 8 cm walls, automatic exposure can make single pixels right in the corners show light from outside. Closer probes or thicker walls remove them.
+- **Hairlines at corners.** In a closed, black room with 8 cm walls, automatic exposure can make single pixels right in the corners show light from outside.
