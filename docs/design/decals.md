@@ -60,10 +60,10 @@ On the server, `Place` sends an unreliable message to the players in range: a lo
 
 ## 7. Tests and measurements
 
-- `render_tests --gpu <out> --decals-only` (half a minute on a software renderer): directions, edges, steep sides, order with 400 in one place, limits, layers, normals, smoothness, emission, glass, a growing array, a world with terrain, placed and attached decals; forward against deferred, MSAA, GPU culling and GPU light clusters; also with `--tier=compat`.
+- `render_tests --gpu <out> --decals-only` (half a minute on a software renderer): directions, edges, steep sides, order with 400 in one place, limits, layers, normals, smoothness, emission, glass, a growing array, a world with terrain, placed and attached decals; forward against deferred, MSAA, GPU culling and GPU light clusters; also with `--tier=compat` and `--rhi=webgpu-vulkan` (Dawn on a software renderer: the same colors).
 - `placed_decal_tests`: lifetime, fading, the limit.
 
-Not measured yet: the time on a graphics card (many decals in one cluster, many over one pixel), and a browser.
+Not measured yet: the time on a graphics card (many decals in one cluster, many over one pixel), and a real browser.
 
 ## 8. Left out
 

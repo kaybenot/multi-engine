@@ -146,7 +146,8 @@ void testDecals(AppWindow& app, SceneRenderer& scene, const std::string& outPref
     QualityLevel quality;
     quality.antiAliasing = AntiAliasing::None;
     quality.decalResolution = 256;
-    CHECK(app.setOffscreen(true, 64, 64));
+    // (WebGPU draws into the window)
+    CHECK(app.setOffscreen(true, 64, 64) || app.device().caps().backend == rhi::Backend::WebGPU);
     std::vector<DrawItem> items;
     auto pictureOf = [&](uint32_t width, uint32_t height, int frames, RenderPath path, GpuWork culling) {
         const SceneRenderer::TargetHandle target = scene.createTarget();
