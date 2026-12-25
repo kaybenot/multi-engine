@@ -188,7 +188,7 @@ void testBaseLight(AppWindow& app, SceneRenderer& scene, const std::string& outP
     {
         std::vector<DrawItem> corner = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.6f, 0.6f, 0.6f), box({0, 0, -2}, {12, 5, 0.3f}, 0.6f, 0.6f, 0.6f)};
         items = corner;
-        const Vec3 crease{0, 0.02f, -1.6f}, open{0, 0, 3.0f};
+        const Vec3 crease{0, 0.02f, -1.6f};
         view.environment.ssgi.enabled = 1;
         const Image live = picture(24);
         CHECK(ran("SSGI Trace") && !ran("Surface Lights"));
