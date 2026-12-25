@@ -5,12 +5,16 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <future>
 #include <map>
 #include <numbers>
 
 #include "me/lightprobes/LightProbeComponents.h"
 #include "me/lightprobes/ProbeFile.h"
+#include "PlaceLight.h"
 #include "ProbeField.h"
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/SceneTypes.h"
@@ -21,6 +25,57 @@
 namespace me::render {
 namespace {
 
+bool sameDay(const DistantLight& a, const DistantLight& b) {
+    const auto near = [](Vec3 x, Vec3 y) {
+        const float most = std::max({x.x, x.y, x.z, y.x, y.y, y.z});
+        return std::max({std::abs(x.x - y.x), std::abs(x.y - y.y), std::abs(x.z - y.z)}) <= most * 0.02f;
+    };
+    return dot(a.toSun, b.toSun) > 0.99996f && near(a.up, b.up) && near(a.horizon, b.horizon) && near(a.down, b.down) && near(a.sun, b.sun);  // (half a degree)
+}
+
+// The boxes of prefabs with light of their own: a field leaves out what stands in them.
+std::vector<lightbaking::BakeBox> prefabBoxes(const World& world) {
+    std::vector<lightbaking::BakeBox> out;
+    const ComponentId id = world.registry().idOf(kLightProbeVolumeName);
+    if (id == kInvalidComponent) return out;
+    for (const EntityId e : world.entitiesWith(id)) {
+        const auto* v = static_cast<const LightProbeVolume*>(world.get(id, e));
+        const auto* t = world.get<Transform>(e);
+        if (!t || !v->data || v->scope != static_cast<uint32_t>(ProbeScope::Prefab)) continue;
+        const Quat r = normalize(t->rotation);
+        out.push_back({t->position + rotate(r, v->center), r, v->size * 0.5f});
+    }
+    return out;
+}
+
+// A prefab with a bake of its own among the probes of a field: its light is worked out for the place on a job, and again when
+// the day went on, the probes around it changed or it was moved.
+struct PlacedPrefab {
+    std::shared_ptr<const ProbeGrid> of, shown;
+    WorldPosition corner;
+    Quat rotation;
+    DistantLight day;
+    std::vector<std::shared_ptr<const ProbeTile>> around;
+    std::future<std::shared_ptr<const ProbeGrid>> job;
+    std::chrono::steady_clock::time_point seen{};
+};
+
+std::vector<std::shared_ptr<const ProbeTile>> tilesNear(const std::vector<ProbeVolume>& field, const WorldPosition& center, float radius) {
+    std::vector<std::shared_ptr<const ProbeTile>> out;
+    for (const ProbeVolume& v : field) {
+        const ProbeGrid& g = *v.grid;
+        const float side = g.spacing * 3.0f * static_cast<float>(g.tileBricks);
+        const Vec3 at = center - v.corner;
+        const auto first = [&](float p) { return static_cast<int>(std::floor((p - radius) / side)); };
+        const auto last = [&](float p, uint32_t count) { return std::min(static_cast<int>(std::floor((p + radius) / side)), static_cast<int>(count) - 1); };
+        for (int z = std::max(first(at.z), 0); z <= last(at.z, g.tilesZ()); ++z)
+            for (int y = std::max(first(at.y), 0); y <= last(at.y, g.tilesY()); ++y)
+                for (int x = std::max(first(at.x), 0); x <= last(at.x, g.tilesX()); ++x)
+                    if (const auto& tile = g.tiles[static_cast<size_t>(x) + g.tilesX() * (static_cast<size_t>(y) + size_t{g.tilesY()} * static_cast<size_t>(z))]) out.push_back(tile);
+    }
+    return out;
+}
+
 // The fields of the worlds a renderer shows. They have things on its graphics card, so they live as long as its extension.
 class FieldExtension final : public RendererExtension {
 public:
@@ -28,6 +83,7 @@ public:
         std::unique_ptr<lightprobes::ProbeField> field;
         DistantLight day;
         std::chrono::steady_clock::time_point last{}, seen{};
+        std::map<EntityId, PlacedPrefab> prefabs;
     };
     bool init(SceneRenderer& renderer, const ExtensionInit& in, std::string*) override {
         renderer_ = &renderer;
@@ -83,6 +139,7 @@ public:
         s.priority = wanted->priority;
         std::vector<WorldPosition> cameras;
         for (const ItemView& v : views) cameras.push_back(v.position);
+        s.without = prefabBoxes(world);
         shown.field->update(world, cameras, s, shown.day, std::min(std::chrono::duration<float>(now - shown.last).count(), 1.0f));
         shown.last = now;
     }
@@ -121,15 +178,51 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
     if (FieldExtension* e = FieldExtension::of(renderer)) e->update(world, fieldOf(world), views);
 }
 
-void collectField(const World& world, SceneLighting& lighting) {
-    if (!fieldOf(world)) return;
+// The light of a prefab at its place, once it is there; until then the renderer gives it the open sky.
+void lightAtItsPlace(FieldExtension::Shown& shown, EntityId e, const std::vector<ProbeVolume>& field, ProbeVolume& p) {
+    PlacedPrefab& k = shown.prefabs[e];
+    k.seen = std::chrono::steady_clock::now();
+    if (k.job.valid() && k.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        if (auto lit = k.job.get()) k.shown = std::move(lit);
+    const Vec3 half = p.grid->size() * 0.5f;
+    const WorldPosition center = p.corner + rotate(p.rotation, half);
+    const float radius = std::sqrt(lengthSq(half));
+    std::vector<std::shared_ptr<const ProbeTile>> around = tilesNear(field, center, radius);
+    if (around.empty()) {
+        k.shown = nullptr;
+        return;
+    }
+    const bool moved = k.of != p.grid || lengthSq(p.corner - k.corner) > 0.01f || std::abs(p.rotation.x * k.rotation.x + p.rotation.y * k.rotation.y + p.rotation.z * k.rotation.z + p.rotation.w * k.rotation.w) < 0.9999f;
+    if (!k.job.valid() && (moved || !k.shown || !sameDay(k.day, shown.day) || around != k.around)) {
+        // (a few at once: a town of them takes turns)
+        size_t running = 0;
+        for (const auto& [other, prefab] : shown.prefabs) running += prefab.job.valid();
+        if (running < 2) {
+            if (k.of != p.grid) k.shown = nullptr;
+            k.of = p.grid;
+            k.corner = p.corner;
+            k.rotation = p.rotation;
+            k.day = shown.day;
+            k.around = std::move(around);
+            k.job = runAsync([p, field, day = shown.day, center, radius] {
+                return lightprobes::lightPrefab(p, lightprobes::PlaceLight(field, day, center, radius, p.rotation));
+            });
+        }
+    }
+    if (k.shown) p.grid = k.shown;
+}
+
+FieldExtension::Shown* collectField(const World& world, SceneLighting& lighting) {
+    if (!fieldOf(world)) return nullptr;
     // (this hook does not say which renderer asks: a world has a field in one of them)
     for (FieldExtension* e : FieldExtension::all())
         if (FieldExtension::Shown* s = e->shown(world)) {
             s->day = distantLight(lighting);
             if (s->field) s->field->collect(lighting.probes);
-            return;
+            std::erase_if(s->prefabs, [&](const auto& p) { return !p.second.job.valid() && s->last - p.second.seen > std::chrono::seconds(3); });
+            return s;
         }
+    return nullptr;
 }
 
 void collect(const World& world, const WorldHost* client, SceneLighting& lighting, std::shared_ptr<void>&) {
@@ -139,7 +232,8 @@ void collect(const World& world, const WorldHost* client, SceneLighting& lightin
         ComponentHandle<LightProbeVolume> volume;
         ComponentHandle<Transform> transform;
     };
-    collectField(world, lighting);
+    FieldExtension::Shown* shown = collectField(world, lighting);
+    const std::vector<ProbeVolume> field = shown ? lighting.probes : std::vector<ProbeVolume>();
     const Components& c = resolvedComponents<Components>(world.registry());
     if (!c.volume || !c.transform) return;
     for (const EntityId e : world.entitiesWith(c.volume.id)) {
@@ -157,6 +251,8 @@ void collect(const World& world, const WorldHost* client, SceneLighting& lightin
         p.strength = v->intensity;
         p.blendDistance = std::max(v->blendDistance, 0.0f);
         p.priority = v->priority;
+        p.id = e;
+        if (shown && !field.empty() && !p.grid->suns.empty() && v->scope == static_cast<uint32_t>(ProbeScope::Prefab)) lightAtItsPlace(*shown, e, field, p);
         lighting.probes.push_back(std::move(p));
         lighting.baked = true;
     }

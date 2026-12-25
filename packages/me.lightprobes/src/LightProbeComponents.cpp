@@ -14,6 +14,7 @@ void registerLightProbeComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(LightProbeVolume, intensity, Float, Reliable),
                                                               ME_FIELD(LightProbeVolume, blendDistance, Float, Reliable),
                                                               ME_FIELD(LightProbeVolume, priority, Int, Reliable),
+                                                              ME_FIELD(LightProbeVolume, scope, UInt, Reliable),
                                                           });
     registry.add<LightProbeField>(kLightProbeFieldName, {
                                                             ME_FIELD(LightProbeField, spacing, Float, Reliable),

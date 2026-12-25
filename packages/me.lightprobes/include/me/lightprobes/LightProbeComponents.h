@@ -18,6 +18,14 @@ enum class ProbePlacement : uint32_t {
     Points = 1,  ///< near the LightProbe entities in the box
 };
 
+/// What the bake of a volume sees.
+enum class ProbeScope : uint32_t {
+    World = 0,   ///< everything around it
+    /// Only what lies entirely in its box, with what the sky and the sun do kept apart: a prefab that can be placed and turned
+    /// anywhere. There it takes the light of the day, and that of the LightProbeField around it.
+    Prefab = 1,
+};
+
 struct LightProbeVolume {
     uint64_t data = 0;               // .lightprobes: the baked light (0: not baked yet)
     Vec3 size{10.0f, 4.0f, 10.0f};   // m, in the entity's axes, not scaled
@@ -27,6 +35,7 @@ struct LightProbeVolume {
     float intensity = 1.0f;          // the light times this
     float blendDistance = 0.5f;      // m at the sides of the box over which it gives way to other volumes and the sky
     int32_t priority = 0;            // where volumes overlap the higher one counts; the same: the one with closer probes
+    uint32_t scope = 0;              // ProbeScope
 };
 
 /// A probe placed by hand, for volumes with ProbePlacement::Points: baked with the volume whose box it stands in.

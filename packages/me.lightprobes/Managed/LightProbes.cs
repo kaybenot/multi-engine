@@ -11,6 +11,18 @@ public enum ProbePlacement : uint
     Points = 1,
 }
 
+/// <summary>What the bake of a <see cref="LightProbeVolume"/> sees.</summary>
+public enum ProbeScope : uint
+{
+    /// <summary>Everything around it.</summary>
+    World = 0,
+    /// <summary>
+    /// Only what lies entirely in its box: a prefab that can be placed and turned anywhere. It takes the light of the day there,
+    /// and that of the <see cref="LightProbeField"/> around it.
+    /// </summary>
+    Prefab = 1,
+}
+
 /// <summary>
 /// A box of light probes (C++: me::LightProbeVolume, package me.lightprobes): the baked light of the places in it, for
 /// everything without baked light of its own: characters, particles, fog, water, small objects. The editor bakes it (the button
@@ -43,6 +55,8 @@ public partial struct LightProbeVolume : IComponent
     [Sync(SyncMode.Reliable)] public float BlendDistance;
     /// <summary>Where volumes overlap the higher one counts. The same: the one with closer probes.</summary>
     [Sync(SyncMode.Reliable)] public int Priority;
+    /// <summary>What its bake sees, for the next bake. <see cref="ProbeScope.Prefab"/>: only what lies in the box.</summary>
+    [Sync(SyncMode.Reliable)] public ProbeScope Scope;
 
     /// <summary>10 x 4 x 10 m with a probe every meter.</summary>
     public LightProbeVolume()
