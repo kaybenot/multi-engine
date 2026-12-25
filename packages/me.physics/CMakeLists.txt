@@ -29,6 +29,11 @@ if(ME_BUILD_TESTS)
         me_warnings(terrain_bodies_tests)
         add_test(NAME terrain_bodies_tests COMMAND terrain_bodies_tests)
         set_tests_properties(terrain_bodies_tests PROPERTIES RUN_SERIAL ON)  # it measures the time of a step
+        # Collision shapes made in the background, and what a tick waits for
+        add_executable(collider_loading_tests tests/ColliderLoadingTests.cpp)
+        target_link_libraries(collider_loading_tests PRIVATE me_core me_physics)
+        me_warnings(collider_loading_tests)
+        add_test(NAME collider_loading_tests COMMAND collider_loading_tests)
     endif()
     add_executable(path_joint_tests tests/PathJointTests.cpp)
     target_link_libraries(path_joint_tests PRIVATE me_physics me_netcode me_core)
