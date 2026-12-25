@@ -26,7 +26,7 @@ requests merged so far make an update.
 
 1. **plan**: if the version in `CMakeLists.txt` has no `v<version>` tag yet, this commit is a release.
    Otherwise `release.py prepare-pr` refreshes the release pull request:
-   - the merged pull requests since the newest `v*` tag (first-parent commits of `main`, then
+   - the merged pull requests since the newest `v*` tag (first-parent commits of `main` and the heads merged on the way there, then
      `GET /commits/{sha}/pulls`), except those labelled `skip-changelog`;
    - the next version: a `minor` bump by default, `release:patch` / `release:major` on the release pull request
      change it;
