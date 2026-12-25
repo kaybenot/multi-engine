@@ -46,6 +46,7 @@
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/ShaderTrace.h"
 #include "me/rendering/VfxEffect.h"
+#include "me/rhi/Debug.h"
 #include "me/world/Builtins.h"
 #include "CodeGen.h"
 #include "Graph.h"
@@ -1204,6 +1205,64 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     scene.destroyTarget(target);
 }
 
+// Effects take their sets from pools that are reset when the frame's slot comes around, so the sets in use stop growing after the
+// first frames. (Plain fog once left one behind every frame: only volumetric fog reset the pools.) Counts sets and not only pools:
+// some drivers give out more sets than a pool was made for.
+void testSetPools(AppWindow& app, SceneRenderer& scene) {
+    std::printf("set pools\n");
+    const uint32_t W = 160, H = 90;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 4, 9};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    const auto frames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            app.pollEvents([](const SDL_Event&) {});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { scene.render(cmd, index, view, {}); });
+        }
+    };
+    const QualityLevel quality = scene.quality();
+    QualityLevel q;
+    q.cloudsQuality = 1;
+    scene.setQuality(q);
+    rhi::DebugRegistry& debug = app.device().debug();
+    debug.setTrackFrameSets(true);
+    struct Case {
+        const char* name;
+        bool fog, volumetric, clouds;
+    };
+    for (const Case& c : {Case{"no effects", false, false, false}, Case{"fog", true, false, false}, Case{"volumetric fog", true, true, false},
+                          Case{"clouds", false, false, true}, Case{"clouds and fog", true, false, true}}) {
+        view.environment = EnvironmentSettings{};
+        view.environment.fog.enabled = c.fog ? 1 : 0;
+        view.environment.fog.volumetric = c.volumetric ? 1 : 0;
+        view.environment.clouds.enabled = c.clouds ? 1 : 0;
+        if (c.clouds) view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+        frames(8);
+        bool fogPass = false;
+        for (const RGPassInfo& p : scene.graph().passInfo()) fogPass |= p.name == "Fog" && !p.culled;
+        CHECK(fogPass == c.fog);
+        const size_t sets = debug.count(rhi::ObjectType::ResourceSet), pools = debug.count(rhi::ObjectType::SetPool);
+        frames(80);
+        const size_t setsAfter = debug.count(rhi::ObjectType::ResourceSet), poolsAfter = debug.count(rhi::ObjectType::SetPool);
+        std::printf("  %s: %zu sets in %zu pools, %zu in %zu after 80 more frames\n", c.name, sets, pools, setsAfter, poolsAfter);
+        CHECK(setsAfter < sets + 40);  // (one left behind a frame: 80 more)
+        CHECK(poolsAfter == pools);
+    }
+    debug.setTrackFrameSets(false);
+    scene.setQuality(quality);
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+}
+
 // Per-entity material values (component MaterialValues): a shader graph made here (an unlit graph whose
 // Base Color is the property _Color, red), compiled with slangc; boxes of one mesh and material, some with
 // their own _Color. Drawn on the CPU path and with GPU culling: each box shows its own color, in one draw call.
@@ -1853,6 +1912,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_drivenOnly) {
             testGpuDriven(app, scene, outPrefix);
             testMeshArena(app, scene, outPrefix);
+            testSetPools(app, scene);
             testMaterialValues(app, scene, outPrefix);
             testMaterialBatching(app, scene, outPrefix);
             testAnimatedBatching(app, scene, outPrefix);
@@ -3002,6 +3062,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (fresh.init(app.device(), ws.shaderDirectory, &error)) {
             testGpuDriven(app, fresh, outPrefix);
             testMeshArena(app, fresh, outPrefix);
+            testSetPools(app, fresh);
             testMaterialValues(app, fresh, outPrefix);
             testMaterialBatching(app, fresh, outPrefix);
             testAnimatedBatching(app, fresh, outPrefix);
