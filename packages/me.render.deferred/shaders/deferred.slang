@@ -29,13 +29,13 @@
 [[vk::binding(1, 1)]] Sampler2D meGBuffer1;
 [[vk::binding(2, 1)]] Sampler2D meGBuffer2;
 [[vk::binding(3, 1)]] Sampler2D meGBufferDepth;
-[[vk::binding(4, 1)]] Texture2D<uint4> meSurfaceLights;
+[[vk::binding(4, 1)]] [[vk::image_format("unknown")]] Texture2D<uint4> meSurfaceLights;
 
 [[vk::binding(0, 1)]] ME_MS_TEXTURE(float4) meGBufferMs0;
 [[vk::binding(1, 1)]] ME_MS_TEXTURE(float4) meGBufferMs1;
 [[vk::binding(2, 1)]] ME_MS_TEXTURE(float4) meGBufferMs2;
 [[vk::binding(3, 1)]] ME_MS_TEXTURE(float) meGBufferMsDepth;
-[[vk::binding(4, 1)]] ME_MS_TEXTURE(uint4) meSurfaceLightsMs;
+[[vk::binding(4, 1)]] [[vk::image_format("unknown")]] ME_MS_TEXTURE(uint4) meSurfaceLightsMs;
 
 struct DeferredVaryings
 {

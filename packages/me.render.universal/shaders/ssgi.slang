@@ -37,7 +37,7 @@ struct SsgiParams
 [[vk::binding(2, 1)]] Texture2D<float4> tex1;
 [[vk::binding(3, 1)]] Texture2D<float4> tex2;
 [[vk::binding(4, 1)]] Texture2D<float4> tex3;
-[[vk::binding(4, 1)]] Texture2D<uint4> surfaceLights;  // trace: the objects' light records (full resolution; meDecodeBaseLight)
+[[vk::binding(4, 1)]] [[vk::image_format("unknown")]] Texture2D<uint4> surfaceLights;  // trace: the objects' light records (full resolution; meDecodeBaseLight)
 [[vk::binding(5, 1)]] Texture2D<float4> tex4;
 [[vk::binding(6, 1)]] Texture2D<float4> tex5;
 [[vk::binding(7, 1)]] Texture2D<float4> tex6;

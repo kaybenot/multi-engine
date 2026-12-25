@@ -52,7 +52,7 @@ float psFarDepth(float4 position : SV_Position) : SV_Depth
 }
 
 // The pass Surface Lights (surfacelight.slang): sample 0, the surface psResolvePrepass keeps
-[[vk::binding(1, 0)]] ME_MS_TEXTURE(uint4) msLights;
+[[vk::binding(1, 0)]] [[vk::image_format("unknown")]] ME_MS_TEXTURE(uint4) msLights;
 [shader("fragment")]
 uint4 psResolveLights(float4 position : SV_Position) : SV_Target { return msLights.Load(int2(position.xy), 0); }
 

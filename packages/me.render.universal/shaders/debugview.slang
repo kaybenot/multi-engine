@@ -21,7 +21,7 @@ struct ViewParams
 [[vk::push_constant]] ConstantBuffer<ViewParams> view;
 
 [[vk::binding(0, 0)]] Texture2DArray<float4> sourceArray;
-[[vk::binding(1, 0)]] Texture2DArray<uint4> sourceUint;
+[[vk::binding(1, 0)]] [[vk::image_format("unknown")]] Texture2DArray<uint4> sourceUint;
 [[vk::binding(2, 0)]] Texture3D<float4> source3D;
 [[vk::binding(3, 0)]] Texture2DMS<float4> sourceMS;
 [[vk::binding(4, 0)]] [[vk::image_format("rgba8")]] ME_WRITE_TEXTURE(Texture2D)<float4> output;
