@@ -9,6 +9,7 @@
   "license": "MIT",
   "dependencies": {},
   "optionalDependencies": {
+    "me.lightbaking": "^0.1.0",
     "me.rendering": "^0.4.0",
     "me.graphics": "^0.4.0",
     "me.raytracing": "^0.1.0",
@@ -35,5 +36,5 @@
   "managed": [
     "MultiEngine.LightProbes"
   ],
-  "libraries": ["me.render.universal", "me.raytracing", "me.graphics", "SDL3", "imgui"]
+  "libraries": ["me.lightbaking", "me.render.universal", "me.raytracing", "me.graphics", "SDL3", "imgui"]
 }

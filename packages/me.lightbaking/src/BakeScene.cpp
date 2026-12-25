@@ -1,15 +1,20 @@
 #include "me/lightbaking/BakeScene.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <numbers>
 #include <tuple>
+#include <unordered_map>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/assets/Texture.h"
+#include "me/core/JobSystem.h"
 #include "me/maps/Maps.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/WorldView.h"
@@ -29,6 +34,11 @@ Vec3 linearColor(uint32_t rgba8) {
 }
 Vec3 mul(Vec3 a, Vec3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
 
+Vec3 transformPoint(const Mat4& m, Vec3 p) {
+    return {m.m[0][0] * p.x + m.m[1][0] * p.y + m.m[2][0] * p.z + m.m[3][0], m.m[0][1] * p.x + m.m[1][1] * p.y + m.m[2][1] * p.z + m.m[3][1],
+            m.m[0][2] * p.x + m.m[1][2] * p.y + m.m[2][2] * p.z + m.m[3][2]};
+}
+
 Mat4 matrixOf(Vec3 position, const Quat& rotation, Vec3 scale) {
     float r[3][3];
     rotationMatrix(rotation, r);
@@ -40,6 +50,68 @@ Mat4 matrixOf(Vec3 position, const Quat& rotation, Vec3 scale) {
     m.m[3][1] = position.y;
     m.m[3][2] = position.z;
     return m;
+}
+
+uint64_t mix(uint64_t h, uint64_t v) {
+    h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 32);
+}
+uint64_t bitsOf(float v) {
+    uint32_t b;
+    std::memcpy(&b, &v, 4);
+    return b;
+}
+
+RayMesh rayMesh(const MeshData& data, float detail) {
+    RayMesh m;
+    m.positions.reserve(data.vertices.size());
+    m.normals.reserve(data.vertices.size());
+    m.uvs.reserve(data.vertices.size() * 2);
+    for (const MeshVertex& v : data.vertices) {
+        m.positions.push_back({v.position[0], v.position[1], v.position[2]});
+        m.normals.push_back({v.normal[0], v.normal[1], v.normal[2]});
+        m.uvs.insert(m.uvs.end(), {v.uv[0], v.uv[1]});
+    }
+    const std::vector<uint32_t>* indices = &data.indices;
+    const std::vector<SubMesh>* parts = &data.submeshes;
+    for (const MeshLod& lod : data.lods)  // (from the most detailed to the simplest)
+        if (detail > 0.0f && lod.error <= detail && !lod.indices.empty()) {
+            indices = &lod.indices;
+            parts = &lod.parts;
+        }
+    m.indices = *indices;
+    if (!data.submeshes.empty()) {
+        m.materialSlots.assign(m.indices.size() / 3, 0);
+        for (uint32_t s = 0; s < parts->size(); ++s) {
+            const SubMesh& part = (*parts)[s];
+            const size_t end = std::min<size_t>((size_t{part.firstIndex} + part.indexCount) / 3, m.materialSlots.size());
+            for (size_t t = part.firstIndex / 3; t < end; ++t) m.materialSlots[t] = s;
+        }
+    }
+    return m;
+}
+
+// The average vertex color of each part (what Default Lit shows).
+std::vector<Vec3> partColors(const MeshData& data) {
+    std::vector<Vec3> out;
+    const size_t parts = std::max<size_t>(data.submeshes.size(), 1);
+    for (size_t p = 0; p < parts; ++p) {
+        const size_t first = data.submeshes.empty() ? 0 : data.submeshes[p].firstIndex;
+        const size_t end = data.submeshes.empty() ? data.indices.size() : first + data.submeshes[p].indexCount;
+        Vec3 sum;
+        size_t n = 0;
+        for (size_t i = first; i < std::min(end, data.indices.size()); ++i, ++n) sum = sum + linearColor(data.vertices[data.indices[i]].color);
+        out.push_back(n ? sum * (1.0f / static_cast<float>(n)) : Vec3{1, 1, 1});
+    }
+    return out;
+}
+
+// Entities without a Model: `still` (terrains never move) or the Static marker, and what their LightBaking says.
+LightBakingRole roleOf(const World& world, EntityId e, bool still) {
+    const ComponentRegistry& r = world.registry();
+    const ComponentId isStatic = r.idOf(kStaticName), baking = r.idOf(kLightBakingName);
+    const auto* settings = baking != kInvalidComponent ? static_cast<const LightBaking*>(world.get(baking, e)) : nullptr;
+    return me::lightBakingOf(still || (isStatic != kInvalidComponent && world.has(isStatic, e)), settings);
 }
 
 class Collector {
@@ -60,7 +132,7 @@ public:
             }
         if (foliageId != kInvalidComponent)
             for (const EntityId e : world_.entitiesWith(foliageId)) {
-                const LightBakingRole role = roleOf(e, false);
+                const LightBakingRole role = roleOf(world_, e, false);
                 const auto* t = world_.get<Transform>(e);
                 if (!t || !role.contributes) continue;
                 const auto& f = *static_cast<const Foliage*>(world_.get(foliageId, e));
@@ -78,22 +150,54 @@ public:
     // Terrains, and whatever else packages have.
     void geometry() {
         std::vector<BakeGeometry> all;
-        collectBakeGeometry(world_, {settings_.origin, settings_.range, settings_.groundCell}, all);
+        BakeRegion region{settings_.origin, settings_.range, settings_.groundCell};
+        region.landscape = !settings_.only;
+        if (settings_.cache) {
+            region.pieces = true;
+            region.missing = &out_.missing;
+            region.known = [this](uint64_t stamp) { return settings_.cache->has(stamp); };
+        }
+        collectBakeGeometry(world_, region, all);
         for (BakeGeometry& g : all) {
-            const LightBakingRole role = roleOf(g.entity, true);
-            if (!g.mesh || g.mesh->indices.empty() || !role.contributes) continue;
-            RayMaterial material;
-            if (g.colorWidth && g.colorHeight && g.color.size() == size_t{g.colorWidth} * g.colorHeight * 4) {
-                material.baseTexture = static_cast<uint32_t>(out_.desc.textures.size());
-                out_.desc.textures.push_back({g.colorWidth, g.colorHeight, std::move(g.color)});
-                material.alpha = RayMaterial::Alpha::Clip;
+            LightBakingRole role = geometryRole(world_, g);
+            if (!role.contributes) continue;
+            if (g.model || g.material) {
+                role.lightmap = false;  // (no surface of it is one of the entity's Model)
+                looksLikeModel(g, role);
+                continue;
             }
+            if (settings_.only) continue;
+            const bool later = settings_.cache && g.stamp;
+            if (!later && g.make) g.make(g);
+            if (!later && (!g.mesh || g.mesh->indices.empty())) continue;
+            RayMaterial material;
             RayInstance in;
-            in.mesh = addMesh(*g.mesh);
             in.objectToWorld = g.transform;
             in.materials = {static_cast<uint32_t>(out_.desc.materials.size())};
+            if (later) {
+                in.mesh = static_cast<uint32_t>(out_.desc.meshes.size());
+                out_.desc.meshes.emplace_back();
+                material.baseTexture = static_cast<uint32_t>(out_.desc.textures.size());
+                out_.desc.textures.emplace_back();  // (finishBakeScene: its picture, or white)
+                BakeScene::Pending p;
+                p.mesh = in.mesh;
+                p.key = g.stamp;
+                p.texture = material.baseTexture;
+                p.material = in.materials[0];
+                if (g.make) p.make = std::move(g.make);
+                else if (g.mesh)
+                    p.make = [made = std::move(g)](BakeGeometry& out) { out = made; };
+                out_.pending.push_back(std::move(p));
+            } else {
+                if (g.colorWidth && g.colorHeight && g.color.size() == size_t{g.colorWidth} * g.colorHeight * 4) {
+                    material.baseTexture = static_cast<uint32_t>(out_.desc.textures.size());
+                    out_.desc.textures.push_back({g.colorWidth, g.colorHeight, std::move(g.color)});
+                    material.alpha = RayMaterial::Alpha::Clip;
+                }
+                in.mesh = addMesh(*g.mesh);
+            }
             out_.desc.materials.push_back(material);
-            push(std::move(in), g.entity, role, 0);
+            push(std::move(in), g.entity, role, 0, g.stamp);
         }
     }
 
@@ -101,7 +205,7 @@ public:
         render::SceneLighting l;
         render::collectLighting(world_, l);
         // Lux and lumens to what a white surface shows (nits), as the renderer does (shaderIntensity)
-        if (l.sunIntensity > 0.0f && l.sunMode != LightMode::Live && hasSun()) {
+        if (!settings_.cache && l.sunIntensity > 0.0f && l.sunMode != LightMode::Live && hasSun()) {
             RayLight sun;
             sun.type = RayLight::Type::Directional;
             sun.direction = normalize(l.sunDirection) * -1.0f;
@@ -113,11 +217,22 @@ public:
         }
         for (const render::SceneLight& s : l.lights) {
             if (s.mode == LightMode::Live || !(s.intensity > 0.0f)) continue;
+            if (settings_.cache && s.type == render::LightType::Directional) continue;  // (moonlight and the like follow the sun)
+            if (settings_.range > 0.0f && s.type != render::LightType::Directional) {
+                const Vec3 at = s.position - settings_.origin;
+                const float reach = settings_.range + s.range;
+                if (at.x * at.x + at.z * at.z > reach * reach) continue;
+            }
+            if (settings_.cache || settings_.only) {  // a lamp of a prefab counts with it, and not outside of it
+                const Vec3 at = s.position - settings_.origin;
+                const Vec3 point[8] = {at, at, at, at, at, at, at, at};
+                if (leftOut(point)) continue;
+            }
             RayLight r;
             r.position = s.position - settings_.origin;
             r.direction = s.direction;
             r.range = s.range;
-            r.direct = s.mode == LightMode::Baked;
+            r.direct = s.mode == LightMode::Baked && !settings_.cache;
             float scale = 1.0f / (4.0f * kPi * kPi);
             switch (s.type) {
                 case render::LightType::Directional:
@@ -160,17 +275,68 @@ public:
 private:
     struct Mesh {
         uint32_t index = 0;
-        std::shared_ptr<const MeshData> data;
+        bool good = false;
+        Vec3 min, max;                    // its bounds
+        std::vector<uint64_t> materials;  // per part; none: it has no parts
         std::vector<Vec3> partColor;  // average vertex color per part (what Default Lit shows)
         float radius = 0.0f;          // of its bounds around the entity's position
+        size_t parts = 1;
+        uint64_t key = 0;             // of the cache
     };
 
-    // Entities without a Model: `still` (terrains never move) or the Static marker, and what their LightBaking says.
-    LightBakingRole roleOf(EntityId e, bool still) const {
-        const ComponentRegistry& r = world_.registry();
-        const ComponentId isStatic = r.idOf(kStaticName), baking = r.idOf(kLightBakingName);
-        const auto* settings = baking != kInvalidComponent ? static_cast<const LightBaking*>(world_.get(baking, e)) : nullptr;
-        return me::lightBakingOf(still || (isStatic != kInvalidComponent && world_.has(isStatic, e)), settings);
+    // It belongs to a prefab baked apart, or is not of the one that is baked.
+    bool leftOut(const Vec3 (&corners)[8]) const {
+        if (settings_.only && !settings_.only->holds(settings_.origin, corners)) return true;
+        for (const BakeBox& b : settings_.without)
+            if (b.holds(settings_.origin, corners)) return true;
+        return false;
+    }
+
+    // Plants, and what stands or is bent along a curve.
+    void looksLikeModel(BakeGeometry& g, const LightBakingRole& role) {
+        const uint64_t material = g.material ? g.material : static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
+        const auto column = [&](int c) { return std::sqrt(lengthSq(Vec3{g.transform.m[c][0], g.transform.m[c][1], g.transform.m[c][2]})); };
+        float size = std::max({column(0), column(1), column(2)});
+        if (std::abs(size - 1.0f) < 1e-3f) size = 1.0f;  // (only turned)
+        if (g.model) {
+            for (const BakePlace& p : g.places) {
+                const Vec3 at = transformPoint(g.transform, p.position);
+                const float largest = size * std::max({std::abs(p.scale.x), std::abs(p.scale.y), std::abs(p.scale.z)});
+                if (const Mesh* mesh = nearMesh(g.entity, g.model, at, largest))
+                    place(*mesh, g.entity, role, 0, material, fewTints(p.tint), nullptr, g.transform * matrixOf(p.position, p.rotation, p.scale));
+            }
+            return;
+        }
+        if (!g.mesh || g.mesh->indices.empty()) return;
+        const std::shared_ptr<const MeshData> data = std::move(g.mesh);
+        Mesh mesh;
+        mesh.good = true;
+        mesh.min = data->boundsMin;
+        mesh.max = data->boundsMax;
+        for (const SubMesh& part : data->submeshes) mesh.materials.push_back(part.material);
+        mesh.parts = std::max<size_t>(mesh.materials.size(), 1);
+        mesh.radius = reachOf(*data);
+        if (!inRange(transformPoint(g.transform, {}), mesh.radius * size)) return;
+        if (settings_.cache && g.stamp) {
+            prepareLater(mesh, mix(g.stamp, bitsOf(settings_.detail)) | 1, data, settings_.detail / std::max(size, 1e-3f));
+        } else {
+            mesh.index = addMesh(*data);
+            mesh.partColor = partColors(*data);
+        }
+        place(mesh, g.entity, role, 0, material, 0xFFFFFFFFu, nullptr, g.transform);
+    }
+
+    // Every plant has a tint of its own, light does not need a material for each: 16 steps a channel.
+    static uint32_t fewTints(uint32_t rgba8) {
+        uint32_t out = 0xFF000000u;
+        for (int shift = 0; shift < 24; shift += 8) out |= (((rgba8 >> shift & 255u) + 8u) / 17u * 17u) << shift;
+        return out;
+    }
+
+    // m from its origin the mesh gets at most.
+    static float reachOf(const MeshData& data) {
+        const Vec3 lo = data.boundsMin, hi = data.boundsMax;
+        return std::sqrt(lengthSq(Vec3{std::max(std::abs(lo.x), std::abs(hi.x)), std::max(std::abs(lo.y), std::abs(hi.y)), std::max(std::abs(lo.z), std::abs(hi.z))}));
     }
 
     bool hasSun() const {
@@ -184,62 +350,155 @@ private:
     }
 
     uint32_t addMesh(const MeshData& data) {
-        RayMesh m;
-        m.positions.reserve(data.vertices.size());
-        m.normals.reserve(data.vertices.size());
-        m.uvs.reserve(data.vertices.size() * 2);
-        for (const MeshVertex& v : data.vertices) {
-            m.positions.push_back({v.position[0], v.position[1], v.position[2]});
-            m.normals.push_back({v.normal[0], v.normal[1], v.normal[2]});
-            m.uvs.insert(m.uvs.end(), {v.uv[0], v.uv[1]});
-        }
-        m.indices = data.indices;
-        if (!data.submeshes.empty()) {
-            m.materialSlots.assign(data.indices.size() / 3, 0);
-            for (uint32_t s = 0; s < data.submeshes.size(); ++s) {
-                const SubMesh& part = data.submeshes[s];
-                const size_t end = std::min<size_t>((size_t{part.firstIndex} + part.indexCount) / 3, m.materialSlots.size());
-                for (size_t t = part.firstIndex / 3; t < end; ++t) m.materialSlots[t] = s;
-            }
-        }
-        out_.desc.meshes.push_back(std::move(m));
+        out_.desc.meshes.push_back(rayMesh(data, 0.0f));
         return static_cast<uint32_t>(out_.desc.meshes.size() - 1);
     }
 
-    const Mesh* meshOf(EntityId e, uint64_t id) {
-        const auto [it, fresh] = meshes_.try_emplace(id);
+    // For a cache: the mesh is prepared later. m.good stays false while it is on its way, or when there is none.
+    void meshLater(EntityId e, uint64_t id, Mesh& m, float detail) {
+        static const std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> builtins = [] {
+            std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> all;
+            for (const BuiltinMesh b : {BuiltinMesh::Sphere, BuiltinMesh::Plane, BuiltinMesh::Cylinder, BuiltinMesh::Capsule, BuiltinMesh::Cube}) {
+                MeshData data;
+                if (builtinMesh(static_cast<uint64_t>(b), data)) all.emplace(static_cast<uint64_t>(b), std::make_shared<const MeshData>(std::move(data)));
+            }
+            return all;
+        }();
+        BakeSceneCache& cache = *settings_.cache;
+        if (cache.known.size() > 65536) cache.known.clear();  // (a world without an end)
+        const uint64_t revision = revisionOf(id);
+        std::shared_ptr<const MeshData> data;
+        const auto keyOf = [&](const BakeSceneCache::Known& k) { return mix(mix(mix(mix(0x4D455348, id), k.revision), k.content), bitsOf(detail)) & ~uint64_t{1}; };  // (stamps of packages' pieces are odd)
+        const auto builtin = builtins.find(id);
+        auto known = cache.known.find(id);
+        if (known != cache.known.end() && known->second.revision != revision) {
+            cache.known.erase(known);
+            known = cache.known.end();
+        }
+        MeshData generated;
+        if (builtin != builtins.end()) data = builtin->second;
+        else if (known == cache.known.end() || !cache.has(keyOf(known->second))) {
+            if (builtinMesh(id, generated)) data = std::make_shared<const MeshData>(std::move(generated));
+            else {
+                const AssetRef<MeshData> ref = AssetManager::instance().load<MeshData>(id);
+                data = ref.get();
+                if (!data) {
+                    // (one made in code may still be on its way)
+                    if (ref.state() == AssetState::Loading || isRuntimeMesh(id)) out_.missing = true;
+                    else note(e, "its mesh " + AssetDatabase::idToString(id) + " cannot be read");
+                    return;
+                }
+            }
+        }
+        // A file may be loaded again because it was changed, or because it had to make room: its content decides.
+        uint64_t version = 0;
+        if (!revision && builtin == builtins.end())
+            if (const AssetRef<MeshData> ref = AssetManager::instance().find<MeshData>(id); const std::shared_ptr<const MeshData> now = ref.get()) {
+                version = ref.version();
+                if (known == cache.known.end() || version != known->second.version) data = now;
+            }
+        if (data && (known == cache.known.end() || version != known->second.version)) {
+            BakeSceneCache::Known k;
+            k.revision = revision;
+            k.version = version;
+            if (version) k.content = contentOf(*data);
+            k.min = data->boundsMin;
+            k.max = data->boundsMax;
+            k.radius = reachOf(*data);
+            for (const SubMesh& part : data->submeshes) k.materials.push_back(part.material);
+            known = cache.known.insert_or_assign(id, std::move(k)).first;
+        }
+        if (data && data->indices.empty()) return;
+        const BakeSceneCache::Known& k = known->second;
+        m.min = k.min;
+        m.max = k.max;
+        m.radius = k.radius;
+        m.materials = k.materials;
+        m.parts = std::max<size_t>(k.materials.size(), 1);
+        prepareLater(m, keyOf(k), std::move(data), detail);
+    }
+
+    // finishBakeScene() makes it, unless the cache has it. `data` may then be missing.
+    void prepareLater(Mesh& m, uint64_t key, std::shared_ptr<const MeshData> data, float detail) {
+        m.key = key;
+        m.index = static_cast<uint32_t>(out_.desc.meshes.size());
+        out_.desc.meshes.emplace_back();
+        m.good = true;
+        BakeScene::Pending p;
+        p.mesh = m.index;
+        p.key = m.key;
+        p.data = std::move(data);
+        p.detail = detail;
+        out_.pending.push_back(std::move(p));
+    }
+    static uint64_t revisionOf(uint64_t mesh) { return isRuntimeMesh(mesh) ? RuntimeMeshes::instance().drawnRevision(mesh) : 0; }
+    static uint64_t contentOf(const MeshData& data) {
+        uint64_t h = mix(data.vertices.size(), data.indices.size());
+        for (const MeshVertex& v : data.vertices) h = mix(mix(mix(h, bitsOf(v.position[0]) | bitsOf(v.position[1]) << 32), bitsOf(v.position[2]) | uint64_t{v.color} << 32), bitsOf(v.uv[0]) | bitsOf(v.uv[1]) << 32);
+        for (size_t i = 0; i + 1 < data.indices.size(); i += 2) h = mix(h, data.indices[i] | uint64_t{data.indices[i + 1]} << 32);
+        for (const SubMesh& part : data.submeshes) h = mix(mix(h, part.material), part.firstIndex | uint64_t{part.indexCount} << 32);
+        return h;
+    }
+
+    const Mesh* meshOf(EntityId e, uint64_t id, float scale) {
+        // (a power of two: instances of about the same size share one copy)
+        const int size = settings_.cache && settings_.detail > 0.0f ? std::clamp(static_cast<int>(std::ceil(std::log2(std::max(scale, 1e-3f)))), -10, 20) : 0;
+        const auto [it, fresh] = meshes_.try_emplace({id, size});
         Mesh& m = it->second;
-        if (!fresh) return m.data ? &m : nullptr;
-        if (MeshData builtin; builtinMesh(id, builtin)) m.data = std::make_shared<const MeshData>(std::move(builtin));
-        else m.data = AssetManager::instance().get<MeshData>(id);
-        if (!m.data || m.data->indices.empty()) {
-            m.data = nullptr;
+        if (!fresh) return m.good ? &m : nullptr;
+        if (settings_.cache) {
+            meshLater(e, id, m, settings_.detail / std::exp2(static_cast<float>(size)));
+            return m.good ? &m : nullptr;
+        }
+        std::shared_ptr<const MeshData> data;
+        if (MeshData builtin; builtinMesh(id, builtin)) data = std::make_shared<const MeshData>(std::move(builtin));
+        else data = AssetManager::instance().get<MeshData>(id);
+        if (!data || data->indices.empty()) {
             note(e, "its mesh " + AssetDatabase::idToString(id) + " cannot be read");
             return nullptr;
         }
-        m.index = addMesh(*m.data);
-        const size_t parts = std::max<size_t>(m.data->submeshes.size(), 1);
-        for (size_t p = 0; p < parts; ++p) {
-            const size_t first = m.data->submeshes.empty() ? 0 : m.data->submeshes[p].firstIndex;
-            const size_t end = m.data->submeshes.empty() ? m.data->indices.size() : first + m.data->submeshes[p].indexCount;
-            Vec3 sum;
-            size_t n = 0;
-            for (size_t i = first; i < std::min(end, m.data->indices.size()); ++i, ++n) sum = sum + linearColor(m.data->vertices[m.data->indices[i]].color);
-            m.partColor.push_back(n ? sum * (1.0f / static_cast<float>(n)) : Vec3{1, 1, 1});
-        }
-        for (const MeshVertex& v : m.data->vertices) m.radius = std::max(m.radius, std::sqrt(v.position[0] * v.position[0] + v.position[1] * v.position[1] + v.position[2] * v.position[2]));
+        m.good = true;
+        m.index = addMesh(*data);
+        m.partColor = partColors(*data);
+        m.parts = m.partColor.size();
+        m.min = data->boundsMin;
+        m.max = data->boundsMax;
+        for (const SubMesh& part : data->submeshes) m.materials.push_back(part.material);
+        for (const MeshVertex& v : data->vertices) m.radius = std::max(m.radius, std::sqrt(v.position[0] * v.position[0] + v.position[1] * v.position[1] + v.position[2] * v.position[2]));
         return &m;
+    }
+
+    // In a running game nothing is waited for.
+    template <class T>
+    std::shared_ptr<const T> get(uint64_t id) {
+        if (!settings_.cache) return AssetManager::instance().get<T>(id);
+        const AssetRef<T> ref = AssetManager::instance().load<T>(id);
+        if (ref.state() == AssetState::Loading) out_.missing = true;
+        return ref.get();
     }
 
     uint32_t textureOf(uint64_t id) {
         if (!id) return kNoTexture;
         const auto [it, fresh] = textures_.try_emplace(id, kNoTexture);
         if (!fresh) return it->second;
-        const std::shared_ptr<const TextureData> data = AssetManager::instance().get<TextureData>(id);
+        if (settings_.cache)
+            if (const auto k = settings_.cache->pictures.find(id); k != settings_.cache->pictures.end()) {
+                const AssetRef<TextureData> now = AssetManager::instance().find<TextureData>(id);
+                if (!now.ready() || now.version() == k->second.first) {
+                    out_.desc.textures.push_back(k->second.second);
+                    return it->second = static_cast<uint32_t>(out_.desc.textures.size() - 1);
+                }
+            }
+        const std::shared_ptr<const TextureData> data = get<TextureData>(id);
+        if (!data && settings_.cache) {
+            if (AssetManager::instance().find<TextureData>(id).state() != AssetState::Loading) return kNoTexture;
+            textures_.erase(id);
+            return kNoTexture;
+        }
         // a smaller copy is enough: the scene keeps its textures at a few hundred pixels a side
         uint32_t w = data ? data->width : 0, h = data ? data->height : 0;
         size_t mip = 0;
-        while (data && mip + 1 < data->mips.size() && std::max(w, h) > 1024) {
+        while (data && mip + 1 < data->mips.size() && std::max(w, h) > (settings_.cache ? 64u : 1024u)) {
             w = std::max(w / 2, 1u);
             h = std::max(h / 2, 1u);
             ++mip;
@@ -251,6 +510,7 @@ private:
             return kNoTexture;
         }
         out_.desc.textures.push_back({w, h, std::move(texels)});
+        if (settings_.cache) settings_.cache->pictures.insert_or_assign(id, std::pair{AssetManager::instance().find<TextureData>(id).version(), out_.desc.textures.back()});
         return it->second = static_cast<uint32_t>(out_.desc.textures.size() - 1);
     }
 
@@ -262,8 +522,9 @@ private:
         AssetManager& assets = AssetManager::instance();
         std::shared_ptr<const MaterialFile> file = assets.find<MaterialFile>(id).get();
         const AssetInfo* info = activeAssets() ? activeAssets()->find(id) : nullptr;
-        if (!file && (!info || info->type == AssetType::Material)) file = assets.get<MaterialFile>(id);
-        const std::shared_ptr<const CompiledShader> shader = assets.get<CompiledShader>(file ? file->shader : id);
+        if (!file && (!info || info->type == AssetType::Material)) file = get<MaterialFile>(id);
+        const std::shared_ptr<const CompiledShader> shader = get<CompiledShader>(file ? file->shader : id);
+        if (!shader && settings_.cache && out_.missing) return out;
         if (!shader) {
             out_.notes.push_back("material " + AssetDatabase::idToString(id) + " cannot be read: baked as gray");
             return out;
@@ -329,14 +590,17 @@ private:
         return out;
     }
 
-    uint32_t materialOf(uint64_t id, uint32_t tint, Vec3 vertexColor, const MaterialValues* values) {
+    // `mesh` and `part`: whose vertex color a lit part shows; known later with a cache.
+    uint32_t materialOf(uint64_t id, uint32_t tint, const Mesh& mesh, size_t part, const MaterialValues* values) {
         const bool lit = id == 0 || id == static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
-        if (!lit) vertexColor = {1, 1, 1};
+        const bool later = lit && settings_.cache;
+        const Vec3 vertexColor = !lit ? Vec3{1, 1, 1} : later ? Vec3{-1.0f, static_cast<float>(mesh.index), static_cast<float>(part)} : mesh.partColor[part];
         const auto key = std::tuple(id, tint, vertexColor.x, vertexColor.y, vertexColor.z);
         if (!values)
             if (const auto it = materials_.find(key); it != materials_.end()) return it->second;
         RayMaterial m;
-        if (lit) m.baseColor = vertexColor;
+        if (later) out_.colors.push_back({static_cast<uint32_t>(out_.desc.materials.size()), mesh.index, static_cast<uint32_t>(part)});
+        else if (lit) m.baseColor = vertexColor;
         else m = read(id, values);
         m.baseColor = mul(m.baseColor, linearColor(tint));
         out_.desc.materials.push_back(m);
@@ -348,40 +612,155 @@ private:
     void add(EntityId e, const LightBakingRole& role, uint64_t meshId, uint64_t material, uint32_t tint, const MaterialValues* values, Vec3 position,
              const Quat& rotation, Vec3 scale) {
         if (!meshId) return;
-        const Mesh* mesh = meshOf(e, meshId);
-        if (!mesh) return;
-        if (settings_.range > 0.0f) {
-            const float reach = settings_.range + mesh->radius * std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)});
-            if (position.x * position.x + position.z * position.z > reach * reach) return;
-        }
-        RayInstance in;
-        in.mesh = mesh->index;
-        in.objectToWorld = matrixOf(position, rotation, scale);
-        // Default Lit: the parts' own materials (appendModelItems)
-        const bool own = material != static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
-        for (size_t p = 0; p < mesh->partColor.size(); ++p) {
-            const uint64_t id = own || mesh->data->submeshes.empty() ? material : mesh->data->submeshes[p].material;
-            in.materials.push_back(materialOf(id, tint, mesh->partColor[p], values));
-        }
-        push(std::move(in), e, role, meshId);
+        const Mesh* mesh = nearMesh(e, meshId, position, std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}));
+        if (mesh) place(*mesh, e, role, meshId, material, tint, values, matrixOf(position, rotation, scale));
     }
 
-    void push(RayInstance&& in, EntityId e, const LightBakingRole& role, uint64_t mesh) {
+    // Whether something at `position` that gets `radius` m from there is in the scene.
+    bool inRange(Vec3 position, float radius) const {
+        const float reach = settings_.range + radius;
+        return settings_.range <= 0.0f || position.x * position.x + position.z * position.z <= reach * reach;
+    }
+
+    // The mesh for an instance there, its largest scale `largest`. nullptr: out of range, on its way, or there is none.
+    const Mesh* nearMesh(EntityId e, uint64_t meshId, Vec3 position, float largest) {
+        // (a mesh far away is not even loaded, once its size is known)
+        if (settings_.cache)
+            if (const auto k = settings_.cache->known.find(meshId);
+                k != settings_.cache->known.end() && k->second.revision == revisionOf(meshId) && !inRange(position, k->second.radius * largest))
+                return nullptr;
+        const Mesh* mesh = meshOf(e, meshId, largest);
+        return mesh && inRange(position, mesh->radius * largest) ? mesh : nullptr;
+    }
+
+    // An instance of a mesh. `meshId`: BakeScene::meshes.
+    void place(const Mesh& mesh, EntityId e, const LightBakingRole& role, uint64_t meshId, uint64_t material, uint32_t tint, const MaterialValues* values,
+               const Mat4& objectToWorld) {
+        RayInstance in;
+        in.mesh = mesh.index;
+        in.objectToWorld = objectToWorld;
+        if (settings_.only || !settings_.without.empty()) {
+            Vec3 corners[8];
+            const Vec3 lo = mesh.min, hi = mesh.max;
+            for (int c = 0; c < 8; ++c) corners[c] = transformPoint(in.objectToWorld, {c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z});
+            if (leftOut(corners)) return;
+        }
+        // Default Lit: the parts' own materials (appendModelItems)
+        const bool own = material != static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
+        uint64_t stamp = mix(mesh.key, tint);
+        for (size_t p = 0; p < mesh.parts; ++p) {
+            const uint64_t id = own || mesh.materials.empty() ? material : mesh.materials[p];
+            in.materials.push_back(materialOf(id, tint, mesh, p, values));
+            if (settings_.cache) stamp = mix(mix(stamp, id), AssetManager::instance().find<MaterialFile>(id).version());
+        }
+        if (values && settings_.cache)
+            for (int i = 0; i < MaterialValues::kSlots; ++i)
+                for (int k = 0; k < 4; ++k) stamp = mix(stamp, bitsOf(values->value(i)[k]));
+        push(std::move(in), e, role, meshId, stamp);
+    }
+
+    void push(RayInstance&& in, EntityId e, const LightBakingRole& role, uint64_t mesh, uint64_t stamp) {
         out_.desc.instances.push_back(std::move(in));
         out_.entities.push_back(e);
         out_.roles.push_back(role);
         out_.meshes.push_back(mesh);
+        out_.stamps.push_back(stamp);
     }
 
     const World& world_;
     const BakeSceneSettings& settings_;
     BakeScene& out_;
-    std::map<uint64_t, Mesh> meshes_;
+    std::map<std::pair<uint64_t, int>, Mesh> meshes_;  // by id, and how large it is shown (with simplified copies)
     std::map<uint64_t, uint32_t> textures_;
     std::map<std::tuple<uint64_t, uint32_t, float, float, float>, uint32_t> materials_;
 };
 
 }  // namespace
+
+bool BakeBox::holds(const WorldPosition& origin, const Vec3 (&corners)[8]) const {
+    const Quat back = conjugate(rotation);
+    const Vec3 from = origin - center;
+    constexpr float kRoom = 0.01f;  // m: what stands on the box' floor is in it
+    for (const Vec3 c : corners) {
+        const Vec3 p = rotate(back, from + c);
+        if (std::abs(p.x) > half.x + kRoom || std::abs(p.y) > half.y + kRoom || std::abs(p.z) > half.z + kRoom) return false;
+    }
+    return true;
+}
+
+const BakeSceneCache::Entry* BakeSceneCache::find(uint64_t key) const {
+    const auto it = entries_.find(key);
+    return it == entries_.end() ? nullptr : &it->second;
+}
+uint64_t BakeSceneCache::bytes() const {
+    uint64_t sum = 0;
+    for (const auto& [key, e] : entries_) sum += (e.mesh ? e.mesh->bytes() : 0) + (e.picture ? e.picture->rgba.size() : 0);
+    return sum;
+}
+
+void finishBakeScene(BakeScene& scene, BakeSceneCache& cache) {
+    ++cache.scene_;
+    std::vector<BakeScene::Pending*> fresh;
+    for (BakeScene::Pending& p : scene.pending) {
+        const auto [it, added] = cache.entries_.try_emplace(p.key);
+        it->second.lastUsed = cache.scene_;
+        if (added) fresh.push_back(&p);
+    }
+    std::vector<BakeSceneCache::Entry> made(fresh.size());
+    std::atomic<size_t> next{0};
+    const auto work = [&] {
+        for (size_t i = next++; i < fresh.size(); i = next++) {
+            BakeScene::Pending& p = *fresh[i];
+            BakeSceneCache::Entry& e = made[i];
+            std::shared_ptr<const MeshData> data = p.data;
+            if (p.make) {
+                BakeGeometry g;
+                p.make(g);
+                data = g.mesh;
+                if (g.colorWidth && g.colorHeight && g.color.size() == size_t{g.colorWidth} * g.colorHeight * 4)
+                    e.picture = std::make_shared<const RayTexture>(RayTexture{g.colorWidth, g.colorHeight, std::move(g.color)});
+            }
+            if (!data || data->indices.empty()) continue;
+            e.mesh = prepareMesh(rayMesh(*data, p.detail), cache.trees_);
+            e.partColor = partColors(*data);
+        }
+    };
+    // This thread, and workers with nothing else to do: a frame that waits for its own jobs must not get one of these.
+    std::vector<JobSystem::Handle> helpers;
+    if (kThreads)
+        for (size_t i = 0; i < std::min<size_t>(fresh.size() / 2, JobSystem::instance().workers() / 2); ++i)
+            helpers.push_back(JobSystem::instance().run(work, JobSystem::Priority::Background));
+    work();
+    for (const JobSystem::Handle& h : helpers) JobSystem::instance().wait(h);
+    for (size_t i = 0; i < fresh.size(); ++i) {
+        made[i].lastUsed = cache.scene_;
+        cache.entries_[fresh[i]->key] = std::move(made[i]);
+    }
+    std::vector<uint64_t> keyOf(scene.desc.meshes.size(), 0);
+    for (const BakeScene::Pending& p : scene.pending) {
+        const BakeSceneCache::Entry& e = cache.entries_.at(p.key);
+        scene.desc.meshes[p.mesh].prepared = e.mesh;
+        keyOf[p.mesh] = p.key;
+        if (p.texture == kNoTexture) continue;
+        RayMaterial& m = scene.desc.materials[p.material];
+        if (e.picture) m.alpha = RayMaterial::Alpha::Clip;
+        else m.baseTexture = kNoTexture;
+        scene.desc.textures[p.texture] = e.picture ? *e.picture : RayTexture{1, 1, {255, 255, 255, 255}};
+    }
+    for (const BakeScene::PendingColor& c : scene.colors) {
+        const std::vector<Vec3>& parts = cache.entries_.at(keyOf[c.mesh]).partColor;
+        RayMaterial& m = scene.desc.materials[c.material];
+        if (c.part < parts.size()) m.baseColor = mul(m.baseColor, parts[c.part]);
+    }
+    scene.pending.clear();
+    scene.colors.clear();
+    // (the scene before is still needed to see what changed)
+    std::erase_if(cache.entries_, [&](const auto& e) { return e.second.lastUsed + 1 < cache.scene_; });
+}
+
+LightBakingRole geometryRole(const World& world, const BakeGeometry& geometry) { return roleOf(world, geometry.entity, !geometry.needsStatic); }
+
+void collectBakeLights(const World& world, const BakeSceneSettings& settings, BakeScene& out) { Collector(world, settings, out).lights(); }
 
 bool collectBakeScene(const World& world, const BakeSceneSettings& settings, BakeScene& out, std::string* error) {
     out = {};

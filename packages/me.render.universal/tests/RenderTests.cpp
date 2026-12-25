@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -66,6 +66,7 @@
 #include "Graph.h"
 #include "LayeredLit.h"
 #include "me/assets/MeshLods.h"
+#include "LightProfile.h"
 #include "StandardLitGraph.h"
 #include "SurfaceGraphs.h"
 #include "me/terrain/TerrainStore.h"
@@ -463,6 +464,7 @@ bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the 
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
 bool g_materialsOnly = false;  // --materials-only: of the GPU tests only Standard Lit's maps, Layered Lit and normal maps placed in the world
+bool g_lightPatternsOnly = false;  // --light-patterns-only: cookies and IES profiles
 bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear coat, cloth and glass
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
@@ -997,6 +999,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 #include "material_types_test.inl"
 #include "layers_test.inl"
 #include "world_normals_test.inl"
+#include "light_patterns_test.inl"
 
 #include "occlusion_test.inl"
 #include "still_test.inl"
@@ -2072,7 +2075,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly) {
+        if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
         if (g_materialsOnly) {
             testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
@@ -3255,6 +3259,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
     testMaterialTypes(app, scene, outPrefix);
     testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
+    testLightPatterns(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);
     testTerrainStreaming(app, scene, outPrefix);
@@ -3910,6 +3915,31 @@ void testLightBaking() {
     collectLighting(world, lighting);
     CHECK(!lighting.baked && lighting.sunMode == LightMode::Live);
 
+    // what lights cast, and how their entities turn it; without a sun its pattern is gone too
+    const EntityId patterned = world.create();
+    Transform* turned = world.add<Transform>(patterned);
+    turned->position = Vec3{3, 0, 0};
+    turned->rotation = quatFromYawPitchRoll(3.14159265f / 2);
+    DirectionalLight* clouds = world.add<DirectionalLight>(patterned);
+    CHECK(clouds->cookie == 0 && clouds->cookieSize == 10.0f);
+    clouds->cookie = 11, clouds->cookieSize = 25.0f;
+    world.get<PointLight>(lamp)->cookie = 12;
+    const EntityId torch = world.create();
+    world.add<Transform>(torch);
+    world.add<SpotLight>(torch)->cookie = 13;
+    collectLighting(world, lighting);
+    CHECK(lighting.sunCookie == 11 && lighting.sunCookieSize == 25.0f && lighting.sunPosition.x == 3.0f);
+    CHECK(std::abs(std::abs(lighting.sunRight.z) - 1.0f) < 1e-4f && std::abs(lighting.sunUp.y - 1.0f) < 1e-4f);
+    CHECK(lighting.lights.size() == 2);
+    for (const SceneLight& l : lighting.lights) {
+        CHECK(l.cookie == (l.type == LightType::Point ? 12u : 13u));
+        CHECK(l.right.x == 1.0f && l.up.y == 1.0f && l.direction.z == -1.0f);
+    }
+    world.destroy(patterned);
+    world.destroy(torch);
+    collectLighting(world, lighting);
+    CHECK(lighting.sunCookie == 0);
+
     // reflection probes: the Transform places, turns and scales the box
     const EntityId room = world.create();
     Transform* t = world.add<Transform>(room);
@@ -4091,6 +4121,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
         else if (std::strcmp(argv[i], "--vendors") == 0 && i + 1 < argc) vendorPackages = argv[++i];
         else if (std::strcmp(argv[i], "--materials-only") == 0) g_materialsOnly = true;
+        else if (std::strcmp(argv[i], "--light-patterns-only") == 0) g_lightPatternsOnly = true;
         else if (std::strcmp(argv[i], "--material-types-only") == 0) g_materialTypesOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())

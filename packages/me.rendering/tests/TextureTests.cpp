@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "LightProfile.h"
 #include "TextureCompression.h"
 #include "me/testing/Check.h"
 
@@ -313,6 +314,57 @@ void testDevices() {
     setBlockSupport(BlockSupport::Any);
 }
 
+// ---- light profiles (.ies)
+// A lamp measured in one plane: bright to 30 degrees, dark past 40.
+const char* const kNarrowLamp =
+    "IESNA:LM-63-2002\r\n[TEST] none\r\nTILT=NONE\r\n1 1000 1 5 1 1 2 0 0 0\r\n1 1 10\r\n0 30 40 90 180\r\n0\r\n500 500 0 0 0\r\n";
+// One that shines to one side: four planes, all around.
+const char* const kSideLamp =
+    "IESNA91\nTILT=INCLUDE\n1\n2\n0 90\n1.0 0.5\n1 1000 1.0 3 5 1 1 0.1, 0.1, 0\n1 1 50\n0 90 180\n0 90 180 270 360\n"
+    "100 100 100\n10 10 10\n10 10 10\n10 10 10\n100 100 100\n";
+
+void testLightProfiles() {
+    LightProfile p;
+    std::string error;
+    CHECK(readLightProfile(kNarrowLamp, p, &error));
+    CHECK(p.vertical.size() == 5 && p.horizontal.size() == 1 && p.most == 500.0f);
+    CHECK(p.at(0, 0) == 500.0f && p.at(20, 123) == 500.0f && std::abs(p.at(35, 77) - 250.0f) < 0.1f && p.at(120, 0) == 0.0f);
+    CHECK(readLightProfile(kSideLamp, p, &error));
+    CHECK(p.horizontal.size() == 5 && p.at(45, 0) == 100.0f && std::abs(p.at(45, 45) - 55.0f) < 0.1f && p.at(45, 180) == 10.0f && std::abs(p.at(45, -45) - 55.0f) < 0.1f);
+    // measured in a quarter, a half, the other half: the rest is its mirror image
+    const auto lamp = [](const std::string& planes, const std::string& values) {
+        const auto count = std::count(planes.begin(), planes.end(), ' ') + 1;
+        return "TILT=NONE\n1 -1 1 2 " + std::to_string(count) + " 1 1 0 0 0\n1 1 1\n0 90\n" + planes + "\n" + values + "\n";
+    };
+    CHECK(readLightProfile(lamp("0 90", "10 10 20 20"), p) && p.at(10, 180) == 10.0f && p.at(10, 270) == 20.0f && std::abs(p.at(10, 135) - 15.0f) < 0.01f);
+    CHECK(p.at(100, 0) == 0.0f);  // (nothing was measured upwards)
+    CHECK(readLightProfile(lamp("0 90 180", "10 10 20 20 30 30"), p) && p.at(10, 270) == 20.0f && p.at(10, 180) == 30.0f);
+    CHECK(readLightProfile(lamp("90 180 270", "10 10 20 20 30 30"), p) && p.at(10, 0) == 20.0f && p.at(10, 90) == 10.0f && p.at(10, 270) == 30.0f);
+    // broken files say so
+    for (const std::string& bad : {std::string(""), std::string("a picture"), std::string("TILT=NONE"), std::string("TILT=NONE\n1 2 3"), std::string(kNarrowLamp).substr(0, 95),
+                                   std::string("TILT=NONE\n1 1 1 2 1 2 1 0 0 0\n1 1 1\n0 90\n0\n1 1\n"),    // type B
+                                   std::string("TILT=NONE\n1 1 1 2 1 1 1 0 0 0\n1 1 1\n90 0\n0\n1 1\n"),    // angles that go back
+                                   std::string("TILT=NONE\n1 1 1 2 1 1 1 0 0 0\n1 1 1\n0 90\n0\n0 0\n"),    // no light
+                                   std::string("TILT=NONE\n1 1 1 1e9 1e9 1 1 0 0 0\n1 1 1\n0 90\n0\n0 0\n")}) {
+        error.clear();
+        CHECK(!readLightProfile(bad, p, &error) && !error.empty());
+    }
+    // the texture: the lower edge is the axis; written and read back it is still a light profile
+    CHECK(readLightProfile(kNarrowLamp, p));
+    TextureData t = lightProfileTexture(p), back;
+    generateMips(t);
+    CHECK(t.lightProfile && !t.srgb && t.height == 256 && t.mips.size() == 9);
+    const auto row = [&](size_t y) {
+        uint16_t v = 0;
+        std::memcpy(&v, &t.mips[0][y * t.width * 8], 2);
+        return halfToFloat(v);
+    };
+    CHECK(row(255) == 1.0f && row(220) == 1.0f && std::abs(row(206) - 0.52f) < 0.05f && row(190) == 0.0f && row(0) == 0.0f);
+    const fs::path file = workFolder() / "lamp.tex";
+    CHECK(writeTexture(file, t) && readTexture(file, back) && back.lightProfile && back.mips == t.mips);
+    CHECK(packHdr(t) && t.lightProfile);
+}
+
 }  // namespace
 
 int main() {
@@ -322,5 +374,6 @@ int main() {
     testCompression();
     testHdr();
     testDevices();
+    testLightProfiles();
     return me::testing::report("texture_tests");
 }

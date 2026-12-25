@@ -203,6 +203,7 @@
     "Pack": "Spakuj",
     "{} exists already.": "{} już istnieje.",
     "Material of a Type": "Materiał danego typu",
-    "(pick a type)": "(wybierz typ)"
+    "(pick a type)": "(wybierz typ)",
+    "Light profile: how bright a real lamp is in each direction. Choose it as the Cookie of a Point or Spot Light; the light's Intensity stays its brightness.": "Profil światła: jak jasno prawdziwa lampa świeci w każdym kierunku. Wybierz go jako Cookie światła punktowego lub reflektora; o jasności nadal decyduje Intensity światła."
   }
 }

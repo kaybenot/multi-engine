@@ -525,6 +525,7 @@ TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asse
     tex.width = data.width;
     tex.height = data.height;
     tex.asset = asset;
+    tex.lightProfile = data.lightProfile;
     tex.image.image = createTexture(*ctx_, data);
     if (!tex.image.image) return 0;
     rhi::ViewDesc vd;
@@ -658,6 +659,11 @@ uint64_t GpuResources::firstTextureSerial() {
 uint64_t GpuResources::textureSerial(uint64_t assetId) {
     const TextureHandle t = textureFor(assetId);
     return t == 0 || t >= textures_.size() ? 0 : textures_[t].serial;
+}
+
+bool GpuResources::lightProfile(uint64_t assetId) {
+    const TextureHandle t = textureFor(assetId);
+    return t != 0 && t < textures_.size() && textures_[t].lightProfile;
 }
 
 rhi::TextureView GpuResources::textureView(uint64_t assetId, uint32_t* width, uint32_t* height) {

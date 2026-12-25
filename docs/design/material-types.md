@@ -3,7 +3,7 @@
 Every lit surface was the same one: metal or plastic with a roughness. Skin looked like painted plaster, a leaf with the sun
 behind it was black, car paint had one highlight instead of two, velvet did not catch light at its edges, and glass was a
 see-through color. Lit materials now have a **type**: standard, skin, leaves, clear coat, cloth or glass. This is part 13 of the
-graphics plan; patterns cast by lamps (cookies, IES profiles) are its second stage.
+graphics plan; patterns cast by lamps are its second stage: [patterns of lights](light-patterns.md).
 
 ## Decision
 
@@ -86,4 +86,4 @@ does; frosted glass blurs far things more than near ones; glass behind glass nee
 ## Stages
 
 1. Types, graphs, editor, import (this note).
-2. Lamps with patterns: cookies and IES profiles.
+2. Lamps with patterns: cookies and IES profiles ([patterns of lights](light-patterns.md)).

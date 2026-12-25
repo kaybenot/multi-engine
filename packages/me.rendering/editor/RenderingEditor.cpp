@@ -544,7 +544,7 @@ public:
                     uint32_t size = std::clamp<uint32_t>(static_cast<uint32_t>(std::bit_width(std::max(l.decalResolution, 1u))) - 1, 6, 12) - 6;
                     const uint32_t before = size;
                     combo("Decal resolution", size, kDecalSize, 7,
-                          "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size. Twice as many: sharper up close, "
+                          "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size, and so are the patterns of lights (Cookie). Twice as many: sharper up close, "
                           "four times the memory (512: 1.3 MB a map).");
                     if (size != before) l.decalResolution = 64u << size;
                 }

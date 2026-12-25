@@ -366,6 +366,14 @@ public:
         Vec3 sun{1, 1, 1};
     };
     bool readSkyLight(SkyLight& out);
+    /// The sky and the sun probes that follow the day are lit with, in the world's axes, as of the last frames. False: not known
+    /// yet. The first call has it kept from the next frame on. Never waits.
+    bool distantLight(DistantLight& out) const;
+    /// Of all views: tiles of light probes on the graphics card, and those on their way (being loaded or lit anew).
+    struct ProbeTiles {
+        uint32_t shown = 0, waiting = 0;
+    };
+    ProbeTiles probeTiles() const;
     /// Where init() found the compiled shaders.
     const std::string& shaderDirectory() const { return shaderDirectory_; }
     /// The current target's depth as the last render() left it, e.g. to copy it (it can be a transfer source):
@@ -836,6 +844,21 @@ private:
         float scale = 0.0f;  // 0: no sky has lit anything yet
         Vec3 sun{1, 1, 1};
     } litSky_;  // readSkyLight()
+    struct SkyCopy {  // of the sky's light, read when its frame is done
+        rhi::Buffer buffer;
+        bool written = false;
+        uint64_t frame = 0;
+        float scale = 0.0f;
+        Vec3 sun;
+    };
+    SkyCopy skyCopies_[rhi::Device::kFramesInFlight];
+    std::optional<DistantLight> day_;     // of the last frame that asked for it
+    mutable bool dayWanted_ = false;      // distantLight() was called
+    SkyLight skyNow_;
+    bool skyKnown_ = false;
+    static void skyColors(const float (&harmonics)[9][4], float scale, SkyLight& out);
+    std::optional<DistantLight> lightOfDay(uint32_t frameIndex, const SceneView& view);
+    void keepSkyLight(rhi::CommandList& cmd, uint32_t frameIndex);
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
     // Reflection probes (src/ReflectionProbes.h): before a view is drawn, the sides of their cubes whose turn it is are, each

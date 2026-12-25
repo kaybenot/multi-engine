@@ -89,6 +89,7 @@ void Decals::shutdown() {
     placeholderView_ = {};
     placeholder_ = {};
     entries_.clear();
+    patterns_.clear();
     ready_ = false;
     ctx_ = nullptr;
     post_ = nullptr;
@@ -164,8 +165,9 @@ int32_t Decals::takeLayer(rhi::CommandList& cmd) {
     const uint32_t before = static_cast<uint32_t>(used_.size());
     if (before < maxLayers_ && ensureArray(cmd, std::max(before * 2, 8u))) return unused();
     Entry* oldest = nullptr;
-    for (auto& [asset, e] : entries_)
-        if (e.seen + 2 < frame_ && std::any_of(e.layers.begin(), e.layers.end(), [](int32_t l) { return l >= 0; }) && (!oldest || e.seen < oldest->seen)) oldest = &e;
+    for (auto* map : {&entries_, &patterns_})
+        for (auto& [asset, e] : *map)
+            if (e.seen + 2 < frame_ && std::any_of(e.layers.begin(), e.layers.end(), [](int32_t l) { return l >= 0; }) && (!oldest || e.seen < oldest->seen)) oldest = &e;
     if (!oldest) return -1;
     release(*oldest);
     return unused();
@@ -265,29 +267,76 @@ bool Decals::prepare(rhi::CommandList& cmd, uint32_t frameIndex, Entry& e, const
     return true;
 }
 
+// Before layers are asked for: what nobody showed for long goes, and the array follows the quality setting.
+void Decals::beginFrame(uint32_t frameIndex, const QualityLevel& quality) {
+    if (frame_ != ctx_->frameNumber()) {
+        frame_ = ctx_->frameNumber();
+        filledThisFrame_ = 0;
+        for (auto* map : {&entries_, &patterns_})
+            std::erase_if(*map, [&](auto& item) {
+                if (item.second.seen + kKeepFrames >= frame_) return false;
+                release(item.second);
+                return true;
+            });
+    }
+    const uint32_t resolution = std::bit_floor(std::max(quality.decalResolution, 16u));
+    if (resolution != resolution_) {
+        destroyArray();
+        entries_.clear();
+        patterns_.clear();
+        resolution_ = resolution;
+        full_ = patternsFull_ = false;
+    }
+    post_->beginFrame(frameIndex);
+}
+
+void Decals::beginPatterns(rhi::CommandList& cmd, uint32_t frameIndex, const SceneLighting& lighting, const QualityLevel& quality,
+                           const std::function<Picture(uint64_t asset)>& picture) {
+    if (!ready_) return;
+    std::vector<uint64_t> wanted;
+    if (lighting.sunCookie) wanted.push_back(lighting.sunCookie);
+    for (const SceneLight& l : lighting.lights)
+        if (l.cookie && l.type != LightType::Rect && l.type != LightType::Disc) wanted.push_back(l.cookie);
+    if (wanted.empty()) return;
+    std::sort(wanted.begin(), wanted.end());
+    wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+    beginFrame(frameIndex, quality);
+    for (const uint64_t asset : wanted) patterns_[asset].seen = frame_;  // (before a layer is taken from one that is not)
+    constexpr size_t kLayer = kEmission;  // a color without alpha, as the shader reads it
+    for (const uint64_t asset : wanted) {
+        const Picture p = picture(asset);
+        Entry& e = patterns_[asset];
+        if (p.loading) continue;  // (the old one until then)
+        if (!p.view) {
+            release(e);
+            continue;
+        }
+        if (e.made[kLayer][0] == p.serial && !p.changing) continue;
+        if (e.layers[kLayer] < 0) e.layers[kLayer] = takeLayer(cmd);
+        if (e.layers[kLayer] < 0) {
+            if (!std::exchange(patternsFull_, true)) logWarn("light patterns: more in sight than fit ({} layers): some lights shine without", used_.size());
+            continue;
+        }
+        fill(cmd, frameIndex, static_cast<uint32_t>(e.layers[kLayer]), kEmission, p, {});  // (not kMapsPerFrame: a lamp must not flash without its pattern)
+        e.made[kLayer][0] = p.serial;
+        e.profile = p.lightProfile;
+        e.ready = true;
+    }
+}
+
+Decals::Pattern Decals::pattern(uint64_t asset) const {
+    const auto it = asset ? patterns_.find(asset) : patterns_.end();
+    if (it == patterns_.end() || !it->second.ready) return {};
+    return {it->second.layers[kEmission], it->second.profile};
+}
+
 void Decals::beginView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, const Mat4& viewProj, uint32_t height, const QualityLevel& quality,
                        const Source& source) {
     records_.clear();
     materials_.clear();
     if (!ready_) return;
-    if (frame_ != ctx_->frameNumber()) {
-        frame_ = ctx_->frameNumber();
-        filledThisFrame_ = 0;
-        std::erase_if(entries_, [&](auto& item) {
-            if (item.second.seen + kKeepFrames >= frame_) return false;
-            release(item.second);
-            return true;
-        });
-    }
     if (view.lighting.decals.empty() || quality.maxDecals == 0) return;
-    const uint32_t resolution = std::bit_floor(std::max(quality.decalResolution, 16u));
-    if (resolution != resolution_) {
-        destroyArray();
-        entries_.clear();
-        resolution_ = resolution;
-        full_ = false;
-    }
-    post_->beginFrame(frameIndex);
+    beginFrame(frameIndex, quality);
 
     struct Shown {
         const SceneDecal* decal;
