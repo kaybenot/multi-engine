@@ -8,6 +8,7 @@
 
 #include "me/assets/AssetManager.h"
 #include "me/assets/Material.h"
+#include "me/assets/Texture.h"
 #include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/world/Builtins.h"
@@ -27,9 +28,11 @@ Vec3 layerColor(const TerrainLayer& layer) {
     const Vec3 tint = linearColor(layer.color);
     if (!layer.albedo) return tint;
     const auto texture = AssetManager::instance().get<TextureData>(layer.albedo);
-    if (!texture || texture->mips.empty() || texture->mips.back().size() != 4) return tint;
+    if (!texture || texture->mips.empty()) return tint;
+    const std::vector<uint8_t> pixels = texturePixels(*texture, texture->mips.size() - 1);  // the 1 x 1 copy
+    if (pixels.size() != 4) return tint;
     uint32_t texel;
-    std::memcpy(&texel, texture->mips.back().data(), 4);  // the 1 x 1 copy
+    std::memcpy(&texel, pixels.data(), 4);
     const Vec3 c = linearColor(texel);
     return {tint.x * c.x, tint.y * c.y, tint.z * c.z};
 }

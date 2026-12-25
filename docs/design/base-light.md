@@ -1,6 +1,6 @@
 # Base light: where a surface takes the light of its surroundings from
 
-Status: done (package ABI 68). What later work plugs into: light probes and bakes of prefabs; [reflection probes](reflection-probes.md) do since ABI 72, [lightmaps](lightmaps.md) since ABI 74. This note is about the place they share.
+Status: done (package ABI 68). What later work plugs into: light probes and bakes of prefabs; [reflection probes](reflection-probes.md) do since ABI 72, [lightmaps](lightmaps.md) since ABI 76. This note is about the place they share.
 
 ## 1. The problem
 

@@ -77,8 +77,9 @@ void putMaterials() {
     leaves->textures["_BaseMap"] = kPicture;
     AssetManager::instance().put<MaterialFile>(kLeaves, leaves);
     auto picture = std::make_shared<TextureData>();
-    picture->width = picture->height = 1;
-    picture->mips = {{255, 0, 0, 255}};
+    picture->width = picture->height = 4;  // stored as blocks, as imported textures are: a BC1 block of one color, red
+    picture->format = TextureFormat::BC1;
+    picture->mips = {{0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0}};
     AssetManager::instance().put<TextureData>(kPicture, picture);
 }
 
@@ -136,6 +137,8 @@ void testCollect() {
             CHECK(near(m.emission.x, 30, 1e-3f) && near(m.emission.z, 10, 1e-3f));
         } else {
             CHECK(s.entities[i] == red && m.baseTexture == 0 && s.desc.textures.size() == 1);
+            const RayTexture& t = s.desc.textures.at(0);
+            CHECK(t.width == 4 && t.height == 4 && t.rgba.size() == 64 && t.rgba[0] == 255 && t.rgba[1] == 0 && t.rgba[2] == 0);
         }
     }
     MeshData cube;

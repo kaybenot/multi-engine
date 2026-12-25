@@ -9,6 +9,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
+#include "me/assets/Texture.h"
 #include "me/maps/Maps.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/WorldView.h"
@@ -235,20 +236,21 @@ private:
         const auto [it, fresh] = textures_.try_emplace(id, kNoTexture);
         if (!fresh) return it->second;
         const std::shared_ptr<const TextureData> data = AssetManager::instance().get<TextureData>(id);
-        if (!data || data->mips.empty() || data->mips[0].size() != size_t{data->width} * data->height * 4) {
-            out_.notes.push_back("texture " + AssetDatabase::idToString(id) + " cannot be read");
-            return kNoTexture;
-        }
         // a smaller copy is enough: the scene keeps its textures at a few hundred pixels a side
-        uint32_t w = data->width, h = data->height;
+        uint32_t w = data ? data->width : 0, h = data ? data->height : 0;
         size_t mip = 0;
-        while (mip + 1 < data->mips.size() && std::max(w, h) > 1024) {
+        while (data && mip + 1 < data->mips.size() && std::max(w, h) > 1024) {
             w = std::max(w / 2, 1u);
             h = std::max(h / 2, 1u);
             ++mip;
         }
-        if (data->mips[mip].size() != size_t{w} * h * 4) mip = 0, w = data->width, h = data->height;
-        out_.desc.textures.push_back({w, h, data->mips[mip]});
+        std::vector<uint8_t> texels;
+        if (data && mip < data->mips.size()) texels = texturePixels(*data, mip);  // whatever its format, blocks included
+        if (texels.empty() || texels.size() != size_t{w} * h * 4) {
+            out_.notes.push_back("texture " + AssetDatabase::idToString(id) + " cannot be read");
+            return kNoTexture;
+        }
+        out_.desc.textures.push_back({w, h, std::move(texels)});
         return it->second = static_cast<uint32_t>(out_.desc.textures.size() - 1);
     }
 
