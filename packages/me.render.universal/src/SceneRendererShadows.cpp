@@ -39,7 +39,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     if (on)
         for (uint32_t i = cl.globalCount(); i < cl.lights().size(); ++i) {
             const SceneLight* l = cl.sources()[i];
-            if (l->castShadows && l->shadowStrength > 0.0f && l->type != LightType::Directional) candidates.push_back({l, i});
+            if (l && l->castShadows && l->shadowStrength > 0.0f && l->type != LightType::Directional) candidates.push_back({l, i});
         }
     planner.planLocal(view, settings, candidates);
     for (const ShadowedLight& s : planner.lights()) {

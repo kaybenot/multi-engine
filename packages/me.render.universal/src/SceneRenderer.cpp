@@ -411,6 +411,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
         target.origin = origin;
     }
     if (origin.x == 0.0f && origin.z == 0.0f) {  // near the world's center: render space is world space
+        updateReflectionProbes(cmd, frameIndex, world, worldItems);
         renderView(cmd, frameIndex, world, worldItems);
         return;
     }
@@ -438,6 +439,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
     }
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
     for (SceneFogVolume& f : view.lighting.fogVolumes) f.position = f.position - origin;
+    for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
     // (view.lighting.effects and the extensions' data stay in world space: ExtensionFrame::origin)
     std::vector<DrawItem>& items = rebased_;
     items.assign(worldItems.begin(), worldItems.end());
@@ -447,7 +449,122 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
         item.instance.position[1] += rest.y;
         item.instance.position[2] = item.instance.position[2] - origin.z + rest.z;
     }
+    updateReflectionProbes(cmd, frameIndex, view, items);
     renderView(cmd, frameIndex, view, items);
+}
+
+// ---- reflection probes: the sides of their cubes whose turn it is, before the view that shows them
+
+void SceneRenderer::updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
+    if (!reflections_) return;
+    reflections_->beginView(cmd, view, quality_);
+    drawProbeSides(cmd, frameIndex, view, items, loadingAssets() > 0);
+}
+
+void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading) {
+    std::optional<ReflectionProbes::Side> side = reflections_->nextSide(cmd, loading);
+    if (!side) return;
+    ME_PROFILE_SCOPE("Render: reflection probes");
+    const TargetHandle target = current_;
+    if (probeTarget_ == 0) probeTarget_ = createTarget();
+    // what a picture must not change for the view it is drawn for
+    beginRingFrame(frameIndex);
+    const bool timed = std::exchange(rings_[frameIndex].timed, true);  // (the frame's GPU time is the view's)
+    const RenderStats stats = stats_;
+    const QualityLevel quality = quality_;
+    const float exposure = preExposure_;
+    const ShadowDebugView debug = std::exchange(shadowDebug_, ShadowDebugView::None);
+    const std::string label(graph_.label());
+    graph_.setLabel("Reflection probes");
+
+    capture_.active = true;
+    capture_.view = target;
+    capture_.clouds = cloudsDrawn_;
+    capture_.ownSky = sky_ && !sky_->bindings(target).skyLighting;
+    capture_.preExposure = post_ ? post_->preExposure(target, view.environment, frameIndex) : 1.0f / kPi;
+    quality_.antiAliasing = AntiAliasing::None;
+    quality_.renderScale = 1.0f;
+    quality_.ambientOcclusion = quality_.screenSpaceReflections = quality_.motionBlur = quality_.depthOfField = false;
+    quality_.contactShadowSteps = 0;
+    quality_.ssgiQuality = 0;
+    quality_.skyUpdateFrames = 1;
+
+    SceneView sideView = view;
+    sideView.orthographic = false;
+    sideView.fovY = 1.57079633f;
+    sideView.nearPlane = std::min(view.nearPlane, 0.05f);
+    sideView.projection = perspective(sideView.fovY, 1.0f, sideView.nearPlane, sideView.farPlane);
+    sideView.drawGrid = false;
+    sideView.cut = true;
+    sideView.deltaTime = 0.0f;
+    std::vector<DrawItem> drawn;
+    bool still = false, filled = false;
+    for (; side; side = reflections_->nextSide(cmd, loading)) {
+        if (!filled || still != side->still) {
+            still = side->still;
+            filled = true;
+            drawn.clear();
+            for (const DrawItem& i : items) {
+                if (still && (i.bones || i.vertices)) continue;
+                drawn.push_back(i);
+                drawn.back().instance.highlight = 0.0f;  // (the editor's selection)
+            }
+            sideView.lighting.effects = still ? std::vector<SceneEffect>{} : view.lighting.effects;
+        }
+        current_ = probeTarget_;
+        ensureTarget(side->size, side->size);
+        sideView.cameraPosition = side->position;
+        sideView.view = lookAt(side->position, side->position + side->forward, side->up);
+        renderView(cmd, frameIndex, sideView, drawn);
+    }
+
+    capture_ = ProbeCapture{};
+    current_ = target;
+    quality_ = quality;
+    preExposure_ = exposure;
+    shadowDebug_ = debug;
+    stats_ = stats;
+    rings_[frameIndex].timed = timed;
+    graph_.setLabel(label);
+}
+
+bool SceneRenderer::bakeReflectionProbe(const SceneView& world, std::span<const DrawItem> worldItems, const SceneReflectionProbe& probe, uint32_t resolution,
+                                        ReflectionProbeAsset& out) {
+    if (!ctx_ || !reflections_ || !reflections_->ready()) return false;
+    const Vec3 origin = renderOriginOf(probe.position);
+    SceneView view = world;
+    view.renderOrigin = origin;
+    view.cameraPosition = world.cameraPosition - origin;
+    for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
+    for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
+    SceneReflectionProbe local = probe;
+    local.position = probe.position - origin;
+    std::vector<DrawItem> items;
+    items.reserve(worldItems.size());
+    for (const DrawItem& i : worldItems) {
+        if (i.mesh == kMeshLoading || i.mesh == kMeshNone || i.mesh == errorMesh_) continue;
+        DrawItem& item = items.emplace_back(i);
+        item.instance.position[0] = i.instance.position[0] - origin.x + i.positionRest.x;
+        item.instance.position[1] += i.positionRest.y;
+        item.instance.position[2] = i.instance.position[2] - origin.z + i.positionRest.z;
+    }
+    ctx_->waitIdle();  // (this frame slot's memory is used again)
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        reflections_->beginView(cmd, view, quality_);
+        reflections_->beginBake(local, origin, resolution);
+        drawProbeSides(cmd, 0, view, items, false);
+    });
+    return reflections_->readBack(out);
+}
+
+void SceneRenderer::refreshReflectionProbes() {
+    if (reflections_) reflections_->refresh();
+}
+
+SceneRenderer::ReflectionProbeStats SceneRenderer::reflectionProbeStats() const {
+    if (!reflections_) return {};
+    const ReflectionProbes::Stats s = reflections_->stats();
+    return {s.shown, s.waiting, s.slots, s.captures};
 }
 
 void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
@@ -608,7 +725,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
 
     // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
-    preExposure_ = post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
+    preExposure_ = capture_.active ? capture_.preExposure : post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
     scaledLights_.assign(view.lighting.lights.begin(), view.lighting.lights.end());
     for (SceneLight& l : scaledLights_) {
         const bool inBake = view.lighting.baked && l.mode == LightMode::Baked;  // (what a loaded bake holds is not drawn again)
@@ -616,10 +733,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         l.castShadows &= !inBake;
     }
 
-    // --- lights -> clusters (the render path)
+    // --- lights -> clusters (the render path), the reflection probes with them
+    std::span<const GpuLight> probes;
+    if (reflections_) probes = reflections_->records();
     switch (renderPath_) {
         case RenderPath::ClusteredForward:
-        default: clusters_->build(view, scaledLights_, maxLights_, gpuLightsWanted(view)); break;
+        default: clusters_->build(view, scaledLights_, maxLights_, gpuLightsWanted(view), probes); break;
     }
     ClusteredLights& cl = *clusters_;
     const bool clustered = cl.lights().size() > cl.globalCount();
@@ -649,7 +768,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     if (build_.casterOcclusion)
         for (const bool valid : effects_->shadowPyramid().valid) build_.lastShadowPyramid |= valid;
-    if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false);
+    if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false, probes);
     if (build_.gpuLights) {
         // the pass's constants: the projection the clusters were cut with, the depth range, the lights
         const float n = std::max(view.nearPlane, 1e-4f), f = std::max(view.farPlane, n * 1.001f);
@@ -826,7 +945,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     runFeatures(InjectionPoint::AfterShadows);
     graph_.beginGroup("Environment");
     // --- the sky: LUTs, its cubemap and harmonics (ambient + reflections), the aerial perspective
-    const bool skyRecorded = sky_ && view.environment.sky.type != static_cast<int32_t>(SkyType::None) && [&] {
+    // (a side of a reflection probe is lit by the sky of the view it is drawn for; the sky itself is not in its picture)
+    const bool skyRecorded = sky_ && (!capture_.active || capture_.ownSky) && view.environment.sky.type != static_cast<int32_t>(SkyType::None) && [&] {
         Sky::Inputs si;
         si.graph = &graph_;
         si.target = current_;
@@ -850,7 +970,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (const RGBuffer h = sky_->harmonicsBuffer()) b.read(h);
     };
     // --- clouds: their shadow map on the ground, the volumetric clouds at a reduced resolution
-    const bool cloudsRecorded = clouds_ && [&] {
+    const bool cloudsRecorded = clouds_ && !capture_.active && [&] {
         Clouds::Inputs ci;
         ci.graph = &graph_;
         ci.target = current_;
@@ -874,13 +994,14 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         ci.cubeScale = Sky::kCubeScale;
         return clouds_->record(ci);
     }();
+    if (!capture_.active) cloudsDrawn_ = cloudsRecorded;
     // everything materials read through the frame set besides the shadow maps
     auto readEnvironment = [this, readSky, cloudsRecorded](RGBuilder& b) {
         readSky(b);
         if (cloudsRecorded && clouds_->shadowTexture()) b.read(clouds_->shadowTexture());
     };
     // --- fog: its frame data, the volumetric froxels (lit by the shadow maps, the sky and the lights)
-    const bool fogRecorded = fog_ && [&] {
+    const bool fogRecorded = fog_ && !capture_.active && [&] {
         Fog::Inputs fi;
         fi.graph = &graph_;
         fi.target = current_;
@@ -1245,7 +1366,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         for (ExtensionSlot& s : extensions_)
             if (s.active && s.extension->cameraInside()) s.extension->recordCameraInside(graph_, build_.color, build_.depth);
     // the depth range this frame sees (opaque objects, terrains, water): next frames fit the cascades to it
-    if (effects_ && shadowSettings_.fitToDepth && !planner.cascades().empty() && !view.orthographic && build_.depthStarted)
+    if (effects_ && !capture_.active && shadowSettings_.fitToDepth && !planner.cascades().empty() && !view.orthographic && build_.depthStarted)
         effects_->recordDepthRange(graph_, current_, frameIndex, build_.depth, inverse(projection), view.nearPlane,
                                    std::min(view.farPlane, shadowSettings_.distance));
     graph_.endGroup();  // Atmosphere
@@ -1335,7 +1456,15 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     runFeatures(InjectionPoint::BeforePostProcessing);
     // --- post-processing: HDR camera color -> the output (or, when features run after it, a
     // linear image they work on, encoded into the output at the end)
-    {
+    if (capture_.active) {  // a side of a reflection probe: the light itself goes into its cube
+        if (!build_.colorStarted || !build_.depthStarted)
+            graph_.addPass("Clear", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, build_.color, cameraColorLoad(), clearColor);
+                b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
+                return {};
+            });
+        reflections_->recordSide(graph_, frameIndex, build_.color, build_.depth, preExposure_);
+    } else {
         RGGroup group(graph_, "Post-processing");
         bool featuresAfter = false;
         for (const ActiveFeature& f : features_)
@@ -1409,7 +1538,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     runFeatures(InjectionPoint::AfterPostProcessing);
     runFeatures(InjectionPoint::AfterRendering);
-    if (build_.color != build_.output) {
+    if (build_.color != build_.output && !capture_.active) {
         RGGroup group(graph_, "Output");
         // linear (features after post-processing, or no post-processing at all): encode into the output
         if (post_) {
@@ -1516,7 +1645,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         fd.exposure[2] = -std::log2(std::max(preExposure_, 1e-30f) * 1.2f);
         const EnvironmentSettings& env = view.environment;
         if (fogRecorded) std::memcpy(fd.fog, fog_->frameData(), sizeof(fd.fog));
-        if (cloudsRecorded) std::memcpy(fd.clouds, clouds_->frameData(), sizeof(fd.clouds));
+        if (cloudsRecorded || (capture_.active && capture_.clouds)) std::memcpy(fd.clouds, clouds_->frameData(), sizeof(fd.clouds));
         {
             const WindSettings& wind = env.wind;
             constexpr double kTurn = 6.283185307179586;
@@ -1551,8 +1680,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ssr[3] = static_cast<float>(effects_->colorHistoryMips(current_) - 1);
         }
         // the sky: ambient light and reflections from its cubemap, the air (physically based sky)
-        const Sky::Bindings skyBindings = sky_ ? sky_->bindings(current_) : Sky::Bindings{};
-        if (skyRecorded) {
+        const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
+        const Sky::Bindings skyBindings = sky_ ? sky_->bindings(surroundings) : Sky::Bindings{};
+        if (skyRecorded || (capture_.active && skyBindings.skyLighting)) {
             if (skyBindings.skyLighting && env.sky.ambientFromSky) {
                 const float fromCube = preExposure_ / Sky::kCubeScale;
                 fd.sky[0] = 1.0f;
@@ -1560,7 +1690,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 fd.sky[2] = static_cast<float>(Sky::kReflectionMips - 1);
                 fd.sky[3] = fromCube * std::max(env.sky.ambientIntensity, 0.0f);
             }
-            if (skyBindings.aerialPerspective) {
+            if (skyBindings.aerialPerspective && !capture_.active) {
                 fd.atmosphere[0] = static_cast<float>(Sky::kAerialSize);
                 fd.atmosphere[1] = Sky::kAerialDistance;
                 fd.atmosphere[2] = l.sunIntensity * std::exp2(env.sky.exposure) * preExposure_;
@@ -1573,6 +1703,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 for (int i = 0; i < 3; ++i) fd.sunColor[i] *= t[i];
             }
         }
+        if (reflections_) reflections_->frameData(preExposure_, fd.reflectionProbes);
         fd.clusterGrid[0] = static_cast<float>(ClusteredLights::kX);
         fd.clusterGrid[1] = static_cast<float>(ClusteredLights::kY);
         fd.clusterGrid[2] = static_cast<float>(ClusteredLights::kZ);
@@ -1760,8 +1891,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const rhi::Buffer buffer = ring.buffer.buffer;
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
-            const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[23] = {
+            const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
+            const Sky::Bindings sb = sky_->bindings(surroundings);
+            const rhi::ResourceWrite writes[24] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1777,7 +1909,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(11, ResourceType::SampledTexture, sb.aerial),
                 rhi::bufferWrite(12, ResourceType::StorageBuffer, sb.harmonics),
                 rhi::textureWrite(14, ResourceType::SampledTexture, fog_->volumeView(current_)),
-                rhi::textureWrite(15, ResourceType::SampledTexture, clouds_->shadowView(current_)),
+                rhi::textureWrite(15, ResourceType::SampledTexture, clouds_->shadowView(surroundings)),
                 rhi::textureWrite(16, ResourceType::SampledTexture, effects_->occlusionView(current_)),
                 rhi::textureWrite(17, ResourceType::SampledTexture, effects_->reflectionsView(current_)),
                 rhi::textureWrite(20, ResourceType::SampledTexture, effects_->contactShadowView(current_)),
@@ -1786,6 +1918,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
+                rhi::textureWrite(29, ResourceType::SampledTexture, reflections_->cubes()),
                 // lights of extensions (placeholders without them: the shaders do not read them then)
                 extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
                                        : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1869,6 +2002,11 @@ void SceneRenderer::shutdown() {
         effects_->shutdown();
         effects_.reset();
     }
+    if (reflections_) {
+        reflections_->shutdown();
+        reflections_.reset();
+    }
+    probeTarget_ = 0;
     if (sky_) {
         sky_->shutdown();
         sky_.reset();

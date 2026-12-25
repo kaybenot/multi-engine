@@ -6,6 +6,7 @@ me_add_package(
         src/Mesh.cpp
         src/MeshLods.cpp
         src/Foliage.cpp
+        src/ReflectionProbe.cpp
         src/RenderingAssets.cpp
         src/VfxEffect.cpp
         src/Material.cpp

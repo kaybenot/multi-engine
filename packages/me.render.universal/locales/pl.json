@@ -3,6 +3,29 @@
   "name": "Polski",
   "englishName": "Polish",
   "strings": {
-    "Three renderer features written in C#: Invert (one full-screen pass), Old Photo (two passes chained through a temporary texture) and See Through Walls (draws chosen rendering layers again with another depth test). Add them in Project Settings > Rendering > Renderer Features.": "Trzy renderer features napisane w C#: Invert (jeden pass na cały ekran), Old Photo (dwa passy połączone tymczasową teksturą) i See Through Walls (rysuje wybrane warstwy renderowania jeszcze raz z innym testem głębi). Dodaj je w Ustawieniach projektu > Rendering > Renderer Features."
+    "Three renderer features written in C#: Invert (one full-screen pass), Old Photo (two passes chained through a temporary texture) and See Through Walls (draws chosen rendering layers again with another depth test). Add them in Project Settings > Rendering > Renderer Features.": "Trzy renderer features napisane w C#: Invert (jeden pass na cały ekran), Old Photo (dwa passy połączone tymczasową teksturą) i See Through Walls (rysuje wybrane warstwy renderowania jeszcze raz z innym testem głębi). Dodaj je w Ustawieniach projektu > Rendering > Renderer Features.",
+    "Reflection Probe": "Sonda odbić",
+    "Baked": "Wypieczona",
+    "On demand": "Na żądanie",
+    "Live": "Na żywo",
+    "Meters: the box in which surfaces reflect this probe, placed, turned and scaled by the Transform. Make it as big as the room, up to its walls: reflections are stretched to it.": "Metry: pudełko, w którym powierzchnie odbijają tę sondę; ustawia je, obraca i skaluje Transform. Zrób je tak duże jak pokój, aż po ściany: odbicia są do niego rozciągane.",
+    "Where the picture is taken, in meters from the middle of the box. Move it out of furniture.": "Skąd robione jest zdjęcie, w metrach od środka pudełka. Odsuń je od mebli.",
+    "Meters outside the box over which the probe fades into its neighbour or the sky.": "Ile metrów za pudełkiem sonda przechodzi w sąsiednią albo w niebo.",
+    "Stretches the picture to the box, so walls, windows and floors are reflected where they are. Off: for places without walls (outdoors).": "Rozciąga zdjęcie do pudełka, więc ściany, okna i podłogi odbijają się tam, gdzie są. Wyłączone: dla miejsc bez ścian (na zewnątrz).",
+    "How much reflections follow the light of the place a surface is in: darker in dark corners. Works where that light is known: with screen-space GI, light probes or a lightmap.": "Jak bardzo odbicia dopasowują się do światła w miejscu, w którym jest powierzchnia: ciemniejsze w ciemnych kątach. Działa tam, gdzie to światło jest znane: z GI z ekranu, sondami światła albo lightmapą.",
+    "Where boxes overlap, the higher one covers the others. The same: the smaller box covers the bigger one.": "Gdzie pudełka się nakładają, wyższy priorytet zasłania pozostałe. Przy równym mniejsze pudełko zasłania większe.",
+    "Meters from the camera to the box beyond which the probe is not shown (0: always shown).": "Odległość kamery od pudełka w metrach, powyżej której sonda nie jest pokazywana (0: zawsze pokazywana).",
+    "Baked: the picture comes from a file and costs nothing in the game. On demand: taken in the game when the probe is first seen, and again when code asks (ReflectionProbe.RequestRefresh) or it moves. Live: taken again and again, for places that change.": "Wypieczona: zdjęcie jest z pliku i nic nie kosztuje w grze. Na żądanie: robione w grze, gdy sondę widać pierwszy raz, i ponownie, gdy kod o to poprosi (ReflectionProbe.RequestRefresh) albo sonda się ruszy. Na żywo: robione ciągle od nowa, dla miejsc, które się zmieniają.",
+    "What the probe saw when it was baked (Bake writes it). Empty: the game takes the picture when the probe is first seen.": "Co sonda widziała przy wypiekaniu (zapisuje to przycisk Wypiecz). Puste: gra robi zdjęcie, gdy sondę widać pierwszy raz.",
+    "Not baked yet: the game takes the picture when the probe is first seen.": "Jeszcze niewypieczona: gra zrobi zdjęcie, gdy sondę będzie widać pierwszy raz.",
+    "Bake": "Wypiecz",
+    "Takes the picture now and saves it in Assets/Lighting": "Robi zdjęcie teraz i zapisuje je w Assets/Lighting",
+    "Bake All": "Wypiecz wszystkie",
+    "Every baked probe of the scene, twice: the second time shiny things reflect the other probes": "Wszystkie wypiekane sondy sceny, dwa razy: za drugim razem błyszczące rzeczy odbijają już inne sondy",
+    "Refresh": "Odśwież",
+    "New pictures of the probes without a file, after the scene around them changed": "Nowe zdjęcia sond bez pliku, po zmianach sceny wokół nich",
+    "Baking: {} left": "Wypiekanie: zostało {}",
+    "another scene was opened": "otwarto inną scenę",
+    "play mode started": "włączono tryb gry"
   }
 }

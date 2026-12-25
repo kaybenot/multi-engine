@@ -6,6 +6,7 @@
 //                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--caster-occlusion off] [--light-assignment auto|off|on] [--no-prepass]
 //                [--size <width>x<height>] [--zones] (the CPU time of every zone of the renderer)
 //                [--idle] (the GPU is done before each frame starts: steady CPU times where the "GPU" is this processor too)
+//                [--probes ondemand|live] (eight reflection probes around the camera; live: one side drawn per frame)
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -554,6 +555,7 @@ int main(int argc, char** argv) {
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool materialBatching = true;  // --material-batching off: a draw per material
     int meshArena = static_cast<int>(SceneRenderer::kMeshArenaMegabytes);  // --mesh-arena <MB>: 0 gives every mesh its own buffers
+    int probes = -1;  // --probes: ReflectionProbeMode of the probes in every scene
     bool validation = false, noImages = false;
     fs::path outDir, compareDir;
     ContextSettings graphics;  // --tier=compat: the Compat tier (its limits) on this card
@@ -602,6 +604,8 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') ssgi = std::clamp(std::atoi(argv[++i]), 0, 3);
         }
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
+        else if (std::strcmp(argv[i], "--probes") == 0 && i + 1 < argc)
+            probes = static_cast<int>(std::strcmp(argv[++i], "live") == 0 ? ReflectionProbeMode::Live : ReflectionProbeMode::OnDemand);
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--moving-sun") == 0) {
             sunCycle = 60.0f;
@@ -717,6 +721,16 @@ int main(int argc, char** argv) {
         if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
         if (everyFrame) s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
         if (contact) s.shadows.contact.enabled = true;
+        for (int i = 0; probes >= 0 && i < 8; ++i) {
+            SceneReflectionProbe p;
+            p.id = 9000 + static_cast<uint64_t>(i);
+            p.position = s.view.cameraPosition + Vec3{(i & 1) ? 10.0f : -10.0f, (i & 2) ? 5.0f : -5.0f, (i & 4) ? 10.0f : -10.0f};
+            p.size = {20, 10, 20};
+            p.captureOffset = Vec3(s.view.cameraPosition - p.position) * 0.9f;
+            p.blendDistance = 2.0f;
+            p.mode = static_cast<ReflectionProbeMode>(probes);
+            s.view.lighting.reflectionProbes.push_back(p);
+        }
         if (msaa > 1) s.quality.antiAliasing = msaa >= 8 ? AntiAliasing::MSAA8 : msaa >= 4 ? AntiAliasing::MSAA4 : AntiAliasing::MSAA2;
         if (noPrepass) {
             s.view.environment.ambientOcclusion.intensity = 0.0f;

@@ -50,6 +50,17 @@ What they do comes from the camera's **volumes** ([Volumes](package:me.rendering
 
 Renderer features before post-processing see the HDR image (values above 1, pre-exposed); after it, the graded image, linear 0..1. In shaders, `meFrame.exposure.x` is the pre-exposure and `meExposed(nits)` turns a physical luminance into the image's scale; emission and unlit colors are not exposed (an emission of 1 shows as white at any exposure).
 
+## Reflection probes
+
+**Entity → Reflection Probe** adds a box in which shiny surfaces reflect what is around it: a room indoors, a yard, a cave. Setting one up, baking and the modes: the manual's *Shadows and global illumination*.
+
+| Pass | What it does |
+|---|---|
+| Reflection Probe Side | One side of one probe, drawn as a small view of the scene (as many per frame as *Quality → Probe sides per frame*), into a cube of its own. |
+| Reflection Probe Filter | After the sixth side: the cube filtered for every roughness (GGX) into the array of all probes. |
+
+The probes of a pixel come from the light clusters, so there can be many in sight, and they work in forward, deferred, on transparent materials, terrain and water. For tools: `SceneRenderer::bakeReflectionProbe`, `reflectionProbeStats`. For AI assistants: `reflection_probes_bake`. Design: `docs/design/reflection-probes.md` in the engine's repository.
+
 ## Sky, ambient light and reflections
 
 The **Visual Environment** volume effect picks the sky: *None* (the camera's background color), *Gradient* (three colors), *Cubemap* (an equirectangular panorama texture; its intensity in nits) or *Physically Based* (an Earth-like atmosphere after Hillaire 2020). Every frame, before the opaque pass:
@@ -64,7 +75,7 @@ The **Visual Environment** volume effect picks the sky: *None* (the camera's bac
 
 After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
 
-Cubemap skies take HDR panoramas (`.hdr`, equirectangular: twice as wide as high) and ordinary pictures; *Intensity* is the brightness of a texel of value 1 in nits. Ambient light and reflections average the panorama, so a small sun or lamp in it counts with all of its light (up to 60 million nits). Shadows still come from lights: add a Directional Light where the panorama has its sun. Baked reflection probes and baked lighting are not part of this.
+Cubemap skies take HDR panoramas (`.hdr`, equirectangular: twice as wide as high) and ordinary pictures; *Intensity* is the brightness of a texel of value 1 in nits. Ambient light and reflections average the panorama, so a small sun or lamp in it counts with all of its light (up to 60 million nits). Shadows still come from lights: add a Directional Light where the panorama has its sun.
 
 ## Clouds
 

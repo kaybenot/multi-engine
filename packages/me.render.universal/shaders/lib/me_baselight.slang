@@ -129,5 +129,14 @@ float3 meBaseRadiance(MEBaseLight b, float3 positionWS, float3 directionWS)
 // The average over every direction at a place in the air: fog, water, what scatters light evenly.
 float3 meBaseAverage(float3 positionWS) { return meAmbientAverage(); }
 
-// The surroundings reflected along r, for a perceptual roughness (0..1): where screen-space reflections found nothing.
-float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 r, float perceptualRoughness) { return meReflection(r, perceptualRoughness); }
+// The surroundings of a surface reflected along r, for a perceptual roughness (0..1): where screen-space reflections found
+// nothing. Reflection probes (as bright as the base light of this place, where something better than the sky knows it), then
+// the sky.
+float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 normalWS, float3 r, float perceptualRoughness)
+{
+    if (!meHasReflectionProbes())
+        return meReflection(r, perceptualRoughness);
+    float light = meBaseSource(b, positionWS) == ME_BASE_SKY ? -1.0 : meLuminance(meBaseIrradiance(b, positionWS, r));
+    float4 probes = meReflectionProbes(positionWS, normalWS, r, perceptualRoughness, light, 8.0);
+    return probes.a > 0.996 ? probes.rgb : probes.rgb + meReflection(r, perceptualRoughness) * (1.0 - probes.a);
+}
