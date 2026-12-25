@@ -1,7 +1,8 @@
 // Tests of the light of worlds that are made while the game runs (docs/design/generated-light.md):
 //   probefield_tests          a field of probes in a world that is dug and built in, and a prefab baked on its own put into it
 //                             (needs a GPU; without one, or with ME_TEST_SKIP_GPU=1, nothing is tested)
-//   probefield_tests --gpu    a missing GPU is a failure
+//   probefield_tests --gpu [picture]   a missing GPU is a failure, and the valley is saved: <picture>_without.ppm, _with, _dug
+//   --only=field|sky|prefab|drawn      one of the parts
 //   --tier=compat, --rhi=webgpu ...  as every program of the engine; --validation: with the API's validation
 #include <algorithm>
 #include <chrono>
@@ -9,21 +10,29 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <thread>
 
+#include "../render/LightProbeRendering.h"
 #include "../render/PlaceLight.h"
 #include "../render/ProbeField.h"
 #include "me/assets/AssetManager.h"
+#include "me/assets/Mesh.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/core/Log.h"
 #include "me/lightprobes/LightProbeComponents.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
+#include "me/render/RendererExtension.h"
+#include "me/render/SceneRenderer.h"
+#include "me/render/WorldView.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
 #endif
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingAssets.h"
 #include "me/testing/Check.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -34,8 +43,6 @@ using namespace me::raytracing;
 using namespace me::render;
 
 namespace {
-
-constexpr uint64_t kGround = 0x7e57'3001;
 
 int g_apiErrors = 0;
 void sink(LogLevel level, std::string_view text) {
@@ -289,7 +296,163 @@ void testPrefab(Device& d) {
     }
 }
 
-int testGpu(ContextSettings context, bool must) {
+// A generated valley with a cave as a game shows it, through the package's renderer extension: without the field the cave is lit by
+// the sky, with it it is dark at the back, and light when a hole is dug into its roof.
+void testDrawn(Device& d, const std::string& picture) {
+    std::printf("a generated valley, drawn\n");
+    registerRenderingAssetLoaders();
+    registerLightProbeRendering();
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerLightProbeComponents(reg);
+    reg.finalize();
+    World w(reg);
+    auto hills = std::make_shared<MeshData>();
+    constexpr int n = 96;
+    const auto height = [](float x, float z) {
+        const float valley = std::min(std::abs(x) * 0.35f, 9.0f);
+        return valley + 0.5f * std::sin(x * 0.31f + z * 0.17f) + 0.35f * std::sin(z * 0.43f) - 0.6f;
+    };
+    for (int z = 0; z <= n; ++z)
+        for (int x = 0; x <= n; ++x) {
+            const float px = static_cast<float>(x - n / 2), pz = static_cast<float>(z - n / 2);
+            MeshVertex v{};
+            v.position[0] = px, v.position[1] = height(px, pz), v.position[2] = pz;
+            const Vec3 normal = normalize(Vec3{height(px - 0.5f, pz) - height(px + 0.5f, pz), 1, height(px, pz - 0.5f) - height(px, pz + 0.5f)});
+            v.normal[0] = normal.x, v.normal[1] = normal.y, v.normal[2] = normal.z;
+            v.color = 0xFF4E8A6Au;
+            hills->vertices.push_back(v);
+        }
+    for (int z = 0; z < n; ++z)
+        for (int x = 0; x < n; ++x) {
+            const auto a = static_cast<uint32_t>(z * (n + 1) + x), b = a + 1, c = a + n + 1, e = c + 1;
+            for (const uint32_t i : {a, c, b, b, c, e}) hills->indices.push_back(i);
+        }
+    computeBounds(*hills);
+    std::string error;
+    const uint64_t mesh = setRuntimeMesh(RuntimeMeshes::newOwner(), "valley", *hills, true, false, &error);  // as RuntimeMeshes.Set does
+    CHECK(mesh != 0);
+    const EntityId ground = w.create();
+    w.add<Transform>(ground);
+    w.add<Model>(ground)->mesh = mesh;
+    w.add(reg.idOf(kStaticName), ground);
+    // the cave: rock over the valley, 8 m wide, 5 m high and 20 m deep, closed at the back
+    const auto rock = [&](Vec3 at, Vec3 size) {
+        const EntityId e = box(w, at, size);
+        w.get<Model>(e)->tint = 0xFF7C94A8u;
+        return e;
+    };
+    rock({-6, -2, -10}, {4, 9, 20});
+    rock({6, -2, -10}, {4, 9, 20});
+    rock({0, -2, -21}, {16, 9, 2});
+    rock({0, 5, -3}, {8, 2, 6});
+    const EntityId roof = rock({0, 5, -9}, {8, 2, 6});
+    rock({0, 5, -16}, {8, 2, 8});
+    rock({1.5f, -1, -13}, {1.2f, 2.6f, 1.2f});
+    const EntityId sun = w.create();
+    w.add<Transform>(sun)->rotation = quatFromYawPitchRoll(0.5f, -0.9f, 0);
+    auto* l = w.add<DirectionalLight>(sun);
+    *l = {};
+    l->intensity = 100000;
+    l->mode = static_cast<uint32_t>(LightMode::Mixed);
+
+    SceneRenderer renderer;
+    if (!renderer.init(d.app.device(), d.shaders, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    renderer.setMeshLoader([](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); });
+    CHECK(d.app.setOffscreen(true, 64, 64));  // (whole frames: what arrives does so over some of them)
+    renderer.setShadowSettings({});  // (without any there are no shadows)
+    const Vec3 eye{-1.5f, 1.6f, 1.5f}, to{0.5f, 1.4f, -12};
+    SceneView view;
+    view.cameraPosition = eye;
+    view.view = lookAt(eye, to, {0, 1, 0});
+    view.fovY = 1.2f;
+    view.drawGrid = false;
+    collectEnvironment(w, kInvalidEntity, eye, 0, view.environment);
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 13.0f;
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    // the average of a part of the picture, 0..1
+    const auto part = [](const std::vector<uint8_t>& p, uint32_t width, uint32_t rows, float x0, float y0, float x1, float y1) {
+        double sum = 0;
+        size_t count = 0;
+        for (auto y = static_cast<uint32_t>(y0 * static_cast<float>(rows)); y < static_cast<uint32_t>(y1 * static_cast<float>(rows)); ++y)
+            for (auto x = static_cast<uint32_t>(x0 * static_cast<float>(width)); x < static_cast<uint32_t>(x1 * static_cast<float>(width)); ++x, ++count) {
+                const uint8_t* c = &p[(size_t{y} * width + x) * 4];
+                sum += srgbToLinear(static_cast<float>(c[1]) / 255.0f);
+            }
+        return sum / static_cast<double>(std::max<size_t>(count, 1));
+    };
+    const auto back = [&](const std::vector<uint8_t>& p, uint32_t width, uint32_t rows) { return part(p, width, rows, 0.47f, 0.4f, 0.5f, 0.48f); };  // of the cave
+    double brightest = 0;  // that it was in a frame of the last draw()
+    const auto draw = [&](uint32_t width, uint32_t rows, double seconds, int least) {
+        brightest = 0;
+        const auto target = renderer.createTarget();
+        renderer.setTarget(target);
+        renderer.ensureTarget(width, rows);
+        renderer.setQuality(quality);
+        view.projection = perspective(view.fovY, static_cast<float>(width) / static_cast<float>(rows), view.nearPlane, view.farPlane);
+        uint32_t frame = 0;
+        for (const double end = now() + seconds; now() < end || static_cast<int>(frame) < least; ++frame) {
+            view.cut = frame == 0;
+            view.lighting = {};
+            collectLighting(w, view.lighting);
+            std::vector<DrawItem> items;
+            collectDrawItems(w, renderer, nullptr, items);
+            collectExtensionItems(w, renderer, {{eye, view.farPlane, 1.0f}}, items);
+            d.app.pollEvents({});
+            d.app.beginUi();
+            d.app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { renderer.render(cmd, index, view, items); });
+            if (seconds > 0) brightest = std::max(brightest, back(rhi::readTexture(d.app.device(), renderer.colorImage(), width, rows), width, rows));
+        }
+        auto pixels = rhi::readTexture(d.app.device(), renderer.colorImage(), width, rows);
+        d.app.device().waitIdle();
+        renderer.setTarget(0);
+        renderer.destroyTarget(target);
+        return pixels;
+    };
+    const auto shown = [&](const char* name) {
+        if (!picture.empty()) {
+            const auto rgba = draw(960, 540, 0, 8);
+            std::ofstream out(picture + "_" + name + ".ppm", std::ios::binary);
+            out << "P6\n960 540\n255\n";
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4) out.write(reinterpret_cast<const char*>(&rgba[i]), 3);
+        }
+        return back(draw(160, 90, 0, 6), 160, 90);
+    };
+    const double without = shown("without");
+    const EntityId field = w.create();
+    auto* f = w.add<LightProbeField>(field);
+    *f = {};
+    f->spacing = 2.0f;
+    f->range = 32;
+    f->height = 6;
+    f->samples = 32;
+    f->bounces = 3;
+    f->gpuTime = 100;
+    f->quality = static_cast<uint32_t>(ProbeFieldQuality::Full);
+    draw(48, 27, 22, 60);
+    const double with = shown("with");
+    w.destroy(roof);
+    draw(48, 27, 14, 60);
+    const double between = brightest;  // (a place whose light is worked out again keeps what it had until then)
+    const double dug = shown("dug");
+    std::printf("  the back of the cave: %.3f without the field, %.3f with it, %.3f with a hole in the roof (%.3f at most meanwhile)\n", without, with, dug, between);
+    CHECK(with < without * 0.6 && dug > with * 1.3);
+    CHECK(between < without * 0.5);
+    d.app.device().waitIdle();
+    renderer.shutdown();
+    unregisterLightProbeRendering();
+    unregisterRenderingAssetLoaders();
+}
+
+int testGpu(ContextSettings context, const std::string& picture, const std::string& only, bool must) {
     AppWindowSettings ws;
     ws.title = "probefield_tests";
     ws.width = 320;
@@ -308,9 +471,10 @@ int testGpu(ContextSettings context, bool must) {
     g_apiErrors = 0;
     {
         Device d{app, ws.shaderDirectory};
-        testField(d, PathTracer::Choice::Auto, false);
-        testField(d, PathTracer::Choice::Tree, true);
-        testPrefab(d);
+        if (only.empty() || only == "field") testField(d, PathTracer::Choice::Auto, false);
+        if (only.empty() || only == "sky") testField(d, PathTracer::Choice::Tree, true);
+        if (only.empty() || only == "prefab") testPrefab(d);
+        if (only.empty() || only == "drawn") testDrawn(d, picture);
         app.device().waitIdle();
     }
     CHECK(g_apiErrors == 0);
@@ -326,10 +490,15 @@ int main(int argc, char** argv) {
     registerWebGpuBackend();
 #endif
     bool gpu = false;
+    std::string picture, only;
     ContextSettings context;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--gpu") == 0) gpu = true;
+        if (std::strcmp(argv[i], "--gpu") == 0) {
+            gpu = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') picture = argv[++i];
+        }
         else if (std::strcmp(argv[i], "--validation") == 0) context.validation = true;
+        else if (std::strncmp(argv[i], "--only=", 7) == 0) only = argv[i] + 7;
         else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
 #ifdef __EMSCRIPTEN__
@@ -338,6 +507,6 @@ int main(int argc, char** argv) {
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
 #endif
     if (gpu || !skip || !*skip || *skip == '0')
-        if (testGpu(std::move(context), gpu) != 0) return 1;
+        if (testGpu(std::move(context), picture, only, gpu) != 0) return 1;
     return me::testing::report("probefield_tests");
 }

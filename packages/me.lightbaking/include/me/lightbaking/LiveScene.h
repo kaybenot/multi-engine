@@ -88,6 +88,7 @@ private:
     bool trees_ = false, started_ = false, missing_ = false, wanted_ = false;
     WorldPosition origin_;
     float range_ = 0.0f;
+    float again_ = 0.0f, waited_ = 0.0f;  // s until files that were missing are asked for again: twice as long every time
     float since_ = 1e9f;              // s since the last look began
     size_t next_ = 0;                 // of the models: where this look goes on
     bool looking_ = false;

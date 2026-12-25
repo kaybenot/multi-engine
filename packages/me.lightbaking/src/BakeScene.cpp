@@ -261,7 +261,9 @@ public:
 private:
     struct Mesh {
         uint32_t index = 0;
-        std::shared_ptr<const MeshData> data;
+        bool good = false;
+        Vec3 min, max;                    // its bounds
+        std::vector<uint64_t> materials;  // per part; none: it has no parts
         std::vector<Vec3> partColor;  // average vertex color per part (what Default Lit shows)
         float radius = 0.0f;          // of its bounds around the entity's position
         size_t parts = 1;
@@ -299,8 +301,8 @@ private:
         return static_cast<uint32_t>(out_.desc.meshes.size() - 1);
     }
 
-    // For a cache: the mesh is prepared later. False: it is on its way, or there is none.
-    bool meshLater(EntityId e, uint64_t id, Mesh& m, float detail) {
+    // For a cache: the mesh is prepared later. m.good stays false while it is on its way, or when there is none.
+    void meshLater(EntityId e, uint64_t id, Mesh& m, float detail) {
         static const std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> builtins = [] {
             std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> all;
             for (const BuiltinMesh b : {BuiltinMesh::Sphere, BuiltinMesh::Plane, BuiltinMesh::Cylinder, BuiltinMesh::Capsule, BuiltinMesh::Cube}) {
@@ -309,38 +311,75 @@ private:
             }
             return all;
         }();
-        uint64_t version = 0;
-        if (const auto it = builtins.find(id); it != builtins.end()) m.data = it->second;
-        else if (MeshData generated; builtinMesh(id, generated)) m.data = std::make_shared<const MeshData>(std::move(generated));
-        else {
-            const AssetRef<MeshData> ref = AssetManager::instance().load<MeshData>(id);
-            m.data = ref.get();
-            version = ref.version();
-            if (!m.data) {
-                if (ref.state() == AssetState::Loading) out_.missing = true;
-                else if (isRuntimeMesh(id)) out_.missing = true;  // (game code has not made it yet)
-                else note(e, "its mesh " + AssetDatabase::idToString(id) + " cannot be read");
-                return false;
+        BakeSceneCache& cache = *settings_.cache;
+        if (cache.known.size() > 65536) cache.known.clear();  // (a world without an end)
+        const uint64_t revision = revisionOf(id);
+        std::shared_ptr<const MeshData> data;
+        const auto keyOf = [&](const BakeSceneCache::Known& k) { return mix(mix(mix(mix(0x4D455348, id), k.revision), k.content), bitsOf(detail)) & ~uint64_t{1}; };  // (stamps of packages' pieces are odd)
+        const auto builtin = builtins.find(id);
+        auto known = cache.known.find(id);
+        if (known != cache.known.end() && known->second.revision != revision) {
+            cache.known.erase(known);
+            known = cache.known.end();
+        }
+        MeshData generated;
+        if (builtin != builtins.end()) data = builtin->second;
+        else if (known == cache.known.end() || !cache.has(keyOf(known->second))) {
+            if (builtinMesh(id, generated)) data = std::make_shared<const MeshData>(std::move(generated));
+            else {
+                const AssetRef<MeshData> ref = AssetManager::instance().load<MeshData>(id);
+                data = ref.get();
+                if (!data) {
+                    // (one made in code may still be on its way)
+                    if (ref.state() == AssetState::Loading || isRuntimeMesh(id)) out_.missing = true;
+                    else note(e, "its mesh " + AssetDatabase::idToString(id) + " cannot be read");
+                    return;
+                }
             }
         }
-        if (m.data->indices.empty()) {
-            m.data = nullptr;
-            return false;
+        // A file may be loaded again because it was changed, or because it had to make room: its content decides.
+        uint64_t version = 0;
+        if (!revision && builtin == builtins.end())
+            if (const AssetRef<MeshData> ref = AssetManager::instance().find<MeshData>(id); const std::shared_ptr<const MeshData> now = ref.get()) {
+                version = ref.version();
+                if (known == cache.known.end() || version != known->second.version) data = now;
+            }
+        if (data && (known == cache.known.end() || version != known->second.version)) {
+            BakeSceneCache::Known k;
+            k.revision = revision;
+            k.version = version;
+            if (version) k.content = contentOf(*data);
+            k.min = data->boundsMin;
+            k.max = data->boundsMax;
+            k.radius = std::sqrt(lengthSq(Vec3{std::max(std::abs(k.min.x), std::abs(k.max.x)), std::max(std::abs(k.min.y), std::abs(k.max.y)), std::max(std::abs(k.min.z), std::abs(k.max.z))}));
+            for (const SubMesh& part : data->submeshes) k.materials.push_back(part.material);
+            known = cache.known.insert_or_assign(id, std::move(k)).first;
         }
-        m.key = mix(mix(mix(0x4D455348, id), version), bitsOf(detail)) & ~uint64_t{1};  // (stamps of packages' pieces are odd)
+        if (data && data->indices.empty()) return;
+        const BakeSceneCache::Known& k = known->second;
+        m.key = keyOf(k);
+        m.min = k.min;
+        m.max = k.max;
+        m.radius = k.radius;
+        m.materials = k.materials;
+        m.parts = std::max<size_t>(k.materials.size(), 1);
         m.index = static_cast<uint32_t>(out_.desc.meshes.size());
         out_.desc.meshes.emplace_back();
+        m.good = true;
         BakeScene::Pending p;
         p.mesh = m.index;
         p.key = m.key;
-        p.data = m.data;
+        p.data = std::move(data);
         p.detail = detail;
         out_.pending.push_back(std::move(p));
-        m.parts = std::max<size_t>(m.data->submeshes.size(), 1);
-        const Vec3 lo = m.data->boundsMin, hi = m.data->boundsMax;
-        m.radius = std::sqrt(lengthSq(Vec3{std::max(std::abs(lo.x), std::abs(hi.x)), std::max(std::abs(lo.y), std::abs(hi.y)), std::max(std::abs(lo.z), std::abs(hi.z))}));
-        settings_.cache->setRadius(id, m.radius);
-        return true;
+    }
+    static uint64_t revisionOf(uint64_t mesh) { return isRuntimeMesh(mesh) ? RuntimeMeshes::instance().drawnRevision(mesh) : 0; }
+    static uint64_t contentOf(const MeshData& data) {
+        uint64_t h = mix(data.vertices.size(), data.indices.size());
+        for (const MeshVertex& v : data.vertices) h = mix(mix(mix(h, bitsOf(v.position[0]) | bitsOf(v.position[1]) << 32), bitsOf(v.position[2]) | uint64_t{v.color} << 32), bitsOf(v.uv[0]) | bitsOf(v.uv[1]) << 32);
+        for (size_t i = 0; i + 1 < data.indices.size(); i += 2) h = mix(h, data.indices[i] | uint64_t{data.indices[i + 1]} << 32);
+        for (const SubMesh& part : data.submeshes) h = mix(mix(h, part.material), part.firstIndex | uint64_t{part.indexCount} << 32);
+        return h;
     }
 
     const Mesh* meshOf(EntityId e, uint64_t id, float scale) {
@@ -348,19 +387,26 @@ private:
         const int size = settings_.cache && settings_.detail > 0.0f ? std::clamp(static_cast<int>(std::ceil(std::log2(std::max(scale, 1e-3f)))), -10, 20) : 0;
         const auto [it, fresh] = meshes_.try_emplace({id, size});
         Mesh& m = it->second;
-        if (!fresh) return m.data ? &m : nullptr;
-        if (settings_.cache) return meshLater(e, id, m, settings_.detail / std::exp2(static_cast<float>(size))) ? &m : nullptr;
-        if (MeshData builtin; builtinMesh(id, builtin)) m.data = std::make_shared<const MeshData>(std::move(builtin));
-        else m.data = AssetManager::instance().get<MeshData>(id);
-        if (!m.data || m.data->indices.empty()) {
-            m.data = nullptr;
+        if (!fresh) return m.good ? &m : nullptr;
+        if (settings_.cache) {
+            meshLater(e, id, m, settings_.detail / std::exp2(static_cast<float>(size)));
+            return m.good ? &m : nullptr;
+        }
+        std::shared_ptr<const MeshData> data;
+        if (MeshData builtin; builtinMesh(id, builtin)) data = std::make_shared<const MeshData>(std::move(builtin));
+        else data = AssetManager::instance().get<MeshData>(id);
+        if (!data || data->indices.empty()) {
             note(e, "its mesh " + AssetDatabase::idToString(id) + " cannot be read");
             return nullptr;
         }
-        m.index = addMesh(*m.data);
-        m.partColor = partColors(*m.data);
+        m.good = true;
+        m.index = addMesh(*data);
+        m.partColor = partColors(*data);
         m.parts = m.partColor.size();
-        for (const MeshVertex& v : m.data->vertices) m.radius = std::max(m.radius, std::sqrt(v.position[0] * v.position[0] + v.position[1] * v.position[1] + v.position[2] * v.position[2]));
+        m.min = data->boundsMin;
+        m.max = data->boundsMax;
+        for (const SubMesh& part : data->submeshes) m.materials.push_back(part.material);
+        for (const MeshVertex& v : data->vertices) m.radius = std::max(m.radius, std::sqrt(v.position[0] * v.position[0] + v.position[1] * v.position[1] + v.position[2] * v.position[2]));
         return &m;
     }
 
@@ -377,6 +423,14 @@ private:
         if (!id) return kNoTexture;
         const auto [it, fresh] = textures_.try_emplace(id, kNoTexture);
         if (!fresh) return it->second;
+        if (settings_.cache)
+            if (const auto k = settings_.cache->pictures.find(id); k != settings_.cache->pictures.end()) {
+                const AssetRef<TextureData> now = AssetManager::instance().find<TextureData>(id);
+                if (!now.ready() || now.version() == k->second.first) {
+                    out_.desc.textures.push_back(k->second.second);
+                    return it->second = static_cast<uint32_t>(out_.desc.textures.size() - 1);
+                }
+            }
         const std::shared_ptr<const TextureData> data = get<TextureData>(id);
         if (!data && settings_.cache) {
             if (AssetManager::instance().find<TextureData>(id).state() != AssetState::Loading) return kNoTexture;
@@ -398,6 +452,7 @@ private:
             return kNoTexture;
         }
         out_.desc.textures.push_back({w, h, std::move(texels)});
+        if (settings_.cache) settings_.cache->pictures.insert_or_assign(id, std::pair{AssetManager::instance().find<TextureData>(id).version(), out_.desc.textures.back()});
         return it->second = static_cast<uint32_t>(out_.desc.textures.size() - 1);
     }
 
@@ -505,7 +560,8 @@ private:
             return settings_.range <= 0.0f || position.x * position.x + position.z * position.z <= reach * reach;
         };
         // (a mesh far away is not even loaded, once its size is known)
-        if (settings_.cache && !near(settings_.cache->radius(meshId))) return;
+        if (settings_.cache)
+            if (const auto k = settings_.cache->known.find(meshId); k != settings_.cache->known.end() && k->second.revision == revisionOf(meshId) && !near(k->second.radius)) return;
         const Mesh* mesh = meshOf(e, meshId, largest);
         if (!mesh || !near(mesh->radius)) return;
         RayInstance in;
@@ -513,7 +569,7 @@ private:
         in.objectToWorld = matrixOf(position, rotation, scale);
         if (settings_.only || !settings_.without.empty()) {
             Vec3 corners[8];
-            const Vec3 lo = mesh->data->boundsMin, hi = mesh->data->boundsMax;
+            const Vec3 lo = mesh->min, hi = mesh->max;
             for (int c = 0; c < 8; ++c) corners[c] = transformPoint(in.objectToWorld, {c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z});
             if (leftOut(corners)) return;
         }
@@ -521,7 +577,7 @@ private:
         const bool own = material != static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
         uint64_t stamp = mix(mesh->key, tint);
         for (size_t p = 0; p < mesh->parts; ++p) {
-            const uint64_t id = own || mesh->data->submeshes.empty() ? material : mesh->data->submeshes[p].material;
+            const uint64_t id = own || mesh->materials.empty() ? material : mesh->materials[p];
             in.materials.push_back(materialOf(id, tint, *mesh, p, values));
             if (settings_.cache) stamp = mix(mix(stamp, id), AssetManager::instance().find<MaterialFile>(id).version());
         }
@@ -569,11 +625,6 @@ uint64_t BakeSceneCache::bytes() const {
     for (const auto& [key, e] : entries_) sum += (e.mesh ? e.mesh->bytes() : 0) + (e.picture ? e.picture->rgba.size() : 0);
     return sum;
 }
-float BakeSceneCache::radius(uint64_t mesh) const {
-    const auto it = radii_.find(mesh);
-    return it != radii_.end() && it->second.first == RuntimeMeshes::instance().revision(mesh) ? it->second.second : 1e9f;
-}
-void BakeSceneCache::setRadius(uint64_t mesh, float radius) { radii_[mesh] = {RuntimeMeshes::instance().revision(mesh), radius}; }
 
 void finishBakeScene(BakeScene& scene, BakeSceneCache& cache) {
     ++cache.scene_;

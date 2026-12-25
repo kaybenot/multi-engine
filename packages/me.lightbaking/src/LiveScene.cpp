@@ -163,6 +163,7 @@ void LiveScene::lookAtLamps(const World& world, const LiveSceneSettings& setting
 
 void LiveScene::update(const World& world, const WorldPosition& place, const LiveSceneSettings& settings, float seconds) {
     since_ += seconds;
+    waited_ += seconds;
     if (job_.valid()) {  // (it has the cache)
         if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         job_.get();
@@ -244,7 +245,12 @@ void LiveScene::update(const World& world, const WorldPosition& place, const Liv
         sum_ += mixBytes(mixBytes(mixBytes(3, &at, sizeof(at)), &b.rotation, sizeof(b.rotation)), &b.half, sizeof(b.half));
     }
     lookAtLamps(world, settings);
-    if (sum_ != lastSum_ || lampSum_ != lastLampSum_ || missing_) start(world, settings);
+    const bool different = sum_ != lastSum_ || lampSum_ != lastLampSum_;
+    if (different || (missing_ && waited_ >= again_)) {
+        again_ = different ? settings.interval : std::min(again_ * 2.0f, 4.0f);
+        waited_ = 0.0f;
+        start(world, settings);
+    }
 }
 
 void LiveScene::start(const World& world, const LiveSceneSettings& settings) {

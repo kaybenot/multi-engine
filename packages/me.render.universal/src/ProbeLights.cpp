@@ -216,6 +216,8 @@ ProbeLights::Grid* ProbeLights::gridOf(const ProbeVolume& volume) {
     g.corner = volume.corner;
     const uint32_t count = g.grid->tileCount();
     g.tiles.assign(count, nullptr);
+    g.before.assign(count, nullptr);
+    g.late.assign(count, 0);
     g.there.assign(count, 0.0f);
     // The one it takes the place of: what was there is there, wherever the new one begins.
     const Grid* last = nullptr;
@@ -231,7 +233,12 @@ ProbeLights::Grid* ProbeLights::gridOf(const ProbeVolume& volume) {
         const uint32_t nx = g.grid->tilesX(), ny = g.grid->tilesY(), ox = last->grid->tilesX(), oy = last->grid->tilesY(), oz = last->grid->tilesZ();
         for (uint32_t i = 0; i < count; ++i) {
             const int64_t x = i % nx + by[0], y = i / nx % ny + by[1], z = i / nx / ny + by[2];
-            if (x >= 0 && y >= 0 && z >= 0 && x < ox && y < oy && z < oz) g.there[i] = last->there[static_cast<size_t>(x + ox * (y + int64_t{oy} * z))];
+            g.late[i] = 1;
+            if (x < 0 || y < 0 || z < 0 || x >= ox || y >= oy || z >= oz) continue;
+            const auto was = static_cast<uint32_t>(x + ox * (y + int64_t{oy} * z));
+            g.late[i] = last->late[was] || !last->grid->has(was);
+            g.there[i] = last->there[was];
+            g.before[i] = const_cast<Tile*>(last->shown(was));
         }
         g.fresh = false;
     }
@@ -292,7 +299,7 @@ void ProbeLights::takeLight(Tile& t) {
     t.relit = t.lit = true;
     if (t.uploaded) stageLight(t);
     for (auto& [key, g] : grids_)
-        if (std::find(g.tiles.begin(), g.tiles.end(), &t) != g.tiles.end()) g.changed = true;  // (its scale)
+        if (std::find(g.tiles.begin(), g.tiles.end(), &t) != g.tiles.end() || std::find(g.before.begin(), g.before.end(), &t) != g.before.end()) g.changed = true;  // (its scale)
 }
 
 // The tiles of a volume within `range` of the camera (which is where in the grid: m from its corner, along its axes).
@@ -334,9 +341,14 @@ void ProbeLights::gather(Grid& g, const ProbeVolume& volume, Vec3 camera, float 
                 }
                 if (far > range * range) continue;
                 Tile*& t = g.tiles[index];
+                if (g.before[index]) g.before[index]->lastUsed = now;
                 if (!t) {
                     if (const auto held = index < grid.tiles.size() ? grid.tiles[index] : nullptr) {
-                        if (held->bricks.empty()) continue;
+                        if (held->bricks.empty()) {
+                            g.changed |= g.before[index] != nullptr;
+                            g.before[index] = nullptr;
+                            continue;
+                        }
                         t = tileOf(held, grid, g.id);
                         g.changed = true;
                     } else if (grid.source && grid.source->has(index)) missing.push_back({far, index});
@@ -387,8 +399,10 @@ void ProbeLights::arrive(Grid& g) {
     for (size_t i = 0; i < g.tiles.size(); ++i) {
         float& there = g.there[i];
         const float last = there;
-        if (!g.tiles[i] || !g.tiles[i]->lit) there = 0.0f;
+        if (g.before[i] && (g.shown(i) != g.before[i] || !g.grid->has(static_cast<uint32_t>(i)))) g.before[i] = nullptr, g.changed = true;
+        if (!g.shown(i)) there = 0.0f;
         else if (there < 1.0f) there = g.fresh ? 1.0f : std::min(there + kArrives, 1.0f);
+        if (there >= 1.0f) g.late[i] = 0;
         g.changed |= there != last;
         g.arriving |= there > 0.0f && there < 1.0f;
     }
@@ -421,8 +435,9 @@ void ProbeLights::dropUnused() {
         if (t.cornerRows) rows_.give(t.corners, t.cornerRows);
         if (t.lighting) --lighting_;
         for (auto& [key, g] : grids_)
-            for (Tile*& held : g.tiles)
-                if (held == &t) held = nullptr, g.changed = true;
+            for (std::vector<Tile*>* all : {&g.tiles, &g.before})
+                for (Tile*& held : *all)
+                    if (held == &t) held = nullptr, g.changed = true;
         it = tiles_.erase(it);
     }
 }
@@ -498,16 +513,17 @@ void ProbeLights::stageGrid(const Grid& g) {
     const ProbeGrid& grid = *g.grid;
     const uint32_t nx = grid.tilesX(), ny = grid.tilesY(), nz = grid.tilesZ();
     // what a tile is worth to its neighbours: one that is empty or beside the box takes nothing away
-    const auto worth = [&](int64_t x, int64_t y, int64_t z) {
+    const auto worth = [&](uint32_t of, int64_t x, int64_t y, int64_t z) {
         if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return 1.0f;
         const auto i = static_cast<uint32_t>(x + int64_t{nx} * (y + int64_t{ny} * z));
-        return g.tiles[i] ? g.there[i] : grid.has(i) && !(i < grid.tiles.size() && grid.tiles[i]) ? 0.0f : 1.0f;
+        if (i != of && g.late[i]) return 1.0f;
+        return g.tiles[i] || g.before[i] ? g.there[i] : grid.has(i) && !(i < grid.tiles.size() && grid.tiles[i]) ? 0.0f : 1.0f;
     };
     const bool whole = !g.arriving && g.waiting == 0 && !grid.source;
     std::vector<float> rows(size_t{g.rows} * 4, 0.0f);
     for (uint32_t i = 0; i < g.tiles.size(); ++i) {
-        const Tile* t = g.tiles[i];
-        if (!t || !t->lit) continue;
+        const Tile* t = g.shown(i);
+        if (!t) continue;
         float* row = &rows[size_t{i} * 4];
         row[0] = static_cast<float>(t->index + t->fine + 1);
         row[1] = t->scale();
@@ -516,7 +532,7 @@ void ProbeLights::stageGrid(const Grid& g) {
             for (uint32_t c = 0; c < 8; ++c) {
                 const int64_t x = i % nx + (c & 1), y = i / nx % ny + ((c >> 1) & 1), z = i / nx / ny + (c >> 2);
                 float least = 1.0f;
-                for (int k = 0; k < 8; ++k) least = std::min(least, worth(x - (k & 1), y - ((k >> 1) & 1), z - (k >> 2)));
+                for (int k = 0; k < 8; ++k) least = std::min(least, worth(i, x - (k & 1), y - ((k >> 1) & 1), z - (k >> 2)));
                 const uint32_t shift = (c & 3) * 6;
                 corners[c >> 2] = (corners[c >> 2] & ~(63u << shift)) | (static_cast<uint32_t>(least * 63.0f + 0.5f) << shift);
             }

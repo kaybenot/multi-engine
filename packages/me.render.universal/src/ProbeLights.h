@@ -98,11 +98,14 @@ private:
         uint64_t id = 0;
         WorldPosition corner;
         std::vector<Tile*> tiles;            // none: not here
+        std::vector<Tile*> before;           // what was there in the grid this one took the place of, shown until the new tile is lit
+        std::vector<uint8_t> late;           // the grid before did not know the tile: its neighbours were whole beside nothing, and stay so
         std::vector<float> there;            // per tile, 0..1: comes in softly
         uint32_t row = 0, rows = 0;
         uint64_t lastUsed = 0, lastStep = 0;
         bool fresh = true, changed = true, arriving = false;
         uint32_t waiting = 0;
+        const Tile* shown(size_t i) const { return tiles[i] && tiles[i]->lit ? tiles[i] : before[i]; }
     };
     struct GridKey {
         const ProbeGrid* grid;
