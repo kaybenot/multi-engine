@@ -27,6 +27,15 @@ struct TextureRec {
 
 BufferRec* rec(rhi::Buffer b) { return reinterpret_cast<BufferRec*>(static_cast<uintptr_t>(b.value)); }
 TextureRec* rec(rhi::Texture t) { return reinterpret_cast<TextureRec*>(static_cast<uintptr_t>(t.value)); }
+struct AccelerationRec {
+    VkAccelerationStructureKHR structure = VK_NULL_HANDLE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    VkDeviceAddress address = 0;
+    uint64_t size = 0, scratch = 0;
+    bool fastBuild = false;
+};
+AccelerationRec* rec(rhi::AccelerationStructure s) { return reinterpret_cast<AccelerationRec*>(static_cast<uintptr_t>(s.value)); }
 VkBuffer vk(rhi::Buffer b) { return b ? rec(b)->buffer : VK_NULL_HANDLE; }
 VkImage vk(rhi::Texture t) { return t ? rec(t)->image : VK_NULL_HANDLE; }
 template <class T>
@@ -64,6 +73,11 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
         props2.pNext = &driver;
         driver.pNext = &indexing;
     }
+    VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+    if (caps_.rayQuery) {
+        acceleration.pNext = props2.pNext;
+        props2.pNext = &acceleration;
+    }
     vkGetPhysicalDeviceProperties2(gpu_, &props2);
     const VkPhysicalDeviceProperties& props = props2.properties;
     caps_.driver = std::string(driver.driverName) + " " + driver.driverInfo;
@@ -78,6 +92,7 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
     caps_.uniformOffsetAlignment = static_cast<uint32_t>(props.limits.minUniformBufferOffsetAlignment);
     caps_.storageOffsetAlignment = static_cast<uint32_t>(props.limits.minStorageBufferOffsetAlignment);
     caps_.maxStorageBufferRange = props.limits.maxStorageBufferRange;
+    if (caps_.rayQuery) caps_.accelerationScratchAlignment = std::max(acceleration.minAccelerationStructureScratchOffsetAlignment, 1u);
     caps_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
     caps_.maxIndirectDraws = maxIndirectDraws_;
@@ -115,6 +130,10 @@ void VulkanContext::nameObject(rhi::ObjectType type, uint64_t handle, const char
             info.objectType = VK_OBJECT_TYPE_PIPELINE;
             info.objectHandle = reinterpret_cast<uint64_t>(nativePipeline(rhi::Pipeline{handle}));  // none while it compiles
             break;
+        case rhi::ObjectType::AccelerationStructure:
+            info.objectType = VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR;
+            info.objectHandle = reinterpret_cast<uint64_t>(rec(rhi::AccelerationStructure{handle})->structure);
+            break;
         default: return;
     }
     if (info.objectHandle) vkSetDebugUtilsObjectNameEXT(device_, &info);
@@ -128,6 +147,7 @@ rhi::Buffer VulkanContext::createBufferImpl(const rhi::BufferDesc& desc) {
     bci.size = desc.size;
     bci.usage = desc.usage;
     if (!caps_.bufferDeviceAddress) bci.usage &= ~VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;  // Compat: no device addresses
+    if (!caps_.rayQuery) bci.usage &= ~VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     VmaAllocationCreateInfo aci{};
     switch (desc.memory) {
         case rhi::Memory::GpuOnly: aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE; break;
@@ -720,6 +740,7 @@ void VulkanContext::updateSetImpl(rhi::ResourceSet set, std::span<const rhi::Res
     VkWriteDescriptorSet w[kMax];
     VkDescriptorBufferInfo buffers[kMax];
     VkDescriptorImageInfo images[kMax];
+    VkWriteDescriptorSetAccelerationStructureKHR structures[kMax];
     for (size_t first = 0; first < writes.size(); first += kMax) {
         const size_t n = std::min(kMax, writes.size() - first);
         for (size_t i = 0; i < n; ++i) {
@@ -737,6 +758,12 @@ void VulkanContext::updateSetImpl(rhi::ResourceSet set, std::span<const rhi::Res
                 case rhi::ResourceType::StorageBufferDynamic:
                     buffers[i] = {vk(in.buffer), in.offset, in.range == UINT64_MAX ? VK_WHOLE_SIZE : in.range};
                     w[i].pBufferInfo = &buffers[i];
+                    break;
+                case rhi::ResourceType::AccelerationStructure:
+                    structures[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+                    structures[i].accelerationStructureCount = 1;
+                    structures[i].pAccelerationStructures = &rec(in.accelerationStructure)->structure;
+                    w[i].pNext = &structures[i];
                     break;
                 default:
                     images[i] = {vk(in.sampler), vk(in.view), vk(in.layout)};
@@ -782,6 +809,126 @@ void VulkanContext::destroyTableImpl(rhi::ResourceSet table) {
     if (it == tablePools_.end()) return;
     destroySetPoolImpl(handle<rhi::ResourceSetPool>(it->second));
     tablePools_.erase(it);
+}
+
+// ================================================================================ acceleration structures
+
+namespace {
+VkAccelerationStructureGeometryKHR trianglesOf(const rhi::AccelerationGeometry& g, VkDeviceAddress vertices, VkDeviceAddress indices) {
+    VkAccelerationStructureGeometryKHR o{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+    o.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+    o.flags = g.opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0;
+    VkAccelerationStructureGeometryTrianglesDataKHR& t = o.geometry.triangles;
+    t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+    t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+    t.vertexData.deviceAddress = vertices ? vertices + g.vertexOffset : 0;
+    t.vertexStride = g.vertexStride;
+    t.maxVertex = g.vertexCount ? g.vertexCount - 1 : 0;
+    t.indexType = VK_INDEX_TYPE_UINT32;
+    t.indexData.deviceAddress = indices ? indices + g.indexOffset : 0;
+    return o;
+}
+VkAccelerationStructureGeometryKHR instancesAt(VkDeviceAddress address) {
+    VkAccelerationStructureGeometryKHR o{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+    o.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    o.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    o.geometry.instances.data.deviceAddress = address;
+    return o;
+}
+VkAccelerationStructureBuildGeometryInfoKHR buildInfo(bool top, bool fastBuild, uint32_t count, const VkAccelerationStructureGeometryKHR* geometries) {
+    VkAccelerationStructureBuildGeometryInfoKHR b{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
+    b.type = top ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+    b.flags = fastBuild ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+    b.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    b.geometryCount = count;
+    b.pGeometries = geometries;
+    return b;
+}
+}  // namespace
+
+rhi::AccelerationStructure VulkanContext::createAccelerationStructureImpl(const rhi::AccelerationStructureDesc& desc) {
+    std::vector<VkAccelerationStructureGeometryKHR> geometries;
+    std::vector<uint32_t> counts;
+    if (desc.topLevel) {
+        geometries.push_back(instancesAt(0));
+        counts.push_back(desc.maxInstances);
+    } else {
+        for (const rhi::AccelerationGeometry& g : desc.geometries) {
+            geometries.push_back(trianglesOf(g, 0, 0));
+            counts.push_back(g.indexCount / 3);
+        }
+    }
+    const VkAccelerationStructureBuildGeometryInfoKHR info =
+        buildInfo(desc.topLevel, desc.fastBuild, static_cast<uint32_t>(geometries.size()), geometries.data());
+    VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
+    vkGetAccelerationStructureBuildSizesKHR(device_, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, counts.data(), &sizes);
+
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = std::max<VkDeviceSize>(sizes.accelerationStructureSize, 256);
+    bci.usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    VmaAllocationCreateInfo aci{};
+    aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    auto r = std::make_unique<AccelerationRec>();
+    if (vmaCreateBuffer(allocator_, &bci, &aci, &r->buffer, &r->allocation, nullptr) != VK_SUCCESS) return {};
+    VkAccelerationStructureCreateInfoKHR ci{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
+    ci.buffer = r->buffer;
+    ci.size = bci.size;
+    ci.type = info.type;
+    if (vkCreateAccelerationStructureKHR(device_, &ci, nullptr, &r->structure) != VK_SUCCESS) {
+        vmaDestroyBuffer(allocator_, r->buffer, r->allocation);
+        return {};
+    }
+    VkAccelerationStructureDeviceAddressInfoKHR ai{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+    ai.accelerationStructure = r->structure;
+    r->address = vkGetAccelerationStructureDeviceAddressKHR(device_, &ai);
+    r->size = bci.size;
+    r->scratch = sizes.buildScratchSize;
+    r->fastBuild = desc.fastBuild;
+    return rhi::AccelerationStructure{static_cast<uint64_t>(reinterpret_cast<uintptr_t>(r.release()))};
+}
+
+void VulkanContext::destroyAccelerationStructureImpl(rhi::AccelerationStructure structure) {
+    AccelerationRec* r = rec(structure);
+    VkDevice device = device_;
+    VmaAllocator allocator = allocator_;
+    defer([device, allocator, r] {
+        vkDestroyAccelerationStructureKHR(device, r->structure, nullptr);
+        vmaDestroyBuffer(allocator, r->buffer, r->allocation);
+        delete r;
+    });
+}
+
+uint64_t VulkanContext::accelerationStructureAddress(rhi::AccelerationStructure s) const { return s ? rec(s)->address : 0; }
+uint64_t VulkanContext::accelerationScratchSize(rhi::AccelerationStructure s) const { return s ? rec(s)->scratch : 0; }
+uint64_t VulkanContext::accelerationStructureSize(rhi::AccelerationStructure s) const { return s ? rec(s)->size : 0; }
+
+void VulkanContext::buildAccelerationStructure(VkCommandBuffer cmd, rhi::cmd::Op op, const uint8_t* d) {
+    std::vector<VkAccelerationStructureGeometryKHR> geometries;
+    std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
+    rhi::AccelerationStructure target;
+    VkDeviceAddress scratch = 0;
+    if (op == rhi::cmd::Op::BuildTopLevel) {
+        const auto c = rhi::readCmd<rhi::cmd::BuildTopLevel>(d);
+        target = c.structure;
+        scratch = bufferAddress(c.scratch) + c.scratchOffset;
+        geometries.push_back(instancesAt(bufferAddress(c.instances) + c.instancesOffset));
+        ranges.push_back({c.count, 0, 0, 0});
+    } else {
+        const auto c = rhi::readCmd<rhi::cmd::BuildBottomLevel>(d);
+        target = c.structure;
+        scratch = bufferAddress(c.scratch) + c.scratchOffset;
+        for (uint32_t i = 0; i < c.count; ++i) {
+            const auto g = rhi::readCmd<rhi::AccelerationGeometry>(d + sizeof(rhi::cmd::BuildBottomLevel) + i * sizeof(rhi::AccelerationGeometry));
+            geometries.push_back(trianglesOf(g, bufferAddress(g.vertices), bufferAddress(g.indices)));
+            ranges.push_back({g.indexCount / 3, 0, 0, 0});
+        }
+    }
+    VkAccelerationStructureBuildGeometryInfoKHR info =
+        buildInfo(op == rhi::cmd::Op::BuildTopLevel, rec(target)->fastBuild, static_cast<uint32_t>(geometries.size()), geometries.data());
+    info.dstAccelerationStructure = rec(target)->structure;
+    info.scratchData.deviceAddress = scratch;
+    const VkAccelerationStructureBuildRangeInfoKHR* r = ranges.data();
+    vkCmdBuildAccelerationStructuresKHR(cmd, 1, &info, &r);
 }
 
 // ================================================================================ queries
@@ -1251,6 +1398,10 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
                 vkCmdCopyImage(cmd, vk(c.src), vk(c.srcLayout), vk(c.dst), vk(c.dstLayout), c.count, imageCopies_.data());
                 break;
             }
+            case Op::BuildBottomLevel:
+            case Op::BuildTopLevel:
+                if (caps_.rayQuery) buildAccelerationStructure(cmd, op, d);
+                break;
             case Op::FillBuffer: {
                 const auto c = rhi::readCmd<FillBuffer>(d);
                 vkCmdFillBuffer(cmd, vk(c.buffer), c.offset, c.size == UINT64_MAX ? VK_WHOLE_SIZE : c.size, c.value);

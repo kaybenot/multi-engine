@@ -45,6 +45,7 @@ const char* bindingKindName(BindingKind kind) {
         case BindingKind::StorageTexture: return "storage texture";
         case BindingKind::Sampler: return "sampler";
         case BindingKind::CombinedTextureSampler: return "texture + sampler";
+        case BindingKind::AccelerationStructure: return "acceleration structure";
         case BindingKind::Unknown: break;
     }
     return "?";
@@ -63,6 +64,7 @@ const char* objectTypeName(ObjectType type) {
         case ObjectType::SetPool: return "resource set pool";
         case ObjectType::ResourceSet: return "resource set";
         case ObjectType::QueryPool: return "query pool";
+        case ObjectType::AccelerationStructure: return "acceleration structure";
     }
     return "?";
 }
@@ -325,6 +327,16 @@ void Device::destroyTable(ResourceSet table) {
     if (!table) return;
     debug_->remove(ObjectType::ResourceSet, table.value);
     destroyTableImpl(table);
+}
+
+AccelerationStructure Device::createAccelerationStructure(const AccelerationStructureDesc& desc) {
+    if (!caps_.rayQuery) return {};
+    const AccelerationStructure s = createAccelerationStructureImpl(desc);
+    if (s && caps_.debugMarkers && desc.name) nameObject(ObjectType::AccelerationStructure, s.value, desc.name);
+    return s;
+}
+void Device::destroyAccelerationStructure(AccelerationStructure structure) {
+    if (structure) destroyAccelerationStructureImpl(structure);
 }
 
 // ============================================================================== registry
@@ -745,6 +757,7 @@ enum SpvOp : uint16_t {
     OpTypeImage = 25,
     OpTypeSampler = 26,
     OpTypeSampledImage = 27,
+    OpTypeAccelerationStructure = 5341,
     OpTypeArray = 28,
     OpTypeRuntimeArray = 29,
     OpTypeStruct = 30,
@@ -998,6 +1011,10 @@ bool reflectSpirv(std::span<const uint32_t> words, ShaderReflection& out) {
                 break;
             case OpTypeSampledImage:
                 rb.kind = BindingKind::CombinedTextureSampler;
+                rb.readOnly = true;
+                break;
+            case OpTypeAccelerationStructure:
+                rb.kind = BindingKind::AccelerationStructure;
                 rb.readOnly = true;
                 break;
             default: break;
