@@ -298,7 +298,11 @@ void VulkanContext::destroySampler(rhi::Sampler sampler) {
     if (!sampler) return;
     VkDevice device = device_;
     VkSampler s = vk(sampler);
-    defer([device, s] { vkDestroySampler(device, s, nullptr); });
+    defer([this, device, s] {
+        std::lock_guard lock(jobUsesMutex_);
+        if (jobUses_.empty()) vkDestroySampler(device, s, nullptr);
+        else doomedSamplers_.push_back(s);  // a layout a background compile uses may have it as an immutable sampler
+    });
 }
 
 bool VulkanContext::linearFilter(rhi::Format format) const {
@@ -597,6 +601,9 @@ void VulkanContext::releaseAfterJob(uint64_t a, uint64_t b, uint64_t layout) {
         if (doomedShaders_.erase(h)) vkDestroyShaderModule(device_, vkHandle<VkShaderModule>(h), nullptr);
         if (doomedLayouts_.erase(h)) vkDestroyPipelineLayout(device_, vkHandle<VkPipelineLayout>(h), nullptr);
     }
+    if (!jobUses_.empty()) return;
+    for (VkSampler s : doomedSamplers_) vkDestroySampler(device_, s, nullptr);
+    doomedSamplers_.clear();
 }
 
 bool VulkanContext::postponeDestroy(uint64_t handle, bool layout) {
