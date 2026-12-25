@@ -4,6 +4,29 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.9.0] - 2026-12-25
+
+- Collision shapes of meshes made in the background (#135)
+- New projects start with a sun, a sky and ready-made looks (#139)
+- Free meshes and collision shapes that nothing uses any more (#133)
+- Make meshes and collision shapes from C# without files (#134)
+- Objects that stand still cost less CPU time per frame (#136)
+- Plants and grass from C# without a terrain, and simplified copies of meshes made in code (#138)
+- Smooth seams between ground meshes and terrains (#140)
+- Compressed textures and HDR panoramas (#141)
+- Ray tracing on the GPU and a path tracer for light baking (#142)
+- One place decides where surfaces take their surrounding light from, light modes and marks for baking (#143)
+- Materials with occlusion, roughness, metallic and emission maps, connected by the model import (#144)
+- Reflection probes: shiny surfaces reflect the room they are in (#146)
+- Light baking: the scene of a map, denoising, glowing surfaces as lights (#151)
+- DLSS, FSR and XeSS upscaling, and frame generation (#137)
+- Fix bumps of normal maps lit from the wrong side on terrains and Triplanar nodes (#158)
+- Lightmaps: baked light for still objects, with day and night (#150)
+- Light probes: moving objects, fog and particles take the light of the place they are in (#152)
+- Material types: skin, leaves, clear coat, cloth and glass (#153)
+- Decals: pictures on any surface, from the editor and C# (#154)
+- Ground meshes blend layers of textures (Layered Lit) (#155)
+
 ## [0.8.1] - 2026-12-25
 
 - Plain fog no longer uses more memory every frame (#145)
