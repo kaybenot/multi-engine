@@ -222,7 +222,7 @@ void pieces(EntityId entity, const Terrain& c, const WorldPosition& position, co
 
 void terrainBakeGeometry(const World& world, const BakeRegion& region, std::vector<BakeGeometry>& out) {
     const ComponentHandle<Terrain> terrain(world.registry(), "MultiEngine.Terrain");
-    if (!terrain) return;
+    if (!terrain || !region.landscape) return;
     TerrainStore& store = TerrainStore::instance();
     for (const EntityId e : world.entitiesWith(terrain.id)) {
         const Terrain& c = *world.get(terrain, e);

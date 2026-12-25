@@ -10,6 +10,9 @@ One package, `me.lightbaking`, turns a world into the scene that light is traced
 
 - **What is in it** follows `lightBakingOf`: static entities, with the role their Light Baking component gives. Terrains never move, so they need no Static marker.
 - **Other packages** add geometry with a function (`addBakeGeometrySource` in `me.rendering`): a mesh and one color texture. Packages do not depend on the baker for it, and the baker does not know terrains.
+- **Plants and things along curves** are a model at many places. The scene has the model once and an instance per plant, as the renderer does, so a tree costs 112 bytes on the graphics card and its share of the tree over the scene. Bent models are meshes with materials of their own.
+- **What may move** counts only when its entity is Static: placed plants go with their entity, and so does what stands along a curve. Plants of a terrain never move.
+- **Grass** is left out. Its blades are millions of triangles that would mostly give back the color of the ground.
 - **Terrains** use a coarser level of their own (triangles of about 2 m by default, any size can be set) and a 256 x 256 picture of the layers' average colors. Light that bounces off the ground does not show more detail.
 - **Materials** are read by the names of their properties, as shaders of the engine have them. A Shader Graph that computes its color cannot be evaluated here; it counts as its tint.
 - **Positions** count from an origin near what is baked, because rays are floats and maps may be large.
@@ -46,4 +49,4 @@ Measured: with an error of 40% added to every texel, the error against the true 
 
 ## Not covered yet
 
-Vegetation and spline items; skies with "Ambient From Sky" (the caller passes `BakeSceneSettings::sky`).
+The color of grass on the ground under it; skies with "Ambient From Sky" (the caller passes `BakeSceneSettings::sky`).

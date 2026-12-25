@@ -25,6 +25,7 @@ std::unique_ptr<Package> createTerrainPackage();
 
 void testLiveScene();
 void testLiveTerrain();
+void testPackageGeometry();
 
 using namespace me;
 using namespace me::lightbaking;
@@ -337,6 +338,7 @@ int main(int argc, char** argv) {
     testCached();
     testLiveScene();
     testLiveTerrain();
+    testPackageGeometry();
 #ifdef __EMSCRIPTEN__
     const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
 #else

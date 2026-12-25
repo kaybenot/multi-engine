@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <tuple>
 
 #include "me/assets/RuntimeMeshes.h"
 #include "me/core/JobSystem.h"
@@ -41,6 +43,35 @@ struct Item {
     WorldBox box;
     bool same(const Item& o) const { return at.exactX() == o.at.exactX() && at.exactY() == o.at.exactY() && at.exactZ() == o.at.exactZ() && std::memcmp(turn, o.turn, sizeof(turn)) == 0; }
 };
+
+// What belongs to an entity at a place.
+uint64_t keyOf(EntityId e, const WorldPosition& at) {
+    const double place[3] = {at.exactX() + 0.0, at.exactY() + 0.0, at.exactZ() + 0.0};  // (no -0)
+    return mixBytes(mix(7, e), place, sizeof(place));
+}
+
+// Few boxes for many: a wood that was planted or felled is a change in each square of 8 m, not one per tree.
+void fewer(std::vector<WorldBox>& boxes) {
+    if (boxes.size() <= 64) return;
+    std::map<std::tuple<int64_t, int64_t, int64_t>, WorldBox> cells;
+    std::vector<WorldBox> out;
+    const WorldPosition from = boxes.front().min;
+    for (const WorldBox& b : boxes) {
+        const Vec3 lo = b.min - from, size = b.max - b.min;
+        if (std::max({size.x, size.y, size.z}) > 32.0f) {
+            out.push_back(b);
+            continue;
+        }
+        const Vec3 middle = lo + size * 0.5f;
+        const auto cell = [](float v) { return static_cast<int64_t>(std::floor(v / 8.0f)); };
+        const auto [it, fresh] = cells.try_emplace({cell(middle.x), cell(middle.y), cell(middle.z)}, b);
+        if (fresh) continue;
+        const Vec3 a = it->second.min - from, z = it->second.max - from, hi = b.max - from;
+        it->second = {from + Vec3{std::min(a.x, lo.x), std::min(a.y, lo.y), std::min(a.z, lo.z)}, from + Vec3{std::max(z.x, hi.x), std::max(z.y, hi.y), std::max(z.z, hi.z)}};
+    }
+    for (const auto& [cell, b] : cells) out.push_back(b);
+    boxes = std::move(out);
+}
 
 WorldBox boxOf(const Mat4& m, const Bounds& b, const WorldPosition& origin) {
     Vec3 lo{m.m[3][0], m.m[3][1], m.m[3][2]}, hi = lo;
@@ -91,7 +122,7 @@ bool differences(const Item& was, const Item& is, const Mat4& m, const WorldPosi
 struct LiveScene::Shared {
     explicit Shared(bool trees) : cache(trees) {}
     BakeSceneCache cache;  // the job's while it runs
-    std::unordered_multimap<EntityId, Item> items;
+    std::unordered_multimap<uint64_t, Item> items;  // by keyOf(): a terrain has thousands of plants
     std::unordered_map<EntityId, std::pair<uint64_t, WorldBox>> lamps;
     WorldPosition origin;
     float range = 0.0f;
@@ -236,8 +267,8 @@ void LiveScene::update(const World& world, const WorldPosition& place, const Liv
     region.missing = &missing;
     collectBakeGeometry(world, region, pieces);
     for (const BakeGeometry& g : pieces) {
-        const Vec3 at{g.transform.m[3][0], g.transform.m[3][1], g.transform.m[3][2]};
-        sum_ += mixBytes(mix(mix(2, g.entity), g.stamp), &at, sizeof(at));
+        if (!geometryRole(world, g).contributes) continue;
+        sum_ += mixBytes(mix(mix(2, g.entity), g.stamp), &g.transform, sizeof(g.transform));
     }
     for (const BakeBox& b : settings.without) {
         const Vec3 at = b.center - origin_;
@@ -286,7 +317,7 @@ void LiveScene::start(const World& world, const LiveSceneSettings& settings) {
         const auto differs = [&](const WorldBox& b) {
             if (k.any && within(b, k.origin, k.range) && within(b, scene->origin, range)) changed.push_back(b);
         };
-        std::unordered_multimap<EntityId, Item> items;
+        std::unordered_multimap<uint64_t, Item> items;
         items.reserve(d.instances.size());
         for (size_t i = 0; i < d.instances.size(); ++i) {
             const RayInstance& in = d.instances[i];
@@ -301,8 +332,8 @@ void LiveScene::start(const World& world, const LiveSceneSettings& settings) {
             for (int c = 0; c < 9; ++c) item.turn[c] = m.m[c / 3][c % 3];
             item.mesh = mesh;
             item.box = boxOf(m, mesh->bounds, scene->origin);
-            const EntityId e = scene->entities[i];
-            auto [first, last] = k.items.equal_range(e);
+            const uint64_t key = keyOf(scene->entities[i], item.at);
+            auto [first, last] = k.items.equal_range(key);
             auto equal = last, other = last;
             for (auto it = first; it != last; ++it) {
                 if (!it->second.same(item)) continue;
@@ -320,9 +351,9 @@ void LiveScene::start(const World& world, const LiveSceneSettings& settings) {
                     differs(item.box);
                 }
             }
-            items.emplace(e, std::move(item));
+            items.emplace(key, std::move(item));
         }
-        for (const auto& [e, item] : k.items) differs(item.box);  // gone, or not there any more
+        for (const auto& [key, item] : k.items) differs(item.box);  // gone, or not there any more
         k.items = std::move(items);
         std::unordered_map<EntityId, std::pair<uint64_t, WorldBox>> lamps;
         for (size_t i = 0; i < d.lights.size(); ++i) {
@@ -342,6 +373,7 @@ void LiveScene::start(const World& world, const LiveSceneSettings& settings) {
         k.any = true;
         k.origin = scene->origin;
         k.range = range;
+        fewer(changed);
         if (!moved && changed.empty()) return;  // the same as before after all
 
         auto result = std::make_unique<Result>();

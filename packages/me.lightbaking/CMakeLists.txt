@@ -61,8 +61,8 @@ me_add_package(
     ${_oidn_editor})
 
 if(ME_BUILD_TESTS)
-    add_executable(lightbaking_tests tests/BakeSceneTests.cpp tests/LiveSceneTests.cpp)
-    target_link_libraries(lightbaking_tests PRIVATE me_lightbaking me_terrain)
+    add_executable(lightbaking_tests tests/BakeSceneTests.cpp tests/LiveSceneTests.cpp tests/PackageGeometryTests.cpp)
+    target_link_libraries(lightbaking_tests PRIVATE me_lightbaking me_terrain me_vegetation me_splines)
     target_compile_definitions(lightbaking_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
     me_warnings(lightbaking_tests)
     add_test(NAME lightbaking_tests COMMAND lightbaking_tests)

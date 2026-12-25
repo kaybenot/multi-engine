@@ -106,6 +106,14 @@ std::vector<Vec3> partColors(const MeshData& data) {
     return out;
 }
 
+// Entities without a Model: `still` (terrains never move) or the Static marker, and what their LightBaking says.
+LightBakingRole roleOf(const World& world, EntityId e, bool still) {
+    const ComponentRegistry& r = world.registry();
+    const ComponentId isStatic = r.idOf(kStaticName), baking = r.idOf(kLightBakingName);
+    const auto* settings = baking != kInvalidComponent ? static_cast<const LightBaking*>(world.get(baking, e)) : nullptr;
+    return me::lightBakingOf(still || (isStatic != kInvalidComponent && world.has(isStatic, e)), settings);
+}
+
 class Collector {
 public:
     Collector(const World& world, const BakeSceneSettings& settings, BakeScene& out) : world_(world), settings_(settings), out_(out) {}
@@ -124,7 +132,7 @@ public:
             }
         if (foliageId != kInvalidComponent)
             for (const EntityId e : world_.entitiesWith(foliageId)) {
-                const LightBakingRole role = roleOf(e, false);
+                const LightBakingRole role = roleOf(world_, e, false);
                 const auto* t = world_.get<Transform>(e);
                 if (!t || !role.contributes) continue;
                 const auto& f = *static_cast<const Foliage*>(world_.get(foliageId, e));
@@ -141,9 +149,9 @@ public:
 
     // Terrains, and whatever else packages have.
     void geometry() {
-        if (settings_.only) return;
         std::vector<BakeGeometry> all;
         BakeRegion region{settings_.origin, settings_.range, settings_.groundCell};
+        region.landscape = !settings_.only;
         if (settings_.cache) {
             region.pieces = true;
             region.missing = &out_.missing;
@@ -151,8 +159,14 @@ public:
         }
         collectBakeGeometry(world_, region, all);
         for (BakeGeometry& g : all) {
-            const LightBakingRole role = roleOf(g.entity, true);
+            LightBakingRole role = geometryRole(world_, g);
             if (!role.contributes) continue;
+            if (g.model || g.material) {
+                role.lightmap = false;  // (no surface of it is one of the entity's Model)
+                looksLikeModel(g, role);
+                continue;
+            }
+            if (settings_.only) continue;
             const bool later = settings_.cache && g.stamp;
             if (!later && g.make) g.make(g);
             if (!later && (!g.mesh || g.mesh->indices.empty())) continue;
@@ -276,12 +290,47 @@ private:
         return false;
     }
 
-    // Entities without a Model: `still` (terrains never move) or the Static marker, and what their LightBaking says.
-    LightBakingRole roleOf(EntityId e, bool still) const {
-        const ComponentRegistry& r = world_.registry();
-        const ComponentId isStatic = r.idOf(kStaticName), baking = r.idOf(kLightBakingName);
-        const auto* settings = baking != kInvalidComponent ? static_cast<const LightBaking*>(world_.get(baking, e)) : nullptr;
-        return me::lightBakingOf(still || (isStatic != kInvalidComponent && world_.has(isStatic, e)), settings);
+    // Plants, and what stands or is bent along a curve.
+    void looksLikeModel(BakeGeometry& g, const LightBakingRole& role) {
+        const uint64_t material = g.material ? g.material : static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
+        const auto column = [&](int c) { return std::sqrt(lengthSq(Vec3{g.transform.m[c][0], g.transform.m[c][1], g.transform.m[c][2]})); };
+        float size = std::max({column(0), column(1), column(2)});
+        if (std::abs(size - 1.0f) < 1e-3f) size = 1.0f;  // (only turned)
+        if (g.model) {
+            for (const BakePlace& p : g.places) {
+                const Vec3 at = transformPoint(g.transform, p.position);
+                const float largest = size * std::max({std::abs(p.scale.x), std::abs(p.scale.y), std::abs(p.scale.z)});
+                if (const Mesh* mesh = nearMesh(g.entity, g.model, at, largest))
+                    place(*mesh, g.entity, role, 0, material, fewTints(p.tint), nullptr, g.transform * matrixOf(p.position, p.rotation, p.scale));
+            }
+            return;
+        }
+        if (!g.mesh || g.mesh->indices.empty()) return;
+        Mesh mesh;
+        mesh.data = std::move(g.mesh);
+        mesh.parts = std::max<size_t>(mesh.data->submeshes.size(), 1);
+        mesh.radius = reachOf(*mesh.data);
+        if (!inRange(transformPoint(g.transform, {}), mesh.radius * size)) return;
+        if (settings_.cache && g.stamp) {
+            prepareLater(mesh, mix(g.stamp, bitsOf(settings_.detail)) | 1, settings_.detail / std::max(size, 1e-3f));
+        } else {
+            mesh.index = addMesh(*mesh.data);
+            mesh.partColor = partColors(*mesh.data);
+        }
+        place(mesh, g.entity, role, 0, material, 0xFFFFFFFFu, nullptr, g.transform);
+    }
+
+    // Every plant has a tint of its own, light does not need a material for each: 16 steps a channel.
+    static uint32_t fewTints(uint32_t rgba8) {
+        uint32_t out = 0xFF000000u;
+        for (int shift = 0; shift < 24; shift += 8) out |= (((rgba8 >> shift & 255u) + 8u) / 17u * 17u) << shift;
+        return out;
+    }
+
+    // m from its origin the mesh gets at most.
+    static float reachOf(const MeshData& data) {
+        const Vec3 lo = data.boundsMin, hi = data.boundsMax;
+        return std::sqrt(lengthSq(Vec3{std::max(std::abs(lo.x), std::abs(hi.x)), std::max(std::abs(lo.y), std::abs(hi.y)), std::max(std::abs(lo.z), std::abs(hi.z))}));
     }
 
     bool hasSun() const {
@@ -327,7 +376,16 @@ private:
             m.data = nullptr;
             return false;
         }
-        m.key = mix(mix(mix(0x4D455348, id), version), bitsOf(detail)) & ~uint64_t{1};  // (stamps of packages' pieces are odd)
+        prepareLater(m, mix(mix(mix(0x4D455348, id), version), bitsOf(detail)) & ~uint64_t{1}, detail);  // (stamps of packages' pieces are odd)
+        m.parts = std::max<size_t>(m.data->submeshes.size(), 1);
+        m.radius = reachOf(*m.data);
+        settings_.cache->setRadius(id, m.radius);
+        return true;
+    }
+
+    // finishBakeScene() makes it, unless the cache has it.
+    void prepareLater(Mesh& m, uint64_t key, float detail) {
+        m.key = key;
         m.index = static_cast<uint32_t>(out_.desc.meshes.size());
         out_.desc.meshes.emplace_back();
         BakeScene::Pending p;
@@ -336,11 +394,6 @@ private:
         p.data = m.data;
         p.detail = detail;
         out_.pending.push_back(std::move(p));
-        m.parts = std::max<size_t>(m.data->submeshes.size(), 1);
-        const Vec3 lo = m.data->boundsMin, hi = m.data->boundsMax;
-        m.radius = std::sqrt(lengthSq(Vec3{std::max(std::abs(lo.x), std::abs(hi.x)), std::max(std::abs(lo.y), std::abs(hi.y)), std::max(std::abs(lo.z), std::abs(hi.z))}));
-        settings_.cache->setRadius(id, m.radius);
-        return true;
     }
 
     const Mesh* meshOf(EntityId e, uint64_t id, float scale) {
@@ -499,30 +552,42 @@ private:
     void add(EntityId e, const LightBakingRole& role, uint64_t meshId, uint64_t material, uint32_t tint, const MaterialValues* values, Vec3 position,
              const Quat& rotation, Vec3 scale) {
         if (!meshId) return;
-        const float largest = std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)});
-        const auto near = [&](float radius) {
-            const float reach = settings_.range + radius * largest;
-            return settings_.range <= 0.0f || position.x * position.x + position.z * position.z <= reach * reach;
-        };
+        const Mesh* mesh = nearMesh(e, meshId, position, std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}));
+        if (mesh) place(*mesh, e, role, meshId, material, tint, values, matrixOf(position, rotation, scale));
+    }
+
+    // Whether something at `position` that gets `radius` m from there is in the scene.
+    bool inRange(Vec3 position, float radius) const {
+        const float reach = settings_.range + radius;
+        return settings_.range <= 0.0f || position.x * position.x + position.z * position.z <= reach * reach;
+    }
+
+    // The mesh for an instance there, its largest scale `largest`. nullptr: out of range, on its way, or there is none.
+    const Mesh* nearMesh(EntityId e, uint64_t meshId, Vec3 position, float largest) {
         // (a mesh far away is not even loaded, once its size is known)
-        if (settings_.cache && !near(settings_.cache->radius(meshId))) return;
+        if (settings_.cache && !inRange(position, settings_.cache->radius(meshId) * largest)) return nullptr;
         const Mesh* mesh = meshOf(e, meshId, largest);
-        if (!mesh || !near(mesh->radius)) return;
+        return mesh && inRange(position, mesh->radius * largest) ? mesh : nullptr;
+    }
+
+    // An instance of a mesh. `meshId`: BakeScene::meshes.
+    void place(const Mesh& mesh, EntityId e, const LightBakingRole& role, uint64_t meshId, uint64_t material, uint32_t tint, const MaterialValues* values,
+               const Mat4& objectToWorld) {
         RayInstance in;
-        in.mesh = mesh->index;
-        in.objectToWorld = matrixOf(position, rotation, scale);
+        in.mesh = mesh.index;
+        in.objectToWorld = objectToWorld;
         if (settings_.only || !settings_.without.empty()) {
             Vec3 corners[8];
-            const Vec3 lo = mesh->data->boundsMin, hi = mesh->data->boundsMax;
+            const Vec3 lo = mesh.data->boundsMin, hi = mesh.data->boundsMax;
             for (int c = 0; c < 8; ++c) corners[c] = transformPoint(in.objectToWorld, {c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z});
             if (leftOut(corners)) return;
         }
         // Default Lit: the parts' own materials (appendModelItems)
         const bool own = material != static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
-        uint64_t stamp = mix(mesh->key, tint);
-        for (size_t p = 0; p < mesh->parts; ++p) {
-            const uint64_t id = own || mesh->data->submeshes.empty() ? material : mesh->data->submeshes[p].material;
-            in.materials.push_back(materialOf(id, tint, *mesh, p, values));
+        uint64_t stamp = mix(mesh.key, tint);
+        for (size_t p = 0; p < mesh.parts; ++p) {
+            const uint64_t id = own || mesh.data->submeshes.empty() ? material : mesh.data->submeshes[p].material;
+            in.materials.push_back(materialOf(id, tint, mesh, p, values));
             if (settings_.cache) stamp = mix(mix(stamp, id), AssetManager::instance().find<MaterialFile>(id).version());
         }
         if (values && settings_.cache)
@@ -634,6 +699,8 @@ void finishBakeScene(BakeScene& scene, BakeSceneCache& cache) {
     // (the scene before is still needed to see what changed)
     std::erase_if(cache.entries_, [&](const auto& e) { return e.second.lastUsed + 1 < cache.scene_; });
 }
+
+LightBakingRole geometryRole(const World& world, const BakeGeometry& geometry) { return roleOf(world, geometry.entity, !geometry.needsStatic); }
 
 void collectBakeLights(const World& world, const BakeSceneSettings& settings, BakeScene& out) { Collector(world, settings, out).lights(); }
 

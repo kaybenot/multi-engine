@@ -49,7 +49,7 @@ struct BakeSceneSettings {
     std::optional<raytracing::RaySky> sky;
     /// Models that lie entirely in one of these boxes are left out: a prefab whose light was baked apart.
     std::vector<BakeBox> without;
-    /// Only models that lie entirely in this box, and nothing of other packages (terrains): a prefab on its own.
+    /// Only what lies entirely in this box, and nothing of the landscape (terrains, what grows on them): a prefab on its own.
     std::optional<BakeBox> only;
 
     /// For a running game (LiveScene.h). Nothing is waited for: what is not in memory is loaded in the background and left out
@@ -67,7 +67,7 @@ struct BakeScene {
     WorldPosition origin;
     std::vector<EntityId> entities;      // per desc.instances: whose it is
     std::vector<LightBakingRole> roles;  // per desc.instances: what the bake does with it
-    /// Per desc.instances: the model file or built-in mesh it shows (0: geometry of a package, a terrain).
+    /// Per desc.instances: the model file or built-in mesh its Model shows (0: geometry of a package: terrains, plants, things along curves).
     std::vector<uint64_t> meshes;
     std::vector<EntityId> lightEntities;  // per desc.lights: whose it is
     std::vector<std::string> notes;       // what could not be used, for the person who bakes
@@ -120,10 +120,13 @@ private:
 /// Nothing may collect with the same cache meanwhile.
 void finishBakeScene(BakeScene& scene, BakeSceneCache& cache);
 
-/// Everything a bake sees: static entities whose LightBaking does not exclude them (models, Foliage), terrains and what other
-/// packages add (static without the marker), and the lights by their mode. Live: left out. Mixed: only what surfaces reflect
+/// Everything a bake sees: static entities whose LightBaking does not exclude them (models, Foliage, plants placed on them, what
+/// stands or is bent along their curves), terrains with their plants (static without the marker), and the lights by their mode. Live: left out. Mixed: only what surfaces reflect
 /// of it. Baked: all of it. Files that are not in memory are read before it returns. False: the world has no transforms at all.
 bool collectBakeScene(const World& world, const BakeSceneSettings& settings, BakeScene& out, std::string* error = nullptr);
+
+/// What a bake does with geometry of a package: by its entity's Static marker and LightBaking.
+LightBakingRole geometryRole(const World& world, const BakeGeometry& geometry);
 
 /// Only its lights and sky (desc.lights, lightEntities, desc.sky), added to `out`.
 void collectBakeLights(const World& world, const BakeSceneSettings& settings, BakeScene& out);

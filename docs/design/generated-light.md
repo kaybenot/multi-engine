@@ -26,6 +26,8 @@ Rays need a scene of triangles. In the editor `collectBakeScene` makes it once a
 **Nothing has to be reported.** A game that replaces a mesh from C# does not call anything: the mesh's revision changes, the sum changes. The comparison also says *where*: boxes of what came, went or moved. For a mesh that was replaced by one with the same number of vertices, the boxes are around the vertices that differ, so digging at one corner of a large piece of ground does not count as all of it.
 
 - Terrains come in pieces of 64 x 64 cells with a stamp each.
+- Plants come a cell at a time, things along a curve per component. Their stamps say what stands there, not when it was made, so a cell that was dropped from memory and made again is no change. Measured in the cloud with 10,000 plants in range: 1.7 ms in the frame a change is collected, less than 0.01 ms for a look that finds none.
+- When many plants came or went, their boxes are joined per 8 m, so a felled wood is a few dozen changes and not thousands.
 - Large meshes use their simplified copies when these are off by no more than a tenth of the probes' spacing.
 - A lamp that flickers keeps the light it had. One that is carried around gives none until it was put down for 3 s. Otherwise a torch in a hand would make the scene new every frame.
 - The scene is around the camera and moves on in steps of a quarter of its range. What only came into range is not a change.

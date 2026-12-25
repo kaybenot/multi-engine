@@ -10,10 +10,14 @@ The package is for engine and package programmers (C++). It adds no components o
 |---|---|
 | Models and foliage | the entity is **Static** and its **Light Baking** component does not exclude it |
 | Terrains | always, unless a **Light Baking** component excludes them |
+| Plants of a terrain (Vegetation) | always, unless a **Light Baking** component on the terrain excludes them |
+| Plants placed from C#, things along a curve (Spline Objects, Spline Mesh) | the entity they belong to is **Static**, as for models |
 | Lights | their **Mode** is Mixed (only the light that bounces) or Baked (all of it) |
 | Ambient Light | always: the light of the sky |
 
 Surfaces reflect the color of their material: `_BaseColor`, `_BaseMap` and the entity's tint and Material Values. `_EmissionColor` and `_EmissionMap` make them give off light. A material with alpha clipping lets light through its holes.
+
+Blades of grass are not in the bake: the ground under them reflects its own color. Plants of slightly different tints share a material, so a forest does not need one per tree.
 
 A shader whose color comes from other properties counts as its tint alone.
 
@@ -47,4 +51,10 @@ if (!denoise({DenoiseKind::Light, width, height, pixels, valid}, clean, &error))
 
 ## Geometry of other packages
 
-A package that draws something without a Model component adds it to bakes with `addBakeGeometrySource` (`me/rendering/BakeGeometry.h`), as terrains do. Vegetation and models placed along splines are not in the bake yet.
+A package that draws something without a Model component adds it to bakes with `addBakeGeometrySource` (`me/rendering/BakeGeometry.h`), as terrains, plants and things along curves do. It gives one of three kinds of `BakeGeometry`:
+
+- a mesh and a picture of its color (`color`): terrains,
+- a mesh and its material (`material`): something bent or generated,
+- a model at many places (`model`, `places`): plants. The bake has the model's mesh and materials once.
+
+A running game asks several times a second (`BakeRegion::pieces`). Then give every entry a `stamp`, a number that changes when it looks different, and never wait for files: set `*region.missing` instead.
