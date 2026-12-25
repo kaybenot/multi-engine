@@ -104,6 +104,18 @@ public partial struct Collider : IComponent
     /// the part off. See <see cref="OnBody"/>, <see cref="Physics.AddCollider"/>.
     /// </summary>
     [Sync(SyncMode.Reliable)] public EntityId Body;
+    /// <summary>
+    /// Mesh, ConvexHull: 1 = the shape is made in the background and the body comes a moment later, when it is ready. 0 (default) =
+    /// the tick that first sees the collider waits for its shape: milliseconds for a large model, which players see as a hitch. For
+    /// level geometry added while the game runs. The tick still waits where a character or a moving body is right at
+    /// the shape, so nothing falls through; queries do not see the shape until it is ready (<see cref="Physics.IsLoaded"/>).
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// World.Add(piece, Collider.FromMesh(ground) with { Background = 1 });
+    /// </code>
+    /// </example>
+    [Sync(SyncMode.Reliable)] public uint Background;
 
     /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
     public readonly bool IsTrigger => Trigger != 0;
@@ -124,6 +136,7 @@ public partial struct Collider : IComponent
         Rotation = Quaternion.Identity;
         TopRadius = 0.25f;
         Body = default;
+        Background = 0;
     }
 
     /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>

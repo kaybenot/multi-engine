@@ -298,6 +298,7 @@
     "The gizmo moves the shape (Center).": "Gizmo przesuwa kształt (Center).",
     "The gizmo turns the shape (Rotation).": "Gizmo obraca kształt (Rotation).",
     "The radius at the top. 0: a cone.": "Promień u góry. 0: stożek.",
+    "The shape is made in the background and the body comes when it is ready, instead of the game waiting for it. For geometry added while the game runs.": "Kształt powstaje w tle, a ciało pojawia się, gdy jest gotowy, zamiast zatrzymywać grę. Dla geometrii dodawanej w trakcie gry.",
     "The shape turned about its center (a wheel: 90 degrees about Z). The Edit collider tool in the Scene view turns it too.": "Kształt obrócony wokół swojego środka (koło: 90 stopni wokół Z). Obraca go też narzędzie Edytuj collider w widoku sceny.",
     "This shape collides as its model: there is nothing to drag. Attach the entity to its body to place it.": "Ten kształt zderza się jak jego model: nie ma czego przeciągać. Żeby go ustawić, przyczep encję do bryły.",
     "Whose body the shape belongs to. Another entity's: one more shape of that body, whose layer and mass count (friction too, unless this entity has a PhysicsSurface).": "Do czyjej bryły należy kształt. Do bryły innej encji: jest wtedy jej kolejnym kształtem i liczą się jej warstwa i masa (tarcie też, chyba że ta encja ma PhysicsSurface).",

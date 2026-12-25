@@ -416,6 +416,33 @@ public static unsafe class Physics
         NativeExplode((void*)CurrentWorld.NativeHost, c, radius, impulse, lift, ignore.Value, (layers ?? LayerMask.All).Bits);
     }
 
+    [DllImport("me.physics", EntryPoint = "mePhysicsPreload")]
+    private static extern void NativePreload(ulong mesh, int hull);
+    [DllImport("me.physics", EntryPoint = "mePhysicsIsLoaded")]
+    private static extern int NativeIsLoaded(ulong mesh, int hull);
+
+    /// <summary>
+    /// Makes the collision shape of a model in the background, before anything collides with it: a <see cref="Collider"/> added later
+    /// gets its body at once. Call it for what comes soon (the next piece of a road, the wreck of a car that burns). The shape is
+    /// shared by the server and the clients of this process. Returns at once; asking twice costs nothing.
+    /// </summary>
+    /// <param name="mesh">The model, as in <see cref="Collider.Mesh"/>. Its collision file must exist already.</param>
+    /// <param name="convexHull">The convex hull instead of the triangles: for dynamic bodies and <see cref="ColliderShape.ConvexHull"/>.</param>
+    /// <example>
+    /// <code>
+    /// Physics.Preload(nextPiece);
+    /// // some ticks later
+    /// if (Physics.IsLoaded(nextPiece)) World.Add(piece, Collider.FromMesh(nextPiece));
+    /// </code>
+    /// </example>
+    public static void Preload(AssetRef mesh, bool convexHull = false) => NativePreload(mesh.Id, convexHull ? 1 : 0);
+
+    /// <summary>Whether the collision shape of a model is in memory (<see cref="Preload"/>, or something collides with it). Never loads anything.</summary>
+    /// <param name="mesh">The model, as in <see cref="Collider.Mesh"/>.</param>
+    /// <param name="convexHull">Its convex hull instead of the triangles.</param>
+    /// <returns>False also for a model without a collision file.</returns>
+    public static bool IsLoaded(AssetRef mesh, bool convexHull = false) => NativeIsLoaded(mesh.Id, convexHull ? 1 : 0) != 0;
+
     /// <summary>Server: wakes up a dynamic body that fell asleep. Touching, pushing and changing it wakes it by itself.</summary>
     /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
