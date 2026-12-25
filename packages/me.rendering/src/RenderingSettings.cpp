@@ -156,6 +156,7 @@ void ShadowSettings::read(const json& j) {
 
 namespace {
 const char* kAntiAliasingNames[] = {"none", "fxaa", "smaa", "taa", "msaa2", "msaa4", "msaa8"};
+const char* kUpscaleQualityNames[] = {"native", "quality", "balanced", "performance", "ultraPerformance", "custom"};
 int g_activeQuality = -1;
 }  // namespace
 
@@ -174,6 +175,34 @@ void setGraphicsInfo(const GraphicsInfo& info) { g_graphics = info; }
 const GraphicsInfo& graphicsInfo() { return g_graphics; }
 void setActiveQualityLevel(int index) { g_activeQuality = index; }
 
+const char* upscaleQualityName(UpscaleQuality quality) {
+    const size_t i = static_cast<size_t>(quality);
+    return i < std::size(kUpscaleQualityNames) ? kUpscaleQualityNames[i] : kUpscaleQualityNames[1];
+}
+
+float upscaleRenderScale(UpscaleQuality quality, float custom) {
+    switch (quality) {
+        case UpscaleQuality::NativeAA: return 1.0f;
+        case UpscaleQuality::Quality: return 1.0f / 1.5f;
+        case UpscaleQuality::Balanced: return 1.0f / 1.7f;
+        case UpscaleQuality::Performance: return 0.5f;
+        case UpscaleQuality::UltraPerformance: return 1.0f / 3.0f;
+        case UpscaleQuality::Custom: break;
+    }
+    return std::clamp(custom, 1.0f / 3.0f, 1.0f);  // what every upscaler takes
+}
+
+UpscalingOverrides& upscalingOverrides() {
+    static UpscalingOverrides overrides;
+    return overrides;
+}
+
+namespace {
+UpscalingInfo g_upscaling;
+}
+void setUpscalingInfo(UpscalingInfo info) { g_upscaling = std::move(info); }
+const UpscalingInfo& upscalingInfo() { return g_upscaling; }
+
 ShadowOverrides& shadowOverrides() {
     static ShadowOverrides overrides;
     return overrides;
@@ -182,6 +211,12 @@ ShadowOverrides& shadowOverrides() {
 QualityLevel withQualityOverrides(const QualityLevel& level) {
     QualityLevel q = level;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 3);
+    const UpscalingOverrides& u = upscalingOverrides();
+    if (u.upscaler) q.upscaler = *u.upscaler;
+    if (u.quality >= 0 && u.quality <= static_cast<int>(UpscaleQuality::Custom)) q.upscaleQuality = static_cast<UpscaleQuality>(u.quality);
+    if (u.sharpness >= 0.0f) q.upscaleSharpness = std::min(u.sharpness, 1.0f);
+    if (u.generatedFrames >= 0) q.generatedFrames = static_cast<uint32_t>(u.generatedFrames);
+    if (u.frameGenerator) q.frameGenerator = *u.frameGenerator;
     return q;
 }
 
@@ -203,6 +238,11 @@ json QualityLevel::write() const {
             {"antiAliasing", kAntiAliasingNames[static_cast<size_t>(antiAliasing)]},
             {"renderScale", renderScale},
             {"taaSharpness", taaSharpness},
+            {"upscaler", upscaler},
+            {"upscaleQuality", upscaleQualityName(upscaleQuality)},
+            {"upscaleSharpness", upscaleSharpness},
+            {"generatedFrames", generatedFrames},
+            {"frameGenerator", frameGenerator},
             {"volumetricFog", volumetricFog},
             {"fogTileSize", fogTileSize},
             {"fogSlices", fogSlices},
@@ -239,6 +279,15 @@ void QualityLevel::read(const json& j) {
         if (aa == kAntiAliasingNames[i]) antiAliasing = static_cast<AntiAliasing>(i);
     jsonRead(j, "renderScale", renderScale);
     jsonRead(j, "taaSharpness", taaSharpness);
+    jsonRead(j, "upscaler", upscaler);
+    std::string upscale = upscaleQualityName(upscaleQuality);
+    jsonRead(j, "upscaleQuality", upscale);
+    for (size_t i = 0; i < std::size(kUpscaleQualityNames); ++i)
+        if (upscale == kUpscaleQualityNames[i]) upscaleQuality = static_cast<UpscaleQuality>(i);
+    jsonRead(j, "upscaleSharpness", upscaleSharpness);
+    upscaleSharpness = std::clamp(upscaleSharpness, 0.0f, 1.0f);
+    jsonRead(j, "generatedFrames", generatedFrames);
+    jsonRead(j, "frameGenerator", frameGenerator);
     jsonRead(j, "volumetricFog", volumetricFog);
     jsonRead(j, "fogTileSize", fogTileSize);
     jsonRead(j, "fogSlices", fogSlices);

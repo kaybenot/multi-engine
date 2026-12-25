@@ -44,6 +44,19 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [Steam Audio](https://github.com/ValveSoftware/steam-audio) | 4.8.1 | Apache-2.0 | `me.audio.steamaudio` (prebuilt library) |
 | [Open Image Denoise](https://github.com/RenderKit/oidn) (with oneTBB and oneDNN, Apache-2.0) | 2.5.1 | Apache-2.0 | `me.lightbaking` (prebuilt library, editor only) |
 
+Headers kept in the repository (`packages/<package>/third_party`), without the libraries they belong to:
+
+| Library | Version | License | Used by |
+|---|---|---|---|
+| [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline) (headers) | 2.14.16 | MIT | `me.upscaling.dlss` |
+| [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) (headers) | 2.4.0 | MIT | `me.upscaling.fsr` |
+| [Intel XeSS SDK](https://github.com/intel/xess) (headers) | 3.0.2 | MIT | `me.upscaling.xess` |
+
+**The libraries of these three are not part of the engine and not under its license.** Whoever makes a game accepts the
+vendor's license and downloads them in the Package Manager (`vendorFiles` in the package's `package.json`): NVIDIA's own
+license for DLSS and Reflex, AMD's license of the FSR SDK, the Intel Simplified Software License for XeSS. Game builds
+carry the license files next to the libraries (`Vendor/<package>/`).
+
 ## Fonts
 
 | Font | Version | License | Used by |

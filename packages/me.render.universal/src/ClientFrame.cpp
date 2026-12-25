@@ -355,6 +355,7 @@ void ClientFrame::renderGameView(rhi::CommandList& cmd, uint32_t frameIndex) {
     // the editor's other pictures are not the game: pipelines made here count as gameplay only around this one
     if (config_.editor) device.setPipelinePhase(input_.warmup ? input_.warmup->phase() : rhi::PipelinePhase::Editing);
     const bool warmupFrame = input_.warmup && input_.warmup->wantsWarmupFrame();
+    const QualityLevel quality = renderer.quality();
     if (!sceneHeldByWarmup()) {
         if (!split_) {
             renderView(cmd, frameIndex);
@@ -370,6 +371,9 @@ void ClientFrame::renderGameView(rhi::CommandList& cmd, uint32_t frameIndex) {
         }
     }
     if (warmupFrame) input_.warmup->warmupFrameDone();
+    // frame generation from the next frame on: only the game's own window has a swapchain of its own for it
+    const bool whole = !config_.editor && !split_ && drawScreen_ && overlayViews_.empty() && !sceneHeldByWarmup();
+    if (gameQuality) updateUpscaling(device, &quality, screenUpscaler_, whole);
     if (config_.editor) {
         device.setPipelinePhase(rhi::PipelinePhase::Editing);
         if (gameQuality) applyProjectQuality(renderer, *input_.rendering);
@@ -408,7 +412,10 @@ void ClientFrame::renderView(rhi::CommandList& cmd, uint32_t frameIndex) {
     renderer.setLabel(label);
     if (drawScreen_ && input_.world) {
         const CameraQualityScope quality(renderer, screenSettings_);
+        renderer.setGenerateFrames(!config_.editor && !split_ && overlayViews_.empty());
         render::renderGameView(renderer, cmd, frameIndex, view_, items_, warmupFrame);
+        renderer.setGenerateFrames(false);
+        screenUpscaler_ = renderer.lastUpscaler();
     } else if (!overlayViews_.empty()) {  // split screen: the parts go onto black
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         renderer.clearPicture(cmd, black);

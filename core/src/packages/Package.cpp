@@ -151,6 +151,7 @@ bool PackageManifest::fromJson(const json& j, PackageManifest& out, std::string*
     if (auto it = j.find("platforms"); it != j.end() && it->is_array())
         for (const auto& p : *it)
             if (p.is_string()) out.platforms.push_back(p.get<std::string>());
+    if (auto it = j.find("vendorFiles"); it != j.end() && !VendorFiles::fromJson(*it, out.vendorFiles, error)) return false;
     if (auto it = j.find("samples"); it != j.end() && it->is_array())
         for (const auto& s : *it) {
             if (!s.is_object() || !s.contains("path")) continue;
@@ -201,6 +202,7 @@ json PackageManifest::toJson() const {
     if (!optional.empty()) j["optionalDependencies"] = optional;
     if (!editorOnly.empty()) j["editorDependencies"] = editorOnly;
     if (!platforms.empty()) j["platforms"] = platforms;
+    if (!vendorFiles.empty()) j["vendorFiles"] = vendorFiles.toJson();
     return j;
 }
 
@@ -312,7 +314,9 @@ const char* platformName() {
 void* open(const fs::path& file, std::string* error) {
 #if defined(_WIN32)
     // Dependencies of the library are searched next to it too (prebuilt packages bring theirs).
-    HMODULE h = LoadLibraryExW(file.wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    // Only with a full path: Windows refuses that flag for a bare name ("d3d12.dll": the program's folder and System32).
+    const DWORD beside = file.is_absolute() ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR : 0;
+    HMODULE h = LoadLibraryExW(file.wstring().c_str(), nullptr, beside | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!h && error) {
         char buffer[512] = {};
         FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, GetLastError(), 0, buffer, sizeof(buffer), nullptr);

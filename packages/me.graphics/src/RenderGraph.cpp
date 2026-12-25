@@ -605,7 +605,7 @@ void RenderGraph::compile() {
                 Texture& t = textures_[a.resource];
                 t.firstUse = std::min(t.firstUse, i);
                 t.lastUse = std::max(t.lastUse, i);
-                t.usage |= usageState(a.usage, a.write).imageUsage;
+                t.usage |= usageState(a.usage, a.write).imageUsage | t.desc.extraUsage;
             }
         }
     }

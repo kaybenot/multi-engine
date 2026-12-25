@@ -1,0 +1,72 @@
+# Upscaling and frame generation (DLSS, FSR, XeSS)
+
+Status: **done; tried with the makers' libraries on an RTX 3070** (§6). Affects: `me.graphics` (add-ons to the Vulkan device, frame generators in the swapchain), `me.render.universal` (the upscaler hook), `me.rendering` (settings, C#), core (vendor files of packages), the editor (downloads, builds). New packages: `me.upscaling.fsr`, `me.upscaling.xess`, `me.upscaling.dlss`.
+
+## 1. The problem
+
+Below a render scale of 1 the engine had TAA with temporal upscaling. Players expect the graphics card makers' upscalers and frame generation by name. These are closed libraries with licenses of their own, each with another API, and they reach into places the renderer kept to itself: the Vulkan device's creation, the swapchain, the frame's timing.
+
+| | Library | API we use | License of the binaries |
+|---|---|---|---|
+| NVIDIA | Streamline 2.14.16 with DLSS, DLSS-G, Reflex | Vulkan | NVIDIA's own: for applications, with notice and duties of the game's maker |
+| AMD | FidelityFX (FSR) SDK 2.4.0 | Vulkan | free to redistribute with the notice |
+| Intel | XeSS SDK 3.0.2 | Vulkan (frame generation: Direct3D 12 only) | Intel Simplified Software License: unmodified, with the notice |
+
+The headers of all three are MIT and are in the packages' `third_party/`, except those of XeSS Frame Generation: Intel publishes them without such a license, so `XefgLibrary.h` declares the dozen functions it calls itself.
+
+## 2. Decisions
+
+1. **One hook each for upscalers and frame generators, a package per maker.** `me::render::Upscaler` and `me::render::FrameGenerator` get a `TemporalFrame` (images, jitter, camera) in the renderer's conventions; every package translates. Considered: NVIDIA Streamline as the common layer (it had plug-ins of other makers once; today only NVIDIA's are maintained), Microsoft DirectSR (Direct3D 12 only).
+2. **The engine ships no vendor binaries.** package.json names them (`vendorFiles`: https address, SHA-256, size, the files to keep); the Package Manager shows the license and downloads after a person accepted it. NVIDIA's license does not let an engine under MIT hand its libraries on; the other two would allow it, but one way for all is simpler, and the engine's download stays about 150 MB smaller.
+3. **The game decides, the player may change it, nothing breaks.** Quality levels store names; whatever cannot run is replaced by another one, in the end by TAA.
+4. **The renderer stays on Vulkan.** The makers' Vulkan paths cover everything but XeSS frame generation, which gets a presenter of its own (§4). Considered for it: a Direct3D 12 backend of the renderer (years of upkeep for one library).
+
+## 3. The renderer's side
+
+- `SceneRenderer` asks `Upscalers::choose` with the level's name. `prepare` makes what the sizes need; when it fails the view falls back to TAA and is not asked again until something changes. The pass *Upscale* takes TAA's place (before motion blur, depth of field, bloom and tonemapping): the later passes run at full size.
+- **Conventions** of `TemporalFrame`: jitter = how far the picture's content moves, in pixels right and down (the three SDKs agree on it); motion = now minus before in uv, all three want the way back, hence the negative scales; depth reversed; color linear HDR with the exposure in it.
+- Jitter length `8 · ratio²` and a mip bias of `log2(scale) − 1` (XeSS: `log2(scale)`). Samplers exist per bias.
+- `recordVulkan` puts a library's commands into a command list; the renderer binds everything again after it.
+
+## 4. The device and the swapchain
+
+- `VulkanAddon` (registered when a package's library loads) may add instance and device extensions, features and queues, and may name a library that stands in for the Vulkan loader (Streamline). Without add-ons the device is made exactly as before.
+- **The editor makes its window before a project is open**, so the packages of the project are too late. `loadGraphicsAddons` loads the libraries of those packages whose vendor files are installed before the window. After a download the editor has to start again. A game client loads its packages first.
+- `VulkanFrameGenerator` stands in for the swapchain functions. `FrameGeneration::request` is called every frame by whoever draws the game; when the choice changes, the swapchain is made again through the generator. A frame nobody prepared is presented as it is.
+- **FSR** replaces the swapchain by one of its own and needs three queues besides the renderer's (compute, present, acquire). It submits to the renderer's queue from its own thread, so every use of the queue holds `queueMutex()`.
+- **DLSS** hooks the Vulkan functions itself. DLSS-G is loaded only while it is used, because loaded it costs a copy per frame; Reflex runs with it, fed by `FrameMarker`s. Its swapchain has no vsync (NVIDIA supports that with Direct3D 12 only). No over-the-air updates: a game runs what it was tested with.
+
+- **XeSS** Frame Generation exists for Direct3D 12 only. `XessPresenter` makes a Direct3D 12 device on the same card and Intel's swapchain on the window. The swapchain images the renderer draws into are Direct3D 12 textures that Vulkan imported (`VK_KHR_external_memory_win32`), three of them, each with copies of the depth, the motion and the picture without the UI. One Direct3D 12 fence, imported as a timeline semaphore, orders both sides: drawn (Vulkan), copied and presented (Direct3D 12), free again. Depth goes through a buffer, because Vulkan copies it into a colour format in no other way. The cost: about two copies of the picture per frame. Xe Low Latency is required by the library and gets the `FrameMarker`s.
+
+## 5. Vendor files
+
+`<user cache>/MultiEngine/Vendor/<package>/<version>/`, once per computer. Order of search: `$ME_VENDOR_DIR/<package>`, `Vendor/<package>` next to the program, the user's cache. A download goes to a `.part` folder, is checked against its SHA-256 and only then moved into place. The version is compiled into the package too; a test compares both. `GameBuild` copies the files with their licenses into client builds for the platforms named and warns when they are missing.
+
+## 6. Tests
+
+- `render_tests --gpu <out> --upscaling-only --validation`: stand-ins for an upscaler and a frame generator, on lavapipe: images, sizes, layouts, the direction of the jitter, falling back, changing at run time, the swapchain through a generator.
+- `fsr_tests`, `xess_tests`, `dlss_tests`: the manifest fits the code, reasons, quality settings. `engine_tests`: vendor files of a manifest.
+- `render_tests --vendors <packages folder> [--gpu <out>]`: the real libraries, on Windows with a graphics card and the vendor files (by hand, not in CI). It compares each upscaler's picture, moving and still, with the one drawn at full size and with the engine's own scaling, and watches the window on the screen for frames between the drawn ones.
+
+On an RTX 3070 (driver 616.92, 960x540) every upscaler and the frame generation of FSR and XeSS worked. The difference from the full picture, moving / still:
+
+| Quality | Engine | DLSS | FSR | XeSS |
+|---|---|---|---|---|
+| Native | 0.0038 / 0.0025 | 0.0076 / 0.0059 | 0.0056 / 0.0045 | 0.0072 / 0.0055 |
+| Quality | 0.0068 / 0.0067 | 0.0080 / 0.0062 | 0.0062 / 0.0057 | 0.0076 / 0.0056 |
+| Performance | 0.0103 / 0.0103 | 0.0068 / 0.0055 | 0.0065 / 0.0061 | 0.0083 / 0.0058 |
+
+(The full picture is drawn with the engine's TAA, so the engine's own column has an advantage at Native.) XeSS shows ragged edges on thin things that move; they are clean when still. With frame generation 46 to 49 % of the looks at the screen showed a place between two drawn ones, without it none.
+
+What the card showed that the stand-ins could not: Windows does not load `d3d12.dll` or `nvapi64.dll` by name when asked to search beside the file too (`native::open`), and Streamline and FSR use Vulkan features they do not ask for (`requestDevice` of their add-ons).
+
+## 7. Open
+
+- XeSS Frame Generation starts again with every new size of the window.
+- No mask for particles and transparent surfaces that have no motion vectors: they may leave trails.
+- Samplers of terrains and of renderer extensions with their own do not get the mip bias.
+- The Frame Debugger shows the upscaling as one step and cannot replay into it.
+- DLSS on Linux.
+- DLSS Frame Generation was never seen working: it needs a GeForce RTX 40.
+- DLSS upscaling with the frame generation of FSR or XeSS: Streamline says once that its `presentCommon()` was not observed, because those present past it. The picture is right and memory stayed flat for 6000 frames; changing the window's size in this state was not measured.
+- Mistakes inside AMD's library that Vulkan validation reports (formats its shaders declare, the state of its back buffers, three small semaphores left by each of its swapchains) are AMD's to repair; `vendor_test.inl` lists them.

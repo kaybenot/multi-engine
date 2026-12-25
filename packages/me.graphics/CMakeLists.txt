@@ -10,6 +10,7 @@ set(_vulkan_sources
     src/VulkanContext.cpp
     src/VulkanDevice.cpp
     src/VulkanWindow.cpp
+    src/VulkanAddon.cpp
     src/VmaImpl.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
 set(_vulkan_link me_volk)
@@ -48,6 +49,7 @@ me_add_package(
         ${_fonts}
         src/InputCollector.cpp
         src/RenderGraph.cpp
+        src/FrameGeneration.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
         ${_vulkan_sources}
     LINK ${_vulkan_link} me_imgui SDL3::SDL3)

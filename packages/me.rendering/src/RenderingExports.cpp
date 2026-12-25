@@ -2,6 +2,9 @@
 // [DllImport("me.rendering")]: run-time changes of volume profiles, the quality level.
 #include <algorithm>
 #include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "me/assets/Mesh.h"
 #include "me/assets/RuntimeMeshes.h"
@@ -56,6 +59,62 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         default: break;
     }
 }
+
+namespace {
+int32_t copyText(const std::string& text, char* out, int32_t size) {
+    if (out && size > 0) {
+        const size_t n = std::min(text.size(), static_cast<size_t>(size - 1));
+        std::memcpy(out, text.data(), n);
+        out[n] = '\0';
+    }
+    return static_cast<int32_t>(text.size());
+}
+const std::vector<UpscalingInfo::Entry>& upscalingEntries(int32_t generators) {
+    return generators ? upscalingInfo().frameGenerators : upscalingInfo().upscalers;
+}
+}  // namespace
+
+// The player's upscaling (UpscalingOverrides): which 0 quality, 1 sharpness, 2 generated frames; value < 0 = the quality level's.
+extern "C" ME_EXPORT float meRenderingGetUpscaling(int32_t which) {
+    const UpscalingOverrides& o = upscalingOverrides();
+    return which == 0 ? static_cast<float>(o.quality) : which == 1 ? o.sharpness : which == 2 ? static_cast<float>(o.generatedFrames) : -1.0f;
+}
+extern "C" ME_EXPORT void meRenderingSetUpscaling(int32_t which, float value) {
+    UpscalingOverrides& o = upscalingOverrides();
+    const int whole = value < 0.0f ? -1 : static_cast<int>(value + 0.5f);
+    if (which == 0) o.quality = whole;
+    else if (which == 1) o.sharpness = value < 0.0f ? -1.0f : value;
+    else if (which == 2) o.generatedFrames = whole;
+}
+// which: 0 the player's upscaler, 1 the player's frame generator (UTF-8, null = the quality level's; read: -1 = the level's),
+// 2 the upscaler in use, 3 the frame generator in use (only read).
+extern "C" ME_EXPORT int32_t meRenderingGetUpscalingName(int32_t which, char* out, int32_t size) {
+    const UpscalingOverrides& o = upscalingOverrides();
+    if (which == 0) return o.upscaler ? copyText(*o.upscaler, out, size) : -1;
+    if (which == 1) return o.frameGenerator ? copyText(*o.frameGenerator, out, size) : -1;
+    return copyText(which == 2 ? upscalingInfo().upscaler : upscalingInfo().frameGenerator, out, size);
+}
+extern "C" ME_EXPORT void meRenderingSetUpscalingName(int32_t which, const char* name) {
+    std::optional<std::string>& target = which == 0 ? upscalingOverrides().upscaler : upscalingOverrides().frameGenerator;
+    if (name) target = name;
+    else target.reset();
+}
+// What can run here: generators 0 upscalers / 1 frame generators.
+extern "C" ME_EXPORT int32_t meRenderingUpscalingCount(int32_t generators) { return static_cast<int32_t>(upscalingEntries(generators).size()); }
+// text: 0 id, 1 name, 2 why it cannot run
+extern "C" ME_EXPORT int32_t meRenderingUpscalingText(int32_t generators, int32_t index, int32_t text, char* out, int32_t size) {
+    const auto& list = upscalingEntries(generators);
+    if (index < 0 || static_cast<size_t>(index) >= list.size()) return 0;
+    const UpscalingInfo::Entry& e = list[static_cast<size_t>(index)];
+    return copyText(text == 0 ? e.id : text == 1 ? e.name : e.reason, out, size);
+}
+// -1 it cannot run, else the most frames it generates (upscalers: 0)
+extern "C" ME_EXPORT int32_t meRenderingUpscalingState(int32_t generators, int32_t index) {
+    const auto& list = upscalingEntries(generators);
+    if (index < 0 || static_cast<size_t>(index) >= list.size() || !list[static_cast<size_t>(index)].available) return -1;
+    return static_cast<int32_t>(list[static_cast<size_t>(index)].maxFrames);
+}
+extern "C" ME_EXPORT int32_t meRenderingGeneratedFrames() { return static_cast<int32_t>(upscalingInfo().generatedFrames); }
 
 // The graphics device (GraphicsInfo): backend 0 none / 1 Vulkan / 2 WebGPU, tier 0 Full / 1 Compat.
 extern "C" ME_EXPORT int32_t meRenderingGraphicsBackend() { return static_cast<int32_t>(graphicsInfo().backend); }

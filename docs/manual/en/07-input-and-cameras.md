@@ -250,7 +250,7 @@ minimap.RequestRender();        // draws in the next frame
 
 #### Cheaper cameras
 
-Every camera draws with the game's quality level (Project Settings → Rendering → Quality, `GraphicsSettings.QualityLevel`). A mirror or a monitor rarely needs all of it, so a camera can leave parts out. The camera's inspector has a **Quality** list with ready-made levels, and **Effects** below it to choose one by one:
+Every camera draws with the game's quality level (Project Settings → Quality, `GraphicsSettings.QualityLevel`). A mirror or a monitor rarely needs all of it, so a camera can leave parts out. The camera's inspector has a **Quality** list with ready-made levels, and **Effects** below it to choose one by one:
 
 | Quality | In code | What it draws |
 |---|---|---|

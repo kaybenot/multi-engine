@@ -1,11 +1,13 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
+// --vendors <packages folder>: only the real DLSS, FSR and XeSS, on a graphics card (vendor_test.inl).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <thread>
@@ -21,6 +23,7 @@
 #include <string_view>
 #include <vector>
 
+#include <SDL3/SDL.h>
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
@@ -40,7 +43,11 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
+#include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
+#include "me/render/Upscaler.h"
+#include "me/render/VulkanAddon.h"
+#include "me/render/VulkanContext.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
 #endif
@@ -67,6 +74,17 @@
 #include "me/vegetation/VegetationStore.h"
 #include "me/terrain/TerrainTiles.h"
 #include "me/testing/Check.h"
+#ifdef _WIN32  // the screen, for vendor_test.inl
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#undef near
+#undef far
+#endif
 
 using namespace me;
 using namespace me::render;
@@ -446,6 +464,7 @@ bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
 bool g_materialsOnly = false;  // --materials-only: of the GPU tests only Standard Lit's maps, Layered Lit and normal maps placed in the world
 bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear coat, cloth and glass
+bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -521,6 +540,8 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "decal_test.inl"
 #include "terrain_test.inl"
 #include "vegetation_test.inl"
+#include "upscaling_test.inl"
+#include "vendor_test.inl"
 #include "texture_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
@@ -2040,7 +2061,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly) {
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
         if (g_materialsOnly) {
             testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
@@ -2056,6 +2077,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCameraTargets(app, scene, outPrefix);
             testCameraEffects(app, scene, outPrefix);
         }
+        if (g_upscalingOnly) testUpscaling(app, scene, outPrefix);
         if (g_uiOnly) {
             testUiTextures(app, scene, outPrefix);
             testUiLayers(app, scene, outPrefix);
@@ -3707,6 +3729,7 @@ void testCameraPlan() {
     CHECK(cameraRenderDue(manual, 3, 3, 0, false) && !cameraRenderDue(manual, 3, 4, 1, false));
 
     testCameraQuality();
+    testUpscalingSettings();
 
     // .rendertexture: the size, clamped; what is not JSON is refused
     RenderTextureAsset rt;
@@ -4012,7 +4035,7 @@ void testShaderTrace() {
 }
 
 int main(int argc, char** argv) {
-    std::string gpuOut, vfxDir;
+    std::string gpuOut, vfxDir, vendorPackages;
     bool validation = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
@@ -4027,10 +4050,12 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--decals-only") == 0) g_decalsOnly = true;
         else if (std::strcmp(argv[i], "--occlusion-only") == 0) g_occlusionOnly = true;
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
+        else if (std::strcmp(argv[i], "--upscaling-only") == 0) g_upscalingOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
+        else if (std::strcmp(argv[i], "--vendors") == 0 && i + 1 < argc) vendorPackages = argv[++i];
         else if (std::strcmp(argv[i], "--materials-only") == 0) g_materialsOnly = true;
         else if (std::strcmp(argv[i], "--material-types-only") == 0) g_materialTypesOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
@@ -4040,6 +4065,11 @@ int main(int argc, char** argv) {
 #ifdef ME_WEBGPU_BACKEND
     registerWebGpuBackend();
 #endif
+    if (!vendorPackages.empty()) {  // (alone: the packages take part in making the device)
+        testVendors(vendorPackages, outputPrefix(argv[0], gpuOut.empty() ? std::string("vendors") : gpuOut), validation);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     testRangeAllocator();
     testCascades();
     testCascadeFit();
