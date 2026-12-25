@@ -274,7 +274,7 @@ float3 meTypeMainLight(MEBrdf b, float3 positionWS, float4 mask)
 #endif
     shadow = min(shadow, lerp(1.0, meScreenShadow(positionWS), facing));
 #endif
-    s.radiance *= shadow * meCloudShadow(positionWS);
+    s.radiance *= shadow * meCloudShadow(positionWS) * meMainLightPattern(positionWS);
     MELightSample coat = s;
     coat.specularA = b.type.coatA;
     return meTypeDirect(b, s, coat);

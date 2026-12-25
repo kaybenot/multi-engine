@@ -12,6 +12,7 @@
 #include "me_core.slang"
 #include "me_shadows.slang"
 #include "me_screen.slang"
+#include "me_lightpatterns.slang"
 #include "me_surface_types.slang"
 
 struct MESurface
@@ -45,9 +46,10 @@ struct MELight
     float4 colorType;      // rgb = linear color * intensity, w = type (ME_LIGHT_*)
     float4 directionCos;   // xyz = where the light points (spot / area / directional), w = cos(outer angle)
     float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided;
-                           // w = its channel in the shadow masks of lightmaps (1-4, 0: none)
-    float4 right;          // area: xyz = right axis; w = shadow strength
-    float4 up;             // area: xyz = up axis; w = first shadow view + 1 (0 = no shadows)
+                           // point, spot, directional: y = the layer of its pattern + 1 (0: none; spot: negative = around it),
+                           // z = directional: 1 / the pattern's size; w = its channel in the shadow masks of lightmaps (1-4, 0: none)
+    float4 right;          // area, patterns: xyz = right axis; w = shadow strength
+    float4 up;             // area, patterns: xyz = up axis; w = first shadow view + 1 (0 = no shadows)
     // Reflection probes: positionRange = middle of the box, radius of what it reaches; colorType.x = its cube, y = intensity,
     // z = brightness adaptation; directionCos = where the picture was taken from the middle (along the axes), blend distance;
     // params = half the size, w = 1 box projection; right, up = axes, right.w = 1 fully shown (draw distance)
@@ -372,6 +374,25 @@ struct MELightSample
 };
 
 // One light of the list (point / spot / area / extra directional) at a surface point.
+// What the pattern of a point, spot or directional light lets through at p (me_lightpatterns.slang).
+float3 meLightPattern(MELight light, float3 p)
+{
+    float layer = abs(light.params.y) - 1.0;
+    if (layer < -0.5)
+        return 1.0;
+    float3 d = p - light.positionRange.xyz;
+    uint type = uint(light.colorType.w);
+    float3 forward = light.directionCos.xyz;
+    if (type == ME_LIGHT_DIRECTIONAL)
+        return meParallelPattern(layer, light.params.z, light.right.xyz, light.up.xyz, d, p);
+    if (type == ME_LIGHT_POINT)
+        return meRoundPattern(layer, -light.up.xyz, light.right.xyz, forward, d, p);
+    if (light.params.y < 0.0)
+        return meRoundPattern(layer, forward, light.right.xyz, light.up.xyz, d, p);
+    float cosOuter = max(light.directionCos.w, 0.02);  // (a picture cannot be spread over half the world)
+    return meConePattern(layer, forward, light.right.xyz, light.up.xyz, sqrt(1.0 - cosOuter * cosOuter) / cosOuter, d, p);
+}
+
 MELightSample meSampleLight(MEBrdf b, MELight light, float3 p)
 {
     MELightSample o;
@@ -384,7 +405,7 @@ MELightSample meSampleLight(MEBrdf b, MELight light, float3 p)
     {
         o.l = -light.directionCos.xyz;
         o.specularL = o.l;
-        o.radiance = color;
+        o.radiance = color * meLightPattern(light, p);
         return o;
     }
     float range = light.positionRange.w;
@@ -436,6 +457,8 @@ MELightSample meSampleLight(MEBrdf b, MELight light, float3 p)
         atten *= s * s;
     }
     o.radiance = color * atten;
+    if (atten > 0.0)
+        o.radiance *= meLightPattern(light, p);
     return o;
 }
 
@@ -770,7 +793,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
         shadow = min(shadow, meScreenShadow(positionWS));  // contact shadows: what the cascades are too coarse for
 #endif
-        sun *= shadow * meCloudShadow(positionWS);
+        sun *= shadow * meCloudShadow(positionWS) * meMainLightPattern(positionWS);
     }
     float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
 #endif

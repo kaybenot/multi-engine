@@ -6,8 +6,8 @@ What the world looks like, as plain data that every process shares. This package
 |---|---|
 | [Model](api:Model) | a mesh with a material, tint, shadow flags and rendering layers; a new one is the built-in cube with the Default Lit material (details below) |
 | [Foliage](api:Foliage) | many copies of one model (grass, bushes, trees) drawn without an entity each: the copies are in a `.foliage` file and drawn as instances of one mesh, up to a distance from the camera. Hierarchy → **Convert to Foliage** makes one from entities that show the same model |
-| [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows |
-| [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
+| [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows, optionally with a [pattern](#patterns-of-lights) |
+| [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed; point and spot lights can cast a pattern ([below](#patterns-of-lights)) |
 | [LightBaking](api:LightBaking) | what a bake of the light does with a `Static` entity: a lightmap (as without the component), light probes only, or nothing; and how fine its lightmap is. Lights have a `Mode` for the same purpose. See the manual, [light modes](shadows-and-gi.md) |
 | [ReflectionProbe](api:ReflectionProbe) | what shiny surfaces in a box reflect: the surroundings of one place in it, baked, taken on demand or live |
 | [Decal](api:Decal) | a picture thrown onto the surfaces in a box: dirt, cracks, markings; marks from code: [Decals](api:Decals) (manual: [Decals](decals.md)) |
@@ -19,6 +19,36 @@ What the world looks like, as plain data that every process shares. This package
 Light units are physical (lux, lumens, EV100): see [Volumes](volumes.md#units).
 
 Assets: `.volume` (volume profiles), `.reflectionprobe` (what a reflection probe saw when it was baked), `.rendertexture` (render textures: a size in pixels; a camera draws the picture, materials and UI images show it), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
+
+## Patterns of lights
+
+The **Cookie** of a light is a texture it shines through. It colors the light and darkens it, never brightens it: `Intensity` stays the brightness where the texture is white.
+
+| Light | A picture | A light profile (`.ies`) |
+|---|---|---|
+| [SpotLight](api:SpotLight) | over the whole cone, upright as the entity is: a torch's rings, a window, a projector | around the forward axis, as far as the cone is open |
+| [PointLight](api:PointLight) | a panorama around the lamp (twice as wide as high, its middle in front of the entity): a lantern | the lamp's bottom points along the entity's -Y |
+| [DirectionalLight](api:DirectionalLight) | repeats every `CookieSize` meters around the entity's position and moves with it: shadows of clouds or leaves, a grating. The texture should tile | ignored |
+
+Makers of lamps publish **`.ies` files** (IES LM-63) that say how bright a lamp is in each direction: the soft edges and rings on a wall that a plain cone does not have. Put the file into `Assets` and choose it as the cookie. Only its shape is used, 1 in the brightest direction. For a spot light open the cone wide enough for the lamp (Outer Angle up to about 85°), or the cone cuts it off. Photometry of type C is read, which is what lamps for buildings and streets use.
+
+```csharp
+// Scripts/Server/CloudShadowSystem.cs
+using System.Numerics;
+
+/// <summary>Clouds drift over the land: the sun's pattern moves with its entity.</summary>
+public sealed class CloudShadowSystem : ServerSystem
+{
+    /// <summary>Moves the sun's entity, not its direction.</summary>
+    public override void OnTick(float dt)
+    {
+        foreach (var e in World.Query<Transform, DirectionalLight>())
+            World.Get<Transform>(e).Position += new Vector3(3, 0, 1) * dt;
+    }
+}
+```
+
+How sharp patterns are is **Decal resolution** in Project Settings → Quality. Fog, water and transparent materials show them too. Area lights have none, and [baked light](shadows-and-gi.md) does not see them: leave a light with a cookie *Live* or *Mixed*.
 
 ## A model's mesh and material
 

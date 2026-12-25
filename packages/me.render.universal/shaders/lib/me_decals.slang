@@ -11,13 +11,7 @@
 //   color:    rgb = sRGB-encoded color x alpha, a = alpha
 //   surface:  rg = normal (x, y in 0..1), b = roughness, a = metallic
 //   emission: rgb = sRGB-encoded color
-[[vk::binding(30, 0)]] Texture2DArray<float4> meDecalMaps;
-#if !ME_BACKEND_WEBGPU
-[[vk::binding(31, 0)]] SamplerState meDecalSampler;  // linear, clamped, mipmapped, anisotropic
-#else
-// (a browser gives a stage 16 samplers and materials want most of them: the sky's does, a little blurry at flat angles)
-#define meDecalSampler meSkySampler
-#endif
+// (meDecalMaps, meDecalSampler: me_lightpatterns.slang, the patterns of lights are layers of it too)
 
 bool meHasDecals() { return meFrame.reflectionProbes.w > 0.5; }
 

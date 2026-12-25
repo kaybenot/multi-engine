@@ -34,7 +34,7 @@ target_include_directories(me_rendering SYSTEM PRIVATE ${bcdec_SOURCE_DIR})
 # Texture compression (editor/TextureCompression.h), for the texture importer and what the editor bakes: a static library
 # without UI, so the tests use it too.
 if(TARGET me_texture_encoders)
-    add_library(me_texture_compression STATIC editor/TextureCompression.cpp editor/Bc6h.cpp)
+    add_library(me_texture_compression STATIC editor/TextureCompression.cpp editor/Bc6h.cpp editor/LightProfile.cpp)
     target_include_directories(me_texture_compression PUBLIC editor)
     target_link_libraries(me_texture_compression PUBLIC me_rendering PRIVATE me_texture_encoders)
     set_target_properties(me_texture_compression PROPERTIES POSITION_INDEPENDENT_CODE ON)

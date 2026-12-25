@@ -282,8 +282,8 @@ rhi::Sampler VulkanContext::createSampler(const rhi::SamplerDesc& d) {
     si.addressModeV = static_cast<VkSamplerAddressMode>(d.addressV);
     si.addressModeW = static_cast<VkSamplerAddressMode>(d.addressW);
     si.mipLodBias = std::clamp(d.mipLodBias, -maxLodBias_, maxLodBias_);
-    si.anisotropyEnable = d.maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
     si.maxAnisotropy = std::min(d.maxAnisotropy, caps_.maxAnisotropy);
+    si.anisotropyEnable = si.maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
     si.compareEnable = d.compare ? VK_TRUE : VK_FALSE;
     si.compareOp = static_cast<VkCompareOp>(d.compareOp);
     si.minLod = d.minLod;

@@ -443,6 +443,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
             for (int row = 0; row < 3; ++row) m.m[3][row] = column[row];
     }
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
+    view.lighting.sunPosition = view.lighting.sunPosition - origin;
     for (SceneFogVolume& f : view.lighting.fogVolumes) f.position = f.position - origin;
     for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
     for (SceneDecal& d : view.lighting.decals) d.position = d.position - origin;
@@ -547,6 +548,7 @@ bool SceneRenderer::bakeReflectionProbe(const SceneView& world, std::span<const 
     view.renderOrigin = origin;
     view.cameraPosition = world.cameraPosition - origin;
     for (SceneLight& l : view.lighting.lights) l.position = l.position - origin;
+    view.lighting.sunPosition = view.lighting.sunPosition - origin;
     for (SceneReflectionProbe& p : view.lighting.reflectionProbes) p.position = p.position - origin;
     for (SceneDecal& d : view.lighting.decals) d.position = d.position - origin;
     SceneReflectionProbe local = probe;
@@ -776,11 +778,25 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
 
     // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
     preExposure_ = capture_.active ? capture_.preExposure : post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
+    if (decals_)  // what lights cast: before they are packed, which says where each one's pattern is
+        decals_->beginPatterns(cmd, frameIndex, view.lighting, quality_, [&](uint64_t asset) {
+            Decals::Picture p;
+            uint32_t w = 0, h = 0;
+            p.view = textureView(asset, &p.width, &p.height);
+            p.serial = p.view ? textureSerial(asset) : 0;
+            p.loading = !p.view && !texturesByAsset_.contains(asset);
+            p.lightProfile = lightProfile(asset);
+            p.changing = renderTextureSize(asset, w, h);
+            return p;
+        });
     scaledLights_.assign(view.lighting.lights.begin(), view.lighting.lights.end());
     for (SceneLight& l : scaledLights_) {
         const bool inBake = view.lighting.baked && l.mode == LightMode::Baked;  // (what a loaded bake holds is not drawn again)
         l.intensity = inBake ? 0.0f : shaderIntensity(l, preExposure_);
         l.castShadows &= !inBake;
+        const Decals::Pattern pattern = decals_ ? decals_->pattern(l.cookie) : Decals::Pattern{};
+        l.patternLayer = pattern.layer;
+        l.patternRound = pattern.profile;
     }
 
     if (probes_) probes_->prepare(cmd, current_, view.lighting.probes, view.renderOrigin, view.cameraPosition, view.farPlane);
@@ -1820,6 +1836,24 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         if (reflections_) reflections_->frameData(preExposure_, fd.reflectionProbes);
         if (decalMaterials) fd.reflectionProbes[3] = 1.0f;
+        if (decals_) {
+            fd.lightPatterns[0] = static_cast<float>(decals_->resolution());
+            fd.lightPatterns[1] = static_cast<float>(decals_->mips() - 1);
+            // (a light profile needs a place it shines from: the sun has none)
+            if (const Decals::Pattern p = decals_->pattern(l.sunCookie); p.layer >= 0 && !p.profile) {
+                // (the pattern repeats: its copy next to the camera, so that floats are exact also far from the sun's entity)
+                double middle[3] = {l.sunPosition.exactX(), l.sunPosition.exactY(), l.sunPosition.exactZ()};
+                const double size = std::max(l.sunCookieSize, 0.001f);
+                for (const Vec3& axis : {l.sunRight, l.sunUp}) {
+                    const double a[3] = {axis.x, axis.y, axis.z}, along = middle[0] * a[0] + middle[1] * a[1] + middle[2] * a[2];
+                    for (int i = 0; i < 3; ++i) middle[i] -= a[i] * std::round(along / size) * size;
+                }
+                const Vec3 rows[3] = {l.sunRight, l.sunUp, Vec3{static_cast<float>(middle[0]), static_cast<float>(middle[1]), static_cast<float>(middle[2])}};
+                for (int i = 0; i < 3; ++i) fd.sunPattern[i][0] = rows[i].x, fd.sunPattern[i][1] = rows[i].y, fd.sunPattern[i][2] = rows[i].z;
+                fd.sunPattern[0][3] = static_cast<float>(p.layer + 1);
+                fd.sunPattern[1][3] = 1.0f / std::max(l.sunCookieSize, 0.001f);
+            }
+        }
         fd.clusterGrid[0] = static_cast<float>(ClusteredLights::kX);
         fd.clusterGrid[1] = static_cast<float>(ClusteredLights::kY);
         fd.clusterGrid[2] = static_cast<float>(ClusteredLights::kZ);
