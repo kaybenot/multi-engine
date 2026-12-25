@@ -279,7 +279,7 @@ bool SceneRenderer::queueUiLayer(UiLayerDraw draw, uint64_t uiFrame, UiLayer& ou
         image = textureView(draw.mask.image);
         if (!image) return false;
         const rhi::Texture texture = textureImage(draw.mask.image);
-        srgb = texture && ctx_->textureDesc(texture).format == rhi::Format::RGBA8Srgb;
+        srgb = texture && rhi::isSrgb(ctx_->textureDesc(texture).format);
     }
     return pass->queueLayer(std::move(draw), image, srgb, uiFrame, out);
 }

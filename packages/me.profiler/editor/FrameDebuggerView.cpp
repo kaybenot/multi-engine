@@ -140,6 +140,13 @@ const char* captureFormatName(rhi::Format f) {
         case F::RGB32Float: return "RGB32Float";
         case F::RGBA32Float: return "RGBA32Float";
         case F::RG11B10Float: return "RG11B10Float";
+        case F::RGB9E5Float: return "RGB9E5Float";
+        case F::BC1Unorm: return "BC1Unorm";
+        case F::BC1Srgb: return "BC1Srgb";
+        case F::BC5Unorm: return "BC5Unorm";
+        case F::BC6HUfloat: return "BC6HUfloat";
+        case F::BC7Unorm: return "BC7Unorm";
+        case F::BC7Srgb: return "BC7Srgb";
         case F::D16Unorm: return "D16Unorm";
         case F::X8D24Unorm: return "X8D24Unorm";
         case F::D32Float: return "D32Float";

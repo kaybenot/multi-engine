@@ -37,7 +37,7 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
         if (shader) out = *shader;
         return shader != nullptr;
     };
-    loader.texture = [db](uint64_t id, TextureData& out) { return readTexture(db->importedPath(id, ".tex"), out); };
+    loader.texture = [db](uint64_t id, TextureData& out) { return readTextureForDevice(db->importedPath(id, ".tex"), out); };
     loader.effect = [db](uint64_t id, vfx::CompiledEffect& out) {
         if (db != activeAssets()) return vfx::readCompiledEffect(db->importedPath(id, ".vfxc"), out);
         registerRenderingAssetLoaders();
@@ -754,7 +754,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         for (int i = 0; i < 3; ++i) si.sunColor[i] = view.lighting.sunColor[i];
         si.preExposure = preExposure_;
         if (view.environment.sky.type == static_cast<int32_t>(SkyType::Cubemap) && view.environment.cubemapSky.texture)
-            si.panorama = textureView(view.environment.cubemapSky.texture);
+            si.panorama = textureView(view.environment.cubemapSky.texture, &si.panoramaWidth);
         return sky_->record(si);
     }();
     auto readSky = [this, skyRecorded](RGBuilder& b) {

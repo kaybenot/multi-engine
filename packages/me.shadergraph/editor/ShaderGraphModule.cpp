@@ -79,6 +79,7 @@ struct TexturePreview {
     rhi::TextureView view = {};
     uint64_t set = 0;  // ImGui texture
     uint32_t width = 0, height = 0;
+    std::string stored;  // the format and size in graphics memory
 };
 
 class ShaderGraphModule final : public EditorPackage {
@@ -573,7 +574,13 @@ private:
         ImGui::SeparatorText(tr("Import"));
         int kind = static_cast<int>(s.kind);
         const char* kinds[] = {tr("Color (sRGB)"), tr("Normal map"), tr("Data (linear: masks, roughness, ...)")};
-        if (ImGui::Combo(tr("Texture type"), &kind, kinds, 3)) s.kind = static_cast<TextureKind>(kind), c = true;
+        const bool hdr = asset.path.extension() == ".hdr";  // always linear color
+        if (hdr) ImGui::TextDisabled("%s", tr("HDR picture: linear values, brighter than white too"));
+        else if (ImGui::Combo(tr("Texture type"), &kind, kinds, 3)) s.kind = static_cast<TextureKind>(kind), c = true;
+        int compression = static_cast<int>(s.compression);
+        const char* compressions[] = {tr("None (exact, 4 to 8 times the memory)"), tr("Low (half the memory of Standard)"), tr("Standard"), tr("High (slower import)")};
+        if (ImGui::Combo(tr("Compression"), &compression, compressions, 4)) s.compression = static_cast<TextureCompression>(compression), c = true;
+        ImGui::SetItemTooltip("%s", tr("How the graphics card stores the texture. Low suits distant and noisy pictures without transparency; None pixel art and look-up tables. Normal maps and HDR pictures have a format of their own, which Low does not change."));
         c |= ImGui::Checkbox(tr("Mipmaps"), &s.mipmaps);
         static const int sizes[] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384};
         int index = 7;
@@ -593,9 +600,13 @@ private:
             texturePreview_.asset = asset.id;
             texturePreview_.view = context_->renderer().textureView(asset.id, &texturePreview_.width, &texturePreview_.height);
             if (texturePreview_.view) texturePreview_.set = me::render::uiAddTexture(texturePreview_.view);
+            if (TextureData data; readTexture(context_->assets().importedPath(asset.id, ".tex"), data))
+                texturePreview_.stored = std::format("{}, {}", textureFormatName(data.format),
+                                                     data.bytes() < (1u << 20) ? std::format("{:.1f} KB", static_cast<double>(data.bytes()) / 1024.0)
+                                                                               : std::format("{:.1f} MB", static_cast<double>(data.bytes()) / 1048576.0));
         }
         if (texturePreview_.set) {
-            ImGui::TextDisabled("%s", trf("{} x {}", texturePreview_.width, texturePreview_.height).c_str());
+            ImGui::TextDisabled("%s", (trf("{} x {}", texturePreview_.width, texturePreview_.height) + ", " + texturePreview_.stored).c_str());
             const float w = std::min(ImGui::GetContentRegionAvail().x, 320.0f);
             const float h = w * static_cast<float>(texturePreview_.height) / static_cast<float>(std::max(texturePreview_.width, 1u));
             ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(texturePreview_.set))), ImVec2(w, h));

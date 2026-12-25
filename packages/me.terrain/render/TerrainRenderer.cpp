@@ -69,7 +69,7 @@ float edgeReach(Vec3 mn, Vec3 mx, Vec3 eye) {
     return 0.01f + 0.0006f * std::sqrt(lengthSq(far));
 }
 
-// Bilinear resample of an RGBA8 image (from the source mip closest above the target size).
+// Bilinear resample of a texture to RGBA8 (from the source mip closest above the target size).
 std::vector<uint8_t> resample(const TextureData& t, uint32_t size) {
     std::vector<uint8_t> out(size_t{size} * size * 4, 255);
     if (t.mips.empty() || t.width == 0 || t.height == 0) return out;
@@ -79,7 +79,7 @@ std::vector<uint8_t> resample(const TextureData& t, uint32_t size) {
         w = std::max(1u, w / 2);
         h = std::max(1u, h / 2);
     }
-    const std::vector<uint8_t>& src = t.mips[level];
+    const std::vector<uint8_t> src = texturePixels(t, level);
     if (src.size() < size_t{w} * h * 4) return out;
     for (uint32_t y = 0; y < size; ++y)
         for (uint32_t x = 0; x < size; ++x) {

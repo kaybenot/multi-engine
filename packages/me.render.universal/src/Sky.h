@@ -51,6 +51,7 @@ public:
         float sunColor[3] = {1, 1, 1};  // linear
         float preExposure = 1.0f;
         rhi::TextureView panorama = {};  // cubemap sky texture (SHADER_READ_ONLY)
+        uint32_t panoramaWidth = 0;
     };
     // This frame's sky resources (LUTs, cube faces, harmonics, aerial perspective): passes added to
     // the graph before the opaque pass. Returns false when there is no sky (type None).

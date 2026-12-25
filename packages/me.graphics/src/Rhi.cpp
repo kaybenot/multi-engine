@@ -47,14 +47,25 @@ uint32_t bytesPerPixel(Format f) {
     }
 }
 
+bool isSrgb(Format f) { return f == Format::RGBA8Srgb || f == Format::BGRA8Srgb || f == Format::BC1Srgb || f == Format::BC7Srgb; }
+
+uint32_t bytesPerBlock(Format f) {
+    if (!isCompressed(f)) return bytesPerPixel(f);
+    return f == Format::BC1Unorm || f == Format::BC1Srgb ? 8 : 16;
+}
+
+uint64_t levelBytes(Format f, uint32_t width, uint32_t height) {
+    if (isCompressed(f)) return uint64_t{(width + 3) / 4} * ((height + 3) / 4) * bytesPerBlock(f);
+    return uint64_t{width} * height * bytesPerPixel(f);
+}
+
 uint64_t textureBytes(const TextureDesc& desc) {
     uint64_t total = 0;
     for (uint32_t m = 0; m < std::max(desc.mips, 1u); ++m) {
-        const uint64_t w = std::max(desc.width >> m, 1u), h = std::max(desc.height >> m, 1u);
         const uint64_t d = desc.type == TextureType::Tex3D ? std::max(desc.depth >> m, 1u) : 1u;
-        total += w * h * d;
+        total += levelBytes(desc.format, std::max(desc.width >> m, 1u), std::max(desc.height >> m, 1u)) * d;
     }
-    return total * std::max(desc.layers, 1u) * std::max(desc.samples, 1u) * bytesPerPixel(desc.format);
+    return total * std::max(desc.layers, 1u) * std::max(desc.samples, 1u);
 }
 
 std::vector<uint8_t> readTexture(Device& device, Texture texture, uint32_t width, uint32_t height, Layout layout, Stages stages) {

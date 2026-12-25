@@ -11,12 +11,30 @@ macro(me_fetch_sources name url)
     FetchContent_MakeAvailable(${name})
 endmacro()
 
+# Single files of a repository (its archive has far more than is used), checked by their SHA-256: they land in <name>'s folder
+# of the build's downloads. The variable <name>_SOURCE_DIR says where; cmake/Sdk.cmake installs the LICENSE among them.
+#   me_fetch_files(<name> <address of the folder> <path>=<sha256> ...)
+macro(me_fetch_files name url)
+    set(${name}_SOURCE_DIR ${CMAKE_BINARY_DIR}/_deps/${name}-files)
+    foreach(_entry ${ARGN})
+        string(REPLACE "=" ";" _entry "${_entry}")
+        list(GET _entry 0 _file)
+        list(GET _entry 1 _hash)
+        get_filename_component(_file_name ${_file} NAME)
+        file(DOWNLOAD ${url}/${_file} ${${name}_SOURCE_DIR}/${_file_name} EXPECTED_HASH SHA256=${_hash} TLS_VERIFY ON)
+    endforeach()
+    set_property(GLOBAL APPEND PROPERTY ME_FETCHED_FILES "${name}|${${name}_SOURCE_DIR}")
+endmacro()
+
 # --- nlohmann/json: scenes, prefabs, project files, .meta files ----------------------------
 FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
 FetchContent_MakeAvailable(nlohmann_json)
 
 # --- zstd: compression of content packages (.mepak), shared with the web probe -----------
 include(${CMAKE_CURRENT_LIST_DIR}/DependenciesZstd.cmake)
+
+# --- bcdec: unpacks compressed textures (me.rendering): for devices that cannot sample them and code that looks at texels
+me_fetch_sources(bcdec https://github.com/iOrange/bcdec/archive/80859ed3b7afb1c527a2a99d70c61457bea72d0c.tar.gz)
 
 # --- ENet6: UDP transport for the game server and client (reliable + unreliable channels) ----
 # A maintained fork of ENet 1.3 (the same protocol on the wire) with IPv6: ENet itself is IPv4 only. The commit is
