@@ -15,6 +15,7 @@
 #include <cctype>
 #include <cstring>
 
+#include <SDL3/SDL_surface.h>
 #include <nlohmann/json.hpp>
 
 #include "ComponentTree.h"
@@ -30,6 +31,7 @@
 #include "ProjectScan.h"
 #include "ProjectTools.h"
 #include "ScenePalette.h"
+#include "StandardLitGraph.h"
 #include "ToolRegistryImpl.h"
 #include "code/LspClient.h"
 #include "mcp/McpServer.h"
@@ -41,11 +43,14 @@
 #include "me/editor/EditorUi.h"
 #include "me/editor/NodeCanvas.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/Material.h"
 #include "me/assets/Scene.h"
 #include "me/core/ContentPackage.h"
 #include "me/core/VirtualFiles.h"
 #include "me/editor/Platform.h"
+#include "me/editor/OrmMap.h"
 #include "me/editor/StandardLit.h"
+#include "me/editor/TextureNames.h"
 #include "me/editor/I18n.h"
 #include "me/testing/Check.h"
 
@@ -1641,7 +1646,120 @@ void testStandardLit() {
     CHECK(assets.open(root, &error) && ensureStandardLit(assets, &error));
     const me::AssetInfo* info = assets.find(kStandardLitId);
     CHECK(info && info->path.filename() == "Standard Lit.shadergraph" && fs::file_size(file, ec) == 2);
+    // the graph of an earlier engine, as it was or saved again by the editor (moved nodes, notes): the current one. Changed: kept.
+    const auto read = [&] { return nlohmann::json::parse(std::ifstream(file, std::ios::binary)); };
+    const auto has = [](const nlohmann::json& graph, const char* reference) {
+        for (const auto& p : graph["properties"])
+            if (p.value("reference", "") == reference) return true;
+        return false;
+    };
+    for (const char* earlier : kEarlierGraphs) {
+        nlohmann::json old = nlohmann::json::parse(earlier);
+        CHECK(!has(old, "_OrmMap"));
+        old["nodes"][0]["pos"] = {1, 2};
+        old["notes"] = nlohmann::json::array();
+        std::ofstream(file, std::ios::binary) << old.dump(2);
+        bool written = false;
+        CHECK(ensureStandardLit(assets, &error, &written) && written && has(read(), "_OrmMap") && has(read(), "_EmissionMap"));
+        written = false;
+        CHECK(ensureStandardLit(assets, &error, &written) && !written);
+        old["properties"][4]["value"][0] = 0.5;
+        std::ofstream(file, std::ios::binary) << old.dump(2);
+        CHECK(ensureStandardLit(assets, &error, &written) && !written && !has(read(), "_OrmMap"));
+    }
     assets.close();
+    fs::remove_all(root, ec);
+
+    // numbers that would hide a map
+    me::MaterialFile m;
+    m.textures["_OrmMap"] = 5;
+    setValuesForMaps(m);
+    CHECK(m.values.at("_Metallic")[0] == 1.0f && m.values.at("_Smoothness")[0] == 0.0f && !m.values.contains("_EmissionColor"));
+    resetValuesForMap(m, "_OrmMap");
+    CHECK(m.values.empty());
+    m.textures = {{"_EmissionMap", 6}, {"_OrmMap", 5}};
+    m.values["_Metallic"] = {0.5f, 0, 0, 0};
+    setValuesForMaps(m);
+    CHECK(m.values.at("_Metallic")[0] == 0.5f && m.values.at("_EmissionColor")[2] == 1.0f);
+}
+
+// What textures are for, by their names
+void testTextureNames() {
+    struct Case {
+        const char* file;
+        TextureRole role;
+        const char* set;
+        bool guess = false;
+    };
+    const Case cases[] = {
+        {"Crate_BaseColor.png", TextureRole::Color, "crate"},
+        {"Crate_AlbedoTransparency.tga", TextureRole::Color, "crate"},
+        {"brick_wall_nor_gl_4k.jpg", TextureRole::Normal, "brick_wall"},
+        {"brick_wall_nor_dx_4k.jpg", TextureRole::NormalDirectX, "brick_wall"},
+        {"brick_wall_arm_4k.jpg", TextureRole::Orm, "brick_wall"},
+        {"Bricks001_4K-JPG_AmbientOcclusion.jpg", TextureRole::Occlusion, "bricks001"},
+        {"Bricks001_4K-JPG_NormalGL.jpg", TextureRole::Normal, "bricks001"},
+        {"T_Crate_ORM.png", TextureRole::Orm, "t_crate"},
+        {"CrateOcclusionRoughnessMetallic.png", TextureRole::Orm, "crate"},
+        {"Crate_MetallicSmoothness.png", TextureRole::MetallicSmoothness, "crate"},
+        {"Crate Glossiness Map.png", TextureRole::Smoothness, "crate"},
+        {"roughness.png", TextureRole::Roughness, ""},
+        {"Crate_Emissive.png", TextureRole::Emission, "crate"},
+        {"Scratched metal.png", TextureRole::Metallic, "scratched", true},
+        {"Crate_n.png", TextureRole::Normal, "crate", true},
+        {"n.png", TextureRole::Unknown, "n"},
+        {"Armor.png", TextureRole::Unknown, "armor"},
+        {"wood.png", TextureRole::Unknown, "wood"},
+    };
+    for (const Case& c : cases) {
+        const TextureName name = parseTextureName(c.file);
+        const bool same = name.role == c.role && name.guess == c.guess && name.set == c.set;
+        CHECK(same);
+        if (!same) std::printf("  %s: role %d, set '%s', guess %d\n", c.file, static_cast<int>(name.role), name.set.c_str(), name.guess);
+    }
+}
+
+// Occlusion, roughness and metallic images in one
+void testOrmMaps() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_orm_map_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    // a smooth ramp from left to right
+    const auto ramp = [&](const char* name, int size, bool alphaToo) {
+        std::vector<uint8_t> pixels(static_cast<size_t>(size) * static_cast<size_t>(size) * 4, 255);
+        for (int i = 0; i < size * size; ++i)
+            for (int c = 0; c < (alphaToo ? 4 : 3); ++c) pixels[static_cast<size_t>(i * 4 + c)] = static_cast<uint8_t>((i % size) * 255 / (size - 1));
+        SDL_Surface* s = SDL_CreateSurfaceFrom(size, size, SDL_PIXELFORMAT_RGBA32, pixels.data(), size * 4);
+        CHECK(s && SDL_SavePNG(s, (root / name).string().c_str()));
+        SDL_DestroySurface(s);
+        return root / name;
+    };
+    OrmSources sources;
+    sources.occlusion.file = ramp("small.png", 4, false);
+    sources.roughness.file = ramp("large.png", 16, true);
+    sources.roughness.channel = 3;
+    sources.roughness.invert = true;
+    std::string error;
+    CHECK(writeOrmMap(sources, root / "orm.png", &error));
+    SDL_Surface* loaded = SDL_LoadPNG((root / "orm.png").string().c_str());
+    SDL_Surface* s = loaded ? SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32) : nullptr;
+    CHECK(s && s->w == 16 && s->h == 16);
+    if (s) {
+        const auto* pixels = static_cast<const uint8_t*>(s->pixels);
+        for (int x = 0; x < 16; ++x) {
+            const uint8_t* p = pixels + 7 * s->pitch + x * 4;
+            CHECK(p[1] == 255 - x * 255 / 15 && p[2] == 255 && p[3] == 255);
+            CHECK(x == 0 || p[0] >= p[-4]);
+        }
+        CHECK(pixels[0] == 0 && pixels[15 * 4] == 255 && pixels[8 * 4] > 100 && pixels[8 * 4] < 180);
+        SDL_DestroySurface(s);
+    }
+    SDL_DestroySurface(loaded);
+    std::ofstream(root / "broken.png") << "not a picture";
+    sources.metallic.file = root / "broken.png";
+    CHECK(!writeOrmMap(sources, root / "none.png", &error) && error.find("broken.png") != std::string::npos && !fs::exists(root / "none.png"));
     fs::remove_all(root, ec);
 }
 
@@ -1795,6 +1913,8 @@ int main() {
                           {"curve view: selecting, moving keys, tangents", testCurveView},
                           {"font files: families, fixed width, damaged files, the list", testFontFiles},
                           {"Standard Lit graph of a project", testStandardLit},
+                          {"textures by their names", testTextureNames},
+                          {"ORM maps", testOrmMaps},
                           {".NET SDKs on this computer", testDotNetSdks},
                           {"engine updates", testEngineUpdates},
                           {"engine update check", testEngineUpdateCheck},

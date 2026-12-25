@@ -121,6 +121,7 @@ me_fetch_sources(meshoptimizer https://github.com/zeux/meshoptimizer/archive/ref
 add_library(me_meshoptimizer STATIC
     ${meshoptimizer_SOURCE_DIR}/src/allocator.cpp
     ${meshoptimizer_SOURCE_DIR}/src/simplifier.cpp
+    ${meshoptimizer_SOURCE_DIR}/src/tangentspace.cpp
     ${meshoptimizer_SOURCE_DIR}/src/vcacheoptimizer.cpp)
 target_include_directories(me_meshoptimizer SYSTEM PUBLIC ${meshoptimizer_SOURCE_DIR}/src)
 # hidden on ELF platforms (static, in several editor libraries), position independent for them

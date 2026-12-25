@@ -74,6 +74,8 @@ struct MEVertexInput
     [[vk::location(8)]] float3 bindPosition;
     [[vk::location(9)]] float3 bindNormal;
     [[vk::location(10)]] uint light;      // per instance: where its light record is
+    // per vertex too: the tangent and in w the side of the bitangent (-1 / 1); all 0 when the mesh has none
+    [[vk::location(11)]] float4 tangent;
 };
 
 struct MEVaryings
@@ -86,6 +88,7 @@ struct MEVaryings
     float3 normalOS;
     float3 bindPositionOS;
     float3 bindNormalOS;
+    float4 tangentWS;  // w: the side of the bitangent, 0: the mesh has no tangents
     float4 uv0;
     float4 vertexColor;
     nointerpolation float4 instPosYaw;
@@ -128,12 +131,16 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     g.instance = inst;
     g.positionOS = input.position;
     g.normalOS = normalize(input.normal);
-    g.tangentOS = meFallbackTangent(g.normalOS);
-    g.bitangentOS = cross(g.normalOS, g.tangentOS);
+    const bool hasTangent = input.tangent.w != 0.0;
+    const float tangentSide = input.tangent.w < 0.0 ? -1.0 : 1.0;
+    g.tangentOS = hasTangent ? normalize(input.tangent.xyz) : meFallbackTangent(g.normalOS);
+    g.bitangentOS = cross(g.normalOS, g.tangentOS) * tangentSide;
     g.positionWS = meObjectToWorld(inst, g.positionOS);
     g.normalWS = meObjectToWorldNormal(inst, g.normalOS);
     g.tangentWS = normalize(meObjectToWorldDir(inst, g.tangentOS));
-    g.bitangentWS = cross(g.normalWS, g.tangentWS);
+    // (a mirroring scale turns the cross product around)
+    const float worldSide = inst.scale.x * inst.scale.y * inst.scale.z < 0.0 ? -tangentSide : tangentSide;
+    g.bitangentWS = cross(g.normalWS, g.tangentWS) * worldSide;
     g.bindPositionOS = input.bindPosition;
     g.bindNormalOS = normalize(input.bindNormal);
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;
@@ -157,6 +164,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
         o.positionWS += meWindSway(inst.position, o.positionWS, input.rollHighlight.w);
     o.normalOS = vo.normal;
     o.normalWS = meObjectToWorldNormal(inst, vo.normal);
+    o.tangentWS = hasTangent ? float4(normalize(meObjectToWorldDir(inst, vo.tangent)), worldSide) : float4(0, 0, 0, 0);
     o.bindPositionOS = g.bindPositionOS;
     o.bindNormalOS = g.bindNormalOS;
     o.position = meWorldToClip(meIsShadowPass() ? meShadowCasterPosition(o.positionWS) : o.positionWS);
@@ -171,7 +179,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     return o;
 }
 
-// What a graph's fragment stage sees, rebuilt from the varyings (t, b: the tangent frame).
+// What a graph's fragment stage sees, rebuilt from the varyings (t, b: the tangent frame a normal map is applied with:
+// normalize(t * x + b * y + normalWS * z)).
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
     MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight);
@@ -183,8 +192,10 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.instance = inst;
     g.positionOS = v.positionOS;
     g.positionWS = v.positionWS;
-    g.normalWS = normalize(v.normalWS);
+    const float normalLength = max(length(v.normalWS), 1e-8);
+    g.normalWS = v.normalWS / normalLength;
     g.normalOS = normalize(v.normalOS);
+    const float3 frontNormal = g.normalWS;
 #if ME_TWO_SIDED
     if (!frontFace)
     {
@@ -195,9 +206,16 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.bindPositionOS = v.bindPositionOS;
     g.bindNormalOS = normalize(v.bindNormalOS);
     g.uv0 = v.uv0;
-    meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);
-    g.tangentWS = t;
-    g.bitangentWS = b;
+    meCotangentFrame(g.normalWS, g.positionWS, g.uv0.xy, t, b);  // (derivatives: outside of the branch)
+    if (v.tangentWS.w != 0.0 && dot(v.tangentWS.xyz, v.tangentWS.xyz) > 1e-6)
+    {
+        // The mesh's tangents, put together the way MikkTSpace does: programs that bake normal maps expect the interpolated
+        // vectors as they are, without making them unit length or perpendicular again
+        t = v.tangentWS.xyz / normalLength;
+        b = cross(frontNormal, v.tangentWS.xyz) * (v.tangentWS.w < 0.0 ? -1.0 : 1.0);
+    }
+    g.tangentWS = normalize(t);
+    g.bitangentWS = normalize(b);
     g.tangentOS = normalize(meWorldToObjectDir(inst, t));
     g.bitangentOS = normalize(meWorldToObjectDir(inst, b));
     g.viewVectorWS = meFrame.cameraPos.xyz - g.positionWS;

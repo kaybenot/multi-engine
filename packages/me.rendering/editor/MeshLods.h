@@ -2,6 +2,7 @@
 // Makes the simplified copies of a mesh (MeshData::lods): an import step, run by every importer that writes .mesh files.
 // Each copy uses the vertices of the full mesh and only has fewer triangles, so skin weights, colors and texture
 // coordinates stay what they were. docs/design/mesh-lod.md
+// Also the tangents normal maps are applied with (docs/design/material-maps.md).
 #include <cstdint>
 
 #include "me/assets/Mesh.h"
@@ -18,5 +19,10 @@ struct MeshLodSettings {
 
 /// Fills mesh.lods (replacing what is there). Leaves it empty when the mesh is small or cannot be simplified.
 void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings = {});
+
+/// Gives the vertices that have none a tangent (MeshVertex::tangent), as MikkTSpace makes them: what programs that bake
+/// normal maps use. A vertex whose triangles need different tangents (where a mirrored texture meets itself) is split, so
+/// call it before buildMeshLods. Leaves alone triangles whose vertices all have one, and those without texture coordinates.
+void buildMeshTangents(MeshData& mesh);
 
 }  // namespace me

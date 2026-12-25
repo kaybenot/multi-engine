@@ -122,14 +122,19 @@ std::vector<BentMesh> bendAlong(const SplineCurve& curve, const SplineMesh& s, c
     const float from = x ? model.boundsMin.x : -model.boundsMax.z, whole = lengthAlong(model, s.axis);
     struct Lying {
         float right, up, along;
-        Vec3 normal;  // right, up, back
+        Vec3 normal;   // right, up, back
+        Vec3 tangent;  // the same
+        bool hasTangent = false, mirrored = false;
     };
     std::vector<Lying> lying(model.vertices.size());
     for (size_t i = 0; i < lying.size(); ++i) {
         const MeshVertex& v = model.vertices[i];
         const float *p = v.position, *n = v.normal;
         // (X: turned about Y so that its +X is the way the curve goes, -Z)
-        lying[i] = x ? Lying{p[2], p[1], (p[0] - from) / whole, {n[2], n[1], -n[0]}} : Lying{p[0], p[1], (-p[2] - from) / whole, {n[0], n[1], n[2]}};
+        lying[i] = x ? Lying{p[2], p[1], (p[0] - from) / whole, {n[2], n[1], -n[0]}, {}} : Lying{p[0], p[1], (-p[2] - from) / whole, {n[0], n[1], n[2]}, {}};
+        Vec3 t;
+        lying[i].hasTangent = unpackTangent(v.tangent, t, lying[i].mirrored);
+        lying[i].tangent = x ? Vec3{t.z, t.y, -t.x} : t;
     }
     const float stretch = pieces.length / whole;  // a slanted surface of a longer piece is flatter
     const std::vector<SubMesh> single{{0, static_cast<uint32_t>(model.indices.size()), 0}};
@@ -151,6 +156,10 @@ std::vector<BentMesh> bendAlong(const SplineCurve& curve, const SplineMesh& s, c
                 MeshVertex v = model.vertices[i];
                 v.position[0] = at.x, v.position[1] = at.y, v.position[2] = at.z;
                 v.normal[0] = n.x, v.normal[1] = n.y, v.normal[2] = n.z;
+                if (l.hasTangent) {
+                    const Vec3 t = f.right * (l.tangent.x * scale) + f.up * (l.tangent.y * scale) + f.back * (l.tangent.z * stretch);
+                    v.tangent = packTangent(normalize(t), l.mirrored);
+                }
                 m.vertices.push_back(v);
             }
         // all pieces of one material behind each other

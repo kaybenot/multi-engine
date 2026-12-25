@@ -32,7 +32,7 @@ for every model.
 ## How it works
 
 `MeshData::lods` holds the copies, each with its error, its indices and a range for every part (`SubMesh`) of the mesh. The
-`.mesh` file has them after the parts (version 4; older files load, and the editor imports their models once more).
+`.mesh` file has them after the parts (since version 4; older files load, and the editor imports their models once more).
 `MeshData::indices` is still the full mesh: colliders, navigation and acoustics do not change.
 
 Each part is simplified on its own, from the full mesh. Vertices that two parts share are locked, so the line where two

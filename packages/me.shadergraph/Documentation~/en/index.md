@@ -10,6 +10,26 @@ Shaders built from nodes in the editor. A graph is turned into [Slang](https://s
 
 The package also imports textures (PNG, JPG, TGA, BMP, HDR; as color, normal map or data) and edits materials (`.mat`: a graph plus property values). It is an editor package: games contain the compiled shaders and imported textures, never the graph editor or the compiler.
 
+## Standard Lit: a material without making a graph
+
+`Assets/Shaders/Standard Lit.shadergraph` is the engine's lit shader as a graph. Imported models use it, and so can your own materials (Create → **Material**, then pick it as the shader graph; it appears with the first imported model that has textures).
+
+| Property | Reference | What it does |
+|---|---|---|
+| Base Map, Base Color | `_BaseMap`, `_BaseColor` | color and alpha, multiplied (with the vertex color and the Model's tint) |
+| Normal Map, Normal Strength | `_NormalMap`, `_NormalStrength` | small bumps; green up, as OpenGL and glTF have it |
+| ORM Map | `_OrmMap` | three grey maps in one texture: occlusion in red, roughness in green, metallic in blue |
+| Metallic | `_Metallic` | multiplies the map's metallic; without a map it is the value |
+| Smoothness | `_Smoothness` | 1 minus roughness; without a map it is the value, with one the roughness (1 - Smoothness) multiplies the map's |
+| Occlusion Strength | `_OcclusionStrength` | how much of the map's occlusion darkens the surrounding light |
+| Emission Map, Emission | `_EmissionMap`, `_EmissionColor` | light the surface gives off, multiplied; may exceed 1 |
+
+A map you set in the Inspector shows as it is: Metallic goes to 1, Smoothness to 0 and Emission to white, unless you had set them. With separate occlusion, roughness and metallic textures press **Pack maps...** next to the ORM map: it makes `<material>_ORM.png` from them (a smoothness map works too). One texture is a third of the memory and of the texture reads.
+
+A project's Standard Lit is replaced by a newer engine's only when nobody edited it.
+
+New textures are imported as normal maps or data when their name says so (`_Normal`, `_Roughness`, `_Metallic`, `_AO`, `_ORM`, ...); **Texture type** in the Inspector changes it.
+
 ## Usage example: a material
 
 1. Project panel → Create → **Lit Shader Graph**, double-click it.

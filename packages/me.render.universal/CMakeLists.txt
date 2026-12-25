@@ -79,10 +79,11 @@ add_dependencies(me_render me_shaders)
 if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     add_executable(render_tests tests/RenderTests.cpp)
     target_include_directories(render_tests PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.vegetation/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
-                                                     ${PROJECT_SOURCE_DIR}/packages/me.vfx/render ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src)
+                                                     ${PROJECT_SOURCE_DIR}/packages/me.vfx/render ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src
+                                                     ${PROJECT_SOURCE_DIR}/editor/src)  # StandardLitGraph.h
     # the packages drawing through renderer extensions (water and effects have GPU tests here)
     # me_shadergraph_core: a shader graph made and compiled by the test (per-entity material values)
-    target_link_libraries(render_tests PRIVATE me_render me_render_deferred me_terrain me_vegetation me_water me_vfx me_shadergraph_core)
+    target_link_libraries(render_tests PRIVATE me_render me_render_deferred me_terrain me_vegetation me_water me_vfx me_shadergraph_core me_mesh_lods)
     target_compile_definitions(render_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}"
                                                     ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")
     add_dependencies(render_tests me_shaders)
