@@ -44,7 +44,9 @@ struct RtScene
     uint candidates;    // lights looked at per place when there are more
     uint seed;
     float rayLength;
-    uint pad0, pad1, pad2;
+    uint emitterCount;       // glowing triangles
+    uint firstEmitter;       // in rtTriangles: instance, triangle, share kept (float), the entry to take otherwise
+    uint emitterCandidates;  // looked at per place
 };
 struct RtPortion
 {
@@ -206,6 +208,105 @@ float3 rtLightsAt(float3 p, float3 n, bool direct, inout RtSampler numbers, out 
     return taken * (sum / takenWeight * (float(count) / float(tries)));
 }
 
+// How likely a path goes on into direction d (unit) from a surface, per solid angle: around the shading normal n, and what
+// would go into the triangle (its side: `face`) is mirrored out of it. A probe's rays go everywhere alike (n = 0).
+float rtDensity(float3 n, float3 face, float3 d)
+{
+    if (dot(n, n) < 0.5)
+        return 1.0 / (4.0 * RT_PI);
+    const float above = dot(face, d);
+    if (above <= 0.0)
+        return 0.0;
+    return (max(dot(n, d), 0.0) + max(dot(n, d - face * (2.0 * above)), 0.0)) / RT_PI;
+}
+
+// The light of glowing surfaces at a point. Paths meet them too: both ways find the same light, and each counts by how
+// likely it was to (multiple importance sampling, balance heuristic). So a small bright sign is picked here and a wide
+// glowing wall is met, neither gives grains, and nothing counts twice. As with lamps, a few are looked at and one gets the
+// shadow ray. In what a path gathers from its next surface on, rtFollow weighs with rtGlowShare.
+float3 rtGlowAt(float3 p, float3 n, float3 face, inout RtSampler numbers, out float3 from)
+{
+    from = 0.0;
+    const uint count = rtSettings.emitterCount;
+    if (count == 0)
+        return 0.0;
+    const uint tries = rtSettings.emitterCandidates;
+    const float2 pick = numbers.next2();
+    const float2 place = numbers.next2();
+    uint dice = rtHash(asuint(pick.x) ^ (asuint(place.y) * 0x9E3779B1u));
+    float sum = 0.0;
+    float takenWeight = 0.0;
+    float3 taken = 0.0;
+    float3 way = 0.0;
+    for (uint i = 0; i < tries; ++i)
+    {
+        // the same well spread point for all, turned a little further for each
+        const float turn = float(i);
+        const uint at = min(uint(frac(pick.x + turn / float(tries)) * float(count)), count - 1);
+        uint4 entry = rtTriangles[rtSettings.firstEmitter + at];
+        if (frac(pick.y + turn * 0.61803399) >= asfloat(entry.z))
+            entry = rtTriangles[rtSettings.firstEmitter + entry.w];
+        const float2 u = frac(place + turn * float2(0.75487767, 0.56984029));
+        const float root = sqrt(u.x);
+        const float2 w = float2(root * (1.0 - u.y), root * u.y);
+
+        const RtInstance instance = rtInstances[entry.x];
+        const uint4 t = rtTriangles[entry.y];
+        const RtMaterial m = rtMaterials[instance.firstMaterial + t.w];
+        const float3 a = rtPosition(t.x), b = rtPosition(t.y), c = rtPosition(t.z);
+        const float3 to = rtApply(instance.objectToWorld, a * (1.0 - w.x - w.y) + b * w.x + c * w.y, 1.0) - p;
+        const float d2 = max(dot(to, to), 1e-12);
+        const float3 l = to * rsqrt(d2);
+        const float3 side = cross(b - a, c - a);
+        const float3 normal = normalize(instance.worldToObject[0].xyz * side.x + instance.worldToObject[1].xyz * side.y + instance.worldToObject[2].xyz * side.z);
+        float facing = -dot(normal, l);
+        if ((m.flags & ME_RT_TWO_SIDED) != 0)
+            facing = abs(facing);
+        const float met = rtDensity(n, face, l) * max(facing, 0.0) / d2;  // how likely a path meets it, per square meter
+        if (!(met > 0.0))
+            continue;
+        const float2 uv = rtUv(t.xyz, w);
+        float3 light = m.emission * (m.emissionLayer == ME_RT_NONE ? float3(1.0, 1.0, 1.0) : rtTexture(m.emissionLayer, uv).rgb);
+        if ((m.flags & (ME_RT_CLIP | ME_RT_COVERAGE)) != 0)
+        {
+            const float alpha = rtTexture(m.baseLayer, uv).a * m.opacity;
+            light *= (m.flags & ME_RT_CLIP) != 0 ? (alpha >= m.cutoff ? 1.0 : 0.0) : saturate(alpha);
+        }
+        light *= met / (m.glowDensity * float(tries) + met);
+        const float weight = rtLuminance(light);
+        if (!(weight > 0.0))
+            continue;
+        sum += weight;
+        dice = rtHash(dice + 0x9E3779B9u);
+        if (rtUnit(dice) * sum < weight)
+        {
+            taken = light;
+            takenWeight = weight;
+            way = to;
+            from = l;
+        }
+    }
+    if (!(takenWeight > 0.0))
+        return 0.0;
+    RtRay ray;
+    ray.origin = p;
+    ray.direction = way;
+    ray.tMin = 0.0;
+    ray.tMax = 0.9999;
+    if (rtBlocked(ray, dice))
+        return 0.0;
+    return taken * (sum / takenWeight);
+}
+
+// The other half: the share a glowing surface counts when a path meets it, after `density` had chosen the direction.
+float rtGlowShare(RtSurface s, float3 direction, float t, float density)
+{
+    if (rtSettings.emitterCount == 0 || !(s.glowDensity > 0.0) || !(density > 0.0))
+        return 1.0;
+    const float met = density * max(-dot(direction, s.faceNormal), 0.0) / max(t * t, 1e-12);
+    return met / (s.glowDensity * float(rtSettings.emitterCandidates) + met);
+}
+
 struct RtPath
 {
     float3 light;
@@ -213,8 +314,9 @@ struct RtPath
     bool back;  // the first surface was met from behind
 };
 
-// The light that comes back along a ray.
-RtPath rtFollow(RtRay ray, inout RtSampler numbers)
+// The light that comes back along a ray (its direction a unit). `density`: how likely it was chosen (rtDensity), 0: it was
+// not a matter of chance.
+RtPath rtFollow(RtRay ray, float density, inout RtSampler numbers)
 {
     RtPath path;
     path.light = 0.0;
@@ -236,7 +338,7 @@ RtPath rtFollow(RtRay ray, inout RtSampler numbers)
             path.back = bounce == 0;
             break;
         }
-        path.light += through * s.emission;
+        path.light += through * s.emission * rtGlowShare(s, ray.direction, hit.t, density);
         through *= s.baseColor;
         const float most = max(through.x, max(through.y, through.z));
         if (!(most > 0.0))
@@ -244,6 +346,9 @@ RtPath rtFollow(RtRay ray, inout RtSampler numbers)
         const float3 p = rtLeave(s.position, s.faceNormal);
         float3 from;
         path.light += through * rtLightsAt(p, s.normal, false, numbers, from);
+        // (a path that ends here would not have met them either)
+        if (bounce + 1 < rtSettings.bounces)
+            path.light += through * rtGlowAt(p, s.normal, s.faceNormal, numbers, from);
         const float2 u = numbers.next2();
         // dim paths end by chance, the others carry their share
         if (bounce >= 2)
@@ -261,6 +366,7 @@ RtPath rtFollow(RtRay ray, inout RtSampler numbers)
         if (into < 0.0)
             ray.direction -= s.faceNormal * (2.0 * into);
         ray.tMax = rtSettings.rayLength;
+        density = rtDensity(s.normal, s.faceNormal, ray.direction);
     }
     return path;
 }
@@ -285,6 +391,7 @@ void rtSample(RtReceiver receiver, uint index, inout RtResult sum)
     ray.tMin = 0.0;
     ray.tMax = rtSettings.rayLength;
     float3 total = 0.0;
+    float density = 0.0;
     if (receiver.kind != 2)
     {
         const bool surface = receiver.kind == 0;
@@ -299,8 +406,15 @@ void rtSample(RtReceiver receiver, uint index, inout RtResult sum)
         const float3 direct = rtLightsAt(ray.origin, n, true, numbers, from) * (surface ? 1.0 : 0.25);
         rtAdd(sum, direct, from);
         total = direct;
+        density = rtDensity(n, n, ray.direction);
+        if (rtSettings.bounces > 0)
+        {
+            const float3 glow = rtGlowAt(ray.origin, n, n, numbers, from);
+            rtAdd(sum, glow, from);
+            total += glow;
+        }
     }
-    const RtPath path = rtFollow(ray, numbers);
+    const RtPath path = rtFollow(ray, density, numbers);
     rtAdd(sum, path.light, normalize(ray.direction));
     total += path.light;
     const float y = rtLuminance(total);
