@@ -136,7 +136,8 @@ async function travel(page, errors, seen) {
   console.log(`the map Arena after ${waited} ms, ${askedFor('Map.Arena')} download(s)`);
   if (askedFor('Map.Arena') !== 1) errors.push(`${askedFor('Map.Arena')} downloads of the map Arena`);
   if (waited < kArenaDelay) errors.push('the player was in the map Arena before its files');
-  if (!(await seen(/web smoke: client frame \d+, spin [\d.]+/, 30000))) errors.push('no replicated angle in the map Arena');
+  // a line every 30 frames, and a busy machine without a GPU takes most of a minute for the first ones of a map
+  if (!(await seen(/web smoke: client frame \d+, spin [\d.]+/, 120000))) errors.push('no replicated angle in the map Arena');
   await page.evaluate(heard, [kHum, kMusic]);  // (what was heard so far)
   await new Promise((r) => setTimeout(r, 4000));
   const hum = [...((await page.evaluate(heard, [kHum, kMusic])).beeps ?? [0])].sort((a, b) => a - b);

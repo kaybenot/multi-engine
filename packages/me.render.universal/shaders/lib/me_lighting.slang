@@ -669,10 +669,13 @@ float4 meReflectionsResolve(float2 uv, float roughness)
     float coneTan = max(roughness, 0.0);
     float3 sum = 0;
     float confidence = 0.0;
+#if !ME_TIER_COMPAT
     const float sharp = 1.0 - saturate((roughness - 0.1) / 0.15);
+#endif
     for (int i = 0; i < 4; ++i)
     {
         float4 hit = meReflectionsMap.Load(int3(clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), size - 1), 0));
+#if !ME_TIER_COMPAT  // (rays need the Full tier)
         if (hit.w < 0.0)
         {
             float w = bilinear[i] * saturate(-hit.w) * sharp;
@@ -680,6 +683,7 @@ float4 meReflectionsResolve(float2 uv, float roughness)
             confidence += w;
             continue;
         }
+#endif
         float wgt = bilinear[i] * saturate(hit.w);
         if (wgt <= 0.0)
             continue;
@@ -713,7 +717,9 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         float shadow = meMainLightShadow(positionWS, b.n);
 #else
         float shadow = meScreenShadow(positionWS);  // the whole shadow (traced), or contact shadows: what the cascades are too coarse for
+#if !ME_TIER_COMPAT  // (rays need the Full tier)
         if (meFrame.screenShadows.x < 1.5)
+#endif
             shadow = min(shadow, meMainLightShadow(positionWS, b.n));
 #endif
         sun *= shadow * meCloudShadow(positionWS);
