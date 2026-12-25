@@ -2,7 +2,7 @@
 
 Part 7 of the lighting plan. Builds on [base light](base-light.md) (where surfaces ask), [ray tracing](ray-tracing.md) (the path tracer) and [light baking](light-baking.md) (the scene of a map).
 
-Status: done (package `me.lightprobes`, package ABI 77). Adaptive probes, bakes of prefabs for generated worlds and live light are to use the same grid.
+Status: done (package `me.lightprobes`, package ABI 77). [Adaptive probes](adaptive-probes.md) (ABI 81) split the grid into tiles, with probes that stand closer where they are needed, and made the light follow the day. Bakes of prefabs for generated worlds and live light are to use the same grid.
 
 ## 1. Decision
 
@@ -25,7 +25,7 @@ Status: done (package `me.lightprobes`, package ABI 77). Adaptive probes, bakes 
 ## 3. The grid
 
 - **Bricks** of 4 x 4 x 4 probes cover 3 x 3 x 3 cells; neighbours store their shared outer probes twice, so the GPU's own filtering works inside a brick. Bricks in which every probe is inside a wall are left out, and with hand-placed probes those near none of them.
-- `level` in a brick is for adaptive probes: it covers 2^level bricks a side with probes as many times farther apart. The shader reads it already; bakes write 0.
+- `level` in a brick: it covers 2^level bricks a side with probes as many times farther apart. The bake chooses it ([adaptive probes](adaptive-probes.md)).
 - **Light**: L0 and L1 of the irradiance in color, 12 half floats (24 bytes) in three blocks of one RGBA16F 3D texture. A surface reads it with Geomerics' nonlinear reconstruction, which keeps light from one side on that side.
 - **Volumes** place grids in the world with a position and a rotation. Moving one costs nothing: its light and its directions turn with it.
 - **Finding the volume**: a coarse grid of 16 m cells and larger around all volumes lists those in each cell, in order (priority, then closer probes, then smaller boxes). At its sides a volume gives way to the next one, at the end to the sky.
@@ -68,6 +68,8 @@ A house of 8 x 6 m with outer walls of 10 cm and an inner one of 5 cm, light of 
 ## 6. The bake
 
 `ProbeBake` (render/ProbeBake.h), a portion of GPU time per frame:
+
+(A volume with *Widest Spacing* goes through steps 1 to 3 several times, see [adaptive probes](adaptive-probes.md).)
 
 1. distances of all probes: which are in walls, which see each other;
 2. those at walls are moved off them and measured again;
