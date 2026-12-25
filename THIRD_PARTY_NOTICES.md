@@ -38,6 +38,7 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [libvorbis](https://github.com/xiph/vorbis) | 1.3.7 | BSD-3-Clause | `me.audio` (Ogg Vorbis) |
 | [TinySoundFont](https://github.com/schellingb/TinySoundFont) | commit a3621a1 | MIT | `me.audio.music` (SoundFont synthesis) |
 | [Steam Audio](https://github.com/ValveSoftware/steam-audio) | 4.8.1 | Apache-2.0 | `me.audio.steamaudio` (prebuilt library) |
+| [Open Image Denoise](https://github.com/RenderKit/oidn) (with oneTBB and oneDNN, Apache-2.0) | 2.5.1 | Apache-2.0 | `me.lightbaking` (prebuilt library, editor only) |
 
 ## Fonts
 

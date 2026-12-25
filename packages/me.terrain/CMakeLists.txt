@@ -18,7 +18,7 @@ me_add_package(
     TARGET me_terrain
     SOURCES src/TerrainData.cpp src/TerrainMaterial.cpp src/TerrainVolumes.cpp src/TerrainBrushes.cpp src/TerrainErosion.cpp src/TerrainStore.cpp
             src/TerrainComponents.cpp src/TerrainGenerators.cpp src/GeneratedTerrain.cpp src/TerrainWorldSystem.cpp src/LiveTerrains.cpp
-            src/TerrainChanges.cpp src/TerrainExports.cpp src/TerrainPackage.cpp
+            src/TerrainChanges.cpp src/TerrainBake.cpp src/TerrainExports.cpp src/TerrainPackage.cpp
     RUNTIME_FACTORY createTerrainPackage
     EDITOR_TARGET me_terrain_editor
     EDITOR_SOURCES editor/TerrainEditor.cpp editor/TerrainInspector.cpp editor/TerrainScene.cpp editor/TerrainGenerators.cpp

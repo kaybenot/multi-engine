@@ -63,6 +63,7 @@ struct TraceSettings {
     uint32_t samples = 256;      // paths per receiver; powers of two spread best
     uint32_t bounces = 8;        // surfaces a path visits at most
     uint32_t lightCandidates = 16;  // lights compared at every place, one of which is sampled; a scene with fewer: all
+    uint32_t glowCandidates = 4;    // glowing triangles compared the same way; 0: they give light only where a path meets them
     float portionMs = 8.0f;      // GPU time of one portion of work
     float rayLength = 1e30f;     // m; nothing farther is seen
     uint32_t seed = 0;
@@ -105,6 +106,7 @@ private:
     uint64_t bytes_ = 0;
     size_t instanceCount_ = 0;
     uint32_t lightCount_ = 0;
+    uint32_t emitterCount_ = 0, firstEmitter_ = 0;  // glowing triangles, in the triangles' buffer
     RaySky sky_;
 
     enum { Nodes, Vertices, Triangles, Instances, Materials, Lights, BufferCount };

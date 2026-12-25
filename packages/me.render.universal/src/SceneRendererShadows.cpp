@@ -231,7 +231,7 @@ void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
             // 64 bits at a time (this runs over the whole scene every frame): all of the instance but the editor highlight
             constexpr size_t kInstanceBytes = offsetof(SceneInstance, roll) + sizeof(float);
             uint64_t words[(kInstanceBytes + 7) / 8 + 2] = {};
-            words[0] = uint64_t{item.mesh} << 32 | item.material;
+            words[0] = uint64_t{meshSerial(item.mesh)} << 32 | item.material;  // (a handle may be another mesh's by now)
             words[1] = uint64_t{shader} << 32 | itemIndices(item).first;  // (the part, and which copy of it)
             std::memcpy(words + 2, &item.instance, kInstanceBytes);
             uint64_t h = 0x9E3779B97F4A7C15ull;

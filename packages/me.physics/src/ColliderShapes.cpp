@@ -122,6 +122,12 @@ size_t shapeBytes(const T& asset) {
     return sizeof(T) + (asset.shape ? asset.shape->GetStats().mSizeBytes : 0);
 }
 
+// Bodies keep Jolt's shape, not the asset it came in: Jolt's count says whether anything but the asset holds it.
+template <class T>
+bool shapeInUse(const T& asset) {
+    return asset.shape && asset.shape->GetRefCount() > 1;
+}
+
 AssetLoaderSet& shapeLoaders() {
     static AssetLoaderSet set(
         [](AssetManager& manager) {
@@ -135,14 +141,14 @@ AssetLoaderSet& shapeLoaders() {
                     asset->shape = buildMeshShape(file, false, error);
                     return asset->shape ? asset : nullptr;
                 },
-                shapeBytes<MeshShapeAsset>, options);
+                shapeBytes<MeshShapeAsset>, options, shapeInUse<MeshShapeAsset>);
             manager.registerLoader<HullShapeAsset>(
                 [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HullShapeAsset> {
                     auto asset = std::make_shared<HullShapeAsset>();
                     asset->shape = buildMeshShape(file, true, error);
                     return asset->shape ? asset : nullptr;
                 },
-                shapeBytes<HullShapeAsset>, options);
+                shapeBytes<HullShapeAsset>, options, shapeInUse<HullShapeAsset>);
             manager.registerLoader<MeshBoundsAsset>(readMeshBounds, [](const MeshBoundsAsset& a) { return sizeof(a); }, options);
             physics::registerHeightFieldLoaders(manager, ensureJolt);
         },
@@ -266,6 +272,18 @@ void addParts(Settings& settings, const std::vector<ColliderPart>& parts, ShapeU
 }
 
 }  // namespace
+
+void setShapeMemory(uint32_t megabytes) {
+    shapeLoaders().ensure();
+    const size_t bytes = size_t{megabytes} << 20;
+    AssetManager::instance().setBudget<MeshShapeAsset>(bytes);
+    AssetManager::instance().setBudget<HullShapeAsset>(bytes);  // (of its own: hulls are a few hundred points at most)
+}
+
+size_t shapeMemoryUsed() {
+    const AssetManager& manager = AssetManager::instance();
+    return manager.typeStats<MeshShapeAsset>().bytes + manager.typeStats<HullShapeAsset>().bytes;
+}
 
 JoltShape colliderShape(const Collider& c, Vec3 scale, ShapeUse use) {
     ensureJolt();

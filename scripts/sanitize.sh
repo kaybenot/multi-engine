@@ -41,5 +41,9 @@ export TSAN_OPTIONS="suppressions=$SUPP/races.txt:second_deadlock_stack=1:histor
 # Its time (14 minutes) goes to the shader compiler it starts, a program of its own that is not instrumented
 SKIP=vfx_graph_tests
 # .NET's own threads and generated code are not instrumented: every lock in them would be missing from the reports
-if [ "$KIND" = thread ]; then SKIP="$SKIP|managed_auth_tests"; fi
+if [ "$KIND" = thread ]; then
+    SKIP="$SKIP|managed_auth_tests"
+    # and its thread that compiles C# a second time looks like a race with itself (managed_components_tests): code compiled once
+    export DOTNET_TieredCompilation=0
+fi
 ctest --test-dir "$DIR" --output-on-failure --timeout 900 -j "$(nproc)" -E "$SKIP" -LE "^built$" "$@"

@@ -224,6 +224,41 @@ void testSceneData() {
     CHECK(data.nodes.empty() && !data.trees);
 }
 
+// The table glowing triangles are picked from: each as often as the light it gives off.
+void testEmitters() {
+    std::printf("glowing triangles\n");
+    RaySceneDesc desc;
+    desc.meshes.push_back({});
+    addQuad(desc.meshes[0], {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, 0);
+    addQuad(desc.meshes[0], {0, 0, 1}, {3, 0, 0}, {0, 1, 0}, 1);
+    addQuad(desc.meshes[0], {0, 0, 2}, {5, 0, 0}, {0, 1, 0}, 2);  // does not glow
+    desc.textures.push_back({2, 1, {255, 255, 255, 255, 0, 0, 0, 255}});
+    desc.materials = {{.emission = {1, 1, 1}}, {.emission = {4, 4, 4}, .emissionTexture = 0}, {}};
+    desc.instances = {{0, Mat4::identity(), {0, 1, 2}}, {0, place({9, 0, 0}, {2, 1, 1}), {1, 0, 2}}};
+    RaySceneData data;
+    CHECK(buildRayScene(desc, {.textureSize = 2}, data));
+    CHECK(data.emitters.size() == 8);
+    // 1 + 3 * 2 and 2 * 2 + 6: brightness times area, 17 in all
+    std::vector<double> share(data.emitters.size(), 0.0);
+    for (size_t i = 0; i < share.size(); ++i) {
+        share[i] += data.emitters[i].keep / 8.0;
+        share[data.emitters[i].other] += (1.0 - data.emitters[i].keep) / 8.0;
+    }
+    double sum = 0;
+    for (size_t i = 0; i < share.size(); ++i) {
+        const GpuEmitter& e = data.emitters[i];
+        const GpuInstance& in = data.instances[e.instance];
+        const uint32_t slot = data.triangles[e.triangle].slot;
+        const double area = (slot == 0 ? 0.5 : 1.5) * in.objectToWorld[0];
+        CHECK(near(static_cast<float>(share[i]), static_cast<float>(area * data.materials[in.firstMaterial + slot].glowDensity), 1e-5f));
+        sum += share[i];
+    }
+    CHECK(near(static_cast<float>(sum), 1.0f, 1e-5f));
+    CHECK(near(data.materials[data.instances[0].firstMaterial].glowDensity * 17, data.instances[0].objectToWorld[0] > 1.5f ? 2.0f : 1.0f, 1e-3f));
+    desc.materials = {{}, {}, {}};
+    CHECK(buildRayScene(desc, {}, data) && data.emitters.empty());
+}
+
 // ================================================================================ with a GPU
 
 struct Tracing {
@@ -280,8 +315,9 @@ void testKnownLight(const Tracing& t) {
         }
         CHECK(near(r[1].along[0], {0, 0, 0}, 0.05f));  // from everywhere alike
         CHECK(r[3].back > 0.4f && r[3].back < 0.6f);  // just outside a wall: that half of what it sees is backs
-        const auto one = t.run(desc, {receivers[0]}, {.samples = 64, .bounces = 1});
+        const auto one = t.run(desc, {receivers[0]}, {.samples = 64, .bounces = 1, .glowCandidates = 0});
         CHECK(near(one[0].light.x, 1.0f, 1e-3f));  // the glow alone
+        CHECK(near(t.run(desc, {receivers[0]}, {.samples = 1024, .bounces = 1})[0].light.x, 1.0f, 0.03f));
     }
 
     // The sky: brighter upwards. Over the half sphere of a floor the height is 2/3 on average, weighted with the cosine.
@@ -359,6 +395,62 @@ void testKnownLight(const Tracing& t) {
         r = t.run(desc, floor, {.samples = 8192});
         show("under cloth that stops 0.3", r[0], 0.7f);
         CHECK(near(r[0].light.x, 0.7f, 0.02f));
+    }
+}
+
+// Glowing surfaces as lights: a sign too small to be met by chance, and the same light as without picking them.
+void testGlow(const Tracing& t) {
+    {
+        RaySceneDesc desc;
+        desc.meshes.push_back({});
+        addQuad(desc.meshes[0], {-0.02f, 0, -0.02f}, {0.04f, 0, 0}, {0, 0, 0.04f});  // faces down
+        desc.materials.push_back({.baseColor = {0, 0, 0}, .emission = {1000, 500, 0}});
+        desc.instances.push_back({0, place({0, 2, 0}), {0}});
+        const std::vector<Receiver> receivers = {{{0, 0, 0}, Receiver::Kind::Surface, {0, 1, 0}, 1}, {{0, 0, 0}, Receiver::Kind::Probe, {}, 2},
+                                                 {{0, 4, 0}, Receiver::Kind::Surface, {0, -1, 0}, 3}};
+        const float expected = 1000 * 0.0016f / (std::numbers::pi_v<float> * 4);
+        auto r = t.run(desc, receivers, {.samples = 256});
+        show("glowing sign of 4 cm, floor", r[0], expected);
+        CHECK(near(r[0].light, {expected, expected / 2, 0}, expected * 0.01f));
+        CHECK(near(r[1].light.x, expected / 4, expected * 0.005f) && near(r[1].along[1].x, expected / 4, expected * 0.005f));
+        CHECK(r[2].light.x == 0.0f);  // behind it
+        desc.materials[0].twoSided = true;
+        r = t.run(desc, receivers, {.samples = 256});
+        CHECK(near(r[2].light.x, expected, expected * 0.01f));
+        desc.instances[0].objectToWorld = place({0, 2, 0}, {-3, 1, 1});  // mirrored and three times as wide
+        desc.materials[0].twoSided = false;
+        r = t.run(desc, receivers, {.samples = 256});
+        CHECK(near(r[0].light.x, expected * 3, expected * 0.03f) && r[2].light.x == 0.0f);
+        desc.meshes.push_back(box({-0.5f, 0, -0.5f}, {0.5f, 0.2f, 0.5f}, false));
+        desc.materials.push_back({.baseColor = {0, 0, 0}});
+        desc.instances.push_back({1, place({0, 1, 0}), {1}});
+        CHECK(t.run(desc, receivers, {.samples = 64})[0].light.x == 0.0f);  // something in between
+    }
+    {
+        // glowing pictures, leaves and cloth, turned walls, light that bounces: both ways agree
+        RaySceneDesc desc;
+        desc.meshes.push_back(box({-2, 0, -2}, {2, 3, 2}, true));
+        desc.meshes.push_back(box({-0.3f, -0.4f, -0.3f}, {0.3f, 0.4f, 0.3f}, false));
+        RayTexture picture{8, 8, {}};
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x) picture.rgba.insert(picture.rgba.end(), {static_cast<uint8_t>(x * 36), 128, static_cast<uint8_t>(y < 4 ? 255 : 0), static_cast<uint8_t>(x < 5 ? 255 : 0)});
+        desc.textures.push_back(picture);
+        desc.materials.push_back({.baseColor = {0.7f, 0.6f, 0.5f}});
+        desc.materials.push_back({.baseColor = {0.5f, 0.5f, 0.5f}, .emission = {4, 4, 4}, .emissionTexture = 0});
+        desc.materials.push_back({.baseColor = {0.5f, 0.5f, 0.5f}, .baseTexture = 0, .emission = {2, 3, 1}, .alpha = RayMaterial::Alpha::Clip, .twoSided = true});
+        desc.materials.push_back({.baseColor = {0.2f, 0.2f, 0.2f}, .emission = {1, 1, 6}, .alpha = RayMaterial::Alpha::Coverage, .opacity = 0.4f});
+        desc.instances = {{0, Mat4::identity(), {0}}, {1, place({-1, 1, 0}, {1, 1.5f, -1}), {1}}, {1, place({1, 0.8f, 0.5f}), {2}}, {1, place({0.4f, 2, -1}, {1.5f, 0.5f, 1}), {3}}};
+        const std::vector<Receiver> receivers = {{{0, 0, 0}, Receiver::Kind::Surface, {0, 1, 0}, 1}, {{0, 1.2f, 1}, Receiver::Kind::Probe, {}, 2},
+                                                 {{1.5f, 3, -1}, Receiver::Kind::Surface, {0, -1, 0}, 3}, {{0, 1.5f, 1.5f}, Receiver::Kind::Ray, normalize(Vec3{0.1f, -1, -1}), 4}};
+        const auto chance = t.run(desc, receivers, {.samples = 16384, .bounces = 5, .glowCandidates = 0});
+        for (const uint32_t candidates : {1u, 4u}) {
+            const auto picked = t.run(desc, receivers, {.samples = 16384, .bounces = 5, .glowCandidates = candidates});
+            for (size_t i = 0; i < receivers.size(); ++i) {
+                std::printf("  glowing things, %u looked at: %.4f %.4f %.4f (noise %.4f), by chance %.4f %.4f %.4f (noise %.4f)\n", candidates, picked[i].light.x,
+                            picked[i].light.y, picked[i].light.z, picked[i].noise, chance[i].light.x, chance[i].light.y, chance[i].light.z, chance[i].noise);
+                CHECK(near(picked[i].light, chance[i].light, 5 * (picked[i].noise + chance[i].noise) + 0.002f));
+            }
+        }
     }
 }
 
@@ -525,6 +617,7 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
             std::printf("%s\n", rayMethodName(tracer->method()));
             const Tracing t{device, *tracer};
             testKnownLight(t);
+            testGlow(t);
             rooms.push_back(testRoomLight(t, picture));
         }
         if (tree && hardware) {
@@ -580,7 +673,12 @@ int main(int argc, char** argv) {
     }
     testTrees();
     testSceneData();
+    testEmitters();
+#ifdef __EMSCRIPTEN__
+    const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
+#else
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
+#endif
     if (gpu || !skip || !*skip || *skip == '0')
         if (testGpu(context, picture, gpu) != 0) return 1;
     return me::testing::report("raytracing_tests");

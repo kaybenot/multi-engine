@@ -278,6 +278,8 @@ void SceneRenderer::reportPerformance() const {
     perf::set(barriers, g.barriers);
     perf::set(transient, g.textures);
     perf::set(pool, static_cast<double>(g.pooledBytes));
+    static const perf::MetricId meshMemory = perf::metric("Meshes on the GPU", Unit::Bytes, Kind::Value, "Memory");
+    perf::set(meshMemory, static_cast<double>(meshBytes_));
     static const perf::MetricId skinned = perf::metric("Animation: skinned meshes", Unit::Count, Kind::Value, "Animation");
     static const perf::MetricId skinnedVertices = perf::metric("Animation: skinned vertices", Unit::Count, Kind::Value, "Animation");
     perf::set(skinned, stats_.skinnedMeshes);
@@ -285,6 +287,7 @@ void SceneRenderer::reportPerformance() const {
 }
 
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
+    freeUnusedMeshes(worldItems);
     applyAsyncLoads();
     // items whose mesh is still being read, or that have none, are left out; a mesh that could not be loaded is
     // drawn with the error material; a visual effect that did not compile shows as the error mesh where it plays
@@ -1853,6 +1856,10 @@ void SceneRenderer::shutdown() {
     destroyImageLater(shadowMaps_.dummy);
     shadowMaps_ = ShadowMaps{};
     meshes_.clear();
+    meshUsed_.clear();
+    freeMeshes_.clear();
+    meshBytes_ = 0;
+    meshCount_ = 0;
     byAsset_.clear();
     textures_.clear();
     texturesByAsset_.clear();
