@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "me/core/Hash.h"
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/world/Spline.h"
 #include "me/world/World.h"
@@ -411,6 +412,18 @@ struct JoltPhysicsWorld::Impl {
     std::unordered_map<EntityId, std::vector<ColliderPart>> parts;  // the shapes other entities add to a body (collectParts)
     std::unordered_set<EntityId> partEntities;                      // colliders without a body of their own
     std::vector<ColliderPart> shapes;                               // of the body being synced (kept: no allocation per body)
+    // Bodies and zones whose shapes are made in the background (Collider.background). `waiting`: what they waited for in the last
+    // sync; `waitingNow`: in this one.
+    std::unordered_map<EntityId, ShapesLoading> waiting, waitingNow;
+    struct Unmade {  // a body that is not there yet
+        EntityId entity = kInvalidEntity;
+        const Collider* own = nullptr;
+        Transform shown;
+        std::vector<ColliderPart> shapes;
+        ShapeUse use = ShapeUse::Fixed;
+        int syncs = 0;
+    };
+    std::vector<Unmade> unmade;
     std::map<EntityId, TriggerRec> triggers;  // ordered: events come out in entity order
     std::map<EntityId, JointRec> joints;      // ordered: JointBroken comes out in entity order
     bool jointPairsDirty = false;
@@ -534,6 +547,72 @@ struct JoltPhysicsWorld::Impl {
         }
     }
 
+    // ---- shapes made in the background
+
+    // Whether the shapes of `e` can be made without waiting for a file.
+    bool loaded(EntityId e, const std::vector<ColliderPart>& of, ShapeUse use) {
+        ShapesLoading loading;
+        const bool ready = shapesReady(of, use, loading);
+        if (loading.bounds.empty()) return true;
+        if (const auto last = waiting.find(e); last != waiting.end()) loading.syncs = last->second.syncs + 1;
+        waitingNow[e] = std::move(loading);  // (held until the body is made)
+        return ready;
+    }
+
+    // What needs something to stand on or to run into at once: characters, and bodies that are simulated and awake. Each
+    // with what it passes in the next moments.
+    std::vector<JPH::AABox> movers() {
+        constexpr float kSeconds = 0.25f, kMargin = 2.0f;
+        std::vector<JPH::AABox> boxes;
+        const auto add = [&](JPH::AABox box, JPH::Vec3 velocity) {
+            if (!std::isfinite(velocity.LengthSq()) || !std::isfinite(box.GetCenter().LengthSq())) return;
+            box.Encapsulate(JPH::AABox(box.mMin + velocity * kSeconds, box.mMax + velocity * kSeconds));
+            box.ExpandBy(JPH::Vec3::sReplicate(kMargin));
+            boxes.push_back(box);
+        };
+        for (const auto& [e, rec] : characters)
+            if (rec.seen) add(rec.character->GetShape()->GetWorldSpaceBounds(rec.character->GetCenterOfMassTransform(), JPH::Vec3::sReplicate(1.0f)), rec.character->GetLinearVelocity());
+        JPH::BodyIDVector ids;
+        for (const JPH::EBodyType type : {JPH::EBodyType::RigidBody, JPH::EBodyType::SoftBody}) {
+            system.GetActiveBodies(type, ids);
+            for (const JPH::BodyID id : ids) {
+                JPH::BodyLockRead lock(system.GetBodyLockInterface(), id);
+                if (lock.Succeeded() && !lock.GetBody().IsKinematic()) add(lock.GetBody().GetWorldSpaceBounds(), lock.GetBody().GetLinearVelocity());
+            }
+        }
+        return boxes;
+    }
+
+    // Those of `unmade` that something moves at: their shapes are made now, on all cores. The others come when they are ready.
+    std::vector<const Unmade*> neededNow() {
+        std::vector<const Unmade*> needed;
+        if (unmade.empty()) return needed;
+        ME_PROFILE_SCOPE("Physics: shapes in the background");
+        const std::vector<JPH::AABox> boxes = movers();
+        if (boxes.empty()) return needed;
+        // Where the box of a mesh is not known yet, it is read now only for an entity near something that moves, and once more
+        // further around when it is still not known in the next sync (a mesh that reaches far from its entity).
+        constexpr float kNear = 64.0f, kFar = 512.0f;
+        std::vector<MissingShape> missing;
+        for (const Unmade& u : unmade) {
+            const JPH::Vec3 at = toJ(u.shown.position);
+            const float reach = u.syncs == 0 ? kNear : kFar;
+            const bool near = std::any_of(boxes.begin(), boxes.end(), [&](const JPH::AABox& b) { return b.GetSqDistanceTo(at) < reach * reach; });
+            Vec3 low, high;
+            if (!shapesBounds(u.shapes, u.use, near, low, high)) continue;
+            const JPH::AABox box = JPH::AABox(toJ(low), toJ(high)).Transformed(JPH::Mat44::sRotationTranslation(toJ(u.shown.rotation), at));
+            if (std::none_of(boxes.begin(), boxes.end(), [&](const JPH::AABox& b) { return b.Overlaps(box); })) continue;
+            needed.push_back(&u);
+            missingShapes(u.shapes, u.use, missing);
+        }
+        if (missing.size() == 1) missing[0].load();
+        else if (!missing.empty())
+            me::JobSystem::instance().parallelFor(missing.size(), 1, [&](size_t begin, size_t end, unsigned) {
+                for (size_t i = begin; i < end; ++i) missing[i].load();
+            });
+        return needed;
+    }
+
     // Wakes up the bodies that touch this one (server: clients simulate nothing).
     void wakeAround(JPH::BodyID id) {
         if (role != Role::Server || system.GetNumBodies() == system.GetNumActiveBodies(JPH::EBodyType::RigidBody)) return;
@@ -549,10 +628,11 @@ struct JoltPhysicsWorld::Impl {
 
     // The shape of a living body follows its colliders: the body, its speed and its joints stay. Parts that only move (a
     // turret on a tank) are moved in place, without shifting the body's center of mass.
-    void syncShape(BodyRec& rec, const std::vector<ColliderPart>& shapes, ShapeUse use, const RigidBody* rb, Vec3 scale) {
+    void syncShape(EntityId e, BodyRec& rec, const std::vector<ColliderPart>& shapes, ShapeUse use, const RigidBody* rb, Vec3 scale) {
         uint64_t shapeKey = 0, placeKey = 0;
         shapeKeys(shapes, use, shapeKey, placeKey);
         if (rec.shapeKey == shapeKey && rec.placeKey == placeKey) return;
+        if (rec.shapeKey != shapeKey && !loaded(e, shapes, use)) return;  // (the old shape until the new one is there)
         const bool dynamic = rec.motion == JPH::EMotionType::Dynamic;
         const JPH::EActivation wake = dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
         const bool onlyMoved = rec.shapeKey == shapeKey && shapes.size() > 1;
@@ -581,8 +661,9 @@ struct JoltPhysicsWorld::Impl {
         }
     }
 
-    // `shapes`: every shape of the body (a character's proxy has its capsule instead).
-    void syncBody(EntityId e, const std::vector<ColliderPart>& shapes, uint32_t layer, const Transform& t, RigidBody* rb, bool characterProxy,
+    // `shapes`: every shape of the body (a character's proxy has its capsule instead). False: they are still being made in the
+    // background, and there is no body yet.
+    bool syncBody(EntityId e, const std::vector<ColliderPart>& shapes, uint32_t layer, const Transform& t, RigidBody* rb, bool characterProxy,
                   const CharacterController* cc, float dt, const PhysicsSurface* surface = nullptr) {
         JPH::EMotionType motion = JPH::EMotionType::Static;
         if (characterProxy) motion = JPH::EMotionType::Kinematic;
@@ -596,9 +677,7 @@ struct JoltPhysicsWorld::Impl {
         if (simulated && !predictedVehicles.count(e)) motion = JPH::EMotionType::Kinematic;
 
         // Clients collide with what the server simulates: the hull of a dynamic body's mesh.
-        const ShapeUse use = characterProxy || !rb || motion == JPH::EMotionType::Static            ? (characterProxy ? ShapeUse::Kinematic : ShapeUse::Fixed)
-                             : static_cast<BodyMotion>(rb->motion) == BodyMotion::Dynamic ? ShapeUse::Dynamic
-                                                                                          : ShapeUse::Kinematic;
+        const ShapeUse use = characterProxy ? ShapeUse::Kinematic : useOf(rb);
         uint64_t key = characterProxy ? hashCombine(hashCombine(hashBytes(cc, 2 * sizeof(float)), cc->layer), 0xC4A2u)
                                       : hashCombine(layer, static_cast<uint64_t>(motion));
         const bool dynamic = motion == JPH::EMotionType::Dynamic;
@@ -610,6 +689,11 @@ struct JoltPhysicsWorld::Impl {
         const uint64_t mass = dynamic ? physics::massKey(*rb) : 0, tuning = physics::tuningKey(rb, values);
         if (rb && role == Role::Server) contacts.setReporting(e, rb->reportContacts != 0);
         auto it = bodies.find(e);
+        if (!characterProxy && (it == bodies.end() || it->second.key != key) && !loaded(e, shapes, use)) {
+            if (it == bodies.end()) return false;
+            it->second.seen = true;  // (as it was until the new one is there)
+            return true;
+        }
         if (it != bodies.end() && it->second.key != key) {  // motion, layer, ... edited: rebuild
             if (rb && it->second.motion == JPH::EMotionType::Dynamic && !dynamic) rb->angularVelocity = {};  // (not to spin on when it is let go)
             removeBody(it->second);
@@ -631,7 +715,7 @@ struct JoltPhysicsWorld::Impl {
             JPH::Body* body = bi().CreateBody(s);
             if (!body) {
                 logError("physics: body limit reached, entity {} has no collision", e);
-                return;
+                return true;
             }
             if (dynamic) physics::applyMass(*body, *rb);
             physics::tuneBody(bi(), system.GetBodyLockInterface(), body->GetID(), rb, values);
@@ -657,12 +741,12 @@ struct JoltPhysicsWorld::Impl {
             rec.simulated = simulated;
             rec.seen = true;
             bodies.emplace(e, rec);
-            return;
+            return true;
         }
 
         BodyRec& rec = it->second;
         rec.seen = true;
-        if (!characterProxy) syncShape(rec, shapes, use, rb, t.scale);
+        if (!characterProxy) syncShape(e, rec, shapes, use, rb, t.scale);
         if (rec.mass != mass || rec.tuning != tuning) {  // edited: it goes on with the new values
             if (rec.mass != mass) {
                 JPH::BodyLockWrite lock(system.GetBodyLockInterface(), rec.id);
@@ -675,7 +759,7 @@ struct JoltPhysicsWorld::Impl {
             if (dynamic) bi().ActivateBody(rec.id);
             else wakeAround(rec.id);  // (what lies on it may slide now)
         }
-        if (simulated && motion == JPH::EMotionType::Dynamic) return;  // a predicted vehicle: its prediction moves it
+        if (simulated && motion == JPH::EMotionType::Dynamic) return true;  // a predicted vehicle: its prediction moves it
         const bool moved = !nearlyEqual(t.position, rec.position) || !sameRotation(t.rotation, rec.rotation);
         if (simulated) shownMotion(rec, t, dt);
         if (moved) {
@@ -707,6 +791,13 @@ struct JoltPhysicsWorld::Impl {
             bi().SetAngularVelocity(rec.id, toJ(finiteOr0(rb->angularVelocity)));
             rec.angularVelocity = rb->angularVelocity;
         }
+        return true;
+    }
+    // What the body of an entity with this RigidBody (null: none) does with its shapes.
+    static ShapeUse useOf(const RigidBody* rb) {
+        if (!rb) return ShapeUse::Fixed;
+        const auto motion = static_cast<BodyMotion>(rb->motion);
+        return motion == BodyMotion::Dynamic ? ShapeUse::Dynamic : motion == BodyMotion::Kinematic ? ShapeUse::Kinematic : ShapeUse::Fixed;
     }
 
     // ---- what game code does to bodies between steps
@@ -1713,8 +1804,12 @@ struct JoltPhysicsWorld::Impl {
         uint64_t key = 0, places = 0;
         shapeKeys(shapes, ShapeUse::Fixed, key, places);
         key = hashCombine(key, places);
+        const auto old = triggers.find(e);
+        const bool make = old == triggers.end() || !old->second.shape || old->second.key != key;
+        const bool wait = make && !loaded(e, shapes, ShapeUse::Fixed);
+        if (wait && old == triggers.end()) return;
         TriggerRec& rec = triggers[e];
-        if (!rec.shape || rec.key != key) {
+        if (make && !wait) {
             rec.shape = compoundShape(shapes, ShapeUse::Fixed);
             rec.key = key;
         }
@@ -1828,6 +1923,8 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
 
     im.collectParts(world, ids);
     im.jointContacts.ignored.clear();
+    im.unmade.clear();
+    im.waitingNow.clear();
     // `own`: the entity's own Collider (null: a body made of parts only).
     auto sync = [&](EntityId e, const Collider* own) {
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
@@ -1846,7 +1943,8 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         }
         auto* rb = rigidBodyId != kInvalidComponent ? static_cast<RigidBody*>(world.get(rigidBodyId, e)) : nullptr;
         if (im.role == Role::Client && rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static) && pose && *pose) (*pose)(e, shown);
-        im.syncBody(e, im.shapes, layer, shown, rb, false, nullptr, dt, ids.surface ? static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)) : nullptr);
+        if (!im.syncBody(e, im.shapes, layer, shown, rb, false, nullptr, dt, ids.surface ? static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)) : nullptr))
+            im.unmade.push_back({e, own, shown, im.shapes, Impl::useOf(rb), im.waitingNow[e].syncs});
     };
     for (EntityId e : world.entitiesWith(colliderId)) {
         const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
@@ -1857,6 +1955,13 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     }
     for (const auto& [body, list] : im.parts)
         if (!world.has(colliderId, body)) sync(body, nullptr);
+    // (every body that moves is where it is now) Shapes that are still being made: something at them cannot wait.
+    if (const std::vector<const Impl::Unmade*> needed = im.neededNow(); !needed.empty()) {
+        std::vector<std::pair<EntityId, const Collider*>> again;  // (sync() may add to im.unmade)
+        for (const Impl::Unmade* u : needed) again.emplace_back(u->entity, u->own);
+        for (const auto& [e, own] : again) sync(e, own);
+    }
+    im.waiting.swap(im.waitingNow);
 
     // Terrains (package me.terrain: found by name, physics does not link it): a height field each,
     // unless the entity has a Collider of its own.

@@ -90,6 +90,11 @@ public:
                 out.tooltip = TR_NOOP("The model whose triangles collide. Empty: the entity's Model.");
                 return true;
             }
+            if (f.name == "background") {
+                out.kind = mesh ? FieldWidget::Kind::Checkbox : FieldWidget::Kind::Hidden;
+                out.tooltip = TR_NOOP("The shape is made in the background and the body comes when it is ready, instead of the game waiting for it. For geometry added while the game runs.");
+                return true;
+            }
             if (f.name == "size" && shape == ColliderShape::Plane) {
                 out.tooltip = TR_NOOP("How far the ground reaches along X and Z (the larger one both ways).");
                 return true;

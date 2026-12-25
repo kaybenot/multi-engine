@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "me/assets/AssetManager.h"
 #include "me/physics/ColliderParts.h"
 
 namespace me {
@@ -48,6 +49,42 @@ JPH::Ref<JPH::MutableCompoundShape> movableCompoundShape(const std::vector<Colli
 void movePartsTo(JPH::MutableCompoundShape& shape, const std::vector<ColliderPart>& parts);
 // The entity whose shape a hit's sub-shape belongs to; `single` when the shape is no compound.
 EntityId partAt(const JPH::Shape* shape, JPH::SubShapeID id, EntityId single);
+
+// ---- shapes made in the background (Collider.background)
+
+// The shapes made from a collision file (Library/Imported/<id>.col), and the box around its vertices: read much faster than
+// a shape is made, so it is known earlier where the shape will be.
+struct MeshShapeAsset {
+    JoltShape shape;
+};
+struct HullShapeAsset {
+    JoltShape shape;
+};
+struct MeshBoundsAsset {
+    Vec3 low, high;
+};
+
+// The files a body's shapes are made from, while they load. It holds them, so that they are there when the body is made.
+struct ShapesLoading {
+    std::vector<AssetRef<MeshShapeAsset>> meshes;
+    std::vector<AssetRef<HullShapeAsset>> hulls;
+    std::vector<AssetRef<MeshBoundsAsset>> bounds;
+    int syncs = 0;  // how often the body was looked at and not ready
+};
+
+// True when compoundShape(parts, use) has nothing to wait for (also when no part is to be made in the background). False: what
+// is missing is being loaded.
+bool shapesReady(const std::vector<ColliderPart>& parts, ShapeUse use, ShapesLoading& loading);
+// The box of a body's shapes in its own space. False: not known yet (`now`: read before this returns), or there is none.
+bool shapesBounds(const std::vector<ColliderPart>& parts, ShapeUse use, bool now, Vec3& low, Vec3& high);
+// Collision files of `parts` that compoundShape() would have to wait for: makes the shape of one of them, on this thread.
+struct MissingShape {
+    uint64_t mesh = 0;
+    bool hull = false;
+    void load() const;
+    bool operator==(const MissingShape&) const = default;
+};
+void missingShapes(const std::vector<ColliderPart>& parts, ShapeUse use, std::vector<MissingShape>& out);
 
 // What a shape is made from, as a number: another one means another shape. Not the fields that change in place (ignore, ...).
 uint64_t colliderKey(const Collider& c, Vec3 scale);
