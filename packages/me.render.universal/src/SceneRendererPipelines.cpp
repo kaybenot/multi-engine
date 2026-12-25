@@ -360,7 +360,7 @@ rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<c
     s.gbufferFormats.assign(colors.begin(), colors.end());
     s.gbufferFailed = true;
     const CompiledShader& meta = *s.meta;
-    if (!gbufferEligible(meta)) return {};
+    if (!surfacePictureEligible(meta)) return {};
     rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
     rhi::ShaderModule ps = createModule(device, meta.gbufferSpirv, meta.name + " (G-buffer)");
     if (vs && ps) {

@@ -39,7 +39,9 @@ const LightingPathType* LightingPathRegistry::forPath(RenderPath path, rhi::Tier
     return nullptr;
 }
 
-bool gbufferEligible(const CompiledShader& shader) {
+bool gbufferEligible(const CompiledShader& shader) { return shader.state.surface == SurfaceType::Standard && surfacePictureEligible(shader); }
+
+bool surfacePictureEligible(const CompiledShader& shader) {
     const ShaderRenderState& s = shader.state;
     return !shader.gbufferSpirv.empty() && !s.transparent && !s.fullScreen && s.vertexSource == 0 && s.depthWrite &&
            (s.depthTest == DepthTest::LessEqual || s.depthTest == DepthTest::Less);

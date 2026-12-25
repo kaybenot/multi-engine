@@ -39,10 +39,14 @@ void registerMasterNodes(NodeLibrary& lib) {
 
     NodeDef f = node("master.fragment", "Fragment", "Master",
                      "The surface of each pixel. Lit: lighting from the scene's sun and ambient light is applied. Unlit: Base Color is "
-                     "the final color.");
+                     "the final color. The surface type in the graph settings (skin, leaves, clear coat, cloth, glass) adds inputs of its own.");
     PortDef normal = in("Normal (Tangent Space)", V3, {0, 0, 1});
-    PortDef emission = in("Emission", V3, {0, 0, 0});
-    emission.color = true;
+    const auto color = [](const char* name, std::array<float, 4> value) {
+        PortDef p = in(name, V3, value);
+        p.color = true;
+        return p;
+    };
+    const PortDef emission = color("Emission", {0, 0, 0});
     f.inputs = {inBound("Base Color", V3, Binding::TintedColor),
                 normal,
                 in("Metallic", F, {0, 0, 0, 0}),
@@ -50,7 +54,22 @@ void registerMasterNodes(NodeLibrary& lib) {
                 emission,
                 in("Ambient Occlusion", F, {1, 0, 0, 0}),
                 inBound("Alpha", F, Binding::TintedAlpha),
-                in("Alpha Clip Threshold", F, {0.5f, 0, 0, 0})};
+                in("Alpha Clip Threshold", F, {0.5f, 0, 0, 0}),
+                // one surface type each (kSurfaceInputs in Graph.h)
+                in("Coat", F, {1, 0, 0, 0}),
+                in("Coat Smoothness", F, {0.95f, 0, 0, 0}),
+                color("Sheen Color", {0.6f, 0.6f, 0.6f, 0}),
+                in("Sheen Roughness", F, {0.5f, 0, 0, 0}),
+                in("Subsurface", F, {1, 0, 0, 0}),
+                color("Subsurface Color", {1, 0.62f, 0.48f, 0}),
+                in("Thickness", F, {1, 0, 0, 0}),
+                in("Translucency", F, {0.7f, 0, 0, 0}),
+                color("Translucency Color", {1, 1, 1, 0}),
+                in("Transmission", F, {1, 0, 0, 0}),
+                in("Index of Refraction", F, {1.5f, 0, 0, 0}),
+                in("Glass Thickness", F, {0, 0, 0, 0}),
+                color("Absorption Color", {1, 1, 1, 0}),
+                in("Absorption Distance", F, {1, 0, 0, 0})};
     f.hidden = true;
     f.removable = false;
     lib.add(f);

@@ -523,6 +523,14 @@ public:
                         changed = true;
                     }
                 }
+                ui::propertyRow(tr("Glass layers"),
+                                tr("How many times a frame the picture is copied for what shows through glass. Each copy lets one more glass object show the transparent things "
+                                   "behind it (other glass, water, particles), the nearest ones first. 0: glass shows the sky and reflection probes instead of the scene."));
+                int glass = static_cast<int>(l.refractionLayers);
+                if (ui::sliderInt("##glassLayers", &glass, 0, 8, "%d", 0, 1024)) {
+                    l.refractionLayers = static_cast<uint32_t>(glass);
+                    changed = true;
+                }
                 check("Depth of field", l.depthOfField);
                 check("Motion blur", l.motionBlur);
                 ui::propertyRow(tr("Sky update frames"), tr("The sky's ambient light and reflections are refreshed over this many frames."));

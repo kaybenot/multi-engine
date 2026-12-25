@@ -28,6 +28,22 @@ A map you set in the Inspector shows as it is: Metallic goes to 1, Smoothness to
 
 A project's Standard Lit is replaced by a newer engine's only when nobody edited it.
 
+## Material types
+
+What a surface is made of. Create → **Material of a Type** makes a material ready to use; the **Type** in a material's Inspector changes it later and keeps its maps and numbers. Each type is a sibling of Standard Lit (`Standard Skin.shadergraph`, ...) with all of its properties and these:
+
+| Type | For | Properties of its own |
+|---|---|---|
+| Skin | people, animals, wax | `_Subsurface` how far light spreads under the surface, `_SubsurfaceColor` how far each color does, `_Thickness` and `_ThicknessMap` (red): 1 solid, 0 as thin as an ear, where light shines through |
+| Leaves | leaves, grass, paper, curtains | `_Translucency`, `_TranslucencyMap` (red) and `_TranslucencyColor`: light from the other side; `_Cutoff`: pixels with less alpha are not drawn. Two-sided |
+| Clear coat | car paint, varnished wood | `_Coat`, `_CoatMap` (red): where the lacquer is; `_CoatSmoothness`. Metallic, Smoothness and the normal map belong to the paint under it |
+| Cloth | velvet, wool, felt | `_SheenColor`, `_SheenMap`, `_SheenRoughness` (map: alpha): light the fibers catch at the edges |
+| Glass | windows, bottles, ice, lenses | `_Transmission`, `_TransmissionMap` (red), `_Ior` index of refraction (water 1.33, glass 1.5, diamond 2.4), `_GlassThickness` in meters, `_AbsorptionColor` after `_AbsorptionDistance` meters |
+
+**Glass.** Base Color tints it, Smoothness below 1 frosts it. A Glass Thickness of 0 is a thin pane: what is behind it stays in place. For a solid ball or a block give the thickness of the model; it grows with the entity's scale. Glass shows what is on the screen; how many glass objects behind one another show each other is **Glass layers** in Project Settings → Quality. Like every transparent material it casts no shadow.
+
+In your own graph pick the **Type** in the graph settings (Lit only): the Fragment node gets the inputs of that type. For AI assistants: `type` of `material_create` and `shadergraph_create`.
+
 ## Textures
 
 Selecting a texture in the Project window shows how it is imported:

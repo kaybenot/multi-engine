@@ -76,5 +76,5 @@ maps...**). For AI assistants: `material_create` does the same, `texture_pack_or
 
 - Models have one set of texture coordinates: a map that uses the second is left out, with a warning.
 - Occlusion darkens the surrounding light only, not the sun and lamps.
-- glTF's specular, clearcoat, sheen and transmission are not read (material types are another part of the plan).
+- glTF's specular is not read. (Clearcoat, sheen and transmission are, as [material types](material-types.md).)
 - 4 more bytes per vertex: 11% more memory for vertices. The frame time on a graphics card has not been measured.

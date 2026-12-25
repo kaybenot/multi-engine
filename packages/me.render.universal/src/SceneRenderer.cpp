@@ -294,6 +294,10 @@ void SceneRenderer::bindMaterial(rhi::CommandList& cmd, rhi::Pipeline pipeline, 
         cmd.bindSets(rhi::BindPoint::Graphics, layout_, 3, std::span<const rhi::ResourceSet>(&table, 1));
         bound.table = true;
     }
+    if (shader.state.surface == SurfaceType::Glass && !bound.behind && build_.behindSet) {
+        cmd.bindSets(rhi::BindPoint::Graphics, layout_, 2, std::span<const rhi::ResourceSet>(&build_.behindSet, 1));
+        bound.behind = true;
+    }
 }
 
 rhi::PipelineLayout SceneRenderer::particlePipelineLayout() const {
@@ -1419,39 +1423,35 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     collectExtensionTransparent();
     if (opaqueCount < sorted_.size() || !extensionTransparent_.empty()) {
-        graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-            b.setColor(0, build_.color, cameraColorLoad(), clearColor);
-            b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
-            readShadows(b);
-            readEnvironment(b);
-            if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
-            for (ExtensionSlot& s : extensions_) s.extension->readTransparent(b);
-            return [this, opaqueCount](RGContext& c) {
-                if (extensionTransparent_.empty()) {
-                    drawRange(c, opaqueCount, sorted_.size(), true);
-                    return;
-                }
-                // meshes and effects together, back to front (queue first)
-                const ExtensionDraw draw = extensionDraw();
-                const Vec3 eye = build_.view->cameraPosition;
-                auto meshFirst = [&](size_t item, const ExtensionTransparentDraw& fx) {
-                    const DrawItem& d = sorted_[item];
-                    const int queue = shaders_[materials_[d.material].shader].meta->state.queue;
-                    if (queue != fx.queue) return queue < fx.queue;
-                    const float dx = d.instance.position[0] - eye.x, dy = d.instance.position[1] - eye.y, dz = d.instance.position[2] - eye.z;
-                    return dx * dx + dy * dy + dz * dz >= fx.distance2;
+        orderTransparent();
+        // glass shows what is behind it: the pass is split where the picture so far is copied for it (material-types.md)
+        // (not in a probe's small pictures: there it shows the surroundings alone)
+        const std::vector<size_t> copies = capture_.active || !effects_ ? std::vector<size_t>{} : glassCopies(quality_.refractionLayers, Frustum::fromViewProj(viewProjNoJitter, true));
+        RGTexture behind;
+        auto addTransparent = [&](size_t begin, size_t end) {
+            graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setColor(0, build_.color, cameraColorLoad(), clearColor);
+                b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
+                readShadows(b);
+                readEnvironment(b);
+                if (behind) b.read(behind);
+                if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
+                for (ExtensionSlot& s : extensions_) s.extension->readTransparent(b);
+                return [this, begin, end, behind](RGContext& c) {
+                    if (behind)
+                        if (const rhi::ResourceSet set = behindSet(c.frameIndex, c.view(behind))) build_.behindSet = set;
+                    drawTransparent(c, begin, end);
                 };
-                size_t next = opaqueCount;
-                for (const ExtensionTransparent& fx : extensionTransparent_) {
-                    size_t end = next;
-                    while (end < sorted_.size() && meshFirst(end, fx.draw)) ++end;
-                    drawRange(c, next, end, true);
-                    next = end;
-                    extensions_[fx.slot].extension->drawTransparent(c, draw, fx.index);
-                }
-                drawRange(c, next, sorted_.size(), true);
-            };
-        });
+            });
+        };
+        size_t next = 0;
+        for (const size_t at : copies) {
+            if (at > next || !build_.colorStarted || !build_.depthStarted) addTransparent(next, at);  // (an empty scene: cleared first)
+            const RGTexture copy = effects_->recordSceneBehind(graph_, current_, frameIndex, build_.color, build_.depth, inverse(projection), behind);
+            if (copy) behind = copy;
+            next = at;
+        }
+        if (next < transparentOrder_.size()) addTransparent(next, transparentOrder_.size());
     }
     graph_.endGroup();  // Transparent
     runFeatures(InjectionPoint::AfterTransparent);
@@ -1957,6 +1957,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             build_.skinnedBuffer = ring.skinned.buffer;
         }
     }
+    build_.behindSet = behindSet(frameIndex, {});  // glass before (or without) a copy of the scene behind it
     build_.frameSet = frameSet;
     build_.casterSet = casterSet;
     build_.frameOffset = base;  // dynamic offset of the camera's frame data

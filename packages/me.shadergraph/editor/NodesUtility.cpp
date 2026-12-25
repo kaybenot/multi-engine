@@ -158,6 +158,7 @@ void registerUtilityNodes(NodeLibrary& lib) {
             c.line("  " + s + ".baseColor = " + c.input(0) + ";\n  " + s + ".normalWS = normalize(" + c.input(1) + ");\n  " + s +
                    ".metallic = " + c.input(2) + ";\n  " + s + ".smoothness = " + c.input(3) + ";\n  " + s + ".emission = " + c.input(4) +
                    ";\n  " + s + ".occlusion = " + c.input(5) + ";\n  " + s + ".alpha = 1.0;\n  " + s + ".light = meBaseLightOf(IN);");
+            c.line("#if ME_SURFACE_TYPE\n  " + s + ".type = mePlainSurfaceType(IN.normalWS);\n#endif");
             c.line("  " + c.output(0) + " = meShadeLit(" + s + ", IN.positionWS, IN.viewDirWS); }");
         };
         d.keywords = {"pbr", "lighting", "custom lighting"};

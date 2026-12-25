@@ -62,11 +62,11 @@ struct TestProject {
         CHECK(ok);
         return model;
     }
-    MaterialFile material(const std::string& name) const {
+    MaterialFile material(const std::string& name, SurfaceType type = SurfaceType::Standard) const {
         MaterialFile m;
         std::string error;
         CHECK(readMaterialFile(file(name), m, &error));
-        CHECK(m.shader == kStandardLitId);
+        CHECK(m.shader == surfaceGraphId(type) && assets.find(m.shader));
         return m;
     }
     // The file name of a material's texture, and what its .meta says it is.
@@ -199,6 +199,35 @@ void testGltfMaps() {
     p.text("second.gltf", gltfSquare(p, "second", m, images).dump());
     p.import("second.gltf");
     CHECK(p.texture(p.material("second Materials/SecondSet.mat"), "_OrmMap") == "surface.png");
+}
+
+// Glass, lacquer and cloth of glTF files become the material types of the engine.
+void testMaterialTypes() {
+    std::printf("glTF: material types\n");
+    TestProject p("types");
+    p.image("mask.png", {255, 128, 0, 255});
+    const auto import = [&](const std::string& name, const json& extensions) {
+        json file = gltfSquare(p, name, {{"name", "M"}, {"extensions", extensions}}, {"mask.png"});
+        for (const auto& [extension, values] : extensions.items()) file["extensionsUsed"].push_back(extension);
+        p.text(name + ".gltf", file.dump());
+        p.import(name + ".gltf");
+    };
+    import("glass", {{"KHR_materials_transmission", {{"transmissionFactor", 0.9}, {"transmissionTexture", {{"index", 0}}}}},
+                     {"KHR_materials_ior", {{"ior", 1.33}}},
+                     {"KHR_materials_volume", {{"thicknessFactor", 0.25}, {"attenuationDistance", 2.0}, {"attenuationColor", {1.0, 0.2140411, 0.0}}}}});
+    const MaterialFile glass = p.material("glass Materials/M.mat", SurfaceType::Glass);
+    CHECK(near(value(glass, "_Transmission"), 0.9f) && near(value(glass, "_Ior"), 1.33f) && near(value(glass, "_GlassThickness"), 0.25f));
+    CHECK(near(value(glass, "_AbsorptionDistance"), 2.0f) && p.texture(glass, "_TransmissionMap", "data") == "mask.png");
+    const auto absorption = glass.values.at("_AbsorptionColor");  // the file's is linear, ours sRGB
+    CHECK(near(absorption[0], 1.0f) && near(absorption[1], 0.5f) && near(absorption[2], 0.0f));
+
+    import("car", {{"KHR_materials_clearcoat", {{"clearcoatFactor", 0.8}, {"clearcoatRoughnessFactor", 0.25}, {"clearcoatTexture", {{"index", 0}}}}}});
+    const MaterialFile car = p.material("car Materials/M.mat", SurfaceType::ClearCoat);
+    CHECK(near(value(car, "_Coat"), 0.8f) && near(value(car, "_CoatSmoothness"), 0.75f) && p.texture(car, "_CoatMap", "data") == "mask.png");
+
+    import("coat", {{"KHR_materials_sheen", {{"sheenColorFactor", {0.2140411, 0.0, 1.0}}, {"sheenRoughnessFactor", 0.4}}}});
+    const MaterialFile coat = p.material("coat Materials/M.mat", SurfaceType::Cloth);
+    CHECK(near(value(coat, "_SheenColor"), 0.5f) && near(coat.values.at("_SheenColor")[2], 1.0f) && near(value(coat, "_SheenRoughness"), 0.4f));
 }
 
 void testWhoGetsMaterials() {
@@ -380,6 +409,7 @@ void testTangents() {
 
 int main() {
     testGltfMaps();
+    testMaterialTypes();
     testWhoGetsMaterials();
     testSiblings();
     testOldMaterials();

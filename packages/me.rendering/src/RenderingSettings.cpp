@@ -217,6 +217,7 @@ json QualityLevel::write() const {
             {"ssgiQuality", ssgiQuality},
             {"reflectionProbeResolution", reflectionProbeResolution},
             {"reflectionProbeFaces", reflectionProbeFaces},
+            {"refractionLayers", refractionLayers},
             {"lodPixelError", lodPixelError},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
@@ -252,6 +253,7 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "reflectionProbeResolution", reflectionProbeResolution);
     if (reflectionProbeResolution > 0) reflectionProbeResolution = std::bit_floor(std::clamp<uint32_t>(reflectionProbeResolution, 16, 8192));
     jsonRead(j, "reflectionProbeFaces", reflectionProbeFaces);
+    jsonRead(j, "refractionLayers", refractionLayers);
     jsonRead(j, "lodPixelError", lodPixelError);
     lodPixelError = std::max(lodPixelError, 0.0f);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
@@ -289,6 +291,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.contactShadowSteps = 6;
     low.ssgiQuality = 1;
     low.reflectionProbeResolution = 64;
+    low.refractionLayers = 1;
     low.lodPixelError = 2.0f;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
@@ -322,6 +325,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.lodPixelError = 0.5f;
     ultra.reflectionProbeResolution = 256;
     ultra.reflectionProbeFaces = 2;
+    ultra.refractionLayers = 4;
     ultra.vfxDistanceScale = 1.5f;
     ultra.vfxParticleBudget = 4u << 20;
     return {low, medium, high, ultra};
