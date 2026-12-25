@@ -82,12 +82,18 @@ public:
             const bool tapered = shape == ColliderShape::TaperedCapsule || shape == ColliderShape::TaperedCylinder;
             const bool tall = tapered || shape == ColliderShape::Capsule || shape == ColliderShape::Cylinder;
             if ((f.name == "size" && !flat) || (f.name == "radius" && (flat || mesh)) || (f.name == "topRadius" && !tapered) || (f.name == "height" && !tall) ||
-                (f.name == "center" && mesh) || (f.name == "rotation" && (mesh || shape == ColliderShape::Sphere)) || (f.name == "mesh" && !mesh)) {
+                (f.name == "center" && mesh) || (f.name == "rotation" && (mesh || shape == ColliderShape::Sphere)) || (f.name == "mesh" && !mesh) ||
+                (f.name == "seamless" && shape != ColliderShape::Mesh)) {
                 out.kind = FieldWidget::Kind::Hidden;
                 return true;
             }
             if (f.name == "mesh") {
                 out.tooltip = TR_NOOP("The model whose triangles collide. Empty: the entity's Model.");
+                return true;
+            }
+            if (f.name == "seamless") {
+                out.kind = FieldWidget::Kind::Checkbox;
+                out.tooltip = TR_NOOP("The ground goes on past the border of this mesh: wheels and characters cross the seam to the next piece without a bump. Tick it on both pieces.");
                 return true;
             }
             if (f.name == "size" && shape == ColliderShape::Plane) {

@@ -167,6 +167,7 @@
     "The highest turning speed (rad/s). 0: no limit. Raise it for fast wheels and propellers.": "Największa prędkość obrotu (rad/s). 0: bez limitu. Podnieś dla szybkich kół i śmigieł.",
     "Falls asleep when it comes to rest and costs nothing until something touches it.": "Zasypia, gdy się zatrzyma, i nic nie kosztuje, dopóki coś go nie dotknie.",
     "Long and flat bodies tumble in flight as real ones do (a thrown hammer, a spinning top).": "Długie i płaskie ciała koziołkują w locie jak prawdziwe (rzucony młotek, bąk).",
+    "The ground goes on past the border of this mesh: wheels and characters cross the seam to the next piece without a bump. Tick it on both pieces.": "Podłoże biegnie dalej za brzegiem tej siatki: koła i postacie przejeżdżają przez styk z następnym kawałkiem bez podskoku. Zaznacz na obu kawałkach.",
     "No bumps at the inner edges of a mesh floor, for rolling balls and sliding pucks. Costs more.": "Bez podskoków na wewnętrznych krawędziach podłogi z siatki, dla toczących się piłek i krążków. Kosztuje więcej.",
     "Solver passes over the speeds of this body and what it touches. 0: Project Settings > Physics. More for high stacks and heavy things on light ones.": "Przebiegi solvera po prędkościach tego ciała i tego, czego dotyka. 0: Ustawienia projektu > Fizyka. Więcej dla wysokich stosów i ciężkich rzeczy na lekkich.",
     "Solver passes that push it apart from what it sank into. 0: Project Settings > Physics.": "Przebiegi solvera, które wypychają ciało z tego, w co się wbiło. 0: Ustawienia projektu > Fizyka.",

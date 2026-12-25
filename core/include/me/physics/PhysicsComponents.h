@@ -53,6 +53,9 @@ struct Collider {
     // The entity whose body this shape belongs to: one more shape of that body (the parts of a car, a table, an L-shaped
     // wall). kInvalidEntity: its own body. Where it sits, which body counts for what: ColliderParts.h.
     EntityId body = kInvalidEntity;
+    // Mesh: 1 = the ground goes on past the border of this mesh (another piece of it lies there), so nothing bumps into the
+    // border. Edges inside the mesh (a curb, a ledge) stay as they are. Terrains side by side need nothing.
+    uint32_t seamless = 0;
 };
 
 enum class BodyMotion : uint32_t { Static = 0, Kinematic = 1, Dynamic = 2 };

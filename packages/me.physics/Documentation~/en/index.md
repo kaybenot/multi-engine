@@ -106,6 +106,8 @@ World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another mod
 
 - Static colliders (no `RigidBody`, or `Static`) and kinematic ones collide exactly. Dynamic bodies collide with the mesh's convex hull, because Jolt does not simulate concave meshes.
 - `Transform.Scale` scales the mesh, and `Center` is not used.
+- **Ground made of pieces.** The border of a mesh is a real edge: a wheel that rolls fast from one level piece onto the next hits it like a curb and is thrown up. Set [Seamless](api:Collider.Seamless) = 1 on every piece whose neighbour goes on where it ends (Inspector: *Seamless*), and the seam is as smooth as the inside of one mesh. Curbs, ledges and other edges inside a piece work as before. The pieces may differ by a centimeter; a real step belongs inside a piece, not on its border. Where nothing goes on, things still roll over the border and fall. Terrains side by side need no option.
+- Fast wheels and balls also need `RigidBody.SmoothContacts` = 1 on themselves: that is what smooths the edges inside a mesh. The engine's own [vehicles](#vehicles) need neither.
 - A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
 
 ## Bodies

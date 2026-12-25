@@ -104,6 +104,17 @@ public partial struct Collider : IComponent
     /// the part off. See <see cref="OnBody"/>, <see cref="Physics.AddCollider"/>.
     /// </summary>
     [Sync(SyncMode.Reliable)] public EntityId Body;
+    /// <summary>
+    /// Mesh: 1 = the ground goes on past the border of this mesh, because another piece of it lies there. Wheels, balls and
+    /// characters then cross the seam as if both were one mesh; otherwise the border is a real edge, and what comes fast is thrown up.
+    /// Edges inside the mesh (a curb, a ledge) stay as they are. Set it on both pieces. Terrains side by side need nothing.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// World.Add(piece, Collider.FromMesh() with { Seamless = 1 });   // one of many pieces of a road
+    /// </code>
+    /// </example>
+    [Sync(SyncMode.Reliable)] public uint Seamless;
 
     /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
     public readonly bool IsTrigger => Trigger != 0;
@@ -124,6 +135,7 @@ public partial struct Collider : IComponent
         Rotation = Quaternion.Identity;
         TopRadius = 0.25f;
         Body = default;
+        Seamless = 0;
     }
 
     /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>

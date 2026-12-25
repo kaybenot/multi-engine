@@ -29,6 +29,7 @@
 #include "me/physics/CollisionMesh.h"
 #include "me/physics/JoltPhysics.h"
 
+#include "GroundSeams.h"
 #include "TerrainBodies.h"
 
 namespace me {
@@ -71,21 +72,12 @@ JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool
         for (const Vec3& v : mesh.vertices) points.push_back(JPH::Vec3(v.x, v.y, v.z));
         result = JPH::ConvexHullShapeSettings(points).Create();
     } else {
-        JPH::VertexList vertices;
-        vertices.reserve(mesh.vertices.size());
-        for (const Vec3& v : mesh.vertices) vertices.push_back(JPH::Float3(v.x, v.y, v.z));
-        JPH::IndexedTriangleList triangles;
-        triangles.reserve(mesh.indices.size() / 3);
-        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-            const uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
-            if (a == b || b == c || a == c) continue;
-            triangles.push_back(JPH::IndexedTriangle(a, b, c));
-        }
-        if (triangles.empty()) {
+        const JPH::MeshShapeSettings settings = physics::meshSettings(mesh);
+        if (settings.mIndexedTriangles.empty()) {
             if (error) *error = file.filename().string() + " has no triangles";
             return nullptr;
         }
-        result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
+        result = settings.Create();
     }
     if (result.HasError()) {
         if (error) *error = "mesh collider of " + file.filename().string() + ": " + result.GetError().c_str();

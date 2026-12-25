@@ -61,6 +61,7 @@
 
 #include "BodySettings.h"
 #include "ContactRules.h"
+#include "GroundSeams.h"
 #include "PathJoint.h"
 #include "ShapeQueries.h"
 #include "PlacedBodies.h"
@@ -401,7 +402,8 @@ struct JoltPhysicsWorld::Impl {
     JointContactFilter jointContacts;  // (also referenced by the system)
     JPH::TempAllocatorImplWithMallocFallback temp;  // (a pile-up that needs more than its block gets it from the heap)
     JPH::PhysicsSystem system;
-    physics::ContactRules contacts{system, jointContacts};
+    physics::GroundSeams seams{system};
+    physics::ContactRules contacts{system, jointContacts, seams};
     std::mutex pushesMutex;
     std::vector<Push> pushes;
     std::unordered_map<EntityId, BodyRec> bodies;
@@ -1825,6 +1827,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
 
     im.collectParts(world, ids);
     im.jointContacts.ignored.clear();
+    im.seams.clear();
     // `own`: the entity's own Collider (null: a body made of parts only).
     auto sync = [&](EntityId e, const Collider* own) {
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
@@ -1847,6 +1850,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     };
     for (EntityId e : world.entitiesWith(colliderId)) {
         const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
+        if (c->seamless && !c->trigger && static_cast<ColliderShape>(c->shape) == ColliderShape::Mesh) im.seams.add(e);
         if (c->body != kInvalidEntity && im.partEntities.count(e)) continue;  // a shape of another entity's body
         if (c->ignore != kInvalidEntity) im.jointContacts.ignored[e] = {c->ignore, c->internal != 0};
         if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
