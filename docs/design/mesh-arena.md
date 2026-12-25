@@ -17,7 +17,7 @@ material and page become one `drawIndexedIndirect` with several records, whateve
   of its own size. On the Compat tier a page is at most 128 MB: visual effects bind it as one storage buffer there, and
   that is the range every device supports.
 - **Free ranges** (`RangeAllocator`: best fit, neighbours joined) come back when a mesh is dropped (re-import, the
-  modeler's live edits), after the GPU is done with the frames that draw it. A page without meshes frees its buffers.
+  modeler's live edits, [unused meshes](mesh-memory.md)), after the GPU is done with the frames that draw it. A page without meshes frees its buffers.
 - **Sorting.** Opaque items sort by queue, shader, material, *page*, mesh, part. Within a material, everything of a page is
   consecutive.
 - **Shadow cascades.** Batches without casters no longer cut a multi-draw in two: the culling pass counts no instances into
