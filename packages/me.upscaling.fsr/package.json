@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Rendering",
-  "description": "AMD FidelityFX Super Resolution: the scene is drawn smaller and FSR makes the full picture of it, and FSR Frame Generation shows a new frame between two drawn ones. Runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Rendering > Quality or from C# (Upscaling). AMD's libraries are downloaded below.",
+  "description": "AMD FidelityFX Super Resolution: the scene is drawn smaller and FSR makes the full picture of it, and FSR Frame Generation shows a new frame between two drawn ones. Runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Quality or from C# (Upscaling). AMD's libraries are downloaded below.",
   "author": "Multi Engine",
   "dependencies": {
     "me.graphics": "^0.4.0",

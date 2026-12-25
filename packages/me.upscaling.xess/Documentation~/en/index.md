@@ -6,7 +6,7 @@ Intel XeSS Super Resolution for the [Universal Render Pipeline](package:me.rende
 
 1. Enable the package in the **Package Manager**.
 2. In its details, under **Vendor files**, read Intel's license, accept it and press **Download** (about 78 MB). The files are kept in your user folder and serve every project on this computer. Restart the editor.
-3. *Project Settings → Rendering → Quality*, in every level that should use it: **Upscaler** → *Intel XeSS*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn.
+3. *Project Settings → Quality*, in every level that should use it: **Upscaler** → *Intel XeSS*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn.
 
 Game builds for Windows get Intel's library and its license in `Vendor/me.upscaling.xess`.
 

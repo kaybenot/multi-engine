@@ -6,7 +6,7 @@ AMD FidelityFX Super Resolution for the [Universal Render Pipeline](package:me.r
 
 1. Enable the package in the **Package Manager**.
 2. In its details, under **Vendor files**, read AMD's license, accept it and press **Download** (about 73 MB). The files are kept in your user folder and serve every project on this computer. Restart the editor.
-3. *Project Settings → Rendering → Quality*, in every level that should use it: **Upscaler** → *AMD FSR*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn, **Upscaling sharpness** sharpens the result.
+3. *Project Settings → Quality*, in every level that should use it: **Upscaler** → *AMD FSR*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn, **Upscaling sharpness** sharpens the result.
 4. For frame generation set **Generated frames** to 1.
 
 Game builds for Windows get AMD's files and their license in `Vendor/me.upscaling.fsr`. Keep the license there: AMD asks for its notice to come with the libraries.

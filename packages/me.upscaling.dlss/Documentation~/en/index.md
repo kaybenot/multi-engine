@@ -9,14 +9,14 @@ NVIDIA DLSS for the [Universal Render Pipeline](package:me.render.universal), on
 
 1. Enable the package in the **Package Manager**.
 2. In its details, under **Vendor files**, read NVIDIA's license, accept it and press **Download** (about 276 MB; what stays on the disk is smaller). The files are kept in your user folder and serve every project on this computer. Restart the editor.
-3. *Project Settings → Rendering → Quality*, in every level that should use it: **Upscaler** → *NVIDIA DLSS*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn.
+3. *Project Settings → Quality*, in every level that should use it: **Upscaler** → *NVIDIA DLSS*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn.
 4. For frame generation set **Generated frames** to 1 or more.
 
 Game builds for Windows get NVIDIA's files and their licenses in `Vendor/me.upscaling.dlss`.
 
 ## Before the game comes out
 
-The libraries are under NVIDIA's own license, not the engine's MIT license, and whoever makes the game accepts it. Among other things a game shows NVIDIA's notice and logo where the license says, and NVIDIA is told about the game before its release. Read the current text; this page is only a pointer to it.
+The libraries are under NVIDIA's own license, not the engine's MIT license, and whoever makes the game accepts it. Among other things a game names DLSS and shows NVIDIA's marks on its splash screen, in its about box and in its credits, and its maker tells NVIDIA about a commercial game [before the release](https://developer.nvidia.com/sw-notification). Read the current text; this page is only a pointer to it.
 
 ## Frame generation
 

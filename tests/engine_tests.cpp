@@ -6012,8 +6012,8 @@ static void testVendorFiles() {
                       {"terms", "Keep the notice."},
                       {"platforms", {"windows"}},
                       {"downloads",
-                       {{{"url", "https://example.com/a.dll"}, {"sha256", hash}, {"size", 10}, {"file", "a.dll"}},
-                        {{"url", "https://example.com/sdk.zip"}, {"sha256", hash}, {"size", 32}, {"files", {{"bin/x64/b.dll", "b.dll"}, {"license.txt", "b-license.txt"}}}}}}}}};
+                       {{{"url", "https://example.com/a.dll"}, {"sha256", hash}, {"size", 10u}, {"file", "a.dll"}},
+                        {{"url", "https://example.com/sdk.zip"}, {"sha256", hash}, {"size", 32u}, {"files", {{"bin/x64/b.dll", "b.dll"}, {"license.txt", "b-license.txt"}}}}}}}}};
     PackageManifest m;
     CHECK(PackageManifest::fromJson(good, m));
     CHECK(m.vendorFiles.version == "1.2.3" && m.vendorFiles.downloads.size() == 2 && m.vendorFiles.downloadSize() == 42);

@@ -16,7 +16,7 @@ All of them need Windows and Vulkan. On other systems, in a browser, with WebGPU
 
 1. Enable the packages in the **Package Manager**. A game can have all three.
 2. The makers' libraries are not part of the engine, because their licenses are between the maker and whoever makes the game. In the package's details, under **Vendor files**, read the license, accept it and press **Download**. This is once per computer. Restart the editor.
-3. In *Project Settings → Rendering → Quality* every level has:
+3. In *Project Settings → Quality* every level has:
 
 | Setting | What it does |
 |---|---|

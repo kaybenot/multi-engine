@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Rendering",
-  "description": "NVIDIA DLSS Super Resolution and DLAA (GeForce RTX), and DLSS Frame Generation with Reflex (GeForce RTX 40 series and newer): the scene is drawn smaller and DLSS makes the full picture of it, and new frames are shown between two drawn ones. Windows, Vulkan. Choose it in Project Settings > Rendering > Quality or from C# (Upscaling). NVIDIA's libraries are downloaded below.",
+  "description": "NVIDIA DLSS Super Resolution and DLAA (GeForce RTX), and DLSS Frame Generation with Reflex (GeForce RTX 40 series and newer): the scene is drawn smaller and DLSS makes the full picture of it, and new frames are shown between two drawn ones. Windows, Vulkan. Choose it in Project Settings > Quality or from C# (Upscaling). NVIDIA's libraries are downloaded below.",
   "author": "Multi Engine",
   "dependencies": {
     "me.graphics": "^0.4.0",

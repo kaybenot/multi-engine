@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Rendering",
-  "description": "Intel XeSS Super Resolution: the scene is drawn smaller and XeSS makes the full picture of it. Best on Intel Arc, runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Rendering > Quality or from C# (Upscaling). Intel's library is downloaded below.",
+  "description": "Intel XeSS Super Resolution: the scene is drawn smaller and XeSS makes the full picture of it. Best on Intel Arc, runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Quality or from C# (Upscaling). Intel's library is downloaded below.",
   "author": "Multi Engine",
   "dependencies": {
     "me.graphics": "^0.4.0",

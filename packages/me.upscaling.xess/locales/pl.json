@@ -4,7 +4,7 @@
   "englishName": "Polish",
   "strings": {
     "Intel XeSS": "Intel XeSS",
-    "Intel XeSS Super Resolution: the scene is drawn smaller and XeSS makes the full picture of it. Best on Intel Arc, runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Rendering > Quality or from C# (Upscaling). Intel's library is downloaded below.": "Intel XeSS Super Resolution: scena jest rysowana mniejsza, a XeSS tworzy z niej pełny obraz. Najlepszy na kartach Intel Arc, działa na kartach wszystkich producentów (Windows, Vulkan). Wybierz go w Ustawieniach projektu > Rendering > Jakość albo z C# (Upscaling). Bibliotekę Intela pobierzesz poniżej.",
+    "Intel XeSS Super Resolution: the scene is drawn smaller and XeSS makes the full picture of it. Best on Intel Arc, runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Quality or from C# (Upscaling). Intel's library is downloaded below.": "Intel XeSS Super Resolution: scena jest rysowana mniejsza, a XeSS tworzy z niej pełny obraz. Najlepszy na kartach Intel Arc, działa na kartach wszystkich producentów (Windows, Vulkan). Wybierz go w Ustawieniach projektu > Jakość albo z C# (Upscaling). Bibliotekę Intela pobierzesz poniżej.",
     "Free to use and to ship with games, unmodified; the game keeps Intel's copyright notice and license text.": "Można używać i dołączać do gier za darmo, bez zmian w plikach; gra zachowuje informację o prawach autorskich i tekst licencji Intela."
   }
 }
