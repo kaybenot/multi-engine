@@ -1,0 +1,133 @@
+// Multi Engine shader library: the base light of a surface, what reaches it from its surroundings (not from the
+// lights drawn this frame). This file is the one place that chooses where it comes from. Materials (meShadeLit),
+// screen-space GI (ssgi.slang), water, fog and particles all ask here, so a new source is added here once and
+// everything uses it (docs/design/base-light.md):
+//
+//   1. the object's own record (DrawItem::light in C++): a lightmap, a prefab's bake, light probes sampled for it
+//   2. what is known about the place (probes placed in the world): by position, for every surface and for the air
+//   3. the sky, or the AmbientLight's gradient
+//
+// Included by me_lighting.slang, after the functions of the sky it falls back to.
+//
+// ME_OBJECT_LIGHT = 0 before the include leaves out the records: shaders whose surfaces never have one (terrain,
+// water, particles) save a storage buffer that way (WebGPU has 8 per stage).
+#pragma once
+#include "me_core.slang"
+
+#ifndef ME_OBJECT_LIGHT
+#define ME_OBJECT_LIGHT 1
+#endif
+
+// The light an object brings along: which record, and where in it (its lightmap's uv). Part of MESurface, so it
+// goes wherever the surface goes; the pass "Surface Lights" hands it to passes that only see the screen.
+struct MEBaseLight
+{
+    uint object;    // SceneInstance::light: ME_BASE_RECORD bits = the record's first row in meObjectData + 1 (0: none)
+    float2 uv;      // of its lightmap (0..1); 0 for records without one
+};
+static const uint ME_BASE_RECORD = 0x7FFFFFFFu;
+static const uint ME_BASE_WAITS = 0x80000000u;  // marked for baking, but no bake holds its light yet (the editor's view shows it)
+
+// Where a base light comes from (SurfaceLightSource in C++, me/render/SceneTypes.h).
+static const uint ME_BASE_SKY = 0;        // the sky or the AmbientLight
+static const uint ME_BASE_HARMONICS = 1;  // a record with harmonics of its own
+
+// A surface without a record.
+MEBaseLight meNoBaseLight()
+{
+    MEBaseLight b;
+    b.object = 0u;
+    b.uv = float2(0, 0);
+    return b;
+}
+MEBaseLight meObjectBaseLight(uint object, float2 uv)
+{
+    MEBaseLight b;
+    b.object = object;
+    b.uv = uv;
+    return b;
+}
+// Of what a shader graph draws.
+MEBaseLight meBaseLightOf(MEGraphInput g) { return meObjectBaseLight(g.instance.light, float2(0, 0)); }
+
+// To the pass "Surface Lights" (RGBA16 uint, multisampled like the camera) and back; 0 = the clear value = no record.
+uint4 meEncodeBaseLight(MEBaseLight b)
+{
+    uint2 uv = uint2(saturate(b.uv) * 65535.0 + 0.5);
+    return uint4(uv, b.object & 0xFFFFu, b.object >> 16u);
+}
+MEBaseLight meDecodeBaseLight(uint4 texel)
+{
+    return meObjectBaseLight(texel.z | (texel.w << 16u), float2(texel.xy) / 65535.0);
+}
+// True when the renderer drew that pass this frame (else its texture is a placeholder: nothing has a record).
+bool meSurfaceLightsDrawn() { return meFrame.ao.z > 0.5; }
+
+// ------------------------------------------------------------------------------ records
+// Row 0: x = source (ME_BASE_*), y = 1 complete (below), z = strength; then the source's rows.
+#if ME_OBJECT_LIGHT
+bool meHasLightRecord(MEBaseLight b) { return (b.object & ME_BASE_RECORD) != 0u; }
+uint meLightRecordRow(MEBaseLight b) { return (b.object & ME_BASE_RECORD) - 1u; }
+
+// Harmonics L1 of the luminance reaching the object, rows 1-4: rgb of L0, L1 y, z, x (as meSkyHarmonics: irradiance / pi),
+// in nits. band1: 1 for irradiance, 1.5 for radiance (undoes the cosine lobe). L1 is held to what keeps every
+// direction >= 0.
+float3 meRecordHarmonics(uint row, float3 dir, float band1)
+{
+    float3 l0 = meObjectData[row + 1u].rgb * 0.282095;
+    float3 l1 = (meObjectData[row + 2u].rgb * dir.y + meObjectData[row + 3u].rgb * dir.z + meObjectData[row + 4u].rgb * dir.x) * (0.488603 * band1);
+    return max(l0 + l1, 0.0) * (meObjectData[row].z * meFrame.exposure.x);
+}
+#endif
+
+// Where the base light of a surface comes from (ME_BASE_*).
+uint meBaseSource(MEBaseLight b, float3 positionWS)
+{
+#if ME_OBJECT_LIGHT
+    if (meHasLightRecord(b))
+        return uint(meObjectData[meLightRecordRow(b)].x);
+#endif
+    return ME_BASE_SKY;
+}
+
+// True when the base light holds everything that does not move, bounces and the objects' occlusion included (a
+// lightmap). Screen-space GI then adds only what moving objects change; otherwise it brings the near surroundings
+// itself and the base light fills the directions it cannot see. So no light is counted twice.
+bool meBaseComplete(MEBaseLight b)
+{
+#if ME_OBJECT_LIGHT
+    if (meHasLightRecord(b))
+        return meObjectData[meLightRecordRow(b)].y > 0.5;
+#endif
+    return false;
+}
+
+// ------------------------------------------------------------------------------ the light
+// All of them are pre-exposed, like the lights.
+
+// For a surface with this normal: irradiance / pi, what diffuse color is multiplied by.
+float3 meBaseIrradiance(MEBaseLight b, float3 positionWS, float3 normalWS)
+{
+#if ME_OBJECT_LIGHT
+    if (meHasLightRecord(b))
+        return meRecordHarmonics(meLightRecordRow(b), normalWS, 1.0);
+#endif
+    return meAmbient(normalWS);
+}
+
+// What arrives from one direction (radiance, smooth: for diffuse light). Screen-space GI takes it for the directions
+// the screen says nothing about.
+float3 meBaseRadiance(MEBaseLight b, float3 positionWS, float3 directionWS)
+{
+#if ME_OBJECT_LIGHT
+    if (meHasLightRecord(b))
+        return meRecordHarmonics(meLightRecordRow(b), directionWS, 1.5);
+#endif
+    return meSkyLighting() ? meSkyRadiance(directionWS) * meFrame.sky.w : meAmbient(directionWS);
+}
+
+// The average over every direction at a place in the air: fog, water, what scatters light evenly.
+float3 meBaseAverage(float3 positionWS) { return meAmbientAverage(); }
+
+// The surroundings reflected along r, for a perceptual roughness (0..1): where screen-space reflections found nothing.
+float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 r, float perceptualRoughness) { return meReflection(r, perceptualRoughness); }

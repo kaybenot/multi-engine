@@ -1,6 +1,7 @@
 #pragma once
 // What a caller hands the scene renderer and gets back from it: draw items, lights, the view, statistics, the
 // loaders of its files. (me/render/SceneRenderer.h says how they are drawn.)
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <span>
@@ -19,6 +20,7 @@
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
 #include "me/rendering/Environment.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/runtime/ProjectSettings.h"
 
@@ -29,12 +31,27 @@ struct MaterialValues;  // me/rendering/RenderComponents.h
 
 namespace me::render {
 
+// A tint of SceneInstance: four bytes, red in the lowest (Model::tint has the same layout).
+inline uint32_t packTint(float r, float g, float b, float a = 1.0f) {
+    auto byte = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    return byte(r) | (byte(g) << 8) | (byte(b) << 16) | (byte(a) << 24);
+}
+inline float tintChannel(uint32_t tint, int channel) { return static_cast<float>((tint >> (channel * 8)) & 255u) / 255.0f; }
+inline uint32_t multiplyTints(uint32_t a, uint32_t b) {
+    if (a == 0xFFFFFFFFu) return b;
+    if (b == 0xFFFFFFFFu) return a;
+    return packTint(tintChannel(a, 0) * tintChannel(b, 0), tintChannel(a, 1) * tintChannel(b, 1), tintChannel(a, 2) * tintChannel(b, 2),
+                    tintChannel(a, 3) * tintChannel(b, 3));
+}
+
 struct SceneInstance {
     float position[3];
     float yaw;
     float scale[3];
     float pitch;
-    float color[4];  // tint (sRGB), multiplied with vertex colors
+    uint32_t tint = 0xFFFFFFFFu;  // sRGB, multiplied with vertex colors (packTint)
+    uint32_t light;   // set by the renderer: where the object's own light is (DrawItem::light; shaders/lib/me_baselight.slang)
+    uint32_t spare[2];
     float roll;
     float highlight;  // 0..1, selection glow
     float pad[1];     // set by the renderer (the item's MaterialValues: first float4 of them + 1)
@@ -46,6 +63,24 @@ using MeshHandle = uint32_t;      // 0 = built-in cube
 using MaterialHandle = uint32_t;  // 0 = the default lit material (vertex colors x tint)
 using ShaderHandle = uint32_t;    // 0 = the default shader
 using TextureHandle = uint32_t;   // 0..3 = built-in white, black, gray, flat normal
+
+// Where an object's own light comes from (ME_BASE_* in shaders/lib/me_baselight.slang).
+enum class SurfaceLightSource : uint8_t {
+    Harmonics = 1,  // the same light over the whole object, by direction
+};
+
+// The light from its surroundings an object brings along, instead of the sky's: what a bake or light probes found for
+// it. Every place that asks for the surface's base light then gets this (materials, screen-space GI).
+struct SurfaceLight {
+    SurfaceLightSource source = SurfaceLightSource::Harmonics;
+    // It holds everything that does not move, bounces and the occlusion of near objects included: screen-space GI adds
+    // only what other objects change. False: it brings the near surroundings itself, this fills what it cannot see.
+    bool complete = false;
+    float strength = 1.0f;
+    // Harmonics: rgb (linear) of L0 and L1 (y, z, x) of the irradiance / pi in every direction, in nits (what a white surface
+    // facing that way shows), with the usual normalization: a light of c from everywhere is L0 = c / 0.282095.
+    float harmonics[4][3] = {};
+};
 
 struct DrawItem {
     MeshHandle mesh = 0;
@@ -76,6 +111,10 @@ struct DrawItem {
     // The entity's own material values (component MaterialValues; must stay valid until render()
     // returns): drawn with a copy of the material's values with these changed. Null: the material's.
     const MaterialValues* values = nullptr;
+    // Its own light (must stay valid until render() returns; items may share one: it is then uploaded once).
+    // Null: the light of the place, the sky.
+    const SurfaceLight* light = nullptr;
+    bool waitsForBake = false;  // marked for baking, but `light` does not come from a bake: shown in the Light Sources view
 };
 
 // What the last render() did. Always collected (cheap); used by the profiler, the F3 overlay and
@@ -133,6 +172,7 @@ struct SceneLight {
     bool twoSided = false;
     bool castShadows = false;            // point / spot / area (extra directional lights never do)
     float shadowStrength = 1.0f;
+    LightMode mode = LightMode::Live;
 };
 
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
@@ -175,6 +215,12 @@ struct SceneLighting {
     float sunIntensity = 100000.0f;
     bool sunCastShadows = true;
     float sunShadowStrength = 1.0f;
+    LightMode sunMode = LightMode::Live;
+    // The world shows baked light: what is in it is not drawn again (lights of LightMode::Baked; the sky keeps its sun).
+    // Set by whoever loaded the bake (ExtensionType::collect, after the lights). Without it every light is live.
+    bool baked = false;
+    bool sunBaked() const { return baked && sunMode == LightMode::Baked; }
+    bool sunShadows() const { return sunCastShadows && sunIntensity > 0.0f && sunShadowStrength > 0.0f && !sunBaked(); }
     float ambientSky[3] = {0.188f, 0.305f, 0.485f};
     float ambientEquator[3] = {0.141f, 0.156f, 0.171f};
     float ambientGround[3] = {0.061f, 0.051f, 0.042f};

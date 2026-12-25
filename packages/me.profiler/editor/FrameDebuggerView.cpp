@@ -133,6 +133,7 @@ const char* captureFormatName(rhi::Format f) {
         case F::RGB10A2Unorm: return "RGB10A2Unorm";
         case F::R16Float: return "R16Float";
         case F::RG16Float: return "RG16Float";
+        case F::RGBA16Uint: return "RGBA16Uint";
         case F::RGBA16Float: return "RGBA16Float";
         case F::R32Uint: return "R32Uint";
         case F::R32Float: return "R32Float";

@@ -47,10 +47,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b, MeshHandle me
     in.scale[0] = scale.x;
     in.scale[1] = scale.y;
     in.scale[2] = scale.z;
-    in.color[0] = r;
-    in.color[1] = g;
-    in.color[2] = b;
-    in.color[3] = 1.0f;
+    in.tint = packTint(r, g, b);
     return item;
 }
 

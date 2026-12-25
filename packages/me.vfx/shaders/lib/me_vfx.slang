@@ -27,6 +27,7 @@
 // set 2: binding 0 = the scene color behind (distortion), binding 1 = the scene depth (soft
 // particles; last frame's for depth collisions in the simulation).
 #pragma once
+#define ME_OBJECT_LIGHT 0  // (me_baselight.slang: particles have no light record)
 #include "me_core.slang"
 
 // ------------------------------------------------------------------------------ counters

@@ -167,6 +167,8 @@ public:
     bool msaaReady();
     // The prepass's depth + normals (sample 0) for GTAO / SSR.
     void recordMsaaPrepassResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture msNormals, RGTexture depth, RGTexture normals);
+    // The pass Surface Lights: one sample per pixel of it, the same one as the prepass's.
+    RGTexture recordMsaaLightsResolve(RenderGraph& g, uint32_t frameIndex, RGTexture msLights);
     // `depth` = the farthest sample (the sky shows where any sample sees it); `background` cleared.
     void recordMsaaFarDepth(RenderGraph& g, uint32_t frameIndex, RGTexture msDepth, RGTexture background, RGTexture depth,
                             const std::array<float, 4>& clear);

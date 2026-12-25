@@ -100,6 +100,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(DirectionalLight, intensity, Float, Reliable),
                                                               ME_FIELD(DirectionalLight, castShadows, UInt, Reliable),
                                                               ME_FIELD(DirectionalLight, shadowStrength, Float, Reliable),
+                                                              ME_FIELD(DirectionalLight, mode, UInt, Reliable),
                                                           });
     registry.add<PointLight>(kPointLightName, {
                                                   ME_FIELD(PointLight, color, UInt, Reliable),
@@ -107,6 +108,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                   ME_FIELD(PointLight, range, Float, Reliable),
                                                   ME_FIELD(PointLight, castShadows, UInt, Reliable),
                                                   ME_FIELD(PointLight, shadowStrength, Float, Reliable),
+                                                  ME_FIELD(PointLight, mode, UInt, Reliable),
                                               });
     registry.add<SpotLight>(kSpotLightName, {
                                                 ME_FIELD(SpotLight, color, UInt, Reliable),
@@ -116,6 +118,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(SpotLight, outerAngle, Float, Reliable),
                                                 ME_FIELD(SpotLight, castShadows, UInt, Reliable),
                                                 ME_FIELD(SpotLight, shadowStrength, Float, Reliable),
+                                                ME_FIELD(SpotLight, mode, UInt, Reliable),
                                             });
     registry.add<AreaLight>(kAreaLightName, {
                                                 ME_FIELD(AreaLight, color, UInt, Reliable),
@@ -127,6 +130,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(AreaLight, twoSided, UInt, Reliable),
                                                 ME_FIELD(AreaLight, castShadows, UInt, Reliable),
                                                 ME_FIELD(AreaLight, shadowStrength, Float, Reliable),
+                                                ME_FIELD(AreaLight, mode, UInt, Reliable),
                                             });
     registry.add<AmbientLight>(kAmbientLightName, {
                                                       ME_FIELD(AmbientLight, skyColor, UInt, Reliable),
@@ -134,6 +138,11 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                       ME_FIELD(AmbientLight, groundColor, UInt, Reliable),
                                                       ME_FIELD(AmbientLight, intensity, Float, Reliable),
                                                   });
+    // For the editor's bake: nothing is replicated.
+    registry.add<LightBaking>(kLightBakingName, {
+                                                    ME_FIELD(LightBaking, mode, UInt, None),
+                                                    ME_FIELD(LightBaking, resolution, Float, None),
+                                                });
     // Client-side only (ClientOnly entities, or created by client code): nothing is replicated.
     registry.add<Camera>(kCameraName, {
                                           ME_FIELD(Camera, projection, UInt, None),
@@ -190,8 +199,19 @@ void registerRenderComponents(ComponentRegistry& registry) {
     registry.setCategory(kSpotLightName, "Rendering/Lights");
     registry.setCategory(kAreaLightName, "Rendering/Lights");
     registry.setCategory(kAmbientLightName, "Rendering/Lights");
+    registry.setCategory(kLightBakingName, "Rendering/Lights");
     registry.setCategory(kVolumeName, "Rendering/Environment");
     registry.setCategory(kLocalFogVolumeName, "Rendering/Environment");
+}
+
+LightBakingRole lightBakingOf(bool isStatic, const LightBaking* settings) {
+    LightBakingRole role;
+    if (!isStatic) return role;
+    const LightBaking l = settings ? *settings : LightBaking{};
+    role.contributes = l.mode != static_cast<uint32_t>(LightBakingMode::Excluded);
+    role.lightmap = role.contributes && l.mode != static_cast<uint32_t>(LightBakingMode::Probes);
+    role.resolution = std::isfinite(l.resolution) && l.resolution > 0.0f ? l.resolution : 1.0f;
+    return role;
 }
 
 CameraViewport cameraViewport(const Camera& c) {
