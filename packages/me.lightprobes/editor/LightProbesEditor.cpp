@@ -107,6 +107,11 @@ public:
                 context_->editWorld().add<LightProbe>(e);
                 context_->markSceneChanged();
             }
+        if (item(tr("Light Probe Field"), tr("Probes around the cameras, worked out while the game runs: for generated worlds.")))
+            if (const EntityId e = context_->createEntity("Light Probe Field"); e != kInvalidEntity) {
+                context_->editWorld().add<LightProbeField>(e);
+                context_->markSceneChanged();
+            }
         ImGui::Separator();
         ImGui::BeginDisabled(busy() || volumes().empty());
         if (item(tr("Bake All Volumes"), tr("Bakes every Light Probe Volume of the scene, one after another."))) enqueue(volumes());
@@ -124,6 +129,24 @@ public:
             return true;
         };
         if (c.name == kLightProbeName && n == "range") return tip(TR_NOOP("Meters around it in which the volume's probes are baked. The 8 nearest ones always are."), 0.0f, FLT_MAX);
+        if (c.name == kLightProbeFieldName) {
+            if (n == "spacing") return tip(TR_NOOP("Meters between probes. Half of it: eight times the work."), 0.1f, FLT_MAX);
+            if (n == "range") return tip(TR_NOOP("Meters around a camera, on the ground, that get probes. Beyond, the light of the sky takes over."), 1.0f, FLT_MAX);
+            if (n == "height") return tip(TR_NOOP("Meters above and below a camera that get probes."), 1.0f, FLT_MAX);
+            if (n == "reach") return tip(TR_NOOP("Meters around a change of the world in which probes are worked out again."), 0.0f, FLT_MAX);
+            if (n == "quality") {
+                out.kind = FieldWidget::Kind::Enum;
+                out.options = {TR_NOOP("Auto"), TR_NOOP("Full"), TR_NOOP("Sky only")};
+                return tip(TR_NOOP("Full: the sky, the sun and lamps, with what surfaces reflect of them. Sky only: how much of the sky every place sees, with few rays. Auto: Full on cards that trace rays in hardware."));
+            }
+            if (n == "samples") return tip(TR_NOOP("Rays per probe for each kind of light. More: less noise, more time until the light is there."), 1.0f, FLT_MAX);
+            if (n == "bounces") return tip(TR_NOOP("Surfaces light visits at most."), 1.0f, FLT_MAX);
+            if (n == "suns") return tip(TR_NOOP("Places of the sun every probe keeps once the sun moves. 0: a moving sun is not reflected."));
+            if (n == "gpuTime") return out.label = tr("GPU (ms)"), tip(TR_NOOP("Of a frame, about, while there is something to work out."), 0.05f, FLT_MAX);
+            if (n == "intensity") return tip(TR_NOOP("Times the light."), 0.0f, FLT_MAX);
+            if (n == "priority") return tip(TR_NOOP("Where volumes overlap the higher one counts. -1: volumes baked in the editor count first."));
+            return false;
+        }
         if (c.name != kLightProbeVolumeName) return false;
         if (n == "data") return out.label = tr("Baked Light"), out.assetTypes = 1u << static_cast<uint32_t>(AssetType::LightProbes), tip(TR_NOOP("The light it shows (.lightprobes). It moves and turns with the entity: every copy of a prefab uses the same file."));
         if (n == "size") return tip(TR_NOOP("Meters, along the entity's axes. The scale of the entity does not count."));

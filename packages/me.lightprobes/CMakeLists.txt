@@ -11,9 +11,9 @@ me_add_package(
 me_add_package_rendering(
     TARGET me_lightprobes
     DEFINE ME_LIGHTPROBES_RENDERING
-    SOURCES render/ProbeFile.cpp render/ProbeBake.cpp render/LightProbeExtension.cpp)
+    SOURCES render/ProbeFile.cpp render/ProbeBake.cpp render/ProbeField.cpp render/LightProbeExtension.cpp)
 if(ME_BUILD_GRAPHICS)
-    target_link_libraries(me_lightprobes PUBLIC me_raytracing)
+    target_link_libraries(me_lightprobes PUBLIC me_raytracing me_lightbaking)
 endif()
 
 # Files, packing and what the probes know, without a GPU; with one, a house with thin walls whose light must stay in its rooms.

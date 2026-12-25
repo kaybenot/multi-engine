@@ -48,6 +48,22 @@
     "The noisiest probe is off by about {} %: more samples make it calmer.": "Najbardziej zaszumiona sonda myli się o około {} %: więcej próbek ją uspokoi.",
     "Baked in {:.1f} s: {} probes, {} of them in walls, {:.0f} KB.": "Wypieczono w {:.1f} s: {} sond, z tego {} w ścianach, {:.0f} KB.",
     "Not baked: {}": "Nie wypieczono: {}",
-    "Baked light for everything that moves: grids of probes and probes placed by hand hold the light that reaches every place, with its direction, and characters, particles, fog and water take theirs from it per pixel. Probes know how far they see, so no light leaks through walls and floors. Volumes move and turn with their entity, prefabs bring theirs along. Baked on the graphics card.": "Wypieczone światło dla wszystkiego, co się porusza: siatki sond i sondy stawiane ręcznie trzymają światło docierające do każdego miejsca, razem z kierunkiem, a postacie, cząsteczki, mgła i woda biorą je stamtąd piksel po pikselu. Sondy wiedzą, jak daleko widzą, więc światło nie przecieka przez ściany i podłogi. Obszary przesuwają się i obracają ze swoją encją, a prefaby przynoszą własne. Wypiekane na karcie graficznej."
+    "Baked light for everything that moves: grids of probes and probes placed by hand hold the light that reaches every place, with its direction, and characters, particles, fog and water take theirs from it per pixel. Probes know how far they see, so no light leaks through walls and floors. Volumes move and turn with their entity, prefabs bring theirs along. Baked on the graphics card.": "Wypieczone światło dla wszystkiego, co się porusza: siatki sond i sondy stawiane ręcznie trzymają światło docierające do każdego miejsca, razem z kierunkiem, a postacie, cząsteczki, mgła i woda biorą je stamtąd piksel po pikselu. Sondy wiedzą, jak daleko widzą, więc światło nie przecieka przez ściany i podłogi. Obszary przesuwają się i obracają ze swoją encją, a prefaby przynoszą własne. Wypiekane na karcie graficznej.",
+    "Light Probe Field": "Pole sond światła",
+    "Probes around the cameras, worked out while the game runs: for generated worlds.": "Sondy wokół kamer, liczone w trakcie gry: dla generowanych światów.",
+    "Meters between probes. Half of it: eight times the work.": "Metry między sondami. Połowa: osiem razy więcej liczenia.",
+    "Meters around a camera, on the ground, that get probes. Beyond, the light of the sky takes over.": "Metry wokół kamery, po ziemi, które dostają sondy. Dalej przejmuje światło nieba.",
+    "Meters above and below a camera that get probes.": "Metry nad i pod kamerą, które dostają sondy.",
+    "Meters around a change of the world in which probes are worked out again.": "Metry wokół zmiany w świecie, w których sondy są liczone od nowa.",
+    "Auto": "Automatycznie",
+    "Full": "Pełne",
+    "Sky only": "Samo niebo",
+    "Full: the sky, the sun and lamps, with what surfaces reflect of them. Sky only: how much of the sky every place sees, with few rays. Auto: Full on cards that trace rays in hardware.": "Pełne: niebo, słońce i lampy razem z tym, co odbijają powierzchnie. Samo niebo: ile nieba widzi każde miejsce, przy małej liczbie promieni. Automatycznie: pełne na kartach, które śledzą promienie sprzętowo.",
+    "Rays per probe for each kind of light. More: less noise, more time until the light is there.": "Promienie na sondę dla każdego rodzaju światła. Więcej: mniej szumu, dłużej, zanim pojawi się światło.",
+    "Surfaces light visits at most.": "Najwięcej powierzchni, które odwiedza światło.",
+    "Places of the sun every probe keeps once the sun moves. 0: a moving sun is not reflected.": "Położenia słońca, które trzyma każda sonda, gdy słońce się rusza. 0: ruszające się słońce się nie odbija.",
+    "Of a frame, about, while there is something to work out.": "Mniej więcej tyle z klatki, dopóki jest co liczyć.",
+    "Times the light.": "Mnożnik światła.",
+    "Where volumes overlap the higher one counts. -1: volumes baked in the editor count first.": "Gdzie obszary się nakładają, liczy się wyższy. -1: najpierw liczą się obszary wypieczone w edytorze."
   }
 }

@@ -34,6 +34,30 @@ struct LightProbe {
     float range = 2.0f;  // m around it that get light from the bake
 };
 
+/// How much of the light a LightProbeField works out.
+enum class ProbeFieldQuality : uint32_t {
+    Auto = 0,  ///< Full on a card that traces rays in hardware, else Sky
+    Full = 1,  ///< the sky, the sun and lamps, with what surfaces reflect of them
+    Sky = 2,   ///< how much of the sky every place sees, with few rays
+};
+
+/// Light probes around the cameras, worked out while the game runs: for worlds that are generated, dug and built in
+/// (docs/design/generated-light.md). One in the world is enough, on any entity; its place does not matter.
+struct LightProbeField {
+    float spacing = 2.0f;     // m between probes
+    float range = 64.0f;      // m around a camera on the ground
+    float height = 32.0f;     // m above and below it
+    float reach = 16.0f;      // m around a change of the world that are worked out again
+    uint32_t quality = 0;     // ProbeFieldQuality
+    uint32_t samples = 64;    // rays per probe and kind of light
+    uint32_t bounces = 4;
+    uint32_t suns = 12;       // places of the sun kept per probe once it moves; 0: the sun's light is not reflected then
+    float gpuTime = 1.5f;     // ms of a frame while there is something to do, about
+    float intensity = 1.0f;   // the light times this
+    int32_t priority = -1;    // as LightProbeVolume::priority: below volumes baked in the editor
+};
+
+inline constexpr const char* kLightProbeFieldName = "MultiEngine.LightProbeField";
 inline constexpr const char* kLightProbeVolumeName = "MultiEngine.LightProbeVolume";
 inline constexpr const char* kLightProbeName = "MultiEngine.LightProbe";
 
