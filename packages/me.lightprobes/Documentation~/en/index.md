@@ -23,7 +23,7 @@ The result lies next to the map, in `Assets/Maps/<map>.light/probes/`. The Inspe
 | **Blend Distance** | meters at the sides over which it gives way to other volumes and the sky |
 | **Priority** | where volumes overlap. The same: closer probes count |
 
-**Samples** (512) and **Bounces** (8) under them belong to the bake. The Inspector says when the result is noisy.
+**Samples** (4096) and **Bounces** (8) under them belong to the bake. The Inspector says when the result is noisy, and how long a running bake still takes. On a slow graphics card, fewer samples (512) are enough while you place things; bake with more at the end.
 
 ## Probes placed by hand
 

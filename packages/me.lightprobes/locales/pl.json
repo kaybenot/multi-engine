@@ -37,6 +37,8 @@
     "More: the bake is done sooner, the editor moves less smoothly meanwhile.": "Więcej: wypiekanie skończy się szybciej, a edytor działa w tym czasie mniej płynnie.",
     "Cancel": "Anuluj",
     "Bake Again": "Wypiecz ponownie",
+    "about {:.0f} s left": "jeszcze około {:.0f} s",
+    "about {:.0f} min left": "jeszcze około {:.0f} min",
     "Bake": "Wypiecz",
     "Entity {}": "Encja {}",
     "Save the scene first: its light is kept next to its map (or scene) file.": "Najpierw zapisz scenę: jej światło leży obok pliku mapy (albo sceny).",

@@ -27,6 +27,10 @@
 #define ME_WRITE_TEXTURE(T) RW##T
 #endif
 
+// A texture of integers says [[vk::image_format("unknown")]]: without it Slang writes the format it makes up from the type into
+// the SPIR-V (Texture2D<uint4>: Rgba32ui), and what a texture of another format then reads is undefined. render_tests checks it.
+//   [[vk::binding(1, 1)]] [[vk::image_format("unknown")]] Texture2D<uint4> records;
+
 // A texel fetch (Load) on a combined texture + sampler (Sampler2D, Sampler2DArray, Sampler3D):
 //   ME_LOAD(tex, int3(x, y, mip))       ME_LOAD(tex, int4(x, y, layer or z, mip))
 // Slang's WGSL output of Load on a combined sampler is wrong, so WebGPU samples the texel's
