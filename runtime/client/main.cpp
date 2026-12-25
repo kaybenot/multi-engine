@@ -1,6 +1,6 @@
 // Game client. Runs from a game build made by the editor:
 //
-//   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--user-data FOLDER]
+//   <Game>.exe [--connect host[:port]] [--validation] [--no-vsync] [--fps-limit N] [--user-data FOLDER]
 //              [--rhi=vulkan|webgpu|webgpu-d3d11|webgpu-vulkan|webgpu-warp] [--tier=auto|full|compat]
 //              [--debug-markers] [--frame-capture] [--benchmark SECONDS FILE.csv]
 //              [--remote-profiler [PORT]] [--remote-profiler-bind ADDRESS]
@@ -25,6 +25,9 @@
 // The persistent pipeline cache (compiled shaders of this GPU and driver) is kept in the player's cache
 // folder (%LOCALAPPDATA%\Company\Game\ShaderCache), or <--user-data>/ShaderCache, or Saved/ShaderCache
 // with Player > Prefs in the game folder. Shader warm-ups: Project Settings > Rendering > Shader Warmup.
+//
+// --fps-limit: at most N frames per second (0: no limit) instead of Project Settings > Player > Frame rate limit and the
+// player's choice; the game's code can still change it (C#: DisplaySettings.FrameRateLimit).
 //
 // --user-data: where Prefs (C#) are stored instead of the player's user folder, e.g. to run
 // several clients on one machine with different settings.
@@ -88,6 +91,7 @@
 #include "me/render/ClientFrame.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
+#include "me/core/FrameLimiter.h"
 #include "me/core/Input.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
@@ -167,11 +171,15 @@ bool playerGraphicsApi(const std::filesystem::path& prefs, GraphicsApi& out) {
     return it != values.end() && it->is_string() && graphicsApiFromName(it->get<std::string>(), out);
 }
 
-// The player's display settings (C# DisplaySettings: "display.windowMode", "display.resolution", "display.vsync"
-// in prefs.json). False when none is set.
+// The player's display settings (C# DisplaySettings: "display.windowMode", "display.resolution", "display.vsync",
+// "display.frameRateLimit" in prefs.json). False when none is set.
 bool playerDisplay(const std::filesystem::path& prefs, DisplayPrefs& out) {
     nlohmann::json values;
     return !prefs.empty() && scene::readJson(prefs, values) && readDisplayPrefs(values, out);
+}
+
+int64_t steadyNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // The window for C# DisplaySettings (me.rendering's DisplayBridge). Game code asks during the frame; the change
@@ -336,6 +344,7 @@ ClientRun runClient(int argc, char** argv) {
     settings.height = project.player.windowHeight;
     settings.windowMode = project.player.fullscreen ? render::WindowMode::Borderless : render::WindowMode::Windowed;
     settings.context.vsync = project.player.vsync;
+    setFrameRateLimit(project.player.frameRateLimit);
     // the player's display settings (C# DisplaySettings) over Project Settings > Player; --no-vsync still wins
     if (DisplayPrefs display; playerDisplay(playerPrefsFile(game, userData), display)) {
         if (display.mode >= 0) settings.windowMode = static_cast<render::WindowMode>(display.mode);
@@ -344,8 +353,9 @@ ClientRun runClient(int argc, char** argv) {
             settings.height = display.height;
         }
         if (display.vsync >= 0) settings.context.vsync = display.vsync != 0;
-        logInfo("display: the player's settings: {}, {}x{}, V-Sync {}", render::windowModeName(settings.windowMode), settings.width,
-                settings.height, settings.context.vsync ? "on" : "off");
+        if (display.frameRateLimit >= 0) setFrameRateLimit(display.frameRateLimit);
+        logInfo("display: the player's settings: {}, {}x{}, V-Sync {}, frame rate limit {}", render::windowModeName(settings.windowMode), settings.width,
+                settings.height, settings.context.vsync ? "on" : "off", frameRateLimit() > 0 ? std::to_string(frameRateLimit()) : "none");
     }
     settings.shaderDirectory = (game.directory() / "shaders").string();
     // the graphics API and tier: the project's settings, then the player's choice, then the command line
@@ -392,6 +402,7 @@ ClientRun runClient(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
+        else if (std::strcmp(argv[i], "--fps-limit") == 0 && i + 1 < argc) setFrameRateLimit(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
         else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
         else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
@@ -637,8 +648,23 @@ ClientRun runClient(int argc, char** argv) {
     // The steps of a frame and their order are render::ClientFrame's, the same as in the editor's Play mode.
     render::ClientFrame frame;
     frame.configure({&renderer, &game.packages(), "Client", false});
+    FrameLimiter limiter;
     for (;;) {
         co_await NextFrame{};  // (the browser: the next animation frame; the desktop: at once)
+        // the frame rate limit, before the input is read (waiting after it would add to the input's delay)
+        int32_t fpsLimit = frameRateLimit();
+        if (background) fpsLimit = fpsLimit > 0 ? std::min(fpsLimit, backgroundFps) : backgroundFps;  // the user's own programs keep the machine
+        const int64_t waitStart = steadyNs();
+        if (const int64_t wait = limiter.remaining(waitStart, fpsLimit); wait > 0) {
+#ifdef __EMSCRIPTEN__
+            if (wait > 2'000'000) continue;  // a page cannot sleep: this animation frame is left out (they come up to 2 ms early)
+#else
+            ME_PROFILE_WAIT("Frame limit");
+            SDL_DelayPrecise(static_cast<Uint64>(wait));
+            perf::add(perf::Stat::WaitFrameLimit, static_cast<double>(steadyNs() - waitStart) * 1e-6);
+#endif
+        }
+        limiter.started(steadyNs(), fpsLimit);
         if (!app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         inputCollector.handleEvent(e, input);
@@ -672,7 +698,6 @@ ClientRun runClient(int argc, char** argv) {
             }
         }
 
-        const auto frameStart = std::chrono::steady_clock::now();
         if (automation.running()) automation.pump(session, viewPixelsW, viewPixelsH, ImGui::GetIO().Framerate);  // before the game: input
         {  // --- network + game code
             ME_PROFILE_SCOPE("Game update");
@@ -843,11 +868,6 @@ ClientRun runClient(int argc, char** argv) {
         // frame needs compiles side by side, docs/design/pipeline-cache.md).
         app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { frame.renderGameView(cmd, index); });
         if (automation.running()) automation.afterFrame(app);  // screenshots read this frame
-        if (background) {  // the frame limit: the user's own programs keep the machine
-            const auto budget = std::chrono::microseconds(1000000 / backgroundFps);
-            const auto spent = std::chrono::steady_clock::now() - frameStart;
-            if (spent < budget) std::this_thread::sleep_for(budget - spent);
-        }
         if (!recorded.empty() && perf::frames() % 600 == 0) {  // about every 10 s
             if (std::string err; !render::appendPipelineKeys(recordPipelines, recorded, &err)) logWarn("--record-pipelines: {}", err);
             recorded.clear();

@@ -455,8 +455,20 @@ bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out) {
         out.vsync = it->get<bool>() ? 1 : 0;
         any = true;
     }
+    if (auto it = prefs.find(kDisplayFrameRateLimitPrefsKey); it != prefs.end() && it->is_number_integer()) {
+        if (const int64_t fps = it->get<int64_t>(); fps >= 0) {
+            out.frameRateLimit = static_cast<int32_t>(std::min<int64_t>(fps, INT32_MAX));
+            any = true;
+        }
+    }
     return any;
 }
+
+namespace {
+std::atomic<int32_t> g_frameRateLimit{0};
+}
+void setFrameRateLimit(int32_t fps) { g_frameRateLimit.store(std::max(fps, 0), std::memory_order_relaxed); }
+int32_t frameRateLimit() { return g_frameRateLimit.load(std::memory_order_relaxed); }
 
 int32_t registerShaderWarmupEvent(World& world) {
     return world.events().registerType<ShaderWarmupCompleted>(kShaderWarmupCompletedName, {

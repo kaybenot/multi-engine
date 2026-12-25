@@ -92,6 +92,7 @@ constexpr BuiltIn kBuiltIns[] = {
     {Stat::WaitGpu, "Wait: GPU", Unit::Milliseconds, Kind::Time, "Frame"},
     {Stat::WaitSwapchain, "Wait: swapchain", Unit::Milliseconds, Kind::Time, "Frame"},
     {Stat::WaitPresent, "Wait: present", Unit::Milliseconds, Kind::Time, "Frame"},
+    {Stat::WaitFrameLimit, "Wait: frame limit", Unit::Milliseconds, Kind::Time, "Frame"},
     {Stat::GpuFrame, "GPU frame", Unit::Milliseconds, Kind::Value, "Frame"},
     {Stat::DrawCalls, "Draw calls", Unit::Count, Kind::Value, "Rendering"},
     {Stat::Triangles, "Triangles", Unit::Count, Kind::Value, "Rendering"},
@@ -463,7 +464,8 @@ void frame() {
         frameMs = static_cast<float>(static_cast<double>(now - fs.lastStart) * 1e-6);
         set(Stat::FrameTime, frameMs);
         set(Stat::Fps, frameMs > 0 ? 1000.0 / frameMs : 0.0);
-        const double waits = current(id(Stat::WaitGpu)) + current(id(Stat::WaitSwapchain)) + current(id(Stat::WaitPresent));
+        const double waits = current(id(Stat::WaitGpu)) + current(id(Stat::WaitSwapchain)) + current(id(Stat::WaitPresent)) +
+                             current(id(Stat::WaitFrameLimit));
         set(Stat::CpuMain, std::max(0.0, frameMs - waits));
     }
     fs.lastStart = now;
@@ -700,6 +702,7 @@ size_t summary(char* buffer, size_t capacity, uint32_t frames) {
     if (const double gpu = avg(Stat::GpuFrame); gpu > 0) put(" | GPU %.2f ms", gpu);
     const double wg = avg(Stat::WaitGpu), ws = avg(Stat::WaitSwapchain), wp = avg(Stat::WaitPresent);
     if (wg + ws + wp > 0.005) put(" | wait GPU %.2f, swapchain %.2f, present %.2f ms", wg, ws, wp);
+    if (const double wl = avg(Stat::WaitFrameLimit); wl > 0.005) put(" | frame limit %.2f ms", wl);
     if (const double draws = avg(Stat::DrawCalls); draws > 0) put(" | %.0f draws, %.2fM triangles", draws, avg(Stat::Triangles) * 1e-6);
     if (const double ping = avg(Stat::Ping); ping > 0) put(" | ping %.0f ms, jitter %.1f ms, loss %.1f%%", ping, avg(Stat::Jitter), avg(Stat::PacketLoss));
     if (const double tick = avg(Stat::ServerTickTime); tick > 0) put(" | server tick %.2f ms at %.0f/s", tick, avg(Stat::ServerTickRate));

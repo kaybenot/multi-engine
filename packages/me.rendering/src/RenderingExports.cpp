@@ -165,6 +165,10 @@ extern "C" ME_EXPORT int32_t meDisplayApply(int32_t mode, int32_t width, int32_t
     return b->apply(mode, width, height, vsync ? 1 : 0);
 }
 
+// The frame rate limit (0 = none): the game client's and the editor's play mode; a dedicated server ignores it.
+extern "C" ME_EXPORT int32_t meFrameRateLimit() { return frameRateLimit(); }
+extern "C" ME_EXPORT void meSetFrameRateLimit(int32_t fps) { setFrameRateLimit(fps); }
+
 // The shader warm-up (ShaderWarmupBridge, docs/design/pipeline-cache.md): no-ops without a renderer.
 extern "C" ME_EXPORT void meShaderWarmupStatus(ShaderWarmupStatus* out) {
     if (!out) return;

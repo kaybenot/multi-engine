@@ -27,6 +27,7 @@
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/EngineVersion.h"
+#include "me/core/FrameLimiter.h"
 #include "me/core/Hash.h"
 #include "me/core/Input.h"
 #include "me/core/InputControls.h"
@@ -2768,6 +2769,14 @@ static void testGameTypeSettings() {
     coop.player.infoLineInBuilds = true;
     coopRead.fromJson(coop.toJson());
     CHECK(coopRead.player.infoLineInBuilds);
+    // the frame rate limit: none unless set, any value, a negative one counts as none
+    CHECK(coopRead.player.frameRateLimit == 0);
+    coop.player.frameRateLimit = 1000;
+    coopRead.fromJson(coop.toJson());
+    CHECK(coopRead.player.frameRateLimit == 1000);
+    coop.player.frameRateLimit = -5;
+    coopRead.fromJson(coop.toJson());
+    CHECK(coopRead.player.frameRateLimit == 0);
     CHECK(coopRead.get<NetworkSettings>().local.serverLoop == LocalServerLoop::AfterCommands);
     // right after the commands: the player draws the newest tick (no interpolation); over the network nothing changes
     CHECK(clientSettings(coopRead, true).interpolationDelay == 0.0f && serverSettings(coopRead, true).lagCompensation.interpolationDelay == 0.0f);
@@ -8716,6 +8725,66 @@ static void testDisplayPrefs() {
     const nlohmann::json wrong = {{"display.windowMode", "huge"}, {"display.resolution", "big"}, {"display.vsync", "yes"}};
     CHECK(!readDisplayPrefs(wrong, d) && d.mode == -1 && d.width == 0 && d.height == 0 && d.vsync == -1);
     CHECK(readDisplayPrefs({{"display.windowMode", "borderless"}}, d) && d.mode == 1 && d.width == 0 && d.vsync == -1);
+    CHECK(d.frameRateLimit == -1);
+    CHECK(readDisplayPrefs({{"display.frameRateLimit", 144}}, d) && d.frameRateLimit == 144 && d.vsync == -1);
+    CHECK(readDisplayPrefs({{"display.frameRateLimit", 0}}, d) && d.frameRateLimit == 0);  // the player wants no limit
+    CHECK(!readDisplayPrefs({{"display.frameRateLimit", -1}}, d) && d.frameRateLimit == -1);
+    CHECK(!readDisplayPrefs({{"display.frameRateLimit", "60"}}, d) && d.frameRateLimit == -1);
+
+    setFrameRateLimit(90);
+    CHECK(frameRateLimit() == 90);
+    setFrameRateLimit(-3);
+    CHECK(frameRateLimit() == 0);
+}
+
+// The frame rate limit's arithmetic, on a made-up clock.
+static void testFrameLimiter() {
+    constexpr int64_t kMs = 1'000'000;
+    FrameLimiter none;
+    none.started(0, 0);
+    CHECK(none.remaining(1, 0) == 0 && none.remaining(1, -1) == 0);
+    FrameLimiter first;
+    CHECK(first.remaining(123, 60) == 0);  // the first frame starts at once
+
+    // `work` ns of work in each frame and a sleep that always takes `late` ns too long: how many frames in a second
+    auto frames = [](int32_t fps, int64_t work, int64_t late) {
+        FrameLimiter limiter;
+        int n = 0;
+        for (int64_t now = 5; now < 1'000'000'005; ++n) {
+            if (const int64_t wait = limiter.remaining(now, fps); wait > 0) now += wait + late;
+            limiter.started(now, fps);
+            now += work;
+        }
+        return n;
+    };
+    CHECK(std::abs(frames(60, 2 * kMs, 0) - 60) <= 1);
+    CHECK(std::abs(frames(144, 2 * kMs, kMs / 2) - 144) <= 1);  // sleeping too long does not lower the average
+    CHECK(std::abs(frames(1000, kMs / 10, 0) - 1000) <= 1);
+    CHECK(std::abs(frames(60, 25 * kMs, 0) - 40) <= 1);  // slower than the limit: nothing waits
+
+    // a browser's animation frames 60 times a second: 30 is every second one, 50 on average
+    auto animationFrames = [](int32_t fps) {
+        FrameLimiter limiter;
+        int n = 0;
+        for (int64_t i = 0; i < 600; ++i) {
+            const int64_t now = i * 1'000'000'000 / 60 + (i % 3) * 300'000;  // a little uneven
+            if (limiter.remaining(now, fps) > 2 * kMs) continue;
+            limiter.started(now, fps);
+            ++n;
+        }
+        return n;
+    };
+    CHECK(std::abs(animationFrames(30) - 300) <= 2);
+    CHECK(std::abs(animationFrames(50) - 500) <= 5);
+    CHECK(animationFrames(60) >= 595 && animationFrames(240) == 600);
+
+    // after a long hitch the lost frames are not made up for
+    FrameLimiter hitch;
+    hitch.started(0, 100);
+    hitch.started(500 * kMs, 100);
+    CHECK(hitch.remaining(500 * kMs, 100) == 10 * kMs);
+    // changed while running: the next frame already waits by the new limit
+    CHECK(hitch.remaining(500 * kMs, 50) == 20 * kMs && hitch.remaining(500 * kMs, 0) == 0);
 }
 
 // The control table the editor binds input actions to (the C# side has the same one).
@@ -9009,6 +9078,7 @@ int main(int argc, char** argv) {
         {"NPCs in sleeping cells", testSleepingCells},
         {"input controls", testInputControls},
         {"display settings in the player's prefs", testDisplayPrefs},
+        {"the frame rate limit", testFrameLimiter},
         {"system schedule (phases, order)", testSystemSchedule},
         {"portable math (the same bits on every platform)", testPortableMath},
         {"world storage (sparse pages, handles, views)", testWorldStorage},
