@@ -1,0 +1,10 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "AMD FSR": "AMD FSR",
+    "AMD FidelityFX Super Resolution: the scene is drawn smaller and FSR makes the full picture of it, and FSR Frame Generation shows a new frame between two drawn ones. Runs on graphics cards of every maker (Windows, Vulkan). Choose it in Project Settings > Quality or from C# (Upscaling). AMD's libraries are downloaded below.": "AMD FidelityFX Super Resolution: scena jest rysowana mniejsza, a FSR tworzy z niej pełny obraz; FSR Frame Generation pokazuje nową klatkę między dwiema narysowanymi. Działa na kartach graficznych wszystkich producentów (Windows, Vulkan). Wybierz go w Ustawieniach projektu > Jakość albo z C# (Upscaling). Biblioteki AMD pobierzesz poniżej.",
+    "Free to use and to ship with games; the game keeps AMD's copyright notice and license text.": "Można używać i dołączać do gier za darmo; gra zachowuje informację o prawach autorskich i tekst licencji AMD."
+  }
+}

@@ -63,6 +63,7 @@ add_library(me_editor SHARED
     src/StartScreen.cpp
     src/Menus.cpp
     src/PackageManager.cpp
+    src/VendorInstall.cpp
     src/PackageBuild.cpp
     src/BuildTools.cpp
     src/ProjectSettingsWindow.cpp

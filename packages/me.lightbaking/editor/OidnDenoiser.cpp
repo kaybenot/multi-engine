@@ -3,6 +3,7 @@
 #include <OpenImageDenoise/oidn.h>
 
 #include <memory>
+#include <type_traits>
 
 #ifdef _WIN32
 #ifndef NOMINMAX

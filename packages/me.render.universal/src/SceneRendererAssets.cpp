@@ -668,6 +668,37 @@ rhi::TextureView GpuResources::textureView(uint64_t assetId, uint32_t* width, ui
     return textures_[t].image.view;
 }
 
+bool GpuResources::createSamplers(float mipBias) {
+    auto at = std::find_if(samplerSets_.begin(), samplerSets_.end(), [&](const auto& set) { return set.first == mipBias; });
+    if (at == samplerSets_.end()) {
+        std::array<rhi::Sampler, 9> set{};
+        for (int f = 0; f < 3; ++f)
+            for (int w = 0; w < 3; ++w) {
+                rhi::SamplerDesc si;
+                si.magFilter = f == 0 ? rhi::Filter::Nearest : rhi::Filter::Linear;
+                si.minFilter = si.magFilter;
+                si.mipmapMode = f == 2 ? rhi::MipmapMode::Linear : rhi::MipmapMode::Nearest;
+                const rhi::AddressMode mode = w == 0   ? rhi::AddressMode::Repeat
+                                              : w == 1 ? rhi::AddressMode::ClampToEdge
+                                                       : rhi::AddressMode::MirroredRepeat;
+                si.addressU = si.addressV = si.addressW = mode;
+                si.mipLodBias = mipBias;
+                rhi::Sampler& s = set[static_cast<size_t>(f * 3 + w)];
+                s = ctx_->createSampler(si);
+                if (s) continue;
+                for (rhi::Sampler made : set)
+                    if (made) ctx_->destroySampler(made);
+                return false;
+            }
+        samplerSets_.emplace_back(mipBias, set);
+        at = samplerSets_.end() - 1;
+    }
+    for (int f = 0; f < 3; ++f)
+        for (int w = 0; w < 3; ++w) samplers_[f][w] = at->second[static_cast<size_t>(f * 3 + w)];
+    mipBias_ = mipBias;
+    return true;
+}
+
 rhi::Sampler GpuResources::samplerFor(SamplerFilter filter, SamplerWrap wrap) const {
     return samplers_[std::min<int>(static_cast<int>(filter), 2)][std::min<int>(static_cast<int>(wrap), 2)];
 }
