@@ -2,7 +2,7 @@
 # client prediction support; collider tools in the editor.
 me_add_package(
     TARGET me_physics
-    SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/SoftBodySimulation.cpp src/TerrainBodies.cpp src/PlacedBodies.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
+    SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/GroundSeams.cpp src/ShapeQueries.cpp src/SoftBodySimulation.cpp src/TerrainBodies.cpp src/PlacedBodies.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
         src/PathJoint.cpp
         src/Vehicles.cpp src/VehicleComponents.cpp src/VehicleNet.cpp
     PRIVATE_LINK Jolt
@@ -34,6 +34,11 @@ if(ME_BUILD_TESTS)
         target_link_libraries(collider_loading_tests PRIVATE me_core me_physics)
         me_warnings(collider_loading_tests)
         add_test(NAME collider_loading_tests COMMAND collider_loading_tests)
+        # Pieces of ground side by side: nothing bumps into their seams
+        add_executable(ground_seam_tests tests/GroundSeamTests.cpp)
+        target_link_libraries(ground_seam_tests PRIVATE me_core me_physics)
+        me_warnings(ground_seam_tests)
+        add_test(NAME ground_seam_tests COMMAND ground_seam_tests)
     endif()
     add_executable(path_joint_tests tests/PathJointTests.cpp)
     target_link_libraries(path_joint_tests PRIVATE me_physics me_netcode me_core)

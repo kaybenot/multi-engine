@@ -108,7 +108,7 @@ void testStillObjects(AppWindow& app, SceneRenderer& shared, const std::string& 
                 items[i].boundsMax = bent.boundsMax;
                 break;
             case 8:
-                items[i].instance.color[1] = random(0, 1);
+                items[i].instance.tint = packTint(1.0f, random(0, 1), 1.0f);
                 items[i].castShadows = !items[i].castShadows;
                 items[i].instance.scale[1] *= 1.2f;
                 break;

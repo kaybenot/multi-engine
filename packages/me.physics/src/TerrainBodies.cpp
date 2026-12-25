@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <string>
 
+#include "GroundSeams.h"
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
@@ -39,6 +40,7 @@ JPH::ShapeSettings::ShapeResult makeShape(const std::vector<float>& heights, uin
     for (const float h : heights)
         if (h != kHeightFieldHole) low = std::min(low, h), high = std::max(high, h);
     JPH::HeightFieldShapeSettings settings(heights.data(), JPH::Vec3::sZero(), JPH::Vec3(cell, 1.0f, cell), samples);
+    settings.mUserData = kTerrainShape | samples;  // (GroundSeams.h)
     settings.mBlockSize = kBlockSize;
     settings.mBitsPerSample = 8;
     if (low <= high) {

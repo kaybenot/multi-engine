@@ -23,6 +23,8 @@
 
 namespace me::physics {
 
+class GroundSeams;
+
 // A body's user data: the entity it belongs to, and whose collider its shape is while it has only one (above: a body may have no
 // collider of its own, Collider.body).
 inline uint64_t bodyUserData(EntityId body, EntityId onlyPart) { return static_cast<uint64_t>(onlyPart) << 32 | body; }
@@ -36,7 +38,8 @@ inline EntityId partOf(const JPH::Body& body, const JPH::SubShapeID& id) {
 class ContactRules final : public JPH::ContactListener, public JPH::CharacterContactListener {
 public:
     // `pairs` is asked first whether two bodies collide at all, and last about how.
-    ContactRules(JPH::PhysicsSystem& system, JPH::ContactListener& pairs) : system_(system), pairs_(pairs) {}
+    // `seams`: whether a character walks on over a border.
+    ContactRules(JPH::PhysicsSystem& system, JPH::ContactListener& pairs, const GroundSeams& seams) : system_(system), pairs_(pairs), seams_(seams) {}
 
     // ---- between steps
 
@@ -105,6 +108,7 @@ private:
 
     JPH::PhysicsSystem& system_;
     JPH::ContactListener& pairs_;
+    const GroundSeams& seams_;
     float stepDt_ = 1.0f / 60.0f;
     std::unordered_map<EntityId, Surface> surfaces_, before_;
     bool anyOneWay_ = false, anyPart_ = false;
