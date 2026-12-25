@@ -35,6 +35,20 @@ void SceneRenderer::setShadowSettings(const ShadowSettings& settings) {
 
 void SceneRenderer::setQuality(const QualityLevel& quality) { quality_ = tierLimits(quality, ctx_ ? ctx_->caps().tier : rhi::Tier::Full); }
 
+void SceneRenderer::setTextureMipBias(float bias) {
+    if (!ctx_ || ctx_->caps().backend != rhi::Backend::Vulkan) return;  // (WebGPU's samplers have none)
+    bias = std::isfinite(bias) ? std::clamp(std::round(bias * 8.0f) / 8.0f, -3.0f, 0.0f) : 0.0f;  // (steps: few samplers)
+    if (bias == mipBias_ || !createSamplers(bias)) return;
+    for (GpuMaterial& m : materials_)
+        if (m.alive) m.dirty = true;
+}
+
+void SceneRenderer::dropUpscaler(Target& target) {
+    if (target.upscaler.empty()) return;
+    if (Upscaler* old = Upscalers::instance().find(target.upscaler)) old->dropView(*ctx_, target.view);
+    target.upscaler.clear();
+}
+
 QualityLevel SceneRenderer::tierLimits(const QualityLevel& quality, rhi::Tier tier) {
     QualityLevel q = quality;
     if (tier != rhi::Tier::Compat) return q;
@@ -138,6 +152,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     destroyImageLater(targets_[target].color);
     destroyImageLater(targets_[target].depth);
     destroyHiddenCounts(targets_[target]);
+    dropUpscaler(targets_[target]);
     targets_[target] = Target{};
     if (post_) post_->dropTarget(target);
     if (sky_) sky_->dropTarget(target);

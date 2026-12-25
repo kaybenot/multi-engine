@@ -84,6 +84,8 @@ struct RGTextureDesc {
     /// How the Frame Debugger shows the texture (normals, motion vectors, an atlas, ...). Not part
     /// of the texture itself: two textures differing only in this share pooled memory.
     rhi::VisualizeHint visualize = rhi::VisualizeHint::None;
+    /// What a library outside the graph does with the texture besides the uses the passes declare.
+    rhi::TextureUsage extraUsage = 0;
     bool operator==(const RGTextureDesc&) const = default;
     /// The same image (everything but the visualization hint).
     bool sameImage(const RGTextureDesc& o) const {

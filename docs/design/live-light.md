@@ -44,7 +44,7 @@ The renderer's own meshes: structures are built over the vertex buffers that are
 What did not work:
 
 - **Detecting changes in the cache** (a short average against a long one). It made nothing faster, because light between walls dies out bounce by bounce, and it made a dim room 40 % too bright: rare bright rays were taken for changes.
-- **SSGI's limit for bright samples.** With a single ray per pixel a small sunlit patch is always a rare bright sample. Rooms lit by one lost a tenth of their light, so the limit is higher here.
+- **SSGI's limit for bright samples.** With a single ray per pixel a small sunlit patch is always a rare bright sample. Rooms lit by one lost light of their light, so the limit is higher here.
 - **A pixel's own noise as the filter's tolerance.** Pixels whose rays all missed the bright thing had no noise, and stayed dark specks. The noise of the pixels around counts too.
 
 ## 5. Reflections and the sun
@@ -65,14 +65,14 @@ On a software driver at 320 x 180, against the path tracer of `me.raytracing` wi
 
 | | Path tracer | Live | Typical pixel | Changes from frame to frame |
 |---|---|---|---|---|
-| Room with a window to the sun | 0.339 | 0.333 | 0.97 of it | 0.8 % |
-| Room with a red lamp | 0.406 | 0.394 | 0.97 of it | 0.2 % |
+| Room with a window to the sun | 0.341 | 0.326 to 0.339 | 0.92 to 0.98 of it | 0.9 % |
+| Room with a red lamp | 0.406 | 0.387 to 0.404 | 0.96 to 1.00 of it | 0.2 % |
 | Both rooms without light | 0 | 0 | | 0 |
 
 - **A door** between the bright and a dark room: half of the light is there after a quarter of a second, 85 % after a second. Shut again, a quarter is left after a second and a tenth after two.
-- The dim room behind the door is up to 30 % too bright in so small a picture, because places are up to a metre large there. With places as small as at 1080p it is within 10 %.
+- The dim room behind the door came out 3 to 20 % too bright in so small a picture, because places are up to a metre large there. With places as small as at 1080p it is within 6 %.
 - **Camera cuts**: the first frame in a room never seen has 0.7 of its final light, back in a known one 0.9.
-- **Walking**: the picture differs by 5 % from one taken standing there.
+- **Walking**: the picture differs by 4 to 5 % from one taken standing there.
 - **A mirror** shows a wall behind the camera to 3 %.
 - The Vulkan validation layers are silent in the test and in four scenes of `render_bench` (terrain, 200 animated characters, a forest, an interior).
 

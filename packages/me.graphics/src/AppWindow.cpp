@@ -19,6 +19,10 @@
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/render/Fonts.h"
+#include "me/render/FrameGeneration.h"
+#ifndef ME_NO_VULKAN
+#include "me/render/VulkanAddon.h"
+#endif
 #include "me/rendering/RenderingSettings.h"
 
 namespace me::render {
@@ -168,6 +172,19 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         }
         if (!library.empty()) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, library.c_str());
     }
+#endif
+
+#ifndef ME_NO_VULKAN
+    // a graphics card vendor's library that stands between the program and Vulkan (DLSS, docs/design/upscaling.md)
+    static std::string addonLibrary;  // set by a window before this one
+    const char* named = SDL_GetHint(SDL_HINT_VULKAN_LIBRARY);
+    if (context.backend != rhi::BackendChoice::WebGPU && (!named || addonLibrary == named))
+        for (VulkanAddon* addon : vulkanAddons())
+            if (const std::string library = addon->vulkanLibrary(); !library.empty()) {
+                SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, library.c_str());
+                addonLibrary = library;
+                break;
+            }
 #endif
 
     // --- the API (docs/design/rhi.md §7): the one asked for first, then (backendFallback) the other.
@@ -512,6 +529,11 @@ void AppWindow::shutdown() {
 }
 
 bool AppWindow::pollEvents(const std::function<void(const SDL_Event&)>& handler) {
+    if (FrameGeneration& generation = FrameGeneration::instance(); generation.active() && backend_) {
+        const uint64_t frame = device().frameNumber();
+        generation.marker(FrameMarker::FrameStart, frame);  // (waits here rather than after the input was read)
+        generation.marker(FrameMarker::SimulationStart, frame);
+    }
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         if (!uiFilter_ || uiFilter_(event)) ImGui_ImplSDL3_ProcessEvent(&event);
@@ -558,6 +580,7 @@ void AppWindow::beginUi() {
 
 void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>& renderScene) {
     ImGui::Render();
+    FrameGeneration::instance().marker(FrameMarker::SimulationEnd, device().frameNumber());
     rhi::CommandList* commands = nullptr;
     uint32_t frameIndex = 0;
     if (!backend_->beginFrame(commands, frameIndex)) return;

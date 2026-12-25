@@ -198,8 +198,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     // the look: a theme (Preferences > Appearance); the monitor's scale was set by the window
     preferences_.loadTheme(ImGui::GetStyle().FontScaleDpi > 0 ? ImGui::GetStyle().FontScaleDpi : 1.0f);
 
-    // Engine packages: packages/<id>/package.json, their libraries next to the editor.
-    PackageCatalog::instance().scanEngine(options_.engineDir / "packages", options_.binDir);
+    // (the engine's packages were found before the window was made: loadGraphicsAddons)
     for (const std::string& e : PackageCatalog::instance().scanErrors()) logError("{}", e);
 
     // Translations: the editor's own and those of every package (packages/<id>/locales).

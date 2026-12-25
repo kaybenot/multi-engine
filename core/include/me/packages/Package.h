@@ -43,6 +43,7 @@
 #include "me/core/Export.h"
 #include "me/core/Version.h"
 #include "me/packages/PackageSigning.h"
+#include "me/packages/VendorFiles.h"
 
 namespace me {
 
@@ -99,6 +100,8 @@ struct PackageManifest {
     // engine's executables: "SDL3" -> SDL3.dll / libSDL3.so*); game builds copy them.
     std::vector<std::string> libraries;
     std::vector<PackageSample> samples;
+    // Libraries of a vendor the package uses and the engine does not ship ("vendorFiles", see VendorFiles.h).
+    VendorFiles vendorFiles;
     // Where the package runs ("platforms": windows, linux, macos, web); empty: everywhere. A package that does not run
     // on this platform is left out of the build and its runtime part is not started (PackageSet::load).
     std::vector<std::string> platforms;

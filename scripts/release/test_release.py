@@ -70,15 +70,24 @@ class Manifest(unittest.TestCase):
         self.assertEqual(m["assets"][0]["editor"], "bin/editor")
 
 
-class MergeCandidates(unittest.TestCase):
-    def test_heads_of_joined_branches(self):
-        # main: old - M; M joins the branch J, which merged the heads A and B, and `old`, which is released already
-        answers = {
-            ("rev-list", "--first-parent", "v1.0.0..HEAD"): "M",
-            ("rev-list", "v1.0.0..HEAD"): "M\nJ2\nJ1\nA\nB",
-            ("rev-list", "--merges", "--parents", "v1.0.0..HEAD"): "M main J2\nJ2 J1 B\nJ1 A old",
-        }
-        self.assertEqual(release.merge_candidates("v1.0.0", lambda *a: answers[a]), ["M", "J2", "B"])
+class MergedPullRequests(unittest.TestCase):
+    def test_joined_branches(self):
+        def pr(number, head, merged="2026-01-02T00:00:00Z"):
+            return {"number": number, "head": {"sha": head}, "merged_at": merged, "updated_at": "2026-01-02T00:00:00Z"}
+
+        class Fake(release.GitHub):
+            def __init__(self):
+                pass
+
+            def request(self, method, path, body=None):
+                if path == "commits/M/pulls":
+                    return [pr(9, "J", "2026-01-01T23:59:58Z")]
+                assert path.startswith("pulls?"), path
+                # 9 joined 7 and 8; 6 was closed without a merge, 5 belongs to an older release
+                return [pr(9, "J", "2026-01-01T23:59:58Z"), pr(8, "B"), pr(7, "A"), pr(6, "C", None), pr(5, "old")]
+
+        found = Fake().merged_prs(["M"], {"M", "J", "A", "B", "C"}, "2025-12-31T00:00:00+00:00")
+        self.assertEqual([p["number"] for p in found], [9, 7, 8])
 
 
 class GitHubUrls(unittest.TestCase):

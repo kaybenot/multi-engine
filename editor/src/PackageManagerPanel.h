@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "PanelContext.h"
+#include "VendorInstall.h"
 #include "me/packages/PackageRegistry.h"
 
 namespace me {
@@ -80,6 +81,7 @@ public:
 
 private:
     void drawRegistryDetails(const std::string& id);
+    void drawVendorFiles(const PackageManifest& m);  // a graphics card vendor's libraries: license, download, state
     void remove(const std::string& id);
     void update(const std::string& id);
     void packagesChanged();  // after installing, removing or updating some
@@ -106,6 +108,11 @@ private:
         std::filesystem::path work, folder;  // Library/PackageDownloads/<id>-<version>, the checked package folder in it
         std::vector<std::function<void(bool ok, const std::string& status)>> waiters;  // whenInstalled
     } install_;
+    VendorInstall vendor_;
+    std::string vendorAccepted_;   // "<package id> <version>": its license was ticked
+    std::string vendorStatus_;     // how the last download ended, for vendorStatusId_
+    std::string vendorStatusId_;
+    bool vendorOk_ = false;
     bool revokedKeysWanted_ = false;              // checkRevokedKeys waits for a load that is running
     std::atomic<bool> revokedKeysLoaded_{false};  // index_ is new: updateRevokedKeys looks at its list
 };

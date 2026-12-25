@@ -1,4 +1,5 @@
 // Tests of the denoiser: empty texels, a noisy gradient with Open Image Denoise, and what happens without a denoiser.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>

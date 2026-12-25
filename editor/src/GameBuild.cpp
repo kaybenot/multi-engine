@@ -231,6 +231,16 @@ const char* pluginFolder(GamePlatform platform) {
     }
 }
 
+// The platform as package.json's "platforms" names it.
+const char* platformFamily(GamePlatform platform) {
+    switch (platform) {
+        case GamePlatform::Windows: return "windows";
+        case GamePlatform::MacOS: return "macos";
+        case GamePlatform::Web: return "web";
+        default: return "linux";
+    }
+}
+
 // Copies a shared library from `dir` (Linux: with its versioned names, libSDL3.so.0, ...).
 // Returns the number of files, 0 if there is none.
 int copyLibrary(const fs::path& dir, const std::string& base, GamePlatform platform, const fs::path& to, std::string* error) {
@@ -288,6 +298,18 @@ bool copyPackages(const GameBuildInput& in, const fs::path& binDir, const std::v
             const int n = copyLibrary(binDir, lib, in.platform, to, error);
             if (n < 0) return false;
             if (n == 0) log("build:   warning: " + libraryFile(lib, in.platform) + " (needed by " + id + ") not found in " + pathToUtf8(binDir));
+        }
+        // a graphics card vendor's libraries (DLSS, FSR, XeSS), with their licenses: Vendor/<id> next to the game
+        if (!m->vendorFiles.empty() && m->vendorFiles.runsOn(platformFamily(in.platform))) {
+            const std::vector<std::string> files = m->vendorFiles.fileNames();
+            const fs::path folder = findVendorFiles(id, m->vendorFiles.version, files);
+            if (folder.empty()) {
+                log("build:   warning: " + m->displayName + " is not in the build: its files are not on this computer (Package Manager > " + m->displayName +
+                    " > Vendor files)");
+            } else {
+                for (const std::string& name : files)
+                    if (!copyFile(folder / pathFromUtf8(name), to / "Vendor" / pathFromUtf8(id) / pathFromUtf8(name), error)) return false;
+            }
         }
         // Vulkan on macOS: MoltenVK next to the game (players need no Vulkan SDK)
         if (id == "me.graphics" && in.platform == GamePlatform::MacOS && copyLibrary(binDir, "MoltenVK", in.platform, to, error) < 1) {
