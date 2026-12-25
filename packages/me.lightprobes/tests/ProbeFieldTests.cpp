@@ -393,16 +393,21 @@ void testDrawn(Device& d, const std::string& picture) {
     double brightest = 0;  // that it was in a frame of the last draw()
     const auto draw = [&](uint32_t width, uint32_t rows, double seconds, int least) {
         brightest = 0;
+        // (`seconds`: the most it takes; done when the field waited for light and has all of it)
+        bool waited = false;
+        std::ptrdiff_t waits = -1;
         const auto target = renderer.createTarget();
         renderer.setTarget(target);
         renderer.ensureTarget(width, rows);
         renderer.setQuality(quality);
         view.projection = perspective(view.fovY, static_cast<float>(width) / static_cast<float>(rows), view.nearPlane, view.farPlane);
         uint32_t frame = 0;
-        for (const double end = now() + seconds; now() < end || static_cast<int>(frame) < least; ++frame) {
+        for (const double end = now() + seconds; (now() < end && !(waited && waits == 0)) || static_cast<int>(frame) < least; ++frame) {
             view.cut = frame == 0;
             view.lighting = {};
             collectLighting(w, view.lighting);
+            waits = lightProbeFieldWaits(w);
+            waited |= waits > 0;
             std::vector<DrawItem> items;
             collectDrawItems(w, renderer, nullptr, items);
             collectExtensionItems(w, renderer, {{eye, view.farPlane, 1.0f}}, items);
@@ -437,10 +442,14 @@ void testDrawn(Device& d, const std::string& picture) {
     f->bounces = 3;
     f->gpuTime = 100;
     f->quality = static_cast<uint32_t>(ProbeFieldQuality::Full);
-    draw(48, 27, 22, 60);
+    const double began = now();
+    draw(48, 27, 120, 60);
+    std::printf("  full in %.1f s\n", now() - began);
+    CHECK(lightProbeFieldWaits(w) == 0);
     const double with = shown("with");
     w.destroy(roof);
-    draw(48, 27, 14, 60);
+    draw(48, 27, 120, 60);
+    CHECK(lightProbeFieldWaits(w) == 0);
     const double between = brightest;  // (a place whose light is worked out again keeps what it had until then)
     const double dug = shown("dug");
     std::printf("  the back of the cave: %.3f without the field, %.3f with it, %.3f with a hole in the roof (%.3f at most meanwhile)\n", without, with, dug, between);
