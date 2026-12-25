@@ -11,14 +11,14 @@ struct SurfaceLightVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint instLight;
+    nointerpolation uint2 instLight;
     float2 lightUv;
 };
 
 [shader("fragment")]
 uint4 psSurfaceLight(SurfaceLightVaryings v) : SV_Target
 {
-    return meEncodeBaseLight(meObjectBaseLight(v.instLight, v.lightUv, normalize(v.normalWS)));
+    return meEncodeBaseLight(meObjectBaseLight(v.instLight.x, v.lightUv, normalize(v.normalWS)));
 }
 
 // ------------------------------------------------------------------------------ the editor's view

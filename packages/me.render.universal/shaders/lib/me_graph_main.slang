@@ -85,7 +85,7 @@ struct MEVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint instLight;
+    nointerpolation uint2 instLight;  // x: its light record, y: instanceId (one place for both: browsers have 16, and one goes to the front face)
     float2 lightUv;  // (up to here surfacelight.slang reads them)
     float3 normalOS;
     float3 bindPositionOS;
@@ -97,7 +97,6 @@ struct MEVaryings
     nointerpolation float4 instScalePitch;
     nointerpolation float4 instTint;
     nointerpolation float4 instRollHighlight;
-    nointerpolation uint instanceId;
 };
 
 MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight, uint light)
@@ -177,9 +176,8 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instScalePitch = input.scalePitch;
     o.instTint = inst.tint;
     o.instRollHighlight = input.rollHighlight;
-    o.instLight = input.light;
+    o.instLight = uint2(input.light, instanceId);
     o.lightUv = input.lightUv;
-    o.instanceId = instanceId;
     return o;
 }
 
@@ -187,7 +185,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
 // normalize(t * x + b * y + normalWS * z)).
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
-    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight);
+    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight.x);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(v.instRollHighlight.z);
 #endif
@@ -231,7 +229,7 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.pixelPos = float4(v.position.xy, v.position.z, 1);
     g.screenPos = float4(v.position.x * meFrame.screen.z, 1.0 - v.position.y * meFrame.screen.w, v.position.z, 1);
     g.frontFace = frontFace;
-    g.instanceId = v.instanceId;
+    g.instanceId = v.instLight.y;
     g.vertexId = 0;
     return g;
 }

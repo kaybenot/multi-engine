@@ -12,9 +12,10 @@ namespace me::render {
 namespace {
 // The varyings of shaders/lib/me_graph_main.slang (MEVaryings), by location.
 enum Varying : size_t {
-    kPositionWS, kPositionOS, kNormalWS, kInstLight, kNormalOS, kBindPositionOS, kBindNormalOS, kUv0, kVertexColor, kInstPosYaw, kInstScalePitch, kInstTint,
-    kInstRollHighlight, kInstanceId,
+    kPositionWS, kPositionOS, kNormalWS, kInstLight, kLightUv, kNormalOS, kBindPositionOS, kBindNormalOS, kTangentWS, kUv0, kVertexColor, kInstPosYaw, kInstScalePitch, kInstTint,
+    kInstRollHighlight, kVaryings,
 };
+static_assert(kVaryings <= ShaderTraceInput::kLocations);
 std::array<float, 4> four(Vec3 v, float w = 0.0f) { return {v.x, v.y, v.z, w}; }
 }  // namespace
 
@@ -58,7 +59,6 @@ bool SurfaceUv::at(const SurfaceCamera& camera, const SurfacePoint& point, float
     in.varyings[kInstScalePitch] = {i.scale[0], i.scale[1], i.scale[2], i.pitch};
     in.varyings[kInstTint] = {srgbToLinear(tintChannel(i.tint, 0)), srgbToLinear(tintChannel(i.tint, 1)), srgbToLinear(tintChannel(i.tint, 2)), tintChannel(i.tint, 3)};
     in.varyings[kInstRollHighlight] = {i.roll, i.highlight, 0.0f, i.wind};  // (z = 0: the values are in `block_`)
-    in.varyings[kInstanceId] = {};
     in.frontFace = point.front;
     const Mat4& m = camera.viewProj_;
     float clip[4];
