@@ -6,6 +6,8 @@
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 
+#include "me/render/FrameGeneration.h"
+#include "me/render/VulkanAddon.h"
 #include "me/render/VulkanContext.h"
 
 namespace me::render {
@@ -69,6 +71,9 @@ public:
         return true;
     }
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) override {
+        // frame generation: turned on or off, the swapchain is made again through its library (or without it)
+        FrameGenerator* wanted = context_.offscreen() ? nullptr : FrameGeneration::instance().requested();
+        context_.setFrameGenerator(wanted ? wanted->vulkan() : nullptr);
         if (!context_.beginFrame(frame_)) return false;
         commands = frame_.commands;
         frameIndex = frame_.frameIndex;

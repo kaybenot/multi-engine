@@ -9,8 +9,10 @@
 //   SceneRendererDraw.cpp       drawing ranges of items, motion vectors, GPU skinning, extensions, the grid
 //   SceneRendererShadows.cpp    planning and recording the shadow pass
 //   GpuDriven.cpp               lights -> clusters and culling on the GPU, indirect draws
+#include "me/render/FrameGeneration.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/TextureUpload.h"
+#include "me/render/Upscaler.h"
 
 #include "ClusteredForward.h"
 #include "PostProcess.h"

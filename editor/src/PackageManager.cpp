@@ -104,6 +104,7 @@ ImVec4 kGreen(0.45f, 0.9f, 0.45f, 1), kGrey(0.6f, 0.6f, 0.6f, 1), kYellow(1, 0.8
 void PackageManagerPanel::wait() {
     if (indexThread_.joinable()) indexThread_.join();
     if (install_.thread.joinable()) install_.thread.join();
+    vendor_.wait();
 }
 
 // ============================================================================ actions
@@ -523,6 +524,12 @@ void PackageManagerPanel::updateInstall() {
         indexWaiters_.clear();
         for (auto& w : waiters) w();
     }
+    if (bool ok = false; vendor_.finished(ok, vendorStatus_)) {
+        vendorStatusId_ = vendor_.packageId();
+        vendorOk_ = ok;
+        if (ok) logInfo("{}", vendorStatus_);
+        else logError("{}", vendorStatus_);
+    }
     Install& job = install_;
     if (job.state != 2 || context_.build.packages.job.running()) return;  // a build may be reading the version that is replaced
     if (job.thread.joinable()) job.thread.join();
@@ -799,6 +806,7 @@ void PackageManagerPanel::draw() {
             if (m.nativeEditor) code += std::string(code.empty() ? "" : ", ") + "C++ (editor)";
             for (const std::string& a : m.managed) code += (code.empty() ? "" : ", ") + a + ".dll";
             field(tr("Code"), code);
+            if (!m.vendorFiles.empty()) drawVendorFiles(m);
             if (project) {
                 const PackageSignatureCheck& sig = PackageCatalog::instance().signature(m);
                 ImGui::TextDisabled("%s", tr("Signature"));
@@ -909,6 +917,40 @@ void PackageManagerPanel::draw() {
     }
     ImGui::EndChild();
     ImGui::End();
+}
+
+void PackageManagerPanel::drawVendorFiles(const PackageManifest& m) {
+    const VendorFiles& files = m.vendorFiles;
+    ImGui::Spacing();
+    ImGui::SeparatorText(tr("Vendor files"));
+    ImGui::TextWrapped("%s %s", files.name.c_str(), files.version.c_str());
+    const bool installed = vendorFilesInstalled(m.id, files);
+    ImGui::TextColored(installed ? kGreen : kYellow, "%s", installed ? tr("Installed on this computer") : tr("Not installed: the package cannot work without them"));
+    if (vendorStatusId_ == m.id && !vendorOk_) {
+        ImGui::PushStyleColor(ImGuiCol_Text, kRed);
+        ImGui::TextWrapped("%s", vendorStatus_.c_str());
+        ImGui::PopStyleColor();
+    }
+    if (vendorStatusId_ == m.id && vendorOk_) ImGui::TextColored(kYellow, "%s", tr("Restart the editor to use them here. Game builds have them from now on."));
+    if (!files.platforms.empty()) {
+        std::string list;
+        for (const std::string& p : files.platforms) list += (list.empty() ? "" : ", ") + p;
+        ImGui::TextDisabled("%s", trf("For games on: {}", list).c_str());
+    }
+    ImGui::TextWrapped("%s", tr(files.terms.c_str()));
+    if (ui::button(tr("Read the license"))) openUrl(files.license);
+    if (vendor_.running() && vendor_.packageId() == m.id) {
+        ImGui::ProgressBar(vendor_.progress(), ImVec2(-1, 0));
+    } else if (!installed) {
+        const std::string key = m.id + " " + files.version;
+        bool accepted = vendorAccepted_ == key;
+        if (ImGui::Checkbox(tr("I have read the license and accept it"), &accepted)) vendorAccepted_ = accepted ? key : std::string();
+        ImGui::BeginDisabled(!accepted || vendor_.running());
+        const std::string size = std::to_string((files.downloadSize() + 999999) / 1000000);
+        if (ui::button(trf("Download ({} MB)", size).c_str(), ui::Icon::None, nullptr, false, 180) && vendor_.start(m.id, files)) vendorStatusId_.clear();
+        ImGui::EndDisabled();
+        ui::hint(tr("Downloaded from the vendor, checked and kept in your user folder: once for every project. The engine may not ship these files itself."));
+    }
 }
 
 void PackageManagerPanel::drawRegistryDetails(const std::string& id) {

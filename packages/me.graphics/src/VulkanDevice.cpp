@@ -94,6 +94,7 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
     caps_.maxStorageBufferRange = props.limits.maxStorageBufferRange;
     if (caps_.rayQuery) caps_.accelerationScratchAlignment = std::max(acceleration.minAccelerationStructureScratchOffsetAlignment, 1u);
     caps_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
+    maxLodBias_ = props.limits.maxSamplerLodBias;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
     caps_.maxIndirectDraws = maxIndirectDraws_;
     if (resourceTables) {
@@ -110,6 +111,7 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
 }
 
 VkImage VulkanContext::nativeImage(rhi::Texture texture) const { return vk(texture); }
+VkImageView VulkanContext::nativeView(rhi::TextureView view) const { return vk(view); }
 
 void VulkanContext::nameObject(rhi::ObjectType type, uint64_t handle, const char* name) {
     VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
@@ -279,7 +281,7 @@ rhi::Sampler VulkanContext::createSampler(const rhi::SamplerDesc& d) {
     si.addressModeU = static_cast<VkSamplerAddressMode>(d.addressU);
     si.addressModeV = static_cast<VkSamplerAddressMode>(d.addressV);
     si.addressModeW = static_cast<VkSamplerAddressMode>(d.addressW);
-    si.mipLodBias = d.mipLodBias;
+    si.mipLodBias = std::clamp(d.mipLodBias, -maxLodBias_, maxLodBias_);
     si.anisotropyEnable = d.maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
     si.maxAnisotropy = std::min(d.maxAnisotropy, caps_.maxAnisotropy);
     si.compareEnable = d.compare ? VK_TRUE : VK_FALSE;

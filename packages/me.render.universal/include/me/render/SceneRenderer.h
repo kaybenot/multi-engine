@@ -164,6 +164,15 @@ public:
     // volumetrics. Cheap to call every frame. On the Compat tier limited by tierLimits.
     void setQuality(const QualityLevel& quality);
     const QualityLevel& quality() const { return quality_; }
+    /// Added to the mip level of every material texture: a picture drawn smaller and scaled up keeps its textures sharp
+    /// (Upscaler::mipBias). A change makes the materials' texture sets again; meant for the game's quality, not per view.
+    void setTextureMipBias(float bias);
+    float textureMipBias() const { return mipBias_; }
+    /// The views rendered while this is on are the ones frame generation makes frames for (FrameGeneration.h): the one
+    /// that fills the game's window.
+    void setGenerateFrames(bool on) { generateFrames_ = on; }
+    /// The upscaler that drew the last view (its id), empty: none.
+    const std::string& lastUpscaler() const { return lastUpscaler_; }
     /// What the Compat tier renders of a quality level and of the shadow settings (docs/design/rhi.md):
     /// clouds at most low (1), volumetric fog on 16-pixel tiles with at most 32 slices, no ambient
     /// occlusion (GTAO) and no screen-space reflections, water at most low (1), at most 2 shadow
@@ -766,7 +775,14 @@ private:
         HiddenCount hidden[rhi::Device::kFramesInFlight];
         uint32_t extensionParts = 0;  // what extensions offered for occlusion culling in the last frame
         Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
+        uint32_t view = nextView();   // TemporalFrame::view: a number of its own in the whole process
+        std::string upscaler;         // that keeps a history for it (Upscaler::id)
+        std::string failedUpscaler;   // that could not draw it (reported once)
+        static uint32_t nextView();
     };
+    void dropUpscaler(Target& target);
+    bool generateFrames_ = false;
+    std::string lastUpscaler_;
     void destroyHiddenCounts(Target& target);
     // Fills sorted_ in drawing order: opaque items, those the lighting path draws first (when `deferred`), then transparent ones.
     struct SortedCounts {

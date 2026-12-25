@@ -482,6 +482,7 @@ public:
                 combo("Anti-aliasing", aa, kAA, 7,
                       "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost; MSAA: sharp geometry edges without history (forward rendering), shader aliasing stays.");
                 l.antiAliasing = static_cast<AntiAliasing>(aa);
+                changed |= upscalingFields(l);
                 ui::propertyRow(tr("Render scale"), tr("Below 1: draw smaller and upscale (with TAA: temporal upscaling). 1 = native. Above 1: supersampling (2 = four times the pixels)."));
                 changed |= ui::sliderFloat("##scale", &l.renderScale, 0.5f, 2.0f, "%.2f", 0.1f, 8.0f);
                 ui::propertyRow(tr("TAA sharpness"));
@@ -832,6 +833,62 @@ private:
     }
 
     // ---- widgets
+    // Upscaler and frame generation of a quality level (docs/design/upscaling.md). What the packages in this editor can do
+    // is known once a game view was drawn; a stored name stays, whatever runs here.
+    bool upscalingFields(QualityLevel& l) {
+        bool changed = false;
+        const UpscalingInfo& info = upscalingInfo();
+        struct Choice {
+            const char* id;
+            const char* name;
+        };
+        const auto choice = [&](const char* id, std::string& value, std::initializer_list<Choice> choices, const std::vector<UpscalingInfo::Entry>& known) {
+            std::string shown = value;
+            for (const Choice& c : choices)
+                if (value == c.id) shown = tr(c.name);
+            if (ImGui::BeginCombo(id, shown.c_str())) {
+                for (const Choice& c : choices) {
+                    if (ImGui::Selectable(tr(c.name), value == c.id) && value != c.id) {
+                        value = c.id;
+                        changed = true;
+                    }
+                    for (const UpscalingInfo::Entry& e : known)
+                        if (e.id == c.id && !e.available && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("Not on this computer: {}", e.reason).c_str());
+                }
+                ImGui::EndCombo();
+            }
+        };
+        ui::propertyRow(tr("Upscaler"), tr("Draws the scene smaller and lets the graphics card vendor's library make the full picture, in place of the anti-aliasing. "
+                                           "Automatic: the best one for the player's card. Needs the packages NVIDIA DLSS, AMD FSR or Intel XeSS with their vendor files; "
+                                           "where none runs, TAA upscales."));
+        choice("##upscaler", l.upscaler, {{"", "Off"}, {"auto", "Automatic"}, {"dlss", "NVIDIA DLSS"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS"}}, info.upscalers);
+        if (!l.upscaler.empty()) {
+            const char* names[] = {tr("Native (anti-aliasing only)"), tr("Quality (67%)"),           tr("Balanced (59%)"), tr("Performance (50%)"),
+                                   tr("Ultra performance (33%)"),     tr("Custom (render scale)")};
+            ui::propertyRow(tr("Upscaling quality"), tr("How large the scene is drawn, in percent of the screen's width and height."));
+            int quality = static_cast<int>(l.upscaleQuality);
+            if (ImGui::Combo("##upscaleQuality", &quality, names, 6)) {
+                l.upscaleQuality = static_cast<UpscaleQuality>(quality);
+                changed = true;
+            }
+            ui::propertyRow(tr("Upscaling sharpness"), tr("For upscalers that can sharpen the picture (FSR)."));
+            changed |= ImGui::SliderFloat("##upscaleSharpness", &l.upscaleSharpness, 0.0f, 1.0f, "%.2f");
+        }
+        ui::propertyRow(tr("Generated frames"),
+                        tr("New frames shown between two drawn ones (1: twice the frame rate). Smoother motion, not a faster answer to the player: best from 60 drawn "
+                           "frames per second. The card may do fewer; only in the game's own window, not in the editor."));
+        int frames = static_cast<int>(l.generatedFrames);
+        if (ui::sliderInt("##generatedFrames", &frames, 0, 5, "%d", 0, 64)) {
+            l.generatedFrames = static_cast<uint32_t>(frames);
+            changed = true;
+        }
+        if (l.generatedFrames > 0) {
+            ui::propertyRow(tr("Frame generator"), tr("Automatic: the one of the upscaler's vendor, else one that runs on the player's card."));
+            choice("##frameGenerator", l.frameGenerator, {{"auto", "Automatic"}, {"dlss", "NVIDIA DLSS"}, {"fsr", "AMD FSR"}, {"xess", "Intel XeSS"}}, info.frameGenerators);
+        }
+        return changed;
+    }
+
     bool profileField(const char* id, uint64_t& value) { return assetCombo(id, value, AssetType::VolumeProfile); }
 
     bool assetCombo(const char* id, uint64_t& value, AssetType type) {
