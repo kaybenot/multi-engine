@@ -51,7 +51,7 @@ namespace MyGame;
 
 public sealed class WorldLightSystem : ServerSystem
 {
-    public override void OnCreate()
+    public override void OnStart()
     {
         EntityId light = World.Create();
         World.Add(light, new LightProbeField { Range = 96, GpuTime = 1 });
