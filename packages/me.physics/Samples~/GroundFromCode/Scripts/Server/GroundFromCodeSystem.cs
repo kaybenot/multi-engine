@@ -40,6 +40,7 @@ public sealed class GroundFromCodeSystem : ServerSystem
             World.Add(ball, new Model { Mesh = BuiltinAssets.Sphere, Tint = new Color32(230, (byte)(80 + i * 5), 60) });
             World.Add(ball, new Collider { Shape = ColliderShape.Sphere, Radius = 0.5f, Center = new Vector3(0, 0.5f, 0) });
             World.Add(ball, new RigidBody { Mass = 1, Restitution = 0.3f });
+            World.Add(ball, new AlwaysRelevant());  // also for a client without a character
         }
         Log.Info($"[ground sample] {Pieces * Pieces} pieces of ground made by code, {Balls} balls");
     }
