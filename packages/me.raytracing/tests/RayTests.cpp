@@ -327,6 +327,35 @@ void testKnownLight(const Tracing& t) {
         CHECK(near(r[0].light, {6, 3, 0}, 0.12f));
     }
 
+    // Visibility alone: a lamp behind a box, one half behind it, one in the open; a channel without a light is all visible.
+    {
+        RaySceneDesc desc;
+        desc.meshes.push_back(box({-0.5f, 0, -0.5f}, {0.5f, 0.2f, 0.5f}, false));
+        desc.materials.push_back({.baseColor = {0, 0, 0}});
+        desc.instances.push_back({0, place({0, 1, 0}), {0}});    // over the receiver
+        desc.instances.push_back({0, place({20.5f, 1, 0}), {0}});  // its edge over the other one
+        desc.lights.push_back({.type = RayLight::Type::Point, .position = {0, 2, 0}, .color = {3, 3, 3}, .range = 8, .channel = 0});
+        desc.lights.push_back({.type = RayLight::Type::Directional, .direction = {0, -1, 0}, .color = {1, 1, 1}, .size = 0.02f, .channel = 2});
+        desc.lights.push_back({.type = RayLight::Type::Point, .position = {3, 1, 0}, .color = {3, 3, 3}, .range = 8, .direct = false, .channel = 3});
+        const std::vector<Receiver> receivers = {{{0, 0, 0}, Receiver::Kind::Surface, {0, 1, 0}, 1}, {{20, 0, 0}, Receiver::Kind::Surface, {0, 1, 0}, 2}};
+        std::string error;
+        RaySceneData data;
+        CHECK(buildRayScene(desc, {.trees = t.tracer.needsTrees()}, data, &error));
+        auto job = t.tracer.createJob(t.tracer.createScene(std::move(data), &error), receivers, {.samples = 1024, .visibility = true}, &error);
+        CHECK(job != nullptr);
+        if (job) {
+            job->finish();
+            const auto v = job->visibility();
+            CHECK(v.size() == 2);
+            if (v.size() == 2) {
+                std::printf("  visibility: %.3f %.3f %.3f %.3f, at the edge %.3f\n", v[0][0], v[0][1], v[0][2], v[0][3], v[1][2]);
+                CHECK(v[0][0] == 0.0f && v[0][1] == 1.0f && v[0][2] == 0.0f && v[0][3] == 1.0f);
+                CHECK(v[1][0] == 1.0f);  // out of the lamp's range
+                CHECK(near(v[1][2], 0.5f, 0.05f));
+            }
+        }
+    }
+
     // The sun on a white floor that reflects 0.8 of it into a black sky: a surface facing down receives 0.8.
     {
         RaySceneDesc desc;

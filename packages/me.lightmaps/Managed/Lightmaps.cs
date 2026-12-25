@@ -10,7 +10,7 @@ namespace MultiEngine;
 /// // the power fails: half a second later the hall shows the bake without its lamps
 /// ref Lightmaps light = ref World.Get&lt;Lightmaps&gt;(hall);
 /// light.Next = withoutPower;
-/// light.Blend = Math.Min(light.Blend + Time.DeltaTime * 2, 1);
+/// light.Blend = Math.Min(light.Blend + dt * 2, 1);
 /// </code>
 /// </example>
 [Component("MultiEngine.Lightmaps")]

@@ -59,14 +59,13 @@ public struct PowerFailure : IComponent
 
 public sealed class PowerSystem : ServerSystem
 {
-    public override void OnUpdate()
+    public override void OnTick(float dt)
     {
-        foreach (var (hall, failure) in World.Query<PowerFailure>())
+        foreach (var hall in World.Query<PowerFailure, Lightmaps>())
         {
-            if (!World.Has<Lightmaps>(hall)) continue;
-            ref Lightmaps light = ref World.Get<Lightmaps>(hall);
-            light.Next = failure.Dark;
-            light.Blend = Math.Min(light.Blend + Time.DeltaTime * 2, 1);
+            ref var light = ref World.Get<Lightmaps>(hall);
+            light.Next = World.Get<PowerFailure>(hall).Dark;
+            light.Blend = Math.Min(light.Blend + dt * 2, 1);
         }
     }
 }
