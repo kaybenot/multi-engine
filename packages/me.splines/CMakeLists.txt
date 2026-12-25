@@ -2,7 +2,7 @@
 # entities that move along it. docs/design/curves.md, stage 5. Builds with graphics also draw them (render/).
 me_add_package(
     TARGET me_splines
-    SOURCES src/AlongSpline.cpp src/SplineColliders.cpp src/SplineFollowSystem.cpp src/SplineToolComponents.cpp src/SplinesPackage.cpp
+    SOURCES src/AlongSpline.cpp src/ShownAlong.cpp src/SplineBake.cpp src/SplineColliders.cpp src/SplineFollowSystem.cpp src/SplineToolComponents.cpp src/SplinesPackage.cpp
     RUNTIME_FACTORY createSplinesPackage
     EDITOR_TARGET me_splines_editor
     EDITOR_SOURCES editor/SplineToolsEditor.cpp

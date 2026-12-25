@@ -783,7 +783,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         l.castShadows &= !inBake;
     }
 
-    if (probes_) probes_->prepare(cmd, current_, view.lighting.probes, view.renderOrigin, view.cameraPosition, view.farPlane);
+    if (probes_) {
+        const std::optional<DistantLight> day = view.lighting.probes.empty() && !dayWanted_ ? std::nullopt : lightOfDay(frameIndex, view);
+        if (day) day_ = day;
+        probes_->prepare(cmd, current_, view.lighting.probes, view.renderOrigin, view.cameraPosition, view.farPlane, day ? &*day : nullptr);
+    }
 
     // --- lights -> clusters (the render path), the reflection probes and the decals with them
     updateDecals(cmd, frameIndex, view, viewProjNoJitter, height_);
@@ -2077,6 +2081,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // --- run it
     graph_.compile();
     graph_.execute(cmd);
+    if (((probes_ && probes_->followsDay()) || dayWanted_) && !capture_.active) keepSkyLight(cmd, frameIndex);
     target.depthState = graph_.finalState(build_.depth);  // where the last pass left it (depthImage())
     stats_.terrains = stats_.terrainPatches = stats_.terrainsLoading = 0;
     stats_.terrainBytes = 0;
@@ -2117,6 +2122,11 @@ void SceneRenderer::shutdown() {
     if (probes_) {
         probes_->shutdown();
         probes_.reset();
+        for (SkyCopy& c : skyCopies_) {
+            if (c.buffer) ctx_->destroyBuffer(c.buffer);
+            c = {};
+        }
+        skyKnown_ = false;
     }
     if (clouds_) {
         clouds_->shutdown();
@@ -2247,6 +2257,20 @@ void SceneRenderer::shutdown() {
     ctx_ = nullptr;
 }
 
+// The three colors of a gradient that lights surfaces as the sky's harmonics do (9 x rgba).
+void SceneRenderer::skyColors(const float (&h)[9][4], float scale, SkyLight& out) {
+    // what surfaces facing up, down and to the sides receive (meSkyIrradiance of me_lighting.slang)
+    const auto band = [&](int i) { return Vec3{h[i][0], h[i][1], h[i][2]} * scale; };
+    const Vec3 even = band(0) * 0.282095f, upwards = band(1) * 0.488603f, z2 = band(6) * 0.315392f, xy = band(8) * 0.546274f;
+    const Vec3 up = even + upwards - z2 - xy, down = even - upwards - z2 - xy, side = even + z2 * 0.5f + xy * 0.5f;  // (sides: the average all around)
+    // the three colors that give the same: with light h + (up - h) y from a height y, up receives h / 3 + up 2 / 3, a side
+    // 0.576 h + 0.212 (up + down)
+    const auto color = [](Vec3 v) { return Vec3{std::max(v.x, 0.0f), std::max(v.y, 0.0f), std::max(v.z, 0.0f)}; };
+    out.horizon = color((side - (up + down) * 0.3183f) * (1.0f / 0.3634f));
+    out.up = color((up * 3.0f - out.horizon) * 0.5f);
+    out.down = color((down * 3.0f - out.horizon) * 0.5f);
+}
+
 bool SceneRenderer::readSkyLight(SkyLight& out) {
     const Sky::Bindings sky = sky_ && litSky_.scale > 0.0f ? sky_->bindings(litSky_.target) : Sky::Bindings{};
     if (!sky.skyLighting) return false;
@@ -2262,18 +2286,71 @@ bool SceneRenderer::readSkyLight(SkyLight& out) {
     float h[9][4] = {};
     if (const void* mapped = ctx_->mapped(copy)) std::memcpy(h, mapped, sizeof h);
     ctx_->destroyBuffer(copy);
-    // what surfaces facing up, down and to the sides receive (meSkyIrradiance of me_lighting.slang)
-    const auto band = [&](int i) { return Vec3{h[i][0], h[i][1], h[i][2]} * litSky_.scale; };
-    const Vec3 even = band(0) * 0.282095f, upwards = band(1) * 0.488603f, z2 = band(6) * 0.315392f, xy = band(8) * 0.546274f;
-    const Vec3 up = even + upwards - z2 - xy, down = even - upwards - z2 - xy, side = even + z2 * 0.5f + xy * 0.5f;  // (sides: the average all around)
-    // the three colors that give the same: with light h + (up - h) y from a height y, up receives h / 3 + up 2 / 3, a side
-    // 0.576 h + 0.212 (up + down)
-    const auto color = [](Vec3 v) { return Vec3{std::max(v.x, 0.0f), std::max(v.y, 0.0f), std::max(v.z, 0.0f)}; };
-    out.horizon = color((side - (up + down) * 0.3183f) * (1.0f / 0.3634f));
-    out.up = color((up * 3.0f - out.horizon) * 0.5f);
-    out.down = color((down * 3.0f - out.horizon) * 0.5f);
+    skyColors(h, litSky_.scale, out);
     out.sun = litSky_.sun;
     return true;
+}
+
+// The sky and the sun of now, for probes that follow them: the sky as it was drawn a few frames ago (nothing waits for the GPU).
+std::optional<DistantLight> SceneRenderer::lightOfDay(uint32_t frameIndex, const SceneView& view) {
+    const SceneLighting& l = view.lighting;
+    DistantLight day;
+    Vec3 air{1, 1, 1};
+    const EnvironmentSettings& env = view.environment;
+    if (env.sky.type != static_cast<int32_t>(SkyType::None) && env.sky.ambientFromSky && sky_) {
+        SkyCopy& copy = skyCopies_[frameIndex % rhi::Device::kFramesInFlight];
+        if (copy.written && copy.frame != ctx_->frameNumber()) {  // (the last frame with this index is done)
+            copy.written = false;
+            ctx_->invalidate(copy.buffer, 0, UINT64_MAX);
+            float h[9][4] = {};
+            if (const void* mapped = ctx_->mapped(copy.buffer)) std::memcpy(h, mapped, sizeof h);
+            skyColors(h, copy.scale, skyNow_);
+            skyNow_.sun = copy.sun;
+            skyKnown_ = true;
+        }
+        if (!skyKnown_) return std::nullopt;
+        day.up = skyNow_.up;
+        day.horizon = skyNow_.horizon;
+        day.down = skyNow_.down;
+        air = skyNow_.sun;
+    } else {
+        const float k = l.ambientIntensity / kPi;
+        day.up = Vec3{l.ambientSky[0], l.ambientSky[1], l.ambientSky[2]} * k;
+        day.horizon = Vec3{l.ambientEquator[0], l.ambientEquator[1], l.ambientEquator[2]} * k;
+        day.down = Vec3{l.ambientGround[0], l.ambientGround[1], l.ambientGround[2]} * k;
+    }
+    day.toSun = normalize(l.sunDirection);
+    if (l.sunMode != LightMode::Live) day.sun = Vec3{l.sunColor[0] * air.x, l.sunColor[1] * air.y, l.sunColor[2] * air.z} * (std::max(l.sunIntensity, 0.0f) / kPi);
+    return day;
+}
+
+bool SceneRenderer::distantLight(DistantLight& out) const {
+    dayWanted_ = true;
+    if (day_) out = *day_;
+    return day_.has_value();
+}
+
+// At the end of a frame whose probes follow the sky: its light, to be read when the frame is done.
+void SceneRenderer::keepSkyLight(rhi::CommandList& cmd, uint32_t frameIndex) {
+    const Sky::Bindings sky = sky_ && litSky_.scale > 0.0f ? sky_->bindings(litSky_.target) : Sky::Bindings{};
+    SkyCopy& copy = skyCopies_[frameIndex % rhi::Device::kFramesInFlight];
+    if (!sky.skyLighting || copy.written) return;
+    constexpr uint64_t kBytes = 9 * 4 * sizeof(float);
+    if (!copy.buffer) copy.buffer = ctx_->createBuffer({kBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Sky light of the day"});
+    if (!copy.buffer) return;
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::AllCommands, rhi::access::MemoryWrite, rhi::stage::Copy, rhi::access::TransferRead});
+    cmd.copyBuffer(sky.harmonics, copy.buffer, rhi::BufferCopy{0, 0, kBytes});
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::Copy, rhi::access::TransferWrite, rhi::stage::Host, rhi::access::HostRead});
+    copy.scale = litSky_.scale;
+    copy.sun = litSky_.sun;
+    copy.frame = ctx_->frameNumber();
+    copy.written = true;
+}
+
+SceneRenderer::ProbeTiles SceneRenderer::probeTiles() const {
+    if (!probes_) return {};
+    const ProbeLights::Stats s = probes_->stats();
+    return {s.tiles, s.waiting};
 }
 
 }  // namespace me::render
