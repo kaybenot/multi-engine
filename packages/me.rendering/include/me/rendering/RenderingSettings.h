@@ -224,6 +224,9 @@ struct RenderingSettings {
     // how big such a buffer gets (MB, vertices and indices each) before another one is added. A mesh that is bigger
     // gets one of its size. 0: every mesh has buffers of its own.
     uint32_t meshArenaMB = 128;
+    // MB of meshes on the GPU: beyond it, those not used for some seconds are dropped, the ones not used for the longest
+    // time first, and loaded again when something shows them. Meshes in use are never dropped. 0: no limit.
+    uint32_t meshMemoryMB = 512;
     // Materials of one shader graph are drawn together, each object with its own material's values and (where the device
     // has texture tables: Vulkan) textures. Off: a draw per material (the picture is the same).
     bool materialBatching = true;

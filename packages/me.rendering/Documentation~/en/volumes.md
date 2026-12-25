@@ -7,7 +7,22 @@ How a camera's image looks - its exposure, tonemapping, bloom, color grading, le
 
 Every frame each camera blends the volumes that reach it: first the project's **default volume profile** (Project Settings → Quality), then every volume whose layers match the camera's `VolumeLayers`, lowest priority first, each with its weight (box and sphere volumes fade out over their blend distance). Numbers and colors are interpolated; switches, modes and textures change as soon as a volume counts. The renderer only sees the blended result - blending a few volumes costs microseconds, the GPU time is in the effects themselves (and an effect that is off adds no pass at all).
 
-**Entity → Volume** creates volumes; *Global Volume (sky, fog, auto exposure)* starts a new outdoor scene with a physically based sky, height fog, automatic exposure and ACES tonemapping.
+**Entity → Volume** creates volumes; its first entries are the ready-made looks below, and *Global Volume (sky, fog, auto exposure)* starts a new outdoor scene with a physically based sky, height fog, automatic exposure and ACES tonemapping.
+
+## Ready-made looks
+
+A new project starts with a sun and a **Sky** volume that uses the *Day* look, and has four profiles in `Assets/Volumes/`:
+
+| Look | The sun | The picture |
+|---|---|---|
+| **Day** | 100000 lux, about 49° high | blue sky with thin clouds |
+| **Sunset** | 100000 lux, about 5° high (the air makes it weak and red) | warm light, long shadows |
+| **Night** | a moon: 0.3 lux, bluish | dark, but readable; lamps glow |
+| **Interior** | stays as it is | for a room: less light from the sky (walls do not stop it by themselves), light bounced off floors and walls (Screen Space GI) |
+
+All of them have the physically based sky, automatic exposure, AgX tonemapping, ambient occlusion and bloom. Choose one with the buttons in the inspector of a `Volume`, or in **Entity → Volume**: *Day*, *Sunset* and *Night* change the profile of the scene's global volume (a new one if there is none) and turn the sun (a new one if there is none); *Interior* adds a box volume to fit around a room. AI assistants have the tool `render_look`.
+
+The profiles are files of your project: change them as you like. A project made with an older engine gets a look's file when you choose it, and nothing changes in it before that.
 
 ## The effects
 

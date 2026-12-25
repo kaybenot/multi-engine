@@ -32,6 +32,10 @@ struct PhysicsSettings {
     // MB of terrain collision, per map: terrains that need more are loaded around what moves and what is asked
     // about, and the ones not needed lately are dropped. 0 = no limit: every terrain is loaded with the map.
     uint32_t terrainCollisionMemory = 256;
+    // MB of collision shapes made from models (Mesh and Convex Hull colliders), of the whole process: beyond it, those
+    // no body uses any more are dropped, the ones not used for the longest time first, and made again when a body needs
+    // them. Shapes in use are never dropped. 0 = no limit: every shape stays.
+    uint32_t shapeMemory = 256;
 
     // Collision layers: names by number (empty = unused; layer 0 is "Default" unless renamed) and
     // which layers collide with which (row `a`, bit `b`; always symmetric). Everything collides

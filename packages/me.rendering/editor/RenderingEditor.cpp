@@ -2,8 +2,8 @@
 // inspector (add effects, override parameters, live preview while dragging), render textures
 // (.rendertexture: Create menu, inspector, a camera that draws into one), Entity > Volume,
 // the Volume / LocalFogVolume components in the inspector and the scene view, Project Settings >
-// Quality (quality levels and the default volume profile), and tools for AI assistants
-// (render_volume_profile, render_environment).
+// Quality (quality levels and the default volume profile), the ready-made looks, and tools for AI assistants
+// (render_volume_profile, render_look, render_environment).
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/core/Log.h"
+#include "me/core/Math.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
@@ -73,6 +74,23 @@ VolumeProfile outdoorPreset() {
     return p;
 }
 
+// The ready-made looks: volume profiles that come with every new project (templates/project/Assets/Volumes/<file>.volume)
+// and the sun that goes with each. The sun is an entity of the scene, so a profile alone cannot turn a day into a night.
+struct Look {
+    const char* id;    // for tools, and the profile's file name
+    const char* menu;  // Entity > Volume
+    bool sun;          // aims the sun and sets its light (an interior keeps the sun outside as it is)
+    float yaw, pitch;  // radians: where the light travels to
+    uint32_t color;    // RGBA8 (sRGB)
+    float lux;         // above the atmosphere
+};
+constexpr Look kLooks[] = {
+    {TR_NOOP("Day"), TR_NOOP("Day (sun and sky)"), true, 0.8f, -0.85f, 0xFFE5F2FF, 100000.0f},
+    {TR_NOOP("Sunset"), TR_NOOP("Sunset (sun and sky)"), true, 2.75f, -0.09f, 0xFFE5F2FF, 100000.0f},
+    {TR_NOOP("Night"), TR_NOOP("Night (moon and sky)"), true, 2.5f, -0.7f, 0xFFFFD4C4, 0.3f},
+    {TR_NOOP("Interior"), TR_NOOP("Interior (box)"), false, 0.0f, 0.0f, 0, 0.0f},
+};
+
 }  // namespace
 
 class RenderingEditor final : public EditorPackage {
@@ -127,6 +145,13 @@ public:
     void drawMenu(Menu menu) override {
         if (menu != Menu::Entity) return;
         if (!ImGui::BeginMenu(tr("Volume"))) return;
+        for (const Look& look : kLooks) {
+            if (ImGui::MenuItem(tr(look.menu))) addLook(look);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", look.sun ? tr("A ready-made look: the scene's global volume (a new one if there is none) uses this profile, and the sun turns to match.")
+                                                 : tr("A ready-made look for the inside of a building: a new box volume. Fit its size to the room."));
+        }
+        ImGui::Separator();
         if (ImGui::MenuItem(tr("Global Volume"))) createVolume(VolumeShape::Global, "Global Volume", false);
         if (ImGui::MenuItem(tr("Global Volume (sky, fog, auto exposure)"))) createVolume(VolumeShape::Global, "Sky and Fog Volume", true);
         if (ImGui::MenuItem(tr("Box Volume"))) createVolume(VolumeShape::Box, "Box Volume", false);
@@ -280,6 +305,15 @@ public:
         auto* v = static_cast<Volume*>(world.get(c.id, e));
         if (!v) return false;
         bool changed = false;
+        ui::hint(tr("Ready-made looks (the sun turns to match):"));
+        for (const Look& look : kLooks) {
+            if (&look != kLooks) ImGui::SameLine();
+            if (!ui::button(tr(look.id), ui::Icon::None)) continue;
+            applyLook(look, world, e);
+            v = static_cast<Volume*>(world.get(c.id, e));  // a new sun may have moved the components
+            if (!v) return true;
+            changed = true;
+        }
         const AssetInfo* info = v->profile ? context_->assets().find(v->profile) : nullptr;
         if (info) {
             const VolumeProfile& p = editable(info->id).profile;
@@ -560,6 +594,19 @@ public:
             .readOnly = true,
             .handler = [this](const ToolArgs& args, ToolCall&) { return environmentTool(args); },
         });
+        std::vector<std::string> looks;
+        for (const Look& look : kLooks) looks.push_back(look.id);
+        tools.add({
+            .name = "render_look",
+            .title = "Give the scene a ready-made look",
+            .description =
+                "Lights the edited scene with one of the ready-made looks: Day, Sunset and Night set the profile of the scene's global volume (a new "
+                "one if there is none) to Assets/Volumes/<look>.volume (physically based sky, automatic exposure, tonemapping, ambient occlusion, "
+                "bloom) and aim the sun to match (Night: a moon of 0.3 lux; a sun is added if there is none). Interior adds a box volume for a room: "
+                "fit its Transform and size. A quick start for a scene that looks dark or flat; refine it with render_volume_profile.",
+            .input = ToolSchema().choice("look", "The look", std::move(looks), true),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return lookTool(args); },
+        });
     }
 
 private:
@@ -672,6 +719,97 @@ private:
             if (!file.empty()) v->profile = context_->assets().ensure(file);
         }
         context_->markSceneChanged();
+    }
+
+    // ---- ready-made looks
+    // The project's copy of a look's profile: Assets/Volumes/<look>.volume, added when the project has none (one made
+    // before they came with the template). The project's own changes to it stay.
+    AssetId lookProfile(const Look& look) {
+        const std::string name = std::string(look.id) + ".volume";
+        const fs::path file = context_->project().root / "Assets" / "Volumes" / name;
+        std::error_code ec;
+        if (!fs::exists(file, ec)) {
+            fs::create_directories(file.parent_path(), ec);
+            const fs::path source = context_->engineDir() / "templates" / "project" / "Assets" / "Volumes" / name;
+            if (!fs::copy_file(source, file, ec)) {
+                logError("{}", trf("Cannot copy {}: {}", pathToUtf8(source), ec.message()));
+                return 0;
+            }
+            context_->refreshAssets();
+        }
+        return context_->assets().ensure(file);
+    }
+
+    // The volume gets the look's profile, the scene's sun its direction and light (a sun is added when there is none).
+    // Returns the sun (kInvalidEntity: the look has none of its own). Components of `volume` may move in memory.
+    // `world`: the edited scene, or a world of play mode shown in the inspector (there the sun must exist).
+    EntityId applyLook(const Look& look, World& world, EntityId volume) {
+        const ComponentRegistry& reg = world.registry();
+        const AssetId profile = lookProfile(look);
+        auto* v = static_cast<Volume*>(world.get(reg.idOf(kVolumeName), volume));
+        if (!v || profile == 0) return kInvalidEntity;
+        v->profile = profile;
+        EntityId sun = kInvalidEntity;
+        if (look.sun) {
+            const ComponentId sunId = reg.idOf(kDirectionalLightName);
+            if (const auto& suns = world.entitiesWith(sunId); !suns.empty()) sun = suns.front();
+            if (sun == kInvalidEntity) {
+                if (&world == &context_->editWorld()) sun = context_->createEntity("Sun");
+                if (sun == kInvalidEntity) return sun;
+                world.add(sunId, sun);
+                if (auto* t = static_cast<Transform*>(world.get(reg.idOf(kTransformName), sun))) t->position.y += 10.0f;
+                context_->selectEntity(volume);
+            }
+            if (auto* t = static_cast<Transform*>(world.get(reg.idOf(kTransformName), sun))) t->rotation = quatFromYawPitchRoll(look.yaw, look.pitch);
+            if (auto* light = static_cast<DirectionalLight*>(world.get(sunId, sun))) {
+                light->color = look.color;
+                light->intensity = look.lux;
+            }
+        }
+        if (&world == &context_->editWorld()) context_->markSceneChanged();
+        return sun;
+    }
+
+    // The global volume a look replaces the profile of: the one under all others (weather, zones and effects are above it).
+    EntityId baseVolume() {
+        World& world = context_->editWorld();
+        const ComponentId volumeId = context_->registry().idOf(kVolumeName);
+        EntityId best = kInvalidEntity;
+        float priority = 0.0f;
+        for (EntityId e : world.entitiesWith(volumeId)) {
+            const auto* v = static_cast<const Volume*>(world.get(volumeId, e));
+            if (!v || v->shape != static_cast<uint32_t>(VolumeShape::Global)) continue;
+            if (best == kInvalidEntity || v->priority < priority || (v->priority == priority && e < best)) {
+                best = e;
+                priority = v->priority;
+            }
+        }
+        return best;
+    }
+
+    // Entity > Volume > a look, and the tool render_look. Returns the volume.
+    EntityId addLook(const Look& look, EntityId* sun = nullptr) {
+        if (context_->playSession()) return kInvalidEntity;
+        World& world = context_->editWorld();
+        const ComponentRegistry& reg = context_->registry();
+        EntityId e = look.sun ? baseVolume() : kInvalidEntity;
+        if (e == kInvalidEntity) {
+            e = context_->createEntity(look.sun ? "Sky" : look.id);
+            if (e == kInvalidEntity) return e;
+            world.add(reg.idOf(kClientOnly), e);
+            auto* v = static_cast<Volume*>(world.add(reg.idOf(kVolumeName), e));
+            if (v && !look.sun) {
+                v->shape = static_cast<uint32_t>(VolumeShape::Box);
+                v->size = {8, 4, 8};
+                v->blendDistance = 1.0f;
+                v->priority = 1.0f;  // over the scene's sky
+                if (auto* t = static_cast<Transform*>(world.get(reg.idOf(kTransformName), e))) t->position.y += v->size.y * 0.5f;
+            }
+        }
+        const EntityId lookSun = applyLook(look, world, e);
+        if (sun) *sun = lookSun;
+        context_->selectEntity(e);
+        return e;
     }
 
     // ---- widgets
@@ -1000,6 +1138,23 @@ private:
         nlohmann::json out = {{"profile", info->relative}, {"id", AssetDatabase::idToString(info->id)}, {"overrides", p.write()["effects"]}};
         if (!problems.empty()) out["problems"] = problems;
         if (!changed) out["available"] = describeParams();
+        return ToolResult::json(out);
+    }
+
+    ToolResult lookTool(const ToolArgs& args) {
+        const std::string id = args.string("look");
+        const Look* look = nullptr;
+        for (const Look& l : kLooks)
+            if (id == l.id) look = &l;
+        if (!look) throw ToolError("unknown look '" + id + "'");
+        EntityId sun = kInvalidEntity;
+        const EntityId volume = addLook(*look, &sun);
+        if (volume == kInvalidEntity) throw ToolError("the scene cannot be edited now (play mode, or no project is open)");
+        const auto* v = static_cast<const Volume*>(context_->editWorld().get(context_->registry().idOf(kVolumeName), volume));
+        const AssetInfo* info = v ? context_->assets().find(v->profile) : nullptr;
+        if (!info) throw ToolError("the look's profile could not be added to Assets/Volumes (see the console)");
+        nlohmann::json out = {{"volume", volume}, {"profile", info->relative}};
+        if (sun != kInvalidEntity) out["sun"] = sun;
         return ToolResult::json(out);
     }
 
