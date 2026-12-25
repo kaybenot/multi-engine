@@ -13,6 +13,7 @@
 #include "Compiler.h"
 #include "Graph.h"
 #include "NodeLibrary.h"
+#include "TextureImporter.h"
 #include "me/assets/Material.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/Platform.h"
@@ -189,7 +190,10 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
         .title = "Create material",
         .description =
             "Creates a .mat material: a shader (a .shadergraph, or the engine's Standard Lit graph) with property values "
-            "(colors / vectors as [r, g, b, a], sRGB for colors) and textures by property reference. Put it on an entity "
+            "(colors / vectors as [r, g, b, a], sRGB for colors) and textures by property reference. Standard Lit has _BaseMap, "
+            "_BaseColor, _NormalMap (green up), _NormalStrength, _OrmMap (occlusion in red, roughness in green, metallic in blue; "
+            "texture_pack_orm makes one from separate maps), _Metallic, _Smoothness, _OcclusionStrength, _EmissionMap and "
+            "_EmissionColor (linear, may exceed 1). The numbers multiply the maps; with a map and no number of yours the map shows as it is. Put it on an entity "
             "through the Model component's 'material' field (scene_update_entity).",
         .input = ToolSchema()
                      .string("path", "New file under Assets/, e.g. 'Assets/Materials/Red.mat'", true)
@@ -221,12 +225,49 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                     }
                 if (const json& textures = args.get("textures"); textures.is_object())
                     for (const auto& [ref, v] : textures.items()) m.textures[ref] = assetOf(ctx, v.get<std::string>());
+                if (m.shader == kStandardLitId) setValuesForMaps(m);
                 if (!writeMaterialFile(file, m, &error)) throw ToolError(error);
                 ctx.refreshAssets();
                 const AssetInfo* info = ctx.assets().findByPath(file);
                 if (info) ctx.renderer().invalidateAsset(info->id);
                 return ToolResult::json({{"path", relativeTo(ctx, file)},
                                          {"assetId", info ? AssetDatabase::idToString(info->id) : std::string()}});
+            },
+    });
+
+    tools.add({
+        .name = "texture_pack_orm",
+        .title = "Pack an ORM map",
+        .description =
+            "Packs separate grey textures into the one ORM map a Standard Lit material reads as _OrmMap: occlusion in red, roughness "
+            "in green, metallic in blue. Leave out the ones there are none of (they count as white). Models imported from files get "
+            "theirs by themselves.",
+        .input = ToolSchema()
+                     .string("path", "New PNG under Assets/, e.g. 'Assets/Textures/Crate_ORM.png'", true)
+                     .string("occlusion", "Texture path or asset id")
+                     .string("roughness", "Texture path or asset id")
+                     .string("smoothness", "Instead of roughness: a smoothness (gloss) texture")
+                     .string("metallic", "Texture path or asset id"),
+        .handler =
+            [&ctx](const ToolArgs& args, ToolCall&) {
+                fs::path file = projectFile(ctx, args.string("path"));
+                if (lower(pathToUtf8(file.extension())) != ".png") file += ".png";
+                const auto source = [&](const char* name) {
+                    OrmSource s;
+                    if (args.has(name)) s.file = ctx.assets().find(assetOf(ctx, args.string(name)))->path;
+                    return s;
+                };
+                if (args.has("roughness") && args.has("smoothness")) throw ToolError("Give roughness or smoothness, not both.");
+                OrmSources sources{source("occlusion"), source(args.has("smoothness") ? "smoothness" : "roughness"), source("metallic")};
+                sources.roughness.invert = args.has("smoothness");
+                if (sources.occlusion.empty() && sources.roughness.empty() && sources.metallic.empty()) throw ToolError("Give at least one texture.");
+                std::error_code ec;
+                fs::create_directories(file.parent_path(), ec);
+                std::string error;
+                const AssetId id = createOrmMap(ctx.assets(), sources, file, &error);
+                if (!id) throw ToolError(error);
+                ctx.refreshAssets();
+                return ToolResult::json({{"path", relativeTo(ctx, file)}, {"assetId", AssetDatabase::idToString(id)}});
             },
     });
 }

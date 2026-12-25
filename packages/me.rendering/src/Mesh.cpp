@@ -1,8 +1,13 @@
 #include "me/assets/Mesh.h"
+#include "me/assets/MeshLods.h"
+#include "me/assets/RuntimeMeshes.h"
+#include "me/core/Math.h"
 #include "me/core/VirtualFiles.h"
+#include "me/physics/CollisionMesh.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -11,7 +16,9 @@
 
 namespace me {
 namespace {
+constexpr uint32_t kMaxMeshVertices = 1u << 26, kMaxMeshIndices = 1u << 28;  // of a file
 constexpr uint32_t kMagic = 0x484D454D;  // "MEMH"
+constexpr uint32_t kSimplifyWhenRead = UINT32_MAX;  // in place of the number of simplified copies: meshBytes()
 constexpr uint32_t kVersion = kMeshFileVersion;  // 2: skin data (version 1 files, without it, are still read)
 
 struct Header {
@@ -47,6 +54,38 @@ void computeBounds(MeshData& mesh) {
     mesh.boundsMax = mx;
 }
 
+std::string meshBytes(const MeshData& mesh, bool simplifyWhenRead) {
+    std::string out;
+    const auto put = [&](const void* data, size_t bytes) {
+        if (bytes) out.append(static_cast<const char*>(data), bytes);
+    };
+    Header h{kMagic, kVersion, static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()),
+             {mesh.boundsMin.x, mesh.boundsMin.y, mesh.boundsMin.z},
+             {mesh.boundsMax.x, mesh.boundsMax.y, mesh.boundsMax.z}};
+    const bool skinned = mesh.skinned();
+    const SkinHeader sh{skinned ? static_cast<uint32_t>(mesh.skin.size()) : 0u, skinned ? mesh.boneCount : 0u};
+    out.reserve(sizeof(h) + sizeof(sh) + mesh.vertices.size() * sizeof(MeshVertex) + mesh.indices.size() * sizeof(uint32_t) + sh.skinCount * sizeof(SkinVertex) +
+                mesh.submeshes.size() * sizeof(SubMesh) + 2 * sizeof(uint32_t));
+    put(&h, sizeof(h));
+    put(&sh, sizeof(sh));
+    put(mesh.vertices.data(), mesh.vertices.size() * sizeof(MeshVertex));
+    put(mesh.indices.data(), mesh.indices.size() * sizeof(uint32_t));
+    if (skinned) put(mesh.skin.data(), mesh.skin.size() * sizeof(SkinVertex));
+    const uint32_t parts = static_cast<uint32_t>(mesh.submeshes.size());
+    put(&parts, sizeof(parts));
+    put(mesh.submeshes.data(), parts * sizeof(SubMesh));
+    const uint32_t lods = simplifyWhenRead ? kSimplifyWhenRead : static_cast<uint32_t>(mesh.lods.size());
+    put(&lods, sizeof(lods));
+    if (simplifyWhenRead) return out;
+    for (const MeshLod& lod : mesh.lods) {
+        const LodHeader lh{lod.error, static_cast<uint32_t>(lod.indices.size()), static_cast<uint32_t>(lod.parts.size())};
+        put(&lh, sizeof(lh));
+        put(lod.indices.data(), lod.indices.size() * sizeof(uint32_t));
+        put(lod.parts.data(), lod.parts.size() * sizeof(SubMesh));
+    }
+    return out;
+}
+
 bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::string* error) {
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
@@ -55,27 +94,8 @@ bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::str
         if (error) *error = "cannot write " + path.string();
         return false;
     }
-    Header h{kMagic, kVersion, static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()),
-             {mesh.boundsMin.x, mesh.boundsMin.y, mesh.boundsMin.z},
-             {mesh.boundsMax.x, mesh.boundsMax.y, mesh.boundsMax.z}};
-    const bool skinned = mesh.skinned();
-    SkinHeader sh{skinned ? static_cast<uint32_t>(mesh.skin.size()) : 0u, skinned ? mesh.boneCount : 0u};
-    out.write(reinterpret_cast<const char*>(&h), sizeof(h));
-    out.write(reinterpret_cast<const char*>(&sh), sizeof(sh));
-    out.write(reinterpret_cast<const char*>(mesh.vertices.data()), static_cast<std::streamsize>(mesh.vertices.size() * sizeof(MeshVertex)));
-    out.write(reinterpret_cast<const char*>(mesh.indices.data()), static_cast<std::streamsize>(mesh.indices.size() * sizeof(uint32_t)));
-    if (skinned) out.write(reinterpret_cast<const char*>(mesh.skin.data()), static_cast<std::streamsize>(mesh.skin.size() * sizeof(SkinVertex)));
-    const uint32_t parts = static_cast<uint32_t>(mesh.submeshes.size());
-    out.write(reinterpret_cast<const char*>(&parts), sizeof(parts));
-    out.write(reinterpret_cast<const char*>(mesh.submeshes.data()), static_cast<std::streamsize>(parts * sizeof(SubMesh)));
-    const uint32_t lods = static_cast<uint32_t>(mesh.lods.size());
-    out.write(reinterpret_cast<const char*>(&lods), sizeof(lods));
-    for (const MeshLod& lod : mesh.lods) {
-        const LodHeader lh{lod.error, static_cast<uint32_t>(lod.indices.size()), static_cast<uint32_t>(lod.parts.size())};
-        out.write(reinterpret_cast<const char*>(&lh), sizeof(lh));
-        out.write(reinterpret_cast<const char*>(lod.indices.data()), static_cast<std::streamsize>(lod.indices.size() * sizeof(uint32_t)));
-        out.write(reinterpret_cast<const char*>(lod.parts.data()), static_cast<std::streamsize>(lod.parts.size() * sizeof(SubMesh)));
-    }
+    const std::string bytes = meshBytes(mesh);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     return static_cast<bool>(out);
 }
 
@@ -94,7 +114,7 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     }
     Header h{};
     in.read(reinterpret_cast<char*>(&h), sizeof(h));
-    if (!in || h.magic != kMagic || h.version < 1 || h.version > kVersion || h.vertexCount > (1u << 26) || h.indexCount > (1u << 28)) {
+    if (!in || h.magic != kMagic || h.version < 1 || h.version > kVersion || h.vertexCount > kMaxMeshVertices || h.indexCount > kMaxMeshIndices) {
         if (error) *error = "not a valid .mesh file: " + path.string();
         return false;
     }
@@ -106,7 +126,17 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     }
     mesh.vertices.resize(h.vertexCount);
     mesh.indices.resize(h.indexCount);
-    in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(h.vertexCount * sizeof(MeshVertex)));
+    if (h.version >= 5) {
+        in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(h.vertexCount * sizeof(MeshVertex)));
+    } else {  // the same vertex without a tangent, which was added at its end
+        constexpr size_t kOldVertex = offsetof(MeshVertex, tangent);
+        std::vector<char> old(h.vertexCount * kOldVertex);
+        in.read(old.data(), static_cast<std::streamsize>(old.size()));
+        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            std::memcpy(&mesh.vertices[v], old.data() + v * kOldVertex, kOldVertex);
+            mesh.vertices[v].tangent = 0;
+        }
+    }
     in.read(reinterpret_cast<char*>(mesh.indices.data()), static_cast<std::streamsize>(h.indexCount * sizeof(uint32_t)));
     mesh.skin.resize(sh.skinCount);
     mesh.boneCount = sh.skinCount ? sh.boneCount : 0;
@@ -128,10 +158,12 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
             }
     }
     mesh.lods.clear();
+    bool simplify = false;
     if (h.version >= 4) {
         uint32_t lods = 0;
         in.read(reinterpret_cast<char*>(&lods), sizeof(lods));
-        for (uint32_t l = 0; in && l < lods; ++l) {
+        simplify = lods == kSimplifyWhenRead;
+        for (uint32_t l = 0; in && !simplify && l < lods; ++l) {
             LodHeader lh{};
             in.read(reinterpret_cast<char*>(&lh), sizeof(lh));
             // (a copy never has more triangles than the mesh; the parts are the mesh's)
@@ -170,6 +202,11 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
             }
     mesh.boundsMin = {h.boundsMin[0], h.boundsMin[1], h.boundsMin[2]};
     mesh.boundsMax = {h.boundsMax[0], h.boundsMax[1], h.boundsMax[2]};
+    if (simplify) {
+        MeshLodSettings settings;
+        settings.keepEdges = true;  // (often one of many pieces)
+        buildMeshLods(mesh, settings);
+    }
     return true;
 }
 
@@ -358,8 +395,61 @@ uint64_t addRuntimeMesh(std::shared_ptr<const MeshData> mesh) {
 }
 
 void removeRuntimeMesh(uint64_t id) {
+    {
+        std::lock_guard lock(g_runtimeMutex);
+        if (g_runtimeMeshes.erase(id) == 0) return;
+    }
+    RuntimeMeshes::instance().touch();  // renderers let go of their copies
+}
+
+bool hasRuntimeMesh(uint64_t id) {
     std::lock_guard lock(g_runtimeMutex);
-    g_runtimeMeshes.erase(id);
+    return g_runtimeMeshes.contains(id);
+}
+
+void computeNormals(MeshData& mesh) {
+    std::vector<Vec3> sums(mesh.vertices.size());
+    const auto at = [&](uint32_t i) { return Vec3{mesh.vertices[i].position[0], mesh.vertices[i].position[1], mesh.vertices[i].position[2]}; };
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        const uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
+        if (std::max({a, b, c}) >= sums.size()) continue;
+        const Vec3 n = cross(at(b) - at(a), at(c) - at(a));  // (as long as twice the area: big triangles count more)
+        for (uint32_t v : {a, b, c}) sums[v] = sums[v] + n;
+    }
+    for (size_t i = 0; i < sums.size(); ++i) {
+        const float length = std::sqrt(dot(sums[i], sums[i]));
+        const Vec3 n = length > 0.0f && std::isfinite(length) ? sums[i] * (1.0f / length) : Vec3{0.0f, 1.0f, 0.0f};
+        mesh.vertices[i].normal[0] = n.x;
+        mesh.vertices[i].normal[1] = n.y;
+        mesh.vertices[i].normal[2] = n.z;
+    }
+}
+
+uint64_t setRuntimeMesh(uint64_t owner, std::string_view name, const MeshData& mesh, bool draw, bool collide, std::string* error, bool simplify) {
+    const auto fail = [&](std::string why) {
+        if (error) *error = std::move(why);
+        return uint64_t{0};
+    };
+    if (mesh.vertices.size() > kMaxMeshVertices || mesh.indices.size() > kMaxMeshIndices) return fail("the mesh is too big");
+    if (mesh.indices.empty() || mesh.indices.size() % 3 != 0) return fail("a mesh needs triangles: three indices each");
+    for (uint32_t i : mesh.indices)
+        if (i >= mesh.vertices.size()) return fail("index " + std::to_string(i) + " is no vertex: there are " + std::to_string(mesh.vertices.size()));
+    for (size_t i = 0; i < mesh.vertices.size(); ++i)
+        for (float v : mesh.vertices[i].position)
+            if (!std::isfinite(v)) return fail("the position of vertex " + std::to_string(i) + " is not a number");
+    for (const SubMesh& part : mesh.submeshes)
+        if (uint64_t{part.firstIndex} + part.indexCount > mesh.indices.size() || part.firstIndex % 3 != 0 || part.indexCount % 3 != 0)
+            return fail("a part of the mesh is not made of its triangles");
+    RuntimeMeshBytes drawn, collision;
+    if (draw) drawn = std::make_shared<const std::string>(meshBytes(mesh, simplify && mesh.lods.empty()));
+    if (collide) {
+        CollisionMesh col;
+        col.vertices.reserve(mesh.vertices.size());
+        for (const MeshVertex& v : mesh.vertices) col.vertices.push_back({v.position[0], v.position[1], v.position[2]});
+        col.indices = mesh.indices;
+        collision = std::make_shared<const std::string>(collisionMeshBytes(col));
+    }
+    return RuntimeMeshes::instance().set(owner, name, std::move(drawn), std::move(collision), error);
 }
 
 bool builtinMesh(uint64_t assetId, MeshData& out) {

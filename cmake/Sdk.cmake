@@ -39,7 +39,7 @@ install(FILES README.md LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
 # The license files of the third-party libraries this build downloaded (THIRD_PARTY_NOTICES.md lists them):
 # licenses/<library>/. A library the build did not fetch (e.g. no editor, no Steam Audio) is skipped.
 include(FetchContent)
-foreach(dep SDL3 vulkan_headers volk vma imgui imguizmo assimp meshoptimizer slang dawn nlohmann_json enet6 monocypher zstd jolt
+foreach(dep SDL3 vulkan_headers volk vma imgui imguizmo assimp meshoptimizer slang dawn nlohmann_json enet6 monocypher zstd bcdec rgbcx jolt
             recastnavigation miniaudio signalsmith_linear signalsmith_stretch libogg libvorbis tinysoundfont steamaudio moltenvk oidn)
     FetchContent_GetProperties(${dep})
     string(TOLOWER ${dep} _dep_lc)
@@ -51,6 +51,16 @@ foreach(dep SDL3 vulkan_headers volk vma imgui imguizmo assimp meshoptimizer sla
     if(_dep_licenses)
         install(FILES ${_dep_licenses} DESTINATION licenses/${_dep_lc})
     endif()
+endforeach()
+
+# Libraries downloaded as single files (me_fetch_files)
+get_property(_fetched_files GLOBAL PROPERTY ME_FETCHED_FILES)
+foreach(_entry IN LISTS _fetched_files)
+    string(REPLACE "|" ";" _entry "${_entry}")
+    list(GET _entry 0 _dep)
+    list(GET _entry 1 _dep_dir)
+    file(GLOB _dep_licenses LIST_DIRECTORIES false "${_dep_dir}/LICENSE*" "${_dep_dir}/NOTICE*")
+    install(FILES ${_dep_licenses} DESTINATION licenses/${_dep})
 endforeach()
 
 # Fonts compiled into me.graphics (in the repository, not downloaded)

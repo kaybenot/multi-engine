@@ -13,7 +13,7 @@
 #include "me/animation/Skeleton.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Mesh.h"
-#include "MeshLods.h"
+#include "me/assets/MeshLods.h"
 
 namespace me::editor {
 
@@ -50,21 +50,42 @@ void writeImportSettings(const std::filesystem::path& modelFile, const ImportSet
 
 // A texture of the model file: embedded in it (FBX from Mixamo) or a file next to it.
 struct ImportedTexture {
+    enum class Kind : uint8_t { Color, Normal, Data };
     std::string name;               // file name to write, e.g. "Paladin_diffuse.png"
     std::vector<uint8_t> data;      // embedded: the image file's bytes
     std::filesystem::path file;     // external: the file on disk
-    bool normalMap = false;
+    Kind kind = Kind::Color;
+};
+
+// One channel of a texture (a map in greys has the same in all of them).
+struct ImportedChannel {
+    int texture = -1;     // into ModelImport::textures (-1: none)
+    int channel = 0;      // 0-3: red, green, blue, alpha
+    bool invert = false;  // smoothness (gloss) where roughness is wanted
 };
 
 // A material of the model file. Written as "<model> Materials/<name>.mat" on the Standard Lit
-// shader graph; an existing .mat is kept (it may have been edited).
+// shader graph; an existing .mat is kept when it has been edited. docs/design/material-maps.md
 struct ImportedMaterial {
     std::string name;
     std::array<float, 4> baseColor{1, 1, 1, 1};  // sRGB
-    float metallic = 0.0f;
-    float smoothness = 0.3f;
+    float metallic = 0.0f;    // multiplies the metallic map
+    float smoothness = 0.3f;  // roughness = 1 - smoothness multiplies the roughness map
+    float normalStrength = 1.0f;
+    float occlusionStrength = 1.0f;
+    std::array<float, 3> emission{0, 0, 0};  // linear, may exceed 1; multiplies the emission map
     int baseMap = -1;    // into ModelImport::textures
     int normalMap = -1;
+    int emissionMap = -1;
+    // Where occlusion, roughness and metallic come from. One texture that holds them the way Standard Lit reads them
+    // (red, green, blue: glTF) is used as it is, everything else is packed into "<name>_ORM.png".
+    ImportedChannel occlusion, roughness, metal;
+    float fileMetallic = 0.0f, fileSmoothness = 0.3f;  // what the file's numbers say, maps or not
+
+    bool hasOrm() const { return occlusion.texture >= 0 || roughness.texture >= 0 || metal.texture >= 0; }
+    // The texture that already is an ORM map for this material, or -1. (Its red channel may not be occlusion: then
+    // occlusionStrength is 0.)
+    int readyOrm() const;
 };
 
 struct ModelImport {

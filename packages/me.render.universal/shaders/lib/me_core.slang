@@ -72,6 +72,8 @@ struct MEFrame
     // the wind (me_wind.slang)
     float4 wind;          // xy = where it blows to (x, z; unit length), z = m/s, w = gusts 0..1
     float4 wind2;         // x = 2 pi / size of the gusts (1/m), y = how far they have come (radians)
+    // reflection probes (me_reflectionprobes.slang; binding 29)
+    float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
@@ -255,6 +257,7 @@ float3 meFallbackTangent(float3 n)
 
 // Per-pixel tangent frame from screen-space derivatives of position and uv
 // (C. Schueler, "Followup: Normal Mapping Without Precomputed Tangents"). Fragment stage only.
+// t: where U grows; b: towards the top of the image, where V falls (normal maps have green up).
 void meCotangentFrame(float3 n, float3 p, float2 uv, out float3 t, out float3 b)
 {
     float3 dp1 = ddx(p);
@@ -265,9 +268,11 @@ void meCotangentFrame(float3 n, float3 p, float2 uv, out float3 t, out float3 b)
     float3 dp1perp = cross(n, dp1);
     float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-    float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    // T and B are the gradients of U and V times dot(dp1, dp2perp), which is negative where the screen's y goes down
+    float side = dot(dp1, dp2perp) < 0.0 ? -1.0 : 1.0;
+    float invmax = side * rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
     t = T * invmax;
-    b = B * invmax;
+    b = B * -invmax;
     if (dot(t, t) < 1e-8)
     {
         t = meFallbackTangent(n);

@@ -5,6 +5,7 @@
 // Quality (quality levels and the default volume profile), the ready-made looks, and tools for AI assistants
 // (render_volume_profile, render_look, render_environment).
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <unordered_map>
@@ -503,6 +504,25 @@ public:
                       "Medium half resolution, High half resolution with two directions per pixel.");
                 check("Ambient occlusion", l.ambientOcclusion);
                 check("Screen space reflections", l.screenSpaceReflections);
+                {
+                    // (any power of two in the settings file; the list has the usual ones)
+                    static const char* kProbe[] = {"Off", "32", "64", "128", "256", "512", "1024", "2048"};
+                    const uint32_t r = l.reflectionProbeResolution;
+                    uint32_t probes = r == 0 ? 0 : std::clamp<uint32_t>(static_cast<uint32_t>(std::bit_width(r)) - 1, 5, 11) - 4;
+                    const uint32_t before = probes;
+                    combo("Reflection probes", probes, kProbe, 8,
+                          "Pixels along a side of the cubes that shiny surfaces reflect (ReflectionProbe). Twice as many: sharper mirrors, four times the memory "
+                          "(128: 1 MB a probe).");
+                    if (probes != before) l.reflectionProbeResolution = probes == 0 ? 0 : 16u << probes;
+                    ui::propertyRow(tr("Probe sides per frame"),
+                                    tr("How many of the six sides of a reflection probe are drawn in a frame while the game runs (probes that are live, on demand or not baked). "
+                                       "0: only baked probes are shown."));
+                    int sides = static_cast<int>(l.reflectionProbeFaces);
+                    if (ui::sliderInt("##probeSides", &sides, 0, 6, "%d", 0, 1024)) {
+                        l.reflectionProbeFaces = static_cast<uint32_t>(sides);
+                        changed = true;
+                    }
+                }
                 check("Depth of field", l.depthOfField);
                 check("Motion blur", l.motionBlur);
                 ui::propertyRow(tr("Sky update frames"), tr("The sky's ambient light and reflections are refreshed over this many frames."));

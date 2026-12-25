@@ -152,6 +152,16 @@ def tag_exists(tag: str) -> bool:
     return bool(git("tag", "--list", tag))
 
 
+def merge_candidates(last: str, git=git) -> list[str]:
+    """The commits since a release to ask GitHub about: the default branch's own (merge or squash commits of pull requests),
+    and the heads merged on the way there. Several pull requests can come in through one that joins their branches: GitHub
+    marks each of them as merged, but only its own commits lead to it."""
+    first = git("rev-list", "--first-parent", f"{last}..HEAD").split()
+    new = set(git("rev-list", f"{last}..HEAD").split())
+    heads = [head for line in git("rev-list", "--merges", "--parents", f"{last}..HEAD").splitlines() for head in line.split()[2:]]
+    return list(dict.fromkeys(first + [head for head in heads if head in new]))
+
+
 def latest_release_tag() -> str | None:
     """The highest v<x.y.z> tag that is an ancestor of HEAD."""
     tags = [t for t in git("tag", "--merged", "HEAD", "--list", "v*").split() if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
@@ -253,8 +263,7 @@ def cmd_prepare_pr(_args: list[str]) -> int:
     if last is None or not tag_exists(f"v{current}"):
         print(f"v{current} is not released yet: no release pull request until it is.")
         return 0
-    # first parents only: on the default branch those are the merge (or squash) commits of pull requests
-    commits = git("rev-list", "--first-parent", f"{last}..HEAD").split()
+    commits = merge_candidates(last)
     prs = [p for p in gh.merged_prs(commits)
            if p["head"]["ref"] != RELEASE_BRANCH
            and SKIP_LABEL not in [l["name"] for l in p.get("labels", [])]]

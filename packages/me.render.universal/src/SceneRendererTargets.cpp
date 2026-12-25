@@ -279,7 +279,7 @@ bool SceneRenderer::queueUiLayer(UiLayerDraw draw, uint64_t uiFrame, UiLayer& ou
         image = textureView(draw.mask.image);
         if (!image) return false;
         const rhi::Texture texture = textureImage(draw.mask.image);
-        srgb = texture && ctx_->textureDesc(texture).format == rhi::Format::RGBA8Srgb;
+        srgb = texture && rhi::isSrgb(ctx_->textureDesc(texture).format);
     }
     return pass->queueLayer(std::move(draw), image, srgb, uiFrame, out);
 }
@@ -378,7 +378,7 @@ rhi::ResourceSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
             const rhi::PoolSize sizes[4] = {
                 {rhi::ResourceType::UniformBufferDynamic, kSetsPerPool * 2},
                 {rhi::ResourceType::StorageBuffer, kSetsPerPool * 8},
-                {rhi::ResourceType::SampledTexture, kSetsPerPool * 12},
+                {rhi::ResourceType::SampledTexture, kSetsPerPool * 17},
                 {rhi::ResourceType::Sampler, kSetsPerPool * 3},
             };
             const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);

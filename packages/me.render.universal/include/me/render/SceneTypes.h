@@ -20,6 +20,7 @@
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
 #include "me/rendering/Environment.h"
+#include "me/rendering/ReflectionProbe.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/runtime/ProjectSettings.h"
@@ -209,6 +210,27 @@ struct SceneEffect {
     uint32_t entity = 0;      // the entity playing it (DrawItem::entity): Position: Mesh samples its model
 };
 
+// A ReflectionProbe component in the world (what shiny surfaces in a box reflect).
+struct SceneReflectionProbe {
+    uint64_t id = 0;                                      // stable across frames, different in every world
+    uint32_t entity = 0;
+    WorldPosition position;                               // the middle of the box
+    Vec3 right{1, 0, 0}, up{0, 1, 0}, forward{0, 0, -1};  // unit axes of the box
+    Vec3 size{10, 4, 10};                                 // meters (scale applied)
+    Vec3 captureOffset;                                   // meters along the axes (right, up, back) from the middle
+    float blendDistance = 0.25f;
+    bool boxProjection = true;
+    float intensity = 1.0f;
+    float brightnessAdaptation = 1.0f;
+    int32_t priority = 0;
+    float drawDistance = 100.0f;                          // 0: always shown
+    ReflectionProbeMode mode = ReflectionProbeMode::Baked;
+    uint32_t refreshRequest = 0;                          // a change takes a new picture
+    uint64_t baked = 0;                                   // the .reflectionprobe asset
+    // Where the picture is taken.
+    WorldPosition capturePosition() const { return position + right * captureOffset.x + up * captureOffset.y - forward * captureOffset.z; }
+};
+
 struct SceneLighting {
     Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
     float sunColor[3] = {1.0f, 0.888f, 0.784f};
@@ -227,6 +249,7 @@ struct SceneLighting {
     float ambientIntensity = 100000.0f;
     std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
     std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
+    std::vector<SceneReflectionProbe> reflectionProbes;  // ReflectionProbe components
     std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
     // What renderer extensions collected (me/render/RendererExtension.h), by extension id: each its
     // own type, in world space (terrains: me.terrain, water surfaces: me.water).

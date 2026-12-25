@@ -1,6 +1,6 @@
 # Base light: where a surface takes the light of its surroundings from
 
-Status: done (package ABI 68). What later work plugs into: reflection probes, light probes, lightmaps, bakes of prefabs. None of those exist yet: this note is about the place they share.
+Status: done (package ABI 68). What later work plugs into: light probes, lightmaps, bakes of prefabs, and reflection probes, which are there since ABI 72 ([reflection-probes.md](reflection-probes.md)). This note is about the place they share.
 
 ## 1. The problem
 
@@ -19,7 +19,7 @@ Light reaches a surface in two ways: from the lights drawn this frame (the sun, 
 | `meBaseIrradiance(light, position, normal)` | materials (`meIndirectDiffuse`, `meShadeLit`), forward and deferred | lightmaps, light probes |
 | `meBaseRadiance(light, position, direction)` | screen-space GI, for directions the screen says nothing about | the same |
 | `meBaseAverage(position)` | fog; what scatters light evenly | light probes |
-| `meBaseReflection(light, position, r, roughness)` | materials, where screen-space reflections found nothing | reflection probes |
+| `meBaseReflection(light, position, normal, r, roughness)` | materials, where screen-space reflections found nothing | reflection probes (done) |
 | `meBaseComplete(light)` | screen-space GI: does the light hold the still surroundings already? | set by each source |
 | `meBaseSource(light, position)` | the Light Sources view | a number and a color per source |
 

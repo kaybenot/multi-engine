@@ -569,7 +569,9 @@ void ropeVertices(const SoftBody& b, const SoftBodyModel& m, const std::vector<V
 
 // A vertex moved by its bones (the palette: model space x inverse bind, rows of 3x4 matrices).
 void skinVertex(const MeshVertex& rest, const SkinVertex& skin, const float* palette, uint32_t boneCount, MeshVertex& out) {
-    Vec3 position{}, normal{};
+    Vec3 position{}, normal{}, tangent{}, restTangent{};
+    bool mirrored = false;
+    const bool hasTangent = unpackTangent(rest.tangent, restTangent, mirrored);
     float total = 0.0f;
     for (int k = 0; k < 4; ++k) {
         if (skin.weights[k] == 0 || skin.joints[k] >= boneCount) continue;
@@ -579,9 +581,14 @@ void skinVertex(const MeshVertex& rest, const SkinVertex& skin, const float* pal
         position = position + Vec3{m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3], m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
                                    m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]} * w;
         normal = normal + Vec3{m[0] * n[0] + m[1] * n[1] + m[2] * n[2], m[4] * n[0] + m[5] * n[1] + m[6] * n[2], m[8] * n[0] + m[9] * n[1] + m[10] * n[2]} * w;
+        if (hasTangent) {
+            const Vec3 t = restTangent;
+            tangent = tangent + Vec3{m[0] * t.x + m[1] * t.y + m[2] * t.z, m[4] * t.x + m[5] * t.y + m[6] * t.z, m[8] * t.x + m[9] * t.y + m[10] * t.z} * w;
+        }
         total += w;
     }
     if (total <= 0.0f) return;
+    if (hasTangent && lengthSq(tangent) > 1e-12f) out.tangent = packTangent(normalize(tangent), mirrored);
     store(out.position, position * (1.0f / total));
     store(out.normal, normalize(normal));
 }
@@ -622,7 +629,10 @@ void softBodyVertices(const SoftBody& b, const SoftBodyModel& m, const std::vect
                 if (id != kNone) normals[id] = normals[id] + face;
         }
         for (size_t v = 0; v < rest.size(); ++v)
-            if (const uint32_t id = m.normalOf[v]; id != kNone && lengthSq(normals[id]) > 1e-20f) store(out[v].normal, normalize(normals[id]));
+            if (const uint32_t id = m.normalOf[v]; id != kNone && lengthSq(normals[id]) > 1e-20f) {
+                store(out[v].normal, normalize(normals[id]));
+                out[v].tangent = 0;  // the surface moved away from the stored one: the shader works it out
+            }
     }
     boundsMin = {FLT_MAX, FLT_MAX, FLT_MAX};
     boundsMax = {-FLT_MAX, -FLT_MAX, -FLT_MAX};

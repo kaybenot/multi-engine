@@ -1,9 +1,12 @@
 // Renderer benchmark: fixed scenes and a fixed camera at 1920x1080, measured over many frames.
 //
-//   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
+//   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|road|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
 //                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--caster-occlusion off] [--light-assignment auto|off|on] [--no-prepass]
+//                [--size <width>x<height>] [--zones] (the CPU time of every zone of the renderer)
+//                [--idle] (the GPU is done before each frame starts: steady CPU times where the "GPU" is this processor too)
+//                [--probes ondemand|live] (eight reflection probes around the camera; live: one side drawn per frame)
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -60,12 +63,12 @@ using namespace me::render;
 namespace fs = std::filesystem;
 
 namespace {
-bool g_perfStats = false, g_profile = false, g_sample = false;
+bool g_perfStats = false, g_profile = false, g_sample = false, g_zones = false, g_idle = false;
 }  // namespace
 
 namespace {
 
-constexpr uint32_t W = 1920, H = 1080;
+uint32_t W = 1920, H = 1080;  // (--size: when only the CPU time counts)
 int g_vulkanErrors = 0;
 
 void sink(LogLevel level, std::string_view message) {
@@ -236,6 +239,82 @@ Scene cityScene(SceneRenderer& renderer) {
     return s;
 }
 
+// A ball with simplified copies: every 2nd and 4th ring and segment of its own vertices.
+MeshData ballWithLods(float radius, int segments, int rings) {
+    MeshData m = makeSphereMesh(radius, segments, rings);
+    const uint32_t row = static_cast<uint32_t>(segments) + 1;
+    for (const int step : {2, 4}) {
+        MeshLod lod;
+        for (int r = 0; r < rings; r += step)
+            for (int s = 0; s < segments; s += step) {
+                const uint32_t a = static_cast<uint32_t>(r) * row + static_cast<uint32_t>(s), b = a + static_cast<uint32_t>(step);
+                const uint32_t c = a + static_cast<uint32_t>(step) * row, d = c + static_cast<uint32_t>(step);
+                for (const uint32_t i : {a, c, b, b, c, d}) lod.indices.push_back(i);
+            }
+        lod.parts.push_back({0, static_cast<uint32_t>(lod.indices.size()), 0});
+        lod.error = radius * (1.0f - std::cos(3.14159265f * static_cast<float>(step) / static_cast<float>(rings)));
+        m.lods.push_back(std::move(lod));
+    }
+    return m;
+}
+
+// A drive along a road: 4500 objects that stand still (meshes with simplified copies, 8 materials), six cars that move,
+// a camera that never stops and a mirror every other frame. What a frame costs for objects that do nothing
+// (docs/design/still-objects.md). Only by name (--scene road), best with --zones.
+Scene roadScene(SceneRenderer& renderer) {
+    Scene s;
+    s.name = "road";
+    gameLook(s.view.environment);
+    s.view.environment.ambientOcclusion.intensity = 1.0f;
+    s.quality.antiAliasing = AntiAliasing::TAA;
+    Rng rng;
+    std::vector<MeshHandle> meshes;
+    for (int i = 0; i < 60; ++i) meshes.push_back(renderer.addMesh(ballWithLods(0.5f, 16 + 8 * (i % 4), 8 + 4 * (i % 5))));
+    std::vector<MaterialHandle> materials;
+    for (int i = 0; i < 8; ++i) materials.push_back(renderer.createMaterial(0, MaterialFile{}));
+    s.items.push_back(box({0, -0.1f, -400}, {600, 0.1f, 1200}, 0.4f, 0.45f, 0.35f));
+    s.items.back().entity = 1;
+    for (uint32_t i = 0; i < 4500; ++i) {
+        const float side = i % 2 ? 1.0f : -1.0f, size = rng.range(0.6f, 5.0f);
+        DrawItem it = box({side * rng.range(5, 120), size * 0.4f, rng.range(-900, 60)}, {size, size * rng.range(0.6f, 1.6f), size}, rng.next(), rng.next(), rng.next(),
+                          meshes[static_cast<size_t>(rng.next() * 59.0f)]);
+        it.instance.yaw = rng.range(0, 6.28f);
+        it.material = materials[static_cast<size_t>(rng.next() * 7.99f)];
+        it.entity = i + 2;
+        s.items.push_back(it);
+    }
+    const size_t cars = s.items.size();
+    for (uint32_t i = 0; i < 6; ++i) {
+        s.items.push_back(box({0, 0, 0}, {1.8f, 1.4f, 4.2f}, 0.8f, 0.2f, 0.2f));
+        s.items.back().entity = static_cast<uint32_t>(cars) + i + 1;
+    }
+    for (int i = 0; i < 6; ++i) {  // street lamps
+        SceneLight l;
+        l.id = static_cast<uint64_t>(i + 1);
+        l.type = LightType::Point;
+        l.position = {i % 2 ? 5.0f : -5.0f, 6.0f, -20.0f * static_cast<float>(i)};
+        l.intensity = 0.05f * 4.0f * 3.14159265f * 100000.0f;
+        l.range = 14.0f;
+        l.castShadows = true;
+        s.view.lighting.lights.push_back(l);
+    }
+    s.hasMirror = true;
+    s.animate = [cars](Scene& scene, float t) {
+        const float z = 30.0f - 20.0f * t;
+        camera(scene.view, {1.8f, 1.6f, z}, {1.8f, 1.4f, z - 20.0f}, 1200.0f);
+        for (uint32_t i = 0; i < 6; ++i) {
+            SceneInstance& in = scene.items[cars + i].instance;
+            in.position[0] = i % 2 ? -1.8f : 1.8f;
+            in.position[2] = z - 12.0f * static_cast<float>(i + 1) - 3.0f * std::sin(t + static_cast<float>(i));
+        }
+        const bool cut = scene.mirror.cut;
+        scene.mirror = scene.view;
+        scene.mirror.cut = cut;
+        camera(scene.mirror, {1.8f, 1.6f, z}, {1.8f, 1.5f, z + 20.0f}, 1200.0f);
+    };
+    return s;
+}
+
 struct Result {
     std::string scene;
     std::vector<double> cpuMs;
@@ -312,6 +391,22 @@ ImageDiff compareImages(const fs::path& a, const fs::path& b, int threshold = 24
     return d;
 }
 
+// --zones: the CPU time of every zone of the renderer in a frame (all its calls together), over the measured frames.
+void printZones(const std::string& scene) {
+    const profiler::Capture c = profiler::Recorder::instance().snapshot(false);
+    std::map<std::string, std::vector<double>> times;
+    size_t frames = 0;
+    for (const profiler::Frame& frame : c.frames) {
+        std::map<uint32_t, double> sums;
+        for (uint32_t z = frame.firstZone; z < frame.firstZone + frame.zoneCount; ++z) sums[c.zones[z].name] += static_cast<double>(c.zones[z].duration()) / 1e6;
+        ++frames;
+        for (const auto& [name, ms] : sums)
+            if (c.names[name].rfind("Render: ", 0) == 0) times[c.names[name]].push_back(ms);
+    }
+    std::printf("%s: zones, ms per frame (mean / median / 10th percentile), %zu frames\n", scene.c_str(), frames);
+    for (auto& [name, v] : times) std::printf("    %-32s %7.4f %7.4f %7.4f\n", name.c_str(), mean(v), median(v), p10(v));
+}
+
 Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int frames, const fs::path& outDir) {
     Result r;
     r.scene = s.name;
@@ -324,10 +419,26 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
         if (s.animate) s.animate(s, t);
         if (s.sunCycle > 0.0f) s.view.lighting.sunDirection = movingSun(t, s.sunCycle);
     };
+    const SceneRenderer::TargetHandle mirror = s.hasMirror ? renderer.createTarget() : 0;
+    if (mirror) {
+        renderer.setTarget(mirror);
+        renderer.ensureTarget(W / 4, H / 4);
+        renderer.setTarget(0);
+        s.mirror.cut = true;
+    }
+    auto drawMirror = [&](rhi::CommandList& cmd, uint32_t frameIndex, int f) {
+        if (!mirror || f % 2 != 0) return;
+        renderer.setTarget(mirror);
+        renderer.render(cmd, frameIndex, s.mirror, s.items);
+        renderer.setTarget(0);
+        s.mirror.cut = false;
+    };
     for (int f = 0; f < warmup + frames; ++f) {
+        if (g_profile && f == warmup) profiler::Recorder::instance().clear();
         s.view.time = static_cast<float>(f) * dt;
         s.view.deltaTime = dt;
         step(s.view.time);
+        if (g_idle) app.device().waitIdle();
         app.pollEvents({});
         app.beginUi();
         double cpu = 0;
@@ -340,6 +451,7 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
         }
         app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) {
             const auto t0 = std::chrono::steady_clock::now();
+            drawMirror(cmd, frameIndex, f);
             renderer.render(cmd, frameIndex, s.view, s.items);
             if (g_perfStats || g_profile) renderer.reportPerformance();
             cpu = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() + statsMs;
@@ -379,6 +491,7 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
         r.shadowDrawCalls /= n;
         r.shadowTriangles /= n;
     }
+    if (g_zones) printZones(s.name);
     const RenderStats& st = renderer.stats();
     r.drawCalls = st.drawCalls;
     r.instances = st.instances;
@@ -397,11 +510,15 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
             step(s.view.time);
             app.pollEvents({});
             app.beginUi();
-            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) {
+                drawMirror(cmd, frameIndex, f);
+                renderer.render(cmd, frameIndex, s.view, s.items);
+            });
             s.view.cut = false;
         }
         writePpm(app.device(), renderer, outDir / (s.name + ".ppm"));
     }
+    if (mirror) renderer.destroyTarget(mirror);
     return r;
 }
 
@@ -438,6 +555,7 @@ int main(int argc, char** argv) {
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
     bool materialBatching = true;  // --material-batching off: a draw per material
     int meshArena = static_cast<int>(SceneRenderer::kMeshArenaMegabytes);  // --mesh-arena <MB>: 0 gives every mesh its own buffers
+    int probes = -1;  // --probes: ReflectionProbeMode of the probes in every scene
     bool validation = false, noImages = false;
     fs::path outDir, compareDir;
     ContextSettings graphics;  // --tier=compat: the Compat tier (its limits) on this card
@@ -458,6 +576,11 @@ int main(int argc, char** argv) {
         // has them, a profiler recording (zones, counters, GPU track), C++ sampling during the recording
         else if (std::strcmp(argv[i], "--perf") == 0) g_perfStats = true;
         else if (std::strcmp(argv[i], "--profile") == 0) g_profile = true;
+        else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
+            if (std::sscanf(argv[++i], "%ux%u", &W, &H) != 2 || W < 16 || H < 16) return std::printf("--size <width>x<height>\n"), 2;
+        }
+        else if (std::strcmp(argv[i], "--idle") == 0) g_idle = true;
+        else if (std::strcmp(argv[i], "--zones") == 0) g_profile = g_zones = true;
         else if (std::strcmp(argv[i], "--sample") == 0) g_profile = g_sample = true;
         else if (std::strcmp(argv[i], "--compare") == 0 && i + 1 < argc) compareDir = argv[++i];
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
@@ -481,6 +604,8 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') ssgi = std::clamp(std::atoi(argv[++i]), 0, 3);
         }
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
+        else if (std::strcmp(argv[i], "--probes") == 0 && i + 1 < argc)
+            probes = static_cast<int>(std::strcmp(argv[++i], "live") == 0 ? ReflectionProbeMode::Live : ReflectionProbeMode::OnDemand);
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--moving-sun") == 0) {
             sunCycle = 60.0f;
@@ -489,7 +614,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|road|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -587,6 +712,7 @@ int main(int argc, char** argv) {
     if (which == "materials") scenes.push_back(materialsScene(renderer, app.device().caps()));
     if (which == "characters") scenes.push_back(charactersScene(renderer));
     if (which == "city") scenes.push_back(cityScene(renderer));
+    if (which == "road") scenes.push_back(roadScene(renderer));
     if (which == "layers") scenes.push_back(layersScene());  // (by name only: the reference figures of "all" stay comparable)
     if (cascadeOverride > 0)
         for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);
@@ -595,6 +721,16 @@ int main(int argc, char** argv) {
         if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
         if (everyFrame) s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
         if (contact) s.shadows.contact.enabled = true;
+        for (int i = 0; probes >= 0 && i < 8; ++i) {
+            SceneReflectionProbe p;
+            p.id = 9000 + static_cast<uint64_t>(i);
+            p.position = s.view.cameraPosition + Vec3{(i & 1) ? 10.0f : -10.0f, (i & 2) ? 5.0f : -5.0f, (i & 4) ? 10.0f : -10.0f};
+            p.size = {20, 10, 20};
+            p.captureOffset = Vec3(s.view.cameraPosition - p.position) * 0.9f;
+            p.blendDistance = 2.0f;
+            p.mode = static_cast<ReflectionProbeMode>(probes);
+            s.view.lighting.reflectionProbes.push_back(p);
+        }
         if (msaa > 1) s.quality.antiAliasing = msaa >= 8 ? AntiAliasing::MSAA8 : msaa >= 4 ? AntiAliasing::MSAA4 : AntiAliasing::MSAA2;
         if (noPrepass) {
             s.view.environment.ambientOcclusion.intensity = 0.0f;

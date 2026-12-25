@@ -14,7 +14,7 @@ struct SkyParams
     float4 gradTop;         // rgb, w = horizon sharpness
     float4 gradMiddle;      // rgb, w = intensity (nits)
     float4 gradBottom;      // rgb
-    float4 cubemap;         // x = rotation (turns), y = intensity (nits), z = 1: has a texture
+    float4 cubemap;         // x = rotation (turns), y = intensity (nits), z = 1: has a texture, w = its width (texels)
     float4 cubeTint;        // rgb
     float4 night;           // rgb = night sky (nits)
     float4 lut;             // xy = output size, zw = 1 / size

@@ -1,3 +1,5 @@
+#include <atomic>
+
 #include "SceneRendererInternal.h"
 
 namespace me::render {
@@ -37,7 +39,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     if (on)
         for (uint32_t i = cl.globalCount(); i < cl.lights().size(); ++i) {
             const SceneLight* l = cl.sources()[i];
-            if (l->castShadows && l->shadowStrength > 0.0f && l->type != LightType::Directional) candidates.push_back({l, i});
+            if (l && l->castShadows && l->shadowStrength > 0.0f && l->type != LightType::Directional) candidates.push_back({l, i});
         }
     planner.planLocal(view, settings, candidates);
     for (const ShadowedLight& s : planner.lights()) {
@@ -59,31 +61,80 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
 VisibilitySystem::VisibilitySystem() : shadowPlanner_(std::make_unique<ShadowPlanner>()) {}
 VisibilitySystem::~VisibilitySystem() = default;
 
+uint64_t VisibilitySystem::instanceHash(const SceneInstance& instance) {
+    // 64 bits at a time: all of the instance but the editor highlight
+    constexpr size_t kInstanceBytes = offsetof(SceneInstance, roll) + sizeof(float);
+    uint64_t words[(kInstanceBytes + 7) / 8] = {};
+    std::memcpy(words, &instance, kInstanceBytes);
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (const uint64_t w : words) h = mixHash(h, w);
+    return h;
+}
+
+void VisibilitySystem::updateBounds(std::span<const DrawItem> items) {
+    ME_PROFILE_SCOPE("Render: bounds");
+    std::vector<ItemBounds>& bounds = cache_->bounds;
+    bounds.resize(items.size());
+    std::atomic<bool> posed{false}, values{false};
+    JobSystem::instance().parallelFor(items.size(), kLightGrain, [&](size_t begin, size_t end, unsigned) {
+        bool anyPosed = false, anyValues = false;
+        for (size_t i = begin; i < end; ++i) {
+            const DrawItem& item = items[i];
+            anyValues |= item.values != nullptr;
+            if (comesPosed(item)) {
+                anyPosed = true;
+                continue;
+            }
+            const GpuMesh& mesh = meshes_[item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0];
+            const SceneInstance& in = item.instance;
+            ItemBounds& b = bounds[i];
+            constexpr size_t kCompared = offsetof(SceneInstance, roll) + sizeof(float);
+            if (b.radius >= 0.0f && std::memcmp(&b.instance, &in, kCompared) == 0 && std::memcmp(&b.instance.wind, &in.wind, sizeof(float)) == 0 &&
+                std::memcmp(&b.meshMin, &mesh.boundsMin, sizeof(Vec3)) == 0 && std::memcmp(&b.meshMax, &mesh.boundsMax, sizeof(Vec3)) == 0)
+                continue;
+            b.instance = in;
+            b.meshMin = mesh.boundsMin;
+            b.meshMax = mesh.boundsMax;
+            const Sphere s = instanceBounds(in, mesh.boundsMin, mesh.boundsMax, &b.half);
+            b.center = s.center;
+            b.radius = s.radius;
+            b.look = instanceHash(in);
+        }
+        if (anyPosed) posed.store(true, std::memory_order_relaxed);
+        if (anyValues) values.store(true, std::memory_order_relaxed);
+    });
+    cache_->posed = posed.load();
+    cache_->values = values.load();
+}
+
+void VisibilitySystem::finishDrawnItems() {
+    if (!cache_->posed) return;
+    JobSystem::instance().parallelFor(drawn_.size(), kLightGrain, [&](size_t begin, size_t end, unsigned) {
+        for (size_t i = begin; i < end; ++i) {
+            DrawnItem& d = drawn_[i];
+            if (!(d.flags & DrawnItem::Posed)) continue;
+            const DrawItem& item = sorted_[i];
+            const GpuMesh& mesh = meshes_[item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0];
+            const bool posed = skinnedItem(i);  // (its bounds follow its pose)
+            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax, &d.half);
+            d.center = s.center;
+            d.radius = s.radius;
+            if (posed) d.flags |= DrawnItem::Changing;
+        }
+    });
+}
+
 void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSettings& settings, uint32_t cascadeResolution, rhi::Format shadowFormat,
                                            size_t opaqueCount, RenderStats& stats, bool cascadesOnGpu,
                                            const std::function<bool(uint32_t)>& tilesOnGpu) {
     ShadowPlanner& planner = *shadowPlanner_;
-    // casters: opaque items that cast shadows, as bounding spheres (the same mesh fallback as drawing)
-    // The bounds (and, below, the tests against the cascades) of an item depend on nothing but the item: scenes with
-    // many items do them side by side (me/core/JobSystem.h; fixed chunks, and the lists of casters are put together
-    // in item order afterwards, so the result does not depend on the threads). Fewer items than a chunk: this thread.
+    // casters: opaque items that cast shadows, as bounding spheres. The tests of an item against the cascades depend on
+    // nothing but the item: scenes with many items do them side by side (me/core/JobSystem.h; fixed chunks, and the lists
+    // of casters are put together in item order afterwards, so the result does not depend on the threads). Fewer items
+    // than a chunk: this thread.
     constexpr size_t kCasterGrain = 2048;
-    casterCenter_.resize(opaqueCount);
-    casterRadius_.resize(opaqueCount);
-    JobSystem::instance().parallelFor(opaqueCount, kCasterGrain, [this](size_t begin, size_t end, unsigned) {
-        for (size_t i = begin; i < end; ++i) {
-            const DrawItem& item = sorted_[i];
-            const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
-            if (!item.castShadows || !meshes_[h].indexCount) {
-                casterRadius_[i] = -1.0f;
-                continue;
-            }
-            const bool posed = skinnedItem(i);  // a skinned item's bounds follow its pose
-            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : meshes_[h].boundsMin, posed ? item.boundsMax : meshes_[h].boundsMax);
-            casterCenter_[i] = s.center;
-            casterRadius_[i] = s.radius;
-        }
-    });
+    auto casts = [this](size_t i) { return (drawn_[i].flags & DrawnItem::Caster) != 0; };
+    auto sphereOf = [this](size_t i) { return Sphere{drawn_[i].center, drawn_[i].radius}; };
 
     // Moving casters (skinned poses, entities whose transform changed this frame) big on screen: a cascade kept from
     // an earlier frame (staggered updates) that holds one is drawn again now. (Otherwise the shadow map shows them
@@ -91,18 +142,19 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
     // body, a black shadow on its back. docs/design/shadows-gi.md §3.2.) Far, small ones keep the stagger: their lag
     // is a pixel or two.
     if (!view.orthographic && !planner.cascades().empty()) {
-        casterMoving_.assign(opaqueCount, 0);
+        std::vector<uint32_t> moving;
         for (const uint32_t i : movingItems_)
-            if (i < opaqueCount) casterMoving_[i] = 1;
+            if (i < opaqueCount && casts(i)) moving.push_back(i);
+        for (size_t i = 0; i < std::min(opaqueCount, skinnedOffset_.size()); ++i)
+            if (skinnedItem(i) && casts(i)) moving.push_back(static_cast<uint32_t>(i));
         const float tanHalf = std::tan(view.fovY * 0.5f);
         const Mat4& v = view.view;
         for (size_t c = 0; c < planner.cascades().size(); ++c) {
             if (planner.cascades()[c].render) continue;
             const ShadowCascade& cascade = planner.cascades()[c];
-            for (size_t i = 0; i < opaqueCount; ++i) {
-                const float radius = casterRadius_[i];
-                if (radius < 0.0f || !(casterMoving_[i] || skinnedItem(i))) continue;
-                const Vec3 p = casterCenter_[i];
+            for (const uint32_t i : moving) {
+                const float radius = drawn_[i].radius;
+                const Vec3 p = drawn_[i].center;
                 const float depth = -(v.m[0][2] * p.x + v.m[1][2] * p.y + v.m[2][2] * p.z + v.m[3][2]);
                 if (depth < -radius) continue;  // behind the camera
                 if (radius < 0.05f * std::max(depth, 0.1f) * tanHalf) continue;  // under 5% of the screen's height
@@ -121,11 +173,11 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
     if (drawnCascades && !cascadesOnGpu) {  // which of them each caster is in (the GPU finds that itself)
         casterCascades_.resize(opaqueCount);
         const std::vector<ShadowCascade>& cascades = planner.cascades();
-        JobSystem::instance().parallelFor(opaqueCount, kCasterGrain, [this, &cascades, drawnCascades, cascadeCount](size_t begin, size_t end, unsigned) {
+        JobSystem::instance().parallelFor(opaqueCount, kCasterGrain, [&, drawnCascades, cascadeCount](size_t begin, size_t end, unsigned) {
             for (size_t i = begin; i < end; ++i) {
                 uint8_t in = 0;
-                if (casterRadius_[i] >= 0.0f) {
-                    const Sphere s{casterCenter_[i], casterRadius_[i]};
+                if (casts(i)) {
+                    const Sphere s = sphereOf(i);
                     for (size_t c = 0; c < cascadeCount; ++c)
                         if ((drawnCascades >> c & 1u) && cascades[c].frustum.intersects(s, true)) in |= static_cast<uint8_t>(1u << c);
                 }
@@ -151,7 +203,7 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
                 if (casterCascades_[i] & bit) shadowCasters_.push_back(static_cast<uint32_t>(i));
         } else {  // (more cascades than the mask has bits: never with today's settings)
             for (size_t i = 0; i < opaqueCount; ++i)
-                if (casterRadius_[i] >= 0.0f && cascade.frustum.intersects({casterCenter_[i], casterRadius_[i]}, true))
+                if (casts(i) && cascade.frustum.intersects(sphereOf(i), true))
                     shadowCasters_.push_back(static_cast<uint32_t>(i));
         }
         d.count = static_cast<uint32_t>(shadowCasters_.size()) - d.first;
@@ -208,7 +260,7 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
             d.cullView = static_cast<int>(stats.shadowViews);  // (planCulling turns the tile into its culling view)
         } else {
             for (size_t i = 0; i < opaqueCount; ++i)
-                if (casterRadius_[i] >= 0.0f && touches(sv, {casterCenter_[i], casterRadius_[i]})) shadowCasters_.push_back(static_cast<uint32_t>(i));
+                if (casts(i) && touches(sv, sphereOf(i))) shadowCasters_.push_back(static_cast<uint32_t>(i));
         }
         d.count = static_cast<uint32_t>(shadowCasters_.size()) - d.first;
         shadowDraws_.push_back(d);
@@ -220,31 +272,14 @@ void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
     ME_PROFILE_SCOPE("Render: shadow caster changes");
     casterChanges_.clear();
     const uint64_t frame = ctx_->frameNumber();
-    casterStates_.resize(opaqueCount);
-    JobSystem::instance().parallelFor(opaqueCount, 2048, [&](size_t begin, size_t end, unsigned) {
-        for (size_t i = begin; i < end; ++i) {
-            CasterState& c = casterStates_[i];
-            c = {0, casterCenter_[i], casterRadius_[i]};
-            if (casterRadius_[i] < 0.0f) continue;
-            const DrawItem& item = sorted_[i];
-            const ShaderHandle shader = materials_[item.material].shader;
-            // 64 bits at a time (this runs over the whole scene every frame): all of the instance but the editor highlight
-            constexpr size_t kInstanceBytes = offsetof(SceneInstance, roll) + sizeof(float);
-            uint64_t words[(kInstanceBytes + 7) / 8 + 2] = {};
-            words[0] = uint64_t{meshSerial(item.mesh)} << 32 | item.material;  // (a handle may be another mesh's by now)
-            words[1] = uint64_t{shader} << 32 | itemIndices(item).first;  // (the part, and which copy of it)
-            std::memcpy(words + 2, &item.instance, kInstanceBytes);
-            uint64_t h = 0x9E3779B97F4A7C15ull;
-            for (const uint64_t w : words) {
-                h = (h ^ w) * 0xBF58476D1CE4E5B9ull;
-                h ^= h >> 31;
-            }
-            // moving vertices (wind, a pose): another picture every frame
-            if (shaders_[shader].meta->state.vertexOffset || item.instance.wind > 0.0f || skinnedItem(i)) h ^= (frame + 1) * 0x94D049BB133111EBull;
-            c.content = h | 1;  // (0: not a caster)
-        }
-    });
-    std::erase_if(casterStates_, [](const CasterState& c) { return c.radius < 0.0f; });
+    casterStates_.clear();
+    casterStates_.reserve(opaqueCount);
+    for (size_t i = 0; i < opaqueCount; ++i) {
+        const DrawnItem& d = drawn_[i];
+        if (!(d.flags & DrawnItem::Caster)) continue;
+        const uint64_t content = d.flags & DrawnItem::Changing ? d.content ^ (frame + 1) * 0x94D049BB133111EBull : d.content;
+        casterStates_.push_back({content, d.center, d.radius});
+    }
     // What only one of the two frames has. The scene's order is stable, so most frames differ in a few places: the same
     // start and end go first, then casters at the same place, and only the rest is compared as sets.
     const std::vector<CasterState>& now = casterStates_;

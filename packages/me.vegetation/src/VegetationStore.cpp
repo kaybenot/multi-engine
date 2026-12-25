@@ -13,7 +13,9 @@
 #include "me/core/Profiler.h"
 #include "me/terrain/LiveTerrains.h"
 #include "me/terrain/TerrainStore.h"
+#include "me/vegetation/PlantGrids.h"
 #include "me/world/World.h"
+#include "PlantScatter.h"
 
 namespace me {
 namespace {
@@ -330,22 +332,27 @@ std::shared_ptr<PlantCell> makeCell(const ScatterInput& in, uint32_t plant, cons
     ME_PROFILE_SCOPE("Vegetation: plants of a cell");
     auto cell = std::make_shared<PlantCell>();
     scatterPlants(in, plant, rect, cell->plants);
-    cell->plants.shrink_to_fit();
-    cell->minHeight = cell->plants.empty() ? 0.0f : INFINITY;
-    cell->maxHeight = cell->plants.empty() ? 0.0f : -INFINITY;
-    for (const PlantInstance& p : cell->plants) {
-        cell->minHeight = std::min(cell->minHeight, p.position.y);
-        cell->maxHeight = std::max(cell->maxHeight, p.position.y);
-        cell->maxScale = std::max(cell->maxScale, p.scale);
-    }
+    finishCell(*cell);
     return cell;
 }
 
 }  // namespace
 
+void finishCell(PlantCell& cell) {
+    static std::atomic<uint64_t> serial{0};
+    cell.plants.shrink_to_fit();
+    cell.minHeight = cell.plants.empty() ? 0.0f : INFINITY;
+    cell.maxHeight = cell.plants.empty() ? 0.0f : -INFINITY;
+    for (const PlantInstance& p : cell.plants) {
+        cell.minHeight = std::min(cell.minHeight, p.position.y);
+        cell.maxHeight = std::max(cell.maxHeight, p.position.y);
+        cell.maxScale = std::max(cell.maxScale, p.scale);
+    }
+    cell.serial = ++serial;
+}
+
 void VegetationStore::keep(const Key& key, const Source& source, std::shared_ptr<PlantCell> made) {
     Entry& e = cells_[key];
-    made->serial = ++serial_;
     if (e.cell) bytes_ -= bytesOf(*e.cell);
     bytes_ += bytesOf(*made);
     e.cell = std::move(made);
@@ -427,6 +434,7 @@ std::shared_ptr<const PlantCell> VegetationStore::cell(const VegetationTile& til
 }
 
 void VegetationStore::trim() {
+    PlacedPlants::instance().trim();
     const Clock::time_point now = Clock::now();
     std::lock_guard lock(mutex_);
     spent_ = 0.0;
@@ -459,6 +467,7 @@ VegetationStore::Stats VegetationStore::stats() const {
 }
 
 void VegetationStore::finishJobs() {
+    PlacedPlants::instance().finishJobs();
     std::unique_lock lock(mutex_);
     idle_.wait(lock, [&] { return jobs_ == 0; });
 }
@@ -485,30 +494,41 @@ PlantHit plantNear(const World& world, Vec3 position, float radius, bool collidi
     PlantHit best;
     float nearest = radius * radius;
     if (!(radius >= 0.0f) || !std::isfinite(radius) || !std::isfinite(position.x) || !std::isfinite(position.z)) return best;
-    VegetationStore& store = VegetationStore::instance();
-    for (const VegetationTile& tile : vegetationIn(world)) {
-        if (tile.terrain.distance(position) > radius || (collidingOnly && !tile.vegetation.collision)) continue;
-        const Vec3 at = position - tile.terrain.origin;
-        for (uint32_t i = 0; i < tile.set->plants.size(); ++i) {
-            const Plant& p = tile.set->plants[i];
-            if (!p.enabled || (collidingOnly && !p.collision)) continue;
-            const uint32_t side = VegetationStore::cellsPerSide(tile.terrain.info.size, p);
-            const float cell = tile.terrain.info.size / static_cast<float>(side);
-            const auto index = [&](float v) { return static_cast<uint32_t>(std::clamp(std::floor(v / cell), 0.0f, static_cast<float>(side - 1))); };
-            for (uint32_t z = index(at.z - radius); z <= index(at.z + radius); ++z)
-                for (uint32_t x = index(at.x - radius); x <= index(at.x + radius); ++x) {
-                    const std::shared_ptr<const PlantCell> c = store.cell(tile, i, x, z, 0, true);
-                    for (size_t k = 0; c && k < c->plants.size(); ++k) {
-                        const PlantInstance& plant = c->plants[k];
-                        const float dx = plant.position.x - at.x, dz = plant.position.z - at.z, d = dx * dx + dz * dz;
-                        if (d > nearest || (best.found && d == nearest)) continue;
-                        nearest = d;
-                        best = {true, tile.terrain.entity, {p.id, plant.x, plant.z}, p.name, p.mesh, tile.terrain.origin + plant.position, plant.rotation, plant.scale};
-                    }
+    plantsIn(world).each([&](const PlantGrid& grid) {
+        if (collidingOnly && (!grid.plant->collision || (grid.tile && !grid.tile->vegetation.collision))) return;
+        const Vec3 at = WorldPosition(position) - grid.origin;
+        if (grid.distanceTo(at) > radius) return;
+        for (uint32_t z = grid.row(at.z - radius); z <= grid.row(at.z + radius); ++z)
+            for (uint32_t x = grid.column(at.x - radius); x <= grid.column(at.x + radius); ++x) {
+                const std::shared_ptr<const PlantCell> c = grid.at(x, z, 0.0f, true);
+                for (size_t k = 0; c && k < c->plants.size(); ++k) {
+                    const PlantInstance& plant = c->plants[k];
+                    const float dx = plant.position.x - at.x, dz = plant.position.z - at.z, d = dx * dx + dz * dz;
+                    if (d > nearest || (best.found && d == nearest)) continue;
+                    nearest = d;
+                    best = {true, grid.entity, grid.key(plant), grid.plant->name, grid.plant->mesh, grid.origin + plant.position, plant.rotation, plant.scale};
                 }
-        }
-    }
+            }
+    });
     return best;
+}
+
+PlantsOfWorld plantsIn(const World& world) { return {vegetationIn(world), PlacedPlants::instance().in(world)}; }
+
+namespace {
+
+// The coarsest copy of the ground that is good enough to stand on at a distance: its squares are small on the screen.
+uint32_t groundLevel(float distance, const TerrainInfo& info) {
+    const float cell = info.resolution > 1 ? info.size / static_cast<float>(info.resolution - 1) : 1.0f;
+    return static_cast<uint32_t>(std::clamp(std::floor(std::log2(std::max(distance, 1.0f) / (256.0f * std::max(cell, 1e-3f)))), 0.0f, 31.0f));
+}
+
+}  // namespace
+
+std::shared_ptr<const PlantCell> PlantGrid::at(uint32_t x, uint32_t z, float nearest, bool wait) const {
+    if (patch) return patch->at(x, z, wait);
+    // (blades are only seen near the camera: they stand on the ground itself)
+    return VegetationStore::instance().cell(*tile, index, x, z, plant->kind == PlantKind::Grass ? 0 : groundLevel(nearest, tile->terrain.info), wait);
 }
 
 }  // namespace me

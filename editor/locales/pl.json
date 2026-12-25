@@ -1331,6 +1331,7 @@
     "{}  |  {} cells": "{}  |  {} komórek",
     "{}  |  {} objects": "{}  |  obiektów: {}",
     "{} (built-in)": "{} (wbudowana)",
+  "{} (made by code)": "{} (utworzone przez kod)",
     "{} (cells)": "{} (komórki)",
     "{} (foliage)": "{} (roślinność)",
     "{} (scene view)": "{} (widok sceny)",
@@ -1786,6 +1787,8 @@
     "Excluded": "Pominięty",
     "Once the scene's light is baked. Live: drawn every frame, may move. Mixed: drawn every frame, its bounced light is baked. Baked: all of it is in the bake, costs nothing in the game. Without a bake every light is live.": "Gdy światło sceny jest wypieczone. Na żywo: rysowane co klatkę, może się ruszać. Mieszane: rysowane co klatkę, a światło odbite jest wypieczone. Wypieczone: całe jest w wypieczeniu i nic nie kosztuje w grze. Bez wypieczenia każde światło działa na żywo.",
     "What a bake does with this Static entity. Lightmap: its light is baked. Light probes: it shadows and bounces light, but is lit by light probes (small or finely shaped things). Excluded: the bake does not see it.": "Co wypiekanie robi z tą encją Static. Mapa światła: jej światło jest wypiekane. Sondy światła: rzuca cień i odbija światło, ale sama jest oświetlana sondami (rzeczy małe albo o drobnych kształtach). Pominięty: wypiekanie jej nie widzi.",
-    "Times the lightmap texels per meter of the bake's settings: 2 = twice as fine each way, 0.5 = half.": "Mnożnik liczby tekseli mapy światła na metr z ustawień wypiekania: 2 = dwa razy dokładniej w każdą stronę, 0.5 = o połowę mniej."
+    "Times the lightmap texels per meter of the bake's settings: 2 = twice as fine each way, 0.5 = half.": "Mnożnik liczby tekseli mapy światła na metr z ustawień wypiekania: 2 = dwa razy dokładniej w każdą stronę, 0.5 = o połowę mniej.",
+    "Reflection probes": "Sondy odbić",
+    "Reflection Probe": "Sonda odbić"
   }
 }

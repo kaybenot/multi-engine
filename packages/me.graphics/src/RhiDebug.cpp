@@ -1285,6 +1285,13 @@ bool decodeTexel(Format format, const uint8_t* p, float out[4]) {
             out[2] = smallFloat(v >> 22, 5);
             return true;
         }
+        case F::RGB9E5Float: {
+            uint32_t v;
+            std::memcpy(&v, p, 4);
+            const float scale = std::ldexp(1.0f, static_cast<int>(v >> 27) - 24);
+            for (int i = 0; i < 3; ++i) out[i] = static_cast<float>((v >> (i * 9)) & 511) * scale;
+            return true;
+        }
         case F::R16Float:
         case F::RG16Float:
         case F::RGBA16Float: {

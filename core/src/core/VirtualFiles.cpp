@@ -9,6 +9,7 @@
 #include <shared_mutex>
 #include <unordered_map>
 
+#include "me/assets/RuntimeMeshes.h"
 #include "me/core/ContentPackage.h"
 #include "me/core/Log.h"
 
@@ -161,6 +162,12 @@ std::unique_ptr<File> failOpen(std::string* error, std::string why) {
 
 template <class Bytes>
 bool readImpl(const fs::path& path, Bytes& out, std::string* error) {
+    if (RuntimeMeshes::isFile(path)) {
+        const RuntimeMeshBytes bytes = RuntimeMeshes::instance().find(path);
+        if (!bytes) return fail(error, "no runtime mesh " + utf8(path.filename()));
+        out.assign(bytes->begin(), bytes->end());
+        return true;
+    }
     {
         std::shared_lock lock(g_mutex);
         const Found f = findPacked(path);
@@ -292,6 +299,7 @@ bool isPacked(const fs::path& path) {
 }
 
 bool exists(const fs::path& path) {
+    if (RuntimeMeshes::isFile(path)) return RuntimeMeshes::instance().find(path) != nullptr;
     {
         std::shared_lock lock(g_mutex);
         if (findPacked(path).mount) return true;
@@ -301,6 +309,7 @@ bool exists(const fs::path& path) {
 }
 
 bool isFile(const fs::path& path) {
+    if (RuntimeMeshes::isFile(path)) return RuntimeMeshes::instance().find(path) != nullptr;
     {
         std::shared_lock lock(g_mutex);
         const Found f = findPacked(path);
@@ -321,6 +330,11 @@ bool isDirectory(const fs::path& path) {
 }
 
 bool fileSize(const fs::path& path, uint64_t& size) {
+    if (RuntimeMeshes::isFile(path)) {
+        const RuntimeMeshBytes bytes = RuntimeMeshes::instance().find(path);
+        if (bytes) size = bytes->size();
+        return bytes != nullptr;
+    }
     {
         std::shared_lock lock(g_mutex);
         const Found f = findPacked(path);
@@ -341,6 +355,11 @@ bool read(const fs::path& path, std::string& out, std::string* error) { return r
 bool read(const fs::path& path, std::vector<uint8_t>& out, std::string* error) { return readImpl(path, out, error); }
 
 std::unique_ptr<File> open(const fs::path& path, std::string* error) {
+    if (RuntimeMeshes::isFile(path)) {
+        std::vector<uint8_t> bytes;
+        if (!readImpl(path, bytes, error)) return nullptr;
+        return std::make_unique<PackedFileHandle>(std::move(bytes));
+    }
     {
         std::shared_lock lock(g_mutex);
         const Found f = findPacked(path);

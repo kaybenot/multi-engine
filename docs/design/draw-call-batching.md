@@ -57,7 +57,8 @@ Fewer draws do not make every scene faster. In the bench scene `city` (24649 obj
 24.6 ms frame on the software renderer's machine. Two other steps took 17 ms: sorting (whole items were moved, and the
 comparison looked up materials and shaders) and finding the objects that moved (a hash map with a node per object, built
 every frame). Now keys and places are sorted, starting from the last frame's order, and transforms are compared with a list
-in last frame's order. A map is built only when the order changed. The frame takes 7.3 ms there.
+in last frame's order. A map is built only when the order changed. The frame takes 7.3 ms there. (Objects that stand still have
+become cheaper since: [still-objects.md](still-objects.md).)
 
 ## Approaches considered
 

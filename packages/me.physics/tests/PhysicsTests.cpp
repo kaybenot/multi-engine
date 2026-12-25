@@ -17,6 +17,8 @@
 #include "me/physics/CollisionMesh.h"
 #include "me/core/Performance.h"
 #include "me/physics/JoltPhysics.h"
+#include "me/assets/RuntimeMeshes.h"
+#include "me/physics/CollisionMesh.h"
 #include "me/world/Builtins.h"
 #include "me/core/Json.h"
 #include "me/core/Math.h"
@@ -971,6 +973,73 @@ void testShapeMemory() {
 
 }  // namespace
 
+// Colliders of meshes that game code makes (me/assets/RuntimeMeshes.h): nothing until they are there, then their triangles.
+void testRuntimeMeshes() {
+    RuntimeMeshes& meshes = RuntimeMeshes::instance();
+    const uint64_t owner = RuntimeMeshes::newOwner(), id = RuntimeMeshes::idOf("ground");
+    const auto square = [](float y) {  // 20 x 20 m, facing up
+        CollisionMesh m;
+        m.vertices = {{-10, y, 10}, {10, y, 10}, {10, y, -10}, {-10, y, -10}};
+        m.indices = {0, 1, 2, 0, 2, 3};
+        return std::make_shared<const std::string>(collisionMeshBytes(m));
+    };
+    Scene s;
+    const EntityId ground = s.world.create();
+    s.world.add<Transform>(ground);
+    Collider c;
+    c.shape = static_cast<uint32_t>(ColliderShape::Mesh);
+    c.mesh = id;
+    *s.world.add<Collider>(ground) = c;
+    const auto heightAt = [&](float x) {
+        RaycastHit hit;
+        return s.physics.raycast(WorldPosition(x, 50, 0), {0, -1, 0}, 100, hit) ? hit.point.y : -1000.0f;
+    };
+    s.tick();
+    CHECK(heightAt(0.2f) == -1000.0f);  // no 1 m box in its place
+    meshes.set(owner, "ground", nullptr, square(2.0f));
+    s.tick();
+    CHECK_NEAR(heightAt(7.0f), 2.0f, 1e-3);
+
+    // a ball lies on it; the ground is replaced and the ball falls onto the new one
+    const EntityId ball = s.world.create();
+    Transform at;
+    at.position = {1, 2.6f, 1};
+    *s.world.add<Transform>(ball) = at;
+    Collider round;
+    round.shape = static_cast<uint32_t>(ColliderShape::Sphere);
+    round.radius = 0.5f;
+    round.center = {};
+    *s.world.add<Collider>(ball) = round;
+    s.world.add<RigidBody>(ball);
+    for (int i = 0; i < 60; ++i) s.tick();
+    CHECK_NEAR(s.world.get<Transform>(ball)->position.y, 2.5f, 0.05);
+    meshes.set(owner, "ground", nullptr, square(-1.0f));
+    for (int i = 0; i < 90; ++i) s.tick();
+    CHECK_NEAR(s.world.get<Transform>(ball)->position.y, -0.5f, 0.05);
+    CHECK_NEAR(heightAt(7.0f), -1.0f, 1e-3);
+
+    // a part of a body that is not there yet: the body has its other shapes
+    const EntityId part = s.world.create();
+    s.world.add<Transform>(part);
+    Collider later = c;
+    later.mesh = RuntimeMeshes::idOf("later");
+    later.body = ground;
+    *s.world.add<Collider>(part) = later;
+    s.tick();
+    CHECK_NEAR(heightAt(7.0f), -1.0f, 1e-3);
+    meshes.set(owner, "later", nullptr, square(4.0f));
+    s.tick();
+    CHECK_NEAR(heightAt(7.0f), 4.0f, 1e-3);
+    s.world.destroy(part);
+
+    // removed: gone, and queries with it hit nothing
+    meshes.removeAll(owner);
+    s.tick();
+    CHECK(heightAt(0.2f) == -1000.0f);
+    EntityId found[4];
+    CHECK(s.physics.overlapCollider(c, {}, Quat{}, found, 4) == 0);
+}
+
 int main(int argc, char** argv) {
     std::string_view only;
     for (int i = 1; i + 1 < argc; ++i)
@@ -991,6 +1060,7 @@ int main(int argc, char** argv) {
         {"collision events", testCollisionEvents},
         {"queries that return every hit", testQueries},
         {"bodies of several colliders", testParts},
+        {"meshes made by game code", testRuntimeMeshes},
         {"settings", testSettings},
         {"far from the origin", testFarFromOrigin},
         {"memory of shapes made from models", testShapeMemory},

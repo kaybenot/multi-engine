@@ -270,6 +270,32 @@ struct LocalFogVolume {
     Vec3 noiseScroll{0.3f, 0.0f, 0.1f};  // m/s
 };
 
+/// When a reflection probe takes its picture (ReflectionProbe::mode).
+enum class ReflectionProbeMode : uint32_t {
+    Baked = 0,     ///< in the editor, into a .reflectionprobe file: costs nothing while the game runs. Without a file: once, when it is first seen
+    OnDemand = 1,  ///< in the game when it is first seen, then whenever refreshRequest changes (C#: ReflectionProbe.RequestRefresh) or it moves
+    Live = 2,      ///< in the game, again and again
+};
+
+/// What shiny surfaces in a box reflect (docs/design/reflection-probes.md): the surroundings of one place in it, stretched to
+/// the box so that walls, windows and floors appear where they are. The Transform places, rotates and scales the box; make it
+/// the size of the room. Screen-space reflections go first where they find something, the sky fills what the probe saw of it
+/// and everything outside of probes. The brightness follows the light of the place a surface is in where that light is known
+/// (screen-space GI, light probes, lightmaps).
+struct ReflectionProbe {
+    Vec3 size{10.0f, 4.0f, 10.0f};     // meters: the box, up to the walls of the room
+    Vec3 captureOffset{0, 0, 0};       // meters from the middle of the box (along its axes): where the picture is taken
+    float blendDistance = 0.25f;       // meters outside the box over which the probe fades out
+    uint32_t boxProjection = 1;        // stretched to the box; 0: as if everything were far away (outdoors)
+    float intensity = 1.0f;            // a multiplier
+    float brightnessAdaptation = 1.0f; // 0..1: how much its brightness follows the light of the place a surface is in
+    int32_t priority = 0;              // where boxes overlap the higher one covers the others; the same: the smaller box
+    float drawDistance = 100.0f;       // meters from the camera to the box beyond which it is not shown; 0: always shown
+    uint32_t mode = 0;                 // ReflectionProbeMode
+    uint32_t refreshRequest = 0;       // a change takes a new picture, in every mode
+    uint64_t baked = 0;                // AssetId of the .reflectionprobe file
+};
+
 inline constexpr const char* kModelName = "MultiEngine.Model";
 inline constexpr const char* kMaterialValuesName = "MultiEngine.MaterialValues";
 inline constexpr const char* kDirectionalLightName = "MultiEngine.DirectionalLight";
@@ -281,6 +307,7 @@ inline constexpr const char* kLightBakingName = "MultiEngine.LightBaking";
 inline constexpr const char* kCameraName = "MultiEngine.Camera";
 inline constexpr const char* kVolumeName = "MultiEngine.Volume";
 inline constexpr const char* kLocalFogVolumeName = "MultiEngine.LocalFogVolume";
+inline constexpr const char* kReflectionProbeName = "MultiEngine.ReflectionProbe";
 
 void registerRenderComponents(ComponentRegistry& registry);
 
