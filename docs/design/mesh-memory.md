@@ -74,9 +74,9 @@ data.)
 | car parked, 97 s | 108 MB (1.1 MB/s) |
 
 The model files written in 150 s of driving, at the start included, were 65.7 MB of `.mesh` and 21.5 MB of `.col`, so meshes and
-shapes explain at most 87 MB of the 211 MB. More than half of the growth is there with the car parked and has another cause, not
-found yet. The loop above does not show it, nor does a small game with C#, a local server and an almost empty map on this engine
-(4.5 MB in 54 s at 68 frames a second, while .NET still compiles). The game has not been measured with this change.
+shapes explain at most 87 MB of the 211 MB. More than half of the growth is there with the car parked and has another cause: plain
+fog left a descriptor set behind for every view and frame. On an RTX 3070 the parked game grew by 1.35 MB/s before the fix and by
+nothing after it (#145, released in 0.8.1). Driving has not been measured again since.
 
 ## Tests
 

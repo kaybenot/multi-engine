@@ -152,16 +152,6 @@ def tag_exists(tag: str) -> bool:
     return bool(git("tag", "--list", tag))
 
 
-def merge_candidates(last: str, git=git) -> list[str]:
-    """The commits since a release to ask GitHub about: the default branch's own (merge or squash commits of pull requests),
-    and the heads merged on the way there. Several pull requests can come in through one that joins their branches: GitHub
-    marks each of them as merged, but only its own commits lead to it."""
-    first = git("rev-list", "--first-parent", f"{last}..HEAD").split()
-    new = set(git("rev-list", f"{last}..HEAD").split())
-    heads = [head for line in git("rev-list", "--merges", "--parents", f"{last}..HEAD").splitlines() for head in line.split()[2:]]
-    return list(dict.fromkeys(first + [head for head in heads if head in new]))
-
-
 def latest_release_tag() -> str | None:
     """The highest v<x.y.z> tag that is an ancestor of HEAD."""
     tags = [t for t in git("tag", "--merged", "HEAD", "--list", "v*").split() if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
@@ -204,14 +194,29 @@ class GitHub:
                         "pull requests' in the repository.")
             raise SystemExit(f"ERROR: GitHub {method} {path}: {e.code} {detail}{hint}")
 
-    def merged_prs(self, commits: list[str]) -> list[dict]:
-        """The pull requests merged into the default branch that brought these commits, oldest first."""
+    def merged_prs(self, commits: list[str], new: set[str], since: str) -> list[dict]:
+        """The pull requests merged into the default branch since a release, oldest first: those that brought `commits` (the
+        branch's own), and those whose last commit is among `new` (every commit since the release, made after `since`). Several
+        pull requests can come in through one that joins their branches: GitHub marks each as merged, but names only the
+        joint one for all of their commits."""
         seen: dict[int, dict] = {}
         for sha in commits:
             for pr in self.request("GET", f"commits/{sha}/pulls") or []:
                 if pr.get("merged_at") and pr["number"] not in seen:
                     seen[pr["number"]] = pr
-        return sorted(seen.values(), key=lambda p: p["merged_at"])
+        after = _dt.datetime.fromisoformat(since)
+        page = 1
+        while True:
+            q = urllib.parse.urlencode({"state": "closed", "sort": "updated", "direction": "desc", "per_page": 100, "page": page})
+            prs = self.request("GET", f"pulls?{q}") or []
+            for pr in prs:
+                if pr.get("merged_at") and pr["head"]["sha"] in new:
+                    seen.setdefault(pr["number"], pr)
+            # (merged after the release: updated after it too)
+            if len(prs) < 100 or _dt.datetime.fromisoformat(prs[-1]["updated_at"].replace("Z", "+00:00")) < after:
+                break
+            page += 1
+        return sorted(seen.values(), key=lambda p: (p["merged_at"], p["number"]))
 
     def open_release_pr(self) -> dict | None:
         owner = self.repo.split("/")[0]
@@ -263,8 +268,11 @@ def cmd_prepare_pr(_args: list[str]) -> int:
     if last is None or not tag_exists(f"v{current}"):
         print(f"v{current} is not released yet: no release pull request until it is.")
         return 0
-    commits = merge_candidates(last)
-    prs = [p for p in gh.merged_prs(commits)
+    # first parents only: on the default branch those are the merge (or squash) commits of pull requests
+    commits = git("rev-list", "--first-parent", f"{last}..HEAD").split()
+    new = set(git("rev-list", f"{last}..HEAD").split())
+    since = git("log", "-1", "--format=%cI", last)
+    prs = [p for p in gh.merged_prs(commits, new, since)
            if p["head"]["ref"] != RELEASE_BRANCH
            and SKIP_LABEL not in [l["name"] for l in p.get("labels", [])]]
     if not commits:
