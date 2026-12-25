@@ -38,6 +38,10 @@ extern "C" ME_EXPORT int32_t mePhysicsRaycast(void* host, int32_t isServer, cons
     return 1;
 }
 
+// The collision shape of a model, made in the background (hull: its convex hull); whether it is ready.
+extern "C" ME_EXPORT void mePhysicsPreload(uint64_t mesh, int32_t hull) { preloadCollision(mesh, hull != 0); }
+extern "C" ME_EXPORT int32_t mePhysicsIsLoaded(uint64_t mesh, int32_t hull) { return collisionLoaded(mesh, hull != 0) ? 1 : 0; }
+
 // Server only: an impulse (N·s) on a dynamic body.
 extern "C" ME_EXPORT void mePhysicsAddImpulse(void* server, uint32_t entity, const float* impulse3) {
     if (!server) return;
