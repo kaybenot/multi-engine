@@ -12,7 +12,7 @@ rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
         {1, sizeof(SceneInstance), rhi::VertexRate::Instance},
         {2, sizeof(MeshVertex), rhi::VertexRate::Vertex},  // bind pose (skinned meshes: the stored vertices)
     };
-    static const rhi::VertexAttribute attributes[11] = {
+    static const rhi::VertexAttribute attributes[12] = {
         {0, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
         {1, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, normal)},
         {2, 0, rhi::Format::RGBA8Unorm, offsetof(MeshVertex, color)},

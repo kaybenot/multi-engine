@@ -681,7 +681,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     build_.view = &view;
     build_.frameIndex = frameIndex;
     build_.opaqueCount = opaqueCount;
-    build_.lightRecords = std::any_of(sorted_.begin(), firstTransparent, [this](const DrawItem& d) {
+    build_.lightRecords = std::any_of(sorted_.begin(), sorted_.begin() + static_cast<std::ptrdiff_t>(opaqueCount), [this](const DrawItem& d) {
         return d.light || (d.waitsForBake && shadowDebug_ == ShadowDebugView::LightSources);
     });
     build_.renderWidth = width_;
