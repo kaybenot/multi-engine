@@ -76,6 +76,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".softbody") return AssetType::SoftBody;            // package me.softbody
     if (ext == ".vegetation") return AssetType::Vegetation;        // package me.vegetation
     if (ext == ".vegmap") return AssetType::VegetationMap;
+    if (ext == ".lightprobes") return AssetType::LightProbes;  // package me.lightprobes
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -108,6 +109,7 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::SoftBody: return "soft body";
         case AssetType::Vegetation: return "vegetation";
         case AssetType::VegetationMap: return "vegetation map";
+        case AssetType::LightProbes: return "light probes";
         default: return "file";
     }
 }

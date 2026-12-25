@@ -89,6 +89,7 @@ public:
 private:
     friend class PathTracer;
     friend class TraceJob;
+    friend class DistanceJob;  // DistanceTracer.h
     enum class Stage : uint8_t { Upload, Meshes, Instances, Ready };
     RayScene(rhi::Device& device, RayMethod method) : device_(device), method_(method) {}
     bool create(RaySceneData&& data, std::string* error);

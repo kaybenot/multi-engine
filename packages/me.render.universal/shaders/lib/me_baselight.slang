@@ -4,7 +4,7 @@
 // everything uses it (docs/design/base-light.md):
 //
 //   1. the object's own record (DrawItem::light in C++): a lightmap, a prefab's bake, light probes sampled for it
-//   2. what is known about the place (probes placed in the world): by position, for every surface and for the air
+//   2. what is known about the place (light probes, me_probes.slang): by position, for every surface and for the air
 //   3. the sky, or the AmbientLight's gradient
 //
 // Included by me_lighting.slang, after the functions of the sky it falls back to.
@@ -13,6 +13,7 @@
 // water, particles) save a storage buffer that way (WebGPU has 8 per stage).
 #pragma once
 #include "me_core.slang"
+#include "me_probes.slang"
 
 #ifndef ME_OBJECT_LIGHT
 #define ME_OBJECT_LIGHT 1
@@ -31,6 +32,7 @@ static const uint ME_BASE_WAITS = 0x80000000u;  // marked for baking, but no bak
 // Where a base light comes from (SurfaceLightSource in C++, me/render/SceneTypes.h).
 static const uint ME_BASE_SKY = 0;        // the sky or the AmbientLight
 static const uint ME_BASE_HARMONICS = 1;  // a record with harmonics of its own
+static const uint ME_BASE_PROBES = 2;     // light probes around the place (me_probes.slang)
 
 // A surface without a record.
 MEBaseLight meNoBaseLight()
@@ -87,7 +89,7 @@ uint meBaseSource(MEBaseLight b, float3 positionWS)
     if (meHasLightRecord(b))
         return uint(meObjectData[meLightRecordRow(b)].x);
 #endif
-    return ME_BASE_SKY;
+    return meProbesAt(positionWS, 0.0).weight > 0.5 ? ME_BASE_PROBES : ME_BASE_SKY;
 }
 
 // True when the base light holds everything that does not move, bounces and the objects' occlusion included (a
@@ -105,29 +107,66 @@ bool meBaseComplete(MEBaseLight b)
 // ------------------------------------------------------------------------------ the light
 // All of them are pre-exposed, like the lights.
 
-// For a surface with this normal: irradiance / pi, what diffuse color is multiplied by.
-float3 meBaseIrradiance(MEBaseLight b, float3 positionWS, float3 normalWS)
+// What the place knows, found once for as many questions as there are (screen-space GI asks for many directions).
+struct MEBasePlace
 {
+    MEBaseLight light;
+    MEProbeSample probes;
+};
+MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS)
+{
+    MEBasePlace place;
+    place.light = b;
 #if ME_OBJECT_LIGHT
     if (meHasLightRecord(b))
-        return meRecordHarmonics(meLightRecordRow(b), normalWS, 1.0);
+    {
+        place.probes.l0 = place.probes.l1x = place.probes.l1y = place.probes.l1z = 0.0;
+        place.probes.weight = 0.0;
+        return place;
+    }
 #endif
-    return meAmbient(normalWS);
+    place.probes = meProbesAt(positionWS, normalWS);
+    return place;
 }
+
+// For a surface with this normal: irradiance / pi, what diffuse color is multiplied by.
+float3 meBaseIrradiance(MEBasePlace place, float3 normalWS)
+{
+#if ME_OBJECT_LIGHT
+    if (meHasLightRecord(place.light))
+        return meRecordHarmonics(meLightRecordRow(place.light), normalWS, 1.0);
+#endif
+    const float w = place.probes.weight;
+    float3 light = w < 0.999 ? meAmbient(normalWS) * (1.0 - w) : 0.0;
+    if (w > 0.0)
+        light += meProbeIrradiance(place.probes, normalWS) * meFrame.exposure.x;
+    return light;
+}
+float3 meBaseIrradiance(MEBaseLight b, float3 positionWS, float3 normalWS) { return meBaseIrradiance(meBasePlace(b, positionWS, normalWS), normalWS); }
 
 // What arrives from one direction (radiance, smooth: for diffuse light). Screen-space GI takes it for the directions
 // the screen says nothing about.
-float3 meBaseRadiance(MEBaseLight b, float3 positionWS, float3 directionWS)
+float3 meBaseRadiance(MEBasePlace place, float3 directionWS)
 {
 #if ME_OBJECT_LIGHT
-    if (meHasLightRecord(b))
-        return meRecordHarmonics(meLightRecordRow(b), directionWS, 1.5);
+    if (meHasLightRecord(place.light))
+        return meRecordHarmonics(meLightRecordRow(place.light), directionWS, 1.5);
 #endif
-    return meSkyLighting() ? meSkyRadiance(directionWS) * meFrame.sky.w : meAmbient(directionWS);
+    const float w = place.probes.weight;
+    float3 light = 0.0;
+    if (w < 0.999)
+        light = (meSkyLighting() ? meSkyRadiance(directionWS) * meFrame.sky.w : meAmbient(directionWS)) * (1.0 - w);
+    if (w > 0.0)
+        light += meProbeRadiance(place.probes, directionWS) * meFrame.exposure.x;
+    return light;
 }
 
 // The average over every direction at a place in the air: fog, water, what scatters light evenly.
-float3 meBaseAverage(float3 positionWS) { return meAmbientAverage(); }
+float3 meBaseAverage(float3 positionWS)
+{
+    const MEProbeSample s = meProbesAt(positionWS, 0.0);
+    return meAmbientAverage() * (1.0 - s.weight) + s.l0 * meFrame.exposure.x;
+}
 
 // The surroundings reflected along r, for a perceptual roughness (0..1): where screen-space reflections found nothing.
 float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 r, float perceptualRoughness) { return meReflection(r, perceptualRoughness); }

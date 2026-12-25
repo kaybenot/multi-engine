@@ -88,6 +88,7 @@ class PostProcess;
 class Sky;
 class Fog;
 class Clouds;
+class ProbeLights;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
@@ -763,6 +764,7 @@ private:
     std::unique_ptr<Sky> sky_;
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
+    std::unique_ptr<ProbeLights> probes_;  // light probes (src/ProbeLights.h)
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
     // sorted_[first..last) when items is null), its mesh (or how many meshes) and material assets.
     void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr,

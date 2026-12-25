@@ -1,0 +1,116 @@
+#pragma once
+// Baking light probes (docs/design/light-probes.md): a grid of probes in a box, lit by the path tracer of me.raytracing.
+//
+//   ProbeBakeSettings settings;
+//   settings.size = {20, 6, 20};
+//   auto bake = ProbeBake::create(*tracer, *distances, scene, settings, &error);
+//   ... every frame: if (bake->update()) use(bake->grid());   // never waits for the GPU
+//
+// What keeps light out of places it does not reach:
+//   - a probe inside a wall is not lit but takes its neighbours' light, so that the GPU's filtering may read it
+//   - a cell whose probes do not see each other (a wall, a floor between them), or whose probe inside a wall has neighbours on
+//     both sides of it, is guarded: there the probes are asked one by one, each with a map of how far it sees
+//   - a brick in which no probe is outside of walls is left out
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "me/raytracing/DistanceTracer.h"
+#include "me/raytracing/RayTracer.h"
+#include "me/render/ProbeGrid.h"
+
+namespace me::lightprobes {
+
+struct ProbeBakeSettings {
+    // the box: positions of the ray scene
+    Vec3 center;
+    Quat rotation;
+    Vec3 size{10, 4, 10};
+    float spacing = 1.0f;     // m between probes
+    bool everywhere = true;   // false: only near `points`
+    /// Probes placed by hand (positions of the ray scene): the grid's probes within `range` around each are baked.
+    struct Point {
+        Vec3 position;
+        float range = 2.0f;
+    };
+    std::vector<Point> points;
+    uint32_t samples = 512;   // paths per probe
+    uint32_t bounces = 8;
+    float portionMs = 8.0f;   // GPU time of one portion of work
+};
+
+/// What a box gets: as many bricks of probes as cover it, around its center.
+struct ProbeLayout {
+    uint32_t bricks[3] = {};
+    Vec3 corner;  // the first probe, from the box' center in its axes
+    Vec3 size;    // what they cover
+    uint64_t probes() const { return (uint64_t{bricks[0]} * 3 + 1) * (uint64_t{bricks[1]} * 3 + 1) * (uint64_t{bricks[2]} * 3 + 1); }
+};
+ProbeLayout probeLayout(Vec3 size, float spacing);
+
+class ProbeBake {
+public:
+    ~ProbeBake();
+    ProbeBake(const ProbeBake&) = delete;
+    ProbeBake& operator=(const ProbeBake&) = delete;
+    /// None (and `error`) when the box and spacing make no grid the renderer can take.
+    static std::unique_ptr<ProbeBake> create(raytracing::PathTracer& tracer, raytracing::DistanceTracer& distances, std::shared_ptr<raytracing::RayScene> scene,
+                                             const ProbeBakeSettings& settings, std::string* error = nullptr);
+    /// Goes on with the work; true once it is done (or failed: grid() is empty and error() says why). Never waits.
+    bool update();
+    void finish();
+    float progress() const;
+    const std::string& error() const { return error_; }
+    std::shared_ptr<const render::ProbeGrid> grid() const { return grid_; }
+
+    struct Stats {
+        uint32_t probes = 0;     // in the bricks that were looked at
+        uint32_t inWalls = 0;
+        uint32_t bricks = 0, guardedCells = 0;
+        float noise = 0.0f;      // the largest standard error of a probe's luminance, as a share of its light
+    };
+    const Stats& stats() const { return stats_; }
+
+    /// What is known of a probe; packing them into a grid needs no GPU (packProbes, for tests).
+    struct Probe {
+        raytracing::DistanceResult around{};
+        Vec3 l0, l1[3];  // in the grid's axes
+        bool wanted = false, inWall = false;
+    };
+
+private:
+    ProbeBake(raytracing::PathTracer& tracer, raytracing::DistanceTracer& distances, std::shared_ptr<raytracing::RayScene> scene, const ProbeBakeSettings& settings)
+        : tracer_(tracer), distances_(distances), scene_(std::move(scene)), settings_(settings) {}
+    bool fail(std::string why);
+    void takeDistances();
+    void takeLight();
+
+    enum class Stage : uint8_t { Distances, Light, Packing, Done };
+    raytracing::PathTracer& tracer_;
+    raytracing::DistanceTracer& distances_;
+    std::shared_ptr<raytracing::RayScene> scene_;
+    ProbeBakeSettings settings_;
+    ProbeLayout layout_;
+    Vec3 axes_[3];
+    Stage stage_ = Stage::Distances;
+    size_t next_ = 0, running_ = 0;           // of places_: finished, in the job
+    std::vector<uint32_t> places_;            // the probes a stage works on
+    std::vector<Probe> probes_;               // all of the box, x first
+    std::unique_ptr<raytracing::DistanceJob> distanceJob_;
+    std::unique_ptr<raytracing::TraceJob> lightJob_;
+    struct Packed {
+        std::shared_ptr<render::ProbeGrid> grid;
+        Stats stats;
+    };
+    std::future<Packed> packing_;
+    std::shared_ptr<const render::ProbeGrid> grid_;
+    Stats stats_;
+    std::string error_;
+};
+
+/// Makes the grid of the renderer from what was measured. `probes`: all of the layout's, x first; changed on the way.
+std::shared_ptr<render::ProbeGrid> packProbes(const ProbeLayout& layout, float spacing, std::vector<ProbeBake::Probe>& probes, ProbeBake::Stats* stats = nullptr);
+
+}  // namespace me::lightprobes

@@ -184,6 +184,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     if (meSurfaceLightsDrawn())
         base = meDecodeBaseLight(surfaceLights.Load(int3(fp, 0)));
     bool complete = meBaseComplete(base);
+    const MEBasePlace place = meBasePlace(base, positionWS, nWS);
     float4x4 prevViewProj = meColumns(meFrame.prevViewProj[0], meFrame.prevViewProj[1], meFrame.prevViewProj[2], meFrame.prevViewProj[3]);
 
     float radius = sp.trace.x;
@@ -397,7 +398,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 float theta = (float(g) + 0.5) / 4.0 * SSGI_PI - SSGI_PI * 0.5 + n;
                 float3 dirView = V * cos(theta) + ortho * sin(theta);
                 float3 dirWS = normalize(mul(invView, float4(dirView, 0.0)).xyz);
-                float3 light = meBaseRadiance(base, positionWS, dirWS) * fallbackScale;
+                float3 light = meBaseRadiance(place, dirWS) * fallbackScale;
                 float w = sectorAngle * groupSin[g] * sliceMeasure;
                 ssgiAdd(sh, light, dirWS, open * w);
                 ssgiAdd(offSh, light, dirWS, off * w);
@@ -408,11 +409,12 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     // a complete base light knows them
     float total = visOpen + visClosed + visOff;
     float openness = total > 1e-4 && !complete ? (visOpen + visOffOpen) / total : 1.0;
+    openness = lerp(openness, 1.0, place.probes.weight);  // (probes measured the light here: walls off the screen are in it)
     sh.y += offSh.y * openness;
     sh.cocg += offSh.cocg * openness;
     // covered sectors without a valid history: the average light of the covered ones with it, or (little known)
     // the fallback toward the normal times the openness
-    float3 around = meBaseRadiance(base, positionWS, nWS) * (fallbackScale * openness);
+    float3 around = meBaseRadiance(place, nWS) * (fallbackScale * openness);
     float3 holeLight = knownWeight > 1e-6 ? lerp(around, knownLight / knownWeight, saturate(knownWeight / (0.1 * SSGI_PI))) : around;
     float3 ycc = meRgbToYCoCg(holeLight);
     sh.y += ycc.x * holeBasis;

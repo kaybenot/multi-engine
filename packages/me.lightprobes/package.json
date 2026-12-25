@@ -1,0 +1,31 @@
+{
+  "id": "me.lightprobes",
+  "displayName": "Light Probes",
+  "version": "0.1.0",
+  "engine": "0.8.0",
+  "category": "Rendering",
+  "description": "Baked light for everything that moves: grids of probes and probes placed by hand hold the light that reaches every place, with its direction, and characters, particles, fog and water take theirs from it per pixel. Probes know how far they see, so no light leaks through walls and floors. Volumes move and turn with their entity, prefabs bring theirs along. Baked on the graphics card.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {},
+  "optionalDependencies": {
+    "me.rendering": "^0.4.0",
+    "me.graphics": "^0.4.0",
+    "me.raytracing": "^0.1.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": true,
+  "native": [
+    "runtime",
+    "editor"
+  ],
+  "managed": [
+    "MultiEngine.LightProbes"
+  ],
+  "libraries": ["me.render.universal", "me.raytracing", "me.graphics", "SDL3", "imgui"]
+}
