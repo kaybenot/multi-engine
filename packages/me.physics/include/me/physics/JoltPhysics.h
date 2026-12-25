@@ -82,4 +82,10 @@ std::unique_ptr<Package> createPhysicsPackage();
 void registerPhysicsAssetLoaders();
 void unregisterPhysicsAssetLoaders();
 
+// The collision shape of a model (its triangles; `hull`: their convex hull, what dynamic bodies collide with), made in the
+// background and shared by every world of the process: a body that comes later finds it ready. Returns at once.
+void preloadCollision(uint64_t mesh, bool hull = false);
+// Whether it is in memory. Never loads anything.
+bool collisionLoaded(uint64_t mesh, bool hull = false);
+
 }  // namespace me
