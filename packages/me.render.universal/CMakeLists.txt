@@ -109,6 +109,10 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     target_link_libraries(render_bench PRIVATE me_render me_render_deferred me_terrain me_water me_vfx me_profiler me_shadergraph_core)
     target_compile_definitions(render_bench PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}"
                                                     ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")
+    # --live (package me.livelight, which comes after this one)
+    target_link_libraries(render_bench PRIVATE $<TARGET_NAME_IF_EXISTS:me_livelight>)
+    target_compile_definitions(render_bench PRIVATE $<$<TARGET_EXISTS:me_livelight>:ME_LIVE_LIGHT>)
+    target_include_directories(render_bench PRIVATE ${PROJECT_SOURCE_DIR}/packages/me.livelight/render)
     add_dependencies(render_bench me_shaders)
     me_warnings(render_bench)
     # Frame Debugger coverage (docs/design/profiler-frame-debugger.md §5.8): every pass, resource and

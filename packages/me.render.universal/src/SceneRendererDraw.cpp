@@ -208,7 +208,8 @@ void SceneRenderer::planPosed(uint32_t frameIndex) {
         while (capacity < bytes) capacity *= 2;
         destroyBufferLater(ring.skinned);
         if (!createBuffer(ring.skinned, "Skinned vertices", capacity,
-                          rhi::buffer_usage::Vertex | rhi::buffer_usage::Storage | rhi::buffer_usage::DeviceAddress | rhi::buffer_usage::TransferDst, false)) {
+                          rhi::buffer_usage::Vertex | rhi::buffer_usage::Storage | rhi::buffer_usage::DeviceAddress | rhi::buffer_usage::TransferDst |
+                              (ctx_->caps().rayQuery ? rhi::buffer_usage::AccelerationStructureInput : 0u), false)) {
             logError("skinning buffer allocation failed ({} bytes)", capacity);
             ring.skinned = Buffer{};
             skinJobs_.clear();
@@ -659,6 +660,7 @@ void SceneRenderer::syncExtensions() {
     init.frameSetLayout = frameSetLayout_;
     init.textureSetLayout = textureSetLayout_;
     init.inputSetLayout = inputSetLayout_;
+    init.textureTableLayout = textureTableLayout_;
     init.shaderDirectory = shaderDirectory_;
     init.bufferAlignment = alignment_;
     init.lightClusters = ClusteredLights::kClusters;

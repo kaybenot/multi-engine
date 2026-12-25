@@ -189,6 +189,7 @@ struct SceneLight {
     bool castShadows = false;            // point / spot / area (extra directional lights never do)
     float shadowStrength = 1.0f;
     LightMode mode = LightMode::Live;
+    bool inBase = false;  // set by the renderer: a loaded bake holds it (drawn anyway: only for opaque surfaces, RendererExtension::tracesLight)
     int maskChannel = -1;                // 0-3: its channel in the shadow masks of the lightmaps (Mixed lights), -1: none
     uint64_t cookie = 0;                 // texture: the pattern it casts (not area lights); right, up: how it is turned
     float cookieSize = 10.0f;            // directional: the pattern repeats every so many meters
@@ -282,7 +283,7 @@ struct SceneLighting {
     // Set by whoever loaded the bake (ExtensionType::collect, after the lights). Without it every light is live.
     bool baked = false;
     bool sunBaked() const { return baked && sunMode == LightMode::Baked; }
-    bool sunShadows() const { return sunCastShadows && sunIntensity > 0.0f && sunShadowStrength > 0.0f && !sunBaked(); }
+    bool sunShadows(bool ofBaked = false) const { return sunCastShadows && sunIntensity > 0.0f && sunShadowStrength > 0.0f && (ofBaked || !sunBaked()); }
     float ambientSky[3] = {0.188f, 0.305f, 0.485f};
     float ambientEquator[3] = {0.141f, 0.156f, 0.171f};
     float ambientGround[3] = {0.061f, 0.051f, 0.042f};

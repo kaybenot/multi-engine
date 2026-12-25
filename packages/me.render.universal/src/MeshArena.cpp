@@ -54,7 +54,7 @@ bool MeshArena::allocateIn(uint32_t page, uint32_t vertexCount, uint32_t indexCo
     if (!fits(p.vertices, vertexCount, kVertexStride) || !fits(p.indices, indexCount, kIndexStride)) return false;
     // device addresses / storage: visual effects read vertices and indices in compute (Position: Mesh)
     const rhi::BufferUsage usage = rhi::buffer_usage::TransferDst | rhi::buffer_usage::TransferSrc | rhi::buffer_usage::DeviceAddress |
-                                   rhi::buffer_usage::Storage;
+                                   rhi::buffer_usage::Storage | (device_.caps().rayQuery ? rhi::buffer_usage::AccelerationStructureInput : 0u);
     if (!reserve(p.vertices, vertexCount, kVertexStride, "Mesh arena vertices", usage | rhi::buffer_usage::Vertex) ||
         !reserve(p.indices, indexCount, kIndexStride, "Mesh arena indices", usage | rhi::buffer_usage::Index))
         return false;

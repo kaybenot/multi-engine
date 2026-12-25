@@ -1,0 +1,687 @@
+// Tests of me.livelight, in the picture.
+//   livelight_tests                   when there is a graphics card that traces rays (ME_TEST_SKIP_GPU=1: not)
+//   livelight_tests --gpu [picture]   without one it is a failure; the rooms are saved as <picture>_*.ppm, live and path traced
+//   --only <part of a name>           some of the tests;  --validation: with the API's validation;  --shaders <dir>: others;
+//   --frames <n>: a view is given to settle
+// The rooms are those of the light probes' tests (thin walls, two floors, the sun through a window, a lamp, two dark rooms), here
+// seen from inside and lit by nothing but live light; the path tracer of me.raytracing says what they should look like.
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "CodeGen.h"
+#include "Graph.h"
+#include "LiveLightRendering.h"
+#include "StandardLitGraph.h"
+#include "me/core/Log.h"
+#include "me/raytracing/RaySceneData.h"
+#include "me/raytracing/RayTracer.h"
+#include "me/render/AppWindow.h"
+#include "me/render/RendererExtension.h"
+#include "me/render/SceneRenderer.h"
+#include "me/rendering/BakeGeometry.h"
+#include "me/testing/Check.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+using namespace me;
+using namespace me::raytracing;
+using namespace me::render;
+
+namespace {
+
+#include ME_TEST_GRAPH_COMPILER
+
+int g_apiErrors = 0;
+std::string g_shaders = ME_SHADER_DIR;
+int g_frames = 80;  // a view is given to settle
+void sink(LogLevel level, std::string_view text) {
+    if (level >= LogLevel::Warn) std::printf("  log: %.*s\n", static_cast<int>(text.size()), text.data());
+    if (level >= LogLevel::Error) ++g_apiErrors;
+}
+
+float luminance(Vec3 c) { return c.x * 0.2126f + c.y * 0.7152f + c.z * 0.0722f; }
+
+constexpr float kPi = 3.14159265f;
+constexpr float kUnit = 10000.0f / kPi;  // nits a white surface shows in the light 1 of the path tracer
+constexpr float kWhite = 0.7f;           // what the rooms are painted with
+constexpr float kWall = 0.1f, kInner = 0.05f;
+constexpr uint32_t W = 320, H = 180;
+
+struct Box {
+    Vec3 lo, hi;
+    Vec3 color{kWhite, kWhite, kWhite};
+};
+// 8 x 6 m, two floors, outer walls and floors 10 cm thick, the wall between the rooms 5 cm.
+std::vector<Box> houseBoxes() {
+    return {
+        {{-30, -1, -30}, {38, 0, 36}, {0.35f, 0.4f, 0.25f}},  // the ground
+        {{0, -0.5f, 0}, {8, 0.05f, 6}},
+        {{0, 2.6f, 0}, {8, 2.7f, 6}},
+        {{0, 5.2f, 0}, {8, 5.3f, 6}},
+        {{0, 0, 0}, {8, 5.3f, kWall}},
+        {{0, 0, 6 - kWall}, {8, 5.3f, 6}},
+        {{8 - kWall, 0, 0}, {8, 5.3f, 6}},
+        {{4, 0, 0}, {4 + kInner, 5.3f, 6}},
+        // the left wall, with a window of 2 x 1.2 m downstairs
+        {{0, 2.6f, 0}, {kWall, 5.3f, 6}},
+        {{0, 0, 0}, {kWall, 1.0f, 6}},
+        {{0, 2.2f, 0}, {kWall, 2.7f, 6}},
+        {{0, 0, 0}, {kWall, 2.7f, 2}},
+        {{0, 0, 4}, {kWall, 2.7f, 6}},
+    };
+}
+struct Room {
+    const char* name;
+    const char* file;
+    Vec3 eye, to;
+};
+const Room kRooms[4] = {{"down left, a window to the sun", "sun", {3.7f, 1.5f, 5.6f}, {0.8f, 0.9f, 1.0f}},
+                        {"down right, no light", "dark", {7.6f, 1.5f, 5.6f}, {4.6f, 0.9f, 1.0f}},
+                        {"up left, a red lamp", "lamp", {3.7f, 4.1f, 5.6f}, {0.8f, 3.6f, 1.0f}},
+                        {"up right, no light", "dark_up", {7.6f, 4.1f, 5.6f}, {4.6f, 3.6f, 1.0f}}};
+
+void addBox(RaySceneDesc& desc, const Box& b) {
+    RayMesh m;
+    const Vec3 d = b.hi - b.lo, x{d.x, 0, 0}, y{0, d.y, 0}, z{0, 0, d.z};
+    const auto side = [&](Vec3 corner, Vec3 u, Vec3 v) {
+        const auto first = static_cast<uint32_t>(m.positions.size());
+        for (const Vec3 p : {corner, corner + u, corner + u + v, corner + v}) m.positions.push_back(p);
+        for (const uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) m.indices.push_back(first + i);
+    };
+    side(b.lo, z, y);
+    side(b.lo + x, y, z);
+    side(b.lo, x, z);
+    side(b.lo + y, z, x);
+    side(b.lo, y, x);
+    side(b.lo + z, x, y);
+    desc.instances.push_back({static_cast<uint32_t>(desc.meshes.size()), Mat4::identity(), {static_cast<uint32_t>(desc.materials.size())}});
+    desc.materials.push_back({.baseColor = b.color});
+    desc.meshes.push_back(std::move(m));
+}
+DrawItem itemOf(const Box& b) {
+    DrawItem item;  // (the built-in cube stands on its position)
+    const Vec3 size = b.hi - b.lo;
+    const float position[3] = {(b.lo.x + b.hi.x) * 0.5f, b.lo.y, (b.lo.z + b.hi.z) * 0.5f}, scale[3] = {size.x, size.y, size.z};
+    std::copy(position, position + 3, item.instance.position);
+    std::copy(scale, scale + 3, item.instance.scale);
+    item.instance.tint = packTint(linearToSrgb(b.color.x), linearToSrgb(b.color.y), linearToSrgb(b.color.z));
+    return item;
+}
+
+const Vec3 kSunDirection = normalize(Vec3{0.6f, -0.7f, 0.35f});
+constexpr float kSun[3] = {4.0f, 3.8f, 3.4f}, kLamp[3] = {3.0f, 0.3f, 0.2f};
+constexpr float kSky[3][3] = {{0.8f, 1.0f, 1.3f}, {0.9f, 0.9f, 0.9f}, {0.3f, 0.3f, 0.3f}};
+
+// The same scene for the path tracer and for the renderer.
+struct Scene {
+    std::vector<Box> boxes = houseBoxes();
+    bool sun = true, lamp = true, sky = true;
+
+    RaySceneDesc traced() const {
+        RaySceneDesc d;
+        const auto rgb = [&](const float* c, bool on) { return on ? Vec3{c[0], c[1], c[2]} : Vec3{}; };
+        d.sky = {rgb(kSky[0], sky), rgb(kSky[1], sky), rgb(kSky[2], sky)};
+        if (sun) d.lights.push_back({.type = RayLight::Type::Directional, .direction = kSunDirection, .color = rgb(kSun, true), .size = 0.005f});
+        if (lamp) d.lights.push_back({.type = RayLight::Type::Point, .position = {2, 4.4f, 3}, .color = rgb(kLamp, true), .range = 8, .size = 0.02f});
+        for (const Box& b : boxes) addBox(d, b);
+        return d;
+    }
+    std::vector<DrawItem> drawn() const {
+        std::vector<DrawItem> items;
+        for (size_t i = 0; i < boxes.size(); ++i) {
+            items.push_back(itemOf(boxes[i]));
+            items.back().entity = static_cast<uint32_t>(i + 1);
+        }
+        return items;
+    }
+    void light(SceneLighting& l) const {
+        l.sunDirection = kSunDirection * -1.0f;
+        std::copy_n(kSun, 3, l.sunColor);
+        l.sunCastShadows = true;
+        l.sunIntensity = sun ? 10000.0f : 0.0f;
+        l.ambientIntensity = sky ? 10000.0f : 0.0f;
+        std::copy_n(kSky[0], 3, l.ambientSky);
+        std::copy_n(kSky[1], 3, l.ambientEquator);
+        std::copy_n(kSky[2], 3, l.ambientGround);
+        l.lights.clear();
+        if (!lamp) return;
+        SceneLight s;
+        s.id = 77;
+        s.position = Vec3{2, 4.4f, 3};
+        std::copy_n(kLamp, 3, s.color);
+        s.intensity = kUnit * 4.0f * kPi * kPi;  // lumens
+        s.range = 8.0f;
+        s.castShadows = true;
+        l.lights.push_back(s);
+    }
+};
+
+using Picture = std::vector<Vec3>;  // linear, in the path tracer's units on a surface of kWhite
+
+struct Stage {
+    AppWindow& app;
+    SceneRenderer& renderer;
+    PathTracer& tracer;
+    std::string picture;
+    float one = 1.0f;  // what a pixel of kWhite shows in the light 1
+    float black = 0.0f;  // and one without any (dithering)
+    float gain = 1.0f;   // brighter pictures of dim rooms: 2^stops
+    QualityLevel quality;
+
+    static SceneView look(Vec3 from, Vec3 to) {
+        SceneView v;
+        v.cameraPosition = from;
+        v.view = lookAt(from, to, {0, 1, 0});
+        v.fovY = 1.2f;
+        v.farPlane = 300.0f;
+        v.projection = perspective(v.fovY, static_cast<float>(W) / static_cast<float>(H), v.nearPlane, v.farPlane);
+        v.drawGrid = false;
+        v.environment.exposure.mode = 0;
+        v.environment.exposure.fixedEV = 13.5f;
+        v.environment.bloom.intensity = 0.0f;
+        v.environment.liveLight.enabled = 1;
+        return v;
+    }
+    int frame = 0;
+    void render(SceneView& view, const std::vector<DrawItem>& items, bool cut = false) {
+        view.cut = cut;
+        view.time = static_cast<float>(frame++) / 60.0f;
+        view.deltaTime = 1.0f / 60.0f;
+        app.beginUi();
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { renderer.render(cmd, index, view, items); });
+    }
+    std::vector<uint8_t> pixels() const { return rhi::readTexture(app.device(), renderer.colorImage(), W, H); }
+    Picture read() const {
+        const auto rgba = pixels();
+        Picture out(size_t{W} * H);
+        for (size_t i = 0; i < out.size(); ++i) {
+            const auto c = [&](size_t k) { return srgbToLinear(static_cast<float>(rgba[i * 4 + k]) / 255.0f) / (one * gain); };
+            out[i] = {c(0), c(1), c(2)};
+        }
+        return out;
+    }
+    void save(const std::string& name, const Picture& p) const {
+        if (picture.empty()) return;
+        std::ofstream out(picture + "_" + name + ".ppm", std::ios::binary);
+        out << "P6\n" << W << " " << H << "\n255\n";
+        for (const Vec3& c : p)
+            for (const float v : {c.x, c.y, c.z}) out.put(static_cast<char>(static_cast<uint8_t>(std::clamp(linearToSrgb(std::min(v * one * gain, 1.0f)), 0.0f, 1.0f) * 255.0f + 0.5f)));
+    }
+    static float mean(const Picture& p) {
+        double sum = 0.0;
+        for (const Vec3& c : p) sum += luminance(c);
+        return static_cast<float>(sum / static_cast<double>(p.size()));
+    }
+};
+
+// What the path tracer says, every `step`th pixel (index, light on it times its color / kWhite).
+std::vector<std::pair<uint32_t, Vec3>> truthOf(const Stage& s, const Scene& scene, const SceneView& view, uint32_t step, uint32_t samples = 128) {
+    const RaySceneDesc desc = scene.traced();
+    RaySceneData seen, data;
+    std::string error;
+    CHECK(buildRayScene(desc, {}, seen, &error));
+    CHECK(buildRayScene(desc, {.trees = s.tracer.needsTrees()}, data, &error));
+    const auto traced = s.tracer.createScene(std::move(data), &error);
+    CHECK(traced != nullptr);
+    if (!traced) return {};
+    std::vector<Receiver> at;
+    std::vector<std::pair<uint32_t, Vec3>> out;
+    const float ty = std::tan(view.fovY * 0.5f), tx = ty * static_cast<float>(W) / static_cast<float>(H);
+    const Mat4& m = view.view;
+    const Vec3 right{m.m[0][0], m.m[1][0], m.m[2][0]}, up{m.m[0][1], m.m[1][1], m.m[2][1]}, back{m.m[0][2], m.m[1][2], m.m[2][2]};
+    const Vec3 eye = view.cameraPosition;
+    for (uint32_t y = step / 2; y < H; y += step)
+        for (uint32_t x = step / 2; x < W; x += step) {
+            const float u = ((static_cast<float>(x) + 0.5f) / static_cast<float>(W) * 2 - 1) * tx, v = (1 - (static_cast<float>(y) + 0.5f) / static_cast<float>(H) * 2) * ty;
+            const Vec3 d = normalize(right * u + up * v - back);
+            const RayHit hit = traceNearest(seen, eye, d);
+            if (hit.t < 0.0f) continue;
+            const Vec3 p = eye + d * hit.t;
+            const uint32_t box = seen.instanceMesh[hit.instance];
+            const Box& b = scene.boxes[box];
+            Vec3 n;
+            float best = 1e30f;
+            const auto side = [&](float distance, Vec3 normal) {
+                if (dot(normal, d) < 0.0f && std::abs(distance) < best) best = std::abs(distance), n = normal;
+            };
+            side(p.x - b.lo.x, {-1, 0, 0});
+            side(p.x - b.hi.x, {1, 0, 0});
+            side(p.y - b.lo.y, {0, -1, 0});
+            side(p.y - b.hi.y, {0, 1, 0});
+            side(p.z - b.lo.z, {0, 0, -1});
+            side(p.z - b.hi.z, {0, 0, 1});
+            at.push_back({p + n * 0.001f, Receiver::Kind::Surface, n, y * W + x});
+            out.push_back({y * W + x, b.color * (1.0f / kWhite)});
+        }
+    auto job = s.tracer.createJob(traced, at, {.samples = samples, .bounces = 8, .portionMs = 100}, &error);
+    CHECK(job != nullptr);
+    if (!job) return {};
+    job->finish();
+    const auto results = job->results();
+    for (size_t i = 0; i < out.size(); ++i) {
+        const Vec3 l = results[i].light, c = out[i].second;
+        out[i].second = {l.x * c.x, l.y * c.y, l.z * c.z};
+    }
+    return out;
+}
+
+struct Fit {
+    float truth = 0, mean = 0, error = 0, median = 0;
+};
+Fit compare(const std::vector<std::pair<uint32_t, Vec3>>& truth, const Picture& p) {
+    Fit f;
+    std::vector<float> ratios;
+    const float n = static_cast<float>(std::max<size_t>(truth.size(), 1));
+    for (const auto& [pixel, light] : truth) {
+        const float a = luminance(light), b = luminance(p[pixel]);
+        f.truth += a / n;
+        f.mean += b / n;
+        f.error += std::abs(a - b) / n;
+        if (a > 1e-3f) ratios.push_back(b / a);
+    }
+    if (!ratios.empty()) {
+        std::nth_element(ratios.begin(), ratios.begin() + static_cast<std::ptrdiff_t>(ratios.size() / 2), ratios.end());
+        f.median = ratios[ratios.size() / 2];
+    }
+    return f;
+}
+
+// What a white surface shows in the light 1, without live light.
+void calibrate(Stage& s) {
+    Scene open;
+    open.boxes = {{{-30, -1, -30}, {30, 0, 30}}};
+    SceneView v = Stage::look({0, 3, 0}, {0, 0, -2});
+    v.lighting.sunIntensity = 0.0f;
+    v.lighting.ambientIntensity = 10000.0f;
+    for (int k = 0; k < 3; ++k) v.lighting.ambientSky[k] = v.lighting.ambientEquator[k] = v.lighting.ambientGround[k] = 1.0f;
+    v.environment.liveLight.enabled = 0;
+    for (int f = 0; f < 2; ++f) s.render(v, open.drawn(), f == 0);
+    s.one = 1.0f;
+    s.one = s.read()[size_t{H / 2} * W + W / 2].y;
+    std::printf("  a white surface in the light 1 shows %.3f\n", static_cast<double>(s.one));
+    CHECK(s.one > 0.02f && s.one < 0.5f);
+    Scene night;
+    night.sun = night.lamp = night.sky = false;
+    SceneView dark = Stage::look(kRooms[1].eye, kRooms[1].to);
+    night.light(dark.lighting);
+    dark.environment.liveLight.enabled = 0;
+    for (int f = 0; f < 2; ++f) s.render(dark, night.drawn(), f == 0);
+    s.black = Stage::mean(s.read());
+    std::printf("  no light at all: %.4f\n", static_cast<double>(s.black));
+}
+
+void testRooms(Stage& s) {
+    std::printf("a house with thin walls\n");
+    const Scene scene;
+    const auto items = scene.drawn();
+    float bright = 0.0f;
+    for (const Room& room : kRooms) {
+        SceneView view = Stage::look(room.eye, room.to);
+        scene.light(view.lighting);
+        const auto start = std::chrono::steady_clock::now();
+        s.render(view, items, true);
+        s.render(view, items);
+        const Picture early = s.read();  // (the first frame of a new map waits for its scene)
+        for (int f = 2; f < g_frames; ++f) s.render(view, items);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / g_frames;
+        const Picture lit = s.read();
+        // how calm it is: the change of a pixel from frame to frame, and of the whole picture
+        float change = 0.0f, whole = 0.0f;
+        Picture last = lit;
+        for (int f = 0; f < 8; ++f) {
+            s.render(view, items);
+            Picture next = s.read();
+            float sum = 0.0f;
+            for (uint32_t y = 0; y + 8 <= H; y += 8)  // (blocks of 8 x 8: the picture's dithering is not what flickers)
+                for (uint32_t x = 0; x < W; x += 8) {
+                    float block = 0.0f;
+                    for (uint32_t i = 0; i < 64; ++i) block += luminance(next[(y + i / 8) * W + x + i % 8]) - luminance(last[(y + i / 8) * W + x + i % 8]);
+                    sum += std::abs(block);
+                }
+            change = std::max(change, sum / static_cast<float>(next.size()));
+            whole = std::max(whole, std::abs(Stage::mean(next) - Stage::mean(last)));
+            last = std::move(next);
+        }
+        const auto truth = truthOf(s, scene, view, s.picture.empty() ? 5 : 1);
+        const Fit f = compare(truth, lit);
+        std::printf("  %-32s truth %.4f, live %.4f (typically %.2f of it), off by %.4f; frame to frame %.5f, as a whole %.5f; second frame %.4f; %.0f ms\n", room.name,
+                    static_cast<double>(f.truth), static_cast<double>(f.mean), static_cast<double>(f.median), static_cast<double>(f.error), static_cast<double>(change),
+                    static_cast<double>(whole), static_cast<double>(Stage::mean(early)), ms);
+        s.save(std::string(room.file) + "_live", lit);
+        s.save(std::string(room.file) + "_second_frame", early);
+        if (!s.picture.empty()) {
+            Picture p(lit.size());
+            for (const auto& [pixel, light] : truth) p[pixel] = light;
+            s.save(std::string(room.file) + "_path_traced", p);
+        }
+        if (f.truth > 0.01f) {
+            bright = std::max(bright, f.truth);
+            CHECK(std::abs(f.mean / f.truth - 1.0f) < 0.12f && std::abs(f.median - 1.0f) < 0.15f);
+            CHECK(f.error < 0.2f * f.truth);
+            CHECK(change < 0.01f * f.truth && whole < 0.004f * f.truth);
+            CHECK(Stage::mean(early) > 0.5f * f.truth);  // (the light of two bounces, the rest follows within a second)
+        }
+        else CHECK(f.mean - s.black < 0.002f * bright);
+    }
+}
+
+// A door between the bright room and the dark one: the light comes and goes with it, and what the cache knew of it too.
+void testDoor(Stage& s) {
+    std::printf("a door\n");
+    Scene closed;
+    closed.boxes.erase(closed.boxes.begin() + 7);  // the wall between the rooms, in pieces around a doorway of 1.2 x 2.1 m
+    closed.boxes.push_back({{4, 2.15f, 0}, {4 + kInner, 5.3f, 6}});
+    closed.boxes.push_back({{4, 0, 0}, {4 + kInner, 2.15f, 2.2f}});
+    closed.boxes.push_back({{4, 0, 3.4f}, {4 + kInner, 2.15f, 6}});
+    closed.lamp = false;
+    Scene open = closed;
+    closed.boxes.push_back({{4, 0, 2.15f}, {4 + kInner, 2.16f, 3.45f}});
+    open.boxes.push_back({{4.07f, 0, 0.75f}, {4.07f + kInner, 2.16f, 2.05f}});  // slid along the wall
+    const Room& room = kRooms[1];
+    SceneView view = Stage::look(room.eye, room.to);
+    closed.light(view.lighting);
+    view.environment.exposure.fixedEV -= 4.0f;  // (little of the sun's light gets here)
+    s.gain = 16.0f;
+    const auto shut = closed.drawn(), wide = open.drawn();
+    for (int f = 0; f < 40; ++f) s.render(view, shut, f == 0);
+    const float before = Stage::mean(s.read());
+    const auto truth = truthOf(s, open, view, 8, 1024);
+    const auto after = [&](const std::vector<DrawItem>& items, std::initializer_list<int> frames) {
+        std::vector<Picture> out;
+        int f = 0;
+        for (const int until : frames) {
+            for (; f < until; ++f) s.render(view, items);
+            out.push_back(s.read());
+        }
+        return out;
+    };
+    const auto opened = after(wide, {5, 15, 30, 60, 120});
+    const Fit f = compare(truth, opened.back());
+    const float level = Stage::mean(opened.back());
+    std::printf("  shut %.5f; open after 5, 15, 30, 60, 120 frames: %.4f %.4f %.4f %.4f %.4f (truth %.4f, typically %.2f of it, off by %.4f)\n", static_cast<double>(before), static_cast<double>(Stage::mean(opened[0])),
+                static_cast<double>(Stage::mean(opened[1])), static_cast<double>(Stage::mean(opened[2])), static_cast<double>(Stage::mean(opened[3])), static_cast<double>(level),
+                static_cast<double>(f.truth), static_cast<double>(f.median), static_cast<double>(f.error));
+    s.save("door_open", opened.back());
+    if (!s.picture.empty()) {
+        Picture p(size_t{W} * H);
+        for (const auto& [pixel, light] : truthOf(s, open, view, 1)) p[pixel] = light;
+        s.save("door_open_path_traced", p);
+    }
+    const auto shutAgain = after(shut, {5, 15, 30, 60, 120});
+    std::printf("  shut again:                                      %.4f %.4f %.4f %.4f %.4f\n", static_cast<double>(Stage::mean(shutAgain[0])), static_cast<double>(Stage::mean(shutAgain[1])),
+                static_cast<double>(Stage::mean(shutAgain[2])), static_cast<double>(Stage::mean(shutAgain[3])), static_cast<double>(Stage::mean(shutAgain[4])));
+    s.save("door_shut_again_30", shutAgain[2]);
+    s.gain = 1.0f;
+    const float black = s.black / 16.0f;
+    CHECK(before - black < 0.005f * level);
+    CHECK(std::abs(f.mean / f.truth - 1.0f) < 0.35f);  // (in a picture this small the places in the world are up to a meter large: they blur the doorway)
+    // the light between the walls goes a bounce at a time: most of it within a second
+    CHECK(Stage::mean(opened[3]) > 0.7f * level);
+    CHECK(Stage::mean(shutAgain[3]) < 0.35f * level && Stage::mean(shutAgain[4]) < 0.15f * level);
+}
+
+// Jumping between rooms: the first frame there is neither black nor a flash.
+void testCut(Stage& s) {
+    std::printf("camera cuts\n");
+    const Scene scene;
+    const auto items = scene.drawn();
+    SceneView a = Stage::look(kRooms[0].eye, kRooms[0].to), b = Stage::look(kRooms[2].eye, kRooms[2].to);
+    scene.light(a.lighting);
+    scene.light(b.lighting);
+    for (int f = 0; f < 40; ++f) s.render(a, items, f == 0);
+    const float inA = Stage::mean(s.read());
+    s.render(b, items, true);
+    const Picture first = s.read();
+    for (int f = 0; f < 40; ++f) s.render(b, items);
+    const float inB = Stage::mean(s.read());
+    s.render(a, items, true);
+    const Picture back = s.read();
+    std::printf("  first frame in a room never seen: %.2f of what it settles at; back in the first: %.2f\n", static_cast<double>(Stage::mean(first) / inB), static_cast<double>(Stage::mean(back) / inA));
+    s.save("cut_first_frame", first);
+    CHECK(std::abs(Stage::mean(first) / inB - 1.0f) < 0.4f);
+    CHECK(std::abs(Stage::mean(back) / inA - 1.0f) < 0.15f);
+}
+
+// A mirror shows what is behind the camera, lit as it is.
+void testMirror(Stage& s) {
+    std::printf("a mirror\n");
+    me::shadergraph::Graph graph;
+    std::string error;
+    CHECK(me::shadergraph::fromJson(nlohmann::json::parse(me::editor::standardLitGraph()), graph, &error));
+    const ShaderHandle shader = s.renderer.createShader(compileGraph(s.app.device().caps(), graph, "live_mirror"), &error);
+    MaterialFile file;
+    file.values["_Metallic"] = {1, 0, 0, 0};
+    file.values["_Smoothness"] = {1, 0, 0, 0};
+    const MaterialHandle mirror = shader ? s.renderer.createMaterial(shader, file) : 0;
+    CHECK(mirror != 0);
+    Scene scene;
+    scene.lamp = scene.sky = false;
+    scene.boxes = {{{-10, -1, -10}, {10, 0, 10}, {0.1f, 0.1f, 0.1f}}, {{-1.5f, 0, -0.1f}, {1.5f, 3, 0}, {1, 1, 1}}, {{-3, 0, 6}, {3, 3, 6.2f}, {0.7f, 0.07f, 0.07f}}};
+    auto items = scene.drawn();
+    items[1].material = mirror;
+    SceneView view = Stage::look({0, 1.5f, 3}, {0, 1.5f, 0});
+    scene.light(view.lighting);
+    for (int f = 0; f < 20; ++f) s.render(view, items, f == 0);
+    const Picture with = s.read();
+    view.environment.liveLight.reflections = 0;
+    for (int f = 0; f < 20; ++f) s.render(view, items);
+    const Picture without = s.read();
+    view.environment.liveLight.reflections = 1;
+    view.environment.ssr.enabled = 0;
+    for (int f = 0; f < 20; ++f) s.render(view, items);
+    const Picture alone = s.read();
+    s.save("mirror", with);
+    s.save("mirror_off", without);
+    const size_t middle = size_t{H / 2} * W + W / 2 + 7;
+    const float facing = std::max(kSunDirection.z, 0.0f), want = kSun[0] * facing;  // (its red is kWhite: 1 in the picture's units)
+    const Vec3 is = with[middle];
+    std::printf("  the wall behind the camera: %.3f %.3f %.3f (red about %.3f), without rays %.3f, without the screen's reflections %.3f\n", static_cast<double>(is.x), static_cast<double>(is.y),
+                static_cast<double>(is.z), static_cast<double>(want), static_cast<double>(without[middle].x), static_cast<double>(alone[middle].x));
+    CHECK(std::abs(is.x / want - 1.0f) < 0.15f && is.y < 0.2f * is.x);
+    CHECK(without[middle].x < 0.1f * want && std::abs(alone[middle].x / want - 1.0f) < 0.15f);
+    s.app.device().waitIdle();
+    s.renderer.destroyMaterial(mirror);
+    s.renderer.destroyShader(shader);
+}
+
+// The sun's shadows by rays: the same picture as with shadow maps, and as the path tracer's.
+void testSun(Stage& s) {
+    std::printf("the sun's shadows\n");
+    Scene scene;
+    scene.lamp = false;
+    const auto items = scene.drawn();
+    SceneView view = Stage::look({-5, 4.5f, -6}, {3, 1.0f, 3});
+    scene.light(view.lighting);
+    const auto truth = truthOf(s, scene, view, 5);
+    Fit fits[2];
+    for (const int rays : {0, 1}) {
+        view.environment.liveLight.sunShadows = rays;
+        for (int f = 0; f < 60; ++f) s.render(view, items, f == 0);
+        const Picture p = s.read();
+        s.save(rays ? "sun_rays" : "sun_maps", p);
+        fits[rays] = compare(truth, p);
+        std::printf("  %-12s truth %.4f, live %.4f, off by %.4f\n", rays ? "rays" : "shadow maps", static_cast<double>(fits[rays].truth), static_cast<double>(fits[rays].mean), static_cast<double>(fits[rays].error));
+    }
+    CHECK(std::abs(fits[1].mean / fits[1].truth - 1.0f) < 0.1f && fits[1].error < std::max(fits[0].error * 1.1f, 0.05f * fits[1].truth));
+}
+
+// A camera that walks and turns through a room: no trails, no flicker, the same light as standing there.
+void testMoving(Stage& s) {
+    std::printf("a moving camera\n");
+    const Scene scene;
+    const auto items = scene.drawn();
+    const auto at = [&](int f) {
+        const float t = static_cast<float>(f) / 60.0f;
+        SceneView v = Stage::look({3.7f - 1.0f * t, 1.5f, 5.6f - 1.5f * t}, {0.8f + 1.5f * t, 0.9f, 1.0f});
+        scene.light(v.lighting);
+        return v;
+    };
+    for (int f = 0; f < 60; ++f) {
+        SceneView v = at(0);
+        s.render(v, items, f == 0);
+    }
+    float last = Stage::mean(s.read()), jump = 0.0f;
+    for (int f = 1; f <= 60; ++f) {
+        SceneView v = at(f);
+        s.render(v, items);
+        const float now = Stage::mean(s.read());
+        jump = std::max(jump, std::abs(now - last));
+        last = now;
+    }
+    const Picture walked = s.read();
+    for (int f = 0; f < 60; ++f) {
+        SceneView v = at(60);
+        s.render(v, items);
+    }
+    const Picture stood = s.read();
+    float off = 0.0f;
+    for (size_t i = 0; i < stood.size(); ++i) off += std::abs(luminance(stood[i]) - luminance(walked[i])) / static_cast<float>(stood.size());
+    const float level = Stage::mean(stood);
+    std::printf("  after a walk %.4f, standing there %.4f, off by %.4f; largest jump of the whole picture in a frame %.4f\n", static_cast<double>(last), static_cast<double>(level), static_cast<double>(off),
+                static_cast<double>(jump));
+    s.save("walked", walked);
+    CHECK(std::abs(last / level - 1.0f) < 0.08f && off < 0.1f * level && jump < 0.04f * level);
+}
+
+// Ground that is no model (a terrain, through BakeGeometry.h) lights what stands on it, also where the camera does not see it.
+void redGround(const World&, const BakeRegion& region, std::vector<BakeGeometry>& out) {
+    auto mesh = std::make_shared<MeshData>();
+    for (const Vec3 p : {Vec3{-1, 0, -1}, Vec3{-1, 0, 1}, Vec3{1, 0, 1}, Vec3{1, 0, -1}}) {
+        MeshVertex v{};
+        v.position[0] = p.x * region.range;
+        v.position[2] = p.z * region.range;
+        v.normal[1] = 1.0f;
+        mesh->vertices.push_back(v);
+    }
+    mesh->indices = {0, 1, 2, 0, 2, 3};
+    BakeGeometry g;
+    g.mesh = std::move(mesh);
+    g.transform.m[3][1] = static_cast<float>(-region.origin.exactY());
+    g.colorWidth = g.colorHeight = 1;
+    g.color = {219, 63, 63, 255};  // linear 0.7, 0.05, 0.05
+    out.push_back(std::move(g));
+}
+void testGround(Stage& s) {
+    std::printf("the ground\n");
+    ComponentRegistry registry;
+    registerBuiltins(registry);
+    registry.finalize();
+    World world(registry);
+    addBakeGeometrySource(redGround);
+    Scene scene;
+    scene.lamp = scene.sky = false;
+    scene.boxes = {{{-20, 0, -1}, {20, 12, 0}}};
+    const auto items = scene.drawn();
+    SceneView view = Stage::look({0, 4, 5}, {0, 4, 0});
+    scene.light(view.lighting);
+    view.lighting.sunDirection = {0, 1, 0};
+    for (int f = 0; f < 80; ++f) {
+        for (const ExtensionType& type : RendererExtensionRegistry::instance().types())
+            if (std::string_view(type.id) == "me.livelight") type.collect(world, nullptr, view.lighting, view.lighting.extensions[type.id]);
+        s.render(view, items, f == 0);
+    }
+    const Vec3 is = s.read()[size_t{H / 2} * W + W / 2];
+    removeBakeGeometrySource(redGround);
+    // half of what the wall sees is ground (as far as rays reach) that gives back 0.7 and 0.05 of the sun
+    std::printf("  the wall over red ground: %.3f %.3f %.3f (about %.2f %.2f, a little less: rays end at 100 m)\n", static_cast<double>(is.x), static_cast<double>(is.y), static_cast<double>(is.z), 0.5 * 0.7 * 4.0, 0.5 * 0.05 * 3.8);
+    CHECK(std::abs(is.x / 1.4f - 0.93f) < 0.12f && std::abs(is.y - 0.095f) < 0.05f);
+}
+
+int testGpu(ContextSettings context, const std::string& picture, const std::string& only, bool must) {
+    setLogSink(sink);
+    AppWindowSettings ws;
+    ws.title = "livelight_tests";
+    ws.width = W;
+    ws.height = H;
+    ws.context = context;
+    ws.context.vsync = false;
+    ws.shaderDirectory = g_shaders;
+    ws.errorDialogs = false;
+    AppWindow app;
+    std::string error;
+    if (!app.init(ws, &error)) {
+        std::printf("  no GPU test: %s\n", error.c_str());
+        return must ? 1 : 0;
+    }
+    if (!app.device().caps().rayQuery) {
+        std::printf("  no GPU test: %s\n", app.device().caps().rayQueryReason.c_str());
+        app.shutdown();
+        return must ? 1 : 0;
+    }
+    g_apiErrors = 0;
+    registerLiveLight();
+    {
+        auto tracer = PathTracer::create(app.device(), ws.shaderDirectory, PathTracer::Choice::Auto, &error);
+        SceneRenderer renderer;
+        const bool ready = tracer && renderer.init(app.device(), g_shaders, &error);
+        if (!ready) std::printf("  %s\n", error.c_str());
+        CHECK(ready);
+        if (ready) {
+            CHECK(app.setOffscreen(true, 64, 64));  // (real frames: the light in the world is kept from one to the next)
+            Stage s{app, renderer, *tracer, picture};
+            const auto target = renderer.createTarget();
+            renderer.setTarget(target);
+            renderer.ensureTarget(W, H);
+            s.quality.antiAliasing = AntiAliasing::None;
+            renderer.setQuality(s.quality);
+            renderer.setShadowSettings(ShadowSettings{});
+            calibrate(s);
+            app.device().waitPipelines();
+            const auto wanted = [&](const char* name) { return only.empty() || std::string_view(name).find(only) != std::string_view::npos; };
+            if (wanted("rooms")) testRooms(s);
+            if (wanted("door")) testDoor(s);
+            if (wanted("cut")) testCut(s);
+            if (wanted("mirror")) testMirror(s);
+            if (wanted("sun")) testSun(s);
+            if (wanted("moving")) testMoving(s);
+            if (wanted("ground")) testGround(s);
+            app.device().waitIdle();
+            renderer.setTarget(0);
+            renderer.destroyTarget(target);
+            app.setOffscreen(false);
+        }
+        app.device().waitIdle();
+        renderer.shutdown();
+    }
+    unregisterLiveLight();
+    CHECK(g_apiErrors == 0);
+    app.shutdown();
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IOLBF, 1024);
+    ContextSettings context;
+    std::string picture, only;
+    bool gpu = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--gpu") {
+            gpu = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') picture = argv[++i];
+        }
+        else if (arg == "--only" && i + 1 < argc) only = argv[++i];
+        else if (arg == "--frames" && i + 1 < argc) g_frames = std::max(std::atoi(argv[++i]), 2);
+        else if (arg == "--shaders" && i + 1 < argc) g_shaders = argv[++i];
+        else if (arg == "--validation") context.validation = true;
+        else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
+    }
+    const char* skip = std::getenv("ME_TEST_SKIP_GPU");
+    if (gpu || !skip || !*skip || *skip == '0')
+        if (testGpu(context, picture, only, gpu) != 0) return 1;
+    return me::testing::report("livelight_tests");
+}
