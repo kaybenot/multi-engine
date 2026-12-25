@@ -79,9 +79,20 @@ private:
 #endif
 };
 
+// Mistakes inside AMD's own library (FSR 3.1.6 of the SDK 2.4.0) that validation reports and only AMD can repair: the formats
+// its shaders declare, the state of its own back buffers, a line width of 0, and what it does not destroy (each of its
+// swapchains makes its "FrameRenderedSemaphore"s twice). They are printed, but not counted.
+void vendorSink(LogLevel level, std::string_view message) {
+    const int before = g_vulkanErrors;
+    countingSink(level, message);
+    for (const char* known : {"AMD FSR", "rw_dilated_motion_vectors", "rw_farthest_depth", "rw_current_luma", "rw_spd_mip", "rw_output",
+                              "VUID-VkGraphicsPipelineCreateInfo-pDynamicStates-00749", "VUID-vkDestroyDevice-device-05137"})
+        if (message.find(known) != std::string_view::npos) g_vulkanErrors = before;
+}
+
 int testVendors(const std::string& packagesFolder, const std::string& outPrefix, bool validation) {
     std::printf("vendors\n");
-    setLogSink(countingSink);
+    setLogSink(vendorSink);
     // like a game client: the packages first, then the device
     PackageCatalog& catalog = PackageCatalog::instance();
     catalog.scanEngine(packagesFolder, native::executableDirectory());
@@ -139,11 +150,12 @@ int testVendors(const std::string& packagesFolder, const std::string& outPrefix,
     view.drawGrid = false;
     view.deltaTime = 1.0f / 60.0f;
     std::vector<DrawItem> items;
+    float height = 0;  // of the camera
     const auto show = [&](const QualityLevel& q, float x, const char* generator, uint32_t frames) {
         scene.setQuality(q);
         generation.request(device, generator, "", frames);
-        view.cameraPosition = {x, 0, 8};
-        view.view = lookAt(view.cameraPosition, {x, 0, 0}, {0, 1, 0});
+        view.cameraPosition = {x, height, 8};
+        view.view = lookAt(view.cameraPosition, {x, height, 0}, {0, 1, 0});
         view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
         view.time += view.deltaTime;
         app.pollEvents({});
@@ -177,7 +189,11 @@ int testVendors(const std::string& packagesFolder, const std::string& outPrefix,
     const auto play = [&](const QualityLevel& q) {
         Pictures out;
         float x = -1.5f;
-        for (int i = 0; i < 60; ++i) show(q, x += 3.3f * pixel, "", 0);
+        height = -0.7f;
+        for (int i = 0; i < 60; ++i) {
+            height += 1.7f * pixel;  // (both ways: a wrong sign shows in either)
+            show(q, x += 3.3f * pixel, "", 0);
+        }
         device.waitIdle();
         out.moving = readback(device, scene.colorImage(), W, H);
         for (int i = 0; i < 40; ++i) show(q, x, "", 0);
@@ -218,6 +234,8 @@ int testVendors(const std::string& packagesFolder, const std::string& outPrefix,
     items = {box({0, 0, 0}, {1.5f, 1.5f, 0.2f}, 1, 1, 1)};
     items[0].entity = 5;
     level.antiAliasing = AntiAliasing::FXAA;
+    height = 0;
+    view.deltaTime = 0.05f;  // (the time a frame really takes: XeSS spaces its frames by it)
     ScreenWatcher watcher(app.window());
     const auto run = [&](const QualityLevel& q, const char* generator, uint32_t frames, bool& used) {
         const auto at = [&](int i) { return static_cast<float>(std::abs(i % 24 - 12) - 6) * 16.0f * pixel; };

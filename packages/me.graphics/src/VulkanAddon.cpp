@@ -1,6 +1,7 @@
 #include "me/render/VulkanAddon.h"
 
 #include <algorithm>
+#include <string_view>
 
 #include "me/render/VulkanContext.h"
 
@@ -35,7 +36,9 @@ uint32_t vulkanVendorId(rhi::Device& device) {
 }
 
 PFN_vkVoidFunction vulkanFunction(VulkanContext& context, const char* name) {
-    if (PFN_vkVoidFunction f = vkGetDeviceProcAddr(context.device(), name)) return f;
+    // (functions of the graphics card are the instance's: the device must not be asked for them)
+    if (!std::string_view(name).starts_with("vkGetPhysicalDevice"))
+        if (PFN_vkVoidFunction f = vkGetDeviceProcAddr(context.device(), name)) return f;
     return vkGetInstanceProcAddr(context.instance(), name);
 }
 

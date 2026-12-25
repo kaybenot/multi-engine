@@ -26,6 +26,13 @@ public:
     const char* id() const override { return kPackage; }
     // (Streamline adds the extensions, features and queues it needs in the Vulkan functions it hooks)
     std::string vulkanLibrary() override { return Streamline::instance().start(); }
+    void requestDevice(VulkanDeviceRequest& request) override {
+        if (!Streamline::instance().running()) return;
+        // what Streamline uses but does not ask for itself: VK_NV_low_latency2, which it adds, needs the first
+        request.enable(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+        for (auto* s = static_cast<VkBaseOutStructure*>(request.features->pNext); s; s = s->pNext)
+            if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(s)->privateData = VK_TRUE;
+    }
     void deviceCreated(VulkanContext& context) override {
         Streamline::instance().deviceCreated(context);
         generator().deviceCreated(context);

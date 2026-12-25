@@ -27,6 +27,15 @@ public:
     void requestDevice(VulkanDeviceRequest& request) override {
         if (!installed()) return;
         request.extraQueues = true;  // the frame generation's own presenting
+        // its shaders use derivatives in compute
+        if (request.enable(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
+            derivatives_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+            VkPhysicalDeviceFeatures2 all{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &derivatives_};
+            if (const auto features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(vulkanInstanceProcAddr()(request.instance, "vkGetPhysicalDeviceFeatures2")))
+                features(request.gpu, &all);
+            derivatives_.pNext = request.features->pNext;
+            request.features->pNext = &derivatives_;
+        }
         if (request.vendorId != 0x1002) return;
         request.enable(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
         if (request.enable(VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME)) {
@@ -43,6 +52,7 @@ public:
 
 private:
     VkPhysicalDeviceCoherentMemoryFeaturesAMD coherent_{};
+    VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR derivatives_{};
 };
 FsrAddon g_addon;
 

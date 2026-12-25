@@ -1,6 +1,6 @@
 # Upscaling and frame generation (DLSS, FSR, XeSS)
 
-Status: **done in code; the makers' libraries not tried on a graphics card yet** (§6). Affects: `me.graphics` (add-ons to the Vulkan device, frame generators in the swapchain), `me.render.universal` (the upscaler hook), `me.rendering` (settings, C#), core (vendor files of packages), the editor (downloads, builds). New packages: `me.upscaling.fsr`, `me.upscaling.xess`, `me.upscaling.dlss`.
+Status: **done; tried with the makers' libraries on an RTX 3070** (§6). Affects: `me.graphics` (add-ons to the Vulkan device, frame generators in the swapchain), `me.render.universal` (the upscaler hook), `me.rendering` (settings, C#), core (vendor files of packages), the editor (downloads, builds). New packages: `me.upscaling.fsr`, `me.upscaling.xess`, `me.upscaling.dlss`.
 
 ## 1. The problem
 
@@ -46,7 +46,19 @@ The headers of all three are MIT and are in the packages' `third_party/`, except
 
 - `render_tests --gpu <out> --upscaling-only --validation`: stand-ins for an upscaler and a frame generator, on lavapipe: images, sizes, layouts, the direction of the jitter, falling back, changing at run time, the swapchain through a generator.
 - `fsr_tests`, `xess_tests`, `dlss_tests`: the manifest fits the code, reasons, quality settings. `engine_tests`: vendor files of a manifest.
-- What the real libraries draw needs a Windows computer with a graphics card: not done yet. For XeSS Frame Generation that includes everything of `XessPresenter`.
+- `render_tests --vendors <packages folder> [--gpu <out>]`: the real libraries, on Windows with a graphics card and the vendor files (by hand, not in CI). It compares each upscaler's picture, moving and still, with the one drawn at full size and with the engine's own scaling, and watches the window on the screen for frames between the drawn ones.
+
+On an RTX 3070 (driver 616.92, 960x540) every upscaler and the frame generation of FSR and XeSS worked. The difference from the full picture, moving / still:
+
+| Quality | Engine | DLSS | FSR | XeSS |
+|---|---|---|---|---|
+| Native | 0.0038 / 0.0025 | 0.0076 / 0.0059 | 0.0056 / 0.0045 | 0.0072 / 0.0055 |
+| Quality | 0.0068 / 0.0067 | 0.0080 / 0.0062 | 0.0062 / 0.0057 | 0.0076 / 0.0056 |
+| Performance | 0.0103 / 0.0103 | 0.0068 / 0.0055 | 0.0065 / 0.0061 | 0.0083 / 0.0058 |
+
+(The full picture is drawn with the engine's TAA, so the engine's own column has an advantage at Native.) XeSS shows ragged edges on thin things that move; they are clean when still. With frame generation 46 to 49 % of the looks at the screen showed a place between two drawn ones, without it none.
+
+What the card showed that the stand-ins could not: Windows does not load `d3d12.dll` or `nvapi64.dll` by name when asked to search beside the file too (`native::open`), and Streamline and FSR use Vulkan features they do not ask for (`requestDevice` of their add-ons).
 
 ## 7. Open
 
@@ -55,3 +67,6 @@ The headers of all three are MIT and are in the packages' `third_party/`, except
 - Samplers of terrains and of renderer extensions with their own do not get the mip bias.
 - The Frame Debugger shows the upscaling as one step and cannot replay into it.
 - DLSS on Linux.
+- DLSS Frame Generation was never seen working: it needs a GeForce RTX 40.
+- DLSS upscaling with the frame generation of FSR or XeSS: Streamline says once that its `presentCommon()` was not observed, because those present past it. The picture is right and memory stayed flat for 6000 frames; changing the window's size in this state was not measured.
+- Mistakes inside AMD's library that Vulkan validation reports (formats its shaders declare, the state of its back buffers, three small semaphores left by each of its swapchains) are AMD's to repair; `vendor_test.inl` lists them.

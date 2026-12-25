@@ -314,7 +314,9 @@ const char* platformName() {
 void* open(const fs::path& file, std::string* error) {
 #if defined(_WIN32)
     // Dependencies of the library are searched next to it too (prebuilt packages bring theirs).
-    HMODULE h = LoadLibraryExW(file.wstring().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    // Only with a full path: Windows refuses that flag for a bare name ("d3d12.dll": the program's folder and System32).
+    const DWORD beside = file.is_absolute() ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR : 0;
+    HMODULE h = LoadLibraryExW(file.wstring().c_str(), nullptr, beside | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!h && error) {
         char buffer[512] = {};
         FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, GetLastError(), 0, buffer, sizeof(buffer), nullptr);
