@@ -87,6 +87,7 @@ enum class Format : uint32_t {
     RGBA16Float = 97,
     R32Uint = 98,
     R32Float = 100,
+    RG32Uint = 101,
     RG32Float = 103,
     RGB32Float = 106,
     RGBA32Float = 109,

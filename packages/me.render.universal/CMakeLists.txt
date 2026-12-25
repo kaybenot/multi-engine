@@ -28,6 +28,7 @@ me_add_package(
         src/PostProcess.cpp
         src/Sky.cpp
         src/ReflectionProbes.cpp
+        src/Decals.cpp
         src/Fog.cpp
         src/Clouds.cpp
         src/ScreenEffects.cpp
@@ -42,7 +43,7 @@ me_add_package(
         src/TextureUpload.cpp
         src/UiTexturePass.cpp
     EDITOR_TARGET me_render_editor
-    EDITOR_SOURCES editor/ReflectionProbeEditor.cpp
+    EDITOR_SOURCES editor/ReflectionProbeEditor.cpp editor/DecalEditor.cpp
     EDITOR_FACTORY createRenderEditor)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
@@ -66,6 +67,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     skycube:csSkyFaces:compute skycube:csSkyPrefilter:compute skycube:csSkyHarmonics:compute
     skycube:csAerialPerspective:compute
     reflectionprobe:csProbeFace:compute reflectionprobe:csProbeMip:compute reflectionprobe:csProbePrefilter:compute
+    decal:csDecalMap:compute decal:csDecalMip:compute
     fog:csInject:compute fog:csIntegrate:compute fogapply:vsFog:vertex fogapply:psFog:fragment
     cloudnoise:csShapeNoise:compute cloudnoise:csDetailNoise:compute
     clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment

@@ -523,6 +523,22 @@ public:
                         changed = true;
                     }
                 }
+                {
+                    ui::propertyRow(tr("Decals"), tr("How many decals a view shows at most, the nearest ones (Decal components and Decals.Place together). 0: none."));
+                    int decals = static_cast<int>(std::min<uint32_t>(l.maxDecals, INT_MAX));
+                    if (ui::sliderInt("##maxDecals", &decals, 0, 4096, "%d", 0)) {
+                        l.maxDecals = static_cast<uint32_t>(decals);
+                        changed = true;
+                    }
+                    // (any power of two in the settings file; the list has the usual ones)
+                    static const char* kDecalSize[] = {"64", "128", "256", "512", "1024", "2048", "4096"};
+                    uint32_t size = std::clamp<uint32_t>(static_cast<uint32_t>(std::bit_width(std::max(l.decalResolution, 1u))) - 1, 6, 12) - 6;
+                    const uint32_t before = size;
+                    combo("Decal resolution", size, kDecalSize, 7,
+                          "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size. Twice as many: sharper up close, "
+                          "four times the memory (512: 1.3 MB a map).");
+                    if (size != before) l.decalResolution = 64u << size;
+                }
                 check("Depth of field", l.depthOfField);
                 check("Motion blur", l.motionBlur);
                 ui::propertyRow(tr("Sky update frames"), tr("The sky's ambient light and reflections are refreshed over this many frames."));

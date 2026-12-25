@@ -23,7 +23,7 @@ rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
         {7, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, roll)},
         {8, 2, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
         {9, 2, rhi::Format::RGB32Float, offsetof(MeshVertex, normal)},
-        {10, 1, rhi::Format::R32Uint, offsetof(SceneInstance, light)},
+        {10, 1, rhi::Format::RG32Uint, offsetof(SceneInstance, light)},
         {11, 0, rhi::Format::RGBA8Snorm, offsetof(MeshVertex, tangent)},
     };
     rhi::GraphicsPipelineDesc p;

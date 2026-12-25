@@ -1789,6 +1789,8 @@
     "What a bake does with this Static entity. Lightmap: its light is baked. Light probes: it shadows and bounces light, but is lit by light probes (small or finely shaped things). Excluded: the bake does not see it.": "Co wypiekanie robi z tą encją Static. Mapa światła: jej światło jest wypiekane. Sondy światła: rzuca cień i odbija światło, ale sama jest oświetlana sondami (rzeczy małe albo o drobnych kształtach). Pominięty: wypiekanie jej nie widzi.",
     "Times the lightmap texels per meter of the bake's settings: 2 = twice as fine each way, 0.5 = half.": "Mnożnik liczby tekseli mapy światła na metr z ustawień wypiekania: 2 = dwa razy dokładniej w każdą stronę, 0.5 = o połowę mniej.",
     "Reflection probes": "Sondy odbić",
-    "Reflection Probe": "Sonda odbić"
+    "Reflection Probe": "Sonda odbić",
+    "Placed decals": "Postawione decale",
+    "How many decals left by code (C#: Decals.Place: bullet holes, blood, footprints) a world keeps. When there are more, the oldest fade out. Decals placed in the scene do not count. 0: no limit.": "Ile decali zostawionych przez kod (C#: Decals.Place: dziury po kulach, krew, ślady) trzyma świat. Gdy jest ich więcej, najstarsze zanikają. Decale ustawione w scenie się nie liczą. 0: bez limitu."
   }
 }

@@ -73,7 +73,7 @@ struct MEFrame
     float4 wind;          // xy = where it blows to (x, z; unit length), z = m/s, w = gusts 0..1
     float4 wind2;         // x = 2 pi / size of the gusts (1/m), y = how far they have come (radians)
     // reflection probes (me_reflectionprobes.slang; binding 29)
-    float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip
+    float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip; w = 1 there are decals
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

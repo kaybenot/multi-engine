@@ -18,6 +18,7 @@
 #define ME_OBJECT_LIGHT 0  // (me_baselight.slang: the ground has no light record)
 #include "me_tier.slang"  // Compat: derivatives as SPIR-V 1.3
 #include "me_lighting.slang"
+#include "me_decals.slang"
 
 static const uint TERRAIN_MAX_LAYERS = 16;
 
@@ -461,6 +462,7 @@ float4 psTerrain(TerrainVaryings v) : SV_Target
         px.surface.metallic = 0.0;
         px.surface.smoothness = 0.2;
     }
+    meApplyDecals(px.surface, v.positionWS, g.normal, 1u);  // (the ground is on layer 0, like a new Model)
     float3 color = meShadeLit(px.surface, v.positionWS, meViewDirection(v.positionWS));
     if (mode == 4)  // wireframe: the patches' quads over the lit terrain
     {

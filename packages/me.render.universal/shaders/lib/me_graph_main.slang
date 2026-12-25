@@ -30,6 +30,7 @@
 #include "me_core.slang"
 #include "me_wind.slang"
 #include "me_lighting.slang"
+#include "me_decals.slang"
 #include "me_fog.slang"
 #include "me_gbuffer.slang"
 
@@ -73,7 +74,7 @@ struct MEVertexInput
     // bind pose (skinned meshes: the vertex before skinning; static meshes: the same as above)
     [[vk::location(8)]] float3 bindPosition;
     [[vk::location(9)]] float3 bindNormal;
-    [[vk::location(10)]] uint light;      // per instance: where its light record is
+    [[vk::location(10)]] uint2 light;     // per instance: x = where its light record is, y = its rendering layers
     // per vertex too: the tangent and in w the side of the bitangent (-1 / 1); all 0 when the mesh has none
     [[vk::location(11)]] float4 tangent;
 };
@@ -84,7 +85,7 @@ struct MEVaryings
     float3 positionWS;
     float3 positionOS;
     float3 normalWS;
-    nointerpolation uint instLight;  // (up to here surfacelight.slang reads them)
+    nointerpolation uint3 instLight;  // x = light record, y = instance id, z = rendering layers (up to here surfacelight.slang reads them)
     float3 normalOS;
     float3 bindPositionOS;
     float3 bindNormalOS;
@@ -95,7 +96,6 @@ struct MEVaryings
     nointerpolation float4 instScalePitch;
     nointerpolation float4 instTint;
     nointerpolation float4 instRollHighlight;
-    nointerpolation uint instanceId;
 };
 
 MEInstance meInstanceFrom(float4 positionYaw, float4 scalePitch, float4 tint, float4 rollHighlight, uint light)
@@ -122,7 +122,7 @@ float4 meScreenFromClip(float4 clip)
 [shader("vertex")]
 MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint instanceId : SV_VulkanInstanceID)
 {
-    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight, input.light);
+    MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight, input.light.x);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(input.rollHighlight.z);  // the entity's own values (MaterialValues), if any
 #endif
@@ -174,8 +174,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instScalePitch = input.scalePitch;
     o.instTint = inst.tint;
     o.instRollHighlight = input.rollHighlight;
-    o.instLight = input.light;
-    o.instanceId = instanceId;
+    o.instLight = uint3(input.light.x, instanceId, input.light.y);
     return o;
 }
 
@@ -183,7 +182,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
 // normalize(t * x + b * y + normalWS * z)).
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
-    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight);
+    MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight, v.instLight.x);
 #if ME_MATERIAL_OVERRIDES
     meSelectMaterialOverride(v.instRollHighlight.z);
 #endif
@@ -226,7 +225,7 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     g.pixelPos = float4(v.position.xy, v.position.z, 1);
     g.screenPos = float4(v.position.x * meFrame.screen.z, 1.0 - v.position.y * meFrame.screen.w, v.position.z, 1);
     g.frontFace = frontFace;
-    g.instanceId = v.instanceId;
+    g.instanceId = v.instLight.y;
     g.vertexId = 0;
     return g;
 }
@@ -243,8 +242,8 @@ void psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace)
 }
 
 // The surface a lit graph's lighting sees (psMain lights it, psGBuffer stores it): the graph's outputs with the
-// normal in world space (t, b: the tangent frame of meFragmentInput).
-MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
+// normal in world space (t, b: the tangent frame of meFragmentInput) and the decals on it (layers: the object's).
+MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b, uint layers)
 {
     MESurface surface;
     surface.baseColor = max(s.baseColor, 0.0);
@@ -265,6 +264,7 @@ MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
 #else
     surface.normalWS = g.normalWS;
 #endif
+    meApplyDecals(surface, g.positionWS, g.normalWS, layers);
     return surface;
 }
 
@@ -285,7 +285,9 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 #if ME_UNLIT
     float3 color = s.baseColor;
 #else
-    float3 color = meShadeLit(meLitSurface(s, g, t, b), g.positionWS, g.viewDirWS);
+    MESurface surface = meLitSurface(s, g, t, b, v.instLight.z);
+    s.alpha = surface.alpha;
+    float3 color = meShadeLit(surface, g.positionWS, g.viewDirWS);
 #endif
 
     float3 outColor = color;  // the camera color is linear HDR (post-processing encodes it)
@@ -316,6 +318,6 @@ MEGBufferOutput psGBuffer(MEVaryings v, bool frontFace : SV_IsFrontFace)
     if (s.alpha < s.alphaClip)
         discard;
 #endif
-    return meEncodeGBuffer(meLitSurface(s, g, t, b), g.instance.highlight);
+    return meEncodeGBuffer(meLitSurface(s, g, t, b, v.instLight.z), g.instance.highlight);
 }
 #endif

@@ -145,6 +145,11 @@ struct QualityLevel {
     /// How many sides of their cubes are drawn per frame while probes are captured in the game (Live, On Demand, not baked);
     /// a cube has six. 0: only baked probes are shown.
     uint32_t reflectionProbeFaces = 1;
+    /// Decals (docs/design/decals.md): the most drawn at once in a view, the nearest ones first. 0: no decals on this level.
+    uint32_t maxDecals = 512;
+    /// Pixels along a side of the maps decals are drawn with (a power of two; 512 is 1.4 MB of video memory per map, a
+    /// material has one to three). Larger pictures are shrunk to it.
+    uint32_t decalResolution = 512;
     /// Simplified copies of models (docs/design/mesh-lod.md): a model is drawn with the simplest copy whose error is
     /// smaller than this many pixels. 0: always the full model.
     float lodPixelError = 1.0f;
@@ -211,6 +216,9 @@ struct RenderingSettings {
     // MB of meshes on the GPU: beyond it, those not used for some seconds are dropped, the ones not used for the longest
     // time first, and loaded again when something shows them. Meshes in use are never dropped. 0: no limit.
     uint32_t meshMemoryMB = 512;
+    // Decals placed by code (C# Decals.Place: bullet holes, blood, footprints) that stay in a world: a new one beyond it
+    // makes the oldest fade out. 0: no limit. Decal components are not counted.
+    uint32_t maxPlacedDecals = 1024;
     // Materials of one shader graph are drawn together, each object with its own material's values and (where the device
     // has texture tables: Vulkan) textures. Off: a draw per material (the picture is the same).
     bool materialBatching = true;

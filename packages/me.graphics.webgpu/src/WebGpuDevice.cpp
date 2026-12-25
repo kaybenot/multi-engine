@@ -167,6 +167,7 @@ WGPUVertexFormat vertexFormat(rhi::Format f) {
         case rhi::Format::RG16Float: return WGPUVertexFormat_Float16x2;
         case rhi::Format::RGBA16Float: return WGPUVertexFormat_Float16x4;
         case rhi::Format::R32Uint: return WGPUVertexFormat_Uint32;
+        case rhi::Format::RG32Uint: return WGPUVertexFormat_Uint32x2;
         case rhi::Format::RG8Unorm: return WGPUVertexFormat_Unorm8x2;
         case rhi::Format::RGB10A2Unorm: return WGPUVertexFormat_Unorm10_10_10_2;
         default: return WGPUVertexFormat_Float32x4;
@@ -356,6 +357,7 @@ WGPUTextureFormat toWgpu(rhi::Format f) {
         case rhi::Format::RGBA16Uint: return WGPUTextureFormat_RGBA16Uint;
         case rhi::Format::RGBA16Float: return WGPUTextureFormat_RGBA16Float;
         case rhi::Format::R32Uint: return WGPUTextureFormat_R32Uint;
+        case rhi::Format::RG32Uint: return WGPUTextureFormat_RG32Uint;
         case rhi::Format::R32Float: return WGPUTextureFormat_R32Float;
         case rhi::Format::RG32Float: return WGPUTextureFormat_RG32Float;
         case rhi::Format::RGBA32Float: return WGPUTextureFormat_RGBA32Float;

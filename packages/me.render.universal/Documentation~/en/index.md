@@ -61,6 +61,12 @@ Renderer features before post-processing see the HDR image (values above 1, pre-
 
 The probes of a pixel come from the light clusters, so there can be many in sight, and they work in forward, deferred, on transparent materials, terrain and water. For tools: `SceneRenderer::bakeReflectionProbe`, `reflectionProbeStats`. For AI assistants: `reflection_probes_bake`. Design: `docs/design/reflection-probes.md` in the engine's repository.
 
+## Decals
+
+A [Decal](api:Decal) changes the surfaces in its box before they are lit, so it works in forward, deferred, with MSAA, on terrain and on transparent materials, and costs no extra draw calls. How to use them: the manual's [Decals](decals.md).
+
+The shader finds the decals of a pixel through the light clusters. The maps of their materials are copied into one texture array (pass-free: a few compute dispatches when a material comes into sight), so any number of materials needs one texture. *Quality → Decals* and *Decal resolution* set how many are shown and how sharp they are. A shader of a package that lights its own surfaces calls `meApplyDecals` (`lib/me_decals.slang`) between filling `MESurface` and lighting it. For tools: `SceneRenderer::decalStats`. Design: `docs/design/decals.md` in the engine's repository.
+
 ## Sky, ambient light and reflections
 
 The **Visual Environment** volume effect picks the sky: *None* (the camera's background color), *Gradient* (three colors), *Cubemap* (an equirectangular panorama texture; its intensity in nits) or *Physically Based* (an Earth-like atmosphere after Hillaire 2020). Every frame, before the opaque pass:

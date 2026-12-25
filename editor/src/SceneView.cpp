@@ -770,6 +770,10 @@ void SceneViewPanel::draw() {
         tool.focused = ImGui::IsWindowFocused();
         tool.mouse = ImGui::GetMousePos();
         viewportRay(tool.mouse, tool.rayOrigin, tool.rayDirection);
+        tool.raycastPackages = [this](Vec3 origin, Vec3 direction, float& distance) {
+            EntityId hit = kInvalidEntity;
+            return packageRaycast(origin, direction, distance, hit);
+        };
         tool.gizmoOperation = gizmoOperation_;
         tool.gizmoLocal = gizmoLocal_;
         tool.snap = snap_;

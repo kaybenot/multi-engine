@@ -90,6 +90,8 @@ class Sky;
 class Fog;
 class Clouds;
 class ReflectionProbes;
+class Decals;
+struct GpuLight;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
@@ -291,6 +293,12 @@ public:
         uint64_t captures = 0;
     };
     ReflectionProbeStats reflectionProbeStats() const;
+    /// The decals of the last render(): shown, maps in memory and how many fit; maps made since the start.
+    struct DecalStats {
+        uint32_t shown = 0, maps = 0, capacity = 0;
+        uint64_t made = 0;
+    };
+    DecalStats decalStats() const;
     const RenderStats& stats() const { return stats_; }
     /// Puts the last frame into the performance statistics (me/core/Performance.h): draw calls,
     /// triangles, render passes, the GPU time of every execution of the graph, shadows, the graph's
@@ -417,6 +425,7 @@ private:
         bool gpuLights = false, gpuCulling = false;
         rhi::Buffer drivenBuffer = {};       // device local (FrameRing::driven)
         uint64_t clusterOffset = 0, indexOffset = 0;  // the light clusters and their indices in it
+        uint32_t lightsPerCluster = 0;       // places a cluster has there
         uint64_t argsOffset = 0, culledOffset = 0;     // indirect draws (view x batch), culled instances (view x item)
         uint64_t lightBoundsOffset = 0;      // in the ring: GpuLightBounds per light
         uint64_t cullInputOffset = 0;        // in the ring: CullItems, CullViews, the indirect draws' initial values
@@ -785,6 +794,10 @@ private:
     // Reflection probes (src/ReflectionProbes.h): before a view is drawn, the sides of their cubes whose turn it is are, each
     // like a small view of its own into `probeTarget_`.
     std::unique_ptr<ReflectionProbes> reflections_;
+    // Decals (src/Decals.h): the ones a view shows, their materials' maps.
+    std::unique_ptr<Decals> decals_;
+    std::vector<GpuLight> clusterRecords_;  // probes and decals of the view: what the light clusters find besides lights
+    void updateDecals(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, const Mat4& viewProj, uint32_t height);
     TargetHandle probeTarget_ = 0;       // (0: not made yet)
     struct ProbeCapture {
         bool active = false;             // renderView() draws a side of a probe
@@ -823,6 +836,7 @@ private:
     // asset's size changed. False: no render texture.
     bool copyIntoRenderTexture(rhi::CommandList& cmd, uint64_t assetId, rhi::Texture picture, uint32_t width, uint32_t height);
     rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)
+    rhi::Sampler decalSampler_ = {};  // the same, anisotropic (binding 31)
     // shadows
     ShadowSettings shadowSettings_;
     bool shadowsConfigured_ = false;  // setShadowSettings() was called

@@ -32,6 +32,7 @@ static const uint ME_LIGHT_RECT = 2;         // area light, rectangle
 static const uint ME_LIGHT_DISC = 3;         // area light, disc
 static const uint ME_LIGHT_DIRECTIONAL = 4;  // extra directional lights (the first one is the main light)
 static const uint ME_LIGHT_PROBE = 5;        // no light: a reflection probe (me_reflectionprobes.slang), first in every cluster
+static const uint ME_LIGHT_DECAL = 6;        // no light: a decal (me_decals.slang), after the probes in every cluster
 
 // Must match GpuLight in packages/me.render.universal/src/ClusteredForward.h.
 struct MELight
@@ -45,8 +46,11 @@ struct MELight
     // Reflection probes: positionRange = middle of the box, radius of what it reaches; colorType.x = its cube, y = intensity,
     // z = brightness adaptation; directionCos = where the picture was taken from the middle (along the axes), blend distance;
     // params = half the size, w = 1 box projection; right, up = axes, right.w = 1 fully shown (draw distance)
+    // Decals: positionRange = middle and radius of the box; colorType.x = the record with its material, y = opacity (0..255)
+    // x 65536 + layers 0-15, z = emission; directionCos = color, cosine of the steepest angle; params = half the size, the part
+    // of the depth that fades; right, up = axes, right.w = layers 16-31 x 8 + what it changes (1 color, 2 normal, 4 smoothness)
 };
-bool meIsLight(MELight l) { return uint(l.colorType.w) != ME_LIGHT_PROBE; }
+bool meIsLight(MELight l) { return uint(l.colorType.w) < ME_LIGHT_PROBE; }
 
 [[vk::binding(2, 0)]] StructuredBuffer<MELight> meLights;
 [[vk::binding(3, 0)]] StructuredBuffer<uint2> meClusters;    // x = first index into meLightIndices, y = count
