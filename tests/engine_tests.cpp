@@ -4290,6 +4290,21 @@ static void testScenesAndAssets() {
     std::vector<EntityId> created;
     std::vector<std::string> warnings;
     CHECK(scene::loadWorld(loaded, saved, &created, &warnings));
+    {  // unit rotations come back bit for bit (loading does not normalize them again), others are normalized
+        World turned(reg);
+        for (int i = 0; i < 200; ++i) {
+            const EntityId e = turned.create();
+            turned.add<Transform>(e)->rotation = quatFromYawPitchRoll(0.031f * static_cast<float>(i), -0.85f + 0.007f * static_cast<float>(i), 0.3f);
+        }
+        const nlohmann::json first = scene::saveWorld(turned);
+        World again(reg);
+        CHECK(scene::loadWorld(again, first) && scene::saveWorld(again) == first);
+        nlohmann::json longer = first;
+        longer["entities"][0]["components"][kTransformName]["rotation"] = {0.0f, 0.0f, 0.0f, 2.0f};
+        World fixed(reg);
+        std::vector<EntityId> made;
+        CHECK(scene::loadWorld(fixed, longer, &made) && fixed.get<Transform>(made.at(0))->rotation.w == 1.0f);
+    }
     CHECK(created.size() == 1);
     CHECK(warnings.size() == 2);
     if (!created.empty()) {

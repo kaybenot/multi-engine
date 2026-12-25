@@ -123,7 +123,10 @@ bool jsonToField(const FieldDesc& f, const json& v, uint8_t* p) {
                     return true;
                 }
                 if (!v.is_array() || v.size() != 4) return false;
-                const Quat q = normalize(Quat{v[0].get<float>(), v[1].get<float>(), v[2].get<float>(), v[3].get<float>()});
+                Quat q{v[0].get<float>(), v[1].get<float>(), v[2].get<float>(), v[3].get<float>()};
+                // Only what is not of unit length yet: normalizing again moves the last digits, so a scene would change
+                // each time it is loaded (and undo would not bring back quite the same scene).
+                if (!(std::abs(dot(q, q) - 1.0f) < 1e-6f)) q = normalize(q);
                 std::memcpy(p, &q, sizeof(q));
                 return true;
             }
