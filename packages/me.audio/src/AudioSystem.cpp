@@ -11,6 +11,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/GeneratedAssets.h"
 #include "me/assets/Mesh.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/audio/AcousticTiles.h"
 #include "me/audio/AudioComponents.h"
 #include "me/core/Log.h"
@@ -521,6 +522,8 @@ void AudioSystem::updateGeometry(World& world) {
             if (!asset || !assets) continue;
             uint64_t revision = hashBytes(&asset, sizeof(asset), 1469598103934665603ull);
             revision = hashBytes(&t, sizeof(Transform), revision);
+            const uint64_t made = RuntimeMeshes::instance().revision(asset);  // (a mesh of game code: made, replaced or removed)
+            revision = hashBytes(&made, sizeof(made), revision);
             revision = hashBytes(&g->shape, sizeof(g->shape), revision);
             revision = hashBytes(&g->material, sizeof(g->material), revision);
             MeshSource& source = meshSources_[e];

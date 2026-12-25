@@ -20,6 +20,7 @@
 #include <RecastAlloc.h>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/RuntimeMeshes.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
@@ -157,7 +158,7 @@ const CollisionMeshes::Entry& collisionMesh(CollisionMeshes& cache, const AssetD
     if (readCollisionMesh(assets->importedPath(asset, ".col"), *m, &error)) {
         for (const Vec3& v : m->vertices) entry.reach = std::max(entry.reach, std::sqrt(dot(v, v)));
         entry.mesh = std::move(m);
-    } else {
+    } else if (!isRuntimeMesh(asset)) {
         notes.push_back("collision mesh of asset " + AssetDatabase::idToString(asset) + ": " + error);
     }
     return entry;
@@ -258,6 +259,7 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
                     if (asset) entry = collisionMesh(files, assets, asset, in.notes);
                     const std::shared_ptr<const CollisionMesh>& mesh = entry.mesh;
                     if (outside(position, std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}) * (mesh ? entry.reach : 1.5f))) break;
+                    if (!mesh && isRuntimeMesh(asset)) break;  // like physics: nothing there until game code has made it
                     if (!mesh) {  // like physics: a 1 m box until the model has a collision file
                         appendBox(m, position + rotate(entityRotation, Vec3{0.0f, 0.5f * s.y, 0.0f}), Vec3{0.5f * std::abs(s.x), 0.5f * std::abs(s.y), 0.5f * std::abs(s.z)},
                                   entityRotation);
@@ -469,6 +471,7 @@ uint64_t bakeInputStamp(const World& world, const NavigationSettings& settings, 
     std::unordered_map<uint64_t, int64_t> times;
     auto fileTime = [&](uint64_t asset, const char* extension) -> int64_t {
         if (!assets || !asset || isBuiltinAsset(asset)) return 0;
+        if (isRuntimeMesh(asset)) return static_cast<int64_t>(RuntimeMeshes::instance().collisionRevision(asset));
         if (auto it = times.find(asset); it != times.end()) return it->second;
         std::error_code ec;
         const auto written = std::filesystem::last_write_time(assets->importedPath(asset, extension), ec);

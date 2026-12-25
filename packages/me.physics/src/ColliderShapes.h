@@ -87,6 +87,8 @@ struct MissingShape {
 void missingShapes(const std::vector<ColliderPart>& parts, ShapeUse use, std::vector<MissingShape>& out);
 
 // What a shape is made from, as a number: another one means another shape. Not the fields that change in place (ignore, ...).
+// A collider of a mesh that game code has not made yet, or has removed (me/assets/RuntimeMeshes.h): it collides with nothing.
+bool isAbsent(const Collider& c);
 uint64_t colliderKey(const Collider& c, Vec3 scale);
 uint64_t placeKey(const ColliderPlace& place);
 

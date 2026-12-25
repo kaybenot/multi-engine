@@ -14,6 +14,8 @@
 // packages and loose files, and files written while the game runs (Saved/) are unaffected. Packages mounted later
 // win over earlier ones (a patch package). Upper / lower case does not matter inside packages.
 //
+// Meshes that game code made (me/assets/RuntimeMeshes.h) are files in memory with paths of their own.
+//
 // Mounting happens before anything reads (a game build's start: GameRuntime::load); reading is safe from any thread.
 #include <cstdint>
 #include <filesystem>

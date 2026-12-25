@@ -15,7 +15,8 @@ namespace me {
 using AssetId = uint64_t;  // 0 = none
 
 // Ids the engine reserves for assets it makes itself (never files): built-in meshes are
-// 0x4D45'0000'xxxx'xxxx (me/assets/Mesh.h), built-in materials 0x4D45'0001'xxxx'xxxx (me/assets/Material.h).
+// 0x4D45'0000'xxxx'xxxx (me/assets/Mesh.h), built-in materials 0x4D45'0001'xxxx'xxxx (me/assets/Material.h), meshes made by
+// game code 0x4D45'52xx'xxxx'xxxx (me/assets/RuntimeMeshes.h).
 inline bool isBuiltinAsset(AssetId id) { return (id >> 32) == 0x4D450000ull || (id >> 32) == 0x4D450001ull; }
 
 // Values are stored nowhere but mirrored by C# (MultiEngine.AssetKind): add new kinds at the end.
