@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --base-light-only | --cameras-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --materials-only | --textures-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --cameras-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -24,6 +24,7 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
+#include "ClusteredForward.h"
 #include "DeferredLighting.h"
 #include "MeshArena.h"
 #include "Shadows.h"
@@ -47,6 +48,7 @@
 #include "me/render/WorldView.h"
 #include "me/render/ClientFrame.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/ReflectionProbe.h"
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/ShaderTrace.h"
 #include "me/rendering/VfxEffect.h"
@@ -54,10 +56,11 @@
 #include "me/world/Builtins.h"
 #include "CodeGen.h"
 #include "Graph.h"
-#include "MeshLods.h"
+#include "me/assets/MeshLods.h"
 #include "StandardLitGraph.h"
 #include "me/terrain/TerrainStore.h"
 #include "VegetationRendering.h"
+#include "me/vegetation/PlantGrids.h"
 #include "me/vegetation/VegetationStore.h"
 #include "me/terrain/TerrainTiles.h"
 #include "me/testing/Check.h"
@@ -428,9 +431,11 @@ ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
+bool g_stillOnly = false;     // --still-only: of the GPU tests only what a view keeps of its last frame
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
 bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats of textures
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
+bool g_probesOnly = false;     // --reflection-probes-only: of the GPU tests only reflection probes
 bool g_baseLightOnly = false;  // --base-light-only: of the GPU tests only where surfaces take their base light from
 bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the plants of me.vegetation
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
@@ -507,6 +512,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "surface_uv_test.inl"
 #include "deferred_test.inl"
 #include "base_light_test.inl"
+#include "reflection_probe_test.inl"
 #include "terrain_test.inl"
 #include "vegetation_test.inl"
 #include "texture_test.inl"
@@ -963,6 +969,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 #include "material_maps_test.inl"
 
 #include "occlusion_test.inl"
+#include "still_test.inl"
 #include "depth_test.inl"
 #include "lod_test.inl"
 
@@ -2024,7 +2031,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_occlusionOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_materialsOnly || g_texturesOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly) {
         if (g_materialsOnly) testMaterialMaps(app, scene, outPrefix);
         if (g_vegetationOnly) testVegetation(app, scene, outPrefix);
         if (g_terrainOnly) {
@@ -2059,9 +2066,11 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testLocalLightShadows(app, scene, outPrefix);
             testCullingOrder(app, scene, outPrefix);
         }
+        if (g_stillOnly || g_occlusionOnly) testStillObjects(app, scene, outPrefix);
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
         if (g_texturesOnly) testTextureFormats(app, scene, outPrefix);
+        if (g_probesOnly) testReflectionProbes(app, scene, outPrefix, compat);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -3216,11 +3225,13 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testDeformedMeshes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
             testBaseLight(app, fresh, outPrefix, compat);
+            testReflectionProbes(app, fresh, outPrefix, compat);
             testOcclusionCulling(app, fresh, outPrefix);
             testShadowCasterOcclusion(app, fresh, outPrefix);
             testTerrainOcclusion(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);
             testCullingOrder(app, fresh, outPrefix);
+            testStillObjects(app, fresh, outPrefix);
             app.device().waitIdle();
             fresh.shutdown();
         } else {
@@ -3846,6 +3857,25 @@ void testLightBaking() {
     world.destroy(sun);
     collectLighting(world, lighting);
     CHECK(!lighting.baked && lighting.sunMode == LightMode::Live);
+
+    // reflection probes: the Transform places, turns and scales the box
+    const EntityId room = world.create();
+    Transform* t = world.add<Transform>(room);
+    t->position = Vec3{10, 2, -4};
+    t->scale = {2, 1, 1};
+    ReflectionProbe* p = world.add<ReflectionProbe>(room);
+    CHECK(p->size.x == 10.0f && p->boxProjection == 1 && p->intensity == 1.0f);  // (defaults as in C#)
+    p->captureOffset = {1, 0, 0.5f};
+    p->mode = static_cast<uint32_t>(ReflectionProbeMode::Live);
+    collectLighting(world, lighting);
+    CHECK(lighting.reflectionProbes.size() == 1);
+    const SceneReflectionProbe& probe = lighting.reflectionProbes[0];
+    CHECK(probe.entity == room && probe.mode == ReflectionProbeMode::Live && probe.size.x == 20.0f && probe.size.y == 4.0f);
+    const Vec3 at = probe.capturePosition();
+    CHECK(std::abs(at.x - 12.0f) < 1e-4f && std::abs(at.y - 2.0f) < 1e-4f && std::abs(at.z + 3.5f) < 1e-4f);
+    world.destroy(room);
+    collectLighting(world, lighting);
+    CHECK(lighting.reflectionProbes.empty());
 }
 
 // Where the .ppm images go: a prefix with a folder is used as given (the folder is created), a bare
@@ -3954,7 +3984,9 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
         else if (std::strcmp(argv[i], "--base-light-only") == 0) g_baseLightOnly = true;
+        else if (std::strcmp(argv[i], "--still-only") == 0) g_stillOnly = true;
         else if (std::strcmp(argv[i], "--textures-only") == 0) g_texturesOnly = true;
+        else if (std::strcmp(argv[i], "--reflection-probes-only") == 0) g_probesOnly = true;
         else if (std::strcmp(argv[i], "--occlusion-only") == 0) g_occlusionOnly = true;
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
@@ -3974,6 +4006,8 @@ int main(int argc, char** argv) {
     testCascadeFit();
     testAtlas();
     testCache();
+    testReflectionProbeFiles();
+    testReflectionProbeClusters();
     testCulling();
     testReversedProjection();
     testCameras();

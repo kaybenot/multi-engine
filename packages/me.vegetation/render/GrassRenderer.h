@@ -13,7 +13,7 @@
 #include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/Shadows.h"
-#include "me/vegetation/VegetationStore.h"
+#include "me/vegetation/PlantGrids.h"
 
 namespace me::render {
 
@@ -23,7 +23,7 @@ public:
     bool init(SceneRenderer& renderer, const ExtensionInit& in, std::string* error);
     void shutdown();
     // Chooses the cells of the camera and the cascades, uploads new ones. False: nothing to draw.
-    bool prepare(const ExtensionFrame& f, const std::vector<VegetationTile>& tiles);
+    bool prepare(const ExtensionFrame& f, const PlantsOfWorld& plants);
     void drawPrepass(RGContext& c, const ExtensionDraw& d) { drawCamera(c, d, 1); }
     void drawOpaque(RGContext& c, const ExtensionDraw& d) { drawCamera(c, d, 0); }
     void drawShadows(const ExtensionShadowDraw& d);

@@ -11,8 +11,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "MeshLods.h"
 #include "MeshUnwrap.h"
+#include "me/assets/MeshLods.h"
 #include "me/core/Math.h"
 #include "me/testing/Check.h"
 

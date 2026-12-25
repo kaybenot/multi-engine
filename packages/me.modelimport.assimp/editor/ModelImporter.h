@@ -13,8 +13,8 @@
 #include "me/animation/Skeleton.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Mesh.h"
-#include "MeshLods.h"
 #include "MeshUnwrap.h"
+#include "me/assets/MeshLods.h"
 
 namespace me::editor {
 

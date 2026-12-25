@@ -33,6 +33,7 @@ struct GpuLight {
     float up[4];     // w = first shadow view + 1 (0 = no shadow), set by the shadow planner
 };
 static_assert(sizeof(GpuLight) == 96);
+inline constexpr float kGpuLightProbe = 5.0f;  // colorType[3] of a reflection probe (ME_LIGHT_PROBE in me_lighting.slang), after the LightTypes
 
 // A light as the GPU assignment reads it (LightBounds in shaders/lightclusters.slang; 32 bytes).
 struct GpuLightBounds {
@@ -53,11 +54,14 @@ public:
     // Assigns lights to clusters for this view. maxLights: lights beyond it are dropped (the
     // ones farthest from the camera). gpu: only the lights and their bounds (gpuBounds()); the GPU
     // fills the clusters (clusters() and indices() stay empty).
-    void build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights, bool gpu = false);
+    // probes: reflection probes ready for the shaders (type kGpuLightProbe; positionRange: middle and radius of what they
+    // reach). They are found through the clusters like lights: right after the globals in the list, so first in every
+    // cluster, in the order given (it covers: ReflectionProbes.cpp). Not counted against maxLights.
+    void build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights, bool gpu = false, std::span<const GpuLight> probes = {});
 
     const std::vector<GpuLight>& lights() const { return lights_; }       // globals first
     std::vector<GpuLight>& lights() { return lights_; }                   // (shadow indices are patched in)
-    const std::vector<const SceneLight*>& sources() const { return sources_; }  // the SceneLight of each entry
+    const std::vector<const SceneLight*>& sources() const { return sources_; }  // the SceneLight of each entry (null: a probe)
     const std::vector<uint32_t>& clusters() const { return clusters_; }   // 2 per cluster: first, count
     const std::vector<uint32_t>& indices() const { return indices_; }
     const std::vector<GpuLightBounds>& gpuBounds() const { return gpuBounds_; }  // build(..., gpu = true)

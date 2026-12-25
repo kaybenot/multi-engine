@@ -5,7 +5,9 @@ me_add_package(
     SOURCES
         src/Mesh.cpp
         src/BakeGeometry.cpp
+        src/MeshLods.cpp
         src/Foliage.cpp
+        src/ReflectionProbe.cpp
         src/RenderingAssets.cpp
         src/VfxEffect.cpp
         src/Material.cpp
@@ -22,6 +24,9 @@ me_add_package(
     EDITOR_TARGET me_rendering_editor
     EDITOR_SOURCES editor/RenderingEditor.cpp
     EDITOR_FACTORY createRenderingEditor)
+
+# Simplified copies of meshes (me/assets/MeshLods.h): the importers make them, and games for the meshes they make in code.
+target_link_libraries(me_rendering PRIVATE me_meshoptimizer)
 
 target_include_directories(me_rendering SYSTEM PRIVATE ${bcdec_SOURCE_DIR})
 
@@ -41,28 +46,30 @@ if(TARGET me_texture_encoders)
     endif()
 endif()
 
-if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
-    add_executable(runtime_mesh_tests tests/RuntimeMeshTests.cpp)
-    target_link_libraries(runtime_mesh_tests PRIVATE me_core me_rendering)
-    me_warnings(runtime_mesh_tests)
-    add_test(NAME runtime_mesh_tests COMMAND runtime_mesh_tests)
+if(ME_BUILD_TESTS)
+    add_executable(mesh_lod_tests tests/MeshLodTests.cpp)
+    target_link_libraries(mesh_lod_tests PRIVATE me_rendering)
+    me_warnings(mesh_lod_tests)
+    add_test(NAME mesh_lod_tests COMMAND mesh_lod_tests)
+    if(NOT ME_PLATFORM_WEB)
+        add_executable(runtime_mesh_tests tests/RuntimeMeshTests.cpp)
+        target_link_libraries(runtime_mesh_tests PRIVATE me_core me_rendering)
+        me_warnings(runtime_mesh_tests)
+        add_test(NAME runtime_mesh_tests COMMAND runtime_mesh_tests)
+    endif()
 endif()
 
-# Simplified copies of models (editor/MeshLods.h), for the importers that write .mesh files: a static library without UI,
-# so the tests use it too.
-if(TARGET me_meshoptimizer)
-    add_library(me_mesh_lods STATIC editor/MeshLods.cpp editor/MeshUnwrap.cpp)
-    target_include_directories(me_mesh_lods PUBLIC editor)
-    target_link_libraries(me_mesh_lods PUBLIC me_rendering PRIVATE me_meshoptimizer me_xatlas)
-    set_target_properties(me_mesh_lods PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    me_warnings(me_mesh_lods)
+# Places in a lightmap for the triangles of models (editor/MeshUnwrap.h), for the importers that write .mesh files: a static
+# library without UI, so the tests use it too.
+if(TARGET me_xatlas)
+    add_library(me_mesh_unwrap STATIC editor/MeshUnwrap.cpp)
+    target_include_directories(me_mesh_unwrap PUBLIC editor)
+    target_link_libraries(me_mesh_unwrap PUBLIC me_rendering PRIVATE me_xatlas)
+    set_target_properties(me_mesh_unwrap PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    me_warnings(me_mesh_unwrap)
     if(ME_BUILD_TESTS)
-        add_executable(mesh_lod_tests tests/MeshLodTests.cpp)
-        target_link_libraries(mesh_lod_tests PRIVATE me_mesh_lods)
-        me_warnings(mesh_lod_tests)
-        add_test(NAME mesh_lod_tests COMMAND mesh_lod_tests)
         add_executable(mesh_unwrap_tests tests/MeshUnwrapTests.cpp)
-        target_link_libraries(mesh_unwrap_tests PRIVATE me_mesh_lods)
+        target_link_libraries(mesh_unwrap_tests PRIVATE me_mesh_unwrap)
         me_warnings(mesh_unwrap_tests)
         add_test(NAME mesh_unwrap_tests COMMAND mesh_unwrap_tests)
     endif()

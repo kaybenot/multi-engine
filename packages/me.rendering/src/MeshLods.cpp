@@ -1,4 +1,4 @@
-#include "MeshLods.h"
+#include "me/assets/MeshLods.h"
 
 #include <algorithm>
 #include <cmath>
@@ -76,6 +76,7 @@ void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings) {
         for (int i = 0; i < 2; ++i) a[8 + i] = static_cast<float>(in.lightUv[i]) / 65535.0f;
     }
     const float* positions = mesh.vertices[0].position;
+    const unsigned int options = meshopt_SimplifyPrune | meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute | (settings.keepEdges ? static_cast<unsigned int>(meshopt_SimplifyLockBorder) : 0u);
     const float size = meshopt_simplifyScale(positions, vertexCount, sizeof(MeshVertex));
     if (!(size > 0.0f) || !std::isfinite(size)) return;
 
@@ -94,7 +95,7 @@ void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings) {
                                                       : meshopt_simplifyWithAttributes(simplified.data(), mesh.indices.data() + part.firstIndex, part.indexCount, positions,
                                                                                        vertexCount, sizeof(MeshVertex), attributes.data(), kAttributes * sizeof(float), weights,
                                                                                        kAttributes, lock.data(), target, settings.maxError * size,
-                                                                                       meshopt_SimplifyPrune | meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute, &partError);
+                                                                                       options, &partError);
             meshopt_optimizeVertexCache(simplified.data(), simplified.data(), count, vertexCount);
             lod.parts.push_back({static_cast<uint32_t>(lod.indices.size()), static_cast<uint32_t>(count), part.material});
             lod.indices.insert(lod.indices.end(), simplified.begin(), simplified.begin() + static_cast<std::ptrdiff_t>(count));

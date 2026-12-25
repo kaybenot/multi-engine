@@ -5,8 +5,8 @@
 #include <fstream>
 
 #include "Modeler.h"
-#include "MeshLods.h"
 #include "MeshUnwrap.h"
+#include "me/assets/MeshLods.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"

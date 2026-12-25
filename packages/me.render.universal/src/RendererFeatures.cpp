@@ -479,7 +479,7 @@ void SceneRenderer::prewarmFeatureVariant(ShaderHandle h, const FeatureVariant& 
 }
 
 void SceneRenderer::runFeatures(InjectionPoint point) {
-    if (features_.empty()) return;
+    if (features_.empty() || capture_.active) return;
     RenderContext ctx;
     ctx.graph_ = &graph_;
     ctx.renderer_ = this;

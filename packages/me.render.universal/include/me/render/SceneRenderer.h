@@ -23,6 +23,7 @@
 //   set 0, binding 10-17  sky, fog, clouds, screen-space effects (me_lighting.slang, me_fog.slang)
 //   set 0, binding 18/19  lights of renderer extensions (particle lights) and their cluster bins (ExtensionLights)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
+//   set 0, binding 29 the cubes of the reflection probes (their records are in binding 2, found through the clusters)
 //   set 0, binding 25 the values of all materials, then of entities with their own (SceneInstance::pad[0] points into them)
 //   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance +
 //                     the bind pose (binding 2: position, normal; the same buffer as binding 0
@@ -88,6 +89,7 @@ class PostProcess;
 class Sky;
 class Fog;
 class Clouds;
+class ReflectionProbes;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
@@ -275,6 +277,20 @@ public:
 
     /// Makes the pipeline of a recipe (false: the shader is gone or cannot be loaded; skipped quietly).
     bool prewarmRecipe(const PipelineRecipe& recipe);
+    /// Takes a picture of a reflection probe now, for its .reflectionprobe file (the editor's Bake): what the renderer draws of
+    /// `items` (world positions) around it with `view`'s lights and surroundings, prefiltered, `resolution` pixels along a side
+    /// of the cube. Waits for the GPU; not while a frame is recorded. Nothing changes in the scene's own probes.
+    bool bakeReflectionProbe(const SceneView& view, std::span<const DrawItem> items, const SceneReflectionProbe& probe, uint32_t resolution,
+                             ReflectionProbeAsset& out);
+    /// New pictures of every reflection probe that has no file (the editor: the scene around them changed). The old ones are
+    /// shown until then.
+    void refreshReflectionProbes();
+    /// The probes of the last render(): shown, waiting for a picture, places in memory; pictures taken since the start.
+    struct ReflectionProbeStats {
+        uint32_t shown = 0, waiting = 0, slots = 0;
+        uint64_t captures = 0;
+    };
+    ReflectionProbeStats reflectionProbeStats() const;
     const RenderStats& stats() const { return stats_; }
     /// Puts the last frame into the performance statistics (me/core/Performance.h): draw calls,
     /// triangles, render passes, the GPU time of every execution of the graph, shadows, the graph's
@@ -522,6 +538,8 @@ private:
         MaterialHandle material = 0;
         uint64_t buffers = 0;               // buffersOf(): batches with the same ones can share a multi-draw
         bool casters = false;               // has an item that casts shadows
+        bool unbounded = false;             // vertex animation: may be anywhere
+        Vec3 boundsMin, boundsMax;          // of all its items
     };
     // The batches that one indirect call covers: the same pipeline, material, vertex and index buffers.
     struct CullBucket {
@@ -725,7 +743,8 @@ private:
         bool hasPrev = false;
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
-        std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order they were drawn
+        std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order render() got them
+        ItemCache items;
         // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics):
         // of the camera, then per cascade, then per ExtensionCull
         struct HiddenCount {
@@ -740,19 +759,19 @@ private:
         Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
     };
     void destroyHiddenCounts(Target& target);
-    // Fills sorted_ in drawing order; the first transparent item.
-    std::vector<DrawItem>::iterator sortItems(std::span<const DrawItem> items, const Vec3& eye);
+    // Fills sorted_ in drawing order: opaque items, those the lighting path draws first (when `deferred`), then transparent ones.
+    struct SortedCounts {
+        size_t opaque = 0, gbuffer = 0;
+    };
+    SortedCounts sortItems(std::span<const DrawItem> items, const Vec3& eye, bool deferred);
+    std::vector<uint32_t> changedKeys_, mergedOrder_;  // scratch of sortItems
+    std::vector<uint8_t> keyChanged_;
     // Fills itemLods_ (DrawItem::lod of every item).
     void chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter);
     std::vector<uint32_t> itemLods_;
-    struct SortKey {
-        uint64_t words[3];
-    };
-    std::vector<SortKey> sortKeys_;       // per item
-    std::vector<uint32_t> sortOrder_;     // places of the items; kept, as the next frame's is nearly the same
     // Fills movingItems_, and `previous` with where those were in the target's last frame.
-    void findMovingItems(Target& target, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);
-    std::vector<LastTransform> transforms_;
+    void findMovingItems(Target& target, std::span<const DrawItem> items, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);
+    std::vector<LastTransform> transforms_;  // scratch: the last frame's from where the order changed
     std::vector<DrawItem> rebased_;  // this frame's items in render space
     void renderView(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     std::vector<Target> targets_ = std::vector<Target>(1, Target{.used = true});
@@ -779,6 +798,21 @@ private:
     } litSky_;  // readSkyLight()
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
+    // Reflection probes (src/ReflectionProbes.h): before a view is drawn, the sides of their cubes whose turn it is are, each
+    // like a small view of its own into `probeTarget_`.
+    std::unique_ptr<ReflectionProbes> reflections_;
+    TargetHandle probeTarget_ = 0;       // (0: not made yet)
+    struct ProbeCapture {
+        bool active = false;             // renderView() draws a side of a probe
+        bool ownSky = false;             // no view has a sky yet to light it with
+        TargetHandle view = 0;           // the target whose sky and clouds light it
+        bool clouds = false;
+        float preExposure = 1.0f;
+    };
+    ProbeCapture capture_;
+    bool cloudsDrawn_ = false;           // by the last view (their shadows on the ground)
+    void updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
+    void drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading);
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
     // sorted_[first..last) when items is null), its mesh (or how many meshes) and material assets.
     void tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items = nullptr,

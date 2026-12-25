@@ -6,7 +6,7 @@ me_add_package(
     RUNTIME_FACTORY createLightmapsPackage
     EDITOR_TARGET me_lightmaps_editor
     EDITOR_SOURCES editor/LightmapsEditor.cpp
-    EDITOR_LINK me_lightmap_baker me_mesh_lods
+    EDITOR_LINK me_lightmap_baker me_mesh_unwrap
     EDITOR_FACTORY createLightmapsEditor)
 me_add_package_rendering(
     TARGET me_lightmaps

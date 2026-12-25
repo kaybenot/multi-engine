@@ -1,8 +1,10 @@
-// Runtime object of package me.vegetation: the Vegetation component. Plants need no systems: the renderer and physics
-// ask the store for those near them.
+// Runtime object of package me.vegetation: the Vegetation component, and the end of what a game placed in a world. Plants
+// need no systems: the renderer and physics ask the store for those near them.
 #include "me/packages/Package.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/runtime/WorldHost.h"
 #include "me/terrain/TerrainWorldSystem.h"
+#include "me/vegetation/PlacedPlants.h"
 #include "me/vegetation/VegetationComponents.h"
 #include "me/vegetation/VegetationStore.h"
 #include "VegetationColliders.h"
@@ -13,7 +15,7 @@
 namespace me {
 namespace {
 
-class VegetationPackage final : public Package {
+class VegetationPackage final : public Package, public WorldHooks {
 public:
     VegetationPackage() {
         VegetationStore::registerLoaders();
@@ -32,6 +34,8 @@ public:
         VegetationStore::unregisterLoaders();
     }
     void configure(const ProjectSettings& settings) override { VegetationStore::instance().configure(settings.get<VegetationSettings>()); }
+    void onServerWorldDestroyed(WorldHost& host) override { PlacedPlants::instance().forget(host.hostWorld()); }
+    void onClientWorldDestroyed(WorldHost& host) override { PlacedPlants::instance().forget(host.hostWorld()); }
     void registerComponents(ComponentRegistry& registry) override { registerVegetationComponents(registry); }
 };
 

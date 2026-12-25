@@ -53,6 +53,7 @@ bool SurfaceUv::at(const SurfaceCamera& camera, const SurfacePoint& point, float
     in.varyings[kNormalOS] = four(facing);
     in.varyings[kBindPositionOS] = four(point.bindPosition);
     in.varyings[kBindNormalOS] = four(point.normal);
+    in.varyings[kTangentWS] = {};  // (w = 0: no tangents, which UVs do not depend on)
     in.varyings[kUv0] = {point.uv[0], point.uv[1], 0.0f, 0.0f};
     in.varyings[kVertexColor] = {1.0f, 1.0f, 1.0f, 1.0f};
     in.varyings[kInstPosYaw] = four(Vec3{i.position[0], i.position[1], i.position[2]} - camera.origin_, i.yaw);

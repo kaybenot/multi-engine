@@ -1,4 +1,4 @@
-// Simplified copies of meshes (editor/MeshLods.h, the .mesh file, docs/design/mesh-lod.md): fewer triangles from copy to copy,
+// Simplified copies of meshes (me/assets/MeshLods.h, the .mesh file, docs/design/mesh-lod.md): fewer triangles from copy to copy,
 // an error that grows and is true, parts that keep meeting where they met, files that round-trip and older files that still load.
 #include <algorithm>
 #include <cmath>
@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "MeshLods.h"
+#include "me/assets/MeshLods.h"
 #include "me/core/Math.h"
 #include "me/testing/Check.h"
 

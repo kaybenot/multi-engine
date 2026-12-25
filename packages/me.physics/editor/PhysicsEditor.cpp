@@ -83,7 +83,8 @@ public:
             const bool tapered = shape == ColliderShape::TaperedCapsule || shape == ColliderShape::TaperedCylinder;
             const bool tall = tapered || shape == ColliderShape::Capsule || shape == ColliderShape::Cylinder;
             if ((f.name == "size" && !flat) || (f.name == "radius" && (flat || mesh)) || (f.name == "topRadius" && !tapered) || (f.name == "height" && !tall) ||
-                (f.name == "center" && mesh) || (f.name == "rotation" && (mesh || shape == ColliderShape::Sphere)) || (f.name == "mesh" && !mesh)) {
+                (f.name == "center" && mesh) || (f.name == "rotation" && (mesh || shape == ColliderShape::Sphere)) || (f.name == "mesh" && !mesh) ||
+                (f.name == "seamless" && shape != ColliderShape::Mesh)) {
                 out.kind = FieldWidget::Kind::Hidden;
                 return true;
             }
@@ -94,6 +95,11 @@ public:
             if (f.name == "background") {
                 out.kind = mesh ? FieldWidget::Kind::Checkbox : FieldWidget::Kind::Hidden;
                 out.tooltip = TR_NOOP("The shape is made in the background and the body comes when it is ready, instead of the game waiting for it. For geometry added while the game runs.");
+                return true;
+            }
+            if (f.name == "seamless") {
+                out.kind = FieldWidget::Kind::Checkbox;
+                out.tooltip = TR_NOOP("The ground goes on past the border of this mesh: wheels and characters cross the seam to the next piece without a bump. Tick it on both pieces.");
                 return true;
             }
             if (f.name == "size" && shape == ColliderShape::Plane) {

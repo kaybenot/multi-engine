@@ -18,7 +18,8 @@
   ],
   "required": true,
   "native": [
-    "runtime"
+    "runtime",
+    "editor"
   ],
   "managed": [
     "MultiEngine.Rendering.Universal"

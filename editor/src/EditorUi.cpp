@@ -409,6 +409,7 @@ Icon assetIcon(int type) {
         case 19: return Icon::Palette;      // TerrainMaterial
         case 24: return Icon::Grid;         // Vegetation
         case 25: return Icon::Palette;      // VegetationMap
+        case 27: return Icon::Material;     // ReflectionProbe
         default: return Icon::File;
     }
 }
@@ -435,6 +436,7 @@ ImU32 assetColor(int type) {
         case 19: return hueColor(Hue::Sand);    // TerrainMaterial
         case 24: return hueColor(Hue::Green);   // Vegetation
         case 25: return hueColor(Hue::Green);   // VegetationMap
+        case 27: return hueColor(Hue::Yellow);  // ReflectionProbe
         default: return hueColor(Hue::Gray);
     }
 }

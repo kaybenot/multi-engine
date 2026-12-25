@@ -116,22 +116,6 @@ endif()
 set(CMAKE_C_COMPILER_LAUNCHER "${_me_c_launcher}")
 set(CMAKE_CXX_COMPILER_LAUNCHER "${_me_cxx_launcher}")
 
-# --- meshoptimizer: simplified copies of models at import (editor only). Only the parts that are used are compiled.
-me_fetch_sources(meshoptimizer https://github.com/zeux/meshoptimizer/archive/refs/tags/v1.3.tar.gz)
-add_library(me_meshoptimizer STATIC
-    ${meshoptimizer_SOURCE_DIR}/src/allocator.cpp
-    ${meshoptimizer_SOURCE_DIR}/src/simplifier.cpp
-    ${meshoptimizer_SOURCE_DIR}/src/tangentspace.cpp
-    ${meshoptimizer_SOURCE_DIR}/src/vcacheoptimizer.cpp)
-target_include_directories(me_meshoptimizer SYSTEM PUBLIC ${meshoptimizer_SOURCE_DIR}/src)
-# hidden on ELF platforms (static, in several editor libraries), position independent for them
-set_target_properties(me_meshoptimizer PROPERTIES CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
-if(MSVC)
-    target_compile_options(me_meshoptimizer PRIVATE /w)
-else()
-    target_compile_options(me_meshoptimizer PRIVATE -w)
-endif()
-
 # --- xatlas: places in a lightmap for the triangles of a model (editor only)
 me_fetch_sources(xatlas https://github.com/jpcy/xatlas/archive/f700c7790aaa030e794b52ba7791a05c085faf0c.tar.gz)
 add_library(me_xatlas STATIC ${xatlas_SOURCE_DIR}/source/xatlas/xatlas.cpp)

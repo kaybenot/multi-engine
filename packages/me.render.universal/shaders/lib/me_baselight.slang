@@ -225,19 +225,32 @@ float3 meBaseRadiance(MEBaseLight b, float3 positionWS, float3 directionWS)
 // The average over every direction at a place in the air: fog, water, what scatters light evenly.
 float3 meBaseAverage(float3 positionWS) { return meAmbientAverage(); }
 
-// The surroundings reflected along r, for a perceptual roughness (0..1): where screen-space reflections found nothing.
-float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 r, float perceptualRoughness)
+// The surroundings of a surface reflected along r, for a perceptual roughness (0..1): where screen-space reflections found
+// nothing. Reflection probes (as bright as the base light of this place, where something better than the sky knows it), then
+// what the base light knows of the place, then the sky.
+float3 meBaseReflection(MEBaseLight b, float3 positionWS, float3 normalWS, float3 r, float perceptualRoughness)
 {
+    float4 probes = 0.0;
+    uint source = meBaseSource(b, positionWS);
+    if (meHasReflectionProbes())
+    {
+        float light = source == ME_BASE_SKY ? -1.0 : meLuminance(meBaseIrradiance(b, positionWS, r));
+        probes = meReflectionProbes(positionWS, normalWS, r, perceptualRoughness, light, 8.0);
+        if (probes.a > 0.996)
+            return probes.rgb;
+    }
+    float3 rest = meReflection(r, perceptualRoughness);
 #if ME_OBJECT_LIGHT
     // a lightmap knows how open the place is: a closed room reflects its own light, not the sky
-    if (meBaseSource(b, positionWS) == ME_BASE_LIGHTMAP)
+    if (source == ME_BASE_LIGHTMAP)
     {
         MELightmap m = meLightmapSample(b);
-        float3 sky = meReflection(r, perceptualRoughness) * m.open;
-        return m.occlusion ? sky : sky + meLightmapRadiance(b, m, r) * (1.0 - m.open);
+        rest *= m.open;
+        if (!m.occlusion)
+            rest += meLightmapRadiance(b, m, r) * (1.0 - m.open);
     }
 #endif
-    return meReflection(r, perceptualRoughness);
+    return probes.rgb + rest * (1.0 - probes.a);
 }
 
 // How much of the lights with a place in the shadow mask reaches the surface past what stands still (one channel each,

@@ -28,15 +28,13 @@ A map you set in the Inspector shows as it is: Metallic goes to 1, Smoothness to
 
 A project's Standard Lit is replaced by a newer engine's only when nobody edited it.
 
-New textures are imported as normal maps or data when their name says so (`_Normal`, `_Roughness`, `_Metallic`, `_AO`, `_ORM`, ...); **Texture type** in the Inspector changes it.
-
 ## Textures
 
 Selecting a texture in the Project window shows how it is imported:
 
 | Setting | |
 |---|---|
-| **Texture type** | *Color (sRGB)* for pictures, *Normal map*, *Data* for masks, roughness and other numbers. Files named `..._n`, `..._normal` start as normal maps. An `.hdr` picture is always linear color. |
+| **Texture type** | *Color (sRGB)* for pictures, *Normal map*, *Data* for masks, roughness and other numbers. New textures start as normal maps or data when their name says so (`_Normal`, `_Roughness`, `_Metallic`, `_AO`, `_ORM`, ...). An `.hdr` picture is always linear color. |
 | **Compression** | How the graphics card stores it. *Standard* takes 1 byte per texel, a quarter of the uncompressed size, and is hard to tell from the original. *Low* takes half of that and suits distant or noisy pictures without transparency. *High* looks longer for the best result: the import is slower, the size the same. *None* keeps every value (4 bytes per texel): pixel art, look-up tables. |
 | **Mipmaps** | Smaller copies for textures seen from afar. Keep them on for everything in the world. |
 | **Max size** | Bigger pictures are halved until they fit. |

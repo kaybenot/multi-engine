@@ -19,6 +19,7 @@
 #include "me/physics/JoltPhysics.h"
 #include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainStore.h"
+#include "me/vegetation/PlacedPlants.h"
 #include "me/vegetation/VegetationStore.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -296,6 +297,42 @@ void test(const fs::path& root) {
     stones(0);
     s.tick(60);
     CHECK(s.position(rider).y < hit.position.y + 2.0f && s.placed(1) == 0);
+
+    // ---- trunks a game placed itself, in a world without terrains: the same, for as long as their entity is there
+    {
+        World world(Scene::registry());
+        JoltPhysicsWorld physics(PhysicsWorld::Role::Server, PhysicsSettings{});
+        const EntityId piece = world.create(), next = world.create();
+        world.add<Transform>(piece)->position = {1000.0f, 10.0f, -500.0f};
+        world.add<Transform>(next)->position = {1064.0f, 10.0f, -500.0f};
+        std::vector<PlantPlace> places;
+        for (int i = 0; i < 64; ++i) places.push_back({{static_cast<float>(i % 8) * 8.0f + 4.0f, 0.0f, static_cast<float>(i / 8) * 8.0f + 4.0f}, {}, 2.0f});
+        Plant oak;
+        oak.collision = true;
+        oak.collisionRadius = 0.25f;
+        oak.collisionHeight = 3.0f;
+        const uint64_t trees = PlacedPlants::instance().add(world, piece, oak, places);
+        PlacedPlants::instance().add(world, next, oak, places);
+        oak.collision = false;
+        PlacedPlants::instance().add(world, piece, oak, {{{{32.0f, 0.0f, 32.0f}}}});  // nothing to bump into
+        physics.sync(world, kDt);
+        RaycastHit h;
+        const auto ray = [&](float x, float y, float length) {
+            physics.sync(world, kDt);
+            return physics.raycast({x, y, -496.0f}, {1, 0, 0}, length, h);
+        };
+        CHECK(ray(1000.0f, 12.0f, 60.0f) && h.entity == piece && std::abs(h.distance - 3.5f) < 0.01f);
+        CHECK(ray(1000.0f, 15.5f, 60.0f) && !ray(1000.0f, 16.5f, 60.0f));  // 6 m high
+        CHECK(ray(1061.0f, 12.0f, 60.0f) && h.entity == next && std::abs(h.distance - 6.5f) < 0.01f);  // over the border
+        physics.sync(world, kDt);
+        CHECK(!physics.raycast({1031.0f, 12.0f, -468.0f}, {1, 0, 0}, 2.0f, h));
+        world.get<Transform>(piece)->position.y = 110.0f;
+        CHECK(!ray(1000.0f, 12.0f, 60.0f) && ray(1000.0f, 112.0f, 60.0f));
+        CHECK(PlacedPlants::instance().remove(trees) && !ray(1000.0f, 112.0f, 60.0f) && ray(1061.0f, 12.0f, 60.0f));
+        world.destroy(next);
+        CHECK(!ray(1061.0f, 12.0f, 60.0f));
+        PlacedPlants::instance().forget(world);
+    }
 
     VegetationStore::instance().clear();
     AssetManager::instance().waitIdle();

@@ -29,7 +29,7 @@ struct ViewComponents {
     explicit ViewComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
           sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
-          localFog(r, kLocalFogVolumeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName) {}
+          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Model> model;
     ComponentHandle<ServerOnly> serverOnly;
@@ -41,6 +41,7 @@ struct ViewComponents {
     ComponentHandle<SpotLight> spot;
     ComponentHandle<AreaLight> area;
     ComponentHandle<LocalFogVolume> localFog;
+    ComponentHandle<ReflectionProbe> reflectionProbe;
     ComponentHandle<Volume> volume;
     ComponentHandle<MaterialValues> materialValues;
     ComponentHandle<Static> isStatic;
@@ -327,6 +328,31 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             fv.noiseScale = v->noiseScale;
             fv.noiseScroll = v->noiseScroll;
             out.fogVolumes.push_back(fv);
+        }
+    out.reflectionProbes.clear();
+    if (const ComponentId id = c.reflectionProbe.id; id != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(id)) {
+            const auto* p = static_cast<const ReflectionProbe*>(world.get(id, e));
+            const Frame f = frameOf(e);
+            SceneReflectionProbe probe;
+            probe.id = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&world)) * 0x9E3779B97F4A7C15ull) ^ e;
+            probe.entity = e;
+            probe.position = f.position;
+            probe.right = f.right;
+            probe.up = f.up;
+            probe.forward = f.forward;
+            probe.size = {std::abs(p->size.x * f.scale.x), std::abs(p->size.y * f.scale.y), std::abs(p->size.z * f.scale.z)};
+            probe.captureOffset = {p->captureOffset.x * f.scale.x, p->captureOffset.y * f.scale.y, p->captureOffset.z * f.scale.z};
+            probe.blendDistance = std::max(p->blendDistance, 0.0f);
+            probe.boxProjection = p->boxProjection != 0;
+            probe.intensity = std::max(p->intensity, 0.0f);
+            probe.brightnessAdaptation = std::clamp(p->brightnessAdaptation, 0.0f, 1.0f);
+            probe.priority = p->priority;
+            probe.drawDistance = p->drawDistance;
+            probe.mode = static_cast<ReflectionProbeMode>(std::min(p->mode, 2u));
+            probe.refreshRequest = p->refreshRequest;
+            probe.baked = p->baked;
+            out.reflectionProbes.push_back(probe);
         }
     // terrains, water surfaces, visual effects, ...: the packages' renderer extensions (each fills its
     // own data; visual effects go to out.effects)
