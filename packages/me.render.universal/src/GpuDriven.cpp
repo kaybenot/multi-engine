@@ -175,6 +175,7 @@ bool SceneRenderer::casterOcclusionWanted(const SceneView& view, size_t opaqueCo
 }
 
 void SceneRenderer::planBatches(size_t opaqueCount) {
+    ME_PROFILE_SCOPE("Render: draw batches");
     cullBatches_.clear();
     size_t first = 0;
     while (first < opaqueCount) {

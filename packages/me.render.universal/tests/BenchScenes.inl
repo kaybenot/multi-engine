@@ -43,6 +43,9 @@ struct Scene {
     // > 0: the sun goes once around the sky in this many seconds (azimuth 360 degrees, elevation
     // 15..65 degrees and back): the "moving sun" variant of a scene (<name>_sun).
     float sunCycle = 0.0f;
+    // A second, small camera every other frame (a mirror) when it has a target.
+    SceneView mirror;
+    bool hasMirror = false;
 };
 
 void camera(SceneView& v, Vec3 eye, Vec3 target, float farPlane = 2000.0f) {

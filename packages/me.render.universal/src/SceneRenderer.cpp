@@ -449,13 +449,16 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         // full-screen materials (renderer features) cannot draw meshes: the default instead
         return sh.alive && sh.pipeline && !sh.meta->state.fullScreen && sh.meta->state.vertexSource == 0 ? m : MaterialHandle{0};
     };
-    itemMaterials_.resize(items.size());
-    dropUnusedTextured();
-    for (size_t i = 0; i < items.size(); ++i) {
-        itemMaterials_[i] = validMaterial(items[i].material);
-        if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
+    {
+        ME_PROFILE_SCOPE("Render: materials");
+        itemMaterials_.resize(items.size());
+        dropUnusedTextured();
+        for (size_t i = 0; i < items.size(); ++i) {
+            itemMaterials_[i] = validMaterial(items[i].material);
+            if (items[i].values) itemMaterials_[i] = texturedMaterial(itemMaterials_[i], *items[i].values);
+        }
+        planMaterialBatches(itemMaterials_);
     }
-    planMaterialBatches(itemMaterials_);
     chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
     const auto firstTransparent = sortItems(items, view.cameraPosition);
     auto shaderOf = [&](const DrawItem& i) -> const GpuShader& { return shaders_[materials_[i.material].shader]; };
