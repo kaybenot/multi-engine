@@ -1,6 +1,6 @@
 # 1. Your first scene
 
-You create a project, get to know the editor's windows and build a simple level: a floor, a sun and a camera. At the end you run play mode.
+You create a project, get to know the editor's windows and build a simple level: a floor, light and a camera. At the end you run play mode.
 
 ## A new project
 
@@ -24,7 +24,7 @@ The project's **C# namespace** is its name (`FirstGame`). The scripts of the nex
 
 Windows can be dragged and docked as tabs. **Window → Reset Window Layout** brings back the starting layout.
 
-The scene `Assets/Scenes/Main.scene` starts with one entity: **Main Camera**. Select it in the Hierarchy. The Inspector shows its components:
+The scene `Assets/Scenes/Main.scene` starts with three entities: **Main Camera**, **Sun** and **Sky**. Select **Main Camera** in the Hierarchy. The Inspector shows its components:
 
 - `Transform`: position, rotation, scale. Almost every entity has one.
 - `Camera`: field of view, clipping range, background color.
@@ -44,9 +44,12 @@ A new `Model` (from **Add Component** too) starts with the built-in **Cube** mes
 
 ## Light
 
-1. **Entity → Light → Directional Light (sun)**. The sun shines along the entity's forward axis, so you aim it by rotating it (tool E in the Scene).
-2. **Entity → Light → Ambient Light (sky)**: soft light from everywhere, so the shadowed sides are not black.
-3. (Optional) **Entity → Volume → Global Volume (sky, fog, auto exposure)**: a sky instead of a flat background, and automatic exposure.
+The project already has light:
+
+- **Sun**: a `DirectionalLight`. It shines along the entity's forward axis, so you aim it by rotating it (tool E in the Scene). The sky changes with it: turn the sun low and the sky gets red.
+- **Sky**: a `Volume` with the profile `Assets/Volumes/Day.volume`: the sky (which also lights the shadowed sides), automatic exposure, tonemapping, ambient occlusion and a little bloom.
+
+Select **Sky** and click **Sunset**, **Night** or **Day** in the Inspector: the volume takes another ready-made profile and the sun turns to match. **Edit profile** opens the values. More about them: [Volumes](package:me.rendering/volumes).
 
 ## The player's camera
 
