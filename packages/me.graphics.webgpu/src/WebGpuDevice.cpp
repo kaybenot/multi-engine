@@ -351,6 +351,7 @@ WGPUTextureFormat toWgpu(rhi::Format f) {
         case rhi::Format::RGB10A2Unorm: return WGPUTextureFormat_RGB10A2Unorm;
         case rhi::Format::R16Float: return WGPUTextureFormat_R16Float;
         case rhi::Format::RG16Float: return WGPUTextureFormat_RG16Float;
+        case rhi::Format::RGBA16Uint: return WGPUTextureFormat_RGBA16Uint;
         case rhi::Format::RGBA16Float: return WGPUTextureFormat_RGBA16Float;
         case rhi::Format::R32Uint: return WGPUTextureFormat_R32Uint;
         case rhi::Format::R32Float: return WGPUTextureFormat_R32Float;
@@ -988,7 +989,7 @@ bool WebGpuDevice::linearFilter(rhi::Format format) const {
     const WGPUTextureFormat f = toWgpu(format);
     if (isDepthOrStencil(f)) return false;
     if (isFloat32(f)) return float32Filterable_;
-    return f != WGPUTextureFormat_R8Uint && f != WGPUTextureFormat_R32Uint;
+    return f != WGPUTextureFormat_R8Uint && f != WGPUTextureFormat_R32Uint && f != WGPUTextureFormat_RGBA16Uint;
 }
 
 // ================================================================================ shaders

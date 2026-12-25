@@ -8,6 +8,7 @@ What the world looks like, as plain data that every process shares. This package
 | [Foliage](api:Foliage) | many copies of one model (grass, bushes, trees) drawn without an entity each: the copies are in a `.foliage` file and drawn as instances of one mesh, up to a distance from the camera. Hierarchy → **Convert to Foliage** makes one from entities that show the same model |
 | [DirectionalLight](api:DirectionalLight) | the sun: parallel light with cascaded shadows |
 | [PointLight](api:PointLight), [SpotLight](api:SpotLight), [AreaLight](api:AreaLight) | local lights with a range, optionally shadowed |
+| [LightBaking](api:LightBaking) | what a bake of the light does with a `Static` entity: a lightmap (as without the component), light probes only, or nothing; and how fine its lightmap is. Lights have a `Mode` for the same purpose. See the manual, [light modes](shadows-and-gi.md) |
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
 | [Volume](api:Volume) | post-processing, sky, fog and clouds for a place or everywhere, from a `.volume` profile. See [Volumes](volumes.md) |
 | [LocalFogVolume](api:LocalFogVolume) | a box of volumetric fog |

@@ -172,8 +172,7 @@ void VfxPreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, flo
         render::DrawItem item;
         item.mesh = plane_;
         item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
-        for (float& c : item.instance.color) c = 0.55f;
-        item.instance.color[3] = 1.0f;
+        item.instance.tint = render::packTint(0.55f, 0.55f, 0.55f);
         items.push_back(item);
     }
     // effects that sample "This Entity's Model" (Position: Mesh) get a stand-in: a sphere
@@ -186,8 +185,7 @@ void VfxPreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, flo
         item.entity = kPreviewEntity;
         item.instance.position[1] = 1.0f;
         item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 0.8f;
-        for (float& c : item.instance.color) c = 0.35f;
-        item.instance.color[3] = 1.0f;
+        item.instance.tint = render::packTint(0.35f, 0.35f, 0.35f);
         if (moving) {
             const float a = clock_ * 1.2f;
             item.instance.position[0] = std::cos(a) * 2.5f;

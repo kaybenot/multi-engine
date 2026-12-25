@@ -12,7 +12,7 @@ namespace me::render {
 namespace {
 // The varyings of shaders/lib/me_graph_main.slang (MEVaryings), by location.
 enum Varying : size_t {
-    kPositionWS, kPositionOS, kNormalWS, kNormalOS, kBindPositionOS, kBindNormalOS, kUv0, kVertexColor, kInstPosYaw, kInstScalePitch, kInstTint,
+    kPositionWS, kPositionOS, kNormalWS, kInstLight, kNormalOS, kBindPositionOS, kBindNormalOS, kUv0, kVertexColor, kInstPosYaw, kInstScalePitch, kInstTint,
     kInstRollHighlight, kInstanceId,
 };
 std::array<float, 4> four(Vec3 v, float w = 0.0f) { return {v.x, v.y, v.z, w}; }
@@ -56,7 +56,7 @@ bool SurfaceUv::at(const SurfaceCamera& camera, const SurfacePoint& point, float
     in.varyings[kVertexColor] = {1.0f, 1.0f, 1.0f, 1.0f};
     in.varyings[kInstPosYaw] = four(Vec3{i.position[0], i.position[1], i.position[2]} - camera.origin_, i.yaw);
     in.varyings[kInstScalePitch] = {i.scale[0], i.scale[1], i.scale[2], i.pitch};
-    in.varyings[kInstTint] = {srgbToLinear(i.color[0]), srgbToLinear(i.color[1]), srgbToLinear(i.color[2]), i.color[3]};
+    in.varyings[kInstTint] = {srgbToLinear(tintChannel(i.tint, 0)), srgbToLinear(tintChannel(i.tint, 1)), srgbToLinear(tintChannel(i.tint, 2)), tintChannel(i.tint, 3)};
     in.varyings[kInstRollHighlight] = {i.roll, i.highlight, 0.0f, i.wind};  // (z = 0: the values are in `block_`)
     in.varyings[kInstanceId] = {};
     in.frontFace = point.front;

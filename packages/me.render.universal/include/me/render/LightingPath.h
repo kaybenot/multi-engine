@@ -73,6 +73,10 @@ struct LightingPathFrame {
     RGTexture color, depth;              ///< the camera targets (HDR color, D32 depth) the lit result goes into
     /// The G-buffer's target kGBufferNormals, made by the renderer: its screen-space effects read it like the prepass's normals.
     RGTexture normals;
+    /// recordLighting(): the light records of the objects (shaders/lib/me_baselight.slang: meDecodeBaseLight, only when
+    /// meSurfaceLightsDrawn()), with `samples` samples; none this frame: bind the 1 x 1 noSurfaceLights instead.
+    RGTexture surfaceLights;
+    rhi::TextureView noSurfaceLights = {};
     RGLoad normalsLoad = RGLoad::Clear;  ///< Load: the prepass drew the forward items' normals into it
     RGLoad colorLoad = RGLoad::Clear;    ///< Load: something was drawn into them already (renderer features)
     RGLoad depthLoad = RGLoad::Clear;    ///< Load: the forward items' prepass (or a feature) drew into it

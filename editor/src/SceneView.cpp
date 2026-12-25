@@ -95,10 +95,6 @@ float rayBox(Vec3 o, Vec3 d, Vec3 mn, Vec3 mx) {
     return tmin;
 }
 
-void unpackColor(uint32_t c, float out[4]) {
-    for (int i = 0; i < 4; ++i) out[i] = static_cast<float>((c >> (i * 8)) & 255) / 255.0f;
-}
-
 }  // namespace
 
 // ============================================================================ rays + picking
@@ -411,6 +407,7 @@ void SceneViewPanel::drawToolbar() {
             {V::TexelDensity, "Shadow texel density"},
             {V::Updates, "Shadow updates this frame"},
             {V::ContactShadows, "Contact shadows"},
+            {V::LightSources, "Light sources"},
             {V::SsgiLight, "Screen-space GI: indirect light"},
             {V::SsgiAccumulated, "Screen-space GI: accumulated, unfiltered"},
             {V::SsgiRaw, "Screen-space GI: raw trace"},
@@ -561,6 +558,22 @@ void SceneViewPanel::draw() {
 
     // --- what modules draw in the scene (collider wireframes, ...)
     {
+        if (shadowDebug_ == render::SceneRenderer::ShadowDebugView::LightSources) {
+            // what the view's colors mean (they are the shader's: surfacelight.slang, not the theme's)
+            const std::pair<ImU32, const char*> legend[] = {{IM_COL32(64, 140, 255, 255), tr("Sky / Ambient Light")},
+                                                            {IM_COL32(51, 217, 89, 255), tr("The object's own light")},
+                                                            {IM_COL32(255, 140, 26, 255), tr("Striped: waits for a bake")}};
+            const float line = ImGui::GetTextLineHeightWithSpacing(), pad = line * 0.4f;
+            float width = 0.0f;
+            for (const auto& [color, text] : legend) width = std::max(width, ImGui::CalcTextSize(text).x);
+            const ImVec2 at(origin_.x + pad * 2, origin_.y + size_.y - line * static_cast<float>(std::size(legend)) - pad * 3);
+            draw->AddRectFilled(at, ImVec2(at.x + width + line + pad * 3, at.y + line * static_cast<float>(std::size(legend)) + pad), IM_COL32(0, 0, 0, 160), 4.0f);
+            for (size_t i = 0; i < std::size(legend); ++i) {
+                const ImVec2 p(at.x + pad, at.y + pad * 0.5f + line * static_cast<float>(i));
+                draw->AddRectFilled(ImVec2(p.x, p.y + line * 0.15f), ImVec2(p.x + line * 0.7f, p.y + line * 0.85f), legend[i].first);
+                draw->AddText(ImVec2(p.x + line, p.y), IM_COL32(255, 255, 255, 255), legend[i].second);
+            }
+        }
         SceneOverlay overlay;
         overlay.draw = draw;
         overlay.viewProj = lastViewProj_;
@@ -892,13 +905,13 @@ void SceneViewPanel::collect() {
             in.scale[0] = t.scale.x;
             in.scale[1] = t.scale.y;
             in.scale[2] = t.scale.z;
-            in.color[0] = in.color[1] = in.color[2] = in.color[3] = 1.0f;
             if (model) {
                 item.mesh = renderer.meshFor(model->mesh);
                 item.material = renderer.materialFor(model->material);
                 item.castShadows = (model->flags & kModelNoShadowCasting) == 0;
                 item.layers = model->layers;
-                unpackColor(model->tint, in.color);
+                item.waitsForBake = render::lightBakingOf(*world, e).lightmap;
+                in.tint = model->tint;
                 render::reportModelProblems(*world, e, *model, item, renderer);  // a missing / broken mesh or material: one warning
                 render::applyDeformedOrPose(*world, e, deformed, item);  // play mode: the client's pose (package me.animation)
             } else {  // ServerOnly without a model (spawners, player starts, ...): a small purple block, editor only
@@ -906,14 +919,10 @@ void SceneViewPanel::collect() {
                 in.scale[0] *= 0.8f;
                 in.scale[1] *= 0.4f;
                 in.scale[2] *= 0.8f;
-                in.color[0] = 0.62f;
-                in.color[1] = 0.38f;
-                in.color[2] = 1.0f;
+                in.tint = render::packTint(0.62f, 0.38f, 1.0f);
             }
-            if (viewer && world->owner(e) == viewer->id()) {  // this client's own character
-                in.color[0] *= 0.7f;
-                in.color[2] *= 0.7f;
-            }
+            if (viewer && world->owner(e) == viewer->id())  // this client's own character
+                in.tint = render::multiplyTints(in.tint, render::packTint(0.7f, 1.0f, 0.7f));
             in.highlight = (selectionVisible && (e == selection.primary() || (!play.running() && selection.contains(e)))) ? 1.0f : 0.0f;
             render::appendModelItems(renderer, item, model, drawItems_);  // a part per material of the model
             drawn_.push_back({e, item.mesh, in, marker, item.vertices != nullptr, item.boundsMin, item.boundsMax});

@@ -318,7 +318,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
                 in.pitch = se.pitch;
                 in.roll = se.roll;
                 for (int k = 0; k < 3; ++k) in.scale[k] = 0.5f;
-                in.color[0] = in.color[1] = in.color[2] = in.color[3] = 1.0f;
+                in.tint = 0xFFFFFFFFu;
                 drawable_.push_back(d);
             }
         worldItems = drawable_;
@@ -486,6 +486,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     build_.view = &view;
     build_.frameIndex = frameIndex;
     build_.opaqueCount = opaqueCount;
+    build_.lightRecords = std::any_of(sorted_.begin(), firstTransparent, [this](const DrawItem& d) {
+        return d.light || (d.waitsForBake && shadowDebug_ == ShadowDebugView::LightSources);
+    });
     build_.renderWidth = width_;
     build_.renderHeight = height_;
     // --- moving items (motion vectors): entities whose transform changed since this target's last frame
@@ -528,7 +531,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
     preExposure_ = post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
     scaledLights_.assign(view.lighting.lights.begin(), view.lighting.lights.end());
-    for (SceneLight& l : scaledLights_) l.intensity = shaderIntensity(l, preExposure_);
+    for (SceneLight& l : scaledLights_) {
+        const bool inBake = view.lighting.baked && l.mode == LightMode::Baked;  // (what a loaded bake holds is not drawn again)
+        l.intensity = inBake ? 0.0f : shaderIntensity(l, preExposure_);
+        l.castShadows &= !inBake;
+    }
 
     // --- lights -> clusters (the render path)
     switch (renderPath_) {
@@ -917,6 +924,18 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         lf.stats = &stats_;
     }
     bool gbufferDrawn = false;
+    // the objects' light records on the screen (me_baselight.slang), once the depth is complete: for the lighting path (all
+    // samples), screen-space GI and the debug view (one per pixel)
+    RGTexture surfaceLights, oneSurfaceLight;
+    auto drawnLights = [&] {
+        if (!surfaceLights && build_.lightRecords) surfaceLights = recordSurfaceLights(msaa ? msDepth : build_.depth, msaa ? samples : 1);
+        return surfaceLights;
+    };
+    auto resolvedLights = [&] {
+        if (!oneSurfaceLight && drawnLights())
+            oneSurfaceLight = msaa ? effects_->recordMsaaLightsResolve(graph_, frameIndex, surfaceLights) : surfaceLights;
+        return oneSurfaceLight;
+    };
     auto recordGBuffer = [&] {
         gbufferDrawn = true;
         const bool started = msaa ? msDepthStarted : build_.depthStarted;
@@ -1026,6 +1045,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.pyramid = pyramid;
             si.normals = normals;
             si.motion = build_.motion;
+            si.surfaceLights = resolvedLights();
+            si.noSurfaceLights = noSurfaceLights(1);
             si.invProj = inverse(projection);
             si.preExposure = preExposure_;
             si.pyramidMips = effects_->depthPyramidMips(current_);
@@ -1075,6 +1096,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             readEnvironment(b);
             readScreenEffects(b);
         };
+        lf.surfaceLights = drawnLights();
+        if (!lf.surfaceLights) lf.noSurfaceLights = noSurfaceLights(lf.samples);
         lightingPath_->recordLighting(lf);
     }
     // (without a prepass or a lighting path's G-buffer before it, occlusion culling splits this pass)
@@ -1148,7 +1171,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                                    std::min(view.farPlane, shadowSettings_.distance));
     graph_.endGroup();  // Atmosphere
     // the shadows' debug views (editor): tints the picture after the opaque objects
-    if (shadowDebug_ != ShadowDebugView::None && shadowDebugMaterial_ && build_.colorStarted && build_.depthStarted) {
+    if (shadowDebug_ != ShadowDebugView::None && shadowDebug_ != ShadowDebugView::LightSources && shadowDebugMaterial_ && build_.colorStarted && build_.depthStarted) {
         RGGroup group(graph_, "Debug Views");
         const std::array<float, 4> mode{static_cast<float>(shadowDebug_), 0, 0, 0};
         std::array<float, 4> drawn{};
@@ -1169,6 +1192,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         ctx.height_ = height_;
         ctx.frameIndex_ = frameIndex;
         ctx.fullScreen("Shadow Debug", shadowDebugMaterial_, build_.color, build_.color);
+    }
+    if (shadowDebug_ == ShadowDebugView::LightSources && build_.colorStarted && build_.depthStarted) {
+        RGGroup group(graph_, "Debug Views");
+        recordLightSourcesView(frameIndex, resolvedLights());
     }
     runFeatures(InjectionPoint::AfterOpaque);
     if (view.drawGrid) {
@@ -1344,6 +1371,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             const size_t first = firstValue + valueData_.size() / 4;
             if (appendValueBlock(item.material, *item.values, valueData_)) item.instance.pad[0] = static_cast<float>(first + 1);
         }
+        collectLightRecords(firstValue);
     }
     const size_t valueBytes = valueData_.size() * sizeof(float);
     const size_t materialBytes = (build_.used.size() + 1) * blockStride + valueBytes;
@@ -1425,6 +1453,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
+        if (build_.surfaceLightsDrawn) fd.ao[2] = 1.0f;
+        if (l.sunBaked()) fd.ao[3] = 1.0f;
         if (extensionLights.binned && extensionLights.binStride > 1) {
             fd.extensionLights[0] = 1.0f;
             fd.extensionLights[1] = static_cast<float>(extensionLights.binStride - 1);
@@ -1730,6 +1760,7 @@ void SceneRenderer::shutdown() {
     rhi::Device& device = *ctx_;
     ctx_->waitIdle();
     destroyFeatures();
+    destroySurfaceLights();
     shutdownLightingPath();
     shutdownExtensions();  // first: they destroy shaders and materials of their own (effects)
     extensionsVersion_ = 0;  // a renderer that is set up again makes them again
@@ -1799,6 +1830,8 @@ void SceneRenderer::shutdown() {
         if (s.pipeline) device.destroyPipeline(s.pipeline);
         if (s.shadowPipeline) device.destroyPipeline(s.shadowPipeline);
         for (rhi::Pipeline p : s.prepassPipeline)
+            if (p) device.destroyPipeline(p);
+        for (rhi::Pipeline p : s.lightPipeline)
             if (p) device.destroyPipeline(p);
         for (rhi::Pipeline p : s.gbufferPipeline)
             if (p) device.destroyPipeline(p);

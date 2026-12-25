@@ -55,7 +55,9 @@ struct MEFrame
     float4 cloudShadow;  // x = 1 on, yz = world xz of the map's center, w = 1 / its size (m)
     float4 cloudShadow2; // x = world y of the clouds' base
     // screen-space effects (me_lighting.slang)
-    float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light
+    float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light,
+                         // z = 1 the pass Surface Lights was drawn (me_baselight.slang),
+                         // w = 1 the main light is in the base light of surfaces already (LightMode::Baked)
     float4 ssr;          // x = 1 screen-space reflections (bindings 17, 24), y = min smoothness, z = history exposure ratio, w = its last mip
     // lights of renderer extensions, e.g. particle lights (me_lighting.slang)
     float4 extensionLights; // x = 1 lights of renderer extensions in the cluster bins (bindings 18, 19), y = lights per cluster
@@ -73,6 +75,10 @@ struct MEFrame
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
+
+// Data of materials and objects, one after another: the values of every material drawn this frame, entities' own values
+// (component MaterialValues, meProperty in generated shaders) and the objects' light records (me_baselight.slang).
+[[vk::binding(25, 0)]] StructuredBuffer<float4> meObjectData;
 
 static const float ME_PI = 3.14159265358979;
 
@@ -128,6 +134,7 @@ struct MEInstance
     float4 tint;      // linear rgba
     float roll;
     float highlight;  // editor selection glow 0..1
+    uint light;       // the light it brings along (me_baselight.slang: MEBaseLight::object)
 };
 
 float3 meRotate(float3 v, float yaw, float pitch, float roll)

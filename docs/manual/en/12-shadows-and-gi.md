@@ -45,6 +45,7 @@ Scene view → the **Draw mode** button (light icon) on the toolbar:
 - **Shadow texel density**: a checker, one square per shadow texel. Big squares near the camera = blurry shadows: lower the *Shadow distance*, raise the *Cascade resolution* or turn on fitting to the depth.
 - **Shadow updates this frame**: cascades drawn this frame bright, kept ones dark; in magenta the surfaces lit by a lamp whose tile was drawn this frame (look for lamps that redraw all the time).
 - **Contact shadows**: the contact shadow mask.
+- **Light sources**: where every surface takes the light of its surroundings from. Blue: the sky or the `AmbientLight`; green: light of its own that the object brings along; orange stripes: marked for baking, but not baked yet.
 
 The Game view always draws normally.
 
@@ -100,6 +101,25 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 | Too dark indoors | *Intensity* > 1, lamps (local lights work independently of SSGI) |
 
 Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the indirect light alone), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (red: freshly uncovered).
+
+## Light modes and what gets baked
+
+Lights and objects can already say what a bake of the scene's light should do with them. **The engine cannot bake light yet**, so until then every light works as *Live* and the settings change nothing in the picture.
+
+Every light (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) has a **Mode**:
+
+| Mode | With baked light | For |
+|---|---|---|
+| **Live** (default) | drawn every frame, bounces through SSGI | lights that move, blink or are switched |
+| **Mixed** | drawn every frame with its shadows; its bounced light is baked | a sun or a main lamp that stands still |
+| **Baked** | all of it is in the bake; it costs nothing in the game and does not light what moves directly | many small lamps that never change |
+
+What gets baked: every entity marked **Static** that has a model. To change that for one entity, add the component **Light Baking**:
+
+- **Mode**: *Lightmap* (as without the component), *Light probes* (it shadows and bounces light, but gets no lightmap: small or finely shaped things), *Excluded* (the bake does not see it).
+- **Resolution**: times the lightmap texels per meter. 2 is twice as fine each way, 0.5 half.
+
+The **Light sources** view shows what is marked. How the sources work together: `docs/design/base-light.md` in the engine's repository.
 
 ## Reflections of the surroundings
 

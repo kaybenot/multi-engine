@@ -6,14 +6,15 @@
 //                   sectors of the normal's hemisphere; a sample covers the sectors between its front
 //                   and back (a constant thickness), or, when it lies on one surface with the previous
 //                   sample, everything between the two; newly covered sectors take last frame's color
-//                   history at the sample; sectors nothing covers take the fallback (meIndirectFallback)
+//                   history at the sample; sectors nothing covers take the pixel's base light (meBaseRadiance, me_baselight.slang). A
+//                   pixel whose base light is complete (a lightmap) only looks for objects that are not in it
 //   csSsgiTemporal  accumulation over frames: motion vectors, rejection by depth and normal, history
 //                   length per pixel, the luminance's second moment (its variance); the history is counted
 //                   shorter when it is further from this frame's samples around the pixel than their noise,
 //                   and kept short for a few frames after the trace saw a moving object
 //   csSsgiFilter    joint bilateral a-trous 3 x 3 (plane distance, normal, luminance against its variance)
 //
-// Set 0 is the frame set (meFrame, the sky's harmonics: the fallback), set 1 the screen pass layout
+// Set 0 is the frame set (meFrame, the sky's harmonics, light records: the base light), set 1 the screen pass layout
 // (ScreenEffects::screenSet): 0 parameters, 1-8 textures, 9-10 samplers, 11-14 storage images.
 #include "me_core.slang"
 #include "me_lighting.slang"
@@ -36,6 +37,7 @@ struct SsgiParams
 [[vk::binding(2, 1)]] Texture2D<float4> tex1;
 [[vk::binding(3, 1)]] Texture2D<float4> tex2;
 [[vk::binding(4, 1)]] Texture2D<float4> tex3;
+[[vk::binding(4, 1)]] Texture2D<uint4> surfaceLights;  // trace: the objects' light records (full resolution; meDecodeBaseLight)
 [[vk::binding(5, 1)]] Texture2D<float4> tex4;
 [[vk::binding(6, 1)]] Texture2D<float4> tex5;
 [[vk::binding(7, 1)]] Texture2D<float4> tex6;
@@ -178,6 +180,10 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     if (dot(N, V) < 0.0)
         N = normalize(N - V * (dot(N, V) * 1.01));  // a normal facing away (interpolation, two-sided): onto the visible side
     float3 positionWS = mul(invView, float4(P, 1.0)).xyz;
+    MEBaseLight base = meNoBaseLight();
+    if (meSurfaceLightsDrawn())
+        base = meDecodeBaseLight(surfaceLights.Load(int3(fp, 0)));
+    bool complete = meBaseComplete(base);
     float4x4 prevViewProj = meColumns(meFrame.prevViewProj[0], meFrame.prevViewProj[1], meFrame.prevViewProj[2], meFrame.prevViewProj[3]);
 
     float radius = sp.trace.x;
@@ -189,7 +195,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float historyMip = sp.trace2.w - 1.0;
     float pyramidMip = sp.light.w - 1.0;
     float bounce = sp.light.x;
-    float fallbackScale = sp.light.y;
+    float fallbackScale = complete ? 1.0 : sp.light.y;
     float noiseSlice = ssgiNoise(float2(id.xy), sp.trace2.y);
     float noiseStep = ssgiHash(id.xy, sp.trace2.y);
 
@@ -279,6 +285,12 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                     // the sky: rays toward it escape, up to the direction of that pixel's camera ray
                     uLast = ssgiSector(sign * ssgiAcos(dot(normalize(meScreenViewRay(tuv, sp.uvToView)), V)) - n);
                     unknownOpen[side] = 1.0;
+                    havePrev = false;
+                    continue;
+                }
+                // what this pixel's lightmap already holds, light and occlusion of it: seen through
+                if (complete && meBaseComplete(meDecodeBaseLight(surfaceLights.Load(int3(spx, 0)))))
+                {
                     havePrev = false;
                     continue;
                 }
@@ -385,21 +397,22 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 float theta = (float(g) + 0.5) / 4.0 * SSGI_PI - SSGI_PI * 0.5 + n;
                 float3 dirView = V * cos(theta) + ortho * sin(theta);
                 float3 dirWS = normalize(mul(invView, float4(dirView, 0.0)).xyz);
-                float3 light = meIndirectFallback(positionWS, dirWS) * fallbackScale;
+                float3 light = meBaseRadiance(base, positionWS, dirWS) * fallbackScale;
                 float w = sectorAngle * groupSin[g] * sliceMeasure;
                 ssgiAdd(sh, light, dirWS, open * w);
                 ssgiAdd(offSh, light, dirWS, off * w);
             }
         }
     }
-    // the openness of the pixel: the known directions and the guess for the unknown ones (closed room: dark, terrain: sky)
+    // the openness of the pixel: the known directions and the guess for the unknown ones (closed room: dark, terrain: sky);
+    // a complete base light knows them
     float total = visOpen + visClosed + visOff;
-    float openness = total > 1e-4 ? (visOpen + visOffOpen) / total : 1.0;
+    float openness = total > 1e-4 && !complete ? (visOpen + visOffOpen) / total : 1.0;
     sh.y += offSh.y * openness;
     sh.cocg += offSh.cocg * openness;
     // covered sectors without a valid history: the average light of the covered ones with it, or (little known)
     // the fallback toward the normal times the openness
-    float3 around = meIndirectFallback(positionWS, nWS) * (fallbackScale * openness);
+    float3 around = meBaseRadiance(base, positionWS, nWS) * (fallbackScale * openness);
     float3 holeLight = knownWeight > 1e-6 ? lerp(around, knownLight / knownWeight, saturate(knownWeight / (0.1 * SSGI_PI))) : around;
     float3 ycc = meRgbToYCoCg(holeLight);
     sh.y += ycc.x * holeBasis;

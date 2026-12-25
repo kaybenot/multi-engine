@@ -39,6 +39,7 @@ uint32_t bytesPerPixel(Format f) {
         case Format::RG8Unorm:
         case Format::R16Float:
         case Format::D16Unorm: return 2;
+        case Format::RGBA16Uint:
         case Format::RGBA16Float:
         case Format::RG32Float: return 8;
         case Format::RGB32Float: return 12;

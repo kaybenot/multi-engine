@@ -29,7 +29,7 @@ struct ViewComponents {
     explicit ViewComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
           sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
-          localFog(r, kLocalFogVolumeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName) {}
+          localFog(r, kLocalFogVolumeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Model> model;
     ComponentHandle<ServerOnly> serverOnly;
@@ -43,6 +43,8 @@ struct ViewComponents {
     ComponentHandle<LocalFogVolume> localFog;
     ComponentHandle<Volume> volume;
     ComponentHandle<MaterialValues> materialValues;
+    ComponentHandle<Static> isStatic;
+    ComponentHandle<LightBaking> lightBaking;
 };
 const ViewComponents& viewComponents(const World& world) { return resolvedComponents<ViewComponents>(world.registry()); }
 
@@ -149,6 +151,13 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
     }
 }
 
+LightBakingRole lightBakingOf(const World& world, EntityId e) {
+    const ViewComponents& c = viewComponents(world);
+    if (c.isStatic.id == kInvalidComponent || !world.has(c.isStatic.id, e)) return {};
+    if (c.model.id == kInvalidComponent || !world.has(c.model.id, e)) return {};
+    return lightBakingOf(true, c.lightBaking.id != kInvalidComponent ? static_cast<const LightBaking*>(world.get(c.lightBaking.id, e)) : nullptr);
+}
+
 ItemView itemView(const SceneView& view) {
     ItemView v;
     v.position = view.cameraPosition;
@@ -182,6 +191,8 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
     const ViewComponents& c = viewComponents(world);
     const ComponentId transformId = c.transform.id, sunId = c.sun.id, ambientId = c.ambient.id;
     out.lights.clear();
+    out.baked = false;
+    out.sunMode = LightMode::Live;
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
         WorldPosition position;
@@ -214,6 +225,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 out.sunDirection = f.forward * -1.0f;  // shaders want the direction towards the light
                 out.sunCastShadows = sun->castShadows != 0;
                 out.sunShadowStrength = sun->shadowStrength;
+                out.sunMode = static_cast<LightMode>(sun->mode);
                 first = false;
                 continue;
             }
@@ -223,6 +235,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.direction = f.forward;
             unpackLinear(sun->color, l.color);
             l.intensity = sun->intensity;
+            l.mode = static_cast<LightMode>(sun->mode);
             out.lights.push_back(l);
         }
     }
@@ -245,6 +258,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.range = p->range;
             l.castShadows = p->castShadows != 0;
             l.shadowStrength = p->shadowStrength;
+            l.mode = static_cast<LightMode>(p->mode);
             out.lights.push_back(l);
         }
     if (const ComponentId id = c.spot.id; id != kInvalidComponent)
@@ -263,6 +277,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.outerAngle = p->outerAngle;
             l.castShadows = p->castShadows != 0;
             l.shadowStrength = p->shadowStrength;
+            l.mode = static_cast<LightMode>(p->mode);
             out.lights.push_back(l);
         }
     if (const ComponentId id = c.area.id; id != kInvalidComponent)
@@ -284,6 +299,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.twoSided = p->twoSided != 0;
             l.castShadows = p->castShadows != 0;
             l.shadowStrength = p->shadowStrength;
+            l.mode = static_cast<LightMode>(p->mode);
             out.lights.push_back(l);
         }
     out.fogVolumes.clear();

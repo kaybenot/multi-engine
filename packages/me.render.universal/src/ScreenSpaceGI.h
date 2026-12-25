@@ -43,6 +43,8 @@ public:
         RGTexture pyramid;         // ScreenEffects::recordDepthPyramid
         RGTexture normals;         // the prepass normals (full resolution)
         RGTexture motion;          // motion vectors (full resolution)
+        RGTexture surfaceLights;   // the objects' light records (full resolution); none: noSurfaceLights is bound
+        rhi::TextureView noSurfaceLights = {};
         Mat4 invProj;              // the (jittered) projection the depth was drawn with, inverted
         float preExposure = 1.0f;
         uint32_t pyramidMips = 1;

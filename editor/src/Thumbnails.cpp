@@ -331,7 +331,7 @@ bool Thumbnails::renderModel(rhi::CommandList& cmd, uint32_t frameIndex, const S
     if (source.mesh && renderer_->isErrorMesh(item.mesh)) return false;  // not imported (yet)
     item.material = renderer_->materialFor(source.material);
     render::SceneInstance& in = item.instance;
-    for (int i = 0; i < 4; ++i) in.color[i] = static_cast<float>((source.tint >> (i * 8)) & 255) / 255.0f;
+    in.tint = source.tint;
     in.scale[0] = source.scale.x;
     in.scale[1] = source.scale.y;
     in.scale[2] = source.scale.z;

@@ -282,7 +282,8 @@ bool ScreenSpaceGI::record(const Inputs& in) {
         b.uniformSize = sizeof(SsgiParams);
         return b;
     };
-    const RGTexture pyramid = in.pyramid, normals = in.normals, motion = in.motion;
+    const RGTexture pyramid = in.pyramid, normals = in.normals, motion = in.motion, lights = in.surfaceLights;
+    const rhi::TextureView noLights = in.noSurfaceLights;
     const rhi::Pipeline tracePipe = trace_, temporalPipe = temporal_, filterPipe = filter_;
     const auto reads = in.reads;
 
@@ -294,6 +295,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
         b.read(normals);
         b.read(motion);  // (samples on moving objects: their last position, and the pixel's history kept short)
         if (history) b.read(history);
+        if (lights) b.read(lights);
         b.write(rawA, RGUsage::StorageWrite);
         b.write(rawB, RGUsage::StorageWrite);
         return [=](RGContext& c) {
@@ -301,6 +303,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
             sb.textures[0] = c.view(pyramid);
             sb.textures[1] = c.view(normals);
             sb.textures[2] = history ? c.view(history) : rhi::TextureView{};
+            sb.textures[3] = lights ? c.view(lights) : noLights;
             sb.textures[7] = c.view(motion);
             sb.storage[0] = c.view(rawA);
             sb.storage[1] = c.view(rawB);

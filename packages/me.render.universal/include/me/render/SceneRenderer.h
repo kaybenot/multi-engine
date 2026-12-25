@@ -246,7 +246,8 @@ public:
     /// the surfaces, what was redrawn this frame, the contact shadow mask. None (default): no pass, no cost.
     enum class ShadowDebugView : uint8_t {
         None, Cascades, TexelDensity, Updates, ContactShadows,
-        SsgiLight, SsgiAccumulated, SsgiRaw, SsgiVisibility, SsgiHistory  // screen-space GI (docs/design/ssgi.md §5.4)
+        SsgiLight, SsgiAccumulated, SsgiRaw, SsgiVisibility, SsgiHistory,  // screen-space GI (docs/design/ssgi.md §5.4)
+        LightSources  // where every surface takes its base light from (docs/design/base-light.md)
     };
     void setShadowDebugView(ShadowDebugView view) { shadowDebug_ = view; }
     ShadowDebugView shadowDebugView() const { return shadowDebug_; }
@@ -387,6 +388,8 @@ private:
         rhi::Buffer ringBuffer = {};
         uint64_t instanceOffset = 0;
         size_t opaqueCount = 0;
+        bool lightRecords = false;     // an opaque item brings its own light (DrawItem::light)
+        bool surfaceLightsDrawn = false;  // the pass Surface Lights of this view
         size_t gbufferCount = 0;       // the first opaque items: drawn by the lighting path (LightingPath.h)
         bool shadowMapsBound = false;
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
@@ -490,6 +493,14 @@ private:
     RenderPath lightingPathFor_ = RenderPath::ClusteredForward;
     size_t lightingPathItems_ = 0;
     void drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView = 0);
+    // The pass Surface Lights (shaders/surfacelight.slang): the light records of the opaque items on the screen, for the
+    // passes that do not draw them. Only when an item has one (or the Light Sources view is on).
+    void drawSurfaceLights(RGContext& c);
+    RGTexture recordSurfaceLights(RGTexture depth, uint32_t samples);
+    rhi::TextureView noSurfaceLights(uint32_t samples);  // the placeholder: 1 x 1, nothing has a record
+    void recordLightSourcesView(uint32_t frameIndex, RGTexture lights);
+    void destroySurfaceLights();
+    void collectLightRecords(size_t firstRow);  // SceneInstance::light of sorted_, the records into valueData_
     // ---- GPU-driven work (src/GpuDriven.cpp, docs/design/gpu-culling.md)
     // One instanced draw of the opaque items (a run of sameDraw items): one indirect draw per culling view.
     struct CullBatch {
@@ -539,7 +550,7 @@ private:
     } extensionCuller_{*this};
     void recordExtensionCulling(rhi::CommandList& cmd, bool late);
     void drawExtensionsDisoccluded(RGContext& c, bool prepass);
-    enum class CulledPass : uint8_t { Camera, GBuffer, Prepass, Shadow };
+    enum class CulledPass : uint8_t { Camera, GBuffer, Prepass, SurfaceLights, Shadow };
     bool createGpuDriven(const std::string& shaderDirectory);
     void destroyGpuDriven();
     bool gpuLightsWanted(const SceneView& view) const;
@@ -806,6 +817,10 @@ private:
     uint64_t featureRegistryVersion_ = 0;
     std::vector<std::string> featureErrors_;
     ShadowDebugView shadowDebug_ = ShadowDebugView::None;
+    Image noSurfaceLights_[4];                // per sample count (1, 2, 4, 8), made on first use
+    rhi::PipelineLayout lightSourcesLayout_ = {};
+    rhi::Pipeline lightSourcesPipeline_ = {};
+    std::unordered_map<const SurfaceLight*, uint32_t> lightRecords_;  // this render()'s: their first row + 1
     MaterialHandle shadowDebugMaterial_ = 0;  // shadowdebug.slang (0: unavailable)
     std::array<float, 4> shadowDebugValues_[2] = {};  // what its block holds now (mode, cascades drawn)
     // GPU timing: three timestamps per frame in flight (start, shadows done, end)

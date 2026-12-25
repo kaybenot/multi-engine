@@ -179,6 +179,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     {
         std::string prepassError;
         prepassSpirv_ = readSpirv(dir + "prepass.psPrepass" + spv, &prepassError);
+        surfaceLightSpirv_ = readSpirv(dir + "surfacelight.psSurfaceLight" + spv, &prepassError);
         if (prepassSpirv_.empty()) logWarn("the depth prepass is unavailable ({}): no ambient occlusion and screen-space reflections", prepassError);
     }
     defaultPS_ = readSpirv(dir + "default.psMain" + spv, error);
