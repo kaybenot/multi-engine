@@ -142,8 +142,8 @@ public:
     /// rhi::Caps::multiDrawIndirect (WebGPU) every batch that may show is a call of its own.
     void setGpuCulling(GpuWork mode) { gpuCulling_ = mode; }
     /// Objects hidden behind others are not drawn (Project Settings > Rendering): needs culling on the GPU. The picture
-    /// is the same. Auto: from kOcclusionFrom opaque items, or from
-    /// kOcclusionFromParts terrain patches in the camera's view; On: whenever the GPU culls. Then casters hidden behind others,
+    /// is the same. Auto: from kOcclusionFrom opaque items or
+    /// kOcclusionFromTriangles triangles of them, or from kOcclusionFromParts terrain patches in the camera's view; On: whenever the GPU culls. Then casters hidden behind others,
     /// seen from the sun, are left out of its shadow maps too (on devices without multi-draw only with On: every batch would
     /// be two calls per cascade).
     void setOcclusionCulling(GpuWork mode) { occlusionCulling_ = mode; }
@@ -154,6 +154,7 @@ public:
     static constexpr uint32_t kGpuCullingFrom = 256;
     static constexpr uint32_t kGpuCullingFromSkinned = 64;
     static constexpr uint32_t kOcclusionFrom = 1024;
+    static constexpr uint32_t kOcclusionFromTriangles = 1'000'000;
     static constexpr uint32_t kOcclusionFromParts = 64;
     /// Occlusion culling of shadow casters by itself (tests, measurements).
     void setCasterOcclusionCulling(bool on) { casterOcclusion_ = tileOcclusion_ = on; }

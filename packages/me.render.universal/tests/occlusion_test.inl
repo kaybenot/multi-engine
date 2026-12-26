@@ -115,6 +115,32 @@ void testOcclusionCulling(AppWindow& app, SceneRenderer& scene, const std::strin
     scene.setShadowSettings(ShadowSettings{});
 }
 
+// Auto counts triangles too: a few very detailed objects are worth the test, a few plain ones are not.
+void testOcclusionAuto(AppWindow& app, SceneRenderer& scene) {
+    const MeshHandle detailed = scene.addMesh(makeSphereMesh(0.5f, 200, 100));  // about 40,000 triangles
+    scene.setGpuCulling(GpuWork::On);
+    scene.setOcclusionCulling(GpuWork::Auto);
+    SceneView view;
+    view.cameraPosition = {0, 2, 12};
+    view.view = lookAt(view.cameraPosition, {0, 1, 0}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.projection = perspective(view.fovY, 1.0f, view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    for (const bool many : {false, true}) {
+        std::vector<DrawItem> items;
+        for (int i = 0; i < 30; ++i) {
+            items.push_back(box({static_cast<float>(i % 6) - 2.5f, 0, -static_cast<float>(i / 6)}, {0.8f, 0.8f, 0.8f}, 0.7f, 0.7f, 0.7f));
+            if (many) items.back().mesh = detailed;
+        }
+        windowFrame(app, [&](rhi::CommandList& cmd, uint32_t frameIndex) {
+            scene.ensureTarget(128, 128);
+            scene.render(cmd, frameIndex, view, items);
+        });
+        CHECK(scene.lastOcclusionCulled() == many);
+    }
+    scene.setGpuCulling(GpuWork::Auto);
+}
+
 // Lamps with shadows over many boxes: their tiles culled on the GPU look like those culled on the CPU, and a kept tile is
 // drawn again exactly when a caster in it came, went or changed.
 void testLocalLightShadows(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {

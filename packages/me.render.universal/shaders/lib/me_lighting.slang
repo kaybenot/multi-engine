@@ -515,6 +515,9 @@ float3 meShadeLight(MEBrdf b, MELight light, float3 p, float4 mask)
     s.radiance *= meLocalLightShadow(light, place, n, mask);
     return meTypeLight(b, light, s, p);
 #else
+    // turned away from it: nothing to light, so no shadow to look up (an area light's highlight has a direction of its own)
+    if (max(dot(b.n, s.l), dot(b.n, s.specularL)) <= 0)
+        return 0;
     s.radiance *= meLocalLightShadow(light, p, b.n, mask);
     return meDirect(b, s.l, s.specularL, s.specularA, s.specularNorm, s.radiance);
 #endif

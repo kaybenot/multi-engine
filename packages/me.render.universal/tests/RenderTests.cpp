@@ -2135,6 +2135,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         }
         if (g_occlusionOnly) {
             testOcclusionCulling(app, scene, outPrefix);
+            testOcclusionAuto(app, scene);
             testShadowCasterOcclusion(app, scene, outPrefix);
             testTileOcclusion(app, scene, outPrefix);
             testTerrainOcclusion(app, scene, outPrefix);

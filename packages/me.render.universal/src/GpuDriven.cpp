@@ -177,7 +177,12 @@ bool SceneRenderer::gpuCullingWanted(size_t opaqueCount) const {
 
 bool SceneRenderer::occlusionWanted(size_t opaqueCount) const {
     if (occlusionCulling_ == GpuWork::Off || !cullLatePipeline_ || !effects_ || capture_.active) return false;
-    return occlusionCulling_ == GpuWork::On || opaqueCount >= kOcclusionFrom;
+    if (occlusionCulling_ == GpuWork::On || opaqueCount >= kOcclusionFrom) return true;
+    // few but detailed objects (a scanned building in some hundred pieces): the test costs the same, hidden triangles do not
+    uint64_t triangles = 0;
+    for (size_t i = 0; i < std::min(opaqueCount, sorted_.size()); ++i)
+        if ((triangles += itemIndices(sorted_[i]).count / 3) >= kOcclusionFromTriangles) return true;
+    return false;
 }
 
 // Parts of extensions alone (a terrain with few objects on it): the scene's items may stay on the CPU then.
