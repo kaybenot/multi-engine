@@ -554,4 +554,4 @@ Against the path tracer (`ssgi_quality --motion off`, 640 × 360), mean error / 
 
 Flicker in the first view of the demo, camera still, change of a block of 16 × 16 pixels a frame, median / 90th percentile: High 0.20 / 0.41 % by day and 0.15 / 0.35 % at night, Ultra 0.19 / 0.39 and 0.15 / 0.34 %.
 
-What is lost: light in gaps narrower than four pixels, and a little more softness where two surfaces of very different light meet far away. The saving is about three quarters of the passes at low resolution; times on a card: [benchmark](ssgi-benchmark.md).
+What is lost: light in gaps narrower than four pixels, and a little more softness where two surfaces of very different light meet far away. On an RTX 3070 at 2560 × 1440 High adds 1.3 ms to a frame instead of 4.8, Medium 1.0 instead of 3.3 ([benchmark](ssgi-benchmark.md)).
