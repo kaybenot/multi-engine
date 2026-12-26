@@ -128,9 +128,12 @@ void csPatchArguments(uint3 id : SV_DispatchThreadID)
     const float day = liveDay(), before = asfloat(liveArguments[4]);
     liveArguments[4] = asuint(day);
     liveArguments[5] = asuint(before > 0.0 ? max(day / before, 1e-6) : 0.0);
-    // how many patches of the last update saw their light change: from one in 25 on nobody rests, for as long as it lasts and a little longer
-    const float changing = min(float(liveArguments[6]) * 25.0 / max(float(liveArguments[3]), 64.0), 1.0);
+    // How many patches of the last update saw their light change: from one in 14 on nobody rests, for as long as it lasts and a little
+    // longer. One in 30 takes noise for a change at any time. Only those count that knew their light: a camera that moves makes new
+    // ones all the time, and they change while they learn.
+    const float changing = saturate(float(liveArguments[6]) * 25.0 / max(float(liveArguments[8]), 64.0) - 0.75);
     liveArguments[6] = 0;
+    liveArguments[8] = 0;
     liveArguments[7] = asuint(max(changing > 0.2 ? changing : 0.0, asfloat(liveArguments[7]) * 0.97));
     const uint list = lp.counts.y;
     const uint wanted = min(liveRequests[list ^ 1], lp.counts.w);
@@ -393,8 +396,12 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         count = min(count, window);
         lampFrames = min(lampFrames, max(window - 2.0, 1.0));
     }
-    if (changes > 0)
-        InterlockedAdd(liveArguments[6], 1);
+    if (known >= 16.0)
+    {
+        InterlockedAdd(liveArguments[8], 1);
+        if (changes > 0)
+            InterlockedAdd(liveArguments[6], 1);
+    }
     const PatchLight before = patchRead(patch);
     const float part = 1.0 / frames;
     now.y = lerp(before.y, now.y, part);
