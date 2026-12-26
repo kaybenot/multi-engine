@@ -227,6 +227,34 @@ public enum GlobalIlluminationMethod
     RayTraced = 4,
 }
 
+/// <summary>How the edges of the picture are smoothed (<see cref="GraphicsSettings.AntiAliasing"/>).</summary>
+public enum AntiAliasingMethod
+{
+    /// <summary>Not at all.</summary>
+    None = 0,
+    /// <summary>A quick filter over the finished picture.</summary>
+    Fxaa = 1,
+    /// <summary>A better filter over the finished picture.</summary>
+    Smaa = 2,
+    /// <summary>From many frames: the smoothest, also for shiny surfaces and leaves; a little softer. Upscalers need it.</summary>
+    Taa = 3,
+    /// <summary>Two samples per pixel: sharp edges without older frames. Shiny surfaces and cut-out leaves stay as they are.</summary>
+    Msaa2 = 4,
+    /// <summary>Four samples per pixel.</summary>
+    Msaa4 = 5,
+    /// <summary>Eight samples per pixel, where the graphics card can.</summary>
+    Msaa8 = 6,
+}
+
+/// <summary>How the lights reach the pixels (<see cref="GraphicsSettings.RenderPath"/>). Both look the same.</summary>
+public enum RenderPathMethod
+{
+    /// <summary>Every surface is lit while it is drawn (Forward+).</summary>
+    ClusteredForward = 0,
+    /// <summary>Surfaces are drawn first and lit afterwards, each pixel once (package me.render.deferred).</summary>
+    Deferred = 1,
+}
+
 /// <summary>Quality of live light from ray tracing (<see cref="GraphicsSettings.LiveLight"/>).</summary>
 public enum LiveLightQuality
 {
@@ -261,6 +289,9 @@ public static class GraphicsSettings
     private static extern int NativeRayTracing();
     [DllImport("me.rendering", EntryPoint = "meRenderingSurfaceCache")]
     private static extern int NativeSurfaceCache();
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingRenderPaths")]
+    private static extern int NativeRenderPaths();
 
     [DllImport("me.rendering", EntryPoint = "meRenderingGraphicsApiAvailable")]
     private static extern int NativeApiAvailable(int api);
@@ -426,6 +457,35 @@ public static class GraphicsSettings
 
     /// <summary>The graphics card has what <see cref="SurfaceCache"/> needs. It does not need ray tracing units, but is faster with them.</summary>
     public static bool SurfaceCacheSupported => NativeSurfaceCache() != 0;
+
+    /// <summary>
+    /// How edges are smoothed for this player; null = the quality level's setting. It changes in the next frame. An upscaler
+    /// (<see cref="Upscaling.Upscaler"/>) smooths them itself and only runs with <see cref="AntiAliasingMethod.Taa"/>.
+    /// Cameras without <see cref="CameraEffects.AntiAliasing"/> get FXAA in place of TAA and MSAA.
+    /// </summary>
+    public static AntiAliasingMethod? AntiAliasing
+    {
+        get { float v = NativeGetShadowOverride(8); return v < 0 ? null : (AntiAliasingMethod)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(8, value is null ? -1f : (float)(int)value.Value);
+    }
+
+    /// <summary>
+    /// How the lights reach the pixels for this player; null = Project Settings &gt; Rendering &gt; Render path. It changes in the
+    /// next frame; the first change can take a moment, because the driver prepares shaders for it. Where the chosen path is
+    /// not there (<see cref="IsRenderPathAvailable"/>) the scene is drawn with clustered forward.
+    /// </summary>
+    public static RenderPathMethod? RenderPath
+    {
+        get { float v = NativeGetShadowOverride(9); return v < 0 ? null : (RenderPathMethod)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(9, value is null ? -1f : (float)(int)value.Value);
+    }
+
+    /// <summary>
+    /// True when this game can draw with the path: clustered forward always, deferred when the project has the package
+    /// me.render.deferred and the graphics card can do it. Known from the first frame on; false on a dedicated server.
+    /// </summary>
+    /// <param name="path">The path to ask for.</param>
+    public static bool IsRenderPathAvailable(RenderPathMethod path) => (NativeRenderPaths() >> (int)path & 1) != 0;
 
     /// <summary>
     /// The quality level the client renders with: an index into Project Settings &gt; Quality
