@@ -2,7 +2,7 @@
 
 A second live method next to [live light](live-light.md) and [screen-space GI](ssgi.md), and one place where a map, a quality level or the player chooses between them. Builds on live light's cache of places, scene for rays and settings (package `me.livelight`).
 
-Status: done, package ABI 91. Checked on a software driver against a path tracer (section 8). **Not measured on a graphics card yet**.
+Status: done, package ABI 99. Checked on a software driver against a path tracer (section 8). **Not measured on a graphics card yet**.
 
 ## 1. Decision
 

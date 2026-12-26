@@ -457,13 +457,26 @@ void ShadowPlanner::resolveCache(bool enabled) {
     next.reserve(views_.size());
     for (ShadowView& v : views_) {
         auto it = cache_.find(v.key);
-        const bool valid = enabled && !v.changed && it != cache_.end() && it->second.x == v.x && it->second.y == v.y && it->second.size == v.size &&
-                           it->second.hash == v.hash;
-        v.render = !valid;
-        next[v.key] = {v.x, v.y, v.size, v.hash};
+        const bool same = it != cache_.end() && it->second.x == v.x && it->second.y == v.y && it->second.size == v.size;
+        v.render = !(enabled && !v.changed && same && it->second.hash == v.hash);
+        v.hasPyramid = same && it->second.hasPyramid;
+        if (v.hasPyramid) v.pyramidViewProj = it->second.pyramidViewProj;
+        next[v.key] = {v.x, v.y, v.size, v.hash, v.hasPyramid, v.pyramidViewProj};
     }
     // Lights without tiles this frame are forgotten: another light may draw over their old tiles.
     cache_.swap(next);
+}
+
+void ShadowPlanner::pyramidDrawn(const ShadowView& v) {
+    if (auto it = cache_.find(v.key); it != cache_.end()) {
+        it->second.hasPyramid = true;
+        it->second.pyramidViewProj = v.viewProj;
+    }
+}
+
+void ShadowPlanner::forgetPyramids() {
+    for (ShadowView& v : views_) v.hasPyramid = false;
+    for (auto& [key, entry] : cache_) entry.hasPyramid = false;
 }
 
 }  // namespace me::render
