@@ -209,11 +209,11 @@ bool ScreenEffects::uploadParams(uint32_t frameIndex, const void* data, size_t b
     return post_->uploadParams(frameIndex, data, bytes, buffer, offset);
 }
 
-void ScreenEffects::screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline, rhi::ResourceSet set, uint32_t gx, uint32_t gy) {
+void ScreenEffects::screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline, rhi::ResourceSet set, uint32_t gx, uint32_t gy, uint32_t gz) {
     if (!pipeline || !set) return;
     cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
     cmd.bindSets(rhi::BindPoint::Compute, screenLayout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
-    cmd.dispatch(std::max(gx, 1u), std::max(gy, 1u), 1);
+    cmd.dispatch(std::max(gx, 1u), std::max(gy, 1u), gz);
 }
 
 bool ScreenEffects::ensure(MipImage& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage,
@@ -402,11 +402,11 @@ bool ScreenEffects::recordOcclusionPyramid(RenderGraph& g, uint32_t target, uint
     std::array<Step, kSteps> steps{};
     uint32_t w = d.width, h = d.height;
     for (uint32_t i = 0; i * 4 < t.occlusion.mipCount; ++i) {
-        float size[8] = {};
-        set4(size, static_cast<float>(w), static_cast<float>(h), static_cast<float>(d.samples), 65536.0f);
+        OcclusionParams params;
+        set4(params.size, static_cast<float>(w), static_cast<float>(h), static_cast<float>(d.samples), 65536.0f);
         steps[i].width = w;
         steps[i].height = h;
-        if (!uploadParams(frameIndex, size, sizeof(size), steps[i].buffer, steps[i].offset)) return false;
+        if (!uploadParams(frameIndex, &params, sizeof(params), steps[i].buffer, steps[i].offset)) return false;
         w = (w + 15) / 16;
         h = (h + 15) / 16;
     }
@@ -425,7 +425,7 @@ bool ScreenEffects::recordOcclusionPyramid(RenderGraph& g, uint32_t target, uint
                 ScreenBindings s;
                 s.uniform = steps[i].buffer;
                 s.uniformOffset = steps[i].offset;
-                s.uniformSize = 32;
+                s.uniformSize = sizeof(OcclusionParams);
                 s.storageFormat = rhi::Format::R32Float;
                 if (i > 0) {
                     s.textures[0] = img.mips[i * 4 - 1];
@@ -476,65 +476,120 @@ RGTexture ScreenEffects::shadowPyramidTexture(RenderGraph& g) {
 }
 
 bool ScreenEffects::recordShadowPyramid(RenderGraph& g, uint32_t frameIndex, RGTexture cascades, std::span<const ShadowLayer> layers) {
-    const rhi::Pipeline first = screenPipeline("occlusion.csShadowPyramid"), next = screenPipeline("occlusion.csOcclusionPyramid");
-    if (!first || !next || !shadowPyramidImage_.image || !cascades || layers.empty()) return false;
-    struct Step {
-        rhi::TextureView source;  // of the first step: the shadow map's layer
-        rhi::Buffer buffer;
-        uint64_t offset = 0;
-        uint32_t groups = 0;
-    };
-    const uint32_t mips = shadowPyramidImage_.mipCount, count = (mips + 3) / 4;
-    std::vector<Step> steps(size_t{count} * layers.size());  // (step by step, every cascade in each)
-    for (size_t l = 0; l < layers.size(); ++l) {
-        const uint32_t* place = shadowPyramid_.place[layers[l].cascade];
-        uint32_t size = shadowPyramidResolution_;
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t to = i * 4, from = to - 1;  // the first mip written, the one read
-            float params[8] = {};
-            set4(params, static_cast<float>(size), static_cast<float>(size), 1.0f, static_cast<float>(1u << (mips - 1 - to)));
-            set4(params + 4, i > 0 ? static_cast<float>(place[0] >> (from + 1)) : 0.0f, i > 0 ? static_cast<float>(place[1] >> (from + 1)) : 0.0f,
-                 static_cast<float>(place[0] >> (to + 1)), static_cast<float>(place[1] >> (to + 1)));
-            Step& s = steps[i * layers.size() + l];
-            s.source = layers[l].view;
-            s.groups = i == 0 ? (size + 31) / 32 : (size + 15) / 16;
-            if (!uploadParams(frameIndex, params, sizeof(params), s.buffer, s.offset)) return false;
-            size = i == 0 ? (size + 31) / 32 : (size + 15) / 16;  // (of the last mip written)
-        }
-    }
-    const RGTexture pyramid = shadowPyramidTexture(g);
-    const MipImage img = shadowPyramidImage_;
-    ScreenEffects* self = this;
-    const size_t perStep = layers.size();
-    g.addPass("Shadow Occlusion Pyramid", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
-        b.read(cascades);
-        b.readWrite(pyramid, RGUsage::StorageReadWrite);
-        b.sideEffects();  // later frames read it too
-        return [=](RGContext& c) {
-            for (uint32_t i = 0; i < count; ++i) {
-                if (i > 0)
-                    c.cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::ComputeShader,
-                                                     rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead});
-                for (size_t l = 0; l < perStep; ++l) {
-                    const Step& step = steps[i * perStep + l];
-                    ScreenBindings s;
-                    s.uniform = step.buffer;
-                    s.uniformOffset = step.offset;
-                    s.uniformSize = 32;
-                    s.storageFormat = rhi::Format::R32Float;
-                    s.textures[0] = i > 0 ? img.mips[i * 4 - 1] : step.source;
-                    if (i > 0) s.layouts[0] = rhi::Layout::General;
-                    for (uint32_t m = 0; m < 4; ++m) s.storage[m] = i * 4 + m < img.mipCount ? img.mips[i * 4 + m] : rhi::TextureView{};
-                    self->screenDispatch(c.cmd, i > 0 ? next : first, self->screenSet(frameIndex, s), step.groups, step.groups);
-                }
-            }
-        };
-    });
+    if (!shadowPyramidImage_.image || !cascades || layers.empty()) return false;
+    std::vector<PyramidPart> parts;
+    for (const ShadowLayer& l : layers)
+        parts.push_back({l.view, 0, 0, shadowPyramidResolution_, shadowPyramid_.place[l.cascade][0], shadowPyramid_.place[l.cascade][1], shadowPyramidImage_.mipCount});
+    if (!recordShadowParts(g, frameIndex, "Shadow Occlusion Pyramid", cascades, shadowPyramidTexture(g), shadowPyramidImage_, parts)) return false;
     for (const ShadowLayer& l : layers) {
         shadowPyramid_.viewProj[l.cascade] = l.viewProj;
         shadowPyramid_.valid[l.cascade] = true;
     }
     shadowPyramidImage_.valid = true;
+    return true;
+}
+
+uint32_t ScreenEffects::atlasTileMips(uint32_t size) { return static_cast<uint32_t>(std::countr_zero(std::max(size / 4, 1u))) + 1; }
+
+bool ScreenEffects::prepareAtlasPyramid(uint32_t atlasSize, Vec3 origin, bool& lost) {
+    frameAtlasPyramid_ = {};
+    lost = false;
+    if (!ready_ || atlasSize < 64 || !std::has_single_bit(atlasSize)) return false;  // (the settings only have powers of two)
+    const rhi::Texture before = atlasPyramidImage_.image;
+    const uint32_t size = atlasSize / 4;
+    // (the largest tiles are a quarter of the atlas)
+    if (!ensure(atlasPyramidImage_, "Local Shadow Occlusion Pyramid", size, size, rhi::Format::R32Float, rhi::texture_usage::Storage | rhi::texture_usage::Sampled,
+                rhi::VisualizeHint::DepthReversed, atlasTileMips(atlasSize / 4))) {
+        destroy(atlasPyramidImage_);
+        lost = true;
+        return false;
+    }
+    lost = atlasPyramidImage_.image != before || lengthSq(origin - atlasPyramidOrigin_) > 0.0f;
+    atlasPyramidOrigin_ = origin;
+    return true;
+}
+
+RGTexture ScreenEffects::atlasPyramidTexture(RenderGraph& g) {
+    if (!frameAtlasPyramid_) frameAtlasPyramid_ = import(g, "Local Shadow Occlusion Pyramid", atlasPyramidImage_, true);
+    return frameAtlasPyramid_;
+}
+
+bool ScreenEffects::recordAtlasPyramid(RenderGraph& g, uint32_t frameIndex, RGTexture atlas, rhi::TextureView atlasView, std::span<const AtlasTile> tiles) {
+    if (!atlasPyramidImage_.image || !atlas || tiles.empty()) return false;
+    std::vector<PyramidPart> parts;
+    for (const AtlasTile& t : tiles) parts.push_back({atlasView, t.x, t.y, t.size, t.x / 2, t.y / 2, std::min(atlasTileMips(t.size), atlasPyramidImage_.mipCount)});
+    if (!recordShadowParts(g, frameIndex, "Local Shadow Occlusion Pyramid", atlas, atlasPyramidTexture(g), atlasPyramidImage_, parts)) return false;
+    atlasPyramidImage_.valid = true;
+    return true;
+}
+
+bool ScreenEffects::recordShadowParts(RenderGraph& g, uint32_t frameIndex, const char* name, RGTexture source, RGTexture pyramid, const MipImage& image,
+                                      std::span<const PyramidPart> parts) {
+    const rhi::Pipeline first = screenPipeline("occlusion.csShadowPyramid"), next = screenPipeline("occlusion.csOcclusionPyramid");
+    if (!first || !next) return false;
+    struct Step {
+        rhi::TextureView source;  // of the first step: the shadow map
+        uint32_t from = 0;        // the first mip written: 0, 4, 8 ...
+        rhi::Buffer buffer;
+        uint64_t offset = 0;
+        uint32_t groups = 0, count = 0;
+    };
+    // parts that one dispatch can fill: of one source and size (tiles come in a few sizes, the largest first)
+    std::vector<std::pair<size_t, size_t>> runs;  // parts [first, last)
+    uint32_t mips = 0;
+    for (size_t p = 0; p < parts.size(); ++p) {
+        mips = std::max(mips, parts[p].mips);
+        const PyramidPart& head = parts[runs.empty() ? 0 : runs.back().first];
+        if (runs.empty() || parts[p].source != head.source || parts[p].size != head.size || p - runs.back().first >= kPyramidParts) runs.push_back({p, p});
+        runs.back().second = p + 1;
+    }
+    std::vector<Step> steps;  // (step by step, every run in each)
+    for (uint32_t to = 0; to < mips; to += 4)
+        for (const auto& [begin, end] : runs) {
+            const PyramidPart& head = parts[begin];
+            if (to >= head.mips) continue;
+            const uint32_t from = to - 1;  // the mip read
+            // (of the source: what the mips before it left of the part)
+            const uint32_t size = to == 0 ? head.size : (head.size + (2u << to) - 1) >> (to + 1);
+            OcclusionParams params;
+            set4(params.size, static_cast<float>(size), static_cast<float>(size), 1.0f, static_cast<float>(1u << (head.mips - 1 - to)));
+            for (size_t k = begin; k < end; ++k) {
+                const PyramidPart& p = parts[k];
+                set4(params.places[k - begin], static_cast<float>(to > 0 ? p.toX >> (from + 1) : p.x), static_cast<float>(to > 0 ? p.toY >> (from + 1) : p.y),
+                     static_cast<float>(p.toX >> (to + 1)), static_cast<float>(p.toY >> (to + 1)));
+            }
+            Step& s = steps.emplace_back();
+            s.source = head.source;
+            s.from = to;
+            s.groups = to == 0 ? (size + 31) / 32 : (size + 15) / 16;
+            s.count = static_cast<uint32_t>(end - begin);
+            if (!uploadParams(frameIndex, &params, sizeof(params), s.buffer, s.offset)) return false;
+        }
+    const MipImage img = image;
+    ScreenEffects* self = this;
+    g.addPass(name, RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(source);
+        b.readWrite(pyramid, RGUsage::StorageReadWrite);
+        b.sideEffects();  // later frames read it too
+        return [=, steps = std::move(steps)](RGContext& c) {
+            uint32_t last = 0;
+            for (const Step& step : steps) {
+                if (step.from != last)
+                    c.cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::ComputeShader,
+                                                     rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead});
+                last = step.from;
+                ScreenBindings s;
+                s.uniform = step.buffer;
+                s.uniformOffset = step.offset;
+                s.uniformSize = sizeof(OcclusionParams);
+                s.storageFormat = rhi::Format::R32Float;
+                s.textures[0] = step.from > 0 ? img.mips[step.from - 1] : step.source;
+                if (step.from > 0) s.layouts[0] = rhi::Layout::General;
+                for (uint32_t m = 0; m < 4; ++m) s.storage[m] = step.from + m < img.mipCount ? img.mips[step.from + m] : rhi::TextureView{};
+                self->screenDispatch(c.cmd, step.from > 0 ? next : first, self->screenSet(frameIndex, s), step.groups, step.groups, step.count);
+            }
+        };
+    });
     return true;
 }
 
@@ -685,6 +740,7 @@ void ScreenEffects::shutdown() {
     targets_.clear();
     destroy(shadowPyramidImage_);
     shadowPyramid_ = {};
+    destroy(atlasPyramidImage_);
     rhi::Device& device = *ctx_;
     for (auto& [entry, p] : screenPipelines_)
         if (p) device.destroyPipeline(p);

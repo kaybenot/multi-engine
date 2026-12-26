@@ -237,6 +237,43 @@ lamps, lights x objects for a town of them.
 pipeline. With compaction their draws are put together whatever the material: one call per mesh arena page (and per culling
 mode of the materials) covers a tile or a cascade.
 
+### Casters that a lamp cannot see
+
+**Goal.** A lamp's range reaches through walls. In a building every tile drew the furniture of the rooms around the lamp, none of which its light
+reaches, and tiles are drawn again in every frame in which something moves under the lamp.
+
+**Decision.** The two steps of the sun's casters (section 5), for the tiles drawn this frame. A caster that lies behind others in a tile changes
+nothing in it, so the shadow map stays the same to the last bit.
+
+1. `csCull` tests a tile's casters against the pyramid of the tile as it was last drawn, with the matrix of that time.
+2. When all tiles have had their first draw, "Local Shadow Occlusion Pyramid" builds the pyramid of the drawn tiles again, and
+   "Shadows (Disoccluded)" tests what was put aside and draws what the lamp sees after all, in chunks like the first draw.
+
+- **The pyramid** is one R32F texture laid out like the atlas at a quarter of its size. Tiles are powers of two and aligned to their size, so the
+  mips of a tile stay inside its part. Equal tiles share a dispatch, one group layer per tile: with one dispatch per tile, 64 lamps cost
+  1.2 ms more CPU time.
+- **The old pyramid is only a hint.** It decides what is drawn first. A tile that moved in the atlas, changed its size or shows another light
+  either has no old pyramid (then everything is drawn at once) or a wrong guess, which the second step puts right in the same frame.
+- **The margin** by which a caster must be behind grows with the size of the coordinates, because the perspective matrix of a tile rounds more than a
+  cascade's.
+- On wherever the test of the sun's casters is. `SceneRenderer::setTileOcclusionCulling` turns it off alone.
+
+### Animated characters before they are posed: not built
+
+Hidden characters are already left out of the camera's passes, the cascades and now the tiles, by their posed bounds. What a hidden character still
+costs is its pose, and that is too little to be worth what leaving it out would need:
+
+- **The pose on the CPU** takes 1.6 to 5 µs per character (`animation_bench --quick`, 1000 characters: one clip 1.6, a cross-fade 2.4, a blend tree 2.8,
+  two layers 5.0). The CPU knows what is hidden only from a result the GPU sends back a few frames later, so whoever steps out from behind a
+  corner would show an old pose first. Hit capsules and attached objects need the pose anyway.
+- **Skinning on the GPU**: 200 characters of about 1,300 vertices take 0.044 ms on an RTX 3070 ([benchmark](shadows-gi-benchmark.md)). Scaled by the
+  number of vertices, an estimate, that is about 3 µs for a character of 15,000 vertices and 10 µs for one of 60,000. One that the camera does
+  not see but the sun or a lamp does has to be skinned all the same.
+
+It pays from about a hundred hidden characters of 60,000 vertices (an estimated 1 ms), or with expensive blend shapes. The way to do it then:
+cull before skinning, let the skinning shader leave early for instances nobody needs, and skin the rest after the second tests. The
+"Object Motion" pass draws posed objects without culling and live light reads the skinned vertices, so both have to count as needing them.
+
 ## 7. Tests
 
 - `render_tests --gpu`: `testGpuDriven` (480 x 270, 600+ boxes, two parts of one mesh per box, 300 point lights,
@@ -260,6 +297,8 @@ mode of the materials) covers a tile or a cascade.
   opens, a box that rises above it, 14 frames each with cascades drawn every frame and in turns, 16 and 32 bit maps, one cascade of an
   odd size: 0 pixels differ. `testTerrainOcclusion`: hills with a few objects and a wall that disappears, forward and deferred, with and without
   the prepass and MSAA, a terrain alone, and objects culled on the CPU: 0 pixels differ. Both on the Full and the Compat tier, with validation.
+- `testTileOcclusion` (also with `--occlusion-only`): lamps among walls and boxes that move, with every frame compared to the one without the test: 0
+  pixels differ on the Full and the Compat tier, with validation, and with WebGPU (Dawn over Vulkan). With the second step switched off by hand up to 4,396 pixels are wrong, so the test notices it.
 - Mesa's lavapipe (25.2 at least) has a bug these tests ran into: a `vkCmdDrawIndexedIndirect` after a `vkCmdDrawIndexedIndirectCount` still takes the
   earlier call's count. `ExtensionCuller::draw` always gives a count where the device can.
 - `testCullingOrder` (also with `--occlusion-only`): 1200 places with six boxes of other colors at exactly the same depth, as instances and
@@ -307,13 +346,29 @@ cost 1.7 to 1.9 ms of 440 (`outdoor`) and 2560 (`many`). The threshold of 64 ter
 
 Where buildings hide casters the frame takes less than half the time. Where nothing is hidden the test costs about 0.1 ms, which does not call for another threshold of Auto.
 
+**Casters of lamps** (`render_bench --scene rooms`: 64 rooms full of furniture, a lamp and a walking person in each; on a software renderer, 4 CPU cores,
+so only the ratio means something; **not measured on a graphics card yet**), without (`--caster-occlusion sun`) and with the test:
+
+| ms | without | with |
+|---|---|---|
+| Shadows | 2865 | 1169 |
+| Local Shadow Occlusion Pyramid | | 1.9 |
+| Shadows (Disoccluded) | 0.3 | 9.7 |
+| Frame, GPU | 3121 | 1428 |
+| CPU | 3.88 | 4.04 |
+
+Casters hidden: 16,515 and 31,494; tiles drawn per frame: 76; shadow draw calls: 84 and 160, as every drawn tile has a second draw. In the `city` scene, whose lamps stand
+outside the houses, only 125 more casters of 24,000 are hidden: no gain is to be expected there.
+
 ## 8. Follow-ups
 
 - (Done) A shared mesh arena, so that multi-draw covers different meshes: [mesh-arena.md](mesh-arena.md).
 - (Done) Local light shadow tiles culled on the GPU, occlusion culling.
 - (Done) Occlusion culling of the sun's shadow casters and of terrain patches.
-- The same for the tiles of local lights (now the larger part of the shadow pass while things move under lamps), and for terrain in the cascades.
-- Occlusion culling of skinned meshes before they are skinned, grass and trees drawn by `me.vegetation` itself, and effects.
-- Measurements of the terrain patches on a graphics card.
+- (Done) The same for the tiles of local lights ([section 6](#casters-that-a-lamp-cannot-see)).
+- Occlusion culling of terrain in the cascades.
+- Leaving out the skinning of hidden characters, once it pays ([section 6](#animated-characters-before-they-are-posed-not-built)).
+- Occlusion culling of grass and trees drawn by `me.vegetation` itself, and effects.
+- Measurements of the terrain patches and of the casters of lamps on a graphics card.
 - (Done) Culling on WebGPU, textures in `MaterialValues`.
 - (Done) The pointer on in-world UI whose texture comes from `MaterialValues`: [game-ui-stage6.md](game-ui-stage6.md).

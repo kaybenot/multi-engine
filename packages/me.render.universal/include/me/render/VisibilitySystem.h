@@ -33,7 +33,7 @@ protected:
         int layer = -1;           // cascade layer, -1 = atlas
         uint32_t view = 0;        // atlas: index into the planner's views
         int cullView = -1;        // >= 0: the casters are culled on the GPU, drawn with this view's indirect draws
-        int lateView = -1;        // >= 0: a second draw, of what the occlusion test put aside by mistake
+        int lateView = -1;        // >= 0: a second draw, of what the occlusion test put aside although the light sees it
     };
     // The casters of every shadow view planned for this frame, from the first `opaqueCount` items of sorted_:
     // fills shadowCasters_ and shadowDraws_ (a cascade kept from an earlier frame is drawn again when something
