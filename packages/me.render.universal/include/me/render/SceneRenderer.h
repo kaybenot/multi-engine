@@ -153,9 +153,11 @@ public:
     static constexpr uint32_t kGpuCullingFromSkinned = 64;
     static constexpr uint32_t kOcclusionFrom = 1024;
     static constexpr uint32_t kOcclusionFromParts = 64;
-    /// Occlusion culling of the sun's shadow casters by itself (tests, measurements).
-    void setCasterOcclusionCulling(bool on) { casterOcclusion_ = on; }
+    /// Occlusion culling of shadow casters by itself (tests, measurements).
+    void setCasterOcclusionCulling(bool on) { casterOcclusion_ = tileOcclusion_ = on; }
+    void setTileOcclusionCulling(bool on) { tileOcclusion_ = on; }  // of local lights' tiles alone
     bool lastCastersOcclusionCulled() const { return lastCasterOcclusion_; }
+    bool lastTilesOcclusionCulled() const { return lastTileOcclusion_; }  // (of local lights' tiles that were drawn)
     /// What the last render() ran on the GPU (tests, statistics).
     bool lastLightsOnGpu() const { return lastLightsOnGpu_; }
     bool lastCulledOnGpu() const { return lastCulledOnGpu_; }
@@ -475,7 +477,7 @@ private:
         Mat4 occluderViewProj;               // what this frame's depth is drawn with
         uint32_t cameraViews = 1;            // 1, or 2 with the late view
         uint64_t visibleOffset = 0, placesOffset = 0;  // bit fields (shaders/lib/me_cullbits.slang): items (view x item), draws (view x batch)
-        uint64_t asideOffset = 0;            // what the first test put aside, per tested view: a count, then a flag per item
+        uint64_t asideOffset = 0;            // what the first test put aside, per tested view: a count, then a bit per item
         uint32_t asideParts = 0;             // the camera's, then one per cascade
         rhi::ResourceSet cullLateSet = {};
         // Occlusion culling of the cascades' casters, seen from the light: the same two steps, with late views of their own
@@ -488,6 +490,11 @@ private:
         uint32_t tiles = 0, tilesPerChunk = 0;
         rhi::Buffer tileBuffer = {};
         uint64_t tileArgsOffset = 0, tileCompactOffset = 0, tileCountsOffset = 0, tileInstancesOffset = 0, tileVisibleOffset = 0, tilePlacesOffset = 0;
+        // Occlusion culling of their casters: every tile drawn goes into the pyramid of the atlas, and those it has from before are
+        // drawn in two steps, all first draws before the late ones
+        bool tileOcclusion = false;
+        uint32_t lateTiles = 0;
+        uint64_t tileAsideOffset = 0;
         rhi::ResourceSet tileCullSet = {}, tileCompactSet = {};
     };
     // recordSurfaces(): its items follow the shadow casters' in the instance buffer, its views the shadow views' frame data.
@@ -628,22 +635,25 @@ private:
     void recordLateCulling(rhi::CommandList& cmd);
     // After the pyramid of the cascades drawn so far: their late views.
     void recordLateShadowCulling(rhi::CommandList& cmd);
-    void recordLateShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet);
+    void recordLateShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, bool cascades, bool tiles);
     // Copies `count` numbers of the culling's results for the statistics, to `slot` of HiddenCount.
     void readBackHidden(rhi::CommandList& cmd, rhi::Buffer from, std::span<const uint64_t> offsets, uint32_t slot);
-    // Culls the tiles [first, first + count) of the GPU-culled ones into the shared region (before their draws).
-    void recordTileCulling(rhi::CommandList& cmd, uint32_t first, uint32_t count);
+    // Culls the tiles [first, first + count) of the GPU-culled ones into the shared region (before their draws). late: of those
+    // the occlusion test was made for, what it put aside against the pyramid of their first draws.
+    void recordTileCulling(rhi::CommandList& cmd, uint32_t first, uint32_t count, bool late = false);
+    // Draws atlas tiles in one render pass per chunk of them.
+    void recordAtlasTiles(rhi::CommandList& cmd, std::span<const ShadowDraw* const> tiles, bool late, const std::function<void(const ShadowDraw&)>& casters);
     // The region for the culling of `tiles` atlas tiles (false: no memory, they are culled on the CPU).
     bool reserveTileCulling(uint32_t frameIndex, size_t opaqueCount, uint32_t tiles);
     void planBuckets();
     void emitInstances(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t firstView, uint32_t views, size_t items, uint32_t stride);
-    void dropOcclusionTest(bool cascades);  // of the camera's view or the cascades', before the culling's inputs are uploaded
+    void dropOcclusionTest(size_t begin, size_t end);  // of these views, before the culling's inputs are uploaded
     bool occlusionWanted(size_t opaqueCount) const;
     bool partsOcclusionWanted(uint32_t parts) const;
-    bool casterOcclusionWanted(const SceneView& view, size_t opaqueCount) const;
+    bool casterOcclusionWanted(size_t opaqueCount, bool on) const;
     void compactDraws(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t firstView, uint32_t views, uint32_t cameraViews);
     // The batches as the GPU culled them for one view (0: the camera, 1: its late view with occlusion culling, then the
-    // cascades drawn this frame, their late views, then the atlas tiles).
+    // cascades drawn this frame, their late views, then the atlas tiles and theirs).
     // The batches of the opaque items [begin, end) (whole batches: no batch crosses build_.gbufferCount, its items
     // share a material). colorFormats: of the pass's color targets (one, or a lighting path's G-buffer).
     void drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, size_t begin, size_t end, std::span<const rhi::Format> colorFormats,
@@ -653,8 +663,8 @@ private:
     bool reserveDriven(uint32_t frameIndex, size_t bytes, rhi::Buffer& buffer, size_t& start);
     GpuWork lightAssignment_ = GpuWork::Auto;
     GpuWork gpuCulling_ = GpuWork::Auto, occlusionCulling_ = GpuWork::Auto;
-    bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false, lastOcclusion_ = false, lastCasterOcclusion_ = false;
-    bool casterOcclusion_ = true;
+    bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false, lastOcclusion_ = false, lastCasterOcclusion_ = false, lastTileOcclusion_ = false;
+    bool casterOcclusion_ = true, tileOcclusion_ = true;
     rhi::ResourceSetLayout lightClusterLayout_ = {}, cullLayout_ = {};
     rhi::ResourceSetLayout compactLayout_ = {};
     rhi::PipelineLayout lightClusterPipelineLayout_ = {}, cullPipelineLayout_ = {}, compactPipelineLayout_ = {};
@@ -793,9 +803,9 @@ private:
         std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order render() got them
         ItemCache items;
         // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics):
-        // of the camera, then per cascade, then per ExtensionCull
+        // of the camera, then per cascade, of the atlas tiles together, then per ExtensionCull
         struct HiddenCount {
-            static constexpr uint32_t kCascades = 1, kParts = 5, kSlots = 16;
+            static constexpr uint32_t kCascades = 1, kTiles = 5, kParts = 6, kSlots = 16;
             rhi::Buffer buffer = {};
             const void* mapped = nullptr;
             uint32_t written = 0;         // a bit per slot

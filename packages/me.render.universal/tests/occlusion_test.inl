@@ -416,6 +416,142 @@ void testShadowCasterOcclusion(AppWindow& app, SceneRenderer& scene, const std::
     scene.setShadowSettings(ShadowSettings{});
 }
 
+// The shadows of lamps without the casters a lamp cannot see: two halls full of boxes, each with a wall through it, lamps on
+// one side of the walls. Something moves in every frame, so tiles are drawn again; a lamp is carried around, a wall opens, a box
+// rises over a wall. Every run draws the same frames: without the test, with it, and without any shadows.
+void testTileOcclusion(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("occlusion culling of what lamps cannot see\n");
+    const uint32_t W = 500, H = 270;
+    const MeshHandle sphere = scene.addMesh(makeSphereMesh(0.5f, 12, 8));
+    scene.setGpuCulling(GpuWork::On);
+    scene.setOcclusionCulling(GpuWork::On);
+    struct Case {
+        const char* name;
+        ShadowPrecision precision;
+        uint32_t atlas;
+        bool cache;
+        float offset;  // where the scene is: far from the origin the vertices' own rounding is larger
+        int objects;   // more of them far away: the tiles then go in several chunks
+    };
+    const Case cases[] = {
+        {"depth32", ShadowPrecision::Depth32, 2048, true, 0.0f, 0},
+        {"depth16", ShadowPrecision::Depth16, 1024, true, 0.0f, 0},
+        {"far", ShadowPrecision::Depth32, 4096, true, 900.0f, 0},
+        {"no_cache", ShadowPrecision::Depth32, 2048, false, 0.0f, 0},
+        {"chunks", ShadowPrecision::Depth32, 2048, false, 0.0f, 30000},
+    };
+    constexpr int kFrames = 12;
+    for (const Case& c : cases) {
+        const float ox = c.offset, oz = -0.7f * c.offset;
+        std::vector<DrawItem> items = {box({ox, -0.1f, oz}, {300, 0.1f, 300}, 0.7f, 0.7f, 0.7f)};
+        const size_t openWall = items.size();
+        for (int hall = 0; hall < 2; ++hall) {
+            const float x = ox + (hall == 0 ? -9.0f : 9.0f);
+            items.push_back(box({x, 0, oz - 1.0f}, {16, 3.2f, 0.3f}, 0.8f, 0.6f, 0.5f));
+            items.push_back(box({x, 0, oz - 0.95f}, {4, 1.5f, 0.2f}, 0.4f, 0.6f, 0.9f));  // a panel exactly in the wall's front side
+            for (int z = 0; z < 16; ++z)
+                for (int k = 0; k < 24; ++k) {
+                    DrawItem item = box({x + (static_cast<float>(k) - 11.5f) * 0.65f, 0, oz - 1.8f - static_cast<float>(z) * 0.65f},
+                                        {0.4f, 0.4f + 0.15f * static_cast<float>((k * 5 + z * 3) % 7), 0.4f}, 0.3f + 0.02f * static_cast<float>(k), 0.8f, 0.5f);
+                    if ((k + z) % 3 == 0) item.mesh = sphere;
+                    items.push_back(item);
+                }
+        }
+        for (int i = 0; i < 40; ++i)  // and some in front of the walls
+            items.push_back(box({ox - 16.0f + 0.8f * static_cast<float>(i), 0, oz + 0.6f + static_cast<float>(i % 4)}, {0.3f, 0.5f + 0.2f * static_cast<float>(i % 3), 0.3f}, 0.9f, 0.7f, 0.3f));
+        for (int i = 0; i < c.objects; ++i)
+            items.push_back(box({ox + static_cast<float>(i % 120) - 60.0f, 0, oz - 40.0f - static_cast<float>(i / 120)}, {0.5f, 0.5f, 0.5f}, 0.5f, 0.5f, 0.5f));
+        const size_t walker = items.size();
+        items.push_back(box({0, 0, 0}, {0.5f, 1.8f, 0.5f}, 0.9f, 0.4f, 0.3f));
+        QualityLevel quality;
+        quality.antiAliasing = AntiAliasing::None;
+        scene.setQuality(quality);
+        ShadowSettings shadows;
+        shadows.precision = c.precision;
+        shadows.atlasSize = c.atlas;
+        shadows.cacheLocalShadows = c.cache;
+        scene.setShadowSettings(shadows);
+        std::vector<Image> pictures[3];
+        uint32_t fewestHidden = UINT32_MAX, mostHidden = 0, tiles = 0;
+        for (int run = 0; run < 3; ++run) {
+            scene.setCasterOcclusionCulling(run == 1);
+            const SceneRenderer::TargetHandle target = scene.createTarget();
+            scene.setTarget(target);
+            scene.ensureTarget(W, H);
+            for (int f = 0; f < kFrames; ++f) {
+                SceneView view;
+                view.cameraPosition = {ox - 2.0f + 0.3f * static_cast<float>(f), 11, oz + 11};
+                view.view = lookAt(view.cameraPosition, {ox, 0, oz - 3}, {0, 1, 0});
+                view.fovY = 1.0472f;
+                view.nearPlane = 0.1f;
+                view.farPlane = 200.0f;
+                view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+                view.drawGrid = false;
+                view.lighting.sunIntensity = 0.0f;
+                view.lighting.ambientIntensity = 2000.0f;
+                constexpr float kLumens = 4.0f * 3.14159265f * 100000.0f;
+                for (int i = 0; i < 4; ++i) {
+                    SceneLight l;
+                    l.id = 700 + static_cast<uint64_t>(i);
+                    l.type = i == 3 ? LightType::Spot : LightType::Point;
+                    l.position = {ox - 9.0f + 6.0f * static_cast<float>(i), 2.2f, oz + 2.0f};
+                    if (i == 1) l.position.x += 0.25f * static_cast<float>(f);  // carried
+                    l.direction = normalize(Vec3{0, -0.35f, -1});
+                    l.intensity = 0.7f * kLumens;
+                    l.range = 14.0f;
+                    l.castShadows = run != 2;
+                    view.lighting.lights.push_back(l);
+                }
+                view.time = static_cast<float>(f) / 60.0f;
+                view.deltaTime = 1.0f / 60.0f;
+                view.cut = f == 0;
+                std::vector<DrawItem> frameItems = items;
+                frameItems[walker].instance.position[0] = ox - 14.0f + 2.4f * static_cast<float>(f);  // past every lamp
+                frameItems[walker].instance.position[2] = oz + 0.4f;
+                if (f >= 8) frameItems[openWall + 40].instance.position[1] += 2.8f;             // above the wall
+                if (f >= 6) frameItems.erase(frameItems.begin() + static_cast<std::ptrdiff_t>(openWall));  // the light falls on what was behind it at once
+                windowFrame(app, [&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, frameItems); });
+                if (run != 2) CHECK(scene.lastTilesOcclusionCulled() == (run == 1));
+                if (run != 1) CHECK(scene.stats().occludedCasters == 0);
+                else {
+                    tiles = std::max(tiles, scene.stats().shadowViews);
+                    if (f >= 4) {
+                        fewestHidden = std::min(fewestHidden, scene.stats().occludedCasters);
+                        mostHidden = std::max(mostHidden, scene.stats().occludedCasters);
+                    }
+                }
+                pictures[run].push_back(readback(app.device(), scene.colorImage(), W, H));
+            }
+            app.device().waitIdle();
+            scene.setTarget(0);
+            scene.destroyTarget(target);
+        }
+        uint32_t worst = 0, fewestShadowed = UINT32_MAX;
+        for (int f = 0; f < kFrames; ++f) {
+            int maxDiff = 0;
+            const uint32_t off = differingPixels(pictures[0][f], pictures[1][f], maxDiff);
+            fewestShadowed = std::min(fewestShadowed, differingPixels(pictures[0][f], pictures[2][f], maxDiff));
+            if (off > 0 && off >= worst) {
+                std::printf("  %s, frame %d: %u pixels differ\n", c.name, f, off);
+                pictures[0][f].writePpm(outPrefix + "_tiles_" + c.name + "_off.ppm");
+                pictures[1][f].writePpm(outPrefix + "_tiles_" + c.name + "_on.ppm");
+            }
+            worst = std::max(worst, off);
+        }
+        pictures[1][7].writePpm(outPrefix + "_tiles_" + c.name + ".ppm");
+        std::printf("  %-12s %u pixels differ at most, %u tiles, %u-%u casters hidden (all tiles), %u pixels in shadow at least\n", c.name, worst, tiles, fewestHidden,
+                    mostHidden, fewestShadowed);
+        CHECK(worst == 0);
+        CHECK(fewestHidden > 50 && mostHidden < 20 * items.size());
+        CHECK(fewestShadowed > W * H / 50);
+    }
+    scene.setCasterOcclusionCulling(true);
+    scene.setOcclusionCulling(GpuWork::Auto);
+    scene.setGpuCulling(GpuWork::Auto);
+    scene.setQuality(QualityLevel{});
+    scene.setShadowSettings(ShadowSettings{});
+}
+
 // Patches of a terrain behind its hills and behind a wall: the picture of drawing all of them, whatever the camera does.
 void testTerrainOcclusion(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     std::printf("occlusion culling of terrain patches\n");

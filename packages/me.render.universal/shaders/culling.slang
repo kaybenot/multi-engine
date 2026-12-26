@@ -9,6 +9,7 @@
 //   csCullLate  the items put aside, against the pyramid of what this frame drew so far: the ones that are visible
 //               after all go into the late view (drawn right away), the camera's also into the camera's own (for the
 //               passes after that).
+//               The tiles of local lights do as the cascades, with a pyramid that has their atlas' layout.
 //               Nothing that would show is ever left out: the first test only decides what is drawn first.
 // The patches of terrains and other parts of renderer extensions (RendererExtension.h: ExtensionCulling) go through the
 // same passes with buffers of their own, for the camera's two views.
@@ -33,12 +34,13 @@ struct CullView
 {
     float4 planes[6];   // left, right, bottom, top, near, far
     uint4 params;       // x: 1 = ignore the near plane (shadow casters behind it still cast), y: 1 = casters only,
-                        // z: test against a pyramid (1: the camera's, 2: the shadow maps'), w: 1 = not for csCull (a late view)
+                        // z: test against a pyramid (1: the camera's, 2: the shadow maps' or the atlas'), w: 1 = not for csCull (a late view)
     float4 reach;       // a local light: center and range, casters outside cannot shadow what it lights (w = 0: none)
     float4 occluder[4]; // the matrix the pyramid's depth was drawn with (columns)
     float4 screen;      // xy: its size in pixels (a texel of the pyramid's mip k covers 2^(k+1) of them), z: the pyramid's mips
-    float4 place;       // xy: where the view's part of the pyramid starts (in those pixels), z: how much nearer an item must be
-    uint4 links;        // x: which part of cullAside is this view's, y: a late view: also kept for this view (0xFFFFFFFF: no other)
+    float4 place;       // xy: where the view's part of the pyramid starts (in those pixels), z: how much nearer an item must be, w: by how much its box is grown (m)
+    uint4 links;        // x: which part of cullAside is this view's, z: which of its counts; a late view: w: the view whose outputs it
+                        // writes, y: another that keeps its items too (0xFFFFFFFF: none)
 };
 
 struct CullParams
@@ -53,12 +55,13 @@ struct CullParams
 [[vk::binding(0, 0)]] StructuredBuffer<CullItem> cullItems;
 [[vk::binding(1, 0)]] StructuredBuffer<CullView> cullViews;
 [[vk::binding(3, 0)]] RWStructuredBuffer<Atomic<uint>> cullArgs;  // 5 uints per (view, batch): drawIndexedIndirect
-[[vk::binding(5, 0)]] RWStructuredBuffer<Atomic<uint>> cullAside; // per tested view: [0] items hidden in the end, [1 + item]: 1 = put aside
+[[vk::binding(5, 0)]] RWStructuredBuffer<Atomic<uint>> cullAside; // ME_ASIDE_COUNTS counts of the items hidden in the end, then per tested view a bit per item: put aside
 [[vk::binding(6, 0)]] Texture2D<float> cullPyramid;               // the farthest depth per texel (occlusion.slang)
 [[vk::binding(7, 0)]] RWStructuredBuffer<Atomic<uint>> cullVisible; // per view: a bit per item (me_cullbits.slang)
-[[vk::binding(8, 0)]] Texture2D<float> cullShadowPyramid;         // the same of the cascades, side by side, as reversed depth
+[[vk::binding(8, 0)]] Texture2D<float> cullShadowPyramid;         // the same of the cascades side by side, or of the local lights' atlas, as reversed depth
 
-uint asidePart(CullView v) { return v.links.x * (cullParams.itemCount + 1); }
+static const uint ME_ASIDE_COUNTS = 8;  // (kAsideCounts in GpuDriven.cpp)
+uint asideWord(CullView v, uint item) { return ME_ASIDE_COUNTS + v.links.x * meBitWords(cullParams.itemCount) + (item >> 5); }
 
 void keep(uint view, uint item, CullItem it)
 {
@@ -76,7 +79,7 @@ bool occluded(CullItem it, CullView v)
     float nearest = 0.0;
     for (uint c = 0; c < 8; ++c)
     {
-        const float3 corner = it.sphere.xyz + it.extent.xyz * float3((c & 1) != 0 ? 1.0 : -1.0, (c & 2) != 0 ? 1.0 : -1.0, (c & 4) != 0 ? 1.0 : -1.0);
+        const float3 corner = it.sphere.xyz + (it.extent.xyz + v.place.w) * float3((c & 1) != 0 ? 1.0 : -1.0, (c & 2) != 0 ? 1.0 : -1.0, (c & 4) != 0 ? 1.0 : -1.0);
         const float4 p = v.occluder[0] * corner.x + v.occluder[1] * corner.y + v.occluder[2] * corner.z + v.occluder[3];
         if (p.w <= 1e-5 || p.z >= p.w)
             return false;  // reaches the camera's plane: no rectangle
@@ -146,7 +149,7 @@ void csCull(uint3 id : SV_DispatchThreadID)
             return;
         if (v.params.z != 0 && occluded(it, v))
         {
-            cullAside[asidePart(v) + 1 + item].store(1u);  // (cleared before the pass)
+            cullAside[asideWord(v, item)].or(1u << (item & 31));  // (cleared before the pass)
             return;
         }
     }
@@ -162,16 +165,15 @@ void csCullLate(uint3 id : SV_DispatchThreadID)
     if (item >= cullParams.itemCount || id.y >= cullParams.viewCount)
         return;
     const CullView v = cullViews[view];
-    const uint aside = asidePart(v);
-    if (cullAside[aside + 1 + item].load() == 0)
+    if ((cullAside[asideWord(v, item)].load() & (1u << (item & 31))) == 0)
         return;
     const CullItem it = cullItems[item];
     if (occluded(it, v))
     {
-        cullAside[aside].add(1u);
+        cullAside[v.links.z].add(1u);
         return;
     }
-    keep(view, item, it);
+    keep(v.links.w, item, it);
     if (v.links.y != 0xFFFFFFFFu)
         keep(v.links.y, item, it);
 }

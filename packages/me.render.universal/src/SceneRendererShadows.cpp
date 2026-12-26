@@ -311,10 +311,11 @@ void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
 
 // ================================================================================== shadow pass (recording)
 
-// The cascades once more: the casters the occlusion test put aside although the light sees them (recordLateShadowCulling).
-void SceneRenderer::recordLateShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet) {
+// The cascades and tiles once more: the casters the occlusion test put aside although the light sees them (recordLateShadowCulling,
+// recordTileCulling).
+void SceneRenderer::recordLateShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, bool cascades, bool tiles) {
     for (const ShadowDraw& d : shadowDraws_) {
-        if (d.lateView < 0) continue;
+        if (d.layer < 0 || d.lateView < 0 || !cascades) continue;
         rhi::RenderingInfo ri;
         ri.width = ri.height = d.size;
         ri.hasDepth = true;
@@ -331,6 +332,57 @@ void SceneRenderer::recordLateShadows(rhi::CommandList& cmd, rhi::ResourceSet ca
         cmd.endRendering();
         cmd.endLabel();
     }
+    if (!tiles) return;
+    std::vector<const ShadowDraw*> late;
+    for (const ShadowDraw& d : shadowDraws_)
+        if (d.layer < 0 && d.lateView >= 0) late.push_back(&d);
+    recordAtlasTiles(cmd, late, true, [&](const ShadowDraw& d) {
+        drawCulled(cmd, static_cast<uint32_t>(d.lateView), CulledPass::Shadow, 0, build_.opaqueCount, {}, shadowMaps_.format, 1, casterSet, d.frameOffset);
+    });
+    const uint64_t hidden = build_.tileAsideOffset + (1 + ShadowPlanner::kMaxCascades) * 4;
+    readBackHidden(cmd, build_.tileBuffer, std::span<const uint64_t>(&hidden, 1), Target::HiddenCount::kTiles);
+}
+
+// Those the GPU culls go in chunks that share the memory for the results: cull some, draw them, cull the next ones.
+void SceneRenderer::recordAtlasTiles(rhi::CommandList& cmd, std::span<const ShadowDraw* const> tiles, bool late,
+                                     const std::function<void(const ShadowDraw&)>& casters) {
+    if (tiles.empty()) return;
+    const bool culled = tiles.front()->cullView >= 0;  // (all of them or none)
+    const size_t chunk = culled ? std::max(build_.tilesPerChunk, 1u) : tiles.size();
+    cmd.beginLabel("Atlas tiles");
+    for (size_t first = 0; first < tiles.size(); first += chunk) {
+        const size_t end = std::min(first + chunk, tiles.size());
+        if (culled) recordTileCulling(cmd, static_cast<uint32_t>(first), static_cast<uint32_t>(end - first), late);
+        if (first > 0)  // the same atlas again
+            cmd.barrier(rhi::MemoryBarrier{rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests, rhi::access::DepthStencilAttachmentWrite,
+                                           rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests,
+                                           rhi::access::DepthStencilAttachmentRead | rhi::access::DepthStencilAttachmentWrite});
+        rhi::RenderingInfo ri;
+        ri.width = ri.height = shadowMaps_.atlasSize;
+        ri.hasDepth = true;
+        ri.depth.view = shadowMaps_.atlas.view;
+        ri.depth.layout = rhi::Layout::DepthStencilAttachment;
+        ri.depth.load = rhi::LoadOp::Load;
+        ri.depth.store = rhi::StoreOp::Store;
+        ri.depthFormat = shadowMaps_.format;
+        cmd.beginRendering(ri);
+        for (size_t t = first; t < end; ++t) {
+            const ShadowDraw& d = *tiles[t];
+            rhi::ScopedLabel label(cmd, "Atlas tile", static_cast<uint32_t>(t), 0u);
+            cmd.setViewport({static_cast<float>(d.x), static_cast<float>(d.y), static_cast<float>(d.size), static_cast<float>(d.size), 0.0f, 1.0f});
+            cmd.setScissor({static_cast<int32_t>(d.x), static_cast<int32_t>(d.y), d.size, d.size});
+            if (!late) {
+                rhi::ClearAttachment clear;
+                clear.aspect = rhi::aspect::Depth;
+                clear.depth = 1.0f;
+                const rhi::ClearRect rect{{static_cast<int32_t>(d.x), static_cast<int32_t>(d.y), d.size, d.size}, 0, 1};
+                cmd.clearAttachments(std::span<const rhi::ClearAttachment>(&clear, 1), std::span<const rhi::ClearRect>(&rect, 1));
+            }
+            casters(d);
+        }
+        cmd.endRendering();
+    }
+    cmd.endLabel();
 }
 
 void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, rhi::Buffer buffer, uint64_t instanceOffset) {
@@ -417,44 +469,11 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
     }
 
     // --- local light atlas: only the tiles that changed; the rest keep what earlier frames drew
-    // (Those the GPU culls go in chunks that share the memory for the results: cull some, draw them, cull the next ones.)
     if (anyTile) {
         std::vector<const ShadowDraw*> tiles;
         for (const ShadowDraw& d : shadowDraws_)
             if (d.layer < 0) tiles.push_back(&d);
-        const bool culled = tiles.front()->cullView >= 0;  // (all of them or none)
-        const size_t chunk = culled ? std::max(build_.tilesPerChunk, 1u) : tiles.size();
-        cmd.beginLabel("Atlas tiles");
-        for (size_t first = 0; first < tiles.size(); first += chunk) {
-            const size_t end = std::min(first + chunk, tiles.size());
-            if (culled) recordTileCulling(cmd, static_cast<uint32_t>(first), static_cast<uint32_t>(end - first));
-            if (first > 0)  // the same atlas again
-                cmd.barrier(rhi::MemoryBarrier{rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests, rhi::access::DepthStencilAttachmentWrite,
-                                               rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests,
-                                               rhi::access::DepthStencilAttachmentRead | rhi::access::DepthStencilAttachmentWrite});
-            rhi::RenderingInfo ri;
-            ri.width = ri.height = shadowMaps_.atlasSize;
-            ri.hasDepth = true;
-            ri.depth.view = shadowMaps_.atlas.view;
-            ri.depth.layout = rhi::Layout::DepthStencilAttachment;
-            ri.depth.load = rhi::LoadOp::Load;
-            ri.depth.store = rhi::StoreOp::Store;
-            ri.depthFormat = shadowMaps_.format;
-            cmd.beginRendering(ri);
-            for (size_t t = first; t < end; ++t) {
-                const ShadowDraw& d = *tiles[t];
-                rhi::ScopedLabel label(cmd, "Atlas tile", static_cast<uint32_t>(t), 0u);
-                viewport(d.x, d.y, d.size);
-                rhi::ClearAttachment clear;
-                clear.aspect = rhi::aspect::Depth;
-                clear.depth = 1.0f;
-                const rhi::ClearRect rect{{static_cast<int32_t>(d.x), static_cast<int32_t>(d.y), d.size, d.size}, 0, 1};
-                cmd.clearAttachments(std::span<const rhi::ClearAttachment>(&clear, 1), std::span<const rhi::ClearRect>(&rect, 1));
-                drawCasters(d);
-            }
-            cmd.endRendering();
-        }
-        cmd.endLabel();
+        recordAtlasTiles(cmd, tiles, false, drawCasters);
     }
 }
 

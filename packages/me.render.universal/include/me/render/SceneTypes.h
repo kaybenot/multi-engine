@@ -141,7 +141,7 @@ struct RenderStats {
     uint64_t triangles = 0;
     uint32_t occluded = 0;       // items hidden behind others and not drawn (occlusion culling), a few frames old
     uint32_t occludedParts = 0;  // the same for parts of renderer extensions: patches of terrains
-    uint32_t occludedCasters = 0;  // casters left out of the main light's cascades: hidden behind others, seen from the light (per cascade)
+    uint32_t occludedCasters = 0;  // casters left out of cascades and local lights' tiles: hidden behind others, seen from the light (counted per map)
     float gpuMs = -1.0f;         // GPU time of the scene pass incl. shadows, a few frames old (-1 = unknown)
     // shadow pass
     uint32_t shadowCascades = 0;     // main light cascades rendered this frame

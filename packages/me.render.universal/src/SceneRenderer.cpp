@@ -856,7 +856,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (build_.gpuCulling) {
         planBatches(opaqueCount);
         build_.compactDraws = static_cast<bool>(compactPipeline_);
-        build_.casterOcclusion = casterOcclusionWanted(view, opaqueCount) &&
+        build_.casterOcclusion = sunShadowsHere(view.lighting) && casterOcclusionWanted(opaqueCount, casterOcclusion_) &&
                                  effects_->prepareShadowPyramid(shadowSettings_.cascadeResolution, std::clamp<uint32_t>(shadowSettings_.cascadeCount, 1, ShadowPlanner::kMaxCascades), view.renderOrigin);
     }
     // hidden objects and terrain patches (as many as the last frame had): the camera draws in two steps (a lighting path has
@@ -896,6 +896,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
 
     // --- shadows: cascades and atlas tiles to render, their casters (patches the lights' shadow indices)
     planShadows(view, opaqueCount, cameraCut);
+    lastTileOcclusion_ = build_.tileOcclusion;
     if (build_.gpuCulling || build_.occlusion) planCulling(view, viewProjNoJitter, opaqueCount);
     const ShadowPlanner& planner = *shadowPlanner_;
     const bool shadowMapsBound = shadowMaps_.cascades.image && shadowMaps_.atlas.image;
@@ -1029,24 +1030,41 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 else b.write(build_.cascades, RGUsage::DepthAttachment);
             }
             if (anyTile) b.readWrite(build_.atlas, RGUsage::DepthAttachment);  // cached tiles are kept
+            if (build_.lateTiles > 0) b.read(effects_->atlasPyramidTexture(graph_));  // (tiles are culled between their draws)
             return [this](RGContext& c) { recordShadows(c.cmd, build_.casterSet, build_.ringBuffer, build_.casterInstanceOffset); };
         });
         // casters behind others were left out: what of them the light sees after all
         std::vector<ScreenEffects::ShadowLayer> layers;
         for (const ShadowDraw& d : shadowDraws_)
-            if (d.lateView >= 0)
+            if (d.layer >= 0 && d.lateView >= 0)
                 layers.push_back({static_cast<uint32_t>(d.layer), shadowMaps_.cascadeLayers[static_cast<size_t>(d.layer)], planner.cascades()[static_cast<size_t>(d.layer)].viewProj});
-        if (!layers.empty() && !effects_->recordShadowPyramid(graph_, frameIndex, build_.cascades, layers)) {
-            dropOcclusionTest(true);
-        } else if (!layers.empty()) {
+        bool lateCascades = false, lateTiles = false;
+        if (!layers.empty() && !(lateCascades = effects_->recordShadowPyramid(graph_, frameIndex, build_.cascades, layers))) dropOcclusionTest(build_.cameraViews, build_.lateCascades());
+        if (build_.tileOcclusion && anyTile) {  // (also tiles it does not know yet: for the next time they are drawn)
+            std::vector<ScreenEffects::AtlasTile> tiles;
+            for (const ShadowDraw& d : shadowDraws_)
+                if (d.layer < 0) tiles.push_back({d.x, d.y, d.size});
+            const bool filled = effects_->recordAtlasPyramid(graph_, frameIndex, build_.atlas, shadowMaps_.atlas.view, tiles);
+            for (const ShadowDraw& d : shadowDraws_)
+                if (d.layer < 0 && filled) shadowPlanner_->pyramidDrawn(planner.views()[d.view]);
+            lateTiles = filled && build_.lateTiles > 0;
+            if (!filled) dropOcclusionTest(cullViewCount_, cullViewCount_ + build_.tiles);
+        }
+        if (lateCascades) {
             graph_.addPass("Shadow Caster Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.read(effects_->shadowPyramidTexture(graph_));
                 b.sideEffects();  // writes the cascades' indirect draws and instances
                 return [this](RGContext& c) { recordLateShadowCulling(c.cmd); };
             });
+        }
+        if (lateCascades || lateTiles) {
             graph_.addPass("Shadows (Disoccluded)", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
-                b.readWrite(build_.cascades, RGUsage::DepthAttachment);
-                return [this](RGContext& c) { recordLateShadows(c.cmd, build_.casterSet); };
+                if (lateCascades) b.readWrite(build_.cascades, RGUsage::DepthAttachment);
+                if (lateTiles) {
+                    b.readWrite(build_.atlas, RGUsage::DepthAttachment);
+                    b.read(effects_->atlasPyramidTexture(graph_));
+                }
+                return [this, lateCascades, lateTiles](RGContext& c) { recordLateShadows(c.cmd, build_.casterSet, lateCascades, lateTiles); };
             });
         }
     }
@@ -1190,7 +1208,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         RGGroup group(graph_, "Occlusion Culling");
         if (!effects_->recordOcclusionPyramid(graph_, current_, frameIndex, depth, build_.occluderViewProj)) {
             build_.lastPyramid = false;  // no second test this frame: no first one either
-            dropOcclusionTest(false);
+            dropOcclusionTest(0, 1);
             return false;
         }
         graph_.addPass("Occlusion Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
