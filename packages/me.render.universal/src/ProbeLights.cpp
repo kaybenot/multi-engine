@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
@@ -231,7 +232,14 @@ void ProbeLights::copyGrown(rhi::CommandList& cmd) {
 void ProbeLights::flush(rhi::CommandList& cmd) {
     copyGrown(cmd);
     for (auto& [key, t] : tiles_) t.lightStaged = false;
-    if (uploads_.empty()) return;
+    // (one nothing is written into yet, such as the maps while no wall is near a probe: the shaders do not read it, but it is bound)
+    const auto readable = [&] {
+        for (Image* image : {&table_, &light_, &visibility_})
+            if (!std::exchange(image->ready, true))
+                rhi::imageBarrier(cmd, image->image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::ShaderReadOnly, rhi::stage::TopOfPipe, 0,
+                                  rhi::stage::VertexShader | rhi::stage::FragmentShader | rhi::stage::ComputeShader, rhi::access::ShaderSampledRead);
+    };
+    if (uploads_.empty()) return readable();
     const rhi::Buffer buffer = device_->createBuffer({staging_.size(), rhi::buffer_usage::TransferSrc, rhi::Memory::Upload, "Light probes upload"});
     if (void* mapped = buffer ? device_->mapped(buffer) : nullptr) {
         std::memcpy(mapped, staging_.data(), staging_.size());
@@ -251,6 +259,7 @@ void ProbeLights::flush(rhi::CommandList& cmd) {
             image->ready = true;
         }
     }
+    readable();
     if (buffer) device_->destroyBuffer(buffer);
     staging_.clear();
     uploads_.clear();
