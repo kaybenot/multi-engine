@@ -177,10 +177,13 @@ bool EditorApp::prepareAgentSelfTest() {
             call("ui_document", {{"path", "Assets/UI/AgentSelfTest.meui"}, {"content", json::parse(kTestDocument)}});
             call("scene_create_entity", {{"name", "HUD"}, {"components", {{"UiDocument", {{"document", "Assets/UI/AgentSelfTest.meui"}}}, {"ClientOnly", json::object()}}}});
             call("play_start", {{"clients", 1}});
-            call("editor_wait", {{"until", "frames"}, {"frames", 10}});
-            const json clicked = call("ui_interact", {{"element", "Start"}, {"action", "click"}}, true);
+            json clicked;
             bool clickEvent = false;
-            for (const json& e : clicked.value("uiEvents", json::array())) clickEvent |= e.value("event", "") == "click" && e.value("element", "") == "Start";
+            for (int i = 0; i < 30 && !clickEvent; ++i) {  // (the loading screen lies over the game's UI at first and takes no clicks)
+                call("editor_wait", {{"until", "frames"}, {"frames", 10}});
+                clicked = call("ui_interact", {{"element", "Start"}, {"action", "click"}}, true);
+                for (const json& e : clicked.value("uiEvents", json::array())) clickEvent |= e.value("event", "") == "click" && e.value("element", "") == "Start";
+            }
             auto statusText = [&]() -> std::pair<std::string, json> {
                 const json ui = call("ui_status");
                 json reset;
