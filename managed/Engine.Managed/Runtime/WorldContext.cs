@@ -85,6 +85,7 @@ internal abstract unsafe class WorldContext
     {
         Sync.Close();
         Sync = new WorldSyncContext();
+        ReleaseLoadingScreens();
         Systems.Clear();
         _handlers.Clear();
         _byType.Clear();
@@ -118,15 +119,28 @@ internal abstract unsafe class WorldContext
         Events.Reset();  // subscriptions hold delegates into the game code
         Sync.Close();    // so do pending awaits
         Sync = new WorldSyncContext();
+        ReleaseLoadingScreens();  // code after an await would have: it never runs
         _prefs?.ReleaseSections();
         Systems.Clear();
         _handlers.Clear();
         _byType.Clear();
     }
 
+    /// <summary>Milliseconds that queued pieces of work may take in this tick / frame (<see cref="Work.Budget"/>).</summary>
+    internal float WorkBudget => WorkBudgetChosen > 0f ? WorkBudgetChosen : ProjectWorkBudget;
+    /// <summary>What the game chose (0: the project's setting).</summary>
+    internal float WorkBudgetChosen;
+    /// <summary>The project's setting (Player > Loading screen).</summary>
+    private protected virtual float ProjectWorkBudget => Native.Api == null || Native.Api->WorkBudget == null ? 4f : Native.Api->WorkBudget(null, null);
+    /// <summary>A loading screen covers what this world's player sees.</summary>
+    private protected virtual bool CoversPicture => false;
+    /// <summary>The holds that code of this world has on loading screens end.</summary>
+    private protected virtual void ReleaseLoadingScreens() { }
+
     /// <summary>Start of every tick / frame: the code waiting after an await, then prefs autosave.</summary>
     public unsafe void Update()
     {
+        Sync.Pieces.BeginFrame(WorkBudget, CoversPicture);
         if (Sync.HasWork)
         {
             bool profile = Native.Api->ProfileActive() != 0;
@@ -304,6 +318,8 @@ internal sealed unsafe class ServerContext : WorldContext
     }
 
     public override nint NativeHost => (nint)_server;
+    private protected override float ProjectWorkBudget => Native.Api->WorkBudget(null, _server);
+    private protected override void ReleaseLoadingScreens() => Native.Api->ServerLoadingChange(_server, 0, (int)LoadingChange.ReleaseAll, 0f, null);
 
     /// <summary>"Dungeon#2": the map and the instance (logs, the profiler).</summary>
     public override string Name => Map.Length > 0 ? $"{Map}#{InstanceId}" : "server";
@@ -388,6 +404,17 @@ internal sealed unsafe class ClientContext : WorldContext
 
     public override string Name => $"client {Index}";
     public override nint NativeHost => (nint)_client;
+    private protected override float ProjectWorkBudget => Native.Api->WorkBudget(_client, null);
+    private protected override void ReleaseLoadingScreens() => Native.Api->LoadingChange(_client, 0, (int)LoadingChange.ReleaseAll, 0f, null);
+    private protected override bool CoversPicture
+    {
+        get
+        {
+            NativeLoadingState state;
+            Native.Api->LoadingState(_client, &state, null, 0);
+            return state.Covered != 0;
+        }
+    }
     protected override Type SystemBase => typeof(ClientSystem);
 
     // The map the client is in (the server moves it): systems with [OnMaps] run only in their maps.

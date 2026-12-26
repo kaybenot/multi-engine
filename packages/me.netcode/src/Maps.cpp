@@ -63,12 +63,15 @@ const SpawnPoint* MapDefinition::spawnPoint(std::string_view pointName) const {
 nlohmann::json MapDefinition::toJson() const {
     nlohmann::json points = nlohmann::json::array();
     for (const SpawnPoint& p : spawnPoints) points.push_back({{"name", p.name}, {"position", jsonVec3(p.position)}, {"yaw", p.yaw}});
-    return {{"version", kVersion},
+    nlohmann::json j =
+           {{"version", kVersion},
             {"scenes", scenes},
             {"instancing",
              {{"policy", instancingPolicyName(policy)}, {"maxPlayers", maxPlayers}, {"emptyLifetime", emptyLifetime}, {"persistent", persistent}}},
             {"spawnPoints", points},
             {"streaming", {{"enabled", streaming.enabled}, {"cellSize", streaming.cellSize}}}};
+    if (loadingScreen) j["loadingScreen"] = AssetDatabase::idToString(loadingScreen);
+    return j;
 }
 
 bool MapDefinition::fromJson(const nlohmann::json& j, std::string* error) {
@@ -100,6 +103,9 @@ bool MapDefinition::fromJson(const nlohmann::json& j, std::string* error) {
             jsonRead(p, "yaw", point.yaw);
             spawnPoints.push_back(std::move(point));
         }
+    std::string screen;
+    jsonRead(j, "loadingScreen", screen);
+    loadingScreen = screen.empty() ? 0 : AssetDatabase::idFromString(screen);
     if (auto it = j.find("streaming"); it != j.end() && it->is_object()) {
         jsonRead(*it, "enabled", streaming.enabled);
         jsonRead(*it, "cellSize", streaming.cellSize);

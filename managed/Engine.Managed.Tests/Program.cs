@@ -83,6 +83,7 @@ internal static partial class Program
         Test("prefs: several worlds of a server share a file", () => PrefsShared(root));
         Test("prefs: damaged file falls back to the backup", () => PrefsBackup(root));
         Test("await: continues on the world's thread, not after Close", AwaitContinuations);
+        Test("Work.Yield: a frame's time, jobs in turn, a closed world", WorkInPieces);
         Test("query translation", () => Translation());
         Test("input: buttons, a press and release inside one frame", InputButtons);
         Test("input: hold, tap, multi tap", InputInteractions);

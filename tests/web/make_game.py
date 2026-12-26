@@ -21,7 +21,8 @@ os.makedirs(os.path.join(out, 'Managed'))
 packages = [json.load(open(f)) for f in sorted(glob.glob(os.path.join(engine, 'packages', '*', 'package.json')))]
 if side == 'server':  # the packages this native build has (a server build without graphics leaves some out)
     packages = [p for p in packages if 'runtime' not in p.get('native', []) or os.path.exists(os.path.join(native, 'lib%s.so' % p['id']))]
-settings = {'Player': {'gameType': gametype, 'startMode': 'auto', 'productName': 'Web Smoke'},
+settings = {'Player': {'gameType': gametype, 'startMode': 'auto', 'productName': 'Web Smoke',
+                       'loadingScreen': {'document': '3eb50c0000000301'}},
             'Network': {'webSocket': {'enabled': True, 'port': 7778}},
             'Maps': {'maps': ['3eb50c0000000111', '3eb50c0000000112'], 'defaultMap': '3eb50c0000000111'}}
 json.dump({'name': 'WebSmoke', 'startupScene': 'Assets/Scenes/Main.scene', 'settings': settings, 'packages': packages},

@@ -37,6 +37,7 @@ me_add_package(
     SOURCES
         ${_ui_core}
         src/UiComponents.cpp
+        src/UiLoadingScreen.cpp
         src/UiSystem.cpp
         src/UiRender.cpp
         src/UiOcclusion.cpp

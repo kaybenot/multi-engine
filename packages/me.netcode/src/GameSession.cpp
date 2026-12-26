@@ -1,8 +1,10 @@
 #include "me/runtime/GameSession.h"
 
+#include <algorithm>
 #include <format>
 
 #include "me/core/Log.h"
+#include "me/maps/MapFiles.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/runtime/SaveGames.h"
 
@@ -66,6 +68,7 @@ ISessionControl* sessionControl() { return g_sessionControl; }
 
 GameSession::GameSession(Setup setup) : setup_(std::move(setup)) {
     seats_.push_back(std::make_unique<Seat>());
+    first().screen.setSettings(setup_.loadingScreen);
     players_.setDevices(setup_.input);
     if (setup_.gameType != GameType::Multiplayer && setup_.components) setSaveGameSchema(setup_.components->schemaHash());
     if (const MapDefinition* start = setup_.maps.defaultMap()) defaultMap_ = start->name;
@@ -76,7 +79,7 @@ GameSession::~GameSession() { end(); }
 void GameSession::begin(StartMode mode, const std::string& address) {
     if (mode == StartMode::Auto && setup_.gameType == GameType::Singleplayer) startLocal(LocalGame{});
     else if (mode == StartMode::Auto && canConnect()) connect(address);
-    else createClient(first());  // the game's menu decides
+    else leave();  // the game's menu decides
     apply();
 }
 
@@ -99,6 +102,12 @@ ClientHost* GameSession::client(int32_t number) {
     return nullptr;
 }
 
+LoadingScreen* GameSession::loadingScreen(int32_t number) {
+    for (const auto& seat : seats_)
+        if (seat->number == number) return &seat->screen;
+    return nullptr;
+}
+
 int32_t GameSession::addLocalPlayer(ClientHost&, int32_t gamepad, bool keyboardAndMouse, std::string*) {
     return addLocalPlayer(gamepad, keyboardAndMouse);
 }
@@ -107,6 +116,7 @@ bool GameSession::removeLocalPlayer(ClientHost&, int32_t number) { return remove
 int32_t GameSession::addLocalPlayer(int32_t gamepad, bool keyboardAndMouse) {
     auto seat = std::make_unique<Seat>();
     seat->number = players_.add(gamepad, keyboardAndMouse).number;
+    seat->screen.setSettings(setup_.loadingScreen);
     seat->retryAt = 0.0;  // in a game: a client at the next update
     logInfo("local player {} joined this screen", seat->number + 1);
     seats_.push_back(std::move(seat));
@@ -199,18 +209,36 @@ void GameSession::apply() {
         if (!start) start = setup_.maps.defaultMap();
         if (start && !setup_.mapReady(start->name)) {
             awaitedMap_ = start->name;
+            for (auto& seat : seats_) {
+                seat->screen.beginMap(start->name);
+                seat->screen.setMapDocument(start->loadingScreen);
+                if (IMapFiles* files = mapFiles()) seat->screen.stage(LoadingStage::Files, std::min(files->prepare(start->name), 0.99f));
+            }
             return;  // the request stays: asked again with the next update
         }
     }
-    const Request request = std::exchange(request_, Request::None);
-    if (request == Request::None) return;
+    if (request_ == Request::None) return;
     // A client that has started connecting cannot go elsewhere: a new one (fresh game code). An
     // offline one (the menu) just goes, its game code keeps running.
     const bool reuse = first().client && first().client->phase() == ClientHost::Phase::Offline && mode_ == SessionMode::None;
+    // Loading the start map and starting a local server stop the picture: behind the loading screen, if anybody sees it. A
+    // menu that connects stays in sight until the server names the map.
+    if (request_ == Request::Local || !reuse) {
+        const MapDefinition* start = request_ == Request::Local && !requestedGame_.map.empty() ? setup_.maps.find(requestedGame_.map) : setup_.maps.find(defaultMap_);
+        for (auto& seat : seats_) {
+            if (seat->number != 0 && request_ == Request::Leave) continue;  // back in the menu only the first player has a client
+            seat->screen.beginMap(start ? start->name : std::string());
+            if (start) seat->screen.setMapDocument(start->loadingScreen);
+        }
+        if (!screensCover()) return;  // the request stays: the next update asks again
+    }
+    const Request request = std::exchange(request_, Request::None);
     saveLocalGame();  // leaving a local game: into its slot first, while the player is still in it
     for (size_t i = 0; i < seats_.size(); ++i) {
         if (i > 0 || !reuse) destroyClient(*seats_[i]);
         seats_[i]->retryAt = -1.0;
+        seats_[i]->offlineUpdates = 0;
+        if (i > 0 && request == Request::Leave) seats_[i]->screen.cancelMap();
     }
     stopLocal();
     switch (request) {
@@ -219,6 +247,7 @@ void GameSession::apply() {
             std::string error;
             if (!startLocalServer(&error)) {
                 logError("local game: {}", error);
+                for (auto& seat : seats_) seat->screen.cancelMap();
                 mode_ = SessionMode::None;
                 break;
             }
@@ -239,6 +268,38 @@ void GameSession::apply() {
     // the others on this screen come along; back in the menu only the first player has a client
     if (mode_ != SessionMode::None)
         for (size_t i = 1; i < seats_.size(); ++i) createClient(*seats_[i]);
+}
+
+bool GameSession::screensCover() {
+    return std::all_of(seats_.begin(), seats_.end(), [](const auto& seat) {
+        return !seat->screen.presented() || !seat->screen.changingMap() || !seat->screen.covers() || seat->screen.covered();
+    });
+}
+
+void GameSession::updateLoadingScreens() {
+    for (auto& seat : seats_) {
+        LoadingScreen& screen = seat->screen;
+        ClientHost* client = seat->client.get();
+        if (!client || !screen.changingMap()) continue;
+        // A client that is in no game shows the start map (a menu, a login screen): nothing of it comes from a server. On
+        // the way into a local game the screen stays, unless the player has to sign in first.
+        if (!client->map().empty() || !client->awaitedMap().empty() || request_ != Request::None) continue;
+        if (mode_ == SessionMode::Local && !client->closed() &&
+            (client->phase() != ClientHost::Phase::Offline || ++seat->offlineUpdates < 5))
+            continue;
+        for (const LoadingStage stage : {LoadingStage::Files, LoadingStage::Scenes, LoadingStage::View}) screen.stage(stage, 1.0f);
+    }
+}
+
+// Alone in a local game: the world waits until the player sees it (after a change of map; not while the game's code waits
+// for something, which may be the server).
+void GameSession::holdLocalGame() {
+    if (!local_ || !local_->running()) return;
+    bool hold = setup_.loadingScreen.pauseLocalGame && mode_ == SessionMode::Local && first().client && local_->remoteConnections() == 0;
+    for (const auto& seat : seats_)
+        if (hold && seat->client) hold = waitsBehindLoadingScreen(*seat->client);
+    auto guard = local_->lock();
+    local_->server().setHeld(hold);
 }
 
 bool GameSession::startLocalServer(std::string* error) {
@@ -316,6 +377,7 @@ void GameSession::createClient(Seat& seat) {
     seat.client = std::make_unique<ClientHost>(ClientHost::TransportFactory(factory), *setup_.components, *setup_.rpcs,
                                                mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
     ClientHost& client = *seat.client;
+    client.setLoadingScreen(&seat.screen);
     if (LocalPlayer* player = players_.find(seat.number)) {  // what the last client asked of the window ended with it
         player->input.cursorMode = kCursorFree;
         player->input.textInput = 0;
@@ -345,6 +407,7 @@ void GameSession::destroyClients() {
 void GameSession::update(float dt) {
     time_ += dt;
     removeLeaving();
+    for (auto& seat : seats_) seat->screen.update(dt);
     apply();
     for (size_t i = 0; i < seats_.size(); ++i) {  // (game code that starts here may add players)
         Seat& seat = *seats_[i];
@@ -365,6 +428,8 @@ void GameSession::update(float dt) {
         for (size_t i = 0; i < seats; ++i)
             if (ClientHost* client = seats_[i]->client.get(); client && !client->closed()) client->receive();
     players_.endFrame();
+    updateLoadingScreens();
+    holdLocalGame();
     if (request_ != Request::None) return;
     for (size_t i = 0; i < seats; ++i) {
         Seat& seat = *seats_[i];

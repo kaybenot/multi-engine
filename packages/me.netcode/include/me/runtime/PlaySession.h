@@ -59,6 +59,7 @@ struct PlaySettings {
     // Network > Local game > Server loop afterCommands (a singleplayer game): the clients first, then the server's
     // ticks, then the clients take the new state (as GameSession does). The loop thread ticks in the frame here.
     bool ticksAfterCommands = false;
+    LoadingScreenSettings loadingScreen;  // Player > Loading screen
 };
 
 // What the editor runs when you press Play: one server and N clients in the same process,
@@ -109,6 +110,9 @@ public:
     int screenOf(int index) const;  // the client whose screen it plays on (itself for player 0)
     std::vector<int> screenClients(int index) const;  // the clients of that screen now, by player number
     LocalPlayers& screenPlayers(int index);
+    // The loading screen of a client (me/runtime/LoadingScreen.h). Whoever shows it says so (LoadingScreen::present); the
+    // others wait for nothing.
+    LoadingScreen& loadingScreen(int index);
     // The devices of the screen's window (the Game view), shared out between its players. Null: none.
     void setScreenInput(int index, InputState* input);
 
@@ -160,6 +164,9 @@ private:
         LocalPlayers players;
         std::unordered_map<int32_t, int> clientOf;  // player number -> test client number
     };
+    std::unordered_map<int, std::unique_ptr<LoadingScreen>> loading_;  // by test client number, as long as the session
+    LoadingScreen& loadingScreenOf(int number);
+    void holdPlayServer();  // LoadingScreenSettings::pauseLocalGame, as GameSession does
     void updateScreens();  // clients of players who joined or left a screen, their input
     void dropClient(int position);
     int positionOfIndex(int index) const;

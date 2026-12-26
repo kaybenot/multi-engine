@@ -12,9 +12,11 @@
 
 namespace me::editor {
 
+class AssetPicker;
+
 class MapsPanel final : public Panel {
 public:
-    using Panel::Panel;
+    MapsPanel(PanelContext& context, AssetPicker& assets) : Panel(context), assets_(assets) {}
     struct Host {
         std::function<void(std::function<void()>)> runOrAskToSave;  // before other cells replace the open scene
         std::function<Vec3()> placementPoint;                       // where a new spawn point goes: in front of the Scene view's camera
@@ -28,6 +30,7 @@ public:
 private:
     void drawCells(const MapDefinition& map);  // the cells of a streaming map
 
+    AssetPicker& assets_;
     Host host_;
     std::vector<MapDefinition> maps_;
     std::string defaultMap_;

@@ -48,7 +48,7 @@ CameraViewport GameViewPanel::players(std::vector<render::ClientFrame::OtherView
         const ScreenPart part = session.screenPlayers(client_).view(session.localPlayerNumber(client));
         const CameraViewport viewport{part.x, part.y, part.width, part.height};
         if (i == client_) first = viewport;
-        else others.push_back({&client.world(), &client, viewport});
+        else others.push_back({&client.world(), &client, viewport, &session.loadingScreen(i)});
     }
     return first;
 }
@@ -238,6 +238,7 @@ void GameViewPanel::draw() {
         input.warmup = host_.warmup();  // the map's shader warm-up (docs/design/pipeline-cache.md)
         input.time = context_.time();
         input.deltaTime = ImGui::GetIO().DeltaTime;
+        if (input.client) input.screen = &play.session()->loadingScreen(client_);
         input.part = players(input.others);  // the people on this client's screen (C#: LocalPlayers)
         // camera, lighting, environment; play mode starting or another map: the picture starts over
         frame_.prepareGameView(input);
@@ -257,9 +258,11 @@ void GameViewPanel::draw() {
         // a streaming map: the cells around the camera (Play Settings > Streaming overlay)
         if (ClientHost* client = play.running() ? shownClient() : nullptr; client && client->cellStreamer() && play.streamingOverlay())
             render::drawStreamingOverlay(draw, ImVec2(origin_.x + size.x, origin_.y), *client->cellStreamer(), client->streamingCenter());
+        frame_.drawLoadingScreens(overlay);  // as a build shows them
         draw->PopClipRect();
     }
-    if (!gameHasCamera) {
+    const bool behindScreen = play.running() && shownClient() && play.session()->loadingScreen(client_).covers();
+    if (!gameHasCamera && !behindScreen) {
         const char* text = play.running() && !shownClient() ? tr("No clients (Play Settings: Clients)") : tr("No cameras rendering");
         const ImVec2 t = ImGui::CalcTextSize(text);
         draw->AddText(ImVec2(origin_.x + (size.x - t.x) * 0.5f, origin_.y + (size.y - t.y) * 0.5f), ui::color(ui::Role::PictureText), text);

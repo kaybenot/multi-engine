@@ -342,4 +342,6 @@ Package Manager → UI → Samples → **Main Menu and HUD**: a main menu with g
 
 **Performance Overlay**: an overlay to copy and change. A key (the input action `Debug/PerformanceOverlay`, players can rebind it; without it F2) cycles *off → FPS → compact → full*, Shift + the key moves it to the next corner. The full view has frame-time bars colored by thresholds, where the frame goes (CPU and the waits stacked), ping, memory and the last spikes with what caused them. The charts are bound to statistics in `PerformancePanel.meui`; `PerformanceOverlaySystem.cs` only switches levels and corners and writes the text lines. The tutorial *Your own performance overlay* builds a smaller one step by step.
 
+**Loading Screen**: the game's own [loading screen](loading-screens.md): a tip, the current step and a progress bar, chosen in Project Settings → Player → Loading screen.
+
 **Touch Controls**: a stick that appears under the left thumb, *Jump* and *Fire* buttons for the right one, playing `Player/Move`, `Player/Jump` and `Player/Fire`, shown only on a touch screen (see *Touch controls*). *Fire* also rumbles the gamepad of a player who uses one.

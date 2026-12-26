@@ -41,6 +41,7 @@
 
 namespace me {
 class PackageSet;
+class LoadingScreen;
 }
 
 namespace me::render {
@@ -84,6 +85,7 @@ public:
         const World* world = nullptr;
         ClientHost* client = nullptr;
         CameraViewport part;  // empty: they are not drawn
+        LoadingScreen* screen = nullptr;  // as GameViewInput::screen
     };
     struct GameViewInput {
         const World* world = nullptr;        // what is shown (null: nothing, a black picture)
@@ -96,6 +98,10 @@ public:
         float deltaTime = 0.0f;
         CameraViewport part;                 // where in the picture `world` goes (empty: not drawn), 0..1
         std::vector<OtherView> others;       // the other people on this screen
+        // The loading screen of `client`'s person (GameSession / PlaySession::loadingScreen; it is there also while they
+        // have no client): this frame shows it, says how far models and shaders are, and draws the world behind it until
+        // everything the camera sees is loaded. Null: none.
+        LoadingScreen* screen = nullptr;
     };
     // While the UI is built: what the world's cameras see this frame (camera, lighting, environment), the cut after
     // a map change, and a step of the warm-up. True when a camera draws on the screen (anybody's).
@@ -113,6 +119,9 @@ public:
     // The game's UI (package me.ui) and other overlays of packages over the picture: fills in the world, client,
     // renderer, camera and dt of `overlay` (the caller gives where it is drawn).
     void drawGameOverlays(ViewOverlay overlay);
+    // The loading screens over all of that: each person's in their part, or one for the whole picture while everybody waits
+    // (LoadingScreenSettings::shareScreen). `area`: where the picture is drawn (draw, x, y, width, height).
+    void drawLoadingScreens(const ViewOverlay& area);
     // The view's draw items (meshes and materials are asked of the renderer here). renderGameView() does it when
     // nobody did this frame.
     void collectGameItems();
@@ -121,9 +130,9 @@ public:
     void renderGameView(rhi::CommandList& cmd, uint32_t frameIndex);
     // Several people's pictures, or one that does not fill the screen: every part is drawn on its own.
     bool splitsScreen() const { return split_; }
-    // True while a warm-up the game waits for runs and this is not its warm-up frame: a built client then draws
-    // its loading screen and not the scene.
-    bool sceneHeldByWarmup() const;
+    // The scene is not drawn: a warm-up the game waits for runs and this is not its warm-up frame (a built client), or a
+    // loading screen covers a change of map that is not done yet.
+    bool sceneHeld() const;
     // Whether the view prepared last is of this world, client and warm-up (and of the others on the screen). The editor asks before it draws: the
     // game may have stopped since the view was prepared (the Stop button is part of the same UI frame).
     bool gameViewIs(const World* world, const ClientHost* client, const GameWarmup* warmup, std::span<const OtherView> others = {}) const {
@@ -162,6 +171,8 @@ private:
     // One of GameViewInput::others: a frame of its own and the target its picture is drawn into.
     struct Other;
     bool prepareView();
+    void feedLoadingScreens();   // presents them, how far models and shaders are
+    void settleLoadingScreens(); // after drawing: whether what the cameras see is there
     void drawViewOverlay(ViewOverlay overlay);
     void renderView(rhi::CommandList& cmd, uint32_t frameIndex);
     void renderPart(rhi::CommandList& cmd, uint32_t frameIndex, ClientFrame& frame, uint32_t& target, const CameraViewport& part, uint32_t output);
@@ -195,6 +206,8 @@ private:
     std::vector<std::unique_ptr<Other>> others_;  // as GameViewInput::others
     bool split_ = false;
     uint32_t partTarget_ = 0;  // this view's target while it is one part of several
+    uint64_t shaderHold_ = 0;  // on the first person's loading screen: the first launch prepares shaders without a map
+    LoadingScreen* shaderHoldOf_ = nullptr;
     uint64_t frame_ = 0;  // game views prepared (render texture cameras that draw every Nth frame)
 };
 

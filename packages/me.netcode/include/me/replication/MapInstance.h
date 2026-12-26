@@ -47,6 +47,11 @@ struct ServerSettings {
     float gridCellSize = 64.0f;
     uint32_t snapshotBudgetBytes = 1200;   // unreliable bytes per client per tick (~MTU); 0: no limit (local games)
     uint32_t maxClients = 4096;
+    // Loading screens (docs/design/loading-screens.md): s the server waits for a player's screen to cover the picture, and s
+    // after which a player counts as playing whatever their client says (0: never).
+    float loadingAnswerTimeout = 1.0f;
+    float loadingTimeout = 60.0f;
+    float workTickShare = 0.25f;  // of a tick, for work of game code cut into pieces (C#: Work.Yield)
     SimulationSettings simulation;         // sleeping cells, simulation level of detail
     // Instances tick side by side on this many threads (0: one per CPU core; 1: one after another
     // on the thread that calls ServerHost::tick). See ServerHost::tick.
@@ -185,6 +190,12 @@ struct PlayerLeft {
     uint32_t player = 0;
     bool disconnected = false;  // left the game (false: went to another instance)
 };
+// The player sees the game: the loading screen after they came into this map instance is gone (the event of the instance's
+// world; C#: MultiEngine.PlayerLoaded). What the client says, or ServerSettings::loadingTimeout.
+struct PlayerLoaded {
+    uint32_t player = 0;
+};
+inline constexpr const char* kPlayerLoadedName = "MultiEngine.PlayerLoaded";
 inline constexpr const char* kPlayerEnteredName = "MultiEngine.PlayerEntered";
 inline constexpr const char* kPlayerLeftName = "MultiEngine.PlayerLeft";
 
@@ -276,6 +287,26 @@ public:
 
     void setListener(std::unique_ptr<IServerListener> listener);
     void start();  // calls listener->onStart()
+    // ---- loading screens of players of this instance (docs/design/loading-screens.md; C#: Net.LoadingScreen)
+    // Asks for a loading screen until endLoading: of one player, or (kNoClient) of everybody here and everybody who comes
+    // in meanwhile. Returns its number. A player who leaves the instance is free of it.
+    uint64_t beginLoading(ClientId client, std::string text);
+    void loadingProgress(uint64_t hold, float progress);
+    void loadingText(uint64_t hold, std::string text);
+    // The screens go once the players have the state of this tick and everything around the place where they are now.
+    void endLoading(uint64_t hold);
+    void endAllLoading();  // the game's code was reloaded: nobody is left to end them
+    // Every player it is for sees nothing of the game now, or took longer than loadingAnswerTimeout to say so. True for
+    // an unknown hold.
+    bool loadingCovered(uint64_t hold) const;
+    // The player does not see the game yet (or not now). False for players who are not here.
+    bool isLoading(ClientId client) const;
+    // The player has everything around the place where they came in.
+    bool firstViewSent(ClientId client) const;
+    // Somebody asks for a loading screen here.
+    bool holdsLoading() const { return !loadingHolds_.empty(); }
+    void handleLoadingState(ClientId client, BitReader& r);
+
     void idle();   // a paused server: calls listener->onIdle()
     // The instance was loaded from a saved game (C# SaveGames.Loaded): its world came from the save, not
     // from its map's scenes. restoredWorld(): that world, only while the instance is being set up.
@@ -554,6 +585,19 @@ private:
         uint32_t crowdInterval = 0;  // ticks between two places of a simplified entity now (0: not set yet)
         uint32_t crowdCalm = 0;      // ticks in a row in which every sheet that was due fit
         uint32_t simplifiedCount = 0;
+        // loading screens: what this player was told of the holds that are for them
+        struct ToldHold {
+            uint64_t hold = 0;
+            float progress = -1.0f;
+            uint32_t text = 0;       // LoadingHold::textVersion
+            bool covered = false;    // their screen covers the picture
+        };
+        std::vector<ToldHold> loadingHolds;
+        bool firstView = false;      // told that everything around them was sent
+        bool loading = true;         // they do not see the game (until their client says so, or loadingTimeout)
+        bool loadedOnce = false;     // PlayerLoaded was emitted
+        double joinedAt = 0.0;       // s, wallClock()
+        Tick loadingTick = 0;        // a snapshot of this tick or a later one has to be confirmed (0: none)
         BitWriter reliableRpcs;    // queued during gameplay, flushed after replication
         BitWriter unreliableRpcs;
         // movement commands for the player's character (its viewer entity)
@@ -586,6 +630,25 @@ private:
         float perSecond, burst;
     };
     std::vector<ChannelRate> channelRates_;
+
+    // Loading screens. ended: s since endLoading (< 0: it goes on).
+    struct LoadingHold {
+        uint64_t id = 0;
+        ClientId client = kNoClient;  // kNoClient: everybody
+        std::string text;
+        uint32_t textVersion = 0;
+        float progress = -1.0f;
+        double since = 0.0;           // wallClock()
+        double endedAt = -1.0;
+    };
+    std::vector<LoadingHold> loadingHolds_;
+    uint64_t nextLoadingHold_ = 1;
+    int32_t playerLoadedEvent_ = -1;
+    LoadingHold* loadingHold(uint64_t id);
+    static double wallClock();  // s: also a paused server's players answer
+    void writeLoading(Member& m, BitWriter& reliable, bool ticking);
+    void updateLoading();  // once per tick or idle turn: who counts as playing, holds nobody waits for
+    void playerLoaded(Member& m);
 
     void moveCharacters();
     void updateSimulation();

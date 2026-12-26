@@ -87,7 +87,7 @@ Both give the same picture as the CPU. The Profiler shows them as the passes "Li
 
 A game runs in browsers with WebGPU: Build Settings → **Web** makes a site with the whole game (`docs/design/web-builds.md`).
 
-What players download: the engine and .NET (about 5.4 MB), then the game's content. In a game with several maps (Project Settings → Maps), meshes, textures and sounds that **only one map uses** are downloaded when a player goes to that map; the loading screen waits for them. The build finds this out by itself, and the build log lists the package of each map. To keep the start small:
+What players download: the engine and .NET (about 5.4 MB), then the game's content. In a game with several maps (Project Settings → Maps), meshes, textures and sounds that **only one map uses** are downloaded when a player goes to that map; the [loading screen](loading-screens.md) waits for them. The build finds this out by itself, and the build log lists the package of each map. To keep the start small:
 
 - make a light map (a menu, a hub) the default map: what it uses is part of the first download;
 - refer to assets from scenes and prefabs. An asset a script names (its id, path or name) is downloaded at the start, because any map may ask for it. An id the script puts together while the game runs cannot be seen by the build: such an asset arrives late, with a warning in the browser's console.

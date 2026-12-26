@@ -2,6 +2,7 @@
 #include <array>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -18,6 +19,7 @@
 #include "me/netcode/NetTime.h"
 #include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/runtime/LoadingScreen.h"
 #include "me/runtime/WorldHost.h"
 #include "me/replication/Auth.h"
 #include "me/replication/HostSystem.h"
@@ -37,6 +39,14 @@ struct MapChanged {
     uint32_t instance = 0;
 };
 inline constexpr const char* kMapChangedName = "MultiEngine.MapChanged";
+
+// The loading screen came up, or goes (its picture starts to fade out): events of the client's world (C#:
+// MultiEngine.LoadingScreenShown, LoadingScreenHidden).
+struct LoadingScreenChanged {
+    char map[64] = {};  // the map being loaded, "" without a change of map
+};
+inline constexpr const char* kLoadingScreenShownName = "MultiEngine.LoadingScreenShown";
+inline constexpr const char* kLoadingScreenHiddenName = "MultiEngine.LoadingScreenHidden";
 
 struct ClientSettings {
     float interpolationDelay = 0.1f;  // seconds behind the newest server state (~2 ticks at 20 Hz)
@@ -126,7 +136,7 @@ public:
     const World& hostWorld() const override { return world_; }
     bool hostIsServer() const override { return false; }
     double hostTime() const override { return renderTime(); }
-    bool hostPaused() const override { return serverPaused_; }
+    bool hostPaused() const override { return serverStill(); }
     bool hostTransform(EntityId e, Transform& out) const override;
     void hostDrivesTransform(EntityId e, bool drives) override { setTransformDriven(e, drives ? 3 : 0); }
     PhysicsWorld* hostPhysics() const override { return physics_.get(); }
@@ -166,9 +176,19 @@ public:
     // Where the streamer centers: the active camera (the highest Camera priority), else the own character.
     Vec3 streamingCenter() const;
 
-    // False from a map change (and while its files are awaited) until the first state of the new instance arrives, or a
-    // second has passed (an instance may have nothing to send): the time for a loading screen.
-    bool mapReady() const { return awaited_.map.empty() && (mapReady_ || time_ - mapChangedAt_ > 1.0); }
+    // False from a map change (and while its files are awaited) until everything around the player in the new instance has
+    // arrived (the server says so: LoadingOp::FirstView), or kFirstViewLimit has passed.
+    bool mapReady() const { return awaited_.map.empty() && (mapReady_ || time_ - mapChangedAt_ > kFirstViewLimit); }
+    static constexpr double kFirstViewLimit = 10.0;  // s
+    // This person's loading screen (me/runtime/LoadingScreen.h). The session gives one that outlives this client; without
+    // one the client has its own.
+    void setLoadingScreen(LoadingScreen* screen);
+    LoadingScreen& loadingScreen() { return *screen_; }
+    const LoadingScreen& loadingScreen() const { return *screen_; }
+
+    // The player sees only the loading screen of a change of map, everything around them is here, and no code waits for
+    // anything: the server of a local game may stand still (LoadingScreenSettings::pauseLocalGame).
+    friend bool waitsBehindLoadingScreen(const ClientHost& client);
 
     void sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliable = true);
     // Asks the server to pause or resume (C#: Session.RequestPause); the server decides (a local game:
@@ -177,6 +197,8 @@ public:
     // The server is paused (C#: ClientNet.ServerPaused): its world stands still, so does the interpolation
     // here and the prediction of the own character. Game code and drawing go on (menus).
     bool serverPaused() const { return serverPaused_; }
+    // Its world stands still: paused, or held behind the loading screen of the player of a local game.
+    bool serverStill() const { return serverPaused_ || serverHeld_; }
     float serverTimeScale() const { return serverTimeScale_; }  // Simulation.TimeScale of the server
     void disconnect();
 
@@ -381,6 +403,7 @@ private:
     void runOffline(float dt);  // the game's code without a server (the login screen)
     bool readSpawn(BitReader& r);
     void changeMap(BitReader& r);
+    void tryEnterMap();
     void enterMap();  // the rest of changeMap(), once the files of awaited_ are there
     bool readComponentInto(BitReader& r, EntityId e, Tick baseline, ComponentId* outId, uint64_t* outMask);
     bool applySnapshot(BitReader& r, bool withCrowd);
@@ -441,7 +464,24 @@ private:
     bool closed_ = false;
     ClientId id_ = kNoClient;
     uint32_t tickRate_ = 20;
-    bool serverPaused_ = false;
+    bool serverPaused_ = false, serverHeld_ = false;
+    // ---- the loading screen
+    std::unique_ptr<LoadingScreen> ownScreen_;
+    LoadingScreen* screen_ = nullptr;
+    void readLoading(BitReader& r);
+    void updateLoading();
+    struct ServerHold {
+        uint64_t hold = 0;       // the screen's
+        bool answered = false;   // the server knows that it covers the picture
+        bool released = false;
+        Tick until = 0;          // released: shown until the state of this tick is
+        double releasedAt = 0.0;
+    };
+    std::map<uint64_t, ServerHold> serverHolds_;  // by the server's number
+    int32_t screenShownEvent_ = -1, screenHiddenEvent_ = -1;
+    bool screenWasUp_ = false;
+    int8_t reportedLoading_ = -1;   // what the server knows: 1 loading, 0 playing, -1 nothing yet in this map
+    bool readySent_ = false;        // the server takes nothing of this map in the message that says Ready
     float serverTimeScale_ = 1.0f;
     double time_ = 0.0;
 

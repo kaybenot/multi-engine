@@ -144,13 +144,16 @@ static void testMapContent() {
         "maps": ["00000000000a0001", "00000000000a0002", "00000000000a0003"], "defaultMap": "00000000000a0001"},
         "Player": {"icon": "00000000000b0008"}}})");
     asset("Assets/Town.map", "00000000000a0001", "map", R"({"version": 1, "scenes": ["Assets/Town.scene"]})");
-    asset("Assets/Cave.map", "00000000000a0002", "map", R"({"version": 1, "scenes": ["Assets/Cave.scene"]})");
+    asset("Assets/Cave.map", "00000000000a0002", "map", R"({"version": 1, "scenes": ["Assets/Cave.scene"], "loadingScreen": "00000000000e0001"})");
+    // the picture while the cave is downloaded: with what comes first, though the cave's scene uses its texture too
+    asset("Assets/Cave.meui", "00000000000e0001", "ui document", R"({"image": "00000000000e0002"})");
+    imported("00000000000e0002", ".tex", "MTEX of the loading screen");
     asset("Assets/Peak.map", "00000000000a0003", "map", R"({"version": 1, "scenes": ["Assets/Peak.scene"]})");
     //                    1: Town only, 2: Cave only, 3: Cave and Peak, 4: through a prefab of Peak's, 5: named by code,
     //                    6: a number in code, 7: nobody, 8: game.json, 9: Town and Cave
     asset("Assets/Town.scene", "00000000000a0011", "scene", scene({"00000000000b0001", "00000000000b0009"}));
     asset("Assets/Cave.scene", "00000000000a0012", "scene",
-          scene({"00000000000b0002", "00000000000b0003", "00000000000b0005", "00000000000b0006", "00000000000b0008", "00000000000b0009", "00000000000c0001"}));
+          scene({"00000000000b0002", "00000000000b0003", "00000000000b0005", "00000000000b0006", "00000000000b0008", "00000000000b0009", "00000000000c0001", "00000000000e0002"}));
     asset("Assets/Peak.scene", "00000000000a0013", "scene", scene({"00000000000b0003", "00000000000c0002", "00000000000c0003"}));
     asset("Assets/Tree.prefab", "00000000000c0002", "prefab", scene({"00000000000b0004"}));
     asset("Audio/Drip.audioevent", "00000000000c0001", "audio event", scene({"00000000000c0011"}));
