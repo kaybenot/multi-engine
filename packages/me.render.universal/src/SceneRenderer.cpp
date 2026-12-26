@@ -467,7 +467,9 @@ void SceneRenderer::reportPerformance() const {
     static const perf::MetricId textureMemory = perf::metric("Textures on the GPU", Unit::Bytes, Kind::Value, "Memory");
     static const perf::MetricId texturesWaiting = perf::metric("Textures getting sharper", Unit::Count, Kind::Value, "Assets");
     const TextureStreamingStats textures = textureStreamingStats();
+    static const perf::MetricId textureNeed = perf::metric("Textures needed", Unit::Bytes, Kind::Value, "Memory");
     perf::set(textureMemory, static_cast<double>(textures.bytes));
+    perf::set(textureNeed, static_cast<double>(streamer_ ? textures.wanted : textures.bytes));  // (without the limit)
     perf::set(texturesWaiting, textures.waiting);
     static const perf::MetricId skinned = perf::metric("Animation: skinned meshes", Unit::Count, Kind::Value, "Animation");
     static const perf::MetricId skinnedVertices = perf::metric("Animation: skinned vertices", Unit::Count, Kind::Value, "Animation");

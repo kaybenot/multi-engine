@@ -332,7 +332,7 @@ bool GameWarmup::prepare(const AssetInfo& asset, bool client) {
     if (!client || !setup_.renderer || !setup_.renderer->devicePtr()) return true;  // (a server's thread has no graphics)
     switch (asset.type) {
         case AssetType::Model: return setup_.renderer->meshFor(asset.id) != SceneRenderer::kMeshLoading;
-        case AssetType::Texture: setup_.renderer->textureView(asset.id); return true;  // (read already: this puts it on the card)
+        case AssetType::Texture: setup_.renderer->textureSerial(asset.id); return true;  // (read already: this puts it on the card; a streamed one stays streamed)
         case AssetType::Material:
         case AssetType::ShaderGraph:
         case AssetType::VisualEffect: prewarmAsset(asset.id); return true;  // (compiles beside the game)
