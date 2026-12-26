@@ -8233,9 +8233,13 @@ static void testLoadingScreenNetwork() {
     // To another map: the world there waits for the player (alone in a local game) as long as the models do.
     models = false;
     CHECK(server.transfer(cid, "Dungeon"));
-    MapInstance* dungeon = nullptr;
+    // (read on another thread: in real time, while the frames of a test take none)
+    for (int i = 0; i < 5000 && client.map() != "Dungeon"; ++i) {
+        run(1.0f / 60.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     run(1.5f);
-    dungeon = server.instanceOf(cid);
+    MapInstance* dungeon = server.instanceOf(cid);
     CHECK(dungeon && client.map() == "Dungeon" && client.mapReady() && screen.covers() && server.held());
     if (!dungeon) return;
     CHECK(!server.paused() && !client.serverPaused() && client.serverStill() && dungeon->isLoading(cid));
@@ -8361,13 +8365,13 @@ static void testLocalGameInSteps() {
         return nlohmann::json{{"version", scene::kVersion}, {"entities", list}};
     };
     const std::thread::id here = std::this_thread::get_id();
-    std::atomic<int> readHere{0}, readElsewhere{0};
+    std::atomic<int> readHere{0}, readElsewhere{0}, wrongPart{0};  // (CHECK is for the test's own thread)
     const auto read = [&] {
         ++(std::this_thread::get_id() == here ? readHere : readElsewhere);
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     };
     MapScenes clientScenes(reg, [&](const std::string& map, MapPart part, const MapScenes::SceneSink& scene, std::vector<std::string>&) {
-        CHECK(part == MapPart::Client);
+        if (part != MapPart::Client) ++wrongPart;
         read();
         scene(entities(kClientOnlyName, map == "Town" ? 3 : 5));
     });
@@ -8440,7 +8444,7 @@ static void testLocalGameInSteps() {
         if (watched) CHECK(most == 1 && !uncovered);
         CHECK(module.log.size() == 2 * kSteps && module.log.back() == "Dungeon4" && clientOnly() == 5);
         CHECK(server.instanceOf(player) && server.instanceOf(player)->map() == "Dungeon");
-        if (watched) CHECK(readHere == 0 && readElsewhere == 4);
+        if (watched && kThreads) CHECK(readHere == 0 && readElsewhere == 4);
         else CHECK(readElsewhere == 0 && readHere == 4);
 
         // Another request while a game is starting: that one starts, the half started one is never seen or saved.
@@ -8453,7 +8457,7 @@ static void testLocalGameInSteps() {
             CHECK(module.log.size() == 3 * kSteps + 2 && session.localServer()->server().instances().size() == 1);
         }
         session.end();
-        CHECK(!session.client() && !session.localServer());
+        CHECK(!session.client() && !session.localServer() && wrongPart == 0);
     }
 }
 
