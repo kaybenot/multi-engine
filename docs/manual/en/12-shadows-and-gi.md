@@ -105,7 +105,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 | Bounce | 0..1: the light from the screen (and every further bounce, as the frame's history holds SSGI already). 1 = physical; lower when closed bright rooms get too bright |
 | Sky Intensity | the sky / `AmbientLight` in the directions where nothing is on screen |
 
-**How it works (in short):** at ½ or ¼ resolution, 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky; directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the sky in the proportion in which the visible directions are open. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
+**How it works (in short):** at ½ or ¼ resolution, 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky only where the sky really is on screen in that direction (or at the edge of the screen on that side); what is hidden behind something gets the light of what the screen does show. Directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the sky in the proportion in which the view is open: none in a closed room. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
 
 **What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. **Not** (they keep the sky / `AmbientLight`): transparent materials, the water surface, particles, fog, clouds. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting (in transparent ones: the sky).
 
@@ -113,10 +113,10 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 **Limitations (screen space by definition) and how to live with them:**
 
-- SSGI knows only what is on screen (and was in the previous frame). Light from something outside the view (a sunlit wall behind the camera) does not arrive; turning the camera towards it adds it within a few frames. Directions outside the view get the sky in the proportion in which the visible directions are open — dark in a closed room, the sky in the open.
+- SSGI knows only what is on screen (and was in the previous frame). Light from something outside the view (a sunlit wall behind the camera) does not arrive; turning the camera towards it adds it within a few frames. Directions outside the view get the sky in the proportion in which the view is open — dark in a closed room, the sky in the open. If a map needs light from behind the camera, bake it (light probes, lightmaps) or choose the surface cache or ray traced light.
 - A cave: dark deep inside as long as its walls are on screen. When the camera looks only at the bright mouth from the dark inside, some sky light comes back (the screen shows mostly the bright mouth).
 - The first frame after a camera cut / map change looks as without SSGI; the result settles within ~30 frames. When the light changes (a lamp, a window, something passing by) the bounced light follows within about half a second: it goes through the previous frame's image.
-- A small, very bright glowing object in a dark room gives more noise around it (few samples hit it) — light the surroundings with a point light, keep the emission for the look.
+- A small, very bright glowing object lights a dark room about as strongly as it should, but its light comes in slowly (few samples hit it) and only from the side the camera sees — for a lamp that matters, add a point light and keep the emission for the look.
 - A moving object bounces light with last frame's position; on fast camera turns freshly uncovered places have less bounced light for a few frames.
 
 **Common problems:**
@@ -124,7 +124,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 | Symptom | What to do |
 |---|---|
 | A closed bright room too bright | *Bounce* below 1 (e.g. 0.7) |
-| Blotches / noise on walls | higher quality (High: two directions, two filter steps), a smaller *Radius* |
+| Blotches / noise on walls | higher quality (High: two directions per pixel; Low works at a quarter of the resolution) |
 | Too dark behind thin posts / characters | a smaller *Thickness* |
 | Light "leaks" behind thick walls | a larger *Thickness* |
 | Too dark indoors | *Intensity* > 1, lamps (local lights work independently of SSGI) |

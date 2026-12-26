@@ -187,3 +187,7 @@ Passes (`interior`, High, median ms): Trace 0.74 (before 0.68: two depth reads f
 | camera circling the room: fine detail | — | 0.0050 | 0.0049 | 0.0050 | 0.0034 |
 
 The stage 6 image tests after the fixes (Full / Compat and WebGPU): corner of the room with a window 0.17 / 0.26 (was 0.32 / 0.28: the old values were measured after 40 frames, while the result was still coming down from the bright first frame), red wall r/g 2.86 / 3.54, closed room 0.008 / 0.05, open space 0.93 / 0.95 (without SSGI 0.89), wall behind a thin post 0.70 (0.77 without the post). `render_tests --gpu --validation` (Full): 822 checks, 1 failed (GTAO from before the task); Compat and WebGPU (`--ssgi-only`): all SSGI checks pass; 0 validation errors.
+
+## After the comparison with a path tracer (design §20): not measured yet
+
+The trace reads a normal per sample and looks at the depth pyramid eight more times per slice, the anti-lag averages 25 samples (9 before), the filter takes 4 steps (Low: 3) in place of 2. How much light is right and how even it is: the table in §20.2 of the design (`ssgi_quality`). The cost on the RTX 3070 is still to be measured, each level in `interior`, `forest` and `crowd` at 1920×1080: `render_bench --shaders <the old shaders>` does not do here, the program changed too; compare two builds.

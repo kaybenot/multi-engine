@@ -64,9 +64,9 @@ float4 psShadowDebug(MEFullscreenVaryings v) : SV_Target
         if (!meSsgiEnabled())
             return float4(0.3, 0.0, 0.3, 1.0);  // off in this view: magenta
         float4 sh;
-        float3 cocgVis;
-        if (!meSsgiSample(p, n, false, sh, cocgVis))
-            meSsgiSample(p, n, true, sh, cocgVis);  // (a surface with a lightmap: what moving objects change)
+        float3 cocgVis, surface;
+        if (!meSsgiSample(p, n, false, sh, cocgVis, surface))
+            meSsgiSample(p, n, true, sh, cocgVis, surface);  // (a surface with a lightmap: what moving objects change)
         if (view == 8)
             return float4(cocgVis.zzz * 0.6, 1.0);
         if (view == 9)
@@ -77,7 +77,7 @@ float4 psShadowDebug(MEFullscreenVaryings v) : SV_Target
             float t = saturate(frames / 16.0);
             return float4(lerp(float3(0.6, 0.05, 0.05), float3(0.05, 0.6, 0.1), t), 1.0);
         }
-        return float4(meSsgiIrradiance(sh, cocgVis.xy, n) * meFrame.ssgi.y * 0.5, 1.0);  // (pre-exposed, like the scene)
+        return float4(meSsgiIrradiance(sh, cocgVis.xy, n, surface) * meFrame.ssgi.y * 0.5, 1.0);  // (pre-exposed, like the scene)
     }
     if (view == 4)
     {

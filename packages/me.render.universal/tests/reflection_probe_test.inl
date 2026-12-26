@@ -339,7 +339,10 @@ void testReflectionProbes(AppWindow& app, SceneRenderer& scene, const std::strin
         all.writePpm(outPrefix + (path == RenderPath::Deferred ? "_probe_ssgi_deferred.ppm" : "_probe_ssgi.ppm"));
         const Rgb r = at(all, towards({1, 0, 0})), l = at(all, towards({-1, 0, 0})), f = at(all, towards({0.1f, 0.05f, 1}));
         show("with SSGI and SSR, right", r);
-        CHECK(isRed(r) && isGreen(l) && isBlue(f));
+        // (dim: the room is closed, all its light was the sky's, which SSGI does not let in; its reflections darken with it)
+        CHECK(r[0] > 0.06f && r[0] > 1.8f * std::max(r[1], r[2]));
+        CHECK(l[1] > 0.06f && l[1] > 1.8f * std::max(l[0], l[2]));
+        CHECK(f[2] > 0.06f && f[2] > 1.8f * std::max(f[0], f[1]));
         CHECK(r[0] < right[0] + 0.12f && f[2] < front[2] + 0.12f);
     }
     view.environment.ssgi.enabled = 0;
