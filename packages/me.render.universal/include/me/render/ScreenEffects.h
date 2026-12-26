@@ -95,6 +95,21 @@ public:
         Mat4 viewProj;
     };
     bool recordShadowPyramid(RenderGraph& g, uint32_t frameIndex, RGTexture cascades, std::span<const ShadowLayer> layers);
+    // And for the local lights' atlas: a quarter of its size, with its layout. A tile (a power of two in size, at a multiple of
+    // it) covers whole texels of its own mips and no others. Which tiles it holds from which frame is the planner's to know.
+    struct AtlasPyramid {
+        rhi::TextureView view = {};
+        bool filled = false;  // some tile was written: the texture can be read
+    };
+    static uint32_t atlasTileMips(uint32_t size);
+    // `lost`: what it held before cannot be used (a new texture, another render origin). False: no memory.
+    bool prepareAtlasPyramid(uint32_t atlasSize, Vec3 origin, bool& lost);
+    AtlasPyramid atlasPyramid() const { return {atlasPyramidImage_.view, atlasPyramidImage_.valid}; }
+    RGTexture atlasPyramidTexture(RenderGraph& g);
+    struct AtlasTile {
+        uint32_t x = 0, y = 0, size = 0;
+    };
+    bool recordAtlasPyramid(RenderGraph& g, uint32_t frameIndex, RGTexture atlas, rhi::TextureView atlasView, std::span<const AtlasTile> tiles);
     // This frame's opaque scene + sky (before the air, fog, water and transparent surfaces) with the
     // linear depth in alpha and the prefiltered mips (SSGI's far samples, SSR on rough surfaces), for the next
     // frame's SSR and SSGI. Needs this frame's depth pyramid.
@@ -128,7 +143,7 @@ public:
     rhi::Pipeline screenPipeline(const std::string& entry);  // "screenpyramid.csDepthPyramid0"
     rhi::ResourceSet screenSet(uint32_t frameIndex, const ScreenBindings& b);  // allocated + written for this frame
     bool uploadParams(uint32_t frameIndex, const void* data, size_t bytes, rhi::Buffer& buffer, uint64_t& offset);
-    void screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline, rhi::ResourceSet set, uint32_t gx, uint32_t gy);
+    void screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline, rhi::ResourceSet set, uint32_t gx, uint32_t gy, uint32_t gz = 1);
     rhi::ResourceSetLayout screenSetLayout() const { return screenSetLayout_; }
     rhi::ShaderModule shaderModule(const std::string& entry, uint32_t without = 0) { return post_ ? post_->module(entry, without) : rhi::ShaderModule{}; }
     PostProcess* postProcess() const { return post_; }
@@ -245,6 +260,21 @@ private:
     void destroyTarget(TargetState& t);
     void destroy(Image& image);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
+    // The parameters of shaders/occlusion.slang: parts of one size are filled by one dispatch, a layer of groups each.
+    static constexpr uint32_t kPyramidParts = 64;
+    struct OcclusionParams {
+        float size[4] = {};
+        float places[kPyramidParts][4] = {};
+    };
+    // A square part of a shadow map into a part of a pyramid's mips (both pyramids of shadow maps).
+    struct PyramidPart {
+        rhi::TextureView source = {};
+        uint32_t x = 0, y = 0, size = 0;    // in the source
+        uint32_t toX = 0, toY = 0;          // where mip 0 starts, in units of half its texels
+        uint32_t mips = 0;
+    };
+    bool recordShadowParts(RenderGraph& g, uint32_t frameIndex, const char* name, RGTexture source, RGTexture pyramid, const MipImage& image,
+                           std::span<const PyramidPart> parts);
     bool recordColorMips(RenderGraph& g, uint32_t frameIndex, const char* name, RGTexture color, RGTexture depth, const Mat4* invProj, const MipImage& image, RGTexture target);
     bool createPlaceholder(Image& image, const char* name, float value);
 
@@ -252,12 +282,14 @@ private:
     PostProcess* post_ = nullptr;
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_, frameOcclusionPyramid_, frameShadowPyramid_;
+    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_, frameOcclusionPyramid_, frameShadowPyramid_, frameAtlasPyramid_;
     bool contactTraced_ = false;  // frameContact_ holds the whole shadow of the main light
     MipImage shadowPyramidImage_;
     ShadowPyramid shadowPyramid_;
     Vec3 shadowPyramidOrigin_;
     uint32_t shadowPyramidResolution_ = 0;
+    MipImage atlasPyramidImage_;
+    Vec3 atlasPyramidOrigin_;
     // the screen pass layout
     rhi::ResourceSetLayout screenSetLayout_ = {};
     rhi::PipelineLayout screenLayout_ = {};

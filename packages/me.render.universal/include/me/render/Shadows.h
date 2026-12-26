@@ -98,6 +98,8 @@ struct ShadowView {
     uint64_t hash = 0;            // how the tile is drawn (renderer): equal hash and not changed = the cached tile is valid
     bool changed = false;         // a caster in it is not what it was in the last frame (renderer)
     bool render = true;           // false: the tile from an earlier frame is still right
+    bool hasPyramid = false;      // the occlusion pyramid has the tile as it was drawn before, with this matrix
+    Mat4 pyramidViewProj;
 };
 
 // A local light that got shadows this frame.
@@ -140,6 +142,9 @@ public:
     void planLocal(const SceneView& view, const ShadowSettings& settings, std::span<const Candidate> candidates);
     // After every view's hash and `changed` are set: marks views whose tile can be kept and remembers the rest.
     void resolveCache(bool enabled);
+    // The occlusion pyramid of the atlas (ScreenEffects) got a tile as it was drawn now, or lost all of them.
+    void pyramidDrawn(const ShadowView& v);
+    void forgetPyramids();
     void clearCache() {
         cache_.clear();
         drawnValid_ = false;
@@ -171,6 +176,8 @@ private:
     struct CacheEntry {
         uint32_t x, y, size;
         uint64_t hash;
+        bool hasPyramid = false;
+        Mat4 pyramidViewProj;
     };
     std::unordered_map<uint64_t, CacheEntry> cache_;
 };
