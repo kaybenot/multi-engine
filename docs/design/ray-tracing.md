@@ -56,7 +56,7 @@ From a receiver: one lamp or the sun, picked by how much light it would give (re
 - **Visibility alone** (`TraceSettings::visibility`): the share of up to four chosen lights that arrives (`RayLight::channel`), with soft shadows and without bounces. What shadow masks are made of.
 - **The result** per receiver: light, its direction as spherical harmonics up to L1 (enough for directional lightmaps and probes), the share of sky, and how large the noise still is.
 
-`TraceJob` gives the GPU one portion at a time and starts the next when it is done; `update()` never waits. The size of a portion follows the measured time (`TraceSettings::portionMs`, 8 ms by default), so the editor and the game keep drawing. Nothing is fixed: samples, bounces, candidates, portion time and texture size take any value.
+`TraceJob` gives the GPU one portion at a time and starts the next when it is done; `update()` never waits. The size of a portion follows the measured time (`TraceSettings::portionMs`, 8 ms by default), so the editor and the game keep drawing. Nothing is fixed: samples, bounces, candidates, portion time and texture size take any value. Many short jobs beside a game share a `RayPace` (`TraceSettings::pace`), which gives every frame its share and knows what a ray costs from the jobs before.
 
 ## 5. Tests
 
@@ -82,7 +82,19 @@ Then a room with a window, sun, lamp, glowing sign and a plant: hardware rays an
 
 ## 6. Where it was run
 
-On Mesa's CPU driver (lavapipe), which has ray queries: Full with hardware rays, Full with the tree and Compat with Vulkan validation, and WebGPU (Dawn). All give the same numbers. **Not measured on a real graphics card yet**, so there are no speeds here: a CPU driver says nothing about them.
+On Mesa's CPU driver (lavapipe), which has ray queries: Full with hardware rays, Full with the tree and Compat with Vulkan validation, and WebGPU (Dawn). All give the same numbers. On an RTX 3070 all checks of `raytracing_tests --gpu` pass too, with hardware rays and with the tree.
+
+Speed on an RTX 3070 (driver 616.92, Windows, December 2026; `raytracing_tests --measure`): a valley of 524,288 triangles with 20,000 bushes of 800 triangles, 1024 x 1024 lightmap texels, 64 samples, at most 4 bounces, 67 million paths. Ranges are over two runs with portions of 8 and of 50 ms; Compat ran once.
+
+| | paths a second | the whole job | scene on the CPU |
+|---|---|---|---|
+| ray tracing hardware | 423 to 468 million | 0.18 to 0.22 s | 57 to 65 ms |
+| the scene's own tree | 18 to 20 million | 3.4 to 3.9 s | 508 to 556 ms |
+| the tree, Compat | 19 to 21 million | 3.3 to 3.6 s | 510 ms |
+
+- Hardware is over 20 times faster here. Runs differ by about 10 %, so smaller differences mean nothing.
+- A portion can be longer than asked for: with the tree up to 12.3 ms instead of 8, and 59 ms instead of 50.
+- In a scene of a twentieth the size hardware needed 3 ms on the GPU, the tree 32 to 36 ms.
 
 ## 7. Changes against the first idea
 

@@ -2,7 +2,7 @@
 //   probefield_tests          a field of probes in a world that is dug and built in, and a prefab baked on its own put into it
 //                             (needs a GPU; without one, or with ME_TEST_SKIP_GPU=1, nothing is tested)
 //   probefield_tests --gpu [picture]   a missing GPU is a failure, and the valley is saved: <picture>_without.ppm, _with, _dug
-//   --only=field|sky|prefab|drawn      one of the parts
+//   --only=field|sky|prefab|drawn      one of the parts; --only=bench: frame times, for a real graphics card
 //   --tier=compat, --rhi=webgpu ...  as every program of the engine; --validation: with the API's validation
 #include <algorithm>
 #include <chrono>
@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -126,9 +127,13 @@ void testField(Device& d, PathTracer::Choice choice, bool skyOnly) {
     box(w, home + Vec3{0, -4, 0}, {120, 3.5f, 120});  // the ground, up to -0.5
     const std::vector<EntityId> walls = room(w, home + Vec3{8, 0, 0});
     std::string error;
+    const uint64_t compiled = d.app.device().pipelineStats().background;
+    const double asked = now();
     auto f = ProbeField::create(d.app.device(), d.shaders, &error, choice);
     CHECK(f != nullptr);
     if (!f) return;
+    std::printf("  made in %.1f ms\n", (now() - asked) * 1000);
+    if (d.app.device().caps().backgroundPipelines) CHECK(d.app.device().pipelineStats().background > compiled);  // (no frame waits for its shaders)
     ProbeFieldSettings s;
     s.spacing = 1.0f;
     s.range = 14;
@@ -358,15 +363,19 @@ void testDrawn(Device& d, const std::string& picture) {
     l->intensity = 100000;
     l->mode = static_cast<uint32_t>(LightMode::Mixed);
 
-    SceneRenderer renderer;
-    if (!renderer.init(d.app.device(), d.shaders, &error)) {
+    SceneRenderer first, second;  // (the second one only comes when all light is there)
+    if (!first.init(d.app.device(), d.shaders, &error) || !second.init(d.app.device(), d.shaders, &error)) {
         std::printf("  renderer: %s\n", error.c_str());
         CHECK(false);
         return;
     }
-    renderer.setMeshLoader([](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); });
+    const auto meshes = [](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); };
+    SceneRenderer* drawnBy = &first;
     CHECK(d.app.setOffscreen(true, 64, 64));  // (whole frames: what arrives does so over some of them)
-    renderer.setShadowSettings({});  // (without any there are no shadows)
+    for (SceneRenderer* r : {&first, &second}) {
+        r->setMeshLoader(meshes);
+        r->setShadowSettings({});  // (without any there are no shadows)
+    }
     const Vec3 eye{-1.5f, 1.6f, 1.5f}, to{0.5f, 1.4f, -12};
     SceneView view;
     view.cameraPosition = eye;
@@ -392,6 +401,7 @@ void testDrawn(Device& d, const std::string& picture) {
     const auto back = [&](const std::vector<uint8_t>& p, uint32_t width, uint32_t rows) { return part(p, width, rows, 0.47f, 0.4f, 0.5f, 0.48f); };  // of the cave
     double brightest = 0;  // that it was in a frame of the last draw()
     const auto draw = [&](uint32_t width, uint32_t rows, double seconds, int least) {
+        SceneRenderer& renderer = *drawnBy;
         brightest = 0;
         // (`seconds`: the most it takes; done when the field waited for light and has all of it)
         bool waited = false;
@@ -457,8 +467,194 @@ void testDrawn(Device& d, const std::string& picture) {
     std::printf("  the back of the cave: %.3f without the field, %.3f with it, %.3f with a hole in the roof (%.3f at most meanwhile)\n", without, with, dug, between);
     CHECK(with < without * 0.6 && dug > with * 1.3);
     CHECK(between < without * 0.5);
+    // The renderer that was there while the field filled made its textures larger several times and copied the light into them:
+    // it draws what one that starts with all of it draws.
+    const auto grown = draw(160, 90, 0, 40);
+    drawnBy = &second;
+    const auto fresh = draw(160, 90, 0, 40);
+    size_t apart = 0;
+    for (size_t i = 0; i < grown.size() && i < fresh.size(); ++i) apart += std::abs(int{grown[i]} - int{fresh[i]}) > 3;
+    std::printf("  another renderer that starts now: %zu of %zu values differ\n", apart, fresh.size());
+    CHECK(grown.size() == fresh.size() && apart * 500 < fresh.size());
     d.app.device().waitIdle();
-    renderer.shutdown();
+    first.shutdown();
+    second.shutdown();
+    unregisterLightProbeRendering();
+    unregisterRenderingAssetLoaders();
+}
+
+// Frame times of a generated world, by hand on a graphics card (--only=bench): 1920 x 1080, ground from meshes made in code, 4 000 still
+// boxes, the settings a new field has. While the field fills, when it is there, and while a piece of the ground is dug every second.
+void bench(Device& d) {
+    std::printf("a generated world, frame times (ms: median / 99th percentile / longest)\n");
+    registerRenderingAssetLoaders();
+    registerLightProbeRendering();
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerLightProbeComponents(reg);
+    reg.finalize();
+    World w(reg);
+    constexpr int kSide = 10, kCells = 32;  // pieces, 32 m each
+    const uint64_t owner = RuntimeMeshes::newOwner();
+    const auto high = [](float x, float z) { return 5.0f * std::sin(x * 0.045f) * std::cos(z * 0.06f) + 0.7f * std::sin(x * 0.31f + z * 0.17f); };
+    const auto piece = [&](int px, int pz, float dug) {  // `dug`: m deep in its middle
+        MeshData m;
+        const auto at = [&](float x, float z) {
+            const float dx = x - 16, dz = z - 16;
+            return high(static_cast<float>(px * kCells) + x, static_cast<float>(pz * kCells) + z) - dug * std::max(0.0f, 1.0f - (dx * dx + dz * dz) / 25.0f);
+        };
+        for (int z = 0; z <= kCells; ++z)
+            for (int x = 0; x <= kCells; ++x) {
+                const auto fx = static_cast<float>(x), fz = static_cast<float>(z);
+                MeshVertex v{};
+                v.position[0] = fx, v.position[1] = at(fx, fz), v.position[2] = fz;
+                const Vec3 normal = normalize(Vec3{at(fx - 0.5f, fz) - at(fx + 0.5f, fz), 1, at(fx, fz - 0.5f) - at(fx, fz + 0.5f)});
+                v.normal[0] = normal.x, v.normal[1] = normal.y, v.normal[2] = normal.z;
+                v.color = 0xFF4E8A6Au;
+                m.vertices.push_back(v);
+            }
+        for (int z = 0; z < kCells; ++z)
+            for (int x = 0; x < kCells; ++x) {
+                const auto a = static_cast<uint32_t>(z * (kCells + 1) + x), b = a + 1, c = a + kCells + 1, e = c + 1;
+                for (const uint32_t i : {a, c, b, b, c, e}) m.indices.push_back(i);
+            }
+        computeBounds(m);
+        return setRuntimeMesh(owner, "ground" + std::to_string(pz * kSide + px), m, true, false);
+    };
+    for (int z = 0; z < kSide; ++z)
+        for (int x = 0; x < kSide; ++x) {
+            const EntityId e = w.create();
+            w.add<Transform>(e)->position = WorldPosition{} + Vec3{static_cast<float>(x * kCells), 0, static_cast<float>(z * kCells)};
+            w.add<Model>(e)->mesh = piece(x, z, 0);
+            w.add(reg.idOf(kStaticName), e);
+        }
+    uint32_t random = 7;
+    const auto next = [&] { return static_cast<float>((random = random * 1664525u + 1013904223u) >> 8) / 16777216.0f; };
+    for (int i = 0; i < 4000; ++i) {
+        const float x = next() * 320, z = next() * 320;
+        box(w, WorldPosition{} + Vec3{x, high(x, z) - 0.3f, z}, {1 + next() * 3, 1 + next() * 4, 1 + next() * 3}, quatFromYawPitchRoll(next() * 6, 0, 0));
+    }
+    const EntityId sun = w.create();
+    w.add<Transform>(sun)->rotation = quatFromYawPitchRoll(0.5f, -0.9f, 0);
+    auto* l = w.add<DirectionalLight>(sun);
+    *l = {};
+    l->mode = static_cast<uint32_t>(LightMode::Mixed);
+
+    CHECK(d.app.setOffscreen(true, 64, 64));
+    const Vec3 eye{160, high(160, 160) + 3, 160};
+    struct Case {
+        const char* name;
+        bool field;
+        ProbeFieldQuality quality;
+        float gpuTime;
+        bool steady = false;  // 60 frames a second, as a game with a limit
+    };
+    for (const Case& c : {Case{"without a field", false, ProbeFieldQuality::Auto, 0}, Case{"full, as a new field has it", true, ProbeFieldQuality::Full, 1.5f},
+                          Case{"full, 4 ms of the card", true, ProbeFieldQuality::Full, 4}, Case{"sky only", true, ProbeFieldQuality::Sky, 1.5f},
+                          Case{"full, 60 frames a second", true, ProbeFieldQuality::Full, 1.5f, true}}) {
+        SceneRenderer renderer;
+        std::string error;
+        if (!renderer.init(d.app.device(), d.shaders, &error)) {
+            CHECK(false);
+            break;
+        }
+        renderer.setMeshLoader([](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); });
+        renderer.setShadowSettings({});
+        renderer.ensureTarget(1920, 1080);
+        SceneView view;
+        view.cameraPosition = eye;
+        view.view = lookAt(eye, eye + Vec3{1, -0.15f, 0.6f}, {0, 1, 0});
+        view.fovY = 1.1f;
+        view.drawGrid = false;
+        view.projection = perspective(view.fovY, 1920.0f / 1080.0f, view.nearPlane, view.farPlane);
+        collectEnvironment(w, kInvalidEntity, eye, 0, view.environment);
+        struct Times {
+            std::vector<double> frame, work, scene;
+            struct Long {
+                double all, collect, work, draw, at;
+            };
+            std::vector<Long> frames;
+            double began = now();
+            void print(const char* what, double seconds) {
+                const auto of = [](std::vector<double>& v) {
+                    std::sort(v.begin(), v.end());
+                    return v.empty() ? std::string("-") : std::format("{:.2f} / {:.2f} / {:.2f}", v[v.size() / 2], v[v.size() * 99 / 100], v.back());
+                };
+                std::printf("  %-28s %5.1f s  frame %-24s  field on the main thread %-22s  scene on the card %s\n", what, seconds, of(frame).c_str(), of(work).c_str(), of(scene).c_str());
+                const size_t most = std::min<size_t>(frames.size(), 4);
+                std::partial_sort(frames.begin(), frames.begin() + static_cast<std::ptrdiff_t>(most), frames.end(), [](const Long& a, const Long& b) { return a.all > b.all; });
+                for (size_t i = 0; i < most; ++i)
+                    std::printf("      long frame at %5.2f s: %.2f = %.2f collecting + %.2f field + %.2f drawing\n", frames[i].at, frames[i].all, frames[i].collect, frames[i].work, frames[i].draw);
+            }
+        };
+        const auto frame = [&](Times* t) {
+            const double began = now();
+            view.lighting = {};
+            collectLighting(w, view.lighting);
+            std::vector<DrawItem> items;
+            collectDrawItems(w, renderer, nullptr, items);
+            const double before = now();
+            collectExtensionItems(w, renderer, {{eye, view.farPlane, 1.0f}}, items);
+            const double after = now();
+            d.app.pollEvents({});
+            d.app.beginUi();
+            d.app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { renderer.render(cmd, index, view, items); });
+            if (!t) return;
+            const double done = now();
+            t->frame.push_back((done - began) * 1000);
+            t->work.push_back((after - before) * 1000);
+            t->frames.push_back({(done - began) * 1000, (before - began) * 1000, (after - before) * 1000, (done - after) * 1000, began - t->began});
+            if (c.steady) std::this_thread::sleep_for(std::chrono::duration<double>(1.0 / 60 - (done - began)));
+            if (renderer.stats().gpuMs >= 0) t->scene.push_back(renderer.stats().gpuMs);
+        };
+        const auto run = [&](const char* what, double most, auto&& until, auto&& each) {
+            Times t;
+            const double began = now();
+            while (now() - began < most && !until()) {
+                each(now() - began);
+                frame(&t);
+            }
+            t.print(what, now() - began);
+        };
+        const auto never = [] { return false; };
+        const auto nothing = [](double) {};
+        std::printf(" %s\n", c.name);
+        for (const double end = now() + 3; now() < end;) frame(nullptr);  // meshes, pipelines
+        EntityId field = kInvalidEntity;
+        if (c.field) {
+            field = w.create();
+            auto* f = w.add<LightProbeField>(field);
+            *f = {};
+            f->quality = static_cast<uint32_t>(c.quality);
+            f->gpuTime = c.gpuTime;
+            bool waited = false;
+            run("while it fills", 60, [&] {
+                const auto waits = lightProbeFieldWaits(w);
+                waited |= waits > 0;
+                return waited && waits == 0;
+            }, nothing);
+            std::printf("  work left: %lld\n", static_cast<long long>(lightProbeFieldWaits(w)));
+        }
+        run("nothing changes", 5, never, nothing);
+        int dug = 0;
+        run("a hole every second", 10, never, [&](double t) {
+            if (t < dug) return;
+            ++dug;
+            piece(5, 5, 0.4f * static_cast<float>(dug));
+        });
+        if (c.field) {
+            const double began = now();
+            while (now() - began < 30 && lightProbeFieldWaits(w) != 0) frame(nullptr);
+            std::printf("  the last hole's light after %.1f s\n", now() - began);
+            w.destroy(field);
+        }
+        piece(5, 5, 0);
+        d.app.device().waitIdle();
+        renderer.shutdown();
+    }
+    RuntimeMeshes::instance().removeAll(owner);
     unregisterLightProbeRendering();
     unregisterRenderingAssetLoaders();
 }
@@ -486,6 +682,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
         if (only.empty() || only == "sky") testField(d, PathTracer::Choice::Tree, true);
         if (only.empty() || only == "prefab") testPrefab(d);
         if (only.empty() || only == "drawn") testDrawn(d, picture);
+        if (only == "bench") bench(d);
         app.device().waitIdle();
     }
     CHECK(g_apiErrors == 0);

@@ -785,6 +785,7 @@ void MaterialSystem::destroyShader(ShaderHandle handle) {
         if (p) device.destroyPipeline(p);
     for (const PipelineVariant& v : s.variants)
         if (rhi::Pipeline p = v.pipeline) device.destroyPipeline(p);
+    s.lean.destroy(device);
     s = GpuShader{};
     // materials still pointing at it fall back to the default shader
     for (GpuMaterial& m : materials_)

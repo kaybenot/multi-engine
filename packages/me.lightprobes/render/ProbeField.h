@@ -101,13 +101,14 @@ private:
     };
 
     ProbeField() = default;
-    void updateRegion(const World& world, Region& r, const ProbeFieldSettings& settings, const render::DistantLight& day, float seconds, float gpuMs);
+    void updateRegion(const World& world, Region& r, const ProbeFieldSettings& settings, const render::DistantLight& day, float seconds);
     void arrange(Region& r, Generation& g, const ProbeFieldSettings& settings);
-    bool startBake(Region& r, Generation& g, const ProbeFieldSettings& settings, const render::DistantLight& day, float portionMs);
+    bool startBake(Region& r, Generation& g, const ProbeFieldSettings& settings, const render::DistantLight& day);
     void rebuild(Generation& g);
 
     std::unique_ptr<raytracing::PathTracer> tracer_;
     std::unique_ptr<raytracing::DistanceTracer> distances_;
+    std::shared_ptr<raytracing::RayPace> pace_ = std::make_shared<raytracing::RayPace>();  // of all bakes together
     std::vector<std::unique_ptr<Region>> regions_;
     float intensity_ = 1.0f, range_ = 64.0f;
     int priority_ = -1;

@@ -39,7 +39,7 @@ A path tracer's result is grainy until it has thousands of samples; a denoiser g
 
 Considered: a denoiser of our own in compute (a-trous wavelets). It would run anywhere, but blurs what the network keeps, and lightmaps are baked where the library exists.
 
-Measured: with an error of 40% added to every texel, the error against the true image falls to about a tenth (`denoise_tests`). Not measured: the time for a large page.
+Measured: with an error of 40% added to every texel, the error against the true image falls to about a tenth (`denoise_tests`). Time for a page on a Ryzen 7 5800X (8 cores, `denoise_tests --measure`): 512 x 512 about 0.1 s, 1024 x 1024 0.34 s, 2048 x 2048 1.4 s.
 
 ## Stages
 

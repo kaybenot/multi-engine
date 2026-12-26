@@ -127,6 +127,7 @@ void ScreenSpaceGI::shutdown() {
             ctx_->destroyPipeline(*p);
             *p = {};
         }
+    leanTrace_.destroy(*ctx_);
     if (layout_) ctx_->destroyPipelineLayout(layout_);
     layout_ = {};
     destroy(black_);
@@ -289,7 +290,12 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     };
     const RGTexture pyramid = in.pyramid, normals = in.normals, motion = in.motion, lights = in.surfaceLights;
     const rhi::TextureView noLights = in.noSurfaceLights;
-    const rhi::Pipeline tracePipe = trace_, temporalPipe = temporal_, filterPipe = filter_;
+    const rhi::Pipeline tracePipe = effects_->postProcess()->lean(leanTrace_, trace_, "ssgi.csSsgiTrace", [&](uint32_t without, rhi::PipelineMode mode) {
+        rhi::ComputePipelineDesc d{effects_->shaderModule("ssgi.csSsgiTrace", without), "csSsgiTrace", layout_, "SSGI trace (lean)"};
+        d.mode = mode;
+        return d.shader ? ctx_->createComputePipeline(d) : rhi::Pipeline{};
+    });
+    const rhi::Pipeline temporalPipe = temporal_, filterPipe = filter_;
     const auto reads = in.reads;
 
     // --- trace

@@ -465,6 +465,7 @@ void SceneRenderer::syncLightingPath() {
     init.device = ctx_;
     init.frameSetLayout = frameSetLayout_;
     init.shaderDirectory = shaderDirectory_;
+    init.lean = &lean_;
     std::string error;
     if (!path || !path->init(*this, init, &error)) {
         if (path) path->shutdown();
@@ -507,8 +508,9 @@ void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
         const uint32_t count = static_cast<uint32_t>(last - first);
         const DrawItem& head = sorted_[first];
         const auto [firstIndex, indexCount] = itemIndices(head);
-        const rhi::Pipeline pipeline =
-            materials_[mat].textures ? gbufferPipelineFor(materials_[mat].shader, formats, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
+        const ShaderHandle shader = materials_[mat].shader;
+        const rhi::Pipeline full = materials_[mat].textures ? gbufferPipelineFor(shader, formats, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
+        const rhi::Pipeline pipeline = leanGBufferFor(shader, full, formats, c.samples);
         // SkipUntilReady: not drawn while its pipeline compiles, like the forward pass
         if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
             bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);

@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "me/raytracing/RayPace.h"
 #include "me/raytracing/RaySceneData.h"
 #include "me/rhi/Rhi.h"
 
@@ -67,6 +68,7 @@ struct TraceSettings {
     uint32_t lightCandidates = 16;  // lights compared at every place, one of which is sampled; a scene with fewer: all
     uint32_t glowCandidates = 4;    // glowing triangles compared the same way; 0: they give light only where a path meets them
     float portionMs = 8.0f;      // GPU time of one portion of work
+    std::shared_ptr<RayPace> pace;  // shared with other jobs beside a game; none: this one goes at its own
     float rayLength = 1e30f;     // m; nothing farther is seen
     uint32_t seed = 0;
     /// Not the light that arrives, but how much of every light with a RayLight::channel is visible: TraceJob::visibility().
@@ -173,7 +175,7 @@ private:
     TraceJob(PathTracer& tracer, std::shared_ptr<RayScene> scene, const TraceSettings& settings);
     bool create(const std::vector<Receiver>& receivers, std::string* error);
     void collect();
-    void submitPortion();
+    void submitPortion();  // (or not: the pace has nothing left for this frame)
 
     PathTracer& tracer_;
     std::shared_ptr<RayScene> scene_;
@@ -181,6 +183,7 @@ private:
     uint32_t receiverCount_ = 0;
     uint32_t nextReceiver_ = 0;  // of the pass that is running
     uint32_t samplesDone_ = 0, passSamples_ = 0;
+    bool wide_ = false;  // this pass: a group of threads per receiver
     uint64_t budget_;            // paths of the next portion
     uint64_t portionPaths_ = 0;  // of the one on the GPU
     uint64_t ticket_ = 0;
@@ -205,6 +208,9 @@ public:
     PathTracer& operator=(const PathTracer&) = delete;
 
     RayMethod method() const { return method_; }
+    /// Its shaders are compiled: at once, or some time after a create() inside rhi::AsyncPipelines. A job handed in before waits for it.
+    bool ready() const { return rhi::pipelineReady(pipeline_) && rhi::pipelineReady(widePipeline_); }
+    bool failed() const { return rhi::pipelineFailed(pipeline_) || rhi::pipelineFailed(widePipeline_); }
     /// RayBuildSettings::trees for scenes of this tracer.
     bool needsTrees() const { return method_ == RayMethod::Tree; }
     /// Starts uploading a scene. None (and `error`) when it does not fit the device.
@@ -221,7 +227,7 @@ private:
     RayMethod method_ = RayMethod::Tree;
     rhi::ResourceSetLayout setLayout_;
     rhi::PipelineLayout layout_;
-    rhi::Pipeline pipeline_, visibilityPipeline_;
+    rhi::Pipeline pipeline_, widePipeline_, visibilityPipeline_;
     rhi::Sampler sampler_;
 };
 

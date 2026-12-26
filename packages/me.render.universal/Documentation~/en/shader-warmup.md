@@ -24,6 +24,16 @@ Game developers rarely see it: their driver has its own cache of compiled shader
 
 Defaults: *At first launch* + *On map load*, *Wait*. The same section shows the editor's cache and the buttons **Clear cache**, **Warm up now** and **Simulate first launch** (the time is in the log).
 
+## Shaders without what a scene does not use
+
+Every lit shader can draw light probes, lightmaps, decals, light patterns (cookies, light profiles) and reflection probes. A graphics card sets registers aside for the longest way through a shader, so this code makes every pixel slower, also where nothing of it runs. When a view has gone without some of these for half a second, the renderer therefore makes a second, **lean** pipeline from the same shader with their code switched off, and draws with it once it is compiled.
+
+- There is nothing to set, and no picture changes: the complete pipeline is always there and draws the frame in which the first decal or probe appears.
+- The warm-up makes only the complete pipelines. The lean ones are compiled during the first seconds of play, two per frame and only while nothing else is being compiled; no frame waits for them. They are kept in the cache too, so on the next start they are ready almost at once.
+- What helps the most: a scene that uses none of the five. One of them alone (light probes the most) already takes back a part of the gain.
+- Those of materials are named `<shader> (lean)` in debugging tools.
+- Shader graphs, custom function nodes and effects get this by themselves. In a browser (WebGPU) the complete shaders are always used.
+
 ## Tutorial: a "Preparing shaders" screen at the first launch
 
 The built-in screen suits most games. To draw your own (a logo, tips, an animation), turn **Built-in screen** off and in a client system:

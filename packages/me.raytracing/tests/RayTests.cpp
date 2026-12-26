@@ -5,6 +5,7 @@
 // The GPU part traces scenes whose light is known on paper, with the scene tree and, where there is some, the ray tracing
 // hardware.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -658,7 +659,76 @@ void testDistances(const Tracing& t) {
     CHECK(!free(1, 1, 0) && r[0].back == 0 && r[1].back > 65000);
 }
 
-int testGpu(render::ContextSettings context, const std::string& picture, bool must) {
+// --measure [percent]: how fast it is, for a real graphics card (the numbers of docs/design/ray-tracing.md). A valley of
+// half a million triangles with 20,000 bushes, lightmap texels over the ground; nothing is checked.
+void measure(rhi::Device& device, const std::string& shaders, float share) {
+    using clock = std::chrono::steady_clock;
+    const auto since = [](clock::time_point t) { return std::chrono::duration<double, std::milli>(clock::now() - t).count(); };
+    const auto height = [](float x, float z) { return 6.0f * std::sin(x * 0.021f) * std::cos(z * 0.017f) + 0.6f * std::sin(x * 0.31f + z * 0.23f); };
+    RaySceneDesc d;
+    d.materials = {{.baseColor = {0.4f, 0.45f, 0.3f}}, {.baseColor = {0.2f, 0.4f, 0.15f}, .twoSided = true}};
+    const int n = std::max(16, static_cast<int>(512 * std::sqrt(share)));
+    const float cell = 512.0f / static_cast<float>(n);
+    RayMesh ground;
+    for (int z = 0; z < n; ++z)
+        for (int x = 0; x < n; ++x) {
+            const auto at = [&](int i, int k) {
+                const float px = static_cast<float>(i) * cell - 256, pz = static_cast<float>(k) * cell - 256;
+                return Vec3{px, height(px, pz), pz};
+            };
+            addQuad(ground, at(x, z), at(x, z + 1) - at(x, z), at(x + 1, z) - at(x, z));
+        }
+    d.meshes.push_back(std::move(ground));
+    std::mt19937 rng(5);
+    d.meshes.push_back(soup(rng, 800, 1.0f, 0.12f));
+    d.instances.push_back({0, Mat4::identity(), {0}});
+    std::uniform_real_distribution<float> place2(-250, 250), size(0.6f, 2.0f);
+    const int bushes = static_cast<int>(20000 * share);
+    for (int i = 0; i < bushes; ++i) {
+        const float x = place2(rng), z = place2(rng), k = size(rng);
+        d.instances.push_back({1, place({x, height(x, z) + k * 0.6f, z}, {k, k, k}), {1}});
+    }
+    d.lights.push_back({.type = RayLight::Type::Directional, .direction = normalize(Vec3{0.5f, -0.8f, 0.2f}), .color = {3, 2.8f, 2.5f}, .size = 0.005f});
+    d.sky = {{0.4f, 0.7f, 1.2f}, {0.9f, 1.0f, 1.1f}, {0.2f, 0.2f, 0.18f}};
+    const auto side = std::max(16u, static_cast<uint32_t>(1024 * std::sqrt(share)));
+    std::vector<Receiver> texels;
+    for (uint32_t y = 0; y < side; ++y)
+        for (uint32_t x = 0; x < side; ++x) {
+            const float px = (static_cast<float>(x) + 0.5f) / static_cast<float>(side) * 200 - 100, pz = (static_cast<float>(y) + 0.5f) / static_cast<float>(side) * 200 - 100;
+            texels.push_back({{px, height(px, pz) + 0.05f, pz}, Receiver::Kind::Surface, {0, 1, 0}, y * side + x});
+        }
+    std::printf("measure: %d ground triangles, %d bushes of 800, %u x %u texels\n", n * n * 2, bushes, side, side);
+    for (const PathTracer::Choice choice : {PathTracer::Choice::Hardware, PathTracer::Choice::Tree}) {
+        std::string error;
+        auto tracer = PathTracer::create(device, shaders, choice, &error);
+        if (!tracer) {
+            std::printf("  %s\n", error.c_str());
+            continue;
+        }
+        auto t = clock::now();
+        RaySceneData data;
+        if (!buildRayScene(d, {.trees = tracer->needsTrees()}, data, &error)) return void(std::printf("  %s\n", error.c_str()));
+        const double built = since(t);
+        t = clock::now();
+        auto scene = tracer->createScene(std::move(data), &error);
+        const double made = since(t);
+        if (!scene) return void(std::printf("  %s\n", error.c_str()));
+        std::printf("%s: scene %.0f ms on the CPU, %.0f ms to make it on the GPU (this thread)\n", rayMethodName(tracer->method()), built, made);
+        for (const float portion : {8.0f, 50.0f}) {
+            t = clock::now();
+            auto job = tracer->createJob(scene, texels, {.samples = 64, .bounces = 4, .portionMs = portion}, &error);
+            if (!job) return void(std::printf("  %s\n", error.c_str()));
+            job->finish();
+            const TraceJob::Stats& st = job->stats();
+            std::printf("  portions of %.0f ms: %.1f million paths, %.0f ms on the GPU (%.1f million paths/s), %.0f ms in all, %u portions, the longest %.1f ms\n",
+                        static_cast<double>(portion), static_cast<double>(st.paths) * 1e-6, static_cast<double>(st.gpuMs),
+                        static_cast<double>(st.paths) * 1e-3 / std::max(static_cast<double>(st.gpuMs), 1e-3), since(t), st.portions, static_cast<double>(st.longestMs));
+        }
+        device.waitIdle();
+    }
+}
+
+int testGpu(render::ContextSettings context, const std::string& picture, bool must, float share) {
     std::printf("gpu\n");
     setLogSink(sink);
     render::AppWindowSettings ws;
@@ -679,6 +749,12 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
     {
         rhi::Device& device = app.device();
         std::printf("  tier %s, ray tracing hardware: %s\n", rhi::tierName(device.caps().tier), device.caps().rayQuery ? "yes" : device.caps().rayQueryReason.c_str());
+        if (share > 0) {
+            measure(device, ws.shaderDirectory, share);
+            device.waitIdle();
+            app.shutdown();
+            return 0;
+        }
         auto tree = PathTracer::create(device, ws.shaderDirectory, PathTracer::Choice::Tree, &error);
         if (!tree) std::printf("  %s\n", error.c_str());
         CHECK(tree != nullptr);
@@ -732,6 +808,45 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
 
 }  // namespace
 
+// Jobs that share a frame's time: many short ones take no more than one long one, whatever a ray costs.
+void testPace() {
+    RayPace pace;
+    using Work = RayPace::Work;
+    pace.frame(1.5f);
+    CHECK(pace.portion(Work::Paths, 0.75f, 4096) == 4096);  // nothing is known: one small portion a frame
+    pace.handedIn(Work::Paths, 4096);
+    CHECK(pace.portion(Work::Paths, 0.75f, 4096) == 0 && pace.portion(Work::Distances, 0.75f, 32) == 0);
+    pace.took(Work::Paths, 4096, 0.4096);  // 0.1 us each
+    pace.frame(1.5f);
+    double given = 0;
+    int portions = 0;
+    while (const uint64_t n = pace.portion(Work::Paths, 0.75f, 4096)) {
+        CHECK(n >= 7490 && n <= 7510);
+        pace.handedIn(Work::Paths, n);
+        given += static_cast<double>(n) * 1e-4;
+        ++portions;
+    }
+    CHECK(portions >= 2 && portions <= 3 && given < 2.3);
+    // over many frames the share is kept, also by jobs that want more than a frame has
+    given = 0;
+    for (int i = 0; i < 1000; ++i) {
+        pace.frame(1.5f);
+        while (const uint64_t n = pace.portion(Work::Paths, 4.0f, 4096)) {
+            pace.handedIn(Work::Paths, n);
+            given += static_cast<double>(n) * 1e-4;
+        }
+    }
+    CHECK(given > 1400 && given < 1600);
+    // dearer work counts more than cheaper work, and a tiny portion does not make all others look dear
+    pace.took(Work::Paths, 7500, 1.5);
+    CHECK(std::abs(pace.cost(Work::Paths) - 1.5e-4) < 1e-6);
+    pace.took(Work::Paths, 7500, 0.75);
+    CHECK(pace.cost(Work::Paths) > 1.3e-4 && pace.cost(Work::Paths) < 1.4e-4);
+    const double before = pace.cost(Work::Paths);
+    pace.took(Work::Paths, 64, 0.05);
+    CHECK(pace.cost(Work::Paths) == before);
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 1024);
 #ifdef ME_WEBGPU_BACKEND
@@ -740,25 +855,31 @@ int main(int argc, char** argv) {
     render::ContextSettings context;
     std::string picture;
     bool gpu = false;
+    float share = 0;  // of the scene that is measured
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--gpu") {
             gpu = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') picture = argv[++i];
+        } else if (arg == "--measure") {
+            gpu = true;
+            share = i + 1 < argc && argv[i + 1][0] != '-' ? std::clamp(std::strtof(argv[++i], nullptr) / 100, 0.001f, 4.0f) : 1.0f;
         } else if (arg == "--validation")
             context.validation = true;
         else if (std::string flagError; render::parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());
     }
+    if (share > 0) return testGpu(context, picture, true, share);
     testTrees();
     testSceneData();
     testEmitters();
+    testPace();
 #ifdef __EMSCRIPTEN__
     const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
 #else
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
 #endif
     if (gpu || !skip || !*skip || *skip == '0')
-        if (testGpu(context, picture, gpu) != 0) return 1;
+        if (testGpu(context, picture, gpu, share) != 0) return 1;
     return me::testing::report("raytracing_tests");
 }

@@ -197,6 +197,8 @@ void testDecals(AppWindow& app, SceneRenderer& scene, const std::string& outPref
     };
     std::vector<SceneDecal>& decals = view.lighting.decals;
 
+    // (with --lean the pictures with and without a decal come from two compiled shaders, which round differently)
+    const double unseen = g_lean ? 0.01 : 0.0;
     // --- the picture, where it ends, what a step gets
     items = {box({0, -0.2f, 0}, {12, 0.2f, 12}, 0.5f, 0.5f, 0.5f), box({2.6f, 0, 0}, {0.8f, 0.4f, 0.8f}, 0.5f, 0.5f, 0.5f)};
     const Image none = picture();
@@ -251,7 +253,7 @@ void testDecals(AppWindow& app, SceneRenderer& scene, const std::string& outPref
     const Image nearest = picture();
     CHECK(scene.decalStats().shown == 1 && strongest(at(nearest, {0, 0, 1.0f}), 1) && same(at(nearest, {0, 0, -1.5f}), at(none, {0, 0, -1.5f})));
     quality.maxDecals = 0;
-    CHECK(mean(picture(), none) == 0.0);
+    CHECK(mean(picture(), none) <= unseen);
     quality.maxDecals = 512;
     decals[0].drawDistance = 4.0f;
     CHECK(same(at(picture(), {0, 0, -1.5f}), at(none, {0, 0, -1.5f})) && scene.decalStats().shown == 1);
@@ -260,7 +262,7 @@ void testDecals(AppWindow& app, SceneRenderer& scene, const std::string& outPref
     for (uint32_t layer : {1u, 9u, 20u, 31u}) {
         decals = {onGround({0, 0, 0}, {2, 2, 0.5f}, red)};
         decals[0].layers = 1u << layer;
-        CHECK(mean(picture(), none) == 0.0);
+        CHECK(mean(picture(), none) <= unseen);
         items[0].layers = 1u | (1u << layer);
         CHECK(strongest(at(picture(), {0.5f, 0, 0}), 0) && strongest(at(picture(RenderPath::Deferred), {0.5f, 0, 0}), 0));
         items[0].layers = 1;
@@ -288,7 +290,7 @@ void testDecals(AppWindow& app, SceneRenderer& scene, const std::string& outPref
     show("neither", level);
     CHECK(toSun[1] > level[1] + 0.01f && fromSun[1] < level[1] - 0.05f);
     decals[0].affectsNormal = false;
-    CHECK(mean(picture(), none) == 0.0);
+    CHECK(mean(picture(), none) <= unseen);
 
     // --- only smoothness and metal; emission
     decals = {onGround({0, 0, 0}, {2, 2, 0.5f}, metal)};
