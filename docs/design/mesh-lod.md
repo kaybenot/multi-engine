@@ -113,19 +113,21 @@ thread for a plant of 16 000 triangles (0.6 s on an idle machine).
 On an RTX 3070 (the demo, 1440p, High, six places, noon and night) the copies change nothing in the time of a whole frame:
 14.08 ms without, 13.92 ms with them at the first place, and 0.2 ms is what two runs differ by. Only the shadow passes gain,
 0.05 to 0.14 ms. The plants stand 5 to 25 m away, and what costs is light per pixel, not triangles. No plant looked thinner,
-and nothing jumped while walking towards the ivy. The card held 95 MB more with them (140 MB
-while shared mesh buffers still doubled as they grew, see [mesh-arena.md](mesh-arena.md)). Copies pay with many plants far away: `render_bench --scene plants` draws
-1500 trees up to 200 m away (`--copies dense|thin|off`; `thin`: leaves only go, as before). On the RTX 3070, 1440p, GPU time of
-a frame, before leaves got the limit of their own:
+and nothing jumped while walking towards the ivy. The card held 95 MB more with them (140 MB while shared mesh buffers still
+doubled as they grew, see [mesh-arena.md](mesh-arena.md)).
 
-| | frame | shadows | triangles | in shadows |
-|---|---|---|---|---|
-| off | 7.74 ms | 4.98 ms | 24.0 M | 96.1 M |
-| thin | 3.38 ms | 1.16 ms | 3.9 M | 15.5 M |
-| dense | 3.81 ms | 1.57 ms | 6.3 M | 25.2 M |
+Copies pay with many plants far away: `render_bench --scene plants` draws 1500 trees up to 200 m away, with leaves of 30 cm or
+of 14 cm (`--small-leaves`). `--copies thin` is the way before this one: leaves only go. The same card, 1440p, GPU time of a frame:
 
-These leaves are 30 cm long, and nothing got thin with either. Smaller ones do (`--small-leaves`): counted on the CPU, the old
-copy of a crown with leaves of 14 cm covers 16 % of what the crown does at 80 m, the new one 101 %.
+| | 30 cm leaves | triangles | in shadows | 14 cm leaves | triangles | in shadows |
+|---|---|---|---|---|---|---|
+| off | 7.74 ms | 24.0 M | 96.1 M | 28.9 ms | 96.0 M | 384.1 M |
+| thin | 3.38 ms | 3.9 M | 15.5 M | 5.4 ms | 5.9 M | 23.6 M |
+| dense | 3.70 ms | 5.6 M | 22.4 M | 7.8 ms | 14.2 M | 56.7 M |
+
+What the extra triangles buy shows on plants that stand free and far away. The old copy of a crown with 14 cm leaves covers
+16 % of what the crown does at 80 m, the new one 101 % (counted on the CPU). In the benchmark nearer trees hide most of it:
+there only the farthest trees at the horizon lost their crowns' shadows with the old copies.
 
 Asking the simplifier for more regular triangles (`meshopt_SimplifyRegularizeLight`) changed neither that waste nor the pictures.
 
