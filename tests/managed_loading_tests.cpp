@@ -96,7 +96,8 @@ int main() {
                 seen = seen || (!screen.covers() && t && std::abs(t->position.x - 50.0) > 0.1);
                 return probe()->state == 2 && !screen.shown();
             }));
-            CHECK(!seen && probe()->ticks >= 9);
+            CHECK(!seen);
+            CHECK(probe()->ticks == 9);  // the first of ten pieces runs in the tick that starts the work
             CHECK(!town->holdsLoading());
         }
 

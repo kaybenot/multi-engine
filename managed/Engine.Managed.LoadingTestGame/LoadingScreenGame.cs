@@ -57,7 +57,7 @@ internal sealed class LoadingServer : ServerSystem
             {
                 uint from = Net.Tick;
                 Set(e, state: 1, behind: Net.IsLoading(player) ? 1 : 0);
-                Work.Budget = 0.001f;  // a piece a tick
+                Work.Budget = 0.000001f;  // a piece a tick: less than any piece takes (a microsecond is enough for two on a fast machine)
                 for (int i = 0; i < 10; i++)
                 {
                     load.Progress = i / 10f;
