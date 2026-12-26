@@ -105,8 +105,14 @@ Memory of these models: 68 MB, 14 MB more for the indices of the copies, 33 MB f
 scene (138 MB) need 1 MB for grown pieces. They are drawn with as many triangles as before up to 10 m, and with 6 to 14 %
 more from 20 m on (651 instead of 603 thousand at 20 m, 241 instead of 211 at 80 m), because copies that did not look like the
 model are used later. Shading in blocks of 2 x 2 pixels wastes less too: a leaf model from 29 m shades 2.9 pixels for each one
-it covers instead of 3.9. Frame times on a graphics card were not measured yet. Importing takes longer: about 1 s of one
+it covers instead of 3.9. Importing takes longer: about 1 s of one
 thread for a plant of 16 000 triangles (0.6 s on an idle machine).
+
+On an RTX 3070 (the demo, 1440p, High, six places, noon and night) the copies change nothing in the time of a whole frame:
+14.08 ms without, 13.92 ms with them at the first place, and 0.2 ms is what two runs differ by. Only the shadow passes gain,
+0.05 to 0.14 ms. The plants stand 5 to 25 m away, and what costs is light per pixel, not triangles. No plant looked thinner,
+and nothing jumped while walking towards the ivy. Copies pay with many plants far away: `render_bench --scene plants` draws
+1500 trees of 16 000 triangles (`--copies dense|thin|off`); not measured on a card yet.
 
 Asking the simplifier for more regular triangles (`meshopt_SimplifyRegularizeLight`) changed neither that waste nor the pictures.
 
