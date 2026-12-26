@@ -252,6 +252,7 @@ float3 meReflection(float3 r, float perceptualRoughness)
 }
 
 #include "me_reflectionprobes.slang"
+#include "me_atmosphere.slang"
 // Where a surface's light from its surroundings comes from: its own record, probes, the sky above.
 #include "me_baselight.slang"
 
@@ -270,7 +271,7 @@ float3 meApplyAtmosphere(float3 color, float3 positionWS)
     if (f < 0.0)
     {
         float4 first = meAerialPerspective.SampleLevel(meSkySampler, float3(uv, 0), 0);
-        float w = saturate(f + 1.0);
+        float w = atmFirstSlice(km, meFrame.atmosphere.y / slices);
         ap = float4(first.rgb * w, lerp(1.0, first.a, w));
     }
     else

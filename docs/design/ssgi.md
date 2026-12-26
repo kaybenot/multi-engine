@@ -38,7 +38,7 @@ Today the history is the image just before post-processing: it contains volumetr
 
 | What is not in the prepass | Effect on SSGI | Decision |
 |---|---|---|
-| **alpha clip** (leaves, grass, fences) | they do not occlude or bounce light in SSGI (nor in GTAO / SSR today); they themselves get no SSGI where they stand in front of something else: they would get the result of the surface behind them | **a prepass with alpha clip**: a pipeline with the graph's `psShadow` fragment (already compiled for shadows at every tier; only a `discard`), writing depth only (colour mask 0, the normal stays 0 = "no normal"); screen effects reconstruct the normal from depth where it is missing. No change to the compiled shader format and no recompilation of projects. The cost measured in stage 1 in a forest scene with alpha-clipped leaves (`render_bench`, the `forest` variant with alpha-clipped leaf cards) |
+| **alpha clip** (leaves, grass, fences) | they do not occlude or bounce light in SSGI (nor in GTAO / SSR today); they themselves get no SSGI where they stand in front of something else: they would get the result of the surface behind them | **a prepass with alpha clip**: a pipeline with the graph's `psShadow` fragment (already compiled for shadows at every tier), which clips and writes the normal; always, whichever effect asked for the prepass (section 22). No change to the compiled shader format. The cost measured in stage 1 in a forest scene with alpha-clipped leaves (`render_bench`, the `forest` variant with alpha-clipped leaf cards) |
 | transparents, VFX, full-screen | outside SSGI by definition | they stay with `meAmbient` / `meAmbientAverage` (§6.3) |
 | `vertexSource != 0` (particles from meshes) | like transparents | unchanged |
 | water (drawn after the sky) | its surface is not in the prepass depth; the bottom is seen through the water | unchanged: water does not use SSGI (§6.3) |
@@ -86,7 +86,7 @@ Everything in `ScreenEffects` (per render target), shader functions in `shaders/
 
 ### 3.5. The normal reconstructed from depth
 
-Pixels without a prepass normal (alpha clip, §2.2) get a normal from depth differences in the effects (the smaller of the left / right and up / down differences: no jumps at edges). One function in `me_screen.slang`, used by GTAO, SSR and SSGI.
+Pixels without a prepass normal get a normal from depth differences in the effects (the smaller of the left / right and up / down differences: no jumps at edges). One function in `me_screen.slang`, used by GTAO, SSR and SSGI.
 
 ### 3.6. Reading in the material or a separate pass to full resolution
 
@@ -99,7 +99,7 @@ Two variants to measure in stage 3:
 - **SSR without SSGI stays with a copy** of mip 0 (`copyTexture`), without the pyramid and mips: a compute pass with depth in alpha and mips cost +0.073 ms at 1080p (`outdoor`: +3.5…4.3% GPU), and SSR reads neither the pyramid nor the mips (a linear march over full-resolution depth). What is shared is the texture and its **new place in the frame** (before water, air, fog and transparents: §2.1); the SSR image in the test (`render_tests`) is unchanged (an average change of 0.101 as before). The pyramid and the history with mips are created only with SSGI (then the history has a "with depth and mips" flag; SSGI does not read a history made by a plain copy).
 - **Blurred SSR reflections from mips**: done in §18. The description before the change: not done: SSR today has one ray per pixel without roughness (the smoothness threshold `minSmoothness`), so a roughness-dependent mip would have nothing to blur without changing SSR itself (open issues).
 - **The screen pass layout**: `ScreenEffects::screenSet` / `screenPipeline`: our own layout (a UBO, 8 textures without a sampler, a linear and a point sampler with mips, 4 storage images), per-frame set pools; SSGI uses it as set 1 next to the frame set (like fog).
-- **The prepass with alpha clip**: a pipeline with the graph's `psShadow`, colour mask 0 (`PipelineDesc::writeColor`), only when `prepassAlphaClip_` (SSGI or `setPrepassAlphaClip` in tests); the cost in a forest scene with alpha-clipped leaves +0.19 ms GPU (benchmark). A test material `shaders/defaultclip.slang` (the default with a leaf mask) for `render_bench --clip-leaves` and tests.
+- **The prepass with alpha clip**: a pipeline with the graph's `psShadow`, colour mask 0 (`PipelineDesc::writeColor`), only with SSGI (both changed later: section 22); the cost in a forest scene with alpha-clipped leaves +0.19 ms GPU (benchmark). A test material `shaders/defaultclip.slang` (the default with a leaf mask) for `render_bench --clip-leaves` and tests.
 - The pyramid: mips 0–7 (down to 1/128) in two dispatches; the linear depth of the sky = 65000 (fits in the history's half floats).
 
 ## 4. Tracing (stage 2): the visibility mask
@@ -480,3 +480,18 @@ An RTX 3070 showed what §20 costs ([ssgi-benchmark.md](ssgi-benchmark.md)): at 
 | `window` | Low | 34.7 → 34.6 | 7.2 → 7.1 | 1.30 → 1.30 | 1.27 → 1.27 |
 | `dark` | Low | 238 → 237 | 441 → 440 | 1.37 → 1.37 | 1.10 → 1.10 |
 | `lamp` | Low | 41.3 → 41.6 | 7.8 → 7.7 | 6.33 → 6.37 | 3.55 → 3.58 |
+
+## 22. Things behind a curtain showed on it
+
+In the photorealistic demo the bars of a window and a curtain rod were drawn on the curtains in front of them, with every method of global illumination and with ambient occlusion alone. Curtains, leaves and fences are alpha-clipped, and the prepass treated those specially, in two ways that both let through what is behind:
+
+- **With SSGI, surface cache or live light** they wrote their depth and no normal. "No normal" was meant to be the cleared value, but a wall drawn before the curtain had left its own normal in the pixel. The curtain was then lit, and shaded by its surroundings, in the direction of the bars behind it.
+- **With only ambient occlusion, reflections or contact shadows** they were not in the prepass at all, to save the time. These effects then worked for the wall, and the curtain took the result.
+
+Now `psShadow` returns the normal beside the clip, and alpha-clipped surfaces are in every prepass. The same stage draws the shadow maps, which have no color target: the driver drops the value there. The normal is the interpolated one of the mesh, which is also smoother on curtains and leaves than one rebuilt from the depth.
+
+Considered and not done: drawing the clipped surfaces first, so that the pixel is still clear (works for one pass, but occlusion culling draws a second one over it), and a second draw with the plain prepass stage where the depth is equal (no change to the graphs' shaders, but every leaf's vertices twice).
+
+Cost: a scene with alpha-clipped surfaces and without global illumination pays what SSGI always paid for them, +0.19 ms with 25,000 leaf cards on screen ([benchmark](ssgi-benchmark.md)). Compiled shader graphs are made again once, as after any change of the shader library.
+
+`render_tests --hidden-only` draws a clipped sheet that fills the picture, with a fence behind it and without: the pictures must be equal.

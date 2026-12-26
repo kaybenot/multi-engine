@@ -51,14 +51,14 @@ A = `build\ssgi-baseline`, B = stage 1; `-Rounds 4 -Frames 300`, `--moving-sun 6
 | outdoor | 0.396 | 0.396 | +0.0% | 2.797 | 2.789 | −0.3% |
 | outdoor_sun | 0.396 | 0.392 | −1.0% | 2.764 | 2.776 | +0.4% |
 
-**Prepass with alpha clip** (§2.2 of the design), the `forest` scene with leaves as alpha-clipped cards (`--clip-leaves`: 10 cards of 1.4 × 1 m per tree, material `shaders/defaultclip.slang`), A without, B with `--prepass-clip`, the same binary:
+**Prepass with alpha clip** (§2.2 of the design), the `forest` scene with leaves as alpha-clipped cards (`--clip-leaves`: 10 cards of 1.4 × 1 m per tree, material `shaders/defaultclip.slang`), A without, B with `--prepass-clip`, the same binary (the flag is gone: they are always in the prepass now):
 
 | | CPU p10 | GPU p10 | Depth Prepass (GPU) |
 |---|---|---|---|
 | without alpha clip in the prepass | 6.296 | 2.133 | 0.366 |
 | with alpha clip in the prepass | 6.299 (+0.0%) | 2.323 (+8.9%) | 0.551 (+0.185 ms) |
 
-Leaf cards with the graph's `psShadow` (a fragment with `discard`) cost +0.19 ms of GPU in the prepass with 25,000 cards on screen and ~0 CPU (the same draw calls as before in the opaque pass; the prepass simply has more items). Only a frame with SSGI pays this cost (without SSGI alpha clip does not go into the prepass), so it counts toward the cost of SSGI in scenes with vegetation.
+Leaf cards with the graph's `psShadow` (a fragment with `discard`) cost +0.19 ms of GPU in the prepass with 25,000 cards on screen and ~0 CPU (the same draw calls as before in the opaque pass; the prepass simply has more items). Only a frame with SSGI pays this cost (without SSGI alpha clip did not go into the prepass then; it does now, [section 22](ssgi.md)), so it counts toward the cost of SSGI in scenes with vegetation.
 
 ## Stages 2–5: the cost of SSGI (Full)
 

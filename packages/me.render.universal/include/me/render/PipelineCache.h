@@ -125,7 +125,6 @@ protected:
         int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
         uint32_t samples = 1;                     // MSAA sample count of the targets
         uint8_t vertexSource = 0;                 // ShaderVertexSource: particles use the effects' pipeline layout
-        bool writeColor = true;                   // false: the color target is kept (a depth-only fragment stage)
         std::string name;                         // debugging tools
         uint64_t asset = 0;                       // the shader asset it comes from
         rhi::PipelineMode mode = rhi::PipelineMode::Default;  // Background: compiled on the pipeline threads
@@ -167,7 +166,6 @@ protected:
     std::vector<uint32_t> defaultVS_, defaultPS_;  // SPIR-V of the default shader
     std::vector<uint32_t> prepassSpirv_;  // prepass.psPrepass: the normals of the depth prepass
     std::vector<uint32_t> surfaceLightSpirv_;  // surfacelight.psSurfaceLight
-    bool prepassAlphaClip_ = false;  // this frame's prepass also draws alpha-clipped shaders (screen-space GI)
     static constexpr rhi::Format kSurfaceLightFormat = rhi::Format::RGBA16Uint;
     bool depthClamp_ = false;
     uint32_t msaaSupported_ = 1;  // sample counts (bit n: 2^n samples) of color + depth targets, sampled

@@ -612,9 +612,8 @@ int main(int argc, char** argv) {
     // every atlas tile every frame (with both: what the static casters of the tiles cost)
     bool crowdStatic = false, noShadowCache = false;
     bool everyFrame = false;  // --every-frame: every cascade every frame (the default is staggered)
-    // --clip-leaves: the forest's leaf cards with an alpha-clipped material; --prepass-clip: alpha-clipped
-    // shaders in the depth prepass (what screen-space GI turns on; docs/design/ssgi.md §2.2)
-    bool clipLeaves = false, prepassClip = false;
+    // --clip-leaves: the forest's leaf cards with an alpha-clipped material
+    bool clipLeaves = false;
     // --render-path deferred: package me.render.deferred; --no-prepass: the effects that need the depth prepass off
     // (AO, SSR, contact shadows): what overdraw costs without it
     RenderPath renderPath = RenderPath::ClusteredForward;
@@ -675,7 +674,6 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--staggered") == 0) staggered = true;
         else if (std::strcmp(argv[i], "--every-frame") == 0) everyFrame = true;
         else if (std::strcmp(argv[i], "--clip-leaves") == 0) clipLeaves = true;
-        else if (std::strcmp(argv[i], "--prepass-clip") == 0) prepassClip = true;
         else if (std::strcmp(argv[i], "--ssgi") == 0) {
             ssgi = 3;
             if (i + 1 < argc && argv[i + 1][0] != '-') ssgi = std::clamp(std::atoi(argv[++i]), 0, 3);
@@ -805,7 +803,6 @@ int main(int argc, char** argv) {
         if (const ShaderHandle sh = renderer.createShader(clip, &error)) clipMaterial = renderer.createMaterial(sh, MaterialFile{});
         if (!clipMaterial) std::printf("--clip-leaves: no alpha-clip material (%s)\n", error.c_str());
     }
-    renderer.setPrepassAlphaClip(prepassClip);
     if (want("forest", true)) scenes.push_back(forestScene(renderer, clipMaterial));
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
     if (which == "meshes") scenes.push_back(meshesScene(renderer));

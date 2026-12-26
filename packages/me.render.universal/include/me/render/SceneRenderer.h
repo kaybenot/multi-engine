@@ -285,9 +285,6 @@ public:
     };
     void setShadowDebugView(ShadowDebugView view) { shadowDebug_ = view; }
     ShadowDebugView shadowDebugView() const { return shadowDebug_; }
-    /// Tests and benchmarks: alpha-clipped shaders in the depth prepass even without screen-space GI (which turns
-    /// them on by itself; docs/design/ssgi.md §2.2).
-    void setPrepassAlphaClip(bool on) { prepassAlphaClipForced_ = on; }
 
     // ---- shader warm-up (docs/design/pipeline-cache.md): pipelines made before they are needed.
     // Every prewarm* call returns at once; the pipelines compile on the pipeline threads
@@ -818,7 +815,6 @@ private:
     uint64_t prevInstanceOffset_ = 0; // their last transforms in the frame ring (one per moving item)
     // The warm-up of one shader: MSAA variant, prepass, shadow casters for the current settings.
     void prewarmShader(ShaderHandle shader);
-    bool prepassAlphaClipForced_ = false;
     bool ensureShadowMaps();  // false: no shadows this frame
     void destroyShadowMaps();
     // cut: the picture jumps (no fitted depth range, every cascade drawn)
