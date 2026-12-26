@@ -194,6 +194,7 @@ void Water::shutdown() {
     for (auto& [k, p] : graphics_)
         if (p) device.destroyPipeline(p);
     graphics_.clear();
+    leanSurface_.destroy(device);
     for (rhi::Pipeline* p : {&rows_, &columns_, &derivatives_}) {
         if (*p) device.destroyPipeline(*p);
         *p = {};
@@ -479,10 +480,10 @@ bool Water::record(const Inputs& in) {
 
 // ================================================================================== drawing
 
-rhi::Pipeline Water::surfacePipeline(rhi::Format color, rhi::Format depth) {
+rhi::Pipeline Water::surfacePipeline(rhi::Format color, rhi::Format depth, uint32_t without, rhi::PipelineMode mode) {
     const uint64_t key = (uint64_t{1} << 48) | (uint64_t{static_cast<uint32_t>(color)} << 16) | static_cast<uint32_t>(depth);
-    if (auto it = graphics_.find(key); it != graphics_.end()) return it->second;
-    rhi::ShaderModule vs = post_->module("water.vsWater"), ps = post_->module("water.psWater");
+    if (auto it = graphics_.find(key); without == 0 && it != graphics_.end()) return it->second;
+    rhi::ShaderModule vs = post_->module("water.vsWater"), ps = post_->module("water.psWater", without);
     rhi::Pipeline pipeline = {};
     if (vs && ps) {
         rhi::GraphicsPipelineDesc pci;
@@ -506,9 +507,10 @@ rhi::Pipeline Water::surfacePipeline(rhi::Format color, rhi::Format depth) {
         pci.colorFormats = std::span<const rhi::Format>(&color, 1);
         pci.depthFormat = depth;
         pci.layout = layout_;
+        pci.mode = mode;
         if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
     }
-    graphics_[key] = pipeline;
+    if (without == 0) graphics_[key] = pipeline;  // (a lean one: LeanForms keeps it)
     return pipeline;
 }
 
@@ -546,7 +548,10 @@ rhi::Pipeline Water::underwaterPipeline(rhi::Format color) {
 
 void Water::recordSurfaces(RenderGraph& g, RGTexture color, RGTexture depth) {
     if (draws_.empty() || !color || !depth || !frameSet_ || !frameOffset_) return;
-    const rhi::Pipeline pipeline = surfacePipeline(g.desc(color).format, g.desc(depth).format);
+    const rhi::Format format = g.desc(color).format, depthFormat = g.desc(depth).format;
+    const rhi::Pipeline pipeline = post_->lean(leanSurface_, surfacePipeline(format, depthFormat), "water.psWater", [&](uint32_t without, rhi::PipelineMode mode) {
+        return surfacePipeline(format, depthFormat, without, mode);
+    });
     if (!pipeline) return;
     RGGroup group(g, "Water");
     // what is behind the water: a copy of the camera color and depth

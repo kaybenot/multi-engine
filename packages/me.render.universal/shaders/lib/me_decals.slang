@@ -13,7 +13,7 @@
 //   emission: rgb = sRGB-encoded color
 // (meDecalMaps, meDecalSampler: me_lightpatterns.slang, the patterns of lights are layers of it too)
 
-bool meHasDecals() { return meFrame.reflectionProbes.w > 0.5; }
+bool meHasDecals() { return meUsesDecals && meFrame.reflectionProbes.w > 0.5; }
 
 // layers: the rendering layers of the object the surface belongs to (0: it gets no decals).
 void meApplyDecals(inout MESurface s, float3 positionWS, float3 geometryNormalWS, uint layers)

@@ -29,7 +29,7 @@ struct MEProbeSample
     float weight;
 };
 
-bool meProbesOn() { return meFrame.probes[2].x > 0.5; }
+bool meProbesOn() { return meUsesProbes && meFrame.probes[2].x > 0.5; }
 float4 meProbeRow(uint i) { return meProbeTable.Load(int3(int(i % ME_PROBE_ROW), int(i / ME_PROBE_ROW), 0)); }
 
 float2 meProbeOcta(float3 d)

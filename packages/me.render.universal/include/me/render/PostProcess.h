@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "me/core/Math.h"
+#include "me/render/LeanPipelines.h"
 #include "me/render/RenderGraph.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
@@ -28,7 +29,7 @@ public:
     PostProcess(const PostProcess&) = delete;
     PostProcess& operator=(const PostProcess&) = delete;
 
-    bool init(rhi::Device& context, const std::string& shaderDirectory, std::string* error);
+    bool init(rhi::Device& context, const std::string& shaderDirectory, LeanPipelines& lean, std::string* error);
     void shutdown();
 
     // The exposure to draw this frame of a target with (lights are multiplied by it): exact for
@@ -82,6 +83,12 @@ public:
     void dropTarget(uint32_t target);
 
     // ---- for the other passes built on the same descriptor layout (Sky.cpp, Fog.cpp, ...)
+    // The pipeline to draw this view with: `full`, or its lean form (LeanPipelines). `entry`: the shader whose features it has,
+    // make(without, mode): the same pipeline of module(entry, without).
+    template <class Make>
+    rhi::Pipeline lean(LeanForms& forms, rhi::Pipeline full, const char* entry, Make&& make) {
+        return full && lean_->missing() ? forms.pick(*lean_, full, features(entry), make) : full;
+    }
     struct Buffer {
         rhi::Buffer buffer = {};
         void* mapped = nullptr;
@@ -145,7 +152,8 @@ private:
     // target is only cleared / kept (a depth-only shader)
     rhi::Pipeline graphicsPipeline(const std::string& entry, rhi::Format format, rhi::Format depthFormat = rhi::Format::Undefined, bool writeColor = true);
     rhi::Pipeline computePipeline(const std::string& entry);
-    rhi::ShaderModule module(const std::string& entry);  // "post.psUber", "taa.csTaa"
+    rhi::ShaderModule module(const std::string& entry, uint32_t without = 0);  // "post.psUber", "taa.csTaa"; without: ShaderFeature
+    uint32_t features(const std::string& entry);  // shaderFeatures() of a shader
     // FXAA / SMAA from an sRGB-encoded image into the destination.
     void recordPostAA(RenderGraph& g, uint32_t frameIndex, AntiAliasing aa, RGTexture source, RGTexture destination);
 
@@ -167,6 +175,8 @@ private:
     rhi::Sampler linear_ = {};
     std::string shaderDirectory_;
     std::unordered_map<std::string, rhi::ShaderModule> modules_;
+    std::unordered_map<std::string, uint32_t> features_;
+    LeanPipelines* lean_ = nullptr;  // the renderer's
     std::unordered_map<std::string, rhi::Pipeline> compute_;
     rhi::Pipeline histogram_ = {}, exposure_ = {}, bloomDown_ = {}, bloomUp_ = {},
                lut_ = {};

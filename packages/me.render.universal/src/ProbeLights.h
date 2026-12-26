@@ -85,6 +85,7 @@ private:
         uint32_t index = 0, indexRows = 0, corners = 0, cornerRows = 0;  // in the table
         uint64_t lastUsed = 0;
         bool uploaded = false;
+        bool lightStaged = false;            // its light waits for flush()
         bool lit = false;                    // may be shown (one that follows the day: has light of now)
         bool relit = false;                  // `light` counts, not the tile's
         RelitTile light;
@@ -141,18 +142,25 @@ private:
     void takeLight(Tile& t);
     void arrive(Grid& g);
     void dropUnused();
-    bool ensureTextures();  // large enough for every slot and row in use; made anew: everything is uploaded again
+    bool ensureTextures();  // large enough for every slot and row in use; what is in smaller ones is copied on the card (flush)
+    void copyGrown(rhi::CommandList& cmd);
+    void dropGrown();
     void buildTable(TargetTable& t, Vec3 origin, Vec3 camera, float range);
     void stage(Image& image, const void* data, uint64_t bytes, rhi::BufferTextureCopy copy);
     void stageRows(uint32_t first, const float* rows, uint32_t count);
-    void stageLight(const Tile& t);
-    void stageTile(const Tile& t, uint32_t tileBricks);
+    void stageLight(Tile& t);
+    void stageTile(Tile& t, uint32_t tileBricks);
     void stageGrid(const Grid& g);
     void flush(rhi::CommandList& cmd);
 
     rhi::Device* device_ = nullptr;
     Image table_, light_, visibility_;
     uint32_t side_ = 8;  // bricks a side of a layer
+    struct Grown {  // a texture a larger one took the place of
+        Image old;
+        uint32_t side = 0;
+    };
+    Grown grownTable_, grownLight_, grownVisibility_;
     Slots brickSlots_, mapSlots_;
     Rows rows_;
     std::unordered_map<TileKey, Tile, TileHash> tiles_;

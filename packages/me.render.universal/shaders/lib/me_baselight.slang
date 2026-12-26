@@ -93,7 +93,7 @@ bool meSurfaceLightsDrawn() { return meFrame.ao.z > 0.5; }
 // ------------------------------------------------------------------------------ records
 // Row 0: x = source (ME_BASE_*), y = 1 complete (below), z = strength; then the source's rows.
 #if ME_OBJECT_LIGHT
-bool meHasLightRecord(MEBaseLight b) { return (b.object & ME_BASE_RECORD) != 0u; }
+bool meHasLightRecord(MEBaseLight b) { return meUsesLightRecords && (b.object & ME_BASE_RECORD) != 0u; }
 uint meLightRecordRow(MEBaseLight b) { return (b.object & ME_BASE_RECORD) - 1u; }
 
 // Harmonics L1 of the luminance reaching the object, rows 1-4: rgb of L0, L1 y, z, x (as meSkyHarmonics: irradiance / pi),
@@ -363,4 +363,8 @@ float4 meBaseShadowMask(MEBaseLight b)
     return float4(1, 1, 1, 1);
 }
 // One light's channel (1-4; 0: it has none, all of its light).
-float meMaskChannel(float4 mask, float channel) { return channel < 0.5 ? 1.0 : mask[min(uint(channel + 0.5) - 1u, 3u)]; }
+#if ME_OBJECT_LIGHT
+float meMaskChannel(float4 mask, float channel) { return !meUsesLightRecords || channel < 0.5 ? 1.0 : mask[min(uint(channel + 0.5) - 1u, 3u)]; }
+#else
+float meMaskChannel(float4 mask, float channel) { return 1.0; }  // (never in a shadow mask)
+#endif

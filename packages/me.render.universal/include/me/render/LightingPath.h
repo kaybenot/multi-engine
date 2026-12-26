@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "me/assets/Material.h"
+#include "me/render/LeanPipelines.h"
 #include "me/render/RenderGraph.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/rhi/Rhi.h"
@@ -53,6 +54,7 @@ struct LightingPathInit {
     rhi::Device* device = nullptr;
     rhi::ResourceSetLayout frameSetLayout = {};  ///< set 0 of every shader of the renderer (the camera's frame set)
     std::string shaderDirectory;                 ///< the compiled shaders ("<name>.<entry>" + rhi::shaderFileSuffix)
+    LeanPipelines* lean = nullptr;               ///< which features the view being recorded lacks: smaller pipelines for it
 };
 
 /// What decides whether a lighting path can light a view (acceptsView).

@@ -6,6 +6,21 @@
 #include "me_tier.slang"
 #include "me_depth.slang"
 
+// ------------------------------------------------------------------------------ what a frame uses
+// Code a pixel does not run costs it too: a graphics card sets registers aside for the longest way through a shader. So the
+// renderer also makes "lean" pipelines from the same code, with these switched off, for frames that have none of it
+// (kLeanConstants in SceneRendererInternal.h, docs/design/lean-pipelines.md). Ask them where the frame data is asked, never
+// instead: a full pipeline draws such a frame too.
+#if !ME_BACKEND_WEBGPU
+[[vk::constant_id(65)]] const bool meUsesProbes = true;            // light probes
+[[vk::constant_id(66)]] const bool meUsesLightRecords = true;      // objects with baked light (lightmaps, prefab bakes)
+[[vk::constant_id(67)]] const bool meUsesDecals = true;
+[[vk::constant_id(68)]] const bool meUsesLightPatterns = true;     // cookies and light profiles
+[[vk::constant_id(69)]] const bool meUsesReflectionProbes = true;
+#else
+static const bool meUsesProbes = true, meUsesLightRecords = true, meUsesDecals = true, meUsesLightPatterns = true, meUsesReflectionProbes = true;
+#endif
+
 // ------------------------------------------------------------------------------ frame data
 // set 0, binding 0. Everything is float4, matrices are 4 columns.
 struct MEFrame

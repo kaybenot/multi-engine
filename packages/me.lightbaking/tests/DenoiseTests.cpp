@@ -1,7 +1,9 @@
 // Tests of the denoiser: empty texels, a noisy gradient with Open Image Denoise, and what happens without a denoiser.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <random>
 
@@ -90,9 +92,29 @@ void testOidn() {
     CHECK(!hasDenoiser());
 }
 
+// --measure: how long a page of a lightmap takes.
+int measure() {
+    setDenoiser(oidnDenoiser(native::executableDirectory() / "oidn" / "lib"));
+    std::mt19937 random(3);
+    std::normal_distribution<float> noise(0.0f, 1.0f);
+    for (const uint32_t side : {512u, 1024u, 2048u}) {
+        std::vector<float> in(size_t{side} * side * 3), out;
+        for (size_t i = 0; i < in.size(); ++i) in[i] = std::max(0.0f, 100.0f * (1.0f + 0.4f * noise(random)));
+        for (int run = 0; run < 2; ++run) {
+            const auto start = std::chrono::steady_clock::now();
+            std::string error;
+            const bool ok = denoise({DenoiseKind::Light, side, side, in, {}}, out, &error);
+            std::printf("  %u x %u: %.0f ms %s\n", side, side, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), ok ? "" : error.c_str());
+        }
+    }
+    setDenoiser({});
+    return 0;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--measure") == 0) return measure();
     std::setvbuf(stdout, nullptr, _IOLBF, 1024);
     testFill();
     testWithout();

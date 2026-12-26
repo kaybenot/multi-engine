@@ -197,6 +197,22 @@ SceneRenderer::SortedCounts SceneRenderer::sortItems(std::span<const DrawItem> i
     return counts;
 }
 
+// (what the frame data below tells the shaders to look for, and no less: a lean pipeline cannot draw what it says is not there)
+uint32_t SceneRenderer::viewFeatures(const SceneView& view) const {
+    uint32_t features = 0;
+    if (probes_ && probes_->frameData()[8] > 0.5f) features |= kFeatureProbes;  // MEFrame.probes[2].x
+    if (std::ranges::any_of(sorted_, [](const DrawItem& d) { return static_cast<bool>(d.light); })) features |= kFeatureLightRecords;
+    float reflections[4] = {};
+    if (reflections_) reflections_->frameData(1.0f, reflections);
+    if (reflections[0] > 0.5f) features |= kFeatureReflectionProbes;
+    if (decals_) {
+        if (!decals_->materials().empty()) features |= kFeatureDecals;
+        if (decals_->pattern(view.lighting.sunCookie).layer >= 0 || std::ranges::any_of(scaledLights_, [](const SceneLight& l) { return l.patternLayer >= 0; }))
+            features |= kFeatureLightPatterns;
+    }
+    return features;
+}
+
 void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> items, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous) {
     ME_PROFILE_SCOPE("Render: moving objects");
     movingItems_.clear();
@@ -825,6 +841,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     clusterRecords_.clear();
     if (reflections_) clusterRecords_ = reflections_->records();
     if (decals_) clusterRecords_.insert(clusterRecords_.end(), decals_->records().begin(), decals_->records().end());
+    lean_.beginView(*ctx_, viewFeatures(view));
     build_.lightsPerCluster = ClusteredLights::kGpuMaxPerCluster + static_cast<uint32_t>(alignUp(clusterRecords_.size(), 64));
     switch (renderPath_) {
         case RenderPath::ClusteredForward:
@@ -1809,7 +1826,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     rhi::ResourceSet frameSet = data ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
     const bool casters = !shadowDraws_.empty() || !surfaceJobs_.empty();
     rhi::ResourceSet casterSet = frameSet && casters ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
-    if (!data || !frameSet || (casters && !casterSet)) return;
+    if (!data || !frameSet || (casters && !casterSet)) {
+        lean_.endView();
+        return;
+    }
     ExtensionLights extensionLights;  // lights the extensions' effects emit (bindings 18, 19)
     for (const ExtensionSlot& s : extensions_)
         if (s.extension->lights(extensionLights)) break;
@@ -2185,6 +2205,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // --- run it
     graph_.compile();
     graph_.execute(cmd);
+    lean_.endView();
     if (((probes_ && probes_->followsDay()) || dayWanted_) && !capture_.active) keepSkyLight(cmd, frameIndex);
     target.depthState = graph_.finalState(build_.depth);  // where the last pass left it (depthImage())
     stats_.terrains = stats_.terrainPatches = stats_.terrainsLoading = 0;
@@ -2311,6 +2332,7 @@ void SceneRenderer::shutdown() {
             if (p) device.destroyPipeline(p);
         for (const PipelineVariant& v : s.variants)
             if (v.pipeline) device.destroyPipeline(v.pipeline);
+        s.lean.destroy(device);
     }
     destroyShadowMaps();
     destroyImageLater(shadowMaps_.dummyArray);

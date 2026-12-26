@@ -808,6 +808,7 @@ bool ProbeBake::startDistances(std::string* why) {
     std::copy(work_->axes, work_->axes + 3, s.axes);
     s.reach = kReach;
     s.portionMs = work_->settings.portionMs;
+    s.pace = work_->settings.pace;
     distanceJob_ = distances_.createJob(scene_, places, s, why);
     return distanceJob_ != nullptr;
 }
@@ -828,6 +829,7 @@ bool ProbeBake::startLight(std::string* why) {
     s.samples = std::max(pass_ == 0 ? w.settings.samples : w.settings.daySamples, 1u);
     s.bounces = std::max(w.settings.bounces, 1u);
     s.portionMs = w.settings.portionMs;
+    s.pace = w.settings.pace;
     s.seed = static_cast<uint32_t>(pass_);
     if (w.answersEach) {
         RaySky sky;

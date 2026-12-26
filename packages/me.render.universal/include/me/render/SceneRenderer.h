@@ -824,6 +824,7 @@ private:
     void chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter);
     std::vector<uint32_t> itemLods_;
     // Fills movingItems_, and `previous` with where those were in the target's last frame.
+    uint32_t viewFeatures(const SceneView& view) const;  // ShaderFeature: what this view has (after its lights, probes and decals)
     void findMovingItems(Target& target, std::span<const DrawItem> items, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);
     std::vector<LastTransform> transforms_;  // scratch: the last frame's from where the order changed
     std::vector<DrawItem> rebased_;  // this frame's items in render space

@@ -125,6 +125,7 @@ void ImpostorRenderer::shutdown() {
     for (const auto& [key, p] : pipelines_)
         if (p) device_->destroyPipeline(p);
     pipelines_.clear();
+    lean_.destroy(*device_);
     for (rhi::Pipeline& p : packPipelines_) {
         if (p) device_->destroyPipeline(p);
         p = {};
@@ -426,15 +427,22 @@ bool ImpostorRenderer::prepare(const ExtensionFrame& in, const World* world) {
 
 // ================================================================================ drawing
 
-rhi::Pipeline ImpostorRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp) {
+rhi::Pipeline ImpostorRenderer::drawPipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples) {
+    const rhi::Pipeline full = pipeline(kind, color, depth, samples, false);
+    if (kind != 0) return full;
+    return post_->lean(lean_, full, "impostor.psImpostor",
+                       [&](uint32_t without, rhi::PipelineMode mode) { return pipeline(kind, color, depth, samples, false, without, mode); });
+}
+
+rhi::Pipeline ImpostorRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp, uint32_t without, rhi::PipelineMode mode) {
     const uint64_t key = (uint64_t(kind) << 60) | (uint64_t(depthClamp) << 59) | (uint64_t(samples & 15) << 52) | (uint64_t(static_cast<uint32_t>(color)) << 24) |
                          static_cast<uint32_t>(depth);
-    if (const auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
+    if (const auto it = pipelines_.find(key); without == 0 && it != pipelines_.end()) return it->second;
     static const char* const kFragment[3] = {"psImpostor", "psImpostorPrepass", "psImpostorShadow"};
     rhi::GraphicsPipelineDesc d;
     d.vertex = post_->module("impostor.vsImpostor");
     d.vertexEntry = "vsImpostor";
-    d.fragment = post_->module(std::string("impostor.") + kFragment[kind]);
+    d.fragment = post_->module(std::string("impostor.") + kFragment[kind], without);
     d.fragmentEntry = kFragment[kind];
     rhi::Pipeline pipeline = {};
     if (d.vertex && d.fragment) {
@@ -459,11 +467,12 @@ rhi::Pipeline ImpostorRenderer::pipeline(int kind, rhi::Format color, rhi::Forma
         d.colorFormats = std::span<const rhi::Format>(&color, colors);
         d.depthFormat = depth;
         d.layout = layout_;
+        d.mode = mode;
         d.name = "Impostors";
         pipeline = device_->createGraphicsPipeline(d);
         if (!pipeline) logError("impostors: pipeline {} could not be created", kind);
     }
-    pipelines_[key] = pipeline;
+    if (without == 0) pipelines_[key] = pipeline;  // (a lean one: LeanForms keeps it)
     return pipeline;
 }
 
@@ -493,7 +502,7 @@ void ImpostorRenderer::draw(rhi::CommandList& cmd, const std::vector<Draw>& draw
 
 void ImpostorRenderer::drawCamera(RGContext& c, const ExtensionDraw& d, int kind) {
     if (camera_.empty() || !d.frameSet) return;
-    const rhi::Pipeline p = pipeline(kind, c.colorFormats[0], c.depthFormat, c.samples, false);
+    const rhi::Pipeline p = drawPipeline(kind, c.colorFormats[0], c.depthFormat, c.samples);
     if (!p) return;
     c.cmd.bindPipeline(rhi::BindPoint::Graphics, p);
     draw(c.cmd, camera_, d.frameSet, d.frameOffset, d.materialOffset);
