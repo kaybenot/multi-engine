@@ -113,7 +113,8 @@ thread for a plant of 16 000 triangles (0.6 s on an idle machine).
 On an RTX 3070 (the demo, 1440p, High, six places, noon and night) the copies change nothing in the time of a whole frame:
 14.08 ms without, 13.92 ms with them at the first place, and 0.2 ms is what two runs differ by. Only the shadow passes gain,
 0.05 to 0.14 ms. The plants stand 5 to 25 m away, and what costs is light per pixel, not triangles. No plant looked thinner,
-and nothing jumped while walking towards the ivy. Copies pay with many plants far away: `render_bench --scene plants` draws
+and nothing jumped while walking towards the ivy. The card held 95 MB more with them (140 MB
+while shared mesh buffers still doubled as they grew, see [mesh-arena.md](mesh-arena.md)). Copies pay with many plants far away: `render_bench --scene plants` draws
 1500 trees up to 200 m away (`--copies dense|thin|off`; `thin`: leaves only go, as before). On the RTX 3070, 1440p, GPU time of
 a frame, before leaves got the limit of their own:
 
