@@ -85,11 +85,35 @@ void meShadowPCFAxis(uint kernel, float s, out float4 w, out float4 o)
     }
 }
 
+// The surface a shadow is looked up for, as the map would have it: a wide filter on a surface the light grazes (a floor at
+// sunset) reaches places where the surface itself is nearer to the light than the depth it compares with, and would shade
+// it in bands ("acne"). Each tap allows for that by itself: a tap where the surface comes nearer to the light compares with
+// the surface there, any other with the depth of the point. (Not the same allowance for every tap, whichever way it lies:
+// what is this near in front of the surface, like a thin door at the side of its frame, would then cast no shadow.)
+struct MEShadowPlane
+{
+    float2 slope;   // how much deeper (map depth) the surface gets per uv unit
+    float reserve;  // how much nearer than the surface the point is looked up already (map depth; the normal bias)
+};
+float meShadowPlaneDepth(MEShadowPlane plane, float2 o, float depth)
+{
+    // (a quarter of the way more whichever way the tap lies: round things and normal maps are not their plane)
+    return depth + min(dot(o, plane.slope) + plane.reserve - 0.25 * length(o) * length(plane.slope), 0.0);
+}
+
+// The depth a tap of the PCF kernel compares with; lights in the atlas do without the plane (their normal bias has to do).
+float meShadowTapDepth(bool atlas, MEShadowPlane plane, float2 o, float depth)
+{
+    if (atlas)
+        return depth;
+    return meShadowPlaneDepth(plane, o, depth);
+}
+
 // 1 = lit, 0 = in shadow. uv / depth in the map, mapSize in texels.
-float meShadowPCF(bool atlas, float2 uv, float depth, float layer, float mapSize, uint kernel, float4 clampRect)
+float meShadowPCF(bool atlas, float2 uv, float depth, float layer, float mapSize, uint kernel, float4 clampRect, MEShadowPlane plane)
 {
     if (kernel <= 1)
-        return meShadowTap(atlas, uv, layer, depth, clampRect);
+        return meShadowTap(atlas, uv, layer, meShadowTapDepth(atlas, plane, float2(0, 0), depth), clampRect);
     float inv = 1.0 / mapSize;
     float2 t = uv * mapSize;
     float2 base = floor(t + 0.5);
@@ -101,15 +125,23 @@ float meShadowPCF(bool atlas, float2 uv, float depth, float layer, float mapSize
     if (kernel <= 3)  // the default, written out: a loop that picks its weights by index costs more than these four taps
     {
         float4 u = base.x + ou.xyxy * inv, v = base.y + ov.xxyy * inv;
-        float4 lit = float4(meShadowTap(atlas, float2(u.x, v.x), layer, depth, clampRect), meShadowTap(atlas, float2(u.y, v.y), layer, depth, clampRect),
-                            meShadowTap(atlas, float2(u.z, v.z), layer, depth, clampRect), meShadowTap(atlas, float2(u.w, v.w), layer, depth, clampRect));
+        float4 d;
+        d.x = meShadowTapDepth(atlas, plane, float2(u.x, v.x) - uv, depth);
+        d.y = meShadowTapDepth(atlas, plane, float2(u.y, v.y) - uv, depth);
+        d.z = meShadowTapDepth(atlas, plane, float2(u.z, v.z) - uv, depth);
+        d.w = meShadowTapDepth(atlas, plane, float2(u.w, v.w) - uv, depth);
+        float4 lit = float4(meShadowTap(atlas, float2(u.x, v.x), layer, d.x, clampRect), meShadowTap(atlas, float2(u.y, v.y), layer, d.y, clampRect),
+                            meShadowTap(atlas, float2(u.z, v.z), layer, d.z, clampRect), meShadowTap(atlas, float2(u.w, v.w), layer, d.w, clampRect));
         return saturate(dot(lit, wu.xyxy * wv.xxyy) / 16.0);  // (the weights of an axis add up to 4)
     }
     uint taps = kernel <= 5 ? 3 : 4;
     float sum = 0;
     for (uint j = 0; j < taps; ++j)
         for (uint i = 0; i < taps; ++i)
-            sum += wu[i] * wv[j] * meShadowTap(atlas, base + float2(ou[i], ov[j]) * inv, layer, depth, clampRect);
+        {
+            float2 at = base + float2(ou[i], ov[j]) * inv;
+            sum += wu[i] * wv[j] * meShadowTap(atlas, at, layer, meShadowTapDepth(atlas, plane, at - uv, depth), clampRect);
+        }
     float norm = dot(wu, float4(1, 1, 1, 1)) * dot(wv, float4(1, 1, 1, 1));
     return saturate(sum / norm);
 }
@@ -124,10 +156,7 @@ float meShadowNoise(float3 positionWS)
 }
 
 // PCSS in a main light cascade (orthographic: depth is linear, penumbra = distance x tan(sun size)).
-// slope: how much deeper (map depth) the receiver gets per uv unit away from uv (receiver-plane bias):
-// a wide kernel on a surface the light grazes (a floor at sunset) would otherwise compare taps on the
-// same surface against one depth and shade it in bands ("acne").
-float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, float slope)
+float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, MEShadowPlane plane)
 {
     float mapSize = meFrame.shadowFade.w;
     float texel = 1.0 / mapSize;
@@ -154,7 +183,7 @@ float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, float slop
 #else
         float d = meShadowCascades.SampleLevel(meShadowPoint, float3(uv + o, layer), 0);
 #endif
-        if (d < depth - length(o) * slope)
+        if (d < meShadowPlaneDepth(plane, o, depth))
         {
             blockers += d;
             count += 1;
@@ -169,7 +198,7 @@ float meShadowPCSS(float2 uv, float depth, uint cascade, float noise, float slop
     for (uint i = 0; i < 16; ++i)
     {
         float2 o = mul(rotation, ME_POISSON16[i]) * radius;
-        sum += meShadowCascades.SampleCmpLevelZero(meShadowCompare, float3(uv + o, layer), depth - length(o) * slope);
+        sum += meShadowCascades.SampleCmpLevelZero(meShadowCompare, float3(uv + o, layer), meShadowPlaneDepth(plane, o, depth));
     }
     return sum / 16.0;
 }
@@ -194,15 +223,17 @@ uint meCascadeIndex(float3 positionWS)
 // One cascade's shadow of a point: 1 = lit, 0 = in shadow. covered = false when the cascade does not reach the
 // point (a cascade drawn a few frames ago, ShadowSettings: staggered updates, covers what the camera saw then;
 // freshly drawn cascades always reach their slice, with two texels to spare). The normal bias moves the lookup off
-// the surface, more the lower the light over it (x 1..2); slope: how much the surface's own depth changes across
-// the filter. The PCF kernel is chosen for about the same width in the world in every cascade (the setting's
+// the surface, more the lower the light over it (x 1..2); the taps allow for the surface's own tilt (MEShadowPlane).
+// The PCF kernel is chosen for about the same width in the world in every cascade (the setting's
 // kernel in cascade 0, fewer texels in the coarser ones): with a fixed width in texels, the shadow's edge was two
 // or three times blurrier past every cascade seam.
-float meCascadeShadow(uint c, float3 positionWS, float3 n, float sinL, float tanL, float noise, out bool covered)
+float meCascadeShadow(uint c, float3 positionWS, float3 n, float nl, float sinL, float noise, out bool covered)
 {
     float mapSize = meFrame.shadowFade.w;
-    float3 p = positionWS + n * (meFrame.shadowAtlas.x * meFrame.cascadeTexel[c] * (1.0 + sinL));
-    float4 clip = mul(meCascadeMatrix(c), float4(p, 1));
+    float raised = meFrame.shadowAtlas.x * meFrame.cascadeTexel[c] * (1.0 + sinL);
+    float3 p = positionWS + n * raised;
+    float4x4 toCascade = meCascadeMatrix(c);
+    float4 clip = mul(toCascade, float4(p, 1));
     float3 ndc = clip.xyz / clip.w;
     float2 uv = ndc.xy * 0.5 + 0.5;
     float depth = saturate(ndc.z);
@@ -210,15 +241,19 @@ float meCascadeShadow(uint c, float3 positionWS, float3 n, float sinL, float tan
     covered = all(uv >= margin) && all(uv <= 1.0 - margin) && ndc.z <= 1.0;
     if (!covered)
         return 1.0;
-    float slope = tanL * meFrame.cascadeTexel[c] * mapSize / max(meFrame.cascadeDepth[c], 1e-3);  // map depth per uv unit
+    // the surface in the map: along its plane, a step to the side is a step along the light by the tilt over n.l
+    MEShadowPlane plane;
+    float width = meFrame.cascadeTexel[c] * mapSize;  // m
+    float steep = 1.0 / (max(nl, 0.05) * max(meFrame.cascadeDepth[c], 1e-3));
+    plane.slope = float2(dot(n, toCascade[0].xyz), dot(n, toCascade[1].xyz)) * (0.5 * width * width * steep);
+    plane.reserve = raised * steep - length(plane.slope) / mapSize;  // (less a texel: what a tap blends reaches that far)
     if (meFrame.shadowMain.z > 0.5)
-        return meShadowPCSS(uv, depth, c, noise, slope);  // (its penumbra is in world units already)
+        return meShadowPCSS(uv, depth, c, noise, plane);  // (its penumbra is in world units already)
     uint kernel = uint(meFrame.shadowMain.w);
     float want = float(kernel) * meFrame.cascadeTexel[0] / max(meFrame.cascadeTexel[c], 1e-6);
     uint k = want >= 6.0 ? 7u : want >= 4.0 ? 5u : want >= 2.0 ? 3u : 1u;
     k = min(k, kernel);
-    // (the PCF kernel reaches about half its width from the center)
-    return meShadowPCF(false, uv, depth - slope * 0.5 * float(k) / mapSize, float(c), mapSize, k, float4(0, 0, 1, 1));
+    return meShadowPCF(false, uv, depth, float(c), mapSize, k, float4(0, 0, 1, 1), plane);
 }
 
 // How much of the main light reaches a point: 1 = lit, 0 = in shadow (strength applied).
@@ -240,13 +275,12 @@ float meMainLightShadow(float3 positionWS, float3 normalWS, float far)
     float3 n = normalize(normalWS);
     float nl = saturate(dot(n, meFrame.sunDir.xyz));
     float sinL = sqrt(saturate(1.0 - nl * nl));
-    float tanL = min(sinL / max(nl, 0.05), 20.0);
     float noise = meFrame.shadowMain.z > 0.5 ? meShadowNoise(positionWS) : 0.0;
     bool covered = false;
     float s = 1.0;
     for (; c < count; ++c)
     {
-        s = meCascadeShadow(c, positionWS, n, sinL, tanL, noise, covered);
+        s = meCascadeShadow(c, positionWS, n, nl, sinL, noise, covered);
         if (covered)
             break;
     }
@@ -266,7 +300,7 @@ float meMainLightShadow(float3 positionWS, float3 normalWS, float far)
         if (w > 0.0)
         {
             bool nextCovered;
-            float next = meCascadeShadow(c + 1, positionWS, n, sinL, tanL, noise, nextCovered);
+            float next = meCascadeShadow(c + 1, positionWS, n, nl, sinL, noise, nextCovered);
             if (nextCovered)
                 s = lerp(s, next, w);
         }
@@ -292,7 +326,8 @@ float meShadowViewSample(uint view, float3 positionWS, float3 normalWS, float di
     float2 uv = v.rect.xy + (ndc.xy * 0.5 + 0.5) * v.rect.zw;
     float halfTexel = 0.5 * meFrame.shadowAtlas.z;
     float4 clampRect = float4(v.rect.xy + halfTexel, v.rect.xy + v.rect.zw - halfTexel);
-    return meShadowPCF(true, uv, saturate(ndc.z), 0, meFrame.shadowAtlas.y, uint(meFrame.shadowAtlas.w), clampRect);
+    MEShadowPlane none = { float2(0, 0), 0.0 };
+    return meShadowPCF(true, uv, saturate(ndc.z), 0, meFrame.shadowAtlas.y, uint(meFrame.shadowAtlas.w), clampRect, none);
 }
 
 // The cube face (0..5: +X -X +Y -Y +Z -Z) a direction from a point / area light falls on.
