@@ -44,6 +44,8 @@ wait_for() {  # text, seconds
 
 echo "=== the game ==="
 cp -r "$REPO/tests/web/SmokeGame" "$WORK/SmokeGame"
+# without what the released engine of the image does not have yet (loading screens came after 0.9.1)
+rm "$WORK/SmokeGame/Scripts/Client/Loading.cs"
 # and a counter of starts in the database: the image's SQLite for Linux, the file in /data
 cat > "$WORK/SmokeGame/Scripts/Server/Starts.cs" <<'CS'
 using MultiEngine;
