@@ -662,7 +662,7 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
     meScreenBilinearLow(uv, meFrame.screen.xy, round(meFrame.screen.x / max(size.x, 1.0)), texel, bilinear);
     sh = 0;
     cocgVis = 0;
-    float weights = 0.0, nearest = 1e30;
+    float weights = 0.0, total = 0.0, nearest = 1e30;
     float4 nearestSh = 0;
     float3 nearestCocg = float3(0, 0, 1), nearestNormal = 0;
     surface = 0;
@@ -680,11 +680,14 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
 #else
         float3 normal = normalWS;  // (told apart by depth alone)
 #endif
-        float w = meScreenBilateralWeight(bilinear[i] + 1e-4, depth, b.w, normalWS, normal, 40.0);
+        // (the point's normal has the bumps of its normal map, the texel's has not: only surfaces that face elsewhere count less)
+        float near = (bilinear[i] + 1e-4) * exp(-abs(depth - b.w) / max(depth, 1e-3) * 40.0);
+        float w = near * lerp(0.05, 1.0, smoothstep(0.0, 0.7, dot(normalWS, normal)));
+        weights += near;
         sh += a * w;
         cocgVis += b.xyz * w;
         surface += normal * w;
-        weights += w;
+        total += w;
         float dz = abs(b.w - depth);
         if (dz < nearest)
         {
@@ -696,8 +699,8 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
     }
     if (weights > 1e-3)
     {
-        sh /= weights;
-        cocgVis /= weights;
+        sh /= total;
+        cocgVis /= total;
     }
     else
     {

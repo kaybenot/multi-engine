@@ -139,6 +139,8 @@ Bright lines, a pixel or a few wide, stood on the frames of closed doors with th
 - The normal bias has raised the point off the surface already, by `raised / n·l` along the light. That much needs no allowance; one texel is kept back for what a tap blends.
 - A quarter of the old allowance stays whichever way the tap lies, because round things, hills and normal maps are not their plane. Without it, hills under a sun at 8° had 2.7 times the wrong shadow with a wide filter.
 
+**The arithmetic.** Written out per tap (two lengths and a dot product) it cost 0.3 ms of a 13.4 ms frame on an RTX 3070. The length of the slope is known (`sin · width / n·l`), PCSS turns the plane against the pattern once in place of every tap and keeps each tap's distance in the pattern's table, so a tap costs one dot product and a minimum, less than the length it took before; the PCF kernels take the spare quarter at half their width.
+
 What was considered: turning the allowance down for every tap (the surface then shades itself in bands on floors at sunset), and the geometry's normal in place of the shading normal (not in the G-buffer of the deferred path; the quarter covers it).
 
 **Measured** by `render_tests --gpu <dir> --sun-shadows-only` (`sun_shadow_test.inl`): nine scenes, each pixel's sunlight against rays through the same triangles. The numbers are shares in 1/10000: of the light the shadows should keep out, how much comes through (leak); of the light that is there, how much is missing (acne). Edges up to 2 pixels off do not count.
@@ -154,6 +156,8 @@ What was considered: turning the allowance down for every tap (the surface then 
 | leaves | PCF 3×3 | 10 | 9 | 2 | 2 |
 
 In all other cases (ground at 15°, bumps in normals, hills at 25°, balls with few sides) both numbers changed by at most 1. The Compat tier behaves the same (doors at 512 with PCSS: 163 → 18). What is left at a door is within about a texel of it: a finer map makes it narrower.
+
+**On an RTX 3070** (the photorealistic demo, 2560×1440, High): the frame of the far door by day reads 66 of 255 in place of 94, with 64 on the wall beside it; a spot of a few pixels is left. In six places, at noon and in the golden hour, no new stripes or dots on floors, pillars, curtains, ivy or the tree: at most 63 of 57,600 blocks of 8×8 pixels changed beyond noise, nearly all of them to darker, where the sun had leaked.
 
 ## 4. Stage 2: probe GI (done and withdrawn)
 

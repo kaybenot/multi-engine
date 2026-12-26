@@ -1,7 +1,7 @@
 // Live light (render/LiveLight.cpp, docs/design/live-light.md): what reaches a surface from its surroundings, found with
 // rays through the scene every frame, on graphics cards with ray tracing units.
 //
-//   csLiveSweep     forgets the places nobody asked for in a while (a part of the cache per frame)
+//   csLiveSweep     forgets the places nobody asked for in a while (a part of the cache per frame), and the light of a day that is over
 //   csLiveArguments how many places csLiveUpdate has to do (indirect dispatch)
 //   csLiveUpdate    the light at the places rays asked for in the last frame: the sun, one lamp and one more bounce, a ray each
 //   csLiveTrace     takes the place of ssgi.slang's csSsgiTrace: rays from the pixels; accumulation and filter are SSGI's
@@ -21,19 +21,44 @@
 [numthreads(64, 1, 1)]
 void csLiveSweep(uint3 id : SV_DispatchThreadID)
 {
-    const uint place = (lp.counts.z + id.x) & lp.table.x;
-    if (liveKeys[place] != 0 && lp.table.z - livePlaces[place].used > lp.table.w)
+    const uint place = id.x;
+    const float day = asfloat(liveArguments[5]);  // today's over yesterday's, 0: nothing known yet
+    const bool changed = day > 0.0 && (day < 0.98 || day > 1.5);
+    const bool turn = ((place - lp.counts.z) & lp.table.x) < max((lp.table.x + 1) / 32, 64u);  // (kSweepParts)
+    if (!changed && !turn || place > lp.table.x || liveKeys[place] == 0)
+        return;
+    if (turn && lp.table.z - livePlaces[place].used > lp.table.w)
     {
         livePlaces[place].count = 0.0;
         liveKeys[place] = 0;
+        return;
     }
+    if (!changed || !(livePlaces[place].count > 0.0))
+        return;
+    // Night falls from one frame to the next: averages alone would take the light of noon through half of it, from place to place.
+    // (what lamps gave goes with it for the moment and is back after two frames)
+    const bool jump = day < 0.7 || day > 1.5;
+    if (jump)
+        livePlaces[place].light *= min(day, 1.0);
+    livePlaces[place].count = min(livePlaces[place].count, jump ? 2.0 : 8.0);
 }
+
+// Frames after a sudden change of the day in which the last pictures say nothing about the light: neither what is on the screen nor
+// what was accumulated.
+static const uint LIVE_NEW_DAY = 30;
+bool liveNewDay() { return int(liveArguments[6] - lp.table.z) > 0 && liveArguments[6] != 0; }
 
 // The list the last frame wrote becomes the work of this one, and this frame's list starts empty.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void csLiveArguments(uint3 id : SV_DispatchThreadID)
 {
+    const float day = liveDay(), before = asfloat(liveArguments[4]);
+    liveArguments[4] = asuint(day);
+    const float change = before > 0.0 ? max(day / before, 1e-6) : 0.0;
+    liveArguments[5] = asuint(change);
+    if (change > 0.0 && (change < 0.7 || change > 1.5))
+        liveArguments[6] = lp.table.z + LIVE_NEW_DAY;
     const uint list = lp.counts.y;
     const uint wanted = min(liveRequests[list ^ 1], lp.counts.w);
     liveArguments[0] = (wanted + 31) / 32;
@@ -58,7 +83,7 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
     const float3 n = liveUnpackNormal(m.normal);
     const float3 anchor = m.anchor - lp.shift.xyz;
     const float away = length(anchor - meFrame.cameraPos.xyz);
-    // a young place gets more rays: what it says first is what others begin with
+    // a young place gets more rays: what it says first is what others begin with.
     const uint rays = m.count < 8.0 ? 8u : 4u;
     float sun = 0.0;
     float3 light = 0.0;
@@ -68,7 +93,7 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
         // (of the whole cell, wherever the anchor is: around the anchor, a place at the edge of a sunlit spot would depend on
         // which ray made it)
         float3 p = liveInCell(m, n, random.next2());
-        if (!liveClear(anchor, p))
+        if (!liveClear(liveAbove(anchor, n, m.size), liveAbove(p, n, m.size)))
             p = anchor;
         sun += liveSunReaches(p, n, random.next2());
         light += liveLampLight(p, n, uint(lp.cache.w), random);
@@ -92,6 +117,8 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
     livePlaces[place].light = lerp(m.light, light, 1.0 / count);
     livePlaces[place].sun = lerp(m.sun, sun, 1.0 / count);
     livePlaces[place].count = count;
+    if (random.next() < 1.0 / 256.0)
+        livePlaces[place].asked = 0;  // (liveSees: a door that moved by does not leave the ray at every look behind)
 }
 
 // Where the light comes from, for the 64 pixels of a group together: LIVE_BINS directions around them, each as large as the
@@ -104,6 +131,7 @@ groupshared uint liveFound[LIVE_BINS];
 [numthreads(8, 8, 1)]
 void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex)
 {
+    const bool newDay = liveNewDay();
     const uint groups = uint(lp.sun.z);
     const int2 middle = min(int2(group.xy * 8 + 4) * int(lp.trace.w), int2(lp.full.xy) - 1);
     float share = lp.sun.y;
@@ -132,7 +160,7 @@ void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint 
         {
             LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z);
             const float3x3 basis = liveBasis(px.normal);
-            const uint rays = uint(lp.trace.x);
+            const uint rays = lp.trace.x > 1.0 && liveAppeared(fp, px.depth) ? uint(lp.trace.x) : 1u;
             float4 sh = 0.0;
             float2 cocg = 0.0;
             float open = 0.0;  // the share of the sky: what it shows of itself in reflections
@@ -179,7 +207,7 @@ void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint 
                     const LiveSurface s = liveSurface(h, px.origin, direction, cone);
                     if (s.back)
                         light = 0.0;
-                    else if (!liveOnScreen(s, cone, light))
+                    else if (newDay || !liveOnScreen(s, cone, light))
                         light = liveRadiance(s, px.depth + h.t, liveCoarse(h.t), false, random) * meFrame.exposure.x;
                     moving = moving || (s.moves && h.t < lp.trace.z);
                 }
@@ -192,7 +220,7 @@ void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint 
                 cocg += ycc.yz * 0.282095;
             }
             outA[id.xy] = sh;
-            outB[id.xy] = float4(cocg, open / float(rays), moving ? -px.depth : px.depth);  // (as csSsgiTrace: negative = saw a moving object)
+            outB[id.xy] = float4(cocg, open / float(rays), moving || newDay ? -px.depth : px.depth);  // (as csSsgiTrace: negative = saw a moving object: a short history)
         }
         else
         {
