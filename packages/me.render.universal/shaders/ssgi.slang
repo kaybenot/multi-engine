@@ -97,7 +97,7 @@ float2 ssgiSequence(uint2 pixel, uint frame)
 int2 ssgiFullPixel(uint2 id) { return int2(id) * int(sp.light.z); }
 
 // The world-space normal of a full-resolution pixel (tex1 = the prepass normals); pixels without one
-// (alpha 0; alpha-clipped surfaces: depth only) get it from the depth (tex0 = depth pyramid, mip 0).
+// (alpha 0) get it from the depth (tex0 = depth pyramid, mip 0).
 float3 ssgiNormal(int2 p, float3 positionView)
 {
     float4 n = tex1.Load(int3(p, 0));
@@ -167,7 +167,7 @@ static const int SSGI_SURFACE_MIPS = 4;  // = kSurfaceMips in ScreenSpaceGI.cpp
 
 struct SsgiSurface
 {
-    float3 normal;  // view space; 0: unknown (alpha-clipped surfaces)
+    float3 normal;  // view space; 0: unknown
     float2 moved;   // where it was last frame, against where it is now (uv)
     float valid;    // 0..1: how sure its light in last frame's color is
     bool moving;    // it lies on a moving object
@@ -296,7 +296,7 @@ static const int SSGI_FAR = 2;
 struct SsgiSeen  // a surface a sample found
 {
     float3 position;  // view space
-    float3 normal;    // view space; 0: unknown (alpha-clipped surfaces)
+    float3 normal;    // view space; 0: unknown
     float3 radiance;  // toward the pixel, last frame
     float valid;      // 0..1: how much of it is known
     float2 historyUv; // where it was in last frame's color, and the mip to read there
