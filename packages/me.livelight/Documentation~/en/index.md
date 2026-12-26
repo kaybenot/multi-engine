@@ -26,6 +26,8 @@ Turn both on, and every player gets the finest one the card can do. On the rest 
 
 The quality level also says how many places in the world keep their light, how many of them get new light per frame, and how many characters rays see.
 
+Objects that stand still are joined into groups for rays, which makes rays through detailed buildings cheaper. An object that moves leaves its group at once. **Live light groups** is the most triangles a group has: larger groups make rays cheaper and the one frame that builds a group longer. 0 leaves every object on its own.
+
 ## Surface cache
 
 1. In the map's environment add **Surface Cache GI** and turn on **Enabled**.

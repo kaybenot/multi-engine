@@ -15,8 +15,13 @@ namespace {
 
 constexpr uint64_t kScratchBytes = 32ull << 20;  // for building several meshes at a time
 constexpr uint64_t kForgetFrames = 300;          // structures of meshes nobody saw for so long
+constexpr uint64_t kSpareFrames = 60;            // structures of meshes whose objects are all in groups: made again when one moves
 constexpr uint32_t kSeen = 1, kCasts = 2;        // instance masks (LIVE_SEEN, LIVE_CASTS)
-constexpr uint32_t kVertexColor = 1, kTwoSided = 2, kClip = 4, kMoves = 8;  // ME_LIVE_*
+constexpr uint32_t kVertexColor = 1, kTwoSided = 2, kClip = 4, kMoves = 8, kGone = 16;  // ME_LIVE_*
+constexpr uint32_t kSomeGone = 1u << 23;         // of an instance's index: a group with objects that are not there (LIVE_SOME_GONE)
+constexpr uint64_t kStillFrames = 60;            // an object that has not moved for so long may join a group
+constexpr uint64_t kPlanFrames = 30;             // how often groups are thought about
+constexpr uint64_t kCopyTriangles = 1'000'000;   // copies of a model share its structure; in groups each has its own triangles: so many at most
 constexpr size_t kItemGrain = 1024;              // items a job looks at
 static_assert(sizeof(MeshVertex) == 44);        // LIVE_VERTEX in shaders/livelight.slang
 constexpr rhi::BufferUsage kInput = rhi::buffer_usage::AccelerationStructureInput | rhi::buffer_usage::DeviceAddress | rhi::buffer_usage::Storage;
@@ -82,6 +87,13 @@ void LiveScene::shutdown() {
     for (auto& [key, m] : meshes_)
         if (m.structure) device_->destroyAccelerationStructure(m.structure);
     meshes_.clear();
+    for (const auto& g : groups_)
+        if (g) device_->destroyAccelerationStructure(g->structure);
+    groups_.clear();
+    joined_.clear();
+    groupsHere_.clear();
+    plans_.clear();
+    ++groupsMade_;
     for (auto& [id, g] : ground_) {
         if (g.structure) device_->destroyAccelerationStructure(g.structure);
         for (Buffer* b : {&g.vertices, &g.indices, &g.staging}) destroy(*b);
@@ -94,6 +106,7 @@ void LiveScene::shutdown() {
                 if (p.structure) device_->destroyAccelerationStructure(p.structure);
             destroy(s->places);
             destroy(s->records);
+            destroy(s->transforms);
         }
         frame.clear();
     }
@@ -112,13 +125,27 @@ void LiveScene::nextFrame() {
     nextSlot_ = 0;
     trianglesLeft_ = settings_.trianglesPerFrame;
     const size_t erased = std::erase_if(meshes_, [&](auto& m) {
-        if (m.second.used + kForgetFrames > frame_) return false;
+        if (m.second.used + kForgetFrames > frame_) {
+            if (m.second.structure && m.second.placed + kSpareFrames <= frame_) {  // (all of its objects are in groups)
+                device_->destroyAccelerationStructure(m.second.structure);
+                m.second.structure = {};
+            }
+            return false;
+        }
         if (m.second.structure) device_->destroyAccelerationStructure(m.second.structure);
         return true;
     });
     if (erased)
         for (const auto& view : items_)
             for (Kept& k : view->now) k.entry = nullptr;
+    for (auto& g : groups_) {
+        if (!g || g->used + kForgetFrames > frame_) continue;
+        for (Member& m : g->members)
+            if (!m.left) joined_.erase(m.part);
+        device_->destroyAccelerationStructure(g->structure);
+        g.reset();
+        ++groupsMade_;
+    }
     std::erase_if(ground_, [&](auto& g) {
         if (g.second.used + (ownTree_ ? 60 : 4) > frame_) return false;
         if (g.second.structure) device_->destroyAccelerationStructure(g.second.structure);
@@ -201,6 +228,8 @@ void LiveScene::known(size_t begin, size_t end, std::span<const DrawItem> items,
             k.entity = item.entity;
             k.material = item.material;
             k.entry = before && before->mesh == mesh ? before->entry : nullptr;
+            k.since = before && !k.moves ? before->since : frame_;
+            k.looked = 0;
             k.mesh = mesh;
             k.posed = posed;
             k.valid = true;
@@ -254,16 +283,26 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
     JobSystem::instance().parallelFor(items.size(), kItemGrain, [&](size_t begin, size_t end, unsigned) { known(begin, end, items, all, inPlace, frame); });
     all.origin = frame.origin;
 
+    for (const uint32_t g : groupsHere_)
+        if (groups_[g]) groups_[g]->here.clear();
+    groupsHere_.clear();
+
     // --- which of them the scene has
     uint32_t asked = 0, seen = 0;
     posed_.clear();
     waiting_.clear();
     inside_.clear();
     for (size_t i = 0; i < items.size(); ++i) {
-        if (!all.near[i]) continue;
+        const bool near = all.near[i] != 0;
         Kept& k = all.now[i];
-        asked += k.entity != 0;
-        seen += k.entity != 0 && k.seen;
+        if (near) {
+            asked += k.entity != 0;
+            seen += k.entity != 0 && k.seen;
+        } else if (!k.valid || k.posed || joined_.empty()) {
+            continue;
+        }
+        if (k.looked != groupsMade_) findGroup(k);
+        if (!near && !k.joined.group) continue;  // (what is in a group of near objects stays in it)
         if (k.mesh.indexCount < 3 || lookOf(k.material).transparent) continue;
         if (k.posed) {
             posed_.push_back(static_cast<uint32_t>(i));
@@ -287,10 +326,23 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
             m.indices = device_->bufferAddress(b.indices) + b.indexOffset() + uint64_t{k.mesh.firstIndex} * 4;
             m.triangles = k.mesh.indexCount / 3;
         }
+        if (k.joined.group && staysInGroup(k, m, items[i], static_cast<uint32_t>(i))) {
+            groups_[k.joined.group - 1]->near |= near;
+            continue;
+        }
+        if (!near) continue;
+        m.placed = frame_;
         if (!there(m)) waiting_.push_back(static_cast<uint32_t>(i));
         inside_.push_back(static_cast<uint32_t>(i));
     }
     replaced_ = !first && asked > 0 && seen * 2 < asked;
+    std::erase_if(groupsHere_, [&](uint32_t n) {
+        Group& g = *groups_[n];
+        if (g.near) g.used = frame_;
+        else g.here.clear();
+        return !g.near;
+    });
+    planGroups();
 
     // the nearest characters (each with all of its parts); near meshes get their structures first
     const auto nearer = [&](uint32_t a, uint32_t b) { return all.now[a].distance < all.now[b].distance; };
@@ -313,6 +365,281 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
                 g.used = frame_;
                 groundHere_.push_back(p->id);
             }
+}
+
+// ================================================================================== groups of still objects
+
+void LiveScene::findGroup(Kept& k) {
+    k.looked = groupsMade_;
+    k.joined = {};
+    if (!k.valid || k.posed || !k.entity) return;
+    const auto it = joined_.find(partOf(k.entity, k.mesh.firstIndex));
+    if (it == joined_.end()) return;
+    Group& g = *groups_[it->second.group - 1];
+    Member& m = g.members[it->second.member];
+    if (!(m.mesh == k.mesh)) return;  // (another part of the same object that begins at the same index)
+    const Vec3 shift = g.origin - origin_;
+    for (int c = 0; c < 12; ++c) {
+        const bool place = c % 4 == 3;
+        const float was = m.rows[c] + (place ? (&shift.x)[c / 4] : 0.0f);
+        if (std::abs(was - k.rows[c]) > (place ? 2e-3f : 1e-4f * std::max(1.0f, std::abs(was)))) {
+            leave(g, m);
+            return;
+        }
+    }
+    k.joined = it->second;
+}
+
+void LiveScene::leave(Group& g, Member& m) {
+    joined_.erase(m.part);
+    m.left = true;
+    g.gone += m.triangles;
+}
+
+// Whether an object is still what its group was made with. Then the group stands for it.
+bool LiveScene::staysInGroup(Kept& k, const Mesh& mesh, const DrawItem& item, uint32_t index) {
+    const uint32_t at = k.joined.group - 1;
+    Group& g = *groups_[at];
+    Member& m = g.members[k.joined.member];
+    if (!m.left && (m.serial != mesh.serial || item.values || ((g.mask & kCasts) != 0) != item.castShadows || (looks_[k.material].look.clip && !m.cut))) leave(g, m);
+    if (m.left) {
+        k.joined = {};
+        return false;
+    }
+    if (g.here.empty()) {
+        g.here.assign(g.members.size(), 0);
+        g.near = false;
+        groupsHere_.push_back(at);
+    }
+    g.here[k.joined.member] = index + 1;
+    m.seen = frame_;
+    return true;
+}
+
+// Which still objects should share a structure: neighbors, up to groupTriangles together. Now and then, and only once all meshes near
+// the camera have their structures.
+void LiveScene::planGroups() {
+    if (!plans_.empty() && frame_ > plannedAt_ + kForgetFrames) plans_.clear();  // (the view they are for is gone)
+    if (ownTree_ || !waiting_.empty() || !plans_.empty() || frame_ < plannedAt_ + kPlanFrames) return;
+    plannedAt_ = frame_;
+    if (settings_.groupTriangles == 0) return;
+    ME_PROFILE_SCOPE("Render: live light groups");
+    const uint64_t limit = settings_.groupTriangles;
+    const std::vector<Kept>& kept = view_->now;
+    const std::span<const DrawItem> items = renderer_->frameItems();
+    struct Still {
+        uint64_t part;
+        uint32_t triangles, mask;
+        Vec3 lo, hi;
+    };
+    std::vector<Still> all;
+    std::unordered_set<uint64_t> listed;
+    uint64_t triangles = 0;
+    const auto add = [&](uint32_t i) {
+        const Kept& k = kept[i];
+        const uint64_t part = partOf(k.entity, k.mesh.firstIndex);
+        if (!listed.insert(part).second) return;
+        Still s{part, k.mesh.indexCount / 3, kSeen | (items[i].castShadows ? kCasts : 0u), {}, {}};
+        Vec3 lo, hi;
+        renderer_->meshBounds(k.mesh.mesh, lo, hi);
+        const Vec3 middle = (lo + hi) * 0.5f, half = (hi - lo) * 0.5f;
+        for (int r = 0; r < 3; ++r) {
+            const float* m = k.rows + r * 4;
+            const float at = m[0] * middle.x + m[1] * middle.y + m[2] * middle.z + m[3], reach = std::abs(m[0]) * half.x + std::abs(m[1]) * half.y + std::abs(m[2]) * half.z;
+            (&s.lo.x)[r] = at - reach;
+            (&s.hi.x)[r] = at + reach;
+        }
+        triangles += s.triangles;
+        all.push_back(s);
+    };
+    for (const uint32_t i : inside_) kept[i].entry->users = 0;
+    for (const uint32_t i : inside_) ++kept[i].entry->users;
+    uint64_t copies = 0;
+    for (const uint32_t i : inside_) {
+        const Kept& k = kept[i];
+        if (!k.entity || k.since + kStillFrames > frame_ || items[i].values || k.entry->triangles > limit || joined_.contains(partOf(k.entity, k.mesh.firstIndex))) continue;
+        if (k.entry->users > 1) {
+            if (copies + k.entry->triangles > kCopyTriangles || k.entry->triangles * uint64_t{k.entry->users} > kCopyTriangles / 8) continue;
+            copies += k.entry->triangles;
+        }
+        add(i);
+    }
+    // what is worth the work: enough new ones, or groups that lost a good part of theirs
+    bool worth = all.size() >= 8 || (all.size() >= 2 && triangles * 8 >= limit);
+    for (const uint32_t n : groupsHere_) {
+        Group& g = *groups_[n];
+        for (Member& m : g.members)
+            if (!m.left && m.seen + kForgetFrames < frame_) leave(g, m);
+        worth |= uint64_t{g.gone} * 4 > g.triangles;
+    }
+    if (!worth) return;
+    for (const uint32_t n : groupsHere_) {
+        const Group& g = *groups_[n];
+        if (uint64_t{g.gone} * 4 <= g.triangles && uint64_t{g.triangles} * 4 >= limit) continue;
+        for (const uint32_t i : g.here)
+            if (i) add(i - 1);
+    }
+
+    // Halves with the least surface times triangles, until the parts are small enough.
+    std::vector<float> after;
+    const auto divide = [&](const auto& self, std::span<Still> part) -> void {
+        uint64_t sum = 0;
+        for (const Still& s : part) sum += s.triangles;
+        if (part.empty()) return;
+        if (sum <= limit || part.size() == 1) {
+            Plan p;
+            p.mask = part.front().mask;
+            for (const Still& s : part) p.parts.push_back(s.part);
+            plans_.push_back(std::move(p));
+            return;
+        }
+        struct Box {
+            Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+            void add(const Still& s) {
+                lo = {std::min(lo.x, s.lo.x), std::min(lo.y, s.lo.y), std::min(lo.z, s.lo.z)};
+                hi = {std::max(hi.x, s.hi.x), std::max(hi.y, s.hi.y), std::max(hi.z, s.hi.z)};
+            }
+            float area() const {
+                const Vec3 d = hi - lo;
+                return d.x * d.y + d.y * d.z + d.z * d.x;
+            }
+        };
+        const auto sortBy = [&](int axis) {
+            std::sort(part.begin(), part.end(), [axis](const Still& a, const Still& b) {
+                const float x = (&a.lo.x)[axis] + (&a.hi.x)[axis], y = (&b.lo.x)[axis] + (&b.hi.x)[axis];
+                return x != y ? x < y : a.part < b.part;
+            });
+        };
+        float best = 1e38f;
+        int axis = 0;
+        size_t cut = part.size() / 2;
+        for (int x = 0; x < 3; ++x) {
+            sortBy(x);
+            after.assign(part.size() + 1, 0.0f);
+            Box right, left;
+            float count = 0;
+            for (size_t i = part.size() - 1; i > 0; --i) {
+                right.add(part[i]);
+                count += static_cast<float>(part[i].triangles);
+                after[i] = right.area() * count;
+            }
+            count = 0;
+            for (size_t i = 1; i < part.size(); ++i) {
+                left.add(part[i - 1]);
+                count += static_cast<float>(part[i - 1].triangles);
+                if (const float cost = left.area() * count + after[i]; cost < best) {
+                    best = cost;
+                    axis = x;
+                    cut = i;
+                }
+            }
+        }
+        sortBy(axis);
+        self(self, part.first(cut));
+        self(self, part.subspan(cut));
+    };
+    const auto shadowless = std::partition(all.begin(), all.end(), [](const Still& s) { return (s.mask & kCasts) != 0; });
+    divide(divide, {all.begin(), shadowless});
+    divide(divide, {shadowless, all.end()});
+    planned_ = view_;
+}
+
+rhi::AccelerationGeometry LiveScene::geometryOf(const MeshKey& mesh, const SceneRenderer::MeshBuffers& b) const {
+    rhi::AccelerationGeometry g;
+    g.vertices = b.vertices;
+    g.vertexOffset = b.vertexOffset();
+    g.vertexStride = sizeof(MeshVertex);
+    g.vertexCount = b.vertexCount;
+    g.indices = b.indices;
+    g.indexOffset = b.indexOffset() + uint64_t{mesh.firstIndex} * 4;
+    g.indexCount = mesh.indexCount;
+    g.opaque = false;  // (instances whose material has no holes say so themselves)
+    return g;
+}
+
+// Makes a planned group of what is still there and still. From this frame on it stands for its objects.
+LiveScene::Group* LiveScene::join(const Plan& plan, std::vector<rhi::AccelerationGeometry>& geometries) {
+    std::vector<Kept>& kept = view_->now;
+    const std::span<const DrawItem> items = renderer_->frameItems();
+    std::unordered_map<uint64_t, uint32_t> found;
+    found.reserve(plan.parts.size());
+    for (const uint64_t p : plan.parts) found.emplace(p, 0);
+    const auto look = [&](uint32_t i) {
+        const Kept& k = kept[i];
+        if (!k.entity || k.since + kStillFrames > frame_ || items[i].values || (kSeen | (items[i].castShadows ? kCasts : 0u)) != plan.mask) return;
+        if (const auto it = found.find(partOf(k.entity, k.mesh.firstIndex)); it != found.end() && it->second == 0) it->second = i + 1;
+    };
+    for (const uint32_t n : groupsHere_)
+        for (const uint32_t i : groups_[n]->here)
+            if (i) look(i - 1);
+    for (const uint32_t i : inside_) look(i);
+    std::vector<uint32_t> members;
+    for (const uint64_t p : plan.parts)
+        if (const uint32_t i = found[p]) members.push_back(i - 1);
+
+    auto g = std::make_unique<Group>();
+    rhi::Buffer transforms;
+    if (members.size() > 1) {
+        const uint64_t bytes = members.size() * sizeof(Member::rows);
+        transforms = device_->createBuffer({bytes, rhi::buffer_usage::AccelerationStructureInput | rhi::buffer_usage::DeviceAddress, rhi::Memory::Upload, "Live light group places"});
+        if (!transforms) return nullptr;
+        auto* rows = static_cast<uint8_t*>(device_->mapped(transforms));
+        for (const uint32_t i : members) {
+            const Kept& k = kept[i];
+            SceneRenderer::MeshBuffers b;
+            if (!renderer_->meshBuffers(k.mesh.mesh, b)) continue;
+            rhi::AccelerationGeometry geometry = geometryOf(k.mesh, b);
+            Member m;
+            m.part = partOf(k.entity, k.mesh.firstIndex);
+            m.mesh = k.mesh;
+            m.serial = k.entry->serial;
+            m.triangles = k.mesh.indexCount / 3;
+            m.cut = looks_[k.material].look.clip;
+            m.seen = frame_;
+            std::copy_n(k.rows, 12, m.rows);
+            geometry.opaque = !m.cut;
+            geometry.transforms = transforms;
+            geometry.transformOffset = g->members.size() * sizeof(m.rows);
+            std::memcpy(rows + geometry.transformOffset, m.rows, sizeof(m.rows));
+            geometries.push_back(geometry);
+            g->triangles += m.triangles;
+            g->here.push_back(i + 1);
+            g->members.push_back(m);
+        }
+        device_->flush(transforms, 0, bytes);
+        rhi::AccelerationStructureDesc desc;
+        desc.geometries = geometries;
+        desc.name = "Live light still objects";
+        g->structure = device_->createAccelerationStructure(desc);
+        device_->destroyBuffer(transforms);  // (once this frame is done)
+    }
+    // out of the groups they were in; one alone goes on with a structure of its own
+    for (const uint32_t i : members)
+        if (const auto it = joined_.find(partOf(kept[i].entity, kept[i].mesh.firstIndex)); it != joined_.end() && (g->structure || members.size() == 1)) {
+            Group& old = *groups_[it->second.group - 1];
+            if (g->structure && !old.here.empty()) old.here[it->second.member] = 0;
+            leave(old, old.members[it->second.member]);
+        }
+    if (!g->structure) return nullptr;
+    g->address = device_->accelerationStructureAddress(g->structure);
+    g->origin = origin_;
+    g->mask = plan.mask;
+    g->used = frame_;
+    g->near = true;
+    ++groupsMade_;
+    size_t place = 0;
+    while (place < groups_.size() && groups_[place]) ++place;
+    if (place == groups_.size()) groups_.emplace_back();
+    std::unordered_set<uint32_t> taken;
+    for (size_t n = 0; n < g->members.size(); ++n) {
+        joined_[g->members[n].part] = {static_cast<uint32_t>(place + 1), static_cast<uint32_t>(n)};
+        taken.insert(g->here[n] - 1);
+    }
+    std::erase_if(inside_, [&](uint32_t i) { return taken.contains(i); });
+    std::erase_if(groupsHere_, [&](uint32_t n) { return std::none_of(groups_[n]->here.begin(), groups_[n]->here.end(), [](uint32_t i) { return i != 0; }); });
+    groups_[place] = std::move(g);
+    groupsHere_.push_back(static_cast<uint32_t>(place));
+    return groups_[place].get();
 }
 
 // What rays read about an object.
@@ -474,22 +801,9 @@ bool LiveScene::build(rhi::CommandList& cmd) {
     const uint64_t align = device_->caps().accelerationScratchAlignment;
     struct Build {
         AccelerationStructure structure;
-        AccelerationGeometry geometry;
+        std::vector<AccelerationGeometry> geometries;
     };
     std::vector<Build> builds;
-    const auto geometryOf = [](const Kept& k, const SceneRenderer::MeshBuffers& b) {
-        AccelerationGeometry g;
-        g.vertices = b.vertices;
-        g.vertexOffset = b.vertexOffset();
-        g.vertexStride = sizeof(MeshVertex);
-        g.vertexCount = b.vertexCount;
-        g.indices = b.indices;
-        g.indexOffset = b.indexOffset() + uint64_t{k.mesh.firstIndex} * 4;
-        g.indexCount = k.mesh.indexCount;
-        g.opaque = false;  // (instances whose material has no holes say so themselves)
-        return g;
-    };
-
     // --- the ground's triangles onto the card
     for (const uint64_t id : groundHere_) {
         GroundMesh& g = ground_[id];
@@ -505,7 +819,7 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         desc.geometries = {&geometry, 1};
         desc.name = "Live light ground";
         g.structure = device_->createAccelerationStructure(desc);
-        if (g.structure) builds.push_back({g.structure, geometry});
+        if (g.structure) builds.push_back({g.structure, {geometry}});
         g.built = static_cast<bool>(g.structure);
     }
 
@@ -519,7 +833,7 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         const Kept& k = kept[posed_[n]];
         SceneRenderer::MeshBuffers b;
         if (!renderer_->meshBuffers(k.mesh.mesh, b)) continue;
-        AccelerationGeometry geometry = geometryOf(k, b);
+        AccelerationGeometry geometry = geometryOf(k.mesh, b);
         if (!renderer_->skinnedVertices(posed_[n], frameIndex_, geometry.vertices, geometry.vertexOffset)) continue;
         if (n >= slot_->posed.size()) slot_->posed.resize(n + 1);
         Posed& p = slot_->posed[n];
@@ -538,7 +852,7 @@ bool LiveScene::build(rhi::CommandList& cmd) {
             if (!p.structure) p = Posed{};
         }
         if (!p.structure) continue;
-        builds.push_back({p.structure, geometry});
+        builds.push_back({p.structure, {geometry}});
         characters[n] = {p.structure, device_->bufferAddress(geometry.vertices) + geometry.vertexOffset, device_->bufferAddress(geometry.indices) + geometry.indexOffset};
     }
     for (const uint32_t i : waiting_) {
@@ -550,20 +864,32 @@ bool LiveScene::build(rhi::CommandList& cmd) {
             ++stats_.waiting;
             continue;
         }
-        const AccelerationGeometry geometry = geometryOf(k, b);
+        const AccelerationGeometry geometry = geometryOf(k.mesh, b);
         trianglesLeft_ -= std::min<uint64_t>(trianglesLeft_, m.triangles);
         AccelerationStructureDesc desc;
         desc.geometries = {&geometry, 1};
         desc.name = "Live light mesh";
         m.structure = device_->createAccelerationStructure(desc);
         m.address = m.structure ? device_->accelerationStructureAddress(m.structure) : 0;
-        if (m.structure) builds.push_back({m.structure, geometry});
+        if (m.structure) builds.push_back({m.structure, {geometry}});
     }
 
     if (!waiting_.empty()) std::erase_if(inside_, [&](uint32_t i) { return !kept[i].entry->structure; });
 
+    // --- one of the planned groups
+    if (!plans_.empty() && planned_ == view_ && waiting_.empty()) {
+        Build b;
+        if (const Group* g = join(plans_.back(), b.geometries)) {
+            b.structure = g->structure;
+            builds.push_back(std::move(b));
+        }
+        plans_.pop_back();
+    }
+
     // --- the view's objects
-    const uint32_t most = static_cast<uint32_t>(inside_.size() + posed_.size() + groundHere_.size());
+    const uint32_t most = static_cast<uint32_t>(inside_.size() + posed_.size() + groundHere_.size() + groupsHere_.size());
+    size_t inGroups = 0;
+    for (const uint32_t n : groupsHere_) inGroups += groups_[n]->members.size();
     if (!slot_->top || slot_->capacity < most) {
         if (slot_->top) device_->destroyAccelerationStructure(slot_->top);
         slot_->capacity = std::max({most, slot_->capacity * 2, 256u});
@@ -575,7 +901,8 @@ bool LiveScene::build(rhi::CommandList& cmd) {
     }
     if (!slot_->top) return false;
     if (!reserve(slot_->places, uint64_t{slot_->capacity} * sizeof(AccelerationInstance), kInput, Memory::Upload, "Live light instances") ||
-        !reserve(slot_->records, uint64_t{slot_->capacity} * sizeof(LiveInstance), buffer_usage::Storage, Memory::Upload, "Live light instance looks"))
+        !reserve(slot_->records, (slot_->capacity + inGroups) * sizeof(LiveInstance), buffer_usage::Storage, Memory::Upload, "Live light instance looks") ||
+        (inGroups && !reserve(slot_->transforms, inGroups * sizeof(Member::rows), buffer_usage::Storage | buffer_usage::DeviceAddress, Memory::Upload, "Live light group transforms")))
         return false;
     uint64_t biggest = device_->accelerationScratchSize(slot_->top), all = 0;
     for (const Build& b : builds) {
@@ -634,9 +961,39 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         r.flags = kVertexColor;
         write(count++, device_->accelerationStructureAddress(g.structure), rows, kSeen | kCasts, r);
     }
+    // the groups: an instance each, whose index says where the looks of its objects begin
+    uint32_t looks = count, grouped = 0;
+    for (const uint32_t n : groupsHere_) {
+        const Group& g = *groups_[n];
+        const Vec3 at = g.origin - origin_;
+        const float rows[12] = {1, 0, 0, at.x, 0, 1, 0, at.y, 0, 0, 1, at.z};
+        AccelerationInstance p;
+        std::copy_n(rows, 12, p.transform);
+        uint32_t first = looks;
+        for (const uint32_t here : g.here) {
+            LiveInstance look;
+            look.flags = kGone;
+            if (here) {
+                const Kept& k = kept[here - 1];
+                look = recordOf(k, looks_[k.material].look, k.entry->vertices, k.entry->indices);
+                look.place = grouped + 1;
+                std::memcpy(slot_->transforms.mapped + uint64_t{grouped++} * sizeof(k.rows), k.rows, sizeof(k.rows));
+            } else {
+                first |= kSomeGone;
+            }
+            std::memcpy(&records[looks++], &look, sizeof(look));
+        }
+        p.customIndex = first;
+        p.mask = g.mask;
+        p.flags = acceleration_instance::DisableCulling;
+        p.structure = g.address;
+        std::memcpy(&places[count++], &p, sizeof(p));
+    }
+    slot_->transformsAddress = grouped ? device_->bufferAddress(slot_->transforms.buffer) : 0;
+    if (grouped) device_->flush(slot_->transforms.buffer, 0, uint64_t{grouped} * sizeof(Member::rows));
     if (count) {
         device_->flush(slot_->places.buffer, 0, uint64_t{count} * sizeof(AccelerationInstance));
-        device_->flush(slot_->records.buffer, 0, uint64_t{count} * sizeof(LiveInstance));
+        device_->flush(slot_->records.buffer, 0, uint64_t{looks} * sizeof(LiveInstance));
     }
 
     // --- the builds: after the copies and the skinning, a scratch buffer full at a time
@@ -650,13 +1007,17 @@ bool LiveScene::build(rhi::CommandList& cmd) {
             built(cmd, stage::AccelerationStructureBuild);
             used = 0;
         }
-        cmd.buildBottomLevel(b.structure, {&b.geometry, 1}, scratch_.buffer, start + used);
+        cmd.buildBottomLevel(b.structure, b.geometries, scratch_.buffer, start + used);
         used += bytes;
     }
     if (!builds.empty()) built(cmd, stage::AccelerationStructureBuild);
     cmd.buildTopLevel(slot_->top, slot_->places.buffer, 0, count, scratch_.buffer, start);
     built(cmd, stage::ComputeShader);
     stats_.instances = count;
+    stats_.groups = static_cast<uint32_t>(groupsHere_.size());
+    stats_.grouped = grouped;
+    for (const auto& g : groups_)
+        if (g) stats_.bytes += device_->accelerationStructureSize(g->structure);
     stats_.meshes = static_cast<uint32_t>(meshes_.size());
     for (const auto& [key, m] : meshes_)
         if (m.structure) stats_.bytes += device_->accelerationStructureSize(m.structure);

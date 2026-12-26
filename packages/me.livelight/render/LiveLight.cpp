@@ -340,6 +340,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     LiveScene::Settings scene;
     scene.range = std::max(patches_ ? cache.range : s.range, 1.0f);
     scene.characters = q.liveLightCharacters;
+    scene.groupTriangles = q.liveLightGroupTriangles;
     if (in.cut) scene.trianglesPerFrame *= 8;
     const auto* data = static_cast<const LightData*>(f.data);
     scene_.gather(f, scene, data ? data->ground.get() : nullptr);
@@ -407,7 +408,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         v->frameSet = *v->frame->frameSet;
         v->frameOffset = *v->frame->frameOffset;
         v->built = v->frameSet && scene_.build(cmd);
-        const uint64_t nodes = scene_.treeNodes(), instances = scene_.treeInstances();
+        const uint64_t nodes = ownTree_ ? scene_.treeNodes() : scene_.transforms(), instances = scene_.treeInstances();
         const uint32_t tree[4] = {static_cast<uint32_t>(nodes), static_cast<uint32_t>(nodes >> 32), static_cast<uint32_t>(instances), static_cast<uint32_t>(instances >> 32)};
         std::copy_n(tree, 4, v->params.tree);
         const Vec3 shift = scene_.treeShift();

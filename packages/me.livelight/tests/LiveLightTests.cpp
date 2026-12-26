@@ -735,6 +735,51 @@ void testLamp(Stage& s) {
     CHECK(back[3] / level > (patches ? 0.85f : 0.7f));
 }
 
+// Still objects share a structure for rays after a while. What moves, goes or comes back must be seen as if each had its own.
+void testGroups(Stage& s) {
+    std::printf("still objects in groups\n");
+    Scene scene;
+    scene.lamp = false;
+    scene.boxes = {{{-12, -1, -12}, {12, 0, 12}}, {{-6, 0, -6.3f}, {6, 5, -6}}, {{-6.3f, 0, -6}, {-6, 5, 6}}};
+    for (int i = 0; i < 5; ++i)
+        for (int k = 0; k < 4; ++k) {
+            const float x = -4.5f + 2.2f * static_cast<float>(i), z = -4.5f + 2.2f * static_cast<float>(k);
+            scene.boxes.push_back({{x, 0, z}, {x + 0.3f, 2.5f + 0.4f * static_cast<float>(i), z + 0.3f}});
+        }
+    scene.boxes.push_back({{-1.5f, 0.2f, -5.6f}, {1.5f, 3.0f, -5.4f}, {0.9f, 0.05f, 0.05f}});
+    const auto there = scene.drawn();
+    auto moved = there, gone = there;
+    moved.back().instance.position[0] += 3.6f;
+    moved.back().instance.yaw = 0.5f;
+    gone.pop_back();
+    SceneView view = Stage::look({1.0f, 2.0f, 4.0f}, {0.5f, 1.0f, -5.0f});
+    scene.light(view.lighting);
+    std::vector<Picture> seen[2];
+    for (int joined = 0; joined < 2; ++joined) {
+        QualityLevel q = s.quality;
+        q.liveLightGroupTriangles = joined ? 500'000 : 0;
+        s.renderer.setQuality(q);
+        const auto run = [&](const std::vector<DrawItem>& items, int frames, bool cut = false) {
+            for (int f = 0; f < frames; ++f) s.render(view, items, cut && f == 0);
+            seen[joined].push_back(s.read());
+        };
+        run(there, 240, true);  // (long enough for the structures that only the group used to be freed)
+        run(moved, 3);
+        run(moved, 120);
+        run(gone, 60);
+        run(there, 60);
+    }
+    s.renderer.setQuality(s.quality);
+    const char* names[] = {"still", "moved, after 3 frames", "moved", "taken away", "back again"};
+    for (size_t i = 0; i < seen[0].size(); ++i) {
+        const float off = apart(blocksOf(seen[1][i]), blocksOf(seen[0][i])), level = Stage::mean(seen[1][i]) / Stage::mean(seen[0][i]);
+        s.save("groups_" + std::to_string(i), seen[1][i]);
+        s.save("alone_" + std::to_string(i), seen[0][i]);
+        std::printf("  %-22s blocks differ by %.2f %%, the whole picture is %.3f of it\n", names[i], static_cast<double>(off * 100.0f), static_cast<double>(level));
+        CHECK(off < 0.02f && std::abs(level - 1.0f) < 0.01f);
+    }
+}
+
 // A camera that turns around fast: what comes into view was not on the screen before, and is lit at once.
 void testTurn(Stage& s) {
     std::printf("a camera that turns fast\n");
@@ -875,6 +920,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("carried lamp")) testLamp(s);
             if (wanted("turn")) testTurn(s);
             if (wanted("ground")) testGround(s);
+            if (wanted("still groups") && g_way != Way::OwnTree) testGroups(s);
             app.device().waitIdle();
             renderer.setTarget(0);
             renderer.destroyTarget(target);

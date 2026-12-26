@@ -29,6 +29,7 @@ The renderer's own meshes: structures are built over the vertex buffers that are
 - **Characters and soft bodies**: the nearest ones (*Live light characters* of the quality level) get theirs every frame from the vertices the skinning pass wrote.
 - **Terrain** is not a mesh of the renderer. It comes through `BakeGeometry.h`, the way a bake gets it, in tiles of 32 m (`LiveGround`), and the oldest tile is asked for again every 8 frames, so an edited terrain follows within seconds.
 - **Materials** at a hit are simpler than on screen: base color, emission, their textures and the alpha clip, found by the names of the properties (`MaterialSystem::materialLook`). What a graph computes from other inputs is not followed. That only shows off the screen: where a hit is visible, its real color of the last frame is taken.
+- **Still objects share structures**, up to 500,000 triangles each (*Live light groups* of the quality level, 0 turns it off): [section 9](#still-objects-in-groups).
 - Transparent objects are not in it. (They take its light from the surfaces around them: [ssgi](ssgi.md), section 24.)
 - **What did not change is kept.** Every item's transform, mesh and look stay from frame to frame, and only items that differ from the last frame are worked out again, on several threads. Before that, a forest of 29,000 objects cost 3.6 ms of CPU time per frame on the RTX 3070's computer.
 
@@ -141,7 +142,23 @@ On a software driver (640 x 360, Sponza without the tree's leaves) a frame's wor
 
 All of the light with accumulation and filter takes 11.1 ms at noon and 11.3 at night (18.5 and 21.5 before). That is still a lot for a card of this class.
 
-What is left is the walk through the scene itself: a ray enters 14 objects on average, because the parts of a building overlap. One structure for all still parts would bring that to 2 and the work of the walk down by 40 %.
+### Still objects in groups
+
+What was left is the walk through the scene itself: a ray enters 14 objects on average, because the parts of a building overlap. The same program counted what a bounce's ray does with other ways to divide Sponza's 539 parts:
+
+| | Structures entered | Nodes visited |
+|---|---|---|
+| Every object on its own | 14 | 176 |
+| Groups of up to 500,000 triangles | 6 | 131 |
+| One structure for everything | 1 | 91 |
+
+One structure would be the fastest to walk, but anything that changes in it means building all of it again, in one frame. Groups are the middle: a group is not more work for a frame than the new meshes that are allowed there anyway.
+
+- **Who joins.** An object that has not moved for 60 frames. The set is cut in halves with the least surface times triangles until every part is small enough. Then one group is built per frame, after all new meshes. Copies of a model share a structure while they are alone and have their own triangles in a group, so only small models with few copies join, a million extra triangles at most.
+- **An object that moves, changes or goes away** leaves in the same frame. Its triangles stay in the structure, and the group is marked: a ray that ends on such a triangle goes again and asks at every one. Groups without a missing object pay nothing for this. A group that lost a quarter of its triangles is built again without them.
+- **An object that comes back** gets a structure of its own at once and may join a group later.
+- **Memory.** A group's structure is about as large as those of its meshes together. Meshes that only groups use give theirs back after 60 frames; until then both are there. In Sponza on the software driver that is 151 MB, 302 MB for those frames.
+- **The same picture**: `livelight_tests --only groups` compares a room with and without groups while an object stands, moves, is taken away and comes back. Blocks of pixels differ by 0.2 to 0.3 %, as much as two runs do.
 
 ## 10. Not covered
 

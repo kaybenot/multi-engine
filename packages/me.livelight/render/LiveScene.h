@@ -26,7 +26,8 @@ struct LiveInstance {
     float emission[3] = {0, 0, 0};
     uint32_t emissionMap = 0;
     float cutoff = 0.5f, smoothness = 0.0f;
-    uint32_t flags = 0, spare = 0;
+    uint32_t flags = 0;
+    uint32_t place = 0;  // of an object in a group: its rows in the view's transforms + 1
 };
 static_assert(sizeof(LiveInstance) == 64);
 
@@ -40,6 +41,7 @@ public:
         float range = 100.0f;                        // m around the camera
         uint32_t characters = 32;                    // the nearest skinned or deformed ones
         uint64_t trianglesPerFrame = 500'000;        // of new meshes
+        uint32_t groupTriangles = 500'000;           // the most still objects share one structure with (0: every object has its own)
     };
     void gather(const ExtensionFrame& frame, const Settings& settings, const LiveGround* ground);
     /// Records the builds and the barriers around them. False: there is nothing to trace (no memory).
@@ -49,6 +51,8 @@ public:
     rhi::AccelerationStructure top() const { return slot_ ? slot_->top : rhi::AccelerationStructure{}; }
     rhi::Buffer instances() const { return slot_ ? slot_->records.buffer : rhi::Buffer{}; }
     // the same without ray tracing units: the addresses in LiveParams::tree, and from render space to the tree's
+    /// Where the objects of groups stand (Group): the address of three rows of four floats each. 0: there are no groups.
+    uint64_t transforms() const { return slot_ ? slot_->transformsAddress : 0; }
     uint64_t treeNodes() const { return tree_ ? tree_->nodes : 0; }
     uint64_t treeInstances() const { return tree_ ? tree_->instances : 0; }
     Vec3 treeShift() const { return tree_ ? origin_ - tree_->origin : Vec3{}; }
@@ -59,7 +63,8 @@ public:
 
     struct Stats {
         uint32_t instances = 0, meshes = 0, waiting = 0, characters = 0;
-        uint64_t bytes = 0;  // of the meshes' structures
+        uint32_t groups = 0, grouped = 0;  // groups of still objects in the scene, objects in them
+        uint64_t bytes = 0;                // of the meshes' and groups' structures
     };
     const Stats& stats() const { return stats_; }
 
@@ -81,6 +86,8 @@ private:
         rhi::AccelerationStructure structure = {};
         uint32_t serial = 0;
         uint64_t used = 0;      // device frame
+        uint64_t placed = 0;    // device frame an object of its own had it last: the structure goes some time after that
+        uint32_t users = 0;     // objects with it, as groups are planned
         uint64_t checked = 0;   // device frame `vertices`, `indices` and `address` are of
         uint64_t vertices = 0, indices = 0, address = 0;
         uint32_t triangles = 0;
@@ -98,11 +105,39 @@ private:
         rhi::AccelerationStructure structure = {};
         uint32_t vertices = 0, indices = 0;  // the most it holds
     };
+    // Still objects in one structure. The parts of a building overlap, and a ray enters each whose box it touches: one tree over the
+    // triangles of all of them is walked much faster. An object that moves, changes or goes away leaves at once: its triangles stay
+    // in the structure, but rays pass them (kGone), until the group is made anew.
+    struct Member {
+        uint64_t part = 0;       // partOf()
+        MeshKey mesh{};
+        uint32_t serial = 0, triangles = 0;
+        float rows[12] = {};     // in the group's space
+        bool cut = false;        // its geometry asks the shader (alpha clip)
+        bool left = false;
+        uint64_t seen = 0;       // device frame
+    };
+    struct Group {
+        rhi::AccelerationStructure structure = {};
+        uint64_t address = 0;
+        std::vector<Member> members;
+        Vec3 origin;             // of its space: the render origin it was made at
+        uint32_t mask = 0;
+        uint64_t used = 0;       // device frame
+        uint32_t triangles = 0, gone = 0;  // gone: of members that left
+        std::vector<uint32_t> here;        // by member: the item of the view in work + 1 (empty: the group is not in it)
+        bool near = false;                 // one of them is near enough for the view
+    };
+    struct Joined {
+        uint32_t group = 0, member = 0;
+    };
     // What one view of one frame in flight uses.
     struct Slot {
         rhi::AccelerationStructure top = {};
         uint32_t capacity = 0;
         Buffer places, records;  // AccelerationInstance, LiveInstance
+        Buffer transforms;       // of the objects in groups: rows, in render space
+        uint64_t transformsAddress = 0;
         std::vector<Posed> posed;
     };
     // What is known of an item of the frame, kept from frame to frame: only what changed is worked out again.
@@ -117,6 +152,9 @@ private:
         float rows[12] = {};
         float color[3] = {};
         Mesh* entry = nullptr;  // of meshes_
+        uint64_t since = 0;     // device frame it moved or appeared last
+        uint64_t looked = 0;    // groupsMade_ when `joined` was found
+        Joined joined;          // group: index in groups_ + 1; 0: on its own
         // this frame
         float distance = 0;
         bool valid = false, posed = false, moves = false, seen = false;
@@ -156,7 +194,24 @@ private:
     uint64_t frame_ = UINT64_MAX;  // device frame
     uint32_t frameIndex_ = 0;
     Settings settings_;
-    std::vector<uint32_t> inside_;               // items in the scene, without characters: their order there
+    std::vector<uint32_t> inside_;               // items in the scene, without characters and groups: their order there
+    std::vector<std::unique_ptr<Group>> groups_;  // (empty places are used again)
+    std::unordered_map<uint64_t, Joined> joined_;  // by partOf(): which group an object is in
+    uint64_t groupsMade_ = 1;                    // changes with groups_
+    uint64_t plannedAt_ = 0;
+    struct Plan {                                // a group to be built: items, by partOf()
+        std::vector<uint64_t> parts;
+        uint32_t mask = 0;
+    };
+    std::vector<Plan> plans_;                    // of the view that planned them
+    const Items* planned_ = nullptr;
+    std::vector<uint32_t> groupsHere_;           // of groups_: with objects of the view in work
+    void findGroup(Kept& k);
+    bool staysInGroup(Kept& k, const Mesh& m, const DrawItem& item, uint32_t index);
+    void leave(Group& g, Member& m);
+    void planGroups();
+    Group* join(const Plan& plan, std::vector<rhi::AccelerationGeometry>& geometries);
+    rhi::AccelerationGeometry geometryOf(const MeshKey& mesh, const SceneRenderer::MeshBuffers& b) const;
     std::vector<uint64_t> groundHere_;  // keys of ground_
     Vec3 origin_;
     uint64_t trianglesLeft_ = 0;

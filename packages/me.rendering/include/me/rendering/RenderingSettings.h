@@ -175,6 +175,7 @@ struct QualityLevel {
     uint32_t liveLightPlaces = 1u << 18;      ///< places in the world whose light is kept (a power of two; 52 bytes each, 212 with the surface cache)
     uint32_t liveLightUpdates = 16u << 10;    ///< how many of them get new light in a frame
     uint32_t liveLightCharacters = 32;        ///< the nearest moving characters and soft bodies rays see in their pose
+    uint32_t liveLightGroupTriangles = 500'000;  ///< still objects share a ray tracing structure up to so many triangles (0: each has its own)
     /// Reflection probes (docs/design/reflection-probes.md): pixels along a side of their cubes (a power of two, 16 or more;
     /// 128 is about 1 MB of video memory per probe). 0: no reflection probes on this level.
     uint32_t reflectionProbeResolution = 128;
