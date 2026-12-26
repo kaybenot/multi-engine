@@ -6,6 +6,7 @@
 
 #include "Clouds.h"
 #include "Fog.h"
+#include "LensLight.h"
 #include "PostProcess.h"
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
@@ -54,6 +55,7 @@ void SceneRenderer::prewarmEngine() {
     if (sky_) sky_->prewarm(kHdrFormat, kDepthFormat);
     if (fog_) fog_->prewarm(kHdrFormat);
     if (clouds_) clouds_->prewarm(kHdrFormat);
+    if (lensLight_) lensLight_->prewarm(kHdrFormat);
     if (effects_) effects_->prewarm(kHdrFormat, kDepthFormat, samples);
     // the lighting path of the render path (LightingPath.h): its own pipelines
     syncLightingPath();

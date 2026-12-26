@@ -30,7 +30,7 @@ struct ViewComponents {
     explicit ViewComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
           sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
-          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), decal(r, kDecalName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName) {}
+          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), decal(r, kDecalName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName), lensFlare(r, kLensFlareName) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Model> model;
     ComponentHandle<ServerOnly> serverOnly;
@@ -48,6 +48,7 @@ struct ViewComponents {
     ComponentHandle<MaterialValues> materialValues;
     ComponentHandle<Static> isStatic;
     ComponentHandle<LightBaking> lightBaking;
+    ComponentHandle<LensFlare> lensFlare;
 };
 const ViewComponents& viewComponents(const World& world) { return resolvedComponents<ViewComponents>(world.registry()); }
 
@@ -204,6 +205,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
     out.sunMode = LightMode::Live;
     out.sunMaskChannel = -1;
     out.sunCookie = 0;
+    out.sunFlare = {};
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
         WorldPosition position;
@@ -225,6 +227,13 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         f.scale = t.scale;
         return f;
     };
+    const ComponentId flareId = c.lensFlare.id;
+    auto flareOf = [&](EntityId e) {
+        LightFlare flare;
+        if (flareId == kInvalidComponent) return flare;
+        if (const auto* f = static_cast<const LensFlare*>(world.get(flareId, e))) flare = {true, std::max(f->intensity, 0.0f), std::max(f->size, 0.0f), f->look};
+        return flare;
+    };
     if (sunId != kInvalidComponent) {
         bool first = true;
         for (EntityId e : world.entitiesWith(sunId)) {
@@ -242,11 +251,13 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 out.sunPosition = f.position;
                 out.sunRight = f.right;
                 out.sunUp = f.up;
+                out.sunFlare = flareOf(e);
                 first = false;
                 continue;
             }
             SceneLight l;
             l.id = e;
+            l.flare = flareOf(e);
             l.type = LightType::Directional;
             l.direction = f.forward;
             unpackLinear(sun->color, l.color);
@@ -272,6 +283,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const auto* p = static_cast<const PointLight*>(world.get(id, e));
             SceneLight l;
             l.id = e;
+            l.flare = flareOf(e);
             l.type = LightType::Point;
             const Frame f = frameOf(e);
             l.position = f.position;
@@ -293,6 +305,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const Frame f = frameOf(e);
             SceneLight l;
             l.id = e;
+            l.flare = flareOf(e);
             l.type = LightType::Spot;
             l.position = f.position;
             l.direction = f.forward;
@@ -315,6 +328,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const Frame f = frameOf(e);
             SceneLight l;
             l.id = e;
+            l.flare = flareOf(e);
             l.type = p->shape == static_cast<uint32_t>(AreaShape::Disc) ? LightType::Disc : LightType::Rect;
             l.position = f.position;
             l.direction = f.forward;

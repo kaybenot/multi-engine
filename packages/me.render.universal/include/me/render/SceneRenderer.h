@@ -96,6 +96,7 @@ class Decals;
 struct GpuLight;
 class TerrainRenderer;
 class ScreenEffects;
+class LensLight;
 struct Frustum;
 class ScreenSpaceGI;
 class UiTexturePass;
@@ -866,6 +867,7 @@ private:
     void keepSkyLight(rhi::CommandList& cmd, uint32_t frameIndex);
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
+    std::unique_ptr<LensLight> lensLight_;  // light shafts, lens flares
     // Reflection probes (src/ReflectionProbes.h): before a view is drawn, the sides of their cubes whose turn it is are, each
     // like a small view of its own into `probeTarget_`.
     std::unique_ptr<ReflectionProbes> reflections_;

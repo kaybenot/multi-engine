@@ -55,6 +55,8 @@ public enum AssetKind
     ReflectionProbe = 27,
     /// <summary>Light probes (.lightprobes: the baked light of a volume of probes; package me.lightprobes).</summary>
     LightProbes = 28,
+    /// <summary>What a lens makes of a bright light (.lensflare).</summary>
+    LensFlare = 29,
 }
 
 /// <summary>

@@ -20,6 +20,7 @@
 #include "Clouds.h"
 #include "ProbeLights.h"
 #include "Fog.h"
+#include "LensLight.h"
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
 #include "Sky.h"

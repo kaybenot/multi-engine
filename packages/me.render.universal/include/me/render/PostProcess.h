@@ -107,6 +107,7 @@ private:
     friend class ScreenEffects;
     friend class ReflectionProbes;
     friend class Decals;
+    friend class LensLight;
     struct TargetState {
         Buffer exposure;                                   // GPU: float4 (exposure, EV100, -, valid)
         Buffer readback[rhi::Device::kFramesInFlight];   // host copies of it

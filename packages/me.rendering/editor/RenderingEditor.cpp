@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "LensFlareEditor.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/editor/EditorContext.h"
@@ -107,9 +108,14 @@ public:
             const fs::path file = createRenderTexture(folder, "New Render Texture");
             if (!file.empty()) context_->selectFile(file);
         }
+        flares().drawCreateMenu(folder);
     }
 
     bool drawAssetInspector(const AssetInfo& info) override {
+        if (info.type == AssetType::LensFlare) {
+            flares().inspector(info);
+            return true;
+        }
         if (info.type == AssetType::RenderTexture) {
             renderTextureInspector(info);
             return true;
@@ -122,6 +128,7 @@ public:
     void update(float) override {
         // write edited profiles once the mouse lets go (dragging a slider changes the preview only)
         if (ImGui::IsAnyItemActive()) return;
+        flares().save();
         for (auto it = edits_.begin(); it != edits_.end();) {
             if (it->second.dirty) {
                 std::string error;
@@ -139,6 +146,7 @@ public:
             // re-read what is on disk (git, external editors); a profile being edited right now keeps the edit
             std::erase_if(edits_, [](const auto& edit) { return !edit.second.dirty; });
             VolumeProfileCache::instance().clear();
+            flares().filesChanged();
         }
     }
 
@@ -203,6 +211,7 @@ public:
             }
             return true;
         }
+        if (c.name == kLensFlareName) return flares().customizeField(f, out);
         if (c.name == kLocalFogVolumeName) {
             if (f.name == "albedo") out.kind = FieldWidget::Kind::Color;
             else if (f.name == "meanFreePath") out.tooltip = "Meters: at this distance the fog hides ~63%. Smaller = thicker.";
@@ -677,6 +686,12 @@ public:
     }
 
 private:
+    LensFlareEditor flares_;
+    LensFlareEditor& flares() {
+        flares_.attach(*context_, [this](const char* id, uint64_t& value, AssetType type) { return assetCombo(id, value, type); });
+        return flares_;
+    }
+
     struct Edit {
         VolumeProfile profile;
         bool dirty = false;
@@ -1019,6 +1034,7 @@ private:
             case EnvParamKind::Vec2: ImGui::SetNextItemWidth(-FLT_MIN); return ImGui::DragFloat2(id, v.f.data(), 0.01f, p.min, p.max);
             case EnvParamKind::Vec3: ImGui::SetNextItemWidth(-FLT_MIN); return ImGui::DragFloat3(id, v.f.data(), 0.01f, p.min, p.max);
             case EnvParamKind::Texture: return assetCombo(id, v.asset, AssetType::Texture);
+            case EnvParamKind::LensFlare: return assetCombo(id, v.asset, AssetType::LensFlare);
         }
         return false;
     }
@@ -1135,7 +1151,7 @@ private:
             const EnvironmentEffect& e = environmentEffects()[p.effect];
             nlohmann::json& effect = effects[e.id];
             if (!effect.contains("description")) effect["description"] = e.description;
-            static const char* kKinds[] = {"float", "int", "bool", "enum", "color", "hdrColor", "trackball", "vec2", "vec3", "texture"};
+            static const char* kKinds[] = {"float", "int", "bool", "enum", "color", "hdrColor", "trackball", "vec2", "vec3", "texture", "lensFlare"};
             nlohmann::json d = {{"kind", kKinds[static_cast<size_t>(p.kind)]},
                                 {"default", environmentValueToJson(p, getEnvironmentValue(EnvironmentSettings{}, p))}};
             if (p.max > p.min) d["range"] = {p.min, p.max};
