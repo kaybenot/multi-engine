@@ -16,10 +16,11 @@ One pass gathered 40 samples for every pixel at full resolution. On an RTX 3070 
 
 The two layers (in front of the focus and behind it) are gathered apart at half resolution, with samples at fixed places, and put over the sharp picture.
 
-1. **DoF Prepare** (compute): the picture at 1/2, 1/4 and 1/8 with the signed blur radius in alpha, and per tile of 16 x 16 pixels the largest radius in front and behind. Four texels become one of the layer most of them are in, never a mixture: a mean of layers would be a radius nothing has.
+1. **DoF Prepare** (compute): the picture at 1/2, 1/4 and 1/8 with the signed blur radius in alpha, and per tile of 16 x 16 pixels the largest radius in front and behind. Four texels become one of the layer most of them are in, never a mixture: a mean of layers would be a radius nothing has. A pixel behind the focus next to something nearer has part of that thing's color in its smooth edge, so it takes the color of the pixel on its other side.
 2. **DoF Spread** (compute, one texel a tile): what is blurred in front reaches over its neighbors, so their tiles must know it.
 3. **DoF Gaussian** or **DoF Bokeh** (compute, half resolution): samples on rings, 8 more on each. How many rings follows from the radius: a pixel behind the focus uses its own, the layer in front the tile's. For a radius of up to 11 pixels at most 25 samples (Gaussian) or 49 (Bokeh), beyond that at most 49 and 81. When they lie further apart than a texel they read the smaller pictures, so a glint cannot fall between them. A tile without blur costs one read.
    - *How much a sample gives*: its light spread over its own disc, 1 / area where the disc reaches the pixel. The sum in the layer in front is how much of the pixel it covers. Behind the focus the result is divided by the weights, and a pixel hides what is further back.
+   - *Where layers meet* the bilinear filter would make up a texel of neither: half the color of a sharp leaf in the sun with half the radius of the wall behind it, a glow around the leaf. Tiles near which there is more than one layer say so, and there each sample looks at its four texels first; if they are of different layers it takes the nearest alone. (The nearest texel for every sample of such a tile looks almost the same, but puts grain into the discs of glints.)
    - *What something blurred in front hides* is not in the picture; the mean of what is around it stands in for it.
    - *Bokeh* spreads evenly (a disc), *Gaussian* as (1 - r^2)^2 over a disc 1.25 times as wide (as smooth as a Gaussian, and it ends).
 4. **Depth Of Field** (full resolution): the sharp picture, over it the layer behind by the pixel's own radius, over that the layer in front by its coverage. From half a pixel to two pixels of radius the picture goes over from sharp to blurred.
@@ -34,9 +35,10 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 
 | | before | now |
 |---|---|---|
-| Gaussian, blur of 8 / 24 pixels: from a lens | 5.7 / 8.8 | 5.2 / 6.7 |
-| Bokeh, 8 / 24 pixels: from a lens | 7.8 / 12.4 | 4.8 / 5.9 |
-| Bokeh, depth buffer of 2/3 the size (an upscaler) | 8.6 | 4.8 |
+| Gaussian, blur of 8 / 24 pixels: from a lens | 5.7 / 8.8 | 4.7 / 6.0 |
+| Bokeh, 8 / 24 pixels: from a lens | 7.8 / 12.4 | 4.7 / 5.7 |
+| Bokeh, depth buffer of 2/3 the size (an upscaler) | 8.6 | 5.0 |
+| Gaussian / Bokeh, 8 pixels: beside a leaf in the sun (in focus, 6 times as bright as white) | not measured | 3.0 / 2.6 |
 | Gaussian: grain at a rivet, 8 / 24 pixels | 18 % / 87 % | 0.4 % / 0.1 % |
 | Bokeh: grain at a rivet, 8 / 24 pixels | 18 % / 175 % | 5.9 % / 1.6 % |
 | in focus, worst case | 3.6 | 0.07 |
@@ -51,7 +53,7 @@ The cost on an RTX 3070 (the photorealistic demo, one view, 2560 x 1440, quality
 | Gaussian | 2.53 ms | 0.23 ms |
 | Bokeh (focus 6 m, f/2.8, 50 mm) | 2.58 ms | 0.41 ms |
 
-Gaussian blurred little of that view: its default ranges start at 20 m. `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
+Measured before the filter looked at the layers; places where layers meet cost a little more since. Gaussian blurred little of that view: its default ranges start at 20 m. `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
 
 ## Limits
 
