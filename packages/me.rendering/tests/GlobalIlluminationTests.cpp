@@ -87,6 +87,15 @@ void testPlayer() {
     CHECK(withRenderPathOverride(RenderPath::Deferred) == RenderPath::Deferred);
     shadowOverrides().renderPath = static_cast<int>(RenderPath::ClusteredForward);
     CHECK(withRenderPathOverride(RenderPath::Deferred) == RenderPath::ClusteredForward);
+    // ambient occlusion where the quality level has none, and none where it has it
+    QualityLevel occluded = level();
+    occluded.ambientOcclusion = false;
+    CHECK(!withQualityOverrides(occluded).ambientOcclusion);
+    shadowOverrides().ambientOcclusion = 1;
+    CHECK(withQualityOverrides(occluded).ambientOcclusion);
+    occluded.ambientOcclusion = true;
+    shadowOverrides().ambientOcclusion = 0;
+    CHECK(!withQualityOverrides(occluded).ambientOcclusion);
     shadowOverrides().renderPath = 99;
     CHECK(withRenderPathOverride(RenderPath::Deferred) == RenderPath::Deferred);
     shadowOverrides() = {};

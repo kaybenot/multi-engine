@@ -136,6 +136,7 @@ struct ExtensionFrame {
     float farPlane = 1000.0f;
     const QualityLevel* quality = nullptr;
     bool reflections = false;    // screen-space reflections are on in this view
+    bool ambientOcclusion = false;  // GTAO runs and darkens creases, also of light an extension finds (RendererExtension::tracesLight)
     const std::vector<ShadowCascade>* cascades = nullptr;  // main light cascades drawn this frame (or nullptr)
     ExtensionCulling* culling = nullptr;  // prepare(): takes parts for occlusion culling; stays valid for the draws of this view
     // The camera's descriptor set and frame data offset: filled later in render(), read in passes.
@@ -212,6 +213,9 @@ struct ExtensionTracing {
     uint32_t filterPasses = 3;
     uint32_t maxHistory = 32;  // frames
     float intensity = 1.0f;    // multiplies the light from the surroundings
+    // light: how small the things are that it knows about: meters, and meters per meter of view depth (the larger one counts;
+    // 0: as small as its pixels). Ambient occlusion beside it reaches this far and no farther, so that nothing darkens twice
+    float detail = 0.0f, detailByDepth = 0.0f;
     float minSmoothness = 0.5f;  // reflections: of the surfaces that show them (faded in over 0.15)
     bool any() const { return light || reflections || sunShadows; }
 };
