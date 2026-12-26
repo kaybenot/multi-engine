@@ -587,7 +587,7 @@ public:
                       "and 4 rays each per frame, Medium 24 pixels and 8 rays, High 16 pixels and 16 rays.");
                 combo("Live light", l.liveLightQuality, kSsgi, 4,
                       "Light from the surroundings found with rays (when the map turns it on and the graphics card has ray tracing): Low a ray per "
-                      "pixel of a quarter of the resolution, Medium of half of it, High two rays.");
+                      "pixel of a quarter of the resolution, Medium of half of it, High more of them where something comes into view.");
                 if (l.liveLightQuality > 0 || l.surfaceCacheQuality > 0) {
                     uint32_t places = static_cast<uint32_t>(std::bit_width(std::clamp<uint32_t>(l.liveLightPlaces, 1u << 16, 1u << 21))) - 17;
                     const uint32_t had = places;

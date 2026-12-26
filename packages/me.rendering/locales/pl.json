@@ -450,7 +450,7 @@
     "Sun Shadows": "Cienie słońca",
     "The sun's shadows with a ray per pixel: exact, softer with the distance. Grainy without TAA or an upscaler.": "Cienie słońca z promieniem na każdy piksel: dokładne, z odległością coraz miększe. Ziarniste bez TAA lub skalowania obrazu.",
     "Live light": "Światło na żywo",
-    "Light from the surroundings found with rays (when the map turns it on and the graphics card has ray tracing): Low a ray per pixel of a quarter of the resolution, Medium of half of it, High two rays.": "Światło otoczenia wyznaczane promieniami (gdy włącza je mapa, a karta graficzna ma ray tracing): Niska to promień na piksel w ćwiartce rozdzielczości, Średnia w połowie, Wysoka dwa promienie.",
+    "Light from the surroundings found with rays (when the map turns it on and the graphics card has ray tracing): Low a ray per pixel of a quarter of the resolution, Medium of half of it, High more of them where something comes into view.": "Światło otoczenia wyznaczane promieniami (gdy włącza je mapa, a karta graficzna ma ray tracing): Niska to promień na piksel w ćwiartce rozdzielczości, Średnia w połowie, Wysoka więcej promieni tam, gdzie coś pojawia się w kadrze.",
     "Live light places": "Miejsca światła na żywo",
     "Places in the world whose light is kept (256 k: 13 MB of video memory, 53 MB with the surface cache). More for wide views with fine detail.": "Miejsca w świecie, których światło jest pamiętane (256 k: 13 MB pamięci karty, 53 MB z surface cache). Więcej dla szerokich widoków z drobnymi szczegółami.",
     "Live light updates": "Odświeżenia światła na żywo",
