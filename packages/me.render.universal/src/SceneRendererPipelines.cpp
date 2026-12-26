@@ -153,7 +153,9 @@ rhi::Pipeline PipelineCache::createShaderPipeline(const CompiledShader& shader, 
 
 rhi::Pipeline MaterialSystem::pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples) {
     if (material >= materials_.size() || !materials_[material].alive) material = 0;
-    return variantFor(materials_[material].shader, color, depth, depthTest, depthWrite, cull, samples, backgroundFor(material));
+    const ShaderHandle shader = materials_[material].shader;
+    const rhi::Pipeline full = variantFor(shader, color, depth, depthTest, depthWrite, cull, samples, backgroundFor(material));
+    return leanVariantFor(shader, full, {color, depth, depthTest, depthWrite, cull, std::max(1u, samples)});
 }
 
 bool MaterialSystem::backgroundFor(MaterialHandle material) const {
@@ -175,6 +177,46 @@ void PipelineCache::recordRecipe(const GpuShader& s, PipelineRecipe::Kind kind, 
     recipeRecorder_(r);
 }
 
+rhi::Pipeline PipelineCache::createVariant(const GpuShader& s, const PipelineVariant& v, rhi::PipelineMode mode, uint32_t without) {
+    rhi::Device& device = *ctx_;
+    const CompiledShader& meta = *s.meta;
+    const char* kind = without ? " (lean)" : " (variant)";
+    rhi::ShaderModule vs = createModule(device, without ? withoutShaderFeatures(meta.vertexSpirv, without) : meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, without ? withoutShaderFeatures(meta.fragmentSpirv, without) : meta.fragmentSpirv, meta.name + " (fragment)");
+    rhi::Pipeline pipeline = {};
+    if (vs && ps) {
+        PipelineDesc d;
+        d.name = meta.name + kind;
+        d.asset = s.asset;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = s.psEntry;
+        d.meshes = !meta.state.fullScreen;
+        d.state = meta.state;
+        d.vertexSource = meta.state.vertexSource;
+        d.color = v.color;
+        d.depth = v.depth;
+        d.depthTest = v.depthTest;
+        d.depthWrite = v.depthWrite;
+        d.cull = v.cull;
+        d.samples = v.samples;
+        d.mode = mode;
+        pipeline = createPipeline(d);
+    }
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    return pipeline;
+}
+
+rhi::Pipeline PipelineCache::leanVariantFor(ShaderHandle handle, rhi::Pipeline full, const PipelineVariant& targets) {
+    if (!full || lean_.missing() == 0) return full;
+    GpuShader& s = shaders_[handle];
+    if (s.meta->state.fullScreen) return full;
+    if (s.features == UINT32_MAX) s.features = shaderFeatures(s.meta->fragmentSpirv) | shaderFeatures(s.meta->vertexSpirv);
+    return s.lean.pick(lean_, full, s.features, [&](uint32_t without, rhi::PipelineMode mode) { return createVariant(s, targets, mode, without); });
+}
+
 rhi::Pipeline PipelineCache::variantFor(ShaderHandle handle, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
                                         bool background) {
     samples = std::max(1u, samples);
@@ -186,7 +228,6 @@ rhi::Pipeline PipelineCache::variantFor(ShaderHandle handle, rhi::Format color, 
     for (const PipelineVariant& v : s.variants)
         if (v.color == color && v.depth == depth && v.depthTest == depthTest && v.depthWrite == depthWrite && v.cull == cull && v.samples == samples)
             return v.failed ? rhi::Pipeline{} : v.pipeline;
-    rhi::Device& device = *ctx_;
     PipelineVariant v;
     v.color = color;
     v.depth = depth;
@@ -194,30 +235,7 @@ rhi::Pipeline PipelineCache::variantFor(ShaderHandle handle, rhi::Format color, 
     v.depthWrite = depthWrite;
     v.cull = cull;
     v.samples = samples;
-    rhi::ShaderModule vs = createModule(device, s.meta->vertexSpirv, s.meta->name + " (vertex)");
-    rhi::ShaderModule ps = createModule(device, s.meta->fragmentSpirv, s.meta->name + " (fragment)");
-    if (vs && ps) {
-        PipelineDesc d;
-        d.name = s.meta->name + " (variant)";
-        d.asset = s.asset;
-        d.vs = vs;
-        d.ps = ps;
-        d.vsEntry = s.vsEntry;
-        d.psEntry = s.psEntry;
-        d.meshes = !fullScreen;
-        d.state = s.meta->state;
-        d.vertexSource = s.meta->state.vertexSource;
-        d.color = color;
-        d.depth = depth;
-        d.depthTest = depthTest;
-        d.depthWrite = depthWrite;
-        d.cull = cull;
-        d.samples = samples;
-        if (background) d.mode = rhi::PipelineMode::Background;
-        v.pipeline = createPipeline(d);
-    }
-    device.destroyShader(vs);
-    device.destroyShader(ps);
+    v.pipeline = createVariant(s, v, background ? rhi::PipelineMode::Background : rhi::PipelineMode::Default, 0);
     v.failed = !v.pipeline;
     if (v.failed) logWarn("shader '{}': no pipeline for these targets", s.meta->name);
     else recordRecipe(s, PipelineRecipe::Kind::Variant, color, depth, depthTest, depthWrite, cull, samples);
@@ -361,6 +379,40 @@ rhi::Pipeline PipelineCache::surfaceLightPipelineFor(ShaderHandle handle, uint32
     return s.lightPipeline[slot];
 }
 
+rhi::Pipeline PipelineCache::createGBuffer(const GpuShader& s, std::span<const rhi::Format> colors, uint32_t samples, rhi::PipelineMode mode, uint32_t without) {
+    rhi::Device& device = *ctx_;
+    const CompiledShader& meta = *s.meta;
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, without ? withoutShaderFeatures(meta.gbufferSpirv, without) : meta.gbufferSpirv, meta.name + " (G-buffer)");
+    rhi::Pipeline pipeline = {};
+    if (vs && ps) {
+        PipelineDesc d;
+        d.name = meta.name + (without ? " (G-buffer, lean)" : " (G-buffer)");
+        d.asset = s.asset;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = "psGBuffer";
+        d.state = meta.state;
+        d.colors = colors;
+        d.depth = kDepthFormat;
+        d.samples = samples;
+        d.mode = mode;
+        pipeline = createPipeline(d);
+    }
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    return pipeline;
+}
+
+rhi::Pipeline PipelineCache::leanGBufferFor(ShaderHandle handle, rhi::Pipeline full, std::span<const rhi::Format> colors, uint32_t samples) {
+    if (!full || lean_.missing() == 0) return full;
+    GpuShader& s = shaders_[handle];
+    if (s.gbufferFeatures == UINT32_MAX) s.gbufferFeatures = shaderFeatures(s.meta->gbufferSpirv);
+    return s.lean.pick(lean_, full, s.gbufferFeatures,
+                       [&](uint32_t without, rhi::PipelineMode mode) { return createGBuffer(s, colors, 1u << sampleSlot(samples), mode, without); });
+}
+
 rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<const rhi::Format> colors, uint32_t samples, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || colors.empty()) return {};
     GpuShader& s = shaders_[handle];
@@ -370,7 +422,10 @@ rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<c
     rhi::Device& device = *ctx_;
     if (!same) {  // other targets than before (another lighting path)
         for (rhi::Pipeline& old : s.gbufferPipeline) {
-            if (old) device.destroyPipeline(old);
+            if (old) {
+                s.lean.forget(device, old);
+                device.destroyPipeline(old);
+            }
             old = {};
         }
     }
@@ -378,25 +433,7 @@ rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<c
     s.gbufferFailed = true;
     const CompiledShader& meta = *s.meta;
     if (!surfacePictureEligible(meta)) return {};
-    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
-    rhi::ShaderModule ps = createModule(device, meta.gbufferSpirv, meta.name + " (G-buffer)");
-    if (vs && ps) {
-        PipelineDesc d;
-        d.name = meta.name + " (G-buffer)";
-        d.asset = s.asset;
-        d.vs = vs;
-        d.ps = ps;
-        d.vsEntry = s.vsEntry;
-        d.psEntry = "psGBuffer";
-        d.state = meta.state;
-        d.colors = colors;
-        d.depth = kDepthFormat;
-        d.samples = 1u << slot;
-        if (background) d.mode = rhi::PipelineMode::Background;
-        s.gbufferPipeline[slot] = createPipeline(d);
-    }
-    device.destroyShader(vs);
-    device.destroyShader(ps);
+    s.gbufferPipeline[slot] = createGBuffer(s, colors, 1u << slot, background ? rhi::PipelineMode::Background : rhi::PipelineMode::Default, 0);
     s.gbufferFailed = !s.gbufferPipeline[slot];
     if (s.gbufferFailed) logWarn("shader '{}': no G-buffer pipeline (it is lit forward)", meta.name);
     return s.gbufferPipeline[slot];

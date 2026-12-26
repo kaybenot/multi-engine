@@ -51,7 +51,10 @@ private:
 
     bool createBuffer(Buffer& out, const char* name, uint64_t bytes, rhi::BufferUsage usage);
     rhi::ResourceSet allocateSet(Frame& frame);
-    rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp);  // 0 opaque, 1 prepass, 2 shadow
+    // For this view: without the code of the light probes, decals, ... it has none of (LeanPipelines.h).
+    rhi::Pipeline drawPipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples);
+    rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp, uint32_t without = 0,
+                           rhi::PipelineMode mode = rhi::PipelineMode::Default);  // 0 opaque, 1 prepass, 2 shadow
     void drawCamera(RGContext& c, const ExtensionDraw& d, int kind);
     uint64_t draw(rhi::CommandList& cmd, const std::vector<Draw>& draws, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
 
@@ -60,6 +63,7 @@ private:
     rhi::ResourceSetLayout setLayout_ = {};
     rhi::PipelineLayout layout_ = {};
     std::unordered_map<uint64_t, rhi::Pipeline> pipelines_;
+    LeanForms lean_;
     Buffer indices_;
     uint32_t firstIndex_[kDetails] = {};
     PlantBuffers plants_;

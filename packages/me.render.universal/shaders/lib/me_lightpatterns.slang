@@ -56,7 +56,7 @@ float3 meRoundPattern(float layer, float3 axis, float3 right, float3 front, floa
 float3 meMainLightPattern(float3 p)
 {
     float layer = meFrame.sunPattern[0].w;
-    if (layer < 0.5)
+    if (!meUsesLightPatterns || layer < 0.5)
         return 1.0;
     return meParallelPattern(layer - 1.0, meFrame.sunPattern[1].w, meFrame.sunPattern[0].xyz, meFrame.sunPattern[1].xyz, p - meFrame.sunPattern[2].xyz, p);
 }

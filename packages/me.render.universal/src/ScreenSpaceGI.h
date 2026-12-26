@@ -101,6 +101,7 @@ private:
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
     rhi::Pipeline trace_ = {}, temporal_ = {}, filter_ = {};
+    LeanForms leanTrace_;
     Image black_, white_;
     std::unordered_map<uint32_t, TargetState> targets_;
     RGTexture frameLight_, frameChroma_, frameNormal_;

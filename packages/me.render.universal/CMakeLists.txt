@@ -10,6 +10,7 @@ me_add_package(
         src/SceneRenderer.cpp
         src/SceneRendererInit.cpp
         src/SceneRendererPipelines.cpp
+        src/LeanPipelines.cpp
         src/SceneRendererAssets.cpp
         src/SceneRendererTargets.cpp
         src/SceneRendererDraw.cpp
