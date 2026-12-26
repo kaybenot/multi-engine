@@ -559,7 +559,7 @@ void testNight(Stage& s) {
         if (f == when[at]) level[at++] = Stage::mean(s.read()) - s.black;
     }
     std::printf("  after 15, 45, 120, 240 frames: %.4f %.4f %.4f %.4f\n", static_cast<double>(level[0]), static_cast<double>(level[1]), static_cast<double>(level[2]), static_cast<double>(level[3]));
-    if (g_way != Way::LiveLight) CHECK(level[2] < level[3] * 1.3f && level[2] > level[3] * 0.6f);  // (the accumulation after the patches needs its time too)
+    CHECK(level[2] < level[3] * 1.3f && level[2] > level[3] * 0.6f);  // (the accumulation after the patches needs its time too)
 }
 
 // A mirror shows what is behind the camera, lit as it is.

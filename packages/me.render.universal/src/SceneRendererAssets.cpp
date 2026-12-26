@@ -1195,8 +1195,10 @@ MaterialLook MaterialSystem::materialLook(MaterialHandle handle, const MaterialV
     }
     if (const ShaderProperty* p = named({"_Smoothness", "_Glossiness"}); p && p->type == ShaderPropertyType::Float) look.smoothness = valueOf(*p)[0];
     if (shader.state.alphaClip) {
-        look.clip = true;
         if (const ShaderProperty* p = named({"_AlphaClip", "_AlphaClipThreshold", "_Cutoff"}); p && p->type == ShaderPropertyType::Float) look.cutoff = valueOf(*p)[0];
+        // Cuts nothing off (cloth and leaves with a shader that could): as solid as any other surface. Rays that have to ask the
+        // texture at every triangle cost several times as much.
+        look.clip = look.cutoff > 0.0f;
     }
     if (!values) {
         m.look = look;
