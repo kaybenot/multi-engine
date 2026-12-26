@@ -5,8 +5,9 @@
 //     copied into its part of the view's instance buffer, in the order of the items (shaders/cullemit.slang); the passes then draw the batches that share their
 //     bindings (a bucket) with one indirect call, which skips the empty ones (shaders/cullcompact.slang);
 //   - occlusion culling of the camera in two steps: first what last frame's depth pyramid does not hide, then, against the
-//     pyramid of that, what was put aside (recordLateCulling); the same for the casters of the cascades, seen from the
-//     light (recordLateShadowCulling), and for parts of renderer extensions, terrain patches (ExtensionCulling).
+//     pyramid of that, what was put aside (recordLateCulling); the same for the casters of the cascades and of the tiles,
+//     seen from the light (recordLateShadowCulling, recordTileCulling), and for parts of renderer extensions, terrain
+//     patches (ExtensionCulling).
 // Everything here works per render(): its inputs go into the frame ring, its outputs into a device-local buffer per
 // frame in flight (FrameRing::driven) that later render() calls of the same frame append to.
 #include "SceneRendererInternal.h"
@@ -28,12 +29,16 @@ struct CullViewGpu {
     float reach[4];       // a local light's sphere
     float occluder[16];   // the matrix of the pyramid's depth
     float screen[4];      // its size in pixels, its mips
-    float place[4];       // where the view's part of it starts; how much nearer an item must be than what hides it
-    uint32_t links[4];    // which part of the items put aside is the view's; of a late view: the view that gets its items too
+    float place[4];       // where the view's part of it starts; how much nearer an item must be than what hides it; by how much its box is grown
+    uint32_t links[4];    // which part of the items put aside is the view's; of a late view: the view that gets its items too; its
+                          // count of hidden items; of a late view: the view whose outputs it writes
 };
 static_assert(sizeof(CullViewGpu) == 240);
 constexpr uint32_t kCameraPyramid = 1, kShadowPyramid = 2;
 constexpr uint32_t kNoView = UINT32_MAX;
+constexpr uint32_t kAsideCounts = 8;  // ME_ASIDE_COUNTS: the camera's, the cascades', the tiles'
+constexpr uint32_t kTileCount = 1 + ShadowPlanner::kMaxCascades;
+static_assert(kTileCount < kAsideCounts);
 constexpr uint32_t kCullCaster = 1, kCullNever = 2;
 constexpr uint32_t kArgsStride = 20;  // drawIndexedIndirect: indexCount, instanceCount, firstIndex, vertexOffset, firstInstance
 constexpr uint32_t kNoBucket = UINT32_MAX;
@@ -43,6 +48,15 @@ constexpr size_t kTileChunkBytes = 16u << 20;
 
 // The bytes of a bit field (meBitFieldSize in shaders/lib/me_cullbits.slang).
 constexpr size_t bitFieldBytes(size_t n) { return ((n + 31) / 32 + (n + 1023) / 1024) * 4; }
+// The bytes of what `views` views put aside of n items (cullAside): the counts, then a bit per item.
+constexpr size_t asideBytes(size_t views, size_t n) { return (kAsideCounts + views * ((n + 31) / 32)) * 4; }
+
+// A light's matrix with its depth the other way round, as the pyramids of shadow maps have it: 1 at the light.
+Mat4 reversedDepth(const Mat4& m) {
+    Mat4 r = m;
+    for (int k = 0; k < 4; ++k) r.m[k][2] = m.m[k][3] - m.m[k][2];
+    return r;
+}
 
 void grow(Vec3& boundsMin, Vec3& boundsMax, const Vec3& lo, const Vec3& hi) {
     boundsMin = {std::min(boundsMin.x, lo.x), std::min(boundsMin.y, lo.y), std::min(boundsMin.z, lo.z)};
@@ -172,10 +186,8 @@ bool SceneRenderer::partsOcclusionWanted(uint32_t parts) const {
     return occlusionCulling_ == GpuWork::On || parts >= kOcclusionFromParts;
 }
 
-bool SceneRenderer::casterOcclusionWanted(const SceneView& view, size_t opaqueCount) const {
-    if (!casterOcclusion_ || !occlusionWanted(opaqueCount)) return false;
-    const SceneLighting& lighting = view.lighting;
-    if (!shadowsConfigured_ || !shadowSettings_.enabled || !sunShadowsHere(lighting)) return false;
+bool SceneRenderer::casterOcclusionWanted(size_t opaqueCount, bool on) const {
+    if (!on || !occlusionWanted(opaqueCount) || !shadowsConfigured_ || !shadowSettings_.enabled) return false;
     return occlusionCulling_ == GpuWork::On || ctx_->caps().multiDrawIndirect;
 }
 
@@ -359,7 +371,7 @@ bool SceneRenderer::reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount) {
         region(build_.argsOffset, views * batches * kArgsStride);
         region(build_.culledOffset, views * opaqueCount * sizeof(SceneInstance));
         region(build_.visibleOffset, views * bitFieldBytes(opaqueCount));
-        region(build_.asideOffset, build_.asideParts * (opaqueCount + 1) * 4);
+        region(build_.asideOffset, asideBytes(build_.asideParts, opaqueCount));
         if (build_.compactDraws) {
             region(build_.compactOffset, views * batches * kArgsStride);
             region(build_.countsOffset, views * batches * 4);
@@ -391,10 +403,24 @@ bool SceneRenderer::reserveTileCulling(uint32_t frameIndex, size_t opaqueCount, 
     region(build_.tileCountsOffset, build_.compactDraws ? chunk * batches * 4 : 16);
     region(build_.tileVisibleOffset, chunk * bitFieldBytes(opaqueCount));
     region(build_.tilePlacesOffset, build_.compactDraws ? chunk * bitFieldBytes(batches) : 16);
+    // what the occlusion test puts aside: of the tiles the pyramid knows from before (the others are drawn whole and fill it)
+    uint32_t tested = 0;
+    bool lost = false;
+    build_.tileOcclusion = casterOcclusionWanted(opaqueCount, tileOcclusion_) && effects_->prepareAtlasPyramid(shadowMaps_.atlasSize, build_.view->renderOrigin, lost);
+    if (lost) shadowPlanner_->forgetPyramids();
+    if (build_.tileOcclusion)
+        for (const ShadowView& v : shadowPlanner_->views()) tested += v.render && v.hasPyramid;
+    region(build_.tileAsideOffset, tested > 0 ? asideBytes(tested, opaqueCount) : 16);
     size_t start = 0;
-    if (!reserveDriven(frameIndex, bytes, build_.tileBuffer, start)) return false;
-    for (uint64_t* offset : {&build_.tileArgsOffset, &build_.tileInstancesOffset, &build_.tileCompactOffset, &build_.tileCountsOffset, &build_.tileVisibleOffset, &build_.tilePlacesOffset}) *offset += start;
+    if (!reserveDriven(frameIndex, bytes, build_.tileBuffer, start)) {
+        build_.tileOcclusion = false;
+        return false;
+    }
+    for (uint64_t* offset : {&build_.tileArgsOffset, &build_.tileInstancesOffset, &build_.tileCompactOffset, &build_.tileCountsOffset, &build_.tileVisibleOffset,
+                             &build_.tilePlacesOffset, &build_.tileAsideOffset})
+        *offset += start;
     build_.tiles = tiles;
+    build_.lateTiles = tested;
     build_.tilesPerChunk = chunk;
     return true;
 }
@@ -484,6 +510,7 @@ void SceneRenderer::planCulling(const SceneView& view, const Mat4& viewProj, siz
         occluder(late, build_.occluderViewProj);
         late.params[3] = 1;
         late.links[1] = 0;
+        late.links[3] = 1;
     }
     for (int& v : cascadeCullView_) v = -1;
     uint32_t viewCount = build_.cameraViews;
@@ -506,16 +533,15 @@ void SceneRenderer::planCulling(const SceneView& view, const Mat4& viewProj, siz
         const ScreenEffects::ShadowPyramid& pyramid = effects_->shadowPyramid();
         auto occluder = [&](size_t view, uint32_t c, const Mat4& m) {
             CullViewGpu& v = reinterpret_cast<CullViewGpu*>(cullViews_.data())[view];
-            Mat4 reversed = m;
-            for (int k = 0; k < 4; ++k) reversed.m[k][2] = m.m[k][3] - m.m[k][2];
-            copyMatrix(reversed, v.occluder);
+            copyMatrix(reversedDepth(m), v.occluder);
             v.params[2] = kShadowPyramid;
             v.screen[0] = v.screen[1] = pyramid.size;
             v.screen[2] = static_cast<float>(pyramid.mips);
             v.place[0] = static_cast<float>(pyramid.place[c][0]);
             v.place[1] = static_cast<float>(pyramid.place[c][1]);
             v.place[2] = 1e-5f;  // (the depth is linear: millimeters, for the rounding of the vertex shader's own transform)
-            v.links[0] = 1 + c;
+            v.links[0] = v.links[2] = 1 + c;
+            v.links[3] = static_cast<uint32_t>(view);
         };
         for (ShadowDraw& d : shadowDraws_) {
             if (d.layer < 0 || d.cullView < 0) continue;
@@ -533,12 +559,43 @@ void SceneRenderer::planCulling(const SceneView& view, const Mat4& viewProj, siz
         const ShadowView& tile = shadowPlanner_->views()[d.view];
         addView(tile.frustum, &tile, true);
     }
+    // The tiles the pyramid of the atlas knows from before: the same test and the same two steps as the cascades'. Their late
+    // views follow the tiles' and write into the same places of a chunk, once the first draws are done with them.
+    uint32_t late = 0;
+    for (ShadowDraw& d : shadowDraws_) {
+        if (build_.lateTiles == 0) break;
+        if (d.layer >= 0 || d.cullView < 0) continue;
+        const ShadowView& tile = shadowPlanner_->views()[d.view];
+        if (!tile.hasPyramid || late >= build_.lateTiles) continue;
+        auto occluder = [&](CullViewGpu& v, const Mat4& m) {
+            copyMatrix(reversedDepth(m), v.occluder);
+            v.params[2] = kShadowPyramid;
+            v.screen[0] = v.screen[1] = static_cast<float>(tile.size) * 0.5f;
+            v.screen[2] = static_cast<float>(ScreenEffects::atlasTileMips(tile.size));
+            v.place[0] = static_cast<float>(tile.x) * 0.5f;
+            v.place[1] = static_cast<float>(tile.y) * 0.5f;
+            // Against the rounding of the vertex shader's own transform. Near the light a hair of distance is a lot of depth, so it
+            // is a distance: a few units in the last place of the coordinates. The rest is for the depth itself.
+            const Vec3 p = tile.position;
+            v.place[2] = 1e-5f;
+            v.place[3] = 1e-5f + 2e-6f * (std::max({std::fabs(p.x), std::fabs(p.y), std::fabs(p.z)}) + tile.reach.radius);
+            v.links[0] = late;
+            v.links[2] = kTileCount;
+            v.links[3] = late % build_.tilesPerChunk;
+        };
+        occluder(reinterpret_cast<CullViewGpu*>(cullViews_.data())[d.cullView], tile.pyramidViewProj);
+        d.lateView = static_cast<int>(viewCount++);
+        CullViewGpu& v = addView(tile.frustum, &tile, true);
+        v.params[3] = 1;
+        occluder(v, tile.viewProj);
+        ++late;
+    }
+    build_.lateTiles = late;
     (void)view;
 }
 
-void SceneRenderer::dropOcclusionTest(bool cascades) {
+void SceneRenderer::dropOcclusionTest(size_t begin, size_t end) {
     auto* views = reinterpret_cast<CullViewGpu*>(cullViews_.data());
-    const size_t begin = cascades ? build_.cameraViews : 0, end = cascades ? build_.lateCascades() : 1;
     for (size_t v = begin; v < end && v < cullViewBounds_.size(); ++v) views[v].params[2] = 0;
 }
 
@@ -659,7 +716,7 @@ bool SceneRenderer::writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t ba
             ctx_->updateSet(set, writes);
             return set;
         };
-        const Outputs views{build_.drivenBuffer, build_.argsOffset,    build_.culledOffset, build_.asideOffset, build_.asideParts * (opaque + 1) * 4,
+        const Outputs views{build_.drivenBuffer, build_.argsOffset,    build_.culledOffset, build_.asideOffset, asideBytes(build_.asideParts, opaque),
                             build_.compactOffset, build_.countsOffset, build_.visibleOffset, build_.placesOffset, cullViewCount_};
         const rhi::TextureView shadowPyramid = build_.casterOcclusion ? effects_->shadowPyramid().view : none;
         if (!(build_.cullSet = cullSet(in, views, build_.lastPyramid ? pyramid : none, build_.lastShadowPyramid ? shadowPyramid : none))) return false;
@@ -667,9 +724,10 @@ bool SceneRenderer::writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t ba
         if (build_.casterOcclusion && !(build_.cullLateShadowSet = cullSet(in, views, none, shadowPyramid))) return false;
         if (build_.compactDraws && !(build_.compactSet = compactSet(views))) return false;
         if (build_.tiles > 0) {
-            const Outputs tiles{build_.tileBuffer, build_.tileArgsOffset,    build_.tileInstancesOffset, build_.tileCountsOffset, 16,
+            const Outputs tiles{build_.tileBuffer, build_.tileArgsOffset,    build_.tileInstancesOffset, build_.tileAsideOffset, build_.lateTiles > 0 ? asideBytes(build_.lateTiles, opaque) : 16,
                                 build_.tileCompactOffset, build_.tileCountsOffset, build_.tileVisibleOffset, build_.tilePlacesOffset, build_.tilesPerChunk};
-            if (!(build_.tileCullSet = cullSet(in, tiles, none, none))) return false;
+            const rhi::TextureView atlasPyramid = build_.lateTiles > 0 ? effects_->atlasPyramid().view : none;
+            if (!(build_.tileCullSet = cullSet(in, tiles, none, atlasPyramid))) return false;
             if (build_.compactDraws && !(build_.tileCompactSet = compactSet(tiles))) return false;
         }
         at = oBuckets + alignUp(bucketBytes, alignment_);
@@ -684,7 +742,7 @@ bool SceneRenderer::writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t ba
         std::memcpy(data + oArgs, e.args.data(), argBytes);
         e.inputArgs = base + oArgs;
         const Inputs in{base + oItems, e.items.size(), base + oInstances, e.instances.size(), e.parts, e.stride, e.batches};
-        const Outputs out{e.buffer, e.argsOffset, e.instancesOffset, e.asideOffset, (uint64_t{e.parts} + 1) * 4, 0, 0, e.visibleOffset, 0, 2};
+        const Outputs out{e.buffer, e.argsOffset, e.instancesOffset, e.asideOffset, asideBytes(1, e.parts), 0, 0, e.visibleOffset, 0, 2};
         if (!(e.set = cullSet(in, out, build_.lastPyramid ? pyramid : none, none)) || !(e.lateSet = cullSet(in, out, pyramid, none))) return false;
         at = oArgs + alignUp(argBytes, alignment_);
     }
@@ -730,7 +788,7 @@ void SceneRenderer::recordCulling(rhi::CommandList& cmd) {
     std::vector<rhi::BufferCopy> copies(cullViewCount_);
     for (uint32_t v = 0; v < cullViewCount_; ++v) copies[v] = {build_.cullInputOffset, build_.argsOffset + v * argBytes, argBytes};
     cmd.copyBuffer(build_.ringBuffer, build_.drivenBuffer, copies);
-    if (build_.occlusion || build_.casterOcclusion) cmd.fillBuffer(build_.drivenBuffer, build_.asideOffset, build_.asideParts * (build_.opaqueCount + 1) * 4, 0);
+    if (build_.occlusion || build_.casterOcclusion) cmd.fillBuffer(build_.drivenBuffer, build_.asideOffset, asideBytes(build_.asideParts, build_.opaqueCount), 0);
     cmd.fillBuffer(build_.drivenBuffer, build_.visibleOffset, cullViewCount_ * bitFieldBytes(build_.opaqueCount), 0);
     if (build_.compactDraws) {
         cmd.fillBuffer(build_.drivenBuffer, build_.countsOffset, cullViewCount_ * batches * 4, 0);
@@ -781,7 +839,7 @@ void SceneRenderer::recordLateShadowCulling(rhi::CommandList& cmd) {
     if (build_.compactDraws) compactDraws(cmd, build_.compactSet, first, views, build_.cameraViews);
     readyForDraws(cmd);
     uint64_t counts[ShadowPlanner::kMaxCascades];
-    for (uint32_t c = 0; c < ShadowPlanner::kMaxCascades; ++c) counts[c] = build_.asideOffset + (uint64_t{c} + 1) * (build_.opaqueCount + 1) * 4;
+    for (uint32_t c = 0; c < ShadowPlanner::kMaxCascades; ++c) counts[c] = build_.asideOffset + (uint64_t{c} + 1) * 4;
     readBackHidden(cmd, build_.drivenBuffer, counts, Target::HiddenCount::kCascades);
 }
 
@@ -823,7 +881,7 @@ uint32_t SceneRenderer::ExtensionCuller::add(std::span<const Batch> batches, std
     region(e.argsOffset, size_t{2} * e.batches * kArgsStride);
     region(e.instancesOffset, size_t{2} * e.parts * stride);
     region(e.visibleOffset, 2 * bitFieldBytes(e.parts));
-    region(e.asideOffset, (size_t{e.parts} + 1) * 4);
+    region(e.asideOffset, asideBytes(1, e.parts));
     size_t start = 0;
     if (size_t{2} * e.parts * stride > r.ctx_->caps().maxStorageBufferRange || !r.reserveDriven(r.build_.frameIndex, bytes, e.buffer, start)) return kNone;
     for (uint64_t* offset : {&e.argsOffset, &e.instancesOffset, &e.visibleOffset, &e.asideOffset}) *offset += start;
@@ -878,7 +936,7 @@ void SceneRenderer::recordExtensionCulling(rhi::CommandList& cmd, bool late) {
             const uint64_t argBytes = uint64_t{e.batches} * kArgsStride;
             const rhi::BufferCopy copies[2] = {{e.inputArgs, e.argsOffset, argBytes}, {e.inputArgs, e.argsOffset + argBytes, argBytes}};
             cmd.copyBuffer(build_.ringBuffer, e.buffer, copies);
-            cmd.fillBuffer(e.buffer, e.asideOffset, (uint64_t{e.parts} + 1) * 4, 0);
+            cmd.fillBuffer(e.buffer, e.asideOffset, asideBytes(1, e.parts), 0);
             cmd.fillBuffer(e.buffer, e.visibleOffset, 2 * bitFieldBytes(e.parts), 0);
             waitForInputs(cmd);
         }
@@ -894,22 +952,23 @@ void SceneRenderer::recordExtensionCulling(rhi::CommandList& cmd, bool late) {
     }
 }
 
-void SceneRenderer::recordTileCulling(rhi::CommandList& cmd, uint32_t first, uint32_t count) {
+void SceneRenderer::recordTileCulling(rhi::CommandList& cmd, uint32_t first, uint32_t count, bool late) {
     if (!build_.tileCullSet || cullBatches_.empty() || count == 0) return;
     const uint64_t batches = cullBatches_.size(), argBytes = batches * kArgsStride;
-    if (first > 0) waitForDraws(cmd);  // the tiles before used the same memory
+    if (first > 0 || late) waitForDraws(cmd);  // the tiles before used the same memory
     std::vector<rhi::BufferCopy> copies(count);
     for (uint32_t t = 0; t < count; ++t) copies[t] = {build_.cullInputOffset, build_.tileArgsOffset + t * argBytes, argBytes};
     cmd.copyBuffer(build_.ringBuffer, build_.tileBuffer, copies);
+    if (first == 0 && !late && build_.lateTiles > 0) cmd.fillBuffer(build_.tileBuffer, build_.tileAsideOffset, asideBytes(build_.lateTiles, build_.opaqueCount), 0);
     cmd.fillBuffer(build_.tileBuffer, build_.tileVisibleOffset, count * bitFieldBytes(build_.opaqueCount), 0);
     if (build_.compactDraws) {
         cmd.fillBuffer(build_.tileBuffer, build_.tileCountsOffset, count * batches * 4, 0);
         cmd.fillBuffer(build_.tileBuffer, build_.tilePlacesOffset, count * bitFieldBytes(batches), 0);
     }
     waitForInputs(cmd);
-    cmd.bindPipeline(rhi::BindPoint::Compute, cullPipeline_);
+    cmd.bindPipeline(rhi::BindPoint::Compute, late ? cullLatePipeline_ : cullPipeline_);
     cmd.bindSets(rhi::BindPoint::Compute, cullPipelineLayout_, 0, std::span<const rhi::ResourceSet>(&build_.tileCullSet, 1));
-    const uint32_t push[4] = {static_cast<uint32_t>(build_.opaqueCount), count, static_cast<uint32_t>(batches), cullViewCount_ + first};
+    const uint32_t push[4] = {static_cast<uint32_t>(build_.opaqueCount), count, static_cast<uint32_t>(batches), cullViewCount_ + (late ? build_.tiles : 0) + first};
     cmd.pushConstants(cullPipelineLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
     cmd.dispatch(groups64(build_.opaqueCount), count, 1);
     emitInstances(cmd, build_.tileCullSet, 0, count, build_.opaqueCount, sizeof(SceneInstance));
@@ -922,7 +981,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
     if (view >= cullViewBounds_.size() || cullBatches_.empty()) return;
     // where the view's results are: in the frame's region, or an atlas tile's in the chunk being drawn
     const bool tile = view >= cullViewCount_;
-    const uint64_t slot = tile ? (view - cullViewCount_) % build_.tilesPerChunk : view;
+    const uint64_t slot = tile ? (view - cullViewCount_) % build_.tiles % build_.tilesPerChunk : view;
     const rhi::Buffer buffer = tile ? build_.tileBuffer : build_.drivenBuffer;
     const uint64_t batches = cullBatches_.size();
     const uint64_t instances = (tile ? build_.tileInstancesOffset : build_.culledOffset) + slot * build_.opaqueCount * sizeof(SceneInstance);
