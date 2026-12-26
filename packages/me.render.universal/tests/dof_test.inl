@@ -6,6 +6,7 @@ struct DofScene {
     static constexpr float kNear = 0.1f, kFar = 500.0f;
     uint32_t width = 640, height = 360;
     bool rivets = true;  // small spots far brighter than white
+    bool sunny = false;  // the twigs (in focus, the wall far behind them is blurred) are leaves in the sun, brighter than white
     float jitterX = 0, jitterY = 0;                 // of the depth buffer, pixels: TAA moves it from frame to frame
     uint32_t depthWidth = 640, depthHeight = 360;   // (smaller than the picture with an upscaler)
     struct Hit {
@@ -41,6 +42,7 @@ struct DofScene {
         const Card& c = cards()[i];
         if (sx < -200 || sy < -200 || !c.covers(std::max(sx, 0.0f), std::max(sy, 0.0f))) return {};
         Hit h{c.color(std::max(sx, 0.0f), std::max(sy, 0.0f)), c.distance};
+        if (sunny && c.covers == twigs) h.color = {3.0f, 6.0f, 0.8f};
         if (rivets && c.rivetSpacing > 0) {
             const float rx = std::fmod(std::max(sx, 0.0f), c.rivetSpacing) - c.rivetSpacing * 0.5f, ry = std::fmod(std::max(sy, 0.0f), c.rivetSpacing) - c.rivetSpacing * 0.5f;
             if (rx * rx + ry * ry < 1.5f) h.color = {60, 50, 40};
@@ -275,6 +277,36 @@ void testDepthOfField(AppWindow& app, const std::string& outPrefix) {
         if (soft) CHECK(brightest < 4.0f);
         if (!soft) CHECK(dofError(spots, spotLens) < 16.0f);
     }
+    // leaves in the sun, sharp in front of a blurred wall: their smooth edges must not put light of theirs into the blur
+    // around them. The wall beside them, from two pixels away on, with the depth buffer in place and moved by TAA
+    scene.rivets = false;
+    scene.sunny = true;
+    const auto besideTwig = [&](size_t i) {
+        const auto [x, y] = at(i);
+        const float across = std::abs(std::fmod(x * 0.8f + y * 0.3f, 40.0f) - 20.0f);
+        return x > 345 && x < 465 && y > 225 && across > 2.4f && across < 9.0f;
+    };
+    for (const DepthOfFieldMode mode : {DepthOfFieldMode::Gaussian, DepthOfFieldMode::Bokeh}) {
+        const bool soft = mode == DepthOfFieldMode::Gaussian;
+        const DepthOfFieldSettings d = settings(mode, 8);
+        const Pixels lens = dofReference(scene, d, soft, 256);
+        writeDofPicture(lens, scene.width, scene.height, outPrefix + (soft ? "_dof_gaussian_sunny_lens.ppm" : "_dof_bokeh_sunny_lens.ppm"));
+        for (const float jitter : {0.0f, 0.4f}) {
+            scene.jitterX = jitter, scene.jitterY = -jitter;
+            const Pixels result = run(scene, d, soft ? "gaussian_sunny" : "bokeh_sunny");
+            double glow = 0;
+            size_t n = 0;
+            for (size_t i = 0; i < result.size(); ++i)
+                if (besideTwig(i)) glow += result[i][1] - lens[i][1], ++n;
+            glow /= static_cast<double>(n);
+            const float error = dofError(result, lens, besideTwig);
+            std::printf(", jitter %.1f: beside a leaf in the sun %.2f from a lens, %+.3f green\n", jitter, error, glow);
+            CHECK(error < 4.0f);  // (19 and 12 when the filter mixed the leaf into the blur)
+            CHECK(std::abs(glow) < 0.004);
+        }
+    }
+    scene.jitterX = scene.jitterY = 0;
+    scene.sunny = false;
     // an upscaler: the depth buffer is smaller than the picture
     scene.rivets = false;
     scene.depthWidth = 640, scene.depthHeight = 360;
