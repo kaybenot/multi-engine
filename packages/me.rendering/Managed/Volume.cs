@@ -199,6 +199,34 @@ public enum ScreenSpaceGIQuality
     High = 3,
 }
 
+/// <summary>Quality of the surface cache (<see cref="GraphicsSettings.SurfaceCache"/>).</summary>
+public enum SurfaceCacheQuality
+{
+    /// <summary>Off: the next simpler way the map allows lights it.</summary>
+    Off = 0,
+    /// <summary>Patches of about 32 pixels, 4 rays each per frame.</summary>
+    Low = 1,
+    /// <summary>Patches of about 24 pixels, 8 rays each per frame.</summary>
+    Medium = 2,
+    /// <summary>Patches of about 16 pixels, 16 rays each per frame.</summary>
+    High = 3,
+}
+
+/// <summary>A way to find the light from the surroundings (<see cref="GraphicsSettings.GlobalIllumination"/>).</summary>
+public enum GlobalIlluminationMethod
+{
+    /// <summary>The way the map chose (its Global Illumination effect, or the effects it turns on).</summary>
+    MapChoice = 0,
+    /// <summary>Lightmaps, light probes and the sky alone.</summary>
+    Baked = 1,
+    /// <summary>Light bounced off what is on screen (<see cref="GraphicsSettings.ScreenSpaceGI"/>).</summary>
+    ScreenSpace = 2,
+    /// <summary>Light kept on patches of the surfaces in view (<see cref="GraphicsSettings.SurfaceCache"/>).</summary>
+    SurfaceCache = 3,
+    /// <summary>Rays from the pixels (<see cref="GraphicsSettings.LiveLight"/>); needs a graphics card with ray tracing.</summary>
+    RayTraced = 4,
+}
+
 /// <summary>Quality of live light from ray tracing (<see cref="GraphicsSettings.LiveLight"/>).</summary>
 public enum LiveLightQuality
 {
@@ -231,6 +259,8 @@ public static class GraphicsSettings
 
     [DllImport("me.rendering", EntryPoint = "meRenderingRayTracing")]
     private static extern int NativeRayTracing();
+    [DllImport("me.rendering", EntryPoint = "meRenderingSurfaceCache")]
+    private static extern int NativeSurfaceCache();
 
     [DllImport("me.rendering", EntryPoint = "meRenderingGraphicsApiAvailable")]
     private static extern int NativeApiAvailable(int api);
@@ -369,6 +399,33 @@ public static class GraphicsSettings
 
     /// <summary>The graphics card has what <see cref="LiveLight"/> needs (ray tracing units, a driver that offers them).</summary>
     public static bool LiveLightSupported => NativeRayTracing() != 0;
+
+    /// <summary>
+    /// How maps with global illumination are lit for this player; null = the quality level's setting,
+    /// <see cref="GlobalIlluminationMethod.MapChoice"/> = what the map chose. Maps without global illumination stay as they
+    /// are. Where the graphics card cannot do the chosen way (<see cref="LiveLightSupported"/>,
+    /// <see cref="SurfaceCacheSupported"/>) or its quality is off, the next simpler one runs: ray traced, surface cache,
+    /// screen space, baked.
+    /// </summary>
+    public static GlobalIlluminationMethod? GlobalIllumination
+    {
+        get { float v = NativeGetShadowOverride(7); return v < 0 ? null : (GlobalIlluminationMethod)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(7, value is null ? -1f : (float)(int)value.Value);
+    }
+
+    /// <summary>
+    /// The surface cache (light kept on patches of the surfaces in view, brought up to date with a few rays each per frame)
+    /// for this player: <see cref="SurfaceCacheQuality.Off"/> turns it off, Low / Medium / High choose its quality; null =
+    /// the quality level's setting. It only runs where the map or <see cref="GlobalIllumination"/> choose it.
+    /// </summary>
+    public static SurfaceCacheQuality? SurfaceCache
+    {
+        get { float v = NativeGetShadowOverride(6); return v < 0 ? null : (SurfaceCacheQuality)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(6, value is null ? -1f : (float)(int)value.Value);
+    }
+
+    /// <summary>The graphics card has what <see cref="SurfaceCache"/> needs. It does not need ray tracing units, but is faster with them.</summary>
+    public static bool SurfaceCacheSupported => NativeSurfaceCache() != 0;
 
     /// <summary>
     /// The quality level the client renders with: an index into Project Settings &gt; Quality

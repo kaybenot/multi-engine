@@ -1,0 +1,104 @@
+// Which way finds the light from the surroundings: the map, the quality level and the player (globalIlluminationOf).
+#include <cstdio>
+
+#include <nlohmann/json.hpp>
+
+#include "me/rendering/Environment.h"
+#include "me/rendering/RenderingSettings.h"
+#include "me/testing/Check.h"
+
+using namespace me;
+
+namespace {
+
+bool is(const GlobalIlluminationChoice& c, bool rayTraced, bool surfaceCache, bool screenSpace) {
+    return c.rayTraced == rayTraced && c.surfaceCache == surfaceCache && c.screenSpace == screenSpace;
+}
+
+QualityLevel level(GlobalIllumination method = GlobalIllumination::Effects) {
+    QualityLevel q;
+    q.liveLightQuality = q.surfaceCacheQuality = q.ssgiQuality = 2;
+    q.giMethod = static_cast<uint32_t>(method);
+    return q;
+}
+
+void testMap() {
+    std::printf("the map\n");
+    EnvironmentSettings env;
+    env.liveLight.enabled = env.surfaceCache.enabled = env.ssgi.enabled = 0;
+    CHECK(is(globalIlluminationOf(env, level()), false, false, false));
+    env.ssgi.enabled = 1;
+    CHECK(is(globalIlluminationOf(env, level()), false, false, true));
+    env.surfaceCache.enabled = env.liveLight.enabled = 1;
+    CHECK(is(globalIlluminationOf(env, level()), true, true, true));
+
+    // a method by its name: the simpler ones stand by, whatever the effects say
+    env.gi.method = static_cast<int32_t>(GlobalIllumination::SurfaceCache);
+    CHECK(is(globalIlluminationOf(env, level()), false, true, true));
+    env.liveLight.enabled = env.surfaceCache.enabled = env.ssgi.enabled = 0;
+    CHECK(is(globalIlluminationOf(env, level()), false, true, true));
+    env.gi.method = static_cast<int32_t>(GlobalIllumination::RayTraced);
+    CHECK(is(globalIlluminationOf(env, level()), true, true, true));
+    env.gi.method = static_cast<int32_t>(GlobalIllumination::Baked);
+    env.ssgi.enabled = 1;
+    CHECK(is(globalIlluminationOf(env, level()), false, false, false));
+}
+
+void testLevel() {
+    std::printf("the quality level\n");
+    EnvironmentSettings env;
+    env.liveLight.enabled = env.surfaceCache.enabled = env.ssgi.enabled = 0;
+    // it says how, not whether: a map without global illumination stays without
+    CHECK(is(globalIlluminationOf(env, level(GlobalIllumination::RayTraced)), false, false, false));
+    env.gi.method = static_cast<int32_t>(GlobalIllumination::Baked);
+    CHECK(is(globalIlluminationOf(env, level(GlobalIllumination::RayTraced)), false, false, false));
+    env.gi.method = 0;
+    env.ssgi.enabled = 1;
+    CHECK(is(globalIlluminationOf(env, level(GlobalIllumination::SurfaceCache)), false, true, true));
+    CHECK(is(globalIlluminationOf(env, level(GlobalIllumination::Baked)), false, false, false));
+    // a quality of 0 turns a method off, the next one runs
+    QualityLevel q = level(GlobalIllumination::RayTraced);
+    q.liveLightQuality = 0;
+    CHECK(is(globalIlluminationOf(env, q), false, true, true));
+    q.surfaceCacheQuality = 0;
+    CHECK(is(globalIlluminationOf(env, q), false, false, true));
+}
+
+void testPlayer() {
+    std::printf("the player\n");
+    EnvironmentSettings env;
+    env.surfaceCache.enabled = 1;
+    env.liveLight.enabled = env.ssgi.enabled = 0;
+    shadowOverrides().giMethod = static_cast<int>(GlobalIllumination::ScreenSpace);
+    CHECK(is(globalIlluminationOf(env, withQualityOverrides(level(GlobalIllumination::RayTraced))), false, false, true));
+    shadowOverrides().giMethod = -1;
+    shadowOverrides().surfaceCacheQuality = 0;
+    CHECK(is(globalIlluminationOf(env, withQualityOverrides(level())), false, false, false));
+    shadowOverrides().surfaceCacheQuality = 9;
+    CHECK(withQualityOverrides(level()).surfaceCacheQuality == 3);
+    shadowOverrides() = {};
+}
+
+void testSettings() {
+    std::printf("settings\n");
+    RenderingSettings s;
+    s.qualityLevels = RenderingSettings::defaultQualityLevels();
+    s.qualityLevels[0].giMethod = static_cast<uint32_t>(GlobalIllumination::Baked);
+    s.qualityLevels[1].surfaceCacheQuality = 3;
+    s.qualityLevels[2].giMethod = static_cast<uint32_t>(GlobalIllumination::RayTraced);
+    RenderingSettings read;
+    read.read(s.write());
+    CHECK(read.qualityLevels.size() == 4);
+    CHECK(read.qualityLevels[0].giMethod == static_cast<uint32_t>(GlobalIllumination::Baked) && read.qualityLevels[2].giMethod == static_cast<uint32_t>(GlobalIllumination::RayTraced));
+    CHECK(read.qualityLevels[1].surfaceCacheQuality == 3 && read.qualityLevels[1].giMethod == 0);
+}
+
+}  // namespace
+
+int main() {
+    testMap();
+    testLevel();
+    testPlayer();
+    testSettings();
+    return me::testing::report("global_illumination_tests");
+}

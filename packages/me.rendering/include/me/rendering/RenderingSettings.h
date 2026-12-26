@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 namespace me {
+struct EnvironmentSettings;
 
 // How the renderer lights the scene.
 //   ClusteredForward  every material lights itself while it is drawn (the built-in path of me.render.universal)
@@ -164,8 +165,14 @@ struct QualityLevel {
     /// Live light from ray tracing (when the map turns it on and the graphics card can: docs/design/live-light.md): 0 off,
     /// 1 low (a ray per pixel of a quarter resolution), 2 medium (half resolution), 3 high (half resolution, two rays).
     uint32_t liveLightQuality = 2;
-    uint32_t liveLightPlaces = 1u << 18;      ///< places in the world whose light is kept (a power of two; 52 bytes each)
-    uint32_t liveLightUpdates = 16u << 10;    ///< how many of them get new light in a frame (three rays each)
+    /// The surface cache (when the map turns it on: docs/design/surface-cache-gi.md): 0 off, 1 low (patches of about 32 pixels of a 1080p picture,
+    /// 4 rays each per frame), 2 medium (24 pixels, 8 rays), 3 high (16 pixels, 16 rays).
+    uint32_t surfaceCacheQuality = 2;
+    /// The way this level lights maps that have global illumination (GlobalIllumination; 0: the map's own choice).
+    uint32_t giMethod = 0;
+    // live light and the surface cache:
+    uint32_t liveLightPlaces = 1u << 18;      ///< places in the world whose light is kept (a power of two; 52 bytes each, 212 with the surface cache)
+    uint32_t liveLightUpdates = 16u << 10;    ///< how many of them get new light in a frame
     uint32_t liveLightCharacters = 32;        ///< the nearest moving characters and soft bodies rays see in their pose
     /// Reflection probes (docs/design/reflection-probes.md): pixels along a side of their cubes (a power of two, 16 or more;
     /// 128 is about 1 MB of video memory per probe). 0: no reflection probes on this level.
@@ -297,8 +304,18 @@ struct ShadowOverrides {
     float sunDirectionStep = -1.0f;
     int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..3 low..high (C#: GraphicsSettings.ScreenSpaceGI)
     int liveLightQuality = -1; ///< live light from ray tracing: 0 off, 1..3 low..high (C#: GraphicsSettings.LiveLight)
+    int surfaceCacheQuality = -1; ///< the surface cache: 0 off, 1..3 low..high (C#: GraphicsSettings.SurfaceCache)
+    int giMethod = -1;         ///< GlobalIllumination, 0: the map's (C#: GraphicsSettings.GlobalIllumination)
 };
 ShadowOverrides& shadowOverrides();
+
+/// Which ways of finding the light from the surroundings a view may use, after the map (its effects, GlobalIlluminationSettings)
+/// and the quality level with the player's choice. The first one the graphics card can do runs: rayTraced, surfaceCache,
+/// screenSpace; none: the bake, light probes and the sky.
+struct GlobalIlluminationChoice {
+    bool rayTraced = false, surfaceCache = false, screenSpace = false;
+};
+GlobalIlluminationChoice globalIlluminationOf(const EnvironmentSettings& environment, const QualityLevel& quality);
 
 /// The player's changes to the quality level's upscaling and frame generation (C#: GraphicsSettings.Upscaler, ...).
 struct UpscalingOverrides {
@@ -328,7 +345,7 @@ struct UpscalingInfo {
 void setUpscalingInfo(UpscalingInfo info);
 const UpscalingInfo& upscalingInfo();
 
-/// A quality level with the player's overrides applied (screen-space GI, live light, upscaling).
+/// A quality level with the player's overrides applied (global illumination, live light, upscaling).
 QualityLevel withQualityOverrides(const QualityLevel& level);
 /// The project's shadow settings with the player's overrides applied.
 ShadowSettings withShadowOverrides(const ShadowSettings& project);
@@ -354,6 +371,7 @@ struct GraphicsInfo {
     std::string tierReason;  ///< why this tier ("Compat requested (--tier=compat)", what the device lacks, ...)
     std::string backendReason;  ///< why this API and adapter (what was tried before it, what was asked for)
     bool rayTracing = false;  ///< it has ray tracing units and everything live light needs
+    bool surfaceCache = false;  ///< it has everything the surface cache needs (also without ray tracing units)
     bool webgpuAvailable = false;  ///< the WebGPU backend (package me.graphics.webgpu) is in this build
     std::string adapter;     ///< the graphics card
     std::string api;         ///< e.g. "Vulkan 1.3.0"

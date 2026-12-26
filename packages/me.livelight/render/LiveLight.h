@@ -1,6 +1,10 @@
 #pragma once
-// The renderer extension "me.livelight" (docs/design/live-light.md): keeps the light of places in the world (the cache), and
-// answers the renderer with rays: light from the surroundings, reflections, the sun's shadows (shaders/livelight.slang).
+// The renderer extension "me.livelight": keeps the light of places in the world (the cache), and answers the renderer with it
+// and with rays. Two ways to find the light from the surroundings:
+//   live light         rays from the pixels, lit by the cache where they hit; reflections, the sun's shadows. Needs ray tracing
+//                      units (docs/design/live-light.md, shaders/livelight.slang)
+//   the surface cache  the surfaces in view have places too, and pixels only look them up. On every graphics card of the Full
+//                      tier (docs/design/surface-cache-gi.md, shaders/surfacecache.slang, surfacecachetree.slang)
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -19,11 +23,11 @@ public:
     bool recordTracedReflections(const ExtensionTraceInputs& in, RGTexture screen, RGTexture out) override;
     bool recordTracedShadows(const ExtensionTraceInputs& in, RGTexture out) override;
 
-    /// Why nothing is traced on this device ("": it is).
+    /// Why nothing is traced on this device ("": it is). Without ray tracing units only the surface cache runs.
     static std::string unavailable(const rhi::Caps& caps);
 
 private:
-    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PassCount };
+    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchUpdate, PatchGather, PatchReflect, PassCount };
     struct Buffer {
         rhi::Buffer buffer = {};
         uint8_t* mapped = nullptr;
@@ -49,8 +53,12 @@ private:
     void destroy(Buffer& b);
     uint8_t* upload(uint64_t bytes, rhi::Buffer& buffer, uint64_t& offset);
     rhi::ResourceSet allocateSet();
-    bool prepareCache(uint32_t places, uint32_t updates);
+    bool createPipelines(Pass first, Pass end);
+    bool pipelinesReady(Pass first, Pass end) const;
+    bool prepareCache(uint32_t places, uint32_t updates, bool patches);
     std::shared_ptr<View> prepareView(const ExtensionTraceInputs& in);
+    void beginCache(rhi::CommandList& cmd, View& view);
+    bool recordPatches(const ExtensionTraceInputs& in, const std::shared_ptr<View>& view, RGTexture lightA, RGTexture lightB);
     void dispatch(rhi::CommandList& cmd, const View& v, Pass pass, std::span<const rhi::ResourceWrite> own, uint32_t x, uint32_t y, bool indirect = false);
 
     SceneRenderer* renderer_ = nullptr;
@@ -59,6 +67,10 @@ private:
     rhi::PipelineLayout layout_ = {};
     rhi::Sampler sampler_ = {};
     rhi::Pipeline pipelines_[PassCount] = {};
+    std::string shaderDirectory_;
+    bool ownTree_ = false;       // no ray tracing units: rays walk a tree of our own
+    bool patchPipelines_ = false;  // asked for (when a view first wants the surface cache)
+    bool traces_ = false, patches_ = false;  // this view: live light's rays from the pixels, the surface cache
     uint64_t alignment_ = 256;
     LiveScene scene_;
     Frame frames_[rhi::Device::kFramesInFlight];
@@ -67,6 +79,8 @@ private:
 
     // the cache
     Buffer keys_, places_, requests_, arguments_;
+    Buffer patchData_, patchGuides_;  // what the surface cache knows besides (else a few bytes, to have something bound)
+    bool withPatches_ = false;
     uint32_t placeCount_ = 0, listSize_ = 0;
     bool clear_ = true;          // its content is no one's
     bool placed_ = false;

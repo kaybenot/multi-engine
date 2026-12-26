@@ -1,5 +1,7 @@
-# Package me.livelight: light from the surroundings, reflections and the sun's shadows found with rays every frame, on graphics
-# cards with ray tracing units (docs/design/live-light.md). A renderer extension: only builds with graphics have it.
+# Package me.livelight: light from the surroundings found with rays every frame: live light (from the pixels, with reflections and
+# the sun's shadows; graphics cards with ray tracing units, docs/design/live-light.md) and the surface cache (from patches of the
+# surfaces in view; every card of the Full tier, docs/design/surface-cache-gi.md). A renderer extension: only builds with graphics
+# have it.
 if(NOT ME_BUILD_GRAPHICS)
     return()
 endif()
@@ -11,14 +13,25 @@ me_add_package(
 me_add_package_rendering(
     TARGET me_livelight
     DEFINE ME_LIVELIGHT_RENDERING
-    SOURCES render/LiveGround.cpp render/LiveScene.cpp render/LiveLight.cpp
+    SOURCES render/LiveGround.cpp render/LiveScene.cpp render/LiveTree.cpp render/LiveLight.cpp
     SHADERS
         livelight:csLiveSweep:compute
         livelight:csLiveArguments:compute
         livelight:csLiveUpdate:compute:full
         livelight:csLiveTrace:compute:full
         livelight:csLiveReflect:compute:full
-        livelight:csLiveSun:compute:full)
+        livelight:csLiveSun:compute:full
+        surfacecache:csPatchSweep:compute:full
+        surfacecache:csPatchArguments:compute:full
+        surfacecache:csPatchAsk:compute:full
+        surfacecache:csPatchUpdate:compute:full
+        surfacecache:csPatchGather:compute:full
+        surfacecache:csPatchReflect:compute:full
+        surfacecachetree:csPatchSweep:compute:full
+        surfacecachetree:csPatchArguments:compute:full
+        surfacecachetree:csPatchAsk:compute:full
+        surfacecachetree:csPatchUpdate:compute:full
+        surfacecachetree:csPatchGather:compute:full)
 
 # Rooms, doors, thin walls and mirrors, measured in the picture. Without a graphics card that traces rays: skipped.
 # Not in Web builds: a browser traces no rays, and the graph compiler (me_shadergraph_core) is not built there.
@@ -32,4 +45,6 @@ if(ME_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_dependencies(livelight_tests me_shaders)
     me_warnings(livelight_tests)
     add_test(NAME livelight_tests COMMAND livelight_tests)
+    add_test(NAME surface_cache_tests COMMAND livelight_tests --surface-cache)
+    add_test(NAME surface_cache_tree_tests COMMAND livelight_tests --tree)
 endif()

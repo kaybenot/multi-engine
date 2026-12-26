@@ -289,7 +289,8 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         info.backendReason = reason;
         info.adapter = caps.adapterName;
         info.api = caps.apiVersion;
-        info.rayTracing = caps.rayQuery && caps.shaderInt64 && caps.bufferDeviceAddress && caps.resourceTables > 0;
+        info.surfaceCache = caps.shaderInt64 && caps.bufferDeviceAddress && caps.resourceTables > 0;
+        info.rayTracing = info.surfaceCache && caps.rayQuery;
         info.webgpuAvailable = webgpuAvailable;
         setGraphicsInfo(info);
     }

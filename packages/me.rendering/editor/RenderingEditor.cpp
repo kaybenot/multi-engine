@@ -509,6 +509,7 @@ public:
         static const char* kAA[] = {"None", "FXAA", "SMAA", "TAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"};
         static const char* kClouds[] = {"Layer only", "Low", "Medium", "High"};
         static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
+        static const char* kGi[] = {"The map's choice", "Baked only", "Screen space", "Surface cache", "Ray traced"};
         static const char* kSsgi[] = {"Off", "Low", "Medium", "High"};
         int remove = -1;
         for (size_t i = 0; i < rs.qualityLevels.size(); ++i) {
@@ -575,18 +576,24 @@ public:
                 }
                 combo("Clouds", l.cloudsQuality, kClouds, 4, "Volumetric clouds: ray-march steps and resolution (Layer only: the 2D cloud layer).");
                 combo("Water", l.waterQuality, kWater, 4, "FFT size, cascades and mesh density of oceans and lakes.");
+                combo("Global illumination", l.giMethod, kGi, 5,
+                      "How maps with global illumination are lit on this level. The map's choice: its Global Illumination effect. Where the graphics "
+                      "card cannot do the chosen one, the next simpler one runs.");
                 combo("Screen space GI", l.ssgiQuality, kSsgi, 4,
                       "Light bounced off what is on screen (when the map turns it on; replaces ambient occlusion): Low quarter resolution, "
                       "Medium half resolution, High half resolution with two directions per pixel.");
+                combo("Surface cache", l.surfaceCacheQuality, kSsgi, 4,
+                      "Light from the surroundings kept on patches of the surfaces in view (when the map turns it on): Low patches of about 32 pixels of a 1080p picture "
+                      "and 4 rays each per frame, Medium 24 pixels and 8 rays, High 16 pixels and 16 rays.");
                 combo("Live light", l.liveLightQuality, kSsgi, 4,
                       "Light from the surroundings found with rays (when the map turns it on and the graphics card has ray tracing): Low a ray per "
                       "pixel of a quarter of the resolution, Medium of half of it, High two rays.");
-                if (l.liveLightQuality > 0) {
+                if (l.liveLightQuality > 0 || l.surfaceCacheQuality > 0) {
                     uint32_t places = static_cast<uint32_t>(std::bit_width(std::clamp<uint32_t>(l.liveLightPlaces, 1u << 16, 1u << 21))) - 17;
                     const uint32_t had = places;
                     static const char* kPlaces[] = {"64 k", "128 k", "256 k", "512 k", "1 M", "2 M"};
                     combo("Live light places", places, kPlaces, 6,
-                          "Places in the world whose light is kept (256 k: 13 MB of video memory). More for wide views with fine detail.");
+                          "Places in the world whose light is kept (256 k: 13 MB of video memory, 53 MB with the surface cache). More for wide views with fine detail.");
                     if (places != had) l.liveLightPlaces = 1u << (places + 16);
                     ui::propertyRow(tr("Live light updates"), tr("How many of those places get new light in a frame: more follow changes faster and cost more."));
                     int updates = static_cast<int>(l.liveLightUpdates);

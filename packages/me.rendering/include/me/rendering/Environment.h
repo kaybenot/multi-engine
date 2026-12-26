@@ -316,6 +316,31 @@ struct LensFlareSettings {
     float reach = 0.25f;             ///< heights of the picture beyond its edge where lights still count
 };
 
+/// The surface cache (package me.livelight, docs/design/surface-cache-gi.md): the light from the surroundings kept on patches of
+/// the surfaces in view, a few rays per patch and frame. Off unless a map turns it on (or chooses it: GlobalIlluminationSettings).
+/// Runs on every graphics card of the Full tier, faster with ray tracing units. Replaces bakes and probes on opaque surfaces.
+struct SurfaceCacheSettings {
+    int32_t enabled = 0;
+    float intensity = 1.0f;       ///< multiplies the light from the surroundings
+    float range = 100.0f;         ///< m: how far rays reach, and how far around the camera objects are in the scene they see
+    float bounce = 1.0f;          ///< 0..1: light surfaces give back (every bounce again)
+    float patchSize = 0.25f;      ///< m: the smallest patches, near the camera (larger ones farther away)
+    float settleFrames = 24.0f;   ///< frames a patch's light is averaged over: fewer follow changes faster, more are calmer
+    float smallDetail = 1.0f;     ///< 0..1: how much things smaller than a patch shade and color what is next to them (from the screen)
+};
+
+/// How a map finds the light from the surroundings: every way has strengths and weaknesses (docs/manual/en/12-shadows-and-gi.md).
+enum class GlobalIllumination : int32_t {
+    Effects = 0,       ///< what the map's effects turn on: Live Light, else Surface Cache, else Screen Space GI
+    Baked = 1,         ///< lightmaps, light probes and the sky alone
+    ScreenSpace = 2,   ///< light bounced off what is on screen, over the bake and the sky
+    SurfaceCache = 3,  ///< light kept on patches of the surfaces in view
+    RayTraced = 4,     ///< rays from the pixels (Live Light)
+};
+struct GlobalIlluminationSettings {
+    int32_t method = 0;  ///< GlobalIllumination
+};
+
 /// The wind near the ground: moves grass and trees (package me.vegetation, me_wind.slang). Clouds and water have their own.
 struct WindSettings {
     float speed = 12.0f;             ///< km/h, on average
@@ -352,6 +377,8 @@ struct EnvironmentSettings {
     LiveLightSettings liveLight;
     LightShaftsSettings lightShafts;
     LensFlareSettings lensFlare;
+    SurfaceCacheSettings surfaceCache;
+    GlobalIlluminationSettings gi;
     WindSettings wind;
 };
 
