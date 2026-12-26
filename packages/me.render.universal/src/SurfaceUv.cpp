@@ -139,7 +139,7 @@ void MaterialSystem::scaleTextures(MaterialHandle handle, const SurfaceCamera& c
     m.scalesOf = m.version;
     std::vector<AssetId> ids;
     materialTextures(*shaders_[m.shader].meta, &m.values, ids);
-    m.scales.assign(std::max<size_t>(ids.size(), 1), {});  // (as the mesh's uvs, when the shader does not tell)
+    m.scales.assign(std::max<size_t>(ids.size(), 1), {});  // (as the mesh's uvs, for one that this path through the shader does not read)
     const std::shared_ptr<SurfaceUv> trace = traceMaterial(handle, SceneInstance{}, nullptr);
     SurfacePoint point;
     point.objectPosition = {1.3f, 0.7f, 2.1f};
@@ -154,8 +154,8 @@ void MaterialSystem::scaleTextures(MaterialHandle handle, const SurfaceCamera& c
     for (size_t slot = 0; slot < ids.size() && slot < kMaxMaterialTextures; ++slot) {
         if (!ids[slot]) continue;
         GpuMaterial::TextureScale& scale = m.scales[slot];
-        scale.sharpest = named >> slot & 1u;
-        if (scale.sharpest || !trace) continue;
+        scale.sharpest = !trace || (named >> slot & 1u);  // (a shader nobody can follow may tile it any way)
+        if (scale.sharpest) continue;
         trace->slots_ = 1u << slot;
         float at[2];
         if (!sample(point, at)) continue;

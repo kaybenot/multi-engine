@@ -86,7 +86,18 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     g.find(property)->texts["Property"] = p.id;
     CHECK(g.connect(property, 0, sample, 0) && g.connect(sample, 0, g.master(false), 0));
     std::string error;
-    const ShaderHandle sh = scene.createShader(compileGraph(device.caps(), g, "texture_streaming"), &error);
+    // (as in a file: with the stages for the Compat tier, which the renderer follows on the CPU whatever it draws with)
+    const auto compiled = [&](const Graph& graph, const std::string& name) {
+        rhi::Caps compat = device.caps();
+        compat.backend = rhi::Backend::Vulkan;
+        compat.tier = rhi::Tier::Compat;
+        compat.resourceTables = 0;
+        CompiledShader shader = compileGraph(device.caps(), graph, name);
+        shader.compatFragmentSpirv = compileGraph(compat, graph, name + "_compat").fragmentSpirv;
+        if (device.caps().backend == rhi::Backend::Vulkan && device.caps().tier == rhi::Tier::Compat) shader.fragmentSpirv = shader.compatFragmentSpirv;
+        return shader;
+    };
+    const ShaderHandle sh = scene.createShader(compiled(g, "texture_streaming"), &error);
     CHECK(sh != 0);
     if (!sh) return;
 
@@ -203,7 +214,7 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
                 other.find(tiling)->values[1] = {by, by, 0, 0};
                 CHECK(other.connect(tiling, 0, read, 1));
             }
-            shaders[i] = scene.createShader(compileGraph(device.caps(), other, "texture_streaming_" + std::to_string(i)), &error);
+            shaders[i] = scene.createShader(compiled(other, "texture_streaming_" + std::to_string(i)), &error);
             CHECK(shaders[i] != 0);
             const fs::path source = root / "Assets" / ("s" + std::to_string(i) + ".png");
             std::ofstream(source) << "x";
