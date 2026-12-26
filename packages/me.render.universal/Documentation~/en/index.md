@@ -188,6 +188,7 @@ The `ScreenSpaceGI` module (`src/ScreenSpaceGI.*`, `shaders/ssgi.slang`; shared 
 | SSGI Temporal | reprojection with the motion vectors (a low-resolution texel holds the top-left pixel of its block), rejection by depth and normal, history length per pixel, the luminance's second moment (temporal variance); the history counts as shorter when it is further than 3 σ from the raw samples around the pixel (no clamp) |
 | SSGI Filter | joint bilateral à-trous 3×3 (plane distance, normal, luminance against its noise: 4 σ from the temporal variance or, for a young history, from the filter's taps; at least the taps' average), 4 steps (Low: 3) |
 | Color History | after the opaque objects and the sky (before water, air, fog, transparent surfaces): the next frame's light source, with mips and the depth in alpha |
+| GI Volume | only when something transparent is drawn, for every live method: the light of the surfaces spread over 40 × 24 × 32 cells in front of the camera, which transparent materials and lit particles take like light probes (Full tier) |
 
 Materials read it through `meIndirectDiffuse(positionWS, normalWS)` (`me_lighting.slang`): a bilateral upsampling of 4 low-resolution texels (depth and normal) and the harmonics evaluated for the material's normal; `meShadeLit` uses it instead of `meAmbient × AO`, with specular occlusion from its visibility. The Shader Graph / VFX Graph node **Indirect Light**. Debug views: `SceneRenderer::setShadowDebugView(SsgiLight | SsgiAccumulated | SsgiRaw | SsgiVisibility | SsgiHistory)`.
 

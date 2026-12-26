@@ -39,7 +39,7 @@ Today the history is the image just before post-processing: it contains volumetr
 | What is not in the prepass | Effect on SSGI | Decision |
 |---|---|---|
 | **alpha clip** (leaves, grass, fences) | they do not occlude or bounce light in SSGI (nor in GTAO / SSR today); they themselves get no SSGI where they stand in front of something else: they would get the result of the surface behind them | **a prepass with alpha clip**: a pipeline with the graph's `psShadow` fragment (already compiled for shadows at every tier), which clips and writes the normal; always, whichever effect asked for the prepass (section 22). No change to the compiled shader format. The cost measured in stage 1 in a forest scene with alpha-clipped leaves (`render_bench`, the `forest` variant with alpha-clipped leaf cards) |
-| transparents, VFX, full-screen | outside SSGI by definition | they stay with `meAmbient` / `meAmbientAverage` (§6.3) |
+| transparents, VFX, full-screen | outside SSGI by definition | they take the light in the air around them (section 24); full-screen shaders stay with `meAmbient` / `meAmbientAverage` (§6.3) |
 | `vertexSource != 0` (particles from meshes) | like transparents | unchanged |
 | water (drawn after the sky) | its surface is not in the prepass depth; the bottom is seen through the water | unchanged: water does not use SSGI (§6.3) |
 
@@ -178,7 +178,7 @@ A joint bilateral à-trous 3×3 (step 1, then 2 with two iterations): weights fr
 
 ### 5.3. Upsampling
 
-Variant A (§3.6) in the material, unless a measurement shows a clear advantage of B. Transparents do not read SSGI.
+Variant A (§3.6) in the material, unless a measurement shows a clear advantage of B. Transparents do not read SSGI (section 24: they take a grid made from it).
 
 ### 5.4. Debug views
 
@@ -203,8 +203,9 @@ Specular occlusion from the SSGI visibility (Lagarde's formula from AO and rough
 ### 6.3. Who uses it
 
 - Automatically, without changes in projects: lit Shader Graph materials (the "Lit" master → `meShadeLit`), the default material, terrain (it is in the prepass), alpha-clipped objects (the prepass with clip, §2.2).
-- Not used (by the screen-space definition): transparents, the water surface, particles, volumetric fog, clouds, underwater scattering: `meAmbient` / `meAmbientAverage`.
-- The Shader Graph / VFX Graph node **"Indirect Light"** (position, normal → colour): the entry point for opaque materials; in transparent ones it returns the fallback (the node's description says so). Renderer features in C++: the same functions from the shader library.
+- Transparent materials and lit particles: the grid of section 24.
+- Not used: the water surface, volumetric fog, clouds, underwater scattering: `meAmbient` / `meAmbientAverage`.
+- The Shader Graph / VFX Graph node **"Indirect Light"** (position, normal → colour): the same light in opaque materials; in transparent ones that of the grid (section 24). Renderer features in C++: the same functions from the shader library.
 
 ## 7. Frame order
 
@@ -495,3 +496,24 @@ Considered and not done: drawing the clipped surfaces first, so that the pixel i
 Cost: a scene with alpha-clipped surfaces and without global illumination pays what SSGI always paid for them, +0.19 ms with 25,000 leaf cards on screen ([benchmark](ssgi-benchmark.md)). Compiled shader graphs are made again once, as after any change of the shader library.
 
 `render_tests --hidden-only` draws a clipped sheet that fills the picture, with a fence behind it and without: the pictures must be equal.
+
+## 24. Transparent surfaces in the shade glowed
+
+Glass, lanterns and smoke are not in the depth prepass, so no live method (screen space, surface cache, live light) has light for them, and they took the open sky's. In the arcades of the photorealistic demo a window pane reflected the whole sky from a place that sees almost none of it: seen through the holes of its shutters, white dots on a dark wall. Nearly all of the light of those pixels (228 of 255) was that reflection.
+
+**What others do.** A coarse volume in front of the camera that holds the GI's light, looked up once per transparent pixel: Unreal's translucency lighting volume (Lumen fills it as well), Frostbite's and Unity's probe volumes, irradiance fields of ray traced methods. Reading the surface cache's patches at the pixel was considered: its table is not bound in the forward pass, there need not be a patch where a pane is, and the other methods would need something of their own.
+
+**What was built.** One compute pass, *GI Volume* (`shaders/ssgivolume.slang`), for views that draw something transparent, after the opaque objects. All live methods leave their result in the same screen images (light, chroma and depth, normals), and that is what it reads, so there is one solution for all of them and no ray:
+
+- a grid of 40 × 24 columns over the screen and 32 slices, from 0.25 m to about 540 m, 2.8 slices per doubling of the distance;
+- a column looks up 32 places of the screen around it, in a spiral that is denser in the middle and reaches half the picture's height. Each tells what its surface receives (the harmonics, one hemisphere) and what it gives back into the other one (its color in this frame's picture, direct light included: smoke over a sunlit floor is lit from below);
+- a cell averages them by distance, and places whose surface it is behind hardly count: a wall keeps the light of its sides apart. Cells behind everything seen near their column take the place of the farthest thing seen there, because cells are blended and what stands close to a wall must not get the light behind it;
+- how much is known falls off with the distance to the nearest surface (8 m, more farther away). The rest is what the place had before.
+
+Transparent materials take the cell as if light probes stood there (`meAddGiVolume` in `me_lighting.slang` adds it to `MEBasePlace`), so everything that knows how to use probes works: diffuse light, reflections (the sky shows only as far as it is what lights the place), the brightness of reflection probes. Order: an object's own record (a lightmap), light probes, this grid, the sky. Baked light goes first because it has the light of Baked lamps in it, which transparent surfaces do not get otherwise.
+
+**Limits.** A cell is about 1/40 of the screen wide, and knows only what is on the screen: smoke between two rooms, or a pane whose room is hidden, takes the light of what is near it in the picture. Compat tier and WebGPU keep the sky (their fragment shaders have no texture to spare). Fog, clouds and water are as before. The grid has no history: its input is steady already.
+
+**Test**: `render_tests --gi-transparent-only`. In a room with a window a matte card reads 0.063 as an opaque surface and 0.056 as a transparent one (0.548 with the sky's light), a smooth pane 0.017 and 0.011 (0.237). In the open 0.184 and 0.187. The camera moving past changes the transparent card by no more a frame than the opaque one.
+
+**Cost.** The pass does not depend on the resolution: 31 thousand lookups of places (4 texels each) and a million weights a frame, 960 groups of 32 threads, and 0.5 MB of memory. A transparent pixel makes two more lookups in a small texture.

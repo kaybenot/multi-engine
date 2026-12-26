@@ -152,6 +152,14 @@ bool meSsgiIsComplete(float visibility) { return visibility > 0.5 * ME_SSGI_COMP
 [[vk::binding(23, 0)]] Texture2D<float4> meSsgiNormal;  // the normal (octahedral, rg), history (b: meSsgiHistoryFrames), luminance moment
 // The history length (frames) of meSsgiNormal.b; above it (b / 64) the frames since the pixel last saw a moving object.
 float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
+// The same light in the air, for transparent surfaces (shaders/ssgivolume.slang): cells over the screen, in slices that grow
+// with the distance. The first half of its slices: rgb = the average light over all directions x known, a = known (0..1); the
+// second half: the side it comes from (luminance, xyz) x known.
+[[vk::binding(38, 0)]] Texture3D<float4> meGiVolume;
+static const uint ME_GI_VOLUME_SLICES = 32;       // = kVolumeSlices in ScreenSpaceGI.cpp
+static const float ME_GI_VOLUME_NEAR = 0.25;      // the view depth (m) of the first slice's middle
+static const float ME_GI_VOLUME_PER_DOUBLE = 2.8; // slices per doubling of the depth: the last one's is about 540 m
+float meGiVolumeDepth(float slice) { return ME_GI_VOLUME_NEAR * exp2(slice / ME_GI_VOLUME_PER_DOUBLE); }
 
 // Main light shadow of an opaque surface from the screen (contact shadows, shaders/shadowfx.slang),
 // strength applied: 1 = lit. Only for what the camera's depth buffer shows (not transparent surfaces).
@@ -605,6 +613,35 @@ void meAdditionalLightsDiffuse(float3 positionWS, float3 normalWS, out float3 li
 // ------------------------------------------------------------------------------ indirect diffuse light
 bool meSsgiEnabled() { return meFrame.ssgi.x > 0.5; }
 
+// What a live GI method knows about the light at a place in the air (the grid made for transparent surfaces), for what baked
+// light and light probes do not know about it.
+#if defined(ME_TRANSPARENT) && ME_TRANSPARENT && !ME_TIER_COMPAT
+void meAddGiVolume(inout MEBasePlace place, float3 positionWS)
+{
+    if (meFrame.ssgi.x < 1.5 || place.probes.weight > 0.999)
+        return;
+#if ME_OBJECT_LIGHT
+    if (meHasLightRecord(place.light))
+        return;
+#endif
+    const float4 clip = meWorldToClip(positionWS);
+    const float slices = float(ME_GI_VOLUME_SLICES);
+    const float slice = clamp(log2(max(clip.w, 1e-3) / ME_GI_VOLUME_NEAR) * ME_GI_VOLUME_PER_DOUBLE + 0.5, 0.5, slices - 0.5);
+    const float3 uvw = float3(clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5, slice / (2.0 * slices));
+    const float4 even = meGiVolume.SampleLevel(meSkySampler, uvw, 0);
+    const float3 lean = meGiVolume.SampleLevel(meSkySampler, uvw + float3(0, 0, 0.5), 0).xyz;
+    const float share = (1.0 - place.probes.weight) * meFrame.exposure.y;  // (probes are in nits)
+    const float3 color = even.rgb / max(meLuminance(even.rgb), 1e-6) * share;
+    place.probes.l0 += even.rgb * share;
+    place.probes.l1x += color * lean.x;
+    place.probes.l1y += color * lean.y;
+    place.probes.l1z += color * lean.z;
+    place.probes.weight += (1.0 - place.probes.weight) * even.a;
+}
+#else
+void meAddGiVolume(inout MEBasePlace place, float3 positionWS) {}
+#endif
+
 // The screen-space GI of a point, upsampled from its low resolution: the 4 texels around the point
 // weighted bilinearly x by depth (the point's own view depth against each texel's) x by normal; when
 // none matches (a thin object only the full resolution sees), the texel of the nearest depth.
@@ -749,7 +786,9 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
         return indirect;
     }
 #endif
-    return meBaseIrradiance(light, positionWS, normalWS);
+    MEBasePlace place = meBasePlace(light, positionWS, normalWS);
+    meAddGiVolume(place, positionWS);
+    return meBaseIrradiance(place, normalWS);
 }
 float3 meIndirectDiffuseVisibility(float3 positionWS, float3 normalWS, out float visibility)
 {
@@ -921,7 +960,8 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     float3 coatEnvironment = 0;
 #endif
     float occlusion = saturate(s.occlusion);
-    const MEBasePlace place = meBasePlace(s.light, positionWS, b.n);
+    MEBasePlace place = meBasePlace(s.light, positionWS, b.n);
+    meAddGiVolume(place, positionWS);
     float3 indirect;
     float visibility = -1.0;  // the screen-space GI's (-1: none, GTAO and the base light)
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)

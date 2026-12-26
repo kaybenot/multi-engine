@@ -29,7 +29,7 @@ The renderer's own meshes: structures are built over the vertex buffers that are
 - **Characters and soft bodies**: the nearest ones (*Live light characters* of the quality level) get theirs every frame from the vertices the skinning pass wrote.
 - **Terrain** is not a mesh of the renderer. It comes through `BakeGeometry.h`, the way a bake gets it, in tiles of 32 m (`LiveGround`), and the oldest tile is asked for again every 8 frames, so an edited terrain follows within seconds.
 - **Materials** at a hit are simpler than on screen: base color, emission, their textures and the alpha clip, found by the names of the properties (`MaterialSystem::materialLook`). What a graph computes from other inputs is not followed. That only shows off the screen: where a hit is visible, its real color of the last frame is taken.
-- Transparent objects are not in it.
+- Transparent objects are not in it. (They take its light from the surfaces around them: [ssgi](ssgi.md), section 24.)
 - **What did not change is kept.** Every item's transform, mesh and look stay from frame to frame, and only items that differ from the last frame are worked out again, on several threads. Before that, a forest of 29,000 objects cost 3.6 ms of CPU time per frame on the RTX 3070's computer.
 
 ## 4. The rays and the light they find

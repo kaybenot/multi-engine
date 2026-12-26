@@ -83,7 +83,7 @@ struct MEFrame
     float4 screenShadows; // x = 1 contact shadows (binding 20: r = 1 lit, 0 shadowed), multiplied into opaque surfaces; 2: the main light's whole shadow there
     float4 reserved0;     // always 0: shaders compiled with the removed probe GI read their "GI on" flag here
     // screen-space global illumination (me_lighting.slang: meIndirectDiffuse; bindings 21-23)
-    float4 ssgi;          // x = 1 on, y = intensity, zw = its (low) resolution
+    float4 ssgi;          // x = 1 on, 2 also the grid for transparent surfaces (binding 38), y = intensity, zw = its (low) resolution
     // the wind (me_wind.slang)
     float4 wind;          // xy = where it blows to (x, z; unit length), z = m/s, w = gusts 0..1
     float4 wind2;         // x = 2 pi / size of the gusts (1/m), y = how far they have come (radians)
