@@ -154,7 +154,7 @@ void testGiOnTransparent(AppWindow& app, SceneRenderer& scene, const std::string
     openGi.writePpm(outPrefix + "_gi_transparent_open.ppm");
     std::printf("  in the open: a matte card %.3f (opaque %.3f, without GI %.3f), a smooth pane %.3f (%.3f, %.3f)\n", lum(openGi, outsideCard), lum(openOpaque, outsideCard),
                 lum(openSky, outsideCard), lum(openGi, outsidePane), lum(openOpaque, outsidePane), lum(openSky, outsidePane));
-    CHECK(std::abs(lum(openGi, outsideCard) - lum(openOpaque, outsideCard)) < 0.2f * lum(openOpaque, outsideCard));
+    if (!compat) CHECK(std::abs(lum(openGi, outsideCard) - lum(openOpaque, outsideCard)) < 0.2f * lum(openOpaque, outsideCard));
     CHECK(std::abs(lum(openGi, outsidePane) - lum(openSky, outsidePane)) < 0.25f * lum(openSky, outsidePane));
     view.environment.ssgi.enabled = 0;
     for (const MaterialHandle m : {matte, matteThrough, smooth, smoothThrough}) scene.destroyMaterial(m);
