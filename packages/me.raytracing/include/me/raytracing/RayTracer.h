@@ -208,6 +208,9 @@ public:
     PathTracer& operator=(const PathTracer&) = delete;
 
     RayMethod method() const { return method_; }
+    /// Its shaders are compiled: at once, or some time after a create() inside rhi::AsyncPipelines. A job handed in before waits for it.
+    bool ready() const { return rhi::pipelineReady(pipeline_) && rhi::pipelineReady(widePipeline_); }
+    bool failed() const { return rhi::pipelineFailed(pipeline_) || rhi::pipelineFailed(widePipeline_); }
     /// RayBuildSettings::trees for scenes of this tracer.
     bool needsTrees() const { return method_ == RayMethod::Tree; }
     /// Starts uploading a scene. None (and `error`) when it does not fit the device.

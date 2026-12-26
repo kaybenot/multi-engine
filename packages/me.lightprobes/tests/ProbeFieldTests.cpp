@@ -127,9 +127,13 @@ void testField(Device& d, PathTracer::Choice choice, bool skyOnly) {
     box(w, home + Vec3{0, -4, 0}, {120, 3.5f, 120});  // the ground, up to -0.5
     const std::vector<EntityId> walls = room(w, home + Vec3{8, 0, 0});
     std::string error;
+    const uint64_t compiled = d.app.device().pipelineStats().background;
+    const double asked = now();
     auto f = ProbeField::create(d.app.device(), d.shaders, &error, choice);
     CHECK(f != nullptr);
     if (!f) return;
+    std::printf("  made in %.1f ms\n", (now() - asked) * 1000);
+    if (d.app.device().caps().backgroundPipelines) CHECK(d.app.device().pipelineStats().background > compiled);  // (no frame waits for its shaders)
     ProbeFieldSettings s;
     s.spacing = 1.0f;
     s.range = 14;

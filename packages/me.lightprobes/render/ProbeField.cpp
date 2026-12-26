@@ -23,6 +23,7 @@ int64_t tileOf(double v, double side) { return static_cast<int64_t>(std::floor(v
 
 std::unique_ptr<ProbeField> ProbeField::create(rhi::Device& device, const std::string& shaderDirectory, std::string* error, PathTracer::Choice choice) {
     std::unique_ptr<ProbeField> f(new ProbeField());
+    const rhi::AsyncPipelines async(device);  // (the first time, a driver works on them for half a second: a game goes on meanwhile)
     f->tracer_ = PathTracer::create(device, shaderDirectory, choice, error);
     if (!f->tracer_) return nullptr;
     f->distances_ = DistanceTracer::create(device, shaderDirectory, f->tracer_->method(), error);
@@ -154,7 +155,8 @@ void ProbeField::updateRegion(const World& world, Region& r, const ProbeFieldSet
         ++baked_;
     }
     std::erase_if(r.baking, [](const Baking& b) { return b.drop; });
-    if (r.scene)
+    if (tracer_->failed() || distances_->failed()) error_ = "the shaders that trace rays do not compile on this graphics card";
+    if (r.scene && tracer_->ready() && distances_->ready())
         while (r.baking.size() < kAtOnce && startBake(r, g, s, day)) {}
     for (Generation& each : r.generations)
         if (each.dirty) rebuild(each);

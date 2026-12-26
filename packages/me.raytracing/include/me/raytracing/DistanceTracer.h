@@ -97,6 +97,8 @@ public:
     ~DistanceTracer();
     DistanceTracer(const DistanceTracer&) = delete;
     DistanceTracer& operator=(const DistanceTracer&) = delete;
+    bool ready() const { return rhi::pipelineReady(pipeline_); }  // as PathTracer::ready()
+    bool failed() const { return rhi::pipelineFailed(pipeline_); }
     std::unique_ptr<DistanceJob> createJob(std::shared_ptr<RayScene> scene, const std::vector<DistancePlace>& places, const DistanceSettings& settings,
                                            std::string* error = nullptr);
 
