@@ -7,6 +7,7 @@
 //   - an "unsaved changes" dialog shows in editor_state with its buttons, editor_ui_action answers it;
 //   - editor_ui_action opens a window from a menu and changes a value in the Inspector (seen in the scene);
 //   - view_screenshot and editor_screenshot work in the background;
+//   - material_create makes a Standard Lit material when no shader is given;
 //   - in play mode ui_interact and play_pointer click buttons of a UI document (the game's events and actions run);
 //   - the background's frame limit holds while nothing happens.
 // The report is JSON (--report, or Library/agent-selftest.json of the project); the editor quits with exit code 0 when
@@ -20,7 +21,9 @@
 
 #include "EditorApp.h"
 #include "ProjectTools.h"
+#include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
+#include "me/editor/StandardLit.h"
 #include "mcp/McpServer.h"
 
 namespace me::editor {
@@ -173,7 +176,25 @@ bool EditorApp::prepareAgentSelfTest() {
             call("editor_screenshot", {{"maxWidth", 640}});
             check("editor_screenshot in the background", !lastImage.is_null() && lastImage.value("data", std::string()).size() > 100);
 
-            // 6. the game's UI in play mode: ui_interact, play_pointer
+            // 6. a material: without a shader it is Standard Lit, by name Layered Lit
+            const auto shaderOf = [&](json args) {
+                const json made = call("material_create", std::move(args), true);
+                if (!made.contains("path")) return made.dump();  // the tool's error
+                std::ifstream file(options_.project / fs::path(made.value("path", std::string())));
+                const json material = json::parse(file, nullptr, false);
+                return material.is_object() ? material.value("shader", std::string()) : made.dump();
+            };
+            const std::string standard = AssetDatabase::idToString(kStandardLitId);
+            const json values{{"_BaseColor", {0.95, 0.95, 0.95, 1}}, {"_Metallic", {1, 0, 0, 0}}};
+            const std::string plain = shaderOf({{"path", "Assets/Materials/AgentPlain.mat"}, {"values", values}});
+            const std::string empty = shaderOf({{"path", "Assets/Materials/AgentEmpty.mat"}, {"shader", ""}});
+            const std::string typed = shaderOf({{"path", "Assets/Materials/AgentTyped.mat"}, {"type", "standard"}});
+            check("material_create: Standard Lit without a shader", plain == standard && empty == standard && typed == standard,
+                  json{{"plain", plain}, {"empty", empty}, {"typed", typed}});
+            const std::string layered = shaderOf({{"path", "Assets/Materials/AgentLayered.mat"}, {"shader", "Layered Lit"}});
+            check("material_create: Layered Lit by name", layered.size() == 16 && layered != standard, layered);
+
+            // 7. the game's UI in play mode: ui_interact, play_pointer
             call("ui_document", {{"path", "Assets/UI/AgentSelfTest.meui"}, {"content", json::parse(kTestDocument)}});
             call("scene_create_entity", {{"name", "HUD"}, {"components", {{"UiDocument", {{"document", "Assets/UI/AgentSelfTest.meui"}}}, {"ClientOnly", json::object()}}}});
             call("play_start", {{"clients", 1}});
@@ -216,7 +237,7 @@ bool EditorApp::prepareAgentSelfTest() {
             check("play_pointer: a button clicked at its pixels", afterPointer == "reset", json{{"status", afterPointer}});
             call("play_stop");
 
-            // 7. the frame limit while nothing happens (no tool call for a while: idle)
+            // 8. the frame limit while nothing happens (no tool call for a while: idle)
             std::this_thread::sleep_for(std::chrono::milliseconds(2600));
             const int before = framesDrawn_.load();
             std::this_thread::sleep_for(std::chrono::seconds(2));
