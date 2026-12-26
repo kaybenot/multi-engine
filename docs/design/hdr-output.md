@@ -1,6 +1,6 @@
 # HDR on the display
 
-Status: **written; tested without an HDR display** (§6). Nobody has looked at it on a real monitor yet. Affects: `me.graphics` (`Hdr.h`, the swapchain, the window), `me.graphics.webgpu` (browsers), `me.render.universal` (tone curves, the camera's picture), `me.rendering` (`DisplaySettings` in C#), the frame generators of `me.upscaling.*`, Project Settings → Player.
+Status: **written; works on a real HDR monitor** (§6). How it looks there has not been judged yet. Affects: `me.graphics` (`Hdr.h`, the swapchain, the window), `me.graphics.webgpu` (browsers), `me.render.universal` (tone curves, the camera's picture), `me.rendering` (`DisplaySettings` in C#), the frame generators of `me.upscaling.*`, Project Settings → Player.
 
 ## 1. The problem
 
@@ -48,9 +48,12 @@ HDR10 and scRGB signals are for a picture with Rec.709 colors: the renderer has 
 - Every tonemapper on a gray ramp of 16 stops at headroom 1, 1.05, 2, 5 and 12.5: the SDR picture at 1, the same up to middle gray at all of them, never darker for a brighter input, never above the peak, at least 80 % of the peak reached. The curves are written to `<out>_hdr_curves.csv`.
 - The signal in all three formats read back and compared with the nits that went in: less than one step apart.
 - Frames with every kind of anti-aliasing; an SDR frame after HDR equal to the one before it; a window in `simulate` with the UI as bright as in SDR; asking for HDR where there is none.
+- HDR turned on and off at render scales 0.5, 1 and 1.5, and while frames are generated: the depth has the render resolution and can be copied, and the picture is the one of a view that was HDR from the start.
 - The pictures of the other renderer tests from before and after the change: the same bytes.
 
-**Not checked: a real HDR monitor**, so neither the swapchain in HDR10 and scRGB nor what drivers, Windows, frame generators and browsers make of it. The XeSS code for Windows was only checked by a compiler.
+On a real HDR monitor (2026-12-26, RTX 3070, driver 616.92, 2560x1440, with validation): HDR10, scRGB and off, a changed window size, a borderless window and full screen, FSR and XeSS upscaling and frame generation. The game read white at 140 and the peak at 560 nits by itself. One fault was found and fixed: switching HDR at an unchanged window size left the view with a depth buffer of the window's size that could not be copied. XeSS Frame Generation reported that as Vulkan errors, and a render scale other than 1 drew with a depth of the wrong size. The render itself makes the depth now.
+
+**Not checked:** how HDR looks (it needs eyes, screenshots do not show it), HDR turned on and off in Windows while a game runs, scRGB with frame generation, DLSS Frame Generation, Linux with Wayland, browsers on an HDR monitor.
 
 ## 7. Limits
 

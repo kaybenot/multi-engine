@@ -702,6 +702,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const uint32_t height_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(outHeight) * renderScale)));
     if (target.depthWidth != width_ || target.depthHeight != height_ || !target.depth.image) {
         destroyImageLater(target.depth);
+        // SAMPLED: renderer features read it (Scene Depth in full-screen passes); TRANSFER_SRC: frame generators and depthImage() copy it
         if (!createImage(target.depth, "Target Depth", kDepthFormat, rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc,
                          rhi::aspect::Depth, width_, height_))
             return;

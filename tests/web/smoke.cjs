@@ -140,11 +140,17 @@ async function travel(page, errors, seen) {
   if (!(await sees)) return errors.push('the loading screen of the map Arena did not go');
   // The angle is logged every 30 frames, and the wall over the whole page takes SwiftShader up to 1.2 s a frame on a slow runner.
   if (!(await seen(/web smoke: client frame \d+, spin [\d.]+/, 120000))) errors.push('no replicated angle in the map Arena');
-  await page.evaluate(heard, [kHum, kMusic]);  // (what was heard so far)
-  await new Promise((r) => setTimeout(r, 4000));
-  const hum = [...((await page.evaluate(heard, [kHum, kMusic])).beeps ?? [0])].sort((a, b) => a - b);
-  const level = hum[Math.floor(hum.length / 2)], after = await middle(page);
-  console.log(`the map Arena: the color in the middle ${after}, its sound ${level?.toFixed(3)}`);
+  // The map's sound starts with a frame after the loading screen, and a single frame can take many seconds here: listen until it is
+  // there. It has to be heard in most of the four seconds, not only for a moment.
+  let level = 0;
+  for (const until = Date.now() + 60000; !(level > 0.05) && Date.now() < until;) {
+    await page.evaluate(heard, [kHum, kMusic]);  // (what was heard so far)
+    await new Promise((r) => setTimeout(r, 4000));
+    const hum = [...((await page.evaluate(heard, [kHum, kMusic])).beeps ?? [])].sort((a, b) => a - b);
+    level = hum[Math.floor(hum.length / 2)] ?? 0;
+  }
+  const after = await middle(page);
+  console.log(`the map Arena: the color in the middle ${after}, its sound ${level.toFixed(3)}`);
   if (!(after[0] > 2 * after[1])) errors.push(`the wall of the map Arena is not seen: ${after}`);
   if (!(level > 0.05)) errors.push(`the sound of the map Arena is not heard: ${level}`);
 }

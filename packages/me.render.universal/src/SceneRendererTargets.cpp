@@ -181,7 +181,10 @@ bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     Target& t = targets_[current_];
     if (width == t.width && height == t.height && t.color.image && t.hdrPicture == t.hdr.active) return false;
     destroyImageLater(t.color);
+    // render() makes the depth: only it knows the resolution the scene is drawn at (render scale)
     destroyImageLater(t.depth);
+    t.depthWidth = t.depthHeight = 0;
+    t.depthState = {};
     t.width = width;
     t.height = height;
     t.hdrPicture = t.hdr.active;
@@ -189,10 +192,7 @@ bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     // part of the screen); TRANSFER_DST: other cameras' pictures are copied into it (split screen), or it is cleared
     if (!createImage(t.color, "View Color", t.hdrPicture ? kHdrOutputFormat : kColorFormat,
                      rhi::texture_usage::ColorAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc | rhi::texture_usage::TransferDst,
-                     rhi::aspect::Color, t.width, t.height) ||
-        // SAMPLED: renderer features read the depth (Scene Depth in full-screen passes)
-        !createImage(t.depth, "View Depth", kDepthFormat, rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled, rhi::aspect::Depth,
-                     t.width, t.height)) {
+                     rhi::aspect::Color, t.width, t.height)) {
         logError("failed to create a {}x{} scene target", width, height);
         return true;
     }

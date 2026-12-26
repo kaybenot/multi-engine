@@ -307,6 +307,29 @@ void testUpscaling(AppWindow& app, SceneRenderer& scene, const std::string& outP
         CHECK(second.frames[second.frames.size() - 2].frame + 1 == g.frame);
     }
     CHECK(second.presented > 0 && second.markers > 0 && second.swapchains == 1);
+    // HDR turned on and off while frames are generated, at the window's resolution and under it: the pictures handed over fit the
+    // frame and can be copied (a generator that presents through another API does that)
+    HdrState hdr;
+    hdr.active = true;
+    hdr.output = HdrOutput::Hdr10;
+    hdr.format = rhi::Format::RGB10A2Unorm;
+    hdr.paperWhite = hdr.uiWhite = 200;
+    hdr.peak = 1000;
+    for (const float scale : {1.0f, 0.5f})
+        for (const HdrState& state : {HdrState{}, hdr, HdrState{}}) {
+            QualityLevel q = native;
+            q.antiAliasing = AntiAliasing::TAA;
+            q.renderScale = scale;
+            scene.setHdr(state);
+            scene.ensureTarget(W, H);
+            for (int i = 0; i < 2; ++i) show(q, 1);
+            const TemporalFrame& g = second.frames.back();
+            CHECK(g.renderWidth == static_cast<uint32_t>(std::lround(W * scale)));
+            for (const rhi::Texture image : {g.depth.texture, g.motion.texture, g.hudless.texture})
+                CHECK((device.textureDesc(image).usage & rhi::texture_usage::TransferSrc) != 0);
+            for (const rhi::Texture image : {g.depth.texture, g.motion.texture})
+                CHECK(device.textureDesc(image).width == g.renderWidth && device.textureDesc(image).height == g.renderHeight);
+        }
     const size_t prepared = second.frames.size();
     show(native, 0);
     show(native, 0);
