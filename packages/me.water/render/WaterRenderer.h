@@ -103,7 +103,7 @@ private:
     bool createGrid(Grid& grid, uint32_t resolution);
     rhi::ResourceSet writeSet(uint32_t frameIndex, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::Buffer amplitudes, rhi::Buffer rows,
                              rhi::TextureView displacement, rhi::TextureView derivatives, rhi::TextureView color, rhi::TextureView depth, rhi::Buffer phases);
-    rhi::Pipeline surfacePipeline(rhi::Format color, rhi::Format depth);
+    rhi::Pipeline surfacePipeline(rhi::Format color, rhi::Format depth, uint32_t without = 0, rhi::PipelineMode mode = rhi::PipelineMode::Default);
     rhi::Pipeline underwaterPipeline(rhi::Format color);
     void beginFrame(uint32_t frameIndex);
 
@@ -114,6 +114,7 @@ private:
     rhi::Sampler repeat_ = {}, clamp_ = {};
     rhi::Pipeline rows_ = {}, columns_ = {}, derivatives_ = {};
     std::unordered_map<uint64_t, rhi::Pipeline> graphics_;
+    LeanForms leanSurface_;  // of the surface's pipelines
     std::vector<std::unique_ptr<Spectrum>> spectra_;
     Grid oceanGrid_[2], localGrid_;  // ocean: 128 / 256 cells per side
     struct FramePools {

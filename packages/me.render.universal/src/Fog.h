@@ -107,6 +107,7 @@ private:
     rhi::PipelineLayout layout_ = {};
     rhi::Sampler sampler_ = {};
     rhi::Pipeline inject_ = {}, integrate_ = {};
+    LeanForms leanInject_;
     std::unordered_map<uint32_t, rhi::Pipeline> apply_;  // color format -> pipeline
     Volume3D dummy_;
     std::unordered_map<uint32_t, TargetState> targets_;

@@ -8,7 +8,7 @@
 // Nits x 0.001, premultiplied by alpha (1: something is there, 0: the sky), along the axes of each probe's box.
 [[vk::binding(29, 0)]] TextureCubeArray<float4> meReflectionProbeCubes;
 
-bool meHasReflectionProbes() { return meFrame.reflectionProbes.x > 0.5; }
+bool meHasReflectionProbes() { return meUsesReflectionProbes && meFrame.reflectionProbes.x > 0.5; }
 
 float meLuminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 

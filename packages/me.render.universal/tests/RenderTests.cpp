@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lean-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -467,12 +467,16 @@ bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes w
 bool g_materialsOnly = false;  // --materials-only: of the GPU tests only Standard Lit's maps, Layered Lit and normal maps placed in the world
 bool g_lightPatternsOnly = false;  // --light-patterns-only: cookies and IES profiles
 bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear coat, cloth and glass
+bool g_leanOnly = false;      // --lean-only: of the GPU tests only lean pipelines
+bool g_lean = false;          // --lean: every GPU test draws with lean pipelines
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
     if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))
         ++g_vulkanErrors;
+    // the validation layers call some mistakes warnings: a texture's format that is not the shader's reads as anything
+    if (level == LogLevel::Warn && message.starts_with("[vulkan] validation:")) ++g_vulkanErrors;
     std::fprintf(level == LogLevel::Error ? stderr : stdout, "%.*s\n", static_cast<int>(message.size()), message.data());
 }
 
@@ -1001,6 +1005,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 #include "layers_test.inl"
 #include "world_normals_test.inl"
 #include "light_patterns_test.inl"
+#include "lean_test.inl"
 
 #include "occlusion_test.inl"
 #include "still_test.inl"
@@ -2074,10 +2079,12 @@ int testGpu(const std::string& outPrefix, bool validation) {
         app.shutdown();
         return 1;
     }
+    if (g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Always);
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_leanOnly) {
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
+        if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
         if (g_materialsOnly) {
             testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
@@ -3261,6 +3268,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testMaterialTypes(app, scene, outPrefix);
     testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
     testLightPatterns(app, scene, outPrefix);
+    testLeanPipelines(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);
     testTerrainStreaming(app, scene, outPrefix);
@@ -4141,6 +4149,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--materials-only") == 0) g_materialsOnly = true;
         else if (std::strcmp(argv[i], "--light-patterns-only") == 0) g_lightPatternsOnly = true;
         else if (std::strcmp(argv[i], "--material-types-only") == 0) g_materialTypesOnly = true;
+        else if (std::strcmp(argv[i], "--lean-only") == 0) g_leanOnly = true;
+        else if (std::strcmp(argv[i], "--lean") == 0) g_lean = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());
@@ -4169,6 +4179,7 @@ int main(int argc, char** argv) {
     testSunTransmittance();
     testShaderVariants();
     testDepthOnlyVertices();
+    testLeanCode();
     testShaderTrace();
     // what the packages register when they are loaded: terrains, water, effects
     registerTerrainRendering();
