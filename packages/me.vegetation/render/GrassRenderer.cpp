@@ -95,6 +95,7 @@ void GrassRenderer::shutdown() {
     for (const auto& [key, p] : pipelines_)
         if (p) device_->destroyPipeline(p);
     pipelines_.clear();
+    lean_.destroy(*device_);
     if (layout_) device_->destroyPipelineLayout(layout_);
     if (setLayout_) device_->destroySetLayout(setLayout_);
     layout_ = {};
@@ -214,13 +215,20 @@ bool GrassRenderer::prepare(const ExtensionFrame& in, const PlantsOfWorld& plant
 
 // ================================================================================ drawing
 
-rhi::Pipeline GrassRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp) {
+rhi::Pipeline GrassRenderer::drawPipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples) {
+    const rhi::Pipeline full = pipeline(kind, color, depth, samples, false);
+    if (kind != 0) return full;
+    return post_->lean(lean_, full, "grass.psGrass",
+                       [&](uint32_t without, rhi::PipelineMode mode) { return pipeline(kind, color, depth, samples, false, without, mode); });
+}
+
+rhi::Pipeline GrassRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp, uint32_t without, rhi::PipelineMode mode) {
     const uint64_t key = (uint64_t(kind) << 60) | (uint64_t(depthClamp) << 59) | (uint64_t(samples & 15) << 52) | (uint64_t(static_cast<uint32_t>(color)) << 24) |
                          static_cast<uint32_t>(depth);
-    if (const auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
+    if (const auto it = pipelines_.find(key); without == 0 && it != pipelines_.end()) return it->second;
     const char* psName = kind == 0 ? "psGrass" : "psGrassPrepass";
     const rhi::ShaderModule vs = post_->module("grass.vsGrass");
-    const rhi::ShaderModule ps = kind == 2 ? rhi::ShaderModule{} : post_->module(std::string("grass.") + psName);
+    const rhi::ShaderModule ps = kind == 2 ? rhi::ShaderModule{} : post_->module(std::string("grass.") + psName, without);
     rhi::Pipeline pipeline = {};
     if (vs && (ps || kind == 2)) {
         rhi::GraphicsPipelineDesc d;
@@ -249,10 +257,11 @@ rhi::Pipeline GrassRenderer::pipeline(int kind, rhi::Format color, rhi::Format d
         d.colorFormats = std::span<const rhi::Format>(&color, colors);
         d.depthFormat = depth;
         d.layout = layout_;
+        d.mode = mode;
         pipeline = device_->createGraphicsPipeline(d);
         if (!pipeline) logError("grass: pipeline {} could not be created", kind);
     }
-    pipelines_[key] = pipeline;
+    if (without == 0) pipelines_[key] = pipeline;  // (a lean one: LeanForms keeps it)
     return pipeline;
 }
 
@@ -285,7 +294,7 @@ uint64_t GrassRenderer::draw(rhi::CommandList& cmd, const std::vector<Draw>& dra
 
 void GrassRenderer::drawCamera(RGContext& c, const ExtensionDraw& d, int kind) {
     if (camera_.empty() || !d.frameSet) return;
-    const rhi::Pipeline p = pipeline(kind, c.colorFormats[0], c.depthFormat, c.samples, false);
+    const rhi::Pipeline p = drawPipeline(kind, c.colorFormats[0], c.depthFormat, c.samples);
     if (!p) return;
     c.cmd.bindPipeline(rhi::BindPoint::Graphics, p);
     const uint64_t triangles = draw(c.cmd, camera_, d.frameSet, d.frameOffset, d.materialOffset);

@@ -444,6 +444,47 @@ void csPathTrace(uint3 id : SV_DispatchThreadID)
     rtResults[at] = sum;
 }
 
+// The same with a group per receiver, whose threads share its samples. One after the other they would keep a card waiting for a
+// few threads: what a few probes need takes a fraction of the time this way.
+static const uint RT_WIDE = 64;
+groupshared RtResult rtParts[RT_WIDE];
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csPathTraceWide(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    const uint at = rtPortion.firstReceiver + group.x;
+    const RtReceiver receiver = rtReceivers[at];
+    RtResult sum;
+    sum.light = 0.0;
+    sum.alongX = 0.0;
+    sum.alongY = 0.0;
+    sum.alongZ = 0.0;
+    for (uint i = thread; i < rtPortion.samples; i += RT_WIDE)
+        rtSample(receiver, rtPortion.firstSample + i, sum);
+    rtParts[thread] = sum;
+    GroupMemoryBarrierWithGroupSync();
+    if (thread != 0)
+        return;
+    if (rtPortion.firstSample > 0)
+        sum = rtResults[at];
+    else
+    {
+        sum.light = 0.0;
+        sum.alongX = 0.0;
+        sum.alongY = 0.0;
+        sum.alongZ = 0.0;
+    }
+    for (uint t = 0; t < RT_WIDE; ++t)
+    {
+        sum.light += rtParts[t].light;
+        sum.alongX += rtParts[t].alongX;
+        sum.alongY += rtParts[t].alongY;
+        sum.alongZ += rtParts[t].alongZ;
+    }
+    rtResults[at] = sum;
+}
+
 // How much of the lights that have a channel is visible from receivers (shadow masks): light counts the rays that arrive,
 // alongX all of them.
 [shader("compute")]

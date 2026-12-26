@@ -154,7 +154,8 @@ void PostProcess::destroyImage(Image& image) {
 
 // ================================================================================== init
 
-bool PostProcess::init(rhi::Device& context, const std::string& shaderDirectory, std::string* error) {
+bool PostProcess::init(rhi::Device& context, const std::string& shaderDirectory, LeanPipelines& lean, std::string* error) {
+    lean_ = &lean;
     ctx_ = &context;
     rhi::Device& device = *ctx_;
     uniformAlignment_ = std::max<size_t>(16, device.caps().uniformOffsetAlignment);
@@ -284,16 +285,24 @@ void PostProcess::prewarm(AntiAliasing aa, rhi::Format output, rhi::Format hdr) 
         computePipeline(e);
 }
 
-rhi::ShaderModule PostProcess::module(const std::string& entry) {
-    if (auto it = modules_.find(entry); it != modules_.end()) return it->second;
-    const std::vector<uint32_t> code = readSpirv(shaderDirectory_ + "/" + entry + rhi::shaderFileSuffix(ctx_->caps()));
+rhi::ShaderModule PostProcess::module(const std::string& entry, uint32_t without) {
+    const std::string key = without ? entry + "-" + std::to_string(without) : entry;
+    if (auto it = modules_.find(key); it != modules_.end()) return it->second;
+    std::vector<uint32_t> code = readSpirv(shaderDirectory_ + "/" + entry + rhi::shaderFileSuffix(ctx_->caps()));
+    if (without) code = withoutShaderFeatures(std::move(code), without);
     rhi::ShaderModule m = {};
     if (!code.empty()) {
         m = ctx_->createShader({code, {}}, entry.c_str());
     }
     if (!m) logError("post-processing: shader {}{} is missing or invalid", entry, rhi::shaderFileSuffix(ctx_->caps()));
-    modules_[entry] = m;
+    modules_[key] = m;
     return m;
+}
+
+uint32_t PostProcess::features(const std::string& entry) {
+    const auto [it, added] = features_.try_emplace(entry, 0u);
+    if (added) it->second = shaderFeatures(readSpirv(shaderDirectory_ + "/" + entry + rhi::shaderFileSuffix(ctx_->caps())));
+    return it->second;
 }
 
 static std::string entryName(const std::string& entry) { return entry.substr(entry.find('.') + 1); }

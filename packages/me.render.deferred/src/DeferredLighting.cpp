@@ -45,6 +45,7 @@ public:
             return false;
         }
         device_ = in.device;
+        lean_ = in.lean;
         rhi::Device& device = *device_;
         const std::string suffix = rhi::shaderFileSuffix(device.caps());
         for (size_t i = 0; i < 2; ++i) {
@@ -54,6 +55,8 @@ public:
             if (vs.empty() || ps.empty()) return false;
             stages_[i].vs = device.createShader({vs, {}}, vsName.c_str());
             stages_[i].ps = device.createShader({ps, {}}, psName.c_str());
+            stages_[i].features = shaderFeatures(ps);
+            stages_[i].code = ps;
         }
         rhi::SamplerDesc point;
         point.magFilter = point.minFilter = rhi::Filter::Nearest;
@@ -78,6 +81,7 @@ public:
         for (auto& [key, pipeline] : pipelines_)
             if (pipeline) device.destroyPipeline(pipeline);
         pipelines_.clear();
+        leanForms_.destroy(device);
         for (FramePools& f : frames_) {
             for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
             f = FramePools{};
@@ -130,7 +134,7 @@ public:
 
     void recordLighting(const LightingPathFrame& f) override {
         RenderGraph& g = *f.graph;
-        const rhi::Pipeline pipeline = lightingPipeline(g.desc(f.color).format, f.samples);
+        const rhi::Pipeline pipeline = leanPipeline(lightingPipeline(g.desc(f.color).format, f.samples), g.desc(f.color).format, f.samples);
         if (!pipeline) return;
         RGGroup group(g, "Deferred");
         const std::array<RGTexture, 3> targets = targets_;
@@ -178,6 +182,8 @@ private:
 
     struct Stages {
         rhi::ShaderModule vs = {}, ps = {};
+        uint32_t features = 0;       // of the fragment stage (ShaderFeature)
+        std::vector<uint32_t> code;  // the fragment stage, for its lean forms
     };
     struct Entries {
         const char *vs, *ps;
@@ -187,11 +193,18 @@ private:
     rhi::Pipeline lightingPipeline(rhi::Format color, uint32_t samples) {
         const std::pair<rhi::Format, uint32_t> key{color, samples};
         if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
+        const rhi::Pipeline pipeline = createLighting(color, samples, stages_[samples > 1 ? 1 : 0].ps, rhi::PipelineMode::Default);
+        if (!pipeline) logWarn("deferred lighting: no pipeline for the camera color (format {}, {} samples)", static_cast<uint32_t>(color), samples);
+        pipelines_[key] = pipeline;
+        return pipeline;
+    }
+
+    rhi::Pipeline createLighting(rhi::Format color, uint32_t samples, rhi::ShaderModule fragment, rhi::PipelineMode mode) {
         const size_t kind = samples > 1 ? 1 : 0;
         rhi::GraphicsPipelineDesc d;
         d.vertex = stages_[kind].vs;
         d.vertexEntry = kEntries[kind].vs;
-        d.fragment = stages_[kind].ps;
+        d.fragment = fragment;
         d.fragmentEntry = kEntries[kind].ps;
         d.samples = samples;
         d.layout = layout_;
@@ -202,10 +215,21 @@ private:
         d.colorFormats = std::span<const rhi::Format>(&color, 1);
         d.blend = std::span<const rhi::BlendState>(&blend, 1);
         d.name = samples > 1 ? "Deferred lighting (MSAA)" : "Deferred lighting";
-        rhi::Pipeline pipeline = device_->createGraphicsPipeline(d);
-        if (!pipeline) logWarn("deferred lighting: no pipeline for the camera color (format {}, {} samples)", static_cast<uint32_t>(color), samples);
-        pipelines_[key] = pipeline;
-        return pipeline;
+        d.mode = mode;
+        return device_->createGraphicsPipeline(d);
+    }
+
+    // Without the light probes, lightmaps, ... that the view has none of (docs/design/lean-pipelines.md).
+    rhi::Pipeline leanPipeline(rhi::Pipeline full, rhi::Format color, uint32_t samples) {
+        if (!lean_) return full;
+        const Stages& stages = stages_[samples > 1 ? 1 : 0];
+        return leanForms_.pick(*lean_, full, stages.features, [&](uint32_t without, rhi::PipelineMode mode) {
+            const std::vector<uint32_t> code = withoutShaderFeatures(stages.code, without);
+            const rhi::ShaderModule fragment = device_->createShader({code, {}}, "deferred.psDeferredLighting (lean)");
+            const rhi::Pipeline pipeline = fragment ? createLighting(color, samples, fragment, mode) : rhi::Pipeline{};
+            device_->destroyShader(fragment);
+            return pipeline;
+        });
     }
 
     // A set 1 from this frame slot's pools (reset when the slot comes around again).
@@ -239,6 +263,8 @@ private:
     }
 
     rhi::Device* device_ = nullptr;
+    LeanPipelines* lean_ = nullptr;  // the renderer's
+    LeanForms leanForms_;
     Stages stages_[2];  // one sample per pixel, MSAA
     std::array<RGTexture, 3> targets_{};  // of the view between recordGBuffer() and recordLighting()
     rhi::Sampler sampler_ = {};

@@ -380,6 +380,7 @@ int testGpu(const fs::path& folder, const std::string& picture, bool must) {
         Courtyard yard(w);
         render::SceneRenderer scene;
         CHECK(scene.init(device, ws.shaderDirectory, &error));
+        scene.leanPipelines().setMode(render::LeanPipelines::Mode::Always);  // (without the code of what these views have none of)
 
         // ------------------------------------------------ drawing
         const uint32_t W = 480, H = 270;

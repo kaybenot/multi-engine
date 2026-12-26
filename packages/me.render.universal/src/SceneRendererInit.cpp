@@ -341,7 +341,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     post_ = std::make_unique<PostProcess>();
     {
         std::string postError;
-        if (!post_->init(context, shaderDirectory, &postError)) {
+        if (!post_->init(context, shaderDirectory, lean_, &postError)) {
             logWarn("post-processing is unavailable ({}): the image is shown without exposure and tonemapping", postError);
             post_->shutdown();
             post_.reset();

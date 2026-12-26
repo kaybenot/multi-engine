@@ -53,59 +53,82 @@ uint texelAt(int2 p)
 }
 float3 toScene(float3 v) { return settings.axes[0].xyz * v.x + settings.axes[1].xyz * v.y + settings.axes[2].xyz * v.z; }
 
+// A group per place, whose threads share its rays: the squares between four texels, each with side x side rays. One thread for
+// all of them would keep the card waiting for thousands of rays one after the other, however few places there are.
+static const uint CELLS = (DISTANCE_SIDE - 1) * (DISTANCE_SIDE - 1);
+static const uint THREADS = 72;
+groupshared float4 cellSums[CELLS];  // of its rays, for its texels (0, 0), (1, 0), (0, 1), (1, 1)
+groupshared uint cellBacks[CELLS];
+groupshared uint seen[27];
+
 [shader("compute")]
-[numthreads(8, 1, 1)]
-void csProbeDistance(uint3 id : SV_DispatchThreadID)
+[numthreads(72, 1, 1)]
+void csProbeDistance(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    if (id.x >= portion.count)
-        return;
-    const uint at = portion.first + id.x;
+    const uint at = portion.first + group.x;
     const DistancePlace place = places[at];
     const float reach = settings.axes[0].w * place.step;
     const uint side = uint(settings.axes[1].w);
-    DistanceResult r;
-    float back = 0.0;
+    const uint across = side * (DISTANCE_SIDE - 1);
     RtRay ray;
     ray.origin = place.position;
     ray.tMin = 0.0;
     // Every ray counts for the texels bilinear filtering blends at its place in the map: from these
     // sums DistanceTracer.cpp finds the texels that give, filtered, what the rays met.
-    float sums[DISTANCE_SIDE * DISTANCE_SIDE];
-    for (uint t = 0; t < DISTANCE_SIDE * DISTANCE_SIDE; ++t)
-        sums[t] = 0.0;
-    const uint across = side * (DISTANCE_SIDE - 1);
-    for (uint i = 0; i < across * across; ++i)
+    for (uint cell = thread; cell < CELLS; cell += THREADS)
     {
-        const float2 uv = (float2(float(i % across), float(i / across)) + 0.5) / float(across);
-        const float3 d = octaDirection(uv);
-        ray.direction = toScene(d);
-        ray.tMax = reach;
-        const RtHit hit = rtNearest(ray, rtHash(at * 0x9E3779B1u + i));
-        const float steps = (hit.t < 0.0 ? reach : min(hit.t, reach)) / place.step;
-        const float near = 1.0 / max(steps * (abs(d.x) + abs(d.y) + abs(d.z)), 0.01);
-        const float2 p = uv * float(DISTANCE_SIDE - 1);
-        const float2 lo = floor(p), f = p - lo;
-        for (uint c = 0; c < 4; ++c)
+        const uint2 corner = uint2(cell % (DISTANCE_SIDE - 1), cell / (DISTANCE_SIDE - 1));
+        float4 sums = 0.0;
+        uint backs = 0;
+        for (uint r = 0; r < side * side; ++r)
         {
-            const int2 corner = int2(int(c & 1), int(c >> 1));
-            sums[texelAt(int2(lo) + corner)] += near * (corner.x == 0 ? 1.0 - f.x : f.x) * (corner.y == 0 ? 1.0 - f.y : f.y);
+            const float2 f = (float2(float(r % side), float(r / side)) + 0.5) / float(side);
+            const float3 d = octaDirection((float2(corner) + f) / float(DISTANCE_SIDE - 1));
+            ray.direction = toScene(d);
+            ray.tMax = reach;
+            const uint i = (corner.y * side + r / side) * across + corner.x * side + r % side;
+            const RtHit hit = rtNearest(ray, rtHash(at * 0x9E3779B1u + i));
+            const float steps = (hit.t < 0.0 ? reach : min(hit.t, reach)) / place.step;
+            const float near = 1.0 / max(steps * (abs(d.x) + abs(d.y) + abs(d.z)), 0.01);
+            sums += near * float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+            if (hit.t >= 0.0 && rtSurface(hit, ray.direction).back)
+                ++backs;
         }
-        if (hit.t >= 0.0 && rtSurface(hit, ray.direction).back)
-            back += 1.0;
+        cellSums[cell] = sums;
+        cellBacks[cell] = backs;
     }
-    for (uint t2 = 0; t2 < DISTANCE_SIDE * DISTANCE_SIDE; ++t2)
-        r.nearness[t2] = sums[t2];
-    r.free = 0;
-    for (uint n = 0; n < 27; ++n)
+    if (thread < 27)
     {
-        if (n == 13)
-            continue;
-        const float3 step = float3(float(n % 3), float((n / 3) % 3), float(n / 9)) - 1.0;
-        ray.direction = toScene(step) * place.step;
-        ray.tMax = 1.0;
-        if (!rtBlocked(ray, rtHash(at * 27u + n)))
-            r.free |= 1u << n;
+        bool open = false;
+        if (thread != 13)
+        {
+            const float3 step = float3(float(thread % 3), float((thread / 3) % 3), float(thread / 9)) - 1.0;
+            ray.direction = toScene(step) * place.step;
+            ray.tMax = 1.0;
+            open = !rtBlocked(ray, rtHash(at * 27u + thread));
+        }
+        seen[thread] = open ? 1u : 0u;
     }
-    r.back = uint(back / float(across * across) * 65535.0 + 0.5);
-    results[at] = r;
+    GroupMemoryBarrierWithGroupSync();
+    if (thread != 0)
+        return;
+    DistanceResult result;
+    for (uint t = 0; t < DISTANCE_SIDE * DISTANCE_SIDE; ++t)
+        result.nearness[t] = 0.0;
+    uint back = 0;
+    for (uint c = 0; c < CELLS; ++c)
+    {
+        const int2 corner = int2(int(c % (DISTANCE_SIDE - 1)), int(c / (DISTANCE_SIDE - 1)));
+        const float4 sums = cellSums[c];
+        result.nearness[texelAt(corner)] += sums.x;
+        result.nearness[texelAt(corner + int2(1, 0))] += sums.y;
+        result.nearness[texelAt(corner + int2(0, 1))] += sums.z;
+        result.nearness[texelAt(corner + int2(1, 1))] += sums.w;
+        back += cellBacks[c];
+    }
+    result.free = 0;
+    for (uint n = 0; n < 27; ++n)
+        result.free |= seen[n] << n;
+    result.back = uint(float(back) / float(across * across) * 65535.0 + 0.5);
+    results[at] = result;
 }

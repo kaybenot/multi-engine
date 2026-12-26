@@ -178,7 +178,10 @@ private:
     void select(const TerrainData& data, Vec3 origin, const float* ranges, uint32_t levels, const float planes[6][4], bool skipNear,
                 std::vector<Patch> (&out)[5], std::vector<PatchBounds> (*bounds)[5] = nullptr) const;
     ViewDraw emit(std::vector<Patch> (&lists)[5]);
-    rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp);
+    // For this view: without the code of the light probes, decals, ... it has none of (LeanPipelines.h).
+    rhi::Pipeline drawPipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples);
+    rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp, uint32_t without = 0,
+                           rhi::PipelineMode mode = rhi::PipelineMode::Default);
     void drawView(rhi::CommandList& cmd, const Draw& d, const ViewDraw& v, bool shadow);
     void drawCamera(RGContext& c, rhi::Pipeline p, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, bool count, bool disoccluded);
     void bindCommon(rhi::CommandList& cmd, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, const Draw& d);
@@ -192,6 +195,7 @@ private:
     Buffer gridVertices_, gridIndices_;
     uint32_t quarterIndices_ = 0;  // indices of one quarter (the whole grid has four times as many)
     std::unordered_map<uint64_t, rhi::Pipeline> pipelines_;
+    LeanForms lean_;
     std::unordered_map<uint64_t, GpuTile> data_;
     std::unordered_map<uint64_t, std::unique_ptr<GpuMaterial>> materials_;
     Image whiteArray_;  // 1x1, 4 layers: paint planes / layer arrays of nothing

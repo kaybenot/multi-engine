@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "me/render/GpuResources.h"
+#include "me/render/LeanPipelines.h"
 
 namespace me {
 class ShaderTrace;
@@ -61,6 +62,10 @@ public:
     void setMissingPipelinePolicy(MissingPipelinePolicy policy) { missingPolicy_ = policy; }
     MissingPipelinePolicy missingPipelinePolicy() const { return missingPolicy_; }
 
+    /// The smaller pipelines of views that lack light probes, decals, ... (docs/design/lean-pipelines.md).
+    LeanPipelines& leanPipelines() { return lean_; }
+    const LeanPipelines& leanPipelines() const { return lean_; }
+
 protected:
     PipelineCache() = default;
     ~PipelineCache() = default;
@@ -96,6 +101,8 @@ protected:
         rhi::Pipeline gbufferPipeline[4] = {};    // per sample count: 1, 2, 4, 8
         std::vector<rhi::Format> gbufferFormats;  // what it was made for (other formats: made again)
         bool gbufferFailed = false;
+        LeanForms lean;                      // of the main pipeline, the variants and the G-buffer
+        uint32_t features = UINT32_MAX, gbufferFeatures = UINT32_MAX;  // shaderFeatures() of the stages, UINT32_MAX: not asked yet
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
         // its fragment stage for the CPU, made when first asked for (MaterialSystem::surfaceUv); nullptr then: it has none
@@ -123,6 +130,9 @@ protected:
         rhi::PipelineMode mode = rhi::PipelineMode::Default;  // Background: compiled on the pipeline threads
     };
     rhi::Pipeline createPipeline(const PipelineDesc& desc);
+    // From a shader's stages, without some of their features (ShaderFeature).
+    rhi::Pipeline createVariant(const GpuShader& shader, const PipelineVariant& targets, rhi::PipelineMode mode, uint32_t without);
+    rhi::Pipeline createGBuffer(const GpuShader& shader, std::span<const rhi::Format> colors, uint32_t samples, rhi::PipelineMode mode, uint32_t without);
     // shadowFormat != UNDEFINED: a depth-only shadow caster pipeline (ps may be null).
     static constexpr ShaderHandle kNoShader = UINT32_MAX;
     // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
@@ -135,6 +145,9 @@ protected:
     // The G-buffer stage of a shader into these color targets + kDepthFormat (LightingPath.h). None for shaders
     // gbufferEligible() refuses.
     rhi::Pipeline gbufferPipelineFor(ShaderHandle shader, std::span<const rhi::Format> colors, uint32_t samples, bool background = false);
+    // The pipeline to draw this view with (LeanPipelines): what the getters below return, or its lean form.
+    rhi::Pipeline leanVariantFor(ShaderHandle shader, rhi::Pipeline full, const PipelineVariant& targets);
+    rhi::Pipeline leanGBufferFor(ShaderHandle shader, rhi::Pipeline full, std::span<const rhi::Format> colors, uint32_t samples);
     // pipelineFor() of a shader (variants)
     rhi::Pipeline variantFor(ShaderHandle shader, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
                              bool background = false);
@@ -162,6 +175,7 @@ protected:
     std::unordered_map<uint64_t, ShaderHandle> shadersByAsset_;
     std::function<void(const PipelineRecipe&)> recipeRecorder_;
     MissingPipelinePolicy missingPolicy_ = MissingPipelinePolicy::Wait;
+    LeanPipelines lean_;
 };
 
 }  // namespace me::render

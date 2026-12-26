@@ -323,6 +323,7 @@ void TerrainRenderer::shutdown() {
     for (auto& [k, p] : pipelines_)
         if (p) device.destroyPipeline(p);
     pipelines_.clear();
+    lean_.destroy(*ctx_);
     if (layout_) device.destroyPipelineLayout(layout_);
     if (setLayout_) device.destroySetLayout(setLayout_);
     if (clamp_) device.destroySampler(clamp_);
@@ -1087,13 +1088,20 @@ void TerrainRenderer::prewarm(const ExtensionPrewarm& p) {
     if (p.shadowFormat != rhi::Format::Undefined) pipeline(2, rhi::Format::Undefined, p.shadowFormat, 1, p.depthClamp);
 }
 
-rhi::Pipeline TerrainRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp) {
+rhi::Pipeline TerrainRenderer::drawPipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples) {
+    const rhi::Pipeline full = pipeline(kind, color, depth, samples, false);
+    if (kind != 0) return full;
+    return post_->lean(lean_, full, "terrain.psTerrain",
+                       [&](uint32_t without, rhi::PipelineMode mode) { return pipeline(kind, color, depth, samples, false, without, mode); });
+}
+
+rhi::Pipeline TerrainRenderer::pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp, uint32_t without, rhi::PipelineMode mode) {
     const uint64_t key = (uint64_t(kind) << 60) | (uint64_t(depthClamp) << 59) | (uint64_t(samples & 15) << 52) | (uint64_t(static_cast<uint32_t>(color)) << 24) |
                          static_cast<uint32_t>(depth);
-    if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
+    if (auto it = pipelines_.find(key); without == 0 && it != pipelines_.end()) return it->second;
     const char* psName = kind == 0 ? "psTerrain" : kind == 1 ? "psTerrainPrepass" : "psTerrainShadow";
     rhi::ShaderModule vs = post_->module("terrain.vsTerrain");
-    rhi::ShaderModule ps = post_->module(std::string("terrain.") + psName);
+    rhi::ShaderModule ps = post_->module(std::string("terrain.") + psName, without);
     rhi::Pipeline pipeline = {};
     if (vs && ps) {
         rhi::GraphicsPipelineDesc pci;
@@ -1118,10 +1126,11 @@ rhi::Pipeline TerrainRenderer::pipeline(int kind, rhi::Format color, rhi::Format
         pci.colorFormats = std::span<const rhi::Format>(color != rhi::Format::Undefined ? &color : nullptr, color != rhi::Format::Undefined ? 1 : 0);
         pci.depthFormat = depth;
         pci.layout = layout_;
+        pci.mode = mode;
         if (!(pipeline = ctx_->createGraphicsPipeline(pci))) pipeline = {};
         if (!pipeline) logError("terrain: pipeline {} could not be created", psName);
     }
-    pipelines_[key] = pipeline;
+    if (without == 0) pipelines_[key] = pipeline;  // (a lean one: LeanForms keeps it)
     return pipeline;
 }
 
@@ -1176,7 +1185,7 @@ void TerrainRenderer::drawCamera(RGContext& c, rhi::Pipeline p, rhi::ResourceSet
 
 void TerrainRenderer::drawOpaque(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset) {
     if (draws_.empty() || !frameSet) return;
-    const rhi::Pipeline p = pipeline(0, c.colorFormats[0], c.depthFormat, c.samples, false);
+    const rhi::Pipeline p = drawPipeline(0, c.colorFormats[0], c.depthFormat, c.samples);
     if (p) drawCamera(c, p, frameSet, frameOffset, materialOffset, true, false);
 }
 
@@ -1188,7 +1197,7 @@ void TerrainRenderer::drawPrepass(RGContext& c, rhi::ResourceSet frameSet, uint3
 
 void TerrainRenderer::drawDisoccluded(RGContext& c, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset, bool prepass) {
     if (draws_.empty() || !frameSet || culled_ == ExtensionCulling::kNone) return;
-    const rhi::Pipeline p = pipeline(prepass ? 1 : 0, c.colorFormats[0], c.depthFormat, c.samples, false);
+    const rhi::Pipeline p = drawPipeline(prepass ? 1 : 0, c.colorFormats[0], c.depthFormat, c.samples);
     if (p) drawCamera(c, p, frameSet, frameOffset, materialOffset, false, true);
 }
 

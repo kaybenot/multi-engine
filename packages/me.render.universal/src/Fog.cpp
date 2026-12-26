@@ -176,6 +176,7 @@ void Fog::shutdown() {
         if (p) device.destroyPipeline(p);
     apply_.clear();
     if (inject_) device.destroyPipeline(inject_);
+    leanInject_.destroy(device);
     if (integrate_) device.destroyPipeline(integrate_);
     inject_ = integrate_ = {};
     if (layout_) device.destroyPipelineLayout(layout_);
@@ -407,7 +408,12 @@ bool Fog::record(const Inputs& in) {
     const size_t* frameOffset = in.frameOffset;
     const uint32_t frameIndex = in.frameIndex;
     const rhi::PipelineLayout layout = layout_;
-    const rhi::Pipeline inject = inject_, integratePipe = integrate_;
+    const rhi::Pipeline integratePipe = integrate_;
+    const rhi::Pipeline inject = post_->lean(leanInject_, inject_, "fog.csInject", [&](uint32_t without, rhi::PipelineMode mode) {
+        rhi::ComputePipelineDesc d{post_->module("fog.csInject", without), "csInject", layout_, "Fog inject (lean)"};
+        d.mode = mode;
+        return d.shader ? ctx_->createComputePipeline(d) : rhi::Pipeline{};
+    });
     auto bindSets = [this, frameSet, frameOffset, frameIndex, layout](rhi::CommandList& cmd, rhi::Buffer buffer, uint64_t offset, rhi::TextureView storage,
                                                                         rhi::TextureView sampled, rhi::Layout sampledLayout, rhi::Buffer volumes) {
         rhi::ResourceSet set = allocateSet(frameIndex);

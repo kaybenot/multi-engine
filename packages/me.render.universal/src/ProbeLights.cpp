@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
@@ -93,7 +94,7 @@ bool ProbeLights::createImage(Image& out, const char* name, rhi::TextureType typ
     desc.height = y;
     desc.depth = z;
     desc.layers = layers;
-    desc.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+    desc.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst | rhi::texture_usage::TransferSrc;
     Image made;
     made.image = device_->createTexture(desc);
     if (!made.image) return false;
@@ -109,7 +110,12 @@ bool ProbeLights::createImage(Image& out, const char* name, rhi::TextureType typ
         device_->destroyTexture(made.image);
         return false;
     }
-    destroyImage(out);
+    // (the placeholder holds nothing)
+    const uint32_t wide = &out == &light_ ? 4 : kMapsABrick * kMapSide;  // texels of a brick, across
+    Grown& grown = &out == &table_ ? grownTable_ : &out == &light_ ? grownLight_ : grownVisibility_;
+    destroyImage(grown.old);
+    if (out.ready && out.desc.width > 1) grown = {out, out.desc.width / wide};
+    else destroyImage(out);
     out = made;
     return true;
 }
@@ -144,6 +150,7 @@ bool ProbeLights::init(rhi::Device& device, std::string* error) {
 void ProbeLights::shutdown() {
     if (!device_) return;
     for (Image* i : {&table_, &light_, &visibility_}) destroyImage(*i);
+    dropGrown();
     tiles_.clear();
     grids_.clear();
     targets_.clear();
@@ -168,8 +175,71 @@ void ProbeLights::stage(Image& image, const void* data, uint64_t bytes, rhi::Buf
     uploads_.push_back({image.image, copy});
 }
 
+void ProbeLights::dropGrown() {
+    for (Grown* g : {&grownTable_, &grownLight_, &grownVisibility_}) destroyImage(g->old);
+}
+
+// Copies what the smaller textures held to where the larger ones keep it. A row of slots stays together: a layer only ever gets
+// wider by doubling.
+void ProbeLights::copyGrown(rhi::CommandList& cmd) {
+    const rhi::Stages shaders = rhi::stage::VertexShader | rhi::stage::FragmentShader | rhi::stage::ComputeShader;
+    const auto copy = [&](Grown& from, Image& to, uint32_t slots, uint32_t each, uint32_t width, uint32_t height, uint32_t depth) {
+        if (!from.old.image) return;
+        std::vector<rhi::TextureCopy> copies;
+        const auto region = [&](uint32_t slot, uint32_t across, uint32_t many) {
+            rhi::TextureRegion r;
+            r.x = static_cast<int32_t>(slot % across * width);
+            r.y = static_cast<int32_t>(slot / across % across * height);
+            const uint32_t layer = slot / (across * across);
+            if (depth > 1) r.z = static_cast<int32_t>(layer * depth);
+            else r.baseLayer = layer;
+            r.width = many * width;
+            r.height = height;
+            r.depth = depth;
+            return r;
+        };
+        const uint32_t was = from.side * each, is = side_ * each;
+        const uint32_t layers = depth > 1 ? from.old.desc.depth / depth : from.old.desc.layers;
+        slots = std::min(slots, was * was * layers);
+        for (uint32_t slot = 0; slot < slots; slot += was) {
+            const uint32_t many = std::min(was, slots - slot);
+            copies.push_back({region(slot, was, many), region(slot, is, many)});
+        }
+        rhi::imageBarrier(cmd, from.old.image, rhi::aspect::Color, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferSrc, shaders, 0, rhi::stage::Copy, rhi::access::TransferRead);
+        rhi::imageBarrier(cmd, to.image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst, rhi::stage::TopOfPipe, 0, rhi::stage::Copy, rhi::access::TransferWrite);
+        cmd.copyTexture(from.old.image, rhi::Layout::TransferSrc, to.image, rhi::Layout::TransferDst, copies);
+        rhi::imageBarrier(cmd, to.image, rhi::aspect::Color, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, rhi::stage::Copy, rhi::access::TransferWrite, shaders,
+                          rhi::access::ShaderSampledRead);
+        to.ready = true;
+    };
+    if (grownTable_.old.image) {
+        rhi::TextureCopy whole;
+        whole.src.width = kRow;
+        whole.src.height = grownTable_.old.desc.height;
+        whole.dst = whole.src;
+        rhi::imageBarrier(cmd, grownTable_.old.image, rhi::aspect::Color, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferSrc, shaders, 0, rhi::stage::Copy, rhi::access::TransferRead);
+        rhi::imageBarrier(cmd, table_.image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst, rhi::stage::TopOfPipe, 0, rhi::stage::Copy, rhi::access::TransferWrite);
+        cmd.copyTexture(grownTable_.old.image, rhi::Layout::TransferSrc, table_.image, rhi::Layout::TransferDst, {&whole, 1});
+        rhi::imageBarrier(cmd, table_.image, rhi::aspect::Color, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, rhi::stage::Copy, rhi::access::TransferWrite, shaders,
+                          rhi::access::ShaderSampledRead);
+        table_.ready = true;
+    }
+    copy(grownLight_, light_, brickSlots_.next, 1, 4, 4, 12);
+    copy(grownVisibility_, visibility_, mapSlots_.next, kMapsABrick, kMapSide, kMapSide, 1);
+    dropGrown();
+}
+
 void ProbeLights::flush(rhi::CommandList& cmd) {
-    if (uploads_.empty()) return;
+    copyGrown(cmd);
+    for (auto& [key, t] : tiles_) t.lightStaged = false;
+    // (one nothing is written into yet, such as the maps while no wall is near a probe: the shaders do not read it, but it is bound)
+    const auto readable = [&] {
+        for (Image* image : {&table_, &light_, &visibility_})
+            if (!std::exchange(image->ready, true))
+                rhi::imageBarrier(cmd, image->image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::ShaderReadOnly, rhi::stage::TopOfPipe, 0,
+                                  rhi::stage::VertexShader | rhi::stage::FragmentShader | rhi::stage::ComputeShader, rhi::access::ShaderSampledRead);
+    };
+    if (uploads_.empty()) return readable();
     const rhi::Buffer buffer = device_->createBuffer({staging_.size(), rhi::buffer_usage::TransferSrc, rhi::Memory::Upload, "Light probes upload"});
     if (void* mapped = buffer ? device_->mapped(buffer) : nullptr) {
         std::memcpy(mapped, staging_.data(), staging_.size());
@@ -189,6 +259,7 @@ void ProbeLights::flush(rhi::CommandList& cmd) {
             image->ready = true;
         }
     }
+    readable();
     if (buffer) device_->destroyBuffer(buffer);
     staging_.clear();
     uploads_.clear();
@@ -386,7 +457,7 @@ void ProbeLights::gather(Grid& g, const ProbeVolume& volume, Vec3 camera, float 
             t.relit = t.lit = true;
         }
     });
-    for (const Tile* t : toLight)
+    for (Tile* t : toLight)
         if (t->uploaded) stageLight(*t);
 }
 
@@ -468,7 +539,8 @@ bool ProbeLights::ensureTextures() {
     if (table_.desc.width != kRow || table_.desc.height < lines)
         ok &= createImage(table_, "Light probes: table", rhi::TextureType::Tex2D, rhi::Format::RGBA32Float, kRow, lines, 1, 1), lost = true;
     if (lost) {
-        for (auto& [key, t] : tiles_) t.uploaded = false;
+        // (light staged this frame was for the texture before)
+        for (auto& [key, t] : tiles_) t.uploaded &= !t.lightStaged;
         for (auto& [key, g] : grids_) g.changed = true;
         for (auto& [id, t] : targets_) t.valid = false;
     }
@@ -494,7 +566,8 @@ void ProbeLights::stageRows(uint32_t first, const float* rows, uint32_t count) {
     }
 }
 
-void ProbeLights::stageLight(const Tile& t) {
+void ProbeLights::stageLight(Tile& t) {
+    t.lightStaged = true;
     const std::vector<uint16_t>& light = t.relit ? t.light.light : t.tile->light;
     for (size_t i = 0; i < t.bricks.size(); ++i) {
         const uint32_t slot = t.bricks[i];
@@ -542,7 +615,7 @@ void ProbeLights::stageGrid(const Grid& g) {
     stageRows(g.row, rows.data(), g.rows);
 }
 
-void ProbeLights::stageTile(const Tile& r, uint32_t tileBricks) {
+void ProbeLights::stageTile(Tile& r, uint32_t tileBricks) {
     const ProbeTile& g = *r.tile;
     stageLight(r);
     std::vector<float> index(size_t{std::max(r.indexRows, r.cornerRows)} * 4, 0.0f);
@@ -716,7 +789,8 @@ void ProbeLights::prepare(rhi::CommandList& cmd, uint32_t target, const std::vec
     if (!ensureTextures()) {
         staging_.clear();
         uploads_.clear();
-        for (auto& [key, tile] : tiles_) tile.uploaded = false;
+        dropGrown();
+        for (auto& [key, tile] : tiles_) tile.uploaded = tile.lightStaged = false;
         return;
     }
     for (auto& [key, tile] : tiles_) {
