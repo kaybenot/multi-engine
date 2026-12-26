@@ -34,6 +34,8 @@ struct LiveParams
     // the scene's own tree (LIVE_TREE)
     uint4 tree;        // xy = address of its nodes, zw = of the instances (LiveTreeInstance)
     float4 treeShift;  // xyz: the tree's space - render space
+    // the surface cache: lamps that were just switched, xyz in the cache's space, w = how much of their light is news (0: the list ends)
+    float4 switched[8];
 };
 struct LiveInstance
 {

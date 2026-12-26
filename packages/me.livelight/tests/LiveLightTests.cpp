@@ -131,13 +131,14 @@ constexpr float kSky[3][3] = {{0.8f, 1.0f, 1.3f}, {0.9f, 0.9f, 0.9f}, {0.3f, 0.3
 struct Scene {
     std::vector<Box> boxes = houseBoxes();
     bool sun = true, lamp = true, sky = true;
+    Vec3 lampAt{2, 4.4f, 3};
 
     RaySceneDesc traced() const {
         RaySceneDesc d;
         const auto rgb = [&](const float* c, bool on) { return on ? Vec3{c[0], c[1], c[2]} : Vec3{}; };
         d.sky = {rgb(kSky[0], sky), rgb(kSky[1], sky), rgb(kSky[2], sky)};
         if (sun) d.lights.push_back({.type = RayLight::Type::Directional, .direction = kSunDirection, .color = rgb(kSun, true), .size = 0.005f});
-        if (lamp) d.lights.push_back({.type = RayLight::Type::Point, .position = {2, 4.4f, 3}, .color = rgb(kLamp, true), .range = 8, .size = 0.02f});
+        if (lamp) d.lights.push_back({.type = RayLight::Type::Point, .position = lampAt, .color = rgb(kLamp, true), .range = 8, .size = 0.02f});
         for (const Box& b : boxes) addBox(d, b);
         return d;
     }
@@ -162,7 +163,7 @@ struct Scene {
         if (!lamp) return;
         SceneLight s;
         s.id = 77;
-        s.position = Vec3{2, 4.4f, 3};
+        s.position = lampAt;
         std::copy_n(kLamp, 3, s.color);
         s.intensity = kUnit * 4.0f * kPi * kPi;  // lumens
         s.range = 8.0f;
@@ -270,7 +271,7 @@ std::vector<std::pair<uint32_t, Vec3>> truthOf(const Stage& s, const Scene& scen
             at.push_back({p + n * 0.001f, Receiver::Kind::Surface, n, y * W + x});
             out.push_back({y * W + x, b.color * (1.0f / kWhite)});
         }
-    auto job = s.tracer.createJob(traced, at, {.samples = samples, .bounces = 8, .portionMs = 100}, &error);
+    auto job = s.tracer.createJob(traced, at, {.samples = samples, .bounces = 40, .portionMs = 100}, &error);
     CHECK(job != nullptr);
     if (!job) return {};
     job->finish();
@@ -373,7 +374,9 @@ void testRooms(Stage& s) {
         }
         if (f.truth > 0.01f) {
             bright = std::max(bright, f.truth);
-            CHECK(std::abs(f.mean / f.truth - 1.0f) < 0.12f && std::abs(f.median - 1.0f) < 0.15f);
+            // (live light: up to 0.05 more or less from run to run, as the order in which the GPU's threads take places in its cache differs)
+            const float spread = g_way == Way::LiveLight ? 0.05f : 0.0f;
+            CHECK(std::abs(f.mean / f.truth - 1.0f) < 0.12f + spread && std::abs(f.median - 1.0f) < 0.15f + spread);
             CHECK(f.error < 0.2f * f.truth);
             CHECK(change < 0.01f * f.truth && whole < 0.004f * f.truth);
             CHECK(Stage::mean(early) > 0.5f * f.truth);  // (the light of two bounces, the rest follows within a second)
@@ -413,11 +416,11 @@ void testDoor(Stage& s) {
         }
         return out;
     };
-    const auto opened = after(wide, {5, 15, 30, 60, 120});
+    const auto opened = after(wide, {5, 15, 30, 60, 120, 300});
     const Fit f = compare(truth, opened.back());
     const float level = Stage::mean(opened.back());
-    std::printf("  shut %.5f; open after 5, 15, 30, 60, 120 frames: %.4f %.4f %.4f %.4f %.4f (truth %.4f, typically %.2f of it, off by %.4f)\n", static_cast<double>(before), static_cast<double>(Stage::mean(opened[0])),
-                static_cast<double>(Stage::mean(opened[1])), static_cast<double>(Stage::mean(opened[2])), static_cast<double>(Stage::mean(opened[3])), static_cast<double>(level),
+    std::printf("  shut %.5f; open after 5, 15, 30, 60, 120, 300 frames: %.4f %.4f %.4f %.4f %.4f %.4f (truth %.4f, typically %.2f of it, off by %.4f)\n", static_cast<double>(before), static_cast<double>(Stage::mean(opened[0])),
+                static_cast<double>(Stage::mean(opened[1])), static_cast<double>(Stage::mean(opened[2])), static_cast<double>(Stage::mean(opened[3])), static_cast<double>(Stage::mean(opened[4])), static_cast<double>(level),
                 static_cast<double>(f.truth), static_cast<double>(f.median), static_cast<double>(f.error));
     s.save("door_open", opened.back());
     if (!s.picture.empty()) {
@@ -432,7 +435,7 @@ void testDoor(Stage& s) {
     s.gain = 1.0f;
     const float black = s.black / 16.0f;
     CHECK(before - black < 0.005f * level);
-    CHECK(std::abs(f.mean / f.truth - 1.0f) < 0.35f);  // (in a picture this small the places in the world are up to a meter large: they blur the doorway)
+    CHECK(std::abs(f.mean / f.truth - 1.0f) < (g_way == Way::LiveLight ? 0.35f : 0.15f));  // (live light: in a picture this small its places are up to a meter large and blur the doorway)
     // the light between the walls goes a bounce at a time: most of it within a second
     CHECK(Stage::mean(opened[3]) > 0.7f * level);
     CHECK(Stage::mean(shutAgain[3]) < 0.35f * level && Stage::mean(shutAgain[4]) < 0.15f * level);
@@ -562,6 +565,110 @@ void testMoving(Stage& s) {
     CHECK(std::abs(last / level - 1.0f) < 0.08f && off < 0.1f * level && jump < 0.04f * level);
 }
 
+// The mean light of blocks of 16 x 12 pixels: what an eye takes for flicker or a stain, without the grain of single pixels.
+std::vector<float> blocksOf(const Picture& p) {
+    std::vector<float> out(size_t{W / 16} * (H / 12));
+    for (uint32_t y = 0; y < H / 12 * 12; ++y)
+        for (uint32_t x = 0; x < W; ++x) out[size_t{y / 12} * (W / 16) + x / 16] += luminance(p[size_t{y} * W + x]) / (16.0f * 12.0f);
+    return out;
+}
+float apart(const std::vector<float>& a, const std::vector<float>& b) {  // on average, of the light in b
+    float off = 0.0f, all = 0.0f;
+    for (size_t i = 0; i < a.size(); ++i) {
+        off += std::abs(a[i] - b[i]);
+        all += b[i];
+    }
+    return off / std::max(all, 1e-6f);
+}
+
+// A lamp that is carried through a room, then switched off and on: the light goes along, without flicker and without a trail.
+void testLamp(Stage& s) {
+    std::printf("a moving lamp\n");
+    Scene scene;
+    const auto items = scene.drawn();
+    SceneView view = Stage::look(kRooms[2].eye, kRooms[2].to);
+    const auto place = [&](float t) {  // 2 m in a second, and back
+        scene.lampAt = {2.0f - std::cos(t * kPi), 4.4f, 3.0f};
+        scene.light(view.lighting);
+    };
+    place(0.0f);
+    for (int f = 0; f < 80; ++f) s.render(view, items, f == 0);
+    std::vector<std::vector<float>> seen;
+    for (int f = 1; f <= 90; ++f) {  // there, and half of the way back
+        place(static_cast<float>(f) / 60.0f);
+        s.render(view, items);
+        seen.push_back(blocksOf(s.read()));
+    }
+    // flicker: how far a frame is off the middle of the two around it
+    float flicker = 0.0f, worst = 0.0f;
+    for (size_t f = 1; f + 1 < seen.size(); ++f) {
+        std::vector<float> middle(seen[f].size());
+        for (size_t i = 0; i < middle.size(); ++i) middle[i] = (seen[f - 1][i] + seen[f + 1][i]) * 0.5f;
+        const float off = apart(seen[f], middle);
+        flicker += off / static_cast<float>(seen.size() - 2);
+        worst = std::max(worst, off);
+    }
+    s.save("lamp_moving", s.read());
+    for (int f = 0; f < 150; ++f) s.render(view, items);
+    const auto settled = blocksOf(s.read());
+    s.save("lamp_settled", s.read());
+    const float behind = apart(seen.back(), settled);
+    std::printf("  flicker %.2f %% of the light a frame (the worst one %.2f %%); in motion %.1f %% off what it settles at\n", static_cast<double>(flicker * 100.0f), static_cast<double>(worst * 100.0f), static_cast<double>(behind * 100.0f));
+    float left[4] = {}, back[4] = {};
+    const auto after = [&](bool lamp, float (&out)[4]) {
+        scene.lamp = lamp;
+        scene.light(view.lighting);
+        for (int f = 1, k = 0; f <= 60; ++f) {
+            s.render(view, items);
+            if (f == 2 || f == 10 || f == 30 || f == 60) out[k++] = Stage::mean(s.read());
+        }
+    };
+    const float level = Stage::mean(s.read());
+    after(false, left);
+    after(true, back);
+    std::printf("  switched off, left after 2, 10, 30, 60 frames: %.3f %.3f %.3f %.3f; on again, there: %.3f %.3f %.3f %.3f\n", static_cast<double>(left[0] / level), static_cast<double>(left[1] / level), static_cast<double>(left[2] / level),
+                static_cast<double>(left[3] / level), static_cast<double>(back[0] / level), static_cast<double>(back[1] / level), static_cast<double>(back[2] / level), static_cast<double>(back[3] / level));
+    CHECK(flicker < 0.005f && worst < 0.02f);
+    CHECK(behind < 0.12f);
+    // (live light averages the lamps' light and the bounces together: slower)
+    const bool patches = g_way != Way::LiveLight;
+    CHECK((left[2] - s.black) / level < (patches ? 0.25f : 0.6f) && (left[3] - s.black) / level < (patches ? 0.1f : 0.4f));
+    CHECK(back[3] / level > (patches ? 0.85f : 0.7f));
+}
+
+// A camera that turns around fast: what comes into view was not on the screen before, and is lit at once.
+void testTurn(Stage& s) {
+    std::printf("a camera that turns fast\n");
+    const Scene scene;
+    const auto items = scene.drawn();
+    const Vec3 eye{2.0f, 1.5f, 3.0f};
+    const auto at = [&](float turn) {
+        SceneView v = Stage::look(eye, eye + Vec3{-std::cos(turn), -0.2f, std::sin(turn)});
+        scene.light(v.lighting);
+        return v;
+    };
+    for (int f = 0; f < 80; ++f) {
+        SceneView v = at(-1.2f);
+        s.render(v, items, f == 0);
+    }
+    for (int f = 1; f <= 15; ++f) {  // 150 degrees in a quarter of a second
+        SceneView v = at(-1.2f + 2.6f * static_cast<float>(f) / 15.0f);
+        s.render(v, items);
+    }
+    std::vector<std::vector<float>> seen;
+    for (int f = 0; f <= 150; ++f) {
+        if (f == 0 || f == 4 || f == 14 || f == 40 || f == 150) seen.push_back(blocksOf(s.read()));
+        if (f == 0) s.save("turned", s.read());
+        SceneView v = at(1.4f);
+        s.render(v, items);
+    }
+    s.save("turned_settled", s.read());
+    const float off[4] = {apart(seen[0], seen[4]), apart(seen[1], seen[4]), apart(seen[2], seen[4]), apart(seen[3], seen[4])};
+    std::printf("  off what it settles at when it stops, and 4, 14, 40 frames later: %.1f %.1f %.1f %.1f %%\n", static_cast<double>(off[0] * 100.0f), static_cast<double>(off[1] * 100.0f), static_cast<double>(off[2] * 100.0f),
+                static_cast<double>(off[3] * 100.0f));
+    CHECK(off[0] < 0.25f && off[2] < 0.12f);
+}
+
 // Ground that is no model (a terrain, through BakeGeometry.h) lights what stands on it, also where the camera does not see it.
 void redGround(const World&, const BakeRegion& region, std::vector<BakeGeometry>& out) {
     auto mesh = std::make_shared<MeshData>();
@@ -664,6 +771,8 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("mirror") && g_way != Way::OwnTree) testMirror(s);  // (reflections need the card's own rays)
             if (wanted("sun")) testSun(s);
             if (wanted("moving")) testMoving(s);
+            if (wanted("carried lamp")) testLamp(s);
+            if (wanted("turn")) testTurn(s);
             if (wanted("ground")) testGround(s);
             app.device().waitIdle();
             renderer.setTarget(0);

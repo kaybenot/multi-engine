@@ -72,7 +72,7 @@ Memory: 52 bytes per place (256 k places: 13 MB), 8 bytes per ray for its direct
 
 ## 7. Measured (`livelight_tests`)
 
-On a software driver at 320 x 180, against the path tracer of `me.raytracing` with 8 bounces. A house of 8 x 6 m, outer walls of 10 cm, an inner one of 5 cm, lit by the sun through a window and by a lamp upstairs. Nothing baked, no probes. After 80 frames:
+On a software driver at 320 x 180, against the path tracer of `me.raytracing` with 8 bounces (with 40, which the test takes since, the two rooms have 0.351 and 0.421 and live light typically 1.11 and 0.99 of it, with SSGI's newer irradiance formula). A house of 8 x 6 m, outer walls of 10 cm, an inner one of 5 cm, lit by the sun through a window and by a lamp upstairs. Nothing baked, no probes. After 80 frames:
 
 | | Path tracer | Live | Typical pixel | Changes from frame to frame |
 |---|---|---|---|---|
