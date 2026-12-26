@@ -607,6 +607,7 @@ json RenderingSettings::write() const {
             {"lightAssignment", gpuWorkName(s.lightAssignment)},
             {"gpuCulling", gpuWorkName(s.gpuCulling)},
             {"occlusionCulling", gpuWorkName(s.occlusionCulling)},
+            {"depthPrepass", gpuWorkName(s.depthPrepass)},
             {"meshArenaMB", s.meshArenaMB},
             {"meshMemoryMB", s.meshMemoryMB},
             {"textureStreaming", s.textureStreaming},
@@ -638,6 +639,9 @@ void RenderingSettings::read(const json& j) {
     gpuWork.clear();
     jsonRead(j, "occlusionCulling", gpuWork);
     if (!gpuWorkFromName(gpuWork, s.occlusionCulling)) s.occlusionCulling = GpuWork::Auto;
+    gpuWork.clear();
+    jsonRead(j, "depthPrepass", gpuWork);
+    if (!gpuWorkFromName(gpuWork, s.depthPrepass)) s.depthPrepass = GpuWork::Auto;
     jsonRead(j, "meshArenaMB", s.meshArenaMB);
     jsonRead(j, "meshMemoryMB", s.meshMemoryMB);
     jsonRead(j, "textureStreaming", s.textureStreaming);
