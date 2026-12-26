@@ -5,7 +5,6 @@
 //   csSSR              screen-space reflections: rays marched against the depth; where they hit (last
 //                      frame's uv) and how wide a cone gets there; materials read last frame's image
 //                      blurred for their roughness (bindings 17, 24: me_lighting.slang meReflectionsResolve)
-//   psDepthOfField     gather depth of field (Gaussian ranges or a physical lens)
 //   psMotionBlur       blur along the motion vectors
 #include "me_tier.slang"
 #include "me_depth.slang"
@@ -19,9 +18,7 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, exposure ratio
-                             // DoF: mode, focus distance, aperture (f/), focal length (mm) | motion blur: intensity, max (px)
-    float4 params1;          // DoF: near start, near end, far start, far end
-    float4 params2;          // DoF: max radius (px), near, far planes
+                             // motion blur: intensity, max (px)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -326,62 +323,6 @@ struct FxVaryings
     float4 position : SV_Position;
     float2 uv;
 };
-
-// The blur radius (pixels at full resolution) of a point at a view distance: negative in front of
-// the focus, positive behind it.
-float fxCoc(float distance)
-{
-    float maxRadius = fx.params2.x;
-    if (fx.params0.x < 1.5)  // Gaussian: two ranges
-    {
-        float nearBlur = saturate((fx.params1.y - distance) / max(fx.params1.y - fx.params1.x, 1e-3));
-        float farBlur = saturate((distance - fx.params1.z) / max(fx.params1.w - fx.params1.z, 1e-3));
-        return (farBlur - nearBlur) * maxRadius;
-    }
-    // a thin lens: circle of confusion on a 24 mm tall sensor, in pixels
-    float f = fx.params0.w * 0.001, s = max(fx.params0.y, f * 1.01), N = max(fx.params0.z, 0.5);
-    float coc = (f * f / N) * (distance - s) / (distance * (s - f));
-    return clamp(coc / 0.024 * fx.source.y * 0.5, -maxRadius, maxRadius);
-}
-
-float fxViewDistance(float2 uv)
-{
-    float d = fxDepth(uv);
-    if (meDepthIsFar(d))
-        return 1.0e6;
-    return length(fxWorld(uv, d) - fx.camera.xyz);
-}
-
-// tex0 = depth, tex2 = color
-[shader("fragment")]
-float4 psDepthOfField(FxVaryings v) : SV_Target
-{
-    float4 center = tex2.SampleLevel(v.uv, 0);
-    float coc0 = fxCoc(fxViewDistance(v.uv));
-    float maxRadius = fx.params2.x;
-    const int kSamples = 40;
-    float3 sum = center.rgb;
-    float weights = 1.0;
-    float noise = fxNoise(v.position.xy) * 6.2831853;
-    for (int i = 0; i < kSamples; ++i)
-    {
-        // golden-angle spiral over the disc
-        float rr = sqrt((float(i) + 0.5) / float(kSamples)) * maxRadius;
-        float a = float(i) * 2.39996323 + noise;
-        float2 offset = float2(cos(a), sin(a)) * rr;
-        float2 suv = v.uv + offset * fx.source.zw;
-        float coc = fxCoc(fxViewDistance(suv));
-        // the sample reaches this pixel if its blur is at least as big as the distance; what is
-        // behind the focus does not bleed over sharper things in front of it
-        float reach = min(abs(coc), coc0 > 0.0 ? max(abs(coc0), abs(coc)) : abs(coc));
-        float w = saturate(reach - rr + 1.0);
-        if (coc > 0.0 && coc0 <= 0.0 && abs(coc0) < rr)
-            w *= saturate(abs(coc0));  // far blur stays behind a sharp foreground
-        sum += tex2.SampleLevel(suv, 0).rgb * w;
-        weights += w;
-    }
-    return float4(sum / weights, center.a);
-}
 
 // tex2 = color, tex3 = motion vectors (uv units, this frame - last frame)
 [shader("fragment")]

@@ -203,6 +203,7 @@ public:
                            RGTexture depth);
 
 private:
+    void prewarmDepthOfField(rhi::Format color);
     struct Image {
         rhi::Texture image = {};
         rhi::TextureView view = {};
