@@ -418,7 +418,12 @@ void ShadowPlanner::planLocal(const SceneView& view, const ShadowSettings& s, st
         shadowed.strength = std::clamp(l.shadowStrength, 0.0f, 1.0f);
         lights_.push_back(shadowed);
 
-        const float stretch = static_cast<float>(size) / std::max(1.0f, static_cast<float>(size) - 2.0f * margin);
+        // A receiver is looked up moved along its normal (normalBias texels), in the cube face its unmoved position is in: at
+        // the face's edges it lands outside the 90 degrees by up to sqrt(6) times that, in a corner. Outside the tile it would
+        // count as lit: thin bright lines along the faces' edges in what the light does not reach.
+        const float moved = r.faces == 6 ? std::max(s.normalBias, 0.0f) * 2.45f : 0.0f;
+        const float kept = std::min(margin + moved, static_cast<float>(size) * 0.25f);
+        const float stretch = static_cast<float>(size) / std::max(1.0f, static_cast<float>(size) - 2.0f * kept);
         const float nearPlane = std::clamp(l.range * 0.01f, 0.02f, 0.5f);
         static const Vec3 kFaces[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         for (uint32_t face = 0; face < r.faces; ++face) {
