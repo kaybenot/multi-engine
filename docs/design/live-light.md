@@ -132,7 +132,14 @@ In Intel's Sponza (5.5 million triangles, ivy, curtains; 1440p, RTX 3070, before
 - **A second ray everywhere is not worth its price.** With a moving camera, two rays per pixel came 5 % closer to the settled picture than one, for twice the cost. *High* now takes four rays where the last picture did not show the surface, and one elsewhere.
 - **Tried and left out**: two rays in place of four for places that have settled. After a fast turn of the camera the picture was twice as far from what it settles at.
 
-On a software driver (640 x 360, Sponza without the tree's leaves) a frame's work for the light went from about 1.7 to 1.1 seconds, with the same brightness and the same steadiness from frame to frame. The graphics card has not been measured with it yet.
+On a software driver (640 x 360, Sponza without the tree's leaves) a frame's work for the light went from about 1.7 to 1.1 seconds, with the same brightness and the same steadiness from frame to frame. On the RTX 3070 (Sponza, one viewpoint, 1440p, *High*, ms of GPU time):
+
+| Pass | Noon, before | Noon | Night, before | Night |
+|---|---|---|---|---|
+| Rays from the pixels | 15.0 | 6.8 | 17.5 | 6.4 |
+| Places | 2.1 | 2.6 | 2.6 | 3.0 |
+
+All of the light with accumulation and filter takes 11.1 ms at noon and 11.3 at night (18.5 and 21.5 before). That is still a lot for a card of this class.
 
 What is left is the walk through the scene itself: a ray enters 14 objects on average, because the parts of a building overlap. One structure for all still parts would bring that to 2 and the work of the walk down by 40 %.
 
