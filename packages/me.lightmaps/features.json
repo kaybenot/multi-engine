@@ -1,0 +1,14 @@
+{
+  "features": [
+    {
+      "id": "lightmaps",
+      "name": "Lightmaps",
+      "area": "Graphics",
+      "what": "Light of the still parts of a map worked out in the editor, any number of bounces, soft shadows, no noise.",
+      "when": "Maps where little moves, weak cards, browsers. Someone has to press Bake after changes.",
+      "cost": "GPU: about 0.1 ms, less than live lamps. Memory and build size.",
+      "components": ["Lightmaps"],
+      "docs": ["packages/me.lightmaps/index", "manual/12-shadows-and-gi"]
+    }
+  ]
+}

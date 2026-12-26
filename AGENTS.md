@@ -105,6 +105,7 @@ The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP 
 - Every public C# type and member in `Engine.Managed` and package assemblies needs a `///` comment: a missing one is a compile error, and the comments become the API reference.
 - Code in tutorials must compile: `TutorialSnippets` builds every `csharp` block that contains a `namespace`.
 - When a feature changes behaviour users see, update its manual or package page and, if it is a headline feature, the [engine guide](docs/engine-guide.md). Keep the README short: it only points to the other documents.
+- A new feature, graphics setting, volume effect or component goes into its package's `features.json`: the list AI assistants see (`engine_features`), checked by `editor_tools_tests` ([format](docs/manual/en/05-packages.md)).
 - Larger features get a design note in `docs/design/<feature>.md`: the decision, approaches considered, the design, stages, and what changed during implementation. Measurements go in `docs/design/<feature>-benchmark.md`.
 
 **Code.**

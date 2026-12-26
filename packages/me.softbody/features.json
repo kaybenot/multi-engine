@@ -1,0 +1,14 @@
+{
+  "features": [
+    {
+      "id": "softBodies",
+      "name": "Cloth, ropes, jelly",
+      "area": "Graphics",
+      "what": "Flags, curtains, capes and ropes that move with wind and bodies.",
+      "when": "Characters with capes, sails, curtains.",
+      "cost": "CPU: by number of points.",
+      "components": ["SoftBody", "Wind"],
+      "docs": ["packages/me.softbody/index"]
+    }
+  ]
+}

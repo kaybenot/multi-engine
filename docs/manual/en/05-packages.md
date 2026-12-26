@@ -23,6 +23,7 @@ Packages/com.mystudio.inventory/
   Plugins/Managed/             prebuilt C# assemblies listed in "managed" (optional)
   Documentation~/en/           this package's pages (index.md first)
   Samples~/<Sample>/           examples to import (Package Manager → Samples → Import)
+  features.json                what it can do, for AI assistants (optional)
 ```
 
 ```json
@@ -42,6 +43,44 @@ Packages/com.mystudio.inventory/
 ```
 
 Version ranges: `^1.2.0` (same major version), `~1.2.0` (same minor), `>=1.0.0`, `=1.2.3`, `*`.
+
+### What an AI assistant learns about it
+
+The tool `engine_features` ([AI assistants](ai-assistants.md)) shows a package by the first sentence of its description, on or off. A package with more to choose from describes it in `features.json`:
+
+```json
+{
+  "features": [
+    {
+      "id": "chests",
+      "name": "Chests",
+      "area": "Gameplay",
+      "what": "Containers players open, with a list of what is in them.",
+      "when": "Games with loot.",
+      "cost": "None until opened.",
+      "components": ["Chest"],
+      "code": ["Chests.Open"],
+      "docs": ["packages/com.mystudio.inventory/index"]
+    }
+  ],
+  "notFeatures": ["ChestState"]
+}
+```
+
+`what`, `when` and `cost` are short sentences: an assistant reads all of them at once. The other keys say how the editor finds out whether a project uses the feature:
+
+| Key | |
+|---|---|
+| `on` | settings and the values with which it is on: `{"Player.hdr": true}`, one of several `{"quality.antiAliasing": ["msaa2", "msaa4"]}`, any other `{"Player.frameRateLimit": {"not": 0}}`. `quality.` is the project's default quality level |
+| `components` | engine components in scenes and prefabs, without `MultiEngine.`; `PointLight.cookie`: with that field set |
+| `effects` | volume effects: `ssgi`; `fog.volumetric`: with that switch on |
+| `code`, `files` | C# that uses it; the ends of file names in `Assets/` |
+| `playerOption` | C# with which a graphics menu offers it |
+| `choice` | a setting whose value is always shown |
+| `settings`, `docs` | all there is to set, and the pages to read |
+| `gpu`, `upscaler` | `rayTracing` or `surfaceCache`: what the graphics card must have; the id of an upscaler |
+
+In the engine's own packages a test (`editor_tools_tests`) checks these files: a new setting of Player or Rendering, a new volume effect or a new component of a package with a `features.json` belongs to a feature, or into `notFeatures` when it is none.
 
 ## Adding to a compiled engine, without its source
 
