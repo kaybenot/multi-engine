@@ -106,7 +106,8 @@ public enum Stat
 /// <summary>Average, extremes and percentiles of a metric over a window of frames (<see cref="Metric.Stats"/>).</summary>
 public readonly struct MetricStats
 {
-    /// <summary>The average.</summary>
+    /// <summary>The average. Of <see cref="Stat.Fps"/>: the frames over the time they took together, so a few very short
+    /// frames among long ones do not raise it.</summary>
     public float Average { get; init; }
     /// <summary>The smallest value.</summary>
     public float Min { get; init; }

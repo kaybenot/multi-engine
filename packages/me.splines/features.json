@@ -1,0 +1,14 @@
+{
+  "features": [
+    {
+      "id": "splines",
+      "name": "Things along a curve",
+      "area": "Graphics",
+      "what": "Fences, rails, roadside lamps and pipes placed or bent along a spline, without entities.",
+      "when": "Roads, railways, walls, cables.",
+      "cost": "Next to none.",
+      "components": ["SplineObjects", "SplineMesh", "SplineFollow"],
+      "docs": ["packages/me.splines/index"]
+    }
+  ]
+}

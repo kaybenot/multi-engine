@@ -7,6 +7,7 @@
 #include <iterator>
 #include <fstream>
 #include <map>
+#include <set>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #include "DotNetSdk.h"
 #include "EditScene.h"
 #include "EditorSettings.h"
+#include "EngineFeatures.h"
 #include "EngineUpdate.h"
 #include "FontFiles.h"
 #include "GameBuild.h"
@@ -54,6 +56,7 @@
 #include "me/editor/I18n.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/testing/Check.h"
 
 using namespace me;
@@ -1947,6 +1950,201 @@ void testEngineUpdateCheck() {
     std::filesystem::remove_all(dir, ec);
 }
 
+std::string readSource(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// Every packages/<id>/features.json against the engine: what it names exists, and no setting, volume effect or component
+// is missing in it. A new one goes into a feature of its package, or into "notFeatures" when it is none.
+void testEngineFeatureLists() {
+    namespace fs = std::filesystem;
+    const fs::path source = ME_SOURCE_DIR;
+    json settings = ProjectSettings().toJson();
+    settings["Rendering"] = RenderingSettings().write();
+    std::set<std::string> ids, effects, named, components;
+    std::string managed;  // the engine's C#
+    std::vector<fs::path> code{source / "managed" / "Engine.Managed"};
+    std::vector<EngineFeature> features;
+    std::vector<std::string> problems;
+    for (const auto& entry : fs::directory_iterator(source / "packages")) {
+        const std::string package = entry.path().filename().string();
+        code.push_back(entry.path() / "Managed");
+        FeatureFile file;
+        std::string error;
+        if (!readFeatureFile(entry.path(), package, file, &error)) {
+            if (!error.empty()) problems.push_back(error);
+            continue;  // its package.json is its description
+        }
+        named.insert(file.notFeatures.begin(), file.notFeatures.end());
+        for (EngineFeature& f : file.features) {
+            if (!ids.insert(f.id).second) problems.push_back(f.id + ": two features have this id");
+            for (const std::string& e : f.effects) effects.insert(e.substr(0, e.find('.')));
+            named.insert(f.settings.begin(), f.settings.end());
+            for (const std::string& c : f.components) named.insert(c.substr(0, c.find('.')));
+            features.push_back(std::move(f));
+        }
+        static const std::regex registration("add<(\\w+)>\\(k\\w+Name");
+        std::set<std::string> added;
+        for (const auto& src : fs::recursive_directory_iterator(entry.path() / "src")) {
+            if (src.path().extension() != ".cpp") continue;
+            const std::string text = readSource(src.path());
+            for (std::sregex_iterator it(text.begin(), text.end(), registration), end; it != end; ++it) added.insert((*it)[1]);
+        }
+        for (const std::string& c : added)
+            if (!named.count(c)) problems.push_back(package + "/features.json: the component " + c + " is in no feature");
+        components.insert(added.begin(), added.end());
+    }
+    for (const fs::path& folder : code) {
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            if (it->is_directory() && (name == "obj" || name == "bin")) it.disable_recursion_pending();
+            else if (it->path().extension() == ".cs") managed += readSource(it->path());
+        }
+    }
+    CHECK(features.size() > 50);
+
+    // what a feature names exists
+    static const std::regex word("\\w+");
+    for (const EngineFeature& f : features) {
+        std::vector<std::string> paths = f.settings;
+        for (const auto& [path, wanted] : f.on.items()) paths.push_back(path);
+        if (!f.choice.empty()) paths.push_back(f.choice);
+        for (const std::string& p : paths)
+            if (featureSetting(settings, p).is_null()) problems.push_back(f.id + ": no setting " + p);
+        for (const std::string& e : f.effects)
+            if ((e.find('.') == std::string::npos ? findEnvironmentEffect(e) : findEnvironmentParam(e)) < 0) problems.push_back(f.id + ": no volume effect " + e);
+        for (const std::string& c : f.components)
+            if (!components.count(c.substr(0, c.find('.')))) problems.push_back(f.id + ": no component " + c);
+        for (const auto* list : {&f.code, &f.playerOption})
+            for (const std::string& token : *list)
+                for (std::sregex_iterator it(token.begin(), token.end(), word), end; it != end; ++it)
+                    if (managed.find(it->str()) == std::string::npos) problems.push_back(f.id + ": no C# " + token);
+        for (const std::string& d : f.docs) {
+            const size_t slash = d.rfind('/');
+            const std::string page = d.substr(slash + 1) + ".md";
+            if (!fs::exists(d.starts_with("manual/") ? source / "docs/manual/en" / page : source / d.substr(0, slash) / "Documentation~/en" / page))
+                problems.push_back(f.id + ": no page " + d);
+        }
+        if (f.what.empty() || f.when.empty() || f.cost.empty() || f.what.size() > 260 || f.when.size() > 260 || f.cost.size() > 200)
+            problems.push_back(f.id + ": what, when and cost are short texts");
+    }
+
+    // nothing of the engine is left out
+    for (const EnvironmentEffect& e : environmentEffects())
+        if (!effects.count(e.id)) problems.push_back(std::string("the volume effect ") + e.id + " is in no feature");
+    auto check = [&](const std::string& prefix, const json& values) {
+        for (const auto& [key, value] : values.items())
+            if (!named.count(prefix + key)) problems.push_back("the setting " + prefix + key + " is in no feature");
+    };
+    json rendering = settings["Rendering"];
+    check("Player.", settings["Player"]);
+    check("quality.", rendering["qualityLevels"][0]);
+    check("Rendering.shadows.", rendering["shadows"]);
+    rendering.erase("qualityLevels");
+    rendering.erase("shadows");
+    check("Rendering.", rendering);
+
+    for (const std::string& p : problems) std::printf("  %s\n", p.c_str());
+    if (!problems.empty()) std::printf("  Fix it in packages/<id>/features.json: docs/manual/en/05-packages.md, \"What an AI assistant learns about it\".\n");
+    CHECK(problems.empty());
+}
+
+void testEngineFeatureStates() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_editor_tests_features";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    auto write = [&](const char* path, const std::string& text) {
+        fs::create_directories((root / path).parent_path());
+        std::ofstream(root / path, std::ios::binary) << text;
+    };
+    write("Assets/Scenes/Main.scene", R"({"version":4,"entities":[{"id":1,"components":{"MultiEngine.Volume":{"profile":")" + AssetDatabase::idToString(0x1234) +
+                                          R"("},"MultiEngine.PointLight":{"cookie":"0","castShadows":1}}}]})");
+    write("Assets/Volumes/Day.volume", R"({"version":1,"effects":{"ssgi":{"enabled":true},"fog":{"enabled":true,"volumetric":false},"vignette":{"intensity":0},"bloom":{"intensity":0.3,"active":false}}})");
+    write("Assets/Volumes/Night.volume", R"({"version":1,"effects":{"clouds":{"enabled":true},"fog":{"enabled":true,"volumetric":true},"depthOfField":{"mode":"Off"}}})");
+    write("Assets/broken.scene", "{");
+    write("Scripts/Client/Menu.cs", "class Menu { void Shoot() { Decals.Place(m, p, n); GraphicsSettings.ScreenSpaceGI = null; MyRuntimeMeshes.Set(); } }");
+    write("Scripts/Client/obj/Generated.cs", "RuntimeMeshes.Set");
+
+    FeatureScan scan;
+    scan.root = root;
+    scan.profiles = {{0x1234, root / "Assets/Volumes/Day.volume"}, {0x99, root / "Assets/Volumes/Night.volume"}};
+    const FeatureUsage usage = scanFeatureUsage(scan);
+    CHECK(usage.effects.count("ssgi") && !usage.effects.count("vignette") && !usage.effects.count("bloom"));
+    CHECK(usage.idleEffects.count("clouds") && !usage.idleEffects.count("depthOfField") && !usage.effects.count("clouds"));
+    CHECK(usage.effects.count("fog") && !usage.effects.count("fog.volumetric") && usage.idleEffects.count("fog.volumetric"));
+    CHECK(usage.components.count("PointLight") && usage.components.count("PointLight.castShadows") && !usage.components.count("PointLight.cookie"));
+    CHECK(usage.scripts.size() == 1);
+    // the scene in the editor counts as it is there, not as its file is
+    scan.openFile = root / "Assets/Scenes/Main.scene";
+    scan.openScene = json::parse(R"({"entities":[{"components":{"MultiEngine.Decal":{}}}]})");
+    const FeatureUsage open = scanFeatureUsage(scan);
+    CHECK(open.components.count("Decal") && !open.components.count("PointLight") && open.idleEffects.count("ssgi"));
+
+    FeatureProject project;
+    project.settings = {{"Rendering", RenderingSettings().write()}, {"Player", ProjectSettings().toJson()["Player"]}};
+    project.enabledPackages = {"me.rendering"};
+    auto state = [&](const char* package, const std::string& id, bool details = false) {
+        FeatureFile file;
+        CHECK(readFeatureFile(fs::path(ME_SOURCE_DIR) / "packages" / package, package, file));
+        for (const EngineFeature& f : file.features)
+            if (f.id == id) return featureJson(f, project, usage, details);
+        CHECK(false);
+        return json();
+    };
+    json f = state("me.rendering", "ssgi", true);
+    CHECK(f["state"] == "on" && f["playerCanChoose"] == true && f["usedIn"].size() == 1);
+    CHECK(f["settings"].contains("quality.ssgiQuality") && f["volumeEffects"]["ssgi"].contains("enabled"));
+    f = state("me.rendering", "volumetricClouds");
+    CHECK(f["state"] == "off" && f.contains("why") && !f.contains("settings"));
+    CHECK(state("me.rendering", "msaa")["state"] == "off" && state("me.rendering", "antiAliasing")["now"] == "taa");
+    CHECK(state("me.rendering", "decals")["state"] == "on" && state("me.rendering", "runtimeMeshes")["state"] == "off");
+    CHECK(state("me.rendering", "lampShadows")["state"] == "on" && state("me.rendering", "lightPatterns")["state"] == "off");
+    f = state("me.rendering", "frameRateLimit");
+    CHECK(f["state"] == "off" && f["playerCanChoose"] == false);
+
+    // a package without a features.json: its package.json says all, on or off
+    EngineFeature plain;
+    plain.package = "me.rendering";
+    CHECK(featureJson(plain, project, usage, false)["state"] == "on");
+    plain.package = "me.audio";
+    CHECK(featureJson(plain, project, usage, false)["state"] == "off");
+
+    // on in the scene, but the quality level says no
+    json& rendering = project.settings["Rendering"];
+    CHECK(patchSettings(rendering, json::parse(R"({"qualityLevels":{"*":{"ssgiQuality":0},"High":{"upscaler":"auto"}}})"), {}).empty());
+    f = state("me.rendering", "ssgi");
+    CHECK(f["state"] == "off" && f["why"][0] == "quality.ssgiQuality is 0");
+    // a package that is off, then on without the vendor's files, with them, and on a graphics card that cannot
+    f = state("me.upscaling.dlss", "dlss");
+    CHECK(f["state"] == "off" && f["needs"].size() == 1);
+    project.enabledPackages.push_back("me.upscaling.dlss");
+    project.packageProblems["me.upscaling.dlss"] = "not downloaded";
+    f = state("me.upscaling.dlss", "dlss");
+    CHECK(f["state"] == "unavailable" && f["setUp"] == true && f["needs"][0] == "not downloaded");
+    project.packageProblems.clear();
+    CHECK(state("me.upscaling.dlss", "dlss")["state"] == "on");
+    project.upscalerProblems["dlss"] = "Needs a GeForce RTX card.";
+    CHECK(state("me.upscaling.dlss", "dlss")["state"] == "unavailable");
+    fs::remove_all(root, ec);
+}
+
+// project_settings_set: lists of named objects by name
+void testSettingsPatch() {
+    const json full = json::parse(R"({"levels":[{"name":"Low","a":1,"b":1},{"name":"High","a":2,"b":2}],"numbers":[1,2],"on":true})");
+    json section = json::object();  // nothing saved yet: the defaults are what is changed
+    CHECK(patchSettings(section, json::parse(R"({"levels":{"High":{"a":5}}})"), full).empty());
+    CHECK(section == json::parse(R"({"levels":[{"name":"Low","a":1,"b":1},{"name":"High","a":5,"b":2}]})"));
+    CHECK(patchSettings(section, json::parse(R"({"levels":{"*":{"b":7}},"on":false})"), full).empty());
+    CHECK(section == json::parse(R"({"levels":[{"name":"Low","a":1,"b":7},{"name":"High","a":5,"b":7}],"on":false})"));
+    const json before = section;
+    CHECK(patchSettings(section, json::parse(R"({"levels":{"Medium":{"a":1}}})"), full).find("Low, High") != std::string::npos && section == before);
+    CHECK(!patchSettings(section, json::parse(R"({"numbers":{"1":3}})"), full).empty() && section == before);
+    CHECK(patchSettings(section, json::parse(R"({"levels":[],"on":null})"), full).empty() && section == json::parse(R"({"levels":[]})"));
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -1963,6 +2161,9 @@ int main() {
                           {"new projects by game type", testNewProjectGameTypes},
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
                           {"generated part of AGENTS.md", testAiGuideSection},
+                          {"feature lists of the packages", testEngineFeatureLists},
+                          {"state of features in a project", testEngineFeatureStates},
+                          {"changing settings by name", testSettingsPatch},
                           {"project last change (hub)", testProjectLastChange},
                           {"files changed outside the editor", testProjectScan},
                           {"editor tasks, opening a project without a window", testEditorTask},

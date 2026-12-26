@@ -1,0 +1,16 @@
+{
+  "features": [
+    {
+      "id": "particles",
+      "name": "Particles and effects",
+      "area": "Graphics",
+      "what": "GPU particles from a node graph: fire, smoke, sparks, dust, magic, rain.",
+      "when": "Hits, steps, fires, air that lives.",
+      "cost": "GPU: by number and size on screen; smoke that fills the screen is dear.",
+      "components": ["VisualEffect"],
+      "code": ["VisualEffects.Play"],
+      "settings": ["quality.vfxSpawnScale", "quality.vfxDistanceScale", "quality.vfxMaxLights", "quality.vfxParticleBudget"],
+      "docs": ["packages/me.vfx/index"]
+    }
+  ]
+}

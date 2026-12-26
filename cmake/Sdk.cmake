@@ -10,7 +10,7 @@
 #     core/include/           core headers
 #     editor/include/         editor API for editor libraries of packages (EditorPackage, EditorContext, ...)
 #     editor/locales/
-#     packages/<id>/          package.json, include/, locales/, Documentation~/, Samples~/, shaders/
+#     packages/<id>/          package.json, features.json, include/, locales/, Documentation~/, Samples~/, shaders/
 #     third_party/include/    headers the engine's headers use (nlohmann/json, Vulkan, volk, VMA, ImGui, SDL3)
 #     templates/              new projects and scripts
 #     cmake/                  MultiEngineConfig.cmake (find_package(MultiEngine)) + Packages.cmake
@@ -84,6 +84,7 @@ foreach(dir IN LISTS _package_dirs)
     endif()
     get_filename_component(name ${dir} NAME)
     install(FILES ${dir}/package.json DESTINATION packages/${name})
+    install(FILES ${dir}/features.json DESTINATION packages/${name} OPTIONAL)
     foreach(sub include locales Documentation~ Samples~ shaders)
         if(EXISTS ${dir}/${sub})
             install(DIRECTORY ${dir}/${sub}/ DESTINATION packages/${name}/${sub})

@@ -758,8 +758,11 @@ bool VulkanContext::createSwapchain(std::string* error) {
     std::vector<VkPresentModeKHR> modes(modeCount);
     vkGetPhysicalDeviceSurfacePresentModesKHR(gpu_, surface_, &modeCount, modes.data());
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;  // always available, = vsync
-    if (!settings_.vsync)  // without tearing where the driver can, else with it: a driver without mailbox must not keep vsync on
-        for (const VkPresentModeKHR wanted : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
+    // Without vsync: immediate before mailbox, although it may tear. Mailbox never tears, but on NVIDIA (616.92, Windows 11) it
+    // blocks vkAcquireNextImageKHR for a whole GPU frame in every third frame, with any number of images: the GPU finished a
+    // frame every 17 ms while the game's frames, and so its time steps, went 1, 18, 33 ms, which looks like stutter.
+    if (!settings_.vsync)
+        for (const VkPresentModeKHR wanted : {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR})
             if (std::find(modes.begin(), modes.end(), wanted) != modes.end()) {
                 presentMode = wanted;
                 break;

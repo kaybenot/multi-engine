@@ -1,0 +1,15 @@
+{
+  "features": [
+    {
+      "id": "terrain",
+      "name": "Terrain",
+      "area": "Graphics",
+      "what": "Large ground with up to 16 blended layers, caves, streaming and worlds made while the game runs.",
+      "when": "Outdoor maps larger than a yard.",
+      "cost": "GPU: small to medium by layers.",
+      "components": ["Terrain", "TerrainWorld"],
+      "docs": ["packages/me.terrain/index"]
+    }
+  ],
+  "notFeatures": ["TerrainAnchor", "GeneratedTerrainTile", "TerrainPatch", "TerrainVolume"]
+}

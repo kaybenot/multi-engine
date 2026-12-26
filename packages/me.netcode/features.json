@@ -1,0 +1,39 @@
+{
+  "features": [
+    {
+      "id": "hostCoop",
+      "name": "Friends join a local game",
+      "area": "Multiplayer",
+      "what": "The player opens their own game to friends, without a server.",
+      "when": "Single-player games that are fun together. Games of type both always can.",
+      "cost": "None until used.",
+      "on": {"Player.hostCoop": true},
+      "code": ["Session.OpenToNetwork"],
+      "settings": ["Player.hostCoop"],
+      "docs": ["manual/09-single-and-multiplayer"]
+    },
+    {
+      "id": "loadingScreen",
+      "name": "Loading screens",
+      "area": "Performance",
+      "what": "The game's own screen while maps load, and heavy work cut into pieces so nothing freezes.",
+      "when": "Every game with maps that take longer than a second.",
+      "cost": "None.",
+      "on": {"Player.loadingScreen.builtIn": true},
+      "code": ["LoadingScreen."],
+      "settings": ["Player.loadingScreen"],
+      "docs": ["manual/18-loading-screens"]
+    },
+    {
+      "id": "crowds",
+      "name": "Large crowds",
+      "area": "Multiplayer",
+      "what": "Far characters are sent simplified and less often.",
+      "when": "Hundreds of characters around a player.",
+      "cost": "Saves traffic.",
+      "components": ["CrowdMember", "NetFidelity"],
+      "docs": ["packages/me.netcode/index"]
+    }
+  ],
+  "notFeatures": ["ServerOnly", "ClientOnly", "Static", "Relevance", "AlwaysRelevant", "HistoryShape"]
+}
