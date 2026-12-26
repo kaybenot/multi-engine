@@ -378,7 +378,7 @@
       "area": "Graphics",
       "what": "Blur in front of and behind the focus.",
       "when": "Cutscenes, dialogues, photo modes. Seldom while the player has to see everything.",
-      "cost": "GPU: medium.",
+      "cost": "GPU: low to medium, more with a large blur; Gaussian costs less than Bokeh.",
       "effects": ["depthOfField"],
       "on": {"quality.depthOfField": true},
       "settings": ["quality.depthOfField"],

@@ -38,6 +38,7 @@ me_add_package(
         src/Clouds.cpp
         src/LensLight.cpp
         src/ScreenEffects.cpp
+        src/DepthOfField.cpp
         src/ScreenSpaceGI.cpp
         src/RendererExtension.cpp
         src/LightingPath.cpp
@@ -83,7 +84,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     lens:csShaftMask:compute lens:csShaftBlur:compute lens:psShafts:fragment
     lens:csFlareVisibility:compute lens:vsFlare:vertex lens:psFlare:fragment lens:psFlareApply:fragment
     prepass:psPrepass:fragment surfacelight:psSurfaceLight:fragment surfacelight:csLightSources:compute screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
-    screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
+    screenfx:psMotionBlur:fragment
+    dof:csDofPrepare:compute dof:csDofSpread:compute dof:csDofBokeh:compute dof:csDofGaussian:compute dofapply:psDepthOfField:fragment
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
     screenpyramid:csDepthPyramid0:compute screenpyramid:csDepthPyramid1:compute
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
