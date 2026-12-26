@@ -99,12 +99,14 @@ models, each seen from the same distance:
 |---|---|---|---|---|---|
 | without copies (what the demo did, because the old ones got thin) | 1283 | 1283 | 1283 | 1283 | 1283 |
 | old copies, thin | 1184 | 935 | 468 | 254 | 48 |
-| now | 1184 | 959 | 558 | 341 | 277 |
+| now | 1184 | 936 | 545 | 336 | 240 |
 
-Memory of these models: 68 MB, 14 MB more for the indices of the copies, 32 MB for grown pieces. The other 373 models of the
-scene (138 MB) need 1 MB for grown pieces, and are drawn with as many triangles as before. Shading in blocks of 2 x 2 pixels wastes less too: a leaf model from 29 m shades 2.9
-pixels for each one it covers instead of 3.9. Frame times on a graphics card were not measured yet. Importing takes longer: about 1 s of one
-thread for a plant of 16 000 triangles.
+Memory of these models: 68 MB, 14 MB more for the indices of the copies, 33 MB for grown pieces. The other 373 models of the
+scene (138 MB) need 1 MB for grown pieces. They are drawn with as many triangles as before up to 10 m, and with 6 to 14 %
+more from 20 m on (651 instead of 603 thousand at 20 m, 241 instead of 211 at 80 m), because copies that did not look like the
+model are used later. Shading in blocks of 2 x 2 pixels wastes less too: a leaf model from 29 m shades 2.9 pixels for each one
+it covers instead of 3.9. Frame times on a graphics card were not measured yet. Importing takes longer: about 1 s of one
+thread for a plant of 16 000 triangles (0.6 s on an idle machine).
 
 Asking the simplifier for more regular triangles (`meshopt_SimplifyRegularizeLight`) changed neither that waste nor the pictures.
 
