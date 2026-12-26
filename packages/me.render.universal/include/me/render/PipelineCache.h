@@ -96,6 +96,8 @@ protected:
         bool shadowFailed = false;
         rhi::Pipeline prepassPipeline[4] = {};  // depth + normals prepass (1, 2, 4, 8 samples), created on first use
         bool prepassFailed[4] = {};
+        rhi::Pipeline depthPipeline[4] = {};    // depth alone, before the opaque pass (depthPipelineFor)
+        bool depthFailed[4] = {};
         rhi::Pipeline lightPipeline[4] = {};    // the pass Surface Lights, per sample count, created on first use
         bool lightFailed[4] = {};
         // the G-buffer of a lighting path (LightingPath.h): the shader's psGBuffer into these targets, made on first use
@@ -140,6 +142,8 @@ protected:
                                        bool background = false);
     rhi::Pipeline shadowPipelineFor(ShaderHandle shader, bool background = false);
     rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
+    // The same without the normals, for a view without the effects that read them. None for materials that do not write depth.
+    rhi::Pipeline depthPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
     // The pass Surface Lights (shaders/surfacelight.slang): over the finished depth.
     rhi::Pipeline surfaceLightPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
     // The G-buffer stage of a shader into these color targets + kDepthFormat (LightingPath.h). None for shaders

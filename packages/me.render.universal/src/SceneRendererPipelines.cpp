@@ -339,6 +339,42 @@ rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t sa
     return s.prepassPipeline[slot];
 }
 
+rhi::Pipeline PipelineCache::depthPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
+    if (handle >= shaders_.size() || !shaders_[handle].alive) return {};
+    GpuShader& s = shaders_[handle];
+    const uint32_t slot = sampleSlot(samples);
+    if (s.depthPipeline[slot] || s.depthFailed[slot]) return s.depthPipeline[slot];
+    const CompiledShader& meta = *s.meta;
+    const ShaderRenderState& state = meta.state;
+    s.depthFailed[slot] = true;
+    // (the opaque pass draws the surface again where it is the nearest: its test has to pass at the same depth)
+    const bool sameDepthPasses = state.depthTest == DepthTest::LessEqual || state.depthTest == DepthTest::Equal;
+    if (state.transparent || state.fullScreen || state.vertexSource != 0 || !state.depthWrite || !sameDepthPasses || (state.alphaClip && meta.shadowSpirv.empty())) return {};
+    rhi::Device& device = *ctx_;
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = state.alphaClip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : rhi::ShaderModule{};
+    if (vs && (ps || !state.alphaClip)) {
+        PipelineDesc d;
+        d.name = meta.name + " (depth)";
+        d.asset = s.asset;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = "psShadow";
+        d.state = state;
+        d.color = rhi::Format::Undefined;
+        d.depth = kDepthFormat;
+        d.depthTest = static_cast<int>(DepthTest::LessEqual);
+        d.samples = 1u << slot;
+        if (background) d.mode = rhi::PipelineMode::Background;
+        s.depthPipeline[slot] = createPipeline(d);
+    }
+    device.destroyShader(vs);
+    if (ps) device.destroyShader(ps);
+    s.depthFailed[slot] = !s.depthPipeline[slot];
+    return s.depthPipeline[slot];
+}
+
 rhi::Pipeline PipelineCache::surfaceLightPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || surfaceLightSpirv_.empty()) return {};
     GpuShader& s = shaders_[handle];
@@ -434,11 +470,11 @@ rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<c
     return s.gbufferPipeline[slot];
 }
 
-void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView) {
+void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView, bool normals) {
     if (begin >= end || (cullView > 0 && !build_.gpuCulling)) return;
     rhi::CommandList& cmd = c.cmd;
     if (build_.gpuCulling && (begin == 0 || begin == build_.gbufferCount) && end == build_.opaqueCount) {  // the camera's culled draws (as the opaque pass)
-        drawCulled(cmd, cullView, CulledPass::Prepass, begin, end, {}, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
+        drawCulled(cmd, cullView, normals ? CulledPass::Prepass : CulledPass::Depth, begin, end, {}, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
         return;
     }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
@@ -458,7 +494,10 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t
         const uint32_t count = static_cast<uint32_t>(last - first);
         const DrawItem& head = sorted_[first];
         const auto [firstIndex, indexCount] = itemIndices(head);
-        const rhi::Pipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
+        const ShaderHandle shader = materials_[mat].shader;
+        const rhi::Pipeline pipeline = !materials_[mat].textures ? rhi::Pipeline{}
+                                       : normals                ? prepassPipelineFor(shader, c.samples, backgroundFor(mat))
+                                                                : depthPipelineFor(shader, c.samples, backgroundFor(mat));
         if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
             bindMaterial(cmd, pipeline, mat, build_.frameSet, build_.frameOffset, bound);
             const int32_t firstVertex = bindMesh(cmd, first, mesh, mat, boundMesh);

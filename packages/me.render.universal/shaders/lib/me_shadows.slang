@@ -98,7 +98,14 @@ float meShadowPCF(bool atlas, float2 uv, float depth, float layer, float mapSize
     float4 wu, ou, wv, ov;
     meShadowPCFAxis(kernel, st.x, wu, ou);
     meShadowPCFAxis(kernel, st.y, wv, ov);
-    uint taps = kernel <= 3 ? 2 : kernel <= 5 ? 3 : 4;
+    if (kernel <= 3)  // the default, written out: a loop that picks its weights by index costs more than these four taps
+    {
+        float4 u = base.x + ou.xyxy * inv, v = base.y + ov.xxyy * inv;
+        float4 lit = float4(meShadowTap(atlas, float2(u.x, v.x), layer, depth, clampRect), meShadowTap(atlas, float2(u.y, v.y), layer, depth, clampRect),
+                            meShadowTap(atlas, float2(u.z, v.z), layer, depth, clampRect), meShadowTap(atlas, float2(u.w, v.w), layer, depth, clampRect));
+        return saturate(dot(lit, wu.xyxy * wv.xxyy) / 16.0);  // (the weights of an axis add up to 4)
+    }
+    uint taps = kernel <= 5 ? 3 : 4;
     float sum = 0;
     for (uint j = 0; j < taps; ++j)
         for (uint i = 0; i < taps; ++i)
