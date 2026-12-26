@@ -38,7 +38,7 @@ What is different here:
 | Sweep | forgets patches nobody asked for in 180 frames, a 32nd of the table per frame; dims all of them when the day grew darker (section 10) |
 | Ask | every low-resolution pixel finds the patch it lies on, or makes it, and puts it on this frame's list |
 | Update | per patch: one direction of the walls, the sun and a lamp from points on the patch, and rays into the half sphere (table below), each lit by the patch it hits |
-| Gather | per low-resolution pixel: 3 or 4 patches around it at random places within a patch's size, put together; one short way over the screen for what is smaller than a patch |
+| Gather | per low-resolution pixel: 3 or 4 patches around it at random places within a patch's size, put together; one short way over the screen for what is smaller than a patch, unless ambient occlusion is on: it then does that, no farther than a patch reaches |
 | SSGI temporal, filter | 12 frames, three filter passes |
 
 | Quality | A patch covers | Rays per patch (first frame) | Pixels |

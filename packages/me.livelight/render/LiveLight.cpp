@@ -290,7 +290,11 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         else known->second = now;
     }
     if (patches_) {
-        t.divisor = kPatchQuality[std::min(q.surfaceCacheQuality, 3u) - 1].divisor;
+        const PatchQuality& quality = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
+        t.divisor = quality.divisor;
+        // ambient occlusion reaches as far as a patch: what is larger, the patches know themselves
+        t.detail = env.surfaceCache.patchSize;
+        t.detailByDepth = 2.0f * std::tan(frame.view->fovY * 0.5f) * quality.lines / 1080.0f;
         t.filterPasses = 3;
         t.maxHistory = 12;
         t.intensity = std::max(env.surfaceCache.intensity, 0.0f);
@@ -394,7 +398,8 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     std::copy_n(table, 4, p.table);
     std::copy_n(counts, 4, p.counts);
     set4(p.patches, pq.rays, pq.firstRays, pq.lookups, kPatchBlend);
-    set4(p.patches2, std::clamp(cache.smallDetail, 0.0f, 1.0f), pq.steps, kGuidedShare, v->updates ? 1 : 0);
+    // (with ambient occlusion on, that darkens what is smaller than a patch, and calmer than a ray per pixel; both would do it twice)
+    set4(p.patches2, f.ambientOcclusion ? 0.0f : std::clamp(cache.smallDetail, 0.0f, 1.0f), pq.steps, kGuidedShare, v->updates ? 1 : 0);
 
     const auto run = [this, v](RGContext& c) {
         rhi::CommandList& cmd = c.cmd;
