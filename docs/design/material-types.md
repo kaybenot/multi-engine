@@ -13,8 +13,10 @@ graphics plan; patterns cast by lamps are its second stage: [patterns of lights]
   changes its type in the Inspector and keeps its maps and numbers. A game's own graphs choose the type in the graph settings.
 - **One type per material.** Each adds one term to the shared lighting code, at three places: the surface, every light, the
   surroundings. Shadows, clusters, area lights, reflection probes, SSR, SSGI and fog work without knowing about types.
-- **Types are drawn forward, in both lighting paths.** The deferred path already draws what its G-buffer cannot hold with the
-  forward shader. Forward and deferred pictures of a scene with every type are the same.
+- **Types are drawn forward, in both lighting paths, but for leaves.** The deferred path already draws what its G-buffer cannot
+  hold with the forward shader. Leaves are different: they are small, many and on top of each other, so lighting each of them
+  while it is drawn costs the most, and what they add fits into the G-buffer
+  ([deferred rendering](deferred-rendering.md#36-leaves)). Forward and deferred pictures of a scene with every type are the same.
 - **Glass reads the picture taken before it.** Rough glass reads its blurred mips. The number of copies per frame is a quality
   setting, with no upper limit in the code.
 
@@ -23,7 +25,7 @@ graphics plan; patterns cast by lamps are its second stage: [patterns of lights]
 | | Why not |
 |---|---|
 | One shader with every effect, weights at 0 when unused (OpenPBR, glTF) | every pixel of every material pays for all of them; what a material needs is known when it is made |
-| A type id in the G-buffer, all types lit in the deferred pass | the G-buffer has no room for sheen, coat, thickness; a wider one costs every pixel. The deferred shader would branch per type |
+| A type id in the G-buffer, all types lit in the deferred pass | the G-buffer has no room for sheen, coat, thickness; a wider one costs every pixel. The deferred shader would branch per type. (Leaves alone fit, with a lighting shader of their own) |
 | Skin: blurring the lit picture (separable or Burley profile) | needs diffuse light in a target of its own, a pass per frame and care at edges, with MSAA and in render textures. The best look up close: a possible later quality setting |
 | Skin: pre-integrated lookup texture by curvature | curvature has to come from the mesh or derivatives, which show the triangles; one more texture in every pass |
 | Leaves: standard lighting on both sides | leaves glow only against the light, and the light through them needs its own color |
@@ -69,7 +71,7 @@ glTF files say what they are made of: `KHR_materials_transmission`, `ior` and `v
 
 `render_tests --gpu <out> --material-types-only` checks light, not looks: in a white room no type gives back more than came; a leaf
 is bright against the sun and dark in a shadow; skin is red past the edge of the light and equal to standard far from it; a coat of
-0 is the standard surface to the pixel; the forward and deferred paths agree; thin glass does not move what is behind it and a ball
+0 is the standard surface to the pixel; the forward and deferred paths agree, for leaves with a lamp behind them and with MSAA too; thin glass does not move what is behind it and a ball
 does; frosted glass blurs far things more than near ones; glass behind glass needs its copy. It runs on both tiers.
 
 ## Limits

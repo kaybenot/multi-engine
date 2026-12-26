@@ -27,7 +27,7 @@ PackOutput psPack(float4 position : SV_Position)
 {
     int2 at = int2(position.xy);
     PackOutput o;
-    bool there = ME_LOAD(third, int3(at, 0)).a >= 0.5;
+    bool there = abs(ME_LOAD(third, int3(at, 0)).a) >= 0.5;  // (leaves: below 0)
     int2 from = at, tile = at / kTile;
     if (!there)
     {
@@ -40,7 +40,7 @@ PackOutput psPack(float4 position : SV_Position)
                 int2 p = at + kWays[i] * step;
                 if (any(p < tile * kTile) || any(p >= (tile + 1) * kTile))
                     continue;
-                if (ME_LOAD(third, int3(p, 0)).a >= 0.5)
+                if (abs(ME_LOAD(third, int3(p, 0)).a) >= 0.5)
                 {
                     from = p;
                     found = true;

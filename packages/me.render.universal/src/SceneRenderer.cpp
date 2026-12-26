@@ -109,9 +109,9 @@ SceneRenderer::SortedCounts SceneRenderer::sortItems(std::span<const DrawItem> i
     const uint32_t known = static_cast<uint32_t>(keys.size());  // (items with a key of the last frame, and a place in `order`)
     keys.resize(count);
     keyChanged_.assign(count, 0);
-    std::atomic<uint32_t> opaqueCount{0}, gbufferCount{0};
+    std::atomic<uint32_t> opaqueCount{0}, gbufferCount{0}, gbufferTypes{0};
     JobSystem::instance().parallelFor(count, kLightGrain, [&](size_t begin, size_t end, unsigned) {
-        uint32_t opaque = 0, deferredHere = 0;
+        uint32_t opaque = 0, deferredHere = 0, types = 0;
         for (size_t i = begin; i < end; ++i) {
             const DrawItem& item = items[i];
             const ShaderHandle shader = materials_[itemMaterials_[i]].shader;
@@ -135,6 +135,7 @@ SceneRenderer::SortedCounts SceneRenderer::sortItems(std::span<const DrawItem> i
                 k.words[2] = uint64_t{item.mesh} << 32 | itemIndices(item, itemLods_[i]).first;  // (the part, and which copy of it)
                 ++opaque;
                 deferredHere += gbuffer;
+                if (gbuffer) types |= 1u << static_cast<uint32_t>(state.surface);
             }
             if (i < known && k == keys[i]) continue;
             keys[i] = k;
@@ -142,8 +143,9 @@ SceneRenderer::SortedCounts SceneRenderer::sortItems(std::span<const DrawItem> i
         }
         opaqueCount.fetch_add(opaque, std::memory_order_relaxed);
         gbufferCount.fetch_add(deferredHere, std::memory_order_relaxed);
+        gbufferTypes.fetch_or(types, std::memory_order_relaxed);
     });
-    const SortedCounts counts{opaqueCount.load(), gbufferCount.load()};
+    const SortedCounts counts{opaqueCount.load(), gbufferCount.load(), gbufferTypes.load()};
     changedKeys_.clear();
     for (uint32_t i = 0; i < count; ++i)
         if (keyChanged_[i]) changedKeys_.push_back(i);
@@ -855,6 +857,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
 
     build_ = FrameBuild{};
     build_.gbufferCount = gbufferCount;
+    build_.gbufferTypes = sortedCounts.gbufferTypes;
     build_.view = &view;
     build_.frameIndex = frameIndex;
     build_.opaqueCount = opaqueCount;
@@ -1349,6 +1352,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                                           {width_, height_, lightingPath_->gbufferFormats()[kGBufferNormals], 1, 1, lf.samples, rhi::VisualizeHint::NormalsWorld});
         lf.clearColor = clearColor;
         lf.items = static_cast<uint32_t>(build_.gbufferCount);
+        lf.surfaceTypes = build_.gbufferTypes;
         lf.frameSet = &build_.frameSet;
         lf.frameOffset = &build_.frameOffset;
         lf.drawGBuffer = [this](RGContext& c) { drawGBuffer(c); };
