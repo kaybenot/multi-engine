@@ -2,7 +2,12 @@
 
 Light from the surroundings and reflections, found with rays in every frame. A door that opens lights the room behind it, a lamp can move, the sun can set, and mirrors show what is behind the camera. Nothing has to be baked.
 
-It needs a graphics card with ray tracing. Everyone else sees the map's bake, light probes, screen-space GI and reflections, so set those up as well if your game is not only for strong cards.
+The package has two ways to find that light:
+
+- **Live Light** traces rays from the pixels. The finest light, and reflections. It needs a graphics card with ray tracing.
+- **Surface Cache GI** keeps the light on patches of the surfaces in view and needs far fewer rays. It is calmer, softer, and runs on desktop cards without ray tracing too.
+
+Turn both on, and every player gets the finest one the card can do. On the rest (browsers, old cards) the map's bake, light probes, screen-space GI and reflections show. [Shadows and global illumination](shadows-and-gi.md) says which method suits what, and how a quality level or the player chooses another.
 
 ## Turning it on
 
@@ -21,6 +26,20 @@ It needs a graphics card with ray tracing. Everyone else sees the map's bake, li
 
 The quality level also says how many places in the world keep their light, how many of them get new light per frame, and how many characters rays see.
 
+## Surface cache
+
+1. In the map's environment add **Surface Cache GI** and turn on **Enabled**.
+2. Quality per quality level: **Project Settings > Quality > Surface cache**. *Low* on the lower levels, *Medium* on High, *High* on Ultra.
+
+| Setting | |
+|---|---|
+| **Intensity**, **Range**, **Bounce** | as for Live Light |
+| **Patch Size** | the smallest patches, near the camera. 0.25 m |
+| **Settle Frames** | how many frames a patch averages. 24 |
+| **Small Detail** | how much things smaller than a patch shade what is next to them |
+
+On cards without ray tracing, animated characters receive the light but give none back, and smooth surfaces reflect the screen and reflection probes. With ray tracing, turn on **Live Light** as well for its reflections and choose *Surface Cache* in **Global Illumination > Method**.
+
 ## Quality for the player
 
 ```csharp
@@ -38,12 +57,12 @@ public static class RayTracingOption
 }
 ```
 
-`null` gives the choice back to the quality level.
+`null` gives the choice back to the quality level. `GraphicsSettings.SurfaceCache` does the same for the surface cache, and `GraphicsSettings.GlobalIllumination` chooses between the methods.
 
 ## With the other light
 
-- **Screen Space GI** does not run at the same time: live light does its work, also for what is not on screen.
-- **Baked lights** reach opaque surfaces live while it runs. Lightmaps and light probes then serve glass, particles, fog and water, and light probes also help where a ray comes to a place for the first time.
+- **Screen Space GI** does not run at the same time: these methods do its work, also for what is not on screen.
+- **Baked lights** reach opaque surfaces live while one of them runs. Lightmaps and light probes then serve glass, particles, fog and water, and light probes also help where a ray comes to a place for the first time.
 - **Screen Space Reflections** stay on. Rays add what they do not find.
 - **Reflection probes** serve surfaces below *Min Smoothness*.
 

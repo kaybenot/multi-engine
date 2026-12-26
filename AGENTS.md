@@ -33,7 +33,8 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.lightbaking/          the scene of a map as a bake sees it (static models, terrains, materials, lights): lightmaps and probes start from it
   me.lightmaps/            baked light in textures: the Lightmaps window and the baker (editor), pages loaded around the camera, MultiEngine.Lightmaps (C#)
   me.lightprobes/          light probes: volumes with a sparse grid on the GPU, their bake, probes placed by hand, MultiEngine.LightProbes (C#)
-  me.livelight/            light and reflections found with rays every frame, for cards with ray tracing (docs/design/live-light.md)
+  me.livelight/            light and reflections found with rays every frame, for cards with ray tracing (docs/design/live-light.md); surface cache GI, also
+                           for others (docs/design/surface-cache-gi.md)
   me.animation/            skeletons, clips, AnimationPlayer, blend trees, Animator, client-side poses, MultiEngine.Animation (C#)
   me.animation.studio/     Animation Studio: the workspace for posing (IK within joint limits), keying and rig editing (editor only)
   me.audio/                AudioEngine (miniaudio), sound events, mixer and snapshots, Audio Designer, MultiEngine.Audio (C#)
