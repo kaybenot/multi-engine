@@ -49,7 +49,10 @@ What is different here:
 
 - **Patches follow the picture, not its pixels.** A patch covers the same part of the picture at 1080p and at 4K, so the rays cost the same and only the lookup grows. Near the camera they are never smaller than *Patch Size* (0.25 m).
 - **A patch** is a place (48 bytes) and 32 bytes more: luminance as L1 harmonics, chroma on average, the share of the sky, its walls, a short average. The directions of its light take another 128 bytes (64 parts of the sphere). 212 bytes with its key: 53 MB for 256 k.
-- **New patches** begin with what a larger or smaller one at the spot knows, else with more rays.
+- **New patches** begin with what a larger or smaller one at the spot knows, or one beside it, else with more rays. In a pixel's sum they weigh little for their first eight frames.
+- **What only rays see is coarse** (`liveCoarse`): a hit looks its light up in patches of 2 m and larger, a quarter of the ray's way. The sun is asked for at every hit with a ray of its own, because a sunlit spot is smaller than that. Section 10 says why.
+- **When more patches are asked for than a frame can update**, chance decides, weighted by need: new patches on the screen first, settled ones and those only rays see last. A full bucket of the table gives the place that was unused longest to the new patch.
+- **A pixel's direction is that of the surface, not of its normal map**: the mean of 4 x 4 normals around it that lie in one plane. One woven cloth would otherwise be split over patches of every direction.
 - **Several views** in a frame (split screen, the editor) share the table; the first one updates it.
 
 ## 4. Light through walls
@@ -96,12 +99,12 @@ The patches need so few rays that a tree in a compute shader is enough. `LiveTre
 
 | | Path tracer | Surface cache | Typical pixel | Own trees | Live light |
 |---|---|---|---|---|---|
-| Room with a window to the sun | 0.351 | 0.359 | 1.02 of it | 1.02 | 1.05 |
-| Room with a red lamp | 0.421 | 0.413 | 0.99 of it | 0.99 | 0.99 |
+| Room with a window to the sun | 0.351 | 0.350 | 0.98 of it | 0.93 | 1.06 |
+| Room with a red lamp | 0.421 | 0.391 | 0.93 of it | 0.94 | 1.00 |
 | Both rooms without light, 5 and 10 cm walls | 0 | 0 | | 0 | 0 |
 
 - The last bounces take a few seconds: after 250 frames typical pixels are at 1.05 and 1.02.
-- **A dim room lit only through a door**: 0.0213 of 0.0209, typical pixels 1.07, after five seconds. 82 % is there after a second, 95 % after two. Shut again, a fifth is left after a second and 4 % after two.
+- **A dim room lit only through a door**: 0.0202 of 0.0209, typical pixels 1.01, after five seconds. 89 % is there after a second, 98 % after two. Shut again, a fifth is left after a second and 4 % after two.
 - **A lamp that is carried around** (1 m/s and faster): 0.1 % flicker from frame to frame, 2.3 % off the settled picture. Switched off, 13 % of the picture's light is left after half a second and 6 % after one (49 and 26 % before section 5's lamps). Switched on, 93 % is there after a second.
 - **A camera that turns 150 degrees in a quarter of a second**: 3 % off when it stops.
 - **A camera cut** into a room never seen: the first frame has three quarters of its final light. Back in a known room: all of it.
@@ -116,3 +119,33 @@ To be measured on a graphics card: the cost of each quality next to SSGI and liv
 - **Shapes smaller than a patch** come from the screen only: what hides them there takes their shading away.
 - **Transparent surfaces, particles, fog and water** keep the bake or the sky, as with the other live methods.
 - **Terrain vegetation** and plants with their own renderer are not in the scene for rays.
+
+## 10. Flicker in detailed scenes (found with Intel's Sponza)
+
+The house of the tests has a dozen boxes. In Sponza (1.1 million triangles without its plants) the picture flickered, and three faults came out.
+
+**The table ran over.** Every hit of a ray asked for a patch of the smallest size, 0.25 m, wherever it was. Each of those sends rays and asks for more. About 100 000 patches wanted new light in a frame, 16 000 got it, and 95 % of the table's buckets were full, so patches that came into view had no place at all. With coarse patches for hits:
+
+| 640 x 360, *Medium* | before | 1 m | 2 m |
+|---|---|---|---|
+| Patches in use | 155 000 | 59 000 | 26 000 |
+| Full buckets | 95 % | 0 | 0 |
+
+A camera that moves 1 cm per frame, against the same view settled, in blocks of 16 x 16 pixels, software driver:
+
+| | typical block off by | a tenth of them more than |
+|---|---|---|
+| before, *Medium* | 6.1 % | 28.8 % |
+| now, *Low* | 3.6 % | 13.4 % |
+| now, *Medium* | 2.1 % | 8.1 % |
+| now, *High* | 1.8 % | 7.0 % |
+
+Live light uses 1 m for its hits: it asks for no exact sun there, and 2 m made the rooms of the tests up to 19 % too bright.
+
+**Black areas with square edges grew from the edge of the picture.** The normal made from depth took the neighbor outside of the picture, which is the pixel itself, and came out as not a number. Accumulation and filter then carried it on. `meScreenNormalFromPositions` now leaves such a neighbor out.
+
+**Without ray tracing units the table began with whatever was in its memory.** The order to clear it was lost while the scene's trees were still being built.
+
+`livelight_tests --only crowded` moves a camera past 400 boxes with a table and a budget that are too small.
+
+What is left: dim corners take a second or two until every bounce is there, and *Low* in motion is off by twice as much as *High*.

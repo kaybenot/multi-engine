@@ -57,10 +57,6 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
     LiveRandom random = liveRandom(place, lp.table.z * 2 + 1);
     const float3 n = liveUnpackNormal(m.normal);
     const float3 anchor = m.anchor - lp.shift.xyz;
-    // the cell in the plane of the anchor: along the two axes its face does not look to
-    const uint axis = liveFace(n) / 2;
-    const uint2 across = axis == 0 ? uint2(1, 2) : axis == 1 ? uint2(2, 0) : uint2(0, 1);
-    const float2 corner = floor(float2(m.anchor[across.x], m.anchor[across.y]) / m.size);
     const float away = length(anchor - meFrame.cameraPos.xyz);
     // a young place gets more rays: what it says first is what others begin with
     const uint rays = m.count < 8.0 ? 8u : 4u;
@@ -71,12 +67,7 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
         // somewhere in the cell on the same surface, where the anchor sees it: shadows inside of a cell come out soft
         // (of the whole cell, wherever the anchor is: around the anchor, a place at the edge of a sunlit spot would depend on
         // which ray made it)
-        const float2 spot = (corner + random.next2()) * m.size;
-        float3 p = m.anchor;
-        p[across.x] = spot.x;
-        p[across.y] = spot.y;
-        p[axis] -= dot(p - m.anchor, n) / n[axis];
-        p -= lp.shift.xyz;
+        float3 p = liveInCell(m, n, random.next2());
         if (!liveClear(anchor, p))
             p = anchor;
         sun += liveSunReaches(p, n, random.next2());
@@ -86,7 +77,7 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
         if (h.t < 0.0)
             light += liveSky(direction) * meFrame.exposure.y;
         else  // (as far from the eye as the place itself, and further with the way: what lights it from afar may be coarse)
-            light += liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, false, random);
+            light += liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, liveCoarse(h.t), false, random);
     }
     sun /= float(rays);
     light /= float(rays);
@@ -189,7 +180,7 @@ void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint 
                     if (s.back)
                         light = 0.0;
                     else if (!liveOnScreen(s, cone, light))
-                        light = liveRadiance(s, px.depth + h.t, false, random) * meFrame.exposure.x;
+                        light = liveRadiance(s, px.depth + h.t, liveCoarse(h.t), false, random) * meFrame.exposure.x;
                     moving = moving || (s.moves && h.t < lp.trace.z);
                 }
                 const float bright = meLuminance(light);

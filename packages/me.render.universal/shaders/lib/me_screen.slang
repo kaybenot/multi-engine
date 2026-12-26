@@ -105,9 +105,16 @@ float3 meOctDecode(float2 e)
 // normal does not bend over an edge. Returns a view-space normal facing the camera.
 float3 meScreenNormalFromPositions(float3 p, float3 left, float3 right, float3 up, float3 down)
 {
-    float3 dx = abs(right.z - p.z) < abs(p.z - left.z) ? right - p : p - left;
-    float3 dy = abs(down.z - p.z) < abs(p.z - up.z) ? down - p : p - up;
-    float3 n = normalize(cross(dy, dx));
+    // (at the edge of the picture a neighbor is the pixel itself: no direction to take from it)
+    const float4 way = float4(right.z, left.z, down.z, up.z) - p.z;
+    const bool4 none = bool4(all(right == p), all(left == p), all(down == p), all(up == p));
+    const float4 far = select(none, 1e30, abs(way));
+    float3 dx = far.x < far.y ? right - p : p - left;
+    float3 dy = far.z < far.w ? down - p : p - up;
+    float3 n = cross(dy, dx);
+    if (!(dot(n, n) > 1e-30))
+        return normalize(-p);
+    n = normalize(n);
     return dot(n, -p) < 0.0 ? -n : n;
 }
 

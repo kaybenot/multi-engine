@@ -461,6 +461,69 @@ void testCut(Stage& s) {
     CHECK(std::abs(Stage::mean(back) / inA - 1.0f) < 0.15f);
 }
 
+// A camera that slides past hundreds of things, more places than there is time to update in a frame: what comes into view must not
+// show as stains, and nothing may go black from the edge of the picture on.
+void testCrowded(Stage& s) {
+    std::printf("a crowded yard, the camera slides\n");
+    Scene scene;
+    scene.lamp = false;
+    scene.boxes = {{{-30, -1, -30}, {30, 0, 30}}, {{-12, 0, -12}, {-11.8f, 7, 12}}, {{11.8f, 0, -12}, {12, 7, 12}}, {{-12, 0, -12}, {12, 7, -11.8f}}, {{-12, 5, -12}, {12, 5.2f, 5}}};
+    uint32_t state = 7;
+    const auto any = [&](float lo, float hi) {
+        state = state * 1664525u + 1013904223u;
+        return lo + (hi - lo) * static_cast<float>(state >> 16) / 65536.0f;
+    };
+    for (int z = 0; z < 20; ++z)
+        for (int x = 0; x < 20; ++x) {
+            const Vec3 at{-11.0f + static_cast<float>(x) * 1.1f + any(0, 0.5f), 0, -11.0f + static_cast<float>(z) * 1.1f + any(0, 0.5f)};
+            const float width = any(0.15f, 0.6f);
+            scene.boxes.push_back({at, at + Vec3{width, any(0.4f, 3.0f), any(0.15f, 0.6f)}, {any(0.2f, 0.8f), any(0.2f, 0.8f), any(0.2f, 0.8f)}});
+        }
+    const auto items = scene.drawn();
+    // (a table and a budget as much too small as the default ones are for a whole town)
+    QualityLevel small = s.quality;
+    small.liveLightPlaces = 1u << 13;
+    small.liveLightUpdates = 1024;
+    s.renderer.setQuality(small);
+    const auto at = [&](int f) {
+        const Vec3 side{0.02f * static_cast<float>(f), 0, 0};
+        SceneView v = Stage::look(Vec3{-3, 3.6f, 1} + side, Vec3{-2, 1.0f, -9} + side);
+        scene.light(v.lighting);
+        return v;
+    };
+    for (int f = 0; f < (g_way == Way::OwnTree ? 120 : 60); ++f) {  // (the trees are made first)
+        SceneView v = at(0);
+        s.render(v, items, f == 0);
+    }
+    constexpr int kSteps = 25;
+    for (int f = 1; f <= kSteps; ++f) {
+        SceneView v = at(f);
+        s.render(v, items);
+    }
+    const auto blocks = [&](const Picture& p) {
+        std::vector<float> out(size_t{W / 10} * (H / 10));
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) out[size_t{y / 10} * (W / 10) + x / 10] += luminance(p[size_t{y} * W + x]) / 100.0f;
+        return out;
+    };
+    const Picture moving = s.read();
+    s.save("crowded_moving", moving);
+    for (int f = 0; f < 40; ++f) {
+        SceneView v = at(kSteps);
+        s.render(v, items);
+    }
+    const Picture still = s.read();
+    s.save("crowded_still", still);
+    s.renderer.setQuality(s.quality);
+    const auto a = blocks(moving), b = blocks(still);
+    std::vector<float> off;
+    for (size_t i = 0; i < a.size(); ++i) off.push_back(std::abs(a[i] - b[i]) / std::max(b[i], 0.01f));
+    std::sort(off.begin(), off.end());
+    const float median = off[off.size() / 2], most = off[off.size() * 9 / 10], worst = off[off.size() * 99 / 100];
+    std::printf("  in motion against settled: typically %.1f %% off, a tenth more than %.1f %%, a hundredth more than %.1f %%\n", static_cast<double>(median * 100), static_cast<double>(most * 100), static_cast<double>(worst * 100));
+    if (g_way != Way::LiveLight) CHECK(median < 0.06f && most < 0.14f && worst < 0.4f);
+}
+
 // A mirror shows what is behind the camera, lit as it is.
 void testMirror(Stage& s) {
     std::printf("a mirror\n");
@@ -766,6 +829,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("rooms")) testRooms(s);
             if (wanted("door")) testDoor(s);
             if (wanted("cut")) testCut(s);
+            if (wanted("crowded")) testCrowded(s);
             if (wanted("mirror") && g_way != Way::OwnTree) testMirror(s);  // (reflections need the card's own rays)
             if (wanted("sun")) testSun(s);
             if (wanted("moving")) testMoving(s);

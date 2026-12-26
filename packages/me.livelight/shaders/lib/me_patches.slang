@@ -166,20 +166,23 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
         m.size = size;
         m.asked = 0;
         LivePatch p = (LivePatch)0;
-        // begins with what a larger or smaller one here knows
-        for (uint k = 0; k < 2 && !(m.count > 0.0); ++k)
+        // begins with what a larger or smaller one here knows, or one beside it: with a few rays of its own it would show as a
+        // stain that comes and goes while the camera moves
+        const float3x3 basis = liveBasis(px.normal);
+        for (uint k = 0; k < 6 && !(m.count > 0.0); ++k)
         {
-            const uint other = k == 0 ? level + 1 : level - 1;
+            const uint other = k == 0 ? level + 1 : k == 1 ? level - 1 : level;
             if (other > 15)
                 continue;
-            const uint near = patchAt(px.origin, px.origin, px.normal, other);
+            const float3 beside = k < 2 ? 0.0 : basis[k & 1] * (k < 4 ? size : -size);
+            const uint near = patchAt(px.origin + beside, px.origin, px.normal, other);
             if (near == LIVE_NONE || livePlaces[near].count < 2.0)
                 continue;
             m.light = livePlaces[near].light;
             m.sun = livePlaces[near].sun;
-            m.count = min(livePlaces[near].count, 4.0);
+            m.count = min(livePlaces[near].count, 8.0);
             p = livePatches[near];
-            patchWrite(p, patchRead(p), min(patchFrames(p), 4.0), 0.0);
+            patchWrite(p, patchRead(p), min(patchFrames(p), 8.0), 0.0);
             p.walls = 0;
             p.spare.y = LIVE_NONE;  // (its walls are still to be found: csPatchUpdate)
             for (uint b = 0; b < LIVE_BINS / 2; ++b)
@@ -258,8 +261,8 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         if (r % 4 == 0)
         {
             // somewhere on the patch, unless a wall is on the way: shadows inside of a patch come out soft
-            const float2 offset = (random.next2() - 0.5) * m.size;
-            p = anchor + basis[0] * offset.x + basis[1] * offset.y;
+            // (of its whole cell, wherever the anchor is: see csLiveUpdate)
+            p = liveInCell(m, n, random.next2());
             if (!liveClear(anchor, p))
                 p = anchor;
             sun += liveSunReaches(p, n, random.next2()) / float(looks);
@@ -298,7 +301,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
             now.open += matters / chance / float(rays);
         }
         else  // (as far from the eye as the patch itself, and further with the way: what lights it from afar may be coarse)
-            is = liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, false, random);
+            is = liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, liveCoarse(h.t), true, random);
         const float bright = meLuminance(is), most = lp.history.z * meFrame.exposure.y;
         if (bright > most)
             is *= most / bright;
@@ -432,7 +435,9 @@ void csPatchGather(uint3 id : SV_DispatchThreadID)
         const float3 up = liveUnpackNormal(livePlaces[place].normal);
         const float off = abs(dot(px.origin - (livePlaces[place].anchor - lp.shift.xyz), up)) / livePlaces[place].size;
         const float facing = saturate(dot(up, px.normal));
-        const float w = facing * facing * facing * facing * exp(-2.0 * off) + 1e-4;
+        // (one that was just made says little yet: its few rays would show as a stain when the camera moves)
+        const float sure = saturate(patchFrames(livePatches[place]) / 8.0);
+        const float w = (facing * facing * facing * facing * exp(-2.0 * off) + 1e-4) * (sure * sure + 1e-3);
         const PatchLight one = patchRead(livePatches[place]);
         l.y += one.y * w;
         l.cocg += one.cocg * w;
@@ -459,7 +464,7 @@ void csPatchGather(uint3 id : SV_DispatchThreadID)
             l.open = 1.0;
         }
         else
-            is = liveRadiance(liveSurface(h, px.origin, direction, h.t * 0.5), px.depth + h.t, false, random);
+            is = liveRadiance(liveSurface(h, px.origin, direction, h.t * 0.5), px.depth + h.t, liveCoarse(h.t), true, random);
         const float bright = meLuminance(is), most = lp.history.z * meFrame.exposure.y;
         if (bright > most)
             is *= most / bright;

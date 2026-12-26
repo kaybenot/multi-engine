@@ -36,7 +36,7 @@ void liveReflect(uint3 id)
         const float cone = lp.shift.w * (distance + h.t);
         const LiveSurface s = liveSurface(h, px.origin, direction, cone);
         if (!liveOnScreen(s, cone, light))
-            light = liveRadiance(s, distance + h.t, true, random) * meFrame.exposure.x;
+            light = liveRadiance(s, distance + h.t, 0.0, true, random) * meFrame.exposure.x;
     }
     if (screen.w > 0.0)
         light = lerp(light, colorHistory.SampleLevel(linearSampler, screen.xy, 0).rgb * lp.history.x, screen.w);

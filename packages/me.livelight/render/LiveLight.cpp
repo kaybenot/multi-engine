@@ -350,7 +350,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         clear_ = true;
         if (data && data->ground) data->ground->forget();
     }
-    v->clear = std::exchange(clear_, false);
+    v->clear = clear_;
     if (v->updates) {
         updated_ = device_->frameNumber();
         ++tick_;
@@ -462,7 +462,8 @@ void LiveLight::switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift,
 }
 
 void LiveLight::beginCache(rhi::CommandList& cmd, View& v) {
-    if (std::exchange(v.clear, false)) {
+    // (asked here and not when the view was prepared: a view may leave the cache alone, as long as the scene is not there yet)
+    if (std::exchange(v.clear, false) && std::exchange(clear_, false)) {
         cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderWrite, rhi::stage::Clear | rhi::stage::Copy, rhi::access::TransferWrite});
         for (const Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_}) cmd.fillBuffer(b->buffer, 0, b->size, 0);
     }
