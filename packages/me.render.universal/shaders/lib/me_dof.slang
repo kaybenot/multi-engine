@@ -17,7 +17,7 @@ struct DofParams  // must match DofParams in src/DepthOfField.cpp
 
 static const float ME_DOF_TILE = 8.0;      // texels of half resolution per tile
 static const float ME_DOF_SHARP = 0.25;    // a radius (half pixels) up to which a point counts as in focus
-static const float ME_DOF_BLURRED = 1.0;   // from which on only the blurred images are seen
+static const float ME_DOF_BLURRED = 1.25;   // from which on only the blurred images are seen
 
 // The blur radius of a pixel in pixels of half resolution: negative in front of the focus, positive behind it.
 float meDofRadius(DofParams p, float rawDepth, float2 uv)

@@ -7,6 +7,7 @@ struct DofScene {
     uint32_t width = 640, height = 360;
     bool rivets = true;  // small spots far brighter than white
     float sunny = 0;     // > 0: the twigs are leaves in the sun, brighter than white, at this distance (the wall far behind them is blurred)
+    float leafWidth = 0.8f;  // half of one (0.8: about 3 pixels of a picture 540 high, 0.3: one)
     float jitterX = 0, jitterY = 0;                 // of the depth buffer, pixels: TAA moves it from frame to frame
     uint32_t depthWidth = 640, depthHeight = 360;   // (smaller than the picture with an upscaler)
     struct Hit {
@@ -23,7 +24,8 @@ struct DofScene {
     static bool everywhere(float, float) { return true; }
     static bool shelf(float x, float y) { return x > 330 && y > 60 && y < 190; }
     static bool pillar(float x, float) { return x > 230 && x < 330; }
-    static bool twigs(float x, float y) { return std::abs(std::fmod(x * 0.8f + y * 0.3f, 40.0f) - 20.0f) < 0.8f && x > 330 && y > 210; }
+    static float acrossTwig(float x, float y) { return std::abs(std::fmod(x * 0.8f + y * 0.3f, 40.0f) - 20.0f); }
+    static bool twigs(float x, float y) { return acrossTwig(x, y) < 0.8f && x > 330 && y > 210; }
     static bool bars(float x, float y) { return (x < 150 && std::fmod(x, 50.0f) < 16.0f) || (x > 480 && std::hypot(x - 560.0f, y - 180.0f) < 60.0f); }
     static Rgb checker(float x, float y) {
         const bool odd = (static_cast<int>(x / 24.0f) + static_cast<int>(y / 24.0f)) & 1;
@@ -42,7 +44,7 @@ struct DofScene {
         const Card& c = cards()[i];
         if (sx < -200 || sy < -200 || !c.covers(std::max(sx, 0.0f), std::max(sy, 0.0f))) return {};
         Hit h{c.color(std::max(sx, 0.0f), std::max(sy, 0.0f)), c.distance};
-        if (sunny > 0 && c.covers == twigs) h = {{3.0f, 6.0f, 0.8f}, sunny};
+        if (sunny > 0 && c.covers == twigs) h = acrossTwig(sx, sy) < leafWidth ? Hit{{3.0f, 6.0f, 0.8f}, sunny} : Hit{};
         if (rivets && c.rivetSpacing > 0) {
             const float rx = std::fmod(std::max(sx, 0.0f), c.rivetSpacing) - c.rivetSpacing * 0.5f, ry = std::fmod(std::max(sy, 0.0f), c.rivetSpacing) - c.rivetSpacing * 0.5f;
             if (rx * rx + ry * ry < 1.5f) h.color = {60, 50, 40};
@@ -283,29 +285,39 @@ void testDepthOfField(AppWindow& app, const std::string& outPrefix) {
     scene.rivets = false;
     const auto besideTwig = [&](size_t i) {
         const auto [x, y] = at(i);
-        const float across = std::abs(std::fmod(x * 0.8f + y * 0.3f, 40.0f) - 20.0f);
+        const float across = DofScene::acrossTwig(x, y);
         return x > 345 && x < 465 && y > 225 && across > 2.4f && across < 9.0f;
     };
+    // the leaf and its edges: smooth in the picture (TAA), steps in the depth buffer. No steps in the result, and steady
+    const auto onTwig = [&](size_t i) {
+        const auto [x, y] = at(i);
+        return x > 345 && x < 465 && y > 225 && DofScene::acrossTwig(x, y) < 2.0f;
+    };
     for (const DepthOfFieldMode mode : {DepthOfFieldMode::Gaussian, DepthOfFieldMode::Bokeh})
-        for (const float distance : {5.2f, 6.8f, 7.5f}) {
+        for (const auto& [distance, width] : {std::pair{5.2f, 0.8f}, {6.8f, 0.8f}, {7.5f, 0.8f}, {5.2f, 0.3f}, {7.5f, 0.3f}}) {
             const bool soft = mode == DepthOfFieldMode::Gaussian;
             const DepthOfFieldSettings d = settings(mode, 8);
             scene.sunny = distance;
-            const std::string name = std::string(soft ? "gaussian" : "bokeh") + "_sunny_" + std::to_string(static_cast<int>(distance * 10));
+            scene.leafWidth = width;
+            const std::string name = std::string(soft ? "gaussian" : "bokeh") + "_sunny_" + std::to_string(static_cast<int>(distance * 10)) + (width < 0.5f ? "_thin" : "");
             const Pixels lens = dofReference(scene, d, soft, 256);
             writeDofPicture(lens, scene.width, scene.height, outPrefix + "_dof_" + name + "_lens.ppm");
+            Pixels still;
             for (const float jitter : {0.0f, 0.4f}) {
                 scene.jitterX = jitter, scene.jitterY = -jitter;
                 const Pixels result = run(scene, d, name.c_str());
+                if (jitter == 0.0f) still = result;
                 double glow = 0;
                 size_t n = 0;
                 for (size_t i = 0; i < result.size(); ++i)
                     if (besideTwig(i)) glow += result[i][1] - lens[i][1], ++n;
                 glow /= static_cast<double>(n);
                 const float error = dofError(result, lens, besideTwig);
-                std::printf(", blur %.1f, jitter %.1f: beside a leaf in the sun %.2f from a lens, %+.3f green\n", dofRadius(d, distance, 540), jitter, error, glow);
+                std::printf(", blur %.1f, jitter %.1f: beside a leaf in the sun %.2f from a lens, %+.3f green; the leaf and its edges %.2f, %.2f apart\n", dofRadius(d, distance, 540), jitter, error, glow, dofError(result, lens, onTwig), dofError(result, still, onTwig));
                 CHECK(error < 4.0f);  // (up to 25 when the filter mixed the leaf into the blur)
                 CHECK(std::abs(glow) < 0.004);
+                CHECK(dofError(result, still, onTwig) < 6.0f);  // (25 when every pixel was either the leaf or the wall)
+                if (distance < 6.0f) CHECK(dofError(result, lens, onTwig) < 10.0f);
             }
         }
     scene.jitterX = scene.jitterY = 0;
