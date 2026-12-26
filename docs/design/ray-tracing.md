@@ -82,7 +82,7 @@ Then a room with a window, sun, lamp, glowing sign and a plant: hardware rays an
 
 ## 6. Where it was run
 
-On Mesa's CPU driver (lavapipe), which has ray queries: Full with hardware rays, Full with the tree and Compat with Vulkan validation, and WebGPU (Dawn). All give the same numbers. On a real card only the speed was measured so far (below), the checks were not run there.
+On Mesa's CPU driver (lavapipe), which has ray queries: Full with hardware rays, Full with the tree and Compat with Vulkan validation, and WebGPU (Dawn). All give the same numbers. On an RTX 3070 all checks of `raytracing_tests --gpu` pass too, with hardware rays and with the tree.
 
 Speed on an RTX 3070 (driver 616.92, Windows, December 2026; `raytracing_tests --measure`): a valley of 524,288 triangles with 20,000 bushes of 800 triangles, 1024 x 1024 lightmap texels, 64 samples, at most 4 bounces, 67 million paths. Ranges are over two runs with portions of 8 and of 50 ms; Compat ran once.
 
