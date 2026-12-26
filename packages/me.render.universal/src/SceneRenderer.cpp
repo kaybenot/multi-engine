@@ -886,6 +886,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     extensionFrame.time = view.time;
     extensionFrame.farPlane = view.farPlane;
     extensionFrame.quality = &quality_;
+    extensionFrame.ambientOcclusion = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
     extensionFrame.frameSet = &build_.frameSet;
     extensionFrame.frameOffset = &build_.frameOffset;
@@ -1511,10 +1512,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         // without AO / SSR the prepass is there for contact shadows alone: the calls below then only
         // reset what those effects left from earlier frames (their passes need the flags)
-        // (SSGI on: its visibility bitmask gives the ambient occlusion, GTAO does not run)
-        const bool gtao = wantAO && !wantSSGI;
+        // (SSGI on: its visibility bitmask gives the ambient occlusion, GTAO does not run. A surface cache and live light know
+        // the light of the room, not what a crease smaller than their patches and filters takes of it: GTAO beside them)
+        const bool gtao = wantAO && (!wantSSGI || traced.light);
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, gtao ? build_.depth : RGTexture{},
-                                  gtao ? normals : RGTexture{}, temporal);
+                                  gtao ? normals : RGTexture{}, temporal, traced.light ? traced.detail : 0.0f, traced.light ? traced.detailByDepth : 0.0f);
         const bool traceReflections = rays.frame && traced.reflections, reflecting = wantSSR || traceReflections;
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
@@ -2034,8 +2036,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = effects_->shadowsTraced() ? 2.0f : 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
             std::memcpy(fd.ssgi, ssgi_->frameData(), sizeof(fd.ssgi));
-            // its visibility instead of GTAO's (light found with rays: that is the share of the sky, not what is close)
-            fd.ao[1] = build_.traced.light ? 0.0f : std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
+            // its visibility instead of GTAO's (light found with rays: that is the share of the sky, not what is close: GTAO's or none)
+            if (!build_.traced.light) fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;

@@ -41,7 +41,7 @@ extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualit
 
 // The player's shadow overrides (ShadowOverrides): which 0 contact shadows, 1 cascade updates, 2 fit to depth,
 // 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3), 5 live light quality (0 off .. 3), 6 surface cache quality
-// (0 off .. 3), 7 global illumination method (0 = the map's), 8 anti-aliasing, 9 render path; value < 0 = the project's setting.
+// (0 off .. 3), 7 global illumination method (0 = the map's), 8 anti-aliasing, 9 render path, 10 ambient occlusion; value < 0 = the project's setting.
 extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
     const ShadowOverrides& o = shadowOverrides();
     switch (which) {
@@ -55,6 +55,7 @@ extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
         case 7: return static_cast<float>(o.giMethod);
         case 8: return static_cast<float>(o.antiAliasing);
         case 9: return static_cast<float>(o.renderPath);
+        case 10: return static_cast<float>(o.ambientOcclusion);
         default: return -1.0f;
     }
 }
@@ -72,6 +73,7 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         case 7: o.giMethod = flag; break;
         case 8: o.antiAliasing = flag; break;
         case 9: o.renderPath = flag; break;
+        case 10: o.ambientOcclusion = flag; break;
         default: break;
     }
 }
