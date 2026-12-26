@@ -1,6 +1,6 @@
 # Screen-space indirect lighting (SSGI)
 
-Status: **stages 0–6 done, fixes after the atrium in MultiShowcase (§15)** (0: removing probe GI, investigation, design; 1: shared screen-space infrastructure, §3.7; 2–3: tracing, denoising, §4.7; 4: applying it in lighting, §6.1; 5–6: settings, levels, measurements, §14). Open issues: §13. Affects: `me.render.universal` (screen effects, the new `ScreenSpaceGI` module, the shader library), `me.rendering` (settings, environment), `me.shadergraph` / `me.vfx` (the "Indirect Light" node), the editor (debug views), C# (`Engine.Managed`). Measurements: [ssgi-benchmark.md](ssgi-benchmark.md). The previous approach (probe GI, withdrawn): [shadows-gi.md](shadows-gi.md) §4 and §9.
+Status: **stages 0–6 done, fixes after the atrium in MultiShowcase (§15), checked against a path tracer and corrected (§20)** (0: removing probe GI, investigation, design; 1: shared screen-space infrastructure, §3.7; 2–3: tracing, denoising, §4.7; 4: applying it in lighting, §6.1; 5–6: settings, levels, measurements, §14). Open issues: §13. Affects: `me.render.universal` (screen effects, the new `ScreenSpaceGI` module, the shader library), `me.rendering` (settings, environment), `me.shadergraph` / `me.vfx` (the "Indirect Light" node), the editor (debug views), C# (`Engine.Managed`). Measurements: [ssgi-benchmark.md](ssgi-benchmark.md). The previous approach (probe GI, withdrawn): [shadows-gi.md](shadows-gi.md) §4 and §9.
 
 Goal: diffuse light bounced off what is visible on screen, computed every frame at low resolution, denoised in time and space, stored as spherical harmonics (SH), so that a material evaluates it for **its own** normal (with a normal map). It works with a moving sun and without baking, on Full, Compat and WebGPU. Shared screen-space infrastructure with SSR (a depth pyramid, colour history with mipmaps, reprojection, denoising, upsampling), without merging SSR and SSGI into one shader.
 
@@ -110,11 +110,11 @@ Technique: horizons with a visibility mask (Therrien, Levesque, Gilet, "Screen S
 
 | Level | Resolution | Slices (directions) per pixel | Samples per slice side | Filter iterations |
 |---|---|---|---|---|
-| Low | ¼ on each axis (1/16 of the pixels) | 1 | 6 + 2 far | 1 (history 12 frames) |
-| Medium | ½ on each axis (1/4 of the pixels) | 1 | 8 + 2 far | 1 (history 16 frames) |
-| High | ½ on each axis | 2 | 8 + 2 far | 2 (history 24 frames) |
+| Low | ¼ on each axis (1/16 of the pixels) | 1 | 6 + 2 far | 3 (history 12 frames) |
+| Medium | ½ on each axis (1/4 of the pixels) | 1 | 8 + 2 far | 4 (history 16 frames) |
+| High | ½ on each axis | 2 | 8 + 2 far | 4 (history 16 frames) |
 
-(To be adjusted by measurement in stages 2–3; budgets: High ≤ 1.0 ms, Medium ≤ 0.6 ms, Low ≤ 0.35 ms including the pyramid, history mips, denoising.)
+(Filter iterations and histories as of §20. To be adjusted by measurement in stages 2–3; budgets: High ≤ 1.0 ms, Medium ≤ 0.6 ms, Low ≤ 0.35 ms including the pyramid, history mips, denoising.)
 
 For a low-resolution pixel (depth from the pyramid at the tracing resolution's mip, the normal from the prepass at the texel centre):
 
@@ -168,13 +168,13 @@ The first version of the tracing from §4.1 gave a good image in the open, but i
 
 - An SH history separate from the colour history: sets A / B / C in two copies (ping-pong), persistent per target.
 - Reprojection from motion vectors (full resolution, at the pixel that the low-resolution texel holds: the top-left of the block: `meScreenBilinearLow`, §15), 4 history texels with bilinear weights × `meHistoryWeight` (depth from B.w, the normal from C). A sum of weights ~0 → rejection (history length 0).
-- The per-pixel history length (C.b, up to `maxHistory`: Low 12, Medium 16, High 24 frames): `α = max(1 / (length + 1), 1 / maxHistory)`: freshly revealed places converge quickly.
+- The per-pixel history length (C.b, up to `maxHistory`: Low 12, Medium and High 16 frames; High 24 until §20): `α = max(1 / (length + 1), 1 / maxHistory)`: freshly revealed places converge quickly.
 - Anti-lag and variance: §16 (replaces the fast history and the history fix described below). ~~Clamping the history to the range of the raw result's neighbourhood~~: withdrawn after the atrium (§15: crawling blotches, darkening). Instead of it (until §16) a **fast history** of luminance (C.a, 2 frames, input: the raw luminance averaged on the pixel's plane, 4 samples from a circle of ~3 texels): when the long history deviates from the fast one by more than `k ·` the fast one's noise + 5%, the long one is counted as shorter (without clamping). A young history (< 8 frames) gets, instead of its own sample, a wide gather of raw samples from the same surface (*history fix*). The history is converted by the change of pre-exposure.
 - A camera cut, a map / instance change, a resolution change, enabling SSGI: history length 0 in the whole image (the first frame = the raw result after the spatial filter, with the fallback where there is no colour history yet: no black frame).
 
 ### 5.2. The spatial filter (`SSGI Filter`)
 
-A joint bilateral à-trous 3×3 (step 1, then 2 with two iterations): weights from the **plane** (the sample's distance from the pixel's plane: normal + depth, not just the depth difference: a floor at a grazing angle does not fall apart), the normal (`dot^8`) and luminance (σ from the accumulation's variance); the strength (the range of the luminance weight) depends on the history length: little history → stronger. 1 iteration (Low, Medium) or 2 (High); separable vs. à-trous chosen after measuring.
+A joint bilateral à-trous 3×3 (step 1, then 2 with two iterations): weights from the **plane** (the sample's distance from the pixel's plane: normal + depth, not just the depth difference: a floor at a grazing angle does not fall apart), the normal (`dot^8`) and luminance (σ from the accumulation's variance); the strength (the range of the luminance weight) depends on the history length: little history → stronger. 3 iterations (Low) or 4 (§20; at first 1 and 2); separable vs. à-trous chosen after measuring.
 
 ### 5.3. Upsampling
 
@@ -216,7 +216,7 @@ Shadows → Sky / Clouds / Fog (compute) → extensions record
 → Contact Shadows
 → GTAO (+ Blur)                                      (only without SSGI)
 → SSR                                                (history of the previous frame)
-→ SSGI Trace → SSGI Temporal → SSGI Filter ×1–2      (history of the previous frame)
+→ SSGI Trace → SSGI Temporal → SSGI Filter ×3–4      (history of the previous frame)
 → Opaque (materials: meIndirectDiffuse, SSR, contact shadows)
 → [MSAA: Far Depth + sky/clouds into the background + Resolve]   or   Sky + Clouds
 → Color History (+ mips)                             (SSR or SSGI; for the next frame)
@@ -276,7 +276,7 @@ All of this is compute with RGBA16F / R32F / RGBA8 storage images (WebGPU core),
 - **Upsampling variant B (a separate pass to full resolution) was not measured.** Variant A (reading in the material: 4 texels × 3 textures) costs as much in the opaque pass as the difference in `Opaque` time with and without SSGI (benchmark); variant B would need 33 MB of full-resolution textures and would give wrong values on MSAA edges and with overdraw (§2.3, §3.6). Proposal: measure it when there is a scene with heavy opaque overdraw, in which reading in the material would happen many times.
 - **Full L1 RGB (12 values) was not compared** with the L1 luminance + L0 chrominance variant. Coloured bounce (a red wall → the floor r/g 2.05) works with L0 chrominance; the difference would be visible only with two strongly differently coloured sources from different sides of one surface. Proposal: an extra RGBA16F texture (Co, Cg L1) behind a quality flag, an image comparison.
 - ~~**SH in the reflection direction for rough surfaces**~~: done in §18 (for all roughness values, by visibility). The description before the change: not done; today environment reflections are the sky cubemap darkened by visibility (specular occlusion). Proposal: for roughness > 0.6, mix the sky with `meSsgiIrradiance(sh, chroma, r)`.
-- **Small, very bright light sources on screen** (a glowing 0.6 m object in a dark room): the circular streaks were largely gaps in the sample distances (§15, item 1, fixed); more noise near such sources remains. Proposal: weighted sampling (more directions towards bright history pixels: e.g. a list of the brightest texels of mip 5) or limiting a single sample's luminance relative to the neighbourhood average before accumulation.
+- ~~**Small, very bright light sources on screen**~~ Mostly done in §20. The description before: (a glowing 0.6 m object in a dark room): the circular streaks were largely gaps in the sample distances (§15, item 1, fixed); more noise near such sources remains. Proposal: weighted sampling (more directions towards bright history pixels: e.g. a list of the brightest texels of mip 5) or limiting a single sample's luminance relative to the neighbourhood average before accumulation.
 - **Directions the screen does not show** get the fallback × the openness of known directions (§16; previously the average light of what the screen shows, §4.7). This is an approximation: a camera looking from a dark interior at a bright cave mouth gets too much light in the depth. The proper solution: world-space GI plugged into the base light ([base-light.md](base-light.md); e.g. radiance cascades) and used for these directions too.
 - **Blurred SSR reflections from history mips**: not done (SSR has one ray without roughness, §3.7).
 - ~~**The anti-lag threshold (§5.1, §15).**~~ Done in §16 (temporal variance from the second moment). The description before the change: with `k = 1` (the fast history's noise + 5%) the difference of two noisy histories exceeds the threshold from noise alone in some pixels: the long history is then shorter than it could be, and the history fix works more often (the cost of `SSGI Temporal` ~0.14–0.24 ms instead of ~0.07 before the atrium). A threshold from the noise of both histories × 2–3 removed false alarms, but a room took 3× longer to reach equilibrium after an object passed (the bounce loop). Proposal: a per-pixel temporal variance (a second moment in the history, a separate channel) instead of a spatial one, then the threshold can be tight and rarely false.
@@ -384,4 +384,65 @@ The unknown directions take the fallback times the pixel's openness, which now i
 
 (Before and sky only: Full; the sky alone gives 0.467 in the rooms on Compat.) Cost at 1080p, High, RTX 3070: trace +0.06 ms in `interior`, within the noise in `outdoor` and `forest`.
 
-**What is left.** Some sky still comes in through the gap between two far samples on different surfaces (one on the floor, the next on a wall). Closing it, when each of the two lies in front of the other's plane, was tried in two ways: as an occluder, and as an unknown direction. The sealed room then drops to 0.19-0.20, but the image gets blotches and grain where objects move, the change after two boxes pass grows to 0.040-0.048, and in the first way new light takes more than 40 frames to settle. It needs more far samples or a stronger filter first. The check in the test therefore asks for less than 0.9 of the sky's brightness, not 0.75 as before §16.
+**What is left** (done in §20). Some sky still comes in through the gap between two far samples on different surfaces (one on the floor, the next on a wall). Closing it, when each of the two lies in front of the other's plane, was tried in two ways: as an occluder, and as an unknown direction. The sealed room then drops to 0.19-0.20, but the image gets blotches and grain where objects move, the change after two boxes pass grows to 0.040-0.048, and in the first way new light takes more than 40 frames to settle. It needs more far samples or a stronger filter first. The check in the test therefore asks for less than 0.9 of the sky's brightness, not 0.75 as before §16.
+
+## 20. Compared with a path tracer: blotches, light in dark rooms, rings around lamps
+
+The pictures showed uneven blotches, and nobody could say how far SSGI was from the truth: the tests so far compared SSGI with no SSGI. The program `ssgi_quality` (`packages/me.render.universal/tests/SsgiQuality.cpp`) now draws five hard scenes and compares them with the path tracer of `me.raytracing`:
+
+| scene | what is hard about it |
+|---|---|
+| `window` | a room the sun shines into through a window: a small bright patch gives most of the light |
+| `dark` | the room behind it: light only through a doorway, bounced at least once |
+| `lamp` | a small, bright lamp shade in a closed room, nothing else |
+| `thin` | railings, posts, a table and a chair in front of a wall, in the sun |
+| `street` | a narrow street under an even sky, no sun |
+
+It prints, in % of the true light, the bias and error of the settled picture, `pattern` (unevenness that stays: the picture over the truth, structures of 9 to 60 pixels), `blotch` (unevenness that comes and goes with a still camera), `grain` (the same, pixel by pixel), in motion `crawl` and `trail`, and how fast the light settles after a cut and after the window is shut. Options: `--quality 1|2|3|all`, `--deferred`, `--scene`, `--motion off`, `--live` (light found with rays). It is a measuring tool, not a test in CI.
+
+### 20.1. What was wrong
+
+1. **The sky leaked in between two samples.** A direction no sample covered counted as open. With ten samples per side that is much of a room's ceiling, so a dark room got a large share of the sky: 20 times too much light in `dark`, 3.7 times in `window`. That light followed the noise of the samples and the shapes on screen, not the room: **these were the blotches**. Now a direction only gets the sky if the sky is there. A ray that never ends goes to one point of the screen, whatever the pixel (its vanishing point). If the picture shows the sky there, it is the sky; if it shows a surface, the ray ends behind something, and gets the average light of what was found. If the point is off the screen, the slice's own end decides (it leaves the picture in the sky), then the plane of the last surface seen, and only then the guess of §19, now with how open the view was in the last frame.
+2. **Light from one side was read too dark.** `meSsgiIrradiance` limited the result to what a source filling half the sphere could give. A lamp or a window fills far less: its light came out at up to half. The harmonics L0 and L1 give the irradiance of a surface **exactly** if all light comes from its own side, as it does here: E / π = 0.6515 · (L1 · n) with n the surface's normal. That is what is used now; a normal map scales it by the ratio of the old formula's shapes. The light of `me.livelight` (live light and the surface cache) is read by the same function, so it changes too.
+3. **Distances no sample ever reached.** The two far samples covered 0-80 % and 90-100 % of the way to the screen's edge (in the logarithm). Whatever stood in between was missed: a dark ring around every lamp. Each now covers half, without a gap.
+4. **Joined surfaces were only recognized by similar depth.** A floor running to a wall was two things with a hole between them. Two samples now also belong together when they lie in one plane or meet in a concave corner, and the angles between them get the light of both.
+5. **Rare bright samples were cut to half the mean above it**, so a dark place next to a lamp could not get brighter. The limit is now four times the mean (plus the 8 σ, as before).
+6. **Specks.** A pixel whose samples all missed the lamp believed it had no noise, and the filter left it alone. It now uses at least the noise of its neighbors. The samples of neighboring pixels and frames follow one even sequence (R2 along a Hilbert curve) in place of white noise.
+
+What was plain **noise and filtering**: the rest of the grain. The filter takes 4 steps (Low: 3) in place of 2, the light samples read is a little blurrier, and a history grows by half a frame per frame after the fourth. High keeps 16 frames, not 24: with the changes above 24 gave no less noise, only slower changes.
+
+### 20.2. Numbers
+
+In % of the true light, 640×360, still camera, before → after (Vulkan on a CPU driver; the picture does not depend on the card). The deferred path gives the same numbers (grain and blotch within 0.02): measured in every scene at High, in `window` and `dark` at Medium, in `street` at Low.
+
+| scene | level | bias | error | pattern | blotch | grain |
+|---|---|---|---|---|---|---|
+| `window` | High | +266.9 → −7.9 | 266.9 → 35.4 | 34.8 → 6.5 | 0.21 → 0.35 | 0.72 → 1.35 |
+| `window` | Medium | +275.7 → +2.2 | 275.7 → 33.4 | 34.1 → 6.8 | 0.33 → 0.58 | 0.71 → 1.28 |
+| `window` | Low | +294.4 → +7.9 | 294.4 → 34.7 | 33.0 → 7.2 | 0.57 → 1.30 | 0.71 → 1.27 |
+| `dark` | High | +1894.0 → +136.4 | 1899.0 → 197.2 | 1623.3 → 391.0 | 0.15 → 0.52 | 0.34 → 1.24 |
+| `dark` | Medium | +1922.6 → +184.0 | 1927.6 → 227.8 | 1674.3 → 431.5 | 0.23 → 0.61 | 0.34 → 1.10 |
+| `dark` | Low | +1936.6 → +197.8 | 1941.5 → 237.5 | 1692.5 → 440.5 | 0.36 → 1.37 | 0.33 → 1.10 |
+| `lamp` | High | −93.3 → −39.7 | 93.4 → 43.5 | 5.1 → 7.1 | 4.74 → 1.92 | 12.56 → 3.58 |
+| `lamp` | Medium | −95.0 → −38.7 | 95.0 → 43.6 | 2.6 → 7.6 | 4.80 → 2.75 | 14.38 → 3.65 |
+| `lamp` | Low | −95.5 → −35.6 | 95.5 → 41.3 | 2.0 → 7.8 | 10.53 → 6.33 | 16.35 → 3.55 |
+| `thin` | High | −58.8 → −39.7 | 58.9 → 40.4 | 5.7 → 4.5 | 0.36 → 0.30 | 1.26 → 1.14 |
+| `thin` | Medium | −54.6 → −38.7 | 54.7 → 39.2 | 5.3 → 4.3 | 0.63 → 0.45 | 1.22 → 1.13 |
+| `thin` | Low | −51.9 → −36.3 | 52.0 → 37.6 | 4.9 → 4.3 | 1.08 → 0.99 | 1.21 → 1.13 |
+| `street` | High | +48.2 → −23.9 | 57.4 → 25.3 | 9.5 → 3.8 | 0.24 → 0.22 | 1.17 → 1.45 |
+| `street` | Medium | +56.5 → −17.4 | 64.4 → 19.5 | 9.4 → 3.9 | 0.35 → 0.32 | 1.14 → 1.40 |
+| `street` | Low | +60.6 → −14.8 | 67.5 → 17.4 | 9.6 → 4.1 | 0.58 → 0.78 | 1.12 → 1.39 |
+
+How to read it. `dark` is still 2.4 times too bright: the true light there is 0.6 % of a white surface's, and the few directions the screen cannot answer still get some of the sky. `lamp` misses 40 %: the side of the lamp the camera does not see lights that part of the room. The pattern in `dark` is one of brightness (which wall gets the rest of the sky), not of blotches. The blotches in `window` and at Low in `dark` are a little larger than before in relation to the true light, on a picture that is several times darker and close to the truth; at Low `lamp` still shows them.
+
+In motion (High, forward, measured with a history of 24 frames): around the lamp `crawl` fell from 21.5 to 5.0 and `trail` from 10.0 to 3.1.
+
+### 20.3. What got slower
+
+- **A light that goes out.** Without the leaked sky a room is lit by its bounces, and each bounce waits for the last. The change is also hidden by the noise of a small bright patch. The anti-lag looks at 5 × 5 samples now (3 × 3 before) and reacts at 2 σ (3 σ before). After the window of `window` is shut, 37 % of the light is left after half a second and 22 % after a second. In the test's room, on a picture exposed for the dark, it takes 91 frames until nothing changes by more than 2 / 255 (27 before; most of the picture was then lit by the sky that leaked, which does not go out). Reacting at 1 σ would halve that and more than double the blotches.
+- **After two boxes slide past**, the picture differs from the settled one by 0.017 after 4 frames and 0.005 after 20 (0.008 and 0.004 before).
+- **Cost.** A normal per sample, eight looks at the depth per slice, two more filter steps, 16 more samples in the anti-lag. To be measured on the RTX 3070; the budgets of §14 may not hold.
+
+### 20.4. What SSGI cannot do
+
+It knows only what the screen shows. In `thin` a third of the light comes from sunlit ground behind the camera: missing, whatever the quality. The far side of a lamp is unknown. A camera that sees nothing but a floor cannot know if there is a roof. A light that comes into view needs a few frames. For these: light probes or lightmaps (§3 of [base-light.md](base-light.md): SSGI takes them for the directions it does not see), the surface cache or live light.

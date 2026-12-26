@@ -122,6 +122,16 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     target_include_directories(render_bench PRIVATE ${PROJECT_SOURCE_DIR}/packages/me.livelight/render)
     add_dependencies(render_bench me_shaders)
     me_warnings(render_bench)
+    # Screen-space GI against the path tracer in scenes that are hard for it (docs/design/ssgi.md, section 20). Run by hand
+    # too. The packages it needs come after this one: only where they are part of the build.
+    if(EXISTS ${PROJECT_SOURCE_DIR}/packages/me.raytracing)
+        add_executable(ssgi_quality tests/SsgiQuality.cpp)
+        target_include_directories(ssgi_quality PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src ${PROJECT_SOURCE_DIR}/packages/me.livelight/render)
+        target_link_libraries(ssgi_quality PRIVATE me_render me_render_deferred me_raytracing $<TARGET_NAME_IF_EXISTS:me_livelight>)
+        target_compile_definitions(ssgi_quality PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" $<$<TARGET_EXISTS:me_livelight>:ME_LIVE_LIGHT>)
+        add_dependencies(ssgi_quality me_shaders)
+        me_warnings(ssgi_quality)
+    endif()
     # Frame Debugger coverage (docs/design/profiler-frame-debugger.md §5.8): every pass, resource and
     # pipeline of every effect readable by the debugger. Needs a GPU; build.bat test runs it.
     add_executable(frame_capture_tests tests/FrameCaptureTests.cpp)
