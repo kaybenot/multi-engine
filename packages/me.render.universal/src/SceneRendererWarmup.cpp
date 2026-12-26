@@ -103,12 +103,7 @@ bool SceneRenderer::prewarmMaterial(uint64_t assetId) {
 void SceneRenderer::prewarmShader(ShaderHandle shader) {
     const uint32_t samples = msaaSamples();
     if (samples > 1) variantFor(shader, kHdrFormat, kDepthFormat, -1, -1, -1, samples);
-    if (prepassAllowed(quality_, shadowSettings_) && !prepassSpirv_.empty()) {
-        const bool clip = prepassAlphaClip_;
-        prepassAlphaClip_ = surroundingsAllowed(quality_);  // alpha-clipped shaders are in the prepass with GI
-        prepassPipelineFor(shader, samples);
-        prepassAlphaClip_ = clip;
-    }
+    if (prepassAllowed(quality_, shadowSettings_) && !prepassSpirv_.empty()) prepassPipelineFor(shader, samples);
     if (ensureShadowMaps()) shadowPipelineFor(shader);
     if (lightingPath_ && gbufferEligible(*shaders_[shader].meta)) gbufferPipelineFor(shader, lightingPath_->gbufferFormats(), samples);
     // objects with baked light: the pass Surface Lights, for what sees only the screen
@@ -180,13 +175,7 @@ bool SceneRenderer::prewarmRecipe(const PipelineRecipe& r) {
     switch (r.kind) {
         case PipelineRecipe::Kind::Main: break;
         case PipelineRecipe::Kind::Variant: variantFor(shader, r.color, r.depth, r.depthTest, r.depthWrite, r.cull, r.samples); break;
-        case PipelineRecipe::Kind::Prepass: {
-            const bool clip = prepassAlphaClip_;
-            prepassAlphaClip_ = true;  // recorded: the prepass drew it
-            prepassPipelineFor(shader, r.samples);
-            prepassAlphaClip_ = clip;
-            break;
-        }
+        case PipelineRecipe::Kind::Prepass: prepassPipelineFor(shader, r.samples); break;
         case PipelineRecipe::Kind::Shadow:
             if (ensureShadowMaps() && shadowMaps_.format == r.depth) shadowPipelineFor(shader);
             break;
