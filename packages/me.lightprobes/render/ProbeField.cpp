@@ -10,8 +10,8 @@ namespace {
 using namespace raytracing;
 using namespace render;
 
-constexpr size_t kAtOnce = 6;        // bakes of tiles: each has one portion of work on the card, so several keep it busy
-constexpr float kFramesOfWork = 3;   // about as many frames pass from handing in a portion to the next one
+constexpr size_t kAtOnce = 12;       // bakes of tiles: each has one portion of work on the card or waits for the processor, so several keep it busy
+constexpr float kPortion = 0.5f;     // of a frame's time on the card
 constexpr float kIdle = 2.0f;        // s a region stays without a camera
 constexpr uint64_t kFieldIds = 0x50F1'E1D0'0000'0000ull;
 
@@ -77,11 +77,12 @@ void ProbeField::update(const World& world, std::span<const WorldPosition> camer
         best->idle = 0.0f;
     }
     std::erase_if(regions_, [](const auto& r) { return r->idle > kIdle; });
+    pace_->frame(s.gpuMs);
     for (auto& r : regions_)
-        if (r->idle == 0.0f) updateRegion(world, *r, s, day, seconds, s.gpuMs / static_cast<float>(regions_.size()));
+        if (r->idle == 0.0f) updateRegion(world, *r, s, day, seconds);
 }
 
-void ProbeField::updateRegion(const World& world, Region& r, const ProbeFieldSettings& s, const DistantLight& day, float seconds, float gpuMs) {
+void ProbeField::updateRegion(const World& world, Region& r, const ProbeFieldSettings& s, const DistantLight& day, float seconds) {
     // the world
     lightbaking::LiveSceneSettings live;
     live.range = s.range * 1.25f + 24.0f;  // (its place moves on in steps of a quarter)
@@ -154,7 +155,7 @@ void ProbeField::updateRegion(const World& world, Region& r, const ProbeFieldSet
     }
     std::erase_if(r.baking, [](const Baking& b) { return b.drop; });
     if (r.scene)
-        while (r.baking.size() < kAtOnce && startBake(r, g, s, day, gpuMs * kFramesOfWork / static_cast<float>(kAtOnce))) {}
+        while (r.baking.size() < kAtOnce && startBake(r, g, s, day)) {}
     for (Generation& each : r.generations)
         if (each.dirty) rebuild(each);
     if (r.generations.size() > 1 && g.tiles.size() == size_t{g.count[0]} * g.count[1] * g.count[2]) r.generations.erase(r.generations.begin());
@@ -181,7 +182,7 @@ void ProbeField::arrange(Region& r, Generation& g, const ProbeFieldSettings& s) 
         if (b.generation == g.id && outside(b.key)) b.drop = true;
 }
 
-bool ProbeField::startBake(Region& r, Generation& g, const ProbeFieldSettings& s, const DistantLight& day, float portionMs) {
+bool ProbeField::startBake(Region& r, Generation& g, const ProbeFieldSettings& s, const DistantLight& day) {
     // The nearest without light first; where the world changed, light that is there but wrong counts as a bit farther away.
     const double side = g.side();
     Key best{};
@@ -216,7 +217,8 @@ bool ProbeField::startBake(Region& r, Generation& g, const ProbeFieldSettings& s
     b.tileBricks = kTileBricks;
     b.samples = r.lit ? s.samples : 1;
     b.bounces = s.skyOnly ? std::min(s.bounces, 2u) : s.bounces;
-    b.portionMs = portionMs;
+    b.portionMs = s.gpuMs * kPortion;
+    b.pace = pace_;
     b.followDay = true;
     b.suns = g.suns;
     b.daySamples = s.skyOnly ? std::min(s.samples, 32u) : s.samples;

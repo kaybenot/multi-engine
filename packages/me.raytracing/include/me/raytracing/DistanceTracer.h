@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "me/raytracing/RayPace.h"
 #include "me/raytracing/RayTracer.h"
 
 namespace me::raytracing {
@@ -28,6 +29,7 @@ struct DistanceSettings {
     float reach = 2.0f;
     uint32_t raysPerSide = 4;  // raysPerSide x raysPerSide rays between four texels of the map
     float portionMs = 8.0f;
+    std::shared_ptr<RayPace> pace;  // as TraceSettings::pace
 };
 
 struct DistanceResult {
@@ -78,6 +80,7 @@ private:
     std::shared_ptr<RayScene> scene_;
     DistanceSettings settings_;
     uint32_t count_ = 0, next_ = 0, portion_ = 256;
+    uint32_t handedIn_ = 0;  // the one on the GPU
     uint64_t ticket_ = 0;
     bool running_ = false, done_ = false;
     rhi::Buffer settingsBuffer_, places_, results_, readback_, staging_;
