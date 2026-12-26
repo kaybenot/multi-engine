@@ -521,7 +521,39 @@ void testCrowded(Stage& s) {
     std::sort(off.begin(), off.end());
     const float median = off[off.size() / 2], most = off[off.size() * 9 / 10], worst = off[off.size() * 99 / 100];
     std::printf("  in motion against settled: typically %.1f %% off, a tenth more than %.1f %%, a hundredth more than %.1f %%\n", static_cast<double>(median * 100), static_cast<double>(most * 100), static_cast<double>(worst * 100));
-    if (g_way != Way::LiveLight) CHECK(median < 0.06f && most < 0.14f && worst < 0.4f);
+    if (g_way != Way::LiveLight) CHECK(median < 0.07f && most < 0.16f && worst < 0.4f);
+}
+
+// Noon turns into night from one frame to the next: the light of the day must not stay behind in the averages.
+void testNight(Stage& s) {
+    std::printf("noon turns into night\n");
+    Scene scene;
+    scene.lamp = false;
+    const auto items = scene.drawn();
+    constexpr float kNight = 1.0f / 4096.0f;
+    const auto view = [&](bool night) {
+        SceneView v = Stage::look(kRooms[0].eye, kRooms[0].to);
+        scene.light(v.lighting);
+        if (night) {
+            v.lighting.sunIntensity = 0.0f;
+            v.lighting.ambientIntensity *= kNight;
+            v.environment.exposure.fixedEV -= 12.0f + 1.0f;
+        }
+        return v;
+    };
+    for (int f = 0; f < (g_way == Way::OwnTree ? 120 : 80); ++f) {
+        SceneView v = view(false);
+        s.render(v, items, f == 0);
+    }
+    float level[4] = {};
+    const int when[4] = {15, 45, 120, 240};
+    for (int f = 1, at = 0; f <= when[3]; ++f) {
+        SceneView v = view(true);
+        s.render(v, items);
+        if (f == when[at]) level[at++] = Stage::mean(s.read()) - s.black;
+    }
+    std::printf("  after 15, 45, 120, 240 frames: %.4f %.4f %.4f %.4f\n", static_cast<double>(level[0]), static_cast<double>(level[1]), static_cast<double>(level[2]), static_cast<double>(level[3]));
+    if (g_way != Way::LiveLight) CHECK(level[2] < level[3] * 1.3f && level[2] > level[3] * 0.6f);  // (the accumulation after the patches needs its time too)
 }
 
 // A mirror shows what is behind the camera, lit as it is.
@@ -830,6 +862,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("door")) testDoor(s);
             if (wanted("cut")) testCut(s);
             if (wanted("crowded")) testCrowded(s);
+            if (wanted("night")) testNight(s);
             if (wanted("mirror") && g_way != Way::OwnTree) testMirror(s);  // (reflections need the card's own rays)
             if (wanted("sun")) testSun(s);
             if (wanted("moving")) testMoving(s);

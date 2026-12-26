@@ -31,6 +31,7 @@ constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint64_t kPatchBytes = 32;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
+constexpr uint64_t kArgumentsBytes = 32;  // the indirect dispatch, its count, and how bright the day is (csPatchArguments)
 constexpr uint64_t kGuideBytes = 64 * 4;  // LIVE_BINS directions of 8 x 8 pixels
 constexpr float kGuidedShare = 0.5f;      // of the rays
 constexpr float kPatchBlend = 1.0f;       // pixels look at patches up to so many patch sizes away
@@ -244,7 +245,7 @@ bool LiveLight::prepareCache(uint32_t places, uint32_t updates, bool patches) {
     clear_ = true;
     const uint64_t known = patches ? places : 1;
     if (make(keys_, uint64_t{places} * 4, 0, "Live light keys") && make(places_, uint64_t{places} * kPlaceBytes, 0, "Live light places") &&
-        make(requests_, (kListStart + uint64_t{list} * 2) * 4, 0, "Live light requests") && make(arguments_, 16, rhi::buffer_usage::Indirect, "Live light arguments") &&
+        make(requests_, (kListStart + uint64_t{list} * 2) * 4, 0, "Live light requests") && make(arguments_, kArgumentsBytes, rhi::buffer_usage::Indirect, "Live light arguments") &&
         make(patchData_, known * kPatchBytes, 0, "Surface cache patches") && make(patchGuides_, known * kPatchGuideBytes, 0, "Surface cache directions"))
         return true;
     for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_}) destroy(*b);
@@ -488,8 +489,7 @@ bool LiveLight::recordPatches(const ExtensionTraceInputs& in, const std::shared_
             if (!v->built) return;
             const auto own = textures(c);
             if (v->updates) {
-                const uint32_t part = std::max(placeCount_ / kSweepParts, 64u);
-                dispatch(c.cmd, *v, PatchSweep, {}, (part + 63) / 64, 1);
+                dispatch(c.cmd, *v, PatchSweep, {}, placeCount_ / 64, 1);  // (all but a part of it only looks whether the day changed)
                 computeBarrier(c.cmd);
             }
             dispatch(c.cmd, *v, PatchAsk, own, groupsX, groupsY);

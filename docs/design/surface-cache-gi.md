@@ -35,7 +35,7 @@ What is different here:
 
 | Pass | Work |
 |---|---|
-| Sweep | forgets patches nobody asked for in 180 frames, a 32nd of the table per frame |
+| Sweep | forgets patches nobody asked for in 180 frames, a 32nd of the table per frame; dims all of them when the day grew darker (section 10) |
 | Ask | every low-resolution pixel finds the patch it lies on, or makes it, and puts it on this frame's list |
 | Update | per patch: one direction of the walls, the sun and a lamp from points on the patch, and rays into the half sphere (table below), each lit by the patch it hits |
 | Gather | per low-resolution pixel: 3 or 4 patches around it at random places within a patch's size, put together; one short way over the screen for what is smaller than a patch |
@@ -143,6 +143,8 @@ A camera that moves 1 cm per frame, against the same view settled, in blocks of 
 Live light uses 1 m for its hits: it asks for no exact sun there, and 2 m made the rooms of the tests up to 19 % too bright.
 
 **Black areas with square edges grew from the edge of the picture.** The normal made from depth took the neighbor outside of the picture, which is the pixel itself, and came out as not a number. Accumulation and filter then carried it on. `meScreenNormalFromPositions` now leaves such a neighbor out.
+
+**The light of noon stayed through half of the night.** Averages of 24 frames, passed on from patch to patch, take hundreds of frames to forget light that is 4000 times brighter. `csPatchArguments` now compares how bright the sun and the sky are with the frame before, and `csPatchSweep` dims every patch in the table by as much and shortens its average. The lamps' share stays. When the day grows brighter only the averages get shorter: lamplight must not flash. `livelight_tests --only night`: the room is at its night level within 120 frames, before it was seven times too bright after 240.
 
 **Without ray tracing units the table began with whatever was in its memory.** The order to clear it was lost while the scene's trees were still being built.
 

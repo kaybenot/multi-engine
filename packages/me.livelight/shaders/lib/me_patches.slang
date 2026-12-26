@@ -82,24 +82,59 @@ uint patchAt(float3 at, float3 from, float3 n, uint level)
     return LIVE_NONE;
 }
 
+// How bright the day is, nits: the sun on a wall that faces it and the sky's mean.
+float patchDay()
+{
+    float3 sky = 0.0;
+    for (uint i = 0; i < 6; ++i)
+        sky += liveSky(float3(i / 2 == 0, i / 2 == 1, i / 2 == 2) * ((i & 1) == 0 ? 1.0 : -1.0)) / 6.0;
+    return meLuminance(liveSunNits() + sky * meFrame.exposure.y);
+}
+
+// Forgets what nobody asks for, a part of the table per frame. And when the day grew darker (night falls, a cloud, another time
+// of day), what every patch has kept grows darker as much: averages alone would take the light of noon through half of the night,
+// from patch to patch. The lamps' share stays.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void csPatchSweep(uint3 id : SV_DispatchThreadID)
 {
-    const uint place = (lp.counts.z + id.x) & lp.table.x;
-    if (liveKeys[place] != 0 && lp.table.z - livePlaces[place].used > lp.table.w)
+    const uint place = id.x;
+    const float day = asfloat(liveArguments[5]);  // today's over yesterday's, 0: nothing known yet
+    const bool changed = day > 0.0 && (day < 0.98 || day > 1.5);
+    const bool turn = ((place - lp.counts.z) & lp.table.x) < max((lp.table.x + 1) / 32, 64u);  // (kSweepParts)
+    if (!changed && !turn || place > lp.table.x || liveKeys[place] == 0)
+        return;
+    if (turn && lp.table.z - livePlaces[place].used > lp.table.w)
     {
         livePlaces[place].count = 0.0;
         livePlaces[place].used = 0;
         livePatches[place].more = 0;
         liveKeys[place] = 0;
+        return;
     }
+    if (!changed || !(livePlaces[place].count > 0.0))
+        return;
+    const float keep = min(day, 1.0), most = day < 0.7 || day > 1.5 ? 2.0 : 1e6;
+    LivePatch p = livePatches[place];
+    const float3 lamps = patchLamps(p.spare.x);
+    livePlaces[place].light = lamps + max(livePlaces[place].light - lamps, 0.0) * keep;
+    livePlaces[place].count = min(livePlaces[place].count, most);
+    PatchLight l = patchRead(p);
+    l.y *= keep;
+    l.cocg *= keep;
+    patchWrite(p, l, min(patchFrames(p), most), 0.0);
+    if (p.spare.y != LIVE_NONE)
+        p.spare.y = patchHalfs(patchFloats(p.spare.y) * keep);
+    livePatches[place] = p;
 }
 
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void csPatchArguments(uint3 id : SV_DispatchThreadID)
 {
+    const float day = patchDay(), before = asfloat(liveArguments[4]);
+    liveArguments[4] = asuint(day);
+    liveArguments[5] = asuint(before > 0.0 ? max(day / before, 1e-6) : 0.0);
     const uint list = lp.counts.y;
     const uint wanted = min(liveRequests[list ^ 1], lp.counts.w);
     liveArguments[0] = (wanted + 31) / 32;
