@@ -275,6 +275,22 @@ struct ScreenSpaceGISettings {
     float fallbackIntensity = 1.0f;  ///< the sky's / AmbientLight's light in directions nothing on screen covers
 };
 
+/// Live light from ray tracing (package me.livelight, docs/design/live-light.md): the light from the surroundings and
+/// reflections, also of what is not on screen, found with rays every frame. Off unless a map turns it on; only on graphics
+/// cards with ray tracing units and where QualityLevel::liveLightQuality allows it: elsewhere the map's bake, light probes,
+/// SSGI and SSR do the same work. While it is on it replaces them on opaque surfaces.
+struct LiveLightSettings {
+    int32_t enabled = 0;
+    float intensity = 1.0f;       ///< multiplies the light from the surroundings
+    float range = 100.0f;         ///< m: how far rays reach, and how far around the camera objects are in the scene they see
+    float bounce = 1.0f;          ///< 0..1: light surfaces give back (every bounce again)
+    float placeSize = 0.25f;      ///< m: how fine the light in the world is kept near the camera
+    float settleFrames = 12.0f;   ///< frames the light in the world is averaged over: fewer follow changes faster, more are calmer
+    int32_t reflections = 1;      ///< rays where screen-space reflections find nothing
+    float minSmoothness = 0.6f;   ///< of the surfaces that get them
+    int32_t sunShadows = 0;       ///< the main light's shadows on opaque surfaces: a ray per pixel in place of the shadow maps
+};
+
 /// The wind near the ground: moves grass and trees (package me.vegetation, me_wind.slang). Clouds and water have their own.
 struct WindSettings {
     float speed = 12.0f;             ///< km/h, on average
@@ -308,6 +324,7 @@ struct EnvironmentSettings {
     AmbientOcclusionSettings ambientOcclusion;
     ScreenSpaceReflectionsSettings ssr;
     ScreenSpaceGISettings ssgi;
+    LiveLightSettings liveLight;
     WindSettings wind;
 };
 

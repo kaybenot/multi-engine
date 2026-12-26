@@ -19,22 +19,10 @@
 #include <vector>
 
 #include "me/core/Math.h"
+#include "me/render/GpuLight.h"
 #include "me/render/SceneRenderer.h"
 
 namespace me::render {
-
-// One light as the shaders read it (MELight in me_lighting.slang; std430, 96 bytes).
-struct GpuLight {
-    float positionRange[4];
-    float colorType[4];
-    float directionCos[4];
-    float params[4];
-    float right[4];  // w = shadow strength
-    float up[4];     // w = first shadow view + 1 (0 = no shadow), set by the shadow planner
-};
-static_assert(sizeof(GpuLight) == 96);
-inline constexpr float kGpuLightProbe = 5.0f;  // colorType[3] of a reflection probe (ME_LIGHT_PROBE in me_lighting.slang), after the LightTypes
-inline constexpr float kGpuLightDecal = 6.0f;  // of a decal (ME_LIGHT_DECAL)
 
 // A light as the GPU assignment reads it (LightBounds in shaders/lightclusters.slang; 32 bytes).
 struct GpuLightBounds {

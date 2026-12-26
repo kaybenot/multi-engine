@@ -26,7 +26,7 @@ uint4 psSurfaceLight(SurfaceLightVaryings v) : SV_Target
 // (SceneRenderer::ShadowDebugView::LightSources). Set 1: the screen pass layout (ScreenEffects::screenSet).
 [[vk::binding(1, 1)]] Texture2D<float4> sceneColor;
 [[vk::binding(2, 1)]] Texture2D<float4> sceneDepth;
-[[vk::binding(3, 1)]] Texture2D<uint4> surfaceLights;
+[[vk::binding(3, 1)]] [[vk::image_format("unknown")]] Texture2D<uint4> surfaceLights;
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> viewOut;
 
 // The colors of the sources (ME_BASE_*); the editor's legend has the same ones.

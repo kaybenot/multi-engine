@@ -36,6 +36,13 @@
 //   lightmaps()                the textures of baked light every lit material reads (bindings 36, 37)
 //   particlePipelineLayout()   the pipeline layout of shaders whose vertices are particles
 //   effects()                  the one that plays SceneLighting::effects answers the renderer's effect API
+//
+// Light found with rays (me.livelight): an extension can take over how the light from the surroundings is found, and the
+// renderer keeps the rest (accumulation over frames, filter, materials):
+//   tracesLight()              once per view, before the lights are set up: what it does in this view
+//   recordTracedLight()        in place of the trace of screen-space GI
+//   recordTracedReflections()  after the screen-space reflections: what they did not find
+//   recordTracedShadows()      in place of the contact shadows: the main light's shadow of every pixel
 // and when something changes: invalidateAsset(), dropTarget().
 //
 // Extensions use the renderer through its public functions (me/render/SceneRenderer.h and the layers
@@ -82,6 +89,7 @@ struct ExtensionInit {
     // The other sets every shader of the renderer shares (pipeline layouts of an extension's own):
     rhi::ResourceSetLayout textureSetLayout = {};  // set 1: a material's textures (MaterialSystem::materialTextureSet)
     rhi::ResourceSetLayout inputSetLayout = {};    // set 2: pass inputs (SceneRenderer::allocateInputSet)
+    rhi::ResourceSetLayout textureTableLayout = {};  // the textures of all materials (MaterialSystem::textureTable), if there is a table
     std::string shaderDirectory;                   // the renderer's compiled shaders ("<name>.<entry>" + rhi::shaderFileSuffix)
     size_t bufferAlignment = 256;                  // of uniform / storage buffer offsets on this device
     uint32_t lightClusters = 0;                    // clusters of the light grid (frame set binding 3; ExtensionLights::bins)
@@ -194,6 +202,34 @@ struct ExtensionPrewarm {
     const QualityLevel* quality = nullptr;
 };
 
+/// What an extension finds with rays in a view (RendererExtension::tracesLight).
+struct ExtensionTracing {
+    bool light = false;        // the light from the surroundings (replaces screen-space GI and every bake on opaque surfaces)
+    bool reflections = false;
+    bool sunShadows = false;   // of opaque surfaces
+    // light: its image has 1 / divisor of the render resolution in each axis; how it is accumulated and filtered
+    uint32_t divisor = 2;
+    uint32_t filterPasses = 3;
+    uint32_t maxHistory = 32;  // frames
+    float intensity = 1.0f;    // multiplies the light from the surroundings
+    float minSmoothness = 0.5f;  // reflections: of the surfaces that show them (faded in over 0.15)
+    bool any() const { return light || reflections || sunShadows; }
+};
+
+/// The view's images for passes that trace rays from its pixels. All at render resolution.
+struct ExtensionTraceInputs {
+    const ExtensionFrame* frame = nullptr;
+    RGTexture depthPyramid;   // linear view depth (65000: nothing there), mips
+    RGTexture normals;        // world space, 0..1; alpha 0: none known
+    RGTexture motion;         // uv units, this frame - last
+    RGTexture colorHistory;   // last frame's opaque picture, pre-exposed, its view depth in alpha; none after a cut
+    uint32_t colorHistoryMips = 1;
+    float historyExposure = 0.0f;  // this frame's pre-exposure over the history's (0: no history)
+    float preExposure = 1.0f;
+    Mat4 invProj;             // of the (jittered) projection the depth was drawn with
+    bool cut = false;         // nothing of the frames before belongs to this view
+};
+
 struct ExtensionShadowDraw {
     rhi::CommandList* cmd = nullptr;
     rhi::ResourceSet casterSet = {};
@@ -242,6 +278,16 @@ public:
     virtual bool lights(ExtensionLights& /*out*/) const { return false; }  // true: it has such lights (the first one wins)
     virtual bool lightmaps(ExtensionLightmaps& /*out*/) const { return false; }  // true: it has them (the first one wins)
     virtual rhi::PipelineLayout particlePipelineLayout() const { return {}; }
+    /// Light found with rays (see the top of this file). The first extension that says it does anything does it all.
+    virtual ExtensionTracing tracesLight(const ExtensionFrame& /*frame*/) { return {}; }
+    /// lightA, lightB (RGBA16F, at the resolution of `divisor`; a texel stands for the first pixel of its block): what
+    /// ssgi.slang's csSsgiTrace writes. False: nothing recorded, the screen is asked instead.
+    virtual bool recordTracedLight(const ExtensionTraceInputs& /*in*/, RGTexture /*lightA*/, RGTexture /*lightB*/) { return false; }
+    /// screen: this frame's screen-space reflections (may be none); out: the same with colors where rays were needed
+    /// (rgb pre-exposed, w = -confidence).
+    virtual bool recordTracedReflections(const ExtensionTraceInputs& /*in*/, RGTexture /*screen*/, RGTexture /*out*/) { return false; }
+    /// out (RGBA8, render resolution): r = 1 lit, 0 in shadow.
+    virtual bool recordTracedShadows(const ExtensionTraceInputs& /*in*/, RGTexture /*out*/) { return false; }
     virtual void invalidateAsset(uint64_t /*asset*/) {}  // an asset changed on disk (0: all of them)
     virtual void dropTarget(uint32_t /*target*/) {}      // a render target is gone: what was kept for it
     virtual EffectPlayer* effects() { return nullptr; }

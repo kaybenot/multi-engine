@@ -13,6 +13,7 @@
 #include "ScreenEffects.h"
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
+#include "me/render/RendererExtension.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderingSettings.h"
 
@@ -33,6 +34,7 @@ public:
         uint32_t maxHistory = 16;  // frames the accumulation averages at most
     };
     static Quality qualityFor(uint32_t level);
+    static constexpr uint32_t kMaxFilterPasses = 5;
 
     struct Inputs {
         RenderGraph* graph = nullptr;
@@ -53,6 +55,10 @@ public:
         const rhi::ResourceSet* frameSet = nullptr;  // filled before the passes run (Fog does the same)
         const size_t* frameOffset = nullptr;
         std::function<void(RGBuilder&)> reads;      // what the frame set reads (the sky's harmonics)
+        // Rays through the scene instead of the screen (RendererExtension::recordTracedLight): on whatever the map says about
+        // screen-space GI. The function records the trace into the two images; false: the screen is traced.
+        const ExtensionTracing* traced = nullptr;
+        std::function<bool(RGTexture lightA, RGTexture lightB)> trace;
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);

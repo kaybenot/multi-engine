@@ -4,6 +4,17 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.9.1] - 2026-12-26
+
+- Light baking: plants and things along curves shade and reflect light (#156)
+- Adaptive light probes: closer where they are needed, loaded around the camera, following the time of day. Light probes baked with 0.9.0 must be baked again (new file format) (#157)
+- Light for generated worlds: probes worked out in the game, and prefabs with their own bake (#159)
+- Patterns of lights: cookies and IES profiles of real lamps (#161)
+- Live light: light and reflections from ray tracing, without a bake (#160)
+- Fix texture formats in deferred lighting and screen-space GI, cleaner light probes by default (#164)
+- Shadows are cheaper: opaque casters read only what moves a vertex (#165)
+- Frame rate limit in Project Settings and from C# (#166)
+
 ## [0.9.0] - 2026-12-25
 
 - Collision shapes of meshes made in the background (#135)

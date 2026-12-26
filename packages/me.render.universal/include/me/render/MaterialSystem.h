@@ -15,6 +15,19 @@ namespace me::render {
 
 class SurfaceUv;
 
+/// What a material looks like to rays through the scene (MaterialSystem::materialLook): its constants and where its textures
+/// are, found by the names of its properties; what its graph computes in between is not followed.
+struct MaterialLook {
+    float baseColor[3] = {1, 1, 1};  // linear, multiplied by baseMap
+    float emission[3] = {0, 0, 0};   // as materials add it (display-referred), multiplied by emissionMap
+    uint32_t baseMap = 0;            // place in the texture table + 1; 0: none
+    uint32_t emissionMap = 0;
+    float smoothness = 0.5f;
+    float cutoff = 0.5f;             // clip: of baseMap's alpha
+    bool vertexColor = false;        // multiplied by the vertices' color
+    bool twoSided = false, transparent = false, clip = false;
+};
+
 class MaterialSystem : public PipelineCache {
 public:
     // The error material (error.slang: a magenta checker, unlit): what materialFor() gives for 0 and for broken
@@ -86,6 +99,8 @@ public:
     /// Set 3 of pipelineLayout(): the textures of all materials in one array (docs/design/draw-call-batching.md). {} without
     /// rhi::Caps::resourceTables. Another one after it grew: ask while recording.
     rhi::ResourceSet textureTable() const;
+    /// What a material looks like to rays (`values`: the entity's own). While recording passes: it prepares the material.
+    MaterialLook materialLook(MaterialHandle material, const MaterialValues* values = nullptr);
 
 protected:
     MaterialSystem() = default;
@@ -102,6 +117,8 @@ protected:
         uint64_t asset = 0;               // 0: default or transient
         uint64_t version = 0;             // of its values: another number whenever they are set
         bool alive = false;
+        bool lookKnown = false;           // materialLook() without values of an entity
+        MaterialLook look;
         bool dirty = true;                // descriptor set / block to (re)build
     };
     MaterialHandle allocMaterial();

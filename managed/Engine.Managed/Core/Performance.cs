@@ -51,6 +51,8 @@ public enum Stat
     WaitSwapchain,
     /// <summary>Milliseconds presenting the frame (with vsync: may wait for the display).</summary>
     WaitPresent,
+    /// <summary>Milliseconds the frame rate limit held the next frame back (DisplaySettings.FrameRateLimit).</summary>
+    WaitFrameLimit,
     /// <summary>GPU milliseconds of the frame's rendering (a few frames old; 0 when not measured).</summary>
     GpuFrame,
     /// <summary>Draw calls of the frame.</summary>

@@ -34,7 +34,7 @@ enum EffectIndex : uint16_t {
     kExposure, kTonemapping, kBloom, kColorAdjustments, kWhiteBalance, kLiftGammaGain, kShadowsMidtonesHighlights,
     kSplitToning, kVignette, kChromaticAberration, kLensDistortion, kFilmGrain,
     kSky, kGradientSky, kCubemapSky, kPhysicalSky, kFog, kClouds, kCloudLayer,
-    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi, kWind,
+    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi, kLiveLight, kWind,
 };
 
 #define ME_ENV_OFFSET(path) static_cast<uint32_t>(offsetof(EnvironmentSettings, path))
@@ -69,6 +69,10 @@ const std::vector<EnvironmentEffect> kEffects = {
      "Light bounced off what is on screen (a red wall tints the floor, rooms darker than the yard), every frame, no baking: follows a "
      "moving sun and lamps. Directions nothing on screen covers get the sky / AmbientLight. Replaces Ambient Occlusion while on. "
      "Quality per level (Quality > Screen space GI)."},
+    {"liveLight", "Live Light (Ray Tracing)", "Lighting",
+     "Light from the surroundings and reflections found with rays every frame, also of what is not on screen: follows doors, lamps and the sun "
+     "everywhere, without a bake. Needs a graphics card with ray tracing; others show the map's bake, light probes, Screen Space GI and "
+     "Screen Space Reflections. Quality per level (Quality > Live light)."},
     {"wind", "Wind", "Wind", "The wind near the ground: grass and trees move with it, gusts cross the land. Clouds and water have a wind of their own."},
 };
 
@@ -279,6 +283,22 @@ std::vector<EnvironmentParam> makeParams() {
         "Light from the screen (and every further bounce through it). Below 1: less light piling up in closed bright rooms.");
     add(kSsgi, "fallbackIntensity", "Sky Intensity", K::Float, ME_ENV_OFFSET(ssgi.fallbackIntensity), 0, 2,
         "The sky / AmbientLight in the directions nothing on screen covers.");
+    add(kLiveLight, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(liveLight.enabled));
+    add(kLiveLight, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(liveLight.intensity), 0, 4);
+    add(kLiveLight, "range", "Range (m)", K::Float, ME_ENV_OFFSET(liveLight.range), 5, 1000,
+        "How far rays reach, and how far around the camera objects count. Smaller: less work in big maps.");
+    add(kLiveLight, "bounce", "Bounce", K::Float, ME_ENV_OFFSET(liveLight.bounce), 0, 1,
+        "Light surfaces give back, every bounce again. Below 1: less light piling up in closed bright rooms.");
+    add(kLiveLight, "placeSize", "Detail (m)", K::Float, ME_ENV_OFFSET(liveLight.placeSize), 0.05f, 2,
+        "How fine the light of surfaces off the screen is kept near the camera (coarser farther away). Smaller: more to compute and to remember.");
+    add(kLiveLight, "settleFrames", "Settle Frames", K::Float, ME_ENV_OFFSET(liveLight.settleFrames), 2, 256,
+        "Frames the light off the screen is averaged over. Fewer: follows changes faster; more: calmer.");
+    add(kLiveLight, "reflections", "Reflections", K::Bool, ME_ENV_OFFSET(liveLight.reflections), 0, 0,
+        "Smooth surfaces reflect what is not on screen too.");
+    add(kLiveLight, "minSmoothness", "Min Smoothness", K::Float, ME_ENV_OFFSET(liveLight.minSmoothness), 0, 1,
+        "Surfaces at least this smooth get traced reflections (faded in over 0.15).");
+    add(kLiveLight, "sunShadows", "Sun Shadows", K::Bool, ME_ENV_OFFSET(liveLight.sunShadows), 0, 0,
+        "The sun's shadows with a ray per pixel: exact, softer with the distance. Grainy without TAA or an upscaler.");
     add(kWind, "speed", "Speed (km/h)", K::Float, ME_ENV_OFFSET(wind.speed), 0, 100);
     add(kWind, "direction", "Direction", K::Float, ME_ENV_OFFSET(wind.direction), 0, 360, "Where it blows to: 0 = +X, 90 = +Z.");
     add(kWind, "gusts", "Gusts", K::Float, ME_ENV_OFFSET(wind.gusts), 0, 1, "How much stronger and weaker it gets.");

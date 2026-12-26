@@ -39,7 +39,7 @@ namespace {
 json playerJson(const PlayerSettings& s) {
     json j = {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
               {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
-              {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder}, {"debugHudInBuilds", s.debugHudInBuilds},
+              {"vsync", s.vsync}, {"frameRateLimit", s.frameRateLimit}, {"prefsInGameFolder", s.prefsInGameFolder}, {"debugHudInBuilds", s.debugHudInBuilds},
               {"infoLineInBuilds", s.infoLineInBuilds},
               {"remoteProfiler", s.remoteProfiler}, {"remoteProfilerPort", s.remoteProfilerPort},
               {"packContent", s.packContent}, {"contentCompression", s.contentCompression},
@@ -57,6 +57,8 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "windowHeight", s.windowHeight);
     jsonRead(j, "fullscreen", s.fullscreen);
     jsonRead(j, "vsync", s.vsync);
+    jsonRead(j, "frameRateLimit", s.frameRateLimit);
+    s.frameRateLimit = std::max(s.frameRateLimit, 0);
     jsonRead(j, "prefsInGameFolder", s.prefsInGameFolder);
     jsonRead(j, "debugHudInBuilds", s.debugHudInBuilds);
     jsonRead(j, "infoLineInBuilds", s.infoLineInBuilds);

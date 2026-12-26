@@ -197,7 +197,7 @@ GraphicsApi chosen = GraphicsSettings.GetApi(Prefs);        // Auto, Vulkan or W
 
 `Session.Restart()` only notes it in the console in the editor's play mode and on a server.
 
-### Window mode, resolution and V-Sync
+### Window mode, resolution, V-Sync and frame rate limit
 
 `DisplaySettings` changes the game window while the game runs: **window mode** (`Windowed`, `Borderless`: without a frame over the whole display at the desktop's resolution, `Fullscreen`: exclusive, the display switches to the chosen resolution), **resolution** (a window's size, or the display mode in Fullscreen) and **V-Sync** (frames wait for the display: no tearing, at most its refresh rate; off: as many frames as the computer draws, without tearing where the display allows it). `Apply` changes the window before the next frame and stores the choice in the client's Prefs (`display.windowMode`, `display.resolution`, `display.vsync`); the client reads them at its next start, before it opens the window. Without a choice the window follows Project Settings → Player (window size, Fullscreen = borderless, V-Sync); `--no-vsync` on the command line still turns V-Sync off.
 
@@ -212,3 +212,13 @@ DisplaySettings.Reset(Prefs);                               // back to Project S
 ```
 
 A resolution the display does not have in Fullscreen becomes the closest larger one (none larger: the desktop's). In the editor's play mode there is no game window: `IsAvailable` is false, `Apply` stores the choice and notes it in the console, the editor's window does not change. A client started in the background by an AI assistant's tools (`--background`) draws offscreen: `Windowed` changes the size of its frames, the other modes only show in `Current`.
+
+`DisplaySettings.FrameRateLimit` is the most **frames per second** the game draws, 0 = no limit. It starts as Project Settings → Player → *Frame rate limit* (0 unless you set it) or the player's stored choice, and game code changes it at any time, from the next frame on:
+
+```csharp
+DisplaySettings.ApplyFrameRateLimit(Prefs, 144);            // the player's choice in a settings menu: set and stored for the next start
+DisplaySettings.FrameRateLimit = 60;                        // only now, not stored: e.g. while a menu is open
+int? chosen = DisplaySettings.LoadFrameRateLimit(Prefs);    // the stored choice: 0 = no limit, null = none
+```
+
+With V-Sync on, the lower of the limit and the display's refresh rate holds. The limit works in the editor's play mode too (it then holds the whole editor), and in a browser, where animation frames are left out. Frame generation (DLSS, FSR, XeSS) adds its frames on top: the limit counts the frames the game renders. A client started with `--fps-limit N` begins with that limit instead. The time spent waiting is the statistic `Stat.WaitFrameLimit`.

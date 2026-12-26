@@ -1,6 +1,6 @@
 # Base light: where a surface takes the light of its surroundings from
 
-Status: done (package ABI 68). What plugs into it: [reflection probes](reflection-probes.md) (ABI 72), [lightmaps](lightmaps.md) (ABI 76) and [light probes](light-probes.md) (ABI 77, [adaptive](adaptive-probes.md) since ABI 81), which also light generated worlds and prefabs (ABI 82). This note is about the place they share.
+Status: done (package ABI 68). What plugs into it: [reflection probes](reflection-probes.md) (ABI 72), [lightmaps](lightmaps.md) (ABI 76) and [light probes](light-probes.md) (ABI 77, [adaptive](adaptive-probes.md) since ABI 81), which also light generated worlds and prefabs (ABI 82). [Live light](live-light.md) (ABI 87) takes its place on opaque surfaces while it runs. This note is about the place they share.
 
 ## 1. The problem
 

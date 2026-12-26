@@ -503,6 +503,29 @@ public:
                 combo("Screen space GI", l.ssgiQuality, kSsgi, 4,
                       "Light bounced off what is on screen (when the map turns it on; replaces ambient occlusion): Low quarter resolution, "
                       "Medium half resolution, High half resolution with two directions per pixel.");
+                combo("Live light", l.liveLightQuality, kSsgi, 4,
+                      "Light from the surroundings found with rays (when the map turns it on and the graphics card has ray tracing): Low a ray per "
+                      "pixel of a quarter of the resolution, Medium of half of it, High two rays.");
+                if (l.liveLightQuality > 0) {
+                    uint32_t places = static_cast<uint32_t>(std::bit_width(std::clamp<uint32_t>(l.liveLightPlaces, 1u << 16, 1u << 21))) - 17;
+                    const uint32_t had = places;
+                    static const char* kPlaces[] = {"64 k", "128 k", "256 k", "512 k", "1 M", "2 M"};
+                    combo("Live light places", places, kPlaces, 6,
+                          "Places in the world whose light is kept (256 k: 13 MB of video memory). More for wide views with fine detail.");
+                    if (places != had) l.liveLightPlaces = 1u << (places + 16);
+                    ui::propertyRow(tr("Live light updates"), tr("How many of those places get new light in a frame: more follow changes faster and cost more."));
+                    int updates = static_cast<int>(l.liveLightUpdates);
+                    if (ui::sliderInt("##liveUpdates", &updates, 1024, 65536, "%d", 64, 1 << 24)) {
+                        l.liveLightUpdates = static_cast<uint32_t>(updates);
+                        changed = true;
+                    }
+                    ui::propertyRow(tr("Live light characters"), tr("The nearest animated characters and soft bodies that rays see."));
+                    int characters = static_cast<int>(l.liveLightCharacters);
+                    if (ui::sliderInt("##liveCharacters", &characters, 0, 256, "%d", 0, 1 << 20)) {
+                        l.liveLightCharacters = static_cast<uint32_t>(characters);
+                        changed = true;
+                    }
+                }
                 check("Ambient occlusion", l.ambientOcclusion);
                 check("Screen space reflections", l.screenSpaceReflections);
                 {

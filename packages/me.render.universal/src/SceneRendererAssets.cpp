@@ -79,9 +79,10 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     // device addresses: visual effects read vertices / indices directly (Position: Mesh); the Compat
     // tier has none, effects bind the buffers as storage buffers instead
     const bool compat = ctx_->caps().tier == rhi::Tier::Compat;
-    const rhi::BufferUsage vertexUsage = rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+    const rhi::BufferUsage rays = ctx_->caps().rayQuery ? rhi::buffer_usage::AccelerationStructureInput : 0u;  // (extensions that trace: me.livelight)
+    const rhi::BufferUsage vertexUsage = rays | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                            (skinned || compat ? rhi::buffer_usage::Storage : 0u);
-    const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+    const rhi::BufferUsage indexUsage = rays | rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                           (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
     // meshes share buffers (one multi-draw covers many of them); of skinned ones only the indices: they are drawn from the
@@ -902,6 +903,64 @@ rhi::ResourceSet MaterialSystem::allocateTextureSet(rhi::ResourceSetPool& pool) 
 
 rhi::ResourceSet MaterialSystem::textureTable() const { return textureTable_ ? textureTable_->set() : rhi::ResourceSet{}; }
 
+MaterialLook MaterialSystem::materialLook(MaterialHandle handle, const MaterialValues* values) {
+    if (handle >= materials_.size() || !materials_[handle].alive) handle = 0;
+    GpuMaterial& m = materials_[handle];
+    prepareMaterial(m);
+    if (m.lookKnown && !values) return m.look;
+    MaterialLook look;
+    const CompiledShader& shader = *shaders_[m.shader].meta;
+    look.twoSided = shader.state.cull != CullMode::Back;
+    look.transparent = shader.state.transparent;
+    look.vertexColor = handle == 0;  // Default Lit: its color is in the vertices
+    if (handle == 0) {
+        m.look = look;
+        m.lookKnown = true;
+        return look;
+    }
+    const auto valueOf = [&](const ShaderProperty& p) {
+        std::array<float, 4> v = p.value;
+        if (const auto it = m.values.values.find(p.reference); it != m.values.values.end()) v = it->second;
+        if (values)
+            for (int i = 0; i < MaterialValues::kSlots; ++i)
+                if (p.reference == values->property(i)) std::copy_n(values->value(i), 4, v.begin());
+        return shaderValue(p, v);
+    };
+    const auto placeOf = [&](const ShaderProperty& p) -> uint32_t {  // (0: a texture of a shader that does not use the table)
+        return p.slot >= 0 && static_cast<size_t>(p.slot) < m.places.size() ? m.places[static_cast<size_t>(p.slot)] + 1 : 0u;
+    };
+    const auto named = [&](std::initializer_list<const char*> names) -> const ShaderProperty* {
+        for (const char* n : names)
+            if (const ShaderProperty* p = shader.find(n)) return p;
+        return nullptr;
+    };
+    // the names a bake of the light looks for too (me.lightbaking), else the first color and the first texture
+    const ShaderProperty* color = named({"_BaseColor", "_Color"});
+    const ShaderProperty* map = named({"_BaseMap", "_MainTex", "_Albedo"});
+    const ShaderProperty* glow = named({"_EmissionColor", "_Emission"});
+    const ShaderProperty* glowMap = named({"_EmissionMap"});
+    for (const ShaderProperty& p : shader.properties) {
+        if (!color && p.type == ShaderPropertyType::Color && &p != glow) color = &p;
+        if (!map && p.type == ShaderPropertyType::Texture2D && p.textureDefault != TextureDefault::Normal && &p != glowMap) map = &p;
+    }
+    if (color && color->type == ShaderPropertyType::Color) std::copy_n(valueOf(*color).begin(), 3, look.baseColor);
+    if (map && map->type == ShaderPropertyType::Texture2D) look.baseMap = placeOf(*map);
+    if (glow && glow->type == ShaderPropertyType::Color) {
+        std::copy_n(valueOf(*glow).begin(), 3, look.emission);
+        if (glowMap && glowMap->type == ShaderPropertyType::Texture2D) look.emissionMap = placeOf(*glowMap);
+    }
+    if (const ShaderProperty* p = named({"_Smoothness", "_Glossiness"}); p && p->type == ShaderPropertyType::Float) look.smoothness = valueOf(*p)[0];
+    if (shader.state.alphaClip) {
+        look.clip = true;
+        if (const ShaderProperty* p = named({"_AlphaClip", "_AlphaClipThreshold", "_Cutoff"}); p && p->type == ShaderPropertyType::Float) look.cutoff = valueOf(*p)[0];
+    }
+    if (!values) {
+        m.look = look;
+        m.lookKnown = true;
+    }
+    return look;
+}
+
 void MaterialSystem::releaseTextures(GpuMaterial& m) {
     if (textureTable_)
         for (const uint32_t place : m.places) textureTable_->release(place);
@@ -1084,6 +1143,7 @@ void SceneRenderer::invalidateAllAssets() {
 void MaterialSystem::prepareMaterial(GpuMaterial& m) {
     if (!m.dirty) return;
     m.dirty = false;
+    m.lookKnown = false;
     const CompiledShader& shader = *shaders_[m.shader].meta;
     buildMaterialBlock(shader, &m.values, m.block);
     // shader graphs: the handle, which tells per-entity values (MaterialValues) of this material apart

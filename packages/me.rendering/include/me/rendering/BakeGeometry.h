@@ -18,6 +18,7 @@ struct BakeRegion {
     WorldPosition origin;     // the geometry given back counts from here
     float range = 0.0f;       // m around it on the ground; 0: everything
     float groundCell = 2.0f;  // m: large surfaces need no finer triangles than this
+    uint32_t colorSize = 256;  // texels a side of the pictures of their color, about (0: none wanted)
     // A running game asks several times a second and may not wait: large surfaces come in pieces, each with a stamp and its
     // slow part put off (BakeGeometry::make), and what is not in memory yet is left out (`missing` is set).
     bool pieces = false;
