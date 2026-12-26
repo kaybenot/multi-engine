@@ -1027,6 +1027,8 @@ void MaterialSystem::destroyShader(ShaderHandle handle) {
     if (shadowPipeline) device.destroyPipeline(shadowPipeline);
     for (rhi::Pipeline prepassPipeline : s.prepassPipeline)
         if (prepassPipeline) device.destroyPipeline(prepassPipeline);
+    for (rhi::Pipeline p : s.depthPipeline)
+        if (p) device.destroyPipeline(p);
     for (rhi::Pipeline p : s.lightPipeline)
         if (p) device.destroyPipeline(p);
     for (rhi::Pipeline p : s.gbufferPipeline)

@@ -157,6 +157,18 @@ void SceneRenderer::destroyHiddenCounts(Target& target) {
     }
 }
 
+// (alpha-clipped surfaces hide nothing while they are drawn: leaves lie over leaves, and every layer would be lit)
+bool SceneRenderer::depthPrepassWanted(const SceneView& view) const {
+    if (depthPrepass_ != GpuWork::Auto) return depthPrepass_ == GpuWork::On;
+    uint32_t lamps = 0;
+    for (const SceneLight& l : view.lighting.lights)
+        if (l.type != LightType::Directional && l.range > 0.0f && l.intensity > 0.0f && ++lamps >= kDepthPrepassFromLights) return true;
+    return std::ranges::any_of(build_.used, [this](MaterialHandle m) {
+        const ShaderRenderState& state = shaders_[materials_[m].shader].meta->state;
+        return state.alphaClip && !state.transparent;
+    });
+}
+
 bool SceneRenderer::gpuLightsWanted(const SceneView& view) const {
     if (lightAssignment_ == GpuWork::Off || !lightClusterPipeline_) return false;
     if (lightAssignment_ == GpuWork::On) return true;
@@ -177,7 +189,12 @@ bool SceneRenderer::gpuCullingWanted(size_t opaqueCount) const {
 
 bool SceneRenderer::occlusionWanted(size_t opaqueCount) const {
     if (occlusionCulling_ == GpuWork::Off || !cullLatePipeline_ || !effects_ || capture_.active) return false;
-    return occlusionCulling_ == GpuWork::On || opaqueCount >= kOcclusionFrom;
+    if (occlusionCulling_ == GpuWork::On || opaqueCount >= kOcclusionFrom) return true;
+    // few but detailed objects (a scanned building in some hundred pieces): the test costs the same, hidden triangles do not
+    uint64_t triangles = 0;
+    for (size_t i = 0; i < std::min(opaqueCount, sorted_.size()); ++i)
+        if ((triangles += itemIndices(sorted_[i]).count / 3) >= kOcclusionFromTriangles) return true;
+    return false;
 }
 
 // Parts of extensions alone (a terrain with few objects on it): the scene's items may stay on the CPU then.
@@ -1022,6 +1039,7 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
                     pipeline = leanGBufferFor(material.shader, gbufferPipelineFor(material.shader, colorFormats, samples, backgroundFor(mat)), colorFormats, samples);
                     break;
                 case CulledPass::Prepass: pipeline = prepassPipelineFor(material.shader, samples, backgroundFor(mat)); break;
+                case CulledPass::Depth: pipeline = depthPipelineFor(material.shader, samples, backgroundFor(mat)); break;
                 case CulledPass::SurfaceLights: pipeline = surfaceLightPipelineFor(material.shader, samples, backgroundFor(mat)); break;
                 case CulledPass::Shadow: pipeline = shadowPipelineFor(material.shader, backgroundFor(mat)); break;
             }

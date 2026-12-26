@@ -1052,6 +1052,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 #include "lean_test.inl"
 
 #include "occlusion_test.inl"
+#include "depth_prepass_test.inl"
 #include "still_test.inl"
 #include "depth_test.inl"
 #include "lod_test.inl"
@@ -2169,6 +2170,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         }
         if (g_occlusionOnly) {
             testOcclusionCulling(app, scene, outPrefix);
+            testOcclusionAuto(app, scene);
+            testDepthPrepass(app, scene, outPrefix);
             testShadowCasterOcclusion(app, scene, outPrefix);
             testTileOcclusion(app, scene, outPrefix);
             testTerrainOcclusion(app, scene, outPrefix);
@@ -3369,6 +3372,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testReflectionProbes(app, fresh, outPrefix, compat);
             testDecals(app, fresh, outPrefix, compat);
             testOcclusionCulling(app, fresh, outPrefix);
+            testDepthPrepass(app, fresh, outPrefix);
             testShadowCasterOcclusion(app, fresh, outPrefix);
             testTerrainOcclusion(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);

@@ -22,18 +22,21 @@
 
 groupshared float4 gsTexel[8][8];
 
+// In front of the focus (0), in it (1) or behind it (2).
+uint layerOf(float radius) { return radius < -ME_DOF_SHARP ? 0 : radius > ME_DOF_SHARP ? 2 : 1; }
+
 // Four texels as one, of the layer most of them are in (behind the focus, in it, in front of it): a mixture would be a
 // radius nothing in the picture has, and color of one layer in the blur of another.
 float4 combine(float4 t[4])
 {
     float3 count = 0;  // in front, in focus, behind
-    int layer[4];
+    uint layer[4];
     for (int i = 0; i < 4; ++i)
     {
-        layer[i] = t[i].a < -ME_DOF_SHARP ? 0 : t[i].a > ME_DOF_SHARP ? 2 : 1;
+        layer[i] = layerOf(t[i].a);
         count[layer[i]] += 1.0;
     }
-    int most = count.x >= max(count.y, count.z) ? 0 : count.y >= count.z ? 1 : 2;
+    uint most = count.x >= max(count.y, count.z) ? 0 : count.y >= count.z ? 1 : 2;
     float4 sum = 0;
     float weights = 0;
     for (int k = 0; k < 4; ++k)
@@ -46,6 +49,18 @@ float4 combine(float4 t[4])
     return sum / weights;
 }
 
+float radiusAt(int2 p, int2 last)
+{
+    float2 uv = (float2(clamp(p, int2(0, 0), last)) + 0.5) * dof.output.zw;
+    return meDofRadius(dof, depths.Load(int3(int2(uv * dof.depthSize.xy), 0)).r, uv);
+}
+
+float3 heldAt(int2 p, int2 last)
+{
+    float3 c = picture.Load(int3(clamp(p, int2(0, 0), last), 0)).rgb;
+    return meDofHold(any(isnan(c)) ? float3(0, 0, 0) : clamp(c, 0.0, 60000.0), dof.depthSize.z);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csDofPrepare(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
@@ -53,13 +68,22 @@ void csDofPrepare(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
     uint2 id = group.xy * 8 + thread.xy;
     int2 last = int2(dof.output.xy) - 1;
     float4 t[4];
+    // The picture has smooth edges, the depth buffer has not: a pixel behind the focus beside something nearer has some of
+    // that thing's color, and would spread it as a glow around it (a leaf in the sun). It takes the color of the pixel on
+    // its other side. (as far as a texel of the depth buffer reaches: with an upscaler that is more than a pixel)
+    int beside = max(int(ceil(dof.output.x / dof.depthSize.x - 0.01)), 1);
     for (int i = 0; i < 4; ++i)
     {
         int2 p = min(int2(id) * 2 + ME_SCREEN_TAP[i], last);
-        float3 c = picture.Load(int3(p, 0)).rgb;
-        c = any(isnan(c)) ? float3(0, 0, 0) : clamp(c, 0.0, 60000.0);
-        float2 uv = (float2(p) + 0.5) * dof.output.zw;
-        t[i] = float4(meDofHold(c, dof.depthSize.z), meDofRadius(dof, depths.Load(int3(int2(uv * dof.depthSize.xy), 0)).r, uv));
+        float radius = radiusAt(p, last);
+        int2 away = 0;
+        if (radius > ME_DOF_SHARP)
+        {
+            bool4 clear = bool4(radiusAt(p - int2(beside, 0), last) > ME_DOF_SHARP, radiusAt(p + int2(beside, 0), last) > ME_DOF_SHARP,
+                                radiusAt(p - int2(0, beside), last) > ME_DOF_SHARP, radiusAt(p + int2(0, beside), last) > ME_DOF_SHARP);
+            away = int2(int(clear.y) - int(clear.x), int(clear.w) - int(clear.z)) * beside;
+        }
+        t[i] = float4(heldAt(p + away, last), radius);
     }
     float4 m = combine(t);
     if (all(id < uint2(dof.size.xy)))
@@ -69,10 +93,14 @@ void csDofPrepare(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
     if (all(thread == 0))
     {
         float2 tile = 0;
+        uint layers = 0;
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
+            {
                 tile = max(tile, float2(-gsTexel[y][x].a, gsTexel[y][x].a));
-        out3.Store(group.xy, float4(tile, 0, 0));
+                layers |= 1u << layerOf(gsTexel[y][x].a);
+            }
+        out3.Store(group.xy, float4(tile, float(layers), 0));
     }
     float4 m1 = 0;
     if (all(thread.xy < 4))
@@ -107,30 +135,45 @@ void csDofSpread(uint3 id : SV_DispatchThreadID)
         return;
     int reach = max(int(ceil(dof.lens.w / ME_DOF_TILE)), 1);
     float2 most = 0;
+    uint layers = 0;
     for (int y = -reach; y <= reach; ++y)
         for (int x = -reach; x <= reach; ++x)
         {
             int2 p = int2(id.xy) + int2(x, y);
             if (any(p < 0) || any(p >= tiles))
                 continue;
-            float2 tile = picture.Load(int3(p, 0)).xy;
+            float3 tile = picture.Load(int3(p, 0)).xyz;
+            layers |= uint(tile.z);
             float2 between = max(float2(abs(int2(x, y))) - 1.0, 0.0) * ME_DOF_TILE;  // texels from this tile to that one
             if (tile.x + 1.0 > length(between))
                 most.x = max(most.x, tile.x);
             if (max(abs(x), abs(y)) <= 1)
                 most.y = max(most.y, tile.y);
         }
-    out0.Store(id.xy, float4(most, 0, 0));
+    out0.Store(id.xy, float4(most, layers == 1 || layers == 2 || layers == 4 ? 0.0 : 1.0, 0));
 }
 
 // ------------------------------------------------------------------------------ the gather
-float4 fetch(float2 uv, int level)
+// Between texels of two layers the filter would make up a point of neither: a blurred one with the color of the sharp leaf
+// beside it. There the nearest texel alone counts. mixed: there are such places near this tile
+float4 fetchFrom(Texture2D<float4> image, float2 uv, float2 size, bool mixed)
+{
+    if (mixed)
+    {
+        float4 a = image.GatherAlpha(linearClamp, uv);
+        if (any(a > ME_DOF_SHARP) != all(a > ME_DOF_SHARP) || any(a < -ME_DOF_SHARP) != all(a < -ME_DOF_SHARP))
+            return image.Load(int3(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), 0));
+    }
+    return image.SampleLevel(linearClamp, uv, 0);
+}
+
+float4 fetch(float2 uv, int level, bool mixed)
 {
     if (level == 0)
-        return half0.SampleLevel(linearClamp, uv, 0);
+        return fetchFrom(half0, uv, dof.size.xy, mixed);
     if (level == 1)
-        return half1.SampleLevel(linearClamp, uv, 0);
-    return half2.SampleLevel(linearClamp, uv, 0);
+        return fetchFrom(half1, uv, floor((dof.size.xy + 1.0) * 0.5), mixed);
+    return fetchFrom(half2, uv, floor((dof.size.xy + 3.0) * 0.25), mixed);
 }
 
 // Samples on rings around a pixel, each standing for as much of the disc as every other, from the image whose texels are
@@ -176,7 +219,8 @@ void gather(uint2 id, int most, float width, bool soft)
 {
     if (any(id >= uint2(dof.size.xy)))
         return;
-    float2 tile = picture.Load(int3(id / uint(ME_DOF_TILE), 0)).xy;
+    float3 tile = picture.Load(int3(id / uint(ME_DOF_TILE), 0)).xyz;
+    bool mixed = tile.z > 0.0;
     float2 uv = (float2(id) + 0.5) * dof.size.zw;
     float own = half0.Load(int3(id, 0)).a;
     // rgb x a, as dofapply blends it; a = 0: nothing to show
@@ -190,7 +234,7 @@ void gather(uint2 id, int most, float width, bool soft)
         for (int ring = 0; ring <= r.count; ++ring)
             for (int i = 0; i < max(ring * 8, 1); ++i)
             {
-                float4 s = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level);
+                float4 s = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level, mixed);
                 if (s.a > ME_DOF_SHARP)
                     back += float4(s.rgb, 1.0) * spreadOf(blurred ? min(s.a, own) : s.a, s.a, float(ring) * r.spacing, r.margin, soft);
             }
@@ -205,7 +249,7 @@ void gather(uint2 id, int most, float width, bool soft)
         for (int ring = 0; ring <= r.count; ++ring)
             for (int i = 0; i < max(ring * 8, 1); ++i)
             {
-                float4 s = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level);
+                float4 s = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level, mixed);
                 if (s.a < -ME_DOF_SHARP)
                     front += float4(s.rgb, 1.0) * (spreadOf(-s.a, s.a, float(ring) * r.spacing, r.margin, soft) * r.part * meDofShare(-s.a));
                 else
@@ -222,8 +266,12 @@ void gather(uint2 id, int most, float width, bool soft)
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
+[require(spirv, spvImageGatherExtended)]  // (what slangc wants to be told about GatherAlpha; the SPIR-V needs nothing beyond Shader)
+[require(wgsl)]
 void csDofBokeh(uint3 id : SV_DispatchThreadID) { gather(id.xy, 4, 2.0, false); }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
+[require(spirv, spvImageGatherExtended)]
+[require(wgsl)]
 void csDofGaussian(uint3 id : SV_DispatchThreadID) { gather(id.xy, 3, 3.7, true); }
