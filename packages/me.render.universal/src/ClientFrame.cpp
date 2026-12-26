@@ -353,7 +353,11 @@ void ClientFrame::dropGameView() {
 
 namespace {
 // What the pictures of all cameras still wait for. A renderer that streams textures adds here whether what is near is sharp.
-size_t thingsOnTheirWay(const SceneRenderer* renderer) { return renderer ? renderer->loadingAssets() : 0; }
+size_t thingsOnTheirWay(const SceneRenderer* renderer) {
+    if (!renderer) return 0;
+    const TextureStreamingInfo& textures = textureStreamingInfo();  // (sharper levels of what is in view)
+    return renderer->loadingAssets() + (textures.sharp ? 0 : std::max<size_t>(textures.waiting, 1));
+}
 
 size_t cellsOnTheirWay(ClientHost* client) {
     return client && client->cellStreamer() ? client->cellStreamer()->stats().pending : 0;
