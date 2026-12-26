@@ -98,6 +98,7 @@ TextureSettings readTextureSettings(const fs::path& file) {
             if (compression == kCompressions[i]) s.compression = static_cast<TextureCompression>(i);
         s.mipmaps = t.value("mipmaps", true);
         s.maxSize = std::clamp(t.value("maxSize", 4096), 1, 16384);
+        s.alwaysSharp = t.value("alwaysSharp", false);
     }
     return s;
 }
@@ -108,7 +109,8 @@ void writeTextureSettings(const fs::path& file, const TextureSettings& s) {
     j["texture"] = {{"kind", kKinds[static_cast<int>(s.kind)]},
                     {"compression", kCompressions[static_cast<int>(s.compression)]},
                     {"mipmaps", s.mipmaps},
-                    {"maxSize", s.maxSize}};
+                    {"maxSize", s.maxSize},
+                    {"alwaysSharp", s.alwaysSharp}};
     scene::writeJson(metaOf(file), j);
 }
 
@@ -141,6 +143,7 @@ bool importTexture(const fs::path& file, const TextureSettings& settings, Textur
     out.width = static_cast<uint32_t>(w);
     out.height = static_cast<uint32_t>(h);
     out.srgb = !hdr && settings.kind == TextureKind::Color;
+    out.whole = settings.alwaysSharp;
     const size_t values = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
     if (hdr) {  // half floats from here on
         out.format = TextureFormat::RGBA16F;

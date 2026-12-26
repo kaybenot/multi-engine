@@ -44,6 +44,8 @@ me_add_package(
         src/TextureTable.cpp
         src/Upscaler.cpp
         src/TextureUpload.cpp
+        src/TextureStreamer.cpp
+        src/TextureWants.cpp
         src/UiTexturePass.cpp
     EDITOR_TARGET me_render_editor
     EDITOR_SOURCES editor/ReflectionProbeEditor.cpp editor/DecalEditor.cpp

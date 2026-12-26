@@ -185,6 +185,9 @@ struct QualityLevel {
     /// Simplified copies of models (docs/design/mesh-lod.md): a model is drawn with the simplest copy whose error is
     /// smaller than this many pixels. 0: always the full model.
     float lodPixelError = 1.0f;
+    /// Texture streaming (docs/design/texture-streaming.md): MB of textures on the graphics card. When the picture needs more,
+    /// all of them are a little less sharp, what is out of view first. 0: no limit but the graphics card's.
+    uint32_t textureMemoryMB = 2048;
     // visual effects (package me.vfx)
     float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
     float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)
@@ -248,6 +251,11 @@ struct RenderingSettings {
     // MB of meshes on the GPU: beyond it, those not used for some seconds are dropped, the ones not used for the longest
     // time first, and loaded again when something shows them. Meshes in use are never dropped. 0: no limit.
     uint32_t meshMemoryMB = 512;
+    // Texture streaming: the sharp levels of textures are loaded only for what is near or large on the screen, within
+    // QualityLevel::textureMemoryMB. Off: every texture that is shown is loaded whole and stays.
+    bool textureStreaming = true;
+    // MB of sharper levels copied to the graphics card in a frame at most. Higher: sharp sooner, frames take longer meanwhile.
+    uint32_t textureUploadMB = 8;
     // Decals placed by code (C# Decals.Place: bullet holes, blood, footprints) that stay in a world: a new one beyond it
     // makes the oldest fade out. 0: no limit. Decal components are not counted.
     uint32_t maxPlacedDecals = 1024;

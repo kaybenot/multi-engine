@@ -34,6 +34,7 @@
 #include "Shadows.h"
 #include "Sky.h"
 #include "TextureCompression.h"
+#include "TextureStreamer.h"
 #include "me/render/TextureUpload.h"
 #include "TerrainRendering.h"
 #include "WaterRenderer.h"
@@ -456,7 +457,7 @@ bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light 
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
 bool g_stillOnly = false;     // --still-only: of the GPU tests only what a view keeps of its last frame
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
-bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats of textures
+bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats and the streaming of textures
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
 bool g_probesOnly = false;     // --reflection-probes-only: of the GPU tests only reflection probes
 bool g_decalsOnly = false;     // --decals-only: of the GPU tests only decals
@@ -546,6 +547,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "upscaling_test.inl"
 #include "vendor_test.inl"
 #include "texture_test.inl"
+#include "texture_streaming_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
 // and the editor's Game view do): each picture lands where it belongs. The cameras look at nothing, so each shows
@@ -2120,7 +2122,10 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_stillOnly || g_occlusionOnly) testStillObjects(app, scene, outPrefix);
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
-        if (g_texturesOnly) testTextureFormats(app, scene, outPrefix);
+        if (g_texturesOnly) {
+            testTextureFormats(app, scene, outPrefix);
+            testTextureStreaming(app, scene, outPrefix);
+        }
         if (g_probesOnly) testReflectionProbes(app, scene, outPrefix, compat);
         if (g_decalsOnly) testDecals(app, scene, outPrefix, compat);
         app.device().waitIdle();
@@ -3277,6 +3282,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testMaterialValues(app, fresh, outPrefix);
             testMaterialBatching(app, fresh, outPrefix);
             testTextureFormats(app, fresh, outPrefix);
+            testTextureStreaming(app, fresh, outPrefix);
             testAnimatedBatching(app, fresh, outPrefix);
             testDeformedMeshes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
@@ -4170,6 +4176,7 @@ int main(int argc, char** argv) {
     testShaderVariants();
     testDepthOnlyVertices();
     testShaderTrace();
+    testTexturePlan();
     // what the packages register when they are loaded: terrains, water, effects
     registerTerrainRendering();
     registerVegetationRendering();

@@ -12,6 +12,7 @@
 #include "me/rendering/Environment.h"
 #include "me/rendering/PlacedDecals.h"
 #include "me/rendering/RenderingSettings.h"
+#include "me/rendering/TextureStreaming.h"
 #include "me/runtime/WorldHost.h"
 
 using namespace me;
@@ -150,6 +151,23 @@ extern "C" ME_EXPORT void meRenderingLastFrame(float* out3) {
     out3[1] = static_cast<float>(s.drawCalls);
     out3[2] = static_cast<float>(s.triangles);
 }
+
+// Texture streaming: 0 active, 1 everything is sharp, 2 textures that get sharper, 3 bytes, 4 limit, 5 wanted bytes.
+extern "C" ME_EXPORT int64_t meRenderingTextureStreaming(int32_t which) {
+    const TextureStreamingInfo& i = textureStreamingInfo();
+    switch (which) {
+        case 0: return i.active ? 1 : 0;
+        case 1: return i.sharp ? 1 : 0;
+        case 2: return i.waiting;
+        case 3: return static_cast<int64_t>(i.bytes);
+        case 4: return static_cast<int64_t>(i.limit);
+        case 5: return static_cast<int64_t>(i.wanted);
+        default: return 0;
+    }
+}
+// The player's texture memory in MB (0: no limit, -1: the quality level's).
+extern "C" ME_EXPORT int32_t meRenderingGetTextureMemory() { return textureStreamingOverride().memoryMB; }
+extern "C" ME_EXPORT void meRenderingSetTextureMemory(int32_t megabytes) { textureStreamingOverride().memoryMB = std::max(megabytes, -1); }
 
 // The display settings (DisplayBridge): 0 without the game client's window (the editor, the server).
 extern "C" ME_EXPORT int32_t meDisplayState(int32_t* out4) {

@@ -452,6 +452,7 @@ ClientRun runClient(int argc, char** argv) {
     renderer.setOcclusionCulling(rendering.occlusionCulling);
     renderer.setMeshArena(rendering.meshArenaMB);
     renderer.setMeshMemory(rendering.meshMemoryMB);
+    render::applyTextureStreaming(renderer, rendering);
     renderer.setMaterialBatching(rendering.materialBatching);
     renderer.setShadowSettings(rendering.shadows);
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features

@@ -35,6 +35,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_set>
 #include <cstdio>
 #include <cmath>
 #include <cstddef>
@@ -46,6 +47,7 @@
 #include "me/assets/AssetManager.h"
 #include "me/rendering/RenderingAssets.h"
 #include "MeshArena.h"
+#include "TextureStreamer.h"
 #include "TextureTable.h"
 #include "me/core/Hash.h"
 #include "me/core/JobSystem.h"
@@ -357,6 +359,8 @@ struct GpuResources::AsyncLoads {
 struct GpuResources::ManagedLoads {
     std::unordered_map<uint64_t, AssetRef<MeshData>> meshes;
     std::unordered_map<uint64_t, AssetRef<TextureData>> textures;
+    std::unordered_map<uint64_t, AssetRef<TextureFile>> files;  // streamed textures: their small levels
+    std::unordered_set<uint64_t> wholeTextures;                 // that cannot be streamed (layers, cube maps): not asked again
     // meshes made by code that this renderer has or is reading: which content
     std::unordered_map<uint64_t, uint64_t> runtime;
     uint64_t runtimeGeneration = 0;

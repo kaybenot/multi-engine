@@ -20,6 +20,7 @@ What is planned next, roughly in order. Larger items get a design note in [docs/
 
 Changes after the engine review:
 
+- **Texture streaming.** Sharp levels of textures are loaded only for what is near or large on the screen, in the background and within a memory limit per quality level (see [design/texture-streaming.md](docs/design/texture-streaming.md)).
 - **Meshes and collision shapes from C#.** `RuntimeMeshes.Set` makes a mesh from memory under a name that means the same asset on the server and on every client; it is drawn, collided with, replaced and freed like an imported one, without a file (see [design/runtime-meshes.md](docs/design/runtime-meshes.md)).
 - **Layers of textures on meshes.** Ground made of meshes blends a base and four layers by weights per vertex (`MeshData.Layers`) and the textures' heights, with the `Layered Lit` graph or the *Layers* nodes (see [design/layered-surfaces.md](docs/design/layered-surfaces.md)).
 - **A good look from the start.** A new project has a sun, a sky, automatic exposure, tonemapping and ambient occlusion, and ready-made looks for day, sunset, night and interiors: one click in the inspector of a `Volume` changes the profile and turns the sun (see [Volumes](packages/me.rendering/Documentation~/en/volumes.md)).

@@ -274,6 +274,25 @@ public static class GraphicsSettings
     [DllImport("me.rendering", EntryPoint = "meRenderingSetQuality")]
     private static extern void NativeSetQuality(int level);
 
+    [DllImport("me.rendering", EntryPoint = "meRenderingGetTextureMemory")]
+    private static extern int NativeGetTextureMemory();
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingSetTextureMemory")]
+    private static extern void NativeSetTextureMemory(int megabytes);
+
+    /// <summary>
+    /// How many megabytes of the graphics card's memory textures may take, for a "Texture quality" option in the game's
+    /// menu: 0 = as much as there is, null = what the quality level says (Project Settings &gt; Rendering &gt; Quality &gt;
+    /// Texture memory). With less than the picture needs textures are a little less sharp, those out of view first.
+    /// Without texture streaming (Project Settings &gt; Rendering) it does nothing. <see cref="TextureStreaming"/> says how
+    /// much is used.
+    /// </summary>
+    public static int? TextureMemoryMB
+    {
+        get => NativeGetTextureMemory() is var mb && mb < 0 ? null : mb;
+        set => NativeSetTextureMemory(value is { } mb ? Math.Max(mb, 0) : -1);
+    }
+
     [DllImport("me.rendering", EntryPoint = "meRenderingLastFrame")]
     private static extern unsafe void NativeLastFrame(float* out3);
 

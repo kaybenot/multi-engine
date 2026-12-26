@@ -605,7 +605,7 @@ bool SceneRenderer::recordSurfaces(SurfacePicture& picture) {
     for (uint32_t i = 0; i < 3; ++i) picture.targets[i] = graph_.createTexture(kNames[i], {picture.width, picture.height, kSurfaceFormats[i]});
     picture.depth = graph_.createTexture("Surface Depth", {picture.width, picture.height, kDepthFormat});
     for (DrawItem& item : picture.items) {
-        useMaterial(item.material);
+        markMaterialUsed(item.material);
         item.instance.wind = 0.0f;
         item.bones = nullptr;
         item.values = nullptr;

@@ -14,12 +14,14 @@
 #include <utility>
 #include <vector>
 
+#include "me/assets/TextureFile.h"
 #include "me/render/SceneTypes.h"
 
 namespace me::render {
 
 class MeshArena;
 class TextureTable;
+class TextureStreamer;
 
 class GpuResources {
 public:
@@ -97,8 +99,36 @@ public:
     void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
     // The parts of a mesh with their own materials (empty: one part, the default material).
     const std::vector<SubMesh>& submeshes(MeshHandle mesh) const;
-    // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews. Render textures too.
+    /// Texture streaming (docs/design/texture-streaming.md; Project Settings > Rendering): the project's textures start with
+    /// their small levels, and get the sharp ones when something near or large on the screen shows them, read in the background
+    /// whatever setAsyncLoading() says. Off (the default, for tools that draw single pictures): textures are loaded whole.
+    struct TextureStreaming {
+        bool enabled = false;
+        uint32_t memoryMB = 2048;  // of all textures read from files (0: no limit). Never more than the graphics card has room for.
+        uint32_t uploadMB = 8;     // copied to the graphics card in a frame at most
+        bool operator==(const TextureStreaming&) const = default;
+    };
+    const TextureStreaming& textureStreaming() const { return textureStreaming_; }
+    struct TextureStreamingStats {
+        uint32_t textures = 0;   // that are streamed
+        uint32_t waiting = 0;    // get sharper now
+        uint64_t bytes = 0;      // of all textures read from files
+        uint64_t wanted = 0;     // what the picture would need without the limit
+        uint64_t uploaded = 0;   // copied to the graphics card since the start
+        float loss = 0.0f;       // levels everything loses to stay within the limit
+    };
+    TextureStreamingStats textureStreamingStats() const;
+    /// The sharpest level of a texture that is on the GPU now (0: the whole texture).
+    uint32_t textureLevel(uint64_t assetId) const;
+
+    // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews. Render textures too. A streamed one is
+    // loaded whole from then on ({} until it is, with async loading).
     rhi::TextureView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
+    /// The same for something that shows it no larger than `side` texels, asked for in every frame it is needed: `width` and
+    /// `height` are those of the image. Never waits: {} until the levels are there (textureLoading()).
+    rhi::TextureView textureAtLeast(uint64_t assetId, uint32_t side, uint32_t* width = nullptr, uint32_t* height = nullptr);
+    /// The texture is on its way: textureView() or textureAtLeast() gave nothing, but will.
+    bool textureLoading(uint64_t assetId) const;
     // Which image textureView() gives now (0: none). A texture that is read again or changes its size gets a new number, while
     // the handle of its view can be one that was used before.
     uint64_t textureSerial(uint64_t assetId);
@@ -183,6 +213,8 @@ protected:
         uint64_t asset = 0;
         Vec3 boundsMin, boundsMax;
         std::vector<SubMesh> submeshes;
+        float uvDensity = 0.0f;              // how much of its uvs a meter of the surface covers (where they are stretched most; 0: none)
+        std::vector<float> partUvDensity;    // of the submeshes
         struct Lod {                 // MeshData::lods; ranges counted from firstIndex
             float error = 0.0f;
             IndexRange indices;
@@ -202,6 +234,7 @@ protected:
         bool lightProfile = false;   // TextureData::lightProfile
         bool renderTexture = false;  // what cameras draw into (a copy destination), not a file
         uint64_t serial = 0;         // which image this is (handles of views are used again, serials are not)
+        uint64_t bytes = 0;          // of its texels (streamed: the streamer counts them)
     };
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
@@ -250,6 +283,16 @@ protected:
     TextureHandle createRenderTexture(uint64_t assetId, uint32_t width, uint32_t height, TextureHandle slot = 0);
     std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> definedRenderTextures_;
     void destroyTexture(GpuTexture& texture);
+    // ---- streaming
+    TextureHandle placeTextureFile(uint64_t assetId, const std::shared_ptr<const TextureFile>& file);  // its small levels are uploaded
+    TextureHandle loadWholeTexture(uint64_t assetId);     // through the AssetManager (0 while it is read)
+    void loadRestNow(uint64_t assetId, TextureHandle texture);  // a streamed texture gets all its levels, this thread waits
+    void streamTextures(rhi::CommandList& cmd);           // once per render(): sharper and smaller images take their places
+    TextureStreaming textureStreaming_;
+    std::unique_ptr<TextureStreamer> streamer_;           // null: off
+    std::vector<uint64_t> changedTextures_;               // assets whose image is another one now: materials take it
+    bool texturesArrived_ = false;                        // a texture is there for the first time: what it needs is not known yet
+    uint64_t textureBytes_ = 0;                           // of the textures from files that are not streamed
     static uint64_t firstTextureSerial();                // each renderer counts from a number of its own
     uint64_t textureSerial_ = firstTextureSerial();      // the last one given to a texture
     std::unique_ptr<TextureTable> textureTable_;  // the textures of all materials (null: the device has no resource tables)

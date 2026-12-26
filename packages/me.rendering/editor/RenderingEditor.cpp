@@ -571,6 +571,16 @@ public:
                           "four times the memory (512: 1.3 MB a map).");
                     if (size != before) l.decalResolution = 64u << size;
                 }
+                ui::propertyRow(tr("Texture memory"),
+                                tr("How much memory of the graphics card textures may take (texture streaming, Project Settings > Rendering). When the picture needs "
+                                   "more, all textures are a little less sharp, those out of view first. 0: as much as the graphics card has."));
+                {
+                    int textures = static_cast<int>(std::min<uint32_t>(l.textureMemoryMB, INT_MAX));
+                    if (ui::sliderInt("##textureMemory", &textures, 0, 16384, "%d MB", 0)) {
+                        l.textureMemoryMB = static_cast<uint32_t>(textures);
+                        changed = true;
+                    }
+                }
                 check("Depth of field", l.depthOfField);
                 check("Motion blur", l.motionBlur);
                 ui::propertyRow(tr("Sky update frames"), tr("The sky's ambient light and reflections are refreshed over this many frames."));

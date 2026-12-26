@@ -821,4 +821,48 @@ bool ShaderTrace::sampledAt(uint32_t slots, const ShaderTraceInput& in, float uv
     return true;
 }
 
+uint32_t texturesAtNamedLevels(std::span<const uint32_t> spirv) {
+    constexpr uint32_t kMaterialSet = 1, kLodOperand = 2;
+    std::unordered_map<uint32_t, uint32_t> sets, bindings, from;  // from: an image or a sampled image -> the variable it was loaded from
+    uint32_t slots = 0;
+    const auto named = [&](uint32_t image) {
+        const auto it = from.find(image);
+        if (it == from.end()) return;
+        const auto set = sets.find(it->second), binding = bindings.find(it->second);
+        if (set != sets.end() && set->second == kMaterialSet && binding != bindings.end() && binding->second < 32) slots |= 1u << binding->second;
+    };
+    for (size_t at = 5; at < spirv.size();) {
+        const uint32_t* w = &spirv[at];
+        const uint32_t op = w[0] & 0xFFFFu, count = w[0] >> 16;
+        if (count == 0 || at + count > spirv.size()) break;
+        switch (op) {
+            case OpDecorate:
+                if (count > 3 && w[2] == kDecorationSet) sets[w[1]] = w[3];
+                if (count > 3 && w[2] == kDecorationBinding) bindings[w[1]] = w[3];
+                break;
+            case OpLoad:
+                if (count > 3 && bindings.contains(w[3])) from[w[2]] = w[3];
+                break;
+            case OpImage:
+            case OpSampledImage:
+            case OpCopyObject:
+                if (count > 3)
+                    if (const auto it = from.find(w[3]); it != from.end()) from[w[2]] = uint32_t{it->second};
+                break;
+            case OpImageSampleExplicitLod:  // (with slopes instead of a level it asks as the hardware does)
+                if (count > 5 && w[5] & kLodOperand) named(w[3]);
+                break;
+            case OpImageFetch:
+            case OpImageQuerySizeLod:
+            case OpImageQuerySize:
+            case OpImageQueryLevels:
+                if (count > 3) named(w[3]);
+                break;
+            default: break;
+        }
+        at += count;
+    }
+    return slots;
+}
+
 }  // namespace me

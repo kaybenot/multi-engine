@@ -1827,6 +1827,10 @@
     "A pattern over the light: shadows of leaves, clouds, a grating. It repeats and moves with the entity.": "Wzór na świetle: cienie liści, chmur, kraty. Powtarza się i porusza razem z encją.",
     "What the lamp casts: a panorama around it, or the .ies file of a real lamp (its bottom points along the entity's -Y).": "Co rzuca lampa: panorama wokół niej albo plik .ies prawdziwej lampy (jej spód jest skierowany wzdłuż osi -Y encji).",
     "What the lamp casts: a picture over the cone, or the .ies file of a real lamp (around the forward axis; open the cone wide enough for it).": "Co rzuca lampa: obraz na całym stożku albo plik .ies prawdziwej lampy (wokół osi świecenia; otwórz stożek dość szeroko).",
-    "How many meters the cookie covers before it repeats.": "Ile metrów obejmuje wzór, zanim się powtórzy."
+    "How many meters the cookie covers before it repeats.": "Ile metrów obejmuje wzór, zanim się powtórzy.",
+    "Texture streaming": "Stopniowe wczytywanie tekstur",
+    "Textures start with their small levels; the sharp ones are loaded in the background only for what is near or large on the screen. How much memory they may take is set per quality level (Texture memory). Off: every texture is loaded whole.": "Tekstury zaczynają od małych poziomów szczegółu; ostre wczytują się w tle tylko dla tego, co jest blisko lub duże na ekranie. Ile pamięci mogą zająć, ustala się dla każdego poziomu jakości (Pamięć na tekstury). Wyłączone: każda tekstura wczytuje się cała.",
+    "Texture upload per frame": "Przesyłanie tekstur na klatkę",
+    "How much of the sharper levels is copied to the graphics card in one frame. Higher: textures are sharp sooner, frames take longer while they load.": "Ile ostrzejszych poziomów trafia na kartę graficzną w jednej klatce. Więcej: tekstury szybciej są ostre, ale klatki trwają dłużej, gdy się wczytują."
   }
 }

@@ -52,6 +52,14 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
 // ================================================================================== render
 
 void SceneRenderer::useMaterial(MaterialHandle m) {
+    // what draws with it here says nothing about its size on the screen: all of its textures
+    if (streamer_ && m < materials_.size() && materials_[m].alive)
+        for (const uint64_t id : materials_[m].textureIds)
+            if (id) streamer_->require(id, UINT32_MAX);
+    markMaterialUsed(m);
+}
+
+void SceneRenderer::markMaterialUsed(MaterialHandle m) {
     if (m >= materials_.size() || !materials_[m].alive) return;
     if (materialOffsets_.size() < materials_.size()) materialOffsets_.resize(materials_.size(), SIZE_MAX);
     if (materialOffsets_[m] != SIZE_MAX) return;
@@ -363,6 +371,11 @@ void SceneRenderer::reportPerformance() const {
     perf::set(pool, static_cast<double>(g.pooledBytes));
     static const perf::MetricId meshMemory = perf::metric("Meshes on the GPU", Unit::Bytes, Kind::Value, "Memory");
     perf::set(meshMemory, static_cast<double>(meshBytes_));
+    static const perf::MetricId textureMemory = perf::metric("Textures on the GPU", Unit::Bytes, Kind::Value, "Memory");
+    static const perf::MetricId texturesWaiting = perf::metric("Textures getting sharper", Unit::Count, Kind::Value, "Assets");
+    const TextureStreamingStats textures = textureStreamingStats();
+    perf::set(textureMemory, static_cast<double>(textures.bytes));
+    perf::set(texturesWaiting, textures.waiting);
     static const perf::MetricId skinned = perf::metric("Animation: skinned meshes", Unit::Count, Kind::Value, "Animation");
     static const perf::MetricId skinnedVertices = perf::metric("Animation: skinned vertices", Unit::Count, Kind::Value, "Animation");
     perf::set(skinned, stats_.skinnedMeshes);
@@ -371,7 +384,7 @@ void SceneRenderer::reportPerformance() const {
 
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
     freeUnusedMeshes(worldItems);
-    applyAsyncLoads();
+    applyAsyncLoads(cmd);
     // items whose mesh is still being read, or that have none, are left out; a mesh that could not be loaded is
     // drawn with the error material; a visual effect that did not compile shows as the error mesh where it plays
     bool brokenEffects = false;
@@ -470,7 +483,7 @@ uint32_t SceneRenderer::Target::nextView() {
 void SceneRenderer::updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     if (!reflections_) return;
     reflections_->beginView(cmd, view, quality_);
-    drawProbeSides(cmd, frameIndex, view, items, loadingAssets() > 0);
+    drawProbeSides(cmd, frameIndex, view, items, loadingAssets() > 0 || (streamer_ && !texturesSharp()));
 }
 
 void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading) {
@@ -712,7 +725,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     cache_ = &target.items;
     updateBounds(items);
-    chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
+    const float pixelsPerMeter = std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_);  // 1 m away
+    chooseLods(items, view, pixelsPerMeter);
+    lookAtTextures(view, items, viewProjNoJitter, pixelsPerMeter, cameraCut);
     // a lighting path (Render path in Project Settings > Rendering, LightingPath.h): the opaque items it can draw go
     // first, in their order; the rest of the opaque items keep theirs after them and are drawn forward
     syncLightingPath();
@@ -744,7 +759,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     findMovingItems(target, items, objectMotion, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     surfaceJobs_.clear();
-    for (const MaterialHandle m : itemMaterials_) useMaterial(m);
+    for (const MaterialHandle m : itemMaterials_) markMaterialUsed(m);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
     finishDrawnItems();
     planMotionDraws();
@@ -795,9 +810,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         decals_->beginPatterns(cmd, frameIndex, view.lighting, quality_, [&](uint64_t asset) {
             Decals::Picture p;
             uint32_t w = 0, h = 0;
-            p.view = textureView(asset, &p.width, &p.height);
+            p.view = textureAtLeast(asset, quality_.decalResolution, &p.width, &p.height);
             p.serial = p.view ? textureSerial(asset) : 0;
-            p.loading = !p.view && !texturesByAsset_.contains(asset);
+            p.loading = !p.view && textureLoading(asset);
             p.lightProfile = lightProfile(asset);
             p.changing = renderTextureSize(asset, w, h);
             return p;
@@ -2268,6 +2283,7 @@ void SceneRenderer::shutdown() {
     skinFrameLayout_ = skinMeshLayout_ = {};
     textureTable_.reset();
     textureSets_.clear();
+    streamer_.reset();
     for (GpuTexture& t : textures_) destroyTexture(t);
     for (GpuShader& s : shaders_) {
         if (s.pipeline) device.destroyPipeline(s.pipeline);
