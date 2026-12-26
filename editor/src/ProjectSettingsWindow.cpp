@@ -1,15 +1,18 @@
 // Edit > Project Settings: settings of the game (ProjectSettings/*.json). Core pages here,
 // module pages (Physics, ...) come from the modules.
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cstring>
 
 #include <imgui.h>
 
+#include "AssetPicker.h"
 #include "MapService.h"
 #include "MapsPanel.h"
 #include "PlayService.h"
 #include "ProjectSettingsPanel.h"
+#include "me/assets/AssetDatabase.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
@@ -226,6 +229,47 @@ void ProjectSettingsPanel::show(const std::string& page) {
     context_.editor.focusWindow("ProjectSettings");
 }
 
+bool ProjectSettingsPanel::drawLoadingScreen(LoadingScreenSettings& s) {
+    bool changed = assets_.field("loadingScreen", s.document, 1u << static_cast<uint32_t>(AssetType::UiDocument));
+    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::TextUnformatted(tr("Picture"));
+    help(tr("The game's UI document shown while a map loads or the game's code works behind the screen (C#: LoadingScreen.Run). It reads "
+            "$progress (0 to 1), $busy, $step and $map. None: a dark screen with a progress bar. A map can have a picture of its own."));
+    if (!s.document) {
+        changed |= ImGui::Checkbox(tr("Draw the engine's screen"), &s.builtIn);
+        help(tr("Off: the engine draws nothing, the game's code does it from LoadingScreen.IsShown and LoadingScreen.Progress."));
+    }
+    changed |= ui::sliderFloat(tr("Fade in"), &s.fadeIn, 0.0f, 2.0f, "%.2f s", 0.0f, FLT_MAX, 0.05f);
+    changed |= ui::sliderFloat(tr("Fade out"), &s.fadeOut, 0.0f, 2.0f, "%.2f s", 0.0f, FLT_MAX, 0.05f);
+    changed |= ui::sliderFloat(tr("Longest wait for the picture"), &s.longestWait, 0.0f, 120.0f, s.longestWait > 0.0f ? "%.0f s" : tr("no limit"), 0.0f, FLT_MAX, 1.0f);
+    help(tr("The screen stays until the models and textures in view are there, at most this long; what is missing then appears later. "
+            "0: until everything is there."));
+    changed |= ImGui::Checkbox(tr("A local game waits behind the screen"), &s.pauseLocalGame);
+    help(tr("Alone in a local game: the world stands still until the player sees the new map. In a game with others the server never "
+            "waits; its code hears of a player who sees the map with the event PlayerLoaded."));
+    changed |= ImGui::Checkbox(tr("One picture on a split screen"), &s.shareScreen);
+    help(tr("While everybody on this screen waits, one picture covers the whole window. Off: each player's part has its own."));
+    if (ImGui::TreeNode(tr("Work in pieces (Work.Yield)"))) {
+        changed |= ui::sliderFloat(tr("Work per frame"), &s.frameMs, 0.5f, 16.0f, "%.1f ms", 0.1f, FLT_MAX, 0.1f);
+        help(tr("What the jobs of the game's client code that use Work.Yield get of a frame while the game is visible."));
+        changed |= ui::sliderFloat(tr("Work per frame behind the screen"), &s.coveredFrameMs, 5.0f, 100.0f, "%.0f ms", 0.1f, FLT_MAX, 1.0f);
+        help(tr("More is done sooner, but the picture of the loading screen moves less smoothly."));
+        float share = s.tickShare * 100.0f;
+        if (ui::sliderFloat(tr("Work per server tick"), &share, 5.0f, 100.0f, "%.0f %%", 0.1f, FLT_MAX, 1.0f)) {
+            s.tickShare = share / 100.0f;
+            changed = true;
+        }
+        help(tr("What the jobs of the server's code that use Work.Yield get of a tick."));
+        changed |= ui::sliderFloat(tr("Wait for a player's screen"), &s.answerTimeout, 0.0f, 5.0f, "%.1f s", 0.0f, FLT_MAX, 0.1f);
+        help(tr("Net.LoadingScreen: the server does its work once the player's picture is covered, after this time in any case."));
+        changed |= ui::sliderFloat(tr("Longest loading of a player"), &s.loadingTimeout, 0.0f, 300.0f, s.loadingTimeout > 0.0f ? "%.0f s" : tr("no limit"), 0.0f, FLT_MAX, 1.0f);
+        help(tr("After this time the server counts a player as playing (PlayerLoaded) even if their game says it still loads: nobody stays "
+                "safe behind a loading screen for ever. 0: no limit."));
+        ImGui::TreePop();
+    }
+    return changed;
+}
+
 void ProjectSettingsPanel::draw() {
     const Project& project = context_.editor.project();
     ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
@@ -324,6 +368,8 @@ void ProjectSettingsPanel::draw() {
         }
         help(tr("The most frames per second a game client draws, and the editor in play mode. 0: no limit. "
                 "The game can change it while it runs (C#: DisplaySettings.FrameRateLimit), e.g. from its settings menu."));
+        ImGui::SeparatorText(tr("Loading screen"));
+        changed |= drawLoadingScreen(s.player.loadingScreen);
         ImGui::SeparatorText(tr("Prefs (local settings)"));
         changed |= ImGui::Checkbox(tr("Prefs in the game folder"), &s.player.prefsInGameFolder);
         help(tr("Off: each player's settings (Prefs in C#) are in their user folder, e.g. %APPDATA%\\Company\\Game\\prefs.json. "

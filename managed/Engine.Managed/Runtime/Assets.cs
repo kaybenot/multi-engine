@@ -1,5 +1,6 @@
 using System.Text;
 using MultiEngine.Interop;
+using MultiEngine.Runtime;
 
 namespace MultiEngine;
 
@@ -106,5 +107,75 @@ public static unsafe class Assets
         fixed (byte* p = buffer) read = api->AssetReadText(asset.Id, p, buffer.LongLength);
         if (read < 0) return null;
         return Encoding.UTF8.GetString(buffer, 0, (int)Math.Min(read, buffer.LongLength));
+    }
+
+    /// <summary>
+    /// Loads assets before they are needed: a boss before its door opens, the houses of the next street. A prefab brings
+    /// everything it refers to. When the task ends they are ready to be used without a hitch: read, and on a client also on the
+    /// graphics card with their materials compiled; collision shapes are made too.
+    /// </summary>
+    /// <param name="assets">What to load. Assets the project does not have, or that fail to load, hold nothing up.</param>
+    /// <returns>Keeps them in memory: dispose it when they are not needed any more.</returns>
+    /// <exception cref="InvalidOperationException">Not in a world's code.</exception>
+    /// <example>
+    /// <code>
+    /// _boss = await Assets.PreloadAsync(prefabs.Dragon, textures.Arena);
+    /// </code>
+    /// </example>
+    public static Task<AssetPreload> PreloadAsync(params AssetRef[] assets) => LoadingWork.WhenReady(Preload(assets));
+
+    /// <summary>As <see cref="PreloadAsync"/>, without waiting: <see cref="AssetPreload.Progress"/> says how far it is.</summary>
+    /// <param name="assets">What to load.</param>
+    /// <returns>Keeps them in memory: dispose it when they are not needed any more.</returns>
+    /// <exception cref="InvalidOperationException">Not in a world's code.</exception>
+    /// <example>
+    /// <code>
+    /// await LoadingScreen.Run("@loading.arena", async load =&gt;
+    /// {
+    ///     _arena = Assets.Preload(prefabs.Arena);
+    ///     while (!_arena.IsReady) { load.Progress = _arena.Progress; await Work.NextFrame(); }
+    /// });
+    /// </code>
+    /// </example>
+    public static AssetPreload Preload(params AssetRef[] assets)
+    {
+        ArgumentNullException.ThrowIfNull(assets);
+        var world = WorldContext.Current ?? throw new InvalidOperationException("Assets.Preload belongs to a world: call it in the code of a system");
+        var ids = new ulong[assets.Length];
+        for (int i = 0; i < ids.Length; i++) ids[i] = assets[i].Id;
+        fixed (ulong* p = ids)
+            return new AssetPreload(Native.Api->PreloadBegin(world is ClientContext ? (void*)world.NativeHost : null,
+                                                             world is ClientContext ? null : (void*)world.NativeHost, p, ids.Length));
+    }
+}
+
+/// <summary>Assets kept in memory ahead of their use (<see cref="Assets.PreloadAsync"/>, <see cref="Maps.PreloadAsync"/>).
+/// The engine lets go of them when the world whose code asked ends.</summary>
+public sealed unsafe class AssetPreload : IDisposable
+{
+    private ulong _id;
+    private float _progress;
+
+    internal AssetPreload(ulong id) => _id = id;
+
+    /// <summary>How far it is, 0..1. Asking moves it on (the part that needs this thread): ask once a frame until it is ready.</summary>
+    public float Progress
+    {
+        get
+        {
+            if (_id != 0 && _progress < 1f) _progress = Math.Max(_progress, Native.Api->PreloadProgress(_id));
+            return _progress;
+        }
+    }
+
+    /// <summary>Everything is ready, or could not be loaded.</summary>
+    public bool IsReady => Progress >= 1f;
+
+    /// <summary>Lets go of the assets: they stay in memory only while something uses them.</summary>
+    public void Dispose()
+    {
+        if (_id != 0) Native.Api->PreloadEnd(_id);
+        _id = 0;
+        _progress = 1f;
     }
 }

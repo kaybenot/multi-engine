@@ -6,12 +6,15 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <unordered_map>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include "me/core/Log.h"
 #include "me/maps/Maps.h"
+#include "me/maps/Preload.h"
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
 #include "me/physics/ColliderParts.h"
@@ -99,6 +102,9 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
         FieldDesc{"Player", offsetof(PlayerLeft, player), sizeof(uint32_t), FieldKind::Raw},
         FieldDesc{"Disconnected", offsetof(PlayerLeft, disconnected), sizeof(bool), FieldKind::Bool},
     });
+    playerLoadedEvent_ = world_.events().registerType<PlayerLoaded>(kPlayerLoadedName, {
+        FieldDesc{"Player", offsetof(PlayerLoaded, player), sizeof(uint32_t), FieldKind::Raw},
+    });
     std::lock_guard lock(g_worldMapsMutex);
     worldMaps()[&world_] = map_;
 }
@@ -107,6 +113,7 @@ uint64_t IInstanceHost::requestSave(std::string /*slot*/, nlohmann::json /*heade
 
 MapInstance::~MapInstance() {
     listener_.reset();  // gameplay goes first: it may still look at the world / physics
+    endPreloadsOf(this);
     std::lock_guard lock(g_worldMapsMutex);
     worldMaps().erase(&world_);
 }
@@ -187,6 +194,7 @@ void MapInstance::tick() {
         ME_PROFILE_SCOPE("Events");
         events.endFrame();  // delivers what physics emitted; events older than a tick are dropped
     }
+    updateLoading();
     updateAttachments(world_);  // attached entities follow their parents (as the tick left them)
     // groups, and the history of their members and of every entity with a HistoryShape (lag compensation)
     if (fidelityId_ != kInvalidComponent && (groups_ || !world_.entitiesWith(fidelityId_).empty() ||
@@ -218,6 +226,7 @@ MapInstance::Member* MapInstance::member(ClientId id) {
 void MapInstance::newMember(ClientId client) {
     Member& m = members_[client];
     m.id = client;
+    m.joinedAt = wallClock();
     m.history.resize(std::max<uint32_t>(64, settings_.tickRate));
 }
 
@@ -280,6 +289,7 @@ void MapInstance::start() {
 void MapInstance::idle() {
     const LogContext log(logName_.c_str());
     if (listener_) listener_->onIdle();
+    updateLoading();
 }
 
 // ---------------------------------------------------------------- characters
@@ -551,6 +561,7 @@ void MapInstance::applyAck(Member& c, Tick tick) {
     SentSnapshot& snap = c.history[tick % c.history.size()];
     if (snap.tick != tick || snap.acked) return;
     snap.acked = true;
+    if (c.loadingTick != 0 && tick >= c.loadingTick) c.loadingTick = 0;
     c.budget.acked(tick, tick_);
     c.spawnPacer.acked(tick, tick_);
     for (const proto::CrowdEntry& entry : snap.crowd) {
@@ -636,6 +647,172 @@ void MapInstance::sendRpcAround(Vec3 position, float radius, RpcId id, std::span
 
 void MapInstance::broadcastRpc(RpcId id, std::span<const uint8_t> payload, bool reliable) {
     for (auto& [cid, c] : members_) queueRpc(c, id, payload, reliable);
+}
+
+// ---------------------------------------------------------------- loading screens
+
+namespace {
+// A text for a loading screen, cut between letters.
+std::string shortText(std::string text) {
+    if (text.size() <= proto::kMaxLoadingText) return text;
+    size_t length = proto::kMaxLoadingText;
+    while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80) --length;
+    text.resize(length);
+    return text;
+}
+}  // namespace
+
+double MapInstance::wallClock() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+MapInstance::LoadingHold* MapInstance::loadingHold(uint64_t id) {
+    const auto it = std::find_if(loadingHolds_.begin(), loadingHolds_.end(), [&](const LoadingHold& h) { return h.id == id; });
+    return it == loadingHolds_.end() ? nullptr : &*it;
+}
+
+uint64_t MapInstance::beginLoading(ClientId client, std::string text) {
+    LoadingHold h;
+    h.id = nextLoadingHold_++;
+    h.client = client;
+    h.text = shortText(std::move(text));
+    h.since = wallClock();
+    loadingHolds_.push_back(std::move(h));
+    return loadingHolds_.back().id;
+}
+
+void MapInstance::loadingProgress(uint64_t hold, float progress) {
+    if (LoadingHold* h = loadingHold(hold); h && std::isfinite(progress)) h->progress = std::max(h->progress, std::clamp(progress, 0.0f, 1.0f));
+}
+
+void MapInstance::loadingText(uint64_t hold, std::string text) {
+    LoadingHold* h = loadingHold(hold);
+    if (!h) return;
+    text = shortText(std::move(text));
+    if (h->text == text) return;
+    h->text = std::move(text);
+    ++h->textVersion;
+}
+
+void MapInstance::endLoading(uint64_t hold) {
+    if (LoadingHold* h = loadingHold(hold); h && h->endedAt < 0.0) h->endedAt = wallClock();
+}
+
+void MapInstance::endAllLoading() {
+    for (LoadingHold& h : loadingHolds_)
+        if (h.endedAt < 0.0) h.endedAt = wallClock();
+}
+
+bool MapInstance::loadingCovered(uint64_t hold) const {
+    const LoadingHold* h = const_cast<MapInstance*>(this)->loadingHold(hold);
+    if (!h || wallClock() - h->since > settings_.loadingAnswerTimeout) return true;
+    for (const auto& [id, m] : members_) {
+        if (h->client != kNoClient && h->client != id) continue;
+        if (std::none_of(m.loadingHolds.begin(), m.loadingHolds.end(), [&](const Member::ToldHold& t) { return t.hold == hold && t.covered; }))
+            return false;
+    }
+    return true;
+}
+
+bool MapInstance::isLoading(ClientId client) const {
+    const auto it = members_.find(client);
+    return it != members_.end() && it->second.loading;
+}
+
+bool MapInstance::firstViewSent(ClientId client) const {
+    const auto it = members_.find(client);
+    return it != members_.end() && it->second.firstView;
+}
+
+void MapInstance::handleLoadingState(ClientId client, BitReader& r) {
+    const auto answer = static_cast<proto::LoadingAnswer>(r.readU8());
+    const uint64_t hold = answer == proto::LoadingAnswer::Covered ? r.readVarUInt() : 0;
+    Member* m = member(client);
+    if (!r.ok() || !m || answer > proto::LoadingAnswer::Playing) {
+        r.fail();
+        return;
+    }
+    switch (answer) {
+        case proto::LoadingAnswer::Covered:
+            for (Member::ToldHold& t : m->loadingHolds)
+                if (t.hold == hold) t.covered = true;
+            break;
+        case proto::LoadingAnswer::Loading:
+            m->loading = true;
+            m->joinedAt = wallClock();  // loadingTimeout counts from here
+            break;
+        case proto::LoadingAnswer::Playing: playerLoaded(*m); break;
+    }
+}
+
+void MapInstance::playerLoaded(Member& m) {
+    m.loading = false;
+    if (std::exchange(m.loadedOnce, true) || playerLoadedEvent_ < 0) return;
+    const PlayerLoaded event{m.id};
+    world_.events().emit(static_cast<uint32_t>(playerLoadedEvent_), &event, "Maps");
+}
+
+void MapInstance::updateLoading() {
+    const double now = wallClock();
+    if (settings_.loadingTimeout > 0.0f)
+        for (auto& [id, m] : members_)
+            if (m.loading && now - m.joinedAt > settings_.loadingTimeout) playerLoaded(m);
+    // ended, and every player it was for knows
+    std::erase_if(loadingHolds_, [&](const LoadingHold& h) {
+        if (h.endedAt < 0.0) {
+            return h.client != kNoClient && !members_.count(h.client);  // the player is gone
+        }
+        return std::none_of(members_.begin(), members_.end(), [&](const auto& entry) {
+            const auto& told = entry.second.loadingHolds;
+            return std::any_of(told.begin(), told.end(), [&](const Member::ToldHold& t) { return t.hold == h.id; });
+        });
+    });
+}
+
+// What changed about the loading screens of a player. ticking: the state of this tick goes out too (false: a paused server,
+// whose world the players have already).
+void MapInstance::writeLoading(Member& m, BitWriter& w, bool ticking) {
+    constexpr double kArrivalLimit = 10.0;  // s: a crowd that never comes to an end holds no screen longer
+    auto op = [&](proto::LoadingOp kind) {
+        proto::writeMsg(w, Msg::Loading);
+        w.writeU8(static_cast<uint8_t>(kind));
+    };
+    const bool everything = !ticking || m.waiting.empty();
+    const double now = loadingHolds_.empty() && m.firstView ? 0.0 : wallClock();
+    if (!m.firstView && (everything || now - m.joinedAt > kArrivalLimit)) {
+        m.firstView = true;
+        op(proto::LoadingOp::FirstView);
+    }
+    for (const LoadingHold& h : loadingHolds_) {
+        if (h.client != kNoClient && h.client != m.id) continue;
+        auto told = std::find_if(m.loadingHolds.begin(), m.loadingHolds.end(), [&](const Member::ToldHold& t) { return t.hold == h.id; });
+        if (told == m.loadingHolds.end()) {
+            if (h.endedAt >= 0.0) continue;
+            op(proto::LoadingOp::Show);
+            w.writeVarUInt(h.id);
+            w.writeString(h.text);
+            told = m.loadingHolds.insert(m.loadingHolds.end(), {h.id, -1.0f, h.textVersion, false});
+        }
+        if (told->text != h.textVersion) {
+            told->text = h.textVersion;
+            op(proto::LoadingOp::Text);
+            w.writeVarUInt(h.id);
+            w.writeString(h.text);
+        }
+        if (h.progress != told->progress) {
+            told->progress = h.progress;
+            op(proto::LoadingOp::Progress);
+            w.writeVarUInt(h.id);
+            w.writeFloat(h.progress);
+        }
+        if (h.endedAt >= 0.0 && (everything || now - h.endedAt > kArrivalLimit)) {
+            op(proto::LoadingOp::Release);
+            w.writeVarUInt(h.id);
+            w.writeU32(ticking ? tick_ : 0);
+            if (ticking) m.loadingTick = tick_;
+            m.loadingHolds.erase(told);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- replication
@@ -781,6 +958,12 @@ void MapInstance::syncInterest() {
 
 void MapInstance::flushMessages() {
     for (auto& [id, c] : members_) {
+        BitWriter loading;
+        writeLoading(c, loading, false);
+        if (!loading.empty()) {
+            loading.append(c.reliableRpcs);
+            c.reliableRpcs = std::move(loading);
+        }
         if (!c.reliableRpcs.empty()) {
             BitWriter reliable;
             reliable.append(c.reliableRpcs);
@@ -982,6 +1165,7 @@ void MapInstance::replicate() {
         }
 
         spawnArrivals(c, arrivals, relevant, reliable);
+        writeLoading(c, reliable, true);  // after the spawns: "everything around you is there"
 
         // --- unreliable snapshot: members of high-fidelity groups first (their positions matter most), then by the
         // priority of what changed times the ticks it has waited (a low priority entity still comes once it waited
@@ -1010,8 +1194,9 @@ void MapInstance::replicate() {
         record = SentSnapshot{};
         record.tick = tick_;
         bool snapshot = false, limited = false;
-        // (an empty one while entities wait: its confirmation tells how the connection takes them)
-        if (!candidates.empty() || !sheets.empty() || !c.waiting.empty()) {
+        // (an empty one while entities wait: its confirmation tells how the connection takes them; and until the player's
+        // client has the tick at which a loading screen may go)
+        if (!candidates.empty() || !sheets.empty() || !c.waiting.empty() || c.loadingTick != 0) {
             snapshot = true;
             proto::writeMsg(unreliable, sheets.empty() ? Msg::Snapshot : Msg::CrowdSnapshot);
             unreliable.writeU32(tick_);

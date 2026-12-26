@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 34;  // v33: places in the world are WorldPositions (position6: six floats); v34: componentSetNetPriority
+inline constexpr uint32_t kApiVersion = 35;  // v33: places in the world are WorldPositions (position6: six floats); v34: componentSetNetPriority; v35: loading screens, preloads
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -53,6 +53,19 @@ struct LocalPlayerInfo {
     float view[4];             // x, y, width, height, 0..1
     int32_t state;             // C# LocalPlayerState: 0 no client, 1 offline (signing in), 2 connecting, 3 connected
     uint32_t client;           // their ClientId once connected (0: none)
+};
+
+// loadingChange / serverLoadingChange. ReleaseAll: every hold of the game's code (the code goes away).
+enum class LoadingChange : int32_t { Progress = 0, Text = 1, Release = 2, ReleaseAll = 3 };
+struct LoadingStateInfo {
+    int32_t shown = 0;     // up in any way, also fading out
+    int32_t covers = 0;    // the player does not see the game
+    int32_t covered = 0;   // the whole picture, and it was drawn
+    int32_t held = 0;      // somebody holds it (0 while covers: only the view is waited for)
+    int32_t busy = 0;
+    int32_t anyKey = 0;
+    float progress = 0.0f;
+    float alpha = 0.0f;
 };
 
 struct NativeApi {
@@ -279,6 +292,24 @@ struct NativeApi {
     float (*splineClosest)(void* world, uint32_t entity, const float* point6);
     // v34: [Component(NetPriority = ...)] (ComponentRegistry::setNetPriority)
     int32_t (*componentSetNetPriority)(void* components, const char* name, float priority);
+    // v35: loading screens (me/runtime/LoadingScreen.h). Of a client's person: a hold of the game's code, what it says
+    // (LoadingChange), the screen's state (returns the length of the step's text) and the document's variables (LoadingVar::Kind).
+    uint64_t (*loadingHold)(void* client, const char* text);
+    void (*loadingChange)(void* client, uint64_t hold, int32_t change, float progress, const char* text);
+    uint32_t (*loadingState)(void* client, LoadingStateInfo* out, char* step, uint32_t capacity);
+    void (*loadingSetVar)(void* client, const char* name, int32_t kind, const char* text, double number);
+    // ... which a map instance asks its players for (player 0: everybody who is or comes there).
+    uint64_t (*serverLoadingBegin)(void* server, uint32_t player, const char* text);
+    void (*serverLoadingChange)(void* server, uint64_t hold, int32_t change, float progress, const char* text);
+    int32_t (*serverLoadingCovered)(void* server, uint64_t hold);
+    int32_t (*serverIsLoading)(void* server, uint32_t player);
+    // Work.Yield: ms a frame (client) or a tick (server) that queued work of game code may take now, by the project's settings.
+    float (*workBudget)(void* client, void* server);
+    // Assets loaded ahead (me/maps/Preload.h). client or server: whose; preloadMap is a client's.
+    uint64_t (*preloadBegin)(void* client, void* server, const uint64_t* assets, int32_t count);
+    uint64_t (*preloadMap)(void* client, const char* map);
+    float (*preloadProgress)(uint64_t preload);
+    void (*preloadEnd)(uint64_t preload);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

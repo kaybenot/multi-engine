@@ -71,6 +71,7 @@
 #include "me/replication/ServerAdmin.h"
 #include "me/replication/SimulationCells.h"
 #include "me/runtime/GameSession.h"
+#include "me/runtime/LoadingScreen.h"
 #include "me/runtime/PlaySession.h"
 #include "me/runtime/SaveGames.h"
 #include "me/world/Builtins.h"
@@ -6877,7 +6878,8 @@ static void testReplicationFingerprint() {
     // distance-based send rate halve the unreliable bytes (120857 before).
     // Protocol 10: positions are quantized in doubles (a bigger world needs more than a float's 24 bits), so a few round
     // to the neighboring 2 mm step: two clients' deltas moved by a byte. The format of this game's traffic is the same.
-    const ReplicationFingerprint before{2704, 60473, 456, 0, {21696, 22537, 18101}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
+    // Protocol 12: every client is told once that everything around it was sent (two bytes, loading screens).
+    const ReplicationFingerprint before{2710, 60473, 456, 0, {21698, 22539, 18103}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
 #ifndef __EMSCRIPTEN__
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 #else
@@ -8059,6 +8061,211 @@ static void testMapTransfer() {
     if (dungeonInstance) CHECK(client.owns(dungeonInstance->viewerOf(cid)));
 }
 
+// The state of a loading screen (me/runtime/LoadingScreen.h): who holds it, the bar, when it goes.
+static void testLoadingScreenState() {
+    using Owner = LoadingScreen::Owner;
+    constexpr float dt = 0.05f;
+    LoadingScreen s;
+    CHECK(!s.shown() && !s.covers() && !s.covered());
+    // shown by nobody: a hold covers "the picture" once faded in, and nothing waits for a view
+    const uint64_t a = s.hold(Owner::Game, "Moving");
+    CHECK(s.shown() && s.covers() && s.busy() && s.step() == "Moving" && !s.presented());
+    s.release(a);
+    for (int i = 0; i < 20; ++i) s.update(dt);
+    CHECK(!s.shown());
+
+    // drawn: a change of map covers at once, but only a drawn picture counts
+    auto frame = [&](size_t waits) {
+        s.update(dt);
+        s.present();
+        s.viewWaits(waits);
+        s.drawn();
+    };
+    s.present();
+    s.beginMap("Town");
+    CHECK(s.covers() && s.alpha() == 1.0f && !s.covered() && s.map() == "Town");
+    s.drawn();
+    CHECK(s.covered() && s.waitsFor(LoadingStage::Models));
+    float last = 0.0f;
+    for (const LoadingStage stage : {LoadingStage::Files, LoadingStage::Scenes, LoadingStage::Models, LoadingStage::View, LoadingStage::Shaders}) {
+        s.stage(stage, 0.5f);
+        frame(3);
+        CHECK(s.progress() > last && s.progress() < 1.0f && !s.settling());
+        last = s.progress();
+        s.stage(stage, 0.2f);  // never back
+        s.stage(stage, 1.0f);
+    }
+    // the game adds a wait of its own meanwhile: the bar does not go back, and the screen stays when the map is done
+    const uint64_t b = s.hold(Owner::Game, "Dressing");
+    s.setProgress(b, 0.0f);
+    const float before = s.progress();
+    CHECK(before >= last);
+    frame(0);
+    CHECK(!s.settling() && s.step() == "Dressing" && !s.busy());
+    s.setProgress(b, 0.7f);
+    s.release(b);
+    frame(0);
+    CHECK(s.settling());
+    // what the camera sees is still on its way: it stays, then two quiet pictures and it goes
+    for (int i = 0; i < 40; ++i) frame(5);
+    CHECK(s.settling() && s.covered());
+    frame(0);
+    frame(0);
+    frame(0);
+    CHECK(!s.covers() && s.shown() && s.takeCut() && !s.takeCut());
+    for (int i = 0; i < 10; ++i) frame(0);
+    CHECK(!s.shown() && s.progress() == 1.0f);
+
+    // a model that never comes: the longest wait ends it
+    LoadingScreenSettings settings;
+    settings.longestWait = 1.0f;
+    s.setSettings(settings);
+    s.beginMap("Cave");
+    for (int i = 0; i < 50; ++i) {
+        s.stage(LoadingStage::Files, 1.0f);
+        s.stage(LoadingStage::Scenes, 1.0f);
+        frame(2);
+    }
+    for (int i = 0; i < 20; ++i) frame(2);
+    CHECK(!s.shown());
+
+    // a frame longer than the fade: for one update it no longer covers and still knows its map
+    {
+        LoadingScreen heavy;
+        heavy.beginMap("Peak");
+        for (const LoadingStage stage : {LoadingStage::Files, LoadingStage::Scenes, LoadingStage::Models, LoadingStage::View, LoadingStage::Shaders})
+            heavy.stage(stage, 1.0f);
+        heavy.update(5.0f);
+        CHECK(!heavy.covers() && heavy.map() == "Peak");
+        heavy.update(5.0f);
+        CHECK(!heavy.shown() && heavy.map().empty());
+
+        // the game's own wait right after a change of map, while its screen still fades: a bar of its own, from the start
+        heavy.beginMap("Peak");
+        for (const LoadingStage stage : {LoadingStage::Files, LoadingStage::Scenes, LoadingStage::Models, LoadingStage::View, LoadingStage::Shaders})
+            heavy.stage(stage, 1.0f);
+        heavy.update(0.01f);
+        CHECK(heavy.shown() && !heavy.covers());
+        const uint64_t city = heavy.hold(Owner::Game, "City");
+        heavy.setProgress(city, 0.1f);
+        CHECK(heavy.covers() && heavy.map().empty() && heavy.step() == "City" && heavy.progress() < 0.2f);
+    }
+
+    // the slowest of several people's
+    LoadingScreen fast, slow;
+    fast.beginMap("Town");
+    slow.beginMap("Town");
+    fast.stage(LoadingStage::Files, 1.0f);
+    CHECK(slowestLoadingScreen({&fast, &slow}) == &slow);
+}
+
+// Loading screens over the network: a change of map and its first view, the server's own holds (Net.LoadingScreen), who
+// counts as playing, and a local game that waits for its player.
+static void testLoadingScreenNetwork() {
+    TransferTestModule module;
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerPhysicsComponents(reg);  // as TransferTestModule (the same component ids)
+    reg.finalize();
+    PlaySettings ps;
+    ps.gameType = GameType::Singleplayer;
+    ps.network = {.latencyMs = 40, .jitterMs = 10, .lossPercent = 5};
+    ps.maps = {PlayMap::fromScene("Town", mapScene(reg, {1, 0, 1}, 3)), PlayMap::fromScene("Dungeon", mapScene(reg, {2, 0, 2}, 7))};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    ServerHost& server = session.server();
+    ClientHost& client = session.client(0);
+    LoadingScreen& screen = session.loadingScreen(0);
+    CHECK(&client.loadingScreen() == &screen);
+    size_t waits = 0;
+    bool models = true;
+    auto run = [&](float seconds) {  // a client whose picture is shown
+        for (int i = 0; i < static_cast<int>(seconds * 60.0f); ++i) {
+            session.update(1.0f / 60.0f);
+            screen.present();
+            screen.stage(LoadingStage::Shaders, 1.0f);
+            if (models) screen.stage(LoadingStage::Models, 1.0f);
+            screen.viewWaits(waits);
+            screen.drawn();
+        }
+    };
+    run(2.0f);
+    CHECK(client.connected() && client.map() == "Town" && client.mapReady() && !screen.shown());
+    const ClientId cid = client.id();
+    MapInstance* town = server.instanceOf(cid);
+    CHECK(town && !town->isLoading(cid) && town->firstViewSent(cid));
+    if (!town) return;
+    int loaded = 0;
+    town->world().events().subscribe<PlayerLoaded>([&](const PlayerLoaded&) { ++loaded; }, "test");
+
+    // The server moves the player behind the screen: covered first, then the move, then the release with its state.
+    const EntityId p = town->viewerOf(cid);
+    const uint64_t hold = town->beginLoading(cid, "To the harbour");
+    CHECK(!town->loadingCovered(hold));
+    run(0.6f);
+    CHECK(town->loadingCovered(hold) && screen.covered() && screen.step() == "To the harbour" && town->isLoading(cid));
+    town->loadingProgress(hold, 0.5f);
+    town->loadingText(hold, "Almost there");
+    run(0.3f);
+    CHECK(screen.step() == "Almost there" && screen.progress() > 0.0f && !server.held());
+    town->world().get<Transform>(p)->position = {30, 0, 40};
+    town->endLoading(hold);
+    bool sawOld = false;
+    for (int i = 0; i < 120; ++i) {
+        run(1.0f / 60.0f);
+        const Transform* t = client.world().get<Transform>(p);
+        if (!screen.covers() && (!t || std::abs(t->position.x - 30.0f) > 0.1f)) sawOld = true;
+    }
+    CHECK(!screen.shown() && !sawOld && !town->isLoading(cid));
+    CHECK(loaded == 0);  // the same instance: they were there already
+    CHECK(!town->holdsLoading());
+
+    // To another map: the world there waits for the player (alone in a local game) as long as the models do.
+    models = false;
+    CHECK(server.transfer(cid, "Dungeon"));
+    MapInstance* dungeon = nullptr;
+    run(1.5f);
+    dungeon = server.instanceOf(cid);
+    CHECK(dungeon && client.map() == "Dungeon" && client.mapReady() && screen.covers() && server.held());
+    if (!dungeon) return;
+    CHECK(!server.paused() && !client.serverPaused() && client.serverStill() && dungeon->isLoading(cid));
+    const Tick still = server.currentTick();
+    run(0.5f);
+    CHECK(server.currentTick() == still);
+    // a hold of the game's code: the server goes on, the code may wait for it
+    const uint64_t game = screen.hold(LoadingScreen::Owner::Game, "Dressing");
+    run(0.5f);
+    CHECK(server.currentTick() > still && !server.held());
+    screen.release(game);
+    models = true;
+    run(1.0f);
+    CHECK(!screen.shown() && !server.held() && !dungeon->isLoading(cid));
+
+    // Everybody in an instance, an unknown hold, and a code that forgets: endAllLoading.
+    const uint64_t all = dungeon->beginLoading(kNoClient, "Night falls");
+    run(0.5f);
+    CHECK(dungeon->loadingCovered(all) && screen.covers() && dungeon->loadingCovered(12345));
+    dungeon->endAllLoading();
+    run(1.0f);
+    CHECK(!screen.shown() && !dungeon->holdsLoading());
+
+    // Paused behind a hold: the release goes out without a tick.
+    const uint64_t paused = dungeon->beginLoading(cid, "Saving");
+    run(0.5f);
+    server.setPaused(true);
+    dungeon->endLoading(paused);
+    run(1.0f);
+    CHECK(!screen.shown());
+    server.setPaused(false);
+
+    // A client that nobody shows never keeps the server waiting.
+    const int other = session.addClient();
+    for (int i = 0; i < 90; ++i) session.update(1.0f / 60.0f);
+    CHECK(session.client(other).map() == "Town" && !session.loadingScreen(other).shown() && !server.held());
+}
+
 // What game code hears about maps: PlayerEntered / PlayerLeft in instance worlds, MapChanged on
 // clients, global (process) code getting every player and RPC, the process services instances see.
 class GlobalTestModule final : public IGameModule {
@@ -9011,6 +9218,8 @@ int main(int argc, char** argv) {
 #endif
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
+        {"loading screen: holds, progress, when it goes", testLoadingScreenState},
+        {"loading screen: change of map, the server's holds, a waiting local game", testLoadingScreenNetwork},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"network settings: every limit is a setting", testLimitsAreSettings},
         {"local game: host co-op (a second transport, guests)", testHostCoop},

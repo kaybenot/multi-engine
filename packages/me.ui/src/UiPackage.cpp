@@ -3,13 +3,18 @@
 // and the editor's Game view (render::ViewOverlayHooks). In the editor's edit mode the edited
 // scene's documents are previewed (no input, no events).
 #include <memory>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 
+#include "UiLoadingScreen.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
+#include "me/render/LoadingPicture.h"
 #include "me/render/ViewOverlay.h"
 #include "me/replication/ClientHost.h"
 #include "me/ui/UiComponents.h"
+#include "me/ui/UiLocalization.h"
 #include "me/ui/UiRender.h"
 #include "me/ui/UiSystem.h"
 
@@ -22,7 +27,7 @@ void unregisterUiAutomation();
 
 namespace {
 
-class UiPackage final : public Package, public NetcodeHooks, public render::ViewOverlayHooks {
+class UiPackage final : public Package, public NetcodeHooks, public render::ViewOverlayHooks, public render::LoadingScreenHooks {
 public:
     UiPackage() {
         ui::UiAssets::registerLoaders();
@@ -31,6 +36,7 @@ public:
     ~UiPackage() override {
         ui::unregisterUiAutomation();
         previews_.clear();
+        loading_.clear();
         ui::UiAssets::unregisterLoaders();  // (also forgets what was loaded)
     }
 
@@ -51,7 +57,16 @@ public:
         if (world) ui::drawWorld(*world, view);
     }
 
+    bool drawLoadingScreen(const render::LoadingPicture& picture) override { return loading_.draw(picture); }
+    void prepareLoadingScreen(uint64_t document) override { loading_.prepare(document); }
+    bool loadingText(const std::string& text, std::string& out) override {
+        const std::string* found = text.size() > 1 && text[0] == '@' ? ui::Localization::instance().find(std::string_view(text).substr(1)) : nullptr;
+        if (found) out = *found;
+        return found != nullptr;
+    }
+
 private:
+    ui::UiLoadingScreens loading_;
     std::unordered_map<World*, std::unique_ptr<ui::UiWorld>> previews_;  // the editor's edited scenes
 };
 

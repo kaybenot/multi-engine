@@ -9,8 +9,6 @@
 #include <fstream>
 #include <unordered_set>
 
-#include <imgui.h>
-
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
 #include "me/core/UserFolders.h"
@@ -19,12 +17,6 @@
 #include "me/rhi/PipelineCacheFile.h"
 #include "me/world/World.h"
 #include "me/core/VirtualFiles.h"
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#endif
 
 namespace me::render {
 
@@ -191,6 +183,7 @@ void GameWarmup::init(const Setup& setup) {
         }
     });
     ShaderWarmup::setMain(warmup_.get());
+    addAssetPreparer(this);
     g_game = this;
     setShaderWarmupBridge(&kBridge);
 
@@ -212,6 +205,7 @@ void GameWarmup::init(const Setup& setup) {
 }
 
 void GameWarmup::shutdown() {
+    removeAssetPreparer(this);
     if (g_game == this) {
         setShaderWarmupBridge(nullptr);
         g_game = nullptr;
@@ -272,16 +266,35 @@ void GameWarmup::preloadMap(const std::string& name) {
     preloaded_.clear();
     AssetManager& manager = AssetManager::instance();
     manager.trim(1);
-    if (!setup_.maps || !setup_.assets || setup_.assets != activeAssets()) return;
+    std::vector<AssetId> assets;
+    if (mapAssets(name, assets)) preloaded_ = manager.preloadSet(assets);
+}
+
+bool GameWarmup::mapAssets(const std::string& name, std::vector<AssetId>& out) {
+    if (!setup_.maps || !setup_.assets || setup_.assets != activeAssets()) return false;
     const MapDefinition* map = setup_.maps->find(name);
-    if (!map || map->streaming.enabled) return;
+    if (!map) return false;
+    if (map->streaming.enabled) return true;  // (a streaming map loads what its cells bring)
     const std::initializer_list<AssetType> types = {AssetType::Model,       AssetType::Texture,      AssetType::Material,      AssetType::ShaderGraph,
                                                     AssetType::Animation,   AssetType::AudioEvent,   AssetType::Prefab,        AssetType::Action,
                                                     AssetType::UiDocument,  AssetType::UiStyleSheet, AssetType::Foliage,       AssetType::VolumeProfile,
                                                     AssetType::Terrain,     AssetType::TerrainMaterial, AssetType::VisualEffect,
                                                     AssetType::Vegetation,  AssetType::VegetationMap,   AssetType::SoftBody,
                                                     AssetType::ReflectionProbe, AssetType::LightProbes};
-    preloaded_ = manager.preloadSet(mapAssetReferences(*map, setup_.content, *setup_.assets, types));
+    out = mapAssetReferences(*map, setup_.content, *setup_.assets, types);
+    return true;
+}
+
+bool GameWarmup::prepare(const AssetInfo& asset, bool client) {
+    if (!client || !setup_.renderer || !setup_.renderer->devicePtr()) return true;  // (a server's thread has no graphics)
+    switch (asset.type) {
+        case AssetType::Model: return setup_.renderer->meshFor(asset.id) != SceneRenderer::kMeshLoading;
+        case AssetType::Texture: setup_.renderer->textureView(asset.id); return true;  // (read already: this puts it on the card)
+        case AssetType::Material:
+        case AssetType::ShaderGraph:
+        case AssetType::VisualEffect: prewarmAsset(asset.id); return true;  // (compiles beside the game)
+        default: return true;
+    }
 }
 
 uint64_t GameWarmup::begin(uint32_t scope, const std::string& map, const std::string& label) {
@@ -304,7 +317,7 @@ bool GameWarmup::prewarmAsset(uint64_t asset) {
     return setup_.renderer->prewarmMaterial(asset);
 }
 
-void GameWarmup::update(ClientHost* host, bool hasCamera, double budgetMs) {
+void GameWarmup::update(ClientHost* host, bool hasCamera, double budgetMs, bool behindScreen) {
     if (!warmup_) return;
     const auto now = std::chrono::steady_clock::now();
     const double dt = last_.time_since_epoch().count() ? std::chrono::duration<double>(now - last_).count() : 0.0;
@@ -347,49 +360,15 @@ void GameWarmup::update(ClientHost* host, bool hasCamera, double budgetMs) {
     }
     // the phase: the game is played once nothing blocks and the map is there
     rhi::PipelinePhase phase = rhi::PipelinePhase::Loading;
-    if (!blocking() && host && host->connected() && !host->map().empty() && host->mapReady() && hasCamera) phase = rhi::PipelinePhase::Gameplay;
+    if (!blocking() && host && host->connected() && !host->map().empty() && host->mapReady() && hasCamera && !behindScreen) phase = rhi::PipelinePhase::Gameplay;
     phase_ = phase;
     if (!setup_.editor && device.pipelinePhase() != phase) device.setPipelinePhase(phase);
     // the game is played: whoever needs the map's assets has them by now (meshes and textures are on the GPU)
     if (phase == rhi::PipelinePhase::Gameplay && !preloaded_.empty() && preloaded_.ready()) preloaded_.clear();
 }
 
-namespace {
-bool systemPolish() {
-#ifdef _WIN32
-    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_POLISH;
-#else
-    for (const char* var : {"LC_ALL", "LC_MESSAGES", "LANG"})
-        if (const char* v = std::getenv(var); v && *v) return std::strncmp(v, "pl", 2) == 0;
-    return false;
-#endif
-}
-}  // namespace
-
-void GameWarmup::drawScreen(ImDrawList* draw, ImVec2 pos, ImVec2 size) const {
-    if (!draw) return;
-    static const bool polish = systemPolish();
-    draw->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), IM_COL32(8, 10, 14, 245));
-    const bool first = firstLaunch_ && std::find(blocking_.begin(), blocking_.end(), firstLaunchId_) != blocking_.end();
-    const char* title = first ? (polish ? "Przygotowywanie shaderów..." : "Preparing shaders...")
-                              : (polish ? "Wczytywanie..." : "Loading...");
-    const char* note = first ? (polish ? "Tylko przy pierwszym uruchomieniu (oraz po zmianie karty graficznej lub sterownika)."
-                                       : "Only at the first launch (and after a new graphics card or driver).")
-                             : "";
-    const float p = std::clamp(progress(), 0.0f, 1.0f);
-    const ImVec2 t = ImGui::CalcTextSize(title);
-    const float cx = pos.x + size.x * 0.5f, cy = pos.y + size.y * 0.5f;
-    draw->AddText(ImVec2(cx - t.x * 0.5f, cy - 40.0f), IM_COL32(230, 230, 230, 255), title);
-    const float w = std::min(size.x * 0.5f, 520.0f), h = 8.0f;
-    draw->AddRectFilled(ImVec2(cx - w * 0.5f, cy - h * 0.5f), ImVec2(cx + w * 0.5f, cy + h * 0.5f), IM_COL32(40, 44, 52, 255), 4.0f);
-    draw->AddRectFilled(ImVec2(cx - w * 0.5f, cy - h * 0.5f), ImVec2(cx - w * 0.5f + w * p, cy + h * 0.5f), IM_COL32(110, 170, 255, 255), 4.0f);
-    const std::string percent = std::format("{:.0f}%", p * 100.0f);
-    const ImVec2 ps = ImGui::CalcTextSize(percent.c_str());
-    draw->AddText(ImVec2(cx - ps.x * 0.5f, cy + 14.0f), IM_COL32(170, 170, 170, 255), percent.c_str());
-    if (*note) {
-        const ImVec2 n = ImGui::CalcTextSize(note);
-        draw->AddText(ImVec2(cx - n.x * 0.5f, cy + 40.0f), IM_COL32(130, 130, 130, 255), note);
-    }
+bool GameWarmup::firstLaunchBlocking() const {
+    return firstLaunch_ && std::find(blocking_.begin(), blocking_.end(), firstLaunchId_) != blocking_.end();
 }
 
 }  // namespace me::render

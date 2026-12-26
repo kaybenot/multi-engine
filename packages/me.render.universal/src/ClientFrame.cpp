@@ -9,9 +9,12 @@
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/packages/Package.h"
+#include "me/maps/CellStreamer.h"
 #include "me/render/GameWarmup.h"
+#include "me/render/LoadingPicture.h"
 #include "me/replication/ClientHost.h"
 #include "me/runtime/FrameHooks.h"
+#include "me/runtime/LoadingScreen.h"
 
 namespace me::render {
 
@@ -99,6 +102,7 @@ bool ClientFrame::prepareGameView(const GameViewInput& input) {
         own.part = {};
         own.world = drawn(others_[i]->part) ? input.others[i].world : nullptr;
         own.client = input.others[i].client;
+        own.screen = input.others[i].screen;
         own.warmup = nullptr;  // the first player's: the maps' materials are the same
         own.time = input.time >= 0.0 ? input.time : time_;
         own.aspect = shape(others_[i]->part);
@@ -106,6 +110,7 @@ bool ClientFrame::prepareGameView(const GameViewInput& input) {
     }
     input_.aspect = shape(input.part);
     prepareView();
+    feedLoadingScreens();
     return hasCamera();
 }
 
@@ -149,6 +154,8 @@ bool ClientFrame::prepareView() {
     drawScreen_ = hasCamera_ && plan_.screen != kInvalidEntity;
     // a new game or map: the picture starts over (exposure at once, no TAA history)
     view_.cut = cuts_.update(input.client, hasCamera_);
+    // ...and behind a loading screen, from the place it shows when it goes
+    if (input.screen && input.screen->takeCut()) view_.cut = true;
 
     // the other cameras: render textures, parts of the screen
     if (input.world && (!plan_.textures.empty() || !plan_.overlays.empty())) {
@@ -201,7 +208,9 @@ bool ClientFrame::prepareView() {
             applyCameraShadows(*camera, view_.lighting);
         }
     // the shader warm-up: steps within a time budget (docs/design/pipeline-cache.md)
-    if (input.warmup) input.warmup->update(input.client, hasCamera_);
+    // (more of it while a loading screen covers the picture: nobody waits for a smooth frame)
+    const bool covered = input.screen && input.screen->covered();
+    if (input.warmup) input.warmup->update(input.client, hasCamera_, covered ? std::max(6.0f, input.screen->settings().coveredFrameMs) : 6.0f, covered);
     return hasCamera_;
 }
 
@@ -339,7 +348,107 @@ void ClientFrame::dropGameView() {
     plan_ = CameraPlan{};
 }
 
-bool ClientFrame::sceneHeldByWarmup() const {
+// ---------------------------------------------------------------- loading screens
+
+namespace {
+// What the pictures of all cameras still wait for. A renderer that streams textures adds here whether what is near is sharp.
+size_t thingsOnTheirWay(const SceneRenderer* renderer) { return renderer ? renderer->loadingAssets() : 0; }
+
+size_t cellsOnTheirWay(ClientHost* client) {
+    return client && client->cellStreamer() ? client->cellStreamer()->stats().pending : 0;
+}
+}  // namespace
+
+void ClientFrame::feedLoadingScreens() {
+    if (shaderHoldOf_ && shaderHoldOf_ != input_.screen) shaderHoldOf_ = nullptr, shaderHold_ = 0;
+    GameWarmup* warmup = input_.warmup;
+    const bool shaders = warmup && warmup->blocking() && warmup->builtInScreen() && !config_.editor;
+    auto feed = [&](LoadingScreen* screen, const ClientHost* client) {
+        if (!screen) return;
+        screen->present();
+        if (config_.packages && screen->document() != 0)
+            config_.packages->each<LoadingScreenHooks>([&](LoadingScreenHooks& hooks) { hooks.prepareLoadingScreen(screen->document()); });
+        if (!screen->changingMap() || screen->waitsFor(LoadingStage::Scenes)) return;
+        // The files of the map's assets, which the warm-up reads ahead; what nobody read ahead comes when the cameras ask.
+        const bool mine = warmup && client && !client->map().empty() && client->awaitedMap().empty() && warmup->map() == client->map();
+        screen->stage(LoadingStage::Models, mine ? warmup->preloadProgress() : 1.0f);
+        screen->stage(LoadingStage::Shaders, shaders ? std::min(warmup->progress(), 0.99f) : 1.0f);
+    };
+    feed(input_.screen, input_.client);
+    for (const OtherView& other : input_.others) feed(other.screen, other.client);
+    // Shaders with no change of map to be a part of: the first launch.
+    LoadingScreen* screen = input_.screen;
+    if (!screen) return;
+    if (shaders && !shaderHold_ && !screen->waitsFor(LoadingStage::Shaders)) {
+        shaderHold_ = screen->hold(LoadingScreen::Owner::Engine, "Preparing shaders");
+        shaderHoldOf_ = screen;
+    }
+    if (shaderHold_ && shaders) screen->setProgress(shaderHold_, warmup->progress());
+    if (shaderHold_ && !shaders) {
+        screen->release(shaderHold_);
+        shaderHold_ = 0;
+        shaderHoldOf_ = nullptr;
+    }
+}
+
+void ClientFrame::settleLoadingScreens() {
+    // (a warm-up without the engine's screen holds the scene too: the game shows that itself)
+    const size_t things = sceneHeld() ? 0 : thingsOnTheirWay(config_.renderer);
+    if (input_.screen) input_.screen->viewWaits(things + cellsOnTheirWay(input_.client));
+    for (const OtherView& other : input_.others)
+        if (other.screen) other.screen->viewWaits(things + cellsOnTheirWay(other.client));
+}
+
+void ClientFrame::drawLoadingScreens(const ViewOverlay& area) {
+    LoadingPicture picture;
+    picture.draw = area.draw;
+    picture.renderer = config_.renderer;
+    picture.dt = input_.deltaTime;
+    if (input_.warmup && input_.warmup->firstLaunchBlocking())
+        picture.note = systemPolish() ? "Tylko przy pierwszym uruchomieniu (oraz po zmianie karty graficznej lub sterownika)."
+                                      : "Only at the first launch (and after a new graphics card or driver).";
+    struct Person {
+        LoadingScreen* screen;
+        CameraViewport part;
+    };
+    std::vector<Person> people;
+    if (input_.screen) people.push_back({input_.screen, input_.part});
+    for (const OtherView& other : input_.others)
+        if (other.screen) people.push_back({other.screen, other.part});
+    std::vector<const LoadingScreen*> waiting;
+    for (const Person& p : people)
+        if (p.screen->covers()) waiting.push_back(p.screen);
+    const bool whole = people.size() > 1 && waiting.size() == people.size() && waiting.front()->settings().shareScreen;
+    // the first launch is everybody's
+    const bool first = shaderHold_ != 0 && input_.screen;
+    if (whole || first) {
+        picture.screen = first ? input_.screen : slowestLoadingScreen(waiting);
+        picture.x = area.x, picture.y = area.y, picture.width = area.width, picture.height = area.height;
+        drawLoadingPicture(config_.packages, picture);
+    } else {
+        for (size_t i = 0; i < people.size(); ++i) {
+            const CameraViewport& part = people[i].part;
+            if (!people[i].screen->shown() || !::me::render::drawn(part)) continue;
+            picture.screen = people[i].screen;
+            picture.place = static_cast<int32_t>(i);
+            picture.x = area.x + area.width * part.x, picture.y = area.y + area.height * part.y;
+            picture.width = area.width * part.width, picture.height = area.height * part.height;
+            if (area.draw) area.draw->PushClipRect(ImVec2(picture.x, picture.y), ImVec2(picture.x + picture.width, picture.y + picture.height), true);
+            drawLoadingPicture(config_.packages, picture);
+            if (area.draw) area.draw->PopClipRect();
+        }
+    }
+    for (const Person& p : people) p.screen->drawn();
+}
+
+bool ClientFrame::sceneHeld() const {
+    // A change of map: there is nothing to see before its world is there, and drawing would only make it take longer. The
+    // warm-up's frame is drawn, and everything once only the view is left.
+    const bool warmupFrame = input_.warmup && input_.warmup->wantsWarmupFrame();
+    const auto waits = [](const LoadingScreen* s) { return s && s->covered() && !s->settling() && s->changingMap() && s->waitsFor(LoadingStage::View); };
+    if (!warmupFrame && waits(input_.screen) &&
+        std::all_of(input_.others.begin(), input_.others.end(), [&](const OtherView& o) { return waits(o.screen); }))
+        return true;
     return !config_.editor && input_.warmup && input_.warmup->blocking() && !input_.warmup->wantsWarmupFrame();
 }
 
@@ -356,7 +465,7 @@ void ClientFrame::renderGameView(rhi::CommandList& cmd, uint32_t frameIndex) {
     if (config_.editor) device.setPipelinePhase(input_.warmup ? input_.warmup->phase() : rhi::PipelinePhase::Editing);
     const bool warmupFrame = input_.warmup && input_.warmup->wantsWarmupFrame();
     const QualityLevel quality = renderer.quality();
-    if (!sceneHeldByWarmup()) {
+    if (!sceneHeld()) {
         if (!split_) {
             renderView(cmd, frameIndex);
         } else {
@@ -371,8 +480,9 @@ void ClientFrame::renderGameView(rhi::CommandList& cmd, uint32_t frameIndex) {
         }
     }
     if (warmupFrame) input_.warmup->warmupFrameDone();
+    settleLoadingScreens();
     // frame generation from the next frame on: only the game's own window has a swapchain of its own for it
-    const bool whole = !config_.editor && !split_ && drawScreen_ && overlayViews_.empty() && !sceneHeldByWarmup();
+    const bool whole = !config_.editor && !split_ && drawScreen_ && overlayViews_.empty() && !sceneHeld();
     if (gameQuality) updateUpscaling(device, &quality, screenUpscaler_, whole);
     if (config_.editor) {
         device.setPipelinePhase(rhi::PipelinePhase::Editing);

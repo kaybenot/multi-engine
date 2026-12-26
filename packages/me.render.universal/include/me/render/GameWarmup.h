@@ -11,7 +11,7 @@
 //                content / "SpawnedPrefabs.txt"});
 //   // every frame, before rendering:
 //   warmup.update(host, hasCamera);
-//   if (warmup.blocking()) warmup.drawScreen(ImGui::GetForegroundDrawList(), pos, size);
+//   (render::ClientFrame does this, and shows how far it is on the loading screen)
 //   if (warmup.wantsWarmupFrame()) { rhi::AsyncPipelines async(device); render(); warmup.warmupFrameDone(); }
 #include <chrono>
 #include <cstdint>
@@ -21,11 +21,9 @@
 #include <vector>
 
 #include "me/assets/AssetManager.h"
+#include "me/maps/Preload.h"
 #include "me/render/ShaderWarmup.h"
 #include "me/rendering/RenderingSettings.h"
-
-struct ImDrawList;
-struct ImVec2;
 
 namespace me {
 class AssetDatabase;
@@ -35,7 +33,7 @@ class MapRegistry;
 
 namespace me::render {
 
-class GameWarmup {
+class GameWarmup final : public AssetPreparer {
 public:
     struct Setup {
         SceneRenderer* renderer = nullptr;
@@ -50,7 +48,7 @@ public:
         std::filesystem::path spawnedPrefabs;
     };
     GameWarmup() = default;
-    ~GameWarmup();
+    ~GameWarmup() override;
     GameWarmup(const GameWarmup&) = delete;
     GameWarmup& operator=(const GameWarmup&) = delete;
 
@@ -61,7 +59,8 @@ public:
 
     /// Once per frame before rendering: notices map changes (a map's warm-up), settings changes, works
     /// through the warm-ups and sets the device's pipeline phase (Gameplay once nothing blocks).
-    void update(ClientHost* host, bool hasCamera, double budgetMs = 6.0);
+    /// behindScreen: a loading screen covers the game (the phase stays Loading).
+    void update(ClientHost* host, bool hasCamera, double budgetMs = 6.0, bool behindScreen = false);
     /// A warm-up the game waits for (first launch, a map): show the preparing / loading screen.
     bool blocking() const;
     bool wantsWarmupFrame() const { return warmup_ && warmup_->wantsWarmupFrame(); }
@@ -79,13 +78,19 @@ public:
     /// One material, shader graph or visual effect (C#: ShaderWarmup.Prewarm).
     bool prewarmAsset(uint64_t asset);
 
-    /// The engine's "Preparing shaders" screen (Shader Warmup > Built-in Screen): a progress bar over
-    /// the whole view, in English or Polish (the system's language).
-    void drawScreen(ImDrawList* draw, ImVec2 pos, ImVec2 size) const;
+    /// The map whose assets and shaders update() prepared last ("" none), and how far its assets are (0..1).
+    const std::string& map() const { return map_; }
+    float preloadProgress() const { return preloaded_.empty() ? 1.0f : static_cast<float>(preloaded_.done()) / static_cast<float>(preloaded_.size()); }
+    bool firstLaunchBlocking() const;  ///< the first launch's warm-up is what the game waits for
+    /// Shader Warmup > Built-in Screen: the engine's loading screen waits for the warm-up and shows how far it is.
     bool builtInScreen() const { return setup_.settings.builtInScreen; }
 
     /// A warm-up of `scope` (ShaderWarmup::k*; kMaterials with `map`: that map's, "" the current one).
     uint64_t begin(uint32_t scope, const std::string& map, const std::string& label);
+
+    // Assets game code loads ahead (C#: Assets.PreloadAsync, Maps.PreloadAsync): onto the graphics card, materials compiled.
+    bool prepare(const AssetInfo& asset, bool client) override;
+    bool mapAssets(const std::string& map, std::vector<AssetId>& out) override;
 
 private:
     ShaderWarmup::Request mapRequest(const std::string& map) const;

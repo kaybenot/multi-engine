@@ -162,6 +162,10 @@ public:
     // are told (SimulationState): they keep drawing, their interpolation and prediction stop too.
     void setPaused(bool paused) override;
     bool paused() const override { return paused_; }
+    // The server stands still like a paused one, but the game does not hear of it (Simulation.Paused stays as it is): a local
+    // game whose player still sees the loading screen (GameSession, LoadingScreenSettings::pauseLocalGame).
+    void setHeld(bool held);
+    bool held() const { return held_; }
     // Time scale of the simulation: game code's dt, package systems (animation), physics. 1 = real time;
     // the tick rate stays (clients interpolate as usual), players' own characters keep their speed.
     void setTimeScale(float scale) override;
@@ -300,6 +304,7 @@ private:
     Tick tick_ = 0;
     std::atomic<bool> local_{false};  // read by instances on worker threads
     std::atomic<bool> paused_{false};
+    bool held_ = false;
     std::atomic<float> timeScale_{1.0f};
     void sendSimulationState(ConnectionId connection);  // paused, time scale, tick
     void broadcastSimulationState();

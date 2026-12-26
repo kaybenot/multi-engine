@@ -593,6 +593,16 @@ A single-player game is a client that runs the server in its own process (**the 
 
 More: the manual page [Single- and multiplayer games](manual/en/09-single-and-multiplayer.md), the tutorial [Single-player game](tutorials/en/07-singleplayer.md), the design: [design/singleplayer.md](design/singleplayer.md).
 
+## Loading screens and heavy work
+
+- **One screen, one progress.** While a map loads, the engine covers the picture until its files, scenes, models, textures, shaders and the server's first view are there. A UI document of the game draws it (Project Settings → Player → Loading screen, or per map) and reads `$progress`, `$step`, `$busy`, `$map`; without one there is a plain screen.
+- **From game code, without a change of map.** `await LoadingScreen.Run("@loading.city", async load => ...)` on a client; `Net.LoadingScreen(player, text, work)` on a server, which covers the player before it moves them and lets the screen go when their game shows the new place.
+- **Work in pieces.** `await Work.Yield()` in a loop keeps a frame or tick short: every world has a time for such work (settings, `Work.Budget`), more of it behind the screen.
+- **Loading ahead.** `Assets.PreloadAsync(prefab, texture)` and `Maps.PreloadAsync("Crypt")` keep things ready in memory until they are disposed.
+- **Who is still loading.** `Net.IsLoading(player)` and the event `PlayerLoaded`. Alone in a local game the world waits behind the screen.
+
+More: [the manual page](manual/en/18-loading-screens.md), design: [design/loading-screens.md](design/loading-screens.md).
+
 ## Physics (Jolt Physics)
 
 Physics is the `me.physics` package (`packages/me.physics`), which a project without physics can disable. Physics is computed by [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.7: multithreaded, deterministic, used among others in Horizon Forbidden West. ECS components are the source of truth, and Jolt only does the computation. Every tick the engine creates, changes and removes bodies so that they match the components, and writes the results back to `Transform`. Game code never sees Jolt types.

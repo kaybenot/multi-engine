@@ -379,6 +379,11 @@ void preloadCollision(uint64_t mesh, bool hull) {
     else manager.load<MeshShapeAsset>(mesh);
 }
 
+bool collisionSettled(uint64_t mesh, bool hull) {
+    const AssetManager& manager = AssetManager::instance();
+    return !mesh || (hull ? manager.find<HullShapeAsset>(mesh).state() : manager.find<MeshShapeAsset>(mesh).state()) != AssetState::Loading;
+}
+
 bool collisionLoaded(uint64_t mesh, bool hull) {
     const AssetManager& manager = AssetManager::instance();
     return mesh && (hull ? manager.find<HullShapeAsset>(mesh).ready() : manager.find<MeshShapeAsset>(mesh).ready());

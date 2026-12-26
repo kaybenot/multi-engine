@@ -107,6 +107,26 @@ public static unsafe class Maps
         return Native.Api->MapsTransfer(process, player.Id, name.Ptr, selector.Group, selector.Instance.Value, spawn.Ptr) != 0;
     }
 
+    /// <summary>
+    /// Client: loads what a map needs before the player goes there (while they walk to the door), so that the change of map has
+    /// little left to do. In a browser this downloads the map's files first. Of a streaming map only those files.
+    /// </summary>
+    /// <param name="map">The map's name.</param>
+    /// <returns>Keeps the assets in memory: dispose it once the player is there, or turned around.</returns>
+    /// <exception cref="InvalidOperationException">Not in a client's code.</exception>
+    /// <example>
+    /// <code>
+    /// _crypt ??= await Maps.PreloadAsync("Dungeon_Crypt");
+    /// </code>
+    /// </example>
+    public static Task<AssetPreload> PreloadAsync(string map)
+    {
+        if (WorldContext.Current is not ClientContext client)
+            throw new InvalidOperationException("Maps.PreloadAsync loads what a player sees: call it in client systems");
+        using var name = new Utf8String(map ?? "");
+        return LoadingWork.WhenReady(new AssetPreload(Native.Api->PreloadMap((void*)client.NativeHost, name.Ptr)));
+    }
+
     /// <summary>Every map instance of the server, with its player count.</summary>
     /// <exception cref="InvalidOperationException">Not on the server.</exception>
     public static MapInstanceInfo[] Instances
@@ -267,6 +287,28 @@ public partial struct PlayerLeft : IEvent
     public Player Player;
     /// <summary>Left the game (false: went to another map instance).</summary>
     public bool Disconnected;
+}
+
+/// <summary>
+/// The player sees this map now: the loading screen after they came into this instance is gone. It comes once for every
+/// arrival, after <see cref="PlayerEntered"/>. A match that waits for everybody starts here.
+/// </summary>
+/// <remarks>The player's client says so, or the time limit of the project has passed (Player &gt; Loading screen &gt;
+/// Loading timeout), so a cheater can lie about it: give nobody anything for loading slowly.</remarks>
+/// <example>
+/// <code>
+/// [Handler]
+/// void OnLoaded(in PlayerLoaded e)
+/// {
+///     if (++ready == Maps.Current.Players) StartMatch();
+/// }
+/// </code>
+/// </example>
+[Event("MultiEngine.PlayerLoaded")]
+public partial struct PlayerLoaded : IEvent
+{
+    /// <summary>Who.</summary>
+    public Player Player;
 }
 
 /// <summary>Client: the server moved this client to another map instance. Everything from the old one is gone, the new map's own entities (camera, decoration) are loaded.</summary>

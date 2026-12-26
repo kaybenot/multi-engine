@@ -123,6 +123,7 @@
 #include "me/runtime/CrashReport.h"
 #include "me/runtime/GameRuntime.h"
 #include "me/runtime/GameSession.h"
+#include "me/runtime/LoadingScreen.h"
 #include "me/scripting/ManagedModule.h"
 
 using namespace me;
@@ -627,6 +628,7 @@ ClientRun runClient(int argc, char** argv) {
     setup.mapReady = [&webMaps](const std::string& map) { return webMaps.ready(map); };
 #endif
     setup.input = &input;
+    setup.loadingScreen = project.player.loadingScreen;
     setup.prepareClient = [&loadMap, &game](ClientHost& client) {
         client.setMaps(&game.maps());  // packages find a map's files through it (its navigation mesh)
         client.setMapLoader(loadMap);
@@ -636,6 +638,7 @@ ClientRun runClient(int argc, char** argv) {
     // client.json's server key goes with the address (Session.Connect takes "host:port#key" too)
     const std::string address = (serverUrl.empty() ? formatHostPort(serverHost, serverPort) : serverUrl) +
                                 (connection.serverKey.empty() ? "" : "#" + connection.serverKey);
+    session.loadingScreen()->present();  // the window shows it: the first map loads behind it
     if (connectArg && session.canConnect()) {
         session.connect(address);
         session.update(0.0f);
@@ -783,7 +786,7 @@ ClientRun runClient(int argc, char** argv) {
         // connection. Not while signing in: the game's login screen is there. With Start mode: menu it is up to the game.
         const bool waitingForServer = session.mode() == SessionMode::Remote && project.player.startMode == StartMode::Auto &&
                                       (!host || (!host->connected() && host->phase() != ClientHost::Phase::Offline));
-        if (waitingForServer && !infoLine) {
+        if (waitingForServer && !infoLine && !session.loadingScreen()->covers()) {
             ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
             ImGui::SetNextWindowBgAlpha(0.45f);
             ImGui::Begin("##connection", nullptr,
@@ -796,45 +799,26 @@ ClientRun runClient(int argc, char** argv) {
                                          host->streamingCenter());
         // The people on this screen (C#: LocalPlayers), each with a client and a part of the picture.
         struct PlayerView {
-            ClientHost* client = nullptr;
+            ClientHost* client = nullptr;  // null: none now (the session starts a new one)
             CameraViewport part;
+            LoadingScreen* screen = nullptr;
         };
         std::vector<PlayerView> players;
         for (const auto& player : session.localPlayers().all()) {
             ClientHost* client = session.client(player->number);
-            if (!client || (player->leaving && player->number != 0)) continue;
+            if (player->leaving && player->number != 0) continue;
             const ScreenPart part = session.localPlayers().view(player->number);
-            players.push_back({client, {part.x, part.y, part.width, part.height}});
+            players.push_back({client, {part.x, part.y, part.width, part.height}, session.loadingScreen(player->number)});
         }
-        // A text in the middle of a player's part, on a dark background when it covers the part.
-        auto message = [&](const CameraViewport& part, const std::string& text, ImU32 color, ImU32 background) {
+        // A text in the middle of a player's part.
+        auto message = [&](const CameraViewport& part, const std::string& text) {
             if (part.width <= 0.0f || part.height <= 0.0f) return;
             const ImVec2 min(vp->Pos.x + vp->Size.x * part.x, vp->Pos.y + vp->Size.y * part.y);
             const ImVec2 partSize(vp->Size.x * part.width, vp->Size.y * part.height);
             ImDrawList* fg = ImGui::GetForegroundDrawList();
-            if (background) fg->AddRectFilled(min, ImVec2(min.x + partSize.x, min.y + partSize.y), background);
             const ImVec2 size = ImGui::CalcTextSize(text.c_str());
-            fg->AddText(ImVec2(min.x + (partSize.x - size.x) * 0.5f, min.y + (partSize.y - size.y) * 0.5f), color, text.c_str());
+            fg->AddText(ImVec2(min.x + (partSize.x - size.x) * 0.5f, min.y + (partSize.y - size.y) * 0.5f), IM_COL32(200, 200, 200, 255), text.c_str());
         };
-        // How much of a map's files is there, while they are awaited (a web game downloads them).
-        auto loadingText = [](const std::string& map) {
-            const float have = mapFiles() ? mapFiles()->prepare(map) : 1.0f;
-            return have < 1.0f ? std::format("Loading {}... {:.0f}%", map, std::floor(have * 100.0f)) : "Loading " + map + "...";
-        };
-        // Loading screen: between a map change and the first state of the new map instance (and while
-        // the shader warm-up runs, Project Settings > Rendering > Shader Warmup).
-        if (warmup.blocking() && warmup.builtInScreen()) {
-            warmup.drawScreen(ImGui::GetForegroundDrawList(), vp->Pos, vp->Size);
-        } else {
-            for (const PlayerView& player : players)
-                if (const std::string& map = player.client->awaitedMap().empty() ? player.client->map() : player.client->awaitedMap();
-                    player.client->connected() && !map.empty() && !player.client->mapReady())
-                    message(player.part, loadingText(map), IM_COL32(230, 230, 230, 255), IM_COL32(8, 10, 14, 235));
-            // a local game asked for on a map whose files are on their way: the menu stays, with a line over it
-            if (const std::string& map = session.awaitedMap(); !map.empty())
-                message({0.0f, 0.8f, 1.0f, 0.2f}, loadingText(map), IM_COL32(230, 230, 230, 255), 0);
-        }
-
         // --- what the active camera entity sees (the game moves it); without one: "No camera"
         ME_PROFILE_SCOPE("Render");
         render::ClientFrame::GameViewInput viewInput;
@@ -845,13 +829,14 @@ ClientRun runClient(int argc, char** argv) {
         viewInput.warmup = &warmup;  // its steps within a time budget (docs/design/pipeline-cache.md)
         viewInput.deltaTime = dt;
         for (const PlayerView& player : players) {
-            if (player.client == host) viewInput.part = player.part;
-            else viewInput.others.push_back({&player.client->world(), player.client, player.part});
+            if (&player == &players.front()) viewInput.part = player.part, viewInput.screen = player.screen;
+            else viewInput.others.push_back({player.client ? &player.client->world() : nullptr, player.client, player.part, player.screen});
         }
         frame.prepareGameView(viewInput);  // camera, lighting, environment, the cut after a map change
         frame.collectGameItems();
         for (const PlayerView& player : players)
-            if (player.client->connected() && !frame.hasCamera(player.client)) message(player.part, "No camera", IM_COL32(200, 200, 200, 255), 0);
+            if (player.client && player.client->connected() && !player.screen->covers() && !frame.hasCamera(player.client))
+                message(player.part, "No camera");
         // --- the game's UI (package me.ui) and other overlays of packages, over the scene
         if (host) {
             render::ViewOverlay overlay;
@@ -862,6 +847,16 @@ ClientRun runClient(int argc, char** argv) {
             overlay.height = vp->Size.y;
             overlay.inputScale = vp->FramebufferScale.x;
             frame.drawGameOverlays(overlay);
+        }
+        // the loading screens over it: changes of map, what the game's code waits for (Project Settings > Player > Loading screen)
+        {
+            render::ViewOverlay area;
+            area.draw = ImGui::GetForegroundDrawList();
+            area.x = vp->Pos.x;
+            area.y = vp->Pos.y;
+            area.width = vp->Size.x;
+            area.height = vp->Size.y;
+            frame.drawLoadingScreens(area);
         }
         // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
         // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that

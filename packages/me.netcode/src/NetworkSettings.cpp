@@ -291,6 +291,10 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.limits.maxStrikes = network.security.maxStrikes;
     s.lagCompensation.interpolationDelay = local ? localInterpolationDelay(network) : network.interpolationDelay;
     s.lagCompensation.maxRewindMs = network.security.maxRewindMs;
+    const LoadingScreenSettings& loading = settings.player.loadingScreen;
+    s.loadingAnswerTimeout = loading.answerTimeout;
+    s.loadingTimeout = loading.loadingTimeout;
+    s.workTickShare = loading.tickShare;
     return s;
 }
 

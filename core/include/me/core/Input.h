@@ -296,6 +296,17 @@ struct InputState {
             if (repeated[i] == scancode) return true;
         return false;
     }
+    // A key, a button or a finger went down this frame ("press any key").
+    bool anyPressed() const {
+        if (mousePressed || gamepadPressed) return true;
+        for (uint32_t i = 0; i < touchCount && i < kMaxTouches; ++i)
+            if (touches[i].phase & kTouchBegan) return true;
+        for (int i = 0; i < kKeyCount; ++i)
+            if (pressed[i]) return true;
+        for (const Gamepad& g : gamepads)
+            if (g.pressed) return true;
+        return false;
+    }
     // Focus lost: everything that is held goes up this frame (no stuck keys).
     void releaseAll() {
         for (int i = 0; i < kKeyCount; ++i) {

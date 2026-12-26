@@ -144,6 +144,13 @@ if(TARGET me_scripting)
     me_link_packages(managed_components_tests)
     me_warnings(managed_components_tests)
     add_test(NAME managed_components_tests COMMAND managed_components_tests)
+
+    # Loading screens shown by C# (bin/managed too).
+    add_executable(managed_loading_tests managed_loading_tests.cpp)
+    target_link_libraries(managed_loading_tests PRIVATE me_core me_netcode me_scripting)
+    target_compile_definitions(managed_loading_tests PRIVATE ME_MANAGED_DIR="${PROJECT_SOURCE_DIR}/bin/managed")
+    me_warnings(managed_loading_tests)
+    add_test(NAME managed_loading_tests COMMAND managed_loading_tests)
 endif()
 
 # The editor's tool registry and MCP server (no window needed).

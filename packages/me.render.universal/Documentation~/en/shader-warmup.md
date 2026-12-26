@@ -36,7 +36,7 @@ Every lit shader can draw light probes, lightmaps, decals, light patterns (cooki
 
 ## Tutorial: a "Preparing shaders" screen at the first launch
 
-The built-in screen suits most games. To draw your own (a logo, tips, an animation), turn **Built-in screen** off and in a client system:
+The built-in screen suits most games, and a game with its own [loading screen](loading-screens.md) (Project Settings → Player) shows that one here too, with `$step` = "Shaders". To draw something else in code (a logo, tips, an animation), turn **Built-in screen** off and in a client system:
 
 ```csharp
 using MultiEngine;

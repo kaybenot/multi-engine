@@ -166,6 +166,99 @@ public sealed unsafe class ServerNet
         using var text = new Utf8String(reason);
         Native.Api->ServerKick(_server, player.Id, text.Ptr);
     }
+
+    /// <summary>
+    /// Changes something a player should not see, behind their loading screen: fast travel within a map, a house rebuilt around
+    /// them. Waits until the screen covers their picture, runs <paramref name="work"/>, and lets the screen go once the player's
+    /// client has the state of that moment and everything around the place where they are then.
+    /// </summary>
+    /// <remarks>Everybody else plays on: keep the work in pieces (<see cref="Work.Yield"/>). A client that does not answer holds
+    /// nobody up (Project Settings &gt; Player &gt; Loading screen &gt; Answer timeout). To another map: <see cref="Maps.Transfer"/>,
+    /// which shows the screen by itself.</remarks>
+    /// <param name="player">Whose screen: a player of this map instance.</param>
+    /// <param name="text">What happens now ("@key": from the game's texts, in the player's language).</param>
+    /// <param name="work">The work; it says how far it is with <see cref="LoadingHold.Progress"/>.</param>
+    /// <returns>A task that ends with the work.</returns>
+    /// <example>
+    /// <code>
+    /// await Net.LoadingScreen(player, "@loading.travel", async load =&gt;
+    /// {
+    ///     await PrepareVillage(load);
+    ///     World.Get&lt;Transform&gt;(Net.CharacterOf(player)).Position = village;
+    /// });
+    /// </code>
+    /// </example>
+    public Task LoadingScreen(Player player, string text, Func<LoadingHold, Task> work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        return LoadingWork.Behind(HoldLoadingScreen(player, text), work);
+    }
+
+    /// <summary>As <see cref="LoadingScreen(Player, string, Func{LoadingHold, Task})"/>, for work without waiting: moving a player.</summary>
+    /// <param name="player">Whose screen: a player of this map instance.</param>
+    /// <param name="text">What happens now ("@key": from the game's texts, in the player's language).</param>
+    /// <param name="work">The work.</param>
+    /// <returns>A task that ends with the work.</returns>
+    /// <example>
+    /// <code>
+    /// await Net.LoadingScreen(player, "@loading.travel", _ =&gt; World.Get&lt;Transform&gt;(self).Position = village);
+    /// </code>
+    /// </example>
+    public Task LoadingScreen(Player player, string text, Action<LoadingHold> work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        return LoadingScreen(player, text, load =>
+        {
+            work(load);
+            return Task.CompletedTask;
+        });
+    }
+
+    /// <summary>Shows a player's loading screen until the returned hold is disposed.</summary>
+    /// <param name="player">Whose: a player of this map instance. When they leave it, the hold is over for them.</param>
+    /// <param name="text">What happens now ("@key": from the game's texts, in the player's language).</param>
+    /// <returns>The hold. The engine ends it when this instance ends or its code is reloaded.</returns>
+    /// <exception cref="ArgumentException">No player.</exception>
+    public LoadingHold HoldLoadingScreen(Player player, string text = "")
+    {
+        if (!player.IsValid) throw new ArgumentException("whose loading screen? This player is nobody", nameof(player));
+        return Hold(player.Id, text);
+    }
+
+    /// <summary>
+    /// Shows the loading screen of everybody in this map instance, and of everybody who comes while it is up: a level that is
+    /// generated in OnStart, the next round.
+    /// </summary>
+    /// <param name="text">What happens now ("@key": from the game's texts, in each player's language).</param>
+    /// <returns>The hold. The engine ends it when this instance ends or its code is reloaded.</returns>
+    /// <example>
+    /// <code>
+    /// public override async void OnStart()
+    /// {
+    ///     using var load = Net.HoldLoadingScreen("@loading.level");
+    ///     await Generate(load);     // in pieces: await Work.Yield()
+    /// }
+    /// </code>
+    /// </example>
+    public LoadingHold HoldLoadingScreen(string text = "") => Hold(0, text);
+
+    /// <summary>
+    /// The player does not see the game now: their loading screen is up. True from the moment they enter this instance until
+    /// their client says that it is gone (then <see cref="PlayerLoaded"/> comes), or the project's time limit has passed.
+    /// </summary>
+    /// <param name="player">Who. False for a player who is not in this instance.</param>
+    /// <example>
+    /// <code>
+    /// if (Net.IsLoading(target)) return;   // nobody is hurt behind a loading screen
+    /// </code>
+    /// </example>
+    public bool IsLoading(Player player) => Native.Api->ServerIsLoading(_server, player.Id) != 0;
+
+    private LoadingHold Hold(uint player, string text)
+    {
+        using var t = new Utf8String(text ?? "");
+        return new LoadingHold((nint)_server, server: true, Native.Api->ServerLoadingBegin(_server, player, t.Ptr), text ?? "");
+    }
 }
 
 /// <summary>

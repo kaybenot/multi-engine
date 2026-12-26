@@ -8,6 +8,7 @@
 #include "me/netcode/NetworkSettings.h"
 #include "me/replication/ClientHost.h"
 #include "me/runtime/GameModule.h"
+#include "me/runtime/LoadingScreen.h"
 #include "me/runtime/LocalServer.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/runtime/Session.h"
@@ -77,6 +78,7 @@ public:
         // Before a client goes away (packages' hooks).
         std::function<void(ClientHost&)> destroyClient;
         float reconnectDelay = 3.0f;  // s
+        LoadingScreenSettings loadingScreen;  // Player > Loading screen
     };
 
     explicit GameSession(Setup setup);
@@ -136,6 +138,10 @@ public:
     int32_t addLocalPlayer(int32_t gamepad = LocalPlayer::kEveryGamepad, bool keyboardAndMouse = false);
     bool removeLocalPlayer(int32_t number) { return players_.remove(number); }
     LocalServer* localServer() { return local_.get(); }
+    // The loading screen of a person on this screen (me/runtime/LoadingScreen.h): it stays while their clients come and go.
+    // The program that shows it says so (LoadingScreen::present); then nothing that stops the picture starts before the
+    // screen covers it. Null: no such player.
+    LoadingScreen* loadingScreen(int32_t number = 0);
     // The map whose files a requested local game waits for ("" none; Setup::mapReady).
     const std::string& awaitedMap() const { return awaitedMap_; }
     const std::string& address() const { return address_; }  // Remote: where to
@@ -145,18 +151,23 @@ public:
 
 private:
     bool quitRequested_ = false;
-    enum class Request : uint8_t { None, Local, Remote, Leave };
+    enum class Request : uint8_t { None, Local, Remote, Leave };  // Leave: also the menu a game starts with
     // The client of one player on this screen.
     struct Seat {
         int32_t number = 0;
         std::unique_ptr<ClientHost> client;
         double retryAt = -1.0;  // >= 0: a new client then
         std::string lastClose;
+        LoadingScreen screen;
+        int offlineUpdates = 0;  // in a game, but the client has not gone there yet (its player signs in)
     };
     Seat& first() { return *seats_.front(); }
     const Seat& first() const { return *seats_.front(); }
     void apply();
     void removeLeaving();
+    bool screensCover();        // every person's screen covers the picture (or nobody shows it)
+    void updateLoadingScreens();
+    void holdLocalGame();       // LoadingScreenSettings::pauseLocalGame
     void createClient(Seat& seat);
     void destroyClient(Seat& seat);
     void destroyClients();

@@ -17,8 +17,9 @@ namespace me::proto {
 // groups (Groups), the time of every movement command; 8: CharacterAck carries the time of the command and the memo of
 // what drives the character (me/netcode/MoveDrive.h: root motion of actions); 9: crowds (docs/design/crowd-replication.md):
 // numeric fields of a Snapshot as differences to values the client confirmed, the send interval of every entity in it;
-// 10: positions quantized in doubles; 11: far members of crowds in sheets (CrowdSnapshot)
-inline constexpr uint32_t kVersion = 11;
+// 10: positions quantized in doubles; 11: far members of crowds in sheets (CrowdSnapshot); 12: loading screens (Loading / LoadingState, the bits of
+// SimulationState; docs/design/loading-screens.md)
+inline constexpr uint32_t kVersion = 12;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -44,6 +45,9 @@ enum class Msg : uint8_t {
     InputStream = 10,  // unreliable: the input stream (me/netcode/InputStream.h ClientInputStream::write)
     ExtensionToServer = 11,  // either: a package's own record: u32 extension id, blob (MapInstance::setExtensionHandler)
 
+    LoadingState = 12,       // reliable: u8 LoadingAnswer: Covered: varuint hold (the player's screen covers the picture);
+                             // Loading / Playing: whether the player sees the game now
+
     // both ways
     Epoch = 8,      // first record of every unreliable message: the map epoch it belongs to (not a message type
                     // of its own: client -> server types continue at 9)
@@ -62,7 +66,7 @@ enum class Msg : uint8_t {
     CharacterAck = 25,     // unreliable: state of your character after your last processed command, the command's time and
                            // the drive memo after it (varint run, f32 yaw)
     ChangeMap = 26,        // reliable: epoch, map name, map asset id, instance id, the instance's tick
-    SimulationState = 27,  // reliable: u8 paused, f32 time scale, u32 the server's tick (on change and after Welcome)
+    SimulationState = 27,  // reliable: u8 kSimulationPaused | kSimulationHeld, f32 time scale, u32 the server's tick (on change and after Welcome)
     ServerStats = 28,      // reliable: f32 tick ms, f32 ticks in the last second, f32 target rate, u32 entities, u32 players,
                            // f32 bytes per second per client (only to clients the game chose: IInstanceHost::sendServerStats)
     TimeResponse = 29,     // unreliable: varint t0 (as the request had it), varint the instance's network time
@@ -71,8 +75,24 @@ enum class Msg : uint8_t {
     Groups = 32,           // reliable: the high-fidelity groups this client sees: count, then id, tier, members (on change)
     CrowdSnapshot = 34,    // unreliable: a Snapshot, then the far members of crowds: precision (f32, m), their send interval,
                            // sheet count, sheets (me/replication/CrowdSheets.h). Confirmed like any snapshot
+    Loading = 35,          // reliable: u8 LoadingOp, then per op (below)
     Extension = 33,        // either: a package's own record: u32 extension id, blob (ClientHost::setExtensionHandler)
 };
+
+// Msg::Loading: loading screens the server asks for, and when a player's first view of a map instance is complete.
+enum class LoadingOp : uint8_t {
+    Show = 0,       // varuint hold, text: a screen until Release
+    Progress = 1,   // varuint hold, f32 0..1 (negative: not known)
+    Text = 2,       // varuint hold, text
+    Release = 3,    // varuint hold, u32 tick: the screen stays until the client shows the state of that tick (0: at once)
+    FirstView = 4,  // everything around the player was sent (large crowds come over several ticks)
+};
+enum class LoadingAnswer : uint8_t { Covered = 0, Loading = 1, Playing = 2 };
+inline constexpr size_t kMaxLoadingText = 1024;
+// Msg::SimulationState: paused by the game (Simulation.Paused), or standing still behind a loading screen
+// (LoadingScreenSettings::pauseLocalGame). The clocks stop for both, the game hears only of the first.
+inline constexpr uint8_t kSimulationPaused = 1;
+inline constexpr uint8_t kSimulationHeld = 2;
 
 // Extension ids of packages: fnv1a32 of the package id ("me.interactions"). Unknown ids are skipped. How long a record or
 // an RPC may be is up to the transport (Network > Security > Biggest message for what clients send).

@@ -182,7 +182,7 @@ Details: [EventBus](api:EventBus).
 
 ## Maps and instances
 
-A server runs **maps** (Project Settings → Maps): each is one or more scenes plus how many copies of it run (one shared world, channels, a copy per party or per player). A running copy is a **map instance** with its own world, and every [ServerSystem](api:ServerSystem) exists once per instance. Players start in the default map; game code moves them with [Maps.Transfer](api:Maps.Transfer). The client loads the new map (a loading screen) and the player's entity — the one they own and see from ([SetViewer](api:ServerNet.SetViewer)) — goes along, with everything attached to it (a weapon in its hand, see [Attachment](api:Attachment)):
+A server runs **maps** (Project Settings → Maps): each is one or more scenes plus how many copies of it run (one shared world, channels, a copy per party or per player). A running copy is a **map instance** with its own world, and every [ServerSystem](api:ServerSystem) exists once per instance. Players start in the default map; game code moves them with [Maps.Transfer](api:Maps.Transfer). The client loads the new map (behind a [loading screen](loading-screens.md)) and the player's entity — the one they own and see from ([SetViewer](api:ServerNet.SetViewer)) — goes along, with everything attached to it (a weapon in its hand, see [Attachment](api:Attachment)):
 
 ```csharp
 public sealed class PortalSystem : ServerSystem
@@ -205,6 +205,7 @@ public sealed class TrapSystem : ServerSystem { /* ... */ }
 | who came and went | the events [PlayerEntered](api:PlayerEntered) and [PlayerLeft](api:PlayerLeft) (`[Handler] void OnEntered(in PlayerEntered e)`) |
 | a system in some maps only | [OnMaps](api:OnMapsAttribute) with `*` / `?` patterns (client systems run only while their client is in such a map) |
 | the client changed maps | the event [MapChanged](api:MapChanged) |
+| a player sees the map after the loading screen | the event [PlayerLoaded](api:PlayerLoaded), [Net.IsLoading](api:ServerNet.IsLoading) |
 | all instances, open / close / lock one | [Maps.Instances](api:Maps.Instances), [Maps.Open](api:Maps.Open), [Maps.Close](api:Maps.Close), [Maps.SetLocked](api:Maps.SetLocked) |
 | a spawn point of a map | [Maps.GetSpawnPoint](api:Maps.GetSpawnPoint) |
 

@@ -52,7 +52,25 @@ bool gameTypeFromName(std::string_view name, GameType& out);
 const char* startModeName(StartMode mode);  // "auto", "menu"
 bool startModeFromName(std::string_view name, StartMode& out);
 
+// The loading screen of a game (Project Settings > Player > Loading screen, docs/design/loading-screens.md): what it looks
+// like, what it waits for, and how much of a frame work cut into pieces (C#: Work.Yield) may take.
+struct LoadingScreenSettings {
+    uint64_t document = 0;        // the game's UI document (.meui) that is the picture; 0 = the engine's plain one
+    bool builtIn = true;          // false: the engine draws none, the game's code does (C#: LoadingScreen.IsShown, Progress)
+    float fadeIn = 0.2f;          // s; a change of map covers the picture at once
+    float fadeOut = 0.2f;         // s
+    float longestWait = 30.0f;    // s the engine waits for models, textures and the server's first view; 0 = no limit
+    bool pauseLocalGame = true;   // alone in a local game the server stands still until the player sees the new map
+    bool shareScreen = true;      // split screen: one picture for the whole window while everybody waits
+    float frameMs = 4.0f;         // Work.Yield: ms a frame of a client while the game is visible ...
+    float coveredFrameMs = 25.0f;  // ... and behind the screen
+    float tickShare = 0.25f;      // Work.Yield on the server: part of a tick, 0..1
+    float answerTimeout = 1.0f;   // s the server waits until a player's screen covers the picture before it goes on
+    float loadingTimeout = 60.0f;  // s after which a player counts as playing whatever their client says; 0 = never
+};
+
 struct PlayerSettings {
+    LoadingScreenSettings loadingScreen;
     std::string productName;      // window title / shown to players; empty = project name
     std::string company;
     std::string version = "0.1.0";

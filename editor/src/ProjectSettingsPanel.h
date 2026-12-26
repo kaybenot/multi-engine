@@ -20,11 +20,12 @@
 
 namespace me::editor {
 
+class AssetPicker;
 class MapsPanel;
 
 class ProjectSettingsPanel final : public Panel {
 public:
-    ProjectSettingsPanel(PanelContext& context, MapsPanel& maps) : Panel(context), maps_(maps) {}
+    ProjectSettingsPanel(PanelContext& context, MapsPanel& maps, AssetPicker& assets) : Panel(context), maps_(maps), assets_(assets) {}
     struct ManagedPage {  // of C# editor code (ProjectSettingsPage)
         std::string name;     // in the list of pages
         std::string section;  // ProjectSettings/<section>.json
@@ -53,8 +54,10 @@ private:
     bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Rendering
     bool drawShaderWarmup(ShaderWarmupSettings& s);                      // Rendering > Shader Warmup
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
+    bool drawLoadingScreen(LoadingScreenSettings& s);                    // Player > Loading screen
 
     MapsPanel& maps_;  // the Maps page
+    AssetPicker& assets_;
     Host host_;
     std::string page_ = "Player";
     std::string materialFilter_;  // of the open picker

@@ -11,6 +11,8 @@
 #include "me/core/Curve.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
+#include "me/maps/Preload.h"
+#include "me/runtime/LoadingScreen.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/runtime/SaveGames.h"
 #include "me/runtime/Session.h"
@@ -593,6 +595,70 @@ const abi::NativeApi& nativeApi() {
         a.componentSetNetPriority = [](void* reg, const char* name, float priority) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setNetPriority(name ? name : "", priority) ? 1 : 0;
         };
+        a.loadingHold = [](void* c, const char* text) -> uint64_t {
+            return static_cast<ClientHost*>(c)->loadingScreen().hold(LoadingScreen::Owner::Game, text ? text : "");
+        };
+        a.loadingChange = [](void* c, uint64_t hold, int32_t change, float progress, const char* text) {
+            LoadingScreen& screen = static_cast<ClientHost*>(c)->loadingScreen();
+            switch (static_cast<abi::LoadingChange>(change)) {
+                case abi::LoadingChange::Progress: screen.setProgress(hold, progress); break;
+                case abi::LoadingChange::Text: screen.setText(hold, text ? text : ""); break;
+                case abi::LoadingChange::Release: screen.release(hold); break;
+                case abi::LoadingChange::ReleaseAll: screen.releaseAll(LoadingScreen::Owner::Game); break;
+            }
+        };
+        a.loadingState = [](void* c, abi::LoadingStateInfo* out, char* step, uint32_t capacity) -> uint32_t {
+            const LoadingScreen& s = static_cast<ClientHost*>(c)->loadingScreen();
+            if (out)
+                *out = {s.shown(), s.covers(), s.covered(),
+                        s.heldBy(LoadingScreen::Owner::Engine) || s.heldBy(LoadingScreen::Owner::Game) || s.heldBy(LoadingScreen::Owner::Server),
+                        s.busy(), s.anyKey(), s.progress(), s.alpha()};
+            if (step && capacity) std::snprintf(step, capacity, "%s", s.step().c_str());
+            return static_cast<uint32_t>(s.step().size());
+        };
+        a.loadingSetVar = [](void* c, const char* name, int32_t kind, const char* text, double number) {
+            if (!name || kind < 0 || kind > static_cast<int32_t>(LoadingVar::Kind::Bool)) return;
+            LoadingVar v;
+            v.kind = static_cast<LoadingVar::Kind>(kind);
+            v.text = text ? text : "";
+            v.number = number;
+            static_cast<ClientHost*>(c)->loadingScreen().setVar(name, std::move(v));
+        };
+        a.serverLoadingBegin = [](void* s, uint32_t player, const char* text) -> uint64_t {
+            return static_cast<MapInstance*>(s)->beginLoading(player, text ? text : "");
+        };
+        a.serverLoadingChange = [](void* s, uint64_t hold, int32_t change, float progress, const char* text) {
+            MapInstance& instance = *static_cast<MapInstance*>(s);
+            switch (static_cast<abi::LoadingChange>(change)) {
+                case abi::LoadingChange::Progress: instance.loadingProgress(hold, progress); break;
+                case abi::LoadingChange::Text: instance.loadingText(hold, text ? text : ""); break;
+                case abi::LoadingChange::Release: instance.endLoading(hold); break;
+                case abi::LoadingChange::ReleaseAll: instance.endAllLoading(); break;
+            }
+        };
+        a.serverLoadingCovered = [](void* s, uint64_t hold) -> int32_t { return static_cast<MapInstance*>(s)->loadingCovered(hold) ? 1 : 0; };
+        a.serverIsLoading = [](void* s, uint32_t player) -> int32_t { return static_cast<MapInstance*>(s)->isLoading(player) ? 1 : 0; };
+        a.workBudget = [](void* c, void* s) -> float {
+            if (c) {
+                const LoadingScreen& screen = static_cast<ClientHost*>(c)->loadingScreen();
+                return screen.covered() ? screen.settings().coveredFrameMs : screen.settings().frameMs;
+            }
+            if (!s) return LoadingScreenSettings{}.frameMs;
+            const MapInstance& instance = *static_cast<MapInstance*>(s);
+            return instance.settings().workTickShare * 1000.0f / static_cast<float>(std::max(instance.settings().tickRate, 1u));
+        };
+        a.preloadBegin = [](void* c, void* s, const uint64_t* assets, int32_t count) -> uint64_t {
+            const uint64_t preload = beginPreload({assets, static_cast<size_t>(assets ? std::max(count, 0) : 0)}, c != nullptr);
+            setPreloadOwner(preload, c ? c : s);
+            return preload;
+        };
+        a.preloadMap = [](void* c, const char* map) -> uint64_t {
+            const uint64_t preload = beginMapPreload(map ? map : "");
+            setPreloadOwner(preload, c);
+            return preload;
+        };
+        a.preloadProgress = [](uint64_t preload) -> float { return preloadProgress(preload); };
+        a.preloadEnd = [](uint64_t preload) { endPreload(preload); };
         a.clientRoundTripMs = [](void* c) -> float { return static_cast<ClientHost*>(c)->predictionStats().roundTripMs; };
         a.serverAwakeCells = [](void* s) -> uint32_t { return static_cast<uint32_t>(static_cast<MapInstance*>(s)->simulation().awakeCount()); };
         a.serverTickMs = [](void* s) -> float { return static_cast<MapInstance*>(s)->stats().tickMsAverage; };

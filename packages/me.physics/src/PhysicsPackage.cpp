@@ -1,9 +1,19 @@
 // Runtime object of package me.physics: registers the physics components and gives every
 // server and client world a JoltPhysicsWorld configured from Project Settings > Physics.
+#include <algorithm>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
 #include "me/assets/AssetDatabase.h"
+#include "me/core/VirtualFiles.h"
+#include "me/maps/Preload.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
 #include "me/physics/JoltPhysics.h"
+#include "me/physics/PhysicsComponents.h"
 #include "me/physics/PhysicsSettings.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
@@ -148,6 +158,50 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
 
 namespace {
 
+// Preloaded prefabs (me/maps/Preload.h): the collision shapes of the models their colliders name.
+class CollisionPreparer final : public AssetPreparer {
+public:
+    CollisionPreparer() { addAssetPreparer(this); }
+    ~CollisionPreparer() override { removeAssetPreparer(this); }
+    bool prepare(const AssetInfo& asset, bool /*client*/) override {
+        if (asset.type != AssetType::Prefab) return true;
+        const auto [it, fresh] = shapes_.try_emplace(asset.id);
+        if (fresh) {
+            vfs::IStream in(asset.path);
+            collect(nlohmann::json::parse(in, nullptr, false), it->second);
+            for (const Shape& s : it->second) preloadCollision(s.mesh, s.hull);
+        }
+        // (read, or found missing: what the asset manager does not load any more)
+        const bool done = std::all_of(it->second.begin(), it->second.end(), [](const Shape& s) { return collisionSettled(s.mesh, s.hull); });
+        if (done) shapes_.erase(it);
+        return done;
+    }
+
+private:
+    struct Shape {
+        uint64_t mesh = 0;
+        bool hull = false;
+    };
+    static void collect(const nlohmann::json& j, std::vector<Shape>& out) {
+        if (j.is_object()) {
+            if (const auto c = j.find(kColliderName); c != j.end() && c->is_object()) {
+                const auto shape = static_cast<ColliderShape>(c->value("shape", 0u));
+                const auto mesh = c->find("mesh");
+                if ((shape == ColliderShape::Mesh || shape == ColliderShape::ConvexHull) && mesh != c->end() && mesh->is_string())
+                    if (const AssetId id = AssetDatabase::idFromString(mesh->get<std::string>())) {
+                        // a moving body collides with the hull of its model
+                        const auto body = j.find(kRigidBodyName);
+                        const bool moves = body != j.end() && body->is_object() && body->value("motion", static_cast<uint32_t>(BodyMotion::Dynamic)) == static_cast<uint32_t>(BodyMotion::Dynamic);
+                        out.push_back({id, shape == ColliderShape::ConvexHull || moves});
+                    }
+            }
+        }
+        if (j.is_object() || j.is_array())
+            for (const nlohmann::json& v : j) collect(v, out);
+    }
+    std::unordered_map<AssetId, std::vector<Shape>> shapes_;  // prefabs on their way
+};
+
 class PhysicsPackage final : public Package, public NetcodeHooks {
 public:
     PhysicsPackage() { registerPhysicsAssetLoaders(); }
@@ -165,6 +219,7 @@ public:
 
 private:
     PhysicsSettings settings_;
+    CollisionPreparer preparer_;
 };
 
 }  // namespace

@@ -787,7 +787,7 @@ private:
     InputActionsPanel inputActions_{panels_};
     InspectorPanel inspector_{panels_, assetPicker_, prefabs_};
     InstancesPanel instances_{panels_};
-    MapsPanel mapsPanel_{panels_};
+    MapsPanel mapsPanel_{panels_, assetPicker_};
     NetworkPanel network_{panels_};
     PackageManagerPanel packageManager_{panels_, git_};
     PlaySettingsPanel playSettings_{panels_};
@@ -795,7 +795,7 @@ private:
     PrefsPanel prefs_{panels_};
     ProjectLayoutPanel projectLayout_{panels_};
     ContentBrowserPanel content_{panels_, projectLayout_};
-    ProjectSettingsPanel projectSettings_{panels_, mapsPanel_};
+    ProjectSettingsPanel projectSettings_{panels_, mapsPanel_, assetPicker_};
     SceneViewPanel sceneView_{panels_, palette_};
 };
 
