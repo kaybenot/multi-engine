@@ -111,10 +111,11 @@ Technique: horizons with a visibility mask (Therrien, Levesque, Gilet, "Screen S
 | Level | Resolution | Slices (directions) per pixel | Samples per slice side | Filter iterations |
 |---|---|---|---|---|
 | Low | ¼ on each axis (1/16 of the pixels) | 1 | 6 + 2 far | 3 (history 30 frames) |
-| Medium | ½ on each axis (1/4 of the pixels) | 1 | 8 + 2 far | 4 (history 30 frames) |
-| High | ½ on each axis | 2 | 8 + 2 far | 4 (history 30 frames) |
+| Medium | ¼ on each axis | 1 | 8 + 2 far | 4 (history 30 frames) |
+| High | ¼ on each axis | 2 | 8 + 2 far | 4 (history 30 frames) |
+| Ultra | ½ on each axis (1/4 of the pixels) | 2 | 8 + 2 far | 4 (history 30 frames) |
 
-(Filter iterations as of §20, histories as of §23. To be adjusted by measurement in stages 2–3; budgets: High ≤ 1.0 ms, Medium ≤ 0.6 ms, Low ≤ 0.35 ms including the pyramid, history mips, denoising.)
+(Filter iterations as of §20, histories as of §23, resolutions as of §25: before it Medium and High worked at ½. To be adjusted by measurement in stages 2–3; budgets: High ≤ 1.0 ms, Medium ≤ 0.6 ms, Low ≤ 0.35 ms including the pyramid, history mips, denoising.)
 
 For a low-resolution pixel (depth from the pyramid at the tracing resolution's mip, the normal from the prepass at the texel centre):
 
@@ -231,12 +232,12 @@ Shadows → Sky / Clouds / Fog (compute) → extensions record
 |---|---|---|---|---|
 | Depth pyramid (mips 0–6) | R32F | full + mips | 11.1 MB | yes (own mip views); SSR or SSGI |
 | Colour history (mips 0–6) | RGBA16F | full + mips | 22.1 MB (today 16.6 MB without mips) | yes; SSR or SSGI |
-| SSGI raw A, B | RGBA16F | ½ (High / Medium) | 8.3 MB | from the graph's pool |
+| SSGI raw A, B | RGBA16F | ½ (Ultra; the others ¼) | 8.3 MB | from the graph's pool |
 | SSGI history A, B, C × 2 | RGBA16F (C: normal, history length, the second moment of luminance: §16; twice as wide: §23) | ½ | 33.2 MB | yes |
 | SSGI result A, B × 2 (§23) | RGBA16F | ½ | 16.6 MB | yes (read by materials) |
 | Motion vectors (without TAA) | RG16F | full | 8.3 MB | from the graph's pool |
 
-High in total ≈ 91 MB (of which 16.6 MB, the SSR history, existed already); Low (¼) ≈ 44 MB (the pyramid and colour history stay at full resolution).
+Ultra in total ≈ 91 MB (of which 16.6 MB, the SSR history, existed already); the other levels (¼) ≈ 50 MB (the pyramid and colour history stay at full resolution).
 
 ## 9. Where the code lives
 
@@ -250,7 +251,7 @@ High in total ≈ 91 MB (of which 16.6 MB, the SSR history, existed already); Lo
 | | Full | Compat (Vulkan 1.1+) | WebGPU |
 |---|---|---|---|
 | Depth pyramid, history with mips | full | full | full (a sampled view of the previous mip, storage write-only) |
-| SSGI | as in the settings | at most Medium (`tierLimits`: `ssgiQuality ≤ 2`; measured in the benchmark) | as Compat (the Compat tier; RGBA16F and RGBA8 storage in WebGPU core, 3 storage images per pass) |
+| SSGI | as in the settings | at most High (`tierLimits`: `ssgiQuality ≤ 3`; Medium before §25; measured in the benchmark) | as Compat (the Compat tier; RGBA16F and RGBA8 storage in WebGPU core, 3 storage images per pass) |
 
 All of this is compute with RGBA16F / R32F / RGBA8 storage images (WebGPU core), at most 4 storage images and ≤ 12 sampled textures per pass (WebGPU limits: 4 / 16). The shader entry point is the same at every tier. Limits in `SceneRenderer::tierLimits`. Today Compat disables GTAO and SSR (the prepass was too expensive there); SSGI on Compat has the prepass anyway (contact shadows already enable it there).
 
@@ -268,7 +269,7 @@ All of this is compute with RGBA16F / R32F / RGBA8 storage images (WebGPU core),
 | Where | What |
 |---|---|
 | Map environment (`EnvironmentSettings::ssgi`, volumes, the "Screen Space GI" effect) | `enabled`, `intensity`, `radius` (m), `thickness` (m), `bounce` (0..1), `fallbackIntensity` (sky / `AmbientLight` in unoccluded directions) |
-| Quality levels (`QualityLevel::ssgiQuality`) | 0 off, 1 Low, 2 Medium, 3 High (§4.1) |
+| Quality levels (`QualityLevel::ssgiQuality`) | 0 off, 1 Low, 2 Medium, 3 High, 4 Ultra (§4.1) |
 | C# | volume fields (like other effects), `GraphicsSettings.QualityLevel`; the player override `GraphicsSettings.ScreenSpaceGI` (like contact shadows) |
 
 ## 13. Open issues
@@ -537,3 +538,20 @@ Transparent materials take the cell as if light probes stood there (`meAddGiVolu
 **Test**: `render_tests --gi-transparent-only`. In a room with a window a matte card reads 0.063 as an opaque surface and 0.056 as a transparent one (0.548 with the sky's light), a smooth pane 0.017 and 0.011 (0.237). In the open 0.184 and 0.187. The camera moving past changes the transparent card by no more a frame than the opaque one.
 
 **Cost.** The pass does not depend on the resolution: 31 thousand lookups of places (4 texels each) and a million weights a frame, 960 groups of 32 threads, and 0.5 MB of memory. A transparent pixel makes two more lookups in a small texture.
+
+## 25. Medium and High at a quarter of each axis
+
+After §23 Medium added 3.3 and High 4.7 ms to a frame at 2560 × 1440 (RTX 3070), against 0.8 for Low. The trace is most of it, and its time follows the number of pixels. The light it finds changes slowly over a surface; what is sharp in it comes from the surface's normal and its edges, which the material and the upsampling add in full resolution. So the levels now differ in how many samples a pixel takes, not in how many pixels there are, and the search at half of each axis became a level of its own, **Ultra** (the Ultra preset uses it).
+
+Against the path tracer (`ssgi_quality --motion off`, 640 × 360), mean error / blotches in %:
+
+| level | room with a lamp | room with a window | time for the window's light to fall to a tenth |
+|---|---|---|---|
+| Low | 22.8 / 1.70 | 33.8 / 0.87 | about 1.1 s |
+| Medium | 21.9 / 1.02 | 31.8 / 0.71 | about 1.1 s |
+| High | 20.9 / 0.69 | 33.1 / 0.57 | about 0.8 s |
+| Ultra (High before) | 20.8 / 0.60 | 33.1 / 0.52 | about 0.8 s |
+
+Flicker in the first view of the demo, camera still, change of a block of 16 × 16 pixels a frame, median / 90th percentile: High 0.20 / 0.41 % by day and 0.15 / 0.35 % at night, Ultra 0.19 / 0.39 and 0.15 / 0.34 %.
+
+What is lost: light in gaps narrower than four pixels, and a little more softness where two surfaces of very different light meet far away. The saving is about three quarters of the passes at low resolution; times on a card: [benchmark](ssgi-benchmark.md).

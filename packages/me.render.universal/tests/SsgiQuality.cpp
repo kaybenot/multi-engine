@@ -1,6 +1,6 @@
 // How good screen-space global illumination is (docs/design/ssgi.md, section 20): small scenes that are hard for it, each
 // measured against the path tracer of me.raytracing. Not a test (it takes minutes on a CPU driver): run it by hand.
-//   ssgi_quality [--scene <part of a name>] [--quality 1|2|3|all] [--deferred] [--size <width>x<height>] [--no-taa]
+//   ssgi_quality [--scene <part of a name>] [--quality 1|2|3|4|all] [--deferred] [--size <width>x<height>] [--no-taa]
 //                [--shaders <dir>] [--out <prefix>] [--truth <dir>] [--samples <paths per point>] [--motion off] [--live] [--surface-cache]
 //                [--ao <intensity>] [--ao-radius <m>] [--small-detail <0..1>]
 //   --out: pictures (<prefix>_<scene>_*.ppm);  --truth: a folder that keeps the path tracer's answers between runs
@@ -677,9 +677,10 @@ int main(int argc, char** argv) {
             if (const ShaderHandle h = renderer.createShader(glow)) s.glow = renderer.createMaterial(h, MaterialFile{});
             if (s.glow && calibrate(s)) {
                 result = 0;
-                for (const uint32_t q : {1u, 2u, 3u}) {
+                for (const uint32_t q : {1u, 2u, 3u, 4u}) {
                     if (quality != "all" && quality != std::to_string(q)) continue;
-                    level.ssgiQuality = level.surfaceCacheQuality = level.liveLightQuality = q;
+                    level.ssgiQuality = q;
+                    level.surfaceCacheQuality = level.liveLightQuality = std::min(q, 3u);
                     renderer.setQuality(level);
                     for (const Scene& scene : scenes())
                         if (only.empty() || scene.name.find(only) != std::string::npos) measure(s, scene, q, motion);

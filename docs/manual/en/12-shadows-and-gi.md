@@ -105,7 +105,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 | Bounce | 0..1: the light from the screen (and every further bounce, as the frame's history holds SSGI already). 1 = physical; lower when closed bright rooms get too bright |
 | Sky Intensity | the sky / `AmbientLight` in the directions where nothing is on screen |
 
-**How it works (in short):** at ½ or ¼ resolution, 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky only where the sky really is on screen in that direction (or at the edge of the screen on that side); what is hidden behind something gets the light of what the screen does show. Directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the sky in the proportion in which the view is open: none in a closed room. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
+**How it works (in short):** at ¼ resolution (½ on Ultra), 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky only where the sky really is on screen in that direction (or at the edge of the screen on that side); what is hidden behind something gets the light of what the screen does show. Directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the sky in the proportion in which the view is open: none in a closed room. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
 
 **What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. Transparent materials (glass, smoke) and lit particles get it more coarsely, from the lit surfaces around them, so a window pane in the shade does not reflect the open sky; this works with every live method, and costs nothing in views without them. **Not** (they keep the sky / `AmbientLight`): the water surface, fog, clouds, and transparent materials on the Compat tier and in browsers. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting.
 
@@ -124,7 +124,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 | Symptom | What to do |
 |---|---|
 | A closed bright room too bright | *Bounce* below 1 (e.g. 0.7) |
-| Blotches / noise on walls | higher quality (High: two directions per pixel; Low works at a quarter of the resolution) |
+| Blotches / noise on walls | higher quality (High: two directions per pixel; Ultra: at twice the resolution in each axis) |
 | Too dark behind thin posts / characters | a smaller *Thickness* |
 | Light "leaks" behind thick walls | a larger *Thickness* |
 | Too dark indoors | *Intensity* > 1, lamps (local lights work independently of SSGI) |
