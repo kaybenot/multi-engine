@@ -89,10 +89,21 @@ private:
     struct Lamp {  // as the averages in the cache know it
         Vec3 position;       // the cache's space
         float light = 0.0f;  // follows the lamp in about 12 frames
+        float range = 0.0f;
         uint32_t seen = 0;
     };
     std::unordered_map<uint64_t, Lamp> lamps_;
     bool lampsKnown_ = false;
+    struct Wake {  // around what changed lately, no patch rests
+        Vec3 position;  // the cache's space
+        float radius = 0.0f;
+        uint32_t until = 0;
+    };
+    std::vector<Wake> wakes_;
+    Vec3 sun_;  // direction times brightness, some frames behind
+    uint32_t sunUntil_ = 0;
+    void wake(Vec3 position, float radius);
+    void wakePatches(const SceneLighting& lighting, Vec3 shift, float (&out)[8][4]);
     void switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift, float (&out)[8][4]);
     uint32_t sweepAt_ = 0;
     uint64_t updated_ = UINT64_MAX;  // device frame of the last update

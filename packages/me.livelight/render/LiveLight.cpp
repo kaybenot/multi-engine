@@ -25,8 +25,9 @@ struct LiveParams {
     uint32_t tree[4];
     float treeShift[4];
     float switched[8][4];
+    float wakes[8][4];
 };
-static_assert(sizeof(LiveParams) == 23 * 16);
+static_assert(sizeof(LiveParams) == 31 * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint64_t kPatchBytes = 32;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
@@ -36,6 +37,7 @@ constexpr uint64_t kGuideBytes = 64 * 4;  // LIVE_BINS directions of 8 x 8 pixel
 constexpr float kGuidedShare = 0.5f;      // of the rays
 constexpr float kPatchBlend = 1.0f;       // pixels look at patches up to so many patch sizes away
 constexpr uint32_t kSweepParts = 32;      // the whole table in so many frames
+constexpr uint32_t kFramesAwake = 120;    // after something moved: the light between the walls goes a bounce at a time
 constexpr uint32_t kFramesKept = 180;     // a place nobody asks for
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
@@ -52,7 +54,7 @@ struct PatchQuality {
     uint32_t divisor;
     float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 4, 16, 3, 6, 4, 4}, {24, 8, 24, 4, 8, 2, 3}, {16, 16, 32, 4, 12, 2, 2}};
+constexpr PatchQuality kPatchQuality[3] = {{32, 4, 16, 3, 6, 4, 2}, {24, 8, 24, 4, 8, 2, 1.5f}, {16, 16, 32, 4, 12, 2, 1}};
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -381,7 +383,10 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
 
     LiveParams& p = v->params;
     if (v->clear) lampsKnown_ = false;
-    if (v->updates && patches_) switchedLamps(lights, shift, p.switched);
+    if (v->updates && patches_) {
+        switchedLamps(lights, shift, p.switched);
+        wakePatches(f.view->lighting, shift, p.wakes);
+    }
     const float pixel = 2.0f * std::tan(f.view->fovY * 0.5f) / static_cast<float>(std::max(f.height, 1u));  // size at 1 m
     ScreenEffects::uvToView(in.invProj, p.uvToView);
     set4(p.full, f.width, f.height, 1.0f / static_cast<float>(f.width), 1.0f / static_cast<float>(f.height));
@@ -444,13 +449,17 @@ void LiveLight::switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift,
     const auto follow = [&](Lamp& lamp, float now) {
         const float change = std::abs(now - lamp.light);
         if (change > 0.03f * std::max(now, lamp.light)) news.emplace_back(change, lamp.position);
+        if (change > 0.15f * std::max(now, lamp.light)) wake(lamp.position, lamp.range);
         lamp.light += (now - lamp.light) / 12.0f;
     };
     for (const SceneLight& l : lights) {
         if (l.id == 0 || l.type == LightType::Directional) continue;
         const float now = (0.2126f * l.color[0] + 0.7152f * l.color[1] + 0.0722f * l.color[2]) * shaderIntensity(l, 1.0f);
         Lamp& lamp = lamps_[l.id];
-        lamp.position = l.position + shift;
+        const Vec3 at = l.position + shift;
+        if (lamp.seen != 0 && lengthSq(at - lamp.position) > 1e-6f) wake(at, l.range);
+        lamp.position = at;
+        lamp.range = l.range;
         if (lamp.seen == 0 && !lampsKnown_) lamp.light = now;  // (a map that begins: nothing is out of date)
         lamp.seen = tick_;
         follow(lamp, now);
@@ -466,6 +475,42 @@ void LiveLight::switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift,
         const Vec3 at = i < count ? news[i].second : Vec3{};
         set4(out[i], at.x, at.y, at.z, i < count ? news[i].first : 0.0f);
     }
+}
+
+void LiveLight::wake(Vec3 position, float radius) {
+    Wake* w = nullptr;
+    for (Wake& other : wakes_) {
+        const float apart = std::sqrt(lengthSq(other.position - position));
+        if (apart + radius <= other.radius * 1.25f) w = &other;  // (inside of one, or it moved on a little)
+    }
+    if (!w && wakes_.size() == 8) {  // too many: the nearest one grows
+        w = &*std::min_element(wakes_.begin(), wakes_.end(), [&](const Wake& a, const Wake& b) { return lengthSq(a.position - position) < lengthSq(b.position - position); });
+        w->radius = std::max(w->radius, std::sqrt(lengthSq(w->position - position)) + radius);
+    }
+    if (!w) {
+        w = &wakes_.emplace_back();
+        w->position = position;
+        w->radius = radius;
+    }
+    w->until = tick_ + kFramesAwake;
+}
+
+// A patch that has come to rest is asked less often and would notice late that its light changes. Where a door moves, a lamp is
+// switched or the sun jumps we know it: there every patch is awake for a while.
+void LiveLight::wakePatches(const SceneLighting& lighting, Vec3 shift, float (&out)[8][4]) {
+    const float light = lighting.sunIntensity * (0.2126f * lighting.sunColor[0] + 0.7152f * lighting.sunColor[1] + 0.0722f * lighting.sunColor[2]);
+    const Vec3 sun = lighting.sunDirection * light;
+    if (lengthSq(sun - sun_) > 0.03f * 0.03f * std::max(lengthSq(sun), lengthSq(sun_))) sunUntil_ = tick_ + kFramesAwake;
+    sun_ = sun_ + (sun - sun_) * (1.0f / 12.0f);
+    for (const LiveScene::Moved& m : scene_.moved()) wake(m.position + shift, m.radius * 5.0f);
+    std::erase_if(wakes_, [&](const Wake& w) { return static_cast<int32_t>(w.until - tick_) <= 0; });
+    for (size_t i = 0; i < 8; ++i) {
+        if (i < wakes_.size())
+            set4(out[i], wakes_[i].position.x, wakes_[i].position.y, wakes_[i].position.z, wakes_[i].radius);
+        else
+            set4(out[i], 0, 0, 0, 0);
+    }
+    if (static_cast<int32_t>(sunUntil_ - tick_) > 0) set4(out[0], 0, 0, 0, 1e9f);
 }
 
 void LiveLight::beginCache(rhi::CommandList& cmd, View& v) {
