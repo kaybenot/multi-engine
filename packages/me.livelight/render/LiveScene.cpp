@@ -48,9 +48,11 @@ void built(rhi::CommandList& cmd, rhi::Stages next) {
 
 }  // namespace
 
-bool LiveScene::init(SceneRenderer& renderer, rhi::Device& device) {
+bool LiveScene::init(SceneRenderer& renderer, rhi::Device& device, bool ownTree) {
     renderer_ = &renderer;
     device_ = &device;
+    ownTree_ = ownTree;
+    if (ownTree_) trees_.init(device);
     return true;
 }
 
@@ -95,6 +97,8 @@ void LiveScene::shutdown() {
         }
         frame.clear();
     }
+    tree_ = nullptr;
+    trees_.shutdown();
     destroy(scratch_);
     items_.clear();
     looks_.clear();
@@ -116,7 +120,7 @@ void LiveScene::nextFrame() {
         for (const auto& view : items_)
             for (Kept& k : view->now) k.entry = nullptr;
     std::erase_if(ground_, [&](auto& g) {
-        if (g.second.used + 4 > frame_) return false;
+        if (g.second.used + (ownTree_ ? 60 : 4) > frame_) return false;
         if (g.second.structure) device_->destroyAccelerationStructure(g.second.structure);
         for (Buffer* b : {&g.second.vertices, &g.second.indices, &g.second.staging}) destroy(*b);
         return true;
@@ -277,12 +281,13 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
                 device_->destroyAccelerationStructure(m.structure);
                 m.structure = {};
             }
+            if (m.serial != serial) m.tree.reset();
             m.serial = serial;
             m.vertices = device_->bufferAddress(b.vertices) + b.vertexOffset();
             m.indices = device_->bufferAddress(b.indices) + b.indexOffset() + uint64_t{k.mesh.firstIndex} * 4;
             m.triangles = k.mesh.indexCount / 3;
         }
-        if (!m.structure) waiting_.push_back(static_cast<uint32_t>(i));
+        if (!there(m)) waiting_.push_back(static_cast<uint32_t>(i));
         inside_.push_back(static_cast<uint32_t>(i));
     }
     replaced_ = !first && asked > 0 && seen * 2 < asked;
@@ -310,10 +315,160 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
             }
 }
 
+// What rays read about an object.
+LiveInstance LiveScene::recordOf(const Kept& k, const MaterialLook& look, uint64_t vertices, uint64_t indices) {
+    LiveInstance r;
+    r.vertices = vertices;
+    r.indices = indices;
+    for (int c = 0; c < 3; ++c) {
+        r.baseColor[c] = look.baseColor[c] * k.color[c];
+        r.emission[c] = look.emission[c];
+    }
+    r.baseMap = look.baseMap;
+    r.emissionMap = look.emissionMap;
+    r.cutoff = look.cutoff;
+    r.smoothness = look.vertexColor ? 0.25f : look.smoothness;  // (default.slang)
+    r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip ? kClip : 0u) | (k.moves ? kMoves : 0u);
+    return r;
+}
+
+bool LiveScene::uploadGround(rhi::CommandList& cmd, GroundMesh& g) {
+    using namespace rhi;
+    const uint64_t vertexBytes = g.piece->vertices.size() * sizeof(MeshVertex), indexBytes = g.piece->indices.size() * 4;
+    const BufferUsage usage = buffer_usage::DeviceAddress | buffer_usage::Storage | buffer_usage::TransferDst | (ownTree_ ? 0u : buffer_usage::AccelerationStructureInput);
+    if (!reserve(g.vertices, vertexBytes, usage, Memory::GpuOnly, "Live light ground vertices") || !reserve(g.indices, indexBytes, usage, Memory::GpuOnly, "Live light ground indices") ||
+        !reserve(g.staging, vertexBytes + indexBytes, buffer_usage::TransferSrc, Memory::Upload, "Live light ground upload"))
+        return false;
+    std::memcpy(g.staging.mapped, g.piece->vertices.data(), vertexBytes);
+    std::memcpy(g.staging.mapped + vertexBytes, g.piece->indices.data(), indexBytes);
+    device_->flush(g.staging.buffer, 0, vertexBytes + indexBytes);
+    cmd.copyBuffer(g.staging.buffer, g.vertices.buffer, BufferCopy{0, 0, vertexBytes});
+    cmd.copyBuffer(g.staging.buffer, g.indices.buffer, BufferCopy{vertexBytes, 0, indexBytes});
+    return true;
+}
+
+// A tree over the objects may be some frames old: what it points at must still be what it was.
+bool LiveScene::stillThere(const ShownList& shown) const {
+    for (const Shown& m : shown.meshes) {
+        SceneRenderer::MeshBuffers b;
+        if (!renderer_->meshBuffers(m.mesh.mesh, b) || renderer_->meshSerial(m.mesh.mesh) != m.serial ||
+            m.record.vertices != device_->bufferAddress(b.vertices) + b.vertexOffset() || m.record.indices != device_->bufferAddress(b.indices) + b.indexOffset() + uint64_t{m.mesh.firstIndex} * 4)
+            return false;
+    }
+    return std::all_of(shown.ground.begin(), shown.ground.end(), [&](uint64_t id) { return ground_.contains(id); });
+}
+
+// The scene without ray tracing units: trees of our own (LiveTree.h).
+bool LiveScene::buildTree(rhi::CommandList& cmd) {
+    using namespace rhi;
+    const size_t index = nextSlot_ - 1;
+    const std::vector<Kept>& kept = view_->now;
+    const std::span<const DrawItem> items = renderer_->frameItems();
+    cmd.barrier(MemoryBarrier{stage::Copy | stage::ComputeShader, access::TransferWrite | access::ShaderWrite, stage::Copy | stage::ComputeShader, access::TransferRead | access::ShaderRead});
+    trees_.advance(cmd);
+    for (const uint64_t id : groundHere_) {
+        GroundMesh& g = ground_[id];
+        if (g.tree || !g.piece) continue;
+        if (uploadGround(cmd, g)) g.tree = trees_.build(g.piece);
+    }
+    for (const uint32_t i : waiting_) {
+        Mesh& m = *kept[i].entry;
+        SceneRenderer::MeshBuffers b;
+        if (m.tree || trianglesLeft_ == 0 || !renderer_->meshBuffers(kept[i].mesh.mesh, b)) continue;
+        trianglesLeft_ -= std::min<uint64_t>(trianglesLeft_, m.triangles);
+        m.tree = trees_.read(cmd, b.vertices, b.vertexOffset(), b.vertexCount, b.indices, b.indexOffset() + uint64_t{kept[i].mesh.firstIndex} * 4, kept[i].mesh.indexCount);
+    }
+    cmd.barrier(MemoryBarrier{stage::Copy, access::TransferWrite, stage::ComputeShader, access::ShaderRead});
+
+    // --- the view's objects
+    auto known = std::make_shared<ShownList>();
+    std::vector<LiveTree::Item> objects;
+    objects.reserve(inside_.size() + groundHere_.size());
+    known->objects.reserve(objects.capacity());
+    std::unordered_set<const Mesh*> listed;
+    const size_t total = inside_.size() + groundHere_.size();
+    for (const uint32_t i : inside_) {
+        const Kept& k = kept[i];
+        const Mesh& m = *k.entry;
+        if (!there(m)) {
+            ++stats_.waiting;
+            continue;
+        }
+        Shown s;
+        s.material = k.material;
+        s.mesh = k.mesh;
+        s.serial = m.serial;
+        s.ownValues = items[i].values != nullptr;
+        std::copy_n(k.color, 3, s.color);
+        s.record = recordOf(k, s.ownValues ? renderer_->materialLook(k.material, items[i].values) : looks_[k.material].look, m.vertices, m.indices);
+        LiveTree::Item o;
+        o.mesh = m.tree;
+        std::copy_n(k.rows, 12, o.rows);
+        o.mask = kSeen | (items[i].castShadows ? kCasts : 0u);
+        o.clip = (s.record.flags & kClip) != 0;
+        o.tag = static_cast<uint32_t>(known->objects.size());
+        objects.push_back(std::move(o));
+        if (listed.insert(&m).second) known->meshes.push_back(s);
+        known->objects.push_back(s);
+    }
+    for (const uint64_t id : groundHere_) {
+        const GroundMesh& g = ground_[id];
+        if (!LiveTree::ready(g.tree)) {
+            ++stats_.waiting;
+            continue;
+        }
+        Shown s;
+        s.record.vertices = device_->bufferAddress(g.vertices.buffer);
+        s.record.indices = device_->bufferAddress(g.indices.buffer);
+        s.record.flags = kVertexColor;
+        const Vec3 at = g.piece->origin - WorldPosition(origin_);
+        LiveTree::Item o;
+        o.mesh = g.tree;
+        const float rows[12] = {1, 0, 0, at.x, 0, 1, 0, at.y, 0, 0, 1, at.z};
+        std::copy_n(rows, 12, o.rows);
+        o.mask = kSeen | kCasts;
+        o.tag = static_cast<uint32_t>(known->objects.size());
+        objects.push_back(std::move(o));
+        known->ground.push_back(id);
+        known->objects.push_back(s);
+    }
+    if (replaced_ && stats_.waiting * 2 > total) complete_ = false;
+    if (stats_.waiting * 10 <= total && (total > 0 || trees_.waiting() == 0)) complete_ = true;
+
+    const LiveTree::Scene* before = trees_.last(index);
+    const bool now = before && before->valid && !stillThere(*static_cast<const ShownList*>(before->known.get()));
+    tree_ = &trees_.scene(cmd, index, std::move(objects), std::move(known), origin_, now);
+    if (!tree_->valid) return false;
+    // --- what they look like, in the order of the tree. The material's part as it is now: its textures' places may have changed
+    const ShownList& shown = *static_cast<const ShownList*>(tree_->known.get());
+    if (!reserve(slot_->records, std::max<uint64_t>(tree_->items.size(), 256) * sizeof(LiveInstance), buffer_usage::Storage, Memory::Upload, "Live light instance looks")) return false;
+    auto* records = reinterpret_cast<LiveInstance*>(slot_->records.mapped);
+    for (size_t i = 0; i < tree_->items.size(); ++i) {
+        const Shown& s = shown.objects[tree_->items[i].tag];
+        LiveInstance record = s.record;
+        if (s.mesh.indexCount != 0) {
+            const MaterialLook& look = lookOf(s.material);
+            record.baseMap = look.baseMap;
+            record.emissionMap = look.emissionMap;
+            for (int c = 0; c < 3 && !s.ownValues; ++c) {
+                record.baseColor[c] = look.baseColor[c] * s.color[c];
+                record.emission[c] = look.emission[c];
+            }
+        }
+        std::memcpy(&records[i], &record, sizeof(record));
+    }
+    if (!tree_->items.empty()) device_->flush(slot_->records.buffer, 0, tree_->items.size() * sizeof(LiveInstance));
+    stats_.instances = static_cast<uint32_t>(tree_->items.size());
+    stats_.meshes = static_cast<uint32_t>(meshes_.size());
+    for (const auto& [key, m] : meshes_) stats_.bytes += LiveTree::bytes(m.tree);
+    return true;
+}
+
 bool LiveScene::build(rhi::CommandList& cmd) {
     using namespace rhi;
     ME_PROFILE_SCOPE("Render: live light structures");
     if (!view_) return false;
+    if (ownTree_) return buildTree(cmd);
     const std::vector<Kept>& kept = view_->now;
     const std::span<const DrawItem> items = renderer_->frameItems();
     const uint64_t align = device_->caps().accelerationScratchAlignment;
@@ -339,17 +494,8 @@ bool LiveScene::build(rhi::CommandList& cmd) {
     for (const uint64_t id : groundHere_) {
         GroundMesh& g = ground_[id];
         if (g.structure || !g.piece) continue;
-        const uint64_t vertexBytes = g.piece->vertices.size() * sizeof(MeshVertex), indexBytes = g.piece->indices.size() * 4;
         AccelerationGeometry geometry;
-        if (!reserve(g.vertices, vertexBytes, kInput | buffer_usage::TransferDst, Memory::GpuOnly, "Live light ground vertices") ||
-            !reserve(g.indices, indexBytes, kInput | buffer_usage::TransferDst, Memory::GpuOnly, "Live light ground indices") ||
-            !reserve(g.staging, vertexBytes + indexBytes, buffer_usage::TransferSrc, Memory::Upload, "Live light ground upload"))
-            continue;
-        std::memcpy(g.staging.mapped, g.piece->vertices.data(), vertexBytes);
-        std::memcpy(g.staging.mapped + vertexBytes, g.piece->indices.data(), indexBytes);
-        device_->flush(g.staging.buffer, 0, vertexBytes + indexBytes);
-        cmd.copyBuffer(g.staging.buffer, g.vertices.buffer, BufferCopy{0, 0, vertexBytes});
-        cmd.copyBuffer(g.staging.buffer, g.indices.buffer, BufferCopy{vertexBytes, 0, indexBytes});
+        if (!uploadGround(cmd, g)) continue;
         geometry.vertices = g.vertices.buffer;
         geometry.vertexStride = sizeof(MeshVertex);
         geometry.vertexCount = static_cast<uint32_t>(g.piece->vertices.size());
@@ -454,19 +600,7 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         std::memcpy(&records[at], &look, sizeof(look));
     };
     const auto writeItem = [&](uint32_t at, const Kept& k, const DrawItem& item, const MaterialLook& look, uint64_t structure, uint64_t vertices, uint64_t indices) {
-        LiveInstance r;
-        r.vertices = vertices;
-        r.indices = indices;
-        for (int c = 0; c < 3; ++c) {
-            r.baseColor[c] = look.baseColor[c] * k.color[c];
-            r.emission[c] = look.emission[c];
-        }
-        r.baseMap = look.baseMap;
-        r.emissionMap = look.emissionMap;
-        r.cutoff = look.cutoff;
-        r.smoothness = look.vertexColor ? 0.25f : look.smoothness;  // (default.slang)
-        r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip ? kClip : 0u) | (k.moves ? kMoves : 0u);
-        write(at, structure, k.rows, kSeen | (item.castShadows ? kCasts : 0u), r);
+        write(at, structure, k.rows, kSeen | (item.castShadows ? kCasts : 0u), recordOf(k, look, vertices, indices));
     };
     JobSystem::instance().parallelFor(inside_.size(), kItemGrain, [&](size_t begin, size_t end, unsigned) {
         for (size_t at = begin; at < end; ++at) {

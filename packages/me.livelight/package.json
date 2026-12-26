@@ -4,11 +4,12 @@
   "version": "0.1.0",
   "engine": "0.8.0",
   "category": "Rendering",
-  "description": "Light from the surroundings and reflections found with rays every frame, also of what is not on screen: an open door, a lamp that moves, a sun that sets light a room at once, without a bake. For graphics cards with ray tracing; every other one keeps showing the map's bake, light probes, screen-space GI and reflections. Turned on per map with the Live Light effect of a volume.",
+  "description": "Light from the surroundings and reflections found with rays every frame, also of what is not on screen: an open door, a lamp that moves, a sun that sets light a room at once, without a bake. Two ways: Live Light traces rays from the pixels, on graphics cards with ray tracing; the Surface Cache keeps the light on patches of the surfaces in view, on other cards too. Turned on per map with an effect of a volume.",
   "author": "Multi Engine",
   "license": "MIT",
   "dependencies": {
     "me.graphics": "^0.4.0",
+    "me.raytracing": "^0.1.0",
     "me.render.universal": "^0.4.0",
     "me.rendering": "^0.4.0"
   },

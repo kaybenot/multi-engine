@@ -499,7 +499,7 @@ void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, c
     quality_.ambientOcclusion = quality_.screenSpaceReflections = quality_.motionBlur = quality_.depthOfField = false;
     quality_.contactShadowSteps = 0;
     quality_.ssgiQuality = 0;
-    quality_.liveLightQuality = 0;
+    quality_.liveLightQuality = quality_.surfaceCacheQuality = 0;
     quality_.skyUpdateFrames = 1;
 
     SceneView sideView = view;
@@ -1239,7 +1239,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // screen-space global illumination (docs/design/ssgi.md): replaces GTAO, needs the prepass (with alpha clip)
     const ExtensionTracing& traced = build_.traced;
     const bool wantTraced = build_.tracer && anyOpaque;
-    const bool wantSSGI = ssgi_ && effects_ && ((view.environment.ssgi.enabled && quality_.ssgiQuality > 0) || traced.light) && !view.orthographic &&
+    const bool wantSSGI = ssgi_ && effects_ && (globalIlluminationOf(view.environment, quality_).screenSpace || traced.light) && !view.orthographic &&
                           !prepassSpirv_.empty() && anyOpaque;
     if (wantSSGI || wantTraced) prepassAlphaClip_ = true;
     ScreenSpaceGI::Inputs ssgiOff;  // off for this view: placeholders in the frame set, the history forgotten

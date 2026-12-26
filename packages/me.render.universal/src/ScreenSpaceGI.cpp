@@ -196,7 +196,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     const bool wasActive = t.active;
     t.active = false;
     const ScreenSpaceGISettings& s = in.env->ssgi;
-    if ((!in.traced && (!s.enabled || in.quality == 0)) || !in.pyramid || !in.normals || !in.motion || !in.frameSet || !in.frameOffset) {
+    if ((!in.traced && in.quality == 0) || !in.pyramid || !in.normals || !in.motion || !in.frameSet || !in.frameOffset) {
         if (wasActive) {  // off: forget the history (a fresh start when it comes back)
             for (int i = 0; i < 2; ++i) t.historyA[i].valid = t.historyB[i].valid = t.historyC[i].valid = false;
         }

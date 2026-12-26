@@ -80,9 +80,11 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     // tier has none, effects bind the buffers as storage buffers instead
     const bool compat = ctx_->caps().tier == rhi::Tier::Compat;
     const rhi::BufferUsage rays = ctx_->caps().rayQuery ? rhi::buffer_usage::AccelerationStructureInput : 0u;  // (extensions that trace: me.livelight)
-    const rhi::BufferUsage vertexUsage = rays | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+    // (without ray tracing units those extensions read a mesh back and build a tree of their own)
+    const rhi::BufferUsage read = compat ? 0u : rhi::buffer_usage::TransferSrc;
+    const rhi::BufferUsage vertexUsage = rays | read | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                            (skinned || compat ? rhi::buffer_usage::Storage : 0u);
-    const rhi::BufferUsage indexUsage = rays | rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+    const rhi::BufferUsage indexUsage = rays | read | rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                           (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
     // meshes share buffers (one multi-draw covers many of them); of skinned ones only the indices: they are drawn from the

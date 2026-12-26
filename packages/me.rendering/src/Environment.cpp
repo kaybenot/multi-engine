@@ -34,7 +34,7 @@ enum EffectIndex : uint16_t {
     kExposure, kTonemapping, kBloom, kColorAdjustments, kWhiteBalance, kLiftGammaGain, kShadowsMidtonesHighlights,
     kSplitToning, kVignette, kChromaticAberration, kLensDistortion, kFilmGrain,
     kSky, kGradientSky, kCubemapSky, kPhysicalSky, kFog, kClouds, kCloudLayer,
-    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi, kLiveLight, kWind,
+    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kGi, kSsgi, kSurfaceCache, kLiveLight, kWind,
 };
 
 #define ME_ENV_OFFSET(path) static_cast<uint32_t>(offsetof(EnvironmentSettings, path))
@@ -65,10 +65,16 @@ const std::vector<EnvironmentEffect> kEffects = {
     {"ssr", "Screen Space Reflections", "Lighting",
      "Reflections of what is on screen, sharp on smooth surfaces (water, wet floors, metal), blurred on rougher ones. "
      "Where the screen does not show the reflected thing: the sky, or with Screen Space GI the light of the surroundings."},
+    {"gi", "Global Illumination", "Lighting",
+     "Which way finds the light from the surroundings on this map. Every one has its own effect with its settings; where the graphics card or "
+     "the quality level cannot do the chosen one, the next simpler one runs. Players can choose another (C#: GraphicsSettings.GlobalIllumination)."},
     {"ssgi", "Screen Space GI", "Lighting",
      "Light bounced off what is on screen (a red wall tints the floor, rooms darker than the yard), every frame, no baking: follows a "
      "moving sun and lamps. Directions nothing on screen covers get the sky / AmbientLight. Replaces Ambient Occlusion while on. "
      "Quality per level (Quality > Screen space GI)."},
+    {"surfaceCache", "Surface Cache GI", "Lighting",
+     "The light from the surroundings kept on patches of the surfaces in view, a few rays per patch and frame: calm and cheap, also from what is "
+     "not on screen, without a bake. Runs without ray tracing hardware too, faster with it. Quality per level (Quality > Surface cache)."},
     {"liveLight", "Live Light (Ray Tracing)", "Lighting",
      "Light from the surroundings and reflections found with rays every frame, also of what is not on screen: follows doors, lamps and the sun "
      "everywhere, without a bake. Needs a graphics card with ray tracing; others show the map's bake, light probes, Screen Space GI and "
@@ -273,6 +279,11 @@ std::vector<EnvironmentParam> makeParams() {
     add(kSsr, "thickness", "Thickness (m)", K::Float, ME_ENV_OFFSET(ssr.thickness), 0.01f, 5);
     add(kSsr, "minSmoothness", "Min Smoothness", K::Float, ME_ENV_OFFSET(ssr.minSmoothness), 0, 1,
         "Surfaces at least this smooth get screen-space reflections (faded in over 0.15). Rougher surfaces get blurrier ones.");
+    add(kGi, "method", "Method", K::Enum, ME_ENV_OFFSET(gi.method), 0, 0,
+        "From the effects: the best one turned on of Live Light, Surface Cache GI and Screen Space GI. Baked: lightmaps, light probes and the sky "
+        "alone. Screen Space: cheap, only light from what is on screen. Surface Cache: light from everywhere, calm, small shapes come from the "
+        "screen. Ray Traced: the finest, needs a graphics card with ray tracing.",
+        {"From The Effects", "Baked Only", "Screen Space", "Surface Cache", "Ray Traced"});
     add(kSsgi, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(ssgi.enabled));
     add(kSsgi, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(ssgi.intensity), 0, 4);
     add(kSsgi, "radius", "Radius (m)", K::Float, ME_ENV_OFFSET(ssgi.radius), 0.25f, 20,
@@ -283,6 +294,18 @@ std::vector<EnvironmentParam> makeParams() {
         "Light from the screen (and every further bounce through it). Below 1: less light piling up in closed bright rooms.");
     add(kSsgi, "fallbackIntensity", "Sky Intensity", K::Float, ME_ENV_OFFSET(ssgi.fallbackIntensity), 0, 2,
         "The sky / AmbientLight in the directions nothing on screen covers.");
+    add(kSurfaceCache, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(surfaceCache.enabled));
+    add(kSurfaceCache, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(surfaceCache.intensity), 0, 4);
+    add(kSurfaceCache, "range", "Range (m)", K::Float, ME_ENV_OFFSET(surfaceCache.range), 5, 1000,
+        "How far rays reach, and how far around the camera objects count. Smaller: less work in big maps.");
+    add(kSurfaceCache, "bounce", "Bounce", K::Float, ME_ENV_OFFSET(surfaceCache.bounce), 0, 1,
+        "Light surfaces give back, every bounce again. Below 1: less light piling up in closed bright rooms.");
+    add(kSurfaceCache, "patchSize", "Patch Size (m)", K::Float, ME_ENV_OFFSET(surfaceCache.patchSize), 0.05f, 2,
+        "The smallest patches, near the camera (larger ones farther away). Smaller: finer light, more to compute.");
+    add(kSurfaceCache, "settleFrames", "Settle Frames", K::Float, ME_ENV_OFFSET(surfaceCache.settleFrames), 2, 256,
+        "Frames a patch's light is averaged over. Fewer: follows changes faster; more: calmer.");
+    add(kSurfaceCache, "smallDetail", "Small Detail", K::Float, ME_ENV_OFFSET(surfaceCache.smallDetail), 0, 1,
+        "How much things smaller than a patch shade and color what is next to them, looked up on the screen.");
     add(kLiveLight, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(liveLight.enabled));
     add(kLiveLight, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(liveLight.intensity), 0, 4);
     add(kLiveLight, "range", "Range (m)", K::Float, ME_ENV_OFFSET(liveLight.range), 5, 1000,
