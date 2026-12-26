@@ -608,6 +608,7 @@ int main(int argc, char** argv) {
     // (far cascades in turn), --contact (contact shadows), --sun-step <degrees>
     bool casterOcclusion = true, tileOcclusion = true;  // (sun: not in the tiles of lamps)
     bool noFit = false, staggered = false, contact = false;
+    int depthOfField = 0;  // --dof 1|2: depth of field in every scene, Gaussian or Bokeh (docs/design/depth-of-field.md), with the focus at 6 m
     // --crowd-static: the characters of "crowd" cast no shadows (atlas tiles stay cached); --no-shadow-cache:
     // every atlas tile every frame (with both: what the static casters of the tiles cost)
     bool crowdStatic = false, noShadowCache = false;
@@ -689,6 +690,7 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--own-tree") == 0) ownTree = true;
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
+        else if (std::strcmp(argv[i], "--dof") == 0 && i + 1 < argc) depthOfField = std::clamp(std::atoi(argv[++i]), 0, 2);
         else if (std::strcmp(argv[i], "--probes") == 0 && i + 1 < argc)
             probes = static_cast<int>(std::strcmp(argv[++i], "live") == 0 ? ReflectionProbeMode::Live : ReflectionProbeMode::OnDemand);
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
@@ -819,6 +821,11 @@ int main(int argc, char** argv) {
         if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
         if (everyFrame) s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
         if (contact) s.shadows.contact.enabled = true;
+        if (depthOfField > 0) {
+            s.view.environment.depthOfField.mode = depthOfField;
+            s.view.environment.depthOfField.focusDistance = 6.0f;
+            s.view.environment.depthOfField.aperture = 2.8f;
+        }
         for (int i = 0; probes >= 0 && i < 8; ++i) {
             SceneReflectionProbe p;
             p.id = 9000 + static_cast<uint64_t>(i);
