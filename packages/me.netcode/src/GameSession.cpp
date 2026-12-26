@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <format>
 
+#include "me/core/JobSystem.h"  // kThreads
 #include "me/core/Log.h"
 #include "me/maps/MapFiles.h"
 #include "me/netcode/NetcodeHooks.h"
@@ -217,7 +218,10 @@ void GameSession::apply() {
             return;  // the request stays: asked again with the next update
         }
     }
-    if (request_ == Request::None) return;
+    if (request_ == Request::None) {
+        if (starting_) continueLocalGame();
+        return;
+    }
     // A client that has started connecting cannot go elsewhere: a new one (fresh game code). An
     // offline one (the menu) just goes, its game code keeps running.
     const bool reuse = first().client && first().client->phase() == ClientHost::Phase::Offline && mode_ == SessionMode::None;
@@ -230,7 +234,8 @@ void GameSession::apply() {
             seat->screen.beginMap(start ? start->name : std::string());
             if (start) seat->screen.setMapDocument(start->loadingScreen);
         }
-        if (!screensCover()) return;  // the request stays: the next update asks again
+        const bool read = !kThreads || !watched() || clientMapRead(request_ == Request::Local ? start : setup_.maps.find(defaultMap_), reuse);
+        if (!screensCover() || !read) return;  // the request stays: the next update asks again
     }
     const Request request = std::exchange(request_, Request::None);
     saveLocalGame();  // leaving a local game: into its slot first, while the player is still in it
@@ -242,20 +247,12 @@ void GameSession::apply() {
     }
     stopLocal();
     switch (request) {
-        case Request::Local: {
+        case Request::Local:
             game_ = requestedGame_;
-            std::string error;
-            if (!startLocalServer(&error)) {
-                logError("local game: {}", error);
-                for (auto& seat : seats_) seat->screen.cancelMap();
-                mode_ = SessionMode::None;
-                break;
-            }
-            mode_ = SessionMode::Local;
-            logInfo("local game: {}{}", game_.map.empty() ? std::string("default map") : game_.map,
-                    game_.save.empty() ? std::string() : " (saved game " + game_.save + ")");
-            break;
-        }
+            mode_ = SessionMode::None;
+            starting_ = true;
+            continueLocalGame();
+            return;
         case Request::Remote:
             address_ = requestedAddress_;
             mode_ = SessionMode::Remote;
@@ -263,11 +260,54 @@ void GameSession::apply() {
             break;
         default: mode_ = SessionMode::None; break;
     }
+    startClients();
+}
+
+// Whether the entities the next clients start with are read (reuse: the first player's client stays, with the map it has).
+bool GameSession::clientMapRead(const MapDefinition* map, bool reuse) {
+    if (!map || !setup_.clientScenes || (reuse && seats_.size() == 1)) return true;
+    if (clientMap_ && clientMapName_ == map->name) return true;
+    clientMapName_ = map->name;
+    clientMap_ = setup_.clientScenes->request(map->name, MapPart::Client);
+    return clientMap_ != nullptr;
+}
+
+double GameSession::startBudget() const { return watched() ? std::max<double>(setup_.loadingScreen.coveredFrameMs, 1.0) : 0.0; }
+
+void GameSession::continueLocalGame() {
+    if (!local_) makeLocalServer();
+    if (local_->running()) {
+        local_->server().continueStarts();
+    } else {
+        const MapDefinition* first = local_->settings().openDefaultMap ? setup_.maps.defaultMap() : nullptr;
+        if (kThreads && watched() && first && !local_->prepare(first->name)) return;
+        if (!local_->start()) {
+            logError("local game: the server did not start");
+            local_.reset();
+            starting_ = false;
+            for (auto& seat : seats_) seat->screen.cancelMap();
+            startClients();
+            return;
+        }
+        local_->server().setMapReady([this](ClientId client, const std::string& map) { return localMapReady(client, map); });
+        if (!local_->settings().openDefaultMap) loadLocalGame();
+    }
+    if (local_->server().starting()) return;
+    if (setup_.serverLoop == LocalServerLoop::Thread) local_->startThread();  // everything is there: it may tick now
+    starting_ = false;
+    mode_ = SessionMode::Local;
+    logInfo("local game: {}{}", game_.map.empty() ? std::string("default map") : game_.map,
+            game_.save.empty() ? std::string() : " (saved game " + game_.save + ")");
+    startClients();
+}
+
+void GameSession::startClients() {
     if (!first().client) createClient(first());
     first().client->setSettings(mode_ == SessionMode::Local ? setup_.localClient : setup_.remoteClient);
     // the others on this screen come along; back in the menu only the first player has a client
     if (mode_ != SessionMode::None)
         for (size_t i = 1; i < seats_.size(); ++i) createClient(*seats_[i]);
+    clientMap_.reset();
 }
 
 bool GameSession::screensCover() {
@@ -277,6 +317,7 @@ bool GameSession::screensCover() {
 }
 
 void GameSession::updateLoadingScreens() {
+    if (starting_) return;
     for (auto& seat : seats_) {
         LoadingScreen& screen = seat->screen;
         ClientHost* client = seat->client.get();
@@ -294,52 +335,64 @@ void GameSession::updateLoadingScreens() {
 // Alone in a local game: the world waits until the player sees it (after a change of map; not while the game's code waits
 // for something, which may be the server).
 void GameSession::holdLocalGame() {
-    if (!local_ || !local_->running()) return;
-    bool hold = setup_.loadingScreen.pauseLocalGame && mode_ == SessionMode::Local && first().client && local_->remoteConnections() == 0;
+    if (starting_ || !local_ || !local_->running()) return;
+    bool hold = setup_.loadingScreen.pauseLocalGame && mode_ == SessionMode::Local && first().client;
     for (const auto& seat : seats_)
         if (hold && seat->client) hold = waitsBehindLoadingScreen(*seat->client);
-    auto guard = local_->lock();
-    local_->server().setHeld(hold);
+    local_->holdUnlessShared(hold);
 }
 
-bool GameSession::startLocalServer(std::string* error) {
+// Before the server of this game makes an instance of a map for a player (their client hears of the move when it is
+// there): the files are read and the player's screen covers the picture, because placing the map and starting its game
+// code happen between two frames.
+bool GameSession::localMapReady(ClientId client, const std::string& map) {
+    if (!watched()) return true;
+    if (local_->threaded()) return local_->prepare(map);  // on the server's thread: no frame waits for it, and the screens are not its
+    local_->server().setStartBudget(startBudget());
+    const auto seat = std::find_if(seats_.begin(), seats_.end(), [&](const auto& s) { return s->client && s->client->id() == client; });
+    if (seat == seats_.end()) return !kThreads || local_->prepare(map);  // a friend who plays along
+    LoadingScreen& screen = (*seat)->screen;
+    if (!screen.changingMap() || screen.map() != map) {
+        screen.beginMap(map);
+        if (const MapDefinition* def = setup_.maps.find(map)) screen.setMapDocument(def->loadingScreen);
+    }
+    const bool covered = !screen.covers() || screen.covered();
+    return kThreads ? local_->prepare(map) && covered : covered;
+}
+
+void GameSession::makeLocalServer() {
     if (!defaultMap_.empty()) setup_.maps.setDefault(game_.map.empty() ? defaultMap_ : game_.map);
     LocalServer::Settings settings;
     settings.server = setup_.localServer;
     settings.localAccount = true;
     settings.remoteSnapshotBudgetBytes = setup_.remoteSnapshotBudgetBytes;
     // LocalGame::save: the game's slot. Saved before: continued; otherwise a new game saved there later.
-    const bool load = !game_.save.empty() && saveGameExists(game_.save);
-    settings.openDefaultMap = !load;
+    settings.openDefaultMap = game_.save.empty() || !saveGameExists(game_.save);
+    settings.startBudgetMs = startBudget();
     local_ = std::make_unique<LocalServer>(*setup_.module, *setup_.components, *setup_.rpcs, &setup_.maps, setup_.serverScenes, settings,
                                            setup_.packages);
-    if (!local_->start()) {
-        local_.reset();
-        if (error) *error = "the server did not start";
-        return false;
-    }
-    if (load) {
-        nlohmann::json header, state;
-        std::string why;
-        std::vector<std::string> warnings;
-        if (!readSaveGame(game_.save, &header, &state, &why) || !local_->server().restoreState(state, &warnings)) {
-            // the new game is saved into this slot: what is there may still be loaded by another version of the game
-            const std::filesystem::path kept = setAsideSaveGame(game_.save);
-            logError("saved game {}: {} - a new game instead{}", game_.save, why.empty() && !warnings.empty() ? warnings.front() : why,
-                     kept.empty() ? std::string() : " (the old one is kept as " + kept.filename().string() + ")");
-            ServerHost& server = local_->server();
-            const MapDefinition* start = setup_.maps.defaultMap();
-            if (server.instances().empty()) server.createInstance(start ? start->name : std::string("Main"));
-        }
-    }
-    if (setup_.serverLoop == LocalServerLoop::Thread) local_->startThread();  // the saved game is in: it may tick now
-    return true;
+}
+
+// The game in the slot, into the server that just started.
+void GameSession::loadLocalGame() {
+    nlohmann::json header, state;
+    std::string why;
+    std::vector<std::string> warnings;
+    if (readSaveGame(game_.save, &header, &state, &why) && local_->server().restoreState(state, &warnings)) return;
+    // the new game is saved into this slot: what is there may still be loaded by another version of the game
+    const std::filesystem::path kept = setAsideSaveGame(game_.save);
+    logError("saved game {}: {} - a new game instead{}", game_.save, why.empty() && !warnings.empty() ? warnings.front() : why,
+             kept.empty() ? std::string() : " (the old one is kept as " + kept.filename().string() + ")");
+    ServerHost& server = local_->server();
+    const MapDefinition* start = setup_.maps.defaultMap();
+    if (server.instances().empty()) server.createInstance(start ? start->name : std::string("Main"));
 }
 
 void GameSession::saveLocalGame() {
     if (mode_ != SessionMode::Local || !local_ || !local_->running() || game_.save.empty()) return;
     auto guard = local_->lock();  // its thread (LocalServerLoop::Thread) waits while the state is taken
     ServerHost& server = local_->server();
+    server.finishStarts();
     std::string error;
     if (writeSaveGame(game_.save, server.saveHeader(game_.save, nlohmann::json::object()), server.captureState(), &error))
         logInfo("local game saved: {}", game_.save);
@@ -348,6 +401,7 @@ void GameSession::saveLocalGame() {
 }
 
 void GameSession::stopLocal() {
+    starting_ = false;
     if (!local_) return;
     local_->stop();
     local_.reset();
@@ -385,10 +439,11 @@ void GameSession::createClient(Seat& seat) {
     }
     notifyClientCreated(setup_.packages, client);
     client.setMapGate(setup_.mapReady);
+    client.setMapScenes(setup_.clientScenes, setup_.mapPlaced);
     if (setup_.prepareClient) setup_.prepareClient(client);
     // Before the game code starts: the start map's camera is there in OnStart (also behind a menu).
     const MapDefinition* start = !game_.map.empty() && mode_ == SessionMode::Local ? setup_.maps.find(game_.map) : setup_.maps.defaultMap();
-    if (start) client.preloadMap(start->name);
+    if (start) client.preloadMap(start->name, clientMapName_ == start->name ? clientMap_ : nullptr);
     client.setCredentialSource(gatedCredentials([this] { return mode_ != SessionMode::None; }, seatCredentials(seat)));
     client.setListener(setup_.module->createClientListener(client, seat.number));
 }
@@ -418,7 +473,7 @@ void GameSession::update(float dt) {
         for (auto& seat : seats_)
             if (LocalPlayer* player = players_.find(seat->number); player && seat->client) seat->client->setInput(players_.inputOf(*player));
     const bool afterCommands = setup_.serverLoop == LocalServerLoop::AfterCommands && local_ && first().client;
-    if (local_ && !afterCommands) local_->update(dt);  // the server first: the clients see this frame's ticks (no-op on its thread)
+    if (local_ && !starting_ && !afterCommands) local_->update(dt);  // the server first: the clients see this frame's ticks (no-op on its thread)
     // (their code may add players to this screen: they get a client in the next update)
     const size_t seats = seats_.size();
     for (size_t i = 0; i < seats; ++i)

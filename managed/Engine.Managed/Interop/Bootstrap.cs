@@ -239,15 +239,15 @@ public static unsafe class Bootstrap
     }
 
     [UnmanagedCallersOnly]
-    private static void Start(long handle)
+    private static int Start(long handle, double budgetMs)
     {
         try
         {
             var context = Get(handle);
             using var scope = WorldContext.Enter(context);
-            context?.ForEach<GameSystem>(nameof(GameSystem.OnStart), s => s.OnStart());
+            return context is null || context.StartSystems(budgetMs) ? 1 : 0;
         }
-        catch (Exception ex) { Fail("Start", ex); }
+        catch (Exception ex) { Fail("Start", ex); return 1; }
     }
 
     [UnmanagedCallersOnly]

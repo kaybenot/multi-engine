@@ -68,6 +68,7 @@ MapInstance& ServerHost::createInstance(MapInstanceId id, std::string map, uint6
     MapInstance& instance = *instances_.back();
     slots_[instance.id()].group = group;
     instance.setRestoredWorld(restored);  // a loaded saved game: the setup loads this instead of the map's scenes
+    instance.setStartBudget(restored ? 0.0 : startBudget_);
     if (setup_) setup_(instance);
     instance.setRestoredWorld(nullptr);
     return instance;
@@ -146,9 +147,33 @@ void ServerHost::sendRpcTo(ClientId client, RpcId id, std::span<const uint8_t> p
     transport_.send(c->connection, reliable ? Channel::Reliable : Channel::Unreliable, w.bytes());
 }
 
+bool ServerHost::starting() const {
+    return std::any_of(instances_.begin(), instances_.end(), [](const auto& i) { return !i->started(); });
+}
+
+void ServerHost::continueStarts() {
+    for (const auto& i : instances_)
+        if (!i->started()) i->start();
+}
+
+void ServerHost::finishStarts() {
+    for (const auto& i : instances_) {
+        i->setStartBudget(0.0);
+        if (!i->started()) i->start();
+    }
+}
+
 MapInstance* ServerHost::placeFor(std::string_view map, ClientId client, uint64_t group) {
     const MapDefinition* def = maps_ ? maps_->find(map) : nullptr;
     if (maps_ && !def) return nullptr;
+    if (MapInstance* open = findPlace(map, client, group)) return open;
+    if (def && def->policy == InstancingPolicy::Manual) return nullptr;  // only game code / the editor opens these
+    return &createInstance(std::string(map), group);
+}
+
+// group: the one a new instance would belong to.
+MapInstance* ServerHost::findPlace(std::string_view map, ClientId client, uint64_t& group) {
+    const MapDefinition* def = maps_ ? maps_->find(map) : nullptr;
     const InstancingPolicy policy = def ? def->policy : InstancingPolicy::Shared;
     const uint32_t limit = def ? def->playerLimit() : 0;
     // A personal instance belongs to the player; a party without a party is a party of one.
@@ -169,10 +194,9 @@ MapInstance* ServerHost::placeFor(std::string_view map, ClientId client, uint64_
                 break;
         }
     }
-    if (policy == InstancingPolicy::Manual) return nullptr;  // only game code / the editor opens these
     if (policy == InstancingPolicy::Shared) group = 0;
     if (policy == InstancingPolicy::Channels) group = 0;
-    return &createInstance(std::string(map), group);
+    return nullptr;
 }
 
 void ServerHost::setLocked(MapInstanceId id, bool locked) {
@@ -202,6 +226,7 @@ void ServerHost::closeEmptyInstances() {
             slot.emptyFor = 0.0f;
             continue;
         }
+        if (!i->started()) continue;
         slot.emptyFor += tickInterval();
         const MapDefinition* def = maps_->find(i->map());
         if (def && !def->persistent && slot.emptyFor >= def->emptyLifetime) close.push_back(i->id());
@@ -232,8 +257,27 @@ bool ServerHost::transfer(ClientId client, std::string_view map, uint64_t group,
 }
 
 bool ServerHost::transferNow(ClientId client, std::string_view map, uint64_t group, std::string spawn) {
+    std::erase_if(travellers_, [&](const Traveller& t) { return t.client == client; });  // elsewhere after all
+    const Connection* c = connectionOf(client);
+    const MapDefinition* def = maps_ ? maps_->find(map) : nullptr;
+    if (!c || !c->welcomed || (maps_ && !def)) return false;
+    uint64_t owner = group;
+    if (mapReady_ && !findPlace(map, client, owner) && !(def && def->policy == InstancingPolicy::Manual) && !mapReady_(client, std::string(map))) {
+        travellers_.push_back({client, std::string(map), group, kNoMapInstance, std::move(spawn)});
+        return true;
+    }
     MapInstance* to = placeFor(map, client, group);
     return to && transferToNow(client, to->id(), std::move(spawn));
+}
+
+// Who could not go yet, in the order they asked.
+void ServerHost::moveTravellers() {
+    for (Traveller& t : std::exchange(travellers_, {})) {
+        if (!connectionOf(t.client)) continue;
+        const bool gone = t.instance != kNoMapInstance ? !transferToNow(t.client, t.instance, std::move(t.spawn))
+                                                       : !transferNow(t.client, t.map, t.group, std::move(t.spawn));
+        if (gone) logWarn("player {} could not go to {}: no instance to go to", t.client, t.map.empty() ? std::to_string(t.instance) : "map " + t.map);
+    }
 }
 
 bool ServerHost::transferTo(ClientId client, MapInstanceId target, std::string spawn) {
@@ -253,6 +297,11 @@ bool ServerHost::transferToNow(ClientId client, MapInstanceId target, std::strin
     Connection* c = connectionOf(client);
     MapInstance* to = instance(target);
     if (!c || !c->welcomed || !to) return false;
+    std::erase_if(travellers_, [&](const Traveller& t) { return t.client == client; });
+    if (!to->started()) {
+        travellers_.push_back({client, {}, 0, target, std::move(spawn)});
+        return true;
+    }
     // Out of the old instance, with its entity.
     if (MapInstance* from = c->inTransit ? nullptr : instance(c->instance); from && from->hasMember(client)) {
         const EntityId entity = from->viewerOf(client);
@@ -377,11 +426,17 @@ void ServerHost::tick() {
         expireHandshakes();
     }
     runJobs();  // saved games read meanwhile are loaded here, between ticks
+    {
+        ME_PROFILE_SCOPE("Map instances: start");
+        continueStarts();
+        if (!travellers_.empty()) moveTravellers();
+    }
     if (paused_ || held_) {
         // Paused (or held): the world stands still. What handlers did meanwhile (events, messages) still goes out,
         // and code waiting after an await may go on.
         if (process_) process_->onIdle();
-        for (const auto& i : instances_) i->idle();
+        for (const auto& i : instances_)
+            if (i->started()) i->idle();
         processWorld_.events().dispatch();
         processWorld_.events().endFrame();
         for (const auto& i : instances_) i->flushMessages();
@@ -464,7 +519,8 @@ void ServerHost::tickInstances() {
     const uint32_t every = std::max<uint32_t>(settings_.emptyTickInterval, 1);
     std::vector<MapInstance*> due;
     for (const auto& i : instances_)
-        if (every == 1 || !i->clients().empty() || (tick_ + i->id()) % every == 0) due.push_back(i.get());
+        if (!i->started()) continue;
+        else if (every == 1 || !i->clients().empty() || (tick_ + i->id()) % every == 0) due.push_back(i.get());
     deferred_.resize(due.size());
     const std::function<void(size_t)> job = [&](size_t k) {
         t_ticking = {this, &deferred_[k]};

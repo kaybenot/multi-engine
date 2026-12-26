@@ -8,10 +8,12 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "me/maps/MapScenes.h"
 #include "me/maps/Maps.h"
 #include "me/net/JoinedTransport.h"
 #include "me/net/LoopbackTransport.h"
@@ -43,7 +45,7 @@ namespace me {
 class LocalServer {
 public:
     // Gives the scenes of a map to `load`, in order, for every new instance of the map (whole
-    // scenes are fine: only their server part is loaded).
+    // scenes are fine: only their server part is loaded). Runs on another thread after prepare() (me/maps/MapScenes.h).
     using SceneLoader = std::function<void(const nlohmann::json& scene)>;
     using SceneSource = std::function<void(const std::string& map, const SceneLoader& load)>;
 
@@ -63,6 +65,9 @@ public:
         // Players over the network (openToNetwork): unreliable bytes per tick each (the network setting,
         // NetworkSettings::snapshotBudgetBytes), while the in-memory player keeps server.snapshotBudgetBytes.
         uint32_t remoteSnapshotBudgetBytes = 1200;
+        // ServerHost::setStartBudget: start() may return before the default map's game code has started
+        // (ServerHost::starting); continueStarts() until it has, then the first players.
+        double startBudgetMs = 0.0;
     };
 
     // maps: may be null or empty (an empty world, the instance "Main"); scenes: may be empty.
@@ -74,6 +79,9 @@ public:
 
     // Creates the server (packages' hooks, global game code, the authenticator) and the default map.
     bool start();
+    // Reads the scenes of a map in the background for its next instance: true once they are there (start(), ServerHost's
+    // createInstance and moves to the map then only place them). A server that is not prepared reads them when it needs them.
+    bool prepare(const std::string& map);
     // Closes every instance (game code stops) and destroys the server. Clients must be gone first
     // (their transports point into the network), or are disconnected by it.
     void stop();
@@ -117,6 +125,9 @@ public:
     // Held while the server's thread ticks: take it to touch server() from another thread (saving the game,
     // reading its state). Cheap without a thread.
     std::unique_lock<std::mutex> lock() const { return std::unique_lock<std::mutex>(mutex_); }
+    // ServerHost::setHeld, but not while friends play along, and not now when the server's thread is in the middle of a
+    // tick: the caller (once a frame) does not wait for it.
+    void holdUnlessShared(bool hold);
     // Ticks run so far (any thread).
     uint64_t ticks() const { return ticks_.load(std::memory_order_relaxed); }
 
@@ -134,7 +145,8 @@ private:
     const ComponentRegistry& components_;
     const RpcRegistry& rpcs_;
     const MapRegistry* maps_;
-    SceneSource scenes_;
+    std::unique_ptr<MapScenes> scenes_;  // null: no scenes
+    std::unordered_map<std::string, std::shared_ptr<const PreparedMap>> prepared_;  // map -> read for its next instance
     Settings settings_;
     const PackageSet* packages_;
     std::unique_ptr<LoopbackNetwork> network_;

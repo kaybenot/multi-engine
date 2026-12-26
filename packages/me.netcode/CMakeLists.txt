@@ -13,6 +13,7 @@ me_add_package(
         src/CrowdReplication.cpp
         src/RpcRegistry.cpp
         src/Maps.cpp
+        src/MapScenes.cpp
         src/Preload.cpp
         src/MapCells.cpp
         src/CellStreamer.cpp

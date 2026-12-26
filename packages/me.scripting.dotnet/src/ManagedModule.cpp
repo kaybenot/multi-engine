@@ -687,7 +687,8 @@ class ManagedServerListener final : public IServerListener {
 public:
     ManagedServerListener(const abi::ManagedExports& x, int64_t handle) : x_(x), h_(handle) {}
     ~ManagedServerListener() override { x_.destroyWorld(h_); }
-    void onStart() override { x_.start(h_); }
+    void onStart() override { x_.start(h_, 0.0); }
+    bool onStartStep(double budgetMs) override { return x_.start(h_, budgetMs) != 0; }
     void onClientConnected(ClientId c) override { x_.playerConnected(h_, c); }
     void onClientDisconnected(ClientId c) override { x_.playerDisconnected(h_, c); }
     void onPlayerEntered(ClientId c, EntityId e) override { x_.playerMoved(h_, c, e, 1); }
@@ -711,7 +712,7 @@ class ManagedProcessListener final : public IProcessListener {
 public:
     ManagedProcessListener(const abi::ManagedExports& x, int64_t handle) : x_(x), h_(handle) {}
     ~ManagedProcessListener() override { x_.destroyWorld(h_); }
-    void onStart() override { x_.start(h_); }
+    void onStart() override { x_.start(h_, 0.0); }
     void onTick(float dt) override {
         perf::Measure m(scriptsMetric());  // the profiler's Scripts module and the performance statistics
         x_.tick(h_, dt);

@@ -274,7 +274,7 @@ std::vector<AssetId> followReferences(std::vector<AssetId>& found, const AssetDa
             const nlohmann::json prefab = nlohmann::json::parse(in, nullptr, false);
             if (!prefab.is_discarded()) collectIds(prefab, assets, found);
         }
-        if (std::find(types.begin(), types.end(), info->type) != types.end()) result.push_back(id);
+        if (types.size() == 0 || std::find(types.begin(), types.end(), info->type) != types.end()) result.push_back(id);
     }
     return result;
 }

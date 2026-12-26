@@ -68,6 +68,7 @@ While the screen covers the picture, the game's input actions read as released, 
 Things to know:
 
 - In a **browser** without threads `Task.Run` does not help: the page has one thread. `Work.Yield()` works the same everywhere.
+- The engine cuts its own work the same way: a map's scenes are read in the background, and the systems of a local game's server start one after another, over several frames. One `OnStart` that takes long by itself still holds the picture, so cut it: `await Work.Yield()` works there too.
 - A single piece that takes seconds stops the network as well, and a connection to a server survives only a few seconds of that.
 - Code after an `await` does not run any more when its world has ended or its scripts were reloaded, and neither does its `finally`. The engine ends the loading screens of such code by itself.
 
@@ -108,6 +109,8 @@ _boss = await Assets.PreloadAsync(prefabs.Dragon, textures.Arena);   // in OnSto
 [Assets.PreloadAsync](api:Assets.PreloadAsync) brings a prefab with everything it uses: models and textures on the graphics card, shaders, collision shapes. It stays in memory until it is disposed. [Maps.PreloadAsync](api:Maps.PreloadAsync) does the same for a whole map while the player still walks to its door. To show how far it is, use [Assets.Preload](api:Assets.Preload) and its [Progress](api:AssetPreload.Progress).
 
 ## What the engine waits for
+
+A player who moves to another map stays in the old one, behind their screen, until the new map is read and its systems have started.
 
 When the map changes: the map's files (a web game downloads them), its scenes, models and textures on the graphics card, the first view from the server, shaders. Then the screens your code holds. After that the engine draws the new place behind the screen until nothing around the camera is missing.
 

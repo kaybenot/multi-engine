@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 35;  // v33: places in the world are WorldPositions (position6: six floats); v34: componentSetNetPriority; v35: loading screens, preloads
+inline constexpr uint32_t kApiVersion = 36;  // v33: places in the world are WorldPositions (position6: six floats); v34: componentSetNetPriority; v35: loading screens, preloads; v36: OnStart in steps (start)
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -318,7 +318,8 @@ struct ManagedExports {
     int64_t (*createServerWorld)(void* server, void* world);
     int64_t (*createClientWorld)(void* client, void* world, int32_t clientIndex);
     void (*destroyWorld)(int64_t handle);
-    void (*start)(int64_t handle);
+    // OnStart of the systems, for budgetMs (0: all of them): 1 when every one ran, 0 when it is to be called again.
+    int32_t (*start)(int64_t handle, double budgetMs);
     void (*tick)(int64_t handle, float dt);
     void (*playerConnected)(int64_t handle, uint32_t client);
     void (*playerDisconnected)(int64_t handle, uint32_t client);

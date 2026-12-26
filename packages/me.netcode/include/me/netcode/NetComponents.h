@@ -6,6 +6,7 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include "me/assets/Scene.h"
 #include "me/world/ComponentRegistry.h"
 #include "me/world/World.h"
 
@@ -79,5 +80,9 @@ nlohmann::json serverPart(const nlohmann::json& scene, const ComponentRegistry& 
 // Returns the entities created; warnings: unknown components and the like (components a client
 // does not know on static entities are server data and skipped silently).
 std::vector<EntityId> loadClientPart(World& world, const nlohmann::json& scene, std::vector<std::string>* warnings = nullptr);
+// The same parts, ready to be placed (me/assets/Scene.h, any thread): place(world, true) on a server, place(world, false)
+// in a client.
+scene::PreparedScene prepareServerPart(const nlohmann::json& scene, const ComponentRegistry& registry, std::vector<std::string>* warnings = nullptr);
+scene::PreparedScene prepareClientPart(const nlohmann::json& scene, const ComponentRegistry& registry, std::vector<std::string>* warnings = nullptr);
 
 }  // namespace me
