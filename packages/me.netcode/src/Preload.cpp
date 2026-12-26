@@ -87,6 +87,9 @@ float preloadProgress(uint64_t preload) {
     if (!p.map.empty()) {
         const float files = mapFiles() ? mapFiles()->prepare(p.map) : 1.0f;
         if (files < 1.0f) return files * kDownload;
+        bool found = true;
+        for (AssetPreparer* preparer : g_preparers) found = preparer->findMapAssets(p.map) && found;
+        if (!found) return files * kDownload * 0.99f;
         std::vector<AssetId> assets;
         if (std::none_of(g_preparers.begin(), g_preparers.end(), [&](AssetPreparer* a) { return a->mapAssets(p.map, assets); }))
             logWarn("preload: the map {} is not known here", p.map);

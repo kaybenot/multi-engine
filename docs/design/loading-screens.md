@@ -1,7 +1,7 @@
 # Loading screens and work that takes a moment
 
 A game shows its own loading screen while a map loads, and whenever its code wants one: before it moves the player far away, builds a
-city, or loads a saved game. The screen knows how far the work is and keeps moving. Status: **stages 1 to 4 are written** (2026-12-26); what differs from the plan is in [What changed](#what-changed). How to use it: [manual](../manual/en/18-loading-screens.md).
+city, or loads a saved game. The screen knows how far the work is and keeps moving. Status: **all five stages are written** (2026-12-26); what differs from the plan is in [What changed](#what-changed). How to use it: [manual](../manual/en/18-loading-screens.md).
 
 ## What there is today
 
@@ -160,7 +160,7 @@ The game's input actions read as released while a player's picture is covered, s
   so nobody is attacked behind it. A hold taken by
   game code does not stop the server, because the work may need its ticks (physics that settles). With friends in the game nothing stops.
   A setting turns it off.
-- Starting the local server becomes a step with progress. `OnStart` of its systems runs in one frame each. A world that is generated there can use `Work.Yield()` and
+- Starting the local server happens behind the screen as well, its systems one after another over several frames. A world that is generated there can use `Work.Yield()` and
   `Net.HoldLoadingScreen(text)`, which covers whoever enters the instance until it is released.
 
 ### Split screen
@@ -235,8 +235,40 @@ Stages 3 and 4 need new functions for C# and a message in the protocol, so the p
 - **Preloading** goes through `AssetPreparer`: the renderer (pictures, meshes, shaders) and physics (collision shapes) each say how far they are.
 - **Changing `Work.Budget`** counts from the start of the running frame.
 - **Browser builds** needed no list of the documents: a map asset's own references already belong to the first download (`findMapContent`, now with a test).
-- **Stage 5 is open.** Scenes of a map are still read and created on the frame's thread, and `OnStart` of the local server's systems runs in one frame. The
-  screen covers the picture before that starts, so the player sees a still screen instead of a frozen game; a server that generates a level cuts it with `Work.Yield()`.
+- **Stage 5** came as a second pull request: [The engine's own stops](#the-engines-own-stops).
+
+## The engine's own stops
+
+Measured first, on scenes with 50 000 entities (optimized build): reading the JSON takes 260 ms, freeing it 157 ms, creating the entities 64 ms.
+So reading is what has to leave the frame's thread; creating can stay on it, in one go, and nobody ever sees half a map.
+
+| What stopped the picture | Now |
+|---|---|
+| Reading a map's scenes, for the server's world and for the client's | `MapScenes` reads them on a job into a `scene::PreparedScene`: components in their final form, ready to copy into a world. Both worlds of a local game use one read |
+| The list of a map's assets (what to load, which shaders to warm) read the same scenes again | read on a job too, once for both |
+| `OnStart` of all the server's systems in one frame | system by system: when the frame's time for work is spent, the rest goes on in the next frame. The instance does not tick before all have started |
+| A player who changes the map waited in the new one while it was read | they stay in the old map until the new one is read and started and their screen covers it (`ServerHost::setMapReady`) |
+
+How long the picture stood still in a small game with 20 000 entities a map and six server systems that take 70 ms each to start (Debug build, software rendering, a machine of
+the cloud, so only the ratio says something):
+
+| | Before | After |
+|---|---|---|
+| Start of the game | 2334 ms and 1605 ms | 152 ms |
+| Change of map | 1213 ms and 2289 ms | 85 ms |
+
+The order in which things happen stays the same for game code: `OnStart` of the server's systems in their order, then the first tick, then `OnPlayerConnected`.
+
+What still takes a frame of its own:
+
+- One `OnStart` that is long by itself. It is cut with `await Work.Yield()`; the engine cannot stop C# in the middle.
+- `OnStart` of the client's systems, and creating the entities of a map.
+- Loading a saved game: its state is read and put back in one go.
+- Play mode in the editor starts at once, without steps. Its assets may change at any moment, so nothing reads them on a job.
+- Browsers without threads read on the page's only thread, after the screen covers the picture.
+- A dedicated server reads in the background only the maps that players move to. A map that is made for a player who just connects (one instance per player) is
+  read at once.
+- When nobody draws the screen (tests, a client without a window) everything happens at once, as before.
 
 ## Open questions
 

@@ -209,27 +209,46 @@ internal abstract unsafe class WorldContext
     {
         using var sync = Sync.Enter();
         bool profile = Native.Api->ProfileActive() != 0;
-        foreach (var s in Systems)
+        foreach (var s in Systems) Run(s, what, action, profile);
+    }
+
+    private unsafe void Run<TSystem>(GameSystem s, string what, Action<TSystem> action, bool profile) where TSystem : GameSystem
+    {
+        if (s is not TSystem typed || !IsActive(s)) return;
+        long allocated = 0;
+        if (profile)
         {
-            if (s is not TSystem typed || !IsActive(s)) continue;
-            long allocated = 0;
-            if (profile)
-            {
-                Native.Api->ProfileBegin(ProfileName(s, what));
-                allocated = GC.GetAllocatedBytesForCurrentThread();
-            }
-            Events.SetSource(s, what);
-            try { action(typed); }
-            catch (Exception ex) { ReportError(s, what, ex); }
-            finally
-            {
-                // the zone ends with what the system allocated (GC Alloc in the profiler)
-                if (profile) Native.Api->ProfileEndAlloc(GC.GetAllocatedBytesForCurrentThread() - allocated);
-                Events.ClearSource();
-            }
-            // Event handlers run right after the system that emitted the events.
-            Events.Dispatch();
+            Native.Api->ProfileBegin(ProfileName(s, what));
+            allocated = GC.GetAllocatedBytesForCurrentThread();
         }
+        Events.SetSource(s, what);
+        try { action(typed); }
+        catch (Exception ex) { ReportError(s, what, ex); }
+        finally
+        {
+            // the zone ends with what the system allocated (GC Alloc in the profiler)
+            if (profile) Native.Api->ProfileEndAlloc(GC.GetAllocatedBytesForCurrentThread() - allocated);
+            Events.ClearSource();
+        }
+        // Event handlers run right after the system that emitted the events.
+        Events.Dispatch();
+    }
+
+    private int _started;  // systems whose OnStart ran
+
+    /// <summary>OnStart of the systems, one after another, until <paramref name="budgetMs"/> have passed (0: all of them).
+    /// True when every one ran; otherwise it goes on with the next call.</summary>
+    public unsafe bool StartSystems(double budgetMs)
+    {
+        using var sync = Sync.Enter();
+        bool profile = Native.Api->ProfileActive() != 0;
+        long from = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (_started < Systems.Count)
+        {
+            Run<GameSystem>(Systems[_started++], nameof(GameSystem.OnStart), s => s.OnStart(), profile);
+            if (budgetMs > 0 && _started < Systems.Count && System.Diagnostics.Stopwatch.GetElapsedTime(from).TotalMilliseconds >= budgetMs) return false;
+        }
+        return true;
     }
 
     // The same error every tick would flood the console: each one is shown once per world.

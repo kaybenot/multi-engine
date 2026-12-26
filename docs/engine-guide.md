@@ -603,6 +603,7 @@ More: the manual page [Single- and multiplayer games](manual/en/09-single-and-mu
 - **One screen, one progress.** While a map loads, the engine covers the picture until its files, scenes, models, textures, shaders and the server's first view are there. A UI document of the game draws it (Project Settings → Player → Loading screen, or per map) and reads `$progress`, `$step`, `$busy`, `$map`; without one there is a plain screen.
 - **From game code, without a change of map.** `await LoadingScreen.Run("@loading.city", async load => ...)` on a client; `Net.LoadingScreen(player, text, work)` on a server, which covers the player before it moves them and lets the screen go when their game shows the new place.
 - **Work in pieces.** `await Work.Yield()` in a loop keeps a frame or tick short: every world has a time for such work (settings, `Work.Budget`), more of it behind the screen.
+- **The picture keeps moving.** Scenes are read on another core, the systems of a local game's server start over several frames, and a player who changes the map stays in the old one until the new one has started.
 - **Loading ahead.** `Assets.PreloadAsync(prefab, texture)` and `Maps.PreloadAsync("Crypt")` keep things ready in memory until they are disposed.
 - **Who is still loading.** `Net.IsLoading(player)` and the event `PlayerLoaded`. Alone in a local game the world waits behind the screen.
 

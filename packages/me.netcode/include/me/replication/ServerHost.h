@@ -95,6 +95,18 @@ public:
     // (not locked, not full), or a new one. group: PerParty: the party (0: the player alone);
     // Personal: ignored (the player). Null for an unknown map, or Manual without an open instance.
     MapInstance* placeFor(std::string_view map, ClientId client, uint64_t group = 0);
+    // Asked before an instance of `map` is made for a player who is on the way there. False: not yet (the map's files are
+    // being read, the player's loading screen is coming up); the player stays where they are and it is asked again every
+    // tick. Null: always at once.
+    using MapReady = std::function<bool(ClientId client, const std::string& map)>;
+    void setMapReady(MapReady ready) { mapReady_ = std::move(ready); }
+    // New instances run their game code's OnStart in steps of this many milliseconds, one a tick (0: all of it at once): a
+    // server in a game client, which draws frames between them. Players on the way there wait.
+    void setStartBudget(double ms) { startBudget_ = ms; }
+    bool starting() const;  // one of them is not finished
+    void continueStarts();   // the next step of each (tick() does it too)
+    // The rest of every start that is not finished, now.
+    void finishStarts();
     // A locked instance takes no new players (placeFor skips it); its players stay.
     void setLocked(MapInstanceId id, bool locked) override;
     bool locked(MapInstanceId id) const;
@@ -255,6 +267,18 @@ private:
     MapInstance& createInstance(MapInstanceId id, std::string map, uint64_t group, const nlohmann::json* restored = nullptr);
     bool transferNow(ClientId client, std::string_view map, uint64_t group, std::string spawn);
     bool transferToNow(ClientId client, MapInstanceId instance, std::string spawn);
+    MapInstance* findPlace(std::string_view map, ClientId client, uint64_t& group);  // placeFor() without making one
+    struct Traveller {  // a player whose instance is not ready yet
+        ClientId client = kNoClient;
+        std::string map;                         // the instance its policy chooses...
+        uint64_t group = 0;
+        MapInstanceId instance = kNoMapInstance;  // ...or this one
+        std::string spawn;
+    };
+    std::vector<Traveller> travellers_;
+    void moveTravellers();  // every tick
+    MapReady mapReady_;
+    double startBudget_ = 0.0;
     void tickInstances();
     // Threads that tick map instances (and help with their systems' parallelFor, me/replication/WorkerPool.h).
     std::unique_ptr<WorkerPool> workers_;

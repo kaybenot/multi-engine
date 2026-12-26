@@ -26,6 +26,8 @@ public:
     // Starts what is needed (the first time) and says whether it is done. Asked again every frame until it is. An asset that
     // cannot be prepared counts as done.
     virtual bool prepare(const AssetInfo& asset, bool client) = 0;
+    // Starts to look what a map refers to (its files are read for it) and says whether mapAssets() has it without a wait.
+    virtual bool findMapAssets(const std::string& /*map*/) { return true; }
     // The assets of a map, for who knows its files. False: not this one.
     virtual bool mapAssets(const std::string& /*map*/, std::vector<AssetId>& /*out*/) { return false; }
 };

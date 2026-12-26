@@ -118,6 +118,7 @@
 #include "me/rhi/PipelineCacheFile.h"
 #include "me/render/WorldView.h"
 #include "me/maps/MapFiles.h"
+#include "me/maps/MapScenes.h"
 #include "me/replication/ClientHost.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/runtime/CrashReport.h"
@@ -521,23 +522,12 @@ ClientRun runClient(int argc, char** argv) {
     // The client part of a map (its ClientOnly and Static entities: the camera, the level): the map
     // players start in right away, others when the server moves the player there.
     // A streaming map (an open world): its global part now, the cells around the camera while playing.
-    auto loadMap = [&game](ClientHost& client, const std::string& name) {
-        std::vector<EntityId> created;
+    MapScenes clientScenes(game.components(), MapScenes::files(game.maps(), game.directory() / "Content"));
+    auto mapPlaced = [&game](ClientHost& client, const std::string& name) {
         const MapDefinition* map = game.maps().find(name);
-        if (!map) {
-            logError("the server sent this client to the map {}, which this build does not have", name);
-            return created;
-        }
-        const std::filesystem::path content = game.directory() / "Content";
-        std::vector<std::string> warnings;
-        for (const nlohmann::json& scene : loadMapScenes(*map, content, &warnings, false)) {
-            const std::vector<EntityId> part = loadClientPart(client.world(), scene, &warnings);
-            created.insert(created.end(), part.begin(), part.end());
-        }
-        for (const auto& w : warnings) logWarn("{}: {}", name, w);
-        if (map->streaming.enabled && !map->cells.empty())
-            client.setCellStreamer(std::make_unique<CellStreamer>(cellsFromFolder(content / map->cells)));
-        return created;
+        if (!map) logError("the server sent this client to the map {}, which this build does not have", name);
+        else if (map->streaming.enabled && !map->cells.empty())
+            client.setCellStreamer(std::make_unique<CellStreamer>(cellsFromFolder(game.directory() / "Content" / map->cells)));
     };
 
     InputState input;
@@ -671,9 +661,10 @@ ClientRun runClient(int argc, char** argv) {
 #endif
     setup.input = &input;
     setup.loadingScreen = project.player.loadingScreen;
-    setup.prepareClient = [&loadMap, &game](ClientHost& client) {
+    setup.clientScenes = &clientScenes;
+    setup.mapPlaced = mapPlaced;
+    setup.prepareClient = [&game](ClientHost& client) {
         client.setMaps(&game.maps());  // packages find a map's files through it (its navigation mesh)
-        client.setMapLoader(loadMap);
     };
     GameSession session(std::move(setup));
     setSessionControl(&session);
@@ -686,6 +677,7 @@ ClientRun runClient(int argc, char** argv) {
         session.update(0.0f);
     } else {
         if (connectArg) logWarn("--connect: this game has no dedicated server (Project Settings > Player > Game type)");
+        session.loadingScreen()->present();  // the start of the game is behind the screen already
         session.begin(project.player.startMode, address);
     }
 

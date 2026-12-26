@@ -8,8 +8,10 @@
 #include <format>
 #include <fstream>
 #include <unordered_set>
+#include <utility>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/core/JobSystem.h"  // runAsync, kThreads
 #include "me/core/Log.h"
 #include "me/core/UserFolders.h"
 #include "me/maps/Maps.h"
@@ -159,6 +161,15 @@ fs::path gameShaderCacheDir(const std::string& company, const std::string& produ
 
 // ============================================================================== GameWarmup
 
+namespace {
+std::vector<AssetId> ofTypes(const std::vector<AssetId>& assets, const AssetDatabase& database, std::initializer_list<AssetType> types) {
+    std::vector<AssetId> out;
+    for (const AssetId id : assets)
+        if (const AssetInfo* info = database.find(id); info && std::find(types.begin(), types.end(), info->type) != types.end()) out.push_back(id);
+    return out;
+}
+}  // namespace
+
 GameWarmup::~GameWarmup() { shutdown(); }
 
 void GameWarmup::init(const Setup& setup) {
@@ -207,6 +218,8 @@ void GameWarmup::init(const Setup& setup) {
 
 void GameWarmup::shutdown() {
     removeAssetPreparer(this);
+    found_.clear();  // (waits for what still reads)
+    preparing_.clear();
     if (g_game == this) {
         setShaderWarmupBridge(nullptr);
         g_game = nullptr;
@@ -233,7 +246,7 @@ void GameWarmup::alwaysWarm(ShaderWarmup::Request& r) const {
     }
 }
 
-ShaderWarmup::Request GameWarmup::mapRequest(const std::string& name) const {
+ShaderWarmup::Request GameWarmup::mapRequest(const std::string& name, const Assets& found) const {
     ShaderWarmup::Request r;
     r.scope = ShaderWarmup::kEngine | ShaderWarmup::kMaterials;
     r.label = "map " + name;
@@ -241,7 +254,7 @@ ShaderWarmup::Request GameWarmup::mapRequest(const std::string& name) const {
     const MapDefinition* map = setup_.maps->find(name);
     if (!map) return r;
     const std::initializer_list<AssetType> types = {AssetType::Material, AssetType::ShaderGraph, AssetType::VisualEffect};
-    std::vector<AssetId> assets = mapAssetReferences(*map, setup_.content, *setup_.assets, types);
+    std::vector<AssetId> assets = ofTypes(found, *setup_.assets, types);
     // what the game spawns into this map from code (recorded in the editor's Play mode)
     if (!setup_.spawnedPrefabs.empty()) {
         std::vector<AssetId> prefabs;
@@ -263,13 +276,12 @@ ShaderWarmup::Request GameWarmup::mapRequest(const std::string& name) const {
 // UI documents...), instead of one by one when the first frame needs them. What neither this map nor the one
 // before used is dropped. A streaming map loads what its cells bring: its files name far more than a client
 // ever has in memory.
-void GameWarmup::preloadMap(const std::string& name) {
+void GameWarmup::preloadMap(const std::string& name, const Assets& found) {
     preloaded_.clear();
     preloadedTextures_.clear();
     AssetManager& manager = AssetManager::instance();
     manager.trim(1);
-    std::vector<AssetId> assets;
-    if (!mapAssets(name, assets)) return;
+    std::vector<AssetId> assets = preloadable(name, found);
     if (setup_.renderer && !setup_.renderer->textureStreaming().enabled) {  // textures as a whole, not only their small levels
         registerRenderingAssetLoaders();
         std::erase_if(assets, [&](AssetId id) {
@@ -282,19 +294,38 @@ void GameWarmup::preloadMap(const std::string& name) {
     preloaded_ = manager.preloadSet(assets);
 }
 
+bool GameWarmup::findMapAssets(const std::string& name) {
+    const MapDefinition* map = setup_.maps ? setup_.maps->find(name) : nullptr;
+    if (!map || !setup_.assets || setup_.editor || !kThreads) return true;  // mapAssets() looks
+    auto [it, added] = found_.try_emplace(name);
+    if (added)
+        it->second = runAsync([map = *map, content = setup_.content, assets = setup_.assets] { return mapAssetReferences(map, content, *assets, {}); });
+    return it->second.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+GameWarmup::Assets GameWarmup::takeMapAssets(const std::string& name) {
+    if (auto node = found_.extract(name)) return node.mapped().get();
+    const MapDefinition* map = setup_.maps ? setup_.maps->find(name) : nullptr;
+    return map && setup_.assets ? mapAssetReferences(*map, setup_.content, *setup_.assets, {}) : Assets{};
+}
+
 bool GameWarmup::mapAssets(const std::string& name, std::vector<AssetId>& out) {
-    if (!setup_.maps || !setup_.assets || setup_.assets != activeAssets()) return false;
-    const MapDefinition* map = setup_.maps->find(name);
-    if (!map) return false;
-    if (map->streaming.enabled) return true;  // (a streaming map loads what its cells bring)
+    if (!setup_.maps || !setup_.assets || setup_.assets != activeAssets() || !setup_.maps->find(name)) return false;
+    out = preloadable(name, takeMapAssets(name));
+    return true;
+}
+
+std::vector<AssetId> GameWarmup::preloadable(const std::string& name, const Assets& found) const {
+    const MapDefinition* map = setup_.maps ? setup_.maps->find(name) : nullptr;
+    if (!map || !setup_.assets || setup_.assets != activeAssets()) return {};
+    if (map->streaming.enabled) return {};  // (a streaming map loads what its cells bring)
     const std::initializer_list<AssetType> types = {AssetType::Model,       AssetType::Texture,      AssetType::Material,      AssetType::ShaderGraph,
                                                     AssetType::Animation,   AssetType::AudioEvent,   AssetType::Prefab,        AssetType::Action,
                                                     AssetType::UiDocument,  AssetType::UiStyleSheet, AssetType::Foliage,       AssetType::VolumeProfile,
                                                     AssetType::Terrain,     AssetType::TerrainMaterial, AssetType::VisualEffect,
                                                     AssetType::Vegetation,  AssetType::VegetationMap,   AssetType::SoftBody,
                                                     AssetType::ReflectionProbe, AssetType::LightProbes, AssetType::LensFlare};
-    out = mapAssetReferences(*map, setup_.content, *setup_.assets, types);
-    return true;
+    return ofTypes(found, *setup_.assets, types);
 }
 
 bool GameWarmup::prepare(const AssetInfo& asset, bool client) {
@@ -312,7 +343,7 @@ bool GameWarmup::prepare(const AssetInfo& asset, bool client) {
 uint64_t GameWarmup::begin(uint32_t scope, const std::string& map, const std::string& label) {
     if (!warmup_) return 0;
     ShaderWarmup::Request r;
-    if (scope & ShaderWarmup::kMaterials) r = mapRequest(map.empty() ? map_ : map);
+    if (scope & ShaderWarmup::kMaterials) r = mapRequest(map.empty() ? map_ : map, takeMapAssets(map.empty() ? map_ : map));
     r.scope |= scope;
     if (scope & ShaderWarmup::kRecorded) r.recipes = recordedRecipes();
     if (scope & ShaderWarmup::kAlwaysWarm) alwaysWarm(r);
@@ -320,7 +351,7 @@ uint64_t GameWarmup::begin(uint32_t scope, const std::string& map, const std::st
     return warmup_->begin(std::move(r));
 }
 
-bool GameWarmup::blocking() const { return !blocking_.empty(); }
+bool GameWarmup::blocking() const { return !blocking_.empty() || (!preparing_.empty() && setup_.settings.onMapLoad); }
 
 bool GameWarmup::prewarmAsset(uint64_t asset) {
     if (!setup_.renderer) return false;
@@ -340,15 +371,21 @@ void GameWarmup::update(ClientHost* host, bool hasCamera, double budgetMs, bool 
         host_ = host;
         map_.clear();
         epoch_ = ~0u;
+        preparing_.clear();
     }
     // a new map: its materials and effects under the loading screen, then one warm-up frame
     if (host && !host->map().empty() && (host->map() != map_ || host->epoch() != epoch_)) {
         const bool sameMap = host->map() == map_;
         map_ = host->map();
         epoch_ = host->epoch();
-        if (!sameMap) preloadMap(map_);
-        if (setup_.settings.onMapLoad && !sameMap) {
-            ShaderWarmup::Request r = mapRequest(map_);
+        if (!sameMap) preparing_ = map_;
+    }
+    if (!preparing_.empty() && findMapAssets(preparing_)) {
+        const std::string name = std::exchange(preparing_, {});
+        const Assets assets = takeMapAssets(name);
+        preloadMap(name, assets);
+        if (setup_.settings.onMapLoad) {
+            ShaderWarmup::Request r = mapRequest(name, assets);
             r.scope |= ShaderWarmup::kWarmupFrame;
             blocking_.push_back(warmup_->begin(std::move(r)));
             frameWait_ = 0;

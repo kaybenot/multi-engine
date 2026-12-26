@@ -216,15 +216,16 @@ EntityId storedId(const json& data) {
     return it->get<EntityId>();
 }
 
-void fillEntity(World& world, EntityId e, const json& data, std::vector<std::string>* warnings) {
-    const ComponentRegistry& reg = world.registry();
+// The components of a saved entity: add(description) gives the zeroed bytes of each.
+template <class Add>
+void readComponents(const ComponentRegistry& reg, const json& data, std::vector<std::string>* warnings, Add&& add) {
     for (const auto& [name, fields] : data["components"].items()) {
         const ComponentDesc* desc = reg.find(name);
         if (!desc) {
             if (warnings) warnings->push_back("unknown component " + name);
             continue;
         }
-        auto* bytes = static_cast<uint8_t*>(world.add(desc->id, e));
+        uint8_t* bytes = add(*desc);
         if (!fields.is_object()) continue;
         for (const FieldDesc& f : desc->fields) {
             auto it = fields.find(f.name);
@@ -239,6 +240,10 @@ void fillEntity(World& world, EntityId e, const json& data, std::vector<std::str
     }
 }
 
+void fillEntity(World& world, EntityId e, const json& data, std::vector<std::string>* warnings) {
+    readComponents(world.registry(), data, warnings, [&](const ComponentDesc& desc) { return static_cast<uint8_t*>(world.add(desc.id, e)); });
+}
+
 }  // namespace
 
 EntityId loadEntity(World& world, const json& data, std::vector<std::string>* warnings, bool keepId) {
@@ -247,6 +252,49 @@ EntityId loadEntity(World& world, const json& data, std::vector<std::string>* wa
     if (e == kInvalidEntity || !world.createWithId(e)) e = world.create();
     fillEntity(world, e, data, warnings);
     return e;
+}
+
+PreparedScene::PreparedScene(const ComponentRegistry& registry, const json& scene, const Filter& wanted, std::vector<std::string>* warnings,
+                             const std::function<bool(const json& entity, const std::string& warning)>& warningOf) {
+    const auto list = scene.find("entities");
+    if (list == scene.end() || !list->is_array()) return;
+    std::vector<std::string> own;
+    for (const json& data : *list) {
+        if (!validEntity(data) || (wanted && !wanted(data))) continue;
+        Entity e{storedId(data), static_cast<uint32_t>(components_.size()), 0};
+        own.clear();
+        readComponents(registry, data, warnings ? &own : nullptr, [&](const ComponentDesc& desc) -> uint8_t* {
+            components_.push_back({desc.id, data_.size()});
+            data_.resize(data_.size() + desc.stride);
+            uint8_t* bytes = data_.data() + components_.back().at;
+            if (!desc.defaults.empty()) std::memcpy(bytes, desc.defaults.data(), desc.defaults.size());  // as World::add()
+            return bytes;
+        });
+        e.count = static_cast<uint32_t>(components_.size()) - e.first;
+        entities_.push_back(e);
+        for (std::string& w : own)
+            if (!warningOf || warningOf(data, w)) warnings->push_back(std::move(w));
+    }
+}
+
+std::vector<EntityId> PreparedScene::place(World& world, bool keepIds) const {
+    std::vector<EntityId> created(entities_.size(), kInvalidEntity);
+    if (keepIds)  // every stored id first, so entities without one cannot take them
+        for (size_t i = 0; i < entities_.size(); ++i)
+            if (const EntityId id = entities_[i].stored; id != kInvalidEntity && world.createWithId(id)) created[i] = id;
+    std::unordered_map<EntityId, EntityId> fromStored;
+    if (!keepIds) fromStored.reserve(entities_.size());
+    for (size_t i = 0; i < entities_.size(); ++i) {
+        const Entity& entity = entities_[i];
+        if (created[i] == kInvalidEntity) created[i] = world.create();
+        if (!keepIds && entity.stored != kInvalidEntity) fromStored[entity.stored] = created[i];
+        for (uint32_t k = entity.first; k < entity.first + entity.count; ++k) {
+            const Component& c = components_[k];
+            std::memcpy(world.add(c.id, created[i]), data_.data() + c.at, world.registry().get(c.id).stride);
+        }
+    }
+    if (!keepIds) remapEntityReferences(world, created, fromStored);
+    return created;
 }
 
 bool loadWorld(World& world, const json& scene, std::vector<EntityId>* created, std::vector<std::string>* warnings,

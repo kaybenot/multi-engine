@@ -17,9 +17,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include <unordered_map>
-#include <vector>
-
 #include <nlohmann/json_fwd.hpp>
 
 #include "me/assets/AssetDatabase.h"
@@ -56,6 +53,37 @@ EntityId loadEntity(World& world, const nlohmann::json& data, std::vector<std::s
 // Adds every entity of a scene to `world`.
 bool loadWorld(World& world, const nlohmann::json& scene, std::vector<EntityId>* created = nullptr,
                std::vector<std::string>* warnings = nullptr, bool keepIds = false);
+
+// The entities of a scene with their components as a world keeps them: made from the file on any thread (reading the
+// text is nearly all of the work of loading a scene), then placed in a world on its own thread, which only copies.
+// Knows the ids of components, so it belongs to the registry (finalized) it was made with.
+class PreparedScene {
+public:
+    PreparedScene() = default;
+    // Whether an entity of the file is wanted (a client's part, a server's part). Empty: every one.
+    using Filter = std::function<bool(const nlohmann::json& entity)>;
+    // warnings: what loadEntity() says about an entity; warningOf (optional) leaves some of them out.
+    PreparedScene(const ComponentRegistry& registry, const nlohmann::json& scene, const Filter& wanted = {}, std::vector<std::string>* warnings = nullptr,
+                  const std::function<bool(const nlohmann::json& entity, const std::string& warning)>& warningOf = {});
+
+    size_t size() const { return entities_.size(); }
+    // Like loadWorld(). keepIds: the stored ids where they are free. Otherwise every entity gets a new one, and what the
+    // entities refer to in each other follows.
+    std::vector<EntityId> place(World& world, bool keepIds) const;
+
+private:
+    struct Entity {
+        EntityId stored = kInvalidEntity;
+        uint32_t first = 0, count = 0;  // in components_
+    };
+    struct Component {
+        ComponentId id = kInvalidComponent;
+        size_t at = 0;  // in data_
+    };
+    std::vector<Entity> entities_;
+    std::vector<Component> components_;
+    std::vector<uint8_t> data_;
+};
 
 // One field as it is written in scene files (numbers, [x, y, z], asset ids as hex text, ...), and
 // back. setFieldValue returns false when the value does not fit the field (nothing is written).

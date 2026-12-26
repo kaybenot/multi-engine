@@ -57,6 +57,7 @@
 #include <format>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 #include <nlohmann/json.hpp>
 
@@ -65,6 +66,7 @@
 #include "me/core/Performance.h"
 #include "me/runtime/RemoteProfiler.h"
 #include "me/core/Profiler.h"
+#include "me/maps/MapScenes.h"
 #include "me/net/EnetTransport.h"
 #include "me/net/JoinedTransport.h"
 #include "me/net/WebSocketTransport.h"
@@ -258,6 +260,14 @@ int main(int argc, char** argv) {
     if (maps.empty()) logWarn("the game has no maps (Project Settings > Maps): players join an empty world");
     else server.setMaps(&maps);
     const std::filesystem::path content = game.directory() / "Content";
+    // A map that opens for a player who moves there is read in the background: nobody else's game stops for it.
+    MapScenes scenes(game.components(), MapScenes::files(maps, content));
+    std::unordered_map<std::string, std::shared_ptr<const PreparedMap>> prepared;
+    server.setMapReady([&](ClientId, const std::string& map) {
+        if (prepared.contains(map)) return true;
+        auto ready = scenes.request(map, MapPart::Server);
+        return ready && prepared.emplace(map, std::move(ready)).second;
+    });
     // Every map instance: the packages attach to it, its map's scenes become its initial state (their
     // ClientOnly entities and decoration are the clients' part), then the game code starts.
     server.setInstanceCallbacks(
@@ -267,15 +277,11 @@ int main(int argc, char** argv) {
                 std::vector<EntityId> created;  // (another version's differences: ServerHost::restoreState reports them)
                 scene::loadWorld(instance.world(), *saved, &created, nullptr, true);
                 logInfo("{}: loaded from a saved game ({} entities)", instance.name(), created.size());
-            } else if (const MapDefinition* map = maps.find(instance.map())) {
-                std::vector<std::string> warnings;
-                size_t entities = 0;
-                for (const nlohmann::json& scene : loadMapScenes(*map, content, &warnings)) {
-                    std::vector<EntityId> created;
-                    scene::loadWorld(instance.world(), serverPart(scene, game.components()), &created, &warnings, true);
-                    entities += created.size();
-                }
-                for (const auto& w : warnings) logWarn("{}: {}", instance.name(), w);
+            } else if (maps.find(instance.map())) {
+                auto node = prepared.extract(instance.map());
+                const std::shared_ptr<const PreparedMap> map = node ? std::move(node.mapped()) : scenes.get(instance.map(), MapPart::Server);
+                const size_t entities = map->place(instance.world(), true).size();
+                for (const auto& w : map->warnings) logWarn("{}: {}", instance.name(), w);
                 logInfo("{}: started ({} entities)", instance.name(), entities);
             }
             instance.setListener(game.module().createServerListener(instance));

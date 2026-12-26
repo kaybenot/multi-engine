@@ -163,6 +163,12 @@ class IServerListener {
 public:
     virtual ~IServerListener() = default;
     virtual void onStart() {}
+    // onStart() in steps: does what fits into budgetMs (0: everything) and returns whether that was all; called again until
+    // it was. A loading screen moves between them.
+    virtual bool onStartStep(double /*budgetMs*/) {
+        onStart();
+        return true;
+    }
     virtual void onClientConnected(ClientId) {}     // a player joined the game: it starts in this instance
     virtual void onClientDisconnected(ClientId) {}  // a player of this instance left the game
     // A player came from another instance (ServerHost::transfer), with its entity (its viewer,
@@ -286,7 +292,11 @@ public:
     const char* profileName() const { return profileName_; }
 
     void setListener(std::unique_ptr<IServerListener> listener);
-    void start();  // calls listener->onStart()
+    // Runs listener->onStart(). With a budget (ServerHost::setStartBudget) only its first step: ServerHost goes on with
+    // the next ticks, and nobody enters and nothing ticks before started().
+    void start();
+    bool started() const { return started_; }
+    void setStartBudget(double ms) { startBudget_ = ms; }
     // ---- loading screens of players of this instance (docs/design/loading-screens.md; C#: Net.LoadingScreen)
     // Asks for a loading screen until endLoading: of one player, or (kNoClient) of everybody here and everybody who comes
     // in meanwhile. Returns its number. A player who leaves the instance is free of it.
@@ -675,6 +685,8 @@ private:
     double commandClock_ = 0.0;  // seconds up to which players earned movement commands (0: not started)
     bool restored_ = false;
     const nlohmann::json* restoredWorld_ = nullptr;
+    bool started_ = true;  // (false only between the steps of start())
+    double startBudget_ = 0.0;
     void writeSpawn(BitWriter& w, Member& m, EntityId e, bool simplified);
     // Entities in view the player does not have yet (ServerSettings::spawns): as many as go in this tick.
     struct Arrival {

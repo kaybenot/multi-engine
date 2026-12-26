@@ -186,6 +186,8 @@ private:
     MapRegistry maps_;
     std::unordered_map<std::string, std::vector<nlohmann::json>> scenes_;  // map name -> its scenes, parsed (+ its cells, last)
     std::unordered_map<std::string, std::shared_ptr<const CellSplit>> cells_;  // streaming maps: their cells
+    std::unique_ptr<MapScenes> clientScenes_;  // reads scenes_ on another thread
+    bool mapReady(ClientId client, const std::string& map);  // ServerHost::MapReady
     std::unordered_map<ConnectionId, int> clientOfLink_;  // loopback link -> test client index
     std::unordered_map<int, NetConditions> clientNets_;    // test client index -> its own network
     std::unordered_map<int, double> clockRates_;           // test client index -> clock rate

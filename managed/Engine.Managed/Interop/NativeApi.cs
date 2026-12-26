@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 35;  // v33: places in the world are WorldPositions (six floats); v34: ComponentSetNetPriority; v35: loading screens, preloads
+    public const uint CurrentVersion = 36;  // v33: places in the world are WorldPositions (six floats); v34: ComponentSetNetPriority; v35: loading screens, preloads; v36: OnStart in steps (Start)
 
     public uint StructSize;
     public uint Version;
@@ -280,7 +280,7 @@ internal unsafe struct ManagedExports
     public delegate* unmanaged<void*, void*, long> CreateServerWorld;
     public delegate* unmanaged<void*, void*, int, long> CreateClientWorld;
     public delegate* unmanaged<long, void> DestroyWorld;
-    public delegate* unmanaged<long, void> Start;
+    public delegate* unmanaged<long, double, int> Start;
     public delegate* unmanaged<long, float, void> Tick;
     public delegate* unmanaged<long, uint, void> PlayerConnected;
     public delegate* unmanaged<long, uint, void> PlayerDisconnected;

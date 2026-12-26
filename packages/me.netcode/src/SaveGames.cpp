@@ -354,6 +354,7 @@ bool ServerHost::restoreState(const json& state, std::vector<std::string>* warni
         c.inTransit = false;
     }
     closeAllInstances();
+    travellers_.clear();
     restores_.clear();
 
     // the global world (global game code keeps running: its state is in this world)
@@ -451,6 +452,7 @@ struct ServerHost::Job {
 };
 
 void ServerHost::startSave(std::shared_ptr<Job> job) {
+    finishStarts();  // a map that is starting: as if it had been there before
     job->state = captureState();
     job->header = saveHeader(job->slot, job->header);
     // Saves of one slot asked for shortly after each other are written on worker threads that may finish in any order: one

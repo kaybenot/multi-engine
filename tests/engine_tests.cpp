@@ -8233,9 +8233,13 @@ static void testLoadingScreenNetwork() {
     // To another map: the world there waits for the player (alone in a local game) as long as the models do.
     models = false;
     CHECK(server.transfer(cid, "Dungeon"));
-    MapInstance* dungeon = nullptr;
+    // (read on another thread: in real time, while the frames of a test take none)
+    for (int i = 0; i < 5000 && client.map() != "Dungeon"; ++i) {
+        run(1.0f / 60.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     run(1.5f);
-    dungeon = server.instanceOf(cid);
+    MapInstance* dungeon = server.instanceOf(cid);
     CHECK(dungeon && client.map() == "Dungeon" && client.mapReady() && screen.covers() && server.held());
     if (!dungeon) return;
     CHECK(!server.paused() && !client.serverPaused() && client.serverStill() && dungeon->isLoading(cid));
@@ -8272,6 +8276,189 @@ static void testLoadingScreenNetwork() {
     const int other = session.addClient();
     for (int i = 0; i < 90; ++i) session.update(1.0f / 60.0f);
     CHECK(session.client(other).map() == "Town" && !session.loadingScreen(other).shown() && !server.held());
+}
+
+// Entities read away from the world and placed at once are the ones loadWorld() makes.
+static void testPreparedScene() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World source(reg);
+    const EntityId parent = source.create(), child = source.create(), plain = source.create();
+    source.add<Transform>(parent)->position = {1, 2, 3};
+    source.add<Transform>(child)->position = {4, 5, 6};
+    source.add<Attachment>(child)->parent = parent;
+    source.add<Camera>(plain)->priority = 7;
+    nlohmann::json scene = scene::saveWorld(source, true);
+    scene["entities"][2]["components"][kCameraName] = {{"priority", 7}, {"NoSuchField", 1}};  // the other fields: the defaults
+    scene["entities"][2]["components"]["Game.Unknown"] = {{"X", 1}};
+    scene["entities"].push_back("not an entity");
+
+    std::vector<std::string> warnings, expected;
+    const scene::PreparedScene prepared(reg, scene, {}, &warnings);
+    World direct(reg), placed(reg);
+    CHECK(scene::loadWorld(direct, scene, nullptr, &expected, true));
+    CHECK(prepared.size() == 3 && prepared.place(placed, true).size() == 3);
+    CHECK(warnings == expected && warnings.size() == 2);
+    CHECK(scene::saveWorld(placed, true) == scene::saveWorld(direct, true));
+    CHECK(placed.get<Camera>(plain)->priority == 7);
+
+    // new ids: what the entities refer to follows, twice from one prepared scene
+    World client(reg);
+    client.useLocalIdRange();
+    for (int copy = 0; copy < 2; ++copy) {
+        const std::vector<EntityId> made = prepared.place(client, false);
+        CHECK(made.size() == 3 && made[0] >= kFirstLocalEntity && client.get<Attachment>(made[1])->parent == made[0]);
+    }
+    CHECK(client.entityCount() == 6);
+    CHECK(prepared.place(placed, true).size() == 3 && placed.entityCount() == 6);  // the ids are taken: new ones
+    CHECK(scene::PreparedScene(reg, nlohmann::json::array()).size() == 0);
+}
+
+// A local game while somebody looks at the loading screen: maps are read on another thread, the game code of the server
+// starts in steps, and a frame is drawn between them. The same for a move to another map; at once when nobody looks.
+static void testLocalGameInSteps() {
+    static constexpr int kSteps = 4;
+    struct Module final : IGameModule {
+        std::vector<std::string> log;
+        const char* name() const override { return "steps"; }
+        bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
+        struct Server final : IServerListener {
+            Server(MapInstance& i, Module& m) : i_(i), m_(m) {}
+            void onStart() override { while (!onStartStep(0.0)) {} }
+            bool onStartStep(double budgetMs) override {
+                do {
+                    CHECK(ticks_ == 0 && players_ == 0);
+                    m_.log.push_back(i_.map() + std::to_string(++step_));
+                } while (budgetMs <= 0.0 && step_ < kSteps);
+                return step_ >= kSteps;
+            }
+            void onTick(float) override { ++ticks_; }
+            void onClientConnected(ClientId c) override { enter(c); }
+            void onPlayerEntered(ClientId c, EntityId) override { enter(c); }
+            void enter(ClientId c) {
+                CHECK(step_ == kSteps);
+                ++players_;
+                const EntityId e = i_.world().create();
+                i_.world().add<Transform>(e);
+                i_.world().setOwner(e, c);
+                i_.setViewer(c, e);
+            }
+            MapInstance& i_;
+            Module& m_;
+            int step_ = 0, ticks_ = 0, players_ = 0;
+        };
+        std::unique_ptr<IServerListener> createServerListener(MapInstance& i) override { return std::make_unique<Server>(i, *this); }
+        std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return nullptr; }
+    };
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    reg.finalize();
+    RpcRegistry rpcs;
+    const auto entities = [](const char* layer, int count) {
+        nlohmann::json list = nlohmann::json::array();
+        for (int i = 0; i < count; ++i)
+            list.push_back({{"id", i + 1}, {"components", {{kTransformName, {{"position", {i, 0, 0}}}}, {layer, nlohmann::json::object()}}}});
+        return nlohmann::json{{"version", scene::kVersion}, {"entities", list}};
+    };
+    const std::thread::id here = std::this_thread::get_id();
+    std::atomic<int> readHere{0}, readElsewhere{0}, wrongPart{0};  // (CHECK is for the test's own thread)
+    const auto read = [&] {
+        ++(std::this_thread::get_id() == here ? readHere : readElsewhere);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    };
+    MapScenes clientScenes(reg, [&](const std::string& map, MapPart part, const MapScenes::SceneSink& scene, std::vector<std::string>&) {
+        if (part != MapPart::Client) ++wrongPart;
+        read();
+        scene(entities(kClientOnlyName, map == "Town" ? 3 : 5));
+    });
+    for (const bool watched : {true, false}) {
+        Module module;
+        readHere = readElsewhere = 0;
+        GameSession::Setup setup;
+        setup.module = &module;
+        setup.components = &reg;
+        setup.rpcs = &rpcs;
+        setup.gameType = GameType::Singleplayer;
+        for (const char* map : {"Town", "Dungeon"}) {
+            MapDefinition d;
+            d.name = map;
+            setup.maps.add(d);
+        }
+        setup.clientScenes = &clientScenes;
+        setup.serverScenes = [&](const std::string&, const LocalServer::SceneLoader& load) {
+            read();
+            load(entities(kServerOnlyName, 2));
+        };
+        GameSession session(std::move(setup));
+        LoadingScreen& screen = *session.loadingScreen();
+        int frames = 0;
+        const auto frame = [&] {
+            session.update(1.0f / 60.0f);
+            ++frames;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!watched) return;
+            screen.present();
+            screen.stage(LoadingStage::Models, 1.0f);
+            screen.stage(LoadingStage::Shaders, 1.0f);
+            screen.viewWaits(0);
+            screen.drawn();
+        };
+        const auto until = [&](const std::function<bool()>& done) {
+            for (int i = 0; i < 5000 && !done(); ++i) frame();
+            return done();
+        };
+        const auto clientOnly = [&] { return session.client()->world().entitiesWith(reg.idOf(kClientOnlyName)).size(); };
+        if (watched) screen.present();
+        session.begin(StartMode::Auto, "");
+        if (!watched) CHECK(module.log.size() == kSteps && session.client() && clientOnly() == 3);  // everything at once, as before
+        else CHECK(module.log.empty() && !session.client() && screen.covers() && screen.map() == "Town");
+        size_t most = 0, last = module.log.size();
+        bool uncovered = false;  // game code started while the player still saw the picture before
+        const auto steps = [&] {
+            if (module.log.size() > last && !screen.covered()) uncovered = true;
+            most = std::max(most, module.log.size() - last);
+            last = module.log.size();
+        };
+        CHECK(until([&] {
+            steps();
+            return session.client() && session.client()->connected() && session.client()->map() == "Town" && !screen.shown();
+        }));
+        if (watched) CHECK(most == 1 && !uncovered);  // a frame between two steps
+        CHECK(clientOnly() == 3 && session.mode() == SessionMode::Local);
+        ServerHost& server = session.localServer()->server();
+        CHECK(server.defaultInstance()->world().entityCount() == 3);  // two of the scene and the player's
+
+        // the server moves the player: they stay where they are until the map is there and their screen covers the picture
+        const ClientId player = session.client()->id();
+        MapInstance* town = server.instanceOf(player);
+        CHECK(town && server.transfer(player, "Dungeon"));
+        if (watched) CHECK(server.instanceOf(player) == town && server.instances().size() == 1 && screen.map() == "Dungeon");
+        CHECK(until([&] {
+            steps();
+            return session.client()->map() == "Dungeon" && !screen.shown() && server.instanceOf(player);
+        }));
+        if (watched) CHECK(most == 1 && !uncovered);
+        CHECK(module.log.size() == 2 * kSteps && module.log.back() == "Dungeon4" && clientOnly() == 5);
+        CHECK(server.instanceOf(player) && server.instanceOf(player)->map() == "Dungeon");
+        if (watched && kThreads) CHECK(readHere == 0 && readElsewhere == 4);
+        else CHECK(readElsewhere == 0 && readHere == 4);
+
+        // Another request while a game is starting: that one starts, the half started one is never seen or saved.
+        if (watched) {
+            CHECK(session.startLocal(LocalGame{.map = "Dungeon"}));
+            CHECK(until([&] { return module.log.size() == 2 * kSteps + 2; }));
+            CHECK(session.mode() == SessionMode::None);
+            CHECK(session.startLocal(LocalGame{.map = "Town"}));
+            CHECK(until([&] { return session.client() && session.client()->map() == "Town" && !screen.shown(); }));
+            CHECK(module.log.size() == 3 * kSteps + 2 && session.localServer()->server().instances().size() == 1);
+        }
+        session.end();
+        CHECK(!session.client() && !session.localServer() && wrongPart == 0);
+    }
 }
 
 // What game code hears about maps: PlayerEntered / PlayerLeft in instance worlds, MapChanged on
@@ -9233,6 +9420,8 @@ int main(int argc, char** argv) {
         {"client.json and server.json", testConnectionFiles},
         {"loading screen: holds, progress, when it goes", testLoadingScreenState},
         {"loading screen: change of map, the server's holds, a waiting local game", testLoadingScreenNetwork},
+        {"loading screen: entities read away from the world", testPreparedScene},
+        {"loading screen: a local game read in the background and started in steps", testLocalGameInSteps},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"network settings: every limit is a setting", testLimitsAreSettings},
         {"local game: host co-op (a second transport, guests)", testHostCoop},

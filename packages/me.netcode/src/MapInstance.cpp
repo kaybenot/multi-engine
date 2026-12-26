@@ -283,7 +283,7 @@ void MapInstance::setListener(std::unique_ptr<IServerListener> listener) { liste
 
 void MapInstance::start() {
     const LogContext log(logName_.c_str());  // "[Map#2] ..."
-    if (listener_) listener_->onStart();
+    started_ = !listener_ || listener_->onStartStep(startBudget_);
 }
 
 void MapInstance::idle() {

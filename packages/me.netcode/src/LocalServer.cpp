@@ -158,10 +158,20 @@ PlayerAccount localPlayerAccount(int32_t number) {
 
 LocalServer::LocalServer(IGameModule& module, const ComponentRegistry& components, const RpcRegistry& rpcs, const MapRegistry* maps,
                          SceneSource scenes, Settings settings, const PackageSet* packages)
-    : module_(module), components_(components), rpcs_(rpcs), maps_(maps), scenes_(std::move(scenes)), settings_(std::move(settings)),
-      packages_(packages) {}
+    : module_(module), components_(components), rpcs_(rpcs), maps_(maps), settings_(std::move(settings)), packages_(packages) {
+    if (scenes)
+        scenes_ = std::make_unique<MapScenes>(components_, [scenes = std::move(scenes)](const std::string& map, MapPart, const MapScenes::SceneSink& scene,
+                                                                                       std::vector<std::string>&) { scenes(map, scene); });
+}
 
 LocalServer::~LocalServer() { stop(); }
+
+bool LocalServer::prepare(const std::string& map) {
+    if (!scenes_ || prepared_.contains(map)) return true;
+    auto ready = scenes_->request(map, MapPart::Server);
+    if (ready) prepared_.emplace(map, std::move(ready));
+    return prepared_.contains(map);
+}
 
 bool LocalServer::start() {
     if (server_) return true;
@@ -173,6 +183,7 @@ bool LocalServer::start() {
     joined_ = std::make_unique<JoinedTransport>(network_->server());
     server_ = std::make_unique<ServerHost>(serverTransport(), components_, rpcs_, settings_.server);
     server_->setLocal(settings_.local);
+    server_->setStartBudget(settings_.startBudgetMs);
     // The player of this game is in memory: no limits; friends over ENet get the server's limits.
     server_->setTrustedConnections([](ConnectionId connection) { return !JoinedTransport::isRemote(connection); });
     // Everyone at this computer is the host (Net.IsHost). Play mode, where everyone is in memory, picks one test client instead.
@@ -194,14 +205,10 @@ bool LocalServer::start() {
                 scene::loadWorld(instance.world(), *saved, &created, nullptr, true);
                 logInfo("{}: loaded from a saved game ({} entities)", instance.name(), created.size());
             } else if (scenes_) {
-                size_t entities = 0;
-                std::vector<std::string> warnings;
-                scenes_(instance.map(), [&](const nlohmann::json& scene) {
-                    std::vector<EntityId> created;
-                    scene::loadWorld(instance.world(), serverPart(scene, components_), &created, &warnings, true);
-                    entities += created.size();
-                });
-                for (const auto& w : warnings) logWarn("{}: {}", instance.name(), w);
+                auto node = prepared_.extract(instance.map());
+                const std::shared_ptr<const PreparedMap> map = node ? std::move(node.mapped()) : scenes_->get(instance.map(), MapPart::Server);
+                const size_t entities = map->place(instance.world(), true).size();
+                for (const auto& w : map->warnings) logWarn("{}: {}", instance.name(), w);
                 logInfo("{}: started ({} entities)", instance.name(), entities);
             }
             instance.setListener(module_.createServerListener(instance));
@@ -252,6 +259,11 @@ bool LocalServer::openToNetwork(std::unique_ptr<ITransport> listener, std::strin
     return true;
 }
 
+void LocalServer::holdUnlessShared(bool hold) {
+    const std::unique_lock guard(mutex_, std::try_to_lock);
+    if (guard.owns_lock() && server_) server_->setHeld(hold && joined_->remoteConnections() == 0);
+}
+
 void LocalServer::closeToNetwork() {
     auto guard = lock();
     if (!joined_ || !joined_->attached()) return;
@@ -280,6 +292,7 @@ int LocalServer::step(float dt) {
         server_->tick();
         accumulator_ -= interval;
         ++steps;
+        if (server_->starting()) accumulator_ = 0.0;  // (one step of a map's start a frame, not to catch up)
     }
     if (steps == most) accumulator_ = 0.0;
     ticks_.fetch_add(static_cast<uint64_t>(steps), std::memory_order_relaxed);

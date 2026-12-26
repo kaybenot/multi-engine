@@ -74,6 +74,16 @@ bool PlaySession::start() {
         local_.reset();
         return false;
     }
+    clientScenes_ = std::make_unique<MapScenes>(
+        components_, [this](const std::string& map, MapPart, const MapScenes::SceneSink& scene, std::vector<std::string>&) {
+            const auto it = scenes_.find(map);
+            if (it == scenes_.end()) return;
+            // a streaming map: its scenes and the cells' global part (the cells come last in scenes_)
+            const auto cells = cells_.find(map);
+            const size_t count = cells == cells_.end() ? it->second.size() : it->second.size() - cells->second->cells.size();
+            for (size_t i = 0; i < count; ++i) scene(it->second[i]);
+        });
+    local_->server().setMapReady([this](ClientId client, const std::string& map) { return mapReady(client, map); });
     // Test clients may start somewhere else (Play Settings: a map / an instance per client).
     local_->server().setJoinPlacement([this](ClientId client, ConnectionId link) { return placeTestClient(client, link); });
 
@@ -164,22 +174,11 @@ std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
     // The client part of a map (ClientOnly and Static entities): the start map now, before game
     // code starts (cameras are there for OnStart), others when the server moves the client.
     client->setMaps(&maps_);  // packages find a map's files through it (its navigation mesh)
-    client->setMapLoader([this](ClientHost& host, const std::string& map) {
-        std::vector<EntityId> created;
-        auto cells = cells_.find(map);
-        if (auto it = scenes_.find(map); it != scenes_.end()) {
-            // a streaming map: its scenes and the cells' global part now (the cells come last in scenes_)
-            const size_t count = cells == cells_.end() ? it->second.size() : it->second.size() - cells->second->cells.size();
-            for (size_t i = 0; i < count; ++i) {
-                const std::vector<EntityId> part = loadClientPart(host.world(), it->second[i]);
-                created.insert(created.end(), part.begin(), part.end());
-            }
-        }
-        if (cells != cells_.end()) {
+    client->setMapScenes(clientScenes_.get(), [this](ClientHost& host, const std::string& map) {
+        if (auto cells = cells_.find(map); cells != cells_.end()) {
             const MapDefinition* def = maps_.find(map);
             host.setCellStreamer(std::make_unique<CellStreamer>(cellsFromMemory(cells->second, def ? def->streaming.cellSize : 256.0f)));
         }
-        return created;
     });
     if (std::string start = startOf(index); !start.empty()) client->preloadMap(start.substr(0, start.rfind('#')));
     client->setListener(module_.createClientListener(*client, index));
@@ -295,6 +294,26 @@ void PlaySession::holdPlayServer() {
         screen = here;
     }
     local_->server().setHeld(hold && screen >= 0);
+}
+
+// As in a game (GameSession::localMapReady): a map opens once it is read, behind the screen of the player who goes there.
+bool PlaySession::mapReady(ClientId client, const std::string& map) {
+    bool watched = false;
+    for (const auto& c : clients_) {
+        LoadingScreen& screen = c->loadingScreen();
+        if (!screen.presented()) continue;
+        watched = true;
+        if (c->id() != client || !local_->server().isLocal()) continue;  // (a dedicated server moves the player when it has the map)
+        if (!screen.changingMap() || screen.map() != map) {
+            screen.beginMap(map);
+            if (const MapDefinition* def = maps_.find(map)) screen.setMapDocument(def->loadingScreen);
+        }
+        if (screen.covers() && !screen.covered()) {
+            local_->prepare(map);
+            return false;
+        }
+    }
+    return !watched || local_->prepare(map);
 }
 
 void PlaySession::updateScreens() {

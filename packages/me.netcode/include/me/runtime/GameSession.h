@@ -73,7 +73,10 @@ public:
         // Whether everything a map needs is on this computer (ClientHost::MapGate; null: always). A local game on a map
         // whose files are not there starts once they are; what was played until then goes on.
         std::function<bool(const std::string& map)> mapReady;
-        // Prepares a new client before its game code starts: map loader, package hooks.
+        // The client part of the maps (ClientHost::setMapScenes). Null: clients without maps of their own.
+        MapScenes* clientScenes = nullptr;
+        ClientHost::MapPlaced mapPlaced;
+        // Prepares a new client before its game code starts (packages' hooks).
         std::function<void(ClientHost&)> prepareClient;
         // Before a client goes away (packages' hooks).
         std::function<void(ClientHost&)> destroyClient;
@@ -174,7 +177,16 @@ private:
     std::unique_ptr<ICredentialSource> seatCredentials(const Seat& seat);
     void stopLocal();
     void saveLocalGame();  // a local game with a slot (LocalGame::save): written there
-    bool startLocalServer(std::string* error);
+    // A local game starts over several updates while somebody looks at the loading screen: its files are read in the
+    // background, its game code's OnStart runs in steps. At once when nobody does.
+    void continueLocalGame();
+    void makeLocalServer();
+    void loadLocalGame();
+    void startClients();  // after a request was carried out
+    bool watched() const { return first().screen.presented(); }
+    double startBudget() const;
+    bool clientMapRead(const MapDefinition* map, bool reuse);
+    bool localMapReady(ClientId client, const std::string& map);  // ServerHost::MapReady
     std::unique_ptr<ITransport> openTransport(std::string* error);
 
     Setup setup_;
@@ -188,6 +200,10 @@ private:
     Request request_ = Request::None;
     LocalGame requestedGame_;
     std::string awaitedMap_;
+    bool starting_ = false;  // the local game is on the way (local_ without players)
+    // The client part of the map new clients start in, read before they are made.
+    std::string clientMapName_;
+    std::shared_ptr<const PreparedMap> clientMap_;
     std::string requestedAddress_;
     double time_ = 0.0;
 };

@@ -16,8 +16,10 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "me/assets/AssetManager.h"
@@ -81,7 +83,7 @@ public:
 
     /// The map whose assets and shaders update() prepared last ("" none), and how far its assets are (0..1).
     const std::string& map() const { return map_; }
-    float preloadProgress() const { return preloaded_.empty() ? 1.0f : static_cast<float>(preloaded_.done()) / static_cast<float>(preloaded_.size()); }
+    float preloadProgress() const { return !preparing_.empty() ? 0.0f : preloaded_.empty() ? 1.0f : static_cast<float>(preloaded_.done()) / static_cast<float>(preloaded_.size()); }
     bool firstLaunchBlocking() const;  ///< the first launch's warm-up is what the game waits for
     /// Shader Warmup > Built-in Screen: the engine's loading screen waits for the warm-up and shows how far it is.
     bool builtInScreen() const { return setup_.settings.builtInScreen; }
@@ -91,17 +93,25 @@ public:
 
     // Assets game code loads ahead (C#: Assets.PreloadAsync, Maps.PreloadAsync): onto the graphics card, materials compiled.
     bool prepare(const AssetInfo& asset, bool client) override;
+    bool findMapAssets(const std::string& map) override;
     bool mapAssets(const std::string& map, std::vector<AssetId>& out) override;
 
 private:
-    ShaderWarmup::Request mapRequest(const std::string& map) const;
-    void preloadMap(const std::string& map);
+    using Assets = std::vector<AssetId>;
+    ShaderWarmup::Request mapRequest(const std::string& map, const Assets& assets) const;
+    void preloadMap(const std::string& map, const Assets& assets);
+    std::vector<AssetId> preloadable(const std::string& map, const Assets& assets) const;
+    Assets takeMapAssets(const std::string& map);  // what findMapAssets() found, or looks now
     void alwaysWarm(ShaderWarmup::Request& r) const;
     std::vector<SceneRenderer::PipelineRecipe> recordedRecipes() const;
 
     Setup setup_;
     std::unique_ptr<ShaderWarmup> warmup_;
     std::vector<uint64_t> blocking_;  // warm-ups the game waits for
+    // What maps refer to: their scenes and prefabs are read for it, away from the frame's thread in a game build (the
+    // editor's assets may change under it).
+    std::unordered_map<std::string, std::future<Assets>> found_;
+    std::string preparing_;           // the map that was entered while its assets are looked up
     std::vector<AssetRef<TextureData>> preloadedTextures_;  // without texture streaming
     AssetSet preloaded_;              // the map's assets, kept in memory until the game is played
     uint64_t firstLaunchId_ = 0;

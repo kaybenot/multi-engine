@@ -8,6 +8,7 @@
 #include <functional>
 #include <utility>
 
+#include "me/core/JobSystem.h"  // kThreads
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
@@ -756,16 +757,19 @@ bool ClientHost::readSpawn(BitReader& r) {
 
 // ---------------------------------------------------------------- maps
 
-void ClientHost::preloadMap(const std::string& map) {
-    if (!mapLoader_ || map == loadedMap_) return;
+void ClientHost::preloadMap(const std::string& map, std::shared_ptr<const PreparedMap> prepared) {
+    if (!mapScenes_ || map == loadedMap_) return;
     if (mapGate_ && !mapGate_(map)) return;
+    if (!prepared) prepared = mapScenes_->get(map, MapPart::Client);
     if (streamer_) {  // the old map's cells go with it
         streamer_->unloadAll(world_);
         streamer_.reset();
     }
     for (EntityId e : mapEntities_) world_.destroy(e);
-    mapEntities_ = mapLoader_(*this, map);
+    mapEntities_ = prepared->place(world_, false);
     loadedMap_ = map;
+    for (const std::string& w : prepared->warnings) logWarn("{}: {}", map, w);
+    if (mapPlaced_) mapPlaced_(*this, map);
 }
 
 void ClientHost::setCellStreamer(std::unique_ptr<CellStreamer> streamer) {
@@ -845,16 +849,23 @@ void ClientHost::changeMap(BitReader& r) {
         screen_->beginMap(map);
         if (const MapDefinition* def = maps_ ? maps_->find(map) : nullptr) screen_->setMapDocument(def->loadingScreen);
     }
+    if (map != awaited_.map) prepared_.reset();
     awaited_ = {std::move(map), epoch, instance};
     if (awaited_.map.empty()) enterMap();
     else tryEnterMap();  // else update() asks again
 }
 
-// Once the files of the awaited map are there and the player sees the loading screen (reading a map stops the picture).
+// Once the files of the awaited map are there and read, and the player sees the loading screen (the change shows).
 void ClientHost::tryEnterMap() {
     const bool there = awaited_.map == loadedMap_ || !mapGate_ || mapGate_(awaited_.map);
     screen_->stage(LoadingStage::Files, there || !mapFiles() ? 1.0f : std::min(mapFiles()->prepare(awaited_.map), 0.99f));
-    if (there && (screen_->covered() || !screen_->presented())) enterMap();
+    if (!there) return;
+    if (screen_->presented()) {  // somebody looks at it: read while the picture moves on
+        if (!kThreads && !screen_->covered()) return;  // (reading stops the picture)
+        if (mapScenes_ && !prepared_ && awaited_.map != loadedMap_ && !(prepared_ = mapScenes_->request(awaited_.map, MapPart::Client))) return;
+        if (!screen_->covered()) return;
+    }
+    enterMap();
 }
 
 void ClientHost::enterMap() {
@@ -864,7 +875,7 @@ void ClientHost::enterMap() {
     epoch_ = to.epoch;
     map_ = to.map;
     instance_ = to.instance;
-    preloadMap(map_);
+    preloadMap(map_, std::exchange(prepared_, nullptr));
     screen_->stage(LoadingStage::Files, 1.0f);
     screen_->stage(LoadingStage::Scenes, 1.0f);
     mapReady_ = false;

@@ -132,7 +132,7 @@ std::vector<nlohmann::json> loadMapScenes(const MapDefinition& map, const std::f
                                           std::vector<std::string>* warnings = nullptr, bool cells = true);
 
 // The assets of the given types that a map's scenes and cells refer to, following the prefabs they
-// place (once each). The shader warm-up asks for materials, shader graphs and visual effects
+// place (once each; no types: every asset). The shader warm-up asks for materials, shader graphs and visual effects
 // (docs/design/pipeline-cache.md). Ids the database does not know are skipped.
 std::vector<AssetId> mapAssetReferences(const MapDefinition& map, const std::filesystem::path& root, const AssetDatabase& assets,
                                         std::initializer_list<AssetType> types);

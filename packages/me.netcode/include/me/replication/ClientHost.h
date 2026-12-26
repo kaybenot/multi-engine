@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "me/core/Input.h"
+#include "me/maps/MapScenes.h"
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
 #include "me/netcode/GroupViews.h"
@@ -147,11 +148,15 @@ public:
     bool owns(EntityId e) const { return id_ != kNoClient && world_.owner(e) == id_; }
 
     // ---- maps
-    // Loads the client part of a map (its ClientOnly and Static entities) into the world and returns
-    // the entities it created (they are destroyed when the client goes to another map).
-    // A streaming map's loader also gives the client its cell streamer (setCellStreamer).
-    using MapLoader = std::function<std::vector<EntityId>(ClientHost& client, const std::string& map)>;
-    void setMapLoader(MapLoader loader) { mapLoader_ = std::move(loader); }
+    // Where the client part of a map comes from (its ClientOnly and Static entities): placed in the world when the client
+    // goes there, destroyed when it leaves. While the player sees the loading screen the files are read in the background,
+    // so its picture moves on. placed: called after that; a streaming map gives the client its cell streamer there
+    // (setCellStreamer). Null: this client has no maps of its own.
+    using MapPlaced = std::function<void(ClientHost& client, const std::string& map)>;
+    void setMapScenes(MapScenes* scenes, MapPlaced placed = {}) {
+        mapScenes_ = scenes;
+        mapPlaced_ = std::move(placed);
+    }
     // Whether everything `map` needs is on this computer, asked before a map is loaded; false starts getting it (a web game
     // downloads the packages of a map when it is first needed). The client stays where it is meanwhile and asks again
     // every frame; the server waits for it as for one that takes long to load. Null: always there.
@@ -161,7 +166,8 @@ public:
     const std::string& awaitedMap() const { return awaited_.map; }
     // Loads `map` before connecting (so its camera exists when game code starts). When the server
     // puts the client in that map, nothing is loaded again. Nothing happens while its files are not there (MapGate).
-    void preloadMap(const std::string& map);
+    // prepared: its client part, when it was read already.
+    void preloadMap(const std::string& map, std::shared_ptr<const PreparedMap> prepared = nullptr);
     const std::string& map() const { return map_; }  // the map the server put this client in ("" before)
     // The maps this client knows (a game build's, the editor's play session): what packages need to find
     // a map's own files (its navigation mesh, ...). Set by the process; null when it knows none.
@@ -428,7 +434,9 @@ private:
     ClientSettings settings_;
     World world_;
     std::unique_ptr<IClientListener> listener_;
-    MapLoader mapLoader_;
+    MapScenes* mapScenes_ = nullptr;
+    MapPlaced mapPlaced_;
+    std::shared_ptr<const PreparedMap> prepared_;  // the awaited map's entities, read behind the loading screen
     MapGate mapGate_;
     struct Awaited {  // the map change under way: ChangeMap came, its map is not loaded yet
         std::string map;
