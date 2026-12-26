@@ -378,6 +378,18 @@ public static class GraphicsSettings
     }
 
     /// <summary>
+    /// Ambient occlusion (soft darkening in corners and creases) on or off for this player; null = the quality level's
+    /// setting. The map says how strong it is: at intensity 0 there is none. It works with the sky's light, bakes, the
+    /// surface cache and ray traced light. Screen-space global illumination finds the same darkening itself, so there this
+    /// changes nothing.
+    /// </summary>
+    public static bool? AmbientOcclusion
+    {
+        get => GetFlag(10);
+        set => SetFlag(10, value);
+    }
+
+    /// <summary>
     /// How often the sun's shadow cascades are redrawn for this player; null = the project's setting.
     /// <see cref="ShadowCascadeUpdate.Staggered"/> draws the nearest cascade every frame and the farther ones in turn
     /// (cheaper; far shadows of moving objects lag a frame or two).
