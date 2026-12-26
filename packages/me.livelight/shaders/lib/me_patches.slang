@@ -299,8 +299,14 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         {
             // somewhere on the patch, unless a wall is on the way: shadows inside of a patch come out soft
             // (of its whole cell, wherever the anchor is: see csLiveUpdate)
+            // On the surface, though: next to a pillar or a fold of cloth the cell goes on in the air, and from there a ray sees the
+            // sky that the pillar never does.
             p = liveInCell(m, n, random.next2());
-            if (!liveClear(anchor, p))
+            const float lift = 0.08 * m.size;
+            const LiveHit under = liveTrace(p + n * lift, -n, 0.0, 2.0 * lift);
+            if (under.t >= 0.0)
+                p += n * (lift - under.t + 0.004);
+            if (under.t < 0.0 || !liveClear(anchor, p))
                 p = anchor;
             sun += liveSunReaches(p, n, random.next2()) / float(looks);
             lamps += liveLampLight(p, n, uint(lp.cache.w), random) / float(looks);
@@ -533,6 +539,11 @@ void csPatchGather(uint3 id : SV_DispatchThreadID)
             l.open = max(l.open - lp.patches2.x * l.open, 0.0);
         }
     }
+    // The difference is noisy and can take away more than there is. Light below nothing would upset the accumulation (squares brighter
+    // and brighter on dark cloth), and so would more direction or color than light can have.
+    l.y.x = max(l.y.x, 0.0);
+    l.y.yzw *= min(1.0, 1.7320508 * l.y.x / max(length(l.y.yzw), 1e-9));
+    l.cocg = clamp(l.cocg, -2.0 * l.y.x, 2.0 * l.y.x);
     outA[id.xy] = l.y;
     outB[id.xy] = float4(l.cocg, l.open, px.depth);
 }
