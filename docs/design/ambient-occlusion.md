@@ -41,5 +41,5 @@ Two runs of the surface cache differ by about half a percent, so its row "Low, o
 
 ## 4. Open
 
-- The cost on a graphics card: GTAO now also runs where it was skipped.
+- The cost beside the surface cache and live light on a graphics card. With the sky only, the GTAO passes take 0.5 to 0.6 ms on an RTX 3070 (photorealistic demo, 2560 × 1440, High, Forward+).
 - Contact shadows in the deferred path still start from normals with the normal map in them.

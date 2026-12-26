@@ -1422,6 +1422,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         effects_->recordContactShadows(graph_, current_, frameIndex, contact, wantContact && depth ? quality_.contactShadowSteps : 0, fxCamera,
                                        inverse(projection), view.lighting.sunDirection, depth, normals, temporal);
     };
+    lastDepthPrepass_ = false;
     if ((wantAO || wantSSR || wantContact || wantSSGI || wantTraced) && !prepassSpirv_.empty() && anyOpaque) {
         // one sample per pixel for the effects: the target drawn into, with MSAA sample 0 of it
         const RGTexture depthTarget = msaa ? msDepth : build_.depth;
@@ -1527,10 +1528,31 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
-    } else if (effects_) {
-        effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
-        effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
-        recordContact({}, {});
+    } else {
+        // no effect reads the depth: first the depth alone all the same, where lighting what ends up hidden would cost more
+        lastDepthPrepass_ = forwardBegin < opaqueCount && depthPrepassWanted(view);
+        if (lastDepthPrepass_) {
+            const RGTexture depthTarget = msaa ? msDepth : build_.depth;
+            const RGLoad depthLoad = msaa ? RGLoad::Clear : cameraDepthLoad();
+            graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setDepth(depthTarget, depthLoad, kFarDepth, true);
+                return [this, forwardBegin, opaqueCount](RGContext& c) { drawPrepass(c, forwardBegin, opaqueCount, 0, false); };
+            });
+            if (msaa) msDepthStarted = true;
+            // (a terrain is only in the opaque pass: that pass then has to come before the test of what is hidden)
+            if (!deferred && !terrainVisible) recordOcclusion(depthTarget);
+            if (lateDraws) {
+                graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                    b.setDepth(depthTarget, RGLoad::Load, kFarDepth, true);
+                    return [this, forwardBegin, opaqueCount](RGContext& c) { drawPrepass(c, forwardBegin, opaqueCount, 1, false); };
+                });
+            }
+        }
+        if (effects_) {
+            effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
+            effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
+            recordContact({}, {});
+        }
     }
     auto readScreenEffects = [this](RGBuilder& b) {
         if (!effects_) return;
@@ -2502,6 +2524,8 @@ void SceneRenderer::shutdown() {
         if (s.pipeline) device.destroyPipeline(s.pipeline);
         if (s.shadowPipeline) device.destroyPipeline(s.shadowPipeline);
         for (rhi::Pipeline p : s.prepassPipeline)
+            if (p) device.destroyPipeline(p);
+        for (rhi::Pipeline p : s.depthPipeline)
             if (p) device.destroyPipeline(p);
         for (rhi::Pipeline p : s.lightPipeline)
             if (p) device.destroyPipeline(p);
