@@ -1,6 +1,6 @@
 // Renderer benchmark: fixed scenes and a fixed camera at 1920x1080, measured over many frames.
 //
-//   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|road|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
+//   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|road|plants|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
 //                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--depth-prepass auto|off|on] [--caster-occlusion off|sun] [--light-assignment auto|off|on] [--no-prepass]
@@ -10,6 +10,7 @@
 //                [--probes ondemand|live] (eight reflection probes around the camera; live: one side drawn per frame)
 //                [--surface-cache [1..3]] [--own-tree] (surface cache GI at this quality; --own-tree: with the engine's trees also on a card with ray tracing units)
 //                [--live [1..3]] [--live-sun] (light found with rays at this quality, and the sun's shadows too; ray tracing units needed)
+//                [--copies dense|thin|off] [--small-leaves] (scene plants: simplified copies as imported, without leaves that grow, or none)
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -47,6 +48,7 @@
 #include "WaterRenderer.h"
 #include "WaterRendering.h"
 #include "me/assets/Mesh.h"
+#include "me/assets/MeshLods.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
@@ -385,6 +387,59 @@ Scene roadScene(SceneRenderer& renderer) {
     return s;
 }
 
+// A crown of a tree: bent leaves of 8 triangles in a ball 2 m wide, each turned another way.
+MeshData crown(uint32_t leaves, float length, Rng& rng) {
+    MeshData m;
+    while (leaves > 0) {
+        const Vec3 at{rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)};
+        const Vec3 along = normalize(Vec3{rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)});
+        if (lengthSq(at) > 1.0f) continue;
+        --leaves;
+        const Vec3 side = normalize(cross(along, std::abs(along.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0})), up = cross(side, along);
+        const auto base = static_cast<uint32_t>(m.vertices.size());
+        for (int i = 0; i < 10; ++i) {
+            const float t = static_cast<float>(i / 2) / 4.0f - 0.5f, u = static_cast<float>(i % 2) - 0.5f;
+            const Vec3 p = at + along * (t * length) + side * (u * length * 0.5f) + up * (length * 0.25f * t * t);
+            m.vertices.push_back({{p.x, p.y, p.z}, {up.x, up.y, up.z}, 0xFFFFFFFFu, {u + 0.5f, t + 0.5f}});
+        }
+        for (uint32_t row = 0; row < 4; ++row)
+            for (const uint32_t i : {0u, 1u, 2u, 2u, 1u, 3u}) m.indices.push_back(base + row * 2 + i);
+    }
+    computeBounds(m);
+    return m;
+}
+
+// 1500 trees of 16 000 triangles each up to 200 m away, with the simplified copies the importer makes ("dense"), copies whose
+// leaves only go ("thin") or none ("off"): what copies of plants are for (docs/design/mesh-lod.md).
+// `smallLeaves`: 64 000 triangles, leaves half as long; copies whose leaves only go let the crowns far away vanish. Only by name (--scene plants).
+Scene plantsScene(SceneRenderer& renderer, const std::string& copies, bool smallLeaves) {
+    Scene s;
+    s.name = "plants";
+    gameLook(s.view.environment);
+    s.quality.antiAliasing = AntiAliasing::TAA;
+    camera(s.view, {0, 3, 0}, {0, 3, -20}, 400.0f);
+    Rng rng;
+    std::vector<MeshHandle> crowns;
+    for (int i = 0; i < 4; ++i) {
+        MeshData m = smallLeaves ? crown(8000, 0.06f, rng) : crown(2000, 0.12f, rng);
+        MeshLodSettings settings;
+        settings.thinLeaves = settings.checkPictures = copies != "thin";
+        if (copies != "off") buildMeshLods(m, settings);
+        crowns.push_back(renderer.addMesh(m));
+    }
+    s.items.push_back(box({0, -0.1f, -100}, {400, 0.1f, 400}, 0.35f, 0.4f, 0.25f));
+    for (int i = 0; i < 1500; ++i) {
+        const float x = rng.range(-120, 120), z = rng.range(-200, -6), size = rng.range(1.8f, 3.0f);
+        s.items.push_back(box({x, size * 0.6f, z}, {0.3f, size * 1.2f, 0.3f}, 0.3f, 0.2f, 0.12f));
+        DrawItem it = box({x, size * 1.7f, z}, {size, size, size}, 0.2f, rng.range(0.35f, 0.5f), 0.12f, crowns[static_cast<size_t>(i % 4)]);
+        it.instance.yaw = rng.range(0, 6.28f);
+        s.items.push_back(it);
+    }
+    for (size_t i = 0; i < s.items.size(); ++i) s.items[i].entity = static_cast<uint32_t>(i + 1);
+    s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    return s;
+}
+
 struct Result {
     std::string scene;
     std::vector<double> cpuMs;
@@ -601,7 +656,8 @@ std::string gpuDescription(rhi::Device& device) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string which = "all", vfxDir, shaderDir = ME_SHADER_DIR;
+    std::string which = "all", copies = "dense", vfxDir, shaderDir = ME_SHADER_DIR;
+    bool smallLeaves = false;
     int frames = 300, warmup = 120, runs = 1;
     int cascadeOverride = 0;     // --cascades N: every scene with N sun cascades (cost per cascade)
     // shadows (docs/design/shadows-gi.md): --no-fit (cascades over the whole shadow distance), --staggered
@@ -692,6 +748,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--own-tree") == 0) ownTree = true;
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
         else if (std::strcmp(argv[i], "--dof") == 0 && i + 1 < argc) depthOfField = std::clamp(std::atoi(argv[++i]), 0, 2);
+        else if (std::strcmp(argv[i], "--copies") == 0 && i + 1 < argc) copies = argv[++i];
+        else if (std::strcmp(argv[i], "--small-leaves") == 0) smallLeaves = true;
         else if (std::strcmp(argv[i], "--probes") == 0 && i + 1 < argc)
             probes = static_cast<int>(std::strcmp(argv[++i], "live") == 0 ? ReflectionProbeMode::Live : ReflectionProbeMode::OnDemand);
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
@@ -702,7 +760,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|rooms|road|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--lean off] [--ssgi [0..4]] [--surface-cache [1..3]] [--own-tree] [--live [1..3]] [--live-sun] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|rooms|road|plants|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--lean off] [--ssgi [0..4]] [--surface-cache [1..3]] [--own-tree] [--live [1..3]] [--live-sun] [--cascades N] [--copies dense|thin|off] [--small-leaves] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -815,6 +873,7 @@ int main(int argc, char** argv) {
     if (which == "city") scenes.push_back(cityScene(renderer));
     if (which == "rooms") scenes.push_back(roomsScene(renderer));
     if (which == "road") scenes.push_back(roadScene(renderer));
+    if (which == "plants") scenes.push_back(plantsScene(renderer, copies, smallLeaves));
     if (which == "layers") scenes.push_back(layersScene());  // (by name only: the reference figures of "all" stay comparable)
     if (cascadeOverride > 0)
         for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);

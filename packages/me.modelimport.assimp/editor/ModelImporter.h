@@ -40,7 +40,7 @@ struct ImportSettings {
     // "animation": {"convert": false} turns off converting the takes to Studio clips (on by default, existing projects
     // included: docs/design/animation-studio.md)
     bool convertClips = true;
-    // "lods": {"enabled": true, "count": 6, "reduction": 0.5, "minTriangles": 64, "maxError": 0.1}: simplified copies for
+    // "lods": {"enabled": true, "count": 6, "reduction": 0.5, "minTriangles": 64, "maxError": 0.1, "thinLeaves": true, "extraVertices": 1, "checkPictures": true}: simplified copies for
     // drawing the model far away (docs/design/mesh-lod.md); only what differs from the defaults is written
     MeshLodSettings lods;
     UnwrapSettings lightmap;  // "lightmap" (MeshUnwrap.h): places in a lightmap for its triangles

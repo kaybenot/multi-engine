@@ -164,7 +164,8 @@ struct QualityLevel {
     /// each axis; 4 ultra (as high at half the resolution: finer detail for about three times the time).
     uint32_t ssgiQuality = 3;
     /// Live light from ray tracing (when the map turns it on and the graphics card can: docs/design/live-light.md): 0 off,
-    /// 1 low (a ray per pixel of a quarter resolution), 2 medium (half resolution), 3 high (half resolution, two rays).
+    /// 1 low (a ray per pixel of a quarter resolution), 2 medium (half resolution), 3 high (four rays where the last picture
+    /// did not show the surface yet).
     uint32_t liveLightQuality = 2;
     /// The surface cache (when the map turns it on: docs/design/surface-cache-gi.md): 0 off, 1 low (patches of about 32 pixels of a 1080p picture,
     /// 4 rays each per frame), 2 medium (24 pixels, 8 rays), 3 high (16 pixels, 16 rays).

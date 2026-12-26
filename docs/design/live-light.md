@@ -50,9 +50,11 @@ A guided ray can count for up to 2, its share of the sky too. The mark of pixels
 
 The points must not be spread around the place's anchor, which is where the first ray happened to hit. At the edge of a sunlit spot the place's light then depended on which of the GPU's threads was first, and a room's light differed by 5 % and more from run to run.
 
-**Walls.** Two rooms may share a cell of the cache. A place counts only for points its anchor sees, which costs one short ray. The second room gets a second place, and a third one lights its hits by itself.
+**Walls.** Two rooms may share a cell of the cache. A place counts only for points its anchor sees, which a short ray finds out. The second room gets a second place. Where both are on the other side of a wall, the ray's hit takes a place of half and then of a quarter the size, and only after those it is lit by rays of its own. [Section 9](#9-detailed-buildings) has the reasons.
 
 **Settling.** A place averages 12 frames and a pixel 32. Both windows start at 4 frames and grow by a quarter of a frame per frame: the first frames did not know the later bounces yet, and with a plain average they would stay in the picture for seconds.
+
+**Day and night.** When the sun and the sky change by more than a third from one frame to the next, every place grows darker by as much and begins a new average, and for 30 frames the pixels neither look at the last picture nor keep a long history. Without that, the light of noon went from place to place through half of the night. A slower change (a time lapse, clouds) only shortens the averages.
 
 What did not work:
 
@@ -112,7 +114,36 @@ NVIDIA RTX 3070, driver 616.92, Windows, `render_bench --size 2560x1440 --no-ima
 - **Seen in the pictures**: no blotches; very faint, large unevenness on a white ceiling. Contact shadows under furniture are weaker than with SSGI. The sun's shadows by rays are grainy at wide edges.
 - Not looked at yet: flicker while the camera moves, and a room in the editor.
 
-## 9. Not covered
+## 9. Detailed buildings
+
+In Intel's Sponza (5.5 million triangles, ivy, curtains; 1440p, RTX 3070, before the changes of this section) the rays of *Medium* took 7.6 ms and those of *High* 15.0, ten times as long as in the scenes above. A program that follows the same rays through the same scene on the CPU showed what a pixel's ray really costs there. Shares are of the hits:
+
+| | No usable place: about 5 more rays | Short rays to anchors |
+|---|---|---|
+| Places as they were | 15 to 17 % | 1.4 |
+| Places of 1 m and larger where rays arrive | 38 % | 2.0 |
+| The short ray 0.1 of the size above the surface | 14 % | 1.4 |
+| and then places of half and of a quarter the size | 2 % | 1.7 |
+| and what the short rays found is remembered | 2 % | 0.9 |
+
+- **Walls that were none.** The short ray ran along the surface, and moldings, leaves and the surface's own bumps stopped it. It now runs a little above (at most 0.2 m).
+- **Remembered walls.** A place keeps two bits for each of 4 x 4 parts of its cell: whether its anchor was seen from there, and whether something was in between. A part with both is asked every time, the others once in eight times, because doors move. That needs no memory: the word was only used by the surface cache.
+- **Materials that could cut but do not.** Ivy and curtains use a shader with alpha clipping and a threshold of 0. For rays such a surface is solid, so no texture is read for the triangles a ray passes.
+- **A second ray everywhere is not worth its price.** With a moving camera, two rays per pixel came 5 % closer to the settled picture than one, for twice the cost. *High* now takes four rays where the last picture did not show the surface, and one elsewhere.
+- **Tried and left out**: two rays in place of four for places that have settled. After a fast turn of the camera the picture was twice as far from what it settles at.
+
+On a software driver (640 x 360, Sponza without the tree's leaves) a frame's work for the light went from about 1.7 to 1.1 seconds, with the same brightness and the same steadiness from frame to frame. On the RTX 3070 (Sponza, one viewpoint, 1440p, *High*, ms of GPU time):
+
+| Pass | Noon, before | Noon | Night, before | Night |
+|---|---|---|---|---|
+| Rays from the pixels | 15.0 | 6.8 | 17.5 | 6.4 |
+| Places | 2.1 | 2.6 | 2.6 | 3.0 |
+
+All of the light with accumulation and filter takes 11.1 ms at noon and 11.3 at night (18.5 and 21.5 before). That is still a lot for a card of this class.
+
+What is left is the walk through the scene itself: a ray enters 14 objects on average, because the parts of a building overlap. One structure for all still parts would bring that to 2 and the work of the walk down by 40 %.
+
+## 10. Not covered
 
 - **Particle lights** light hits only where the hit is on the screen.
 - **Probes hold baked lights**: a place that starts with their light has those lights twice for its first frames.

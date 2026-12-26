@@ -250,12 +250,125 @@ void testTangents() {
     std::filesystem::remove(file);
 }
 
+float areaOf(const MeshData& m, const std::vector<uint32_t>& indices) {
+    float area = 0.0f;
+    const auto at = [&](uint32_t i) {
+        const float* p = (i < m.vertices.size() ? m.vertices[i] : m.lodVertices[i - m.vertices.size()]).position;
+        return Vec3{p[0], p[1], p[2]};
+    };
+    for (size_t t = 0; t + 2 < indices.size(); t += 3) area += 0.5f * std::sqrt(lengthSq(cross(at(indices[t + 1]) - at(indices[t]), at(indices[t + 2]) - at(indices[t]))));
+    return area;
+}
+
+// A ball of `count` loose pieces, 2 m wide, each turned another way: bent leaves of 8 triangles, or stems (tubes of 6 sides).
+MeshData plant(uint32_t count, bool stems) {
+    MeshData m;
+    uint32_t seed = 1;
+    const auto random = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) / 16777216.0f * 2.0f - 1.0f;
+    };
+    while (count > 0) {
+        const Vec3 at{random(), random(), random()}, along = normalize(Vec3{random(), random(), random()});
+        if (lengthSq(at) > 1.0f) continue;
+        --count;
+        const Vec3 side = normalize(cross(along, std::abs(along.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0})), up = cross(side, along);
+        const auto base = static_cast<uint32_t>(m.vertices.size());
+        const uint32_t rows = 5, columns = stems ? 6u : 2u;
+        for (uint32_t r = 0; r < rows; ++r)
+            for (uint32_t c = 0; c < columns; ++c) {
+                const float t = static_cast<float>(r) / (rows - 1) - 0.5f, a = static_cast<float>(c) * 6.2831853f / 6.0f;
+                const Vec3 out = side * std::cos(a) + up * std::sin(a);
+                const Vec3 p = stems ? at + along * (t * 0.3f) + up * (0.02f * t * t) + out * 0.003f : at + along * (t * 0.06f) + side * ((static_cast<float>(c) - 0.5f) * 0.03f) + up * (0.015f * t * t);
+                const Vec3 n = stems ? out : up;
+                m.vertices.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, 0xFFFFFFFFu, {static_cast<float>(c), t}});
+            }
+        for (uint32_t r = 0; r + 1 < rows; ++r)
+            for (uint32_t c = 0; c < (stems ? columns : 1u); ++c) {
+                const uint32_t a = base + r * columns + c, b = base + r * columns + (c + 1) % columns, d = a + columns, e = b + columns;
+                m.indices.insert(m.indices.end(), {a, b, d, d, b, e});
+            }
+    }
+    computeBounds(m);
+    return m;
+}
+
+// Plants do not get thin: some leaves and stems go, the others grow and cover what all of them did.
+void testPlants() {
+    for (const bool stems : {false, true}) {
+        MeshData m = plant(stems ? 400 : 6000, stems);
+        const float area = areaOf(m, m.indices);
+        MeshLodSettings all;
+        all.extraVertices = 4.0f;
+        buildMeshLods(m, all);
+        CHECK(m.lods.size() >= 3 && !m.lodVertices.empty());
+        for (const MeshLod& lod : m.lods) {
+            const float share = areaOf(m, lod.indices) / area;
+            std::printf("  %s: %zu of %zu triangles from %.4f m, %.0f %% of the area\n", stems ? "stems" : "leaves", lod.indices.size() / 3, m.indices.size() / 3, lod.error, share * 100.0f);
+            CHECK(share > 0.8f && share < 1.35f);
+            CHECK(std::all_of(lod.indices.begin(), lod.indices.end(), [&](uint32_t i) { return i < m.vertices.size() + m.lodVertices.size(); }));
+        }
+        // no one sees which of many leaves are drawn: an eighth of the triangles will do from where a leaf is about two pixels long
+        CHECK(stems || std::any_of(m.lods.begin(), m.lods.end(), [&](const MeshLod& l) { return l.indices.size() * 8 <= m.indices.size() && l.error < 0.05f; }));
+        // the same every time, whatever the threads do
+        MeshData again = plant(stems ? 400 : 6000, stems);
+        buildMeshLods(again, all);
+        CHECK(again.lods.size() == m.lods.size() && again.lodVertices.size() == m.lodVertices.size());
+        for (size_t i = 0; i < std::min(again.lods.size(), m.lods.size()); ++i) CHECK(again.lods[i].indices == m.lods[i].indices && again.lods[i].error == m.lods[i].error);
+
+        // files keep the vertices; an index behind them is an error
+        const std::filesystem::path file = std::filesystem::temp_directory_path() / "me_mesh_plant_test.mesh";
+        std::string error;
+        MeshData read;
+        CHECK(writeMesh(file, m, &error) && readMesh(file, read, &error) && read.lodVertices.size() == m.lodVertices.size() && read.vertices.size() == m.vertices.size());
+        CHECK(!read.lodVertices.empty() && std::memcmp(read.lodVertices.data(), m.lodVertices.data(), m.lodVertices.size() * sizeof(MeshVertex)) == 0);
+        MeshData bad = m;
+        bad.lods.back().indices.back() = static_cast<uint32_t>(m.vertices.size() + m.lodVertices.size());
+        CHECK(writeMesh(file, bad, &error) && !readMesh(file, read, &error));
+        std::filesystem::remove(file);
+    }
+
+    MeshData leaves = plant(6000, false);
+    MeshLodSettings little;
+    little.extraVertices = 0.2f;  // the memory they may take
+    buildMeshLods(leaves, little);
+    CHECK(!leaves.lods.empty() && leaves.lodVertices.size() <= leaves.vertices.size() / 5);
+    little.extraVertices = 0.0f;
+    buildMeshLods(leaves, little);
+    CHECK(leaves.lodVertices.empty());
+    MeshLodSettings off;
+    off.thinLeaves = false;
+    buildMeshLods(leaves, off);
+    CHECK(leaves.lodVertices.empty());
+    // vertices that bones move are the mesh's own
+    MeshData skinned = plant(6000, false);
+    skinned.boneCount = 1;
+    skinned.skin.assign(skinned.vertices.size(), {{0, 0, 0, 0}, {65535, 0, 0, 0}});
+    buildMeshLods(skinned);
+    CHECK(skinned.lodVertices.empty());
+}
+
+// A stem on a pot is thin enough for its loss to be a small error of the shape; whoever looks sees that it is gone.
+void testVanishing() {
+    MeshData m = plant(12, true);  // (too few pieces to be a plant)
+    const float area = areaOf(m, m.indices);
+    buildMeshLods(m);
+    for (const MeshLod& lod : m.lods) CHECK(areaOf(m, lod.indices) > 0.7f * area);
+    MeshLodSettings blind;
+    blind.checkPictures = false;
+    MeshData lost = plant(12, true);
+    buildMeshLods(lost, blind);
+    CHECK(!lost.lods.empty() && areaOf(lost, lost.lods.back().indices) < 0.7f * area);
+}
+
 }  // namespace
 
 int main() {
     testTangents();
     testSphere();
     testParts();
+    testPlants();
+    testVanishing();
     testSmall();
     testFiles();
     return me::testing::report("mesh_lod_tests");

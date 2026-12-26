@@ -1234,6 +1234,7 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const rhi::Caps& caps = app.device().caps();
     const bool usable = caps.indirectFirstInstance && caps.multiDrawIndirect;
     const SceneRenderer::MeshArenaStats before = scene.meshArenaStats();
+    scene.setOcclusionCulling(GpuWork::Off);  // (it draws in two steps, which would count every draw twice)
 
     scene.setMeshArena(0);
     const std::vector<DrawItem> own = itemsOf(load());
@@ -1334,6 +1335,7 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     scene.setMeshLoader({});
 
     scene.setGpuCulling(GpuWork::Auto);
+    scene.setOcclusionCulling(GpuWork::Auto);
     app.device().waitIdle();
     scene.setTarget(0);
     scene.destroyTarget(target);

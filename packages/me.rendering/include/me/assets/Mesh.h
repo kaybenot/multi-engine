@@ -77,6 +77,9 @@ struct MeshData {
     // Simplified copies, from the most detailed to the simplest (empty: always drawn whole). `indices` is the full mesh:
     // physics, navigation and sound use that one.
     std::vector<MeshLod> lods;
+    // Vertices only the simplified copies use (leaves that grew because others went): index vertices.size() is the first of
+    // them. Never in skinned meshes and those with blend shapes.
+    std::vector<MeshVertex> lodVertices;
     std::vector<BlendShape> shapes;  // empty for most meshes
 
     /// It can have a lightmap: its vertices have places in one (MeshVertex::lightUv).
@@ -93,7 +96,7 @@ void computeBounds(MeshData& mesh);
 void computeNormals(MeshData& mesh);  // smooth: each vertex between the triangles that share it
 // Format version of a .mesh file (0 if it is not one): importers redo older files.
 uint32_t meshFileVersion(const std::filesystem::path& path);
-inline constexpr uint32_t kMeshFileVersion = 7;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents, 6: places in a lightmap, 7: blend shapes
+inline constexpr uint32_t kMeshFileVersion = 8;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents, 6: places in a lightmap, 7: blend shapes, 8: vertices of the simplified copies
 
 // ---- blend shapes
 // The vertices [from] copied to the end of the mesh move with every shape as the originals do. Whoever adds copies of vertices
