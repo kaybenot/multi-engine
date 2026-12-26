@@ -40,6 +40,7 @@ struct LodHeader {
     uint32_t indexCount;
     uint32_t partCount;
 };
+// (From version 8 on the copies' own vertices follow the last one, their number first.)
 // Each blend shape, from version 7 on (after the simplified copies; their number first): its name and its deltas follow.
 struct ShapeHeader {
     float weight;
@@ -94,6 +95,9 @@ std::string meshBytes(const MeshData& mesh, bool simplifyWhenRead) {
         put(lod.indices.data(), lod.indices.size() * sizeof(uint32_t));
         put(lod.parts.data(), lod.parts.size() * sizeof(SubMesh));
     }
+    const uint32_t lodVertices = simplifyWhenRead ? 0u : static_cast<uint32_t>(mesh.lodVertices.size());
+    put(&lodVertices, sizeof(lodVertices));
+    put(mesh.lodVertices.data(), lodVertices * sizeof(MeshVertex));
     const uint32_t shapes = static_cast<uint32_t>(mesh.shapes.size());
     put(&shapes, sizeof(shapes));
     for (const BlendShape& shape : mesh.shapes) {
@@ -177,6 +181,7 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
             }
     }
     mesh.lods.clear();
+    mesh.lodVertices.clear();
     bool simplify = false;
     if (h.version >= 4) {
         uint32_t lods = 0;
@@ -196,12 +201,24 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
                 in.read(reinterpret_cast<char*>(lod.parts.data()), static_cast<std::streamsize>(lh.partCount * sizeof(SubMesh)));
                 ok = static_cast<bool>(in);
                 for (const SubMesh& s : lod.parts) ok = ok && uint64_t{s.firstIndex} + s.indexCount <= lh.indexCount;
-                for (uint32_t i : lod.indices) ok = ok && i < h.vertexCount;
             }
             if (!ok) {
                 if (error) *error = "invalid simplified copy in " + path.string();
                 return false;
             }
+        }
+        uint32_t own = 0;  // vertices only the copies use
+        if (h.version >= 8) in.read(reinterpret_cast<char*>(&own), sizeof(own));
+        bool ok = own <= kMaxMeshVertices - h.vertexCount && (own == 0 || (!mesh.lods.empty() && !sh.skinCount));
+        if (in && ok) {
+            mesh.lodVertices.resize(own);
+            in.read(reinterpret_cast<char*>(mesh.lodVertices.data()), static_cast<std::streamsize>(own * sizeof(MeshVertex)));
+        }
+        for (const MeshLod& lod : mesh.lods)
+            for (uint32_t i : lod.indices) ok = ok && i < h.vertexCount + own;
+        if (in && !ok) {
+            if (error) *error = "invalid simplified copy in " + path.string();
+            return false;
         }
     }
     mesh.shapes.clear();
@@ -249,6 +266,7 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
     if (simplify) {
         MeshLodSettings settings;
         settings.keepEdges = true;  // (often one of many pieces)
+        settings.checkPictures = false;  // (a surface is as simple as its error says, and the player waits for it)
         buildMeshLods(mesh, settings);
     }
     return true;

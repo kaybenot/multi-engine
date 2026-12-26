@@ -84,15 +84,6 @@ uint patchAt(float3 at, float3 from, float3 n, uint level)
     return LIVE_NONE;
 }
 
-// How bright the day is, nits: the sun on a wall that faces it and the sky's mean.
-float patchDay()
-{
-    float3 sky = 0.0;
-    for (uint i = 0; i < 6; ++i)
-        sky += liveSky(float3(i / 2 == 0, i / 2 == 1, i / 2 == 2) * ((i & 1) == 0 ? 1.0 : -1.0)) / 6.0;
-    return meLuminance(liveSunNits() + sky * meFrame.exposure.y);
-}
-
 // Forgets what nobody asks for, a part of the table per frame. And when the day grew darker (night falls, a cloud, another time
 // of day), what every patch has kept grows darker as much: averages alone would take the light of noon through half of the night,
 // from patch to patch. The lamps' share stays.
@@ -134,7 +125,7 @@ void csPatchSweep(uint3 id : SV_DispatchThreadID)
 [numthreads(1, 1, 1)]
 void csPatchArguments(uint3 id : SV_DispatchThreadID)
 {
-    const float day = patchDay(), before = asfloat(liveArguments[4]);
+    const float day = liveDay(), before = asfloat(liveArguments[4]);
     liveArguments[4] = asuint(day);
     liveArguments[5] = asuint(before > 0.0 ? max(day / before, 1e-6) : 0.0);
     // how many patches of the last update saw their light change: from one in 25 on nobody rests, for as long as it lasts and a little longer

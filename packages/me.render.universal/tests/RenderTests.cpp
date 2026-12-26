@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --hidden-only | --gi-transparent-only | --ao-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --gi-transparent-only | --ao-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -483,6 +483,7 @@ void testCulling() {
 
 int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
+bool g_wovenOnly = false;     // --woven-only: of the GPU tests only screen-space GI on woven cloth (woven_light_test.inl)
 bool g_giTransparentOnly = false;  // --gi-transparent-only: of the GPU tests only global illumination on transparent surfaces (gi_transparent_test.inl)
 bool g_hiddenOnly = false;    // --hidden-only: of the GPU tests only what is behind a surface (hidden_behind_test.inl)
 bool g_aoOnly = false;        // --ao-only: of the GPU tests only ambient occlusion (ambient_occlusion_test.inl)
@@ -581,6 +582,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "hidden_behind_test.inl"
 #include "ambient_occlusion_test.inl"
 #include "compile_graph.inl"
+#include "woven_light_test.inl"
 #include "gi_transparent_test.inl"
 #include "surface_uv_test.inl"
 #include "deferred_test.inl"
@@ -1232,6 +1234,7 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const rhi::Caps& caps = app.device().caps();
     const bool usable = caps.indirectFirstInstance && caps.multiDrawIndirect;
     const SceneRenderer::MeshArenaStats before = scene.meshArenaStats();
+    scene.setOcclusionCulling(GpuWork::Off);  // (it draws in two steps, which would count every draw twice)
 
     scene.setMeshArena(0);
     const std::vector<DrawItem> own = itemsOf(load());
@@ -1332,6 +1335,7 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     scene.setMeshLoader({});
 
     scene.setGpuCulling(GpuWork::Auto);
+    scene.setOcclusionCulling(GpuWork::Auto);
     app.device().waitIdle();
     scene.setTarget(0);
     scene.destroyTarget(target);
@@ -2207,8 +2211,9 @@ int testGpu(const std::string& outPrefix, bool validation) {
         setLogSink(nullptr);
         return 0;
     }
-    if (g_hiddenOnly) {
-        testHiddenBehind(app, scene, outPrefix);
+    if (g_hiddenOnly || g_wovenOnly) {
+        if (g_hiddenOnly) testHiddenBehind(app, scene, outPrefix);
+        if (g_wovenOnly) testWovenLight(app, scene, outPrefix);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -3380,6 +3385,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testDeformedMeshes(app, fresh, outPrefix);
             testBlendShapes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
+            testWovenLight(app, fresh, outPrefix);
             testBaseLight(app, fresh, outPrefix, compat);
             testReflectionProbes(app, fresh, outPrefix, compat);
             testDecals(app, fresh, outPrefix, compat);
@@ -4229,6 +4235,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
+        else if (std::strcmp(argv[i], "--woven-only") == 0) g_wovenOnly = true;
         else if (std::strcmp(argv[i], "--hidden-only") == 0) g_hiddenOnly = true;
         else if (std::strcmp(argv[i], "--gi-transparent-only") == 0) g_giTransparentOnly = true;
         else if (std::strcmp(argv[i], "--ao-only") == 0) g_aoOnly = true;

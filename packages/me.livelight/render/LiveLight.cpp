@@ -32,7 +32,7 @@ constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint64_t kPatchBytes = 32;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
-constexpr uint64_t kArgumentsBytes = 32;  // the indirect dispatch, its count, and how bright the day is (csPatchArguments)
+constexpr uint64_t kArgumentsBytes = 32;  // the indirect dispatch, its count, and how bright the day is (csPatchArguments, csLiveArguments)
 constexpr uint64_t kGuideBytes = 64 * 4;  // LIVE_BINS directions of 8 x 8 pixels
 constexpr float kGuidedShare = 0.5f;      // of the rays
 constexpr float kPatchBlend = 1.0f;       // pixels look at patches up to so many patch sizes away
@@ -390,7 +390,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     const float pixel = 2.0f * std::tan(f.view->fovY * 0.5f) / static_cast<float>(std::max(f.height, 1u));  // size at 1 m
     ScreenEffects::uvToView(in.invProj, p.uvToView);
     set4(p.full, f.width, f.height, 1.0f / static_cast<float>(f.width), 1.0f / static_cast<float>(f.height));
-    set4(p.trace, q.liveLightQuality >= 3 ? 2 : 1, scene.range, std::max(env.ssgi.radius, 0.25f), 1);
+    set4(p.trace, q.liveLightQuality >= 3 ? 4 : 1, scene.range, std::max(env.ssgi.radius, 0.25f), 1);
     set4(p.history, in.colorHistory ? in.historyExposure : 0.0f, in.colorHistoryMips - 1, kBrightestRay, std::clamp(patches_ ? cache.bounce : s.bounce, 0.0f, 1.0f));
     // a place covers no less than some of the picture: the distance up to which the smallest ones are used
     const PatchQuality& pq = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
@@ -431,9 +431,9 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
             rhi::CommandList& cmd = c.cmd;
             beginCache(cmd, *v);
             if (!v->built || !v->updates) return;
-            const uint32_t part = std::max(placeCount_ / kSweepParts, 64u);
-            dispatch(cmd, *v, Sweep, {}, (part + 63) / 64, 1);
             dispatch(cmd, *v, Arguments, {}, 1, 1);
+            computeBarrier(cmd);
+            dispatch(cmd, *v, Sweep, {}, placeCount_ / 64, 1);  // (all but a part of it only looks whether the day changed)
             computeBarrier(cmd);
             dispatch(cmd, *v, Update, {}, 0, 0, true);
             computeBarrier(cmd);

@@ -20,7 +20,7 @@ struct LiveParams
     float4 uvToView;   // meScreenViewRay of the projection the depth was drawn with
     float4 low;        // xy = the low resolution, zw = 1 / it
     float4 full;       // xy = render resolution, zw = 1 / it
-    float4 trace;      // x = rays per pixel, y = length of rays (m), z = how far a hit shades the pixel (m), w = full / low pixels
+    float4 trace;      // x = rays of a pixel that was not in the last picture (others: one), y = length of rays (m), z = how far a hit shades the pixel (m), w = full / low pixels
     float4 history;    // x = this frame's exposure over the color history's (0: none), y = its last mip, z = brightest ray, w = bounce
     float4 cache;      // x = size of the smallest places (m), y = distance up to which they are used (m), z = frames a place averages, w = lamps looked at
     float4 shift;      // xyz = render space -> the cache's space; w = pixel size at 1 m
@@ -66,6 +66,7 @@ struct LivePlace
     uint used;         // frame it was asked for last
     float size;        // m
     uint asked;        // patches: the update it is in the list for already (lp.table.z)
+                       // live light: what its anchor sees of its cell (liveSees), two bits for each of 4 x 4 parts
 };
 // What a patch of the surface cache knows besides.
 struct LivePatch
@@ -548,6 +549,15 @@ float3 liveSky(float3 direction)  // smooth, pre-exposed: what meBaseRadiance ta
     return meSkyLighting() ? meSkyRadiance(direction) * meFrame.sky.w : meAmbient(direction);
 }
 
+// How bright the day is, nits: the sun on a wall that faces it and the sky's mean.
+float liveDay()
+{
+    float3 sky = 0.0;
+    for (uint i = 0; i < 6; ++i)
+        sky += liveSky(select(uint3(i / 2) == uint3(0, 1, 2), 1.0, 0.0) * ((i & 1) == 0 ? 1.0 : -1.0)) / 6.0;
+    return meLuminance(liveSunNits() + sky * meFrame.exposure.y);
+}
+
 // ------------------------------------------------------------------------------ the cache
 float liveSize(uint level) { return lp.cache.x * float(1u << level); }
 
@@ -723,7 +733,29 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n)
     return way < 0.005 || way < 0.95 * liveFree(livePatches[place].walls, along);
 }
 #else
-bool liveSees(LivePlace known, uint place, float3 p, float3 n) { return dot(liveUnpackNormal(known.normal), n) > 0.3 && liveClear(known.anchor - lp.shift.xyz, p); }
+static const float LIVE_ABOVE = 0.1;  // of the size
+// A free way between the two: a short ray above the surface, so that its own bumps, a molding or a leaf lying on it do not count as
+// walls. (Close to the surface, two of five rays through a detailed building found nothing they could use.)
+float3 liveAbove(float3 p, float3 n, float size) { return p + n * min(LIVE_ABOVE * size, 0.2); }
+bool liveSees(LivePlace known, uint place, float3 p, float3 n)
+{
+    const float3 up = liveUnpackNormal(known.normal);
+    if (dot(up, n) <= 0.3)
+        return false;
+    // Most cells have no wall in them, and most parts of the others are on one side of it: what rays found for a part of the cell is
+    // remembered (1: seen, 2: hidden). A part where they found both is asked every time, the others now and then: doors move.
+    const uint axis = liveFace(n) / 2;
+    const float3 inside = frac((p + lp.shift.xyz) / known.size) * 4.0;
+    const uint2 part = min(uint2(axis == 0 ? inside.yz : axis == 1 ? inside.zx : inside.xy), 3u);
+    const uint shift = 2 * (part.x + 4 * part.y), found = (known.asked >> shift) & 3u;
+    if ((found == 1 || found == 2) && (liveHash(asuint(p.x) ^ liveHash(asuint(p.z) ^ lp.table.z)) & 7u) != 0)
+        return found == 1;
+    const bool clear = liveClear(liveAbove(known.anchor - lp.shift.xyz, up, known.size), liveAbove(p, n, known.size));
+    const uint now = clear ? 1u : 2u;
+    if ((found & now) == 0)
+        InterlockedOr(livePlaces[place].asked, now << shift);
+    return clear;
+}
 #endif
 
 // A point of the place's cell, in the plane of its anchor (render space): along the two axes its face does not look to.
@@ -787,8 +819,10 @@ LiveLight liveHere(float3 p, float3 n, inout LiveRandom random)
 // wide as the ray's share of the directions. The smallest places are for what the eye sees. With them wherever a ray arrives, a
 // building needs a hundred thousand places, each asks for more of them, and none gets its rays in time.
 #if LIVE_PATCHES
+static const uint LIVE_FINER = 0;
 static const float LIVE_COARSE = 8.0;  // of the smallest size (the sun is asked for at every hit: a sunlit spot is smaller than this)
 #else
+static const uint LIVE_FINER = 2;  // where walls run through a cell, places of half and of a quarter its size
 static const float LIVE_COARSE = 4.0;
 #endif
 float liveCoarse(float way) { return max(way * 0.25, LIVE_COARSE * lp.cache.x); }
@@ -798,44 +832,53 @@ LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout Live
 {
     // the sizes change with the distance, blended by chance so that there is no line where they do
     const float steps = log2(max(max(distance / lp.cache.y, least / lp.cache.x), 1.0));
-    const uint level = min(uint(steps + random.next()), 15u);
-    const float size = liveSize(level);
+    uint level = min(uint(steps + random.next()), 15u);
     const float3 at = p + lp.shift.xyz;
-    const int3 cell = int3(floor(at / size));
     const uint face = liveFace(n);
+    const uint finest = level - min(level, LIVE_FINER);
     uint place = LIVE_NONE;
     bool made = false;
-    for (uint side = 0; side < LIVE_SIDES; ++side)
+    while (true)
     {
-        uint bucket;
-        const uint key = liveKey(cell, level, face, side, bucket);
-        place = liveFind(key, bucket);
-        if (place == LIVE_NONE)
-            place = liveInsert(key, bucket, made);
-        if (place == LIVE_NONE || made)
+        const int3 cell = int3(floor(at / liveSize(level)));
+        bool walled = false;  // its places are known, and there is a wall between each of them and here
+        for (uint side = 0; side < LIVE_SIDES; ++side)
+        {
+            uint bucket;
+            const uint key = liveKey(cell, level, face, side, bucket);
+            place = liveFind(key, bucket);
+            if (place == LIVE_NONE)
+                place = liveInsert(key, bucket, made);
+            if (place == LIVE_NONE || made)
+                break;
+            const LivePlace known = livePlaces[place];
+            if (!(known.count > 0.0))
+                break;  // (made in this very frame: written by somebody else right now)
+            // a wall may run through the cell: the place counts for what its anchor sees
+            if (liveSees(known, place, p, n))
+            {
+                liveAsk(place, false);
+                LiveLight l;
+                l.light = known.light;
+                l.sun = known.sun;
+                return l;
+            }
+            // all are others': the last one is taken over when nobody asked for it lately
+            if (side == LIVE_SIDES - 1)
+            {
+                uint before = known.used;
+                uint was = ~before;
+                if (lp.table.z - before >= 8)
+                    InterlockedCompareExchange(livePlaces[place].used, before, lp.table.z, was);
+                made = was == before;
+                walled = !made;
+            }
+        }
+        if (!walled || level == finest)
             break;
-        const LivePlace known = livePlaces[place];
-        if (!(known.count > 0.0))
-            break;  // (made in this very frame: written by somebody else right now)
-        // a wall may run through the cell: the place counts for what its anchor sees
-        if (liveSees(known, place, p, n))
-        {
-            liveAsk(place, false);
-            LiveLight l;
-            l.light = known.light;
-            l.sun = known.sun;
-            return l;
-        }
-        // all are others': the last one is taken over when nobody asked for it lately
-        if (side == LIVE_SIDES - 1)
-        {
-            uint before = known.used;
-            uint was = ~before;
-            if (lp.table.z - before >= 8)
-                InterlockedCompareExchange(livePlaces[place].used, before, lp.table.z, was);
-            made = was == before;
-        }
+        --level;
     }
+    const float size = liveSize(level);
     // a new place, or none for this spot: what the same spot has in another size, else rays from here
     LiveLight l;
     float count = 0.0;
@@ -960,6 +1003,15 @@ bool livePixel(int2 fp, out LivePixel o)
         o.normal = normalize(o.normal - o.view * (facing * 1.01));
     o.origin = o.position + o.normal * (0.003 + 2.0 * lp.shift.w * o.depth) - o.view * (0.001 * o.depth);
     return true;
+}
+
+// Whether the pixel shows something the last frame did not: nothing is known of its light yet.
+bool liveAppeared(int2 fp, float depth)
+{
+    const float2 before = meScreenReproject((float2(fp) + 0.5) * lp.full.zw, motionMap.Load(int3(fp, 0)).xy);
+    if (lp.history.x <= 0.0 || any(before <= 0.0) || any(before >= 1.0))
+        return true;
+    return abs(colorHistory.Load(int3(int2(before * lp.full.xy), 0)).a - depth) > 0.1 * depth;
 }
 
 // Directions in LIVE_BINS equal parts of the sphere: where the light came from is remembered in them.

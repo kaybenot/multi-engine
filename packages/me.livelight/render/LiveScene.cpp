@@ -330,7 +330,7 @@ LiveInstance LiveScene::recordOf(const Kept& k, const MaterialLook& look, uint64
     r.emissionMap = look.emissionMap;
     r.cutoff = look.cutoff;
     r.smoothness = look.vertexColor ? 0.25f : look.smoothness;  // (default.slang)
-    r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip ? kClip : 0u) | (k.moves ? kMoves : 0u);
+    r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip && look.baseMap ? kClip : 0u) | (k.moves ? kMoves : 0u);
     return r;
 }
 

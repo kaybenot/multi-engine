@@ -110,11 +110,11 @@ Technique: horizons with a visibility mask (Therrien, Levesque, Gilet, "Screen S
 
 | Level | Resolution | Slices (directions) per pixel | Samples per slice side | Filter iterations |
 |---|---|---|---|---|
-| Low | ¼ on each axis (1/16 of the pixels) | 1 | 6 + 2 far | 3 (history 12 frames) |
-| Medium | ½ on each axis (1/4 of the pixels) | 1 | 8 + 2 far | 4 (history 16 frames) |
-| High | ½ on each axis | 2 | 8 + 2 far | 4 (history 16 frames) |
+| Low | ¼ on each axis (1/16 of the pixels) | 1 | 6 + 2 far | 3 (history 30 frames) |
+| Medium | ½ on each axis (1/4 of the pixels) | 1 | 8 + 2 far | 4 (history 30 frames) |
+| High | ½ on each axis | 2 | 8 + 2 far | 4 (history 30 frames) |
 
-(Filter iterations and histories as of §20. To be adjusted by measurement in stages 2–3; budgets: High ≤ 1.0 ms, Medium ≤ 0.6 ms, Low ≤ 0.35 ms including the pyramid, history mips, denoising.)
+(Filter iterations as of §20, histories as of §23. To be adjusted by measurement in stages 2–3; budgets: High ≤ 1.0 ms, Medium ≤ 0.6 ms, Low ≤ 0.35 ms including the pyramid, history mips, denoising.)
 
 For a low-resolution pixel (depth from the pyramid at the tracing resolution's mip, the normal from the prepass at the texel centre):
 
@@ -168,8 +168,8 @@ The first version of the tracing from §4.1 gave a good image in the open, but i
 
 - An SH history separate from the colour history: sets A / B / C in two copies (ping-pong), persistent per target.
 - Reprojection from motion vectors (full resolution, at the pixel that the low-resolution texel holds: the top-left of the block: `meScreenBilinearLow`, §15), 4 history texels with bilinear weights × `meHistoryWeight` (depth from B.w, the normal from C). A sum of weights ~0 → rejection (history length 0).
-- The per-pixel history length (C.b, up to `maxHistory`: Low 12, Medium and High 16 frames; High 24 until §20): `α = max(1 / (length + 1), 1 / maxHistory)`: freshly revealed places converge quickly.
-- Anti-lag and variance: §16 (replaces the fast history and the history fix described below). ~~Clamping the history to the range of the raw result's neighbourhood~~: withdrawn after the atrium (§15: crawling blotches, darkening). Instead of it (until §16) a **fast history** of luminance (C.a, 2 frames, input: the raw luminance averaged on the pixel's plane, 4 samples from a circle of ~3 texels): when the long history deviates from the fast one by more than `k ·` the fast one's noise + 5%, the long one is counted as shorter (without clamping). A young history (< 8 frames) gets, instead of its own sample, a wide gather of raw samples from the same surface (*history fix*). The history is converted by the change of pre-exposure.
+- The per-pixel history length (C.b, up to `maxHistory`: 30 frames since §23): `α = max(1 / (length + 1), 1 / maxHistory)`: freshly revealed places converge quickly.
+- Anti-lag: §23; variance: §16 (replaces the fast history and the history fix described below). ~~Clamping the history to the range of the raw result's neighbourhood~~: withdrawn after the atrium (§15: crawling blotches, darkening). Instead of it (until §16) a **fast history** of luminance (C.a, 2 frames, input: the raw luminance averaged on the pixel's plane, 4 samples from a circle of ~3 texels): when the long history deviates from the fast one by more than `k ·` the fast one's noise + 5%, the long one is counted as shorter (without clamping). A young history (< 8 frames) gets, instead of its own sample, a wide gather of raw samples from the same surface (*history fix*). The history is converted by the change of pre-exposure.
 - A camera cut, a map / instance change, a resolution change, enabling SSGI: history length 0 in the whole image (the first frame = the raw result after the spatial filter, with the fallback where there is no colour history yet: no black frame).
 
 ### 5.2. The spatial filter (`SSGI Filter`)
@@ -217,7 +217,7 @@ Shadows → Sky / Clouds / Fog (compute) → extensions record
 → Contact Shadows
 → GTAO (+ Blur)                                      (only without SSGI)
 → SSR                                                (history of the previous frame)
-→ SSGI Surfaces → SSGI Trace → SSGI Temporal → SSGI Filter ×3–4      (history of the previous frame)
+→ SSGI Surfaces → SSGI Trace → SSGI Temporal → SSGI Filter ×3–4 → SSGI Stabilize      (history of the previous frame)
 → Opaque (materials: meIndirectDiffuse, SSR, contact shadows)
 → [MSAA: Far Depth + sky/clouds into the background + Resolve]   or   Sky + Clouds
 → Color History (+ mips)                             (SSR or SSGI; for the next frame)
@@ -232,11 +232,11 @@ Shadows → Sky / Clouds / Fog (compute) → extensions record
 | Depth pyramid (mips 0–6) | R32F | full + mips | 11.1 MB | yes (own mip views); SSR or SSGI |
 | Colour history (mips 0–6) | RGBA16F | full + mips | 22.1 MB (today 16.6 MB without mips) | yes; SSR or SSGI |
 | SSGI raw A, B | RGBA16F | ½ (High / Medium) | 8.3 MB | from the graph's pool |
-| SSGI history A, B, C × 2 | RGBA16F (C: normal, history length, the second moment of luminance: §16; was RGBA8) | ½ | 24.9 MB | yes |
-| SSGI result A, B (after the filter) | RGBA16F | ½ | 8.3 MB | yes (read by materials) |
+| SSGI history A, B, C × 2 | RGBA16F (C: normal, history length, the second moment of luminance: §16; twice as wide: §23) | ½ | 33.2 MB | yes |
+| SSGI result A, B × 2 (§23) | RGBA16F | ½ | 16.6 MB | yes (read by materials) |
 | Motion vectors (without TAA) | RG16F | full | 8.3 MB | from the graph's pool |
 
-High in total ≈ 74 MB (of which 16.6 MB, the SSR history, existed already); Low (¼) ≈ 40 MB (the pyramid and colour history stay at full resolution).
+High in total ≈ 91 MB (of which 16.6 MB, the SSR history, existed already); Low (¼) ≈ 44 MB (the pyramid and colour history stay at full resolution).
 
 ## 9. Where the code lives
 
@@ -496,6 +496,26 @@ Considered and not done: drawing the clipped surfaces first, so that the pixel i
 Cost: a scene with alpha-clipped surfaces and without global illumination pays what SSGI always paid for them, +0.19 ms with 25,000 leaf cards on screen ([benchmark](ssgi-benchmark.md)). Compiled shader graphs are made again once, as after any change of the shader library.
 
 `render_tests --hidden-only` draws a clipped sheet that fills the picture, with a fence behind it and without: the pictures must be equal.
+
+## 23. A steady picture (squares and flicker on cloth)
+
+In the photorealistic demo (deferred, MSAA 2×, no temporal anti-aliasing) the light flickered in squares, most of all on the curtains, and whole areas became brighter and darker. The numbers of §20 did not show it: they compare a settled picture with the path tracer, with temporal anti-aliasing on, and none of the test scenes has a normal map.
+
+**What was wrong.**
+
+1. **One thread of the cloth stood for the surface.** After a deferred base pass the effects read the normals *after* the normal map. A low-resolution texel took the normal of one pixel, on woven cloth one thread. Every texel was then another surface: the accumulation dropped its history as soon as the camera moved, the filter mixed nothing, and the upsampling fell back to a single texel, a square of 4 × 4 pixels. Now a texel's normal is the mean of 4 × 4 pixels in the plane of its depth (`meScreenSurfaceNormal`). The upsampling still prefers texels that face the pixel's way, but no longer leaves the others out.
+2. **The result changed every frame, and only TAA hid it.** With 12 to 16 frames of history one new frame is a twelfth of the light, and every frame the filter weighs its taps anew. The histories are 30 frames long now, and a new pass, **SSGI Stabilize**, keeps the filtered result within the noise of last frame's (up to 32 frames), as NVIDIA's ReBLUR does after its filter.
+3. **A long history reacts late, and one frame is too noisy to notice a change.** The 5 × 5 samples around a texel are now followed as a short average (6 frames) beside the long one, with their variance over time. When the two are further apart than that noise, the history is scaled to the new brightness, keeps its pattern and counts for less. What was seen lately, halved every frame, bounds the short average: noon turned into night is thousands of times darker and would take a second. These numbers live in the right half of image C, which is twice as wide for it.
+4. **New pixels started with one sample.** In motion every pixel that comes into view did, and a bright one shone as a spot. They start with the light of the surface around them now, which takes no light away. The limit for rare bright samples also looks at the surface around the pixel: a pixel that was not hit for a while used to cut the light of a small lamp.
+5. **NaN at the edge of the picture.** `meScreenNormalFromPositions` took the pixel itself for a neighbor there and returned no direction. The value spread with the filter and stayed in the history: black areas growing from the edge in motion.
+6. **Directions the picture cannot show were guessed badly.** They take the base light times the openness of the view. In a closed place that is nothing: at night, with lamps, everything near the camera was black. The closed part now gets 0.7 of the picture's mean light. In a nearly closed place it was too much: the openness is a guess, the sky is far brighter than an arcade, and 5 to 10 % of it where none can be seen outshone everything else and tinted the shade blue. Below a third the openness now counts for less and less. Against the path tracer (`ssgi_quality`, Low), error without and with this point: a dim back room 284 → 93 %, a room with a lamp 35 → 23 %, a thin wall 33 → 29 %, a room with a window 35 → 34 %, a street 18 → 21 %. The demo's hall at night: 0.80 → 0.71 stops from the path tracer on average, a third too dark. By day: the shade's red to blue 1.21 → 1.31 (path tracer 1.38), its brightness right on average.
+7. **A light that grew by itself.** What brings the history to a new brightness divided by the average so far. The surface cache takes light away that the screen already gave, so its noise can dip below zero; an average at or below zero made the history four times brighter every frame: nearly white squares of 8 pixels on a curtain after two seconds. Averages are never negative now, and a pixel is not raised above four times what its surroundings show.
+
+**Results.** `render_tests --woven-only`, a room of woven cloth at Low with MSAA 2×, blocks of 16 × 16 pixels, change from one frame to the next, median and 90th percentile: **1.61 / 3.22 % → 0.12 / 0.25 %** with the camera still, 2.80 / 6.12 % → 0.27 / 1.34 % with the camera moving by 1 cm a frame. The test fails above 0.5 / 1.5 %. The first view of the demo (640 × 360, camera still) at Low: 2.03 / 5.09 % → 0.20 / 0.41 %. On an RTX 3070 at 2560 × 1440, before point 6: 9.8 % of the pixels changed by more than 8 / 255 from one frame to the next, now 0.4 to 0.8 % at Low, 0.2 % at Medium and 0.1 % at High.
+
+**What it costs.** One pass at low resolution with about 13 reads per texel, 16 more reads for a normal in the trace and in the accumulation, and 4 more RGBA16F images of low resolution (High at 1440p: 29 MB). Times on a card: [benchmark](ssgi-benchmark.md).
+
+**Light that changes.** A calm picture and a quick one pull in opposite directions. A change is followed quickly only where most of eight places around a texel see it too (`ssgiRingAgrees`); every other way to be faster brought the flicker back. A window that is shut keeps 28 % of its light after half a second (27 % before all this), 12 % after a second (20 %) and 6 % after two (17 %). While the camera turns towards a sunlit patch the room is 43 % darker than once it has settled (14 %).
 
 ## 24. Transparent surfaces in the shade glowed
 

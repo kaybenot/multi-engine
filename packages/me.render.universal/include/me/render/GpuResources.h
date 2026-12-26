@@ -218,6 +218,7 @@ protected:
         uint32_t indexCount = 0;     // of the full mesh, which comes first
         uint32_t allIndices = 0;     // with its simplified copies, which follow it
         uint32_t vertexCount = 0;
+        uint32_t allVertices = 0;    // with those only its simplified copies use, which follow (MeshData::lodVertices)
         uint32_t serial = 0;         // meshSerial()
         uint64_t bytes = 0;
         uint64_t asset = 0;
@@ -229,6 +230,7 @@ protected:
             float error = 0.0f;
             IndexRange indices;
             std::vector<IndexRange> parts;
+            bool ownVertices = false;  // some of its triangles use vertices after vertexCount
         };
         std::vector<Lod> lods;
         // skinned meshes and those with blend shapes

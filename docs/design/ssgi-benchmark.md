@@ -242,3 +242,16 @@ Passes, `interior`, 2560×1440:
 The search costs 15 % less on High and 9 % less on Medium; on Low the new pass takes what the trace saves. That is much less than the counts above suggested: a model of the cache and another vendor's compiler show a direction, not a time. The picture is the same (`ssgi_quality --scene lamp` at 1280×720, a box moving through: at most 7 of 255 apart, 0.05 on average).
 
 Against a frame without SSGI, High adds 2.1-2.3 ms at 1920×1080 and 4.0-4.1 ms at 2560×1440, Medium 1.4-1.5 and 2.6-2.8, Low 0.4 and 0.7. The budgets of 0.7 (Medium) and 1.1 ms (High) at 1920×1080 are missed.
+
+### With the steady picture (design §23)
+
+RTX 3070, `render_bench --scene interior --ssgi 0|1|2|3 --size 2560x1440 --warmup 150 --frames 200 --runs 3 --no-images`; median GPU time in ms. The runs with Off and Low were made on a card that was still speeding up.
+
+| level | frame | Surfaces | Trace | Temporal | Filter | Stabilize |
+|---|---|---|---|---|---|---|
+| Off | 2.13-2.26 | | | | | |
+| Low | 2.94-3.04 | 0.12 | 0.49 | 0.21 | 0.12 | 0.06 |
+| Medium | 5.49-5.50 | 0.12 | 1.96 | 0.59 | 0.66 | 0.14 |
+| High | 6.88-7.06 | 0.12 | 3.35 | 0.59 | 0.66 | 0.14 |
+
+The steady picture costs 0.2 ms on Low and 0.6 ms on Medium and High: the accumulation twice what it was, and the new pass. The photorealistic demo at noon, same size, deferred with MSAA 2×: all passes 1.31 (Low), 4.08 (Medium) and 5.78 ms (High).

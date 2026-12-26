@@ -68,11 +68,14 @@ RayMesh rayMesh(const MeshData& data, float detail) {
     m.positions.reserve(data.vertices.size());
     m.normals.reserve(data.vertices.size());
     m.uvs.reserve(data.vertices.size() * 2);
-    for (const MeshVertex& v : data.vertices) {
-        m.positions.push_back({v.position[0], v.position[1], v.position[2]});
-        m.normals.push_back({v.normal[0], v.normal[1], v.normal[2]});
-        m.uvs.insert(m.uvs.end(), {v.uv[0], v.uv[1]});
-    }
+    const auto add = [&](const std::vector<MeshVertex>& vertices) {
+        for (const MeshVertex& v : vertices) {
+            m.positions.push_back({v.position[0], v.position[1], v.position[2]});
+            m.normals.push_back({v.normal[0], v.normal[1], v.normal[2]});
+            m.uvs.insert(m.uvs.end(), {v.uv[0], v.uv[1]});
+        }
+    };
+    add(data.vertices);
     const std::vector<uint32_t>* indices = &data.indices;
     const std::vector<SubMesh>* parts = &data.submeshes;
     for (const MeshLod& lod : data.lods)  // (from the most detailed to the simplest)
@@ -80,6 +83,7 @@ RayMesh rayMesh(const MeshData& data, float detail) {
             indices = &lod.indices;
             parts = &lod.parts;
         }
+    if (indices != &data.indices) add(data.lodVertices);
     m.indices = *indices;
     if (!data.submeshes.empty()) {
         m.materialSlots.assign(m.indices.size() / 3, 0);

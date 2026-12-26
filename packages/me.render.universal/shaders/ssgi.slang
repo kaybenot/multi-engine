@@ -16,6 +16,7 @@
 //                   shorter when it is further from this frame's samples around the pixel than their noise,
 //                   and kept short for a few frames after the trace saw a moving object
 //   csSsgiFilter    joint bilateral a-trous 3 x 3 (plane distance, normal, luminance against its variance)
+//   csSsgiStabilize the filter's result averaged with last frame's, within the noise: no flicker without temporal anti-aliasing
 //
 // Set 0 is the frame set (meFrame, the sky's harmonics, light records: the base light), set 1 the screen pass layout
 // (ScreenEffects::screenSet): 0 parameters, 1-8 textures, 9-10 samplers, 11-14 storage images.
@@ -66,6 +67,11 @@ static const float SSGI_Y1 = 0.488603;
 // ground behind it. Nothing else rejects that history: the ground does not move.)
 static const float SSGI_DYNAMIC_FRAMES = 8.0;
 static const float SSGI_DYNAMIC_HISTORY = 4.0;
+// csSsgiStabilize: the frames it averages at most, and how far the light may be from the last frames' besides its noise.
+// csSsgiTemporal: the frames of the short average that notices changes of the light.
+static const float SSGI_WATCH_FRAMES = 6.0;
+static const float SSGI_STEADY_FRAMES = 32.0;
+static const float SSGI_STEADY = 0.02;
 
 // Two numbers per pixel and frame that spread evenly over neighbors and frames together: Roberts' R2 sequence along a
 // Hilbert curve (as in XeGTAO).
@@ -96,25 +102,10 @@ float2 ssgiSequence(uint2 pixel, uint frame)
 // The full-resolution pixel a low-resolution one stands for (the top-left of its block).
 int2 ssgiFullPixel(uint2 id) { return int2(id) * int(sp.light.z); }
 
-// The world-space normal of a full-resolution pixel (tex1 = the prepass normals); pixels without one
-// (alpha 0) get it from the depth (tex0 = depth pyramid, mip 0).
-float3 ssgiNormal(int2 p, float3 positionView)
+// The normal of the surface a low-resolution texel stands for (tex0 = depth pyramid, tex1 = the prepass normals).
+float3 ssgiSurfaceNormal(int2 p, float depth)
 {
-    float4 n = tex1.Load(int3(p, 0));
-    float3 nw = n.xyz * 2.0 - 1.0;
-    if (n.a > 0.5)
-        return normalize(nw);
-    int2 size = int2(sp.full.xy);
-    float3 pos[4];
-    const int2 offsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-    for (int i = 0; i < 4; ++i)
-    {
-        int2 q = clamp(p + offsets[i], int2(0, 0), size - 1);
-        float d = tex0.Load(int3(q, 0)).r;
-        pos[i] = meScreenViewPosition((float2(q) + 0.5) * sp.full.zw, d, sp.uvToView);
-    }
-    float3 nv = meScreenNormalFromPositions(positionView, pos[0], pos[1], pos[2], pos[3]);
-    return normalize(mul(meInvViewMatrix(), float4(nv, 0.0)).xyz);
+    return meScreenSurfaceNormal(tex0, tex1, p, depth, sp.light.z * 0.5, sp.uvToView, sp.full, meInvViewMatrix());
 }
 
 // ------------------------------------------------------------------------------ SH (luminance L1, chroma L0)
@@ -339,7 +330,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float4x4 view = meViewMatrix();
     float4x4 invView = meInvViewMatrix();
     float3 P = meScreenViewPosition(uv, depth, sp.uvToView);
-    float3 nWS = ssgiNormal(fp, P);
+    float3 nWS = ssgiSurfaceNormal(fp, depth);
     float3 N = normalize(mul(view, float4(nWS, 0.0)).xyz);
     float3 V = normalize(-P);
     if (dot(N, V) < 0.0)
@@ -369,6 +360,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     SsgiSH offSh;  // fallback of the directions the screen cannot show (times the openness at the end)
     offSh.y = 0;
     offSh.cocg = 0;
+    float4 offBasis = 0;   // the harmonics basis of those directions, weighted
     float dynamicWeight = 0.0;  // measure of the sectors covered by moving objects
     float3 knownLight = 0;  // light of the covered sectors whose history is valid, and their measure
     float knownWeight = 0.0;
@@ -595,6 +587,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 visOffOpen += measure * (1.0 - sure);
                 offSh.y += ycc.x * basis * (1.0 - sure);
                 offSh.cocg += ycc.yz * basis.x * (1.0 - sure);
+                offBasis += basis * (1.0 - sure);
                 measure *= sure;
                 basis *= sure;
                 visClosed += measure;
@@ -614,32 +607,48 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
             visOffOpen += measure * (surface ? 1.0 - smoothstep(0.05, 0.3, dot(normalize(end.position - P), N)) : 1.0);
             offSh.y += ycc.x * basis;
             offSh.cocg += ycc.yz * basis.x;
+            offBasis += basis;
         }
     }
     // the openness of the pixel: that of the known directions, and as far as they are few, how open the view is elsewhere
     float total = visOpen + visClosed + visOff;
     float known = visOpen + visClosed;
     float openness = 1.0;
+    float3 elsewhere = 0;  // the light of what the picture shows, all of it
     if (total > 1e-4 && !complete)
     {
         openness = visOff > 1e-4 ? visOffOpen / visOff : 1.0;
         if (sp.temporal.y < 0.5)
         {
-            // how open the view was last frame, toward its middle, where more is known
-            float around = 0.0;
+            // how open the view was last frame, toward its middle, where more is known, and how bright the picture is, all of it
+            float around = 0.0, count = 0.0;
             for (int i = 0; i < 4; ++i)
             {
                 float2 jitter = frac(noise + float(i) * float2(0.5, 0.25)) - 0.5;
                 float2 at = saturate(0.5 + (uv - 0.5) * 0.6 + jitter * 0.3);
                 float v = tex5.Load(int3(min(int2(at * sp.low.xy), int2(sp.low.xy) - 1), 0)).z;
                 around += 0.25 * saturate(meSsgiIsComplete(v) ? v - ME_SSGI_COMPLETE : v);
+                float2 any = frac(noise + float2(0.5 * float(i), 0.25 * float(i) + 0.5 * float(i / 2)));
+                if (sp.trace2.z > 0.0 && !ssgiSkyAt(any))
+                {
+                    elsewhere += tex2.SampleLevel(linearSampler, any, sp.trace2.w - 1.0).rgb;
+                    count += 1.0;
+                }
             }
+            // (less than the mean: the picture's bright places are few, and what is off it is as often in the shade)
+            elsewhere *= 0.7 * sp.trace2.z * sp.light.x / max(count, 1.0);
             openness = lerp(openness, around, 0.9);
         }
         openness = lerp(openness, visOpen / max(known, 1e-4), known / total);
+        // a view that is nearly closed is closed: the openness is a guess, and the sky is so much brighter than a room or an arcade
+        // that a tenth of it, where none can be seen, is more than all their other light (and tints them blue)
+        openness *= saturate(3.0 * openness);
     }
-    sh.y += offSh.y * openness;
-    sh.cocg += offSh.cocg * openness;
+    // where the view is closed, directions the screen cannot show end on something: it is taken to be as bright as what the screen
+    // shows. (With nothing there, a pillar next to the camera that faces away from everything in the picture was black.)
+    float3 closedLight = meRgbToYCoCg(elsewhere * (1.0 - openness));
+    sh.y += offSh.y * openness + closedLight.x * offBasis;
+    sh.cocg += offSh.cocg * openness + closedLight.yz * offBasis.x;
     // directions that end on a surface without a valid history: the average light of the covered ones with it, or (little known)
     // the fallback toward the normal times the openness
     float3 around = meBaseRadiance(place, nWS) * (complete ? 1.0 : fallbackScale * openness);
@@ -662,31 +671,78 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
 // The raw luminance (L0) averaged over the surface around a pixel: 5 x 5 taps three low-resolution pixels apart (with
 // fewer, the noise of a bright patch that is rarely hit hides that the patch is gone),
 // weighted by the distance from this pixel's plane, each at most `cap` (a rare very bright sample, e.g. off a
-// small sunlit patch, must not look like a change of the light to all its neighbors), and the taps' weight.
-float ssgiRawMean(uint2 id, float depth, float3 normal, float cap, out float weight)
+// small sunlit patch, must not look like a change of the light to all its neighbors).
+// meanA, meanB: the light itself averaged the same way, without the cap.
+float ssgiRawMean(uint2 id, float depth, float3 normal, float cap, out float4 meanA, out float3 meanB)
 {
     int2 size = int2(sp.low.xy);
     float2 uv0 = (float2(ssgiFullPixel(id)) + 0.5) * sp.full.zw;
     float3 p0 = meScreenViewPosition(uv0, depth, sp.uvToView);
     float3 n0v = normalize(mul(meViewMatrix(), float4(normal, 0.0)).xyz);
     float sum = 0.0, sumW = 0.0;
+    meanA = 0;
+    meanB = 0;
+    bool complete = meSsgiIsComplete(tex3.Load(int3(id, 0)).z);
     for (int y = -2; y <= 2; ++y)
         for (int x = -2; x <= 2; ++x)
         {
             int2 q = int2(id) + int2(x, y) * 3;
             if (any(q < 0) || any(q >= size))
                 continue;
-            float qd = abs(tex3.Load(int3(q, 0)).w);
-            if (meScreenIsSky(qd) || meSsgiIsComplete(tex3.Load(int3(q, 0)).z) != meSsgiIsComplete(tex3.Load(int3(id, 0)).z))
+            float4 a = tex2.Load(int3(q, 0));
+            float4 b = tex3.Load(int3(q, 0));
+            float qd = abs(b.w);
+            if (meScreenIsSky(qd) || meSsgiIsComplete(b.z) != complete || !all(isfinite(a)) || !all(isfinite(b)))
                 continue;
             int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
             float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qd, sp.uvToView);
             float w = exp(-abs(dot(n0v, pq - p0)) / max(depth, 1e-3) * 60.0);
-            sum += min(tex2.Load(int3(q, 0)).x, cap) * w;
+            sum += min(a.x, cap) * w;
+            meanA += a * w;
+            meanB += b.xyz * w;
             sumW += w;
         }
-    weight = sumW;
-    return sumW > 1e-4 ? sum / sumW : min(tex2.Load(int3(id, 0)).x, cap);
+    if (sumW < 1e-4)
+    {
+        meanA = tex2.Load(int3(id, 0));
+        meanB = tex3.Load(int3(id, 0)).xyz;
+        return min(meanA.x, cap);
+    }
+    meanA /= sumW;
+    meanB /= sumW;
+    return sum / sumW;
+}
+
+// Do the places around a texel (8, a ring 12 low-resolution pixels wide) agree that the light changed? 0..1, from what last frame
+// watched there: the mean of short average / long average - 1, against how much the places differ in it.
+float ssgiRingAgrees(uint2 id)
+{
+    int2 size = int2(sp.low.xy);
+    float each[8];
+    float mean = 0.0, count = 0.0;
+    for (int i = 0; i < 8; ++i)
+    {
+        float2 direction;
+        sincos((float(i) + 0.5) * 0.785398, direction.y, direction.x);
+        int2 q = int2(id) + int2(direction * (i % 2 == 0 ? 12.0 : 7.0));
+        each[i] = 1e3;
+        if (any(q < 0) || any(q >= size))
+            continue;
+        float4 w = tex6.Load(int3(q + int2(size.x, 0), 0));
+        if (w.y <= 1e-6)
+            continue;
+        each[i] = clamp(w.x / w.y - 1.0, -1.0, 1.0);
+        mean += each[i];
+        count += 1.0;
+    }
+    if (count < 4.0)
+        return 0.0;
+    mean /= count;
+    float apart = 0.0;
+    for (int i = 0; i < 8; ++i)
+        if (each[i] < 1e2)
+            apart += abs(each[i] - mean) / count;
+    return saturate((abs(mean) - apart) / (0.5 * apart + 0.005));
 }
 
 [shader("compute")]
@@ -698,6 +754,11 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     int2 size = int2(sp.low.xy);
     float4 rawA = tex2.Load(int3(id.xy, 0));
     float4 rawB = tex3.Load(int3(id.xy, 0));
+    if (!all(isfinite(rawA)) || !all(isfinite(rawB.xyz)))
+    {
+        rawA = 0;
+        rawB.xyz = 0;
+    }
     float depth = abs(rawB.w);
     bool dynamicNow = rawB.w < 0.0;
     rawB.w = depth;
@@ -706,13 +767,15 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     bool sky = meScreenIsSky(depth);
     float3 normal = float3(0, 1, 0);
     if (!sky)
-        normal = ssgiNormal(fp, meScreenViewPosition(uv, depth, sp.uvToView));
+        normal = ssgiSurfaceNormal(fp, depth);
     float4 outAv = rawA;
     float4 outBv = rawB;
     float histLen = sky ? 0.0 : 1.0;  // this frame alone counts as one
     float moment = rawA.x * rawA.x;
     float dynamicPrev = 0.0;  // last frame's frames-to-go since its history saw a moving object (the taps' largest)
     float dynamic = dynamicNow ? SSGI_DYNAMIC_FRAMES : 0.0;  // this frame's (not accumulated: only this frame counts)
+    float4 watch = 0;   // the light around the pixel over a few frames, over the history, its variance, the most of late
+    float known = 0.0;  // frames of history found
     if (sp.temporal.y < 0.5 && sp.temporal.w < 1.5 && !sky)
     {
         // last frame's texels where this pixel was (bilinear, each weighted by how well depth and normal match)
@@ -723,21 +786,26 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
         meScreenBilinearLow(prevUv, sp.full.xy, sp.light.z, texel, bilinear);
         float4 histA = 0, histB = 0;
         float histLength = 0.0, histMoment = 0.0, weights = 0.0;
+        float4 histWatch = 0;
         for (int i = 0; i < 4; ++i)
         {
             int2 q = texel + ME_SCREEN_TAP[i];
             if (any(q < 0) || any(q >= size))
                 continue;
+            float4 ha = tex4.Load(int3(q, 0));
             float4 hb = tex5.Load(int3(q, 0));
             float4 hc = tex6.Load(int3(q, 0));
+            if (!all(isfinite(ha)) || !all(isfinite(hb)))  // (one bad value would spread with every filter and stay for good)
+                continue;
             float w = bilinear[i] * meScreenHistoryWeight(depth, hb.w, normal, meOctDecode(hc.xy));
             if (w <= 0.0 || meSsgiIsComplete(hb.z) != meSsgiIsComplete(rawB.z))
                 continue;
-            histA += tex4.Load(int3(q, 0)) * w;
+            histA += ha * w;
             histB += hb * w;
             histLength += meSsgiHistoryFrames(hc.z) * w;
             dynamicPrev = max(dynamicPrev, floor(max(hc.z, 0.0) / 64.0));
             histMoment += hc.w * w;
+            histWatch += tex6.Load(int3(q + int2(size.x, 0), 0)) * w;
             weights += w;
         }
         if (weights > 0.05)
@@ -749,50 +817,95 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             histB.zw /= weights;
             histMoment *= e * e / weights;
             histLength /= weights;
-            // anti-lag: the light changed (a lamp, the sun, something passing by) when the history is further from
-            // this frame's samples averaged over the surface around the pixel than their noise allows. The noise is
-            // the history's own (its variance over time: rare bright samples included, so a dark neighborhood
-            // without one of them does not count as a change), divided by the taps averaged. Only a history of a
-            // few frames knows its variance; a younger one is short anyway.
-            //
+            histWatch *= float4(e, e, e * e, e) / weights;
+            // (rays that take away what the screen already gave may add up to less than nothing. An average below 0 has no brightness to
+            // be scaled to: the history grew fourfold every frame, into white squares)
+            histWatch.xy = max(histWatch.xy, 0.0);
+            known = histLength;
             // Fireflies: a raw sample far above what the history knows (more than 8 sigma of its own noise plus four
             // times its mean) is cut down to that, unless the light changed. (Half its mean, as it once was, kept dark places dark:
             // where a small lamp is rarely hit, every hit was cut to next to nothing.) (When the sun is partly hidden, auto exposure
             // brightens the image and the few sunlit patches left become very bright samples that rarely hit: single
-            // bright pixels. The anti-lag counted one of them in its neighbors' average as a change of the light and
-            // shortened their histories, which showed it almost whole.)
+            // bright pixels.)
+            // (The surface around the pixel counts too, 25 samples of it: a pixel that was not hit for a while knows of no noise, and
+            // took away the light of a lamp that is rarely found.)
+            float sigma = max(sqrt(max(histMoment - histA.x * histA.x, 0.0)), 5.0 * sqrt(histWatch.z));
+            float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 8.0 * sigma + 1e-4 : 1e6;
+            float4 meanA;
+            float3 meanB;
+            float mean = max(ssgiRawMean(id.xy, depth, normal, cap, meanA, meanB), 0.0);
+            // anti-lag: did the light change (a lamp, the sun, something passing by)? This frame's samples averaged over the surface
+            // around the pixel are followed twice, over SSGI_WATCH_FRAMES frames and over as many as the history; when the two are
+            // further apart than the noise of the short one allows, the history counts as shorter. (One frame's average alone is so
+            // noisy that a long history either took noise for a change or missed changes of a third.)
+            float watchFrames = min(histLength + 1.0, SSGI_WATCH_FRAMES);
+            float shortMean = lerp(histWatch.x, mean, 1.0 / watchFrames);
+            // (what was seen lately, halved every frame, bounds it: noon turned into night is thousands of times darker, and an
+            // average alone needs 50 frames for that; light that is rarely hit keeps its average)
+            float lately = max(mean, histWatch.w * 0.5);
+            shortMean = min(shortMean, 4.0 * lately);
+            histWatch.z = min(histWatch.z, 16.0 * shortMean * shortMean);  // (nor is the noise of the day that of the night)
+            float off = mean - histWatch.x;
+            float spread = lerp(histWatch.z, off * off, 1.0 / max(histLength + 1.0, watchFrames));
+            bool changed = false;
             if (histLength >= 4.0)
             {
-                float sigmaHistory = sqrt(max(histMoment - histA.x * histA.x, 0.0));
-                float cap = histA.x + 8.0 * sigmaHistory + sp.filter.y * abs(histA.x) + 1e-4;
-                float tapsWeight;
-                float mean = ssgiRawMean(id.xy, depth, normal, cap, tapsWeight);
-                float sigma = sigmaHistory / sqrt(max(tapsWeight, 1.0));
-                float tolerance = sp.temporal.z * sigma + 0.05 * abs(histA.x) + 1e-5;
-                float excess = abs(histA.x - mean) - tolerance;
-                if (excess > 0.0)
+                // The same difference in a wide ring around the pixel: noise is another one everywhere, a lamp switched off or a window
+                // shut makes all of it darker. Then the light is followed closely.
+                float agree = ssgiRingAgrees(id.xy);
+                float tolerance = (sp.temporal.z * sqrt(histWatch.z / (2.0 * watchFrames - 1.0)) + 0.02 * abs(histWatch.y)) * lerp(1.0, 0.3, agree) + 1e-5;
+                float apart = abs(shortMean - histWatch.y);
+                changed = apart > tolerance;
+                if (changed)
                 {
-                    float keep = tolerance / (tolerance + excess);
-                    histLength = max(histLength * keep * keep, 1.0);
-                }
-                else if (rawA.x > cap)
-                {
-                    float scale = cap / rawA.x;
-                    rawA *= scale;
-                    rawB.xy *= scale;
+                    // the history is brought to within the noise of what the light is now, its pattern kept, and counts for less
+                    float keep = tolerance / apart;
+                    shortMean = lerp(shortMean, mean, 0.6 * agree);
+                    float scale = clamp(shortMean / max(histWatch.y, 1e-6), 0.0, 4.0);
+                    if (scale > 1.0)  // (a pixel may be far brighter than its surroundings, but does not become so by this)
+                        scale = clamp(4.0 * shortMean / max(histA.x, 1e-6), 1.0, scale);
+                    histA *= scale;
+                    histB.xy *= scale;
+                    histMoment *= scale * scale;
+                    histWatch.y *= scale;
+                    histLength = max(histLength * keep, 4.0);
                 }
             }
+            if (known < 4.0)
+            {
+                // a pixel with little history takes the light of the surface around it: in motion every pixel that comes into view
+                // starts so, and one bright sample there shone as a spot for as long as it was in the history
+                rawA = lerp(meanA, rawA, known / 4.0);
+                rawB.xyz = lerp(meanB, rawB.xyz, known / 4.0);
+            }
+            else if (!changed && rawA.x > cap)
+            {
+                float scale = cap / rawA.x;
+                rawA *= scale;
+                rawB.xy *= scale;
+            }
             dynamic = dynamicNow ? SSGI_DYNAMIC_FRAMES : max(dynamicPrev - 1.0, 0.0);
-            float cap = lerp(sp.temporal.x, min(SSGI_DYNAMIC_HISTORY, sp.temporal.x), dynamic / SSGI_DYNAMIC_FRAMES);
-            histLen = min(histLength + (histLength < 4.0 ? 1.0 : sp.filter.x), cap);  // (light found with rays grows over some frames, bounce by bounce)
+            float longest = lerp(sp.temporal.x, min(SSGI_DYNAMIC_HISTORY, sp.temporal.x), dynamic / SSGI_DYNAMIC_FRAMES);
+            histLen = min(histLength + (histLength < 4.0 ? 1.0 : sp.filter.x), longest);  // (light found with rays grows over some frames, bounce by bounce)
             float alpha = 1.0 / histLen;
             outAv = lerp(histA, rawA, alpha);
             outBv = float4(lerp(histB.xyz, rawB.xyz, alpha), depth);
             moment = lerp(histMoment, rawA.x * rawA.x, alpha);
+            watch = float4(shortMean, lerp(histWatch.y, mean, alpha), spread, lately);
         }
+    }
+    if (known <= 0.0 && sp.temporal.w < 1.5 && !sky)
+    {
+        float4 meanA;
+        float3 meanB;
+        float mean = ssgiRawMean(id.xy, depth, normal, 1e6, meanA, meanB);
+        watch = float4(mean, mean, 0.0, mean);
+        outAv = meanA;
+        outBv = float4(meanB, depth);
     }
     outA.Store(id.xy, outAv);
     outB.Store(id.xy, outBv);
+    outC.Store(id.xy + uint2(size.x, 0), min(watch, 60000.0));
     outC.Store(id.xy, float4(meOctEncode(normal), min(histLen, 63.0) + 64.0 * dynamic, min(moment, 60000.0)));
 }
 
@@ -885,4 +998,63 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
     outBv.w = b0.w;  // the depth stays the pixel's own (upsampling compares it)
     outA.Store(id.xy, outAv);
     outB.Store(id.xy, outBv);
+}
+
+// ------------------------------------------------------------------------------ stabilization
+// tex2 = A, tex3 = B (after the filter), tex4 = C (normal, history length, second moment), tex5 / tex6 = last frame's result
+// (A, B), tex7 = motion vectors (full resolution).
+//
+// What the filter leaves still changes a little every frame: every frame it weighs its taps anew, and one new sample in the
+// accumulation is a sixteenth of the light there. With temporal anti-aliasing after it nobody sees that; without, the light
+// flickers in spots as large as the filter. So the result follows last frame's, as far as that stays within the noise
+// of this one: light that changes goes through at once.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csSsgiStabilize(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(sp.low.xy)))
+        return;
+    int2 size = int2(sp.low.xy);
+    float4 a = tex2.Load(int3(id.xy, 0));
+    float4 b = tex3.Load(int3(id.xy, 0));
+    float4 c = tex4.Load(int3(id.xy, 0));
+    float history = meSsgiHistoryFrames(c.z);
+    if (sp.temporal.y < 0.5 && sp.temporal.w < 0.5 && !meScreenIsSky(b.w) && history > 1.0)
+    {
+        int2 fp = min(ssgiFullPixel(id.xy), int2(sp.full.xy) - 1);
+        float2 uv = (float2(fp) + 0.5) * sp.full.zw;
+        int2 texel;
+        float4 bilinear;
+        meScreenBilinearLow(meScreenReproject(uv, tex7.Load(int3(fp, 0)).xy), sp.full.xy, sp.light.z, texel, bilinear);
+        float4 lastA = 0;
+        float3 lastB = 0;
+        float weights = 0.0;
+        for (int i = 0; i < 4; ++i)
+        {
+            int2 q = texel + ME_SCREEN_TAP[i];
+            if (any(q < 0) || any(q >= size))
+                continue;
+            float4 hb = tex6.Load(int3(q, 0));
+            float w = bilinear[i] * saturate(1.0 - abs(b.w - hb.w) / max(b.w, 1e-3) * 20.0);
+            if (w <= 0.0 || meSsgiIsComplete(hb.z) != meSsgiIsComplete(b.z))
+                continue;
+            lastA += tex5.Load(int3(q, 0)) * w;
+            lastB += hb.xyz * w;
+            weights += w;
+        }
+        if (weights > 0.05 && all(isfinite(lastA)) && all(isfinite(lastB)))
+        {
+            lastA *= sp.filter.w / weights;
+            lastB *= float3(sp.filter.ww, 1.0) / weights;
+            // the noise the accumulation leaves in a pixel, and a tenth of its light
+            float tolerance = 0.5 * sqrt(tex4.Load(int3(id.xy + uint2(size.x, 0), 0)).z / (2.0 * history - 1.0)) + SSGI_STEADY * abs(a.x) + 1e-5;
+            float kept = clamp(lastA.x, a.x - tolerance, a.x + tolerance);
+            float scale = lastA.x > 1e-6 ? kept / lastA.x : 1.0;
+            float alpha = 1.0 / clamp(2.0 * (history - 4.0), 1.0, SSGI_STEADY_FRAMES);
+            a = lerp(lastA * scale, a, alpha);
+            b.xyz = lerp(float3(lastB.xy * scale, lastB.z), b.xyz, alpha);
+        }
+    }
+    outA.Store(id.xy, a);
+    outB.Store(id.xy, b);
 }

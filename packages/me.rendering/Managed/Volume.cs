@@ -264,7 +264,7 @@ public enum LiveLightQuality
     Low = 1,
     /// <summary>A ray per pixel of half the resolution in each axis.</summary>
     Medium = 2,
-    /// <summary>Two rays per pixel of half the resolution in each axis.</summary>
+    /// <summary>As Medium, with four rays where something comes into view.</summary>
     High = 3,
 }
 
