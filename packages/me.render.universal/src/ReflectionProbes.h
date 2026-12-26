@@ -41,6 +41,7 @@ public:
         Vec3 forward, up;          // of a camera with a square 90 degree view
         uint32_t size = 0;         // its picture's
         bool still = true;         // only what does not move by itself (no effects, no animated meshes)
+        bool first = false;        // of its cube
     };
     std::optional<Side> nextSide(rhi::CommandList& cmd, bool loading);
     /// The side drawn: its picture into the cube, and after the last one the whole cube filtered into the array.
@@ -52,6 +53,11 @@ public:
             if (!e.fromFile) e.again = 2;
     }
     bool ready() const { return ready_; }
+    /// What SceneRenderer keeps between the sides it draws (its ProbeSides, a type of its own).
+    std::shared_ptr<void> sides;
+    /// The items whose bounds it worked out for the sides of this frame: the view after them does not do that again.
+    const DrawItem* boundsOf = nullptr;
+    bool baking() const { return baking_; }
     /// For the editor: takes a picture of one probe alone, now. Every nextSide() until it is empty, then readBack().
     void beginBake(const SceneReflectionProbe& probe, const Vec3& renderOrigin, uint32_t resolution);
     bool readBack(ReflectionProbeAsset& out);
@@ -79,6 +85,7 @@ private:
         uint64_t asset = 0;
         AssetRef<ReflectionProbeAsset> file;
         uint64_t fileVersion = 0;
+        uint64_t generation = 0;       // of the asset type when `file` was asked for
         Place taken;
         uint64_t seen = 0;             // the frame it was last shown in
         uint64_t captured = 0;         // the frame of the last picture

@@ -333,6 +333,7 @@ void ReflectionProbes::beginView(rhi::CommandList& cmd, const SceneView& view, c
     // nearest first: they get their pictures first, and the places when there are too few
     std::stable_sort(visible_.begin(), visible_.end(), [](const Visible& a, const Visible& b) { return a.distance < b.distance; });
     uint32_t uploads = 0;
+    const uint64_t generation = AssetManager::instance().generation<ReflectionProbeAsset>();
     for (const Visible& v : visible_) {
         const SceneReflectionProbe& p = *v.probe;
         Entry& known = entries_[p.id];
@@ -346,6 +347,12 @@ void ReflectionProbes::beginView(rhi::CommandList& cmd, const SceneView& view, c
                 registerRenderingAssetLoaders();
                 known.file = AssetManager::instance().load<ReflectionProbeAsset>(p.baked);
             }
+            known.generation = generation;
+        } else if (known.generation != generation) {
+            // baked again, or imported again: the manager may have another file for the id now. Its picture replaces the old one
+            // once it is read (until then `file` is not ready and the old one stays)
+            known.generation = generation;
+            if (p.baked) known.file = AssetManager::instance().load<ReflectionProbeAsset>(p.baked);
         }
         const bool wantsFile = p.mode == ReflectionProbeMode::Baked && known.asset && known.file.state() != AssetState::Failed;
         if (wantsFile && known.file.ready() && known.fileVersion != known.file.version() && uploads < 4) {
@@ -499,6 +506,7 @@ std::optional<ReflectionProbes::Side> ReflectionProbes::nextSide(rhi::CommandLis
     s.up = world(kSides[job_.side].up);
     s.size = resolution * kSupersampling;
     s.still = job_.still;
+    s.first = job_.side == 0;
     return s;
 }
 

@@ -228,6 +228,8 @@ probe.RequestRefresh();
 
 *Project Settings → Quality* sets the sharpness (**Reflection probes**: 128 pixels a side by default, 1 MB of graphics memory per probe near the camera) and how much is drawn per frame (**Probe sides per frame**; 0: only baked probes).
 
+**What the modes cost.** A baked probe is only a texture: nothing is drawn for it. *On demand* costs a few frames, then it is as cheap as a baked one. *Live* never stops: every frame one side is drawn (more with a higher *Probe sides per frame*), and that is a small view of the scene with its own shadows. In a room it is a fraction of a millisecond. In a city with tens of thousands of objects in sight it can be several milliseconds of the processor's time. The number of Live probes does not change that, they take turns; it only makes each one follow more slowly (8 probes at one side per frame: a new picture every 48 frames). So use *Live* for a room whose light keeps changing, and *On demand* with `RequestRefresh()` when something changes now and then. A Live picture leaves out things smaller than one of its pixels.
+
 | Symptom | What to do |
 |---|---|
 | A wall is reflected in the wrong place | the box is not the size of the room: its sides belong on the walls |
