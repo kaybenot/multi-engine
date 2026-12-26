@@ -136,7 +136,7 @@ bool meMainLightBaked()
 [[vk::binding(13, 0)]] SamplerState meSkySampler;
 
 [[vk::binding(15, 0)]] Texture2D<float4> meCloudShadowMap;
-[[vk::binding(16, 0)]] Texture2D<float4> meAmbientOcclusionMap;  // GTAO of opaque surfaces (white: none)
+[[vk::binding(16, 0)]] Texture2D<float4> meAmbientOcclusionMap;  // GTAO of opaque surfaces: x = how open, y = view depth (white: none)
 [[vk::binding(17, 0)]] Texture2D<float4> meReflectionsMap;       // screen-space reflections: hit uv (last frame), footprint, confidence
 [[vk::binding(24, 0)]] Texture2D<float4> meReflectionHistory;    // last frame's color (pre-exposed, mips) the reflections read
 [[vk::binding(20, 0)]] Texture2D<float4> meScreenShadowMap;      // main light: contact shadows (r: 1 lit, 0 shadowed; white: none)
@@ -758,16 +758,46 @@ float3 meIndirectDiffuseVisibility(float3 positionWS, float3 normalWS, out float
 {
     return meIndirectDiffuseVisibility(meNoBaseLight(), positionWS, normalWS, visibility);
 }
+
+#if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
+// GTAO (shaders/screenfx.slang, half resolution) at a point of an opaque surface: the 4 texels around it, those of another
+// depth left out (no dark or bright rim around what stands in front of something else).
+float meAmbientOcclusion(float3 positionWS)
+{
+    float4 clip = meWorldToClip(positionWS);
+    float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
+    uint w, h;
+    meAmbientOcclusionMap.GetDimensions(w, h);
+    int2 texel;
+    float4 bilinear;
+    meScreenBilinear(uv, float2(w, h), texel, bilinear);
+    float sum = 0.0, weights = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        float2 ao = meAmbientOcclusionMap.Load(int3(clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), int2(w, h) - 1), 0)).xy;
+        float weight = (bilinear[i] + 1e-3) * exp(-min(abs(ao.y - clip.w) / max(clip.w, 1e-3) * 40.0, 12.0));
+        sum += ao.x * weight;
+        weights += weight;
+    }
+    return sum / weights;
+}
+
+// How much diffuse light a point that is this open gets when the light between the walls of its corner counts too: a white
+// corner stays much brighter than a dark one (Jimenez et al. 2016, a fit to path traced pictures).
+float3 meAmbientOcclusionBounced(float open, float3 albedo)
+{
+    float3 a = 2.0404 * albedo - 0.3324, b = -4.7951 * albedo + 0.6417, c = 2.7552 * albedo + 0.6903;
+    return max(float3(open, open, open), ((open * a + b) * open + c) * open);
+}
+#endif
+
 float3 meIndirectDiffuse(MEBaseLight base, float3 positionWS, float3 normalWS)
 {
     float visibility;
     float3 light = meIndirectDiffuseVisibility(base, positionWS, normalWS, visibility);
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
-    if (visibility < 0.0 && meFrame.ao.x > 0.5)
-    {
-        float4 clip = meWorldToClip(positionWS);
-        light *= meAmbientOcclusionMap.SampleLevel(meSkySampler, clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5, 0).r;
-    }
+    if (meFrame.ao.x > 0.5)
+        light *= meAmbientOcclusion(positionWS);
 #endif
     return light;
 }
@@ -916,7 +946,8 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 #if ME_SURFACE_TYPE == ME_SURFACE_COAT
         coatEnvironment = meSsgiEnvironment(place, complete, positionWS, s.type.geometricNormal, b.type.coatNdotV, coatR, b.type.coatPerceptual, sh, cocgVis.xy, visibility);
 #endif
-        direct *= lerp(1.0, visibility, meFrame.ao.y);
+        if (meFrame.ao.x < 0.5)
+            direct *= lerp(1.0, visibility, meFrame.ao.y);
     }
     else
 #endif
@@ -935,8 +966,13 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
         if (meFrame.ao.x > 0.5)
         {
-            float ao = meAmbientOcclusionMap.SampleLevel(meSkySampler, uv, 0).r;
-            occlusion *= ao;
+            // (also beside a surface cache and live light, which find the light of the room but not what a crease takes of it)
+            float ao = meAmbientOcclusion(positionWS);
+            indirect *= meAmbientOcclusionBounced(ao, b.diffuseColor);
+            environment *= meSpecularOcclusion(b.NdotV, ao, b.perceptual);
+#if ME_SURFACE_TYPE == ME_SURFACE_COAT
+            coatEnvironment *= meSpecularOcclusion(b.type.coatNdotV, ao, b.type.coatPerceptual);
+#endif
             direct *= lerp(1.0, ao, meFrame.ao.y);
         }
         if (meFrame.ssr.x > 0.5)

@@ -233,6 +233,7 @@ GlobalIlluminationChoice globalIlluminationOf(const EnvironmentSettings& env, co
 
 QualityLevel withQualityOverrides(const QualityLevel& level) {
     QualityLevel q = level;
+    if (shadowOverrides().ambientOcclusion >= 0) q.ambientOcclusion = shadowOverrides().ambientOcclusion != 0;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 3);
     if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
     if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), 3);

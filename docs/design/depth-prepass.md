@@ -1,6 +1,6 @@
 # Depth first: lighting only what one sees
 
-**Status:** built, measured as counted work only; times on a graphics card are still to come.
+**Status:** built and measured on a graphics card in one scene; what it costs plain scenes is not measured yet.
 
 ## The problem
 
@@ -48,3 +48,15 @@ The third row is what the prepass was until alpha-clipped surfaces joined it, wh
 - `testDepthPrepass` (`render_tests --gpu <out> --occlusion-only`): boxes and leaves in no order under lamps, forward and deferred, MSAA, culling on the CPU and on the
   GPU, with occlusion culling: 0 pixels differ with and without, on the Full and the Compat tier, with validation. And what Auto decides.
 - `render_bench --depth-prepass auto|off|on`.
+
+**On a graphics card** (RTX 3070, Vulkan, the demo above from its first place, 2560 x 1369, Low without effects, forward, MSAA 2x; occlusion culling off; ms, one recording each,
+the card's clock was not fixed):
+
+| | GPU frame | Opaque | Depth Prepass |
+|---|---|---|---|
+| night, 22 lamps, without | 23.04 | 21.74 | |
+| night, with | 17.75 | 16.82 | 0.70 |
+| noon, without | 11.05 | 9.02 | |
+| noon, with | 8.90 | 6.19 | 0.69 |
+
+What is left at night is mostly lamps that overlap: with a range of 6 m in place of 9 (and a few small shadow casters less) the same frame takes 12.91 ms.

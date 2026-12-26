@@ -44,9 +44,10 @@ public:
     // After the prepass: the AO and SSR images of this target for materials (persistent: their
     // views go into the frame set). depth / normals at render resolution. temporal: TAA averages frames, so
     // the AO noise turns every frame; without it the noise is a fixed 4 x 4 tile that the blur averages out
-    // (one noise across frames and the screen would show as diagonal stripes).
+    // (one noise across frames and the screen would show as diagonal stripes). detail, detailByDepth: how far it reaches at most
+    // beside light that knows about everything larger (ExtensionTracing::detail; 0: the map's radius).
     void recordOcclusion(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
-                         RGTexture normals, bool temporal = true);
+                         RGTexture normals, bool temporal = true, float detail = 0.0f, float detailByDepth = 0.0f);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                            RGTexture normals, float preExposure, const std::function<bool(RGTexture screen, RGTexture out)>& traced = {}, bool screen = true);
     // traced: fills `out` with `screen` (this frame's SSR, may be none) and what rays found in addition

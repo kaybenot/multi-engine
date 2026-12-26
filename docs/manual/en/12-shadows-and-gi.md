@@ -131,6 +131,18 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the indirect light alone), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (red: freshly uncovered).
 
+## Ambient occlusion
+
+Ambient occlusion darkens the light of the surroundings where things are close to each other: under a chair, in the folds of a curtain, where a wall meets the floor. It does not touch the light of the sun and lamps.
+
+**How to turn it on:** the map's environment → **Ambient Occlusion** (*Intensity*, *Radius*), and *Project Settings → Quality → Ambient occlusion* (off on Low). A player can change it while playing: `GraphicsSettings.AmbientOcclusion = true` (null = the quality level's).
+
+| Light from the surroundings | What ambient occlusion does |
+|---|---|
+| sky, lightmaps, light probes | everything within *Radius* |
+| surface cache, ray traced light | only what is smaller than they can tell apart, near the camera a few tens of centimetres. This is where their fine shading comes from |
+| screen space (SSGI) | nothing: SSGI works out its own occlusion, so the switch changes nothing |
+
 ## Surface cache GI
 
 The surfaces in view are covered with patches, about 24 pixels wide on Medium. Each keeps the light that reaches it from all sides, and a few rays per patch and frame keep it up to date. Pixels only look at the patches around them. So light also comes from the wall behind the camera and through a door that just opened, and the picture stays calm, because a patch remembers many frames. It is part of the package [Live Light](package:me.livelight).
