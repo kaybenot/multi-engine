@@ -741,7 +741,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     float moment = rawA.x * rawA.x;
     float dynamicPrev = 0.0;  // last frame's frames-to-go since its history saw a moving object (the taps' largest)
     float dynamic = dynamicNow ? SSGI_DYNAMIC_FRAMES : 0.0;  // this frame's (not accumulated: only this frame counts)
-    float4 watch = 0;   // the light around the pixel over a few frames, over the history, and its variance
+    float4 watch = 0;   // the light around the pixel over a few frames, over the history, its variance, the most of late
     float known = 0.0;  // frames of history found
     if (sp.temporal.y < 0.5 && sp.temporal.w < 1.5 && !sky)
     {
@@ -784,7 +784,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             histB.zw /= weights;
             histMoment *= e * e / weights;
             histLength /= weights;
-            histWatch *= float4(e, e, e * e, 0.0) / weights;
+            histWatch *= float4(e, e, e * e, e) / weights;
             known = histLength;
             // Fireflies: a raw sample far above what the history knows (more than 8 sigma of its own noise plus four
             // times its mean) is cut down to that, unless the light changed. (Half its mean, as it once was, kept dark places dark:
@@ -804,6 +804,11 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             // noisy that a long history either took noise for a change or missed changes of a third.)
             float watchFrames = min(histLength + 1.0, SSGI_WATCH_FRAMES);
             float shortMean = lerp(histWatch.x, mean, 1.0 / watchFrames);
+            // (what was seen lately, halved every frame, bounds it: noon turned into night is thousands of times darker, and an
+            // average alone needs 50 frames for that; light that is rarely hit keeps its average)
+            float lately = max(mean, histWatch.w * 0.5);
+            shortMean = min(shortMean, 4.0 * lately);
+            histWatch.z = min(histWatch.z, 16.0 * shortMean * shortMean);  // (nor is the noise of the day that of the night)
             float off = mean - histWatch.x;
             float spread = lerp(histWatch.z, off * off, 1.0 / max(histLength + 1.0, watchFrames));
             bool changed = false;
@@ -845,7 +850,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             outAv = lerp(histA, rawA, alpha);
             outBv = float4(lerp(histB.xyz, rawB.xyz, alpha), depth);
             moment = lerp(histMoment, rawA.x * rawA.x, alpha);
-            watch = float4(shortMean, lerp(histWatch.y, mean, alpha), spread, 0.0);
+            watch = float4(shortMean, lerp(histWatch.y, mean, alpha), spread, lately);
         }
     }
     if (known <= 0.0 && sp.temporal.w < 1.5 && !sky)
@@ -853,7 +858,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
         float4 meanA;
         float3 meanB;
         float mean = ssgiRawMean(id.xy, depth, normal, 1e6, meanA, meanB);
-        watch = float4(mean, mean, 0.0, 0.0);
+        watch = float4(mean, mean, 0.0, mean);
         outAv = meanA;
         outBv = float4(meanB, depth);
     }
