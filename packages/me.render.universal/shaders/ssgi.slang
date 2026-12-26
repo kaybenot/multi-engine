@@ -818,6 +818,9 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             histMoment *= e * e / weights;
             histLength /= weights;
             histWatch *= float4(e, e, e * e, e) / weights;
+            // (rays that take away what the screen already gave may add up to less than nothing. An average below 0 has no brightness to
+            // be scaled to: the history grew fourfold every frame, into white squares)
+            histWatch.xy = max(histWatch.xy, 0.0);
             known = histLength;
             // Fireflies: a raw sample far above what the history knows (more than 8 sigma of its own noise plus four
             // times its mean) is cut down to that, unless the light changed. (Half its mean, as it once was, kept dark places dark:
@@ -827,11 +830,10 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             // (The surface around the pixel counts too, 25 samples of it: a pixel that was not hit for a while knows of no noise, and
             // took away the light of a lamp that is rarely found.)
             float sigma = max(sqrt(max(histMoment - histA.x * histA.x, 0.0)), 5.0 * sqrt(histWatch.z));
-            // (never below 0: what a caller adds up may dip under it, and a pixel scaled to a negative limit would run away)
-            float cap = histLength >= 4.0 ? max(max(histA.x, histWatch.y), 0.0) * (1.0 + sp.filter.y) + 8.0 * sigma + 1e-4 : 1e6;
+            float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 8.0 * sigma + 1e-4 : 1e6;
             float4 meanA;
             float3 meanB;
-            float mean = ssgiRawMean(id.xy, depth, normal, cap, meanA, meanB);
+            float mean = max(ssgiRawMean(id.xy, depth, normal, cap, meanA, meanB), 0.0);
             // anti-lag: did the light change (a lamp, the sun, something passing by)? This frame's samples averaged over the surface
             // around the pixel are followed twice, over SSGI_WATCH_FRAMES frames and over as many as the history; when the two are
             // further apart than the noise of the short one allows, the history counts as shorter. (One frame's average alone is so
@@ -860,6 +862,8 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
                     float keep = tolerance / apart;
                     shortMean = lerp(shortMean, mean, 0.6 * agree);
                     float scale = clamp(shortMean / max(histWatch.y, 1e-6), 0.0, 4.0);
+                    if (scale > 1.0)  // (a pixel may be far brighter than its surroundings, but does not become so by this)
+                        scale = clamp(4.0 * shortMean / max(histA.x, 1e-6), 1.0, scale);
                     histA *= scale;
                     histB.xy *= scale;
                     histMoment *= scale * scale;
