@@ -1,0 +1,18 @@
+{
+  "features": [
+    {
+      "id": "fsr",
+      "name": "AMD FSR",
+      "area": "Performance",
+      "what": "Draws the scene smaller and makes the full picture of it. Cards of every maker. Super Resolution and frame generation.",
+      "when": "Heavy graphics on Windows, cards that DLSS does not run on. With upscaler auto the best one on the player's card runs. Offer it in the graphics menu.",
+      "cost": "Saves much GPU time; Quality draws 44 % of the pixels.",
+      "on": {"quality.upscaler": ["auto", "fsr"]},
+      "choice": "quality.upscaler",
+      "upscaler": "fsr",
+      "playerOption": ["Upscaling.Upscaler", "Upscaling.GeneratedFrames"],
+      "settings": ["quality.upscaler", "quality.upscaleQuality", "quality.upscaleSharpness", "quality.generatedFrames", "quality.frameGenerator"],
+      "docs": ["manual/17-upscaling"]
+    }
+  ]
+}

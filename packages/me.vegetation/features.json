@@ -1,0 +1,15 @@
+{
+  "features": [
+    {
+      "id": "vegetation",
+      "name": "Forests and grass",
+      "area": "Graphics",
+      "what": "Trees, bushes, stones and grass by rules and a brush, without entities, also on meshes from code.",
+      "when": "Outdoor maps: bare ground looks unfinished.",
+      "cost": "GPU: medium, by density and distance.",
+      "components": ["Vegetation"],
+      "code": ["Plants.Place"],
+      "docs": ["packages/me.vegetation/index"]
+    }
+  ]
+}

@@ -11,17 +11,23 @@
 #include <map>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <thread>
 
 #include <SDL3/SDL_video.h>
 #include <imgui_internal.h>  // FindWindowByName
 
 #include "EditorApp.h"
+#include "EngineFeatures.h"
 #include "ProjectLayout.h"
 #include "LogBuffer.h"
+#include "VendorInstall.h"
 #include "me/editor/AssetDocument.h"
 #include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
+#include "me/netcode/NetworkSettings.h"
+#include "me/packages/VendorFiles.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/replication/ClientHost.h"
 #include "me/world/Builtins.h"
 
@@ -384,6 +390,27 @@ void EditorApp::finishPlayWatch(PlayWatch& w, const std::string& reason) {
     w.reply.finish(std::move(r));
 }
 
+namespace {
+
+// The project's settings with the engine's defaults for sections nobody has saved yet: a new project has no
+// ProjectSettings/Rendering.json, and an assistant should still see what there is to set.
+json settingsWithDefaults(const ProjectSettings& settings) {
+    json all = settings.toJson();
+    auto fill = [&]<class T>(const T& section) {
+        json full = section.write();
+        if (const json* saved = settings.findSection(T::kSection); saved && saved->is_object())
+            for (const auto& [key, value] : saved->items())
+                if (!full.contains(key)) full[key] = value;  // keys the engine does not know stay visible
+        all[T::kSection] = std::move(full);
+    };
+    fill(settings.get<RenderingSettings>());
+    fill(settings.get<NetworkSettings>());
+    fill(settings.get<PredictionSettings>());
+    return all;
+}
+
+}  // namespace
+
 // ============================================================================ project
 
 void EditorApp::registerProjectTools() {
@@ -556,6 +583,116 @@ void EditorApp::registerProjectTools() {
                 saveOrDiscardBeforeQuit(unsaved);
                 quitAfter_ = 0.3f;  // the answer goes out first
                 return ToolResult::json({{"closing", true}, {"saved", unsaved == "save" && anyUnsaved}});
+            },
+    });
+
+    tools_.add({
+        .name = "engine_features",
+        .title = "What the engine can do",
+        .description =
+            "The engine's features (graphics, performance, and one line for every other package) with their state in the open project: "
+            "'on', 'off' or 'unavailable' ('needs' says what is missing: a package that is off, libraries of a graphics card maker that were not "
+            "downloaded, a graphics card), what each is for, when it makes sense and what it roughly costs (measured on an RTX 3070). Look at it "
+            "when you set up how a game looks or performs, or its graphics menu ('playerCanChoose': the game's C# offers it to the player). It is a "
+            "menu, not a to-do list: take what the game needs, leave the rest. With 'ids': also the settings with their values, components, C# and docs.",
+        .input = ToolSchema()
+                     .string("area", "Only this area: Graphics, Performance, Multiplayer, or a package category such as Audio or Gameplay")
+                     .stringArray("ids", "Only these features, in detail, e.g. [\"msaa\", \"dlss\"]"),
+        .readOnly = true,
+        .timeoutSeconds = 120,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                requireProject();
+                const std::string area = lowerCase(args.string("area", ""));
+                const std::vector<std::string> ids = args.strings("ids");
+
+                std::vector<EngineFeature> features;
+                std::set<std::string> areas;
+                std::vector<std::string> known;
+                FeatureProject about;
+                about.settings = settingsWithDefaults(project_.settings);
+                about.enabledPackages = packages_.enabledIds();
+                for (const PackageManifest& m : PackageCatalog::instance().packages()) {
+                    FeatureFile file;
+                    std::string error;
+                    if (!readFeatureFile(m.folder, m.id, file, &error)) {
+                        if (!error.empty()) logWarn("{}", error);
+                        if (m.required) continue;  // what the engine is made of
+                        EngineFeature f;  // its package.json says enough: used or not
+                        f.id = f.package = m.id;
+                        f.name = m.displayName;
+                        f.area = m.category;
+                        f.what = firstSentence(m.description);
+                        file.features.push_back(std::move(f));
+                    }
+                    for (EngineFeature& f : file.features) {
+                        areas.insert(f.area);
+                        known.push_back(f.id);
+                        if ((ids.empty() || std::find(ids.begin(), ids.end(), f.id) != ids.end()) && (area.empty() || lowerCase(f.area) == area))
+                            features.push_back(std::move(f));
+                    }
+                    if (const VendorFiles& vendor = m.vendorFiles; !vendor.empty()) {
+                        std::string platforms;
+                        for (const std::string& p : vendor.platforms) platforms += (platforms.empty() ? "" : ", ") + p;
+                        if (!vendorFilesInstalled(m.id, vendor))
+                            about.packageProblems[m.id] =
+                                vendor.name + " (" + std::to_string((vendor.downloadSize() + 999999) / 1000000) +
+                                " MB) is not on this computer, and games built here go out without it. The user has to read and accept its license (" + vendor.license +
+                                ") and download it: Package Manager > " + m.displayName + " > Vendor files, then restart the editor. Tell them." +
+                                (platforms.empty() ? std::string() : " For games on: " + platforms + ".");
+                        else if (!vendor.runsOn(native::platformFamily())) about.packageProblems[m.id] = "Runs on: " + platforms + ".";
+                    }
+                }
+                for (const std::string& id : ids)
+                    if (std::find(known.begin(), known.end(), id) == known.end()) throw ToolError("No feature '" + id + "' (engine_features without ids lists them).");
+                if (features.empty()) {
+                    std::string names;
+                    for (const std::string& a : areas) names += (names.empty() ? "" : ", ") + a;
+                    throw ToolError("Nothing in that area. Areas: " + names);
+                }
+                for (const UpscalingInfo::Entry& e : upscalingInfo().upscalers)
+                    if (!e.available) about.upscalerProblems[e.id] = e.reason;
+                const GraphicsInfo& graphics = graphicsInfo();
+                about.graphicsKnown = graphics.backend != GraphicsInfo::Backend::None;
+                about.rayTracing = graphics.rayTracing;
+                about.surfaceCache = graphics.surfaceCache;
+
+                FeatureScan scan;
+                scan.root = project_.root;
+                scan.defaultProfile = project_.settings.get<RenderingSettings>().defaultVolumeProfile;
+                if (const AssetDatabase* assets = activeAssets())
+                    for (const AssetInfo* a : assets->all())
+                        if (a->path.extension() == ".volume") scan.profiles[a->id] = a->path;
+                scan.openFile = edit_.editingCells() ? fs::path() : edit_.file();
+                scan.openScene = edit_.save();
+                // the project's files are read on a thread of their own: a large game has thousands
+                ToolReply reply = call.defer();
+                std::thread([reply, features = std::move(features), about = std::move(about), scan = std::move(scan), details = !ids.empty()] {
+                    try {
+                        const FeatureUsage usage = scanFeatureUsage(scan);
+                        std::map<std::string, json> byArea;
+                        for (const EngineFeature& f : features) {
+                            json one = featureJson(f, about, usage, details);
+                            for (const char* key : {"when", "cost"})
+                                if (one[key] == "") one.erase(key);
+                            json& list = byArea[f.area];
+                            if (list.is_null()) list = json::array();
+                            list.push_back(std::move(one));
+                        }
+                        json out;
+                        out["qualityLevel"] = featureSetting(about.settings, "quality.name");  // the one 'quality.' settings are read from
+                        out["features"] = byArea;
+                        if (details)
+                            out["howTo"] = "Settings: project_settings_set, section = the first part of the path. 'quality.x' is x of a level in Rendering's qualityLevels: "
+                                           "{\"qualityLevels\": {\"High\": {\"x\": ...}}}, \"*\" for every level. Volume effects: {\"effects\": {\"ssgi\": {\"enabled\": true}}} in the "
+                                           ".volume file the scene's Volume names (file_edit). "
+                                           "Components: scene_create_entity / scene_update_entity.";
+                        reply.finish(ToolResult::json(out));
+                    } catch (const std::exception& e) {
+                        reply.finish(ToolResult::error(e.what()));
+                    }
+                }).detach();
+                return ToolResult{};
             },
     });
 
@@ -800,13 +937,14 @@ void EditorApp::registerProjectTools() {
         .name = "project_settings_get",
         .title = "Get project settings",
         .description = "Project settings by section (Player, Network, Prediction, Physics, Rendering, Database, ...), as stored in "
-                       "ProjectSettings/<Section>.json.",
+                       "ProjectSettings/<Section>.json; Rendering (quality levels, shadows, render path, ...), Network and Prediction with the "
+                       "defaults of what was never saved. engine_features says what is worth setting and what it costs.",
         .input = ToolSchema().string("section", "One section (default: all)"),
         .readOnly = true,
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 requireProject();
-                json all = project_.settings.toJson();
+                json all = settingsWithDefaults(project_.settings);
                 if (!args.has("section")) return ToolResult::json(all);
                 const std::string section = args.string("section");
                 for (const auto& [name, value] : all.items())
@@ -821,7 +959,9 @@ void EditorApp::registerProjectTools() {
         .name = "project_settings_set",
         .title = "Change project settings",
         .description = "Changes values of one project settings section (only the given keys; nested objects are merged; a key set to "
-                       "null is removed). A new section (the game's own, e.g. 'Game': ProjectSettings/Game.json) is created. "
+                       "null is removed). Other lists are replaced whole, but one of named objects takes an object by name: section 'Rendering', "
+                       "{\"qualityLevels\": {\"High\": {\"antiAliasing\": \"msaa4\"}, \"*\": {\"textureMemoryMB\": 1024}}} changes the level High and then "
+                       "every level, and keeps the rest. A new section (the game's own, e.g. 'Game': ProjectSettings/Game.json) is created. "
                        "The editor validates and applies them at once, like Edit > Project Settings. Packages are switched "
                        "with packages_set_enabled.",
         .input = ToolSchema()
@@ -834,13 +974,14 @@ void EditorApp::registerProjectTools() {
                 const json& values = args.get("values");
                 if (!values.is_object()) throw ToolError("'values' must be an object of keys to change.");
                 json all = project_.settings.toJson();
-                for (const auto& [name, value] : all.items())
+                const json full = settingsWithDefaults(project_.settings);
+                for (const auto& [name, value] : full.items())
                     if (lowerCase(name) == lowerCase(section)) section = name;
                 if (!ProjectSettings::validSectionName(section))
                     throw ToolError("A section is a file of its name in ProjectSettings/: no folders or characters file names cannot have.");
                 if (section == "Packages") throw ToolError("Use packages_set_enabled for packages.");
                 json merged = all.contains(section) ? all[section] : json::object();
-                merged.merge_patch(values);  // null removes a key
+                if (std::string error = patchSettings(merged, values, full.contains(section) ? full[section] : json::object()); !error.empty()) throw ToolError(error);
                 // the engine's own sections are parsed from JSON; the others (packages', the game's) are kept as JSON: set as a
                 // whole, so a key removed with null is gone (fromJson would merge it back)
                 if (ProjectSettings().toJson().contains(section)) project_.settings.fromJson(json{{section, merged}});

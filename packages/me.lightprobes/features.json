@@ -1,0 +1,15 @@
+{
+  "features": [
+    {
+      "id": "lightProbes",
+      "name": "Light probes",
+      "area": "Graphics",
+      "what": "Baked light for what moves: characters, particles, fog. Can follow the time of day.",
+      "when": "With lightmaps, or alone in maps with interiors.",
+      "cost": "GPU at 1440p: 0.5-1.2 ms.",
+      "components": ["LightProbeVolume", "LightProbe"],
+      "docs": ["packages/me.lightprobes/index", "manual/12-shadows-and-gi"]
+    }
+  ],
+  "notFeatures": ["LightProbeField"]
+}
