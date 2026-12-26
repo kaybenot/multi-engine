@@ -19,6 +19,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/render/WorldView.h"
 #include "me/rendering/BakeGeometry.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/RenderingAssets.h"
 #include "me/world/Builtins.h"
 
@@ -355,7 +356,7 @@ private:
     }
 
     // For a cache: the mesh is prepared later. m.good stays false while it is on its way, or when there is none.
-    void meshLater(EntityId e, uint64_t id, Mesh& m, float detail) {
+    void meshLater(EntityId e, uint64_t id, Mesh& m, float detail, const BlendShapes* shapes) {
         static const std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> builtins = [] {
             std::unordered_map<uint64_t, std::shared_ptr<const MeshData>> all;
             for (const BuiltinMesh b : {BuiltinMesh::Sphere, BuiltinMesh::Plane, BuiltinMesh::Cylinder, BuiltinMesh::Capsule, BuiltinMesh::Cube}) {
@@ -368,7 +369,7 @@ private:
         if (cache.known.size() > 65536) cache.known.clear();  // (a world without an end)
         const uint64_t revision = revisionOf(id);
         std::shared_ptr<const MeshData> data;
-        const auto keyOf = [&](const BakeSceneCache::Known& k) { return mix(mix(mix(mix(0x4D455348, id), k.revision), k.content), bitsOf(detail)) & ~uint64_t{1}; };  // (stamps of packages' pieces are odd)
+        const auto keyOf = [&](const BakeSceneCache::Known& k) { return mix(mix(mix(mix(0x4D455348, id), k.revision), shapes ? mix(k.content, hashOf(*shapes)) : k.content), bitsOf(detail)) & ~uint64_t{1}; };  // (stamps of packages' pieces are odd)
         const auto builtin = builtins.find(id);
         auto known = cache.known.find(id);
         if (known != cache.known.end() && known->second.revision != revision) {
@@ -415,7 +416,8 @@ private:
         m.radius = k.radius;
         m.materials = k.materials;
         m.parts = std::max<size_t>(k.materials.size(), 1);
-        prepareLater(m, keyOf(k), std::move(data), detail);
+        const uint64_t key = keyOf(k);
+        prepareLater(m, key, data && !cache.has(key) ? shaped(std::move(data), shapes) : std::move(data), detail);
     }
 
     // finishBakeScene() makes it, unless the cache has it. `data` may then be missing.
@@ -437,17 +439,39 @@ private:
         for (const MeshVertex& v : data.vertices) h = mix(mix(mix(h, bitsOf(v.position[0]) | bitsOf(v.position[1]) << 32), bitsOf(v.position[2]) | uint64_t{v.color} << 32), bitsOf(v.uv[0]) | bitsOf(v.uv[1]) << 32);
         for (size_t i = 0; i + 1 < data.indices.size(); i += 2) h = mix(h, data.indices[i] | uint64_t{data.indices[i + 1]} << 32);
         for (const SubMesh& part : data.submeshes) h = mix(mix(h, part.material), part.firstIndex | uint64_t{part.indexCount} << 32);
+        for (const BlendShape& shape : data.shapes)
+            for (const BlendShapeDelta& d : shape.deltas) h = mix(mix(h, d.vertex | uint64_t{bitsOf(d.position[0])} << 32), bitsOf(d.position[1]) | uint64_t{bitsOf(d.position[2])} << 32);
         return h;
+    }
+    static uint64_t hashOf(const BlendShapes& shapes) {
+        uint64_t h = 0;
+        for (uint32_t i = 0; i < BlendShapes::kSlots; ++i)
+            if (shapes.names[i] && shapes.weights[i] != 0.0f) h = mix(h, shapes.names[i] | uint64_t{bitsOf(shapes.weights[i])} << 32);
+        return h;
+    }
+    // The mesh as it stands there: with the shapes of the model file and of the entity.
+    static std::shared_ptr<const MeshData> shaped(std::shared_ptr<const MeshData> data, const BlendShapes* own) {
+        if (data->shapes.empty()) return data;
+        const BlendShapeSet set(*data);
+        std::vector<ActiveBlendShape> active;
+        BlendShapeWeights::instance().active(nullptr, kInvalidEntity, set, own, active);
+        if (active.empty()) return data;
+        std::vector<float> weights(set.names.size(), 0.0f);
+        for (const ActiveBlendShape& s : active) weights[s.shape] = s.weight;
+        auto out = std::make_shared<MeshData>(*data);
+        applyShapes(*out, weights);
+        return out;
     }
 
     const Mesh* meshOf(EntityId e, uint64_t id, float scale) {
         // (a power of two: instances of about the same size share one copy)
         const int size = settings_.cache && settings_.detail > 0.0f ? std::clamp(static_cast<int>(std::ceil(std::log2(std::max(scale, 1e-3f)))), -10, 20) : 0;
-        const auto [it, fresh] = meshes_.try_emplace({id, size});
+        const BlendShapes* shapes = world_.get<BlendShapes>(e);  // still things keep the shape their component gives them
+        const auto [it, fresh] = meshes_.try_emplace({id, size, shapes ? hashOf(*shapes) : 0});
         Mesh& m = it->second;
         if (!fresh) return m.good ? &m : nullptr;
         if (settings_.cache) {
-            meshLater(e, id, m, settings_.detail / std::exp2(static_cast<float>(size)));
+            meshLater(e, id, m, settings_.detail / std::exp2(static_cast<float>(size)), shapes);
             return m.good ? &m : nullptr;
         }
         std::shared_ptr<const MeshData> data;
@@ -457,6 +481,7 @@ private:
             note(e, "its mesh " + AssetDatabase::idToString(id) + " cannot be read");
             return nullptr;
         }
+        data = shaped(std::move(data), shapes);
         m.good = true;
         m.index = addMesh(*data);
         m.partColor = partColors(*data);
@@ -670,7 +695,7 @@ private:
     const World& world_;
     const BakeSceneSettings& settings_;
     BakeScene& out_;
-    std::map<std::pair<uint64_t, int>, Mesh> meshes_;  // by id, and how large it is shown (with simplified copies)
+    std::map<std::tuple<uint64_t, int, uint64_t>, Mesh> meshes_;  // by id, how large it is shown (with simplified copies), its blend shapes
     std::map<uint64_t, uint32_t> textures_;
     std::map<std::tuple<uint64_t, uint32_t, float, float, float>, uint32_t> materials_;
 };

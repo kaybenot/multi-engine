@@ -24,6 +24,7 @@
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
 #include "me/physics/CollisionMesh.h"
+#include "me/rendering/BlendShapes.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -140,6 +141,177 @@ void finishParts(MeshData& md, const std::vector<PartRange>& ranges, ModelImport
     out.materials = std::move(materials);
 }
 
+template <class T, class Same>
+void collapseIfConstant(std::vector<T>& keys, Same same) {
+    for (size_t i = 1; i < keys.size(); ++i)
+        if (!same(keys[0], keys[i])) return;
+    keys.resize(1);
+}
+
+// ---- blend shapes (docs/design/blend-shapes.md)
+bool hasShapes(const aiScene* scene) {
+    for (unsigned m = 0; m < scene->mNumMeshes; ++m)
+        if (scene->mMeshes[m]->mNumAnimMeshes > 0) return true;
+    return false;
+}
+
+// The shapes of the file's meshes become the shapes of one mesh; those with the same name (eyes, teeth and face that open
+// together) are one.
+class ShapeCollector {
+public:
+    ShapeCollector(const aiScene* scene, bool fbx) : scene_(scene), fbx_(fbx) {
+        if (!hasShapes(scene)) return;
+        std::vector<const aiNode*> nodes;
+        const auto walk = [&](auto& self, const aiNode* node) -> void {
+            if (std::any_of(node->mMeshes, node->mMeshes + node->mNumMeshes, [&](unsigned m) { return scene->mMeshes[m]->mNumAnimMeshes > 0; })) nodes.push_back(node);
+            for (unsigned c = 0; c < node->mNumChildren; ++c) self(self, node->mChildren[c]);
+        };
+        walk(walk, scene->mRootNode);
+        names_.resize(scene->mNumMeshes);
+        for (unsigned m = 0; m < scene->mNumMeshes; ++m) names_[m] = namesOf(*scene->mMeshes[m]);
+        for (const aiNode* node : nodes)
+            for (unsigned k = 0; k < node->mNumMeshes; ++k) {
+                std::vector<std::string>& names = names_[node->mMeshes[k]];
+                for (size_t i = 0; i < names.size(); ++i)  // a file without names: by number, for each object its own
+                    if (names[i].empty()) names[i] = (nodes.size() > 1 ? std::string(node->mName.C_Str()) + " " : std::string()) + "Shape " + std::to_string(i + 1);
+            }
+    }
+
+    // `mesh` was added to `out` from vertex `first` on, moved by X (invX: its inverse).
+    void add(const aiMesh* mesh, unsigned index, uint32_t first, const Mat34& X, const Mat34& invX, MeshData& out) const {
+        for (unsigned a = 0; a < mesh->mNumAnimMeshes; ++a) {
+            const aiAnimMesh* target = mesh->mAnimMeshes[a];
+            if (!target || !target->HasPositions() || target->mNumVertices != mesh->mNumVertices) continue;
+            const std::string& name = names_[index][a];
+            auto shape = std::find_if(out.shapes.begin(), out.shapes.end(), [&](const BlendShape& s) { return s.name == name; });
+            if (shape == out.shapes.end()) {
+                shape = out.shapes.insert(out.shapes.end(), BlendShape{});
+                shape->name = name;
+                // (what assimp gives for FBX is not the weight in the file)
+                if (!fbx_ && std::isfinite(target->mWeight)) shape->weight = target->mWeight;
+            }
+            float size = 0.0f;
+            for (unsigned v = 0; v < mesh->mNumVertices; ++v) size = std::max({size, std::fabs(mesh->mVertices[v].x), std::fabs(mesh->mVertices[v].y), std::fabs(mesh->mVertices[v].z)});
+            const bool normals = target->HasNormals() && mesh->HasNormals();
+            for (unsigned v = 0; v < mesh->mNumVertices; ++v) {
+                const Vec3 moved = toVec3(target->mVertices[v]) - toVec3(mesh->mVertices[v]);
+                BlendShapeDelta d;
+                d.vertex = first + v;
+                const bool moves = lengthSq(moved) > size * size * 1e-12f && std::isfinite(lengthSq(moved));
+                if (moves) {
+                    const Vec3 p = X.vector(moved);
+                    d.position[0] = p.x;
+                    d.position[1] = p.y;
+                    d.position[2] = p.z;
+                }
+                bool bends = false;
+                if (normals && lengthSq(toVec3(target->mNormals[v])) > 1e-6f) {
+                    const Vec3 n = transformNormal(invX, toVec3(target->mNormals[v])) - transformNormal(invX, toVec3(mesh->mNormals[v]));
+                    bends = lengthSq(n) > 1e-6f;
+                    if (bends) {
+                        d.normal[0] = packShapeDirection(n.x);
+                        d.normal[1] = packShapeDirection(n.y);
+                        d.normal[2] = packShapeDirection(n.z);
+                    }
+                }
+                if (moves || bends) shape->deltas.push_back(d);
+            }
+        }
+    }
+
+    // The shapes' weights in a take, as tracks on the entity's BlendShapes, one value for each of the clip's frames.
+    void addTracks(const aiAnimation* take, double ticksPerSecond, anim::AnimationClip& clip) const {
+        for (unsigned c = 0; c < take->mNumMorphMeshChannels; ++c) {
+            const aiMeshMorphAnim* channel = take->mMorphMeshChannels[c];
+            std::string nodeName = channel->mName.C_Str();
+            if (const size_t star = nodeName.rfind('*'); fbx_ && star != std::string::npos) nodeName.resize(star);  // "Head*0"
+            const aiNode* node = scene_->mRootNode->FindNode(nodeName.c_str());
+            if (!node) continue;
+            for (unsigned k = 0; k < node->mNumMeshes; ++k) {
+                const unsigned mesh = node->mMeshes[k];
+                const std::vector<unsigned> targets = channelTargets(mesh);
+                for (unsigned t = 0; t < targets.size(); ++t) {
+                    const std::string& name = names_[mesh][targets[t]];
+                    if (std::any_of(clip.properties.begin(), clip.properties.end(), [&](const anim::PropertyTrack& p) { return p.field == name; })) continue;
+                    // (a key of an FBX file has only the shapes that have a key there)
+                    std::vector<std::pair<double, float>> keys;
+                    for (unsigned i = 0; i < channel->mNumKeys; ++i)
+                        for (unsigned j = 0; j < channel->mKeys[i].mNumValuesAndWeights; ++j)
+                            if (channel->mKeys[i].mValues[j] == t) keys.emplace_back(channel->mKeys[i].mTime, static_cast<float>(channel->mKeys[i].mWeights[j]));
+                    if (keys.empty()) continue;
+                    anim::PropertyTrack track;
+                    track.component = kBlendShapesName;
+                    track.field = name;
+                    track.type = anim::PropertyType::Float;
+                    size_t at = 0;
+                    for (uint32_t f = 0; f < clip.frameCount; ++f) {
+                        const double ticks = (clip.duration > 0 ? static_cast<double>(f) / clip.sampleRate : 0.0) * ticksPerSecond;
+                        while (at + 1 < keys.size() && keys[at + 1].first <= ticks) ++at;
+                        float value = keys[at].second;
+                        if (ticks > keys[at].first && at + 1 < keys.size())
+                            value += (keys[at + 1].second - value) * static_cast<float>((ticks - keys[at].first) / (keys[at + 1].first - keys[at].first));
+                        track.samples.push_back(value);
+                    }
+                    collapseIfConstant(track.samples, [](float a, float b) { return std::fabs(a - b) < 1e-6f; });
+                    clip.properties.push_back(std::move(track));
+                }
+            }
+        }
+    }
+
+private:
+    static std::string before(const std::string& name) { return name.substr(0, name.find_last_of('.')); }
+
+    std::vector<std::string> namesOf(const aiMesh& mesh) const {
+        std::vector<std::string> names;
+        for (unsigned a = 0; a < mesh.mNumAnimMeshes; ++a) names.push_back(mesh.mAnimMeshes[a] ? mesh.mAnimMeshes[a]->mName.C_Str() : "");
+        if (!fbx_) return makeUnique(std::move(names));
+        // assimp joins two names of the file: "smile.smileShape" (the channel's, then the geometry's). Maya's channels may
+        // already be "blendShape1.smile": then all have the same start and the end is the name.
+        std::vector<std::string> shorter;
+        const bool sameStart = names.size() > 1 && std::all_of(names.begin(), names.end(), [&](const std::string& n) {
+            return n.find('.') != std::string::npos && before(n) == before(names[0]);
+        });
+        for (const std::string& n : names) {
+            const size_t dot = n.find_last_of('.');
+            shorter.push_back(dot == std::string::npos || dot == 0 || dot + 1 == n.size() ? n : sameStart ? n.substr(dot + 1) : n.substr(0, dot));
+        }
+        for (size_t i = 0; i < shorter.size(); ++i)
+            if (std::count(shorter.begin(), shorter.end(), shorter[i]) > 1) return makeUnique(std::move(names));  // steps between: several shapes for one channel
+        return shorter;
+    }
+
+    static std::vector<std::string> makeUnique(std::vector<std::string> names) {
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (names[i].empty()) continue;
+            const std::string name = names[i];
+            for (int n = 2; std::find(names.begin(), names.begin() + static_cast<std::ptrdiff_t>(i), names[i]) != names.begin() + static_cast<std::ptrdiff_t>(i); ++n)
+                names[i] = name + " " + std::to_string(n);
+        }
+        return names;
+    }
+
+    // Which shape each number in a take's keys means. FBX counts channels: one with steps between has several shapes, the last
+    // is the whole one.
+    std::vector<unsigned> channelTargets(unsigned index) const {
+        const aiMesh& mesh = *scene_->mMeshes[index];
+        std::vector<unsigned> targets;
+        std::string last;
+        for (unsigned a = 0; a < mesh.mNumAnimMeshes; ++a) {
+            const std::string name = mesh.mAnimMeshes[a]->mName.C_Str();
+            const bool dotted = fbx_ && name.find('.') != std::string::npos;
+            if (dotted && a > 0 && before(name) == last && names_[index][a] == name) targets.back() = a;
+            else targets.push_back(a);
+            last = dotted ? before(name) : std::string();
+        }
+        return targets;
+    }
+
+    const aiScene* scene_;
+    bool fbx_;
+    std::vector<std::vector<std::string>> names_;  // [mesh][shape]
+};
+
 // ---- static models: the whole node hierarchy is baked into the vertices (assimp does it)
 bool importStatic(const aiScene* scene, const RootTransform& root, ModelImport& model, std::string* error) {
     MeshData& out = model.mesh;
@@ -163,6 +335,43 @@ bool importStatic(const aiScene* scene, const RootTransform& root, ModelImport& 
         appendFaces(mesh, first, out.indices);
         ranges.push_back({static_cast<int>(mesh->mMaterialIndex), start, static_cast<uint32_t>(out.indices.size()) - start});
     }
+    if (out.indices.empty()) {
+        if (error) *error = "no triangles in file";
+        return false;
+    }
+    finishParts(out, ranges, model);
+    computeBounds(out);
+    return true;
+}
+
+// The same for a file with blend shapes: assimp's step leaves them behind.
+bool importStaticShapes(const aiScene* scene, const RootTransform& root, const ShapeCollector& shapes, ModelImport& model, std::string* error) {
+    MeshData& out = model.mesh;
+    out = MeshData{};
+    std::vector<PartRange> ranges;
+    const auto walk = [&](auto& self, const aiNode* node, const Mat34& parent) -> void {
+        const Mat34 X = parent * toMat34(node->mTransformation), invX = anim::inverse(X);
+        const bool mirrored = dot(cross(X.vector({1, 0, 0}), X.vector({0, 1, 0})), X.vector({0, 0, 1})) < 0.0f;
+        for (unsigned mm = 0; mm < node->mNumMeshes; ++mm) {
+            const aiMesh* mesh = scene->mMeshes[node->mMeshes[mm]];
+            if (!(mesh->mPrimitiveTypes & aiPrimitiveType_TRIANGLE)) continue;
+            const uint32_t first = static_cast<uint32_t>(out.vertices.size()), start = static_cast<uint32_t>(out.indices.size());
+            const aiColor4D base = !model.materials.empty() ? aiColor4D(1, 1, 1, 1) : baseColor(scene, mesh);
+            const bool tangents = mesh->HasTangentsAndBitangents() && mesh->HasTextureCoords(0);
+            for (unsigned i = 0; i < mesh->mNumVertices; ++i) {
+                const Vec3 n = mesh->HasNormals() ? toVec3(mesh->mNormals[i]) : Vec3{0, 1, 0};
+                out.vertices.push_back(makeVertex(base, mesh, i, X.point(toVec3(mesh->mVertices[i])), transformNormal(invX, n),
+                                                  tangents ? X.vector(toVec3(mesh->mTangents[i])) : Vec3{}, tangents ? X.vector(toVec3(mesh->mBitangents[i])) : Vec3{}));
+            }
+            shapes.add(mesh, node->mMeshes[mm], first, X, invX, out);
+            appendFaces(mesh, first, out.indices);
+            if (mirrored)
+                for (size_t i = start; i + 2 < out.indices.size(); i += 3) std::swap(out.indices[i + 1], out.indices[i + 2]);
+            ranges.push_back({static_cast<int>(mesh->mMaterialIndex), start, static_cast<uint32_t>(out.indices.size()) - start});
+        }
+        for (unsigned c = 0; c < node->mNumChildren; ++c) self(self, node->mChildren[c], X);
+    };
+    walk(walk, scene->mRootNode, root.matrix());
     if (out.indices.empty()) {
         if (error) *error = "no triangles in file";
         return false;
@@ -206,13 +415,6 @@ Quat sampleQuat(const aiQuatKey* keys, unsigned count, double ticks) {
         }
     }
     return q(keys[count - 1].mValue);
-}
-
-template <class T, class Same>
-void collapseIfConstant(std::vector<T>& keys, Same same) {
-    for (size_t i = 1; i < keys.size(); ++i)
-        if (!same(keys[0], keys[i])) return;
-    keys.resize(1);
 }
 
 // Names exporters give every take ("mixamo.com", "Take 001"): such clips are named after the file.
@@ -310,7 +512,7 @@ void makeInPlace(const anim::Skeleton& skeleton, anim::AnimationClip& clip) {
 }
 
 bool importSkinned(const aiScene* scene, const RootTransform& root, const ImportSettings& settings, const std::string& fileStem,
-                   const std::vector<bool>& usedMeshes, ModelImport& out,
+                   const std::vector<bool>& usedMeshes, const ShapeCollector& shapes, ModelImport& out,
                    std::string* error) {
     out.mesh = MeshData{};
     out.skeleton = anim::Skeleton{};
@@ -453,6 +655,7 @@ bool importSkinned(const aiScene* scene, const RootTransform& root, const Import
                     boundsMax[j] = {std::max(boundsMax[j].x, b.x), std::max(boundsMax[j].y, b.y), std::max(boundsMax[j].z, b.z)};
                 }
             }
+            shapes.add(mesh, node->mMeshes[mm], first, X, invX, md);
             const uint32_t start = static_cast<uint32_t>(md.indices.size());
             appendFaces(mesh, first, md.indices);
             ranges.push_back({static_cast<int>(mesh->mMaterialIndex), start, static_cast<uint32_t>(md.indices.size()) - start});
@@ -468,6 +671,7 @@ bool importSkinned(const aiScene* scene, const RootTransform& root, const Import
     if (md.indices.empty()) {  // an animation-only file: no mesh, the skeleton and clips still count
         md.vertices.clear();
         md.skin.clear();
+        md.shapes.clear();
         md.boneCount = 0;
     }
     computeBounds(md);
@@ -508,6 +712,7 @@ bool importSkinned(const aiScene* scene, const RootTransform& root, const Import
             }
             clip.tracks.push_back(std::move(track));
         }
+        shapes.addTracks(src, tps, clip);
         if (settings.rootMotion == RootMotion::InPlace) makeInPlace(out.skeleton, clip);
         const auto sameVec = [](Vec3 a, Vec3 b) { return distanceSq(a, b) < 1e-12f; };
         for (anim::AnimationTrack& track : clip.tracks) {
@@ -666,6 +871,9 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
                            aiProcess_FlipUVs;
     const std::u8string utf8 = source.u8string();
     const aiScene* scene = importer.ReadFile(reinterpret_cast<const char*>(utf8.c_str()), flags);
+    // Joining vertices does not look at the shapes: lips that touch would become one. Read again without, weldVertices() does it.
+    const bool shaped = scene && hasShapes(scene);
+    if (shaped) scene = importer.ReadFile(reinterpret_cast<const char*>(utf8.c_str()), flags & ~static_cast<unsigned>(aiProcess_JoinIdenticalVertices | aiProcess_ImproveCacheLocality));
     // animation-only files (Mixamo "without skin") come back flagged incomplete: no meshes
     if (!scene || ((scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE) && scene->mNumAnimations == 0) || (scene->mNumMeshes == 0 && scene->mNumAnimations == 0)) {
         if (error) *error = importer.GetErrorString()[0] ? importer.GetErrorString() : "no meshes in file";
@@ -687,8 +895,14 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
         return false;
     }
     collectMaterials(*scene, source, out);  // before PreTransformVertices: it keeps material indices anyway
-    if (bones || scene->mNumAnimations > 0) {
-        const bool ok = importSkinned(scene, root, settings, pathToUtf8(source.stem()), used, out, error);
+    const ShapeCollector shapes(scene, ext == ".fbx");
+    if (bones || scene->mNumAnimations > 0 || shaped) {
+        const bool ok = bones || scene->mNumAnimations > 0 ? importSkinned(scene, root, settings, pathToUtf8(source.stem()), used, shapes, out, error)
+                                                           : importStaticShapes(scene, root, shapes, out, error);
+        if (ok && shaped) {
+            weldVertices(out.mesh);
+            buildShapeNormals(out.mesh);
+        }
         out.fileScale = fileScale;
         return ok;
     }

@@ -13,6 +13,7 @@
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/render/ProbeGrid.h"
 #include "me/render/RenderGraph.h"
@@ -116,6 +117,11 @@ struct DrawItem {
     // returns. boundsMin / boundsMax are theirs. Null: as stored. With them `bones` is ignored.
     const MeshVertex* vertices = nullptr;
     uint32_t vertexCount = 0;
+    // The blend shapes that are not 0 this frame (docs/design/blend-shapes.md), worked out together with the bones; must stay valid
+    // until render() returns. SceneRenderer::setBlendShapes() fills them and widens boundsMin / boundsMax, which are used for items
+    // with shapes too. Null: as stored. Ignored when the mesh has none, or with `vertices`.
+    const ActiveBlendShape* shapes = nullptr;
+    uint32_t shapeCount = 0;
     // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;
@@ -155,6 +161,8 @@ struct RenderStats {
     // GPU skinning
     uint32_t skinnedMeshes = 0;
     uint64_t skinnedVertices = 0;
+    uint32_t shapedMeshes = 0;     // of skinnedMeshes: with blend shapes (bones or not)
+    uint32_t activeShapes = 0;     // shapes worked out for them
     // terrains (package me.terrain): patches the camera drew (also counted in drawCalls / triangles)
     uint32_t terrains = 0;
     uint32_t terrainPatches = 0;

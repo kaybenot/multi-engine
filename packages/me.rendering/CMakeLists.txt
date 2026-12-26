@@ -6,6 +6,7 @@ me_add_package(
         src/Mesh.cpp
         src/BakeGeometry.cpp
         src/MeshLods.cpp
+        src/MeshShapes.cpp
         src/Foliage.cpp
         src/ReflectionProbe.cpp
         src/RenderingAssets.cpp
@@ -17,6 +18,7 @@ me_add_package(
         src/SkinnedPose.cpp
         src/DeformedMesh.cpp
         src/PlacedDecals.cpp
+        src/BlendShapes.cpp
         src/RenderingSettings.cpp
         src/Environment.cpp
         src/RenderingExports.cpp
@@ -56,6 +58,10 @@ if(ME_BUILD_TESTS)
     target_link_libraries(placed_decal_tests PRIVATE me_core me_rendering)
     me_warnings(placed_decal_tests)
     add_test(NAME placed_decal_tests COMMAND placed_decal_tests)
+    add_executable(blend_shape_tests tests/BlendShapeTests.cpp)
+    target_link_libraries(blend_shape_tests PRIVATE me_core me_rendering)
+    me_warnings(blend_shape_tests)
+    add_test(NAME blend_shape_tests COMMAND blend_shape_tests)
     if(NOT ME_PLATFORM_WEB)
         add_executable(runtime_mesh_tests tests/RuntimeMeshTests.cpp)
         target_link_libraries(runtime_mesh_tests PRIVATE me_core me_rendering)

@@ -203,6 +203,7 @@ void ClipPreview::showInScene() {
     for (size_t i = 0; i < props_.slots().size() && i < written_.size(); ++i)
         if (props_.slots()[i].active)
             if (uint8_t* p = props_.fieldMemory(world, i)) std::memcpy(p, written_[i].data(), props_.slots()[i].size);
+    props_.showShapes(world);
 }
 
 Mat34 ClipPreview::rootMatrix() const {

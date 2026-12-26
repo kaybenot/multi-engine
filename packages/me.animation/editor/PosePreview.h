@@ -25,6 +25,11 @@ struct PreviewMotion {
     std::string label() const;
 };
 
+// Weights of blend shapes by the hash of their names (me::blendShapeHash).
+using PreviewShapes = std::vector<std::pair<uint32_t, float>>;
+// The blend shapes a clip moves on the entity that plays it, at a time in it.
+void clipShapes(const anim::AnimationClip& clip, float time, bool loop, PreviewShapes& out);
+
 // Samples a motion on a skeleton (no world, no system): the local pose at a time in seconds (a
 // blend tree: its blended cycle, the clips in step). length(): one cycle in seconds.
 class MotionSampler {
@@ -33,6 +38,7 @@ public:
     bool ready() const { return clip_ || tree_; }
     float length() const;
     void sample(float time, std::vector<anim::BoneTransform>& pose);
+    void sampleShapes(float time, PreviewShapes& out) const;  // the blend shapes the motion moves
     const anim::AnimationClip* clip() const { return clip_; }
     const anim::BlendTree* tree() const { return tree_.get(); }
     const std::vector<float>& weights() const { return weights_; }
@@ -70,6 +76,7 @@ public:
         // Falls back to a tinted solid figure when the renderer has no ghost material.
         float ghost = 0.0f;
         Vec3 ghostColor{0.45f, 0.7f, 1.0f};
+        PreviewShapes shapes;  // over the weights of the model file
     };
     std::vector<Figure> figures;
 

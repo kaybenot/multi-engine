@@ -276,6 +276,7 @@ void StudioWindow::drawInspector() {
     } else {
         ui::hint(tr("Select a joint in the viewport, the picker or the list."));
     }
+    drawShapesPanel();
     drawClipPanel();
     drawFollowsPanel();
     drawPropsPanel();
@@ -578,7 +579,14 @@ void StudioWindow::handleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
         if (tool_ == Tool::Capsules) removeCapsule();
         else if (curvesView_ && !sequenceView_ && !curveKeys_.empty()) deleteCurveKeys();
-        else deleteKeysAt(selectedSet());
+        else if (const int t = shapeTrack(selectedShape_); t >= 0 && selectedSet().empty() && !clip_.base.valid() && !clip_.tracks[static_cast<size_t>(t)].locked) {
+            Curve& curve = clip_.tracks[static_cast<size_t>(t)].curves[0];
+            if (std::erase_if(curve.keys, [&](const CurveKey& k) { return std::fabs(k.time - time_) <= 0.5f / fps; }) > 0) {
+                curve.updateTangents();
+                if (curve.empty()) clip_.tracks.erase(clip_.tracks.begin() + t);
+                changed("Delete keys");
+            }
+        } else deleteKeysAt(selectedSet());
     }
     if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
         playing_ = !playing_;

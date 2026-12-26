@@ -7,6 +7,12 @@
 // One dispatch poses every instance of a mesh (docs/design/draw-call-batching.md): their palettes follow each other, and so
 // do their output vertices. Push constants: the mesh's vertices, the first instance's palette row and output byte, the rows
 // of a palette, the vertices of all instances, the first of them this dispatch poses (a dispatch has a size limit).
+//
+// csSkinShapes does the same for meshes with blend shapes that are not 0 (docs/design/blend-shapes.md); without bones
+// (paletteRows 0) the shapes alone. Its shapes are rows in the palette buffer: x which shape, y its weight, as many for every
+// instance. The shapes themselves follow the SkinVertex stream: per shape { first block, blocks, byte of its blocks, byte of its
+// deltas }; per block of 32 vertices { which of them it moves, the first one's delta }; per delta 12 bytes, 3 x half position,
+// 3 x snorm16 half of the normal's change.
 
 struct SkinParams
 {
@@ -16,7 +22,10 @@ struct SkinParams
     uint paletteRows;  // of one instance
     uint total;        // vertexCount x instances
     uint first;
-    uint2 pad;
+    uint shapeBase;          // csSkinShapes: the first instance's shapes, in float4 rows
+    uint shapesPerInstance;
+    uint shapeTable;         // in bytes, from the start of skinWeights
+    uint3 pad;
 };
 
 [[vk::push_constant]] ConstantBuffer<SkinParams> skinParams;
@@ -27,9 +36,32 @@ struct SkinParams
 
 static const uint kVertexBytes = 44;
 
-[shader("compute")]
-[numthreads(64, 1, 1)]
-void csSkin(uint3 id : SV_DispatchThreadID)
+float snorm16(uint bits) { return max(float(asint(bits << 16) >> 16) / 32767.0, -1.0); }
+
+void addShapes(uint v, uint instance, inout float3 position, inout float3 normal)
+{
+    const uint first = skinParams.shapeBase + instance * skinParams.shapesPerInstance;
+    for (uint s = 0; s < skinParams.shapesPerInstance; ++s)
+    {
+        const float2 shape = skinPalette[first + s].xy;
+        if (shape.y == 0.0)
+            continue;
+        const uint4 at = skinWeights.Load4(skinParams.shapeTable + uint(shape.x) * 16);
+        const uint block = v / 32 - at.x;  // (before the first: a huge number)
+        if (block >= at.y)
+            continue;
+        const uint2 moved = skinWeights.Load2(at.z + block * 8);
+        const uint bit = 1u << (v & 31);
+        if ((moved.x & bit) == 0)
+            continue;
+        const uint3 d = skinWeights.Load3(at.w + (moved.y + countbits(moved.x & (bit - 1))) * 12);
+        position += shape.y * float3(f16tof32(d.x & 0xFFFF), f16tof32(d.x >> 16), f16tof32(d.y & 0xFFFF));
+        normal += shape.y * 2.0 * float3(snorm16(d.y >> 16), snorm16(d.z & 0xFFFF), snorm16(d.z >> 16));
+    }
+}
+
+[ForceInline]
+void skinVertex(uint3 id, constexpr bool shapes)
 {
     const uint at = skinParams.first + id.x;
     if (at >= skinParams.total)
@@ -37,10 +69,35 @@ void csSkin(uint3 id : SV_DispatchThreadID)
     const uint instance = at / skinParams.vertexCount;
     const uint v = at - instance * skinParams.vertexCount;
     const uint src = v * kVertexBytes;
-    const float3 position = asfloat(skinVertices.Load3(src));
-    const float3 normal = asfloat(skinVertices.Load3(src + 12));
+    float3 position = asfloat(skinVertices.Load3(src));
+    float3 normal = asfloat(skinVertices.Load3(src + 12));
     const uint4 tail = skinVertices.Load4(src + 24);  // color, uv.x, uv.y: copied as they are; the tangent (packTangent)
-    const float3 tangent = float3(int3(asint(tail.w) << 24, asint(tail.w) << 16, asint(tail.w) << 8) >> 24) / 127.0;
+    float3 tangent = float3(int3(asint(tail.w) << 24, asint(tail.w) << 16, asint(tail.w) << 8) >> 24) / 127.0;
+
+    if (shapes)
+    {
+        const float3 stored = normal;
+        addShapes(v, instance, position, normal);
+        const float shapedLength = length(normal);
+        normal = shapedLength > 1e-8 ? normal / shapedLength : stored;
+        tangent -= normal * dot(normal, tangent);
+        if (skinParams.paletteRows == 0)
+        {
+            uint turned = tail.w;
+            const float l = length(tangent);
+            if (l > 1e-8)
+            {
+                const uint3 c = asuint(int3(round(tangent / l * 127.0))) & 0xFF;
+                turned = c.x | (c.y << 8) | (c.z << 16) | (tail.w & 0xFF000000u);
+            }
+            const uint to = skinParams.outBase + at * kVertexBytes;
+            skinOutput.Store3(to, asuint(position));
+            skinOutput.Store3(to + 12, asuint(normal));
+            skinOutput.Store4(to + 24, uint4(tail.xyz, turned));
+            skinOutput.Store(to + 40, skinVertices.Load(src + 40));  // (its lightmap stays)
+            return;
+        }
+    }
 
     const uint4 packed = skinWeights.Load4(v * 16);
     const uint joints[4] = { packed.x & 0xFFFF, packed.x >> 16, packed.y & 0xFFFF, packed.y >> 16 };
@@ -80,4 +137,18 @@ void csSkin(uint3 id : SV_DispatchThreadID)
     skinOutput.Store3(dst + 12, asuint(n));
     skinOutput.Store4(dst + 24, uint4(tail.xyz, packedTangent));
     skinOutput.Store(dst + 40, 0u);  // (what moves has no lightmap)
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csSkin(uint3 id : SV_DispatchThreadID)
+{
+    skinVertex(id, false);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csSkinShapes(uint3 id : SV_DispatchThreadID)
+{
+    skinVertex(id, true);
 }

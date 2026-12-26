@@ -65,6 +65,7 @@ void InspectorPreview::play(uint64_t model, const PreviewMotion& motion, bool ad
     f.skeleton = skeleton_;
     if (sampler_.ready()) {
         sampler_.sample(time_, f.pose);
+        sampler_.sampleShapes(time_, f.shapes);
     } else {
         f.pose.resize(skeleton_->bones.size());
         for (size_t i = 0; i < f.pose.size(); ++i) f.pose[i] = skeleton_->bones[i].rest;

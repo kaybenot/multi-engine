@@ -438,6 +438,13 @@
     "Decals": "Decale",
     "How many decals a view shows at most, the nearest ones (Decal components and Decals.Place together). 0: none.": "Ile najwyżej decali pokazuje widok, te najbliższe (komponenty Decal i Decals.Place razem). 0: żadnych.",
     "Decal resolution": "Rozdzielczość decali",
-    "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size, and so are the patterns of lights (Cookie). Twice as many: sharper up close, four times the memory (512: 1.3 MB a map).": "Bok obrazków, którymi rysowane są decale, w pikselach: każda mapa ich materiałów jest sprowadzana do tego rozmiaru, tak samo wzory świateł (Cookie). Dwa razy więcej: ostrzej z bliska, cztery razy więcej pamięci (512: 1,3 MB na mapę)."
+    "Pixels along a side of the pictures decals are drawn with: every map of their materials is brought to this size, and so are the patterns of lights (Cookie). Twice as many: sharper up close, four times the memory (512: 1.3 MB a map).": "Bok obrazków, którymi rysowane są decale, w pikselach: każda mapa ich materiałów jest sprowadzana do tego rozmiaru, tak samo wzory świateł (Cookie). Dwa razy więcej: ostrzej z bliska, cztery razy więcej pamięci (512: 1,3 MB na mapę).",
+    "0: the plain model, 1: the whole shape. Ctrl+click to type any value; right-click to take it back to the model file's.": "0: zwykły model, 1: cały kształt. Ctrl+klik, aby wpisać dowolną wartość; prawy przycisk przywraca wartość z pliku modelu.",
+    "Blend shapes need a Model on the same entity.": "Blend shapes wymagają komponentu Model na tej samej encji.",
+    "Remove them": "Usuń je",
+    "Search shapes": "Szukaj kształtów",
+    "This model has no blend shapes (or is still being loaded). They come from the model file: shape keys in Blender, morph targets in glTF.": "Ten model nie ma blend shapes (albo jeszcze się wczytuje). Pochodzą z pliku modelu: shape keys w Blenderze, morph targets w glTF.",
+    "All {} weights are used: clips and game code (BlendShapeWeights) can move more shapes.": "Wszystkie wagi ({}) są zajęte: klipy i kod gry (BlendShapeWeights) mogą poruszać kolejnymi kształtami.",
+    "{} weights are for shapes this model does not have.": "Wagi kształtów, których ten model nie ma: {}."
   }
 }

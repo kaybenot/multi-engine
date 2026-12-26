@@ -12,6 +12,7 @@
 #include "me/editor/Platform.h"
 #include "me/render/AppWindow.h"
 #include "me/render/WorldView.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/RenderComponents.h"
 
 namespace me::editor {
@@ -93,6 +94,45 @@ void MotionSampler::sample(float time, std::vector<BoneTransform>& pose) {
         }
         accumulated += w;
     }
+}
+
+void clipShapes(const AnimationClip& clip, float time, bool loop, PreviewShapes& out) {
+    out.clear();
+    const ClipFrame frame = clipFrame(clip, time, loop);
+    for (const PropertyTrack& t : clip.properties) {
+        if (t.target != 0 || t.type != PropertyType::Float || t.component != kBlendShapesName) continue;
+        float v[4] = {};
+        sampleProperty(t, frame, v);
+        out.emplace_back(blendShapeHash(t.field), v[0]);
+    }
+}
+
+void MotionSampler::sampleShapes(float time, PreviewShapes& out) const {
+    out.clear();
+    if (clip_) {
+        clipShapes(*clip_, time, true, out);
+        return;
+    }
+    if (!tree_) return;
+    const float cycle = length();
+    const float phase = cycle > 0.0f ? time / cycle - std::floor(time / cycle) : 0.0f;
+    std::vector<float> weights;
+    blendWeights(*tree_, motion_.x, motion_.y, weights);
+    std::vector<std::pair<uint32_t, float>> shares;  // how much of each comes from the motions that move it
+    PreviewShapes part;
+    for (size_t i = 0; i < parts_.size() && i < weights.size(); ++i) {
+        if (!parts_[i] || weights[i] <= 1e-4f) continue;
+        const float p = tree_->motions[i].speed < 0.0f ? 1.0f - phase : phase;
+        clipShapes(*parts_[i], p * parts_[i]->duration, true, part);
+        for (const auto& [shape, weight] : part) {
+            size_t at = 0;
+            while (at < out.size() && out[at].first != shape) ++at;
+            if (at == out.size()) out.emplace_back(shape, 0.0f), shares.emplace_back(shape, 0.0f);
+            out[at].second += weight * weights[i];
+            shares[at].second += weights[i];
+        }
+    }
+    for (size_t i = 0; i < out.size(); ++i) out[i].second /= shares[i].second;
 }
 
 // ============================================================================ the renderer
@@ -279,6 +319,15 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
                 item.boundsMin = mn;
                 item.boundsMax = mx;
             }
+        }
+        if (const auto* shapes = renderer_->meshShapes(item.mesh)) {
+            std::vector<float> weights = shapes->set->defaults;
+            for (const auto& [shape, weight] : f.shapes)
+                if (const int s = shapes->set->find(shape); s >= 0) weights[static_cast<size_t>(s)] = weight;
+            std::vector<ActiveBlendShape> active;
+            for (size_t s = 0; s < weights.size(); ++s)
+                if (std::fabs(weights[s]) > 1e-4f) active.push_back({static_cast<uint32_t>(s), weights[s]});
+            renderer_->setBlendShapes(item, active);
         }
         if (f.ghost > 0.0f) {
             item.instance.tint = render::packTint(f.ghostColor.x, f.ghostColor.y, f.ghostColor.z, f.ghost);

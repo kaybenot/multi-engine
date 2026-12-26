@@ -47,12 +47,13 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
         if (ps) device.destroyShader(ps);
         return false;
     }
-    static const rhi::VertexBufferLayout bindings[3] = {
+    static const rhi::VertexBufferLayout bindings[4] = {
         {0, sizeof(MeshVertex), rhi::VertexRate::Vertex},
         {1, sizeof(SceneInstance), rhi::VertexRate::Instance},
         {3, sizeof(SceneInstance), rhi::VertexRate::Instance},  // last frame's transform
+        {4, sizeof(MeshVertex), rhi::VertexRate::Vertex},       // last frame's vertices (vsShapeMotion)
     };
-    static const rhi::VertexAttribute attributes[7] = {
+    static const rhi::VertexAttribute attributes[8] = {
         {0, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
         {4, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, position)},
         {5, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, scale)},
@@ -60,6 +61,7 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
         {10, 3, rhi::Format::RGBA32Float, offsetof(SceneInstance, position)},
         {11, 3, rhi::Format::RGBA32Float, offsetof(SceneInstance, scale)},
         {13, 3, rhi::Format::RGBA32Float, offsetof(SceneInstance, roll)},
+        {14, 4, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
     };
     rhi::GraphicsPipelineDesc p;
     p.vertex = vs;
@@ -67,8 +69,8 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
     p.fragment = ps;
     p.fragmentEntry = "psMotion";
     p.layout = layout_;
-    p.vertexBuffers = bindings;
-    p.vertexAttributes = attributes;
+    p.vertexBuffers = std::span<const rhi::VertexBufferLayout>(bindings, 3);
+    p.vertexAttributes = std::span<const rhi::VertexAttribute>(attributes, 7);
     p.cull = rhi::CullMode::None;
     p.depthTest = true;
     p.depthWrite = false;
@@ -82,6 +84,16 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
     p.name = "object motion";
     motionPipeline_ = device.createGraphicsPipeline(p);
     const bool ok = static_cast<bool>(motionPipeline_);
+    const std::vector<uint32_t> shapeCode = readSpirv(shaderDirectory + "/motion.vsShapeMotion" + rhi::shaderFileSuffix(device.caps()), &error);
+    if (const rhi::ShaderModule shapes = ok && !shapeCode.empty() ? createModule(device, shapeCode, "motion.vsShapeMotion") : rhi::ShaderModule{}) {
+        p.vertex = shapes;
+        p.vertexEntry = "vsShapeMotion";
+        p.vertexBuffers = bindings;
+        p.vertexAttributes = attributes;
+        p.name = "object motion (blend shapes)";
+        shapeMotionPipeline_ = device.createGraphicsPipeline(p);
+        device.destroyShader(shapes);
+    }
     device.destroyShader(vs);
     device.destroyShader(ps);
     if (!ok) motionPipeline_ = {};
@@ -104,6 +116,18 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
         const uint64_t current = build_.instanceOffset + uint64_t{movingItems_[draw.first] - draw.first} * sizeof(SceneInstance);
         if (current != boundCurrent) cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&build_.ringBuffer, 1), std::span<const uint64_t>(&current, 1));
         boundCurrent = current;
+        if (draw.shape >= 0) {  // two streams of vertices, each bound where it starts
+            const MovingShape& shape = movingShapes_[static_cast<size_t>(draw.shape)];
+            cmd.bindPipeline(rhi::BindPoint::Graphics, shapeMotionPipeline_);
+            cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&shape.current, 1), std::span<const uint64_t>(&shape.currentOffset, 1));
+            cmd.bindVertexBuffers(4, std::span<const rhi::Buffer>(&shape.previous, 1), std::span<const uint64_t>(&shape.previousOffset, 1));
+            cmd.bindIndexBuffer(meshIndices(meshes_[draw.mesh]), 0, rhi::IndexType::Uint32);
+            cmd.drawIndexed(draw.args[0], draw.args[1], draw.args[2], 0, draw.args[4]);
+            cmd.bindPipeline(rhi::BindPoint::Graphics, motionPipeline_);
+            boundMesh = {};
+            ++r;
+            continue;
+        }
         bindMesh(cmd, movingItems_[draw.first], meshes_[draw.mesh], kNoMaterial, boundMesh);
         const uint64_t args = motionArgsOffset_ + r * sizeof(draw.args);
         // (with a count where there is one, like the culled draws before it: lavapipe keeps their count for a call without)
@@ -121,10 +145,14 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
 
 void SceneRenderer::planMotionDraws() {
     motionDraws_.clear();
+    size_t shape = 0;  // the next of movingShapes_
     for (uint32_t k = 0; k < movingItems_.size();) {
         const uint32_t i = movingItems_[k];
         uint32_t last = k + 1;
-        while (!skinnedItem(i) && last < movingItems_.size() && movingItems_[last] == i + (last - k) && sameDraw(i, movingItems_[last])) ++last;
+        while (shape < movingShapes_.size() && movingShapes_[shape].moving < k) ++shape;
+        const bool shaped = shapeMotionPipeline_ && shape < movingShapes_.size() && movingShapes_[shape].moving == k;
+        const uint32_t nextShaped = shaped ? k : shape < movingShapes_.size() ? movingShapes_[shape].moving : UINT32_MAX;
+        while (!skinnedItem(i) && last < nextShaped && last < movingItems_.size() && movingItems_[last] == i + (last - k) && sameDraw(i, movingItems_[last])) ++last;
         const DrawItem& item = sorted_[i];
         MotionDraw draw;
         draw.first = k;
@@ -137,6 +165,10 @@ void SceneRenderer::planMotionDraws() {
         draw.args[2] = mesh.firstIndex + indices.first;
         draw.args[3] = skinnedItem(i) ? skinnedOffset_[i] / static_cast<uint32_t>(sizeof(MeshVertex)) : mesh.firstVertex;
         draw.args[4] = k;
+        if (shaped) {
+            draw.shape = static_cast<int32_t>(shape);
+            draw.buffers = uint64_t{5} << 32 | k;  // (never part of a multi-draw)
+        }
         motionDraws_.push_back(draw);
         k = last;
     }
@@ -174,7 +206,7 @@ bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
     skinFrameLayout_ = device.createSetLayout(b);
     skinMeshLayout_ = device.createSetLayout(b);
     if (!skinFrameLayout_ || !skinMeshLayout_) return false;
-    const rhi::PushConstantRange range{rhi::shader_stage::Compute, 0, 32};
+    const rhi::PushConstantRange range{rhi::shader_stage::Compute, 0, 48};
     const rhi::ResourceSetLayout sets[2] = {skinFrameLayout_, skinMeshLayout_};
     skinLayout_ = device.createPipelineLayout({sets, std::span<const rhi::PushConstantRange>(&range, 1)});
     if (!skinLayout_) return false;
@@ -183,6 +215,12 @@ bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
     if (!module) return false;
     skinPipeline_ = device.createComputePipeline({module, "csSkin", skinLayout_, "skinning"});
     device.destroyShader(module);
+    const std::vector<uint32_t> shapes = readSpirv(shaderDirectory + "/skinning.csSkinShapes" + rhi::shaderFileSuffix(device.caps()), &error);
+    if (const rhi::ShaderModule m = skinPipeline_ && !shapes.empty() ? createModule(device, shapes, "skin.csSkinShapes") : rhi::ShaderModule{}) {
+        skinShapesPipeline_ = device.createComputePipeline({m, "csSkinShapes", skinLayout_, "skinning (blend shapes)"});
+        device.destroyShader(m);
+    }
+    if (!skinShapesPipeline_) logWarn("blend shapes are unavailable: models are drawn without them");
     return static_cast<bool>(skinPipeline_);
 }
 
@@ -228,6 +266,8 @@ void SceneRenderer::planPosed(uint32_t frameIndex) {
         job.outByte += static_cast<uint32_t>(start);
         ++stats_.skinnedMeshes;
         stats_.skinnedVertices += meshes_[job.mesh].vertexCount;
+        stats_.shapedMeshes += job.shapeRows > 0;
+        stats_.activeShapes += job.shapeRows > 0 ? sorted_[job.item].shapeCount : 0;
     }
     for (const auto& [item, job] : skinned) skinnedOffset_[item] = skinJobs_[job].outByte;
     for (DeformJob& job : deformJobs_) job.outByte = static_cast<uint32_t>(start + skinnedBytes) + job.uploadByte;
@@ -252,22 +292,25 @@ void SceneRenderer::planDeformed(std::vector<std::pair<uint32_t, uint32_t>>& ite
     }
 }
 
-// Items with a palette: the jobs of the compute pass and the bytes it writes.
+// Items with a palette or blend shapes: the jobs of the compute pass and the bytes it writes.
 size_t SceneRenderer::planSkinning(uint32_t frameIndex, std::vector<std::pair<uint32_t, uint32_t>>& items) {
     skinJobs_.clear();
     skinPaletteBytes_ = 0;
     if (!skinPipeline_) return 0;
     // the parts of one posed mesh (several materials) share its palette: skinned once
-    std::unordered_map<const float*, size_t> jobOfPalette;
+    std::unordered_map<const void*, size_t> jobOfPalette;
     for (size_t i = 0; i < sorted_.size(); ++i) {
         const DrawItem& item = sorted_[i];
-        if (!item.bones || item.boneCount == 0 || item.vertices || item.mesh >= meshes_.size()) continue;
+        if ((!item.bones && !item.shapes) || item.vertices || item.mesh >= meshes_.size()) continue;
         const GpuMesh& mesh = meshes_[item.mesh];
-        if (!mesh.skinSet || !mesh.indexCount || mesh.boneCount != item.boneCount) continue;
-        auto shared = jobOfPalette.find(item.bones);
-        if (shared == jobOfPalette.end() || skinJobs_[shared->second].mesh != item.mesh) {
-            shared = jobOfPalette.insert_or_assign(item.bones, skinJobs_.size()).first;
-            skinJobs_.push_back({static_cast<uint32_t>(i), item.mesh, 0, 0});
+        const bool bones = item.bones && item.boneCount && item.boneCount == mesh.boneCount, shapes = item.shapes && item.shapeCount && mesh.shapes;
+        if (!mesh.skinSet || !mesh.indexCount || (!bones && !shapes)) continue;
+        const void* key = shapes ? static_cast<const void*>(item.shapes) : item.bones;  // (crowds may share palettes, each with its own face)
+        auto shared = jobOfPalette.find(key);
+        const auto fits = [&](const SkinJob& job) { return job.mesh == item.mesh && sorted_[job.item].bones == item.bones && sorted_[job.item].shapes == item.shapes; };
+        if (shared == jobOfPalette.end() || !fits(skinJobs_[shared->second])) {
+            shared = jobOfPalette.insert_or_assign(key, skinJobs_.size()).first;
+            skinJobs_.push_back({static_cast<uint32_t>(i), item.mesh, 0, 0, bones, 0, shapes ? item.shapeCount : 0});
         }
         items.push_back({static_cast<uint32_t>(i), static_cast<uint32_t>(shared->second)});
     }
@@ -278,22 +321,37 @@ size_t SceneRenderer::planSkinning(uint32_t frameIndex, std::vector<std::pair<ui
         items.clear();
         return 0;
     }
-    // the instances of a mesh one after another, palettes and output vertices alike: one dispatch poses them all
+    // the instances of a mesh one after another, palettes and output vertices alike: one dispatch poses them all (those with
+    // blend shapes one of their own)
+    const auto groupOf = [](const SkinJob& job) { return uint64_t{job.mesh} << 2 | uint64_t{job.shapeRows > 0} << 1 | uint64_t{job.bones}; };
     std::vector<uint32_t> order(skinJobs_.size()), placeOf(skinJobs_.size());
     std::iota(order.begin(), order.end(), 0u);
-    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return skinJobs_[a].mesh < skinJobs_[b].mesh; });
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return groupOf(skinJobs_[a]) < groupOf(skinJobs_[b]); });
     std::vector<SkinJob> jobs;
     jobs.reserve(skinJobs_.size());
     uint32_t rows = 0;
     size_t outBytes = 0;
+    size_t group = 0;  // where the last group starts in `jobs`
+    const auto endGroup = [&] {  // its shapes follow its palettes, as many rows for each
+        uint32_t most = 0;
+        for (size_t k = group; k < jobs.size(); ++k) most = std::max(most, jobs[k].shapeRows);
+        for (size_t k = group; k < jobs.size() && most; ++k) {
+            jobs[k].shapeRow = rows;
+            jobs[k].shapeRows = most;
+            rows += most;
+        }
+        group = jobs.size();
+    };
     for (const uint32_t j : order) {
+        if (group < jobs.size() && groupOf(jobs[group]) != groupOf(skinJobs_[j])) endGroup();
         placeOf[j] = static_cast<uint32_t>(jobs.size());
         SkinJob& job = jobs.emplace_back(skinJobs_[j]);
         job.paletteRow = rows;
         job.outByte = static_cast<uint32_t>(outBytes);
-        rows += meshes_[job.mesh].boneCount * 3;
+        rows += job.bones ? meshes_[job.mesh].boneCount * 3 : 0;
         outBytes += size_t{meshes_[job.mesh].vertexCount} * sizeof(MeshVertex);
     }
+    endGroup();
     skinJobs_ = std::move(jobs);
     for (auto& [item, job] : items) job = placeOf[job];
     skinPaletteBytes_ = size_t{rows} * 16;
@@ -348,19 +406,23 @@ void SceneRenderer::recordSkinning(rhi::CommandList& cmd) {
     // earlier draws of this frame may still read the buffer (another render() call): wait for them
     cmd.barrier(rhi::MemoryBarrier{rhi::stage::VertexAttributeInput, 0, rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite});
 
-    cmd.bindPipeline(rhi::BindPoint::Compute, skinPipeline_);
+    rhi::Pipeline bound = {};
     cmd.bindSets(rhi::BindPoint::Compute, skinLayout_, 0, std::span<const rhi::ResourceSet>(&build_.skinFrameSet, 1));
     constexpr uint32_t kMostGroups = 65535, kGroup = 64;  // (what every device can dispatch at once)
     for (size_t first = 0, last = 0; first < skinJobs_.size(); first = last) {
         const SkinJob& job = skinJobs_[first];
-        while (last < skinJobs_.size() && skinJobs_[last].mesh == job.mesh) ++last;
+        while (last < skinJobs_.size() && skinJobs_[last].mesh == job.mesh && skinJobs_[last].bones == job.bones && (skinJobs_[last].shapeRows > 0) == (job.shapeRows > 0)) ++last;
         const GpuMesh& mesh = meshes_[job.mesh];
+        const rhi::Pipeline pipeline = job.shapeRows ? skinShapesPipeline_ : skinPipeline_;
+        if (pipeline != bound) cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+        bound = pipeline;
         cmd.bindSets(rhi::BindPoint::Compute, skinLayout_, 1, std::span<const rhi::ResourceSet>(&mesh.skinSet, 1));
         if (cmd.capturing()) cmd.objectTag(mesh.asset, 0, {}, "skinned mesh");
         const uint32_t total = mesh.vertexCount * static_cast<uint32_t>(last - first);
         for (uint32_t done = 0; done < total;) {
             const uint32_t groups = std::min((total - done + kGroup - 1) / kGroup, kMostGroups);
-            const uint32_t push[8] = {mesh.vertexCount, job.paletteRow, static_cast<uint32_t>(job.outByte - skinOutOffset_), mesh.boneCount * 3, total, done, 0, 0};
+            const uint32_t push[12] = {mesh.vertexCount, job.paletteRow, static_cast<uint32_t>(job.outByte - skinOutOffset_), job.bones ? mesh.boneCount * 3 : 0, total, done,
+                                       job.shapeRow, job.shapeRows, mesh.shapeTable, 0, 0, 0};
             cmd.pushConstants(skinLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
             cmd.dispatch(groups, 1, 1);
             done += std::min(groups * kGroup, total - done);
@@ -610,6 +672,7 @@ bool SceneRenderer::recordSurfaces(SurfacePicture& picture) {
         useMaterial(item.material);
         item.instance.wind = 0.0f;
         item.bones = nullptr;
+        item.shapes = nullptr;
         item.values = nullptr;
     }
     const size_t index = surfaceJobs_.size();

@@ -887,6 +887,7 @@ void SceneViewPanel::collect() {
         ClientHost* viewer = play.running() ? play.viewedClient() : nullptr;
         const bool selectionVisible = !selection.showsFile();
 
+        BlendShapeWeights::instance().prune(*world);
         for (EntityId e : world->entitiesWith(transformId)) {
             Transform t = *static_cast<const Transform*>(world->get(transformId, e));
             if (viewer && play.interpolate()) viewer->sampleTransform(e, t);
@@ -919,7 +920,7 @@ void SceneViewPanel::collect() {
                 item.waitsForBake = render::lightBakingOf(*world, e).lightmap;
                 in.tint = model->tint;
                 render::reportModelProblems(*world, e, *model, item, renderer);  // a missing / broken mesh or material: one warning
-                render::applyDeformedOrPose(*world, e, deformed, item);  // play mode: the client's pose (package me.animation)
+                render::applyDeformedOrPose(renderer, *world, e, deformed, item);  // play mode: the client's pose (package me.animation)
             } else {  // ServerOnly without a model (spawners, player starts, ...): a small purple block, editor only
                 item.castShadows = false;
                 in.scale[0] *= 0.8f;

@@ -95,6 +95,16 @@ public:
     uint32_t meshSerial(MeshHandle mesh) const { return mesh < meshes_.size() ? meshes_[mesh].serial : 0; }
     // Local-space bounds of a mesh (for picking / framing).
     void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
+    /// The blend shapes of a mesh and how far each one reaches (null: it has none, or is not loaded yet).
+    struct MeshShapes {
+        std::shared_ptr<const BlendShapeSet> set;
+        struct Reach {
+            Vec3 min, max;        // the deltas' bounds
+            float length = 0.0f;  // of the longest
+        };
+        std::vector<Reach> reach;
+    };
+    const MeshShapes* meshShapes(MeshHandle mesh) const { return mesh < meshes_.size() ? meshes_[mesh].shapes.get() : nullptr; }
     // The parts of a mesh with their own materials (empty: one part, the default material).
     const std::vector<SubMesh>& submeshes(MeshHandle mesh) const;
     // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews. Render textures too.
@@ -189,8 +199,10 @@ protected:
             std::vector<IndexRange> parts;
         };
         std::vector<Lod> lods;
-        // skinned meshes
-        Buffer skin;                                // SkinVertex per vertex
+        // skinned meshes and those with blend shapes
+        Buffer skin;                                // SkinVertex per vertex, then the shapes (skinning.slang)
+        uint32_t shapeTable = 0;                    // where those start, bytes
+        std::shared_ptr<const MeshShapes> shapes;   // null: none
         uint32_t boneCount = 0;
         rhi::ResourceSet skinSet = {};   // the skinning pass's set 1: vertices + skin
         rhi::ResourceSetPool skinPool = {};  // where skinSet came from
@@ -270,6 +282,7 @@ protected:
     // GPU skinning: what uploading a skinned mesh needs (the pass itself is the renderer's)
     rhi::ResourceSetLayout skinMeshLayout_ = {};   // set 1: a mesh's vertices + skin
     rhi::Pipeline skinPipeline_ = {};                // null: skinning unavailable (bind poses)
+    rhi::Pipeline skinShapesPipeline_ = {};          // the same with blend shapes (null: meshes are drawn without)
     // one set per loaded skinned mesh; another pool is added when they are full
     static constexpr uint32_t kSkinSetsPerPool = 256;
     std::shared_ptr<std::vector<rhi::ResourceSetPool>> skinMeshPools_;  // (shared with the deferred frees of sets)

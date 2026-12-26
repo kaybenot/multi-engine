@@ -22,6 +22,7 @@
 #include "me/editor/Platform.h"
 #include "me/editor/SceneTools.h"
 #include "me/editor/Undo.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
@@ -176,8 +177,10 @@ bool AnimationWindow::previewNow(EntityId entity, const fs::path& clip, float ti
     for (size_t i = 0; i < slots.size(); ++i) {
         if (!slots[i].active) continue;
         const uint8_t* p = const_cast<EntityProperties&>(preview_.properties()).fieldMemory(world, i);
-        if (!p) continue;
         json v = json::array();
+        float shape = 0.0f;
+        if (slots[i].shape && BlendShapeWeights::instance().getClip(&world, slots[i].entity, slots[i].offset, shape)) p = reinterpret_cast<const uint8_t*>(&shape);
+        if (!p) continue;
         if (steppedType(slots[i].type)) {
             uint64_t raw = 0;
             std::memcpy(&raw, p, slots[i].size);
@@ -688,6 +691,12 @@ int AnimationWindow::addFieldTrack(EntityId part, const std::string& component, 
     const void* data = desc ? world.get(desc->id, part) : nullptr;
     float v[4] = {0, 0, 0, 1};
     uint64_t raw = 0;
+    if (component == kBlendShapesName) {  // (a shape by its name; no field holds it)
+        const auto* model = static_cast<const Model*>(world.get(world.registry().idOf(kModelName), part));
+        const auto* own = static_cast<const BlendShapes*>(world.get(world.registry().idOf(kBlendShapesName), part));
+        if (const auto shapes = model ? blendShapesOf(model->mesh) : nullptr)
+            v[0] = BlendShapeWeights::instance().weightOf(&world, part, *shapes, own, blendShapeHash(field));
+    }
     if (data)
         for (const FieldDesc& f : desc->fields)
             if (f.name == field) {
@@ -1506,6 +1515,7 @@ void AnimationWindow::drawAddProperty() {
         return;
     }
     const ComponentRegistry& reg = world.registry();
+    const ComponentId modelId = reg.idOf(kModelName);
     for (EntityId e : entityTree(world, root_)) {
         if (!ImGui::BeginMenu((entityName(world, e) + (e == root_ ? std::string(" ") + tr("(this entity)") : std::string())).c_str())) continue;
         if (const auto* list = world.componentsOf(e)) {
@@ -1537,6 +1547,22 @@ void AnimationWindow::drawAddProperty() {
                 }
                 ImGui::EndMenu();
             }
+        }
+        const auto* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
+        if (const auto shapes = model ? blendShapesOf(model->mesh) : nullptr; shapes && ImGui::BeginMenu(tr("Blend Shapes"))) {
+            static char filter[64] = {};
+            {
+                UndoService::Ignore ignore;
+                ImGui::InputTextWithHint("##shapeFilter", tr("Search shapes"), filter, sizeof(filter));
+            }
+            const std::string f = lower(filter);
+            ImGui::BeginChild("##shapes", ImVec2(260, 300));
+            for (const std::string& name : shapes->names) {
+                if (!f.empty() && lower(name).find(f) == std::string::npos) continue;
+                if (ImGui::MenuItem(name.c_str())) addFieldTrack(e, kBlendShapesName, name, -1, PropertyType::Float), changed("Add Track");
+            }
+            ImGui::EndChild();
+            ImGui::EndMenu();
         }
         ImGui::EndMenu();
     }

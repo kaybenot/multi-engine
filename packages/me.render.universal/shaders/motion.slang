@@ -34,19 +34,25 @@ MEInstance instanceOf(float4 positionYaw, float4 scalePitch, float4 rollHighligh
     return o;
 }
 
-[shader("vertex")]
-MotionVaryings vsMotion(MotionInput input)
+MotionVaryings motionOf(MotionInput input, float3 previousPosition)
 {
     MEInstance cur = instanceOf(input.positionYaw, input.scalePitch, input.rollHighlight);
     MEInstance prev = instanceOf(input.prevPositionYaw, input.prevScalePitch, input.prevRollHighlight);
     float3 ws = meObjectToWorld(cur, input.position);
-    float3 prevWs = meObjectToWorld(prev, input.position);
+    float3 prevWs = meObjectToWorld(prev, previousPosition);
     MotionVaryings o;
     o.position = meWorldToClip(ws);  // jittered, like the opaque pass (depth test: equal)
     o.current = mul(meViewProjNoJitterMatrix(), float4(ws, 1));
     o.previous = mul(mePrevViewProjMatrix(), float4(prevWs, 1));
     return o;
 }
+
+[shader("vertex")]
+MotionVaryings vsMotion(MotionInput input) { return motionOf(input, input.position); }
+
+// Items with blend shapes: their vertices moved in the mesh too, last frame's are another stream (binding 4).
+[shader("vertex")]
+MotionVaryings vsShapeMotion(MotionInput input, [[vk::location(14)]] float3 previousPosition) { return motionOf(input, previousPosition); }
 
 // the target is RGBA16F with xy used (WGSL wants as many components as the format has)
 #if ME_BACKEND_WEBGPU

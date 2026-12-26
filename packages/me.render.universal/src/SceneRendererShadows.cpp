@@ -71,6 +71,12 @@ uint64_t VisibilitySystem::instanceHash(const SceneInstance& instance) {
     return h;
 }
 
+uint64_t VisibilitySystem::shapesHash(const DrawItem& item) {
+    uint64_t h = item.shapeCount;
+    for (uint32_t s = 0; s < item.shapeCount; ++s) h = mixHash(h, uint64_t{item.shapes[s].shape} << 32 | std::bit_cast<uint32_t>(item.shapes[s].weight));
+    return h;
+}
+
 void VisibilitySystem::updateBounds(std::span<const DrawItem> items) {
     ME_PROFILE_SCOPE("Render: bounds");
     std::vector<ItemBounds>& bounds = cache_->bounds;
@@ -119,7 +125,8 @@ void VisibilitySystem::finishDrawnItems() {
             const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax, &d.half);
             d.center = s.center;
             d.radius = s.radius;
-            if (posed) d.flags |= DrawnItem::Changing;
+            if (posed && !item.bones && !item.vertices) d.content = mixHash(d.content, shapesHash(item));  // (a face that keeps still keeps its shadow)
+            else if (posed) d.flags |= DrawnItem::Changing;
         }
     });
 }

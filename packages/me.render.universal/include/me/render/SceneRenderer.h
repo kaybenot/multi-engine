@@ -50,7 +50,8 @@
 // me::skinPoseSource(), package me.animation) is deformed once per frame by a compute pass
 // ("Skinning", before everything else) into a per-frame vertex buffer; every later pass draws that
 // buffer like a static mesh, so shader graphs see the posed vertices in object space and the
-// shadow passes need nothing special. Without a palette the mesh is drawn as stored (bind pose).
+// shadow passes need nothing special. The blend shapes of a mesh that are not 0 this frame (DrawItem::shapes) are worked out
+// by the same pass, before the bones or without any (docs/design/blend-shapes.md). Without a palette the mesh is drawn as stored (bind pose).
 // Meshes deformed on the CPU (DrawItem::vertices: cloth) are copied into the same buffer by the pass
 // before it ("Deformed Meshes") and are from then on what skinned ones are: "posed" below means both.
 //
@@ -352,6 +353,10 @@ public:
     /// Records the pass that draws them. False: an item cannot be drawn like this (still loading, a transparent or unlit material).
     bool recordSurfaces(SurfacePicture& picture);
 
+    /// Gives an item its blend shapes for this frame: those that are not 0 (BlendShapeWeights::active()), after its mesh, bones
+    /// and bounds are set. The renderer keeps the list until the frame is drawn. Null: the mesh has none of them.
+    const ActiveBlendShape* setBlendShapes(DrawItem& item, std::span<const ActiveBlendShape> shapes);
+
     /// This render()'s items in the order they are drawn, in render space.
     std::span<const DrawItem> frameItems() const { return sorted_; }
     /// The vertices of a skinned or deformed item of frameItems() as this frame draws them (false: as stored).
@@ -511,6 +516,8 @@ private:
         MeshHandle mesh = 0;
         uint32_t paletteRow = 0;  // float4 rows from the start of this frame's palettes
         uint32_t outByte = 0;     // into FrameRing::skinned
+        bool bones = false;       // else its blend shapes alone
+        uint32_t shapeRow = 0, shapeRows = 0;  // its shapes, among the palettes' rows; as many for all of one dispatch (0: none)
     };
     // One item of this render() whose vertices came with it (DrawItem::vertices).
     struct DeformJob {
@@ -725,8 +732,18 @@ private:
         uint64_t buffers = 0;
         uint32_t args[5] = {};
         uint32_t run = 1;  // this draw and those after it that one call covers
+        int32_t shape = -1;  // into movingShapes_
     };
     void planMotionDraws();
+    // Moving items whose vertices were elsewhere in the mesh last frame (blend shapes): both frames' vertices.
+    struct MovingShape {
+        uint32_t moving = 0;  // into movingItems_
+        rhi::Buffer current = {}, previous = {};
+        uint64_t currentOffset = 0, previousOffset = 0;
+    };
+    std::vector<MovingShape> movingShapes_;  // by `moving`
+    static uint64_t shapedKey(const DrawItem& item) { return uint64_t{item.entity} << 32 | item.mesh; }
+    std::deque<std::pair<uint64_t, std::vector<ActiveBlendShape>>> keptShapes_;  // setBlendShapes(): frame, shapes
     std::vector<MotionDraw> motionDraws_;
     uint64_t motionArgsOffset_ = 0;  // their indirect arguments, then their runs, in the frame ring
     bool createSkinning(const std::string& shaderDirectory);
@@ -762,7 +779,7 @@ private:
     // Motion vectors of the items that moved since the last frame (over the camera's motion).
     void drawObjectMotion(RGContext& c);
     bool createMotionPipeline(const std::string& shaderDirectory);
-    rhi::Pipeline motionPipeline_ = {};
+    rhi::Pipeline motionPipeline_ = {}, shapeMotionPipeline_ = {};
     uint64_t prevInstanceOffset_ = 0; // their last transforms in the frame ring (one per moving item)
     // The warm-up of one shader: MSAA variant, prepass, shadow casters for the current settings.
     void prewarmShader(ShaderHandle shader);
@@ -800,6 +817,14 @@ private:
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
         std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order render() got them
+        // where the items with blend shapes had their vertices in the last frame
+        struct LastShaped {
+            rhi::Buffer buffer = {};  // FrameRing::skinned of its frame slot
+            uint64_t offset = 0;
+            uint64_t frame = 0;       // rhi::Device::frameNumber()
+            uint64_t weights = 0;     // shapesHash()
+        };
+        std::unordered_map<uint64_t, LastShaped> lastShaped;  // by shapedKey()
         ItemCache items;
         // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics):
         // of the camera, then per cascade, of the atlas tiles together, then per ExtensionCull
@@ -832,6 +857,7 @@ private:
     // Fills itemLods_ (DrawItem::lod of every item).
     void chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter);
     std::vector<uint32_t> itemLods_;
+    void planShapeMotion(Target& target, uint32_t frameIndex, bool temporal);
     // Fills movingItems_, and `previous` with where those were in the target's last frame.
     uint32_t viewFeatures(const SceneView& view) const;  // ShaderFeature: what this view has (after its lights, probes and decals)
     void findMovingItems(Target& target, std::span<const DrawItem> items, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);

@@ -101,6 +101,8 @@ private:
     void fitTimeline();      // the whole clip and every value of the curves
     void drawRotationMode(int bone);  // the inspector: Euler / quaternion, Euler filter
     void drawPoseLibrary();
+    void drawShapesPanel();           // the inspector: the model's blend shapes at the cursor, a slider keys one
+    int shapeTrack(const std::string& shape) const;  // the clip's track of a blend shape (-1: none)
     void drawClipPanel();             // the inspector: the clip's import source (Replace / Keep mine) and region
     void replaceFromTake();           // the converted clip made again from its model's take as imported now
     void applyPoseEdit(const std::vector<anim::BoneTransform>& pose);  // a whole-pose change (library, mirror)
@@ -209,6 +211,9 @@ private:
     bool limits_ = true;
     int selectedBone_ = -1;
     int selectedSet_ = -1;
+    std::string selectedShape_;  // a blend shape whose keys and curve the timeline shows (while no bone is selected)
+    char shapeFilter_[64] = {};
+    bool shapeDrag_ = false;     // a slider is held: one undo step when it is let go
     std::vector<anim::PosePin> pins_;
     std::string search_;
     int templateChoice_ = 1;  // humanoid
@@ -245,6 +250,7 @@ private:
     bool wholeCurves_ = true;    // the curve editor shows every value, until it is zoomed
     bool curvesActive_ = false;  // the mouse holds something there: the view stays as it is
     int curvesBone_ = -1;        // whose curves were shown last
+    std::string curvesShape_;
     std::vector<ui::CurveKeyRef> curveKeys_;  // the selected keys of the curve editor
 
     // playback with a lead-in (the end of a clip this one follows, then the hand-over)

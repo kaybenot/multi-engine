@@ -72,7 +72,7 @@ void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView&
             const DrawItem& item = items[i];
             if (item.mesh >= meshes_.size() || meshes_[item.mesh].lods.empty()) continue;
             const GpuMesh& mesh = meshes_[item.mesh];
-            const bool posed = item.bones && item.boneCount && item.boneCount == mesh.boneCount;
+            const bool posed = (item.bones && item.boneCount && item.boneCount == mesh.boneCount) || (item.shapes && mesh.shapes);
             const Sphere s = comesPosed(item) ? instanceBounds(item.instance, posed ? item.boundsMin : mesh.boundsMin, posed ? item.boundsMax : mesh.boundsMax)
                                               : Sphere{cache_->bounds[i].center, cache_->bounds[i].radius};
             const float* scale = item.instance.scale;
@@ -217,11 +217,21 @@ void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> it
     ME_PROFILE_SCOPE("Render: moving objects");
     movingItems_.clear();
     std::vector<LastTransform>& last = target.lastTransforms;
-    if (!temporal || cameraCut) last.clear();
+    if (!temporal || cameraCut) {
+        last.clear();
+        target.lastShaped.clear();
+    }
     if (!temporal) return;
     auto same = [](const SceneInstance& a, const SceneInstance& b) {
         return std::memcmp(a.position, b.position, sizeof(a.position)) == 0 && a.yaw == b.yaw && a.pitch == b.pitch && a.roll == b.roll &&
                std::memcmp(a.scale, b.scale, sizeof(a.scale)) == 0;
+    };
+    // its blend shapes are not last frame's (or its bones may have moved with them)
+    auto reshaped = [&](const DrawItem& item) {
+        if (!item.shapes && target.lastShaped.empty()) return false;
+        const auto it = target.lastShaped.find(shapedKey(item));
+        if (it == target.lastShaped.end()) return item.shapes != nullptr;
+        return !item.shapes || item.bones || it->second.weights != shapesHash(item);
     };
     // The items come in nearly the same order every frame, whatever order they are drawn in. As long as each is where it
     // was, only the transforms of those that moved are written. From the first that is not, the rest of the list is made
@@ -243,7 +253,7 @@ void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> it
         }
         if (aligned) {
             SceneInstance& was = last[at++].instance;
-            if (same(was, item.instance)) continue;
+            if (same(was, item.instance) && !reshaped(item)) continue;
             moved.push_back({i, was});
             was = item.instance;
             continue;
@@ -260,7 +270,7 @@ void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> it
             next = it->second;
         }
         const SceneInstance& was = rest[next++].instance;
-        if (!same(was, item.instance)) moved.push_back({i, was});
+        if (!same(was, item.instance) || reshaped(item)) moved.push_back({i, was});
     }
     if (aligned) last.resize(at);
     if (moved.empty()) return;
@@ -272,6 +282,73 @@ void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> it
             movingItems_.push_back(k);
             previous.push_back(moved[m].second);
         }
+}
+
+// Where the vertices of the moving items with blend shapes were in the last frame, and this frame's for the next one.
+void SceneRenderer::planShapeMotion(Target& target, uint32_t frameIndex, bool temporal) {
+    movingShapes_.clear();
+    if (!temporal || (!cache_->posed && target.lastShaped.empty())) return;
+    const uint64_t frame = ctx_->frameNumber();
+    for (uint32_t k = 0; k < movingItems_.size(); ++k) {
+        const uint32_t i = movingItems_[k];
+        const DrawItem& item = sorted_[i];
+        if (item.mesh >= meshes_.size() || !meshes_[item.mesh].indexCount) continue;
+        const auto it = target.lastShaped.find(shapedKey(item));
+        const bool shaped = item.shapes && skinnedItem(i), before = it != target.lastShaped.end();
+        if (!shaped && !before) continue;
+        const GpuMesh& mesh = meshes_[item.mesh];
+        MovingShape m;
+        m.moving = k;
+        const uint64_t stored = uint64_t{mesh.firstVertex} * sizeof(MeshVertex);
+        m.current = skinnedItem(i) ? rings_[frameIndex].skinned.buffer : meshVertices(mesh);
+        m.currentOffset = skinnedItem(i) ? skinnedOffset_[i] : stored;
+        m.previous = m.current;
+        m.previousOffset = m.currentOffset;
+        // (what a frame slot wrote stays until the slot's turn comes again; later writes wait for this frame's reads: recordSkinning)
+        if (before && frame - it->second.frame < rhi::Device::kFramesInFlight) {
+            m.previous = it->second.buffer;
+            m.previousOffset = it->second.offset;
+        } else if (!before && !item.bones) {  // it was drawn as it is stored
+            m.previous = meshVertices(mesh);
+            m.previousOffset = stored;
+        }
+        movingShapes_.push_back(m);
+    }
+    target.lastShaped.clear();
+    if (!cache_->posed) return;
+    for (size_t i = 0; i < sorted_.size(); ++i)
+        if (const DrawItem& item = sorted_[i]; item.shapes && item.entity && skinnedItem(i))
+            target.lastShaped[shapedKey(item)] = {rings_[frameIndex].skinned.buffer, skinnedOffset_[i], frame, shapesHash(item)};
+}
+
+const ActiveBlendShape* SceneRenderer::setBlendShapes(DrawItem& item, std::span<const ActiveBlendShape> shapes) {
+    const MeshShapes* known = meshShapes(item.mesh);
+    item.shapes = nullptr;
+    item.shapeCount = 0;
+    if (!known || shapes.empty() || item.vertices || !ctx_) return nullptr;
+    // kept until the frames that may draw them are over
+    const uint64_t frame = ctx_->frameNumber();
+    constexpr size_t kMost = 1u << 16;  // (a window that shows nothing: no frame ends)
+    while (!keptShapes_.empty() && (keptShapes_.front().first + 2 < frame || keptShapes_.size() > kMost)) keptShapes_.pop_front();
+    std::vector<ActiveBlendShape>& kept = keptShapes_.emplace_back(frame, std::vector<ActiveBlendShape>{}).second;
+    if (!item.bones) meshBounds(item.mesh, item.boundsMin, item.boundsMax);
+    for (const ActiveBlendShape& s : shapes) {
+        if (s.shape >= known->reach.size() || s.weight == 0.0f) continue;
+        kept.push_back(s);
+        const MeshShapes::Reach& r = known->reach[s.shape];
+        // (bones turn it: any way)
+        const float any = std::fabs(s.weight) * r.length;
+        const Vec3 a = r.min * s.weight, b = r.max * s.weight;
+        item.boundsMin = item.boundsMin + (item.bones ? Vec3{-any, -any, -any} : Vec3{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)});
+        item.boundsMax = item.boundsMax + (item.bones ? Vec3{any, any, any} : Vec3{std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)});
+    }
+    if (kept.empty()) {
+        keptShapes_.pop_back();
+        return nullptr;
+    }
+    item.shapes = kept.data();
+    item.shapeCount = static_cast<uint32_t>(kept.size());
+    return item.shapes;
 }
 
 void SceneRenderer::planMaterialBatches(std::span<const MaterialHandle> used) {
@@ -702,6 +779,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     stats_.shadowTriangles = 0;
     stats_.skinnedMeshes = 0;
     stats_.skinnedVertices = 0;
+    stats_.shapedMeshes = stats_.activeShapes = 0;
     if (timed) {
         ring.timed = true;
         cmd.resetQueries(timestamps_, q, kTimestampsPerFrame);
@@ -763,6 +841,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     for (const MaterialHandle m : itemMaterials_) useMaterial(m);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
     finishDrawnItems();
+    planShapeMotion(target, frameIndex, objectMotion);
     planMotionDraws();
     // --- renderer extensions (terrains, water, effects, ...): what they need of this view
     ExtensionFrame extensionFrame;
@@ -2097,7 +2176,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         for (const SkinJob& job : skinJobs_) {
             const DrawItem& item = sorted_[job.item];
-            std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
+            if (job.bones) std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
+            for (uint32_t s = 0; s < job.shapeRows; ++s) {
+                const ActiveBlendShape none, &shape = s < item.shapeCount ? item.shapes[s] : none;
+                const float row[4] = {static_cast<float>(shape.shape), shape.weight, 0.0f, 0.0f};
+                std::memcpy(data + oPalettes + size_t{job.shapeRow + s} * 16, row, sizeof(row));
+            }
         }
         for (const DeformJob& job : deformJobs_) std::memcpy(data + oDeformed + job.uploadByte, sorted_[job.item].vertices, job.bytes);
         build_.deformOffset = base + oDeformed;
@@ -2231,6 +2315,10 @@ void SceneRenderer::shutdown() {
         device.destroyPipeline(motionPipeline_);
         motionPipeline_ = {};
     }
+    if (shapeMotionPipeline_) {
+        device.destroyPipeline(shapeMotionPipeline_);
+        shapeMotionPipeline_ = {};
+    }
     if (fog_) {
         fog_->shutdown();
         fog_.reset();
@@ -2294,6 +2382,7 @@ void SceneRenderer::shutdown() {
     if (arena_) arena_->shutdown();
     arena_.reset();
     if (skinPipeline_) device.destroyPipeline(skinPipeline_);
+    if (skinShapesPipeline_) device.destroyPipeline(skinShapesPipeline_);
     if (skinLayout_) device.destroyPipelineLayout(skinLayout_);
     if (skinMeshPools_) {
         for (rhi::ResourceSetPool pool : *skinMeshPools_) device.destroySetPool(pool);
@@ -2302,7 +2391,7 @@ void SceneRenderer::shutdown() {
     skinMeshPools_.reset();
     if (skinFrameLayout_) device.destroySetLayout(skinFrameLayout_);
     if (skinMeshLayout_) device.destroySetLayout(skinMeshLayout_);
-    skinPipeline_ = {};
+    skinPipeline_ = skinShapesPipeline_ = {};
     skinLayout_ = {};
     skinFrameLayout_ = skinMeshLayout_ = {};
     textureTable_.reset();

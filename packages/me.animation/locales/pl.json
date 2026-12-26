@@ -462,6 +462,8 @@
     "The joints turn as far as a person's.": "Stawy zginają się jak u człowieka.",
     "The joints turn by Swing and Twist.": "Stawy zginają się według Swing i Twist.",
     "No animator open": "Brak otwartego animatora",
-    "Double-click an .animator file in the Project window, or create one: Assets > Create > Animation > Animator Controller.": "Kliknij dwukrotnie plik .animator w oknie Projekt albo utwórz nowy: Zasoby > Utwórz > Animator."
+    "Double-click an .animator file in the Project window, or create one: Assets > Create > Animation > Animator Controller.": "Kliknij dwukrotnie plik .animator w oknie Projekt albo utwórz nowy: Zasoby > Utwórz > Animator.",
+    "Blend Shapes": "Blend shapes",
+    "Search shapes": "Szukaj kształtów"
   }
 }

@@ -54,6 +54,10 @@ inline void applySkinPose(const World& world, EntityId e, DrawItem& item) {
     item.boundsMax = pose.boundsMax;
 }
 
+// Models with blend shapes (docs/design/blend-shapes.md): what the entity's component, its clips and the client's code make of
+// them. Only for meshes that have some, and after the pose.
+void applyBlendShapes(SceneRenderer& renderer, const World& world, EntityId e, DrawItem& item);
+
 // Models whose vertices something else moves this frame (me/rendering/DeformedMesh.h: cloth, ropes): what to draw of them.
 struct DeformedModel {
     DeformedMesh mesh;
@@ -69,10 +73,11 @@ inline const Model* deformedModel(const World& world, EntityId e, const Model* m
     out.replaced.mesh = out.mesh.mesh;
     return &out.replaced;
 }
-// The item's vertices: the deformed ones, or the entity's pose when it has none.
-inline void applyDeformedOrPose(const World& world, EntityId e, const DeformedModel& d, DrawItem& item) {
+// The item's vertices: the deformed ones, or the entity's pose and blend shapes when it has none.
+inline void applyDeformedOrPose(SceneRenderer& renderer, const World& world, EntityId e, const DeformedModel& d, DrawItem& item) {
     if (!d.found || !d.mesh.vertices) {
         applySkinPose(world, e, item);
+        if (renderer.meshShapes(item.mesh)) applyBlendShapes(renderer, world, e, item);
         return;
     }
     item.vertices = d.mesh.vertices;

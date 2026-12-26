@@ -6,6 +6,7 @@
 // (render_volume_profile, render_look, render_environment).
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <unordered_map>
@@ -22,6 +23,8 @@
 #include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/editor/Undo.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingAssets.h"
@@ -203,6 +206,10 @@ public:
             }
             return true;
         }
+        if (c.name == kBlendShapesName) {  // a slider for each shape instead: drawBlendShapes
+            out.kind = FieldWidget::Kind::Hidden;
+            return true;
+        }
         if (c.name == kLocalFogVolumeName) {
             if (f.name == "albedo") out.kind = FieldWidget::Kind::Color;
             else if (f.name == "meanFreePath") out.tooltip = "Meters: at this distance the fog hides ~63%. Smaller = thicker.";
@@ -248,6 +255,61 @@ public:
             return true;
         }
         return false;
+    }
+
+    // BlendShapes: a slider for each shape of the model. A shape without a weight here has the one of the model file.
+    bool drawBlendShapes(const World& world, EntityId e, BlendShapes& own) {
+        const auto* model = static_cast<const Model*>(world.get(world.registry().idOf(kModelName), e));
+        const std::shared_ptr<const BlendShapeSet> shapes = model ? blendShapesOf(model->mesh) : nullptr;
+        if (!shapes) {
+            ui::hint(!model ? tr("Blend shapes need a Model on the same entity.")
+                            : tr("This model has no blend shapes (or is still being loaded). They come from the model file: shape keys in Blender, morph targets in glTF."));
+            return false;
+        }
+        bool changed = false;
+        if (shapes->names.size() > 12) {
+            UndoService::Ignore ignore;  // the search is no part of the scene
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##shapeFilter", tr("Search shapes"), shapeFilter_, sizeof(shapeFilter_));
+        }
+        auto lower = [](std::string s) {
+            for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        };
+        const std::string filter = shapes->names.size() > 12 ? lower(shapeFilter_) : std::string();
+        if (ui::beginProperties("##blendShapes")) {
+            for (size_t i = 0; i < shapes->names.size(); ++i) {
+                const std::string& name = shapes->names[i];
+                if (!filter.empty() && lower(name).find(filter) == std::string::npos) continue;
+                const uint32_t hash = blendShapeHash(name);
+                const float* set = own.find(hash);
+                float weight = set ? *set : shapes->defaults[i];
+                ImGui::PushID(static_cast<int>(i));
+                ui::propertyRow(name.c_str(), tr("0: the plain model, 1: the whole shape. Ctrl+click to type any value; right-click to take it back to the model file's."));
+                if (ImGui::SliderFloat("##weight", &weight, std::min(0.0f, weight), std::max(1.0f, weight), "%.2f")) changed |= own.set(hash, weight);
+                if (set && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                    own.clear(hash);
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+            ui::endProperties();
+        }
+        int used = 0, unknown = 0;
+        for (const uint32_t name : own.names) {
+            used += name != 0;
+            unknown += name != 0 && shapes->find(name) < 0;
+        }
+        if (unknown > 0) {
+            ui::hint(trf("{} weights are for shapes this model does not have.", unknown).c_str());
+            if (ui::button(tr("Remove them"), ui::Icon::None)) {
+                for (const uint32_t name : BlendShapes(own).names)
+                    if (name != 0 && shapes->find(name) < 0) own.clear(name);
+                changed = true;
+            }
+        }
+        if (used == static_cast<int>(BlendShapes::kSlots)) ui::hint(trf("All {} weights are used: clips and game code (BlendShapeWeights) can move more shapes.", used).c_str());
+        return changed;
     }
 
     // Camera::effects: a ready-made level, or its own choice of effects.
@@ -301,6 +363,10 @@ public:
         if (c.name == kCameraName) {
             auto* camera = static_cast<Camera*>(world.get(c.id, e));
             return camera && drawCameraQuality(*camera);
+        }
+        if (c.name == kBlendShapesName) {
+            auto* shapes = static_cast<BlendShapes*>(world.get(c.id, e));
+            return shapes && drawBlendShapes(world, e, *shapes);
         }
         if (c.name != kVolumeName) return false;
         auto* v = static_cast<Volume*>(world.get(c.id, e));
@@ -652,6 +718,18 @@ public:
             .handler = [this](const ToolArgs& args, ToolCall&) { return profileTool(args); },
         });
         tools.add({
+            .name = "render_blend_shapes",
+            .title = "Read / set blend shapes",
+            .description =
+                "Blend shapes (morph targets: faces, lip-sync, muscles) of an entity of the edited scene whose Model has them. Returns every "
+                "shape by name with its weight as drawn. 'set' is {shape name: weight} (0 = plain model, 1 = the whole shape) and is kept in the "
+                "entity's BlendShapes component, which is added when missing; null takes a shape back to the model file's weight. In C#: "
+                "BlendShapes.Set (part of the entity, sent to players) and BlendShapeWeights.Set (this client only); in clips: tracks on "
+                "MultiEngine.BlendShapes with the shape's name as the field.",
+            .input = ToolSchema().integer("entity", "The entity with the Model", true).object("set", "Weights to change: {\"jawOpen\": 0.5, \"smile\": null}"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return blendShapesTool(args); },
+        });
+        tools.add({
             .name = "render_environment",
             .title = "What a camera sees (volumes)",
             .description = "The blended environment (exposure, tonemapping, bloom, sky, fog, clouds, ...) at a position of the edited scene "
@@ -677,6 +755,7 @@ public:
     }
 
 private:
+    char shapeFilter_[64] = {};
     struct Edit {
         VolumeProfile profile;
         bool dirty = false;
@@ -1144,6 +1223,36 @@ private:
             effect["params"][p.id] = d;
         }
         return effects;
+    }
+
+    ToolResult blendShapesTool(const ToolArgs& args) {
+        World& world = context_->editWorld();
+        const EntityId e = static_cast<EntityId>(args.integer("entity"));
+        if (!world.alive(e)) throw ToolError("no entity " + std::to_string(e) + " in the open scene");
+        const ComponentId id = world.registry().idOf(kBlendShapesName);
+        const auto* model = static_cast<const Model*>(world.get(world.registry().idOf(kModelName), e));
+        const std::shared_ptr<const BlendShapeSet> shapes = model ? blendShapesOf(model->mesh) : nullptr;
+        if (!shapes) throw ToolError(model ? "the entity's model has no blend shapes, or it was not drawn yet (look at it in the scene view)" : "the entity has no Model");
+        if (args.has("set")) {
+            const nlohmann::json& set = args.get("set");
+            if (!set.is_object()) throw ToolError("set is {\"shape name\": weight}");
+            for (const auto& [name, weight] : set.items()) {
+                if (shapes->find(blendShapeHash(name)) < 0) throw ToolError("the model has no shape '" + name + "'");
+                if (!weight.is_number() && !weight.is_null()) throw ToolError("the weight of '" + name + "' must be a number or null");
+            }
+            auto* own = static_cast<BlendShapes*>(world.get(id, e));
+            if (!own) own = static_cast<BlendShapes*>(world.add(id, e));
+            for (const auto& [name, weight] : set.items()) {
+                if (weight.is_null()) own->clear(blendShapeHash(name));
+                else if (!own->set(blendShapeHash(name), weight.get<float>()))
+                    throw ToolError("a BlendShapes component holds " + std::to_string(BlendShapes::kSlots) + " weights; the rest can be set by clips and from C#");
+            }
+            context_->markSceneChanged();
+        }
+        const auto* own = static_cast<const BlendShapes*>(world.get(id, e));
+        nlohmann::json out = nlohmann::json::object();
+        for (const std::string& name : shapes->names) out[name] = BlendShapeWeights::instance().weightOf(&world, e, *shapes, own, blendShapeHash(name));
+        return ToolResult::json({{"entity", e}, {"shapes", std::move(out)}});
     }
 
     ToolResult profileTool(const ToolArgs& args) {

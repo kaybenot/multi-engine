@@ -92,6 +92,8 @@ public:
         bool driven = false;    // computed by both sides (not sent by the server)
         bool active = false;    // written in the last frame
         bool restore = false;   // a contributing clip restores it afterwards
+        bool shape = false;     // a blend shape's weight (track on MultiEngine.BlendShapes, field = its name): `offset` is the
+                                // name's hash, the value goes to me::BlendShapeWeights, on clients only
     };
     struct SlotInfo {
         uint64_t target = 0;
@@ -109,7 +111,8 @@ public:
     void setRestoreAll(bool on) { restoreAll_ = on; }
     void restoreAll(World& world);      // the fields' own values back, nothing driven any more
     void writeOriginals(World& world);  // the own values into the fields (the slots stay as they are)
-    uint8_t* fieldMemory(World& world, size_t slot);  // where a slot writes (null: not bound)
+    void showShapes(World& world);      // after writeOriginals(): the blend shapes' weights of the last apply() again
+    uint8_t* fieldMemory(World& world, size_t slot);  // where a slot writes (null: not bound, or a blend shape)
     void setOriginal(size_t slot, const uint8_t* bytes);
 
 private:
