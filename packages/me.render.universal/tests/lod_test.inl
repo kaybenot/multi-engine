@@ -7,8 +7,12 @@ MeshData sphereWithLods() {
     for (const int divisor : {2, 4, 8}) {
         const MeshData coarse = makeSphereMesh(0.5f, 96 / divisor, 64 / divisor);
         MeshLod lod;
-        // (a copy uses the mesh's own vertices: the nearest one to each of the coarser sphere's)
-        for (const uint32_t i : coarse.indices) {
+        if (divisor > 2) {  // with vertices of its own, as the leaves of plants have them
+            for (const uint32_t i : coarse.indices) lod.indices.push_back(static_cast<uint32_t>(m.vertices.size() + m.lodVertices.size()) + i);
+            m.lodVertices.insert(m.lodVertices.end(), coarse.vertices.begin(), coarse.vertices.end());
+        }
+        // (the first uses the mesh's own: the nearest one to each of the coarser sphere's)
+        for (const uint32_t i : divisor > 2 ? std::vector<uint32_t>{} : coarse.indices) {
             const float* p = coarse.vertices[i].position;
             const float u = coarse.vertices[i].uv[0], v = coarse.vertices[i].uv[1];
             uint32_t best = 0;

@@ -13,8 +13,10 @@ for every model.
   default.
 - **The same vertices.** A copy is a list of indices into the full mesh's vertices. Colors, texture coordinates and skin
   weights stay what they are, animated characters work like the rest, and a copy costs only its indices: all of them
-  together at most about as many as the full mesh has.
-- **Chosen by error, not by distance.** The simplifier says how far a copy's surface is from the real one, in meters. The
+  together at most about as many as the full mesh has. The exception are leaves that grow ([plants](#plants-and-other-loose-pieces)).
+- **Checked with pictures.** What the simplifier calls its error is a distance between surfaces, and says nothing about a thin
+  stem that is gone. So the import draws every copy next to the full mesh ([pictures](#pictures)).
+- **Chosen by error, not by distance.** The simplifier and the pictures say how large a copy's error is, in meters. The
   renderer turns that into pixels (scale, distance, field of view, resolution) and draws the simplest copy whose error is
   below `QualityLevel::lodPixelError` (1 pixel on High, 2 on Low, 0: always the full model). No distances to set for each
   model, and a zoomed-in view gets the detail it needs.
@@ -49,9 +51,67 @@ Shadows are drawn with the camera's copy, so an object never shadows itself with
 earlier frame is drawn again when a caster in it changes its copy. Two cameras in one frame (split screen) that see an
 object with different copies therefore redraw the shadow maps of lamps near it every frame.
 
+## Plants and other loose pieces
+
+A leaf of two triangles is as simple as it gets, so a crown of loose leaves can only lose leaves. The simplifier did that, and
+trees got thin: the copy of a 15 m cypress that was drawn from 67 m on covered 65 % of what the tree does, and the vines of an ivy
+all but disappeared 22 m away (3 % left).
+
+A part of a mesh is *loose* when at least 60 % of its area is in 16 or more pieces that touch nothing and are smaller than a
+quarter of the part. For those (`thinOut` in `MeshLods.cpp`, after "Stochastic Simplification of Aggregate Detail", Cook,
+Halstead, Planck and Ryu, 2007):
+
+1. The pieces are simplified first, up to an error of 0.3 of a typical piece, and none is removed for being small.
+2. If that leaves too many triangles, whole pieces go. The order runs along a curve through the plant (Morton code, bits
+   reversed), so each branch loses its share, and a copy keeps only pieces the more detailed ones have.
+3. The pieces that stay grow until together they have the area all of them had. Leaves grow in every direction. Slim ones
+   (stems, needles, blades) only get wider: each vertex goes where the area grows the fastest, so a tube gets thicker and a
+   ribbon broader, not longer.
+4. Pieces hide each other differently than before, so what the copy covers is measured in the pictures and corrected.
+
+The usual way is tried as well and wins when it is about as good, because grown pieces need vertices:
+`MeshData::lodVertices`, which indices of copies reach behind the mesh's own (`.mesh` version 8). Physics, navigation and
+everything else that reads `vertices` does not see them. `MeshLodSettings::extraVertices` limits them; a copy that would go over
+is left out. Meshes with bones or blend shapes never have any: the skinning pass would move them every frame.
+
+## Pictures
+
+The copy and the full mesh are drawn on the CPU as gray surfaces in one light, from five sides, with pixels of the size at
+which the copy's error is one pixel. The copy passes when
+
+- the pixels differ by no more than those of the mesh and *itself moved by half a pixel* (root mean square): that much changes
+  all the time as the camera moves. At least 3 % of white, whatever the mesh, and above 10 % only three quarters of it: a stem
+  moved by half a pixel differs by more, but so does a row of dashes in its place, which is what the first version let through;
+- it covers as much, within 6 %.
+
+If it does not pass, the pixels get larger (the copy is drawn from farther away) until it does. A copy that still fails with
+pixels of 1/12 of the mesh's size is left out, and so are the simpler ones. The result is the same with any number of threads.
+
+Meshes made in code are simplified while the player waits for them, so they skip the pictures, and their open edges stay, so
+no pieces go.
+
+## Measured
+
+Intel's Sponza (the photorealistic demo), 1440 lines, 60 degrees, High (1 pixel). Thousands of triangles of its 79 ivy and tree
+models, each seen from the same distance:
+
+| | 5 m | 10 m | 20 m | 40 m | 80 m |
+|---|---|---|---|---|---|
+| without copies (what the demo did, because the old ones got thin) | 1283 | 1283 | 1283 | 1283 | 1283 |
+| old copies, thin | 1184 | 935 | 468 | 254 | 48 |
+| now | 1184 | 959 | 558 | 341 | 277 |
+
+Memory of these models: 68 MB, 14 MB more for the indices of the copies, 32 MB for grown pieces. The other 373 models of the
+scene (138 MB) need 1 MB for grown pieces, and are drawn with as many triangles as before. Shading in blocks of 2 x 2 pixels wastes less too: a leaf model from 29 m shades 2.9
+pixels for each one it covers instead of 3.9. Frame times on a graphics card were not measured yet. Importing takes longer: about 1 s of one
+thread for a plant of 16 000 triangles.
+
+Asking the simplifier for more regular triangles (`meshopt_SimplifyRegularizeLight`) changed neither that waste nor the pictures.
+
 ## What it does not do
 
-- Clouds of separate leaves cannot be simplified much without getting thin: far trees need pictures of the tree instead
-  (impostors, the next part).
+- Close to a plant all its leaves are drawn: up to about 5 m there is nothing to leave out that would not be seen.
+- Pictures do not know the materials: a leaf cut out of a texture counts as its whole card, before and after.
+- Far trees could be a picture of the tree (impostors).
 - A copy's error is measured in the pose the model was imported in.
 - Built-in shapes have no copies.

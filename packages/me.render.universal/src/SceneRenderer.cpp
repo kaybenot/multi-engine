@@ -92,6 +92,7 @@ void SceneRenderer::chooseLods(std::span<const DrawItem> items, const SceneView&
             }
             for (const GpuMesh::Lod& lod : mesh.lods) {  // (errors grow from copy to copy)
                 if (lod.error * pixels > allowed) break;
+                if (lod.ownVertices && item.vertices) break;  // (whoever moves the vertices has only the full mesh's)
                 ++itemLods_[i];
             }
         }

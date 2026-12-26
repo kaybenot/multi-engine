@@ -38,6 +38,12 @@
     "Copies": "Liczba kopii",
     "Triangles kept by each": "Trójkąty zostające w każdej",
     "Largest error (share of the size)": "Największy błąd (część rozmiaru)",
+    "Keep plants dense": "Zachowaj gęstość roślin",
+    "In copies of plants some leaves, stems and blades go and the others grow, so that together they cover what all of them did. Off: they only get fewer.": "W kopiach roślin część liści, łodyg i źdźbeł znika, a pozostałe rosną, żeby razem zasłaniały tyle, co wszystkie. Wyłączone: jest ich tylko mniej.",
+    "Extra vertices (share of the model's)": "Dodatkowe wierzchołki (część wierzchołków modelu)",
+    "Leaves that grow need vertices of their own: the most all copies together may add. Less saves graphics memory, more keeps plants simple from nearer.": "Liście, które rosną, potrzebują własnych wierzchołków: tyle najwyżej mogą dodać wszystkie kopie razem. Mniej oszczędza pamięć karty, więcej pozwala upraszczać rośliny z bliższej odległości.",
+    "Compare pictures": "Porównuj obrazy",
+    "Draws each copy next to the full model while importing and uses it only from where they look the same. Makes importing slower.": "Podczas importu rysuje każdą kopię obok pełnego modelu i używa jej dopiero z odległości, z której wyglądają tak samo. Wydłuża import.",
     "Lightmap UVs": "UV mapy światła",
     "Gives every triangle a place of its own in a lightmap. Baking lightmaps turns it on for the models that need it.": "Daje każdemu trójkątowi własne miejsce na mapie światła. Wypiekanie map światła włącza to samo w modelach, które tego potrzebują."
   }

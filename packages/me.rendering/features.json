@@ -109,7 +109,7 @@
       "id": "modelDetail",
       "name": "Simplified copies of models",
       "area": "Performance",
-      "what": "Far models are drawn with fewer triangles, made at import, when the difference is below this many pixels.",
+      "what": "Far models are drawn with fewer triangles, made at import, when the difference is below this many pixels. Plants keep their density: some leaves go, the others grow.",
       "when": "On by default. A higher number for weak computers.",
       "cost": "Saves GPU time.",
       "on": {"quality.lodPixelError": {"not": 0}},

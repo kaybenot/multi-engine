@@ -93,7 +93,7 @@ AssetLoaderSet& loaders() {
                 },
                 [](const MeshData& m) {
                     size_t bytes = sizeof(MeshData) + m.vertices.capacity() * sizeof(MeshVertex) + m.indices.capacity() * sizeof(uint32_t) +
-                                   m.skin.capacity() * sizeof(SkinVertex) + m.submeshes.capacity() * sizeof(SubMesh);
+                                   m.lodVertices.capacity() * sizeof(MeshVertex) + m.skin.capacity() * sizeof(SkinVertex) + m.submeshes.capacity() * sizeof(SubMesh);
                     for (const MeshLod& lod : m.lods) bytes += sizeof(MeshLod) + lod.indices.capacity() * sizeof(uint32_t) + lod.parts.capacity() * sizeof(SubMesh);
                     return bytes;
                 },

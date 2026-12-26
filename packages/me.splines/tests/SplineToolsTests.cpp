@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -213,6 +214,18 @@ void testBentMesh() {
     bent = bendAlong(*line, SplineMesh{}, cube);
     CHECK(bent.size() == 1 && bent[0].mesh.submeshes.size() == 2 && bent[0].mesh.submeshes[1].material == 22 && bent[0].mesh.submeshes[1].firstIndex == 10 * half);
     CHECK(bent[0].mesh.lods.size() == 1 && bent[0].mesh.lods[0].indices.size() == 60 && bent[0].mesh.lods[0].parts.size() == 2 && bent[0].mesh.lods[0].parts[1].firstIndex == 30);
+    // with vertices of their own, which come after all those of the full meshes
+    MeshData grown = cube;
+    const auto own = static_cast<uint32_t>(cube.vertices.size());
+    for (const uint32_t v : {0u, 1u, 2u}) grown.lodVertices.push_back(cube.vertices[v]);
+    grown.lods[0].indices = {own, own + 1, own + 2, 0, 1, 2};
+    bent = bendAlong(*line, SplineMesh{}, grown);
+    CHECK(bent.size() == 1 && bent[0].mesh.vertices.size() == size_t{own} * 10 && bent[0].mesh.lodVertices.size() == 30);
+    for (uint32_t k = 0; k < 10; ++k)
+        for (uint32_t i = 0; i < 3; ++i) {
+            const uint32_t at = bent[0].mesh.lods[0].indices[k * 3 + i];
+            CHECK(at == own * 10 + k * 3 + i && std::memcmp(&bent[0].mesh.lodVertices[at - own * 10], &bent[0].mesh.vertices[k * own + i], sizeof(MeshVertex)) == 0);
+        }
 
     // meshes made while running are found by their id until they are removed
     const uint64_t id = addRuntimeMesh(std::make_shared<const MeshData>(bent[0].mesh)), other = addRuntimeMesh(std::make_shared<const MeshData>(cube));
