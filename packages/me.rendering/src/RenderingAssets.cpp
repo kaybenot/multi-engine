@@ -10,7 +10,9 @@
 #include "me/assets/AssetManager.h"
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
+#include "me/assets/TextureFile.h"
 #include "me/rendering/Environment.h"
+#include "me/rendering/LensFlare.h"
 #include "me/rendering/ReflectionProbe.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/core/VirtualFiles.h"
@@ -67,6 +69,15 @@ AssetLoaderSet& loaders() {
                     return sizeof(VolumeProfile) + p.overrides.capacity() * sizeof(VolumeProfile::Override) + p.inactiveEffects.capacity() * sizeof(uint16_t);
                 },
                 profile);
+            AssetLoaderOptions flare;
+            flare.kind = AssetType::LensFlare;
+            flare.label = "lens flare";
+            manager.registerLoader<LensFlareLook>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<LensFlareLook> {
+                    auto asset = std::make_shared<LensFlareLook>();
+                    return readLensFlare(file, *asset, error) ? asset : nullptr;
+                },
+                [](const LensFlareLook& look) { return sizeof(LensFlareLook) + look.elements.capacity() * sizeof(LensFlareElement); }, flare);
 
             // ---- what renderers draw from
             AssetLoaderOptions mesh;
@@ -89,8 +100,7 @@ AssetLoaderSet& loaders() {
                 mesh);
             AssetLoaderOptions texture;
             texture.importedExtension = ".tex";
-            texture.kind = AssetType::Texture;
-            texture.optional = true;
+            texture.optional = true;  // (no kind: AssetManager::preloadSet reads what is streamed, the TextureFile below)
             texture.budget = size_t{64} << 20;
             texture.label = "texture";
             manager.registerLoader<TextureData>(
@@ -104,6 +114,23 @@ AssetLoaderSet& loaders() {
                     return bytes;
                 },
                 texture);
+            AssetLoaderOptions streamed;
+            streamed.importedExtension = ".tex";
+            streamed.kind = AssetType::Texture;
+            streamed.optional = true;
+            streamed.budget = size_t{32} << 20;
+            streamed.label = "texture levels";
+            manager.registerLoader<TextureFile>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<TextureFile> {
+                    auto data = std::make_shared<TextureFile>();
+                    return readTextureFile(file, *data, error) ? data : nullptr;
+                },
+                [](const TextureFile& t) {
+                    size_t bytes = sizeof(TextureFile);
+                    for (const auto& mip : t.tail.mips) bytes += mip.capacity();
+                    return bytes;
+                },
+                streamed);
             AssetLoaderOptions material;
             material.kind = AssetType::Material;
             material.label = "material";
@@ -141,8 +168,10 @@ AssetLoaderSet& loaders() {
             manager.unregisterLoader<RenderTextureAsset>();
             manager.unregisterLoader<ReflectionProbeAsset>();
             manager.unregisterLoader<VolumeProfile>();
+            manager.unregisterLoader<LensFlareLook>();
             manager.unregisterLoader<MeshData>();
             manager.unregisterLoader<TextureData>();
+            manager.unregisterLoader<TextureFile>();
             manager.unregisterLoader<MaterialFile>();
             manager.unregisterLoader<CompiledShader>();
             manager.unregisterLoader<vfx::CompiledEffect>();

@@ -211,6 +211,10 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         debugUtils_ = true;
     }
+    if (hasInstanceExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {  // HDR swapchains
+        extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+        colorSpaces_ = true;
+    }
     // MoltenVK (macOS) is a "portability" implementation: through a Vulkan loader it is listed only when
     // the instance asks for it, and devices must enable VK_KHR_portability_subset (below).
     bool portability = false;
@@ -383,6 +387,10 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             }
         }
         // a portability implementation (MoltenVK) must have it enabled when it lists it
+        if (colorSpaces_ && has(VK_EXT_HDR_METADATA_EXTENSION_NAME)) {
+            deviceExtensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
+            hdrMetadata_ = true;
+        }
         if (has("VK_KHR_portability_subset")) deviceExtensions.push_back("VK_KHR_portability_subset");
         if (has(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
             deviceExtensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
@@ -652,6 +660,65 @@ void VulkanContext::idle() {
     checkLost(r, "waiting for the GPU");
 }
 
+// ---------------------------------------------------------------- HDR (docs/design/hdr-output.md)
+
+namespace {
+// The surface format of an encoding.
+struct HdrFormat {
+    HdrOutput output;
+    VkFormat format;
+    VkColorSpaceKHR space;
+};
+constexpr HdrFormat kHdrFormats[] = {{HdrOutput::Hdr10, VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT},
+                                     {HdrOutput::ScRgb, VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT}};
+}  // namespace
+
+std::vector<VkSurfaceFormatKHR> VulkanContext::surfaceFormats() {
+    uint32_t count = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &count, nullptr);
+    std::vector<VkSurfaceFormatKHR> formats(count);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &count, formats.data());
+    formats.resize(count);
+    hdrOutputs_ = 0;
+    if (colorSpaces_ && useDynamicRendering_)  // (without it the UI's pipeline is made for one render pass)
+        for (const HdrFormat& h : kHdrFormats)
+            for (const VkSurfaceFormatKHR& f : formats)
+                if (f.format == h.format && f.colorSpace == h.space) hdrOutputs_ |= 1u << static_cast<uint32_t>(h.output);
+    return formats;
+}
+
+uint32_t VulkanContext::hdrOutputs(bool refresh) {
+    if (refresh && surface_) surfaceFormats();
+    return hdrOutputs_;
+}
+
+void VulkanContext::setHdrOutput(HdrOutput output, float peak, float paperWhite) {
+    if (output != nextHdr_) {
+        nextHdr_ = output;
+        swapchainDirty_ = true;
+        FrameGeneration::instance().retry();
+    }
+    if (peak == hdrPeak_ && paperWhite == hdrPaper_) return;
+    hdrPeak_ = peak;
+    hdrPaper_ = paperWhite;
+    if (!swapchainDirty_) sendHdrMetadata();
+}
+
+// What the picture was made for: a display that cannot show it all fits it into what it can.
+void VulkanContext::sendHdrMetadata() {
+    if (!hdrMetadata_ || !swapchain_ || hdrOutput_ == HdrOutput::Off) return;
+    VkHdrMetadataEXT m{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+    m.displayPrimaryRed = {0.708f, 0.292f};  // Rec.2020
+    m.displayPrimaryGreen = {0.170f, 0.797f};
+    m.displayPrimaryBlue = {0.131f, 0.046f};
+    m.whitePoint = {0.3127f, 0.3290f};
+    m.maxLuminance = m.maxContentLightLevel = hdrPeak_;
+    m.minLuminance = 0.0f;
+    m.maxFrameAverageLightLevel = std::min(hdrPaper_, hdrPeak_);
+    if (generator_) generator_->setHdrMetadata(*this, swapchain_, m);
+    else vkSetHdrMetadataEXT(device_, 1, &swapchain_, &m);
+}
+
 bool VulkanContext::createSwapchain(std::string* error) {
     VkSurfaceCapabilitiesKHR caps{};
     if (!check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", error)) return false;
@@ -665,10 +732,7 @@ bool VulkanContext::createSwapchain(std::string* error) {
     }
     if (extent.width == 0 || extent.height == 0) return false;  // minimized
 
-    uint32_t formatCount = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &formatCount, nullptr);
-    std::vector<VkSurfaceFormatKHR> formats(formatCount);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &formatCount, formats.data());
+    const std::vector<VkSurfaceFormatKHR> formats = surfaceFormats();
     if (formats.empty()) {
         if (error) *error = "the window's surface has no picture formats";
         return false;
@@ -679,6 +743,14 @@ bool VulkanContext::createSwapchain(std::string* error) {
             f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
             chosen = f;
             break;
+        }
+    sdrFormat_ = chosen.format;
+    const VkSurfaceFormatKHR sdr = chosen;
+    HdrOutput hdr = HdrOutput::Off;
+    for (const HdrFormat& h : kHdrFormats)
+        if (h.output == nextHdr_ && (hdrOutputs_ & (1u << static_cast<uint32_t>(h.output)))) {
+            chosen = {h.format, h.space};
+            hdr = h.output;
         }
 
     uint32_t modeCount = 0;
@@ -721,7 +793,22 @@ bool VulkanContext::createSwapchain(std::string* error) {
         }
     }
     FrameGeneration::instance().setActive(generator_);
-    if (!generator_ && !check(vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_), "vkCreateSwapchainKHR", error)) return false;
+    if (!generator_ && hdr != HdrOutput::Off) {
+        if (const VkResult r = vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_); r != VK_SUCCESS) {  // the picture goes on without HDR
+            logWarn("HDR: the window cannot be shown in {}: {}", hdrOutputName(hdr), resultName(r));
+            hdrFailed_ = hdr;
+            hdrFailure_ = std::string("the graphics driver did not make the window's HDR images (") + resultName(r) + ")";
+            swapchain_ = VK_NULL_HANDLE;
+            hdr = nextHdr_ = HdrOutput::Off;
+            chosen = sdr;
+            sci.imageFormat = chosen.format;
+            sci.imageColorSpace = chosen.colorSpace;
+        }
+    }
+    if (!generator_ && !swapchain_ && !check(vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_), "vkCreateSwapchainKHR", error)) return false;
+    if (hdr != hdrOutput_) logInfo("HDR: {}", hdr == HdrOutput::Off ? "off" : hdrOutputName(hdr));
+    hdrOutput_ = hdr;
+    sendHdrMetadata();
 
     swapchainFormat_ = chosen.format;
     swapchainExtent_ = extent;
@@ -780,6 +867,12 @@ bool VulkanContext::createSwapchain(std::string* error) {
     }
     swapchainDirty_ = false;
     return true;
+}
+
+void VulkanContext::beginColorPass(VkCommandBuffer cmd, VkImageView view, VkExtent2D extent, const float clear[4]) {
+    targetView_ = view;
+    targetExtent_ = extent;
+    beginSwapchainPass(cmd, clear);
 }
 
 void VulkanContext::beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]) {
@@ -1102,9 +1195,9 @@ bool VulkanContext::ensureOffscreenTarget() {
         idle();
         destroyOffscreenTarget();
     }
-    if (swapchainFormat_ == VK_FORMAT_UNDEFINED) swapchainFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
+    if (sdrFormat_ == VK_FORMAT_UNDEFINED) sdrFormat_ = VK_FORMAT_B8G8R8A8_UNORM;
     rhi::TextureDesc desc;
-    desc.format = static_cast<rhi::Format>(swapchainFormat_);  // rhi::Format values are VkFormat values
+    desc.format = static_cast<rhi::Format>(sdrFormat_);  // rhi::Format values are VkFormat values
     desc.width = offscreenExtent_.width;
     desc.height = offscreenExtent_.height;
     desc.usage = rhi::texture_usage::ColorAttachment | rhi::texture_usage::TransferSrc | rhi::texture_usage::Sampled;
@@ -1165,7 +1258,7 @@ bool VulkanContext::readOffscreen(std::vector<uint8_t>& rgba, uint32_t& width, u
     const auto* pixels = static_cast<const uint8_t*>(mapped(buffer));
     rgba.assign(pixels, pixels + bytes);
     destroyBuffer(buffer);
-    const bool bgra = swapchainFormat_ == VK_FORMAT_B8G8R8A8_UNORM || swapchainFormat_ == VK_FORMAT_B8G8R8A8_SRGB;
+    const bool bgra = sdrFormat_ == VK_FORMAT_B8G8R8A8_UNORM || sdrFormat_ == VK_FORMAT_B8G8R8A8_SRGB;
     for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
         if (bgra) std::swap(rgba[i], rgba[i + 2]);
         rgba[i + 3] = 255;  // opaque picture

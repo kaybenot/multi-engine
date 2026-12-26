@@ -72,6 +72,8 @@ public:
     virtual VkResult swapchainImages(VulkanContext& context, VkSwapchainKHR swapchain, uint32_t* count, VkImage* images);
     virtual VkResult acquire(VulkanContext& context, VkSwapchainKHR swapchain, VkSemaphore semaphore, uint32_t* image);
     virtual VkResult present(VulkanContext& context, VkQueue queue, const VkPresentInfoKHR& info);
+    /// The display is told what the picture was made for (HDR swapchains; the device has VK_EXT_hdr_metadata).
+    virtual void setHdrMetadata(VulkanContext& context, VkSwapchainKHR swapchain, const VkHdrMetadataEXT& metadata);
     /// Waits until its own threads left the device alone (before vkDeviceWaitIdle).
     virtual void waitIdle(VulkanContext& /*context*/) {}
 };

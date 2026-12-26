@@ -38,7 +38,7 @@ public:
     virtual uint64_t size() const = 0;
     // Copies up to `count` bytes from `offset`; returns how many (fewer at the end of the file).
     virtual size_t read(uint64_t offset, void* dst, size_t count) = 0;
-    // All of its bytes when they are in memory (files in packages), else null. Valid while the File lives.
+    // All of its bytes when they are in memory (files in packages, but for big textures), else null. Valid while the File lives.
     virtual const uint8_t* data() const { return nullptr; }
 };
 

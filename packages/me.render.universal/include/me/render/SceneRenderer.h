@@ -76,6 +76,7 @@
 //   set 2, binding 0  Blit Source (full-screen passes: what they read, sampler linear clamp)
 //   set 2, binding 1  Scene Depth (the camera depth, sampler point clamp)
 //   set 3, binding 0  the textures of all materials (MaterialSystem::textureTable(); only where the device has tables)
+#include "me/render/Hdr.h"
 #include "me/render/LightingPath.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/VisibilitySystem.h"
@@ -96,6 +97,7 @@ class Decals;
 struct GpuLight;
 class TerrainRenderer;
 class ScreenEffects;
+class LensLight;
 struct Frustum;
 class ScreenSpaceGI;
 class UiTexturePass;
@@ -209,6 +211,11 @@ public:
     // previous image view stays valid until the GPU is done with it (deferred destruction). Cheap when the size
     // is the same; may be called while a frame is recorded (a new image is made ready with Device::immediate).
     bool ensureTarget(uint32_t width, uint32_t height);
+    /// The current target's picture is shown on an HDR display (AppWindow::hdr(), me/render/Hdr.h): half floats with values
+    /// above 1, tonemapped to the display's peak. Before ensureTarget(), which makes the picture in the other format when
+    /// this turns on or off. A state that is not active: an ordinary picture, as every target starts.
+    void setHdr(const HdrState& state);
+    const HdrState& hdr() const { return targets_[current_].hdr; }
 
     // Records drawing into `cmd`. Afterwards the color image is in SHADER_READ_ONLY_OPTIMAL. Positions
     // are world positions; the GPU gets them relative to a render origin near the camera (see SceneView::renderOrigin).
@@ -255,6 +262,13 @@ public:
     // Makes sure a material's property block is uploaded this frame (materials drawn by a feature
     // that no object uses). Call while the graph is being built (RendererFeature::record).
     void useMaterial(MaterialHandle material);
+    /// With texture streaming: the material's textures are there with a side of at least `side` texels. Ask in every frame until
+    /// they are (they are loaded meanwhile), and as long as they are needed.
+    bool materialTexturesAtLeast(MaterialHandle material, uint32_t side);
+    /// Cheap to call every frame; switching it on or off loads the textures again.
+    void setTextureStreaming(const TextureStreaming& settings);
+    /// Every view was looked at from where its camera is now, and no texture gets sharper any more (TextureStreamingInfo::sharp).
+    bool texturesSharp() const;
     // Records the draws of DrawRenderers / a full-screen material into the current raster pass
     // (inside RGExecute of a pass declared like RenderContext does it).
     void recordDrawRenderers(RGContext& ctx, const DrawRenderersSettings& settings);
@@ -396,7 +410,24 @@ public:
 private:
     std::vector<DrawItem> drawable_;  // render(): the items without kMeshLoading / kMeshNone
     Mat4 frameViewProj_;              // this render()'s view-projection as the meshes use it (TAA jitter)
-    void applyAsyncLoads();           // main thread: what the worker finished, within a time budget
+    void applyAsyncLoads(rhi::CommandList& cmd);  // main thread: what the worker finished, within a time budget
+    // ---- texture streaming (TextureWants.cpp)
+    struct TextureLook {
+        float time = 0.0f;            // s, of the last view
+        float screenHeight = 1080.0f;
+        uint32_t epoch = 2;           // GpuMaterial::Seen: this one and the one before count
+        float epochStart = 0.0f;
+        uint32_t generation = 1;      // another number when all views have to look again (a cut, new assets)
+        uint32_t planned = 0;         // the generation the textures were planned for
+        float plannedAt = 0.0f;
+        bool fresh = false;           // a new place, nothing planned for it yet
+        uint32_t unknown = 0;         // materials in sight that do not say yet what they do to uvs
+        std::vector<MaterialHandle> scaling;
+    } textureLook_;
+    void lookAtTextures(const SceneView& view, std::span<const DrawItem> items, const Mat4& viewProj, float pixelsPerMeter, bool cut);
+    void planTextures();
+    void markMaterialUsed(MaterialHandle material);  // useMaterial() of what the items are drawn with: it follows their size
+    bool shadowsBlurred_ = false;     // kept shadows of clipped materials were drawn with less sharp textures
     // Per frame in flight: everything the frame's render() calls upload (frame data, material
     // blocks, lights, clusters, instances), and the pools their descriptor sets come from.
     struct FrameRing {
@@ -785,6 +816,8 @@ private:
         SceneInstance instance;
     };
     struct Target {
+        HdrState hdr;            // the display's when it is active
+        bool hdrPicture = false; // `color` is in the HDR format
         Image color;
         Image depth;
         uint32_t width = 0;
@@ -816,10 +849,15 @@ private:
         uint32_t view = nextView();   // TemporalFrame::view: a number of its own in the whole process
         std::string upscaler;         // that keeps a history for it (Upscaler::id)
         std::string failedUpscaler;   // that could not draw it (reported once)
+        // texture streaming: this view goes through its items a part at a time
+        uint32_t lookNext = 0, lookBegan = 0, looked = 0;  // the next item; TextureLook::generation when this round began, and the last whole one
+        uint32_t looks = 0, looksAtEpoch = 0;              // whole rounds
+        float lookedAt = 0.0f;                             // s
         static uint32_t nextView();
     };
     void dropUpscaler(Target& target);
     bool generateFrames_ = false;
+    DisplayPass displayPass_;  // frame generation in HDR: the picture without the UI in the display's encoding
     std::string lastUpscaler_;
     void destroyHiddenCounts(Target& target);
     // Fills sorted_ in drawing order: opaque items, those the lighting path draws first (when `deferred`), then transparent ones.
@@ -877,6 +915,7 @@ private:
     void keepSkyLight(rhi::CommandList& cmd, uint32_t frameIndex);
     std::unique_ptr<Fog> fog_;
     std::unique_ptr<Clouds> clouds_;
+    std::unique_ptr<LensLight> lensLight_;  // light shafts, lens flares
     // Reflection probes (src/ReflectionProbes.h): before a view is drawn, the sides of their cubes whose turn it is are, each
     // like a small view of its own into `probeTarget_`.
     std::unique_ptr<ReflectionProbes> reflections_;

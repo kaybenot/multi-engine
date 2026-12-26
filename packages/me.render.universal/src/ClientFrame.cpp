@@ -10,6 +10,7 @@
 #include "me/core/Profiler.h"
 #include "me/packages/Package.h"
 #include "me/render/GameWarmup.h"
+#include "me/rendering/TextureStreaming.h"
 #include "me/replication/ClientHost.h"
 #include "me/runtime/FrameHooks.h"
 
@@ -387,7 +388,9 @@ void ClientFrame::renderPart(rhi::CommandList& cmd, uint32_t frameIndex, ClientF
     const PixelRect rect = viewportPixels(part, renderer.width(), renderer.height());
     if (rect.width == 0 || rect.height == 0) return;
     if (target == 0) target = renderer.createTarget();
+    const HdrState hdr = renderer.hdr();
     renderer.setTarget(target);
+    renderer.setHdr(hdr);
     renderer.ensureTarget(rect.width, rect.height);
     frame.renderView(cmd, frameIndex);
     renderer.copyToTarget(cmd, output, rect.x, rect.y);
@@ -405,7 +408,7 @@ void ClientFrame::renderView(rhi::CommandList& cmd, uint32_t frameIndex) {
     for (const CameraView& v : textureViews_) {
         uint32_t width = 0, height = 0;
         if (!renderer.renderTextureSize(v.texture, width, height)) continue;
-        renderCameraView(cmd, frameIndex, v, width, height, warmupFrame);
+        renderCameraView(cmd, frameIndex, v, width, height, {}, warmupFrame);
         renderer.copyToRenderTexture(cmd, v.texture);
     }
     renderer.setTarget(output);
@@ -431,21 +434,24 @@ void ClientFrame::renderView(rhi::CommandList& cmd, uint32_t frameIndex) {
     }
     // parts of the screen, lower priority first: each drawn in its own size, then copied into its place
     const uint32_t screenWidth = renderer.width(), screenHeight = renderer.height();
+    const HdrState hdr = renderer.hdr();
     for (const CameraView& v : overlayViews_) {
         const PixelRect rect = viewportPixels(v.viewport, screenWidth, screenHeight);
         if (rect.width == 0 || rect.height == 0) continue;
-        renderCameraView(cmd, frameIndex, v, rect.width, rect.height, warmupFrame);
+        renderCameraView(cmd, frameIndex, v, rect.width, rect.height, hdr, warmupFrame);
         renderer.copyToTarget(cmd, output, rect.x, rect.y);
     }
     renderer.setTarget(output);
     renderer.setLabel(label);
 }
 
-void ClientFrame::renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, const CameraView& v, uint32_t width, uint32_t height, bool warmupFrame) {
+void ClientFrame::renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, const CameraView& v, uint32_t width, uint32_t height, const HdrState& hdr,
+                                   bool warmupFrame) {
     SceneRenderer& renderer = *config_.renderer;
     const CameraTarget& t = cameraTargets_[v.target];
     if (t.target == 0) return;
     renderer.setTarget(t.target);
+    renderer.setHdr(hdr);  // a part of the screen: as the screen
     renderer.ensureTarget(width, height);
     // the Frame Debugger and the profiler name the picture after the camera
     const Name* name = input_.world ? input_.world->get<Name>(v.camera) : nullptr;
@@ -458,6 +464,11 @@ void ClientFrame::endRender() {
     if (!config_.renderer) return;
     const RenderStats& stats = config_.renderer->stats();
     config_.renderer->reportPerformance();  // draw calls, triangles, GPU time: statistics and profiler counters
+    const SceneRenderer& renderer = *config_.renderer;
+    const SceneRenderer::TextureStreamingStats textures = renderer.textureStreamingStats();
+    const SceneRenderer::TextureStreaming& streaming = renderer.textureStreaming();
+    setTextureStreamingInfo({streaming.enabled, renderer.texturesSharp(), textures.waiting, textures.textures, textures.bytes,
+                             streaming.enabled ? uint64_t{streaming.memoryMB} << 20 : 0, textures.wanted});
     setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame
 }
 

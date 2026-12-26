@@ -24,6 +24,7 @@ namespace me::render {
 class PipelineCache : public GpuResources {
 public:
     static constexpr rhi::Format kColorFormat = rhi::Format::RGBA8Unorm;     // the output (sRGB-encoded values)
+    static constexpr rhi::Format kHdrOutputFormat = rhi::Format::RGBA16Float;  // the output for an HDR display (the same, on above 1)
     static constexpr rhi::Format kHdrFormat = rhi::Format::RGBA16Float;  // the camera color while drawing (linear)
     static constexpr rhi::Format kDepthFormat = rhi::Format::D32Float;
 
@@ -108,6 +109,7 @@ protected:
         // its fragment stage for the CPU, made when first asked for (MaterialSystem::surfaceUv); nullptr then: it has none
         std::shared_ptr<const ShaderTrace> trace;
         bool traced = false;
+        uint32_t namedLevels = 0;  // with `traced`: a bit per texture slot it reads at a level of its own choice (SampleLevel, Load)
     };
     // Pipeline creation: what the pipeline draws into and how.
     struct PipelineDesc {

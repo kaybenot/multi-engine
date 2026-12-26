@@ -165,6 +165,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         if (error) *error = "built-in textures";
         return false;
     }
+    if (textureStreaming_.enabled) streamer_ = std::make_unique<TextureStreamer>(*ctx_);
     if (textureTable_ && !textureTable_->setFallback({textures_[0].serial, textures_[0].image.view, samplers_[1][0]})) {
         logWarn("no table of material textures: materials with different textures are drawn one by one");
         textureTable_.reset();  // (its set stays in the layout, unused)
@@ -415,6 +416,8 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             if (post_) logWarn("clouds are unavailable ({})", cloudError);
         }
     }
+    lensLight_ = std::make_unique<LensLight>();
+    lensLight_->init(context, post_.get());
     fog_ = std::make_unique<Fog>();
     {
         std::string fogError;

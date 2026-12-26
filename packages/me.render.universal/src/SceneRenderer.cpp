@@ -52,6 +52,14 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
 // ================================================================================== render
 
 void SceneRenderer::useMaterial(MaterialHandle m) {
+    // what draws with it here says nothing about its size on the screen: all of its textures
+    if (streamer_ && m < materials_.size() && materials_[m].alive)
+        for (const uint64_t id : materials_[m].textureIds)
+            if (id) streamer_->require(id, UINT32_MAX);
+    markMaterialUsed(m);
+}
+
+void SceneRenderer::markMaterialUsed(MaterialHandle m) {
     if (m >= materials_.size() || !materials_[m].alive) return;
     if (materialOffsets_.size() < materials_.size()) materialOffsets_.resize(materials_.size(), SIZE_MAX);
     if (materialOffsets_[m] != SIZE_MAX) return;
@@ -379,6 +387,11 @@ void SceneRenderer::reportPerformance() const {
     perf::set(pool, static_cast<double>(g.pooledBytes));
     static const perf::MetricId meshMemory = perf::metric("Meshes on the GPU", Unit::Bytes, Kind::Value, "Memory");
     perf::set(meshMemory, static_cast<double>(meshBytes_));
+    static const perf::MetricId textureMemory = perf::metric("Textures on the GPU", Unit::Bytes, Kind::Value, "Memory");
+    static const perf::MetricId texturesWaiting = perf::metric("Textures getting sharper", Unit::Count, Kind::Value, "Assets");
+    const TextureStreamingStats textures = textureStreamingStats();
+    perf::set(textureMemory, static_cast<double>(textures.bytes));
+    perf::set(texturesWaiting, textures.waiting);
     static const perf::MetricId skinned = perf::metric("Animation: skinned meshes", Unit::Count, Kind::Value, "Animation");
     static const perf::MetricId skinnedVertices = perf::metric("Animation: skinned vertices", Unit::Count, Kind::Value, "Animation");
     perf::set(skinned, stats_.skinnedMeshes);
@@ -387,7 +400,7 @@ void SceneRenderer::reportPerformance() const {
 
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
     freeUnusedMeshes(worldItems);
-    applyAsyncLoads();
+    applyAsyncLoads(cmd);
     // items whose mesh is still being read, or that have none, are left out; a mesh that could not be loaded is
     // drawn with the error material; a visual effect that did not compile shows as the error mesh where it plays
     bool brokenEffects = false;
@@ -486,7 +499,7 @@ uint32_t SceneRenderer::Target::nextView() {
 void SceneRenderer::updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     if (!reflections_) return;
     reflections_->beginView(cmd, view, quality_);
-    drawProbeSides(cmd, frameIndex, view, items, loadingAssets() > 0);
+    drawProbeSides(cmd, frameIndex, view, items, loadingAssets() > 0 || (streamer_ && !texturesSharp()));
 }
 
 void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading) {
@@ -728,7 +741,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     cache_ = &target.items;
     updateBounds(items);
-    chooseLods(items, view, std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_));
+    const float pixelsPerMeter = std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_);  // 1 m away
+    chooseLods(items, view, pixelsPerMeter);
+    lookAtTextures(view, items, viewProjNoJitter, pixelsPerMeter, cameraCut);
     // a lighting path (Render path in Project Settings > Rendering, LightingPath.h): the opaque items it can draw go
     // first, in their order; the rest of the opaque items keep theirs after them and are drawn forward
     syncLightingPath();
@@ -760,7 +775,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     findMovingItems(target, items, objectMotion, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     surfaceJobs_.clear();
-    for (const MaterialHandle m : itemMaterials_) useMaterial(m);
+    for (const MaterialHandle m : itemMaterials_) markMaterialUsed(m);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
     finishDrawnItems();
     planMotionDraws();
@@ -811,9 +826,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         decals_->beginPatterns(cmd, frameIndex, view.lighting, quality_, [&](uint64_t asset) {
             Decals::Picture p;
             uint32_t w = 0, h = 0;
-            p.view = textureView(asset, &p.width, &p.height);
+            p.view = textureAtLeast(asset, quality_.decalResolution, &p.width, &p.height);
             p.serial = p.view ? textureSerial(asset) : 0;
-            p.loading = !p.view && !texturesByAsset_.contains(asset);
+            p.loading = !p.view && textureLoading(asset);
             p.lightProfile = lightProfile(asset);
             p.changing = renderTextureSize(asset, w, h);
             return p;
@@ -916,7 +931,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         color.finalLayout = rhi::Layout::ShaderReadOnly;
         color.finalStages = rhi::stage::FragmentShader;
         color.finalAccess = rhi::access::ShaderSampledRead;
-        build_.output = graph_.importTexture("Camera Output", {outWidth, outHeight, kColorFormat}, color);
+        build_.output = graph_.importTexture("Camera Output", {outWidth, outHeight, target.hdrPicture ? kHdrOutputFormat : kColorFormat}, color);
         build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat, 1, 1, 1, rhi::VisualizeHint::HdrColor,
                                                                   upscaler ? rhi::texture_usage::TransferSrc : 0u});  // HDR, linear, pre-exposed
         RGImportedTexture depth;
@@ -1625,6 +1640,32 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 return {};
             });
         }
+        // light shafts (before temporal anti-aliasing, which then smooths their edges at things in front) and lens flares (after
+        // everything that blurs the picture: they are made in the lens, not in the scene)
+        LensLight::Frame lens;
+        const bool lensLight = lensLight_ && post_ && quality_.postProcessing && !view.orthographic && !underwater &&
+                               (view.environment.lightShafts.intensity > 0.0f || view.environment.lensFlare.intensity > 0.0f);
+        if (lensLight) {
+            lens.graph = &graph_;
+            lens.frameIndex = frameIndex;
+            lens.env = &view.environment;
+            lens.lighting = &view.lighting;
+            lens.cameraPosition = view.cameraPosition;
+            lens.viewProj = fxCamera.viewProj;
+            lens.viewProjNoJitter = viewProjNoJitter;
+            lens.focal = std::abs(projection.m[1][1]) * 0.5f;
+            lens.preExposure = preExposure_;
+            if (view.environment.sky.type == static_cast<int32_t>(SkyType::Physical)) {
+                float air[3];
+                Sky::sunTransmittance(view.environment.physicalSky, view.cameraPosition.y, normalize(view.lighting.sunDirection), view.environment.physicalSky.sunDiskSize, air);
+                lens.sunTransmittance = {air[0], air[1], air[2]};
+            }
+            lens.depth = build_.depth;
+            if (cloudsRecorded) lens.clouds = clouds_->cloudsTexture();
+            lens.texture = [this](uint64_t asset, uint32_t* width, uint32_t* height) { return textureView(asset, width, height); };
+            // (volumetric fog draws real ones: never both)
+            if (!(fogRecorded && fog_->volumeTexture())) lensLight_->recordShafts(lens, build_.color);
+        }
         // motion blur without TAA: the camera's motion vectors
         const bool wantMotionBlur = effects_ && post_ && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
         if ((wantMotionBlur || generate) && !build_.motion) {
@@ -1694,6 +1735,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             build_.color = effects_->recordDepthOfField(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.depth);
             if (wantMotionBlur) build_.color = effects_->recordMotionBlur(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.motion);
         }
+        if (lensLight) build_.color = lensLight_->recordFlares(lens, build_.color);
         const RGTexture post = featuresAfter ? graph_.createTexture("Camera Color (graded)", {outWidth, outHeight, kHdrFormat}) : build_.output;
         PostProcess::Inputs in;
         in.graph = &graph_;
@@ -1702,6 +1744,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         in.hdr = build_.color;
         in.destination = post;
         in.encodeSRGB = !featuresAfter;
+        in.hdrHeadroom = target.hdrPicture ? target.hdr.headroom() : 0.0f;
+        in.hdrScale = target.hdr.sceneScale();
         in.env = &view.environment;
         in.quality = &quality_;
         in.preExposure = preExposure_;
@@ -1721,7 +1765,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         RGGroup group(graph_, "Output");
         // linear (features after post-processing, or no post-processing at all): encode into the output
         if (post_) {
-            post_->recordEncode(graph_, frameIndex, build_.color, build_.output, quality_.antiAliasing);
+            post_->recordEncode(graph_, frameIndex, build_.color, build_.output, quality_.antiAliasing, target.hdrPicture ? target.hdr.headroom() : 0.0f,
+                                target.hdr.sceneScale());
         } else {
             RenderContext ctx;
             ctx.graph_ = &graph_;
@@ -1736,7 +1781,25 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
 
     // frame generation: what it needs of the finished view (the UI is drawn over it later)
     if (generate && build_.motion) {
-        const RGTexture depth = build_.depth, motion = build_.motion, output = build_.output;
+        const RGTexture depth = build_.depth, motion = build_.motion;
+        RGTexture output = build_.output;
+        if (target.hdrPicture) {  // the generators compare it with the window's picture: the same encoding
+            const HdrState hdr = target.hdr;
+            std::string error;
+            if (!displayPass_ && !displayPass_.init(*ctx_, shaderDirectory_, &error)) logWarn("frame generation in HDR: {}", error);
+            const RGTexture encoded = graph_.createTexture("Frame without UI", {outWidth, outHeight, hdr.format, 1, 1, 1, rhi::VisualizeHint::None,
+                                                                                  rhi::texture_usage::TransferSrc});
+            graph_.addPass("Encode for the display", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.read(output);
+                b.setColor(0, encoded, RGLoad::DontCare);
+                return [this, output, hdr, outWidth, outHeight](RGContext& c) {
+                    if (displayPass_) displayPass_.draw(c.cmd, c.view(output), hdr.format, outWidth, outHeight, hdr, false);
+                };
+            });
+            output = encoded;
+            temporalFrame.hdrOutput = hdr.output;
+            temporalFrame.hdrPeak = hdr.peak;
+        }
         graph_.addPass("Frame Generation", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             b.read(depth);
             b.read(motion);
@@ -2248,6 +2311,10 @@ void SceneRenderer::shutdown() {
         clouds_->shutdown();
         clouds_.reset();
     }
+    if (lensLight_) {
+        lensLight_->shutdown();
+        lensLight_.reset();
+    }
     if (ssgi_) {
         ssgi_->shutdown();
         ssgi_.reset();
@@ -2274,6 +2341,7 @@ void SceneRenderer::shutdown() {
         post_.reset();
     }
     graph_.shutdown();
+    displayPass_.shutdown();
     for (Target& t : targets_) {
         dropUpscaler(t);
         destroyImageLater(t.color);
@@ -2307,6 +2375,7 @@ void SceneRenderer::shutdown() {
     skinFrameLayout_ = skinMeshLayout_ = {};
     textureTable_.reset();
     textureSets_.clear();
+    streamer_.reset();
     for (GpuTexture& t : textures_) destroyTexture(t);
     for (GpuShader& s : shaders_) {
         if (s.pipeline) device.destroyPipeline(s.pipeline);

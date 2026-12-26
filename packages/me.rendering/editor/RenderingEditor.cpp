@@ -12,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "LensFlareEditor.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/editor/EditorContext.h"
@@ -107,9 +108,14 @@ public:
             const fs::path file = createRenderTexture(folder, "New Render Texture");
             if (!file.empty()) context_->selectFile(file);
         }
+        flares().drawCreateMenu(folder);
     }
 
     bool drawAssetInspector(const AssetInfo& info) override {
+        if (info.type == AssetType::LensFlare) {
+            flares().inspector(info);
+            return true;
+        }
         if (info.type == AssetType::RenderTexture) {
             renderTextureInspector(info);
             return true;
@@ -122,6 +128,7 @@ public:
     void update(float) override {
         // write edited profiles once the mouse lets go (dragging a slider changes the preview only)
         if (ImGui::IsAnyItemActive()) return;
+        flares().save();
         for (auto it = edits_.begin(); it != edits_.end();) {
             if (it->second.dirty) {
                 std::string error;
@@ -139,6 +146,7 @@ public:
             // re-read what is on disk (git, external editors); a profile being edited right now keeps the edit
             std::erase_if(edits_, [](const auto& edit) { return !edit.second.dirty; });
             VolumeProfileCache::instance().clear();
+            flares().filesChanged();
         }
     }
 
@@ -203,6 +211,7 @@ public:
             }
             return true;
         }
+        if (c.name == kLensFlareName) return flares().customizeField(f, out);
         if (c.name == kLocalFogVolumeName) {
             if (f.name == "albedo") out.kind = FieldWidget::Kind::Color;
             else if (f.name == "meanFreePath") out.tooltip = "Meters: at this distance the fog hides ~63%. Smaller = thicker.";
@@ -571,6 +580,16 @@ public:
                           "four times the memory (512: 1.3 MB a map).");
                     if (size != before) l.decalResolution = 64u << size;
                 }
+                ui::propertyRow(tr("Texture memory"),
+                                tr("How much memory of the graphics card textures may take (texture streaming, Project Settings > Rendering). When the picture needs "
+                                   "more, all textures are a little less sharp, those out of view first. 0: as much as the graphics card has."));
+                {
+                    int textures = static_cast<int>(std::min<uint32_t>(l.textureMemoryMB, INT_MAX));
+                    if (ui::sliderInt("##textureMemory", &textures, 0, 16384, "%d MB", 0)) {
+                        l.textureMemoryMB = static_cast<uint32_t>(textures);
+                        changed = true;
+                    }
+                }
                 check("Depth of field", l.depthOfField);
                 check("Motion blur", l.motionBlur);
                 ui::propertyRow(tr("Sky update frames"), tr("The sky's ambient light and reflections are refreshed over this many frames."));
@@ -641,7 +660,8 @@ public:
                 "Volume profiles (.volume, package me.rendering) hold the post-processing, sky, fog and clouds of Volume entities: which "
                 "parameters of which effects they override. Without 'set' / 'remove' this returns the profile's overrides as {effect: {param: "
                 "value}} plus every effect and parameter that exists (kind, range, options, description). 'set' is {effect: {param: value}} "
-                "(numbers, booleans, enum names like \"Automatic\", colors as linear [r, g, b], textures as asset ids in hex); 'remove' lists "
+                "(numbers, booleans, enum names like \"Automatic\", colors as linear [r, g, b], textures and lens flares as a path in the "
+                "project or an asset id in hex, \"\" for none); 'remove' lists "
                 "\"effect.param\" or \"effect\" to stop overriding. Volume entities reference profiles with the Volume component's 'profile' "
                 "field; Entity > Volume creates them. Units: exposure in EV100, sky brightness in nits, distances in meters.",
             .input = ToolSchema()
@@ -677,6 +697,12 @@ public:
     }
 
 private:
+    LensFlareEditor flares_;
+    LensFlareEditor& flares() {
+        flares_.attach(*context_, [this](const char* id, uint64_t& value, AssetType type) { return assetCombo(id, value, type); });
+        return flares_;
+    }
+
     struct Edit {
         VolumeProfile profile;
         bool dirty = false;
@@ -1019,6 +1045,7 @@ private:
             case EnvParamKind::Vec2: ImGui::SetNextItemWidth(-FLT_MIN); return ImGui::DragFloat2(id, v.f.data(), 0.01f, p.min, p.max);
             case EnvParamKind::Vec3: ImGui::SetNextItemWidth(-FLT_MIN); return ImGui::DragFloat3(id, v.f.data(), 0.01f, p.min, p.max);
             case EnvParamKind::Texture: return assetCombo(id, v.asset, AssetType::Texture);
+            case EnvParamKind::LensFlare: return assetCombo(id, v.asset, AssetType::LensFlare);
         }
         return false;
     }
@@ -1121,7 +1148,7 @@ private:
     }
 
     // ---- tools
-    const AssetInfo* findProfile(const std::string& ref) {
+    const AssetInfo* findAsset(const std::string& ref) {
         AssetDatabase& assets = context_->assets();
         if (AssetId id = AssetDatabase::idFromString(ref)) {
             if (const AssetInfo* info = assets.find(id)) return info;
@@ -1135,7 +1162,7 @@ private:
             const EnvironmentEffect& e = environmentEffects()[p.effect];
             nlohmann::json& effect = effects[e.id];
             if (!effect.contains("description")) effect["description"] = e.description;
-            static const char* kKinds[] = {"float", "int", "bool", "enum", "color", "hdrColor", "trackball", "vec2", "vec3", "texture"};
+            static const char* kKinds[] = {"float", "int", "bool", "enum", "color", "hdrColor", "trackball", "vec2", "vec3", "texture", "lensFlare"};
             nlohmann::json d = {{"kind", kKinds[static_cast<size_t>(p.kind)]},
                                 {"default", environmentValueToJson(p, getEnvironmentValue(EnvironmentSettings{}, p))}};
             if (p.max > p.min) d["range"] = {p.min, p.max};
@@ -1148,7 +1175,7 @@ private:
 
     ToolResult profileTool(const ToolArgs& args) {
         const std::string ref = args.string("profile");
-        const AssetInfo* info = findProfile(ref);
+        const AssetInfo* info = findAsset(ref);
         if (!info && args.boolean("create", false)) {
             fs::path file = context_->project().root / ref;
             if (file.extension() != ".volume") file += ".volume";
@@ -1182,7 +1209,16 @@ private:
                     }
                     const EnvironmentParam& param = environmentParams()[static_cast<size_t>(i)];
                     EnvValue v = getEnvironmentValue(EnvironmentSettings{}, param);
-                    if (!environmentValueFromJson(param, value, v)) {
+                    const bool asset = param.kind == EnvParamKind::Texture || param.kind == EnvParamKind::LensFlare;
+                    // a path or an id; "" and an id of zeros are none
+                    if (asset && value.is_string() && value.get_ref<const std::string&>().find_first_not_of('0') != std::string::npos) {
+                        const AssetInfo* used = findAsset(value.get<std::string>());
+                        if (!used) {
+                            problems.push_back("no asset '" + value.get<std::string>() + "' for " + effectId + "." + paramId);
+                            continue;
+                        }
+                        v.asset = used->id;
+                    } else if (!environmentValueFromJson(param, value, v)) {
                         problems.push_back("bad value for " + effectId + "." + paramId);
                         continue;
                     }

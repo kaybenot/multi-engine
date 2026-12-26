@@ -350,6 +350,9 @@ bool ImpostorRenderer::prepare(const ExtensionFrame& in, const World* world) {
     if (renderer_->loadingAssets() == 0)
         for (auto& [key, p] : pictures_)
             if (!p.ready && !p.failed) {
+                bool sharp = true;  // (with texture streaming: as sharp as a picture shows them)
+                for (const DrawItem& part : p.parts) sharp &= renderer_->materialTexturesAtLeast(part.material, 4 * kTile);
+                if (!sharp) continue;
                 take(in, key, p);
                 break;
             }

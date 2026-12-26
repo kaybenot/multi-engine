@@ -24,6 +24,7 @@ public:
 
 private:
     friend class SurfaceUv;
+    friend class MaterialSystem;
     std::shared_ptr<const std::vector<uint8_t>> frame_;  // MEFrame, without lights and effects
     Vec3 origin_;        // of the render space
     Mat4 viewProj_;      // render space -> clip

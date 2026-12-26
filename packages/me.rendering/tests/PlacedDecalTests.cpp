@@ -80,8 +80,14 @@ void testSettings() {
     s.qualityLevels = RenderingSettings::defaultQualityLevels();
     s.qualityLevels[0].maxDecals = 0;
     s.qualityLevels[1].decalResolution = 700;
+    s.textureStreaming = false;
+    s.textureUploadMB = 0;
+    s.qualityLevels[2].textureMemoryMB = 777;
     RenderingSettings read;
+    CHECK(read.textureStreaming && read.textureUploadMB == 8);
     read.read(s.write());
+    CHECK(!read.textureStreaming && read.textureUploadMB == 1);  // (nothing would ever get sharp)
+    CHECK(read.qualityLevels[2].textureMemoryMB == 777 && read.qualityLevels[0].textureMemoryMB == 512);
     CHECK(read.maxPlacedDecals == 5000);
     CHECK(read.qualityLevels.size() == 4 && read.qualityLevels[0].maxDecals == 0);
     CHECK(read.qualityLevels[1].decalResolution == 512);  // a power of two

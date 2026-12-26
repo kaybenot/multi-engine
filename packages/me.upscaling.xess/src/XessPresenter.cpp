@@ -25,6 +25,8 @@ std::string code(HRESULT r) {
 DXGI_FORMAT dxgiFormat(VkFormat format) {
     if (format == VK_FORMAT_B8G8R8A8_UNORM) return DXGI_FORMAT_B8G8R8A8_UNORM;
     if (format == VK_FORMAT_R8G8B8A8_UNORM) return DXGI_FORMAT_R8G8B8A8_UNORM;
+    if (format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) return DXGI_FORMAT_R10G10B10A2_UNORM;  // HDR10
+    if (format == VK_FORMAT_R16G16B16A16_SFLOAT) return DXGI_FORMAT_R16G16B16A16_FLOAT;      // scRGB
     return DXGI_FORMAT_UNKNOWN;
 }
 
@@ -312,6 +314,16 @@ bool Presenter::create(VulkanContext& context, const VkSwapchainCreateInfoKHR& i
     if (failed(fg) || !swapchain_) {
         why = fgResultText(fg);
         return false;
+    }
+    if (info.imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {  // HDR
+        const DXGI_COLOR_SPACE_TYPE space =
+            info.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+        UINT support = 0;
+        if (FAILED(swapchain_->CheckColorSpaceSupport(space, &support)) || !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) ||
+            FAILED(swapchain_->SetColorSpace1(space))) {
+            why = "it does not present in HDR on this display";
+            return false;
+        }
     }
     factory_->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);  // (full screen is the engine's, without a mode of its own)
     return true;

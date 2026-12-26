@@ -5,6 +5,7 @@
 
 #include "me/render/FrameGeneration.h"
 #include "me/render/Upscaler.h"
+#include "me/rendering/TextureStreaming.h"
 
 namespace me::render {
 
@@ -65,6 +66,7 @@ void applyGameQuality(SceneRenderer& renderer, const RenderingSettings& settings
     const QualityLevel level = withQualityOverrides(settings.quality(chosen >= 0 ? static_cast<uint32_t>(chosen) : settings.defaultQuality));
     const QualityLevel quality = upscaledQuality(level, renderer.device());
     renderer.setQuality(quality);
+    applyTextureStreaming(renderer, settings);
     // textures as sharp as at the full size (a render scale of the project's own keeps the look it had)
     const float scale = std::clamp(quality.renderScale, 0.1f, 1.0f);
     const Upscaler* upscaler = Upscalers::instance().find(quality.upscaler);
@@ -72,7 +74,18 @@ void applyGameQuality(SceneRenderer& renderer, const RenderingSettings& settings
     renderer.setShadowSettings(withShadowOverrides(settings.shadows));
 }
 
+void applyTextureStreaming(SceneRenderer& renderer, const RenderingSettings& settings) {
+    // (the quality level the game has chosen, for the edited scene too: both show the same textures)
+    const int chosen = activeQualityLevel(), memory = textureStreamingOverride().memoryMB;
+    SceneRenderer::TextureStreaming streaming;
+    streaming.enabled = settings.textureStreaming;
+    streaming.memoryMB = memory >= 0 ? static_cast<uint32_t>(memory) : settings.quality(chosen >= 0 ? static_cast<uint32_t>(chosen) : settings.defaultQuality).textureMemoryMB;
+    streaming.uploadMB = settings.textureUploadMB;
+    renderer.setTextureStreaming(streaming);
+}
+
 void applyProjectQuality(SceneRenderer& renderer, const RenderingSettings& settings) {
+    applyTextureStreaming(renderer, settings);
     QualityLevel quality = settings.quality(settings.defaultQuality);
     quality.upscaler.clear();  // the edited scene is drawn as it is
     renderer.setQuality(quality);

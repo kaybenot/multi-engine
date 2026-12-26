@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "me/core/Math.h"
+#include "me/render/Hdr.h"
 #include "me/rhi/Rhi.h"
 
 namespace me::render {
@@ -30,6 +31,9 @@ struct TemporalFrame {
     FrameImage output;  ///< upscalers: linear HDR like color, outputWidth x outputHeight
     /// Frame generators: the finished picture before the UI is drawn over it (display-ready, outputWidth x outputHeight).
     FrameImage hudless;
+    /// The window is HDR (else Off): hudless is then in the swapchain's format and encoding, up to hdrPeak nits.
+    HdrOutput hdrOutput = HdrOutput::Off;
+    float hdrPeak = 0.0f;
 
     uint32_t renderWidth = 0, renderHeight = 0;
     uint32_t outputWidth = 0, outputHeight = 0;

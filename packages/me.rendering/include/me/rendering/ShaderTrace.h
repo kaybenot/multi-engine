@@ -68,4 +68,8 @@ private:
     uint32_t entry_ = 0;             // the entry point's function
 };
 
+/// The textures of a material (set 1; bit k: slot k) that a shader reads at a level of detail of its own choice, or texel by
+/// texel, not at the one the size on the screen asks for. SPIR-V of any stage.
+ME_EXPORT uint32_t texturesAtNamedLevels(std::span<const uint32_t> spirv);
+
 }  // namespace me

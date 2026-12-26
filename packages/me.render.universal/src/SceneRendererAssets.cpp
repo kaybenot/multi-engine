@@ -67,6 +67,36 @@ void GpuResources::releaseMeshBuffers(GpuMesh& mesh) {
     destroyBufferLater(mesh.skin);
 }
 
+namespace {
+// How much of the uvs a meter of a part's surface covers, where the texture is stretched most: a tenth of the surface has less.
+float uvDensity(const MeshData& mesh, uint32_t firstIndex, uint32_t indexCount) {
+    if (uint64_t{firstIndex} + indexCount > mesh.indices.size()) return 0.0f;
+    constexpr uint32_t kTriangles = 4096;  // that are looked at
+    const uint32_t triangles = indexCount / 3, step = std::max(triangles / kTriangles, 1u);
+    std::vector<std::pair<float, float>> found;  // density, area
+    found.reserve(triangles / step + 1);
+    float total = 0.0f;
+    for (uint32_t t = 0; t < triangles; t += step) {
+        const uint32_t* i = mesh.indices.data() + firstIndex + size_t{t} * 3;
+        if (i[0] >= mesh.vertices.size() || i[1] >= mesh.vertices.size() || i[2] >= mesh.vertices.size()) continue;
+        const MeshVertex &a = mesh.vertices[i[0]], &b = mesh.vertices[i[1]], &c = mesh.vertices[i[2]];
+        const Vec3 e1{b.position[0] - a.position[0], b.position[1] - a.position[1], b.position[2] - a.position[2]};
+        const Vec3 e2{c.position[0] - a.position[0], c.position[1] - a.position[1], c.position[2] - a.position[2]};
+        const Vec3 n = cross(e1, e2);
+        const float area = std::sqrt(lengthSq(n));
+        const float uvArea = std::abs((b.uv[0] - a.uv[0]) * (c.uv[1] - a.uv[1]) - (c.uv[0] - a.uv[0]) * (b.uv[1] - a.uv[1]));
+        if (!(area > 0.0f) || !(uvArea > 0.0f)) continue;
+        found.emplace_back(std::sqrt(uvArea / area), area);
+        total += area;
+    }
+    std::sort(found.begin(), found.end());
+    float below = 0.0f;
+    for (const auto& [density, area] : found)
+        if ((below += area) >= total * 0.1f) return density;
+    return 0.0f;
+}
+}  // namespace
+
 MeshHandle GpuResources::upload(const MeshData& mesh) {
     GpuMesh gpu;
     const bool skinned = mesh.skinned() && skinPipeline_;
@@ -157,6 +187,8 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
             logWarn("skinned mesh: out of skinning descriptor sets, drawn in its bind pose");
         }
     }
+    gpu.uvDensity = uvDensity(mesh, 0, gpu.indexCount);
+    for (const SubMesh& part : mesh.submeshes) gpu.partUvDensity.push_back(uvDensity(mesh, part.firstIndex, part.indexCount));
     gpu.boundsMin = mesh.boundsMin;
     gpu.boundsMax = mesh.boundsMax;
     gpu.bytes = vbytes + ibytes + sbytes;
@@ -257,7 +289,7 @@ bool GpuResources::managedAssets() const { return assetLoader_.project && assetL
 
 size_t GpuResources::loadingAssets() const {
     return (async_ ? async_->meshTickets.size() + async_->textureTickets.size() : 0) +
-           (managedLoads_ ? managedLoads_->meshes.size() + managedLoads_->textures.size() : 0);
+           (managedLoads_ ? managedLoads_->meshes.size() + managedLoads_->textures.size() + managedLoads_->files.size() : 0);
 }
 
 void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
@@ -275,7 +307,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
     static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
     perf::Measure measure(uploads);
     const bool queued = async_ && !(async_->meshTickets.empty() && async_->textureTickets.empty());
-    const bool managed = managedLoads_ && !(managedLoads_->meshes.empty() && managedLoads_->textures.empty());
+    const bool managed = managedLoads_ && !(managedLoads_->meshes.empty() && managedLoads_->textures.empty() && managedLoads_->files.empty());
     if (!queued && !managed) return;
     ME_PROFILE_SCOPE("Renderer: background loads");
     const auto start = std::chrono::steady_clock::now();
@@ -303,6 +335,25 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
             const std::shared_ptr<const TextureData> texture = it->second.get();
             it = managedLoads_->textures.erase(it);
             texturesByAsset_[id] = texture && !texture->mips.empty() ? storeTexture(*texture, id) : 0;
+            changedTextures_.push_back(id);
+            textures = true;
+            spent = std::chrono::steady_clock::now() - start > budget;
+        }
+        for (auto it = managedLoads_->files.begin(); it != managedLoads_->files.end() && !spent;) {
+            if (it->second.state() == AssetState::Loading) {
+                ++it;
+                continue;
+            }
+            const uint64_t id = it->first;
+            const std::shared_ptr<const TextureFile> file = it->second.get();
+            it = managedLoads_->files.erase(it);
+            if (file && file->levels == 0) {
+                managedLoads_->wholeTextures.insert(id);
+                loadWholeTexture(id);
+                continue;
+            }
+            texturesByAsset_[id] = file ? placeTextureFile(id, file) : 0;
+            changedTextures_.push_back(id);
             textures = true;
             spent = std::chrono::steady_clock::now() - start > budget;
         }
@@ -321,6 +372,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
         tickets.erase(it);
         if (d.texture) {
             texturesByAsset_[d.id] = d.ok ? storeTexture(d.tex, d.id) : 0;
+            changedTextures_.push_back(d.id);
             textures = true;
         } else {
             placeMesh(d.id, d.ok ? &d.mesh : nullptr);
@@ -330,13 +382,32 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
     }
 }
 
-void SceneRenderer::applyAsyncLoads() {
+void SceneRenderer::applyAsyncLoads(rhi::CommandList& cmd) {
     bool meshes = false, textures = false;
     uploadLoaded(meshes, textures);
     if (meshes) shadowPlanner_->clearCache();  // cached shadows were drawn without the new meshes
-    if (textures)
-        for (GpuMaterial& m : materials_)
-            if (m.alive) m.dirty = true;  // their texture sets point at the defaults until now
+    if (meshes || textures) texturesArrived_ = true;
+    planTextures();
+    streamTextures(cmd);
+    // the materials that show them point at the defaults, or at the image before
+    std::sort(changedTextures_.begin(), changedTextures_.end());
+    bool clipped = false;
+    for (GpuMaterial& m : materials_) {
+        if (changedTextures_.empty()) break;
+        if (!m.alive || m.dirty) continue;
+        if (std::none_of(m.textureIds.begin(), m.textureIds.end(),
+                         [this](uint64_t id) { return id && std::binary_search(changedTextures_.begin(), changedTextures_.end(), id); }))
+            continue;
+        m.dirty = true;
+        clipped |= m.shader < shaders_.size() && shaders_[m.shader].meta && shaders_[m.shader].meta->state.alphaClip;
+    }
+    changedTextures_.clear();
+    shadowsBlurred_ |= clipped;
+    // shadows kept from before have the holes of the textures of then; made again once, when nothing gets sharper any more
+    if (shadowsBlurred_ && (!streamer_ || streamer_->stats().waiting == 0)) {
+        shadowsBlurred_ = false;
+        shadowPlanner_->clearCache();
+    }
 }
 
 MeshHandle GpuResources::meshFailed(uint64_t assetId) {
@@ -527,7 +598,7 @@ TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asse
     tex.height = data.height;
     tex.asset = asset;
     tex.lightProfile = data.lightProfile;
-    tex.image.image = createTexture(*ctx_, data);
+    tex.image.image = createTexture(*ctx_, data, "Texture", rhi::texture_usage::TransferSrc);
     if (!tex.image.image) return 0;
     rhi::ViewDesc vd;
     vd.mipCount = static_cast<uint32_t>(data.mips.size());
@@ -537,6 +608,8 @@ TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asse
         return 0;
     }
     tex.serial = ++textureSerial_;
+    tex.bytes = data.bytes();
+    textureBytes_ += tex.bytes;
     textures_.push_back(tex);
     return static_cast<TextureHandle>(textures_.size() - 1);
 }
@@ -544,6 +617,7 @@ TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asse
 void GpuResources::destroyTexture(GpuTexture& texture) {
     if (textureTable_ && texture.serial) textureTable_->forget(texture.serial);
     destroyImageLater(texture.image);
+    textureBytes_ -= texture.bytes;
     texture = GpuTexture{};
 }
 
@@ -628,16 +702,21 @@ TextureHandle GpuResources::textureFor(uint64_t assetId) {
     }
     if (managedAssets()) {
         // the project's texture: the AssetManager reads it (once for every renderer of the process)
-        if (managedLoads_ && managedLoads_->textures.contains(assetId)) return 0;  // uploaded by applyAsyncLoads()
+        if (managedLoads_ && (managedLoads_->textures.contains(assetId) || managedLoads_->files.contains(assetId))) return 0;  // uploaded by applyAsyncLoads()
+        if (!streamer_ || (managedLoads_ && managedLoads_->wholeTextures.contains(assetId))) return loadWholeTexture(assetId);
         registerRenderingAssetLoaders();
         AssetManager& manager = AssetManager::instance();
-        const AssetRef<TextureData> ref = async_ ? manager.load<TextureData>(assetId) : manager.loadNow<TextureData>(assetId);
+        const AssetRef<TextureFile> ref = async_ ? manager.load<TextureFile>(assetId) : manager.loadNow<TextureFile>(assetId);
         if (ref.state() == AssetState::Loading) {
-            managedLoads().textures[assetId] = ref;
+            managedLoads().files[assetId] = ref;
             return 0;
         }
-        const std::shared_ptr<const TextureData> texture = ref.get();
-        const TextureHandle stored = texture && !texture->mips.empty() ? storeTexture(*texture, assetId) : 0;
+        const std::shared_ptr<const TextureFile> file = ref.get();
+        if (file && file->levels == 0) {
+            managedLoads().wholeTextures.insert(assetId);
+            return loadWholeTexture(assetId);
+        }
+        const TextureHandle stored = file ? placeTextureFile(assetId, file) : 0;
         texturesByAsset_[assetId] = stored;
         return stored;
     }
@@ -667,11 +746,113 @@ bool GpuResources::lightProfile(uint64_t assetId) {
     return t != 0 && t < textures_.size() && textures_[t].lightProfile;
 }
 
+TextureHandle GpuResources::loadWholeTexture(uint64_t assetId) {
+    registerRenderingAssetLoaders();
+    AssetManager& manager = AssetManager::instance();
+    const AssetRef<TextureData> ref = async_ ? manager.load<TextureData>(assetId) : manager.loadNow<TextureData>(assetId);
+    if (ref.state() == AssetState::Loading) {
+        managedLoads().textures[assetId] = ref;
+        return 0;
+    }
+    const std::shared_ptr<const TextureData> texture = ref.get();
+    const TextureHandle stored = texture && !texture->mips.empty() ? storeTexture(*texture, assetId) : 0;
+    texturesByAsset_[assetId] = stored;
+    changedTextures_.push_back(assetId);
+    return stored;
+}
+
+TextureHandle GpuResources::placeTextureFile(uint64_t assetId, const std::shared_ptr<const TextureFile>& file) {
+    const TextureHandle t = storeTexture(file->tail, assetId);
+    if (!t || file->tailLevel == 0 || !streamer_) return t;
+    GpuTexture& texture = textures_[t];
+    texture.width = file->width;  // materials are told the whole texture's size
+    texture.height = file->height;
+    textureBytes_ -= texture.bytes;
+    texture.bytes = 0;
+    streamer_->add(assetId, file, texture.image.image);
+    texturesArrived_ = true;
+    return t;
+}
+
+void GpuResources::loadRestNow(uint64_t assetId, TextureHandle texture) {
+    TextureData data;
+    std::string error;
+    if (!readTextureLevels(*streamer_->file(assetId), data, &error)) {
+        logWarn("texture {}: {}", AssetDatabase::idToString(assetId), error);
+        streamer_->remove(assetId);  // (it stays as it is)
+        return;
+    }
+    const TextureHandle whole = uploadTexture(data, assetId);
+    if (!whole) return;
+    streamer_->replaceWhole(assetId);
+    std::swap(textures_[texture], textures_[whole]);
+    destroyTexture(textures_[whole]);  // (once the GPU is done with it: materials of this frame may show it)
+    if (whole + 1 == textures_.size()) textures_.pop_back();
+    changedTextures_.push_back(assetId);
+}
+
+void GpuResources::streamTextures(rhi::CommandList& cmd) {
+    if (!streamer_) return;
+    streamer_->settings.memory = uint64_t{textureStreaming_.memoryMB} << 20;
+    streamer_->settings.uploadPerFrame = uint64_t{std::max(textureStreaming_.uploadMB, 1u)} << 20;
+    streamer_->update(cmd, [this](uint64_t asset, rhi::Texture image, uint32_t, bool) {
+        const auto it = texturesByAsset_.find(asset);
+        if (it == texturesByAsset_.end() || it->second < 4) return ctx_->destroyTexture(image);
+        GpuTexture& t = textures_[it->second];
+        if (textureTable_) textureTable_->forget(t.serial);
+        destroyImageLater(t.image);
+        t.image.image = image;
+        t.image.view = ctx_->createView(image, {});
+        t.serial = ++textureSerial_;
+        changedTextures_.push_back(asset);
+    });
+}
+
+GpuResources::TextureStreamingStats GpuResources::textureStreamingStats() const {
+    TextureStreamingStats r;
+    r.bytes = textureBytes_;
+    if (!streamer_) return r;
+    const TextureStreamer::Stats s = streamer_->stats();
+    r.textures = s.textures;
+    r.waiting = s.waiting;
+    r.bytes += s.bytes;
+    r.wanted = textureBytes_ + s.wanted;
+    r.uploaded = s.uploaded;
+    r.loss = s.loss;
+    return r;
+}
+
+uint32_t GpuResources::textureLevel(uint64_t assetId) const { return streamer_ ? streamer_->firstLevel(assetId) : 0; }
+
+bool GpuResources::textureLoading(uint64_t assetId) const {
+    if (assetId == 0) return false;
+    const auto it = texturesByAsset_.find(assetId);
+    if (it == texturesByAsset_.end()) return true;
+    return it->second != 0 && streamer_ && streamer_->contains(assetId);  // (its first levels are there, others were asked for)
+}
+
 rhi::TextureView GpuResources::textureView(uint64_t assetId, uint32_t* width, uint32_t* height) {
     const TextureHandle t = textureFor(assetId);
     if (t == 0 || t >= textures_.size()) return {};
+    if (streamer_ && streamer_->contains(assetId) && !streamer_->require(assetId, UINT32_MAX, true)) {
+        if (async_) return {};
+        loadRestNow(assetId, t);
+    }
     if (width) *width = textures_[t].width;
     if (height) *height = textures_[t].height;
+    return textures_[t].image.view;
+}
+
+rhi::TextureView GpuResources::textureAtLeast(uint64_t assetId, uint32_t side, uint32_t* width, uint32_t* height) {
+    const TextureHandle t = textureFor(assetId);
+    if (t == 0 || t >= textures_.size()) return {};
+    uint32_t level = 0;
+    if (streamer_ && streamer_->contains(assetId)) {
+        if (!streamer_->require(assetId, side)) return {};
+        level = streamer_->firstLevel(assetId);
+    }
+    if (width) *width = std::max(textures_[t].width >> level, 1u);
+    if (height) *height = std::max(textures_[t].height >> level, 1u);
     return textures_[t].image.view;
 }
 
@@ -1101,8 +1282,16 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
     if (!ctx_ || assetId == 0) return;
     shadowPlanner_->clearCache();  // handles of meshes / shaders may be reused for different content
     if (async_) async_->textureTickets.erase(assetId);
-    if (managedLoads_) managedLoads_->textures.erase(assetId);
-    if (managedAssets()) AssetManager::instance().invalidate<TextureData>(assetId);  // the file is read again
+    if (managedLoads_) {
+        managedLoads_->textures.erase(assetId);
+        managedLoads_->files.erase(assetId);
+        managedLoads_->wholeTextures.erase(assetId);
+    }
+    if (streamer_) streamer_->remove(assetId);
+    if (managedAssets()) {  // the file is read again
+        AssetManager::instance().invalidate<TextureData>(assetId);
+        AssetManager::instance().invalidate<TextureFile>(assetId);
+    }
     invalidateMesh(assetId);
     if (auto it = texturesByAsset_.find(assetId); it != texturesByAsset_.end()) {
         if (it->second >= 4) destroyTexture(textures_[it->second]);
@@ -1123,8 +1312,12 @@ void SceneRenderer::invalidateAllAssets() {
     if (managedLoads_) {
         managedLoads_->meshes.clear();
         managedLoads_->textures.clear();
+        managedLoads_->files.clear();
+        managedLoads_->wholeTextures.clear();
     }
+    if (streamer_) streamer_->clear();
     if (managedAssets()) {
+        AssetManager::instance().invalidateAll<TextureFile>(true);
         AssetManager::instance().invalidateAll<MeshData>(true);
         AssetManager::instance().invalidateAll<TextureData>(true);
     }
@@ -1141,6 +1334,27 @@ void SceneRenderer::invalidateAllAssets() {
     dropAssetMaterials();
 }
 
+void SceneRenderer::setTextureStreaming(const TextureStreaming& settings) {
+    const bool toggled = settings.enabled != textureStreaming_.enabled;
+    textureStreaming_ = settings;
+    if (!ctx_ || !toggled) return;
+    // textures are read again, the other way (render textures stay)
+    if (settings.enabled) streamer_ = std::make_unique<TextureStreamer>(*ctx_);
+    else streamer_.reset();
+    if (managedLoads_) {
+        managedLoads_->textures.clear();
+        managedLoads_->files.clear();
+    }
+    std::erase_if(texturesByAsset_, [this](const auto& entry) {
+        if (entry.second >= 4 && textures_[entry.second].renderTexture) return false;
+        if (entry.second >= 4) destroyTexture(textures_[entry.second]);
+        return true;
+    });
+    for (GpuMaterial& m : materials_)
+        if (m.alive) m.dirty = true;
+    for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(0);
+}
+
 void MaterialSystem::prepareMaterial(GpuMaterial& m) {
     if (!m.dirty) return;
     m.dirty = false;
@@ -1155,6 +1369,7 @@ void MaterialSystem::prepareMaterial(GpuMaterial& m) {
         }
     std::vector<AssetId> ids;
     materialTextures(shader, &m.values, ids);
+    m.textureIds.assign(ids.begin(), ids.end());
 
     // what the shader samples in each slot (the renderer's white texture where it has none)
     TextureTable::Entry images[kMaxMaterialTextures];

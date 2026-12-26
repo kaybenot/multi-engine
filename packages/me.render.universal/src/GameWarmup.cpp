@@ -15,6 +15,7 @@
 #include "me/core/Log.h"
 #include "me/core/UserFolders.h"
 #include "me/maps/Maps.h"
+#include "me/rendering/RenderingAssets.h"
 #include "me/replication/ClientHost.h"
 #include "me/rhi/PipelineCacheFile.h"
 #include "me/world/World.h"
@@ -270,6 +271,7 @@ ShaderWarmup::Request GameWarmup::mapRequest(const std::string& name) const {
 // ever has in memory.
 void GameWarmup::preloadMap(const std::string& name) {
     preloaded_.clear();
+    preloadedTextures_.clear();
     AssetManager& manager = AssetManager::instance();
     manager.trim(1);
     if (!setup_.maps || !setup_.assets || setup_.assets != activeAssets()) return;
@@ -280,8 +282,18 @@ void GameWarmup::preloadMap(const std::string& name) {
                                                     AssetType::UiDocument,  AssetType::UiStyleSheet, AssetType::Foliage,       AssetType::VolumeProfile,
                                                     AssetType::Terrain,     AssetType::TerrainMaterial, AssetType::VisualEffect,
                                                     AssetType::Vegetation,  AssetType::VegetationMap,   AssetType::SoftBody,
-                                                    AssetType::ReflectionProbe, AssetType::LightProbes};
-    preloaded_ = manager.preloadSet(mapAssetReferences(*map, setup_.content, *setup_.assets, types));
+                                                    AssetType::ReflectionProbe, AssetType::LightProbes, AssetType::LensFlare};
+    std::vector<AssetId> assets = mapAssetReferences(*map, setup_.content, *setup_.assets, types);
+    if (setup_.renderer && !setup_.renderer->textureStreaming().enabled) {  // textures as a whole, not only their small levels
+        registerRenderingAssetLoaders();
+        std::erase_if(assets, [&](AssetId id) {
+            const AssetInfo* info = setup_.assets->find(id);
+            if (!info || info->type != AssetType::Texture) return false;
+            preloadedTextures_.push_back(manager.load<TextureData>(id));
+            return true;
+        });
+    }
+    preloaded_ = manager.preloadSet(assets);
 }
 
 uint64_t GameWarmup::begin(uint32_t scope, const std::string& map, const std::string& label) {
@@ -351,7 +363,10 @@ void GameWarmup::update(ClientHost* host, bool hasCamera, double budgetMs) {
     phase_ = phase;
     if (!setup_.editor && device.pipelinePhase() != phase) device.setPipelinePhase(phase);
     // the game is played: whoever needs the map's assets has them by now (meshes and textures are on the GPU)
-    if (phase == rhi::PipelinePhase::Gameplay && !preloaded_.empty() && preloaded_.ready()) preloaded_.clear();
+    if (phase == rhi::PipelinePhase::Gameplay && !(preloaded_.empty() && preloadedTextures_.empty()) && preloaded_.ready()) {
+        preloaded_.clear();
+        preloadedTextures_.clear();
+    }
 }
 
 namespace {

@@ -49,6 +49,9 @@ bool buildGameView(const GameViewParams& params, SceneView& view);
 void applyGameQuality(SceneRenderer& renderer, const RenderingSettings& settings);
 // Back to the project's settings (the editor's Scene view shares the renderer with the Game view).
 void applyProjectQuality(SceneRenderer& renderer, const RenderingSettings& settings);
+/// Texture streaming as the project, the quality level in use and the player's choice (C#: GraphicsSettings.TextureMemoryMB)
+/// say. The two above do it too; for a renderer that loads assets before it draws.
+void applyTextureStreaming(SceneRenderer& renderer, const RenderingSettings& settings);
 
 /// Every frame, after the game's view: asks for the quality level's frame generation (`generate`: the view fills the game's
 /// window; else it stops) and tells what runs (upscalingInfo()). quality null: no game is drawn.

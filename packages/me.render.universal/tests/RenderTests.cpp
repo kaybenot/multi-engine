@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lean-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -29,11 +29,13 @@
 
 #include "ClusteredForward.h"
 #include "DeferredLighting.h"
+#include "LensLight.h"
 #include "MeshArena.h"
 #include "SceneRendererInternal.h"
 #include "Shadows.h"
 #include "Sky.h"
 #include "TextureCompression.h"
+#include "TextureStreamer.h"
 #include "me/render/TextureUpload.h"
 #include "TerrainRendering.h"
 #include "WaterRenderer.h"
@@ -46,6 +48,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
+#include "me/render/PostProcess.h"
 #include "me/render/Upscaler.h"
 #include "me/render/VulkanAddon.h"
 #include "me/render/VulkanContext.h"
@@ -55,6 +58,8 @@
 #include "me/render/SurfaceUv.h"
 #include "me/render/WorldView.h"
 #include "me/render/ClientFrame.h"
+#include "me/assets/AssetManager.h"
+#include "me/rendering/LensFlare.h"
 #include "me/rendering/PlacedDecals.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/ReflectionProbe.h"
@@ -456,7 +461,7 @@ bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light 
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
 bool g_stillOnly = false;     // --still-only: of the GPU tests only what a view keeps of its last frame
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
-bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats of textures
+bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats and the streaming of textures
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
 bool g_probesOnly = false;     // --reflection-probes-only: of the GPU tests only reflection probes
 bool g_decalsOnly = false;     // --decals-only: of the GPU tests only decals
@@ -465,11 +470,13 @@ bool g_vegetationOnly = false;  // --vegetation-only: of the GPU tests only the 
 bool g_terrainOnly = false;   // --terrain-only: of the GPU tests only worlds of many terrains, depth far away and simplified meshes
 bool g_deformedOnly = false;  // --deformed-only: of the GPU tests only meshes with vertices of their own (cloth)
 bool g_materialsOnly = false;  // --materials-only: of the GPU tests only Standard Lit's maps, Layered Lit and normal maps placed in the world
+bool g_lensOnly = false;      // --lens-only: of the GPU tests only light shafts and lens flares
 bool g_lightPatternsOnly = false;  // --light-patterns-only: cookies and IES profiles
 bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear coat, cloth and glass
 bool g_leanOnly = false;      // --lean-only: of the GPU tests only lean pipelines
 bool g_lean = false;          // --lean: every GPU test draws with lean pipelines
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
+bool g_hdrOnly = false;       // --hdr-only: of the GPU tests only HDR on the display
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -549,7 +556,9 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "vegetation_test.inl"
 #include "upscaling_test.inl"
 #include "vendor_test.inl"
+#include "hdr_test.inl"
 #include "texture_test.inl"
+#include "texture_streaming_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
 // and the editor's Game view do): each picture lands where it belongs. The cameras look at nothing, so each shows
@@ -1005,6 +1014,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 #include "layers_test.inl"
 #include "world_normals_test.inl"
 #include "light_patterns_test.inl"
+#include "lens_test.inl"
 #include "lean_test.inl"
 
 #include "occlusion_test.inl"
@@ -2082,7 +2092,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Always);
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_leanOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly) {
+        if (g_lensOnly) testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
@@ -2101,6 +2112,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCameraEffects(app, scene, outPrefix);
         }
         if (g_upscalingOnly) testUpscaling(app, scene, outPrefix);
+        if (g_hdrOnly) testHdr(app, scene, outPrefix);
         if (g_uiOnly) {
             testUiTextures(app, scene, outPrefix);
             testUiLayers(app, scene, outPrefix);
@@ -2128,7 +2140,10 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_stillOnly || g_occlusionOnly) testStillObjects(app, scene, outPrefix);
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
-        if (g_texturesOnly) testTextureFormats(app, scene, outPrefix);
+        if (g_texturesOnly) {
+            testTextureFormats(app, scene, outPrefix);
+            testTextureStreaming(app, scene, outPrefix);
+        }
         if (g_probesOnly) testReflectionProbes(app, scene, outPrefix, compat);
         if (g_decalsOnly) testDecals(app, scene, outPrefix, compat);
         app.device().waitIdle();
@@ -3269,6 +3284,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testMaterialTypes(app, scene, outPrefix);
     testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
     testLightPatterns(app, scene, outPrefix);
+    testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
     testLeanPipelines(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);
@@ -3286,6 +3302,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testMaterialValues(app, fresh, outPrefix);
             testMaterialBatching(app, fresh, outPrefix);
             testTextureFormats(app, fresh, outPrefix);
+            testTextureStreaming(app, fresh, outPrefix);
             testAnimatedBatching(app, fresh, outPrefix);
             testDeformedMeshes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
@@ -3757,6 +3774,7 @@ void testCameraPlan() {
 
     testCameraQuality();
     testUpscalingSettings();
+    testHdrNumbers();
 
     // .rendertexture: the size, clamped; what is not JSON is refused
     RenderTextureAsset rt;
@@ -4143,12 +4161,14 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--upscaling-only") == 0) g_upscalingOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
+        else if (std::strcmp(argv[i], "--hdr-only") == 0) g_hdrOnly = true;
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
         else if (std::strcmp(argv[i], "--vendors") == 0 && i + 1 < argc) vendorPackages = argv[++i];
         else if (std::strcmp(argv[i], "--materials-only") == 0) g_materialsOnly = true;
         else if (std::strcmp(argv[i], "--light-patterns-only") == 0) g_lightPatternsOnly = true;
+        else if (std::strcmp(argv[i], "--lens-only") == 0) g_lensOnly = true;
         else if (std::strcmp(argv[i], "--material-types-only") == 0) g_materialTypesOnly = true;
         else if (std::strcmp(argv[i], "--lean-only") == 0) g_leanOnly = true;
         else if (std::strcmp(argv[i], "--lean") == 0) g_lean = true;
@@ -4178,10 +4198,13 @@ int main(int argc, char** argv) {
     testVolumes();
     testLightBaking();
     testSunTransmittance();
+    testLensGhosts();
+    testLampLight();
     testShaderVariants();
     testDepthOnlyVertices();
     testLeanCode();
     testShaderTrace();
+    testTexturePlan();
     // what the packages register when they are loaded: terrains, water, effects
     registerTerrainRendering();
     registerVegetationRendering();

@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "me/assets/AssetManager.h"
+#include "me/assets/Texture.h"
 #include "me/render/ShaderWarmup.h"
 #include "me/rendering/RenderingSettings.h"
 
@@ -96,6 +97,7 @@ private:
     Setup setup_;
     std::unique_ptr<ShaderWarmup> warmup_;
     std::vector<uint64_t> blocking_;  // warm-ups the game waits for
+    std::vector<AssetRef<TextureData>> preloadedTextures_;  // without texture streaming
     AssetSet preloaded_;              // the map's assets, kept in memory until the game is played
     uint64_t firstLaunchId_ = 0;
     bool firstLaunch_ = false;

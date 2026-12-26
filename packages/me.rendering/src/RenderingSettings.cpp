@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
+#include <utility>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
@@ -266,6 +268,7 @@ json QualityLevel::write() const {
             {"maxDecals", maxDecals},
             {"decalResolution", decalResolution},
             {"lodPixelError", lodPixelError},
+            {"textureMemoryMB", textureMemoryMB},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
             {"vfxParticleBudget", vfxParticleBudget},
@@ -322,6 +325,7 @@ void QualityLevel::read(const json& j) {
     decalResolution = std::bit_floor(std::clamp<uint32_t>(decalResolution, 16, 8192));
     jsonRead(j, "lodPixelError", lodPixelError);
     lodPixelError = std::max(lodPixelError, 0.0f);
+    jsonRead(j, "textureMemoryMB", textureMemoryMB);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
     jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
     jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
@@ -362,6 +366,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.maxDecals = 128;
     low.decalResolution = 256;
     low.lodPixelError = 2.0f;
+    low.textureMemoryMB = 512;
     low.vfxSpawnScale = 0.5f;
     low.vfxDistanceScale = 0.6f;
     low.vfxParticleBudget = 512u << 10;
@@ -382,6 +387,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.liveLightCharacters = 16;
     medium.maxDecals = 256;
     medium.lodPixelError = 1.5f;
+    medium.textureMemoryMB = 1024;
     medium.vfxSpawnScale = 0.75f;
     medium.vfxDistanceScale = 0.8f;
     medium.vfxParticleBudget = 1u << 20;
@@ -405,6 +411,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.refractionLayers = 4;
     ultra.maxDecals = 2048;
     ultra.decalResolution = 1024;
+    ultra.textureMemoryMB = 4096;
     ultra.vfxDistanceScale = 1.5f;
     ultra.vfxParticleBudget = 4u << 20;
     return {low, medium, high, ultra};
@@ -481,6 +488,18 @@ bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out) {
             any = true;
         }
     }
+    if (auto it = prefs.find(kDisplayHdrPrefsKey); it != prefs.end() && it->is_boolean()) {
+        out.hdr = it->get<bool>() ? 1 : 0;
+        any = true;
+    }
+    const std::pair<const char*, float*> nits[] = {
+        {kDisplayHdrPaperWhitePrefsKey, &out.hdrPaperWhite}, {kDisplayHdrPeakPrefsKey, &out.hdrPeak}, {kDisplayHdrUiPrefsKey, &out.hdrUi}};
+    for (const auto& [key, value] : nits)
+        if (auto it = prefs.find(key); it != prefs.end() && it->is_number())
+            if (const float n = it->get<float>(); std::isfinite(n) && n >= 0.0f) {
+                *value = n;
+                any = true;
+            }
     return any;
 }
 
@@ -540,6 +559,8 @@ json RenderingSettings::write() const {
             {"occlusionCulling", gpuWorkName(s.occlusionCulling)},
             {"meshArenaMB", s.meshArenaMB},
             {"meshMemoryMB", s.meshMemoryMB},
+            {"textureStreaming", s.textureStreaming},
+            {"textureUploadMB", s.textureUploadMB},
             {"maxPlacedDecals", s.maxPlacedDecals},
             {"materialBatching", s.materialBatching},
             {"shadows", s.shadows.write()},
@@ -569,6 +590,9 @@ void RenderingSettings::read(const json& j) {
     if (!gpuWorkFromName(gpuWork, s.occlusionCulling)) s.occlusionCulling = GpuWork::Auto;
     jsonRead(j, "meshArenaMB", s.meshArenaMB);
     jsonRead(j, "meshMemoryMB", s.meshMemoryMB);
+    jsonRead(j, "textureStreaming", s.textureStreaming);
+    jsonRead(j, "textureUploadMB", s.textureUploadMB);
+    s.textureUploadMB = std::max<uint32_t>(s.textureUploadMB, 1);
     jsonRead(j, "maxPlacedDecals", s.maxPlacedDecals);
     jsonRead(j, "materialBatching", s.materialBatching);
     if (j.is_object() && j.contains("shadows")) s.shadows.read(j["shadows"]);

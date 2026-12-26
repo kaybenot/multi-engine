@@ -201,6 +201,9 @@ public:
     void resized() { surfaceDirty_ = true; }
     // Vertical sync for the surface (configured again before the next frame).
     void setVsync(bool on);
+    // HDR in a browser: the canvas in half floats, with values above 1 shown brighter than white. Configured before the next frame.
+    void setHdr(bool on);
+    bool hdr() const { return hdr_; }
     WGPUDevice device() const { return device_; }
     WGPUTextureFormat surfaceFormat() const { return surfaceFormat_; }
     WGPUTextureView nativeView(rhi::TextureView view) const;
@@ -350,6 +353,9 @@ private:
     WGPUQueue queue_ = nullptr;
     WGPUSurface surface_ = nullptr;
     WGPUTextureFormat surfaceFormat_ = WGPUTextureFormat_BGRA8Unorm;
+    WGPUTextureFormat sdrFormat_ = WGPUTextureFormat_BGRA8Unorm;
+    bool hdr_ = false;
+    [[maybe_unused]] bool colorManaged_ = false;  // the canvas was configured for HDR
     WGPUPresentMode presentMode_ = WGPUPresentMode_Fifo;
     uint32_t surfaceWidth_ = 0, surfaceHeight_ = 0;
     bool surfaceDirty_ = true;

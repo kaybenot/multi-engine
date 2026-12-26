@@ -42,6 +42,7 @@ struct TextureData {
     TextureFormat format = TextureFormat::RGBA8;
     bool srgb = true;  // color data (false for normal maps, masks, data and HDR)
     bool lightProfile = false;  // of an IES file: how bright a lamp is in each direction, a panorama whose lower edge is its axis
+    bool whole = false;         // never streamed: loaded with all its levels (the import setting "Always sharp")
     std::vector<std::vector<uint8_t>> mips;  // mips[0] = the full size, every layer after the other; then halves
 
     /// A picture materials and the UI can show (no layers, no cube).

@@ -66,7 +66,7 @@ public readonly record struct DisplayChoice(WindowMode Mode, Resolution Resoluti
 /// DisplaySettings.Apply(Prefs, new DisplayChoice(WindowMode.Fullscreen, new Resolution(1920, 1080), VSync: true));
 /// </code>
 /// </example>
-public static class DisplaySettings
+public static partial class DisplaySettings
 {
     /// <summary>The prefs key of the window mode: "windowed", "borderless" or "fullscreen".</summary>
     public const string WindowModeKey = "display.windowMode";
@@ -203,7 +203,7 @@ public static class DisplaySettings
         return any ? new DisplayChoice(mode, resolution, vsync) : null;
     }
 
-    /// <summary>Forgets the player's choice, the frame rate limit too: the next start follows Project Settings → Player again.</summary>
+    /// <summary>Forgets the player's choice, the frame rate limit and HDR too: the next start follows Project Settings → Player again.</summary>
     /// <param name="prefs">The client's prefs.</param>
     public static void Reset(Prefs prefs)
     {
@@ -211,6 +211,10 @@ public static class DisplaySettings
         prefs.Delete(ResolutionKey);
         prefs.Delete(VSyncKey);
         prefs.Delete(FrameRateLimitKey);
+        prefs.Delete(HdrKey);
+        prefs.Delete(HdrPaperWhiteKey);
+        prefs.Delete(HdrPeakKey);
+        prefs.Delete(HdrUiKey);
         prefs.Save();
     }
 

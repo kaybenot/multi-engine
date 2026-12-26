@@ -65,7 +65,7 @@ Next:
 
 1. **Chunks per map** (Web builds have them since 2026-12-24: [web-builds.md](web-builds.md) §3.7; desktop builds do not, their content is on the disk anyway). One `Content.mepak` per game is simple but a client downloads and maps everything. Packages per map (from the asset set a map needs, which `preloadSet` and the warm-up already compute) would allow optional downloads and per-map audio banks.
 2. **Deleting files in a patch.** A tombstone record (method 2) that hides a file of an earlier package.
-3. **Seekable compressed files.** Large compressed files are unpacked whole when opened; frames of e.g. 256 KB would allow reading parts of them (big terrains, long cutscenes).
+3. **Seekable compressed files.** Done for textures: files over 256 KB are packed in parts of 256 KB, each a zstd frame of its own, after a skippable frame with their sizes, so [texture streaming](texture-streaming.md) reads single levels. Old readers see one file of several frames. Other large files (big terrains, long cutscenes) are still unpacked whole when opened.
 4. **A command line tool** (`mepak list | extract | verify`) for looking into builds; today only the API and the tests read packages.
 5. **Signing.** A hash of the table of contents signed at build time would let a client refuse modified packages (anti-cheat for competitive games); the per-file XXH64 is only for damage.
 6. **The editor's "Run build"** reads nothing from builds, so it needs no change; tools that look into a build folder (none yet) must go through `vfs::mountAll`.

@@ -204,6 +204,8 @@
     "{} exists already.": "{} już istnieje.",
     "Material of a Type": "Materiał danego typu",
     "(pick a type)": "(wybierz typ)",
-    "Light profile: how bright a real lamp is in each direction. Choose it as the Cookie of a Point or Spot Light; the light's Intensity stays its brightness.": "Profil światła: jak jasno prawdziwa lampa świeci w każdym kierunku. Wybierz go jako Cookie światła punktowego lub reflektora; o jasności nadal decyduje Intensity światła."
+    "Light profile: how bright a real lamp is in each direction. Choose it as the Cookie of a Point or Spot Light; the light's Intensity stays its brightness.": "Profil światła: jak jasno prawdziwa lampa świeci w każdym kierunku. Wybierz go jako Cookie światła punktowego lub reflektora; o jasności nadal decyduje Intensity światła.",
+    "Always sharp": "Zawsze ostra",
+    "Texture streaming leaves this texture alone: it is loaded whole and stays in memory. For textures whose size on the screen the engine cannot know.": "Stopniowe wczytywanie pomija tę teksturę: wczytuje się cała i zostaje w pamięci. Dla tekstur, których wielkości na ekranie silnik nie może znać."
   }
 }

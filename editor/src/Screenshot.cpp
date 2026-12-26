@@ -41,6 +41,11 @@ void EditorApp::updateScreenshots() {
             ++it;
             continue;
         }
+        if (it->sharpFrames > 0 && (scene_->loadingAssets() > 0 || !scene_->texturesSharp())) {
+            --it->sharpFrames;
+            ++it;
+            continue;
+        }
         uint32_t width = 0, height = 0;
         std::string error;
         if (it->game && !game_.visible()) error = "the Game view is not on screen (another tab is in front of it)";

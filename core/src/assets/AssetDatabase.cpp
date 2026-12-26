@@ -80,6 +80,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".vegmap") return AssetType::VegetationMap;
     if (ext == ".reflectionprobe") return AssetType::ReflectionProbe;  // package me.rendering
     if (ext == ".lightprobes") return AssetType::LightProbes;  // package me.lightprobes
+    if (ext == ".lensflare") return AssetType::LensFlare;      // package me.rendering
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -114,6 +115,7 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::VegetationMap: return "vegetation map";
         case AssetType::ReflectionProbe: return "reflection probe";
         case AssetType::LightProbes: return "light probes";
+        case AssetType::LensFlare: return "lens flare";
         default: return "file";
     }
 }

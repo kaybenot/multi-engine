@@ -4,6 +4,7 @@
 // assets are made on first use and dropped when the asset changes, previews make their own. It knows which
 // pipeline of its shader a material draws with; it knows nothing about frames.
 #include <array>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -14,6 +15,7 @@
 namespace me::render {
 
 class SurfaceUv;
+class SurfaceCamera;
 
 /// What a material looks like to rays through the scene (MaterialSystem::materialLook): its constants and where its textures
 /// are, found by the names of its properties; what its graph computes in between is not followed.
@@ -120,9 +122,30 @@ protected:
         bool lookKnown = false;           // materialLook() without values of an entity
         MaterialLook look;
         bool dirty = true;                // descriptor set / block to (re)build
+        // ---- texture streaming (TextureWants.cpp)
+        std::vector<uint64_t> textureIds;  // the texture of every slot (prepareMaterial)
+        // How much of a texture's uvs lie between two places, per slot: that are 1 apart in the mesh's uvs, and 1 m apart.
+        struct TextureScale {
+            float uv = 1.0f, world = 0.0f;
+            bool sharpest = false;  // the shader names the level it reads: it must be the whole texture's
+        };
+        std::vector<TextureScale> scales;  // empty: not worked out yet
+        uint64_t scalesOf = 0;             // the `version` they were worked out for
+        float scaledAt = 0.0f;             // s
+        bool scaling = false;              // waits for it
+        // The smallest steps between two pixels on what is drawn with it, in the mesh's uvs and in meters; of what is in view
+        // and of the rest. Two spans of time take turns, so what is no longer there is forgotten.
+        struct Seen {
+            uint32_t epoch = 0;
+            float uv[2] = {INFINITY, INFINITY}, meters[2] = {INFINITY, INFINITY};
+        } seen[2];
     };
     MaterialHandle allocMaterial();
     void prepareMaterial(GpuMaterial& material);
+    const ShaderTrace* traceOf(ShaderHandle shader);  // its fragment stage for the CPU, made on first use (nullptr: it has none)
+    std::shared_ptr<SurfaceUv> traceMaterial(MaterialHandle material, const SceneInstance& instance, const MaterialValues* values);
+    // GpuMaterial::scales, by running its shader on the CPU (SurfaceUv.cpp).
+    void scaleTextures(MaterialHandle material, const SurfaceCamera& camera);
     void dropAssetMaterials();
     void dropTextured();
     void dropUnusedTextured();  // once a frame

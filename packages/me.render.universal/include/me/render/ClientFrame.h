@@ -169,7 +169,8 @@ private:
     size_t cameraTarget(EntityId camera);
     void releaseUnusedTargets();
     bool prepareCameraView(EntityId camera, size_t target, float aspect, const SceneLighting& lighting, CameraView& out);
-    void renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, const CameraView& view, uint32_t width, uint32_t height, bool warmupFrame);
+    void renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, const CameraView& view, uint32_t width, uint32_t height, const HdrState& hdr,
+                          bool warmupFrame);
 
     Config config_;
     std::chrono::steady_clock::time_point last_{};

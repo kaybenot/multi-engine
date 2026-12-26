@@ -10,6 +10,7 @@
 
 #include "LightProfile.h"
 #include "TextureCompression.h"
+#include "me/assets/TextureFile.h"
 #include "me/testing/Check.h"
 
 using namespace me;
@@ -365,9 +366,68 @@ void testLightProfiles() {
     CHECK(packHdr(t) && t.lightProfile);
 }
 
+// A file read level by level (texture streaming): what the whole file gives, whatever the device can sample.
+void testLevels() {
+    std::printf("levels of a file\n");
+    std::string error;
+    const auto compare = [&](const fs::path& path, uint32_t tail) {
+        TextureFile f;
+        TextureData whole, levels;
+        CHECK(readTextureFile(path, f, &error) && readTextureForDevice(path, whole, &error));
+        CHECK(f.levels == whole.mips.size() && f.tailLevel == tail && f.format == whole.format && f.width == whole.width && f.height == whole.height);
+        CHECK(f.tail.mips.size() == f.levels - f.tailLevel && f.canStart(f.tailLevel) && f.canStart(0));
+        uint64_t bytes = 0;
+        for (uint32_t l = f.levels; l-- > 0;) {
+            CHECK(f.levelBytes(l) == whole.mips[l].size() && f.bytesFrom(l) == (bytes += whole.mips[l].size()));
+            std::vector<uint8_t> one(whole.mips[l].size()), rows(whole.mips[l].size());
+            CHECK(readTextureLevel(f, l, one.data(), &error) && one == whole.mips[l]);
+            for (uint32_t r = 0; r < f.levelRows(l); r += 7) CHECK(readTextureRows(f, l, r, std::min(7u, f.levelRows(l) - r), rows.data(), &error));
+            CHECK(rows == whole.mips[l]);
+            if (l >= f.tailLevel) CHECK(f.tail.mips[l - f.tailLevel] == whole.mips[l]);
+        }
+        CHECK(readTextureLevels(f, levels, &error) && levels.mips == whole.mips && levels.srgb == whole.srgb);
+    };
+    const fs::path plain = workFolder() / "levels.tex", packed = workFolder() / "levels_bc7.tex", odd = workFolder() / "levels_odd.tex", small = workFolder() / "levels_small.tex";
+    TextureData t = picture(512, 256, false);
+    generateMips(t);
+    CHECK(writeTexture(plain, t));
+    compare(plain, 2);
+    CHECK(compressTexture(t, TextureFormat::BC7) && writeTexture(packed, t));
+    compare(packed, 2);
+    t = picture(500, 300, false);  // 250 x 150 has no whole blocks: WebGPU cannot start with it
+    generateMips(t);
+    CHECK(compressTexture(t, TextureFormat::BC1) && writeTexture(odd, t));
+    compare(odd, 0);  // (at most kSmallBytes: nothing but tail)
+    t = picture(1000, 600, false);
+    generateMips(t);
+    CHECK(compressTexture(t, TextureFormat::BC7) && writeTexture(odd, t));
+    TextureFile f;
+    CHECK(readTextureFile(odd, f, &error) && f.canStart(1) && f.canStart(3));
+    setBlockSupport(BlockSupport::Multiples);
+    CHECK(readTextureFile(odd, f, &error) && f.canStart(0) && f.canStart(1) && !f.canStart(2) && f.canStart(f.tailLevel));
+    compare(packed, 2);
+    setBlockSupport(BlockSupport::None);  // unpacked while it is read
+    compare(packed, 2);
+    setBlockSupport(BlockSupport::Any);
+    t = picture(64, 64, false);
+    generateMips(t);
+    t.whole = true;
+    CHECK(writeTexture(small, t));
+    compare(small, 0);
+    TextureData back;
+    CHECK(readTexture(small, back) && back.whole);
+    // layers are not read level by level; a file cut short is an error, not a crash
+    t = picture(64, 64, false, 3);
+    CHECK(writeTexture(small, t) && readTextureFile(small, f, &error) && f.levels == 0);
+    fs::resize_file(plain, fs::file_size(plain) / 2);
+    CHECK(!readTextureFile(plain, f, &error) && !error.empty());
+    CHECK(!readTextureFile(workFolder() / "nothing.tex", f, &error));
+}
+
 }  // namespace
 
 int main() {
+    testLevels();
     testNumbers();
     testFiles();
     testMips();

@@ -49,6 +49,7 @@ me_add_package(
         ${_fonts}
         src/InputCollector.cpp
         src/RenderGraph.cpp
+        src/Hdr.cpp
         src/FrameGeneration.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
         ${_vulkan_sources}
@@ -61,6 +62,12 @@ else()
     add_library(MultiEngine::volk ALIAS me_volk)
 endif()
 target_include_directories(me_graphics PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
+# HDR displays (src/Hdr.cpp): the finished frame in the display's encoding
+if(NOT ME_PLATFORM_WEB)  # (a browser takes the frame as it is: extended sRGB)
+    me_add_shaders(me_graphics_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders display:vsDisplay:vertex display:psDisplay:fragment)
+    add_dependencies(me_graphics me_graphics_shaders)
+endif()
 
 if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     add_executable(font_tests tests/FontTests.cpp)

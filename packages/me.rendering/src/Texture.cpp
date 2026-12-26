@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 
+#include "me/assets/TextureFile.h"
 #include "me/core/JobSystem.h"
 #include "me/core/VirtualFiles.h"
 
@@ -35,7 +36,7 @@ namespace fs = std::filesystem;
 namespace {
 constexpr uint32_t kMagic = 0x5845544D;  // "MTEX"
 constexpr uint32_t kVersion = 2;         // 1: RGBA8 only (width, height, sRGB, mips)
-constexpr uint32_t kFlagSrgb = 1, kFlagCube = 2, kFlagLightProfile = 4;
+constexpr uint32_t kFlagSrgb = 1, kFlagCube = 2, kFlagLightProfile = 4, kFlagWhole = 8;
 constexpr uint32_t kMaxSide = 32768, kMaxLayers = 16384;
 
 float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
@@ -158,7 +159,8 @@ bool writeTexture(const fs::path& path, const TextureData& texture, std::string*
     put(texture.width);
     put(texture.height);
     put(texture.layers);
-    put((texture.srgb ? kFlagSrgb : 0) | (texture.cube ? kFlagCube : 0) | (texture.lightProfile ? kFlagLightProfile : 0));
+    put((texture.srgb ? kFlagSrgb : 0) | (texture.cube ? kFlagCube : 0) | (texture.lightProfile ? kFlagLightProfile : 0) |
+        (texture.whole ? kFlagWhole : 0));
     put(static_cast<uint32_t>(texture.format));
     put(static_cast<uint32_t>(texture.mips.size()));
     for (const auto& mip : texture.mips) out.write(reinterpret_cast<const char*>(mip.data()), static_cast<std::streamsize>(mip.size()));
@@ -166,6 +168,33 @@ bool writeTexture(const fs::path& path, const TextureData& texture, std::string*
     if (!out && error) *error = "write failed: " + path.string();
     return static_cast<bool>(out);
 }
+
+namespace {
+// Reads what stands before the levels. `at`: where they start. Version 1 has the size of every level before it.
+bool readHeader(vfs::File& in, TextureData& texture, uint32_t& version, uint32_t& mipCount, uint64_t& at, const char*& why) {
+    uint32_t head[8] = {};
+    const size_t got = in.read(0, head, sizeof head);
+    version = got >= 8 ? head[1] : 0;
+    why = "not a texture (or of a newer engine, reimport it)";
+    if (got < 24 || head[0] != kMagic || version < 1 || version > kVersion || (version >= 2 && got < 32)) return false;
+    texture.width = head[2];
+    texture.height = head[3];
+    const uint32_t flags = version >= 2 ? head[5] : head[4], format = version >= 2 ? head[6] : 0;
+    mipCount = version >= 2 ? head[7] : head[5];
+    if (version >= 2) texture.layers = head[4];
+    texture.srgb = (flags & kFlagSrgb) != 0;
+    texture.cube = version >= 2 && (flags & kFlagCube) != 0;
+    texture.lightProfile = version >= 2 && (flags & kFlagLightProfile) != 0;
+    texture.whole = version >= 2 && (flags & kFlagWhole) != 0;
+    at = version >= 2 ? 32 : 24;
+    why = "broken texture";
+    if (mipCount == 0 || mipCount > 16 || texture.width == 0 || texture.height == 0 || texture.width > kMaxSide || texture.height > kMaxSide || texture.layers == 0 ||
+        texture.layers > kMaxLayers || format >= kTextureFormats || (texture.cube && texture.layers % 6 != 0))
+        return false;
+    texture.format = static_cast<TextureFormat>(format);
+    return true;
+}
+}  // namespace
 
 bool readTexture(const fs::path& path, TextureData& texture, std::string* error) {
     texture = TextureData{};
@@ -177,35 +206,20 @@ bool readTexture(const fs::path& path, TextureData& texture, std::string* error)
     auto in = vfs::open(path);  // loose, or in a game build's content package
     if (!in) return fail("cannot open");
     const uint64_t size = in->size();
+    uint32_t version = 0, mipCount = 0;
     uint64_t at = 0;
-    bool ok = true;
-    auto get = [&]() {
-        uint32_t v = 0;
-        if (!ok || at + 4 > size || in->read(at, &v, 4) != 4) ok = false;
-        at += 4;
-        return ok ? v : 0u;
-    };
-    const uint32_t magic = get(), version = get();
-    if (!ok || magic != kMagic || version < 1 || version > kVersion) return fail("not a texture (or of a newer engine, reimport it)");
-    texture.width = get();
-    texture.height = get();
-    if (version >= 2) texture.layers = get();
-    const uint32_t flags = get();
-    texture.srgb = (flags & kFlagSrgb) != 0;
-    texture.cube = version >= 2 && (flags & kFlagCube) != 0;
-    texture.lightProfile = version >= 2 && (flags & kFlagLightProfile) != 0;
-    const uint32_t format = version >= 2 ? get() : 0;
-    const uint32_t mipCount = get();
-    if (!ok || mipCount == 0 || mipCount > 16 || texture.width == 0 || texture.height == 0 || texture.width > kMaxSide || texture.height > kMaxSide ||
-        texture.layers == 0 || texture.layers > kMaxLayers || format >= kTextureFormats || (texture.cube && texture.layers % 6 != 0))
-        return fail("broken texture");
-    texture.format = static_cast<TextureFormat>(format);
+    const char* why = "";
+    if (!readHeader(*in, texture, version, mipCount, at, why)) return fail(why);
     texture.mips.resize(mipCount);
     uint32_t w = texture.width, h = texture.height;
     for (auto& mip : texture.mips) {
         const uint64_t bytes = textureLevelBytes(texture.format, w, h) * texture.layers;
-        if (version == 1 && get() != bytes) ok = false;
-        if (!ok || bytes > size || at > size - bytes) return fail("truncated texture");
+        if (version == 1) {
+            uint32_t said = 0;
+            if (in->read(at, &said, 4) != 4 || said != bytes) return fail("truncated texture");
+            at += 4;
+        }
+        if (bytes > size || at > size - bytes) return fail("truncated texture");
         mip.resize(static_cast<size_t>(bytes));
         if (in->read(at, mip.data(), mip.size()) != mip.size()) return fail("truncated texture");
         at += bytes;
@@ -355,6 +369,109 @@ bool blocksUsable(const TextureData& texture, BlockSupport support) {
 bool readTextureForDevice(const fs::path& path, TextureData& texture, std::string* error) {
     if (!readTexture(path, texture, error)) return false;
     return blocksUsable(texture, blockSupport()) || decompressTexture(texture);
+}
+
+// ------------------------------------------------------------------------------------------------ level by level
+
+uint64_t TextureFile::bytesFrom(uint32_t level) const {
+    uint64_t total = 0;
+    for (; level < levels; ++level) total += levelBytes(level);
+    return total;
+}
+
+bool TextureFile::canStart(uint32_t level) const {
+    return !isCompressed(format) || blockSupport() != BlockSupport::Multiples || (levelWidth(level) % 4 == 0 && levelHeight(level) % 4 == 0);
+}
+
+bool readTextureFile(const fs::path& path, TextureFile& out, std::string* error) {
+    out = TextureFile{};
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why + ": " + path.string();
+        out = TextureFile{};
+        return false;
+    };
+    auto in = vfs::open(path);
+    if (!in) return fail("cannot open");
+    TextureData head;
+    uint32_t version = 0, mipCount = 0;
+    uint64_t at = 0;
+    const char* why = "";
+    if (!readHeader(*in, head, version, mipCount, at, why)) return fail(why);
+    if (!head.flat()) return true;  // (levels = 0)
+    out.path = path;
+    out.width = head.width;
+    out.height = head.height;
+    out.stored = head.format;
+    out.srgb = head.srgb;
+    out.lightProfile = head.lightProfile;
+    out.levels = mipCount;
+    out.format = blocksUsable(head, blockSupport()) ? head.format : head.format == TextureFormat::BC6H ? TextureFormat::RGB9E5 : TextureFormat::RGBA8;
+    for (uint32_t i = 0; i < mipCount; ++i) {
+        if (version == 1) at += 4;
+        out.offsets[i] = at;
+        at += textureLevelBytes(out.stored, out.levelWidth(i), out.levelHeight(i));
+    }
+    if (at > in->size()) return fail("truncated texture");
+
+    if (!head.whole && out.bytesFrom(0) > TextureFile::kSmallBytes)
+        for (uint32_t i = 0; i < mipCount; ++i)
+            if (out.canStart(i)) {
+                out.tailLevel = i;
+                if (std::max(out.levelWidth(i), out.levelHeight(i)) <= TextureFile::kTailSide) break;
+            }
+    out.tail.width = out.levelWidth(out.tailLevel);
+    out.tail.height = out.levelHeight(out.tailLevel);
+    out.tail.format = out.format;
+    out.tail.srgb = out.srgb;
+    out.tail.lightProfile = out.lightProfile;
+    for (uint32_t i = out.tailLevel; i < mipCount; ++i) {
+        std::vector<uint8_t>& level = out.tail.mips.emplace_back(static_cast<size_t>(out.levelBytes(i)));
+        if (!readTextureLevel(out, i, level.data(), error)) {
+            out = TextureFile{};
+            return false;
+        }
+    }
+    return true;
+}
+
+bool readTextureLevel(const TextureFile& file, uint32_t level, void* dst, std::string* error) {
+    return level < file.levels && readTextureRows(file, level, 0, file.levelRows(level), dst, error);
+}
+
+bool readTextureRows(const TextureFile& file, uint32_t level, uint32_t firstRow, uint32_t rows, void* dst, std::string* error) {
+    if (level >= file.levels || rows == 0 || firstRow >= file.levelRows(level) || rows > file.levelRows(level) - firstRow) return false;
+    const uint32_t w = file.levelWidth(level), h = file.levelHeight(level), texels = isCompressed(file.stored) ? 4 : 1;
+    const uint64_t rowBytes = textureLevelBytes(file.stored, w, 1);
+    const size_t bytes = static_cast<size_t>(rowBytes * rows);
+    auto in = vfs::open(file.path, error);
+    if (!in) return false;
+    const bool plain = file.stored == file.format;
+    std::vector<uint8_t> blocks(plain ? 0 : bytes);
+    if (in->read(file.offsets[level] + rowBytes * firstRow, plain ? static_cast<uint8_t*>(dst) + rowBytes * firstRow : blocks.data(), bytes) != bytes) {
+        if (error) *error = "truncated texture: " + file.path.string();
+        return false;
+    }
+    if (!plain)
+        unpackLevel(file.stored, blocks.data(), w, std::min(rows * texels, h - firstRow * texels), static_cast<uint8_t*>(dst) + size_t{firstRow} * texels * w * 4);
+    return true;
+}
+
+bool readTextureLevels(const TextureFile& file, TextureData& out, std::string* error) {
+    out = TextureData{};
+    out.width = file.width;
+    out.height = file.height;
+    out.format = file.format;
+    out.srgb = file.srgb;
+    out.lightProfile = file.lightProfile;
+    for (uint32_t i = 0; i < file.levels; ++i) {
+        if (i >= file.tailLevel) {
+            out.mips.push_back(file.tail.mips[i - file.tailLevel]);
+            continue;
+        }
+        out.mips.emplace_back(static_cast<size_t>(file.levelBytes(i)));
+        if (!readTextureLevel(file, i, out.mips.back().data(), error)) return false;
+    }
+    return true;
 }
 
 }  // namespace me
