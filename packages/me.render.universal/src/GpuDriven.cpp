@@ -175,7 +175,7 @@ bool SceneRenderer::partsOcclusionWanted(uint32_t parts) const {
 bool SceneRenderer::casterOcclusionWanted(const SceneView& view, size_t opaqueCount) const {
     if (!casterOcclusion_ || !occlusionWanted(opaqueCount)) return false;
     const SceneLighting& lighting = view.lighting;
-    if (!shadowsConfigured_ || !shadowSettings_.enabled || !lighting.sunShadows()) return false;
+    if (!shadowsConfigured_ || !shadowSettings_.enabled || !sunShadowsHere(lighting)) return false;
     return occlusionCulling_ == GpuWork::On || ctx_->caps().multiDrawIndirect;
 }
 

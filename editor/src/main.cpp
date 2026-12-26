@@ -36,11 +36,13 @@
 #include "LogBuffer.h"
 #include "VendorInstall.h"
 #include "me/assets/AssetManager.h"
+#include "me/core/FrameLimiter.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/editor/Platform.h"
 #include "me/core/Log.h"
 #include "me/render/AppWindow.h"
+#include "me/rendering/RenderingSettings.h"
 
 using namespace me;
 
@@ -234,6 +236,7 @@ int main(int argc, char** argv) {
     app.init(window, options);
     if (!options.background) window.show();  // the background: hidden until a tool asks (editor_window)
     std::string title;
+    FrameLimiter limiter;
 
     while (window.pollEvents([&](const SDL_Event& event) {
         app.onSdlEvent(event);  // the Game view's input, "Listen" for input bindings
@@ -282,6 +285,14 @@ int main(int argc, char** argv) {
             ME_PROFILE_WAIT("Frame limit");
             app.waitForWork(plan.minFrameMs);  // a tool call coming in ends the wait
         }
+        const int32_t fpsLimit = frameRateLimit();  // the game's, in play mode (0 otherwise)
+        const int64_t waitStart = static_cast<int64_t>(SDL_GetTicksNS());
+        if (const int64_t wait = limiter.remaining(waitStart, fpsLimit); wait > 0) {
+            ME_PROFILE_WAIT("Frame limit");
+            SDL_DelayPrecise(static_cast<Uint64>(wait));
+            perf::add(perf::Stat::WaitFrameLimit, static_cast<double>(static_cast<int64_t>(SDL_GetTicksNS()) - waitStart) * 1e-6);
+        }
+        limiter.started(static_cast<int64_t>(SDL_GetTicksNS()), fpsLimit);
     }
 
     SDL_HideWindow(window.window());  // closed at once for the user; saving and stopping servers follow

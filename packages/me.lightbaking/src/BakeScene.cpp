@@ -150,7 +150,7 @@ public:
     // Terrains, and whatever else packages have.
     void geometry() {
         std::vector<BakeGeometry> all;
-        BakeRegion region{settings_.origin, settings_.range, settings_.groundCell};
+        BakeRegion region{.origin = settings_.origin, .range = settings_.range, .groundCell = settings_.groundCell};
         region.landscape = !settings_.only;
         if (settings_.cache) {
             region.pieces = true;

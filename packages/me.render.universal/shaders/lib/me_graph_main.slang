@@ -121,6 +121,12 @@ float4 meScreenFromClip(float4 clip)
     return float4(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, clip.z / max(abs(clip.w), 1e-6), 1);
 }
 
+#if !ME_BACKEND_WEBGPU
+// Set by the renderer for passes without a fragment stage (shadow maps; kDepthOnlyConstant in SceneRendererInternal.h): the
+// driver then drops everything that does not move the vertex, and reads less of each vertex.
+[[vk::constant_id(64)]] const bool meDepthOnly = false;
+#endif
+
 [shader("vertex")]
 MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint instanceId : SV_VulkanInstanceID)
 {
@@ -179,6 +185,14 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     o.instRollHighlight = input.rollHighlight;
     o.instLight = uint3(input.light.x, instanceId, input.light.y);
     o.lightUv = input.lightUv;
+#if !ME_BACKEND_WEBGPU
+    if (meDepthOnly)
+    {
+        const float4 position = o.position;
+        o = (MEVaryings)0;
+        o.position = position;
+    }
+#endif
     return o;
 }
 

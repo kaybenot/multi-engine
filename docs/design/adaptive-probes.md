@@ -2,7 +2,7 @@
 
 Part 10 of the lighting plan. Builds on [light probes](light-probes.md): the same grid, the same functions in the shaders.
 
-Status: done (package ABI 81). Not measured on a real graphics card.
+Status: done (package ABI 81). Measured on an RTX 3070 (section 5).
 
 ## 1. Decision
 
@@ -68,12 +68,25 @@ With `followDay` each probe stores, besides the light of the lamps, its share of
 - A picture drawn with tiles from a file matches the lookup on the CPU as closely as one from memory (0.005).
 - A scene without probes, 640 x 360, `render_bench --scene simple` through Dawn: 0.89 s a frame on SwiftShader against 0.67 s before
   light probes, the shader's part for probes alone 0.13 s of it. A processor drawing the picture runs both sides of a branch, so it pays for
-  the probes' code in every lit pixel. A graphics card should skip the branch, which depends on the frame only: not measured.
-- Not measured: time per frame, time of relighting and of uploads on a real graphics card.
+  the probes' code in every lit pixel. A graphics card skips the branch, which depends on the frame only.
+
+On an NVIDIA RTX 3070 (driver 616.92, Release, `lightprobes_tests --measure`): 64 houses with a lamp each, a box of 168 x 24 x 168 m, 331 848 probes. The bake
+takes 4.9 s with 512 samples (26.6 MB), with the time of day 6.8 s (116 MB). Median times per frame:
+
+| | GPU, 1920 x 1080 | GPU, 2560 x 1440 | CPU |
+|---|---|---|---|
+| forward, no probes | 0.50 ms | 0.78 ms | 0.15 ms |
+| forward, probes | 1.37 ms | 2.27 ms | 0.17 ms |
+| deferred, no probes | 0.56 ms | 0.87 ms | 0.16 ms |
+| deferred, probes | 0.83 ms | 1.34 ms | 0.17 ms |
+
+- Driving through at 20 m/s with tiles from a file, 60 m around the camera: the slowest frame takes the CPU 1.9 ms, 1 % of the frames more than 1.2 to 1.6 ms.
+- A sun that moves in every frame costs 0.5 to 1.2 ms of the CPU for as long as it moves, tiles being lit again all the time. One that stands costs nothing.
+- Scenes without probes: compiling the probes out of the shaders gains 0.02 ms (1 to 1.5 %) at 1920 x 1080.
 
 ## 6. The file
 
-`.lightprobes` version 2: a head with the volume's settings, the suns and a directory (index, size, place of each tile), then the tiles, each of which can be read alone. A stamp in the head and in every tile tells when a file was replaced while the game had it open. Content packages store it uncompressed, because it is read in parts. Files of version 1 were never in a release and are refused with the advice to bake again.
+`.lightprobes` version 2: a head with the volume's settings, the suns and a directory (index, size, place of each tile), then the tiles, each of which can be read alone. A stamp in the head and in every tile tells when a file was replaced while the game had it open. Content packages store it uncompressed, because it is read in parts. Files of version 1 (engine 0.9.0) are refused with the advice to bake again.
 
 ## 7. Not covered
 

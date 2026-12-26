@@ -1,6 +1,7 @@
 // Edit > Project Settings: settings of the game (ProjectSettings/*.json). Core pages here,
 // module pages (Physics, ...) come from the modules.
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 #include <imgui.h>
@@ -317,6 +318,12 @@ void ProjectSettingsPanel::draw() {
         changed |= ImGui::Checkbox(tr("Fullscreen"), &s.player.fullscreen);
         changed |= ImGui::Checkbox(tr("V-Sync"), &s.player.vsync);
         help(tr("Wait for the monitor's refresh: no tearing, frame rate limited to the refresh rate."));
+        if (ImGui::DragInt(tr("Frame rate limit"), &s.player.frameRateLimit, 1.0f, 0, INT_MAX, s.player.frameRateLimit > 0 ? "%d FPS" : tr("none"))) {
+            s.player.frameRateLimit = std::max(s.player.frameRateLimit, 0);
+            changed = true;
+        }
+        help(tr("The most frames per second a game client draws, and the editor in play mode. 0: no limit. "
+                "The game can change it while it runs (C#: DisplaySettings.FrameRateLimit), e.g. from its settings menu."));
         ImGui::SeparatorText(tr("Prefs (local settings)"));
         changed |= ImGui::Checkbox(tr("Prefs in the game folder"), &s.player.prefsInGameFolder);
         help(tr("Off: each player's settings (Prefs in C#) are in their user folder, e.g. %APPDATA%\\Company\\Game\\prefs.json. "

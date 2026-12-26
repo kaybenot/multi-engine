@@ -199,6 +199,19 @@ public enum ScreenSpaceGIQuality
     High = 3,
 }
 
+/// <summary>Quality of live light from ray tracing (<see cref="GraphicsSettings.LiveLight"/>).</summary>
+public enum LiveLightQuality
+{
+    /// <summary>Off: the map's bake, light probes, screen-space GI and reflections.</summary>
+    Off = 0,
+    /// <summary>A ray per pixel of a quarter of the resolution in each axis.</summary>
+    Low = 1,
+    /// <summary>A ray per pixel of half the resolution in each axis.</summary>
+    Medium = 2,
+    /// <summary>Two rays per pixel of half the resolution in each axis.</summary>
+    High = 3,
+}
+
 /// <summary>The graphics API a player can choose (<see cref="GraphicsSettings.SetApi"/>).</summary>
 public enum GraphicsApi
 {
@@ -215,6 +228,9 @@ public static class GraphicsSettings
 {
     /// <summary>The prefs key the game client reads at start, before any script runs: "auto", "vulkan" or "webgpu".</summary>
     public const string ApiPrefsKey = "graphics.api";
+
+    [DllImport("me.rendering", EntryPoint = "meRenderingRayTracing")]
+    private static extern int NativeRayTracing();
 
     [DllImport("me.rendering", EntryPoint = "meRenderingGraphicsApiAvailable")]
     private static extern int NativeApiAvailable(int api);
@@ -320,6 +336,20 @@ public static class GraphicsSettings
         get { float v = NativeGetShadowOverride(4); return v < 0 ? null : (ScreenSpaceGIQuality)(int)(v + 0.5f); }
         set => NativeSetShadowOverride(4, value is null ? -1f : (float)(int)value.Value);
     }
+
+    /// <summary>
+    /// Live light from ray tracing for this player: <see cref="LiveLightQuality.Off"/> turns it off, Low / Medium / High
+    /// choose its quality; null = the quality level's setting. It only runs where the map's environment turns it on (the
+    /// Live Light effect of volumes) and the graphics card can (<see cref="LiveLightSupported"/>).
+    /// </summary>
+    public static LiveLightQuality? LiveLight
+    {
+        get { float v = NativeGetShadowOverride(5); return v < 0 ? null : (LiveLightQuality)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(5, value is null ? -1f : (float)(int)value.Value);
+    }
+
+    /// <summary>The graphics card has what <see cref="LiveLight"/> needs (ray tracing units, a driver that offers them).</summary>
+    public static bool LiveLightSupported => NativeRayTracing() != 0;
 
     /// <summary>
     /// The quality level the client renders with: an index into Project Settings &gt; Quality

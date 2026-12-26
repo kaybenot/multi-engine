@@ -53,7 +53,7 @@ constexpr const char* kExtension = ".lightprobes";
 
 /// How a volume is baked: kept in the .meta of its file, so that the next bake is like the last one.
 struct BakeQuality {
-    int samples = 512, bounces = 8;
+    int samples = 4096, bounces = 8;
     float tolerance = 5.0f;                // percent the light between probes may be off by
     int sunDirections = 16, daySamples = 128;  // for volumes that follow the day
     float portionMs = 8.0f;
@@ -221,7 +221,13 @@ public:
         q.sunDirections = std::max(q.sunDirections, 0);
         q.daySamples = std::max(q.daySamples, 1);
         if (busy()) {
-            ImGui::ProgressBar(progress(), ImVec2(-90.0f, 0));
+            // on a slow card a bake can take minutes: how long, for the choice between waiting and fewer samples
+            const float done = progress();
+            const double gone = std::chrono::duration<double>(std::chrono::steady_clock::now() - running_.began).count();
+            const double left = gone * (1.0 - done) / std::max(done, 0.01f);
+            std::string text;
+            if (bake_ && done > 0.1f && gone > 2.0) text = left < 90.0 ? trf("about {:.0f} s left", left) : trf("about {:.0f} min left", left / 60.0);
+            ImGui::ProgressBar(done, ImVec2(-90.0f, 0), text.empty() ? nullptr : text.c_str());
             ImGui::SameLine();
             if (ui::button(tr("Cancel"))) drop("The bake was cancelled.");
         } else {
@@ -719,7 +725,7 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
                        "follows the sky and the sun: the sun's mode should be Mixed then.",
         .input = ToolSchema()
                      .integer("entity", "The entity with the LightProbeVolume (default: all of the scene's volumes)")
-                     .integer("samples", "Paths of light per probe (default: as in its last bake, at first 512)")
+                     .integer("samples", "Paths of light per probe (default: as in its last bake, at first 4096)")
                      .integer("bounces", "Surfaces light visits at most (default: as in its last bake, at first 8)")
                      .number("tolerance", "Percent the light between probes may be off by before they stand closer (default: as in its last bake, at first 5)"),
         .timeoutSeconds = 3600,

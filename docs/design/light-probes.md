@@ -63,7 +63,7 @@ A house of 8 x 6 m with outer walls of 10 cm and an inner one of 5 cm, light of 
 
 - The house takes 227 KB at 1 m (1183 places) and 846 KB at 0.6 m.
 - The picture that is drawn matches the same lookup on the CPU to 0.005 (forward, deferred, 3000 km from the origin and turned).
-- Not measured: time per frame on a real graphics card. All runs were on a software driver.
+- Paths per probe: with 512 neighbouring probes differ visibly (blotches on plain walls), with 4096 they do not. On an RTX 3070, 6076 probes took 3.3 s with 4096 and 11.8 s with 32768 (the editor at 120 frames/s), so 4096 is the default. The time on the card grows with the paths, but the bake keeps to its portion of every frame, shows the time that is left and can be cancelled.
 
 ## 6. The bake
 
@@ -88,5 +88,5 @@ The scene comes from `collectBakeScene`, the sky from what the renderer drew las
 
 - **Pictures in reflections.** Where probes stand, `meBaseReflection` keeps the sky's reflection as far as the sky is as bright as what the probes measured from there, and fills the rest with the probes' light: a dark room no longer reflects the sky, but a mirror in it shows soft light, not the room. That is what reflection probes and screen-space reflections are for.
 - **Grass** does not shadow the bake (see light baking).
-- **Doors.** The maps are baked: a door that opens lets no light in. Live light (part 12) is meant for that.
+- **Doors.** The maps are baked: a door that opens lets no light in. [Live light](live-light.md) does that on cards with ray tracing.
 - **Hairlines at corners.** In a closed, black room with 8 cm walls, automatic exposure can make single pixels right in the corners show light from outside.

@@ -73,6 +73,7 @@ enum class Stat : MetricId {
     WaitGpu,          ///< ms waiting for the GPU to finish an earlier frame (fence)
     WaitSwapchain,    ///< ms waiting for a swapchain image (with vsync: often the display)
     WaitPresent,      ///< ms in present (with vsync: may wait for the display)
+    WaitFrameLimit,   ///< ms the frame rate limit held the next frame back
     GpuFrame,         ///< GPU ms of the frame's rendering (a few frames old; 0 = not measured)
     // rendering (group "Rendering")
     DrawCalls,

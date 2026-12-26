@@ -30,6 +30,7 @@
 #include "ClusteredForward.h"
 #include "DeferredLighting.h"
 #include "MeshArena.h"
+#include "SceneRendererInternal.h"
 #include "Shadows.h"
 #include "Sky.h"
 #include "TextureCompression.h"
@@ -1383,6 +1384,7 @@ void testMeshMemory(AppWindow& app, SceneRenderer& scene) {
     const SceneRenderer::MeshMemoryStats before = scene.meshMemoryStats();
     const uint32_t beforeMB = static_cast<uint32_t>(before.bytes >> 20);
     const std::vector<DrawItem> held = shown(0);  // drawn all the way with the handles from here: in use, though nobody asks for them
+    uint64_t all = 0;  // what the way takes when nothing goes
     for (const uint32_t limit : {0u, beforeMB + 6}) {
         scene.setMeshMemory(limit, 0.2f);
         loads = 0;
@@ -1407,13 +1409,23 @@ void testMeshMemory(AppWindow& app, SceneRenderer& scene) {
         std::printf("  limit %u MB (%u MB before): up to %.1f MB of meshes, %.1f MB of shared buffers; %u meshes, %llu dropped, %d loads\n", limit, beforeMB,
                     static_cast<double>(most) / 1048576.0, static_cast<double>(mostArena) / 1048576.0, now.meshes, static_cast<unsigned long long>(now.dropped - before.dropped), loads);
         if (limit) {
-            CHECK(now.dropped > before.dropped && now.bytes < (uint64_t{limit} + 3) << 20);
+            // Meshes go twice a second, so what a quick walk loads in between comes on top of the limit, the more the faster it is.
+            // Once nothing new comes, the limit holds.
+            CHECK(now.dropped > before.dropped && now.bytes < all);
+            std::vector<DrawItem> rest = shown(kMeshes - kShown);
+            rest.insert(rest.end(), held.begin(), held.end());
+            for (int i = 0; i < 100 && scene.meshMemoryStats().bytes > uint64_t{limit} << 20; ++i) {
+                frame(rest);
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            }
+            CHECK(scene.meshMemoryStats().bytes <= uint64_t{limit} << 20);
             const int was = loads;
             const uint64_t gone = kFirst + kShown;  // the first ones passed: long gone
             const MeshHandle again = scene.meshFor(gone);
             SceneRenderer::MeshBuffers buffers;
             CHECK(loads == was + 1 && scene.meshBuffers(again, buffers) && buffers.indexCount > 0);
         } else {
+            all = most;
             CHECK(loads == kMeshes - kShown && now.dropped == before.dropped && now.meshes == before.meshes + kMeshes);
         }
     }
@@ -3997,6 +4009,33 @@ bool usesRayQueries(const std::filesystem::path& spirv) {
     return false;
 }
 
+// Textures a shader samples or fetches from say no format of their own: the view that is bound has it (me_tier.slang).
+bool namesTextureFormats(const std::filesystem::path& spirv) {
+    std::vector<uint32_t> code(static_cast<size_t>(std::filesystem::file_size(spirv)) / 4);
+    std::ifstream(spirv, std::ios::binary).read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size() * 4));
+    constexpr uint32_t kOpTypeImage = 25;  // result, sampled type, dimension, depth, arrayed, multisampled, sampled (1), format (0: unknown)
+    for (size_t at = 5; at < code.size() && (code[at] >> 16) != 0; at += code[at] >> 16)
+        if ((code[at] & 0xFFFFu) == kOpTypeImage && at + 8 < code.size() && code[at + 7] == 1 && code[at + 8] != 0) return true;
+    return false;
+}
+
+// Passes without a fragment stage run a material's vertex shader with meDepthOnly set (me_graph_main.slang).
+void testDepthOnlyVertices() {
+    std::printf("vertex shaders of depth-only passes\n");
+    using namespace scene_detail;
+    std::string error;
+    const std::vector<uint32_t> code = readSpirv(std::string(ME_SHADER_DIR) + "/default.vsMain.spv", &error);
+    CHECK(!code.empty());
+    const std::vector<uint32_t> depthOnly = withConstant(code, kDepthOnlyConstant, true);
+    CHECK(depthOnly.size() == code.size());
+    size_t changed = 0;
+    for (size_t i = 0; i < std::min(code.size(), depthOnly.size()); ++i) changed += code[i] != depthOnly[i];
+    CHECK(changed == 1);  // (0: the shader has lost the constant, and shadows cost more than they need)
+    CHECK(withConstant(depthOnly, kDepthOnlyConstant, false) == code);
+    CHECK(withConstant(code, kDepthOnlyConstant + 1000, true) == code);
+    CHECK(withConstant({0x12345678, 1, 2, 3, 4, 5}, kDepthOnlyConstant, true) == (std::vector<uint32_t>{0x12345678, 1, 2, 3, 4, 5}));
+}
+
 void testShaderVariants() {
     namespace fs = std::filesystem;
     std::printf("shader variants\n");
@@ -4014,6 +4053,9 @@ void testShaderVariants() {
             continue;
         }
         if (entry.path().extension() != ".spv") continue;
+        const bool formats = namesTextureFormats(entry.path());
+        if (formats) std::printf("  %s: a texture it reads has a format of its own\n", name.c_str());
+        CHECK(!formats);
         const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
         if (!isCompat) {
             if (usesRayQueries(entry.path())) continue;
@@ -4126,6 +4168,7 @@ int main(int argc, char** argv) {
     testLightBaking();
     testSunTransmittance();
     testShaderVariants();
+    testDepthOnlyVertices();
     testShaderTrace();
     // what the packages register when they are loaded: terrains, water, effects
     registerTerrainRendering();
