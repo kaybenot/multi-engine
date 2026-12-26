@@ -374,9 +374,7 @@ void testRooms(Stage& s) {
         }
         if (f.truth > 0.01f) {
             bright = std::max(bright, f.truth);
-            // (live light: up to 0.05 more or less from run to run, as the order in which the GPU's threads take places in its cache differs)
-            const float spread = g_way == Way::LiveLight ? 0.05f : 0.0f;
-            CHECK(std::abs(f.mean / f.truth - 1.0f) < 0.12f + spread && std::abs(f.median - 1.0f) < 0.15f + spread);
+            CHECK(std::abs(f.mean / f.truth - 1.0f) < 0.12f && std::abs(f.median - 1.0f) < 0.15f);
             CHECK(f.error < 0.2f * f.truth);
             CHECK(change < 0.01f * f.truth && whole < 0.004f * f.truth);
             CHECK(Stage::mean(early) > 0.5f * f.truth);  // (the light of two bounces, the rest follows within a second)

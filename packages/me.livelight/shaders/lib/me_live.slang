@@ -878,6 +878,24 @@ float3 liveInBin(uint bin, float2 u)
 }
 
 // ------------------------------------------------------------------------------ rays from pixels
+// The sun's highlight goes toward the eye, not to the surface that asks: without it, a floor in the sun would light the room by
+// more than it gets. color: what the screen shows, pre-exposed.
+float3 liveWithoutHighlight(float3 color, LiveSurface s)
+{
+    const float3 l = meMainLightDirection();
+    const float facing = dot(s.normal, l);
+    if (facing <= 0.0 || !any(meMainLightColor() > 0.0))
+        return color;
+    const float3 v = normalize(meFrame.cameraPos.xyz - s.position), h = normalize(l + v);
+    const float perceptual = clamp(1.0 - s.smoothness, 0.045, 1.0), a = perceptual * perceptual;
+    const float shine = meD_GGX(saturate(dot(s.normal, h)), a * a) * meV_SmithGGXCorrelated(max(abs(dot(s.normal, v)), 1e-4), facing, a) * ME_PI;
+    const float highlight = meLuminance(meMainLightColor()) * (facing * shine * meF_Schlick(0.04, saturate(dot(v, h))).x);
+    const float all = meLuminance(meMainLightColor() * s.color) * facing + highlight;
+    // is the sun there? The color says so without a ray
+    const float seen = meLuminance(color), sunlit = smoothstep(0.25, 0.75, seen / max(all, 1e-6));
+    return color * (1.0 - sunlit * min(highlight / max(max(all, seen), 1e-6), 1.0));
+}
+
 // Last frame's color of a hit that is on the screen, pre-exposed for this frame. False: it is not, or something is in front.
 bool liveOnScreen(LiveSurface s, float cone, out float3 color)
 {
@@ -904,6 +922,6 @@ bool liveOnScreen(LiveSurface s, float cone, out float3 color)
     if (abs(past - clip.w) > 0.1 * clip.w && !s.moves)
         return false;
     const float mip = clamp(log2(max(cone / (lp.shift.w * clip.w), 1.0)), 0.0, min(lp.history.y, 3.0));
-    color = colorHistory.SampleLevel(linearSampler, before, mip).rgb * lp.history.x;
+    color = liveWithoutHighlight(colorHistory.SampleLevel(linearSampler, before, mip).rgb * lp.history.x, s);
     return true;
 }

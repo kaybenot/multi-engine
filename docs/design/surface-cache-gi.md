@@ -96,7 +96,7 @@ The patches need so few rays that a tree in a compute shader is enough. `LiveTre
 
 | | Path tracer | Surface cache | Typical pixel | Own trees | Live light |
 |---|---|---|---|---|---|
-| Room with a window to the sun | 0.351 | 0.359 | 1.02 of it | 1.02 | 1.11 |
+| Room with a window to the sun | 0.351 | 0.359 | 1.02 of it | 1.02 | 1.05 |
 | Room with a red lamp | 0.421 | 0.413 | 0.99 of it | 0.99 | 0.99 |
 | Both rooms without light, 5 and 10 cm walls | 0 | 0 | | 0 | 0 |
 
