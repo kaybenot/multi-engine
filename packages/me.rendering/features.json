@@ -102,7 +102,7 @@
       "when": "auto suits nearly every game: it starts with the number of objects.",
       "cost": "Saves CPU and GPU time in scenes of many objects (a city: 6 to 3 ms GPU).",
       "on": {"Rendering.gpuCulling": {"not": "off"}},
-      "settings": ["Rendering.gpuCulling", "Rendering.occlusionCulling", "Rendering.meshArenaMB", "Rendering.materialBatching"],
+      "settings": ["Rendering.gpuCulling", "Rendering.occlusionCulling", "Rendering.depthPrepass", "Rendering.meshArenaMB", "Rendering.materialBatching"],
       "docs": ["packages/me.render.universal/index"]
     },
     {

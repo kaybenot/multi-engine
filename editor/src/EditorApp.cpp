@@ -1392,6 +1392,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     scene_->setLightAssignment(rs.lightAssignment);
     scene_->setGpuCulling(rs.gpuCulling);
     scene_->setOcclusionCulling(rs.occlusionCulling);
+    scene_->setDepthPrepass(rs.depthPrepass);
     scene_->setMeshArena(rs.meshArenaMB);
     scene_->setMeshMemory(rs.meshMemoryMB);
     render::applyTextureStreaming(*scene_, rs);

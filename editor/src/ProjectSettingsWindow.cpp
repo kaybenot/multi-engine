@@ -855,6 +855,14 @@ void ProjectSettingsPanel::draw() {
             }
             help(tr("Objects and terrain hidden behind others (walls, buildings, hills) are not drawn, and what the sun or a lamp cannot see is left "
                     "out of its shadows; the picture stays the same. Works where the GPU culls. Auto uses it from 1024 objects or 1 million triangles; in open scenes, where little is hidden, it can cost more than it saves."));
+            int depthPrepass = static_cast<int>(r.depthPrepass);
+            if (ImGui::Combo(tr("Depth first"), &depthPrepass, occlusionModes, 3)) {
+                r.depthPrepass = static_cast<GpuWork>(depthPrepass);
+                changed = true;
+            }
+            help(tr("Draws the depth of the opaque objects first, so that only the surfaces one sees are lit; the picture stays the same. Ambient "
+                    "occlusion, reflections, contact shadows and global illumination on the screen always need it. Without them, Auto uses it for "
+                    "scenes with alpha-clipped materials (leaves, fences) or from 4 lamps."));
             int arena = static_cast<int>(std::min<uint32_t>(r.meshArenaMB, INT_MAX));
             if (ui::sliderInt(tr("Mesh arena"), &arena, 0, 512, "%d MB", 0)) {
                 r.meshArenaMB = static_cast<uint32_t>(arena);

@@ -147,6 +147,12 @@ public:
     /// seen from the sun, are left out of its shadow maps too (on devices without multi-draw only with On: every batch would
     /// be two calls per cascade).
     void setOcclusionCulling(GpuWork mode) { occlusionCulling_ = mode; }
+    /// The depth of the opaque objects first, so that only the surfaces one sees are lit (docs/design/depth-prepass.md; Project
+    /// Settings > Rendering). Ambient occlusion and the other effects that read the depth need it anyway: this is about views
+    /// without them. Auto: with alpha-clipped materials or from kDepthPrepassFromLights lamps in the scene.
+    void setDepthPrepass(GpuWork mode) { depthPrepass_ = mode; }
+    bool lastDepthPrepass() const { return lastDepthPrepass_; }  // of the last view: drawn without effects asking for it
+    static constexpr uint32_t kDepthPrepassFromLights = 4;
     /// Materials of one shader graph share draws (docs/design/draw-call-batching.md; Project Settings > Rendering): on by
     /// default. Off: every material is drawn by itself (the picture is the same).
     void setMaterialBatching(bool on) { batchMaterials_ = on; }
@@ -597,7 +603,7 @@ private:
     uint64_t lightingPathVersion_ = 0;  // of the registry it was made for
     RenderPath lightingPathFor_ = RenderPath::ClusteredForward;
     size_t lightingPathItems_ = 0;
-    void drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView = 0);
+    void drawPrepass(RGContext& c, size_t begin, size_t end, uint32_t cullView = 0, bool normals = true);
     // The pass Surface Lights (shaders/surfacelight.slang): the light records of the opaque items on the screen, for the
     // passes that do not draw them. Only when an item has one (or the Light Sources view is on).
     void drawSurfaceLights(RGContext& c);
@@ -657,7 +663,7 @@ private:
     } extensionCuller_{*this};
     void recordExtensionCulling(rhi::CommandList& cmd, bool late);
     void drawExtensionsDisoccluded(RGContext& c, bool prepass);
-    enum class CulledPass : uint8_t { Camera, GBuffer, Prepass, SurfaceLights, Shadow };
+    enum class CulledPass : uint8_t { Camera, GBuffer, Prepass, Depth, SurfaceLights, Shadow };
     bool createGpuDriven(const std::string& shaderDirectory);
     void destroyGpuDriven();
     bool gpuLightsWanted(const SceneView& view) const;
@@ -701,6 +707,9 @@ private:
     bool reserveDriven(uint32_t frameIndex, size_t bytes, rhi::Buffer& buffer, size_t& start);
     GpuWork lightAssignment_ = GpuWork::Auto;
     GpuWork gpuCulling_ = GpuWork::Auto, occlusionCulling_ = GpuWork::Auto;
+    GpuWork depthPrepass_ = GpuWork::Auto;
+    bool lastDepthPrepass_ = false;
+    bool depthPrepassWanted(const SceneView& view) const;
     bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false, lastOcclusion_ = false, lastCasterOcclusion_ = false, lastTileOcclusion_ = false;
     bool casterOcclusion_ = true, tileOcclusion_ = true;
     rhi::ResourceSetLayout lightClusterLayout_ = {}, cullLayout_ = {};

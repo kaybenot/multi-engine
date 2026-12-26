@@ -249,8 +249,11 @@ struct RenderingSettings {
     // (Auto: from 256 opaque objects).
     GpuWork gpuCulling = GpuWork::Auto;
     // Objects hidden behind others are not drawn (needs culling on the GPU; the picture is the same).
-    // Auto: from 1024 opaque objects; On: whenever the GPU culls.
+    // Auto: from 1024 opaque objects or 1 million triangles; On: whenever the GPU culls.
     GpuWork occlusionCulling = GpuWork::Auto;
+    // The depth of the opaque objects first, then only what one sees is lit (the picture is the same). Effects that read
+    // the depth, such as ambient occlusion, need it anyway. Auto: with alpha-clipped materials or from 4 lamps.
+    GpuWork depthPrepass = GpuWork::Auto;
     // Static meshes share vertex and index buffers, so that one multi-draw covers different meshes of a material:
     // how big such a buffer gets (MB, vertices and indices each) before another one is added. A mesh that is bigger
     // gets one of its size. 0: every mesh has buffers of its own.

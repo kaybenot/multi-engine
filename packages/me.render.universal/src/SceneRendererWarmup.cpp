@@ -104,6 +104,7 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
     const uint32_t samples = msaaSamples();
     if (samples > 1) variantFor(shader, kHdrFormat, kDepthFormat, -1, -1, -1, samples);
     if (prepassAllowed(quality_, shadowSettings_) && !prepassSpirv_.empty()) prepassPipelineFor(shader, samples);
+    else if (depthPrepass_ != GpuWork::Off) depthPipelineFor(shader, samples);
     if (ensureShadowMaps()) shadowPipelineFor(shader);
     if (lightingPath_ && gbufferEligible(*shaders_[shader].meta)) gbufferPipelineFor(shader, lightingPath_->gbufferFormats(), samples);
     // objects with baked light: the pass Surface Lights, for what sees only the screen

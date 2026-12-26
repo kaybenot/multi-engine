@@ -33,6 +33,8 @@
     "The sample needs the package {}, which is not installed.": "Przykład potrzebuje paczki {}, która nie jest zainstalowana.",
     "The sample's settings cannot be read: {}": "Nie można odczytać ustawień przykładu: {}",
     "Where lights are sorted into clusters. Auto uses a compute shader when a view has many lights; the GPU keeps up to 256 lights per cluster.": "Gdzie światła są przydzielane do klastrów. Automatycznie używa shadera obliczeniowego, gdy widok ma wiele świateł; GPU trzyma do 256 świateł na klaster.",
+    "Depth first": "Najpierw głębia",
+    "Draws the depth of the opaque objects first, so that only the surfaces one sees are lit; the picture stays the same. Ambient occlusion, reflections, contact shadows and global illumination on the screen always need it. Without them, Auto uses it for scenes with alpha-clipped materials (leaves, fences) or from 4 lamps.": "Najpierw rysuje samą głębię nieprzezroczystych obiektów, dzięki czemu oświetlane są tylko widoczne powierzchnie; obraz pozostaje taki sam. Ambient occlusion, odbicia, contact shadows i globalne oświetlenie z ekranu zawsze jej potrzebują. Bez nich tryb Auto włącza ją w scenach z materiałami wycinanymi kanałem alfa (liście, ogrodzenia) lub od 4 lamp.",
     "Mesh arena": "Wspólne bufory siatek",
     "Mesh memory": "Pamięć na siatki",
     "When the meshes on the GPU take more than this, those that nothing has shown for some seconds are dropped and loaded again when they are needed. Meshes in use always stay. 0: no limit.": "Gdy siatki na karcie graficznej zajmują więcej, te, których nic nie pokazuje od kilku sekund, są zwalniane i wczytują się ponownie, gdy będą potrzebne. Używane siatki zawsze zostają. 0: bez limitu.",
