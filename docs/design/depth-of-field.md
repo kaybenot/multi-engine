@@ -50,10 +50,10 @@ The cost on an RTX 3070 (the photorealistic demo, one view, 2560 x 1440, quality
 
 | | before | now |
 |---|---|---|
-| Gaussian | 2.53 ms | 0.23 ms |
-| Bokeh (focus 6 m, f/2.8, 50 mm) | 2.58 ms | 0.41 ms |
+| Gaussian (blur from 8 m, full at 20 m; in front 0.5 to 2.5 m) | 2.53 ms with the default ranges | 0.50 ms |
+| Bokeh (focus 6 m, f/2.8, 50 mm) | 2.58 ms | 0.44 ms |
 
-Measured before the filter looked at the layers; places where layers meet cost a little more since. Gaussian blurred little of that view: its default ranges start at 20 m. `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
+Of that *DoF Prepare* takes 0.21 ms, the gather 0.18 (Gaussian) or 0.09 ms (Bokeh), the last pass 0.11 to 0.13 ms, *DoF Spread* next to nothing. With the default ranges, which start at 20 m and blurred little of that view, Gaussian took 0.23 ms (measured before places where layers meet were told apart; Bokeh took 0.41 ms then). `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
 
 ## Limits
 
