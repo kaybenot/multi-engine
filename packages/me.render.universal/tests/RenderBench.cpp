@@ -4,6 +4,7 @@
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
 //                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--caster-occlusion off] [--light-assignment auto|off|on] [--no-prepass]
+//                [--lean off] (the full shaders also in scenes without light probes, decals, ...: docs/design/lean-pipelines.md)
 //                [--size <width>x<height>] [--zones] (the CPU time of every zone of the renderer)
 //                [--idle] (the GPU is done before each frame starts: steady CPU times where the "GPU" is this processor too)
 //                [--probes ondemand|live] (eight reflection probes around the camera; live: one side drawn per frame)
@@ -554,6 +555,7 @@ int main(int argc, char** argv) {
     RenderPath renderPath = RenderPath::ClusteredForward;
     GpuWork gpuCulling = GpuWork::Auto, occlusionCulling = GpuWork::Auto, lightAssignment = GpuWork::Auto;
     bool noPrepass = false;
+    bool lean = true;
     int msaa = 0;
     int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     int live = 0;   // --live [1..3]: light found with rays (docs/design/live-light.md) in every scene at this quality; --live-sun: the sun's shadows too
@@ -594,6 +596,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cascades") == 0 && i + 1 < argc) cascadeOverride = std::clamp(std::atoi(argv[++i]), 1, 4);
         else if (std::strcmp(argv[i], "--no-fit") == 0) noFit = true;
         else if (std::strcmp(argv[i], "--no-prepass") == 0) noPrepass = true;
+        else if (std::strcmp(argv[i], "--lean") == 0 && i + 1 < argc) lean = std::strcmp(argv[++i], "off") != 0;
         else if (std::strcmp(argv[i], "--msaa") == 0 && i + 1 < argc) msaa = std::atoi(argv[++i]);  // 2, 4, 8 samples instead of the scene's anti-aliasing
         else if (std::strcmp(argv[i], "--render-path") == 0 && i + 1 < argc) renderPath = std::strcmp(argv[++i], "deferred") == 0 ? RenderPath::Deferred : RenderPath::ClusteredForward;
         else if (std::strcmp(argv[i], "--gpu-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], gpuCulling)) ++i;
@@ -626,7 +629,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|road|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--ssgi [0..3]] [--live [1..3]] [--live-sun] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|road|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--lean off] [--ssgi [0..3]] [--live [1..3]] [--live-sun] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -672,6 +675,7 @@ int main(int argc, char** argv) {
         std::printf("renderer: %s\n", error.c_str());
         return 1;
     }
+    renderer.leanPipelines().setMode(lean ? LeanPipelines::Mode::Always : LeanPipelines::Mode::Off);
     renderer.setMeshArena(static_cast<uint32_t>(meshArena));
     renderer.setMaterialBatching(materialBatching);
     std::vector<fs::path> effects;

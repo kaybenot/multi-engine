@@ -399,7 +399,7 @@ struct MELightSample
 float3 meLightPattern(MELight light, float3 p)
 {
     float layer = abs(light.params.y) - 1.0;
-    if (layer < -0.5)
+    if (!meUsesLightPatterns || layer < -0.5)
         return 1.0;
     float3 d = p - light.positionRange.xyz;
     uint type = uint(light.colorType.w);

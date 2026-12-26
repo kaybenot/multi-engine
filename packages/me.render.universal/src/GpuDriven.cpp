@@ -959,7 +959,9 @@ void SceneRenderer::drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass 
         if (material.textures) {
             switch (pass) {
                 case CulledPass::Camera: pipeline = pipelineFor(mat, colorFormat, depthFormat, -1, -1, -1, samples); break;
-                case CulledPass::GBuffer: pipeline = gbufferPipelineFor(material.shader, colorFormats, samples, backgroundFor(mat)); break;
+                case CulledPass::GBuffer:
+                    pipeline = leanGBufferFor(material.shader, gbufferPipelineFor(material.shader, colorFormats, samples, backgroundFor(mat)), colorFormats, samples);
+                    break;
                 case CulledPass::Prepass: pipeline = prepassPipelineFor(material.shader, samples, backgroundFor(mat)); break;
                 case CulledPass::SurfaceLights: pipeline = surfaceLightPipelineFor(material.shader, samples, backgroundFor(mat)); break;
                 case CulledPass::Shadow: pipeline = shadowPipelineFor(material.shader, backgroundFor(mat)); break;

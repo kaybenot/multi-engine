@@ -13,7 +13,8 @@ namespace {
 
 using namespace rhi;
 
-constexpr uint32_t kGroup = 8;  // numthreads of csProbeDistance
+constexpr uint32_t kLeast = 8;  // places of a portion (each is a group of csProbeDistance)
+constexpr uint32_t kFirstShared = 32;  // places of the first portion beside a game
 
 // Must match DistanceSettings of shaders/lib/me_probedistance.slang.
 struct SettingsBlock {
@@ -196,9 +197,16 @@ bool DistanceJob::create(const std::vector<DistancePlace>& places, std::string* 
 
 void DistanceJob::submitPortion() {
     Device& device = tracer_.device_;
-    const Portion p{next_, std::min({count_ - next_, portion_, kGroup * 65535u})};
+    if (settings_.pace) {
+        const uint64_t may = settings_.pace->portion(RayPace::Work::Distances, settings_.portionMs, queries_ ? kFirstShared : 256);
+        if (may == 0) return;
+        portion_ = static_cast<uint32_t>(std::clamp<uint64_t>(may, kLeast, 1000000));
+    }
+    const Portion p{next_, std::min({count_ - next_, portion_, 65535u})};
     const bool first = next_ == 0;
     next_ += p.count;
+    handedIn_ = p.count;
+    if (settings_.pace) settings_.pace->handedIn(RayPace::Work::Distances, p.count);
     const bool last = next_ == count_;
     ticket_ = device.submitAsync([&](CommandList& cmd) {
         if (first) cmd.copyBuffer(staging_, places_, BufferCopy{0, 0, uint64_t{count_} * sizeof(DistancePlace)});
@@ -206,12 +214,14 @@ void DistanceJob::submitPortion() {
                                   access::ShaderRead | access::ShaderWrite});
         if (queries_) {
             cmd.resetQueries(queries_, 0, 2);
-            cmd.writeTimestamp(stage::TopOfPipe, queries_, 0);
+            // (after what others gave the queue before: their time is not this one's)
+            cmd.barrier(MemoryBarrier{stage::AllCommands, 0, stage::ComputeShader, 0});
+            cmd.writeTimestamp(stage::AllCommands, queries_, 0);
         }
         cmd.bindPipeline(BindPoint::Compute, tracer_.pipeline_);
         cmd.bindSets(BindPoint::Compute, tracer_.layout_, 0, {set_});
         cmd.pushConstants(tracer_.layout_, shader_stage::Compute, 0, sizeof p, &p);
-        cmd.dispatch((p.count + kGroup - 1) / kGroup, 1, 1);
+        cmd.dispatch(p.count, 1, 1);
         if (queries_) cmd.writeTimestamp(stage::ComputeShader, queries_, 1);
         if (last) {
             cmd.barrier(MemoryBarrier{stage::ComputeShader, access::ShaderWrite, stage::Copy, access::TransferRead});
@@ -235,7 +245,8 @@ bool DistanceJob::update() {
         if (queries_ && device.timestamps(queries_, 0, 2, ticks) && ticks[1] > ticks[0]) {
             const double ms = static_cast<double>(ticks[1] - ticks[0]) * device.caps().timestampPeriodNs * 1e-6;
             const double scale = std::clamp(static_cast<double>(settings_.portionMs) / std::max(ms, 1e-3), 0.125, 4.0);
-            portion_ = std::max(static_cast<uint32_t>(std::min(portion_ * scale, 1e6)), kGroup);
+            portion_ = std::max(static_cast<uint32_t>(std::min(portion_ * scale, 1e6)), kLeast);
+            if (settings_.pace) settings_.pace->took(RayPace::Work::Distances, handedIn_, ms);
         }
         if (next_ == count_) {
             device.invalidate(readback_, 0, UINT64_MAX);
@@ -248,6 +259,7 @@ bool DistanceJob::update() {
 }
 
 void DistanceJob::finish() {
+    settings_.pace.reset();  // (no frame gives it more while it is waited for)
     if (!done_) scene_->finish();
     while (!update()) tracer_.device_.wait(ticket_);
 }

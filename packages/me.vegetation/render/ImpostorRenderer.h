@@ -96,7 +96,10 @@ private:
     void pack(RGContext& c, const Pictures& p, const RGTexture (&from)[3], uint32_t frameIndex);
     rhi::ResourceSet allocateSet(uint32_t frameIndex, rhi::ResourceSetLayout layout);
     rhi::Pipeline packPipeline(bool shrink);
-    rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp);  // 0 opaque, 1 prepass, 2 shadow
+    // For this view: without the code of the light probes, decals, ... it has none of (LeanPipelines.h).
+    rhi::Pipeline drawPipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples);
+    rhi::Pipeline pipeline(int kind, rhi::Format color, rhi::Format depth, uint32_t samples, bool depthClamp, uint32_t without = 0,
+                           rhi::PipelineMode mode = rhi::PipelineMode::Default);  // 0 opaque, 1 prepass, 2 shadow
     void drawCamera(RGContext& c, const ExtensionDraw& d, int kind);
     void draw(rhi::CommandList& cmd, const std::vector<Draw>& draws, rhi::ResourceSet frameSet, uint32_t frameOffset, uint32_t materialOffset);
 
@@ -106,6 +109,7 @@ private:
     rhi::ResourceSetLayout setLayout_ = {}, packSetLayout_ = {};
     rhi::PipelineLayout layout_ = {}, packLayout_ = {};
     std::unordered_map<uint64_t, rhi::Pipeline> pipelines_;
+    LeanForms lean_;
     rhi::Pipeline packPipelines_[2] = {};
     std::unordered_map<uint64_t, Pictures> pictures_;
     std::vector<Scene> scenes_;               // the newest last

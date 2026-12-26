@@ -706,6 +706,7 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
         CHECK(false);
         return;
     }
+    renderer.leanPipelines().setMode(render::LeanPipelines::Mode::Always);  // (without the code of what these views have none of)
     const uint32_t W = picture.empty() ? 320 : 960, H = picture.empty() ? 180 : 540;
     QualityLevel quality;
     quality.antiAliasing = AntiAliasing::None;

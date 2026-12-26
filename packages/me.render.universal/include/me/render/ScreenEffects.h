@@ -130,7 +130,8 @@ public:
     bool uploadParams(uint32_t frameIndex, const void* data, size_t bytes, rhi::Buffer& buffer, uint64_t& offset);
     void screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline, rhi::ResourceSet set, uint32_t gx, uint32_t gy);
     rhi::ResourceSetLayout screenSetLayout() const { return screenSetLayout_; }
-    rhi::ShaderModule shaderModule(const std::string& entry) { return post_ ? post_->module(entry) : rhi::ShaderModule{}; }
+    rhi::ShaderModule shaderModule(const std::string& entry, uint32_t without = 0) { return post_ ? post_->module(entry, without) : rhi::ShaderModule{}; }
+    PostProcess* postProcess() const { return post_; }
     // The depth pyramid's mip count of a target (0 before the first one).
     uint32_t depthPyramidMips(uint32_t target) const;
     // Frame set bindings 16 / 17 and their graph handles (reads of the passes that shade).
