@@ -46,6 +46,15 @@ float atmRaySphere(float3 o, float3 d, float r)
     return -b - sqrt(disc);
 }
 
+// How much of the aerial perspective's first slice lies in front of a point (`slice` = the slice's length, km; past it: 1).
+// The slices know nothing of what stands in the sun's way, so the air in a room would shine as in the open: a gray veil
+// in dark places, where the camera's exposure is high. Within 100 m the air is therefore left out, gradually; outdoors it
+// hides nothing there (a third of a percent of the light).
+float atmFirstSlice(float distance, float slice)
+{
+    return saturate(distance / slice) * smoothstep(0.0, 0.1, distance);
+}
+
 float atmRayleighPhase(float cosTheta) { return 3.0 / (16.0 * ATM_PI) * (1.0 + cosTheta * cosTheta); }
 float atmMiePhase(float cosTheta, float g)  // Cornette-Shanks
 {

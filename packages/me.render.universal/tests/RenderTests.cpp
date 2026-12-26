@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --hidden-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -456,6 +456,7 @@ void testCulling() {
 
 int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
+bool g_hiddenOnly = false;    // --hidden-only: of the GPU tests only what is behind a surface (hidden_behind_test.inl)
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
@@ -547,6 +548,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 }
 
 #include "ssgi_test.inl"
+#include "hidden_behind_test.inl"
 #include "compile_graph.inl"
 #include "surface_uv_test.inl"
 #include "deferred_test.inl"
@@ -2158,6 +2160,16 @@ int testGpu(const std::string& outPrefix, bool validation) {
         setLogSink(nullptr);
         return 0;
     }
+    if (g_hiddenOnly) {
+        testHiddenBehind(app, scene, outPrefix);
+        app.device().waitIdle();
+        scene.shutdown();
+        app.shutdown();
+        std::printf("  vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");
+        CHECK(g_vulkanErrors == 0);
+        setLogSink(nullptr);
+        return 0;
+    }
     if (g_ssgiOnly) {
         testScreenSpaceGI(app, scene, outPrefix, compat);
         testScreenSpaceGIStability(app, scene, outPrefix);
@@ -3329,6 +3341,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     testScreenSpaceGI(app, scene, outPrefix, compat);
     testScreenSpaceGIStability(app, scene, outPrefix);
+    testHiddenBehind(app, scene, outPrefix);
 
     app.device().waitIdle();
     scene.shutdown();
@@ -4156,6 +4169,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
+        else if (std::strcmp(argv[i], "--hidden-only") == 0) g_hiddenOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
         else if (std::strcmp(argv[i], "--base-light-only") == 0) g_baseLightOnly = true;
