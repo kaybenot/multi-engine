@@ -31,6 +31,7 @@ constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint64_t kPatchBytes = 32;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
+constexpr uint64_t kArgumentsBytes = 32;  // the indirect dispatch, its count, and how bright the day is (csPatchArguments)
 constexpr uint64_t kGuideBytes = 64 * 4;  // LIVE_BINS directions of 8 x 8 pixels
 constexpr float kGuidedShare = 0.5f;      // of the rays
 constexpr float kPatchBlend = 1.0f;       // pixels look at patches up to so many patch sizes away
@@ -49,8 +50,9 @@ struct PatchQuality {
     float lookups;   // patches a pixel puts together per frame
     float steps;     // along the way over the screen for what is smaller than a patch
     uint32_t divisor;
+    float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 4, 16, 3, 6, 4}, {24, 8, 24, 4, 8, 2}, {16, 16, 32, 4, 12, 2}};
+constexpr PatchQuality kPatchQuality[3] = {{32, 4, 16, 3, 6, 4, 4}, {24, 8, 24, 4, 8, 2, 3}, {16, 16, 32, 4, 12, 2, 2}};
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -244,7 +246,7 @@ bool LiveLight::prepareCache(uint32_t places, uint32_t updates, bool patches) {
     clear_ = true;
     const uint64_t known = patches ? places : 1;
     if (make(keys_, uint64_t{places} * 4, 0, "Live light keys") && make(places_, uint64_t{places} * kPlaceBytes, 0, "Live light places") &&
-        make(requests_, (kListStart + uint64_t{list} * 2) * 4, 0, "Live light requests") && make(arguments_, 16, rhi::buffer_usage::Indirect, "Live light arguments") &&
+        make(requests_, (kListStart + uint64_t{list} * 2) * 4, 0, "Live light requests") && make(arguments_, kArgumentsBytes, rhi::buffer_usage::Indirect, "Live light arguments") &&
         make(patchData_, known * kPatchBytes, 0, "Surface cache patches") && make(patchGuides_, known * kPatchGuideBytes, 0, "Surface cache directions"))
         return true;
     for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_}) destroy(*b);
@@ -289,7 +291,11 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         else known->second = now;
     }
     if (patches_) {
-        t.divisor = kPatchQuality[std::min(q.surfaceCacheQuality, 3u) - 1].divisor;
+        const PatchQuality& quality = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
+        t.divisor = quality.divisor;
+        // ambient occlusion reaches as far as a patch: what is larger, the patches know themselves
+        t.detail = env.surfaceCache.patchSize;
+        t.detailByDepth = 2.0f * std::tan(frame.view->fovY * 0.5f) * quality.lines / 1080.0f;
         t.filterPasses = 3;
         t.maxHistory = 12;
         t.intensity = std::max(env.surfaceCache.intensity, 0.0f);
@@ -350,7 +356,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         clear_ = true;
         if (data && data->ground) data->ground->forget();
     }
-    v->clear = std::exchange(clear_, false);
+    v->clear = clear_;
     if (v->updates) {
         updated_ = device_->frameNumber();
         ++tick_;
@@ -385,7 +391,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     const PatchQuality& pq = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
     const float covers = patches_ ? pixel * pq.lines * static_cast<float>(f.height) / 1080.0f : pixel * 24.0f;  // at 1 m
     const float size = std::max(patches_ ? cache.patchSize : s.placeSize, 0.01f);
-    set4(p.cache, size, std::max(size / covers, 1.0f), std::max(patches_ ? cache.settleFrames : s.settleFrames, 1.0f), kLampsLookedAt);
+    set4(p.cache, size, std::max(size / covers, 1.0f), std::max(patches_ ? cache.settleFrames * pq.patience : s.settleFrames, 1.0f), kLampsLookedAt);
     set4(p.shift, shift.x, shift.y, shift.z, pixel);
     set4(p.reflect, std::clamp(s.minSmoothness, 0.0f, 1.0f), 0, 0, 0);
     set4(p.sun, renderer_->shadowSettings().sunAngle * 0.5f * 3.14159265f / 180.0f, 0, 0, 0);
@@ -393,7 +399,8 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     std::copy_n(table, 4, p.table);
     std::copy_n(counts, 4, p.counts);
     set4(p.patches, pq.rays, pq.firstRays, pq.lookups, kPatchBlend);
-    set4(p.patches2, std::clamp(cache.smallDetail, 0.0f, 1.0f), pq.steps, kGuidedShare, v->updates ? 1 : 0);
+    // (with ambient occlusion on, that darkens what is smaller than a patch, and calmer than a ray per pixel; both would do it twice)
+    set4(p.patches2, f.ambientOcclusion ? 0.0f : std::clamp(cache.smallDetail, 0.0f, 1.0f), pq.steps, kGuidedShare, v->updates ? 1 : 0);
 
     const auto run = [this, v](RGContext& c) {
         rhi::CommandList& cmd = c.cmd;
@@ -462,7 +469,8 @@ void LiveLight::switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift,
 }
 
 void LiveLight::beginCache(rhi::CommandList& cmd, View& v) {
-    if (std::exchange(v.clear, false)) {
+    // (asked here and not when the view was prepared: a view may leave the cache alone, as long as the scene is not there yet)
+    if (std::exchange(v.clear, false) && std::exchange(clear_, false)) {
         cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderWrite, rhi::stage::Clear | rhi::stage::Copy, rhi::access::TransferWrite});
         for (const Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_}) cmd.fillBuffer(b->buffer, 0, b->size, 0);
     }
@@ -487,8 +495,7 @@ bool LiveLight::recordPatches(const ExtensionTraceInputs& in, const std::shared_
             if (!v->built) return;
             const auto own = textures(c);
             if (v->updates) {
-                const uint32_t part = std::max(placeCount_ / kSweepParts, 64u);
-                dispatch(c.cmd, *v, PatchSweep, {}, (part + 63) / 64, 1);
+                dispatch(c.cmd, *v, PatchSweep, {}, placeCount_ / 64, 1);  // (all but a part of it only looks whether the day changed)
                 computeBarrier(c.cmd);
             }
             dispatch(c.cmd, *v, PatchAsk, own, groupsX, groupsY);
