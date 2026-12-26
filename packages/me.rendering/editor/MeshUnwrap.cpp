@@ -106,13 +106,16 @@ bool unwrapMesh(MeshData& mesh, const UnwrapSettings& settings, std::string* err
 
     const xatlas::Mesh& flat = atlas->meshes[0];
     std::vector<MeshVertex> vertices(flat.vertexCount);
+    std::vector<uint32_t> sources(flat.vertexCount);
     for (uint32_t v = 0; v < flat.vertexCount; ++v) {
         const xatlas::Vertex& from = flat.vertexArray[v];
         vertices[v] = mesh.vertices[from.xref];
+        sources[v] = from.xref;
         // (without a piece: triangles without area)
         vertices[v].lightUv[0] = from.atlasIndex < 0 ? uint16_t{0} : packLightUv(from.uv[0] / static_cast<float>(atlas->width));
         vertices[v].lightUv[1] = from.atlasIndex < 0 ? uint16_t{0} : packLightUv(from.uv[1] / static_cast<float>(atlas->height));
     }
+    remapShapeDeltas(mesh, sources);
     mesh.vertices = std::move(vertices);
     mesh.indices.assign(flat.indexArray, flat.indexArray + flat.indexCount);
     return true;

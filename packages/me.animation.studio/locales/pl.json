@@ -134,7 +134,6 @@
     "Quaternion rotation: switch the bone to Euler in the inspector to edit its curves.": "Obrót kwaternionowy: przełącz kość na Eulera w inspektorze, żeby edytować jej krzywe.",
     "Remove 360 degree jumps between keys": "Usuń skoki o 360 stopni między kluczami",
     "Save the selected bones (none selected: the whole pose) as a pose": "Zapisz wybrane kości (bez zaznaczenia: całą pozę) jako pozę",
-    "Select a bone to see its curves.": "Wybierz kość, żeby zobaczyć jej krzywe.",
     "Settle": "Wyhamowanie",
     "Show every key held until the next (the clip itself does not change)": "Pokaż każdy klucz trzymany do następnego (sam klip się nie zmienia)",
     "Smooth": "Gładko",
@@ -269,6 +268,12 @@
     "Merge the bones below": "Scal kości poniżej",
     "One capsule around this bone and all bones below it, which get none (a hand with its fingers)": "Jedna kapsuła wokół tej kości i wszystkich poniżej, które nie mają już własnych (dłoń z palcami)",
     "One end of the capsule's middle line: meters in the bone's frame": "Jeden koniec środkowej linii kapsuły: metry w układzie kości",
-    "What shots and blades hit of this bone (Animation.RaycastBones). Automatic: a capsule around the vertices it moves.": "Co w tej kości trafiają strzały i ostrza (Animation.RaycastBones). Automatyczna: kapsuła wokół wierzchołków, które porusza."
+    "What shots and blades hit of this bone (Animation.RaycastBones). Automatic: a capsule around the vertices it moves.": "Co w tej kości trafiają strzały i ostrza (Animation.RaycastBones). Automatyczna: kapsuła wokół wierzchołków, które porusza.",
+    "0: the plain model, 1: the whole shape. A change is a key at the cursor; the timeline shows its keys and curve.": "0: zwykły model, 1: cały kształt. Zmiana wstawia klucz w miejscu kursora; oś czasu pokazuje klucze i krzywą.",
+    "Blend shapes": "Blend shapes",
+    "Open a clip and stop playing to key blend shapes.": "Otwórz klip i zatrzymaj odtwarzanie, aby wstawiać klucze blend shapes.",
+    "Search shapes": "Szukaj kształtów",
+    "Select a bone or a blend shape to see its curves.": "Wybierz kość albo blend shape, aby zobaczyć krzywe.",
+    "This blend shape has no keys yet.": "Ten blend shape nie ma jeszcze kluczy."
   }
 }

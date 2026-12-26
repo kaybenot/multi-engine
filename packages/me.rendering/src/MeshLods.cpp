@@ -139,6 +139,7 @@ void buildMeshTangents(MeshData& mesh) {
                              sizeof(MeshVertex), uvs.data(), sizeof(float) * 2, meshopt_TangentCompatible | meshopt_TangentZeroFallback);
     std::unordered_map<uint64_t, uint32_t> copies;  // (vertex, tangent) -> the vertex that has it
     const bool skinned = mesh.skinned();
+    std::vector<uint32_t> copied;  // what each vertex added was copied from
     for (size_t i = 0; i < indices.size(); ++i) {
         const float* t = &tangents[i * 4];
         const uint32_t v = indices[i];
@@ -156,6 +157,7 @@ void buildMeshTangents(MeshData& mesh) {
                 MeshVertex copy = mesh.vertices[v];
                 copy.tangent = packed;
                 mesh.vertices.push_back(copy);
+                copied.push_back(v);
                 if (skinned) {
                     const SkinVertex weights = mesh.skin[v];
                     mesh.skin.push_back(weights);
@@ -165,6 +167,7 @@ void buildMeshTangents(MeshData& mesh) {
         }
         mesh.indices[corners[i]] = it->second;
     }
+    copyShapeDeltas(mesh, copied);
 }
 
 }  // namespace me

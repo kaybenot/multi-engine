@@ -7,6 +7,7 @@
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Types.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/world/ComponentRegistry.h"
 
 namespace me {

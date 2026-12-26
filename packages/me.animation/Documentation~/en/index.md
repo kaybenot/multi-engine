@@ -190,6 +190,10 @@ An `AnimationPlayer` with the explicit-start flag (package me.actions writes it 
 
 A clip made for an entity also animates its **parts**: entities attached to it (`Attachment`), such as a door's leaf and the lamp above it. While a clip is open, selecting one of its parts keeps the window on the clip, so the part's fields are recorded into it. A part's track does not name it by its name or entity id but by an [AnimationTarget](api:AnimationTarget) component with a random id, which the window adds to the part with its first track. So one clip plays on every copy of a prefab, and a duplicated part gets a new id. A track without a matching part (yellow in the list) waits to be assigned: right-click → *Assign target* or *Assign by name*.
 
+### Blend shapes
+
+A clip moves the [blend shapes](package:me.rendering) of a model by name: **+** → **Blend Shapes** lists the shapes of the selected entity's model, each is a track with values from 0 to 1. The entity needs no `BlendShapes` component. Clips made from a model's own takes have the file's shape animations already. Blending works as for other fields: a talking clip on a layer at half weight opens the mouth halfway, and what a clip does not name stays as the component says. Shapes are computed on clients; nothing is sent.
+
 ### Network: who computes a field
 
 A clip plays on the server and on clients from the same tick (`AnimationPlayer` carries the start tick), so a player who joins in the middle sees the same phase. Who computes a field is chosen in the track's menu → **Computed on**:

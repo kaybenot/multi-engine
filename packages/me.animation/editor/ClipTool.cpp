@@ -10,6 +10,8 @@
 #include "me/assets/Scene.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/Platform.h"
+#include "me/rendering/BlendShapes.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -77,6 +79,14 @@ json addressableFields(const World& world, EntityId root) {
                 if (!fields.empty()) comps.push_back({{"component", desc.name}, {"fields", std::move(fields)}});
             }
         }
+        // blend shapes: tracks on their component, whether the entity has it or not, with the shape's name as the field
+        const ComponentId modelId = reg.idOf(kModelName);
+        const auto* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
+        if (const auto shapes = model ? blendShapesOf(model->mesh) : nullptr) {
+            json fields = json::array();
+            for (const std::string& name : shapes->names) fields.push_back({{"field", name}, {"type", propertyTypeName(PropertyType::Float)}});
+            comps.push_back({{"component", kBlendShapesName}, {"fields", std::move(fields)}});
+        }
         ej["components"] = std::move(comps);
         out.push_back(std::move(ej));
     }
@@ -134,6 +144,10 @@ void fillType(const ComponentRegistry& reg, json& track) {
     const ComponentDesc* desc = reg.find(track.value("component", std::string()));
     if (!desc) throw ToolError("unknown component '" + track.value("component", std::string()) + "'");
     const std::string field = track.value("field", std::string());
+    if (desc->name == kBlendShapesName) {  // any shape's name
+        track["type"] = propertyTypeName(PropertyType::Float);
+        return;
+    }
     for (const FieldDesc& f : desc->fields)
         if (f.name == field) {
             PropertyType type;
@@ -168,7 +182,8 @@ ToolDesc clipTool(EditorContext*& contextRef) {
     d.title = "Create / change an animation clip";
     d.description =
         "Animation clips (.clip under Assets/) made in the editor: keys of bones and of any component field (a door's "
-        "MultiEngine.Transform rotation, a light's intensity, fields of the game's C# components). op 'write' (default) creates or "
+        "MultiEngine.Transform rotation, a light's intensity, fields of the game's C# components) and of blend shapes (component "
+        "MultiEngine.BlendShapes, field = the shape's name, 0..1: faces, lip-sync, correctives). op 'write' (default) creates or "
         "changes the clip: name, length (s), sampleRate (30 or 60), loop, additive, afterEnd ('keep' or 'restore'), tracks (replace "
         "all) or addTracks (add / replace by address), events [{t, name, server: true = gameplay event on the server, false = "
         "cosmetic on clients, value, text}], markers [{t, name}]. A track is {bone, property: position|rotation|scale, rotation: "

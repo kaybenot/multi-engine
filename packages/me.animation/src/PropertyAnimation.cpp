@@ -10,6 +10,7 @@
 #include "me/animation/ClipSource.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/world/Builtins.h"
 
 namespace me::anim {
@@ -106,6 +107,8 @@ int16_t EntityProperties::slotFor(const PropertyTrack& track, const AnimationCli
     Slot s;
     s.type = track.type;
     s.restore = (clip.flags & kClipRestoreAfter) != 0;
+    s.shape = track.component == kBlendShapesName;
+    if (s.shape) s.offset = blendShapeHash(track.field);
     slots_.push_back(s);
     SlotInfo a;
     a.target = track.target;
@@ -158,6 +161,15 @@ bool EntityProperties::writeDirect(World& world, const AnimationClip& clip, cons
         if (index < 0) continue;
         Slot& s = slots_[static_cast<size_t>(index)];
         if (!s.computed) continue;  // the other side computes it
+        if (s.shape) {
+            if (!world.alive(s.entity)) return false;
+            float v[4];
+            sampleProperty(clip.properties[k], f, v);
+            s.acc[0] = v[0];
+            s.weight = 1.0f;
+            BlendShapeWeights::instance().setClip(&world, s.entity, s.offset, v[0], 1.0f);
+            continue;
+        }
         uint8_t* p = memory(world, s);
         if (!p) return false;  // moved away: the slow path finds it again (this frame's values are written there)
         const PropertyTrack& track = clip.properties[k];
@@ -225,6 +237,14 @@ bool EntityProperties::resolve(World& world, EntityId root, const PropertySide& 
         warnOnce(key, "clip '" + a.clip + "': no part with AnimationTarget " + targetToString(a.target) + " under entity " + std::to_string(root) +
                           " (track " + a.component + "." + a.field + " skipped)");
         return false;
+    }
+    if (s.shape) {  // (the entity needs no component for it, and a mesh without the shape ignores it)
+        if (s.active && s.entity != entity) BlendShapeWeights::instance().setClip(&world, s.entity, s.offset, 0.0f, 0.0f);
+        s.entity = entity;
+        s.size = sizeof(float);
+        s.computed = s.type == PropertyType::Float && (side.local || !side.server);
+        s.bound = s.computed;
+        return true;
     }
     const ComponentRegistry& reg = world.registry();
     const ComponentDesc* desc = reg.find(a.component);
@@ -326,6 +346,17 @@ void EntityProperties::apply(World& world, EntityId root, const PropertySide& si
     for (size_t i = 0; i < slots_.size(); ++i) {
         Slot& s = slots_[i];
         if (!s.bound || !s.computed) continue;
+        if (s.shape) {  // always over what is beneath, as much as the motions weigh
+            if (!world.alive(s.entity)) {
+                s.bound = s.resolved = s.active = false;
+                needsResolve_ = true;
+            } else if (s.weight > 0.0f || s.active) {
+                s.active = s.weight > 0.0f;
+                if (s.active) s.acc[0] /= s.weight;
+                BlendShapeWeights::instance().setClip(&world, s.entity, s.offset, s.acc[0], s.weight);
+            }
+            continue;
+        }
         uint8_t* p = memory(world, s);
         if (!p) continue;
         if (s.weight <= 0.0f) {  // no motion has it any more
@@ -370,7 +401,8 @@ void EntityProperties::release(World& world, const DrivenChanged& driven) {
     for (size_t i = 0; i < slots_.size(); ++i) {
         Slot& s = slots_[i];
         if (!s.active) continue;
-        if (s.restore && s.bound)
+        if (s.shape) BlendShapeWeights::instance().setClip(&world, s.entity, s.offset, 0.0f, 0.0f);
+        else if (s.restore && s.bound)
             if (uint8_t* p = memory(world, s)) std::memcpy(p, infos_[i].original, s.size);
         s.active = false;
     }
@@ -381,7 +413,8 @@ void EntityProperties::release(World& world, const DrivenChanged& driven) {
 void EntityProperties::restoreAll(World& world) {
     for (size_t i = 0; i < slots_.size(); ++i) {
         Slot& s = slots_[i];
-        if (s.active && s.bound)
+        if (s.active && s.shape) BlendShapeWeights::instance().setClip(&world, s.entity, s.offset, 0.0f, 0.0f);
+        else if (s.active && s.bound)
             if (uint8_t* p = memory(world, s)) std::memcpy(p, infos_[i].original, s.size);
         s.active = false;
     }
@@ -391,13 +424,19 @@ void EntityProperties::restoreAll(World& world) {
 void EntityProperties::writeOriginals(World& world) {
     for (size_t i = 0; i < slots_.size(); ++i) {
         Slot& s = slots_[i];
-        if (s.active && s.bound)
+        if (s.active && s.shape) BlendShapeWeights::instance().setClip(&world, s.entity, s.offset, 0.0f, 0.0f);
+        else if (s.active && s.bound)
             if (uint8_t* p = memory(world, s)) std::memcpy(p, infos_[i].original, s.size);
     }
 }
 
+void EntityProperties::showShapes(World& world) {
+    for (const Slot& s : slots_)
+        if (s.active && s.shape) BlendShapeWeights::instance().setClip(&world, s.entity, s.offset, s.acc[0], s.weight);
+}
+
 uint8_t* EntityProperties::fieldMemory(World& world, size_t slot) {
-    if (slot >= slots_.size() || !slots_[slot].bound) return nullptr;
+    if (slot >= slots_.size() || !slots_[slot].bound || slots_[slot].shape) return nullptr;
     return memory(world, slots_[slot]);
 }
 

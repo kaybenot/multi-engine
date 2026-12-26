@@ -164,6 +164,36 @@ Values are written as in .mat files (colors in sRGB) and replicate like any comp
 
 A texture property takes a texture or a render texture; an empty one means the material's own, and so does one that is still being loaded. Entities with the same textures share them, however many there are. On the Full tier entities with different textures are still drawn together; on the Compat tier and in browsers every set of textures is a draw of its own, so prefer a few textures for many entities there. In-world UI follows the pointer only on screens whose own material shows the UI's texture, not on ones that get it through MaterialValues.
 
+## Blend shapes
+
+A face that smiles, eyes that close, the chin of a character creator, an elbow that keeps its volume: shapes that bones cannot make are **blend shapes** (morph targets in glTF, shape keys in Blender). They [come with the model file](package:me.modelimport.assimp), for still models and for models with bones, and each has a weight: 0 is the plain model, 1 the whole shape. Below 0 and above 1 are allowed.
+
+Add a **Blend Shapes** component to the entity with the model: the Inspector lists the model's shapes with a slider each. The component is a part of the entity, so it is saved in scenes and prefabs and, set by the server, reaches every player:
+
+```csharp
+// server: the face the player made in the character creator
+var face = new BlendShapes();
+face.Set("noseWide", player.NoseWidth);
+face.Set("jawNarrow", player.Jaw);
+World.Add(character, face);
+```
+
+What only the player's own computer has to know does not need the component and is never sent. [BlendShapeWeights](api:BlendShapeWeights) holds any number of shapes:
+
+```csharp
+// client: the mouth follows the voice
+BlendShapeWeights.Set(speaker, "jawOpen", loudness);
+BlendShapeWeights.Clear(speaker, "jawOpen");      // back to what the clips and the component say
+```
+
+- **Who decides**, from the weakest to the strongest: the weight in the model file, the entity's `BlendShapes`, the [clips](package:me.animation) that play on it (as far as they are blended in), `BlendShapeWeights`.
+- `BlendShapeWeights.Names(entity)` gives the names of the model's shapes, `Get` the weight a shape is drawn with now. For weights set every frame, keep `BlendShapes.Hash(name)` instead of the name.
+- Names a model does not have are ignored, so the same weights fit different heads.
+- One component holds up to 128 shapes; clips and `BlendShapeWeights` have no limit.
+- **What it costs**: a model without shapes, or with all of them at 0, is drawn as if they did not exist. A shape with a weight costs only the parts of the model it moves, once per frame, however many passes draw the model. Entities with a shape at work are not drawn together with plain copies of the same model.
+- Shadows, motion blur, temporal anti-aliasing, ambient occlusion and [live light](package:me.livelight) see the changed shape. Physics and navigation use the plain model.
+- AI assistants list and set the shapes with the MCP tool `render_blend_shapes`.
+
 ## Rendering layers
 
 `Model.Layers` is a bit mask (layer 0 = 1, layer 1 = 2, ...). It does not hide anything by itself: decals (`Decal.Layers`) and renderer features use it to pick objects, e.g. draw layer 1 again as an outline or through walls (Project Settings → Rendering → Renderer Features).

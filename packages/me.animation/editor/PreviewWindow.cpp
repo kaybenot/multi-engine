@@ -224,6 +224,7 @@ void PreviewWindow::drawWindow(bool& open) {
         a.skeleton = skeleton_;
         if (sa_.ready()) {
             sa_.sample(time_, a.pose);
+            sa_.sampleShapes(time_, a.shapes);
         } else {
             a.pose.resize(skeleton_->bones.size());
             for (size_t i = 0; i < a.pose.size(); ++i) a.pose[i] = skeleton_->bones[i].rest;  // the rest pose
@@ -235,7 +236,9 @@ void PreviewWindow::drawWindow(bool& open) {
             b.skeleton = skeleton_;
             b.tinted = true;
             const float lb = sb_.length();
-            sb_.sample(length > 0 && lb > 0 ? time_ / length * lb : time_, b.pose);  // in step: the same share of each
+            const float tb = length > 0 && lb > 0 ? time_ / length * lb : time_;  // in step: the same share of each
+            sb_.sample(tb, b.pose);
+            sb_.sampleShapes(tb, b.shapes);
             preview_.figures.push_back(std::move(b));
         }
         // the camera frames the model once (its bind pose bounds)

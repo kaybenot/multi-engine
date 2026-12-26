@@ -102,6 +102,7 @@ internal static partial class Program
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);
         Test("performance: statistics, history, spikes and metrics without allocations", PerformanceWithoutAllocations);
         Test("meshes made by code: weights of layers", LayerWeights);
+        Test("blend shapes: names, weights and room of the component", BlendShapeComponent);
         Test("curves: values as in C++, JSON, no allocations", Curves);
         Test("Color32: packing, hex, lerp", ColorValues);
         Test("project settings: the game's sections, settings pages, server-only keys", ProjectSettingsAccess);

@@ -40,6 +40,13 @@ struct LodHeader {
     uint32_t indexCount;
     uint32_t partCount;
 };
+// Each blend shape, from version 7 on (after the simplified copies; their number first): its name and its deltas follow.
+struct ShapeHeader {
+    float weight;
+    uint32_t nameBytes;
+    uint32_t deltaCount;
+};
+constexpr uint32_t kMaxShapeName = 4096, kMaxShapes = 1u << 20;  // of a file
 }  // namespace
 
 bool MeshData::hasLightUvs() const {
@@ -80,12 +87,20 @@ std::string meshBytes(const MeshData& mesh, bool simplifyWhenRead) {
     put(mesh.submeshes.data(), parts * sizeof(SubMesh));
     const uint32_t lods = simplifyWhenRead ? kSimplifyWhenRead : static_cast<uint32_t>(mesh.lods.size());
     put(&lods, sizeof(lods));
-    if (simplifyWhenRead) return out;
     for (const MeshLod& lod : mesh.lods) {
+        if (simplifyWhenRead) break;
         const LodHeader lh{lod.error, static_cast<uint32_t>(lod.indices.size()), static_cast<uint32_t>(lod.parts.size())};
         put(&lh, sizeof(lh));
         put(lod.indices.data(), lod.indices.size() * sizeof(uint32_t));
         put(lod.parts.data(), lod.parts.size() * sizeof(SubMesh));
+    }
+    const uint32_t shapes = static_cast<uint32_t>(mesh.shapes.size());
+    put(&shapes, sizeof(shapes));
+    for (const BlendShape& shape : mesh.shapes) {
+        const ShapeHeader header{shape.weight, static_cast<uint32_t>(std::min<size_t>(shape.name.size(), kMaxShapeName)), static_cast<uint32_t>(shape.deltas.size())};
+        put(&header, sizeof(header));
+        put(shape.name.data(), header.nameBytes);
+        put(shape.deltas.data(), shape.deltas.size() * sizeof(BlendShapeDelta));
     }
     return out;
 }
@@ -185,6 +200,31 @@ bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* er
             }
             if (!ok) {
                 if (error) *error = "invalid simplified copy in " + path.string();
+                return false;
+            }
+        }
+    }
+    mesh.shapes.clear();
+    if (h.version >= 7) {
+        uint32_t shapes = 0;
+        in.read(reinterpret_cast<char*>(&shapes), sizeof(shapes));
+        for (uint32_t s = 0; in && s < shapes; ++s) {
+            ShapeHeader header{};
+            in.read(reinterpret_cast<char*>(&header), sizeof(header));
+            bool ok = in && shapes <= kMaxShapes && header.nameBytes <= kMaxShapeName && header.deltaCount <= h.vertexCount && std::isfinite(header.weight);
+            if (ok) {
+                BlendShape& shape = mesh.shapes.emplace_back();
+                shape.weight = header.weight;
+                shape.name.resize(header.nameBytes);
+                shape.deltas.resize(header.deltaCount);
+                in.read(shape.name.data(), static_cast<std::streamsize>(header.nameBytes));
+                in.read(reinterpret_cast<char*>(shape.deltas.data()), static_cast<std::streamsize>(header.deltaCount * sizeof(BlendShapeDelta)));
+                ok = static_cast<bool>(in);
+                for (size_t d = 0; ok && d < shape.deltas.size(); ++d)
+                    ok = shape.deltas[d].vertex < h.vertexCount && (d == 0 || shape.deltas[d].vertex > shape.deltas[d - 1].vertex);
+            }
+            if (!ok) {
+                if (error) *error = "invalid blend shape in " + path.string();
                 return false;
             }
         }

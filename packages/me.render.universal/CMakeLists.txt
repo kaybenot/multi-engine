@@ -63,12 +63,12 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     error:vsMain:vertex error:psMain:fragment ghost:vsMain:vertex ghost:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
     fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment shadowdebug:psShadowDebug:fragment
-    skinning:csSkin:compute lightclusters:csLightClusters:compute culling:csCull:compute culling:csCullLate:compute
+    skinning:csSkin:compute skinning:csSkinShapes:compute lightclusters:csLightClusters:compute culling:csCull:compute culling:csCullLate:compute
     cullemit:csCullEmit:compute cullcompactmark:csCompactMark:compute cullcompact:csCompact:compute occlusion:csOcclusionPyramid:compute occlusion:csOcclusionPyramidMS:compute occlusion:csShadowPyramid:compute
     post:csHistogram:compute post:csExposure:compute post:csBloomDown:compute post:csBloomUp:compute
     post:csLut:compute post:vsPost:vertex post:psUber:fragment post:psEncode:fragment
     post:psFxaa:fragment post:psSmaaEdges:fragment post:psSmaaWeights:fragment post:psSmaaBlend:fragment
-    taa:csCameraMotion:compute taa:csTaa:compute motion:vsMotion:vertex motion:psMotion:fragment
+    taa:csCameraMotion:compute taa:csTaa:compute motion:vsMotion:vertex motion:vsShapeMotion:vertex motion:psMotion:fragment
     sky:csTransmittance:compute sky:csMultiScattering:compute sky:csSkyView:compute
     sky:vsSky:vertex sky:psSky:fragment sky:psAerialPerspective:fragment
     skycube:csSkyFaces:compute skycube:csSkyPrefilter:compute skycube:csSkyHarmonics:compute

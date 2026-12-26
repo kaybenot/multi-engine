@@ -524,6 +524,13 @@
     "Add Element": "Dodaj element",
     "Multiplies the brightness of the flare. 0: this light shows none.": "Mnoży jasność flary. 0: to światło jej nie pokazuje.",
     "Meters: how big the lamp is. The flare fades while something covers this much of it. Not used by directional lights.": "Metry: jak duża jest lampa. Flara słabnie, gdy coś zasłania tyle z niej. Nie dotyczy świateł kierunkowych.",
-    "What it looks like (.lensflare). None: the look of the Lens Flare effect in the volumes, which must be on for any flare to show.": "Jak wygląda (.lensflare). Brak: wygląd z efektu Flara obiektywu w volume'ach, który musi być włączony, żeby było widać jakąkolwiek flarę."
+    "What it looks like (.lensflare). None: the look of the Lens Flare effect in the volumes, which must be on for any flare to show.": "Jak wygląda (.lensflare). Brak: wygląd z efektu Flara obiektywu w volume'ach, który musi być włączony, żeby było widać jakąkolwiek flarę.",
+    "0: the plain model, 1: the whole shape. Ctrl+click to type any value; right-click to take it back to the model file's.": "0: zwykły model, 1: cały kształt. Ctrl+klik, aby wpisać dowolną wartość; prawy przycisk przywraca wartość z pliku modelu.",
+    "Blend shapes need a Model on the same entity.": "Blend shapes wymagają komponentu Model na tej samej encji.",
+    "Remove them": "Usuń je",
+    "Search shapes": "Szukaj kształtów",
+    "This model has no blend shapes (or is still being loaded). They come from the model file: shape keys in Blender, morph targets in glTF.": "Ten model nie ma blend shapes (albo jeszcze się wczytuje). Pochodzą z pliku modelu: shape keys w Blenderze, morph targets w glTF.",
+    "All {} weights are used: clips and game code (BlendShapeWeights) can move more shapes.": "Wszystkie wagi ({}) są zajęte: klipy i kod gry (BlendShapeWeights) mogą poruszać kolejnymi kształtami.",
+    "{} weights are for shapes this model does not have.": "Wagi kształtów, których ten model nie ma: {}."
   }
 }

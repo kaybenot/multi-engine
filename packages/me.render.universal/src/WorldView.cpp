@@ -30,7 +30,7 @@ struct ViewComponents {
     explicit ViewComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
           sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
-          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), decal(r, kDecalName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), lightBaking(r, kLightBakingName), lensFlare(r, kLensFlareName) {}
+          localFog(r, kLocalFogVolumeName), reflectionProbe(r, kReflectionProbeName), decal(r, kDecalName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName), isStatic(r, kStaticName), blendShapes(r, kBlendShapesName), lightBaking(r, kLightBakingName), lensFlare(r, kLensFlareName) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Model> model;
     ComponentHandle<ServerOnly> serverOnly;
@@ -47,6 +47,7 @@ struct ViewComponents {
     ComponentHandle<Volume> volume;
     ComponentHandle<MaterialValues> materialValues;
     ComponentHandle<Static> isStatic;
+    ComponentHandle<BlendShapes> blendShapes;
     ComponentHandle<LightBaking> lightBaking;
     ComponentHandle<LensFlare> lensFlare;
 };
@@ -115,10 +116,20 @@ bool isLightOnly(const World& world, EntityId e, ComponentId modelId) {
     return false;
 }
 
+void applyBlendShapes(SceneRenderer& renderer, const World& world, EntityId e, DrawItem& item) {
+    const SceneRenderer::MeshShapes* shapes = renderer.meshShapes(item.mesh);
+    if (!shapes) return;
+    const ComponentHandle<BlendShapes> own = viewComponents(world).blendShapes;
+    static thread_local std::vector<ActiveBlendShape> active;
+    BlendShapeWeights::instance().active(&world, e, *shapes->set, own ? static_cast<const BlendShapes*>(world.get(own.id, e)) : nullptr, active);
+    if (!active.empty()) renderer.setBlendShapes(item, active);
+}
+
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out) {
     const ViewComponents& c = viewComponents(world);
     const ComponentId transformId = c.transform.id, modelId = c.model.id, serverOnlyId = c.serverOnly.id, foliageId = c.foliage.id;
     if (transformId == kInvalidComponent) return;
+    BlendShapeWeights::instance().prune(world);
     // Foliage farther than its maxDistance from the active camera is not drawn.
     Vec3 cameraPosition;
     const Vec3* camera = nullptr;
@@ -150,7 +161,7 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         item.entity = e;  // motion vectors: its transform last frame
         if (c.materialValues.id != kInvalidComponent) item.values = static_cast<const MaterialValues*>(world.get(c.materialValues.id, e));
         reportModelProblems(world, e, *model, item, renderer);
-        applyDeformedOrPose(world, e, deformed, item);
+        applyDeformedOrPose(renderer, world, e, deformed, item);
         appendModelItems(renderer, item, model, out);
     }
 }
