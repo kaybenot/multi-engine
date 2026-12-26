@@ -29,7 +29,7 @@ The renderer's own meshes: structures are built over the vertex buffers that are
 - **Characters and soft bodies**: the nearest ones (*Live light characters* of the quality level) get theirs every frame from the vertices the skinning pass wrote.
 - **Terrain** is not a mesh of the renderer. It comes through `BakeGeometry.h`, the way a bake gets it, in tiles of 32 m (`LiveGround`), and the oldest tile is asked for again every 8 frames, so an edited terrain follows within seconds.
 - **Materials** at a hit are simpler than on screen: base color, emission, their textures and the alpha clip, found by the names of the properties (`MaterialSystem::materialLook`). What a graph computes from other inputs is not followed. That only shows off the screen: where a hit is visible, its real color of the last frame is taken.
-- Transparent objects are not in it.
+- Transparent objects are not in it. (They take its light from the surfaces around them: [ssgi](ssgi.md), section 24.)
 - **What did not change is kept.** Every item's transform, mesh and look stay from frame to frame, and only items that differ from the last frame are worked out again, on several threads. Before that, a forest of 29,000 objects cost 3.6 ms of CPU time per frame on the RTX 3070's computer.
 
 ## 4. The rays and the light they find
@@ -45,7 +45,7 @@ A guided ray can count for up to 2, its share of the sky too. The mark of pixels
 **At a hit:**
 
 1. **The screen**: last frame's color where the hit is on it (depth and normal agree). This brings every further bounce, particle lights and what graphs compute. The sun's highlight is taken out of that color: it goes toward the eye, not to the surface that asks. With it, a room with a sunlit floor came out 9 % brighter.
-2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps and bounces and how much of the sun reaches it, in nits, so exposure and a turning sun do not spoil it. Places that rays asked for in a frame are updated in the next: a few points of its whole cell, and for each the sun, one lamp out of 16 picked by what it would give, and four rays further that read the cache again (eight while the place is young).
+2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps and bounces and how much of the sun reaches it, in nits, so exposure and a turning sun do not spoil it. What a ray hits off the screen asks for places of 1 m and larger, a quarter of the ray's way ([why](surface-cache-gi.md#10-flicker-in-detailed-scenes-found-with-intels-sponza)). Places that rays asked for in a frame are updated in the next: a few points of its whole cell, and for each the sun, one lamp out of 16 picked by what it would give, and four rays further that read the cache again (eight while the place is young).
 3. **A place nobody asked for yet** begins with what the same spot has in another size. Without one: rays to the sun and a lamp right there, and either the probes of the place or one more bounce.
 
 The points must not be spread around the place's anchor, which is where the first ray happened to hit. At the edge of a sunlit spot the place's light then depended on which of the GPU's threads was first, and a room's light differed by 5 % and more from run to run.

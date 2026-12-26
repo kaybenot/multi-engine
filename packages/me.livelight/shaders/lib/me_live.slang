@@ -108,6 +108,7 @@ static const float LIVE_SMALL = 1.0 / 16.0;  // (the sun on white is 40000 nits:
 static const float LIVE_PI = 3.14159265358979;
 static const uint LIVE_VERTEX = 11;      // 4-byte words of a MeshVertex
 static const uint LIVE_NONE = 0xFFFFFFFFu;
+static const uint LIVE_YOUNG = 8;         // a place asked for within as many frames is not given to another
 static const uint LIVE_BUCKET = 8;       // places a key can be in
 static const uint LIVE_LIST = 4;         // where the request lists begin
 static const uint LIVE_SEEN = 1;         // instance masks: what rays of light see, what casts shadows
@@ -583,7 +584,32 @@ uint liveInsert(uint key, uint bucket, out bool made)
         if (made || before == key)
             return bucket + i;
     }
-    return LIVE_NONE;
+    // Full: the place nobody has asked for the longest makes room. Without this, what comes into view has no light of its own until
+    // csLiveSweep comes around.
+    uint oldest = LIVE_NONE, age = LIVE_YOUNG;
+    for (uint i = 0; i < LIVE_BUCKET; ++i)
+    {
+        const uint unused = lp.table.z - livePlaces[bucket + i].used;
+        if (unused > age && livePlaces[bucket + i].used != 0)
+        {
+            age = unused;
+            oldest = bucket + i;
+        }
+    }
+    if (oldest == LIVE_NONE)
+        return LIVE_NONE;
+    const uint had = liveKeys[oldest];
+    uint before;
+    InterlockedCompareExchange(liveKeys[oldest], had, key, before);
+    if (before == key)
+        return oldest;
+    if (had == 0 || before != had)
+        return LIVE_NONE;  // (another thread took it for somebody else)
+    // (not known until its maker has written it: others wait, as with a free one)
+    livePlaces[oldest].count = 0.0;
+    livePlaces[oldest].used = 0;
+    made = true;
+    return oldest;
 }
 uint liveFace(float3 n)
 {
@@ -618,8 +644,14 @@ void liveAsk(uint place, bool urgent, bool now = false)
     const float wanted = float(liveRequests[2 + (list ^ 1)]);
     if (!urgent && wanted > float(lp.table.y))
     {
+        // more than there is time for: what has settled can wait, and so can what only rays see, of which many together light a patch
+        float need = 1.0;
+#if LIVE_PATCHES
+        const float known = livePlaces[place].count;
+        need = now ? (known < 8.0 ? 8.0 : known < 16.0 ? 3.0 : 1.5) : (known < 4.0 ? 2.0 : 0.7);
+#endif
         LiveRandom r = liveRandom(place, lp.table.z);
-        if (r.next() * wanted > float(lp.table.y))
+        if (r.next() * wanted > float(lp.table.y) * need)
             return;
     }
     uint at;
@@ -676,6 +708,19 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n)
 bool liveSees(LivePlace known, uint place, float3 p, float3 n) { return dot(liveUnpackNormal(known.normal), n) > 0.3 && liveClear(known.anchor - lp.shift.xyz, p); }
 #endif
 
+// A point of the place's cell, in the plane of its anchor (render space): along the two axes its face does not look to.
+float3 liveInCell(LivePlace m, float3 n, float2 u)
+{
+    const uint axis = liveFace(n) / 2;
+    const uint2 across = axis == 0 ? uint2(1, 2) : axis == 1 ? uint2(2, 0) : uint2(0, 1);
+    const float2 spot = (floor(float2(m.anchor[across.x], m.anchor[across.y]) / m.size) + u) * m.size;
+    float3 p = m.anchor;
+    p[across.x] = spot.x;
+    p[across.y] = spot.y;
+    p[axis] -= dot(p - m.anchor, n) / n[axis];
+    return p - lp.shift.xyz;
+}
+
 struct LiveLight
 {
     float3 light;  // irradiance / pi, nits, without the sun
@@ -720,11 +765,21 @@ LiveLight liveHere(float3 p, float3 n, inout LiveRandom random)
     return l;
 }
 
-// The light at a surface that is `distance` from the eye. p is a little off it.
-LiveLight liveLookup(float3 p, float3 n, float distance, inout LiveRandom random)
+// How large the place at a hit may be, for a ray that came so far: it brings home a part of all the light over there, about as
+// wide as the ray's share of the directions. The smallest places are for what the eye sees. With them wherever a ray arrives, a
+// building needs a hundred thousand places, each asks for more of them, and none gets its rays in time.
+#if LIVE_PATCHES
+static const float LIVE_COARSE = 8.0;  // of the smallest size (the sun is asked for at every hit: a sunlit spot is smaller than this)
+#else
+static const float LIVE_COARSE = 4.0;
+#endif
+float liveCoarse(float way) { return max(way * 0.25, LIVE_COARSE * lp.cache.x); }
+
+// The light at a surface that is `distance` from the eye. p is a little off it. least: the smallest place it may be (m).
+LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout LiveRandom random)
 {
     // the sizes change with the distance, blended by chance so that there is no line where they do
-    const float steps = log2(max(distance / lp.cache.y, 1.0));
+    const float steps = log2(max(max(distance / lp.cache.y, least / lp.cache.x), 1.0));
     const uint level = min(uint(steps + random.next()), 15u);
     const float size = liveSize(level);
     const float3 at = p + lp.shift.xyz;
@@ -809,12 +864,12 @@ LiveLight liveLookup(float3 p, float3 n, float distance, inout LiveRandom random
 }
 
 // What a surface sends back to a ray, nits.
-float3 liveRadiance(LiveSurface s, float distance, bool exactSun, inout LiveRandom random)
+float3 liveRadiance(LiveSurface s, float distance, float least, bool exactSun, inout LiveRandom random)
 {
     if (s.back)
         return 0.0;
     const float3 p = s.position + s.face * (0.002 + 0.0005 * distance);
-    LiveLight l = liveLookup(p, s.normal, distance, random);
+    LiveLight l = liveLookup(p, s.normal, distance, least, random);
     if (exactSun)
         l.sun = liveSunReaches(p, s.normal, random.next2());
     return s.color * liveTotal(l, p, s.normal) * lp.history.w + s.emission * meFrame.exposure.y;
@@ -822,11 +877,8 @@ float3 liveRadiance(LiveSurface s, float distance, bool exactSun, inout LiveRand
 
 // ------------------------------------------------------------------------------ rays from pixels
 // The world normal of a full-resolution pixel (as ssgi.slang's ssgiNormal).
-float3 livePixelNormal(int2 p, float3 positionView)
+float3 liveDepthNormal(int2 p, float3 positionView)
 {
-    const float4 n = normalsMap.Load(int3(p, 0));
-    if (n.a > 0.5)
-        return normalize(n.xyz * 2.0 - 1.0);
     const int2 size = int2(lp.full.xy);
     float3 pos[4];
     const int2 offsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
@@ -837,6 +889,35 @@ float3 livePixelNormal(int2 p, float3 positionView)
     }
     return normalize(mul(meInvViewMatrix(), float4(meScreenNormalFromPositions(positionView, pos[0], pos[1], pos[2], pos[3]), 0.0)).xyz);
 }
+#if LIVE_PATCHES
+// The surface around a pixel, without the bumps of its normal map: a patch covers thousands of them. Taken from a single pixel,
+// one woven cloth would be split over patches of every direction, each of them another light.
+float3 livePixelNormal(int2 p, float3 positionView)
+{
+    const float3 plane = liveDepthNormal(p, positionView);
+    const float spacing = max(lp.trace.w, 2.0) * 0.5;
+    float3 sum = 0.0;
+    for (int i = 0; i < 16; ++i)
+    {
+        const int2 q = p + int2(round((float2(i & 3, i >> 2) - 1.5) * spacing));
+        if (any(q < 0) || any(q >= int2(lp.full.xy)))
+            continue;
+        const float4 n = normalsMap.Load(int3(q, 0));
+        if (n.a <= 0.5)
+            continue;
+        const float3 there = meScreenViewPosition((float2(q) + 0.5) * lp.full.zw, depthPyramid.Load(int3(q, 0)).r, lp.uvToView);
+        const float off = abs(dot(plane, mul(meInvViewMatrix(), float4(there - positionView, 0.0)).xyz));
+        sum += normalize(n.xyz * 2.0 - 1.0) * exp(-off / max(abs(positionView.z), 1e-3) * 200.0);
+    }
+    return dot(sum, sum) > 1e-4 ? normalize(sum) : plane;
+}
+#else
+float3 livePixelNormal(int2 p, float3 positionView)
+{
+    const float4 n = normalsMap.Load(int3(p, 0));
+    return n.a > 0.5 ? normalize(n.xyz * 2.0 - 1.0) : liveDepthNormal(p, positionView);
+}
+#endif
 
 struct LivePixel
 {
