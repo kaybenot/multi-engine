@@ -1235,6 +1235,7 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const bool usable = caps.indirectFirstInstance && caps.multiDrawIndirect;
     const SceneRenderer::MeshArenaStats before = scene.meshArenaStats();
 
+    scene.setOcclusionCulling(GpuWork::Off);  // (over a million triangles: Auto would draw in two steps, twice the draw calls counted here)
     scene.setMeshArena(0);
     const std::vector<DrawItem> own = itemsOf(load());
     CHECK(scene.meshArenaStats().usedBytes == before.usedBytes);  // buffers of their own
@@ -1333,6 +1334,7 @@ void testMeshArena(AppWindow& app, SceneRenderer& scene, const std::string& outP
     CHECK(scene.meshArenaStats().usedBytes == kept);
     scene.setMeshLoader({});
 
+    scene.setOcclusionCulling(GpuWork::Auto);
     scene.setGpuCulling(GpuWork::Auto);
     app.device().waitIdle();
     scene.setTarget(0);
