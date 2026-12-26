@@ -20,6 +20,7 @@
       "cost": "GPU: small; msaa costs more.",
       "choice": "quality.antiAliasing",
       "on": {"quality.antiAliasing": {"not": "none"}},
+      "playerOption": ["GraphicsSettings.AntiAliasing"],
       "settings": ["quality.antiAliasing", "quality.taaSharpness"],
       "docs": ["packages/me.render.universal/index"]
     },
@@ -31,6 +32,7 @@
       "when": "Clean shapes, few cut-out plants, clustered forward. In place of taa, not with it.",
       "cost": "GPU: grows with 2x, 4x, 8x; in Deferred 0.2-1.4 ms more than in forward at 1080p.",
       "on": {"quality.antiAliasing": ["msaa2", "msaa4", "msaa8"]},
+      "playerOption": ["GraphicsSettings.AntiAliasing"],
       "settings": ["quality.antiAliasing"],
       "docs": ["packages/me.render.universal/index"]
     },

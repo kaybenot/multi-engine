@@ -41,7 +41,7 @@ extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualit
 
 // The player's shadow overrides (ShadowOverrides): which 0 contact shadows, 1 cascade updates, 2 fit to depth,
 // 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3), 5 live light quality (0 off .. 3), 6 surface cache quality
-// (0 off .. 3), 7 global illumination method (0 = the map's); value < 0 = the project's setting.
+// (0 off .. 3), 7 global illumination method (0 = the map's), 8 anti-aliasing, 9 render path; value < 0 = the project's setting.
 extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
     const ShadowOverrides& o = shadowOverrides();
     switch (which) {
@@ -53,6 +53,8 @@ extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
         case 5: return static_cast<float>(o.liveLightQuality);
         case 6: return static_cast<float>(o.surfaceCacheQuality);
         case 7: return static_cast<float>(o.giMethod);
+        case 8: return static_cast<float>(o.antiAliasing);
+        case 9: return static_cast<float>(o.renderPath);
         default: return -1.0f;
     }
 }
@@ -68,6 +70,8 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         case 5: o.liveLightQuality = flag; break;
         case 6: o.surfaceCacheQuality = flag; break;
         case 7: o.giMethod = flag; break;
+        case 8: o.antiAliasing = flag; break;
+        case 9: o.renderPath = flag; break;
         default: break;
     }
 }
@@ -132,6 +136,7 @@ extern "C" ME_EXPORT int32_t meRenderingGeneratedFrames() { return static_cast<i
 extern "C" ME_EXPORT int32_t meRenderingGraphicsBackend() { return static_cast<int32_t>(graphicsInfo().backend); }
 extern "C" ME_EXPORT int32_t meRenderingRayTracing() { return graphicsInfo().rayTracing ? 1 : 0; }
 extern "C" ME_EXPORT int32_t meRenderingSurfaceCache() { return graphicsInfo().surfaceCache ? 1 : 0; }
+extern "C" ME_EXPORT int32_t meRenderingRenderPaths() { return static_cast<int32_t>(renderPathsAvailable()); }
 extern "C" ME_EXPORT int32_t meRenderingGraphicsTier() { return static_cast<int32_t>(graphicsInfo().tier); }
 // which: 0 tier reason, 1 adapter, 2 API version, 3 backend reason. Copies at most size - 1 bytes (UTF-8) + 0;
 // returns the full length.

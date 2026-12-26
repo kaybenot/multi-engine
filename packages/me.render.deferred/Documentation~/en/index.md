@@ -9,6 +9,15 @@ A second render path for the [Universal Render Pipeline](package:me.render.unive
 
 Without the package the setting stays in the project, the settings page warns, and the scene is lit with Clustered Forward. Switching back and forth needs no reimport.
 
+A player can change it while the game runs, for example in a graphics menu:
+
+```csharp
+if (GraphicsSettings.IsRenderPathAvailable(RenderPathMethod.Deferred))
+    GraphicsSettings.RenderPath = RenderPathMethod.Deferred;  // null: as Project Settings say
+```
+
+The shader warm-up of a build prepares the project's own path. The first change to the other one can take a moment, because the driver prepares its shaders then.
+
 ## What is deferred and what is not
 
 | Drawn into the G-buffer and lit by the lighting pass | Lit forward, as before, after the lighting pass |

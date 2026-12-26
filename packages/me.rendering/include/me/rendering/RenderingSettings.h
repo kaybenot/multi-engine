@@ -306,6 +306,8 @@ struct ShadowOverrides {
     int liveLightQuality = -1; ///< live light from ray tracing: 0 off, 1..3 low..high (C#: GraphicsSettings.LiveLight)
     int surfaceCacheQuality = -1; ///< the surface cache: 0 off, 1..3 low..high (C#: GraphicsSettings.SurfaceCache)
     int giMethod = -1;         ///< GlobalIllumination, 0: the map's (C#: GraphicsSettings.GlobalIllumination)
+    int antiAliasing = -1;     ///< AntiAliasing (C#: GraphicsSettings.AntiAliasing)
+    int renderPath = -1;       ///< RenderPath (C#: GraphicsSettings.RenderPath)
 };
 ShadowOverrides& shadowOverrides();
 
@@ -345,8 +347,14 @@ struct UpscalingInfo {
 void setUpscalingInfo(UpscalingInfo info);
 const UpscalingInfo& upscalingInfo();
 
-/// A quality level with the player's overrides applied (global illumination, live light, upscaling).
+/// A quality level with the player's overrides applied (global illumination, live light, anti-aliasing, upscaling).
 QualityLevel withQualityOverrides(const QualityLevel& level);
+/// The project's render path, or the one the player chose.
+RenderPath withRenderPathOverride(RenderPath project);
+/// Which render paths the renderer can draw with (bit 1 << RenderPath): their packages are loaded and the device can do them.
+/// Said by whoever renders the game; 0 where nothing is drawn (a dedicated server).
+void setRenderPathsAvailable(uint32_t paths);
+uint32_t renderPathsAvailable();
 /// The project's shadow settings with the player's overrides applied.
 ShadowSettings withShadowOverrides(const ShadowSettings& project);
 

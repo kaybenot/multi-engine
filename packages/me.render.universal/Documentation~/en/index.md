@@ -193,7 +193,7 @@ Materials read it through `meIndirectDiffuse(positionWS, normalWS)` (`me_lightin
 
 ## Anti-aliasing and render scale
 
-Chosen per quality level (Project Settings → Quality → Anti-aliasing):
+Chosen per quality level (Project Settings → Quality → Anti-aliasing), and by the player while the game runs with `GraphicsSettings.AntiAliasing` (null: the quality level's):
 
 - **TAA** (temporal): every frame the projection moves by a sub-pixel offset (Halton sequence); motion vectors come from the depth (camera) and from a small pass that draws only the entities that moved since the last frame (`DrawItem::entity`). The resolve blends the frame with the reprojected history (Catmull-Rom fetch, variance clipping in YCoCg, depth-dilated motion, anti-flicker weighting, optional sharpening). With a **render scale** below 1 the scene is drawn smaller and TAA reconstructs the full resolution (temporal upscaling). The motion vectors are in the graph as `MotionVectors` for features (motion blur, your own effects).
 - **SMAA** (morphological, orthogonal patterns) and **FXAA**: after tonemapping, no history: no ghosting, a little more shimmer.
