@@ -120,6 +120,23 @@ public:
             changed |= ImGui::IsItemDeactivatedAfterEdit();
             ui::dragFloat(tr("Largest error (share of the size)"), &settings.lods.maxError, 0.001f, 0.0f, 1.0f, "%.3f");
             changed |= ImGui::IsItemDeactivatedAfterEdit();
+            if (!skinned) {
+                changed |= ImGui::Checkbox(tr("Keep plants dense"), &settings.lods.thinLeaves);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", tr("In copies of plants some leaves, stems and blades go and the others grow, so that together they cover "
+                                               "what all of them did. Off: they only get fewer."));
+                if (settings.lods.thinLeaves) {
+                    ui::dragFloat(tr("Extra vertices (share of the model's)"), &settings.lods.extraVertices, 0.01f, 0.0f, 4.0f, "%.2f");
+                    changed |= ImGui::IsItemDeactivatedAfterEdit();
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", tr("Leaves that grow need vertices of their own: the most all copies together may add. Less saves graphics "
+                                                   "memory, more keeps plants simple from nearer."));
+                }
+            }
+            changed |= ImGui::Checkbox(tr("Compare pictures"), &settings.lods.checkPictures);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Draws each copy next to the full model while importing and uses it only from where they look the same. "
+                                           "Makes importing slower."));
         }
         if (!skinned) {
             changed |= ImGui::Checkbox(tr("Lightmap UVs"), &settings.lightmap.enabled);
@@ -294,6 +311,7 @@ public:
                         nlohmann::json lods = nlohmann::json::array();
                         for (const MeshLod& lod : mesh.lods) lods.push_back({{"triangles", lod.indices.size() / 3}, {"error", lod.error}});
                         out["lods"] = std::move(lods);
+                        if (!mesh.lodVertices.empty()) out["lodVertices"] = mesh.lodVertices.size();
                     }
                     if (!model.materials.empty()) {
                         nlohmann::json mats = nlohmann::json::array();

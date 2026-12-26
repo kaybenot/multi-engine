@@ -10,8 +10,9 @@ Static meshes live in shared buffers. A **page** is one vertex buffer and one in
 material and page become one `drawIndexedIndirect` with several records, whatever meshes they draw.
 
 - **Pages grow.** A page starts at 1 MB per buffer (material previews and thumbnails have renderers of their own with a few
-  small meshes) and doubles with a GPU copy when a mesh does not fit, up to the page size. Then another page is added. One
-  buffer that grows keeps everything in one page, which is what merges the draws.
+  small meshes) and grows with a GPU copy when a mesh does not fit, up to the page size: it doubles until it has 16 MB, then
+  16 MB at a time (doubling to the end left up to half of a big page empty). Then another page is added. One buffer that
+  grows keeps everything in one page, which is what merges the draws.
 - **No limit on meshes.** The page size is a setting (Project Settings > Rendering > **Mesh arena**, 128 MB by default, any
   value; 0 switches the arena off), the number of pages is not limited, and a mesh that is bigger than a page gets a page
   of its own size. On the Compat tier a page is at most 128 MB: visual effects bind it as one storage buffer there, and
