@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace MultiEngine.Rendering;
+namespace MultiEngine;
 
 /// <summary>
 /// Texture streaming (Project Settings &gt; Rendering): the sharp levels of textures are loaded in the background only for

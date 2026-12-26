@@ -97,6 +97,9 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     CHECK(assets.open(root, &error));
     AssetDatabase* before = activeAssets();
     setActiveAssets(&assets);
+    AssetLoader loader;
+    loader.project = &assets;
+    scene.setAssetLoader(loader);
     constexpr size_t kCount = 4;
     constexpr uint64_t kMB = uint64_t{1} << 20;
     uint64_t ids[kCount];
@@ -170,7 +173,7 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     Image img = readback(device, scene.colorImage(), W, H);
     img.writePpm(outPrefix + "_streaming.ppm");
     const auto left = img.color(static_cast<int>(W) / 2 - 53, static_cast<int>(H) / 2);
-    std::printf("  the near one: %.2f %.2f %.2f\n", left.x, left.y, left.z);
+    std::printf("  the near one: %.2f %.2f %.2f\n", left[0], left[1], left[2]);
     // (between level 2, blue, and level 3, yellow: the picture is the one of a whole texture)
     SceneRenderer::TextureStreaming off;
     scene.setTextureStreaming(off);
@@ -181,6 +184,50 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     for (size_t i = 0; i < full.rgba.size(); ++i) difference = std::max(difference, std::abs(double(full.rgba[i]) - img.rgba[i]));
     std::printf("  streamed against whole: %.0f of 255 at most\n", difference);
     CHECK(difference <= 1.0);
+
+    // what the shader does counts: a picture stretched over eight cubes, tiled eight times, read at a level the shader names
+    {
+        ShaderHandle shaders[3] = {};
+        MaterialHandle made[3] = {};
+        uint64_t shown[3] = {};
+        std::vector<DrawItem> all = items;
+        for (size_t i = 0; i < 3; ++i) {
+            Graph other = makeDefaultGraph(MaterialModel::Unlit);
+            other.properties.push_back(p);
+            const NodeId from = other.add("property", 0, 0), read = other.add(i == 2 ? "texture.samplelod" : "texture.sample", 0, 0);
+            other.find(from)->texts["Property"] = p.id;
+            CHECK(other.connect(from, 0, read, 0) && other.connect(read, 0, other.master(false), 0));
+            if (i < 2) {
+                const NodeId tiling = other.add("uv.tilingoffset", 0, 0);
+                const float by = i == 0 ? 0.125f : 8.0f;
+                other.find(tiling)->values[1] = {by, by, 0, 0};
+                CHECK(other.connect(tiling, 0, read, 1));
+            }
+            shaders[i] = scene.createShader(compileGraph(device.caps(), other, "texture_streaming_" + std::to_string(i)), &error);
+            CHECK(shaders[i] != 0);
+            const fs::path source = root / "Assets" / ("s" + std::to_string(i) + ".png");
+            std::ofstream(source) << "x";
+            shown[i] = assets.ensure(source);
+            CHECK(writeTexture(assets.importedPath(shown[i], ".tex"), levelColors(1024)));
+            MaterialFile file;
+            file.textures["_Texture"] = shown[i];
+            made[i] = scene.createMaterial(shaders[i], file);
+            all.push_back(box({static_cast<float>(i) * 3.0f - 3.0f, 3, i == 2 ? -100.0f : 0.0f}, {2, 2, 2}, 1, 1, 1));
+            all.back().material = made[i];
+        }
+        scene.setTextureStreaming(on);
+        std::swap(items, all);
+        settle(0.5);
+        std::printf("  stretched: level %u, tiled: %u, a level named by the shader: %u\n", scene.textureLevel(shown[0]), scene.textureLevel(shown[1]), scene.textureLevel(shown[2]));
+        CHECK(scene.textureLevel(shown[0]) == 0 && scene.textureLevel(shown[1]) == 3 && scene.textureLevel(shown[2]) == 0);
+        std::swap(items, all);
+        device.waitIdle();
+        for (size_t i = 0; i < 3; ++i) {
+            scene.destroyMaterial(made[i]);
+            scene.destroyShader(shaders[i]);
+            scene.invalidateAsset(shown[i]);
+        }
+    }
 
     // nearer: a sharper level, without anybody asking; a few megabytes per frame
     scene.setTextureStreaming(on);
@@ -219,6 +266,8 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     CHECK(scene.textureLevel(ids[1]) == 0);
     settle(0.3);
     CHECK(scene.textureLevel(ids[1]) == 0);
+    on.memoryMB = 0;  // (the whole one leaves the others no room)
+    scene.setTextureStreaming(on);
     // imported again: read again
     CHECK(writeTexture(assets.importedPath(ids[3], ".tex"), levelColors(256)));
     scene.invalidateAsset(ids[3]);
@@ -232,8 +281,6 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     settle(0.3);
     CHECK(scene.textureLevel(ids[2]) == 0);
     // a file that goes away while a level is read: the levels there are stay
-    on.memoryMB = 0;
-    scene.setTextureStreaming(on);
     fs::remove(assets.importedPath(ids[0], ".tex"));
     lookFrom({0, 0, 1.5f});
     settle(0.3);
@@ -246,6 +293,7 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     scene.setTarget(0);
     scene.destroyTarget(target);
     scene.destroyShader(sh);
+    scene.setAssetLoader({});
     setActiveAssets(before);
     std::error_code ec;
     fs::remove_all(root, ec);
