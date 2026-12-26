@@ -72,7 +72,8 @@ constexpr int kPictureSize = 160;       // pixels; larger meshes are seen in par
 constexpr int kPictureSamples = 3;      // per pixel and direction
 constexpr int kPictureViews = 5;
 constexpr float kPictureDifference = 0.03f;  // how much its pixels may always differ (root mean square, white = 1)
-constexpr float kUsualDifference = 0.1f;   // where moving the mesh changes more than this, a copy may change less: a row of dashes is no stem
+constexpr float kUsualDifference = 0.1f;   // where moving the mesh changes more than this, a copy may change less: a row of dashes is no stem.
+constexpr float kStemDifference = 0.75f;   // (this share of it. Among leaves, which hide each other in no order, no one sees one go)
 constexpr float kPictureBias = 0.06f;   // share of the covered area a copy may lose or gain: many of them, far away, would look thin
 constexpr float kPictureStep = 1.35f;   // from one size of the pixels to the next
 constexpr float kLargestPixel = 1.0f / 12.0f;  // share of the mesh's size: a copy that looks wrong even at this size is of no use
@@ -88,7 +89,7 @@ struct PictureView {
 
 class Pictures {
 public:
-    Pictures(const MeshData& mesh, float size) : mesh_(mesh), size_(size) {
+    Pictures(const MeshData& mesh, float size, bool leaves) : mesh_(mesh), size_(size), share_(leaves ? 1.0f : kStemDifference) {
         for (int i = 0; i < kPictureViews; ++i) {  // spread over the sphere; the point looked at is one of the mesh's
             const float y = 0.9f - 1.6f * (static_cast<float>(i) + 0.5f) / kPictureViews, around = static_cast<float>(i) * 2.399963f, r = std::sqrt(1.0f - y * y);
             PictureView& v = views_[i];
@@ -104,7 +105,7 @@ public:
     float pixelSize(const std::vector<uint32_t>& indices, const std::vector<MeshVertex>& more, float from, float most = std::numeric_limits<float>::infinity()) {
         for (int step = stepOf(from); pixelOf(step) <= std::min(size_ * kLargestPixel, most) || step == stepOf(from); ++step) {
             const Difference d = compare(indices, more, step);
-            const float allowed = std::max(std::min(d.moved, kUsualDifference), 0.75f * d.moved);
+            const float allowed = std::max(std::min(d.moved, kUsualDifference), share_ * d.moved);
             if (d.light <= std::max(allowed, kPictureDifference) && std::abs(d.cover - 1.0f) <= kPictureBias) return step == stepOf(from) ? from : std::max(from, pixelOf(step));
         }
         return std::numeric_limits<float>::infinity();
@@ -244,6 +245,7 @@ private:
 
     const MeshData& mesh_;
     float size_;
+    float share_;  // how much of `moved` a copy may differ by where that is a lot
     PictureView views_[kPictureViews];
     std::map<int, Full> full_;  // of the full mesh, by step
     std::array<Scratch, kPictureViews> scratch_;
@@ -263,12 +265,14 @@ struct Piece {
     uint32_t rank = 0;  // the higher the sooner it goes
     bool small = false;
     float size() const { return std::sqrt(lengthSq(max - min)); }
+    bool slim() const { return area < 0.2f * lengthSq(max - min); }  // a stem, a needle, a blade
 };
 
 struct LoosePart {
     std::vector<Piece> pieces;
     std::vector<uint32_t> pieceOf;  // by place of a vertex (weldedPlaces)
     float smallArea = 0.0f;
+    float leafArea = 0.0f;  // of the small ones that are not slim
     float typicalSize = 0.0f;  // of a small piece
     bool loose = false;
 };
@@ -321,6 +325,7 @@ LoosePart findPieces(const MeshData& mesh, const SubMesh& part, const std::vecto
         piece.small = piece.size() < 0.25f * size;
         if (!piece.small) continue;
         out.smallArea += piece.area;
+        if (!piece.slim()) out.leafArea += piece.area;
         order.push_back(i);
         sizes.push_back(piece.size());
     }
@@ -406,7 +411,7 @@ void thinOut(const MeshData& mesh, const LoosePart& part, const std::vector<uint
         // Leaves grow in every direction. Stems, needles and blades only get wider: each place goes where the area grows
         // the fastest, away from the middle line.
         const float size = piece.size();
-        const bool slim = piece.area < 0.2f * size * size;
+        const bool slim = piece.slim();
         const Vec3 middle = (piece.min + piece.max) * 0.5f;
         const float scale = std::sqrt(ratio);
         float distance = 0.0f;
@@ -485,7 +490,14 @@ void buildMeshLods(MeshData& mesh, const MeshLodSettings& settings) {
     const float size = meshopt_simplifyScale(positions, vertexCount, sizeof(MeshVertex));
     if (!(size > 0.0f) || !std::isfinite(size)) return;
     std::optional<Pictures> pictures;
-    if (settings.checkPictures) pictures.emplace(mesh, size);
+    if (settings.checkPictures) {
+        float leaves = 0.0f, area = 0.0f;
+        for (const LoosePart& part : pieces) {
+            if (part.loose) leaves += part.leafArea;
+            for (const Piece& piece : part.pieces) area += piece.area;
+        }
+        pictures.emplace(mesh, size, leaves > 0.7f * area);
+    }
 
     const auto targetOf = [](const SubMesh& part, float share) { return std::max<size_t>(static_cast<size_t>(static_cast<float>(part.indexCount / 3) * share), 1) * 3; };
 

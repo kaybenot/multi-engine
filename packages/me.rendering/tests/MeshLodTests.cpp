@@ -308,6 +308,8 @@ void testPlants() {
             CHECK(share > 0.8f && share < 1.35f);
             CHECK(std::all_of(lod.indices.begin(), lod.indices.end(), [&](uint32_t i) { return i < m.vertices.size() + m.lodVertices.size(); }));
         }
+        // no one sees which of many leaves are drawn: an eighth of the triangles will do from where a leaf is about two pixels long
+        CHECK(stems || std::any_of(m.lods.begin(), m.lods.end(), [&](const MeshLod& l) { return l.indices.size() * 8 <= m.indices.size() && l.error < 0.05f; }));
         // the same every time, whatever the threads do
         MeshData again = plant(stems ? 400 : 6000, stems);
         buildMeshLods(again, all);

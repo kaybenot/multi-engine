@@ -81,7 +81,9 @@ which the copy's error is one pixel. The copy passes when
 
 - the pixels differ by no more than those of the mesh and *itself moved by half a pixel* (root mean square): that much changes
   all the time as the camera moves. At least 3 % of white, whatever the mesh, and above 10 % only three quarters of it: a stem
-  moved by half a pixel differs by more, but so does a row of dashes in its place, which is what the first version let through;
+  moved by half a pixel differs by more, but so does a row of dashes in its place, which is what the first version let through.
+  Meshes that are mostly leaves (loose pieces that are not slim, 70 % of the area) may use all of it: no one sees which of
+  many leaves are drawn, and with the stricter limit a crown of 160 000 triangles was still drawn with 40 000 at 100 m;
 - it covers as much, within 6 %.
 
 If it does not pass, the pixels get larger (the copy is drawn from farther away) until it does. A copy that still fails with
@@ -99,9 +101,9 @@ models, each seen from the same distance:
 |---|---|---|---|---|---|
 | without copies (what the demo did, because the old ones got thin) | 1283 | 1283 | 1283 | 1283 | 1283 |
 | old copies, thin | 1184 | 935 | 468 | 254 | 48 |
-| now | 1184 | 936 | 545 | 336 | 240 |
+| now | 1184 | 936 | 545 | 336 | 233 |
 
-Memory of these models: 68 MB, 14 MB more for the indices of the copies, 33 MB for grown pieces. The other 373 models of the
+Memory of these models: 68 MB, 14 MB more for the indices of the copies, 34 MB for grown pieces. The other 373 models of the
 scene (138 MB) need 1 MB for grown pieces. They are drawn with as many triangles as before up to 10 m, and with 6 to 14 %
 more from 20 m on (651 instead of 603 thousand at 20 m, 241 instead of 211 at 80 m), because copies that did not look like the
 model are used later. Shading in blocks of 2 x 2 pixels wastes less too: a leaf model from 29 m shades 2.9 pixels for each one
@@ -112,7 +114,17 @@ On an RTX 3070 (the demo, 1440p, High, six places, noon and night) the copies ch
 14.08 ms without, 13.92 ms with them at the first place, and 0.2 ms is what two runs differ by. Only the shadow passes gain,
 0.05 to 0.14 ms. The plants stand 5 to 25 m away, and what costs is light per pixel, not triangles. No plant looked thinner,
 and nothing jumped while walking towards the ivy. Copies pay with many plants far away: `render_bench --scene plants` draws
-1500 trees of 16 000 triangles (`--copies dense|thin|off`); not measured on a card yet.
+1500 trees up to 200 m away (`--copies dense|thin|off`; `thin`: leaves only go, as before). On the RTX 3070, 1440p, GPU time of
+a frame, before leaves got the limit of their own:
+
+| | frame | shadows | triangles | in shadows |
+|---|---|---|---|---|
+| off | 7.74 ms | 4.98 ms | 24.0 M | 96.1 M |
+| thin | 3.38 ms | 1.16 ms | 3.9 M | 15.5 M |
+| dense | 3.81 ms | 1.57 ms | 6.3 M | 25.2 M |
+
+These leaves are 30 cm long, and nothing got thin with either. Smaller ones do (`--small-leaves`): counted on the CPU, the old
+copy of a crown with leaves of 14 cm covers 16 % of what the crown does at 80 m, the new one 101 %.
 
 Asking the simplifier for more regular triangles (`meshopt_SimplifyRegularizeLight`) changed neither that waste nor the pictures.
 
