@@ -82,16 +82,19 @@ private:
         uint32_t width = 0, height = 0;
         rhi::Format format = rhi::Format::Undefined;
         bool valid = false;  // written by an earlier frame
+        uint32_t mipCount = 1;
+        rhi::TextureView mips[4] = {};  // one view per mip, for images with several
     };
     struct TargetState {
         Image historyA[2], historyB[2], historyC[2];  // accumulation, written in turn
         Image finalA, finalB;                          // after the filter: what materials read
+        Image surfaces;                                // what the trace asks about its samples (csSsgiSurfaces), made every frame
         uint32_t current = 0;                          // the history set written last
         uint32_t frame = 0;
         float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
     };
-    bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize);
+    bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1);
     void destroy(Image& image);
     void destroyTarget(TargetState& t);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
@@ -100,7 +103,7 @@ private:
     rhi::Device* ctx_ = nullptr;
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
-    rhi::Pipeline trace_ = {}, temporal_ = {}, filter_ = {};
+    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {};
     LeanForms leanTrace_;
     Image black_, white_;
     std::unordered_map<uint32_t, TargetState> targets_;
