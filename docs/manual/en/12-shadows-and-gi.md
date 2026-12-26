@@ -95,7 +95,7 @@ Both only change how a map is lit. A map without any global illumination stays w
 
 Without SSGI the diffuse light of the surroundings comes from the sky (or the `AmbientLight`) the same everywhere, darkened only by ambient occlusion (GTAO): a room's inside glows blue like the yard, and a red wall does not tint the floor. **SSGI** (screen-space global illumination) works out every frame the light bounced off what **is on screen**: a sunlit patch on the floor lights the walls, a red wall tints the floor, an interior is darker than the yard, a glowing material lights its surroundings. No baking — it follows a moving sun, lamps and changes to the scene.
 
-**How to turn it on:** the map's environment (a Volume, an environment profile) → **Screen Space GI → Enabled**. Quality per quality level: *Project Settings → Quality → Screen space GI* (Off / Low / Medium / High). A player can change it while playing: `GraphicsSettings.ScreenSpaceGI = ScreenSpaceGIQuality.Medium` (null = the quality level's). While SSGI runs it **replaces Ambient Occlusion** (GTAO does not run — the occlusion comes from SSGI).
+**How to turn it on:** the map's environment (a Volume, an environment profile) → **Screen Space GI → Enabled**. Quality per quality level: *Project Settings → Quality → Screen space GI* (Off / Low / Medium / High / Ultra). A player can change it while playing: `GraphicsSettings.ScreenSpaceGI = ScreenSpaceGIQuality.Medium` (null = the quality level's). While SSGI runs it **replaces Ambient Occlusion** (GTAO does not run — the occlusion comes from SSGI).
 
 | Setting (Screen Space GI effect) | What it does |
 |---|---|
