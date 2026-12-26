@@ -164,6 +164,11 @@ inline rhi::ShaderModule createModule(rhi::Device& device, const std::vector<uin
     return device.createShader({code, {}}, name.c_str());
 }
 
+// SPIR-V with a yes/no specialization constant set (by its constant_id). Code without it, and code that is not SPIR-V, stays as
+// it is: a material compiled before the constant existed works without.
+std::vector<uint32_t> withConstant(std::vector<uint32_t> code, uint32_t id, bool value);
+constexpr uint32_t kDepthOnlyConstant = 64;  // meDepthOnly in me_graph_main.slang
+
 inline size_t alignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
 
 // A material's depth test on the camera's depth, which is reversed: "less" (nearer) is a greater value.

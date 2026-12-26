@@ -2,6 +2,8 @@
 //   lightprobes_tests                   files, packing and reading a grid, then the GPU part when there is a GPU (ME_TEST_SKIP_GPU=1: not)
 //   lightprobes_tests --gpu [picture]   a missing GPU is a failure, and the house is saved as the path tracer, the probes and
 //                                       probes without visibility light it: <picture>_*.ppm
+//   lightprobes_tests --measure [WxH[xframes]]   no test: what probes cost on this card (64 houses: bake, frames with and without probes,
+//                                       tiles loaded on the way, the sun moving), docs/design/adaptive-probes.md
 //   --tier=compat, --rhi=webgpu ...     as every program of the engine; --validation: with the API's validation
 // The GPU part bakes a house with thin walls and compares what the probes say on its walls, floors and ceilings with what the
 // path tracer finds there: rooms without a light must stay dark, however bright it is behind the wall.
@@ -979,7 +981,159 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
     std::filesystem::remove(file, ec);
 }
 
-int testGpu(render::ContextSettings context, const std::string& picture, bool must) {
+// What probes cost on this card: 64 houses on a meadow, 1 m between probes, up to 8 m where nothing is near.
+void measure(render::AppWindow& app, const Tracing& t, std::array<uint32_t, 3> size) {
+    const uint32_t W = size[0], H = size[1];
+    const int kFrames = static_cast<int>(size[2]), kWarmUp = std::min(kFrames, 120);
+    std::printf("measuring at %u x %u, %d frames\n", W, H, kFrames);
+    std::string error;
+    const int kSide = kFrames < 20 ? 2 : 8;  // (few frames: only to try the program, on a software driver)
+    constexpr float kApart = 20.0f;
+    const float kHalf = kApart * static_cast<float>(kSide) * 0.5f;
+    std::vector<Box> boxes = {{{-kHalf - 20, -1, -kHalf - 20}, {kHalf + 20, 0, kHalf + 20}, 1}};
+    RaySceneDesc desc = house();
+    desc.meshes.clear();
+    desc.instances.clear();
+    desc.lights.resize(1);  // the sun; a lamp for each house
+    for (int i = 0; i < kSide * kSide; ++i) {
+        const Vec3 at{-kHalf + 6 + kApart * static_cast<float>(i % kSide), 0, -kHalf + 7 + kApart * static_cast<float>(i / kSide)};
+        for (size_t b = 1; b < houseBoxes().size(); ++b) boxes.push_back({houseBoxes()[b].lo + at, houseBoxes()[b].hi + at, 0});
+        desc.lights.push_back({.type = RayLight::Type::Point, .position = at + Vec3{2, 4.4f, 3}, .color = {3.0f, 0.3f, 0.2f}, .range = 8, .size = 0.05f});
+    }
+    for (const Box& b : boxes) addBox(desc, b.lo, b.hi, b.material);
+    const auto scene = t.scene(desc);
+    const RayLight sun = desc.lights[0];
+
+    using Clock = std::chrono::steady_clock;
+    const auto since = [](Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
+    ProbeBakeSettings s;
+    s.center = {0, 11.86f, 0};
+    s.size = {2 * kHalf + 8, 24, 2 * kHalf + 8};
+    s.portionMs = 100;
+    s.widest = 8.0f;
+    const auto bake = [&](const char* name, bool day) -> std::filesystem::path {
+        s.followDay = day;
+        std::shared_ptr<RayScene> lit = scene;
+        if (day) {
+            RaySceneDesc without = desc;
+            without.lights.erase(without.lights.begin());
+            lit = t.scene(without);
+            s.suns = render::spreadSuns(16);
+            s.day = {desc.sky.up, desc.sky.horizon, desc.sky.down, sun.direction * -1.0f, sun.color};
+        }
+        const auto start = Clock::now();
+        auto b = ProbeBake::create(t.tracer, t.distances, lit, s, &error);
+        if (b) b->finish();
+        if (!b || !b->grid()) {
+            std::printf("  bake: %s\n", error.c_str());
+            CHECK(false);
+            return {};
+        }
+        std::printf("  bake %-10s %u probes, %u samples: %.1f s, %.1f MB\n", name, b->stats().probes, s.samples, since(start) / 1000, static_cast<double>(b->grid()->bytes()) / (1 << 20));
+        BakedProbes kept;
+        kept.grid = b->grid();
+        const auto file = std::filesystem::temp_directory_path() / ("lightprobes_measure_" + std::string(name) + ".lightprobes");
+        CHECK(saveProbes(kept, file, &error));
+        return file;
+    };
+    const auto fixed = bake("fixed", false), day = bake("day", true);
+    if (fixed.empty() || day.empty()) return;
+
+    render::SceneRenderer renderer;
+    if (!renderer.init(app.device(), ME_SHADER_DIR, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    renderer.ensureTarget(W, H);
+    std::vector<render::DrawItem> items;
+    for (const Box& b : boxes) {
+        render::DrawItem item;
+        const float position[3] = {(b.lo.x + b.hi.x) * 0.5f, b.lo.y, (b.lo.z + b.hi.z) * 0.5f}, scale[3] = {b.hi.x - b.lo.x, b.hi.y - b.lo.y, b.hi.z - b.lo.z};
+        std::copy(position, position + 3, item.instance.position);
+        std::copy(scale, scale + 3, item.instance.scale);
+        item.instance.tint = render::packTint(0.7f, 0.7f, 0.7f);
+        items.push_back(item);
+    }
+    struct Case {
+        const char* name;
+        const std::filesystem::path* file;  // null: no probes
+        bool move = false, turnSun = false;
+        float range = 0.0f;
+    };
+    const Case cases[] = {{"no probes", nullptr},           {"probes", &fixed},
+                          {"no probes, on the way", nullptr, true}, {"probes, on the way", &fixed, true, false, 60.0f},
+                          {"no probes, sun moves", nullptr, false, true}, {"day, sun stands", &day}, {"day, sun moves", &day, false, true}};
+    std::printf("  %-10s %-24s %9s %9s %9s %9s %9s %6s\n", "path", "case", "GPU ms", "GPU p95", "CPU ms", "CPU p99", "CPU worst", "waits");
+    for (const RenderPath path : {RenderPath::ClusteredForward, RenderPath::Deferred})
+        for (int round = 0; round < 3; ++round)
+            for (const Case& c : cases) {
+                renderer.setRenderPath(path);
+                render::SceneView view;
+                view.fovY = 1.0f;
+                view.farPlane = 500.0f;
+                view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+                view.drawGrid = false;
+                view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+                view.lighting.sunMode = LightMode::Mixed;
+                std::shared_ptr<BakedProbes> opened;
+                if (c.file) {
+                    opened = lightprobes::openProbes(*c.file, &error, 0);  // (read tile by tile, however small)
+                    CHECK(opened != nullptr);
+                    if (!opened) return;
+                    ProbeVolume v;
+                    v.grid = opened->grid;
+                    v.corner = WorldPosition(s.center + probeLayout(s.size, s.spacing).corner);
+                    v.strength = 10000.0f / 3.14159265f;
+                    v.range = c.range;
+                    v.id = 1;
+                    view.lighting.probes = {v};
+                }
+                std::vector<double> cpu, gpu;
+                int waits = 0;
+                for (int f = 0; f < kWarmUp + kFrames; ++f) {
+                    const float seconds = static_cast<float>(std::max(f - kWarmUp, 0)) / 60.0f;
+                    // between the houses, 20 m/s when it moves
+                    const Vec3 eye{0.0f, 3.0f, kHalf - 5.0f - (c.move ? 20.0f * seconds : kHalf - 20.0f)};
+                    view.cameraPosition = WorldPosition(eye);
+                    view.view = lookAt(eye, eye + Vec3{0.25f, -0.05f, -1}, {0, 1, 0});
+                    if (c.turnSun) view.lighting.sunDirection = normalize(Vec3{std::cos(0.5f + 0.1f * seconds), std::sin(0.5f + 0.1f * seconds), 0.3f});
+                    view.cut = f == 0;
+                    view.time = static_cast<float>(f) / 60.0f;
+                    view.deltaTime = 1.0f / 60.0f;
+                    app.pollEvents({});
+                    app.beginUi();
+                    double record = 0.0;
+                    app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) {
+                        const auto start = Clock::now();
+                        renderer.render(cmd, frame, view, items);
+                        record = since(start);
+                    });
+                    if (f < kWarmUp) continue;
+                    cpu.push_back(record + app.device().lastTranslateMs());
+                    waits += renderer.probeTiles().waiting > 0;
+                    double sum = 0.0;
+                    bool timed = false;
+                    for (const auto& pass : renderer.graph().passInfo())
+                        if (!pass.culled && pass.gpuMs >= 0) sum += static_cast<double>(pass.gpuMs), timed = true;
+                    if (timed) gpu.push_back(sum);
+                }
+                const auto at = [](std::vector<double>& v, double share) {
+                    if (v.empty()) return -1.0;
+                    std::sort(v.begin(), v.end());
+                    return v[std::min(static_cast<size_t>(share * static_cast<double>(v.size())), v.size() - 1)];
+                };
+                std::printf("  %-10s %-24s %9.3f %9.3f %9.3f %9.3f %9.3f %6d\n", path == RenderPath::Deferred ? "deferred" : "forward", c.name, at(gpu, 0.5), at(gpu, 0.95), at(cpu, 0.5), at(cpu, 0.99),
+                            at(cpu, 1.0), waits);
+            }
+    app.device().waitIdle();
+    renderer.shutdown();
+    std::error_code ec;
+    std::filesystem::remove(fixed, ec);
+    std::filesystem::remove(day, ec);
+}
+
+int testGpu(render::ContextSettings context, const std::string& picture, bool must, std::array<uint32_t, 3> measured) {
     std::printf("gpu\n");
     setLogSink(sink);
     render::AppWindowSettings ws;
@@ -1003,7 +1157,8 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
         auto distances = tracer ? DistanceTracer::create(app.device(), ws.shaderDirectory, tracer->method(), &error) : nullptr;
         if (!distances) std::printf("  %s\n", error.c_str());
         CHECK(distances != nullptr);
-        if (distances) {
+        if (distances && measured[0]) measure(app, {app.device(), *tracer, *distances}, measured);
+        else if (distances) {
             testHouse({app.device(), *tracer, *distances});
             testLevels({app.device(), *tracer, *distances});
             testDay({app.device(), *tracer, *distances});
@@ -1027,25 +1182,36 @@ int main(int argc, char** argv) {
     render::ContextSettings context;
     std::string picture;
     bool gpu = false;
+    std::array<uint32_t, 3> measured = {};
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--gpu") {
             gpu = true;
             if (i + 1 < argc && argv[i + 1][0] != '-') picture = argv[++i];
         }
+        else if (arg == "--measure") {
+            gpu = true;
+            measured = {1920, 1080, 400};
+            if (i + 1 < argc && argv[i + 1][0] != '-' && (std::sscanf(argv[++i], "%ux%ux%u", &measured[0], &measured[1], &measured[2]) < 2 || measured[0] < 16 || measured[1] < 16 || measured[2] < 1)) {
+                std::printf("--measure <width>x<height>[x<frames>]\n");
+                return 2;
+            }
+        }
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; render::parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
-    testGrid();
-    testFiles();
-    testStreaming();
-    testWorld();
+    if (!measured[0]) {
+        testGrid();
+        testFiles();
+        testStreaming();
+        testWorld();
+    }
 #ifdef __EMSCRIPTEN__
     const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
 #else
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
 #endif
     if (gpu || !skip || !*skip || *skip == '0')
-        if (testGpu(context, picture, gpu) != 0) return 1;
+        if (testGpu(context, picture, gpu, measured) != 0) return 1;
     return me::testing::report("lightprobes_tests");
 }
