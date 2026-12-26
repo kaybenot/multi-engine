@@ -32,6 +32,7 @@ me_add_package(
         src/PostProcess.cpp
         src/Sky.cpp
         src/ReflectionProbes.cpp
+        src/ProbeSides.cpp
         src/Decals.cpp
         src/Fog.cpp
         src/Clouds.cpp

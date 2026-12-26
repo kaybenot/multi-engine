@@ -111,7 +111,7 @@ public:
         if (baked && p->baked == 0) ui::hint(tr("Not baked yet: the game takes the picture when the probe is first seen."));
         ImGui::BeginDisabled(!edited || !jobs_.empty());
         if (baked) {
-            if (ui::button(tr("Bake"), ui::Icon::Camera, tr("Takes the picture now and saves it in Assets/Lighting"))) bake({e}, 1);
+            if (ui::button(tr("Bake"), ui::Icon::Camera, tr("Takes the picture now and saves it in Assets/Lighting"))) bake({e}, 2);
             ImGui::SameLine();
             if (ui::button(tr("Bake All"), ui::Icon::None, tr("Every baked probe of the scene, twice: the second time shiny things reflect the other probes"))) bake(bakedProbes(), 2);
             ImGui::SameLine();
@@ -221,7 +221,8 @@ public:
             if (writeReflectionProbe(file, picture, &error)) {
                 const bool fresh = probe->baked == 0;
                 const AssetId id = context_->assets().ensure(file);
-                AssetManager::instance().invalidate<ReflectionProbeAsset>(id);
+                // (at once, not read back: the next picture may show this one in what is shiny)
+                AssetManager::instance().put<ReflectionProbeAsset>(id, std::make_shared<ReflectionProbeAsset>(std::move(picture)));
                 if (probe->baked != id) {
                     probe->baked = id;
                     context_->markSceneChanged();

@@ -387,6 +387,23 @@ void testReflectionProbes(AppWindow& app, SceneRenderer& scene, const std::strin
     CHECK(mean(mirrorBall, fromFile) < 1.0);
     CHECK(isRed(at(fromFile, towards({1, 0, 0}))) && isGreen(at(fromFile, towards({-1, 0, 0}))));
 
+    // --- baked again: the same asset has another picture, shown without opening the project again. Both ways it can come:
+    //     a new value of the asset, and an asset the manager forgot and reads anew
+    std::swap(items[2].instance.tint, items[3].instance.tint);  // red and green change places
+    CHECK(isRed(at(picture(), towards({1, 0, 0}))));            // (nothing is drawn into a baked probe)
+    CHECK(scene.bakeReflectionProbe(view, items, probe, 256, baked));
+    AssetManager::instance().put<ReflectionProbeAsset>(kAsset, std::make_shared<ReflectionProbeAsset>(baked));
+    const Rgb again = at(picture(), towards({1, 0, 0}));
+    show("baked again", again);
+    CHECK(isGreen(again));
+    std::swap(items[2].instance.tint, items[3].instance.tint);
+    CHECK(scene.bakeReflectionProbe(view, items, probe, 256, baked));
+    AssetManager::instance().invalidate<ReflectionProbeAsset>(kAsset);
+    AssetManager::instance().put<ReflectionProbeAsset>(kAsset, std::make_shared<ReflectionProbeAsset>(baked));
+    const Rgb forgotten = at(picture(), towards({1, 0, 0}));
+    show("baked again, forgotten in between", forgotten);
+    CHECK(isRed(forgotten));
+
     // --- outdoors: a probe that saw only the sky shows the sky of now, not the one of its picture
     items = {ball(ballAt, mirror.second)};
     probe.baked = 0;
@@ -405,6 +422,58 @@ void testReflectionProbes(AppWindow& app, SceneRenderer& scene, const std::strin
     const Image throughProbe = picture();
     std::printf("  the sky through a probe: mean %.4f off\n", mean(noProbe, throughProbe));
     CHECK(mean(noProbe, throughProbe) < 0.1);
+
+    // --- shadows in a live picture come from things its sides do not see: a slab high above the probe darkens the ground
+    //     under it, in the sun and under a lamp. And the view keeps the shadow maps it has: the sides draw into their own.
+    const float ambient = view.lighting.ambientIntensity;
+    const ShadowSettings shadowsBefore = scene.shadowSettings();
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::Staggered;
+    scene.setShadowSettings(shadows);
+    view.lighting.ambientIntensity = 0.05f * kLux;
+    probe.id = 503;
+    probe.position = ballAt;
+    probe.captureOffset = {0, 0, 0};
+    probe.size = {60, 60, 60};
+    probe.boxProjection = false;
+    probe.mode = ReflectionProbeMode::Live;
+    const DrawItem ground = box({0, -0.2f, 0}, {40, 0.2f, 40}, 0.6f, 0.6f, 0.6f), slab = box({0, 8, 0}, {7, 0.3f, 7}, 0.6f, 0.6f, 0.6f);
+    SceneLight lamp;
+    lamp.type = LightType::Point;
+    lamp.id = 77;
+    lamp.position = {0, 12, 0};
+    lamp.range = 40.0f;
+    lamp.intensity = 10000.0f * kLux;
+    lamp.castShadows = true;
+    for (const bool sun : {true, false}) {
+        view.lighting.sunDirection = normalize(Vec3{0.05f, 1.0f, 0.02f});
+        view.lighting.sunIntensity = sun ? kLux : 0.0f;
+        view.lighting.sunCastShadows = true;
+        view.lighting.lights = sun ? std::vector<SceneLight>{} : std::vector<SceneLight>{lamp};
+        const Vec3 down = towards({0.25f, -1.0f, 0.25f});
+        items = {ball(ballAt, mirror.second), ground};
+        view.lighting.reflectionProbes = {probe};
+        const Rgb open = at(picture(6), down);
+        items.push_back(slab);
+        const Rgb shaded = at(picture(6), down);
+        const RenderStats with = scene.stats();
+        view.lighting.reflectionProbes = {};
+        picture(6);
+        const RenderStats without = scene.stats();
+        show(sun ? "the ground in the sun" : "the ground under a lamp", open);
+        show("  under the slab", shaded);
+        std::printf("  shadow maps kept: %u cascades, %u tiles; without the probe %u, %u\n", with.shadowCascadesCached, with.shadowViewsCached,
+                    without.shadowCascadesCached, without.shadowViewsCached);
+        CHECK(lum(open) > 0.2f && lum(shaded) < 0.5f * lum(open));
+        CHECK(with.shadowCascadesCached == without.shadowCascadesCached && with.shadowViewsCached == without.shadowViewsCached);
+        CHECK(sun ? without.shadowCascadesCached > 0 : without.shadowViewsCached == 6);
+    }
+    view.lighting.lights.clear();
+    view.lighting.sunIntensity = 0.0f;
+    view.lighting.reflectionProbes = {probe};
+    view.lighting.ambientIntensity = ambient;
+    items = {ball(ballAt, mirror.second)};
+    scene.setShadowSettings(shadowsBefore);
 
     // --- off
     quality.reflectionProbeResolution = 0;

@@ -33,6 +33,11 @@ Best first; each covers what the next one would add, so nothing is added twice:
 
 `SceneRenderer::updateReflectionProbes` runs before the view: while the frame has sides left (*Probe sides per frame*), it draws the next side of one probe, as a small view of its own with the scene's lights and shadows, twice as large as the cube's side. It leaves out what belongs to a camera (anti-aliasing, AO, SSR, SSGI, exposure, fog, renderer features) and, unless the probe is live, effects and animated meshes. Six sides later the cube is filtered into the array. A probe shows its old picture until the new one is complete.
 
+**What a side costs.** A side is prepared like a view, so it gets as little to prepare as possible (`src/ProbeSides.cpp`):
+
+- *Only the items it needs*: those in its view, and casters whose shadow can fall into it (moved along the sun, or in reach of a lamp whose light it sees). A Live picture also leaves out what is smaller than one of its pixels, and casters smaller than two. The first side of any other picture gets everything: it tells texture streaming what the picture needs.
+- *Shadow maps of its own*: cascades four times and an atlas eight times the picture's size (32 MB at 128 pixels a side, given back 600 frames after the last picture; at most as large as the view's). Before, the sides drew into the view's maps. That threw away what the view keeps in them, so with a Live probe every cascade and nearly every lamp's tile was drawn again each frame, once for the side and once for the view.
+
 A first picture is taken twice: the second time, shiny things in it reflect the first.
 
 Which probe is next: those without a picture (nearest first; they wait up to 120 frames for models still being read), then asked for (`RequestRefresh`, a probe that moved), then live ones, the oldest picture first.
@@ -49,7 +54,7 @@ SSGI may only darken. In directions that are not on screen it guesses the sky, a
 
 `.reflectionprobe`: "MERP", version, resolution, then every mip. The picture is along the box's own axes, so the same baked room can stand anywhere, turned. What roughness a mip holds depends on its size alone: a file of another resolution than the quality level's needs only its sharp mips left out or made.
 
-The editor (**Entity > Reflection Probe**, *Bake*, *Bake all*, the tool `reflection_probes_bake`) writes them to `Assets/Lighting/<scene>/`. When the scene has entities marked Static, only those are in a baked picture; else everything is. *Bake all* goes twice over all probes, for shiny things that reflect another probe's room.
+The editor (**Entity > Reflection Probe**, *Bake*, *Bake all*, the tool `reflection_probes_bake`) writes them to `Assets/Lighting/<scene>/`. When the scene has entities marked Static, only those are in a baked picture; else everything is. Both go twice over their probes, for shiny things that reflect a probe's room. A picture just baked replaces the asset in memory at once, so the second time sees the first one's. When an asset is forgotten and read again instead (`AssetManager::invalidate`), the renderer notices by the generation of the asset type and asks for it anew; until it is there the old picture stays.
 
 ## 7. Limits
 
@@ -62,4 +67,23 @@ The editor (**Entity > Reflection Probe**, *Bake*, *Bake all*, the tool `reflect
 
 ## 8. Tests
 
-`render_tests --gpu <out> --reflection-probes-only`; the files and the clusters are checked without a GPU. Everything was tried on a software renderer (lavapipe); the time on a real graphics card has not been measured.
+`render_tests --gpu <out> --reflection-probes-only`; the files and the clusters are checked without a GPU. The tests also check that a slab no side sees still shades the ground in a Live picture, and that the view keeps its cascades and tiles while one is drawn.
+
+## 9. Time
+
+RTX 3070, 2560x1440, clustered forward, 8 probes, one side per frame, `render_bench --probes live|ondemand`; milliseconds a frame added, **before** sides had their own shadow maps and items:
+
+| Scene | On demand, GPU | Live, GPU | Live, CPU |
+|---|---|---|---|
+| interior | +0.38 | +0.44 | +0.65 |
+| outdoor | +0.16 | +0.26 | +0.75 |
+| city (24,600 objects, 40 lamps with shadows) | +0.24 | +0.87 | +6.2 |
+
+The city was then measured again in a container (4 cores, software renderer, 320x180, 60 frames), where the CPU time is of the same size:
+
+| City, Live | CPU added | Lamps' tiles the view itself draws per frame | Triangles in the view's shadow maps per frame |
+|---|---|---|---|
+| before | +6.6 ms | 90 | 1,576 million |
+| after | about +3 ms | 16, as without probes | 594 million, as without probes |
+
+What is left grows with what a side sees: the side that looks down the length of the city still gets 10,000 of the 24,600 objects, most others 300 to 4,000. The graphics card has not measured the new version yet.

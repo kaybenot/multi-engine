@@ -226,7 +226,8 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
         planner.resolveCache(settings.cacheLocalShadows);
         return;
     }
-    findCasterChanges(opaqueCount);
+    const bool keep = settings.cacheLocalShadows;
+    if (keep) findCasterChanges(opaqueCount);
     auto touches = [](const ShadowView& sv, const Sphere& s) {
         const Vec3 d = s.center - sv.reach.center;
         const float reach = sv.reach.radius + s.radius;
@@ -242,8 +243,8 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
             h.bytes(&sv.viewProj, sizeof(Mat4));
             h.value(settings.depthBias);
             h.value(shadowFormat);
-            sv.hash = h.h;
-            sv.changed = std::any_of(casterChanges_.begin(), casterChanges_.end(), [&](const CasterChange& c) { return touches(sv, {c.center, c.radius}); });
+            sv.hash = keep ? h.h : 0;  // (0: a tile whose casters nobody follows is never kept, not even when tiles are again)
+            sv.changed = keep && std::any_of(casterChanges_.begin(), casterChanges_.end(), [&](const CasterChange& c) { return touches(sv, {c.center, c.radius}); });
         }
     });
     planner.resolveCache(settings.cacheLocalShadows);

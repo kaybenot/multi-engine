@@ -8,6 +8,7 @@
 //   SceneRendererTargets.cpp    render targets, shadow maps, per-frame resource sets, quality limits
 //   SceneRendererDraw.cpp       drawing ranges of items, motion vectors, GPU skinning, extensions, the grid
 //   SceneRendererShadows.cpp    planning and recording the shadow pass
+//   ProbeSides.cpp              the sides of reflection probes: their items and shadow maps
 //   GpuDriven.cpp               lights -> clusters and culling on the GPU, indirect draws
 #include "me/render/FrameGeneration.h"
 #include "me/render/GpuLight.h"
@@ -258,6 +259,21 @@ inline Mat4 jittered(Mat4 p, float x, float y) {
 
 }  // namespace scene_detail
 using namespace scene_detail;
+
+// What the sides of reflection probes have for themselves (ProbeSides.cpp): shadow maps, small like their pictures, and lists.
+struct SceneRenderer::ProbeSides {
+    ShadowMaps maps;
+    std::unique_ptr<ShadowPlanner> planner = std::make_unique<ShadowPlanner>();
+    ShadowSettings settings;
+    Vec3 sun;
+    bool failed = false;       // no memory for them: the sides use the views' maps
+    uint64_t used = 0;         // rhi::Device::frameNumber() of the last side
+    // sorted_ and drawn_ of the sides: shrinking and filling the view's big lists again would cost more than drawing
+    std::vector<DrawItem> sorted;
+    std::vector<DrawnItem> drawn;
+    std::vector<uint32_t> places;  // of the items of the side being drawn, among the view's
+    std::vector<DrawItem> items;   // and copies of them
+};
 
 // One worker thread reads mesh and texture files (the slow part: disk, decompression); the main
 // thread uploads what it finished at the start of render(). A ticket per asset: invalidating an
