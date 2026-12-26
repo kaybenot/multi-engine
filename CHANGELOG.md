@@ -4,6 +4,22 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.10.0] - 2026-12-26
+
+- Draw scenes without probes, decals and lightmaps with smaller shaders (#169)
+- Light probes in generated worlds fill faster and without long frames (#170)
+- Shadows of lamps skip objects hidden behind walls (#175)
+- Texture streaming: sharp textures only where they are seen, within a memory limit (#176)
+- HDR on the display: HDR10 and scRGB with player calibration (#177)
+- Lens flares and cheap light shafts as volume effects (#178)
+- Loading screens: a game's own picture, from code without a change of map, and heavy work in pieces (#181)
+- Surface cache global illumination, and a choice between the methods (#182)
+- Blend shapes for faces: import, Inspector, C#, clips and Animation Studio (#180)
+- Loading screens keep moving while the engine loads a map (#184)
+- Surface cache: right light in dim rooms, and bounced light that follows switched lamps (#185)
+- Screen-space GI: no more blotches from leaking sky, rooms and lamps lit as strongly as they should be (#186)
+- The AI tool material_create works without a shader again (#188)
+
 ## [0.9.1] - 2026-12-26
 
 - Light baking: plants and things along curves shade and reflect light (#156)
