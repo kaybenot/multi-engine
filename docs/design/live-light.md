@@ -160,6 +160,14 @@ One structure would be the fastest to walk, but anything that changes in it mean
 - **Memory.** A group's structure is about as large as those of its meshes together. Meshes that only groups use give theirs back after 60 frames; until then both are there. In Sponza on the software driver that is 151 MB, 302 MB for those frames.
 - **The same picture**: `livelight_tests --only groups` compares a room with and without groups while an object stands, moves, is taken away and comes back. Blocks of pixels differ by 0.2 to 0.3 %, as much as two runs do.
 
+### Against whole paths
+
+Sponza without textures, one color per part, against the path tracer (24 bounces, software driver, *Medium*), averages over blocks of 8 x 8 pixels:
+
+- **At noon, in a side aisle.** The wall in the shade comes out 1.07 of the truth, without patches. The dark side of a pillar is really a fifth as bright as that wall; live light shows it 1.25 times too bright.
+- **At night, 22 lanterns, no sky.** Half of the blocks are within 0.9 and 1.3 of the truth, the typical one at 1.04. What is dark there is dark: a fixed ambient light would show more, but it would be made up. Exposure or more lamps are the way to a brighter night.
+- **Tried and left out**: moving a place's points onto the surface with a short ray, and to the anchor where there is none, as the surface cache does. The pillar got worse (1.25 to 1.5), because an anchor is where rays arrived first, and that is not a fair sample of the cell.
+
 ## 10. Not covered
 
 - **Particle lights** light hits only where the hit is on the screen.
