@@ -21,6 +21,7 @@ constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, his
 constexpr float kAntiLag = 1.0f;
 constexpr float kAntiLagTraced = 1.5f;  // light found with rays (ExtensionTracing)
 constexpr float kLuminanceTolerance = 4.0f;
+constexpr float kExposureJump = 8.0f;  // the exposure times this in one frame: the light is not followed but found anew
 
 constexpr uint32_t kSurfaceMips = 4;  // of the image csSsgiSurfaces writes (= SSGI_SURFACE_MIPS in the shader)
 
@@ -244,6 +245,9 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     for (Image* img : {&t.historyC[0], &t.historyC[1]})
         if (!ensure(*img, img == &t.historyC[0] ? "SSGI History C0" : "SSGI History C1", lw * 2, lh, kNormal, rhi::VisualizeHint::None)) return false;
     reset = reset || !t.historyA[prev].valid;
+    // An exposure many times another from one frame to the next is another light (noon turned into night by a menu): last frame's light in
+    // this frame's units would be thousands of times too bright, and fade for seconds.
+    if (t.exposure > 0.0f && (in.preExposure > t.exposure * kExposureJump || in.preExposure * kExposureJump < t.exposure)) reset = true;
 
     // last frame's color history: only one made with the depth in alpha and the mips (made with SSGI on)
     const RGTexture history = effects_->colorHistoryHasMips(in.target) ? effects_->colorHistory(g, in.target) : RGTexture{};
