@@ -479,6 +479,7 @@ bool g_leanOnly = false;      // --lean-only: of the GPU tests only lean pipelin
 bool g_lean = false;          // --lean: every GPU test draws with lean pipelines
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
 bool g_hdrOnly = false;       // --hdr-only: of the GPU tests only HDR on the display
+bool g_dofOnly = false;       // --dof-only: of the GPU tests only depth of field
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -560,6 +561,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "upscaling_test.inl"
 #include "vendor_test.inl"
 #include "hdr_test.inl"
+#include "dof_test.inl"
 #include "texture_test.inl"
 #include "texture_streaming_test.inl"
 
@@ -2097,7 +2099,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Always);
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly || g_dofOnly) {
+        if (g_dofOnly) testDepthOfField(app, outPrefix);
         if (g_lensOnly) testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
@@ -4182,6 +4185,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--upscaling-only") == 0) g_upscalingOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
         else if (std::strcmp(argv[i], "--hdr-only") == 0) g_hdrOnly = true;
+        else if (std::strcmp(argv[i], "--dof-only") == 0) g_dofOnly = true;
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;
