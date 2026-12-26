@@ -20,10 +20,10 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 2. **DoF Spread** (compute, one texel a tile): what is blurred in front reaches over its neighbors, so their tiles must know it.
 3. **DoF Gaussian** or **DoF Bokeh** (compute, half resolution): samples on rings, 8 more on each. How many rings follows from the radius: a pixel behind the focus uses its own, the layer in front the tile's. For a radius of up to 11 pixels at most 25 samples (Gaussian) or 49 (Bokeh), beyond that at most 49 and 81. When they lie further apart than a texel they read the smaller pictures, so a glint cannot fall between them. A tile without blur costs one read.
    - *How much a sample gives*: its light spread over its own disc, 1 / area where the disc reaches the pixel. The sum in the layer in front is how much of the pixel it covers. Behind the focus the result is divided by the weights, and a pixel hides what is further back.
-   - *Where layers meet* the bilinear filter would make up a texel of neither: half the color of a sharp leaf in the sun with half the radius of the wall behind it, a glow around the leaf. Tiles near which there is more than one layer say so, and there each sample looks at its four texels first; if they are of different layers it takes the nearest alone. (The nearest texel for every sample of such a tile looks almost the same, but puts grain into the discs of glints.)
+   - *Where things meet* the bilinear filter would make up a texel of neither: half the color of a sharp leaf in the sun with half the radius of the wall behind it, a glow around the leaf. The same happens with a leaf a little out of focus: behind the focus two radii are of different things when one is over 1.5 times the other and a quarter texel more. Tiles near which there are different things say so, and there each sample looks at its four texels first; if they differ it takes the nearest alone. (The nearest texel for every sample of such a tile looks almost the same, but puts grain into the discs of glints.) Something nearer than the pixel gives light only inside its own disc, without the soft edge a disc has otherwise.
    - *What something blurred in front hides* is not in the picture; the mean of what is around it stands in for it.
    - *Bokeh* spreads evenly (a disc), *Gaussian* as (1 - r^2)^2 over a disc 1.25 times as wide (as smooth as a Gaussian, and it ends).
-4. **Depth Of Field** (full resolution): the sharp picture, over it the layer behind by the pixel's own radius, over that the layer in front by its coverage. From half a pixel to two pixels of radius the picture goes over from sharp to blurred.
+4. **Depth Of Field** (full resolution): the sharp picture, over it the layer behind by the pixel's own radius, over that the layer in front by its coverage. The layer behind keeps its radius in alpha, and a pixel takes of its four texels only those of the same thing: the edge of a leaf is not the coarse one of the half resolution. Where none is, on a twig thinner than a texel, the sharp picture stays. From half a pixel to two pixels of radius the picture goes over from sharp to blurred.
 
 **Glints.** The blurred images hold colors compressed by c / (1 + max(c) / limit), released at the end. An even surface comes out as it was, however bright; a spot counts at most as `limit` times white in an average. The limit is 4 for Gaussian (a glint becomes a faint haze) and 64 for Bokeh (it becomes a disc, as in a photograph, but one pixel of a reflected sun does not cover the picture).
 
@@ -35,10 +35,11 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 
 | | before | now |
 |---|---|---|
-| Gaussian, blur of 8 / 24 pixels: from a lens | 5.7 / 8.8 | 4.7 / 6.0 |
-| Bokeh, 8 / 24 pixels: from a lens | 7.8 / 12.4 | 4.7 / 5.7 |
-| Bokeh, depth buffer of 2/3 the size (an upscaler) | 8.6 | 5.0 |
-| Gaussian / Bokeh, 8 pixels: beside a leaf in the sun (in focus, 6 times as bright as white) | not measured | 3.0 / 2.6 |
+| Gaussian, blur of 8 / 24 pixels: from a lens | 5.7 / 8.8 | 4.7 / 6.1 |
+| Bokeh, 8 / 24 pixels: from a lens | 7.8 / 12.4 | 4.8 / 5.7 |
+| Bokeh, depth buffer of 2/3 the size (an upscaler) | 8.6 | 5.1 |
+| Gaussian / Bokeh, 8 pixels: beside a leaf in the sun (6 times as bright as white), in focus | not measured | 3.0 / 2.6 |
+| the same, the leaf blurred by 1.3 pixels | not measured | 2.5 / 2.6 |
 | Gaussian: grain at a rivet, 8 / 24 pixels | 18 % / 87 % | 0.4 % / 0.1 % |
 | Bokeh: grain at a rivet, 8 / 24 pixels | 18 % / 175 % | 5.9 % / 1.6 % |
 | in focus, worst case | 3.6 | 0.07 |
@@ -53,7 +54,7 @@ The cost on an RTX 3070 (the photorealistic demo, one view, 2560 x 1440, quality
 | Gaussian (blur from 8 m, full at 20 m; in front 0.5 to 2.5 m) | 2.53 ms with the default ranges | 0.50 ms |
 | Bokeh (focus 6 m, f/2.8, 50 mm) | 2.58 ms | 0.44 ms |
 
-Of that *DoF Prepare* takes 0.21 ms, the gather 0.18 (Gaussian) or 0.09 ms (Bokeh), the last pass 0.11 to 0.13 ms, *DoF Spread* next to nothing. With the default ranges, which start at 20 m and blurred little of that view, Gaussian took 0.23 ms (measured before places where layers meet were told apart; Bokeh took 0.41 ms then). `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
+Measured before a leaf a little out of focus was told apart from the wall behind it. Of that *DoF Prepare* takes 0.21 ms, the gather 0.18 (Gaussian) or 0.09 ms (Bokeh), the last pass 0.11 to 0.13 ms, *DoF Spread* next to nothing. With the default ranges, which start at 20 m and blurred little of that view, Gaussian took 0.23 ms (measured before places where things meet were told apart; Bokeh took 0.41 ms then). `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
 
 ## Limits
 

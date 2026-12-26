@@ -37,11 +37,24 @@ float4 combine(float4 t[4])
         count[layer[i]] += 1.0;
     }
     uint most = count.x >= max(count.y, count.z) ? 0 : count.y >= count.z ? 1 : 2;
+    // behind the focus also of things far apart only the one with more of the texels
+    float nearest = 1.0e6, furthest = 0;
+    for (int n = 0; n < 4; ++n)
+        if (layer[n] == 2)
+        {
+            nearest = min(nearest, t[n].a);
+            furthest = max(furthest, t[n].a);
+        }
+    bool split = most == 2 && meDofApart(nearest, furthest);
+    float middle = 0.5 * (nearest + furthest), beyond = 0;
+    for (int j = 0; j < 4; ++j)
+        beyond += layer[j] == 2 && t[j].a > middle ? 1.0 : 0.0;
+    bool far = beyond * 2.0 >= count.z;
     float4 sum = 0;
     float weights = 0;
     for (int k = 0; k < 4; ++k)
     {
-        if (layer[k] != most)
+        if (layer[k] != most || (split && (t[k].a > middle) != far))
             continue;
         sum += t[k];
         weights += 1.0;
@@ -79,8 +92,9 @@ void csDofPrepare(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
         int2 away = 0;
         if (radius > ME_DOF_SHARP)
         {
-            bool4 clear = bool4(radiusAt(p - int2(beside, 0), last) > ME_DOF_SHARP, radiusAt(p + int2(beside, 0), last) > ME_DOF_SHARP,
-                                radiusAt(p - int2(0, beside), last) > ME_DOF_SHARP, radiusAt(p + int2(0, beside), last) > ME_DOF_SHARP);
+            float4 around = float4(radiusAt(p - int2(beside, 0), last), radiusAt(p + int2(beside, 0), last),
+                                   radiusAt(p - int2(0, beside), last), radiusAt(p + int2(0, beside), last));
+            bool4 clear = around > max(ME_DOF_SHARP, (radius - 0.25) / 1.5);  // (not: something nearer, see meDofApart())
             away = int2(int(clear.y) - int(clear.x), int(clear.w) - int(clear.z)) * beside;
         }
         t[i] = float4(heldAt(p + away, last), radius);
@@ -94,13 +108,16 @@ void csDofPrepare(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
     {
         float2 tile = 0;
         uint layers = 0;
+        float nearest = 1.0e4;
         for (int y = 0; y < 8; ++y)
             for (int x = 0; x < 8; ++x)
             {
                 tile = max(tile, float2(-gsTexel[y][x].a, gsTexel[y][x].a));
                 layers |= 1u << layerOf(gsTexel[y][x].a);
+                if (gsTexel[y][x].a > ME_DOF_SHARP)
+                    nearest = min(nearest, gsTexel[y][x].a);
             }
-        out3.Store(group.xy, float4(tile, float(layers), 0));
+        out3.Store(group.xy, float4(tile, float(layers), nearest));
     }
     float4 m1 = 0;
     if (all(thread.xy < 4))
@@ -136,21 +153,24 @@ void csDofSpread(uint3 id : SV_DispatchThreadID)
     int reach = max(int(ceil(dof.lens.w / ME_DOF_TILE)), 1);
     float2 most = 0;
     uint layers = 0;
+    float nearest = 1.0e4, furthest = 0;
     for (int y = -reach; y <= reach; ++y)
         for (int x = -reach; x <= reach; ++x)
         {
             int2 p = int2(id.xy) + int2(x, y);
             if (any(p < 0) || any(p >= tiles))
                 continue;
-            float3 tile = picture.Load(int3(p, 0)).xyz;
+            float4 tile = picture.Load(int3(p, 0));
             layers |= uint(tile.z);
+            nearest = min(nearest, tile.w);
+            furthest = max(furthest, tile.y);
             float2 between = max(float2(abs(int2(x, y))) - 1.0, 0.0) * ME_DOF_TILE;  // texels from this tile to that one
             if (tile.x + 1.0 > length(between))
                 most.x = max(most.x, tile.x);
             if (max(abs(x), abs(y)) <= 1)
                 most.y = max(most.y, tile.y);
         }
-    out0.Store(id.xy, float4(most, layers == 1 || layers == 2 || layers == 4 ? 0.0 : 1.0, 0));
+    out0.Store(id.xy, float4(most, layers == 1 || layers == 2 || (layers == 4 && !meDofApart(nearest, furthest)) ? 0.0 : 1.0, 0));
 }
 
 // ------------------------------------------------------------------------------ the gather
@@ -161,7 +181,8 @@ float4 fetchFrom(Texture2D<float4> image, float2 uv, float2 size, bool mixed)
     if (mixed)
     {
         float4 a = image.GatherAlpha(linearClamp, uv);
-        if (any(a > ME_DOF_SHARP) != all(a > ME_DOF_SHARP) || any(a < -ME_DOF_SHARP) != all(a < -ME_DOF_SHARP))
+        float smallest = min(min(a.x, a.y), min(a.z, a.w)), largest = max(max(a.x, a.y), max(a.z, a.w));
+        if (layerOf(smallest) != layerOf(largest) || (smallest > 0.0 && meDofApart(smallest, largest)))
             return image.Load(int3(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), 0));
     }
     return image.SampleLevel(linearClamp, uv, 0);
@@ -222,9 +243,11 @@ void gather(uint2 id, int most, float width, bool soft)
     float3 tile = picture.Load(int3(id / uint(ME_DOF_TILE), 0)).xyz;
     bool mixed = tile.z > 0.0;
     float2 uv = (float2(id) + 0.5) * dof.size.zw;
-    float own = half0.Load(int3(id, 0)).a;
-    // rgb x a, as dofapply blends it; a = 0: nothing to show
+    float4 self = half0.Load(int3(id, 0));
+    float own = self.a;
+    // front: rgb x a, as dofapply blends it. back: a = the radius of what is in it. a = 0: nothing to show
     float4 front = 0, back = 0;
+    float radii = 0;
     // Behind the focus: as far as the pixel's own blur (it hides what lies further back and is blurred more). Next to such
     // things only the nearest of them, for the pixels of the picture that share this texel with them.
     if (tile.y > ME_DOF_SHARP && own >= -ME_DOF_SHARP)
@@ -235,10 +258,18 @@ void gather(uint2 id, int most, float width, bool soft)
             for (int i = 0; i < max(ring * 8, 1); ++i)
             {
                 float4 s = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level, mixed);
+                if (ring == 0 && blurred && mixed && meDofApart(s.a, own))
+                    s = self;  // (the larger texel over the pixel is of a leaf beside it)
                 if (s.a > ME_DOF_SHARP)
-                    back += float4(s.rgb, 1.0) * spreadOf(blurred ? min(s.a, own) : s.a, s.a, float(ring) * r.spacing, r.margin, soft);
+                {
+                    // (something nearer keeps to its disc, without the soft edge around it)
+                    float distance = float(ring) * r.spacing + (blurred && meDofApart(s.a, own) ? 0.5 * r.margin : 0.0);
+                    float w = spreadOf(blurred ? min(s.a, own) : s.a, s.a, distance, r.margin, soft);
+                    back += float4(s.rgb, 1.0) * w;
+                    radii += s.a * w;
+                }
             }
-        back = back.a > 0.0 ? back / back.a : float4(0, 0, 0, 0);
+        back = back.a > 0.0 ? float4(back.rgb / back.a, blurred ? own : max(radii / back.a, ME_DOF_SHARP)) : float4(0, 0, 0, 0);
     }
     // In front of it: everything whose disc reaches here, and how much of the pixel that covers. What such a thing hides is
     // not in the picture: the mean of what is around it instead.
