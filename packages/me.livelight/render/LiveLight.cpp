@@ -219,7 +219,6 @@ bool LiveLight::prepareCache(uint32_t places, uint32_t updates) {
 ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
     view_.reset();
     ExtensionTracing t;
-    if (getenv("LLDBG")) printf("DBG layout %d enabled %d q %p %u ready", !!layout_, frame.view->environment.liveLight.enabled, (void*)frame.quality, frame.quality ? frame.quality->liveLightQuality : 99), [&]{ for (auto p : pipelines_) printf(" %d", rhi::pipelineReady(p)); printf("\n"); }();
     const LiveLightSettings& s = frame.view->environment.liveLight;
     if (!layout_ || !s.enabled || !frame.quality || frame.quality->liveLightQuality == 0) return t;
     for (const rhi::Pipeline p : pipelines_)
