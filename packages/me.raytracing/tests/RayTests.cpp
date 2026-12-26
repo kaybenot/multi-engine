@@ -732,6 +732,45 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
 
 }  // namespace
 
+// Jobs that share a frame's time: many short ones take no more than one long one, whatever a ray costs.
+void testPace() {
+    RayPace pace;
+    using Work = RayPace::Work;
+    pace.frame(1.5f);
+    CHECK(pace.portion(Work::Paths, 0.75f, 4096) == 4096);  // nothing is known: one small portion a frame
+    pace.handedIn(Work::Paths, 4096);
+    CHECK(pace.portion(Work::Paths, 0.75f, 4096) == 0 && pace.portion(Work::Distances, 0.75f, 32) == 0);
+    pace.took(Work::Paths, 4096, 0.4096);  // 0.1 us each
+    pace.frame(1.5f);
+    double given = 0;
+    int portions = 0;
+    while (const uint64_t n = pace.portion(Work::Paths, 0.75f, 4096)) {
+        CHECK(n >= 7490 && n <= 7510);
+        pace.handedIn(Work::Paths, n);
+        given += static_cast<double>(n) * 1e-4;
+        ++portions;
+    }
+    CHECK(portions >= 2 && portions <= 3 && given < 2.3);
+    // over many frames the share is kept, also by jobs that want more than a frame has
+    given = 0;
+    for (int i = 0; i < 1000; ++i) {
+        pace.frame(1.5f);
+        while (const uint64_t n = pace.portion(Work::Paths, 4.0f, 4096)) {
+            pace.handedIn(Work::Paths, n);
+            given += static_cast<double>(n) * 1e-4;
+        }
+    }
+    CHECK(given > 1400 && given < 1600);
+    // dearer work counts at once, cheaper little by little, and a tiny portion does not make all others look dear
+    pace.took(Work::Paths, 7500, 1.5);
+    CHECK(std::abs(pace.cost(Work::Paths) - 2e-4) < 1e-6);
+    pace.took(Work::Paths, 7500, 0.75);
+    CHECK(pace.cost(Work::Paths) > 1.5e-4 && pace.cost(Work::Paths) < 2e-4);
+    const double before = pace.cost(Work::Paths);
+    pace.took(Work::Paths, 64, 0.05);
+    CHECK(pace.cost(Work::Paths) == before);
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 1024);
 #ifdef ME_WEBGPU_BACKEND
@@ -753,6 +792,7 @@ int main(int argc, char** argv) {
     testTrees();
     testSceneData();
     testEmitters();
+    testPace();
 #ifdef __EMSCRIPTEN__
     const char* skip = "1";  // Web builds run their tests in Node.js, which has neither a window nor WebGPU
 #else

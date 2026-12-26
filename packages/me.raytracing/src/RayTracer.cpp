@@ -19,8 +19,9 @@ constexpr uint32_t kGroup = 64;                       // numthreads of csPathTra
 constexpr uint32_t kMostGroups = 65535;               // of one dispatch, on every device
 constexpr uint32_t kMostSamples = 64;                 // of a receiver in one dispatch
 constexpr uint64_t kFirstBudget = 1u << 14;           // paths of the first portion: its time says how big the next may be
+constexpr uint64_t kFirstShared = 1u << 12;           // the same beside a game
 constexpr uint64_t kScratch = 32ull << 20;            // for building several meshes at a time
-constexpr uint64_t kTrianglesPerSubmit = 1u << 20;    // built at a time
+constexpr uint64_t kTrianglesPerSubmit = 1u << 18;    // built at a time: a game goes on beside it
 
 // Must match RtScene of shaders/lib/me_pathtrace.slang.
 struct SceneBlock {
@@ -478,11 +479,16 @@ void TraceJob::collect() {
         // (a small last portion says little about a big one: only ever grown from what was really done)
         const double next = static_cast<double>(portionPaths_) * scale;
         budget_ = static_cast<uint64_t>(std::max(next, scale >= 1.0 ? static_cast<double>(budget_) : 64.0));
+        if (settings_.pace) settings_.pace->took(RayPace::Work::Paths, portionPaths_, ms);
     }
 }
 
 void TraceJob::submitPortion() {
     Device& device = tracer_.device_;
+    if (settings_.pace) {
+        budget_ = settings_.pace->portion(RayPace::Work::Paths, settings_.portionMs, queries_ ? kFirstShared : kFirstBudget);
+        if (budget_ == 0) return;
+    }
     // Pass after pass over all receivers, a few samples each. Few receivers: many samples in one dispatch.
     if (nextReceiver_ == 0) {
         passSamples_ = static_cast<uint32_t>(std::clamp<uint64_t>(budget_ / receiverCount_, 1, kMostSamples));
@@ -502,6 +508,7 @@ void TraceJob::submitPortion() {
     }
     const bool last = samplesDone_ == settings_.samples;
     portionPaths_ = uint64_t{p.receivers} * p.samples;
+    if (settings_.pace) settings_.pace->handedIn(RayPace::Work::Paths, portionPaths_);
     ticket_ = device.submitAsync([&](CommandList& cmd) {
         const uint64_t receiverBytes = uint64_t{receiverCount_} * sizeof(Receiver);
         if (staging_) cmd.copyBuffer(staging_, receivers_, BufferCopy{0, 0, receiverBytes});
@@ -510,7 +517,7 @@ void TraceJob::submitPortion() {
                                   access::ShaderRead | access::ShaderWrite});
         if (queries_) {
             cmd.resetQueries(queries_, 0, 2);
-            cmd.writeTimestamp(stage::TopOfPipe, queries_, 0);
+            cmd.writeTimestamp(stage::ComputeShader, queries_, 0);  // (after what others gave the queue before)
         }
         cmd.bindPipeline(BindPoint::Compute, settings_.visibility ? tracer_.visibilityPipeline_ : tracer_.pipeline_);
         cmd.bindSets(BindPoint::Compute, tracer_.layout_, 0, {set_});
@@ -545,6 +552,7 @@ bool TraceJob::update() {
 }
 
 void TraceJob::finish() {
+    settings_.pace.reset();  // (no frame gives it more while it is waited for)
     if (!done_) scene_->finish();
     while (!update()) tracer_.device_.wait(ticket_);
 }

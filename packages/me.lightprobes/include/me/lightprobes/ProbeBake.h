@@ -48,6 +48,7 @@ struct ProbeBakeSettings {
     uint32_t samples = 512;   // paths per probe
     uint32_t bounces = 8;
     float portionMs = 8.0f;   // GPU time of one portion of work
+    std::shared_ptr<raytracing::RayPace> pace;  // shared with other bakes beside a game (TraceSettings::pace)
 
     /// The time of day: besides the light, what every probe gets of the sky and of suns in these directions (towards them, in the
     /// ray scene) is kept, and the renderer works the light out anew as they change (ProbeTile::response). The sun must not be one

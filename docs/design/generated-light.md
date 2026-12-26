@@ -37,7 +37,7 @@ Rays need a scene of triangles. In the editor `collectBakeScene` makes it once a
 Tiles of a grid that stands still in the world: 4 x 4 x 4 bricks of 3 x 3 x 3 cells, 24 m a side with probes every 2 m. A tile is one small bake (`ProbeBake`), with the random numbers of its place in the grid, so neighbours agree at the probes they share.
 
 - **Order:** nearest to a camera first. A tile whose surroundings changed keeps its old light until the new one is there and is queued by its distance too, a bit later than one without light unless the change is inside of it.
-- **Several at once:** up to six bakes run side by side. Each has one portion of work on the card, and a portion comes back after two or three frames, so a single one would leave the card idle.
+- **Several at once:** up to twelve bakes run side by side. Each has one portion of work on the card or waits for the processor, and a portion comes back after two or three frames, so a single one would leave the card idle. They share one pace (`RayPace` in me.raytracing): together they hand in no more than the frame's share, in the order they matter, and what a ray costs is known from the bakes before.
 - **Changes while a tile is baked** do not throw the work away: it is shown and baked once more. Otherwise someone who digs without a break would never see new light.
 - **The sun:** a sun that stands still is one direction, exactly. When it has moved by a degree, all tiles are made again with several directions over the sky, and the old ones stay until the new ones are there.
 - **In the renderer** (`ProbeLights`) a tile that takes the place of another shows the old one until the new one is lit by the day, and one that comes where nothing was known fades in without dimming its neighbours. Without that, a dark cave flashed bright each time something was dug.
@@ -82,4 +82,4 @@ In the cloud on a CPU, the card emulated by lavapipe. So the times on the proces
 | Prefab in a hall, towards its open side | light 0.137, off by 0.063 (without the field 0.147) |
 | Prefab in a hall, away from its open side | light 0.012, off by 0.010 (without the field 0.245) |
 
-Not measured on a real card yet: the time of a frame while the field fills, how long it takes to be full, and whether a frame is longer when a new scene of rays is uploaded.
+On a real card (RTX 3070, a generated world with 4000 still boxes): [measurements](generated-light-benchmark.md).

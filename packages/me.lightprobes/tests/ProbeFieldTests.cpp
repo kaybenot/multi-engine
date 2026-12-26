@@ -359,15 +359,19 @@ void testDrawn(Device& d, const std::string& picture) {
     l->intensity = 100000;
     l->mode = static_cast<uint32_t>(LightMode::Mixed);
 
-    SceneRenderer renderer;
-    if (!renderer.init(d.app.device(), d.shaders, &error)) {
+    SceneRenderer first, second;  // (the second one only comes when all light is there)
+    if (!first.init(d.app.device(), d.shaders, &error) || !second.init(d.app.device(), d.shaders, &error)) {
         std::printf("  renderer: %s\n", error.c_str());
         CHECK(false);
         return;
     }
-    renderer.setMeshLoader([](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); });
+    const auto meshes = [](uint64_t id, MeshData& out) { return readMesh(RuntimeMeshes::file(id, ".mesh"), out); };
+    SceneRenderer* drawnBy = &first;
     CHECK(d.app.setOffscreen(true, 64, 64));  // (whole frames: what arrives does so over some of them)
-    renderer.setShadowSettings({});  // (without any there are no shadows)
+    for (SceneRenderer* r : {&first, &second}) {
+        r->setMeshLoader(meshes);
+        r->setShadowSettings({});  // (without any there are no shadows)
+    }
     const Vec3 eye{-1.5f, 1.6f, 1.5f}, to{0.5f, 1.4f, -12};
     SceneView view;
     view.cameraPosition = eye;
@@ -393,6 +397,7 @@ void testDrawn(Device& d, const std::string& picture) {
     const auto back = [&](const std::vector<uint8_t>& p, uint32_t width, uint32_t rows) { return part(p, width, rows, 0.47f, 0.4f, 0.5f, 0.48f); };  // of the cave
     double brightest = 0;  // that it was in a frame of the last draw()
     const auto draw = [&](uint32_t width, uint32_t rows, double seconds, int least) {
+        SceneRenderer& renderer = *drawnBy;
         brightest = 0;
         // (`seconds`: the most it takes; done when the field waited for light and has all of it)
         bool waited = false;
@@ -458,8 +463,18 @@ void testDrawn(Device& d, const std::string& picture) {
     std::printf("  the back of the cave: %.3f without the field, %.3f with it, %.3f with a hole in the roof (%.3f at most meanwhile)\n", without, with, dug, between);
     CHECK(with < without * 0.6 && dug > with * 1.3);
     CHECK(between < without * 0.5);
+    // The renderer that was there while the field filled made its textures larger several times and copied the light into them:
+    // it draws what one that starts with all of it draws.
+    const auto grown = draw(160, 90, 0, 40);
+    drawnBy = &second;
+    const auto fresh = draw(160, 90, 0, 40);
+    size_t apart = 0;
+    for (size_t i = 0; i < grown.size() && i < fresh.size(); ++i) apart += std::abs(int{grown[i]} - int{fresh[i]}) > 3;
+    std::printf("  another renderer that starts now: %zu of %zu values differ\n", apart, fresh.size());
+    CHECK(grown.size() == fresh.size() && apart * 500 < fresh.size());
     d.app.device().waitIdle();
-    renderer.shutdown();
+    first.shutdown();
+    second.shutdown();
     unregisterLightProbeRendering();
     unregisterRenderingAssetLoaders();
 }
@@ -530,9 +545,11 @@ void bench(Device& d) {
         bool field;
         ProbeFieldQuality quality;
         float gpuTime;
+        bool steady = false;  // 60 frames a second, as a game with a limit
     };
     for (const Case& c : {Case{"without a field", false, ProbeFieldQuality::Auto, 0}, Case{"full, as a new field has it", true, ProbeFieldQuality::Full, 1.5f},
-                          Case{"full, 4 ms of the card", true, ProbeFieldQuality::Full, 4}, Case{"sky only", true, ProbeFieldQuality::Sky, 1.5f}}) {
+                          Case{"full, 4 ms of the card", true, ProbeFieldQuality::Full, 4}, Case{"sky only", true, ProbeFieldQuality::Sky, 1.5f},
+                          Case{"full, 60 frames a second", true, ProbeFieldQuality::Full, 1.5f, true}}) {
         SceneRenderer renderer;
         std::string error;
         if (!renderer.init(d.app.device(), d.shaders, &error)) {
@@ -551,12 +568,21 @@ void bench(Device& d) {
         collectEnvironment(w, kInvalidEntity, eye, 0, view.environment);
         struct Times {
             std::vector<double> frame, work, scene;
+            struct Long {
+                double all, collect, work, draw, at;
+            };
+            std::vector<Long> frames;
+            double began = now();
             void print(const char* what, double seconds) {
                 const auto of = [](std::vector<double>& v) {
                     std::sort(v.begin(), v.end());
                     return v.empty() ? std::string("-") : std::format("{:.2f} / {:.2f} / {:.2f}", v[v.size() / 2], v[v.size() * 99 / 100], v.back());
                 };
                 std::printf("  %-28s %5.1f s  frame %-24s  field on the main thread %-22s  scene on the card %s\n", what, seconds, of(frame).c_str(), of(work).c_str(), of(scene).c_str());
+                const size_t most = std::min<size_t>(frames.size(), 4);
+                std::partial_sort(frames.begin(), frames.begin() + static_cast<std::ptrdiff_t>(most), frames.end(), [](const Long& a, const Long& b) { return a.all > b.all; });
+                for (size_t i = 0; i < most; ++i)
+                    std::printf("      long frame at %5.2f s: %.2f = %.2f collecting + %.2f field + %.2f drawing\n", frames[i].at, frames[i].all, frames[i].collect, frames[i].work, frames[i].draw);
             }
         };
         const auto frame = [&](Times* t) {
@@ -572,8 +598,11 @@ void bench(Device& d) {
             d.app.beginUi();
             d.app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { renderer.render(cmd, index, view, items); });
             if (!t) return;
-            t->frame.push_back((now() - began) * 1000);
+            const double done = now();
+            t->frame.push_back((done - began) * 1000);
             t->work.push_back((after - before) * 1000);
+            t->frames.push_back({(done - began) * 1000, (before - began) * 1000, (after - before) * 1000, (done - after) * 1000, began - t->began});
+            if (c.steady) std::this_thread::sleep_for(std::chrono::duration<double>(1.0 / 60 - (done - began)));
             if (renderer.stats().gpuMs >= 0) t->scene.push_back(renderer.stats().gpuMs);
         };
         const auto run = [&](const char* what, double most, auto&& until, auto&& each) {

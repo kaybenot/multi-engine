@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "me/raytracing/RayPace.h"
 #include "me/raytracing/RaySceneData.h"
 #include "me/rhi/Rhi.h"
 
@@ -67,6 +68,7 @@ struct TraceSettings {
     uint32_t lightCandidates = 16;  // lights compared at every place, one of which is sampled; a scene with fewer: all
     uint32_t glowCandidates = 4;    // glowing triangles compared the same way; 0: they give light only where a path meets them
     float portionMs = 8.0f;      // GPU time of one portion of work
+    std::shared_ptr<RayPace> pace;  // shared with other jobs beside a game; none: this one goes at its own
     float rayLength = 1e30f;     // m; nothing farther is seen
     uint32_t seed = 0;
     /// Not the light that arrives, but how much of every light with a RayLight::channel is visible: TraceJob::visibility().
@@ -173,7 +175,7 @@ private:
     TraceJob(PathTracer& tracer, std::shared_ptr<RayScene> scene, const TraceSettings& settings);
     bool create(const std::vector<Receiver>& receivers, std::string* error);
     void collect();
-    void submitPortion();
+    void submitPortion();  // (or not: the pace has nothing left for this frame)
 
     PathTracer& tracer_;
     std::shared_ptr<RayScene> scene_;
