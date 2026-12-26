@@ -86,4 +86,14 @@ The city was then measured again in a container (4 cores, software renderer, 320
 | before | +6.6 ms | 90 | 1,576 million |
 | after | about +3 ms | 16, as without probes | 594 million, as without probes |
 
-What is left grows with what a side sees: the side that looks down the length of the city still gets 10,000 of the 24,600 objects, most others 300 to 4,000. The graphics card has not measured the new version yet.
+What is left grows with what a side sees: the side that looks down the length of the city still gets 10,000 of the 24,600 objects, most others 300 to 4,000.
+
+The RTX 3070 then measured the new version (2560×1440, `--warmup 120 --frames 300`, both builds in one session; milliseconds a frame added by 8 Live probes):
+
+| scene | CPU before → after | GPU before → after |
+|---|---|---|
+| city | +6.42 → +1.20 | +0.88 → +0.25 |
+| interior | +0.65 → +0.66 | +0.43 → +0.38 |
+| outdoor | +0.75 → +0.73 | +0.24 → +0.26 |
+
+The city's atlas draws 17 tiles a frame with and without probes (90 before). On Demand in the city costs +0.25 ms on the GPU. A second bake in the editor shows the new color at once.

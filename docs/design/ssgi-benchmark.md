@@ -211,7 +211,7 @@ Passes in `interior` at 2560×1440, before → after:
 
 The budgets of 0.7 (Medium) and 1.1 ms (High) at 1920×1080 did not hold: 1.9 and 2.5 ms more than without SSGI in `interior`.
 
-## The same picture for less (design §21): to be measured
+## The same picture for less (design §21)
 
 Worked out without a graphics card (design §21 says how); High and Medium, per pixel of the low resolution:
 
@@ -222,4 +222,23 @@ Worked out without a graphics card (design §21 says how); High and Medium, per 
 | Trace: reads that miss the first cache, Medium / High, 2560×1440 (model) | 14 / 17 | 14 / 18 | 3 / 4 |
 | Filter: reads, Medium and High (not changed in §21) | 54 | 108 | 108 |
 
-To be measured on the RTX 3070 with the commands above: `interior` and `forest`, both sizes, all levels, against the builds 3304b775 and 98169a93. The new pass is called "SSGI Surfaces".
+RTX 3070, 3304b775 → c5f685a1 (`main` with it), the commands above, both builds in one session in turns (two rounds, 3 runs each); median GPU time in ms, best run. Off differs by less than 0.02 between the builds. The card was faster that day than for the table above (the old trace 3.67 ms, not 4.28), so compare within one table only.
+
+| scene | size | off | Low | Medium | High |
+|---|---|---|---|---|---|
+| interior | 2560×1440 | 2.14 | 2.82 → 2.81 | 5.11 → 4.93 | 6.81 → 6.27 |
+| forest | 2560×1440 | 2.45 | 3.12 → 3.13 | 5.26 → 5.03 | 6.96 → 6.47 |
+| interior | 1920×1080 | 1.31 | 1.73 → 1.75 | 2.93 → 2.83 | 3.88 → 3.57 |
+| forest | 1920×1080 | 1.75 | 2.15 → 2.17 | 3.23 → 3.14 | 4.10 → 3.86 |
+
+Passes, `interior`, 2560×1440:
+
+| level | Trace → Surfaces + Trace | Temporal | Filter |
+|---|---|---|---|
+| Low | 0.50 → 0.12 + 0.39 | 0.11 → 0.11 | 0.13 → 0.12 |
+| Medium | 1.97 → 0.12 + 1.67 | 0.30 → 0.29 | 0.66 → 0.63 |
+| High | 3.67 → 0.12 + 2.98 | 0.29 → 0.30 | 0.68 → 0.71 |
+
+The search costs 15 % less on High and 9 % less on Medium; on Low the new pass takes what the trace saves. That is much less than the counts above suggested: a model of the cache and another vendor's compiler show a direction, not a time. The picture is the same (`ssgi_quality --scene lamp` at 1280×720, a box moving through: at most 7 of 255 apart, 0.05 on average).
+
+Against a frame without SSGI, High adds 2.1-2.3 ms at 1920×1080 and 4.0-4.1 ms at 2560×1440, Medium 1.4-1.5 and 2.6-2.8, Low 0.4 and 0.7. The budgets of 0.7 (Medium) and 1.1 ms (High) at 1920×1080 are missed.
