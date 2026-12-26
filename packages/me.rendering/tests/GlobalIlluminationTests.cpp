@@ -76,6 +76,19 @@ void testPlayer() {
     CHECK(is(globalIlluminationOf(env, withQualityOverrides(level())), false, false, false));
     shadowOverrides().surfaceCacheQuality = 9;
     CHECK(withQualityOverrides(level()).surfaceCacheQuality == 3);
+    // anti-aliasing and the render path; values that are none leave the project's
+    QualityLevel smooth = level();
+    smooth.antiAliasing = AntiAliasing::TAA;
+    CHECK(withQualityOverrides(smooth).antiAliasing == AntiAliasing::TAA);
+    shadowOverrides().antiAliasing = static_cast<int>(AntiAliasing::MSAA4);
+    CHECK(withQualityOverrides(smooth).antiAliasing == AntiAliasing::MSAA4);
+    shadowOverrides().antiAliasing = 99;
+    CHECK(withQualityOverrides(smooth).antiAliasing == AntiAliasing::TAA);
+    CHECK(withRenderPathOverride(RenderPath::Deferred) == RenderPath::Deferred);
+    shadowOverrides().renderPath = static_cast<int>(RenderPath::ClusteredForward);
+    CHECK(withRenderPathOverride(RenderPath::Deferred) == RenderPath::ClusteredForward);
+    shadowOverrides().renderPath = 99;
+    CHECK(withRenderPathOverride(RenderPath::Deferred) == RenderPath::Deferred);
     shadowOverrides() = {};
 }
 

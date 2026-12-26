@@ -591,6 +591,8 @@ private:
     void shutdownLightingPath();
     void drawGBuffer(RGContext& c, uint32_t cullView = 0);
     std::unique_ptr<LightingPath> lightingPath_;
+    std::unique_ptr<LightingPath> restingPath_;  // the one drawn with before a change to clustered forward: used again after the way back
+    RenderPath restingPathFor_ = RenderPath::ClusteredForward;
     uint64_t lightingPathVersion_ = 0;  // of the registry it was made for
     RenderPath lightingPathFor_ = RenderPath::ClusteredForward;
     size_t lightingPathItems_ = 0;

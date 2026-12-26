@@ -237,6 +237,7 @@ QualityLevel withQualityOverrides(const QualityLevel& level) {
     if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
     if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), 3);
     if (shadowOverrides().giMethod >= 0) q.giMethod = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().giMethod), kGiMethods - 1);
+    if (const int aa = shadowOverrides().antiAliasing; aa >= 0 && aa <= static_cast<int>(AntiAliasing::MSAA8)) q.antiAliasing = static_cast<AntiAliasing>(aa);
     const UpscalingOverrides& u = upscalingOverrides();
     if (u.upscaler) q.upscaler = *u.upscaler;
     if (u.quality >= 0 && u.quality <= static_cast<int>(UpscaleQuality::Custom)) q.upscaleQuality = static_cast<UpscaleQuality>(u.quality);
@@ -245,6 +246,17 @@ QualityLevel withQualityOverrides(const QualityLevel& level) {
     if (u.frameGenerator) q.frameGenerator = *u.frameGenerator;
     return q;
 }
+
+RenderPath withRenderPathOverride(RenderPath project) {
+    const int path = shadowOverrides().renderPath;
+    return path >= 0 && path <= static_cast<int>(RenderPath::Deferred) ? static_cast<RenderPath>(path) : project;
+}
+
+namespace {
+std::atomic<uint32_t> g_renderPaths{0};
+}
+void setRenderPathsAvailable(uint32_t paths) { g_renderPaths.store(paths, std::memory_order_relaxed); }
+uint32_t renderPathsAvailable() { return g_renderPaths.load(std::memory_order_relaxed); }
 
 ShadowSettings withShadowOverrides(const ShadowSettings& project) {
     ShadowSettings s = project;
