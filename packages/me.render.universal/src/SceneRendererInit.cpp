@@ -89,6 +89,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[31] = {37, rhi::ResourceType::SampledTexture, 1, stages, {}};  // lightmaps: directions, openness, shadow masks
         b[32] = {30, rhi::ResourceType::SampledTexture, 1, stages, {}};  // the maps of the decals
         b[33] = {31, rhi::ResourceType::Sampler, 1, stages, decalSampler_};
+        b[34] = {38, rhi::ResourceType::SampledTexture, 1, stages, {}};  // global illumination in the air, for transparent surfaces
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";

@@ -113,8 +113,8 @@ public:
     bool recordAtlasPyramid(RenderGraph& g, uint32_t frameIndex, RGTexture atlas, rhi::TextureView atlasView, std::span<const AtlasTile> tiles);
     // This frame's opaque scene + sky (before the air, fog, water and transparent surfaces) with the
     // linear depth in alpha and the prefiltered mips (SSGI's far samples, SSR on rough surfaces), for the next
-    // frame's SSR and SSGI. Needs this frame's depth pyramid.
-    void recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure);
+    // frame's SSR and SSGI. Needs this frame's depth pyramid. Returns that image (invalid: not made).
+    RGTexture recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure);
     // The camera's picture as it is now, with the linear depth in alpha and mips: what shows through glass drawn after it
     // (shaders/lib/me_surface_types.slang). One image per target: `behind` = what an earlier call of this view returned
     // is made again. Invalid: not possible.

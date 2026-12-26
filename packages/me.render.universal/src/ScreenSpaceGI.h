@@ -62,6 +62,20 @@ public:
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);
+    // The light in the air in front of the camera, for transparent surfaces (shaders/ssgivolume.slang): one pass after
+    // record() and the opaque objects, for views that draw some. False: not made (they take the light they take without GI).
+    struct VolumeInputs {
+        RenderGraph* graph = nullptr;
+        uint32_t target = 0;
+        uint32_t frameIndex = 0;
+        RGTexture picture;         // this frame's opaque scene with mips (ScreenEffects::recordColorHistory)
+        uint32_t pictureMips = 1;
+        Mat4 invProj;              // as in Inputs
+        const rhi::ResourceSet* frameSet = nullptr;
+        const size_t* frameOffset = nullptr;
+        std::function<void(RGBuilder&)> reads;
+    };
+    bool recordVolume(const VolumeInputs& in);
     // Starts a view: forgets the graph handles of the last one.
     void beginView();
 
@@ -69,10 +83,12 @@ public:
     rhi::TextureView lightView(uint32_t target) const;
     rhi::TextureView chromaView(uint32_t target) const;
     rhi::TextureView normalView(uint32_t target) const;
+    rhi::TextureView volumeView(uint32_t target) const;  // binding 38
+    RGTexture volumeTexture() const { return frameVolume_; }
     RGTexture lightTexture() const { return frameLight_; }
     RGTexture chromaTexture() const { return frameChroma_; }
     RGTexture normalTexture() const { return frameNormal_; }
-    // MEFrame::ssgi of this frame: on, intensity, low-resolution size.
+    // MEFrame::ssgi of this frame: on (2: with the light in the air), intensity, low-resolution size.
     const float* frameData() const { return frameData_; }
 
 private:
@@ -93,21 +109,23 @@ private:
         uint32_t frame = 0;
         float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
+        Image volume;                                  // the light in the air (recordVolume)
     };
-    bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1);
+    bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1,
+                uint32_t depth = 1);
     void destroy(Image& image);
     void destroyTarget(TargetState& t);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
-    rhi::Pipeline pipeline(const char* entry);
+    rhi::Pipeline pipeline(const char* entry, const char* file = "ssgi");
 
     rhi::Device* ctx_ = nullptr;
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
-    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {};
+    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volume_ = {};
     LeanForms leanTrace_;
-    Image black_, white_;
+    Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameLight_, frameChroma_, frameNormal_;
+    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_;
     float frameData_[4] = {};
     bool ready_ = false;
 };

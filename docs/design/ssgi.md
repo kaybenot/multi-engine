@@ -39,7 +39,7 @@ Today the history is the image just before post-processing: it contains volumetr
 | What is not in the prepass | Effect on SSGI | Decision |
 |---|---|---|
 | **alpha clip** (leaves, grass, fences) | they do not occlude or bounce light in SSGI (nor in GTAO / SSR today); they themselves get no SSGI where they stand in front of something else: they would get the result of the surface behind them | **a prepass with alpha clip**: a pipeline with the graph's `psShadow` fragment (already compiled for shadows at every tier), which clips and writes the normal; always, whichever effect asked for the prepass (section 22). No change to the compiled shader format. The cost measured in stage 1 in a forest scene with alpha-clipped leaves (`render_bench`, the `forest` variant with alpha-clipped leaf cards) |
-| transparents, VFX, full-screen | outside SSGI by definition | they stay with `meAmbient` / `meAmbientAverage` (§6.3) |
+| transparents, VFX, full-screen | outside SSGI by definition | they take the light in the air around them (section 24); full-screen shaders stay with `meAmbient` / `meAmbientAverage` (§6.3) |
 | `vertexSource != 0` (particles from meshes) | like transparents | unchanged |
 | water (drawn after the sky) | its surface is not in the prepass depth; the bottom is seen through the water | unchanged: water does not use SSGI (§6.3) |
 
@@ -178,7 +178,7 @@ A joint bilateral à-trous 3×3 (step 1, then 2 with two iterations): weights fr
 
 ### 5.3. Upsampling
 
-Variant A (§3.6) in the material, unless a measurement shows a clear advantage of B. Transparents do not read SSGI.
+Variant A (§3.6) in the material, unless a measurement shows a clear advantage of B. Transparents do not read SSGI (section 24: they take a grid made from it).
 
 ### 5.4. Debug views
 
@@ -203,8 +203,9 @@ Specular occlusion from the SSGI visibility (Lagarde's formula from AO and rough
 ### 6.3. Who uses it
 
 - Automatically, without changes in projects: lit Shader Graph materials (the "Lit" master → `meShadeLit`), the default material, terrain (it is in the prepass), alpha-clipped objects (the prepass with clip, §2.2).
-- Not used (by the screen-space definition): transparents, the water surface, particles, volumetric fog, clouds, underwater scattering: `meAmbient` / `meAmbientAverage`.
-- The Shader Graph / VFX Graph node **"Indirect Light"** (position, normal → colour): the entry point for opaque materials; in transparent ones it returns the fallback (the node's description says so). Renderer features in C++: the same functions from the shader library.
+- Transparent materials and lit particles: the grid of section 24.
+- Not used: the water surface, volumetric fog, clouds, underwater scattering: `meAmbient` / `meAmbientAverage`.
+- The Shader Graph / VFX Graph node **"Indirect Light"** (position, normal → colour): the same light in opaque materials; in transparent ones that of the grid (section 24). Renderer features in C++: the same functions from the shader library.
 
 ## 7. Frame order
 
@@ -507,10 +508,32 @@ In the photorealistic demo (deferred, MSAA 2×, no temporal anti-aliasing) the l
 3. **A long history reacts late, and one frame is too noisy to notice a change.** The 5 × 5 samples around a texel are now followed as a short average (6 frames) beside the long one, with their variance over time. When the two are further apart than that noise, the history is scaled to the new brightness, keeps its pattern and counts for less. What was seen lately, halved every frame, bounds the short average: noon turned into night is thousands of times darker and would take a second. These numbers live in the right half of image C, which is twice as wide for it.
 4. **New pixels started with one sample.** In motion every pixel that comes into view did, and a bright one shone as a spot. They start with the light of the surface around them now, which takes no light away. The limit for rare bright samples also looks at the surface around the pixel: a pixel that was not hit for a while used to cut the light of a small lamp.
 5. **NaN at the edge of the picture.** `meScreenNormalFromPositions` took the pixel itself for a neighbor there and returned no direction. The value spread with the filter and stayed in the history: black areas growing from the edge in motion.
-6. **Directions the picture cannot show were guessed badly.** They take the base light times the openness of the view. In a closed place that is nothing: at night, with lamps, everything near the camera was black. The closed part now gets 0.7 of the picture's mean light. In a nearly closed place it was too much: the openness is a guess, the sky is far brighter than an arcade, and 5 to 10 % of it where none can be seen outshone everything else and tinted the shade blue. Below a third the openness now counts for less and less. Against the path tracer (`ssgi_quality`, Low), error before → after: a dim back room 228 → 93 %, a room with a lamp 59 → 23 %, a thin wall 38 → 29 %; a room with a window and a street stay at 34 and 21 %. The demo's hall at night, mean distance from the path tracer: 1.47 → 1.14 stops, still about a stop too dark. By day its shade has the right color, but is darker than it was (0.6 instead of 0.3 stops below the path tracer). The guess is also calmer than what it replaces.
+6. **Directions the picture cannot show were guessed badly.** They take the base light times the openness of the view. In a closed place that is nothing: at night, with lamps, everything near the camera was black. The closed part now gets 0.7 of the picture's mean light. In a nearly closed place it was too much: the openness is a guess, the sky is far brighter than an arcade, and 5 to 10 % of it where none can be seen outshone everything else and tinted the shade blue. Below a third the openness now counts for less and less. Against the path tracer (`ssgi_quality`, Low), error without and with this point: a dim back room 284 → 93 %, a room with a lamp 35 → 23 %, a thin wall 33 → 29 %, a room with a window 35 → 34 %, a street 18 → 21 %. The demo's hall at night: 0.80 → 0.71 stops from the path tracer on average, a third too dark. By day: the shade's red to blue 1.21 → 1.31 (path tracer 1.38), its brightness right on average.
+7. **A light that grew by itself.** What brings the history to a new brightness divided by the average so far. The surface cache takes light away that the screen already gave, so its noise can dip below zero; an average at or below zero made the history four times brighter every frame: nearly white squares of 8 pixels on a curtain after two seconds. Averages are never negative now, and a pixel is not raised above four times what its surroundings show.
 
 **Results.** `render_tests --woven-only`, a room of woven cloth at Low with MSAA 2×, blocks of 16 × 16 pixels, change from one frame to the next, median and 90th percentile: **1.61 / 3.22 % → 0.12 / 0.25 %** with the camera still, 2.80 / 6.12 % → 0.27 / 1.34 % with the camera moving by 1 cm a frame. The test fails above 0.5 / 1.5 %. The first view of the demo (640 × 360, camera still) at Low: 2.03 / 5.09 % → 0.20 / 0.41 %. On an RTX 3070 at 2560 × 1440, before point 6: 9.8 % of the pixels changed by more than 8 / 255 from one frame to the next, now 0.4 to 0.8 % at Low, 0.2 % at Medium and 0.1 % at High.
 
 **What it costs.** One pass at low resolution with about 13 reads per texel, 16 more reads for a normal in the trace and in the accumulation, and 4 more RGBA16F images of low resolution (High at 1440p: 29 MB). Times on a card: [benchmark](ssgi-benchmark.md).
 
-**Light that changes.** A calm picture and a quick one pull in opposite directions. A change is followed quickly only where most of eight places around a texel see it too (`ssgiRingAgrees`); every other way to be faster brought the flicker back. A window that is shut keeps 53 % of its light after half a second (37 % before), 28 % after a second (22 %) and 6 % after three. While the camera turns towards a sunlit patch the room is 43 % darker than once it has settled (21 %).
+**Light that changes.** A calm picture and a quick one pull in opposite directions. A change is followed quickly only where most of eight places around a texel see it too (`ssgiRingAgrees`); every other way to be faster brought the flicker back. A window that is shut keeps 28 % of its light after half a second (27 % before all this), 12 % after a second (20 %) and 6 % after two (17 %). While the camera turns towards a sunlit patch the room is 43 % darker than once it has settled (14 %).
+
+## 24. Transparent surfaces in the shade glowed
+
+Glass, lanterns and smoke are not in the depth prepass, so no live method (screen space, surface cache, live light) has light for them, and they took the open sky's. In the arcades of the photorealistic demo a window pane reflected the whole sky from a place that sees almost none of it: seen through the holes of its shutters, white dots on a dark wall. Nearly all of the light of those pixels (228 of 255) was that reflection.
+
+**What others do.** A coarse volume in front of the camera that holds the GI's light, looked up once per transparent pixel: Unreal's translucency lighting volume (Lumen fills it as well), Frostbite's and Unity's probe volumes, irradiance fields of ray traced methods. Reading the surface cache's patches at the pixel was considered: its table is not bound in the forward pass, there need not be a patch where a pane is, and the other methods would need something of their own.
+
+**What was built.** One compute pass, *GI Volume* (`shaders/ssgivolume.slang`), for views that draw something transparent, after the opaque objects. All live methods leave their result in the same screen images (light, chroma and depth, normals), and that is what it reads, so there is one solution for all of them and no ray:
+
+- a grid of 40 × 24 columns over the screen and 32 slices, from 0.25 m to about 540 m, 2.8 slices per doubling of the distance;
+- a column looks up 32 places of the screen around it, in a spiral that is denser in the middle and reaches half the picture's height. Each tells what its surface receives (the harmonics, one hemisphere) and what it gives back into the other one (its color in this frame's picture, direct light included: smoke over a sunlit floor is lit from below);
+- a cell averages them by distance, and places whose surface it is behind hardly count: a wall keeps the light of its sides apart. Cells behind everything seen near their column take the place of the farthest thing seen there, because cells are blended and what stands close to a wall must not get the light behind it;
+- how much is known falls off with the distance to the nearest surface (8 m, more farther away). The rest is what the place had before.
+
+Transparent materials take the cell as if light probes stood there (`meAddGiVolume` in `me_lighting.slang` adds it to `MEBasePlace`), so everything that knows how to use probes works: diffuse light, reflections (the sky shows only as far as it is what lights the place), the brightness of reflection probes. Order: an object's own record (a lightmap), light probes, this grid, the sky. Baked light goes first because it has the light of Baked lamps in it, which transparent surfaces do not get otherwise.
+
+**Limits.** A cell is about 1/40 of the screen wide, and knows only what is on the screen: smoke between two rooms, or a pane whose room is hidden, takes the light of what is near it in the picture. Compat tier and WebGPU keep the sky (their fragment shaders have no texture to spare). Fog, clouds and water are as before. The grid has no history: its input is steady already.
+
+**Test**: `render_tests --gi-transparent-only`. In a room with a window a matte card reads 0.063 as an opaque surface and 0.056 as a transparent one (0.548 with the sky's light), a smooth pane 0.017 and 0.011 (0.237). In the open 0.184 and 0.187. The camera moving past changes the transparent card by no more a frame than the opaque one.
+
+**Cost.** The pass does not depend on the resolution: 31 thousand lookups of places (4 texels each) and a million weights a frame, 960 groups of 32 threads, and 0.5 MB of memory. A transparent pixel makes two more lookups in a small texture.

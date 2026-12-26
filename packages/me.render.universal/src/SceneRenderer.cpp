@@ -1636,8 +1636,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     // this frame's opaque scene + sky for the next frame's SSR: before the water, the air, the fog and the
     // transparent surfaces (their color does not belong to the surfaces in the depth buffer)
+    RGTexture opaquePicture;
     if ((wantSSR || wantSSGI || wantTraced) && build_.colorStarted)
-        effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_);  // (with mips: SSGI, SSR on rough surfaces)
+        opaquePicture = effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_);  // (with mips: SSGI, SSR on rough surfaces)
     for (ExtensionSlot& s : extensions_)
         if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
     graph_.endGroup();  // Opaque
@@ -1701,6 +1702,20 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     collectExtensionTransparent();
     if (opaqueCount < sorted_.size() || !extensionTransparent_.empty()) {
         orderTransparent();
+        // what is transparent has no light of the GI on it: that of the surfaces around it (docs/design/ssgi.md, section 24)
+        if (opaquePicture && wantSSGI) {
+            ScreenSpaceGI::VolumeInputs vi;
+            vi.graph = &graph_;
+            vi.target = current_;
+            vi.frameIndex = frameIndex;
+            vi.picture = opaquePicture;
+            vi.pictureMips = effects_->colorHistoryMips(current_);
+            vi.invProj = inverse(projection);
+            vi.frameSet = &build_.frameSet;
+            vi.frameOffset = &build_.frameOffset;
+            vi.reads = readEnvironment;
+            ssgi_->recordVolume(vi);
+        }
         // glass shows what is behind it: the pass is split where the picture so far is copied for it (material-types.md)
         // (not in a probe's small pictures: there it shows the surroundings alone)
         const std::vector<size_t> copies = capture_.active || !effects_ ? std::vector<size_t>{} : glassCopies(quality_.refractionLayers, Frustum::fromViewProj(viewProjNoJitter, true));
@@ -1711,6 +1726,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
                 readShadows(b);
                 readEnvironment(b);
+                if (ssgi_ && ssgi_->volumeTexture()) b.read(ssgi_->volumeTexture());
                 if (behind) b.read(behind);
                 if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
                 for (ExtensionSlot& s : extensions_) s.extension->readTransparent(b);
@@ -2312,7 +2328,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             using rhi::ResourceType;
             const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
             const Sky::Bindings sb = sky_->bindings(surroundings);
-            const rhi::ResourceWrite writes[30] = {
+            const rhi::ResourceWrite writes[31] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2336,6 +2352,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(22, ResourceType::SampledTexture, ssgi_->chromaView(current_)),
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
+                rhi::textureWrite(38, ResourceType::SampledTexture, ssgi_->volumeView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
                 rhi::textureWrite(26, ResourceType::SampledTexture, probes_->table()),
                 rhi::textureWrite(27, ResourceType::SampledTexture, probes_->light()),
