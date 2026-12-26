@@ -33,4 +33,18 @@ What it says:
 - **Larger textures without sending everything again.** The renderer's textures grow with the number of probes (14 times in the test's small valley), and every time all probes were sent to the card in one frame. What is there is now copied on the card.
 - **Ray scenes are built in smaller pieces:** a quarter of the triangles in one frame.
 
-The second run on the same card is still to come; the table above is what it is compared with.
+## Second run (2026-12-26, commit e2616d96), only a part of it
+
+A game was started on the same computer after 192 s, so only the default settings (1.5 ms) count.
+
+| | first run | second run |
+|---|---|---|
+| While it fills | 4.06 / 16.25 / 76.89 | 2.62 / 11.66 / 19.21 |
+| Until it is full | 66 s | not after 90 s |
+| A hole dug every second | 4.60 / 18.20 / 26.61 | 3.44 / 6.28 / 8.95 |
+
+The long frames were much shorter, but the field filled more slowly, and by the number of rays it should have taken a few seconds: all probes of this field need about a hundred million paths, and the card traces several hundred million a second.
+
+The cause was how the work was spread over the card. Every probe was one thread that traced its rays one after the other, 2304 of them for its distances. A few probes then take as long as thousands: the card waits for a handful of threads, and a portion cannot be shorter than that. That was the other source of long frames too. Now a group of threads shares the rays of one probe (`csProbeDistance`, and `csPathTraceWide` for paths); the results are the same. A portion's time is also counted only from when everything before it is done, the scene's drawing included.
+
+A run with this is still to come.

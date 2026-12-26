@@ -761,11 +761,11 @@ void testPace() {
         }
     }
     CHECK(given > 1400 && given < 1600);
-    // dearer work counts at once, cheaper little by little, and a tiny portion does not make all others look dear
+    // dearer work counts more than cheaper work, and a tiny portion does not make all others look dear
     pace.took(Work::Paths, 7500, 1.5);
-    CHECK(std::abs(pace.cost(Work::Paths) - 2e-4) < 1e-6);
+    CHECK(std::abs(pace.cost(Work::Paths) - 1.5e-4) < 1e-6);
     pace.took(Work::Paths, 7500, 0.75);
-    CHECK(pace.cost(Work::Paths) > 1.5e-4 && pace.cost(Work::Paths) < 2e-4);
+    CHECK(pace.cost(Work::Paths) > 1.3e-4 && pace.cost(Work::Paths) < 1.4e-4);
     const double before = pace.cost(Work::Paths);
     pace.took(Work::Paths, 64, 0.05);
     CHECK(pace.cost(Work::Paths) == before);

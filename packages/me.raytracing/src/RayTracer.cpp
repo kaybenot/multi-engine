@@ -18,6 +18,7 @@ using namespace rhi;
 constexpr uint32_t kGroup = 64;                       // numthreads of csPathTrace
 constexpr uint32_t kMostGroups = 65535;               // of one dispatch, on every device
 constexpr uint32_t kMostSamples = 64;                 // of a receiver in one dispatch
+constexpr uint32_t kWideSamples = 32;                 // from here on csPathTraceWide: the threads of a group share a receiver's samples
 constexpr uint64_t kFirstBudget = 1u << 14;           // paths of the first portion: its time says how big the next may be
 constexpr uint64_t kFirstShared = 1u << 12;           // the same beside a game
 constexpr uint64_t kScratch = 32ull << 20;            // for building several meshes at a time
@@ -104,8 +105,9 @@ bool PathTracer::init(const std::string& shaderDirectory, std::string* error) {
         return made;
     };
     pipeline_ = pipeline("csPathTrace", hardware ? "Path tracer (ray tracing hardware)" : "Path tracer (scene tree)");
-    if (pipeline_) visibilityPipeline_ = pipeline("csLightVisibility", hardware ? "Light visibility (ray tracing hardware)" : "Light visibility (scene tree)");
-    if (!pipeline_ || !visibilityPipeline_ || !sampler_) {
+    if (pipeline_) widePipeline_ = pipeline("csPathTraceWide", hardware ? "Path tracer, few receivers (ray tracing hardware)" : "Path tracer, few receivers (scene tree)");
+    if (widePipeline_) visibilityPipeline_ = pipeline("csLightVisibility", hardware ? "Light visibility (ray tracing hardware)" : "Light visibility (scene tree)");
+    if (!pipeline_ || !widePipeline_ || !visibilityPipeline_ || !sampler_) {
         if (error && error->empty()) *error = "the path tracer's pipelines could not be created";
         return false;
     }
@@ -114,6 +116,7 @@ bool PathTracer::init(const std::string& shaderDirectory, std::string* error) {
 
 PathTracer::~PathTracer() {
     if (pipeline_) device_.destroyPipeline(pipeline_);
+    if (widePipeline_) device_.destroyPipeline(widePipeline_);
     if (visibilityPipeline_) device_.destroyPipeline(visibilityPipeline_);
     if (sampler_) device_.destroySampler(sampler_);
     // the layouts go at once: nothing that is still running needs them after its set was bound
@@ -493,12 +496,13 @@ void TraceJob::submitPortion() {
     if (nextReceiver_ == 0) {
         passSamples_ = static_cast<uint32_t>(std::clamp<uint64_t>(budget_ / receiverCount_, 1, kMostSamples));
         passSamples_ = std::min(passSamples_, settings_.samples - samplesDone_);
+        wide_ = !settings_.visibility && passSamples_ >= kWideSamples;
     }
     // (a budget that shrank in the middle of a pass: fewer receivers, never fewer than a group)
     const uint64_t most = std::max<uint64_t>(budget_ / passSamples_, kGroup);
     Portion p;
     p.firstReceiver = nextReceiver_;
-    p.receivers = static_cast<uint32_t>(std::min<uint64_t>({receiverCount_ - nextReceiver_, most, uint64_t{kGroup} * kMostGroups}));
+    p.receivers = static_cast<uint32_t>(std::min<uint64_t>({receiverCount_ - nextReceiver_, most, uint64_t{wide_ ? 1 : kGroup} * kMostGroups}));
     p.firstSample = samplesDone_;
     p.samples = passSamples_;
     nextReceiver_ += p.receivers;
@@ -517,12 +521,14 @@ void TraceJob::submitPortion() {
                                   access::ShaderRead | access::ShaderWrite});
         if (queries_) {
             cmd.resetQueries(queries_, 0, 2);
-            cmd.writeTimestamp(stage::ComputeShader, queries_, 0);  // (after what others gave the queue before)
+            // (after what others gave the queue before: their time is not this one's)
+            cmd.barrier(MemoryBarrier{stage::AllCommands, 0, stage::ComputeShader, 0});
+            cmd.writeTimestamp(stage::AllCommands, queries_, 0);
         }
-        cmd.bindPipeline(BindPoint::Compute, settings_.visibility ? tracer_.visibilityPipeline_ : tracer_.pipeline_);
+        cmd.bindPipeline(BindPoint::Compute, settings_.visibility ? tracer_.visibilityPipeline_ : wide_ ? tracer_.widePipeline_ : tracer_.pipeline_);
         cmd.bindSets(BindPoint::Compute, tracer_.layout_, 0, {set_});
         cmd.pushConstants(tracer_.layout_, shader_stage::Compute, 0, sizeof p, &p);
-        cmd.dispatch((p.receivers + kGroup - 1) / kGroup, 1, 1);
+        cmd.dispatch(wide_ ? p.receivers : (p.receivers + kGroup - 1) / kGroup, 1, 1);
         if (queries_) cmd.writeTimestamp(stage::ComputeShader, queries_, 1);
         if (last) {
             cmd.barrier(MemoryBarrier{stage::ComputeShader, access::ShaderWrite, stage::Copy, access::TransferRead});

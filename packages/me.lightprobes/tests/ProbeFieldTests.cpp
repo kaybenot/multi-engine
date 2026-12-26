@@ -626,7 +626,7 @@ void bench(Device& d) {
             f->quality = static_cast<uint32_t>(c.quality);
             f->gpuTime = c.gpuTime;
             bool waited = false;
-            run("while it fills", 90, [&] {
+            run("while it fills", 60, [&] {
                 const auto waits = lightProbeFieldWaits(w);
                 waited |= waits > 0;
                 return waited && waits == 0;
@@ -642,7 +642,7 @@ void bench(Device& d) {
         });
         if (c.field) {
             const double began = now();
-            while (now() - began < 60 && lightProbeFieldWaits(w) != 0) frame(nullptr);
+            while (now() - began < 30 && lightProbeFieldWaits(w) != 0) frame(nullptr);
             std::printf("  the last hole's light after %.1f s\n", now() - began);
             w.destroy(field);
         }

@@ -31,15 +31,15 @@ public:
         const double cost = cost_[static_cast<int>(work)];
         left_ = cost > 0.0 ? left_ - static_cast<float>(cost * static_cast<double>(count)) : std::min(left_, 0.0f);
     }
-    /// It was done and took so long. Work that turns out dearer counts at once, cheaper work little by little: a place under the
-    /// open sky says little about the next one in a wood.
+    /// It was done and took so long. Work that turns out dearer counts more than cheaper work: a place under the open sky says
+    /// little about the next one in a wood.
     void took(Work work, uint64_t count, double ms) {
         double& cost = cost_[static_cast<int>(work)];
         if (count == 0 || !(ms > 0.0)) return;
         const double now = ms / static_cast<double>(count);
         // (what every portion takes, however small it is, would make a small one look dear)
         if (cost > 0.0 && ms < kSmallMs && now > cost) return;
-        cost = cost <= 0.0 ? now : now > cost ? std::min(now, cost * 4.0) : cost + (now - cost) * 0.2;
+        cost = cost <= 0.0 ? now : cost + (std::min(now, cost * 4.0) - cost) * (now > cost ? 0.5 : 0.25);
     }
     double cost(Work work) const { return cost_[static_cast<int>(work)]; }  // ms each; 0: not known
 

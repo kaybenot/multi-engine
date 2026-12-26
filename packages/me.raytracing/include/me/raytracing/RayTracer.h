@@ -183,6 +183,7 @@ private:
     uint32_t receiverCount_ = 0;
     uint32_t nextReceiver_ = 0;  // of the pass that is running
     uint32_t samplesDone_ = 0, passSamples_ = 0;
+    bool wide_ = false;  // this pass: a group of threads per receiver
     uint64_t budget_;            // paths of the next portion
     uint64_t portionPaths_ = 0;  // of the one on the GPU
     uint64_t ticket_ = 0;
@@ -223,7 +224,7 @@ private:
     RayMethod method_ = RayMethod::Tree;
     rhi::ResourceSetLayout setLayout_;
     rhi::PipelineLayout layout_;
-    rhi::Pipeline pipeline_, visibilityPipeline_;
+    rhi::Pipeline pipeline_, widePipeline_, visibilityPipeline_;
     rhi::Sampler sampler_;
 };
 
