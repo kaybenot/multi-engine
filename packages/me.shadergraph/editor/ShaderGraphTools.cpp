@@ -243,16 +243,17 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                 fs::create_directories(file.parent_path(), ec);
                 MaterialFile m;
                 std::string error;
-                if (args.has("shader") && args.has("type")) throw ToolError("Give shader or type, not both.");
+                const std::string shader = args.string("shader", "");  // empty = not given
+                if (!shader.empty() && args.has("type")) throw ToolError("Give shader or type, not both.");
                 if (args.has("type")) {
                     const SurfaceType type = surfaceTypeArg(args.string("type"));
                     if (!ensureSurfaceGraph(ctx.assets(), type, &error)) throw ToolError(error);
                     m.shader = surfaceGraphId(type);
-                } else if (args.string("shader") == kLayeredLitName) {
+                } else if (shader == kLayeredLitName) {
                     if (!ensureLayeredLit(ctx.assets(), &error)) throw ToolError(error);
                     m.shader = kLayeredLitId;
-                } else if (args.has("shader")) {
-                    m.shader = assetOf(ctx, args.string("shader"));
+                } else if (!shader.empty()) {
+                    m.shader = assetOf(ctx, shader);
                 } else {
                     if (!ensureStandardLit(ctx.assets(), &error)) throw ToolError(error);
                     m.shader = kStandardLitId;
