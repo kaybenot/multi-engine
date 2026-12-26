@@ -24,8 +24,9 @@ struct LiveParams {
     float patches[4], patches2[4];
     uint32_t tree[4];
     float treeShift[4];
+    float switched[8][4];
 };
-static_assert(sizeof(LiveParams) == 15 * 16);
+static_assert(sizeof(LiveParams) == 23 * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint64_t kPatchBytes = 32;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
@@ -373,6 +374,8 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     device_->flush(v->lamps, v->lampsOffset, v->lampsBytes);
 
     LiveParams& p = v->params;
+    if (v->clear) lampsKnown_ = false;
+    if (v->updates && patches_) switchedLamps(lights, shift, p.switched);
     const float pixel = 2.0f * std::tan(f.view->fovY * 0.5f) / static_cast<float>(std::max(f.height, 1u));  // size at 1 m
     ScreenEffects::uvToView(in.invProj, p.uvToView);
     set4(p.full, f.width, f.height, 1.0f / static_cast<float>(f.width), 1.0f / static_cast<float>(f.height));
@@ -425,6 +428,37 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         };
     });
     return v;
+}
+
+// Lamps whose light is not what the averages in the cache know of: switched on or off, flashing, just made or gone.
+void LiveLight::switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift, float (&out)[8][4]) {
+    if (!lampsKnown_) lamps_.clear();
+    std::vector<std::pair<float, Vec3>> news;
+    const auto follow = [&](Lamp& lamp, float now) {
+        const float change = std::abs(now - lamp.light);
+        if (change > 0.03f * std::max(now, lamp.light)) news.emplace_back(change, lamp.position);
+        lamp.light += (now - lamp.light) / 12.0f;
+    };
+    for (const SceneLight& l : lights) {
+        if (l.id == 0 || l.type == LightType::Directional) continue;
+        const float now = (0.2126f * l.color[0] + 0.7152f * l.color[1] + 0.0722f * l.color[2]) * shaderIntensity(l, 1.0f);
+        Lamp& lamp = lamps_[l.id];
+        lamp.position = l.position + shift;
+        if (lamp.seen == 0 && !lampsKnown_) lamp.light = now;  // (a map that begins: nothing is out of date)
+        lamp.seen = tick_;
+        follow(lamp, now);
+    }
+    for (auto it = lamps_.begin(); it != lamps_.end();) {
+        if (it->second.seen != tick_) follow(it->second, 0.0f);
+        it = tick_ - it->second.seen > 60 ? lamps_.erase(it) : std::next(it);
+    }
+    lampsKnown_ = true;
+    const size_t count = std::min<size_t>(news.size(), 8);
+    std::partial_sort(news.begin(), news.begin() + static_cast<std::ptrdiff_t>(count), news.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (size_t i = 0; i < 8; ++i) {
+        const Vec3 at = i < count ? news[i].second : Vec3{};
+        set4(out[i], at.x, at.y, at.z, i < count ? news[i].first : 0.0f);
+    }
 }
 
 void LiveLight::beginCache(rhi::CommandList& cmd, View& v) {

@@ -31,7 +31,19 @@ PatchLight patchRead(LivePatch p)
     l.open = patchFloats(p.more).x;
     return l;
 }
+static const float LIVE_LAMP_FRAMES = 4.0;
 static const float LIVE_SHORT = 6.0;  // frames of the average that notices changes
+// The light of the lamps alone, nits: three mantissas of 9 bits and an exponent. u: rounded by chance, as above.
+uint patchPackLamps(float3 light, float3 u)
+{
+    const float most = max(max(light.r, light.g), light.b) * LIVE_SMALL;
+    if (!(most > 1e-6))
+        return 0;
+    const int e = clamp(int(floor(log2(most))) + 1, -15, 16);
+    const uint3 m = min(uint3(max(light, 0.0) * (LIVE_SMALL * exp2(float(9 - e))) + u), 511u);
+    return m.r | (m.g << 9) | (m.b << 18) | (uint(e + 15) << 27);
+}
+float3 patchLamps(uint p) { return float3(p & 511u, (p >> 9) & 511u, (p >> 18) & 511u) * (exp2(float(p >> 27) - 24.0) / LIVE_SMALL); }
 float patchFrames(LivePatch p) { return patchFloats(p.more).y; }
 void patchWrite(inout LivePatch p, PatchLight l, float frames, float up)
 {
@@ -169,7 +181,7 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
             p = livePatches[near];
             patchWrite(p, patchRead(p), min(patchFrames(p), 4.0), 0.0);
             p.walls = 0;
-            p.spare.x = 1;  // (its walls are still to be found: csPatchUpdate)
+            p.spare.y = LIVE_NONE;  // (its walls are still to be found: csPatchUpdate)
             for (uint b = 0; b < LIVE_BINS / 2; ++b)
                 livePatchGuide[place * (LIVE_BINS / 2) + b] = livePatchGuide[near * (LIVE_BINS / 2) + b];
         }
@@ -199,7 +211,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     const float away = length(anchor - meFrame.cameraPos.xyz);
 
     // what stands around it: all of it at once for a new patch, then a direction a frame (doors move)
-    const bool fresh = !(known > 0.0) || patch.spare.x != 0;
+    const bool fresh = !(known > 0.0) || patch.spare.y == LIVE_NONE;
     for (uint w = 0; w < (fresh ? 8u : 1u); ++w)
     {
         const uint i = fresh ? w : (lp.table.z + place) & 7u;
@@ -210,7 +222,8 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         else
             patch.walls.y = (patch.walls.y & keep) | b;
     }
-    patch.spare.x = 0;
+    if (fresh)
+        patch.spare.y = 0;
 
     // where its light came from so far
     float guide[LIVE_BINS];
@@ -229,15 +242,14 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     const float least = total * (0.1 / float(LIVE_BINS));  // (every direction keeps a chance: something may have appeared there)
 
     const uint rays = uint(known < 1.0 ? lp.patches.y : known < 8.0 ? lp.patches.x * 2.0 : lp.patches.x);
-    // numbers that fill the square evenly over the frames of a patch (Roberts' R2 sequence, another start for every patch)
-    LiveRandom start = liveRandom(place, m.normal);
-    const float2 from = start.next2();
-    const uint turn = lp.table.z * uint(lp.patches.x) * 2;
+    // Numbers that fill the square evenly (Roberts' R2 sequence) from another start in every frame. One sequence over all frames
+    // would be more even still, but the guide learned from its last numbers: light came out 12 % too bright.
+    const float2 from = random.next2();
     PatchLight now;
     now.y = 0.0;
     now.cocg = 0.0;
     now.open = 0.0;
-    float3 light = 0.0;
+    float3 light = 0.0, lamps = 0.0;
     float sun = 0.0;
     const uint looks = max(rays / 4, 1u);
     float3 p = anchor;
@@ -251,10 +263,10 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
             if (!liveClear(anchor, p))
                 p = anchor;
             sun += liveSunReaches(p, n, random.next2()) / float(looks);
-            light += liveLampLight(p, n, uint(lp.cache.w), random) / float(looks);
+            lamps += liveLampLight(p, n, uint(lp.cache.w), random) / float(looks);
         }
         // directions as csLiveTrace chooses them
-        float2 u = frac(from + float2(uint2(3242174889u, 2447445414u) * (turn + r)) * (1.0 / 4294967296.0));
+        float2 u = frac(from + float2(uint2(3242174889u, 2447445414u) * r) * (1.0 / 4294967296.0));
         float3 direction;
         if (u.x < share)
         {
@@ -303,14 +315,14 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     float count = m.count > 0.0 ? min(m.count + (m.count < 4.0 ? 1.0 : 0.25), lp.cache.z) : 1.0;
     // A door opens, a lamp goes out: a short average of the light leaves the long one further behind than its noise explains.
     // The long one is then cut to about the length of the short one, and grows again.
-    const float is = (meLuminance(light) + now.y.x * 0.282095) * LIVE_SMALL;
+    const float is = now.y.x * (0.282095 * LIVE_SMALL);
     const float2 lately = patchFloats(patch.spare.y);  // the short average, how far a frame is off it
-    if (known < 4.0)
+    if (known < 4.0 || lately.x == 0.0)
         patch.spare.y = patchHalfs(float2(is, is * 0.5));
     else
     {
         const float mean = lerp(lately.x, is, 1.0 / LIVE_SHORT), noise = lerp(lately.y, min(abs(is - lately.x), 1.5 * lately.y + 0.02 * lately.x), 0.5 / LIVE_SHORT);
-        const float was = (meLuminance(m.light) + patchFloats(patch.light.x).x * (0.282095 / LIVE_SMALL)) * LIVE_SMALL;
+        const float was = patchFloats(patch.light.x).x * 0.282095;
         // (rare bright rays look like more light: that takes a clearer difference than less light)
         if (mean - was > 0.25 * mean + 1.5 * noise || was - mean > 0.1 * was + noise)
         {
@@ -319,18 +331,38 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         }
         patch.spare.y = patchHalfs(float2(mean, noise));
     }
+    // A lamp that was just switched needs no guess: what it can change here at most, next to the light there is, says how much
+    // of the average is out of date. (Walls are not asked: a room next door is a little less calm for half a second.)
+    float news = 0.0;
+    for (uint s = 0; s < 8 && lp.switched[s].w > 0.0; ++s)
+    {
+        const float3 to = lp.switched[s].xyz - m.anchor;
+        news += lp.switched[s].w / max(dot(to, to), 0.1);
+    }
+    float lampFrames = min(count, LIVE_LAMP_FRAMES);
+    if (news > 0.0)
+    {
+        const float window = max(1.2 * (news + meLuminance(m.light)) / news, 2.0);
+        frames = min(frames, window);
+        count = min(count, window);
+        lampFrames = min(lampFrames, max(window - 2.0, 1.0));
+    }
     const PatchLight before = patchRead(patch);
     const float part = 1.0 / frames;
     now.y = lerp(before.y, now.y, part);
     now.cocg = lerp(before.cocg, now.cocg, part);
     now.open = lerp(before.open, now.open, part);
     patchWrite(patch, now, frames, up);
+    // What lamps send straight here has little noise and is averaged over few frames: a lamp that is switched or carried around
+    // reaches the walls at once, and only what bounces between them takes its time.
+    const float3 lampsBefore = patchLamps(patch.spare.x), lampsNow = lerp(lampsBefore, lamps, 1.0 / lampFrames);
+    patch.spare.x = patchPackLamps(lampsNow, float3(random.next2(), up));
     livePatches[place] = patch;
     const float learn = known > 0.0 ? 0.1 : 1.0;
     for (uint b = 0; b < pairs; ++b)
         livePatchGuide[first + b] = patchHalfs(lerp(float2(guide[b * 2], guide[b * 2 + 1]), float2(found[b * 2], found[b * 2 + 1]), learn));
 
-    livePlaces[place].light = lerp(m.light, light, 1.0 / count);
+    livePlaces[place].light = lampsNow + lerp(max(m.light - lampsBefore, 0.0), light, 1.0 / count);
     livePlaces[place].sun = lerp(m.sun, sun, 1.0 / count);
     livePlaces[place].count = count;
 }

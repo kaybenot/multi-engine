@@ -16,7 +16,8 @@ constexpr rhi::Format kNormal = rhi::Format::RGBA16Float;  // C: oct normal, his
 // Temporal accumulation and filter (shaders/ssgi.slang, docs/design/ssgi.md §5, §16): how far the history may be from
 // this frame's samples around a pixel before it is counted shorter (times their noise), and how far a neighbor's
 // luminance may be from the pixel's in the filter (times the luminance's noise).
-constexpr float kAntiLag = 3.0f;
+constexpr float kAntiLag = 2.0f;
+constexpr float kAntiLagTraced = 3.0f;  // light found with rays (ExtensionTracing)
 constexpr float kLuminanceTolerance = 4.0f;
 
 // Must match SsgiParams in shaders/ssgi.slang.
@@ -37,9 +38,9 @@ void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
 ScreenSpaceGI::Quality ScreenSpaceGI::qualityFor(uint32_t level) {
     Quality q;
     switch (level) {
-        case 1: q = {4, 1, 6, 2, 12}; break;   // Low: quarter resolution in each axis, two filter steps
-        case 2: q = {2, 1, 8, 2, 16}; break;   // Medium: half resolution, one direction, two filter steps
-        default: q = {2, 2, 8, 2, 24}; break;  // High: half resolution, two directions, two filter steps
+        case 1: q = {4, 1, 6, 3, 12}; break;   // Low: quarter resolution in each axis, three filter steps
+        case 2: q = {2, 1, 8, 4, 16}; break;   // Medium: half resolution, one direction, four filter steps
+        default: q = {2, 2, 8, 4, 16}; break;  // High: half resolution, two directions, four filter steps
     }
     return q;
 }
@@ -242,17 +243,17 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     set4(p.trace2, static_cast<float>(q.slices), static_cast<float>(t.frame++ % 1024), historyRatio, static_cast<float>(std::max(in.pyramidMips, 1u)));
     set4(p.light, std::clamp(s.bounce, 0.0f, 1.0f), std::max(s.fallbackIntensity, 0.0f), static_cast<float>(q.divisor),
          static_cast<float>(std::max(in.pyramidMips, 1u)));
-    set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, kAntiLag, static_cast<float>(in.debug));
+    set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, in.traced ? kAntiLagTraced : kAntiLag, static_cast<float>(in.debug));
     // the history's pre-exposure against this frame's (the accumulated light is in the
     // units of the frame it was made in)
-    set4(p.filter, in.traced ? 0.25f : 1.0f, in.traced ? 4.0f : 0.5f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
+    set4(p.filter, in.traced ? 0.25f : 0.5f, 4.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
     rhi::Buffer ub[1 + kMaxFilterPasses];
     uint64_t uo[1 + kMaxFilterPasses];
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;
     for (uint32_t i = 0; i < q.filterPasses; ++i) {
         SsgiParams f = p;
-        set4(f.filter, static_cast<float>(1u << i), kLuminanceTolerance, static_cast<float>(in.debug), in.traced ? 1.0f : 0.0f);
+        set4(f.filter, static_cast<float>(1u << i), kLuminanceTolerance, static_cast<float>(in.debug));
         if (!effects_->uploadParams(in.frameIndex, &f, sizeof(f), ub[1 + i], uo[1 + i])) return false;
     }
 
@@ -308,6 +309,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
             b.read(motion);  // (samples on moving objects: their last position, and the pixel's history kept short)
             if (history) b.read(history);
             if (lights) b.read(lights);
+            if (histB) b.read(histB);  // (how open the view was, for directions the screen does not show)
             b.write(rawA, RGUsage::StorageWrite);
             b.write(rawB, RGUsage::StorageWrite);
             return [=](RGContext& c) {
@@ -316,6 +318,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
                 sb.textures[1] = c.view(normals);
                 sb.textures[2] = history ? c.view(history) : rhi::TextureView{};
                 sb.textures[3] = lights ? c.view(lights) : noLights;
+                sb.textures[5] = histB ? c.view(histB) : rhi::TextureView{};
                 sb.textures[7] = c.view(motion);
                 sb.storage[0] = c.view(rawA);
                 sb.storage[1] = c.view(rawB);

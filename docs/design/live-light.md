@@ -44,9 +44,11 @@ A guided ray can count for up to 2, its share of the sky too. The mark of pixels
 
 **At a hit:**
 
-1. **The screen**: last frame's color where the hit is on it (depth and normal agree). This brings every further bounce, particle lights and what graphs compute.
-2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps and bounces and how much of the sun reaches it, in nits, so exposure and a turning sun do not spoil it. Places that rays asked for in a frame are updated in the next: a few points inside of the place, and for each the sun, one lamp out of 16 picked by what it would give, and four rays further that read the cache again (eight while the place is young).
+1. **The screen**: last frame's color where the hit is on it (depth and normal agree). This brings every further bounce, particle lights and what graphs compute. The sun's highlight is taken out of that color: it goes toward the eye, not to the surface that asks. With it, a room with a sunlit floor came out 9 % brighter.
+2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps and bounces and how much of the sun reaches it, in nits, so exposure and a turning sun do not spoil it. Places that rays asked for in a frame are updated in the next: a few points of its whole cell, and for each the sun, one lamp out of 16 picked by what it would give, and four rays further that read the cache again (eight while the place is young).
 3. **A place nobody asked for yet** begins with what the same spot has in another size. Without one: rays to the sun and a lamp right there, and either the probes of the place or one more bounce.
+
+The points must not be spread around the place's anchor, which is where the first ray happened to hit. At the edge of a sunlit spot the place's light then depended on which of the GPU's threads was first, and a room's light differed by 5 % and more from run to run.
 
 **Walls.** Two rooms may share a cell of the cache. A place counts only for points its anchor sees, which costs one short ray. The second room gets a second place, and a third one lights its hits by itself.
 
@@ -72,7 +74,7 @@ Memory: 52 bytes per place (256 k places: 13 MB), 8 bytes per ray for its direct
 
 ## 7. Measured (`livelight_tests`)
 
-On a software driver at 320 x 180, against the path tracer of `me.raytracing` with 8 bounces. A house of 8 x 6 m, outer walls of 10 cm, an inner one of 5 cm, lit by the sun through a window and by a lamp upstairs. Nothing baked, no probes. After 80 frames:
+On a software driver at 320 x 180, against the path tracer of `me.raytracing` with 8 bounces (with 40, which the test takes since, the two rooms have 0.351 and 0.421 and live light typically 1.05 and 0.99 of it, the same within 1 % from run to run, with SSGI's newer irradiance formula). A house of 8 x 6 m, outer walls of 10 cm, an inner one of 5 cm, lit by the sun through a window and by a lamp upstairs. Nothing baked, no probes. After 80 frames:
 
 | | Path tracer | Live | Typical pixel | Changes from frame to frame |
 |---|---|---|---|---|

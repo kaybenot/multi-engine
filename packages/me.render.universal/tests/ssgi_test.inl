@@ -437,11 +437,11 @@ void testScreenSpaceGIStability(AppWindow& app, SceneRenderer& scene, const std:
         frame(120);
         items[8].instance.scale[1] = 3.5f;  // the window closed
         std::vector<Image> seq;
-        for (int f = 0; f < 60; ++f) seq.push_back(frame(1));
+        for (int f = 0; f < 120; ++f) seq.push_back(frame(1));
         const Image settled = frame(120);
         const size_t n = size_t(W) * H;
-        int frames = 60;
-        for (int f = 59; f >= 0; --f) {
+        int frames = 120;
+        for (int f = 119; f >= 0; --f) {
             double diff = 0;
             for (size_t i = 0; i < n; ++i) diff += std::abs(lumAt(seq[f], i) - lumAt(settled, i));
             if (diff / n > 2.0 / 255.0) break;
@@ -494,7 +494,7 @@ void testScreenSpaceGIStability(AppWindow& app, SceneRenderer& scene, const std:
     const float orbit0 = orbit(false, "off"), orbit1 = orbit(true, "on");
     std::printf("  the camera going round: fine detail %.4f (SSGI off %.4f)\n", orbit1, orbit0);
     CHECK(orbit1 < orbit0 + 0.003f);
-    CHECK(react1 <= 40);  // (the bounce goes through last frame's image: it settles over a few frames)
+    CHECK(react1 <= 110);  // (the room is lit by its bounces alone, and each waits for the last: docs/design/ssgi.md, section 20.3)
 
     // the MultiShowcase atrium (its Atrium.scene in boxes: a room with a red and a green wall, side windows, a
     // skylight, a block, a pillar, a bench, a rug, a player) seen by a third-person camera: no rings on the floor.

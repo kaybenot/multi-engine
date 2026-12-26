@@ -609,7 +609,8 @@ bool meSsgiEnabled() { return meFrame.ssgi.x > 0.5; }
 // none matches (a thin object only the full resolution sees), the texel of the nearest depth.
 // sh: luminance harmonics (L0, L1), cocgVis: chroma (L0) and visibility. complete: this surface's base light is
 // (meBaseComplete); only texels of its kind count. False: there is none.
-bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 sh, out float3 cocgVis)
+// surface: the normal the light was collected for (without the normal map); 0 where it is not known (a tier without the texture).
+bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 sh, out float3 cocgVis, out float3 surface)
 {
     float4 clip = meWorldToClip(positionWS);
     float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
@@ -622,7 +623,8 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
     cocgVis = 0;
     float weights = 0.0, nearest = 1e30;
     float4 nearestSh = 0;
-    float3 nearestCocg = float3(0, 0, 1);
+    float3 nearestCocg = float3(0, 0, 1), nearestNormal = 0;
+    surface = 0;
     for (int i = 0; i < 4; ++i)
     {
         int2 q = clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), int2(size) - 1);
@@ -640,6 +642,7 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
         float w = meScreenBilateralWeight(bilinear[i] + 1e-4, depth, b.w, normalWS, normal, 40.0);
         sh += a * w;
         cocgVis += b.xyz * w;
+        surface += normal * w;
         weights += w;
         float dz = abs(b.w - depth);
         if (dz < nearest)
@@ -647,6 +650,7 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
             nearest = dz;
             nearestSh = a;
             nearestCocg = b.xyz;
+            nearestNormal = normal;
         }
     }
     if (weights > 1e-3)
@@ -658,7 +662,13 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
     {
         sh = nearestSh;
         cocgVis = nearestCocg;
+        surface = nearestNormal;
     }
+#if ME_SSGI_NORMALS
+    surface = normalize(surface + float3(0, 1e-6, 0));
+#else
+    surface = 0;
+#endif
     return nearest < 1e30;
 }
 
@@ -680,7 +690,34 @@ float3 meSsgiEvaluate(float4 sh, float2 cocg, float3 dir, float a1)
     float2 chroma = sh.x > 1e-6 ? cocg / sh.x : float2(0, 0);
     return max(meYCoCgToRgb(float3(y, chroma * y)), 0.0);
 }
-float3 meSsgiIrradiance(float4 sh, float2 cocg, float3 n) { return meSsgiEvaluate(sh, cocg, n, 2.0 / 3.0); }
+// What a surface with normal n receives (/ pi).
+//
+// All of the light was collected in the hemisphere over one normal, `surface`. For a surface that has it the answer needs no
+// approximation: the received light is the average of light x direction, which band 1 is, times the normal. For another normal (a
+// normal map) that is scaled by meSsgiShape's change from the one to the other. (The bands alone, kept from going below zero,
+// took any light for one from a whole hemisphere: a surface facing a small bright thing got half of its light, and one it only
+// grazes too much.)
+//
+// The shape: r says how narrow the light is: 0 the same from everywhere, 0.5 a whole hemisphere, 1 a single direction. Up to
+// 0.5 the two bands describe it (1 + 2 r cos); a narrower light goes over to the cosine itself (4 max(cos, 0)).
+float meSsgiShape(float4 sh, float3 n)
+{
+    float l1Length = length(sh.yzw);
+    float cosine = l1Length > 1e-8 ? dot(sh.yzw, n) / l1Length : 0.0;
+    float r = min(l1Length / (1.732051 * max(sh.x, 1e-8)), 1.0);
+    return max(lerp(1.0 + 2.0 * min(r, 0.5) * cosine, 4.0 * max(cosine, 0.0), saturate(2.0 * r - 1.0)), 0.0);
+}
+float3 meSsgiIrradiance(float4 sh, float2 cocg, float3 n, float3 surface)
+{
+    if (sh.x <= 1e-8)
+        return 0.0;
+    float shape = meSsgiShape(sh, n);
+    if (dot(surface, surface) > 0.5)
+        shape = 2.309401 * max(dot(sh.yzw, surface), 0.0) / sh.x * min(shape / max(meSsgiShape(sh, surface), 0.05), 4.0);
+    float y = 0.282095 * sh.x * shape;
+    return max(meYCoCgToRgb(float3(y, cocg / sh.x * y)), 0.0);
+}
+float3 meSsgiIrradiance(float4 sh, float2 cocg, float3 n) { return meSsgiIrradiance(sh, cocg, n, float3(0, 0, 0)); }
 // The light reflected toward a reflection direction r by a surface of roughness (GGX alpha) roughness: mirror-like
 // smooth surfaces see the radiance, rough ones the irradiance-like average.
 float3 meSsgiReflection(float4 sh, float2 cocg, float3 r, float roughness)
@@ -702,9 +739,10 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
         float4 sh;
         float3 cocgVis;
         bool complete = meBaseComplete(light);
-        bool found = meSsgiSample(positionWS, normalWS, complete, sh, cocgVis);
+        float3 surface;
+        bool found = meSsgiSample(positionWS, normalWS, complete, sh, cocgVis, surface);
         visibility = saturate(cocgVis.z);
-        float3 indirect = meSsgiIrradiance(sh, cocgVis.xy, normalWS) * meFrame.ssgi.y;
+        float3 indirect = meSsgiIrradiance(sh, cocgVis.xy, normalWS, surface) * meFrame.ssgi.y;
         if (complete || !found)  // (complete: the map holds only what moving objects add)
             indirect += meBaseIrradiance(light, positionWS, normalWS) * visibility;
         return indirect;
@@ -863,9 +901,10 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         float4 sh;
         float3 cocgVis;
         const bool complete = meBaseComplete(s.light);
-        bool found = meSsgiSample(positionWS, b.n, complete, sh, cocgVis);
+        float3 surface;
+        bool found = meSsgiSample(positionWS, b.n, complete, sh, cocgVis, surface);
         visibility = saturate(cocgVis.z);
-        indirect = meSsgiIrradiance(sh, cocgVis.xy, b.n) * meFrame.ssgi.y;
+        indirect = meSsgiIrradiance(sh, cocgVis.xy, b.n, surface) * meFrame.ssgi.y;
         // (over a complete base light the map holds only what moving objects add; the light itself is this sharp)
         if (complete || !found)
             indirect += meBaseIrradiance(place, b.n) * visibility;

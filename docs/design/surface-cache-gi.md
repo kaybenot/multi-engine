@@ -64,7 +64,14 @@ What did not work: distances on a linear scale (a patch made 2 cm from a wall ha
 
 A patch averages *Settle Frames* (24). A second, short average runs beside it. When the two are further apart than the noise explains, the long one is cut to six frames and grows again.
 
-Live light's notes say this did not work there, and the reason holds: rare bright rays look like more light. Therefore more light needs a clearer difference (25 % and 1.5 times the noise) than less light (10 % and the noise). It still costs exactness in dim rooms lit through a door: 22 % too bright in the test, 4 % without the detection, but then a closed door leaves light in the room for seconds.
+Live light's notes say this did not work there, and the reason holds: rare bright rays look like more light. Therefore more light needs a clearer difference (25 % and 1.5 times the noise) than less light (10 % and the noise). Without the detection a closed door leaves light in the room for seconds.
+
+Lamps get more than that, because they are switched often and the engine knows when:
+
+- **What lamps send straight to a patch** has little noise and is averaged on its own, over four frames (its color takes the spare word of the patch).
+- **A lamp that was just switched** is on a list of up to eight, with how much of its light is news. A patch compares what that lamp can give it with the light it has, and shortens its average by as much. Walls are not asked, so a room next door is a little less calm for half a second.
+
+**A trap: numbers that fill the square evenly over many frames.** The guide learns from the rays of a frame. When the next frame's numbers continue the same sequence, they depend on what the guide learned from, and the result is no longer right on average: a dim room behind a door came out 12 % too bright. Every frame now starts at a random place, and the numbers are even within a frame only.
 
 ## 6. Cards without ray tracing units
 
@@ -85,16 +92,19 @@ The patches need so few rays that a tree in a compute shader is enough. `LiveTre
 
 ## 8. Checked and not checked
 
-`livelight_tests --surface-cache` and `--tree`, software driver, 320 x 180, *Medium*, against the path tracer with 8 bounces, in the house of live light's tests:
+`livelight_tests --surface-cache` and `--tree`, software driver, 320 x 180, *Medium*, against the path tracer with 40 bounces (with 8, as live light was measured first, the reference is up to 13 % too dark), in the house of live light's tests, after 80 frames, with the irradiance formula of [SSGI](ssgi.md), section 20 (before it, all of these rooms came out 4 to 18 % darker):
 
 | | Path tracer | Surface cache | Typical pixel | Own trees | Live light |
 |---|---|---|---|---|---|
-| Room with a window to the sun | 0.341 | 0.348 | 1.01 of it | 1.01 | 0.97 |
-| Room with a red lamp | 0.406 | 0.409 | 1.01 of it | 1.05 | 0.96 |
+| Room with a window to the sun | 0.351 | 0.359 | 1.02 of it | 1.02 | 1.05 |
+| Room with a red lamp | 0.421 | 0.413 | 0.99 of it | 0.99 | 0.99 |
 | Both rooms without light, 5 and 10 cm walls | 0 | 0 | | 0 | 0 |
 
-- **A door**: 44 % of the final light after a quarter of a second, 87 % after one. Shut again, 27 % is left after a second and 6 % after two.
-- **A camera cut** into a room never seen: the first frame has 0.7 of its final light. Back in a known room: all of it.
+- The last bounces take a few seconds: after 250 frames typical pixels are at 1.05 and 1.02.
+- **A dim room lit only through a door**: 0.0213 of 0.0209, typical pixels 1.07, after five seconds. 82 % is there after a second, 95 % after two. Shut again, a fifth is left after a second and 4 % after two.
+- **A lamp that is carried around** (1 m/s and faster): 0.1 % flicker from frame to frame, 2.3 % off the settled picture. Switched off, 13 % of the picture's light is left after half a second and 6 % after one (49 and 26 % before section 5's lamps). Switched on, 93 % is there after a second.
+- **A camera that turns 150 degrees in a quarter of a second**: 3 % off when it stops.
+- **A camera cut** into a room never seen: the first frame has three quarters of its final light. Back in a known room: all of it.
 - **Walking**: 3 to 5 % from a picture taken standing there.
 - The validation layers are silent with the card's rays and with the engine's trees.
 
