@@ -86,6 +86,14 @@ private:
     bool placed_ = false;
     Vec3 cacheOrigin_;           // world position its space counts from
     uint32_t tick_ = 0;          // frames it was used
+    struct Lamp {  // as the averages in the cache know it
+        Vec3 position;       // the cache's space
+        float light = 0.0f;  // follows the lamp in about 12 frames
+        uint32_t seen = 0;
+    };
+    std::unordered_map<uint64_t, Lamp> lamps_;
+    bool lampsKnown_ = false;
+    void switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift, float (&out)[8][4]);
     uint32_t sweepAt_ = 0;
     uint64_t updated_ = UINT64_MAX;  // device frame of the last update
     std::vector<Guide> guides_;
