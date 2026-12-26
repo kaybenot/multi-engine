@@ -153,7 +153,8 @@ VulkanContext* AppWindow::vulkan() { return vulkanContextOf(backend_.get()); }
 
 bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     shaderDirectory_ = settings.shaderDirectory;
-    const ContextSettings& context = settings.context;
+    ContextSettings context = settings.context;
+    context.shaderDirectory = settings.shaderDirectory;
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         if (error) *error = std::string("SDL_Init: ") + SDL_GetError();
         return false;
@@ -538,6 +539,7 @@ bool AppWindow::pollEvents(const std::function<void(const SDL_Event&)>& handler)
     while (SDL_PollEvent(&event)) {
         if (!uiFilter_ || uiFilter_(event)) ImGui_ImplSDL3_ProcessEvent(&event);
         if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && backend_) backend_->resized();
+        if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) hdrDisplayChanged_ = true;
         if (handler) handler(event);
     }
     return !quit_;
@@ -566,7 +568,75 @@ void uiRemoveTexture(uint64_t texture) {
 
 bool AppWindow::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
+// What the next frame is drawn for: the request, the display the window is on now, what the graphics API can.
+void AppWindow::updateHdr() {
+    const HdrOutput asked = hdrRequest_.output;
+    HdrState state;
+    const char* named = SDL_GetCurrentVideoDriver();
+    const std::string_view driver = named ? named : "";
+    const SDL_PropertiesID properties = SDL_GetWindowProperties(window_);
+    const auto display = [&](HdrOutput encoding) {
+        return hdrDisplay(driver, encoding, SDL_GetBooleanProperty(properties, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false),
+                          SDL_GetFloatProperty(properties, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f),
+                          SDL_GetFloatProperty(properties, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f));
+    };
+    HdrDisplay own;
+    const bool direct = backend_->hdrDisplay(own);
+    const HdrDisplay now = direct ? own : display(HdrOutput::Hdr10);
+    const bool changed = hdrDisplayChanged_ || now != hdrDisplay_ || asked != hdrAsked_;
+    hdrDisplayChanged_ = false;
+    hdrDisplay_ = now;
+    hdrAsked_ = asked;
+
+    // (asked for in a game that has HDR off too: its settings menu shows whether there is a choice)
+    const uint32_t outputs = backend_->hdrOutputs(changed, &state.reason);
+    const auto offered = [&](HdrOutput o) { return (outputs & (1u << static_cast<uint32_t>(o))) != 0; };
+    state.available = now.enabled && outputs != 0;
+    if (outputs != 0 && !now.enabled) state.reason = "HDR is off for this display in the system's settings, or the display has none";
+    if (state.available) state.reason.clear();
+
+    if (asked == HdrOutput::Simulate) {
+        state.output = asked;
+        state.active = true;
+    } else if (offscreen_) {
+        if (asked != HdrOutput::Off) state.reason = "frames drawn in the background are without HDR";
+    } else if (asked == HdrOutput::Auto && state.available) {
+        // half floats are macOS's own way; elsewhere HDR10 is the lighter one, and what frame generation takes
+        const bool mac = driver == "cocoa";
+        state.output = offered(mac ? HdrOutput::ScRgb : HdrOutput::Hdr10) ? (mac ? HdrOutput::ScRgb : HdrOutput::Hdr10)
+                       : offered(HdrOutput::Hdr10)                         ? HdrOutput::Hdr10
+                                                                           : HdrOutput::ScRgb;
+        state.active = true;
+    } else if (asked == HdrOutput::Hdr10 || asked == HdrOutput::ScRgb) {  // by name: also where the system says there is none
+        state.output = asked;
+        state.active = offered(asked);
+        if (!state.active)
+            state.reason = std::string("the graphics driver does not offer ") + (asked == HdrOutput::Hdr10 ? "HDR10" : "scRGB") + " for this window";
+    }
+    resolveHdr(hdrRequest_, direct ? own : display(state.output), state);
+    if (direct) state.uiWhite = own.white;
+    std::string why;
+    if (!backend_->setHdr(state, changed, &why)) {
+        state.active = false;
+        state.available = false;
+        state.reason = why;
+    }
+    if (!state.active) state.output = HdrOutput::Off;
+    state.format = !state.active                        ? rhi::Format::Undefined
+                   : state.output == HdrOutput::Hdr10 ? rhi::Format::RGB10A2Unorm
+                   : state.output == HdrOutput::ScRgb ? rhi::Format::RGBA16Float
+                                                      : rhi::Format::RGBA8Unorm;
+    if (state.active != hdr_.active || (asked != HdrOutput::Off && state.reason != hdr_.reason)) {
+        if (state.active)
+            logInfo("HDR: {}: paper white {:.0f}, UI {:.0f}, peak {:.0f} nits (display: white {:.0f}, peak {:.0f})", hdrOutputName(state.output),
+                    state.paperWhite, state.uiWhite, state.peak, state.display.white, state.display.peak);
+        else logInfo("HDR: off{}{}", state.reason.empty() ? "" : ": ", state.reason);
+    }
+    hdr_ = std::move(state);
+}
+
 void AppWindow::beginUi() {
+    updateHdr();
     backend_->newUiFrame();
     ImGui_ImplSDL3_NewFrame();
     if (offscreen_) {  // the offscreen image's size, whatever the (hidden / minimized) window is

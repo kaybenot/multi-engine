@@ -57,3 +57,4 @@ What is set lasts until the game ends: save the choice with [Prefs](data.md) and
 - The first camera of the screen is upscaled. Cameras that draw into [render textures](input-and-cameras.md) use TAA or FXAA.
 - Textures are read sharper to match the full size, so a material that shimmers at full size shimmers here too.
 - Something is wrong with the picture? Start the game with the environment variable `ME_VENDOR_DIR=off`: the libraries are not loaded, and the difference shows whether they are the cause.
+- With [HDR on the display](package:me.rendering) all three upscale as before. DLSS Frame Generation works with HDR10 only, FSR and XeSS with every kind of HDR output.

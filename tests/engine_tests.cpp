@@ -2777,6 +2777,14 @@ static void testGameTypeSettings() {
     coop.player.frameRateLimit = -5;
     coopRead.fromJson(coop.toJson());
     CHECK(coopRead.player.frameRateLimit == 0);
+    // HDR output: off unless set, brightness of any size, what makes no sense follows the display
+    CHECK(!coopRead.player.hdr && coopRead.player.hdrPaperWhite == 0.0f && coopRead.player.hdrPeak == 0.0f && coopRead.player.hdrUi == 0.0f);
+    coop.player.hdr = true;
+    coop.player.hdrPaperWhite = 250.0f;
+    coop.player.hdrPeak = 4000.0f;
+    coop.player.hdrUi = -1.0f;
+    coopRead.fromJson(coop.toJson());
+    CHECK(coopRead.player.hdr && coopRead.player.hdrPaperWhite == 250.0f && coopRead.player.hdrPeak == 4000.0f && coopRead.player.hdrUi == 0.0f);
     CHECK(coopRead.get<NetworkSettings>().local.serverLoop == LocalServerLoop::AfterCommands);
     // right after the commands: the player draws the newest tick (no interpolation); over the network nothing changes
     CHECK(clientSettings(coopRead, true).interpolationDelay == 0.0f && serverSettings(coopRead, true).lagCompensation.interpolationDelay == 0.0f);
@@ -8730,6 +8738,11 @@ static void testDisplayPrefs() {
     CHECK(readDisplayPrefs({{"display.frameRateLimit", 0}}, d) && d.frameRateLimit == 0);  // the player wants no limit
     CHECK(!readDisplayPrefs({{"display.frameRateLimit", -1}}, d) && d.frameRateLimit == -1);
     CHECK(!readDisplayPrefs({{"display.frameRateLimit", "60"}}, d) && d.frameRateLimit == -1);
+    CHECK(d.hdr == -1 && d.hdrPaperWhite < 0.0f && d.hdrPeak < 0.0f && d.hdrUi < 0.0f);
+    CHECK(readDisplayPrefs({{"display.hdr", false}}, d) && d.hdr == 0 && d.hdrPeak < 0.0f);
+    CHECK(readDisplayPrefs({{"display.hdr", true}, {"display.hdrPaperWhite", 180}, {"display.hdrPeak", 750.5}, {"display.hdrUi", 0}}, d));
+    CHECK(d.hdr == 1 && d.hdrPaperWhite == 180.0f && d.hdrPeak == 750.5f && d.hdrUi == 0.0f);  // (0: the player follows the display)
+    CHECK(!readDisplayPrefs({{"display.hdr", "yes"}, {"display.hdrPaperWhite", -3}, {"display.hdrPeak", "1000"}}, d) && d.hdr == -1 && d.hdrPaperWhite < 0.0f);
 
     setFrameRateLimit(90);
     CHECK(frameRateLimit() == 90);

@@ -43,6 +43,10 @@ public:
         RGTexture hdr;               // the camera color (linear, pre-exposed)
         RGTexture destination;       // where the result goes
         bool encodeSRGB = true;      // destination stores sRGB-encoded values (the camera output)
+        // for an HDR display (me/render/Hdr.h; 0: an SDR picture): the brightest value the tonemapper may give, relative
+        // to paper white, and what the encoded picture is multiplied by (its values go on above 1)
+        float hdrHeadroom = 0.0f;
+        float hdrScale = 1.0f;
         const EnvironmentSettings* env = nullptr;
         const QualityLevel* quality = nullptr;
         float preExposure = 1.0f;
@@ -56,7 +60,8 @@ public:
     bool record(const Inputs& in);
     // Linear image -> sRGB-encoded destination (after features that ran after post-processing),
     // with FXAA / SMAA when asked for.
-    void recordEncode(RenderGraph& graph, uint32_t frameIndex, RGTexture source, RGTexture destination, AntiAliasing aa = AntiAliasing::None);
+    void recordEncode(RenderGraph& graph, uint32_t frameIndex, RGTexture source, RGTexture destination, AntiAliasing aa = AntiAliasing::None,
+                      float hdrHeadroom = 0.0f, float hdrScale = 1.0f);
 
     // ---- temporal anti-aliasing
     struct TemporalInputs {

@@ -1,6 +1,9 @@
 // The WebGPU WindowBackend (WindowBackend.h): WebGpuDevice + imgui_impl_wgpu, registered by the package.
 #include <imgui.h>
 #include <imgui_impl_wgpu.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include "WebGpuDevice.h"
 #include "me/render/WebGpuBackend.h"
@@ -26,6 +29,9 @@ public:
     rhi::Device& device() override { return device_; }
 
     bool initUi(std::string* error) override {
+        return startUi(error);
+    }
+    bool startUi(std::string* error) {
         ImGui_ImplWGPU_InitInfo init;
         init.Device = device_.device();
         init.NumFramesInFlight = static_cast<int>(rhi::Device::kFramesInFlight);
@@ -53,6 +59,43 @@ public:
         device_.setVsync(on);
         return true;
     }
+#ifdef __EMSCRIPTEN__
+    uint32_t hdrOutputs(bool, std::string*) override { return 1u << static_cast<uint32_t>(HdrOutput::ScRgb); }
+    // The page's display: whether it shows more than white, not how much more.
+    bool hdrDisplay(HdrDisplay& display) override {
+        if (asked_-- <= 0) {  // (another monitor, a setting of the system: seen within two seconds)
+            asked_ = 120;
+            high_ = MAIN_THREAD_EM_ASM_INT({
+                return typeof GPUCanvasContext !== 'undefined' && 'getConfiguration' in GPUCanvasContext.prototype && window.matchMedia &&
+                    window.matchMedia("(dynamic-range: high)").matches ? 1 : 0;
+            }) != 0;
+        }
+        display.enabled = high_;
+        display.white = 203.0f;
+        display.peak = 0.0f;
+        return true;
+    }
+    bool setHdr(const HdrState& state, bool, std::string*) override {
+        const bool on = state.active && state.output != HdrOutput::Simulate;
+        if (on != device_.hdr()) {
+            device_.setHdr(on);
+            if (ui_) {  // its pipeline is made for one format (called between frames)
+                ImGui_ImplWGPU_Shutdown();
+                ui_ = startUi(nullptr);
+            }
+        }
+        return on == state.active;
+    }
+#else
+    uint32_t hdrOutputs(bool, std::string* reason) override {
+        if (reason) *reason = "HDR needs Vulkan (this game runs with WebGPU)";
+        return 0;
+    }
+    bool setHdr(const HdrState& state, bool, std::string* reason) override {
+        if (state.active && reason) *reason = "HDR needs Vulkan (this game runs with WebGPU)";
+        return !state.active;
+    }
+#endif
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) override { return device_.beginFrame(commands, frameIndex); }
     void endFrame(ImDrawData* ui) override {
         device_.endFrame([ui](WGPURenderPassEncoder pass) {
@@ -65,6 +108,10 @@ public:
 private:
     webgpu::WebGpuDevice device_;
     bool ui_ = false;
+#ifdef __EMSCRIPTEN__
+    int asked_ = 0;
+    bool high_ = false;
+#endif
 };
 
 int g_registered = 0;

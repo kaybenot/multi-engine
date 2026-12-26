@@ -50,7 +50,7 @@ void SceneRenderer::prewarmEngine() {
     const uint32_t samples = msaaSamples();
     const bool prepass = prepassAllowed(quality_, shadowSettings_) && !prepassSpirv_.empty();
     // post-processing: the uber pass into the output, the anti-aliasing passes, temporal AA
-    if (post_) post_->prewarm(quality_.antiAliasing, kColorFormat, kHdrFormat);
+    if (post_) post_->prewarm(quality_.antiAliasing, targets_[current_].hdr.active ? kHdrOutputFormat : kColorFormat, kHdrFormat);
     if (sky_) sky_->prewarm(kHdrFormat, kDepthFormat);
     if (fog_) fog_->prewarm(kHdrFormat);
     if (clouds_) clouds_->prewarm(kHdrFormat);

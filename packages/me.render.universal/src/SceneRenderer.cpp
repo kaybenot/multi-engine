@@ -915,7 +915,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         color.finalLayout = rhi::Layout::ShaderReadOnly;
         color.finalStages = rhi::stage::FragmentShader;
         color.finalAccess = rhi::access::ShaderSampledRead;
-        build_.output = graph_.importTexture("Camera Output", {outWidth, outHeight, kColorFormat}, color);
+        build_.output = graph_.importTexture("Camera Output", {outWidth, outHeight, target.hdrPicture ? kHdrOutputFormat : kColorFormat}, color);
         build_.color = graph_.createTexture("Camera Color", {width_, height_, kHdrFormat, 1, 1, 1, rhi::VisualizeHint::HdrColor,
                                                                   upscaler ? rhi::texture_usage::TransferSrc : 0u});  // HDR, linear, pre-exposed
         RGImportedTexture depth;
@@ -1684,6 +1684,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         in.hdr = build_.color;
         in.destination = post;
         in.encodeSRGB = !featuresAfter;
+        in.hdrHeadroom = target.hdrPicture ? target.hdr.headroom() : 0.0f;
+        in.hdrScale = target.hdr.sceneScale();
         in.env = &view.environment;
         in.quality = &quality_;
         in.preExposure = preExposure_;
@@ -1703,7 +1705,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         RGGroup group(graph_, "Output");
         // linear (features after post-processing, or no post-processing at all): encode into the output
         if (post_) {
-            post_->recordEncode(graph_, frameIndex, build_.color, build_.output, quality_.antiAliasing);
+            post_->recordEncode(graph_, frameIndex, build_.color, build_.output, quality_.antiAliasing, target.hdrPicture ? target.hdr.headroom() : 0.0f,
+                                target.hdr.sceneScale());
         } else {
             RenderContext ctx;
             ctx.graph_ = &graph_;
@@ -1718,7 +1721,25 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
 
     // frame generation: what it needs of the finished view (the UI is drawn over it later)
     if (generate && build_.motion) {
-        const RGTexture depth = build_.depth, motion = build_.motion, output = build_.output;
+        const RGTexture depth = build_.depth, motion = build_.motion;
+        RGTexture output = build_.output;
+        if (target.hdrPicture) {  // the generators compare it with the window's picture: the same encoding
+            const HdrState hdr = target.hdr;
+            std::string error;
+            if (!displayPass_ && !displayPass_.init(*ctx_, shaderDirectory_, &error)) logWarn("frame generation in HDR: {}", error);
+            const RGTexture encoded = graph_.createTexture("Frame without UI", {outWidth, outHeight, hdr.format, 1, 1, 1, rhi::VisualizeHint::None,
+                                                                                  rhi::texture_usage::TransferSrc});
+            graph_.addPass("Encode for the display", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.read(output);
+                b.setColor(0, encoded, RGLoad::DontCare);
+                return [this, output, hdr, outWidth, outHeight](RGContext& c) {
+                    if (displayPass_) displayPass_.draw(c.cmd, c.view(output), hdr.format, outWidth, outHeight, hdr, false);
+                };
+            });
+            output = encoded;
+            temporalFrame.hdrOutput = hdr.output;
+            temporalFrame.hdrPeak = hdr.peak;
+        }
         graph_.addPass("Frame Generation", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             b.read(depth);
             b.read(motion);
@@ -2256,6 +2277,7 @@ void SceneRenderer::shutdown() {
         post_.reset();
     }
     graph_.shutdown();
+    displayPass_.shutdown();
     for (Target& t : targets_) {
         dropUpscaler(t);
         destroyImageLater(t.color);

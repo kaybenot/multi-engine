@@ -318,6 +318,23 @@ void ProjectSettingsPanel::draw() {
         changed |= ImGui::Checkbox(tr("Fullscreen"), &s.player.fullscreen);
         changed |= ImGui::Checkbox(tr("V-Sync"), &s.player.vsync);
         help(tr("Wait for the monitor's refresh: no tearing, frame rate limited to the refresh rate."));
+        changed |= ImGui::Checkbox(tr("HDR"), &s.player.hdr);
+        help(tr("Show the game in HDR on displays that have it (HDR10 or scRGB; it must be on in the system's settings too), else as an ordinary "
+                "picture. The player's own choice comes first (C#: DisplaySettings.ApplyHdr). The editor's views are never HDR."));
+        if (s.player.hdr) {
+            const auto nits = [&](const char* label, float& value, const char* zero) {
+                if (ImGui::DragFloat(label, &value, 1.0f, 0.0f, 10000.0f, value > 0.0f ? "%.0f nits" : zero)) {
+                    value = std::max(value, 0.0f);
+                    changed = true;
+                }
+            };
+            nits(tr("Paper white"), s.player.hdrPaperWhite, tr("as the display"));
+            help(tr("How bright a white surface in the scene is, and with it the whole picture. 0: the system's white for ordinary windows."));
+            nits(tr("Peak brightness"), s.player.hdrPeak, tr("as the display"));
+            help(tr("How bright the brightest highlights get. 0: what the display reports, 1000 nits when it reports nothing."));
+            nits(tr("UI brightness"), s.player.hdrUi, tr("as paper white"));
+            help(tr("How bright the UI's white is. 0: as paper white."));
+        }
         if (ImGui::DragInt(tr("Frame rate limit"), &s.player.frameRateLimit, 1.0f, 0, INT_MAX, s.player.frameRateLimit > 0 ? "%d FPS" : tr("none"))) {
             s.player.frameRateLimit = std::max(s.player.frameRateLimit, 0);
             changed = true;

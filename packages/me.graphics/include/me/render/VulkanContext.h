@@ -26,6 +26,7 @@
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
+#include "me/render/Hdr.h"
 #include "me/render/WindowBackend.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/PipelineCacheFile.h"
@@ -74,6 +75,16 @@ public:
     }
     bool vsync() const { return settings_.vsync; }
 
+    /// HDR encodings (me/render/Hdr.h) the window's surface offers on the display it is on: a bit (1 << HdrOutput) each.
+    /// refresh: asks the driver again (another display, HDR turned on or off in the system).
+    uint32_t hdrOutputs(bool refresh);
+    /// The encoding of the window's swapchain from the next frame on (Off, Hdr10 or ScRgb) and, for the display, the
+    /// brightest the picture gets and its paper white in nits.
+    void setHdrOutput(HdrOutput output, float peak, float paperWhite);
+    HdrOutput hdrOutput() const { return hdrOutput_; }        ///< of the current swapchain
+    HdrOutput hdrFailed() const { return hdrFailed_; }        ///< the encoding whose swapchain could not be made
+    const std::string& hdrFailure() const { return hdrFailure_; }
+    void retryHdr() { hdrFailed_ = HdrOutput::Off; }
     // Offscreen frames (an editor without a visible window, docs/design/agent-mode.md): while on,
     // beginFrame / endFrame draw into an image of the swapchain's format at width x height instead
     // of the swapchain, and nothing is presented (no acquire, no present: works while the window is
@@ -181,6 +192,7 @@ public:
     void idle();
     VmaAllocator allocator() const { return allocator_; }
     VkFormat swapchainFormat() const { return swapchainFormat_; }
+    VkFormat sdrFormat() const { return sdrFormat_; }  // of the window without HDR, and of offscreen frames
     uint32_t swapchainImageCount() const { return static_cast<uint32_t>(swapchainImages_.size()); }
     const std::string& gpuName() const { return gpuName_; }
     // The Vulkan version the device is used at (VK_API_VERSION_1_2 or VK_API_VERSION_1_3).
@@ -191,6 +203,8 @@ public:
     // device has none (then ImGui is made for swapchainRenderPass()).
     void beginSwapchainPass(VkCommandBuffer cmd, const float clear[4]);
     void endSwapchainPass(VkCommandBuffer cmd);
+    // The same pass on another image (dynamic rendering only; the frame's UI pass is there from now on).
+    void beginColorPass(VkCommandBuffer cmd, VkImageView view, VkExtent2D extent, const float clear[4]);
     bool dynamicRendering() const { return useDynamicRendering_; }
     VkRenderPass swapchainRenderPass() const { return swapchainPass_; }
     VkBuffer nativeBuffer(rhi::Buffer buffer) const;
@@ -276,6 +290,17 @@ private:
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swapchainFormat_ = VK_FORMAT_UNDEFINED;
+    VkFormat sdrFormat_ = VK_FORMAT_UNDEFINED;
+    HdrOutput hdrOutput_ = HdrOutput::Off;      // of the current swapchain
+    HdrOutput nextHdr_ = HdrOutput::Off;        // of the next one
+    HdrOutput hdrFailed_ = HdrOutput::Off;
+    std::string hdrFailure_;
+    float hdrPeak_ = 0.0f, hdrPaper_ = 0.0f;
+    uint32_t hdrOutputs_ = 0;
+    bool colorSpaces_ = false;  // VK_EXT_swapchain_colorspace
+    bool hdrMetadata_ = false;  // VK_EXT_hdr_metadata
+    void sendHdrMetadata();
+    std::vector<VkSurfaceFormatKHR> surfaceFormats();
     VkExtent2D swapchainExtent_{};
     std::vector<VkImage> swapchainImages_;
     std::vector<VkImageView> swapchainViews_;

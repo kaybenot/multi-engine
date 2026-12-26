@@ -222,3 +222,33 @@ int? chosen = DisplaySettings.LoadFrameRateLimit(Prefs);    // the stored choice
 ```
 
 With V-Sync on, the lower of the limit and the display's refresh rate holds. The limit works in the editor's play mode too (it then holds the whole editor), and in a browser, where animation frames are left out. Frame generation (DLSS, FSR, XeSS) adds its frames on top: the limit counts the frames the game renders. A client started with `--fps-limit N` begins with that limit instead. The time spent waiting is the statistic `Stat.WaitFrameLimit`.
+
+### HDR on the display
+
+On a monitor with HDR turned on in the system the game can show highlights brighter than white: the sun, lamps, sparks. Turn it on in Project Settings → Player → *HDR*, or let the player choose. Where the display has no HDR the picture is the usual one, and it changes over by itself when the window moves to another monitor or HDR is switched in the system.
+
+Brightness is in **nits** (cd/m²), and 0 follows the display:
+
+| | Means | Typical |
+|---|---|---|
+| **Paper white** | a white sheet of paper in the scene: how bright the whole picture is | 100 in a dark room, 200 to 300 by day |
+| **Peak brightness** | the brightest highlights; the tonemapper fits the picture to it | what the monitor can: 400 to 2000 |
+| **UI brightness** | white of the UI; 0 = as paper white | 150 to 250 |
+
+```csharp
+// Settings → Graphics in a client system
+HdrStatus hdr = DisplaySettings.Hdr;                        // IsAvailable, IsActive, Reason, and the brightness in use
+hdrRow.Visible = hdr.IsAvailable;
+DisplaySettings.HdrChoice = new HdrChoice(true, PaperWhite: 200, Peak: 800);  // while a slider moves: at once, not stored
+DisplaySettings.ApplyHdr(Prefs, DisplaySettings.HdrChoice);                   // set and stored for the next start
+HdrChoice? stored = DisplaySettings.LoadHdr(Prefs);                           // null: none
+```
+
+Monitors often report a wrong peak, so give the player a **calibration** screen: `DisplaySettings.ShowHdrCalibration(0.3f, 0.2f, 0.4f, 0.4f)` draws a very bright field with a square in it over that part of the window (left, top, width, height in parts of the window). The player raises the peak until the square cannot be seen any more; `HideHdrCalibration()` takes it away.
+
+- It works with Vulkan (Windows, macOS, Linux with Wayland) and in browsers that offer it, where the UI brightness and the calibration field have no effect. The editor's Game view, render textures and frames drawn in the background are not in HDR.
+- All tonemappers fit the picture to the display. Up to middle gray it looks like the usual picture.
+- `--hdr=off|on|hdr10|scrgb` on the command line overrides the settings. `--hdr=simulate` runs the HDR path on an ordinary monitor, everything above white is cut off: to see that nothing breaks, not what HDR looks like. F3 shows what is in use.
+- The choice is stored in the client's Prefs (`display.hdr`, `display.hdrPaperWhite`, `display.hdrPeak`, `display.hdrUi`); `DisplaySettings.Reset` forgets it.
+
+How it works: [HDR on the display](https://github.com/kaybenot/multi-engine/blob/main/docs/design/hdr-output.md).

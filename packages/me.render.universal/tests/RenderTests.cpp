@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lean-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -46,6 +46,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
 #include "me/render/AppWindow.h"
+#include "me/render/PostProcess.h"
 #include "me/render/Upscaler.h"
 #include "me/render/VulkanAddon.h"
 #include "me/render/VulkanContext.h"
@@ -470,6 +471,7 @@ bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear
 bool g_leanOnly = false;      // --lean-only: of the GPU tests only lean pipelines
 bool g_lean = false;          // --lean: every GPU test draws with lean pipelines
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
+bool g_hdrOnly = false;       // --hdr-only: of the GPU tests only HDR on the display
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -549,6 +551,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "vegetation_test.inl"
 #include "upscaling_test.inl"
 #include "vendor_test.inl"
+#include "hdr_test.inl"
 #include "texture_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
@@ -2082,7 +2085,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Always);
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_leanOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_leanOnly || g_hdrOnly) {
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
@@ -2101,6 +2104,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCameraEffects(app, scene, outPrefix);
         }
         if (g_upscalingOnly) testUpscaling(app, scene, outPrefix);
+        if (g_hdrOnly) testHdr(app, scene, outPrefix);
         if (g_uiOnly) {
             testUiTextures(app, scene, outPrefix);
             testUiLayers(app, scene, outPrefix);
@@ -3756,6 +3760,7 @@ void testCameraPlan() {
 
     testCameraQuality();
     testUpscalingSettings();
+    testHdrNumbers();
 
     // .rendertexture: the size, clamped; what is not JSON is refused
     RenderTextureAsset rt;
@@ -4142,6 +4147,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--upscaling-only") == 0) g_upscalingOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
+        else if (std::strcmp(argv[i], "--hdr-only") == 0) g_hdrOnly = true;
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;

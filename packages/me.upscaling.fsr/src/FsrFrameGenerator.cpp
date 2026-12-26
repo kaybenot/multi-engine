@@ -97,6 +97,9 @@ VkResult FsrFrameGenerator::createSwapchain(VulkanContext& context, const VkSwap
     info_ = info;
     info_.pNext = nullptr;
     info_.pQueueFamilyIndices = nullptr;
+    transfer_ = info.imageColorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT             ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_PQ
+                : info.imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB
+                                                                                 : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
     failed_ = prepared_ = on_ = false;
     logInfo("FSR Frame Generation: on, {}x{}", info.imageExtent.width, info.imageExtent.height);
     return VK_SUCCESS;
@@ -116,10 +119,11 @@ bool FsrFrameGenerator::createGenerator(VulkanContext& context, uint32_t renderW
     ffxCreateBackendVKDesc backend{};
     backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
     backend.deviceContext = deviceContext(context);
-    ffxCreateContextDescFrameGenerationHudless hudless{};  // the renderer's picture is RGBA8, the window's images may be BGRA8
+    ffxCreateContextDescFrameGenerationHudless hudless{};  // the renderer's picture is RGBA8, the window's images may be BGRA8 (in HDR they are the same)
     hudless.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_HUDLESS;
     hudless.header.pNext = &backend.header;
-    hudless.hudlessBackBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+    hudless.hudlessBackBufferFormat = transfer_ == FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB ? uint32_t{FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM}
+                                                                                            : ffxApiGetSurfaceFormatVK(info_.imageFormat);
     ffxCreateContextDescFrameGenerationVersion version{};
     version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
     version.header.pNext = &hudless.header;
@@ -148,9 +152,15 @@ void FsrFrameGenerator::configure(bool on, const FfxApiResource& picture) {
     c.frameGenerationEnabled = on;
     if (on) {
         c.frameGenerationCallback = [](ffxDispatchDescFrameGeneration* params, void* user) -> ffxReturnCode_t {
-            return library().dispatch(static_cast<ffxContext*>(user), &params->header);
+            auto& self = *static_cast<FsrFrameGenerator*>(user);
+            if (self.transfer_ != FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB) {
+                params->backbufferTransferFunction = self.transfer_;
+                params->minMaxLuminance[0] = 0.0f;
+                params->minMaxLuminance[1] = self.peak_;
+            }
+            return library().dispatch(&self.generator_, &params->header);
         };
-        c.frameGenerationCallbackUserContext = &generator_;
+        c.frameGenerationCallbackUserContext = this;
         c.HUDLessColor = picture;
     }
     // (on the renderer's queue: the picture without the UI is one texture, drawn over by the next frame)
@@ -172,6 +182,7 @@ void FsrFrameGenerator::prepare(rhi::Device& device, rhi::CommandList& cmd, cons
     if (frame.outputWidth != info_.imageExtent.width || frame.outputHeight != info_.imageExtent.height) return;
     if (!createGenerator(*context, frame.renderWidth, frame.renderHeight)) return;
     ++frame_;
+    peak_ = frame.hdrPeak;
     configure(true, resource(*context, frame.hudless, FFX_API_RESOURCE_STATE_COMPUTE_READ));
     if (!on_) return;
     prepared_ = true;
@@ -212,6 +223,10 @@ VkResult FsrFrameGenerator::acquire(VulkanContext& context, VkSwapchainKHR swapc
 
 VkResult FsrFrameGenerator::swapchainImages(VulkanContext& context, VkSwapchainKHR swapchain, uint32_t* count, VkImage* images) {
     return functions_.pOutGetSwapchainImagesKHR(context.device(), swapchain, count, images);
+}
+
+void FsrFrameGenerator::setHdrMetadata(VulkanContext& context, VkSwapchainKHR swapchain, const VkHdrMetadataEXT& metadata) {
+    if (functions_.pOutSetHdrMetadataEXT) functions_.pOutSetHdrMetadataEXT(context.device(), 1, &swapchain, &metadata);
 }
 
 void FsrFrameGenerator::waitIdle(VulkanContext&) {

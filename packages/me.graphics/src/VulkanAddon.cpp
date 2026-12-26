@@ -68,6 +68,10 @@ VkResult VulkanFrameGenerator::acquire(VulkanContext& context, VkSwapchainKHR sw
     return vkAcquireNextImageKHR(context.device(), swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, image);
 }
 
+void VulkanFrameGenerator::setHdrMetadata(VulkanContext& context, VkSwapchainKHR swapchain, const VkHdrMetadataEXT& metadata) {
+    if (vkSetHdrMetadataEXT) vkSetHdrMetadataEXT(context.device(), 1, &swapchain, &metadata);
+}
+
 VkResult VulkanFrameGenerator::present(VulkanContext&, VkQueue queue, const VkPresentInfoKHR& info) { return vkQueuePresentKHR(queue, &info); }
 
 }  // namespace me::render

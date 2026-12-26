@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "me/render/Hdr.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
 
@@ -24,6 +25,7 @@ namespace me::render {
 struct ContextSettings {
     bool validation = false;  ///< API validation (Vulkan: needs the validation layers of a Vulkan SDK)
     bool vsync = true;
+    std::string shaderDirectory;  ///< compiled shaders of the engine (set by AppWindow)
     rhi::TierChoice tier = rhi::TierChoice::Auto;           ///< --tier=auto|full|compat
     /// What asked for the tier when it is not Auto (shown in the tier reason), e.g. "--tier=compat".
     std::string tierSource;
@@ -92,6 +94,18 @@ public:
     /// the new present mode (off: mailbox / immediate when the display offers them, else still synced).
     /// False: this API cannot change it while running.
     virtual bool setVsync(bool /*on*/) { return false; }
+    /// HDR (me/render/Hdr.h): the encodings the window can have on the display it is on, a bit (1 << HdrOutput) each.
+    /// refresh: the display changed, or what the system does with it. `reason`: why there is none.
+    virtual uint32_t hdrOutputs(bool /*refresh*/, std::string* reason) {
+        if (reason) *reason = "this graphics API has no HDR output";
+        return 0;
+    }
+    /// A window that is handed sRGB values above 1 as they are (a browser's canvas): what is known of its display, whose
+    /// white is the UI's. False: the system tells (SDL), and the backend encodes the frame for the display.
+    virtual bool hdrDisplay(HdrDisplay& /*display*/) { return false; }
+    /// How the next frames are shown; state.active false: without HDR. False: that did not work (`reason`), not tried again
+    /// until retry. Every frame before beginFrame, also when nothing changed.
+    virtual bool setHdr(const HdrState& state, bool /*retry*/, std::string* /*reason*/) { return !state.active; }
     /// Starts a frame: the list the scene records into and the frame slot (0..kFramesInFlight-1).
     /// False when nothing can be drawn now (minimized, swapchain being made again).
     virtual bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) = 0;
