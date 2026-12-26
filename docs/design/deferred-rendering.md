@@ -40,7 +40,7 @@ A G-buffer pass needs each material's surface (its graph's `sgSurface()`), so it
 - `LightingPathType { id, path (RenderPath), create, tier }`, `LightingPathRegistry::add / remove / find / forPath(path, tier) / version()`. `forPath(ClusteredForward)` is always null: the built-in path.
 - `LightingPath`: `init`, `shutdown`, `gbufferFormats()`, `acceptsView(LightingPathView)` (samples, orthographic, color format, quality), `recordGBuffer(LightingPathFrame)`, `recordLighting(LightingPathFrame)`, `prewarm`, `dropTarget`.
 - `LightingPathFrame` carries what the opaque pass would have had: the graph, the camera color and depth with their load ops (features before the opaque pass, the depth prepass), the clear color, pointers to the camera's frame set and offset (filled later in `render()`, like `ExtensionFrame`), a `reads` callback that declares the shadow maps, sky, clouds and screen-space effect textures to a pass, and `drawGBuffer`, which draws the path's items with their G-buffer pipelines inside the caller's raster pass.
-- `gbufferEligible(CompiledShader)`: has `gbufferSpirv`, opaque, meshes (not particles, not full screen), depth write on, depth test `Less`/`LessEqual`. Cull mode and alpha clip do not matter (the G-buffer pass culls and clips like the forward pass).
+- `gbufferEligible(CompiledShader)`: has `gbufferSpirv`, opaque, meshes (not particles, not full screen), depth write on, depth test `Less`/`LessEqual`, material type standard or leaves. Cull mode and alpha clip do not matter (the G-buffer pass culls and clips like the forward pass).
 
 `SceneRenderer`:
 
@@ -60,7 +60,7 @@ The default material (`default.slang`) is compiled with `psGBuffer` too (`defaul
 |---|---|---|
 | 0 | RGBA8 unorm | base color sRGB-encoded (0..1), occlusion |
 | 1 | RGBA16F | world-space normal × 0.5 + 0.5, `1 + smoothness`; alpha 0 = no normal (the clear value) |
-| 2 | RGBA16F | emission (linear, clamped to ±65000), `1 + metallic + 2 × highlight` (highlight in 15 steps); 0 = no surface (the clear value) |
+| 2 | RGBA16F | emission (linear, clamped to ±65000), `1 + metallic + 2 × highlight` (highlight in 15 steps); 0 = no surface (the clear value). Leaves: section 3.5 |
 | depth | D32F | the camera depth; positions rebuilt with `meWorldPositionFromDepth` (jittered inverse view-projection, as the forward pass rasterized) |
 
 20 bytes per pixel. The editor's selection highlight is applied in the lighting pass like `psMain` does it. The coverage flag in target 2 lets the lighting pass discard pixels that the path did not write (background, and forward surfaces that won the depth test against the path's surfaces when the prepass drew all of them first).
@@ -105,6 +105,22 @@ The lit point is the middle of the samples that share the surface, which is the 
 
 The rest is the forward path's MSAA: multisampled color and depth, forward items drawn over the lit result, sample 0 resolved for the effects, the same final resolve.
 
+### 3.6. Leaves
+
+Leaves, curtains and other thin things (material type *Leaves*) were lit forward until they turned out to be most of the opaque pass in a detailed scene. In Intel's Sponza (ivy, a tree, curtains) at 2560 x 1440 on an RTX 3070 the forward pass took 5.3 of 6.3 ms in *Deferred* with everything else off, and 11 ms at night with screen-space GI: thousands of triangles of a few pixels, each lighting its pixels again.
+
+**What they need**: one color more, the light that comes through (translucency x its color). It takes the place of the emission in target 2, because leaves hardly ever glow. A minus in target 2's alpha says so, and the metallic value and the editor's highlight stay in its amount. Leaves that do glow have both in the three numbers: 11 bits of emission and 15 steps of translucency for each color, as one half float below 0 (emission within 0.5 %, translucency within 0.06).
+
+**Who lights them**: a second full-screen triangle in the same pass, with `deferredleaves.slang`: `deferred.slang` compiled for the type. Each of the two skips the surfaces of the other, so a standard surface pays nothing for the light behind leaves, and a view without leaves does not draw the second one (`LightingPathFrame::surfaceTypes`). With MSAA the surfaces of a pixel are told apart as before; a pixel with a leaf and a wall is lit by both.
+
+| Considered | Why not |
+|---|---|
+| A fourth target for the types | costs memory and bandwidth in every pixel of every scene |
+| One lighting shader that branches | standard surfaces would carry the leaves' code: more registers and a second shadow lookup to skip |
+| Leaves that glow stay forward | the graph says only that an emission is connected, not that it is black: every material of the ready-made graph would stay forward |
+
+**What changes in the picture**: contact shadows on a leaf ask for the side that the light falls on. The forward shader takes the model's normal for that, the G-buffer has only the one with the normal map. The effects now see the leaves' normal maps, like those of other materials (section 3.4).
+
 ## 4. Stages
 
 1. **Hook** in `me.render.universal`: `LightingPath.h`, registry, item partition, `recordOpaque` call site, `drawGBuffer`, `gbufferPipelineFor`, warm-up. Default behaviour unchanged (no path → nothing runs). ✔
@@ -130,7 +146,7 @@ The rest is the forward path's MSAA: multisampled color and depth, forward items
 - Measured on one card only (NVIDIA RTX 3070): no AMD, Intel or mobile GPU yet.
 - Base colors above 1 (HDR albedo) are clamped in the G-buffer.
 - A material whose G-buffer pipeline cannot be created is missing for one frame (the log says so); from the next frame on its shader is lit forward. Pipelines compiled in the background with *SkipUntilReady* are skipped until ready, as in the forward pass.
-- No per-material shading models (subsurface, clear coat, anisotropy): there are none in the forward path either; a shading model ID would take a channel of target 0 or 1.
+- Of the [material types](material-types.md) only standard and leaves are in the G-buffer. Skin, clear coat, cloth and glass are lit forward: what they add does not fit.
 - MSAA and the G-buffer in place of the prepass were compared as pictures on Mesa's CPU driver (Full and Compat tier). Their time on a graphics card is in the [benchmark](deferred-rendering-benchmark.md#msaa-time): with MSAA, deferred is slower than forward unless many surfaces are lit on top of each other.
 - SSR does not use the smoothness it could now read from the G-buffer: rays are still traced for rough surfaces, whose material then ignores them.
 - No tiled / compute light culling of its own: the path reads the same clustered light lists as forward (built on the CPU or by the light assignment compute pass), which keeps the two paths identical.

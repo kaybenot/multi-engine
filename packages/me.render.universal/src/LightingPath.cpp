@@ -39,7 +39,9 @@ const LightingPathType* LightingPathRegistry::forPath(RenderPath path, rhi::Tier
     return nullptr;
 }
 
-bool gbufferEligible(const CompiledShader& shader) { return shader.state.surface == SurfaceType::Standard && surfacePictureEligible(shader); }
+bool gbufferEligible(const CompiledShader& shader) {
+    return (shader.state.surface == SurfaceType::Standard || shader.state.surface == SurfaceType::Leaves) && surfacePictureEligible(shader);
+}
 
 bool surfacePictureEligible(const CompiledShader& shader) {
     const ShaderRenderState& s = shader.state;

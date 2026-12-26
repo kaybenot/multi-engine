@@ -245,7 +245,63 @@ void testMaterialTypes(AppWindow& app, SceneRenderer& scene, const std::string& 
         CHECK(green(at(cloth, edge)) / green(at(cloth, middle)) > 1.5f * green(at(plain, edge)) / green(at(plain, middle)));
     }
 
-    // ---- both render paths light them the same way (the G-buffer has no room for them: forward on both)
+    // ---- leaves in the G-buffer: lit there like in the forward pass, with the sun and a lamp behind them, with and without
+    // samples, glowing ones too, next to standard surfaces
+    {
+        look({0, 0.4f, 7}, {0, 0.2f, 0});
+        surroundings(3000.0f);
+        sun({0.4f, 0.7f, -1}, 60000.0f);
+        SceneLight lamp;
+        lamp.id = 900;
+        lamp.type = LightType::Point;
+        lamp.position = {-1.2f, 0.4f, -1.0f};
+        lamp.range = 6.0f;
+        lamp.intensity = 40000.0f;
+        lamp.color[1] = 0.7f, lamp.color[2] = 0.4f;
+        view.lighting.lights = {lamp};
+        const Values green{{"_BaseColor", {0.35f, 0.7f, 0.2f, 1}}, {"_Smoothness", number(0.4f)}, {"_TranslucencyColor", {0.8f, 1.0f, 0.3f, 1}}};
+        Values red{{"_BaseColor", {0.8f, 0.15f, 0.1f, 1}}, {"_Smoothness", number(0.1f)}, {"_Translucency", number(0.35f)}};
+        Values glowing = green;
+        glowing["_EmissionColor"] = {0.05f, 0.0f, 0.4f, 1};
+        const MaterialHandle leaf = material(SurfaceType::Leaves, green, {{"_BaseMap", kLeafMap}});
+        const MaterialHandle curtain = material(SurfaceType::Leaves, red), glow = material(SurfaceType::Leaves, glowing, {{"_BaseMap", kLeafMap}});
+        const MaterialHandle stone = material(SurfaceType::Standard, {});
+        std::vector<DrawItem> items = {slab({0, -1.2f, 0}, {12, 0.2f, 12}, stone), slab({-2.2f, 0.3f, 0}, {1.5f, 1.5f, 0.01f}, leaf), slab({0, 0.3f, 0}, {1.6f, 2.4f, 0.01f}, curtain),
+                                       slab({2.2f, 0.3f, 0}, {1.5f, 1.5f, 0.01f}, glow),       slab({0.9f, 0.2f, -0.8f}, {0.3f, 2.2f, 0.3f}, stone),
+                                       ball({-1.0f, -0.6f, 1.2f}, stone, 0.7f)};
+        for (const AntiAliasing samples : {AntiAliasing::None, AntiAliasing::MSAA4}) {
+            quality.antiAliasing = samples;
+            scene.setQuality(quality);
+            const bool msaa = samples != AntiAliasing::None;
+            const Picture forward = picture(items, msaa ? "leaves_forward_msaa" : "leaves_forward"), deferred = picture(items, msaa ? "leaves_deferred_msaa" : "leaves_deferred", RenderPath::Deferred);
+            CHECK(scene.lightingPathItems() == items.size());
+            // (what a glowing leaf lets through is kept in few steps: up to 4 levels)
+            uint32_t off = 0;
+            int most = 0;
+            for (size_t i = 0; i + 3 < forward.image.rgba.size(); i += 4) {
+                int difference = 0;
+                for (size_t c = 0; c < 3; ++c) difference = std::max(difference, std::abs(int{forward.image.rgba[i + c]} - int{deferred.image.rgba[i + c]}));
+                off += difference > 6;
+                most = std::max(most, difference);
+            }
+            const auto f = at(forward, {-2.2f, 0.3f, 0}), d = at(deferred, {-2.2f, 0.3f, 0}), c = at(deferred, {0, 0.3f, 0}), g = at(deferred, {2.2f, 0.3f, 0});
+            std::printf("  leaves in the G-buffer%s: %u pixels differ (max %d); a leaf %.3f %.3f %.3f (forward %.3f %.3f %.3f), a curtain %.3f %.3f %.3f, a glowing leaf %.3f %.3f %.3f\n",
+                        msaa ? ", 4 samples" : "", off, most, d[0], d[1], d[2], f[0], f[1], f[2], c[0], c[1], c[2], g[0], g[1], g[2]);
+            CHECK(off < W * H / 100);  // (the edges of shadows: the position is rebuilt from the depth)
+            CHECK(d[1] > 0.05f && c[0] > c[1] * 2.0f && g[2] > d[2] + 0.02f);  // light through all of them, and the glow
+        }
+        quality.antiAliasing = AntiAliasing::None;
+        scene.setQuality(quality);
+        // without leaves in view their shader does not run
+        const std::vector<DrawItem> plain = {items[0], items[4]};
+        picture(plain, nullptr, RenderPath::Deferred);
+        const uint32_t without = scene.stats().drawCalls;
+        picture(items, nullptr, RenderPath::Deferred);
+        std::printf("  draw calls: %u without leaves, %u with four more objects\n", without, scene.stats().drawCalls);
+        view.lighting.lights.clear();
+    }
+
+    // ---- both render paths light them the same way (the G-buffer has no room for skin, clear coat, cloth and glass: forward on both)
     {
         look({0, 0.5f, 9}, {0, 0, 0});
         surroundings(8000.0f);
