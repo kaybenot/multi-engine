@@ -157,12 +157,13 @@ What is left: dim corners take a second or two until every bounce is there, and 
 
 ## 11. Patches that rest, and light that was not there
 
-**Cost.** On an RTX 3070 at 2560 x 1440 the patches' update was more than half of the method (*Low* 2.0 of 3.8 ms, *Medium* 3.2 of 6.0), with a still camera as much as in motion: every patch in view was updated in every frame. Now a settled one is updated in every second to sixth frame. Sponza at *Low*, 480 x 270: about 15 000 updates a frame while the camera moves, 4000 to 6000 once it stands. In motion the update costs what it did. The times on a card with this change are still to be measured.
+**Cost.** On an RTX 3070 at 2560 x 1440 the patches' update was more than half of the method (*Low* 2.0 of 3.8 ms, *Medium* 3.2 of 6.0), with a still camera as much as in motion: every patch in view was updated in every frame. Now one whose average is full is updated in every fourth to sixth frame. Sponza at *Low*, 480 x 270: about 15 000 updates a frame while the camera moves, about 6500 once it stands. In motion the update costs what it did. The times on a card with this change are still to be measured.
 
-A patch that is looked at less often notices less. With nothing else, the closed door of the tests left half of its light in the room after a second. So patches are woken:
+A patch that is looked at less often notices less. With nothing else, the closed door of the tests left half of its light in the room after a second. So patches rest late and are woken:
 
 - around what moved (five times its size), around a lamp that was switched or carried (its range), and everywhere when the sun jumps, for 120 frames (`LiveLight::wakePatches`);
 - everywhere, for a while, when one updated patch in 25 sees its light change (`csPatchArguments`);
+- a patch rests in full only when its average is full: with less, light that goes from wall to wall came too late, and a room with a lamp was 2 to 4 % darker after 80 frames;
 - a patch whose new light looks half like a change looks again in the next frame.
 
 What did not work:

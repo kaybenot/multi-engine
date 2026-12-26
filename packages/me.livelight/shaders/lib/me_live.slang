@@ -650,8 +650,8 @@ void liveAsk(uint place, bool urgent, bool now = false)
     // light changes (csPatchArguments), all of them are asked again.
     if (!urgent)
     {
-        const float knows = livePlaces[place].count, rest = 0.5 * lp.cache.z;
-        const float often = now ? (knows < 16.0 ? 1.0 : knows < rest ? 0.5 : 0.25) : (knows < 4.0 ? 1.0 : knows < 16.0 ? 0.5 : 0.17);
+        const float knows = livePlaces[place].count, middle = 0.5 * lp.cache.z, full = 0.95 * lp.cache.z;
+        const float often = knows < middle ? 1.0 : knows < full ? 0.5 : now ? 0.25 : 0.17;
         LiveRandom turn = liveRandom(place ^ 0x5A5A5A5Au, lp.table.z);
         if (turn.next() > max(often, asfloat(liveArguments[7])))
         {
