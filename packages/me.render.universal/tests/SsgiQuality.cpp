@@ -1,7 +1,8 @@
 // How good screen-space global illumination is (docs/design/ssgi.md, section 20): small scenes that are hard for it, each
 // measured against the path tracer of me.raytracing. Not a test (it takes minutes on a CPU driver): run it by hand.
 //   ssgi_quality [--scene <part of a name>] [--quality 1|2|3|all] [--deferred] [--size <width>x<height>] [--no-taa]
-//                [--shaders <dir>] [--out <prefix>] [--truth <dir>] [--samples <paths per point>] [--motion off] [--live]
+//                [--shaders <dir>] [--out <prefix>] [--truth <dir>] [--samples <paths per point>] [--motion off] [--live] [--surface-cache]
+//                [--ao <intensity>] [--ao-radius <m>] [--small-detail <0..1>]
 //   --out: pictures (<prefix>_<scene>_*.ppm);  --truth: a folder that keeps the path tracer's answers between runs
 // What it prints, all in % of the light that should be there (points the sun shines on and lamps are left out):
 //   bias      the mean of the settled picture against the truth
@@ -188,6 +189,28 @@ std::vector<Scene> scenes() {
         s.a = {-1.6f, 0, -4.0f}, s.b = {1.6f, 0, -6.0f};
         out.push_back(s);
     }
+    {
+        Scene s;  // things smaller than a patch of the surface cache where they touch: books, skirting, a shelf, boxes in a corner
+        s.name = "contact";
+        room(s.boxes, {5, 3, 5}, 1.0f, 4.0f);
+        const Vec3 white{0.8f, 0.8f, 0.8f}, wood{0.45f, 0.28f, 0.15f};
+        s.boxes.push_back({{0, 0, 0}, {5, 0.09f, 0.02f}, white});
+        s.boxes.push_back({{0, 0, 0.02f}, {0.02f, 0.09f, 5}, white});
+        for (const float y : {0.9f, 1.25f}) s.boxes.push_back({{1.2f, y, 0}, {2.8f, y + 0.03f, 0.24f}, wood});
+        for (int i = 0; i < 14; ++i) {
+            const float x = 1.25f + 0.08f * static_cast<float>(i), h = 0.18f + 0.04f * static_cast<float>(i * 5 % 3);
+            s.boxes.push_back({{x, 0.93f, 0.02f}, {x + 0.045f, 0.93f + h, 0.2f}, {0.3f + 0.05f * static_cast<float>(i % 5), 0.35f, 0.55f - 0.06f * static_cast<float>(i % 4)}});
+        }
+        s.boxes.push_back({{0.05f, 0, 0.05f}, {0.45f, 0.35f, 0.45f}, {0.6f, 0.5f, 0.35f}});
+        s.boxes.push_back({{0.55f, 0, 0.1f}, {0.8f, 0.2f, 0.4f}, {0.6f, 0.5f, 0.35f}});
+        s.boxes.push_back({{0.1f, 0.35f, 0.1f}, {0.35f, 0.55f, 0.38f}, {0.55f, 0.55f, 0.6f}});
+        for (int i = 0; i < 5; ++i) s.boxes.push_back({{1.3f + 0.3f * static_cast<float>(i), 0, 0.5f}, {1.42f + 0.3f * static_cast<float>(i), 0.12f, 0.62f}, {0.7f, 0.7f, 0.7f}});
+        s.ev = 11.0f;
+        s.from = {{2.9f, 1.4f, 3.0f}, {1.4f, 0.5f, 0.0f}};
+        s.until = {{2.4f, 1.3f, 2.4f}, {1.2f, 0.6f, 0.0f}};
+        s.a = {0.4f, 0, 1.6f}, s.b = {3.0f, 0, 1.2f};
+        out.push_back(s);
+    }
     return out;
 }
 
@@ -268,7 +291,8 @@ struct Stage {
     std::string out, truthDir;
     uint32_t samples = 256;
     float one = 1.0f, glowUnit = 8.0f;
-    bool live = false;
+    bool live = false, surfaceCache = false;
+    float ao = 0.0f, aoRadius = 1.0f, smallDetail = 1.0f;
     int frame = 0;
 
     SceneView look(const Shot& shot, const Scene& s) const {
@@ -284,6 +308,9 @@ struct Stage {
         v.environment.bloom.intensity = 0.0f;
         v.environment.ssgi.enabled = 1;
         v.environment.liveLight.enabled = live ? 1 : 0;
+        v.environment.surfaceCache.enabled = surfaceCache ? 1 : 0;
+        v.environment.surfaceCache.smallDetail = smallDetail;
+        v.environment.ambientOcclusion.intensity = ao, v.environment.ambientOcclusion.radius = aoRadius;
         SceneLighting& l = v.lighting;
         l.sunDirection = s.sunLight > 0.0f ? s.sun * -1.0f : Vec3{0, 1, 0};
         l.sunColor[0] = 1.0f, l.sunColor[1] = 0.95f, l.sunColor[2] = 0.85f;
@@ -330,7 +357,8 @@ bool calibrate(Stage& s) {
     open.ev = 13.5f;
     open.boxes = {{{-30, -1, -30}, {30, 0, 30}, {1, 1, 1}}};
     SceneView v = s.look({{0, 3, 0}, {0, 0, -2}}, open);
-    v.environment.ssgi.enabled = v.environment.liveLight.enabled = 0;
+    v.environment.ssgi.enabled = v.environment.liveLight.enabled = v.environment.surfaceCache.enabled = 0;
+    v.environment.ambientOcclusion.intensity = 0.0f;
     for (int k = 0; k < 3; ++k) v.lighting.ambientSky[k] = v.lighting.ambientEquator[k] = v.lighting.ambientGround[k] = 1.0f;
     const size_t middle = size_t{H / 2} * W + W / 2;
     const auto show = [&]() {
@@ -580,7 +608,8 @@ int main(int argc, char** argv) {
     ws.errorDialogs = false;
     std::string only, out, truth, quality = "3";
     uint32_t samples = 256;
-    bool deferredPath = false, taa = true, motion = true, live = false;
+    bool deferredPath = false, taa = true, motion = true, live = false, surfaceCache = false;
+    float ao = 0.0f, aoRadius = 1.0f, smallDetail = 1.0f;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         const bool more = i + 1 < argc;
@@ -589,6 +618,10 @@ int main(int argc, char** argv) {
         else if (arg == "--deferred") deferredPath = true;
         else if (arg == "--no-taa") taa = false;
         else if (arg == "--live") live = true;
+        else if (arg == "--surface-cache") surfaceCache = true;
+        else if (arg == "--ao" && more) ao = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--ao-radius" && more) aoRadius = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--small-detail" && more) smallDetail = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--motion" && more) motion = std::strcmp(argv[++i], "off") != 0;
         else if (arg == "--shaders" && more) ws.shaderDirectory = argv[++i];
         else if (arg == "--out" && more) out = argv[++i];
@@ -611,7 +644,7 @@ int main(int argc, char** argv) {
     }
     deferred::registerDeferredLighting();
 #ifdef ME_LIVE_LIGHT
-    if (live) registerLiveLight();
+    if (live || surfaceCache) registerLiveLight();
 #endif
     int result = 1;
     {
@@ -620,7 +653,7 @@ int main(int argc, char** argv) {
         if (!tracer || !renderer.init(app.device(), ws.shaderDirectory, &error)) std::printf("%s\n", error.c_str());
         else if (app.setOffscreen(true, 64, 64)) {
             Stage s{app, renderer, *tracer};
-            s.out = out, s.truthDir = truth, s.samples = samples, s.live = live;
+            s.out = out, s.truthDir = truth, s.samples = samples, s.live = live, s.surfaceCache = surfaceCache, s.ao = ao, s.aoRadius = aoRadius, s.smallDetail = smallDetail;
             if (!truth.empty()) std::filesystem::create_directories(truth);
             const auto target = renderer.createTarget();
             renderer.setTarget(target);
@@ -646,7 +679,7 @@ int main(int argc, char** argv) {
                 result = 0;
                 for (const uint32_t q : {1u, 2u, 3u}) {
                     if (quality != "all" && quality != std::to_string(q)) continue;
-                    level.ssgiQuality = q;
+                    level.ssgiQuality = level.surfaceCacheQuality = level.liveLightQuality = q;
                     renderer.setQuality(level);
                     for (const Scene& scene : scenes())
                         if (only.empty() || scene.name.find(only) != std::string::npos) measure(s, scene, q, motion);
@@ -661,7 +694,7 @@ int main(int argc, char** argv) {
         renderer.shutdown();
     }
 #ifdef ME_LIVE_LIGHT
-    if (live) unregisterLiveLight();
+    if (live || surfaceCache) unregisterLiveLight();
 #endif
     app.shutdown();
     return result;

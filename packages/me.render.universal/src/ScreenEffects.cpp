@@ -1048,7 +1048,7 @@ rhi::TextureView ScreenEffects::contactShadowView(uint32_t target) const {
 // ================================================================================== AO, SSR
 
 void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
-                                    RGTexture depth, RGTexture normals, bool temporal) {
+                                    RGTexture depth, RGTexture normals, bool temporal, float detail, float detailByDepth) {
     frameAO_ = {};
     TargetState& t = targets_[target];
     t.aoActive = false;
@@ -1064,6 +1064,8 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
     // w: the frame (noise turns, TAA averages it), or -1 without TAA (a fixed 4 x 4 noise tile for the blur)
     set4(p.params0, std::max(ao.radius, 0.05f), std::max(ao.intensity, 0.0f), std::clamp(ao.thickness, 0.0f, 1.0f),
          temporal ? static_cast<float>(t.frame++ % 64) : -1.0f);
+    if (detail > 0.0f || detailByDepth > 0.0f) set4(p.params1, std::max(detail, 0.0f), std::max(detailByDepth, 0.0f), 0.0f, 0.0f);
+    else set4(p.params1, 1.0e6f, 0.0f, 0.0f, 0.0f);
     rhi::Buffer ub;
     uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
