@@ -441,7 +441,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
 void SceneRenderer::applyAsyncLoads(rhi::CommandList& cmd) {
     bool meshes = false, textures = false;
     uploadLoaded(meshes, textures);
-    if (meshes) shadowPlanner_->clearCache();  // cached shadows were drawn without the new meshes
+    if (meshes) clearShadowCaches();  // cached shadows were drawn without the new meshes
     if (meshes || textures) texturesArrived_ = true;
     planTextures();
     streamTextures(cmd);
@@ -462,7 +462,7 @@ void SceneRenderer::applyAsyncLoads(rhi::CommandList& cmd) {
     // shadows kept from before have the holes of the textures of then; made again once, when nothing gets sharper any more
     if (shadowsBlurred_ && (!streamer_ || streamer_->stats().waiting == 0)) {
         shadowsBlurred_ = false;
-        shadowPlanner_->clearCache();
+        clearShadowCaches();
     }
 }
 
@@ -1340,7 +1340,7 @@ void MaterialSystem::dropAssetMaterials() {
 
 void SceneRenderer::invalidateAsset(uint64_t assetId) {
     if (!ctx_ || assetId == 0) return;
-    shadowPlanner_->clearCache();  // handles of meshes / shaders may be reused for different content
+    clearShadowCaches();  // handles of meshes / shaders may be reused for different content
     if (async_) async_->textureTickets.erase(assetId);
     if (managedLoads_) {
         managedLoads_->textures.erase(assetId);
@@ -1381,7 +1381,7 @@ void SceneRenderer::invalidateAllAssets() {
         AssetManager::instance().invalidateAll<MeshData>(true);
         AssetManager::instance().invalidateAll<TextureData>(true);
     }
-    shadowPlanner_->clearCache();
+    clearShadowCaches();
     invalidateAllMeshes();
     for (auto& [id, h] : texturesByAsset_)
         if (h >= 4) destroyTexture(textures_[h]);

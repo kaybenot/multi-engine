@@ -961,6 +961,18 @@ private:
     bool cloudsDrawn_ = false;           // by the last view (their shadows on the ground)
     void updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
     void drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading);
+    // Of `items`, those that a side of a probe can show or whose shadow may fall into it (docs/design/reflection-probes.md).
+    // `still`: none that move by themselves. `all`: also those that it cannot show.
+    void findSideItems(const SceneView& side, std::span<const DrawItem> items, uint32_t sideSize, bool still, bool all, std::vector<uint32_t>& out);
+    struct ProbeSides;                   // what the sides have for themselves (shadow maps, lists), kept by ReflectionProbes
+    ProbeSides& probeSides();
+    void swapProbeShadows(ProbeSides& own);
+    bool beginProbeShadows(uint32_t sideSize);  // until endProbeShadows() shadows are drawn into the sides' maps (false: into the views')
+    void endProbeShadows();
+    void swapProbeItems();
+    void destroyProbeShadows();
+    void dropIdleProbeShadows();
+    void clearShadowCaches();            // what is kept in shadow maps is drawn again: the views' and the probes'
     std::unique_ptr<ProbeLights> probes_;  // light probes (src/ProbeLights.h)
     // Frame captures: who the next draw belongs to (entities of sorted_[items[first..last)], or of
     // sorted_[first..last) when items is null), its mesh (or how many meshes) and material assets.

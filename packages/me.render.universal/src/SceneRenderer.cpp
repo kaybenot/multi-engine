@@ -575,8 +575,10 @@ uint32_t SceneRenderer::Target::nextView() {
 
 void SceneRenderer::updateReflectionProbes(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items) {
     if (!reflections_) return;
+    reflections_->boundsOf = nullptr;
     reflections_->beginView(cmd, view, quality_);
     drawProbeSides(cmd, frameIndex, view, items, loadingAssets() > 0 || (streamer_ && !texturesSharp()));
+    dropIdleProbeShadows();
 }
 
 void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items, bool loading) {
@@ -616,26 +618,35 @@ void SceneRenderer::drawProbeSides(rhi::CommandList& cmd, uint32_t frameIndex, c
     sideView.drawGrid = false;
     sideView.cut = true;
     sideView.deltaTime = 0.0f;
-    std::vector<DrawItem> drawn;
-    bool still = false, filled = false;
+    cache_ = &targets_[target].items;
+    updateBounds(items);
+    if (!reflections_->baking()) reflections_->boundsOf = items.data();  // (the view's own frame needs them next)
+    std::vector<uint32_t>& places = probeSides().places;
+    std::vector<DrawItem>& drawn = probeSides().items;
+    swapProbeItems();
     for (; side; side = reflections_->nextSide(cmd, loading)) {
-        if (!filled || still != side->still) {
-            still = side->still;
-            filled = true;
-            drawn.clear();
-            for (const DrawItem& i : items) {
-                if (still && (i.bones || i.vertices)) continue;
-                drawn.push_back(i);
-                drawn.back().instance.highlight = 0.0f;  // (the editor's selection)
-            }
-            sideView.lighting.effects = still ? std::vector<SceneEffect>{} : view.lighting.effects;
+        sideView.lighting.effects = side->still ? std::vector<SceneEffect>{} : view.lighting.effects;
+        sideView.cameraPosition = side->position;
+        sideView.view = lookAt(side->position, side->position + side->forward, side->up);
+        cache_ = &targets_[target].items;
+        // (a picture that stays asks for the textures of everything around it with its first side)
+        findSideItems(sideView, items, side->size, side->still, side->still && side->first && streamer_, places);
+        drawn.clear();
+        drawn.reserve(places.size());
+        std::vector<ItemBounds>& known = targets_[probeTarget_].items.bounds;  // (updateBounds() takes what still holds)
+        known.resize(places.size());
+        for (const uint32_t i : places) {
+            known[drawn.size()] = cache_->bounds[i];
+            drawn.push_back(items[i]);
+            drawn.back().instance.highlight = 0.0f;  // (the editor's selection)
         }
         current_ = probeTarget_;
         ensureTarget(side->size, side->size);
-        sideView.cameraPosition = side->position;
-        sideView.view = lookAt(side->position, side->position + side->forward, side->up);
+        const bool ownShadows = beginProbeShadows(side->size);
         renderView(cmd, frameIndex, sideView, drawn);
+        if (ownShadows) endProbeShadows();
     }
+    swapProbeItems();
 
     capture_ = ProbeCapture{};
     current_ = target;
@@ -818,7 +829,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         planMaterialBatches(itemMaterials_);
     }
     cache_ = &target.items;
-    updateBounds(items);
+    if (capture_.active || !reflections_ || std::exchange(reflections_->boundsOf, nullptr) != items.data()) updateBounds(items);
     const float pixelsPerMeter = std::abs(cameraProjection.m[1][1]) * 0.5f * static_cast<float>(height_);  // 1 m away
     chooseLods(items, view, pixelsPerMeter);
     lookAtTextures(view, items, viewProjNoJitter, pixelsPerMeter, cameraCut);
@@ -2416,6 +2427,7 @@ void SceneRenderer::shutdown() {
         decals_.reset();
     }
     if (reflections_) {
+        destroyProbeShadows();
         reflections_->shutdown();
         reflections_.reset();
     }
