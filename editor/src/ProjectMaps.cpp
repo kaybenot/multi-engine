@@ -7,6 +7,7 @@
 
 #include <imgui.h>
 
+#include "AssetPicker.h"
 #include "EditorHelpers.h"
 #include "MapService.h"
 #include "MapsPanel.h"
@@ -528,6 +529,11 @@ void MapsPanel::drawPage() {
             changed = true;
         }
         ImGui::EndDisabled();
+
+        changed |= assets_.field("loadingScreen", m.loadingScreen, 1u << static_cast<uint32_t>(AssetType::UiDocument));
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::TextUnformatted(tr("Loading screen"));
+        ImGui::SetItemTooltip("%s", tr("The UI document players see while they go to this map. None: the project's (Project Settings > Player)."));
 
         ImGui::SeparatorText(tr("Instances"));
         if (ImGui::BeginCombo(tr("Policy"), policyLabel(m.policy))) {

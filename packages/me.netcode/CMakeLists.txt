@@ -13,6 +13,7 @@ me_add_package(
         src/CrowdReplication.cpp
         src/RpcRegistry.cpp
         src/Maps.cpp
+        src/Preload.cpp
         src/MapCells.cpp
         src/CellStreamer.cpp
         src/MapInstance.cpp
@@ -24,6 +25,7 @@ me_add_package(
         src/ClientPrediction.cpp
         src/LocalServer.cpp
         src/LocalPlayers.cpp
+        src/LoadingScreen.cpp
         src/GameSession.cpp
         src/SaveGames.cpp
         src/PlaySession.cpp

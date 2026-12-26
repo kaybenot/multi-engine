@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "LiveGround.h"
+#include "LiveTree.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rhi/Rhi.h"
@@ -31,7 +32,8 @@ static_assert(sizeof(LiveInstance) == 64);
 
 class LiveScene {
 public:
-    bool init(SceneRenderer& renderer, rhi::Device& device);
+    /// ownTree: for graphics cards without ray tracing units (LiveTree.h). Skinned characters are not in it.
+    bool init(SceneRenderer& renderer, rhi::Device& device, bool ownTree);
     void shutdown();
 
     struct Settings {
@@ -46,6 +48,12 @@ public:
     // after build(): this view's
     rhi::AccelerationStructure top() const { return slot_ ? slot_->top : rhi::AccelerationStructure{}; }
     rhi::Buffer instances() const { return slot_ ? slot_->records.buffer : rhi::Buffer{}; }
+    // the same without ray tracing units: the addresses in LiveParams::tree, and from render space to the tree's
+    uint64_t treeNodes() const { return tree_ ? tree_->nodes : 0; }
+    uint64_t treeInstances() const { return tree_ ? tree_->instances : 0; }
+    Vec3 treeShift() const { return tree_ ? origin_ - tree_->origin : Vec3{}; }
+    /// Enough of the scene is there to light with it (always with ray tracing units: they build it in the frame).
+    bool complete() const { return !ownTree_ || complete_; }
     /// Most of what was there in the last frame is gone (another map).
     bool replaced() const { return replaced_; }
 
@@ -76,6 +84,7 @@ private:
         uint64_t checked = 0;   // device frame `vertices`, `indices` and `address` are of
         uint64_t vertices = 0, indices = 0, address = 0;
         uint32_t triangles = 0;
+        LiveTree::MeshRef tree;  // in place of the structure
     };
     struct GroundMesh {
         Buffer vertices, indices, staging;
@@ -83,6 +92,7 @@ private:
         std::shared_ptr<const LiveGroundPiece> piece;
         uint64_t used = 0;
         bool built = false;
+        LiveTree::MeshRef tree;
     };
     struct Posed {
         rhi::AccelerationStructure structure = {};
@@ -126,6 +136,9 @@ private:
     void known(size_t begin, size_t end, std::span<const DrawItem> items, Items& all, bool inPlace, const ExtensionFrame& frame);
     void destroy(Buffer& b);
     bool scratch(uint64_t bytes);
+    bool buildTree(rhi::CommandList& cmd);
+    static LiveInstance recordOf(const Kept& k, const MaterialLook& look, uint64_t vertices, uint64_t indices);
+    bool there(const Mesh& m) const { return ownTree_ ? LiveTree::ready(m.tree) : static_cast<bool>(m.structure); }
     void nextFrame();
 
     SceneRenderer* renderer_ = nullptr;
@@ -148,6 +161,25 @@ private:
     Vec3 origin_;
     uint64_t trianglesLeft_ = 0;
     bool replaced_ = false;
+    // without ray tracing units
+    bool ownTree_ = false, complete_ = false;
+    LiveTree trees_;
+    const LiveTree::Scene* tree_ = nullptr;  // this view's
+    bool uploadGround(rhi::CommandList& cmd, GroundMesh& g);
+    struct Shown {                           // an object of a view's tree, by LiveTree::Item::tag
+        LiveInstance record;
+        MaterialHandle material = 0;
+        MeshKey mesh{};                      // (indexCount 0: ground)
+        uint32_t serial = 0;
+        bool ownValues = false;              // its look is not only the material's
+        float color[3] = {1, 1, 1};
+    };
+    struct ShownList {                       // LiveTree::Scene::known
+        std::vector<Shown> objects;
+        std::vector<Shown> meshes;           // one of every mesh: is what the tree says of it still so?
+        std::vector<uint64_t> ground;
+    };
+    bool stillThere(const ShownList& shown) const;
     Stats stats_;
 };
 

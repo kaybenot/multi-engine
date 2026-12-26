@@ -130,12 +130,14 @@ async function travel(page, errors, seen) {
   const before = await middle(page);
   if (before[0] > before[1]) errors.push(`the map Main is not green: ${before}`);
   const start = Date.now();
+  const sees = seen(/web smoke: the player sees Arena/, 180000);  // the loading screen went: the wall was drawn behind it
   await page.keyboard.press('KeyT', { delay: 200 });
   if (!(await seen(/web smoke: in the map Arena/, 60000))) return errors.push('the player did not get to the map Arena');
   const waited = Date.now() - start;
   console.log(`the map Arena after ${waited} ms, ${askedFor('Map.Arena')} download(s)`);
   if (askedFor('Map.Arena') !== 1) errors.push(`${askedFor('Map.Arena')} downloads of the map Arena`);
   if (waited < kArenaDelay) errors.push('the player was in the map Arena before its files');
+  if (!(await sees)) return errors.push('the loading screen of the map Arena did not go');
   // The angle is logged every 30 frames, and the wall over the whole page takes SwiftShader up to 1.2 s a frame on a slow runner.
   if (!(await seen(/web smoke: client frame \d+, spin [\d.]+/, 120000))) errors.push('no replicated angle in the map Arena');
   await page.evaluate(heard, [kHum, kMusic]);  // (what was heard so far)
@@ -184,10 +186,13 @@ async function main() {
       setTimeout(resolve, 1000);  // what the page logs next often says why (a lost GPU device, say)
     });
   });
+  const built = seen(/web smoke: built behind the loading screen: covered True, drawn meanwhile True, gone True/, 240000);
   await page.goto(`http://localhost:${port}/index.html?cpu`);
   let timer;
   await Promise.race([done, new Promise((r) => { timer = setTimeout(r, 180000); })]);
   clearTimeout(timer);  // it would keep Node.js running for the rest of the three minutes
+  // work of the game's code behind its own loading screen, without a change of map
+  if (passed && !errors.length && !(await built)) errors.push('the game did not build behind its loading screen');
   if (passed && !errors.length) await listen(page, errors);
   if (passed && !errors.length) await travel(page, errors, seen);
   if (passed && !errors.length) {

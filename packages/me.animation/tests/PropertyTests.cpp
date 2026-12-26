@@ -10,8 +10,10 @@
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/AnimationSystem.h"
 #include "me/animation/ClipSource.h"
+#include "me/animation/ClipTools.h"
 #include "me/animation/PropertyAnimation.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
@@ -340,6 +342,81 @@ void testMixing() {
     CHECK(near(w2.get<Glow>(f)->level, 4.0f));
 }
 
+// Tracks of blend shapes: no component is needed, nothing is written into one, and the weights go when the motion does.
+void testBlendShapeTracks() {
+    std::printf("blend shape tracks\n");
+    ClipSource source;
+    source.name = "Smile";
+    source.length = 1.0f;
+    source.loop = false;
+    SourceTrack t;
+    t.component = kBlendShapesName;
+    t.field = "mouth.smile_L";  // any name a file has
+    t.type = PropertyType::Float;
+    t.curves.resize(1);
+    t.curves[0].keys = {key(0, 0, Interpolation::Linear), key(1, 1, Interpolation::Linear)};
+    source.tracks.push_back(t);
+    ClipSource back;
+    std::string error;
+    CHECK(ClipSource::fromJson(source.toJson(), back, &error) && back.validate().empty());
+    auto smile = std::make_shared<AnimationClipSet>();
+    smile->clips.emplace_back();
+    CHECK(compileClip(back, smile->clips[0], &error));
+    CHECK(smile->clips[0].properties.size() == 1 && smile->clips[0].properties[0].field == t.field);
+    // an imported clip made into one of its own keeps it
+    const ClipSource converted = sourceFromClip(smile->clips[0]);
+    CHECK(converted.findField(0, kBlendShapesName, t.field) >= 0);
+
+    const uint32_t shape = blendShapeHash(t.field);
+    BlendShapeWeights& weights = BlendShapeWeights::instance();
+    ComponentRegistry registry;
+    registerBuiltins(registry);
+    registerRenderComponents(registry);
+    registerAnimationComponents(registry);
+    registry.finalize();
+    World world(registry);
+    const EntityId e = world.create();
+    world.add<BlendShapes>(e)->set(shape, 0.2f);
+    AttachmentIndex tree;
+    PropertySide client;  // (neither local nor server)
+    EntityProperties props;
+    const auto play = [&](float time, float weight, const PropertySide& side, uint64_t frame) {
+        props.begin();
+        if (weight > 0.0f) props.add(smile->clips[0], props.slotsOf(smile, smile->clips[0]), time, false, weight);
+        props.apply(world, e, side, tree, frame, nullptr);
+    };
+    float w = -1.0f;
+    play(0.5f, 1.0f, client, 1);
+    CHECK(weights.getClip(&world, e, shape, w) && near(w, 0.5f));
+    CHECK(near(*world.get<BlendShapes>(e)->find(shape), 0.2f));
+    // half faded in: half of what is beneath
+    MeshData mesh;
+    mesh.shapes.resize(1);
+    mesh.shapes[0].name = t.field;
+    const BlendShapeSet set(mesh);
+    play(1.0f, 0.5f, client, 2);
+    CHECK(near(weights.weightOf(&world, e, set, world.get<BlendShapes>(e), shape), 0.6f));
+    play(0.0f, 0.0f, client, 3);
+    CHECK(!weights.getClip(&world, e, shape, w) && props.idle());
+    // stopped, or put aside for saving the scene
+    play(0.5f, 1.0f, client, 4);
+    props.writeOriginals(world);
+    CHECK(!weights.getClip(&world, e, shape, w));
+    props.showShapes(world);
+    CHECK(weights.getClip(&world, e, shape, w) && near(w, 0.5f));
+    props.restoreAll(world);
+    CHECK(!weights.getClip(&world, e, shape, w));
+    // a server has no faces
+    PropertySide server;
+    server.server = true;
+    EntityProperties onServer;
+    onServer.begin();
+    onServer.add(smile->clips[0], onServer.slotsOf(smile, smile->clips[0]), 0.5f, false, 1.0f);
+    onServer.apply(world, e, server, tree, 1, nullptr);
+    CHECK(!weights.getClip(&world, e, shape, w));
+    weights.forget(&world);
+}
+
 void testAddresses() {
     std::printf("property addresses\n");
     World world(testRegistry());
@@ -645,6 +722,7 @@ void run() {
     testCurves();
     testSourceAndFiles();
     testMixing();
+    testBlendShapeTracks();
     testAddresses();
     testSides();
     testNetworkDoor();

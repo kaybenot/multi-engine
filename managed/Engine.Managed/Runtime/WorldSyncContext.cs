@@ -19,7 +19,10 @@ internal sealed class WorldSyncContext : SynchronizationContext
     private readonly int _threadId = Environment.CurrentManagedThreadId;
     private volatile bool _closed;
 
-    public bool HasWork => !_queue.IsEmpty;
+    /// <summary>The pieces of work that wait for time (<see cref="Work.Yield"/>), on the world's thread.</summary>
+    internal readonly WorkQueue Pieces = new();
+
+    public bool HasWork => !_queue.IsEmpty || Pieces.HasWork;
 
     public override void Post(SendOrPostCallback d, object? state)
     {
@@ -43,6 +46,7 @@ internal sealed class WorldSyncContext : SynchronizationContext
     {
         _closed = true;
         _queue.Clear();
+        Pieces.Close();
     }
 
     /// <summary>Runs what was queued before this call. What gets queued meanwhile waits for the next tick.</summary>
@@ -57,6 +61,7 @@ internal sealed class WorldSyncContext : SynchronizationContext
             catch (Exception ex) { onError(ex); }
             ran++;
         }
+        ran += Pieces.Run(onError);
         return ran;
     }
 

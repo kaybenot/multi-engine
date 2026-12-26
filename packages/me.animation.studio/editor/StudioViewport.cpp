@@ -74,6 +74,16 @@ void StudioWindow::drawViewport(ImVec2 size) {
     localToModel(skeleton_, pose_, modelPose_);
     preview_.figures.clear();
     preview_.figures.push_back({model_, imported_, pose_, travelOffset(), false});
+    if (sequenceView_) {
+        const AnimationClip* shown = nullptr;
+        std::vector<BoneTransform> unused;
+        if (sequenceStep_ >= 0 && static_cast<size_t>(sequenceStep_) < sequence_.size()) {
+            const float local = sequenceTime_ - sequence_[static_cast<size_t>(sequenceStep_)].start;
+            if (sequencePose(sequenceStep_, local, unused, &shown) && shown) clipShapes(*shown, local, false, preview_.figures.back().shapes);
+        }
+    } else if (compiledOk_) {
+        clipShapes(compiled_, time_, false, preview_.figures.back().shapes);
+    }
     addGhosts();
     addProps();
     if (!framed_) {

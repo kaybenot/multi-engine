@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "root": {
+    "type": "Panel",
+    "name": "Root",
+    "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]},
+    "style": {"background": "#0b0f14"},
+    "children": [
+      {
+        "type": "Text",
+        "name": "Title",
+        "layout": {"anchorMin": [0, 0.5], "anchorMax": [1, 0.5], "pivot": [0.5, 1], "position": [0, -20], "size": [0, "auto"]},
+        "style": {"fontSize": 64, "textAlign": "center"},
+        "text": "My Game"
+      },
+      {
+        "type": "Panel",
+        "name": "Bottom",
+        "layout": {"anchorMin": [0, 1], "anchorMax": [1, 1], "pivot": [0.5, 1], "position": [0, -60], "size": [0, "auto"], "padding": [120, 0], "container": "column", "gap": 14},
+        "children": [
+          {"type": "Text", "name": "Tip", "layout": {"size": [0, "auto"]}, "style": {"fontSize": 24, "color": "#9fb0c0"}, "bind": {"text": "{$tip}"}},
+          {"type": "Text", "name": "Step", "layout": {"size": [0, "auto"]}, "style": {"fontSize": 22}, "bind": {"text": "{$step}"}},
+          {"type": "ProgressBar", "name": "Progress", "layout": {"size": [0, 10]}, "style": {"background": "#1c2733", "fillColor": "#5fd3a5", "radius": 5}, "bind": {"value": "$progress", "visible": "!$busy"}},
+          {"type": "Panel", "name": "Busy", "layout": {"size": [0, 10]}, "style": {"background": "#5fd3a5", "radius": 5}, "bind": {"visible": "$busy"}, "showAnimation": "breathe"}
+        ]
+      }
+    ]
+  },
+  "animations": {
+    "breathe": {"duration": 0.8, "repeat": 0, "alternate": true, "keys": [{"t": 0, "opacity": 0.25}, {"t": 1, "opacity": 1}]}
+  }
+}

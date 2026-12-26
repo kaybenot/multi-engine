@@ -12,6 +12,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/rendering/BlendShapes.h"
 
 namespace me::editor {
 
@@ -34,13 +35,14 @@ void StudioWindow::poseAt(float time, std::vector<BoneTransform>& out) const {
 
 void StudioWindow::addGhosts() {
     if (!hasClip_ || !compiledOk_ || skeleton_.bones.empty()) return;
-    auto ghost = [&](const std::vector<BoneTransform>& pose, Vec3 color, float opacity) {
+    auto ghost = [&](const std::vector<BoneTransform>& pose, Vec3 color, float opacity, float time = -1.0f) {
         PosePreview::Figure f;
         f.model = model_;
         f.skeleton = imported_;
         f.pose = pose;
         f.ghost = opacity;
         f.ghostColor = color;
+        if (time >= 0.0f) clipShapes(compiled_, time, false, f.shapes);
         preview_.figures.push_back(std::move(f));
     };
     // the clip before this one, where it hands over (near the clip's start, or while the lead-in plays)
@@ -56,7 +58,7 @@ void StudioWindow::addGhosts() {
     if (onionKeys_) {
         std::vector<float> keys;
         for (const SourceTrack& t : clip_.tracks)
-            if (t.isBone())
+            if (t.isBone() || t.component == kBlendShapesName)
                 for (float k : keyTimes(t)) keys.push_back(k);
         std::sort(keys.begin(), keys.end());
         keys.erase(std::unique(keys.begin(), keys.end(), [&](float a, float b) { return std::fabs(a - b) < eps; }), keys.end());
@@ -72,11 +74,11 @@ void StudioWindow::addGhosts() {
     std::vector<BoneTransform> pose;
     for (size_t i = 0; i < before.size(); ++i) {
         poseAt(before[i], pose);
-        ghost(pose, {0.4f, 0.62f, 1.0f}, 0.32f * std::pow(0.7f, static_cast<float>(i)));
+        ghost(pose, {0.4f, 0.62f, 1.0f}, 0.32f * std::pow(0.7f, static_cast<float>(i)), before[i]);
     }
     for (size_t i = 0; i < after.size(); ++i) {
         poseAt(after[i], pose);
-        ghost(pose, {0.45f, 1.0f, 0.55f}, 0.32f * std::pow(0.7f, static_cast<float>(i)));
+        ghost(pose, {0.45f, 1.0f, 0.55f}, 0.32f * std::pow(0.7f, static_cast<float>(i)), after[i]);
     }
 }
 

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The game the C++ test managed_loading_tests plays (tests/managed_loading_tests.cpp): loading screens and work in pieces. -->
+  <PropertyGroup>
+    <RootNamespace>MultiEngine.LoadingTestGame</RootNamespace>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\bin\tests\</OutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Engine.Managed\Engine.Managed.csproj" />
+  </ItemGroup>
+</Project>

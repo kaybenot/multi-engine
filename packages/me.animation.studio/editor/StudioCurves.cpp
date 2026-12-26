@@ -1,6 +1,7 @@
 // Animation Studio: keys and curves on the timeline (selecting and moving key columns, ease presets,
 // breakdowns, blocking), the curve editor, rotation modes and the pose library panel.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -15,6 +16,7 @@
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
+#include "me/rendering/BlendShapes.h"
 
 namespace me::editor {
 
@@ -56,7 +58,7 @@ std::vector<int> StudioWindow::editTracks() const {
     for (size_t t = 0; t < clip_.tracks.size(); ++t) {
         const SourceTrack& track = clip_.tracks[t];
         if (track.locked || track.hidden) continue;
-        bool take = bones.empty();
+        bool take = bones.empty() && (selectedShape_.empty() || static_cast<int>(t) == shapeTrack(selectedShape_));
         for (int b : bones) take = take || track.bone == skeleton_.bones[static_cast<size_t>(b)].name;
         if (take) out.push_back(static_cast<int>(t));
     }
@@ -142,6 +144,7 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
                 if (clip_.tracks[t].bone == row.name) row.tracks.push_back(static_cast<int>(t));
             rows.push_back(std::move(row));
         }
+        if (const int t = shapeTrack(selectedShape_); t >= 0 && selectedSet().empty()) rows.push_back({selectedShape_, {t}});
     }
     const ImGuiIO& io = ImGui::GetIO();
     // a click makes the timeline's own item under the keys active first: it is still a click on the keys
@@ -236,6 +239,75 @@ void StudioWindow::drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, floa
     }
 }
 
+// ============================================================================ blend shapes
+
+int StudioWindow::shapeTrack(const std::string& shape) const {
+    return hasClip_ && !shape.empty() ? clip_.findField(0, kBlendShapesName, shape) : -1;
+}
+
+void StudioWindow::drawShapesPanel() {
+    const std::shared_ptr<const BlendShapeSet> shapes = blendShapesOf(model_);
+    if (!shapes) return;
+    if (selectedBone_ >= 0 || selectedSet_ >= 0) selectedShape_.clear();
+    const int count = static_cast<int>(shapes->names.size());
+    if (!ui::sectionHeader(tr("Blend shapes"), ui::Icon::Animation, std::to_string(count).c_str(), selectedBone_ < 0, 0, false).open) return;
+    const bool editable = hasClip_ && !clip_.base.valid() && !playing_ && !sequenceView_;
+    if (!editable) ui::hint(tr("Open a clip and stop playing to key blend shapes."));
+    if (count > 12) {
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##shapeFilter", tr("Search shapes"), shapeFilter_, sizeof(shapeFilter_));
+    }
+    auto lower = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
+    const std::string filter = count > 12 ? lower(shapeFilter_) : std::string();
+    const float frame = 1.0f / std::max(clip_.sampleRate, 1.0f);
+    int select = -1;
+    if (ui::beginProperties("##shapes")) {
+        for (int i = 0; i < count; ++i) {
+            const std::string& name = shapes->names[static_cast<size_t>(i)];
+            if (!filter.empty() && lower(name).find(filter) == std::string::npos) continue;
+            int track = shapeTrack(name);
+            const float still = shapes->defaults[static_cast<size_t>(i)];
+            const bool keyed = track >= 0 && !clip_.tracks[static_cast<size_t>(track)].curves[0].empty();
+            float weight = keyed ? clip_.tracks[static_cast<size_t>(track)].curves[0].evaluate(time_) : still;
+            ImGui::PushID(i);
+            ui::propertyRow((keyed ? "\xE2\x97\x86 " + name : name).c_str(), tr("0: the plain model, 1: the whole shape. A change is a key at the cursor; the timeline shows its keys and curve."));
+            ImGui::BeginDisabled(!editable || (track >= 0 && clip_.tracks[static_cast<size_t>(track)].locked));
+            const bool edited = ImGui::SliderFloat("##weight", &weight, std::min(0.0f, weight), std::max(1.0f, weight), "%.2f");
+            ImGui::EndDisabled();
+            if (ImGui::IsItemActivated()) select = i;
+            if (edited) {
+                if (track < 0) {
+                    SourceTrack t;
+                    t.component = kBlendShapesName;
+                    t.field = name;
+                    t.type = PropertyType::Float;
+                    t.curves.resize(t.curveCount());
+                    if (time_ > frame * 0.5f) t.curves[0].setKey(0.0f, still);  // still until now
+                    clip_.tracks.push_back(std::move(t));
+                    track = static_cast<int>(clip_.tracks.size()) - 1;
+                }
+                clip_.tracks[static_cast<size_t>(track)].curves[0].setKey(time_, weight, frame * 0.25f);
+                clip_.tracks[static_cast<size_t>(track)].curves[0].updateTangents();
+                recompile();
+                shapeDrag_ = true;
+            }
+            ImGui::PopID();
+        }
+        ui::endProperties();
+    }
+    if (select >= 0) {
+        selectedShape_ = shapes->names[static_cast<size_t>(select)];
+        selectedBone_ = selectedSet_ = -1;
+    }
+    if (shapeDrag_ && !ImGui::IsAnyItemActive()) {
+        shapeDrag_ = false;
+        changed("Key blend shape");
+    }
+}
+
 // ============================================================================ curve editor
 
 void StudioWindow::fitTimeline() { wholeClip_ = wholeCurves_ = true; }
@@ -269,8 +341,16 @@ void StudioWindow::drawCurveEditor(ImVec2 min, ImVec2 max, float x0) {
             }
         }
     }
-    if (curvesBone_ != selectedBone_) {
+    if (const int t = selectedBone_ < 0 ? shapeTrack(selectedShape_) : -1; t >= 0) {
+        const SourceTrack& track = clip_.tracks[static_cast<size_t>(t)];
+        if (!track.hidden && !track.curves[0].empty()) {
+            shown.push_back(clipCurve(track, t, 0, blocking_));
+            names.push_back(selectedShape_);
+        }
+    }
+    if (curvesBone_ != selectedBone_ || curvesShape_ != selectedShape_) {
         curvesBone_ = selectedBone_;
+        curvesShape_ = selectedShape_;
         curveKeys_.clear();
         wholeCurves_ = true;
     }
@@ -282,7 +362,7 @@ void StudioWindow::drawCurveEditor(ImVec2 min, ImVec2 max, float x0) {
     if (shown.empty()) {
         curvesActive_ = false;
         dl->AddRectFilled(ImVec2(x0 - 6, min.y), ImVec2(max.x + 6, max.y), ui::color(ui::Role::Canvas));
-        const char* text = selectedBone_ < 0 ? tr("Select a bone to see its curves.")
+        const char* text = selectedBone_ < 0 ? selectedShape_.empty() ? tr("Select a bone or a blend shape to see its curves.") : tr("This blend shape has no keys yet.")
                            : quaternion       ? tr("Quaternion rotation: switch the bone to Euler in the inspector to edit its curves.")
                                               : tr("This bone has no keys yet.");
         dl->AddText(ImVec2(x0 + 8, min.y + 6), ui::color(ui::Role::TextDim), text);
@@ -292,8 +372,10 @@ void StudioWindow::drawCurveEditor(ImVec2 min, ImVec2 max, float x0) {
     for (size_t i = 0; i < shown.size(); ++i, ly += ImGui::GetTextLineHeight()) dl->AddText(ImVec2(min.x + 4, ly), shown[i].color, names[i].c_str());
 
     ui::CurveView::Edit edit = clipCurveEdit(clip_, [fps](float time) { return std::round(time * fps) / fps; });
-    edit.move = [move = std::move(edit.move)](const ui::CurveKeyRef& k, float time, float value) {
-        move(k, time, ImGui::GetIO().KeyCtrl ? std::round(value) : value);  // whole degrees
+    edit.move = [this, move = std::move(edit.move)](const ui::CurveKeyRef& k, float time, float value) {
+        // Ctrl: whole degrees, or tenths of a blend shape
+        const float step = clip_.tracks[static_cast<size_t>(k.track)].isBone() ? 1.0f : 0.1f;
+        move(k, time, ImGui::GetIO().KeyCtrl ? std::round(value / step) * step : value);
     };
     if (wholeCurves_ && !curvesActive_) curves_.fit();
     curves_.high = clip_.length;  // keys stay in the clip; those that are after its end already may stay there

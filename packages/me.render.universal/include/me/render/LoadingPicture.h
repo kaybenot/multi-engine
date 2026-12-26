@@ -1,0 +1,45 @@
+#pragma once
+// Drawing a loading screen (me/runtime/LoadingScreen.h, docs/design/loading-screens.md): the game's own document through
+// the package that knows how (LoadingScreenHooks: me.ui), else the engine's plain picture. render::ClientFrame calls it.
+#include <string>
+
+#include "me/packages/Package.h"
+#include "me/runtime/LoadingScreen.h"
+
+struct ImDrawList;
+
+namespace me::render {
+
+class SceneRenderer;
+
+struct LoadingPicture {
+    const LoadingScreen* screen = nullptr;
+    std::string step;                   // what happens now, in the player's language ("@key": not translated yet)
+    std::string note;                   // a line below the bar ("" none)
+    ImDrawList* draw = nullptr;
+    float x = 0.0f, y = 0.0f;           // where it goes (ImGui coordinates)
+    float width = 0.0f, height = 0.0f;
+    SceneRenderer* renderer = nullptr;  // images (by asset id)
+    float dt = 0.0f;                    // seconds since the last frame
+    int32_t place = 0;                  // which of several pictures of this frame: each keeps its animations
+};
+
+// A package whose runtime object also derives from this draws the game's document (LoadingScreen::document()).
+class LoadingScreenHooks {
+public:
+    virtual ~LoadingScreenHooks() = default;
+    // False: it cannot (no such document): the next package, then the plain picture.
+    virtual bool drawLoadingScreen(const LoadingPicture& /*picture*/) { return false; }
+    // Once a frame: the documents that may be needed soon are read before a screen comes up.
+    virtual void prepareLoadingScreen(uint64_t /*document*/) {}
+    // A text of the game ("@loading.city") in the player's language; false: not known here.
+    virtual bool loadingText(const std::string& /*text*/, std::string& /*out*/) { return false; }
+};
+
+// packages: may be null. Draws nothing when LoadingScreenSettings::builtIn is off.
+void drawLoadingPicture(const PackageSet* packages, LoadingPicture picture);
+// The engine's own steps ("Models") in the system's language (English or Polish); other texts as they are.
+std::string loadingStepText(const std::string& step);
+bool systemPolish();
+
+}  // namespace me::render

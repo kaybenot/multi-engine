@@ -405,6 +405,274 @@ void testTangents() {
     p.text("animated.gltf", made.dump());
     check("animated.gltf", {0, 0, 1}, {-1, 0, 0}, true);
 }
+// ---- blend shapes (docs/design/blend-shapes.md)
+// Two lips, a triangle up and one down, that share two corners at rest: "open" moves them apart, "wide" moves the right corner of
+// both and turns its normal. As glTF, turned 90 degrees around Y (X becomes -Z) and twice as large; "wide" is at 0.5 in the file.
+json gltfLips(const TestProject& project, const std::string& name, bool animated) {
+    const float positions[6][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, 0, 0}, {0, -1, 0}};
+    const float open[6][3] = {{0, 0.25f, 0}, {0, 0.25f, 0}, {0, 0, 0}, {0, -0.25f, 0}, {0, -0.25f, 0}, {0, 0, 0}};
+    const float wide[6][3] = {{0, 0, 0}, {0.5f, 0, 0}, {0, 0, 0}, {0.5f, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    const float turned[6][3] = {{0, 0, 0}, {1, 0, -1}, {0, 0, 0}, {1, 0, -1}, {0, 0, 0}, {0, 0, 0}};
+    const uint16_t indices[6] = {0, 1, 2, 3, 4, 5};
+    const float times[3] = {0, 1, 2}, weights[6] = {0, 0.5f, 1, 0.5f, 0.25f, 0.5f};
+    std::string bin;
+    json views = json::array();
+    const auto add = [&](const void* data, size_t bytes) {
+        views.push_back({{"buffer", 0}, {"byteOffset", bin.size()}, {"byteLength", bytes}});
+        bin.append(static_cast<const char*>(data), bytes);
+    };
+    add(positions, sizeof(positions));
+    std::array<std::array<float, 3>, 6> normals;
+    normals.fill({0, 0, 1});
+    add(normals.data(), sizeof(normals));
+    add(open, sizeof(open));
+    add(wide, sizeof(wide));
+    add(turned, sizeof(turned));
+    add(indices, sizeof(indices));
+    add(times, sizeof(times));
+    add(weights, sizeof(weights));
+    project.text(name + ".bin", bin);
+    const auto vec3 = [](int view, json min, json max) { return json{{"bufferView", view}, {"componentType", 5126}, {"count", 6}, {"type", "VEC3"}, {"min", std::move(min)}, {"max", std::move(max)}}; };
+    json g{{"asset", {{"version", "2.0"}}},
+           {"scene", 0},
+           {"scenes", {{{"nodes", {0}}}}},
+           {"nodes", json::array({{{"name", "Mouth"}, {"mesh", 0}, {"rotation", {0, std::sqrt(0.5), 0, std::sqrt(0.5)}}, {"scale", {2, 2, 2}}}})},
+           {"buffers", json::array({{{"uri", name + ".bin"}, {"byteLength", bin.size()}}})},
+           {"bufferViews", views},
+           {"accessors", json::array({vec3(0, {0, -1, 0}, {1, 1, 0}), vec3(1, {0, 0, 1}, {0, 0, 1}), vec3(2, {0, -0.25, 0}, {0, 0.25, 0}), vec3(3, {0, 0, 0}, {0.5, 0, 0}),
+                                      vec3(4, {0, 0, -1}, {1, 0, 0}), {{"bufferView", 5}, {"componentType", 5123}, {"count", 6}, {"type", "SCALAR"}},
+                                      {{"bufferView", 6}, {"componentType", 5126}, {"count", 3}, {"type", "SCALAR"}, {"min", {0}}, {"max", {2}}},
+                                      {{"bufferView", 7}, {"componentType", 5126}, {"count", 6}, {"type", "SCALAR"}}})},
+           {"meshes", json::array({{{"primitives", json::array({{{"attributes", {{"POSITION", 0}, {"NORMAL", 1}}},
+                                                                 {"indices", 5},
+                                                                 {"targets", json::array({{{"POSITION", 2}}, {{"POSITION", 3}, {"NORMAL", 4}}})}}})},
+                                    {"weights", {0, 0.5}},
+                                    {"extras", {{"targetNames", {"open", "wide"}}}}}})}};
+    if (animated)
+        g["animations"] = json::array({{{"name", "Talk"},
+                                        {"samplers", json::array({{{"input", 6}, {"output", 7}, {"interpolation", "LINEAR"}}})},
+                                        {"channels", json::array({{{"sampler", 0}, {"target", {{"node", 0}, {"path", "weights"}}}}})}}});
+    return g;
+}
+
+const BlendShape* shapeOf(const MeshData& mesh, const std::string& name) {
+    for (const BlendShape& s : mesh.shapes)
+        if (s.name == name) return &s;
+    return nullptr;
+}
+
+void checkLips(const MeshData& mesh, bool wideAtHalf) {
+    CHECK(mesh.vertices.size() == 6 && mesh.indices.size() == 6 && mesh.shapes.size() == 2);  // corners that move apart stay two
+    const BlendShape *open = shapeOf(mesh, "open"), *wide = shapeOf(mesh, "wide");
+    CHECK(open && wide);
+    if (!open || !wide) return;
+    CHECK(open->weight == 0.0f && near(wide->weight, wideAtHalf ? 0.5f : 0.0f));
+    CHECK(wide->deltas.size() == 2);
+    MeshData opened = mesh, widened = mesh;
+    applyShapes(opened, open == mesh.shapes.data() ? std::vector<float>{1, 0} : std::vector<float>{0, 1});
+    applyShapes(widened, wide == mesh.shapes.data() ? std::vector<float>{1, 0} : std::vector<float>{0, 1});
+    int up = 0, down = 0, right = 0;
+    for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+        const MeshVertex &was = mesh.vertices[v], &o = opened.vertices[v], &w = widened.vertices[v];
+        const float dy = o.position[1] - was.position[1];
+        up += near(dy, 0.5f);
+        down += near(dy, -0.5f);
+        CHECK(near(o.position[0], was.position[0]) && near(o.position[2], was.position[2]));
+        if (near(w.position[2] - was.position[2], -1.0f)) {  // +0.5 along the file's X, twice as large
+            ++right;
+            CHECK(near(was.position[2], -2.0f));
+            CHECK(std::fabs(w.normal[0]) < 1e-3f && near(w.normal[2], -1.0f));  // from the file's +Z to its +X
+        }
+    }
+    CHECK(up == 2 && down == 2 && right == 2);
+}
+
+void testShapes() {
+    std::printf("blend shapes\n");
+    TestProject p("shapes");
+    p.text("mouth.gltf", gltfLips(p, "mouth", false).dump());
+    checkLips(p.import("mouth.gltf").mesh, true);
+    // the file on the disk has them too
+    MeshData written;
+    std::string error;
+    const AssetInfo* info = p.assets.findByPath(p.file("mouth.gltf"));
+    CHECK(info && readMesh(p.assets.importedPath(info->id, ".mesh"), written, &error));
+    checkLips(written, true);
+
+    // with a clip that moves only the weights: tracks on the component, by the shapes' names
+    p.text("talk.gltf", gltfLips(p, "talk", true).dump());
+    const ModelImport talk = p.import("talk.gltf");
+    checkLips(talk.mesh, true);
+    CHECK(talk.clips.clips.size() == 1);
+    if (talk.clips.clips.size() == 1) {
+        const anim::AnimationClip& clip = talk.clips.clips[0];
+        CHECK(near(clip.duration, 2.0f) && clip.properties.size() == 2);
+        for (const anim::PropertyTrack& t : clip.properties) {
+            CHECK(t.component == "MultiEngine.BlendShapes" && t.target == 0 && t.type == anim::PropertyType::Float);
+            float at0[4], at1[4], at15[4];
+            anim::sampleProperty(t, anim::clipFrame(clip, 0.0f, false), at0);
+            anim::sampleProperty(t, anim::clipFrame(clip, 1.0f, false), at1);
+            anim::sampleProperty(t, anim::clipFrame(clip, 1.5f, false), at15);
+            if (t.field == "open") CHECK(near(at0[0], 0) && near(at1[0], 1) && std::fabs(at15[0] - 0.625f) < 0.01f);
+            else CHECK(t.field == "wide" && t.samples.size() == 1 && near(at0[0], 0.5f));  // it stands still: one value
+        }
+    }
+
+    // FBX (text): percents, names of a channel and of its shape
+    p.text("mouth.fbx", R"(; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "Integer", "",1
+		P: "UpAxisSign", "int", "Integer", "",1
+		P: "FrontAxis", "int", "Integer", "",2
+		P: "FrontAxisSign", "int", "Integer", "",1
+		P: "CoordAxis", "int", "Integer", "",0
+		P: "CoordAxisSign", "int", "Integer", "",1
+		P: "UnitScaleFactor", "double", "Number", "",100
+	}
+}
+Objects:  {
+	Geometry: 100, "Geometry::Mouth", "Mesh" {
+		Vertices: *18 {
+			a: 0,0,0, 1,0,0, 0,1,0, 1,0,0, 0,0,0, 0,-1,0
+		}
+		PolygonVertexIndex: *6 {
+			a: 0,1,-3,3,4,-6
+		}
+		GeometryVersion: 124
+		LayerElementNormal: 0 {
+			Version: 101
+			Name: ""
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "Direct"
+			Normals: *18 {
+				a: 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1
+			}
+		}
+		Layer: 0 {
+			Version: 100
+			LayerElement:  {
+				Type: "LayerElementNormal"
+				TypedIndex: 0
+			}
+		}
+	}
+	Geometry: 101, "Geometry::openShape", "Shape" {
+		Version: 100
+		Indexes: *4 {
+			a: 0,1,3,4
+		}
+		Vertices: *12 {
+			a: 0,0.25,0, 0,0.25,0, 0,-0.25,0, 0,-0.25,0
+		}
+		Normals: *12 {
+			a: 0,0,0, 0,0,0, 0,0,0, 0,0,0
+		}
+	}
+	Geometry: 102, "Geometry::wideShape", "Shape" {
+		Version: 100
+		Indexes: *2 {
+			a: 1,3
+		}
+		Vertices: *6 {
+			a: 0.5,0,0, 0.5,0,0
+		}
+		Normals: *6 {
+			a: 1,0,-1, 1,0,-1
+		}
+	}
+	Model: 200, "Model::Mouth", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",0,90,0
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",2,2,2
+		}
+		Shading: T
+		Culling: "CullingOff"
+	}
+	Deformer: 300, "Deformer::Morpher", "BlendShape" {
+		Version: 100
+	}
+	Deformer: 301, "SubDeformer::open", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 0
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+	Deformer: 302, "SubDeformer::wide", "BlendShapeChannel" {
+		Version: 100
+		DeformPercent: 0
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+	AnimationStack: 400, "AnimStack::Talk", "" {
+		Properties70:  {
+			P: "LocalStop", "KTime", "Time", "",92372316000
+			P: "ReferenceStop", "KTime", "Time", "",92372316000
+		}
+	}
+	AnimationLayer: 401, "AnimLayer::Base", "" {
+	}
+	AnimationCurveNode: 402, "AnimCurveNode::DeformPercent", "" {
+		Properties70:  {
+			P: "d|DeformPercent", "Number", "", "A",0
+		}
+	}
+	AnimationCurve: 403, "AnimCurve::", "" {
+		Default: 0
+		KeyVer: 4008
+		KeyTime: *3 {
+			a: 0,46186158000,92372316000
+		}
+		KeyValueFloat: *3 {
+			a: 0,100,25
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 3
+		}
+	}
+}
+Connections:  {
+	C: "OO",200,0
+	C: "OO",100,200
+	C: "OO",300,100
+	C: "OO",301,300
+	C: "OO",302,300
+	C: "OO",101,301
+	C: "OO",102,302
+	C: "OO",401,400
+	C: "OO",402,401
+	C: "OP",402,301, "DeformPercent"
+	C: "OP",403,402, "d|DeformPercent"
+}
+)");
+    const ModelImport fbx = p.import("mouth.fbx");
+    checkLips(fbx.mesh, false);
+    CHECK(fbx.clips.clips.size() == 1);
+    if (fbx.clips.clips.size() == 1) {
+        const anim::AnimationClip& clip = fbx.clips.clips[0];
+        CHECK(near(clip.duration, 2.0f) && !clip.properties.empty());
+        for (const anim::PropertyTrack& t : clip.properties) {
+            float v[4];
+            anim::sampleProperty(t, anim::clipFrame(clip, 1.0f, false), v);
+            if (t.field == "open") CHECK(near(v[0], 1.0f));
+        }
+        CHECK(std::any_of(clip.properties.begin(), clip.properties.end(), [](const anim::PropertyTrack& t) { return t.field == "open" && t.samples.size() > 1; }));
+    }
+}
 }  // namespace
 
 int main() {
@@ -415,6 +683,7 @@ int main() {
     testOldMaterials();
     testOtherPath();
     testTangents();
+    testShapes();
     std::error_code ec;
     fs::remove_all(fs::temp_directory_path() / "me_model_import_tests", ec);
     return me::testing::report("model_import_tests");

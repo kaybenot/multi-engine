@@ -1601,7 +1601,10 @@ void testGroupViews() {
                 static_cast<int>(sc.instance().viewTier(sc.client(2).id(), group)), watcher.groupDelay(group) * 1e-3, bestRate, worstRate);
     SC_CHECK(sc.instance().viewTier(sc.client(2).id(), group) == ViewTier::Engaged);
     SC_CHECK(merged == group);  // within reach now: the third entity joined the group, which kept its id
-    SC_CHECK(worstRate <= 1.25 + 0.05 && bestRate >= 0.8 - 0.05);  // never a jump
+    // Never a jump: the playback rate and the clock's slew at their limits at once, and the rounding of a frame's two or
+    // three whole microseconds.
+    constexpr double kRounding = 3e-6 * 60.0;
+    SC_CHECK(worstRate <= 1.25 + 0.05 + kRounding && bestRate >= 0.8 - 0.05 - kRounding);
     SC_CHECK(watcher.groupDelay(group) < observing);
 }
 

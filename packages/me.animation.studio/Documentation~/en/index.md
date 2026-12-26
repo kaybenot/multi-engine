@@ -20,7 +20,7 @@ The run-time parts (skeletons, rigs, joint limits, the IK solvers, posing operat
 | Toolbar | model and clip, tools (Select **Q**, Move **W**, Rotate **E**, Capsules **R**), Symmetry, Limits, Auto key, Key, Blocking, Onion skin, Trail |
 | Left | **Bones** tab: the picker (a figure of the humanoid: click a body part to select its bone) and the outliner (bone tree with search and selection sets); **Poses** tab: the pose library |
 | Viewport | the posed model; bones coloured by side (left, right, centre), rig controls, pins, orange rings on joints at their limit, an arc or a cone showing the selected joint's limit |
-| Right | the inspector: rotation and position of the selected bone, Pin, Rest pose, its joint limit, its hit capsules; the Rig panel |
+| Right | the inspector: rotation and position of the selected bone, Pin, Rest pose, its joint limit, its hit capsules; the model's blend shapes; the Rig panel |
 | Bottom | the timeline: transport, length, loop, Curves / Keys, Ease, the breakdown slider, a row with all keys and a row per selected bone (or the curve editor) |
 
 Mouse in the viewport: left click selects a bone and left drag poses it; right drag or **Alt** + left drag orbits, middle drag moves the camera up and down, the wheel zooms.
@@ -55,6 +55,10 @@ The Scene view draws them too, on the selected character, also while the game ru
 - **Limits** off lets you pose past the rig's limits (for example for a cartoony stretch).
 
 Keys are stored as rotation curves (Euler or quaternion, following the track) at the current frame. A bone keyed for the first time also gets a key at frame 0 that holds its previous pose, so a clip never jumps.
+
+### Faces: blend shapes
+
+Models with [blend shapes](package:me.rendering) have a **Blend shapes** panel on the right: a slider for each shape, with a search box. Moving one keys it at the current frame; selecting it shows its keys in the timeline and its curve in the curve editor, and **Delete** removes its key at the cursor. The viewport, the onion skin and the Sequence view show the face with the pose.
 
 ## Onion skin and motion trails
 

@@ -17,7 +17,7 @@ Status: done (package `me.livelight`, package ABI 87). Measured on an NVIDIA RTX
 | Way | Why not |
 |---|---|
 | Probes updated with rays (DDGI) | Built and withdrawn earlier ([shadows-gi.md](shadows-gi.md) §9): flicker and leaks. Light on a surface came from points in the air. Here the rays start at the surface itself, so a wall separates two rooms by being there |
-| Light kept in textures of the objects (surface cache, Lumen) | Needs a second set of UVs or cards for every mesh, and pages of textures to manage |
+| Light kept in textures of the objects (Lumen) | Needs a second set of UVs or cards for every mesh, and pages of textures to manage |
 | ReSTIR GI | The best single-frame result, and the most work per pixel. Its reservoirs can take the place of the trace pass later |
 | Rays lit fully at every hit, no cache | A ray per lamp at every hit, and only one bounce |
 
@@ -66,7 +66,7 @@ What did not work:
 
 ## 6. Settings
 
-The *Live Light* effect of a volume holds what belongs to a map: intensity, range, bounce, detail, settling, reflections, sun shadows. The quality level holds what belongs to a computer: quality, places kept, updates per frame, characters. None of them is a hard limit. A player chooses with `GraphicsSettings.LiveLight`.
+The *Live Light* effect of a volume holds what belongs to a map: intensity, range, bounce, detail, settling, reflections, sun shadows. The quality level holds what belongs to a computer: quality, places kept, updates per frame, characters. None of them is a hard limit. A player chooses with `GraphicsSettings.LiveLight`, and between the methods with `GraphicsSettings.GlobalIllumination` ([surface-cache-gi.md](surface-cache-gi.md), section 7).
 
 Memory: 52 bytes per place (256 k places: 13 MB), 8 bytes per ray for its directions (two frames, 7 MB at 1440p), and the structures of the meshes.
 
@@ -115,4 +115,4 @@ NVIDIA RTX 3070, driver 616.92, Windows, `render_bench --size 2560x1440 --no-ima
 - **Particle lights** light hits only where the hit is on the screen.
 - **Probes hold baked lights**: a place that starts with their light has those lights twice for its first frames.
 - **Plants with their own renderer** are not in the scene for rays; terrain vegetation neither shadows nor reflects.
-- **Compat and WebGPU** have no ray queries. The own tree of `me.raytracing` is built for bakes and is too slow for this.
+- **Cards without ray queries.** A ray per pixel through a tree in a compute shader is too slow. The [surface cache](surface-cache-gi.md) needs far fewer rays and runs there.

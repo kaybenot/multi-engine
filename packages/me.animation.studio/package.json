@@ -12,6 +12,7 @@
   },
   "editorDependencies": {
     "me.graphics": "^0.4.0",
+    "me.rendering": "^0.4.0",
     "me.render.universal": "^0.4.0"
   },
   "contexts": [

@@ -39,6 +39,11 @@
       "displayName": "Touch Controls",
       "description": "On-screen controls for a touch screen: a stick that appears under the left thumb and buttons for the right one, playing the project's input actions (Player/Move, Player/Jump, Player/Fire). Shown only while the player uses the touch screen.",
       "path": "Samples~/TouchControls"
+    },
+    {
+      "displayName": "Loading Screen",
+      "description": "The game's own loading screen: a UI document with a tip, the current step and a progress bar (a pulsing one while nobody knows how long it takes), for Project Settings > Player > Loading screen, and a client system that changes the tip and shows the screen for heavy work without a change of map.",
+      "path": "Samples~/LoadingScreen"
     }
   ]
 }

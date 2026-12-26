@@ -46,6 +46,9 @@ namespace {
 int g_apiErrors = 0;
 std::string g_shaders = ME_SHADER_DIR;
 int g_frames = 80;  // a view is given to settle
+enum class Way { LiveLight, SurfaceCache, OwnTree };  // OwnTree: the surface cache as on graphics cards without ray tracing units
+Way g_way = Way::LiveLight;
+float g_smallDetail = 1.0f;
 void sink(LogLevel level, std::string_view text) {
     if (level >= LogLevel::Warn) std::printf("  log: %.*s\n", static_cast<int>(text.size()), text.data());
     if (level >= LogLevel::Error) ++g_apiErrors;
@@ -191,7 +194,9 @@ struct Stage {
         v.environment.exposure.mode = 0;
         v.environment.exposure.fixedEV = 13.5f;
         v.environment.bloom.intensity = 0.0f;
-        v.environment.liveLight.enabled = 1;
+        v.environment.liveLight.enabled = g_way == Way::LiveLight ? 1 : 0;
+        v.environment.surfaceCache.enabled = g_way == Way::LiveLight ? 0 : 1;
+        v.environment.surfaceCache.smallDetail = g_smallDetail;
         return v;
     }
     int frame = 0;
@@ -306,7 +311,7 @@ void calibrate(Stage& s) {
     v.lighting.sunIntensity = 0.0f;
     v.lighting.ambientIntensity = 10000.0f;
     for (int k = 0; k < 3; ++k) v.lighting.ambientSky[k] = v.lighting.ambientEquator[k] = v.lighting.ambientGround[k] = 1.0f;
-    v.environment.liveLight.enabled = 0;
+    v.environment.liveLight.enabled = v.environment.surfaceCache.enabled = 0;
     for (int f = 0; f < 2; ++f) s.render(v, open.drawn(), f == 0);
     s.one = 1.0f;
     s.one = s.read()[size_t{H / 2} * W + W / 2].y;
@@ -316,7 +321,7 @@ void calibrate(Stage& s) {
     night.sun = night.lamp = night.sky = false;
     SceneView dark = Stage::look(kRooms[1].eye, kRooms[1].to);
     night.light(dark.lighting);
-    dark.environment.liveLight.enabled = 0;
+    dark.environment.liveLight.enabled = dark.environment.surfaceCache.enabled = 0;
     for (int f = 0; f < 2; ++f) s.render(dark, night.drawn(), f == 0);
     s.black = Stage::mean(s.read());
     std::printf("  no light at all: %.4f\n", static_cast<double>(s.black));
@@ -395,7 +400,8 @@ void testDoor(Stage& s) {
     view.environment.exposure.fixedEV -= 4.0f;  // (little of the sun's light gets here)
     s.gain = 16.0f;
     const auto shut = closed.drawn(), wide = open.drawn();
-    for (int f = 0; f < 40; ++f) s.render(view, shut, f == 0);
+    // (the engine's own trees are ready some frames later: until then the screen's light gets through the thin walls)
+    for (int f = 0; f < (g_way == Way::OwnTree ? 100 : 40); ++f) s.render(view, shut, f == 0);
     const float before = Stage::mean(s.read());
     const auto truth = truthOf(s, open, view, 8, 1024);
     const auto after = [&](const std::vector<DrawItem>& items, std::initializer_list<int> frames) {
@@ -472,6 +478,7 @@ void testMirror(Stage& s) {
     auto items = scene.drawn();
     items[1].material = mirror;
     SceneView view = Stage::look({0, 1.5f, 3}, {0, 1.5f, 0});
+    view.environment.liveLight.enabled = 1;  // (reflections are its part, whichever way the light is found)
     scene.light(view.lighting);
     for (int f = 0; f < 20; ++f) s.render(view, items, f == 0);
     const Picture with = s.read();
@@ -615,7 +622,14 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
         std::printf("  no GPU test: %s\n", error.c_str());
         return must ? 1 : 0;
     }
-    if (!app.device().caps().rayQuery) {
+    if (g_way == Way::OwnTree) {
+#ifdef _WIN32
+        _putenv_s("ME_LIVE_LIGHT_TREE", "1");
+#else
+        setenv("ME_LIVE_LIGHT_TREE", "1", 1);
+#endif
+    }
+    else if (!app.device().caps().rayQuery) {
         std::printf("  no GPU test: %s\n", app.device().caps().rayQueryReason.c_str());
         app.shutdown();
         return must ? 1 : 0;
@@ -638,12 +652,16 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             renderer.setQuality(s.quality);
             renderer.setShadowSettings(ShadowSettings{});
             calibrate(s);
+            if (g_way != Way::LiveLight) {  // (its pipelines are made when a view first asks for it)
+                SceneView v = Stage::look(kRooms[0].eye, kRooms[0].to);
+                s.render(v, Scene{}.drawn(), true);
+            }
             app.device().waitPipelines();
             const auto wanted = [&](const char* name) { return only.empty() || std::string_view(name).find(only) != std::string_view::npos; };
             if (wanted("rooms")) testRooms(s);
             if (wanted("door")) testDoor(s);
             if (wanted("cut")) testCut(s);
-            if (wanted("mirror")) testMirror(s);
+            if (wanted("mirror") && g_way != Way::OwnTree) testMirror(s);  // (reflections need the card's own rays)
             if (wanted("sun")) testSun(s);
             if (wanted("moving")) testMoving(s);
             if (wanted("ground")) testGround(s);
@@ -677,6 +695,9 @@ int main(int argc, char** argv) {
         else if (arg == "--only" && i + 1 < argc) only = argv[++i];
         else if (arg == "--frames" && i + 1 < argc) g_frames = std::max(std::atoi(argv[++i]), 2);
         else if (arg == "--shaders" && i + 1 < argc) g_shaders = argv[++i];
+        else if (arg == "--surface-cache") g_way = Way::SurfaceCache;
+        else if (arg == "--small-detail" && i + 1 < argc) g_smallDetail = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--tree") g_way = Way::OwnTree;
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }

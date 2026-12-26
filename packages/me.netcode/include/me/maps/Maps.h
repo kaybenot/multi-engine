@@ -68,6 +68,8 @@ struct MapDefinition {
     bool persistent = true;        // never closed when empty
     std::vector<SpawnPoint> spawnPoints;
     MapStreaming streaming;
+    // The UI document (.meui) players see while this map loads; 0: Project Settings > Player > Loading screen.
+    AssetId loadingScreen = 0;
     // Streaming maps: the folder of the map's cells ("Assets/Maps/Overworld.cells", MapCells.h), next
     // to the .map file. Not saved: set by MapRegistry::load (and by whoever makes a map in memory).
     std::string cells;

@@ -299,7 +299,7 @@ void RenderGraph::begin(uint32_t frameIndex) {
         device_->destroyQueryPool(timestamps_);
         timedCapacity_ = std::min(std::max(timedNeeded_ + timedNeeded_ / 2, timedCapacity_ * 2), maxCapacity);
         timestamps_ = device_->createTimestampPool(timedCapacity_ * 2 * rhi::Device::kFramesInFlight);
-        for (TimedSlot& s : timed_) s.count = 0;
+        for (TimedSlot& s : timed_) s.count = 0, s.reset = false;
     }
     timedNeeded_ = 0;
 }

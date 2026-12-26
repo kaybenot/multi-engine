@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "me/assets/Mesh.h"
 #include "me/assets/RuntimeMeshes.h"
 #include "me/core/Export.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/PlacedDecals.h"
 #include "me/rendering/RenderingSettings.h"
@@ -38,7 +40,8 @@ extern "C" ME_EXPORT int32_t meRenderingGetQuality() { return activeQualityLevel
 extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualityLevel(level < 0 ? -1 : level); }
 
 // The player's shadow overrides (ShadowOverrides): which 0 contact shadows, 1 cascade updates, 2 fit to depth,
-// 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3), 5 live light quality (0 off .. 3); value < 0 = the project's setting.
+// 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3), 5 live light quality (0 off .. 3), 6 surface cache quality
+// (0 off .. 3), 7 global illumination method (0 = the map's); value < 0 = the project's setting.
 extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
     const ShadowOverrides& o = shadowOverrides();
     switch (which) {
@@ -48,6 +51,8 @@ extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
         case 3: return o.sunDirectionStep;
         case 4: return static_cast<float>(o.ssgiQuality);
         case 5: return static_cast<float>(o.liveLightQuality);
+        case 6: return static_cast<float>(o.surfaceCacheQuality);
+        case 7: return static_cast<float>(o.giMethod);
         default: return -1.0f;
     }
 }
@@ -61,6 +66,8 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         case 3: o.sunDirectionStep = value < 0.0f ? -1.0f : value; break;
         case 4: o.ssgiQuality = flag; break;
         case 5: o.liveLightQuality = flag; break;
+        case 6: o.surfaceCacheQuality = flag; break;
+        case 7: o.giMethod = flag; break;
         default: break;
     }
 }
@@ -124,6 +131,7 @@ extern "C" ME_EXPORT int32_t meRenderingGeneratedFrames() { return static_cast<i
 // The graphics device (GraphicsInfo): backend 0 none / 1 Vulkan / 2 WebGPU, tier 0 Full / 1 Compat.
 extern "C" ME_EXPORT int32_t meRenderingGraphicsBackend() { return static_cast<int32_t>(graphicsInfo().backend); }
 extern "C" ME_EXPORT int32_t meRenderingRayTracing() { return graphicsInfo().rayTracing ? 1 : 0; }
+extern "C" ME_EXPORT int32_t meRenderingSurfaceCache() { return graphicsInfo().surfaceCache ? 1 : 0; }
 extern "C" ME_EXPORT int32_t meRenderingGraphicsTier() { return static_cast<int32_t>(graphicsInfo().tier); }
 // which: 0 tier reason, 1 adapter, 2 API version, 3 backend reason. Copies at most size - 1 bytes (UTF-8) + 0;
 // returns the full length.
@@ -335,4 +343,54 @@ extern "C" ME_EXPORT void meDecalClear(void* host) {
 }
 extern "C" ME_EXPORT int32_t meDecalCount(void* host) {
     return host ? static_cast<int32_t>(PlacedDecals::instance().count(&worldHostOf(host)->hostWorld())) : 0;
+}
+
+// ---- blend shapes (MultiEngine.BlendShapeWeights): host is the WorldHost of the calling client
+
+namespace {
+struct ShownShapes {
+    const World* world = nullptr;
+    std::shared_ptr<const BlendShapeSet> set;
+    const BlendShapes* own = nullptr;
+};
+ShownShapes shapesOf(void* host, uint32_t entity) {
+    ShownShapes s;
+    if (!host) return s;
+    const World& world = worldHostOf(host)->hostWorld();
+    s.world = &world;
+    if (const Model* model = world.get<Model>(entity)) s.set = blendShapesOf(model->mesh);
+    s.own = world.get<BlendShapes>(entity);
+    return s;
+}
+}  // namespace
+
+extern "C" ME_EXPORT void meBlendShapeSet(void* host, uint32_t entity, uint32_t shape, float weight) {
+    if (!host || !shape || !std::isfinite(weight)) return;
+    const World& world = worldHostOf(host)->hostWorld();
+    if (world.alive(entity)) BlendShapeWeights::instance().set(&world, entity, shape, weight);
+}
+// shape 0: all of them
+extern "C" ME_EXPORT void meBlendShapeClear(void* host, uint32_t entity, uint32_t shape) {
+    if (!host) return;
+    const World* world = &worldHostOf(host)->hostWorld();
+    if (shape) BlendShapeWeights::instance().clear(world, entity, shape);
+    else BlendShapeWeights::instance().clearAll(world, entity);
+}
+// As it is drawn, whoever set it.
+extern "C" ME_EXPORT float meBlendShapeGet(void* host, uint32_t entity, uint32_t shape) {
+    const ShownShapes s = shapesOf(host, entity);
+    if (s.set) return BlendShapeWeights::instance().weightOf(s.world, entity, *s.set, s.own, shape);
+    float weight = 0.0f;  // (the mesh is still being loaded)
+    if (s.world && !BlendShapeWeights::instance().get(s.world, entity, shape, weight) && s.own)
+        if (const float* own = s.own->find(shape)) weight = *own;
+    return weight;
+}
+// -1: the mesh is not loaded or has none
+extern "C" ME_EXPORT int32_t meBlendShapeCount(void* host, uint32_t entity) {
+    const ShownShapes s = shapesOf(host, entity);
+    return s.set ? static_cast<int32_t>(s.set->names.size()) : -1;
+}
+extern "C" ME_EXPORT int32_t meBlendShapeName(void* host, uint32_t entity, int32_t index, char* out, int32_t size) {
+    const ShownShapes s = shapesOf(host, entity);
+    return s.set && index >= 0 && static_cast<size_t>(index) < s.set->names.size() ? copyText(s.set->names[static_cast<size_t>(index)], out, size) : 0;
 }

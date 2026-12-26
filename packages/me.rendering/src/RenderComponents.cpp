@@ -220,15 +220,21 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(LensFlare, size, Float, Reliable),
                                                 ME_FIELD_ASSET(LensFlare, look, Reliable, ME_ASSET_TYPE(LensFlare)),
                                             });
+    // What the server never changes is never sent. The weights change all the time, like parameters of an animator.
+    registry.add<BlendShapes>(kBlendShapesName, {
+                                                    ME_FIELD(BlendShapes, names, Raw, Reliable),
+                                                    ME_FIELD(BlendShapes, weights, Raw, Unreliable),
+                                                });
     // The sun and the ambient light light the whole world: every client gets them.
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);
     registry.setAlwaysRelevant(kVolumeName);  // weather: a zone far away may still be blending in
     // what a client keeps of a far crowd member (me.netcode, CrowdMember)
-    for (const char* look : {kModelName, kMaterialValuesName, kPointLightName, kSpotLightName, kAreaLightName})
+    for (const char* look : {kModelName, kMaterialValuesName, kBlendShapesName, kPointLightName, kSpotLightName, kAreaLightName})
         registry.setCrowdLook(look);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kModelName, "Rendering");
+    registry.setCategory(kBlendShapesName, "Rendering");
     registry.setCategory(kFoliageName, "Rendering");
     registry.setCategory(kCameraName, "Rendering");
     registry.setCategory(kDirectionalLightName, "Rendering/Lights");

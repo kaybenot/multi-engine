@@ -9,6 +9,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
+#include "me/rendering/Environment.h"
 
 namespace me {
 using nlohmann::json;
@@ -159,6 +160,8 @@ void ShadowSettings::read(const json& j) {
 namespace {
 const char* kAntiAliasingNames[] = {"none", "fxaa", "smaa", "taa", "msaa2", "msaa4", "msaa8"};
 const char* kUpscaleQualityNames[] = {"native", "quality", "balanced", "performance", "ultraPerformance", "custom"};
+const char* kGiMethodNames[] = {"map", "baked", "screenSpace", "surfaceCache", "rayTraced"};  // GlobalIllumination
+constexpr uint32_t kGiMethods = 5;
 int g_activeQuality = -1;
 }  // namespace
 
@@ -210,10 +213,30 @@ ShadowOverrides& shadowOverrides() {
     return overrides;
 }
 
+GlobalIlluminationChoice globalIlluminationOf(const EnvironmentSettings& env, const QualityLevel& q) {
+    // what the map asks for: a method, or its effects
+    GlobalIlluminationChoice c{env.liveLight.enabled != 0, env.surfaceCache.enabled != 0, env.ssgi.enabled != 0};
+    auto method = static_cast<GlobalIllumination>(env.gi.method);
+    const bool any = method == GlobalIllumination::Effects ? c.rayTraced || c.surfaceCache || c.screenSpace : method != GlobalIllumination::Baked;
+    // the level or the player choose how, not whether: a map without it was made to look right without
+    if (any && q.giMethod != 0) method = static_cast<GlobalIllumination>(q.giMethod);
+    if (method != GlobalIllumination::Effects) {  // the chosen one, and simpler ones where it cannot run
+        c.rayTraced = method == GlobalIllumination::RayTraced;
+        c.surfaceCache = c.rayTraced || method == GlobalIllumination::SurfaceCache;
+        c.screenSpace = c.surfaceCache || method == GlobalIllumination::ScreenSpace;
+    }
+    c.rayTraced &= q.liveLightQuality > 0;
+    c.surfaceCache &= q.surfaceCacheQuality > 0;
+    c.screenSpace &= q.ssgiQuality > 0;
+    return c;
+}
+
 QualityLevel withQualityOverrides(const QualityLevel& level) {
     QualityLevel q = level;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 3);
     if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
+    if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), 3);
+    if (shadowOverrides().giMethod >= 0) q.giMethod = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().giMethod), kGiMethods - 1);
     const UpscalingOverrides& u = upscalingOverrides();
     if (u.upscaler) q.upscaler = *u.upscaler;
     if (u.quality >= 0 && u.quality <= static_cast<int>(UpscaleQuality::Custom)) q.upscaleQuality = static_cast<UpscaleQuality>(u.quality);
@@ -259,6 +282,8 @@ json QualityLevel::write() const {
             {"contactShadowSteps", contactShadowSteps},
             {"ssgiQuality", ssgiQuality},
             {"liveLightQuality", liveLightQuality},
+            {"surfaceCacheQuality", surfaceCacheQuality},
+            {"giMethod", kGiMethodNames[std::min(giMethod, kGiMethods - 1)]},
             {"liveLightPlaces", liveLightPlaces},
             {"liveLightUpdates", liveLightUpdates},
             {"liveLightCharacters", liveLightCharacters},
@@ -311,6 +336,12 @@ void QualityLevel::read(const json& j) {
     ssgiQuality = std::min<uint32_t>(ssgiQuality, 3);
     jsonRead(j, "liveLightQuality", liveLightQuality);
     liveLightQuality = std::min<uint32_t>(liveLightQuality, 3);
+    jsonRead(j, "surfaceCacheQuality", surfaceCacheQuality);
+    surfaceCacheQuality = std::min<uint32_t>(surfaceCacheQuality, 3);
+    std::string gi = kGiMethodNames[std::min(giMethod, kGiMethods - 1)];
+    jsonRead(j, "giMethod", gi);
+    for (uint32_t i = 0; i < kGiMethods; ++i)
+        if (gi == kGiMethodNames[i]) giMethod = i;
     jsonRead(j, "liveLightPlaces", liveLightPlaces);
     liveLightPlaces = std::bit_ceil(std::clamp<uint32_t>(liveLightPlaces, 1u << 10, 1u << 26));  // (what buffers can hold)
     jsonRead(j, "liveLightUpdates", liveLightUpdates);
@@ -361,6 +392,10 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.contactShadowSteps = 6;
     low.ssgiQuality = 1;
     low.liveLightQuality = 0;
+    low.surfaceCacheQuality = 1;
+    low.liveLightPlaces = 1u << 17;
+    low.liveLightUpdates = 8u << 10;
+    low.liveLightCharacters = 8;
     low.reflectionProbeResolution = 64;
     low.refractionLayers = 1;
     low.maxDecals = 128;
@@ -383,6 +418,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.contactShadowSteps = 8;
     medium.ssgiQuality = 2;
     medium.liveLightQuality = 1;
+    medium.surfaceCacheQuality = 1;
     medium.liveLightUpdates = 8u << 10;
     medium.liveLightCharacters = 16;
     medium.maxDecals = 256;
@@ -403,6 +439,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.contactShadowSteps = 16;
     ultra.lodPixelError = 0.5f;
     ultra.liveLightQuality = 3;
+    ultra.surfaceCacheQuality = 3;
     ultra.liveLightPlaces = 1u << 19;
     ultra.liveLightUpdates = 32u << 10;
     ultra.liveLightCharacters = 64;

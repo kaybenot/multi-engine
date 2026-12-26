@@ -53,6 +53,7 @@ For whole objects (model + collider + your components) make a **prefab** instead
 - **Your changes stay.** A re-import does not touch a `.mat` you edited. One that still is exactly what an engine up to 0.8 wrote (color, normal map and two numbers) gets the maps it lacks.
 - Models without textures keep their material colors baked into the vertices and use the default material; glTF materials that glow, or are glass, lacquer or cloth, get a `.mat` too.
 - **Tangents** come with the file, or the import makes them the way MikkTSpace does, so a normal map baked in Blender or Substance looks as it does there. Maps that use a second set of texture coordinates are left out with a warning.
+- **Blend shapes** (shape keys, morph targets) come with the model, with their names and starting weights, and their animations become tracks of the clips. Meshes of one file that have a shape of the same name share it, so `smile` moves the face, the teeth and the beard together. See [Rendering](package:me.rendering) for setting them. In-between shapes of an FBX (a second target at 50 %) become shapes of their own.
 - Models with a skeleton or animation: see the [Animation](package:me.animation) package.
 - The converted `.mesh` is rebuilt when the source file, its `.meta` or the importer version changes. `Library/` is never committed: a fresh clone re-imports everything on first open.
 - The importer is an `EditorPackage` asset importer (`importsFile` / `importAssets`): another package can add formats the same way.

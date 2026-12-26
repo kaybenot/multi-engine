@@ -1,6 +1,6 @@
 # Shadows and global illumination
 
-How the engine draws the shadows of the sun and of local lights and the indirect light (SSGI), how to set them up, what they cost and how to fix the usual problems. Technical details and measurements: `docs/design/shadows-gi.md` and `docs/design/shadows-gi-benchmark.md`, `docs/design/ssgi.md` and `docs/design/ssgi-benchmark.md` in the engine's repository.
+How the engine draws the shadows of the sun and of local lights and the indirect light (SSGI), how to set them up, what they cost and how to fix the usual problems. Technical details and measurements: `docs/design/shadows-gi.md` and `docs/design/shadows-gi-benchmark.md`, `docs/design/ssgi.md`, `docs/design/ssgi-benchmark.md` and `docs/design/surface-cache-gi.md` in the engine's repository.
 
 ## Sun shadows
 
@@ -62,6 +62,35 @@ The Game view always draws normally.
 | A brightness step at a cascade border | neighboring cascades have different texel densities | more cascades or a higher *Cascade split*; PCSS smooths the difference |
 | Too sharp shadows with a big PCSS sun | the filter radius limit in texels (96) | a smaller *Sun size* or a lower cascade resolution |
 
+## Choosing a global illumination method
+
+Light that bounces from surface to surface can be found in several ways, and none is the best everywhere. A map can use any of them, and other cards and players can get another one on the same map.
+
+| Method | Strong at | Weak at | Runs on |
+|---|---|---|---|
+| **Baked** ([lightmaps](package:me.lightmaps), [light probes](package:me.lightprobes)) | costs almost nothing in the game, no noise, any number of bounces | nothing may move; baking takes time | every card, browsers |
+| **Screen Space** ([SSGI](#indirect-light-ssgi)) | small shapes, contact; no preparation | knows only what is on screen | every card, browsers |
+| **Surface Cache** ([below](#surface-cache-gi)) | light from everywhere, calm picture, few rays | things smaller than a patch only from the screen; follows changes in about a second | desktop cards, faster with ray tracing |
+| **Ray Traced** ([Live Light](#live-light-ray-tracing)) | the finest live light, characters give light back, reflections | needs ray tracing, some grain | cards with ray tracing |
+
+Where to start:
+
+- **Nothing moves, or phones and browsers matter**: bake, with SSGI for moving things.
+- **Rooms, doors, a day cycle, generated or changing worlds**: Surface Cache.
+- **Strong cards, many characters, polished surfaces**: Ray Traced, with Surface Cache for everyone else.
+- **Mostly open country**: SSGI is often enough.
+
+**How to choose.** Turn on the effects you want on the map: with several of them on, the finest the player's card can do runs. Or name one: the map's environment → **Global Illumination → Method**. Where the card or the quality level cannot do the named one, the next simpler one runs: Ray Traced, Surface Cache, Screen Space, bake.
+
+A quality level can name another method (*Project Settings → Quality → Global illumination*), and so can the player:
+
+```csharp
+// the game's graphics menu; null: as the quality level and the map say
+GraphicsSettings.GlobalIllumination = GlobalIlluminationMethod.SurfaceCache;
+```
+
+Both only change how a map is lit. A map without any global illumination stays without.
+
 ## Indirect light (SSGI)
 
 Without SSGI the diffuse light of the surroundings comes from the sky (or the `AmbientLight`) the same everywhere, darkened only by ambient occlusion (GTAO): a room's inside glows blue like the yard, and a red wall does not tint the floor. **SSGI** (screen-space global illumination) works out every frame the light bounced off what **is on screen**: a sunlit patch on the floor lights the walls, a red wall tints the floor, an interior is darker than the yard, a glowing material lights its surroundings. No baking — it follows a moving sun, lamps and changes to the scene.
@@ -102,6 +131,27 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 Debug views (Scene view → draw mode): *Screen-space GI: indirect light* (the indirect light alone), *accumulated, unfiltered*, *raw trace*, *visibility (AO)*, *history length* (red: freshly uncovered).
 
+## Surface cache GI
+
+The surfaces in view are covered with patches, about 24 pixels wide on Medium. Each keeps the light that reaches it from all sides, and a few rays per patch and frame keep it up to date. Pixels only look at the patches around them. So light also comes from the wall behind the camera and through a door that just opened, and the picture stays calm, because a patch remembers many frames. It is part of the package [Live Light](package:me.livelight).
+
+**How to turn it on:** the map's environment → **Surface Cache GI → Enabled**, or **Global Illumination → Method**. Quality per quality level: *Project Settings → Quality → Surface cache*. In the game: `GraphicsSettings.SurfaceCache`, and `GraphicsSettings.SurfaceCacheSupported` says whether the card can.
+
+| Setting | What it does |
+|---|---|
+| Intensity | multiplies the light from the surroundings |
+| Range (m) | how far rays reach, and how far around the camera objects count. Smaller: less work in big maps |
+| Bounce | the light surfaces give back; below 1 when closed bright rooms get too bright |
+| Patch Size (m) | the smallest patches, near the camera. Smaller: finer light and more to compute |
+| Settle Frames | how many frames a patch averages. Fewer: follows changes faster; more: calmer |
+| Small Detail | how much things smaller than a patch shade what is next to them (looked up on the screen) |
+
+Good to know:
+
+- On cards without ray tracing the engine builds what the rays need itself. For the first moments on a map SSGI runs until that is ready, and animated characters do not give light back there.
+- After a change most of the light follows within a second.
+- Light through very small gaps (a keyhole, blinds) is blurred over a patch.
+
 ## Live light (ray tracing)
 
 SSGI knows only what is on screen. On graphics cards with ray tracing the package [Live Light](package:me.livelight) finds the light with rays instead: from the sunlit wall behind the camera, through a door that just opened, from a lamp around the corner. Smooth surfaces also reflect what is not on screen.
@@ -113,6 +163,7 @@ It is an addition for strong cards. What each player sees:
 | The player's card | Light from the surroundings | Reflections |
 |---|---|---|
 | with ray tracing, live light on | rays; baked light for glass, particles, fog | the screen, then rays, then probes |
+| any other desktop card, surface cache on | patches with rays; baked light for glass, particles, fog | the screen, then reflection probes |
 | any other | lightmaps and light probes where baked, SSGI for what is near | the screen, then reflection probes |
 | weak (SSGI off) | lightmaps and light probes where baked, else the sky | reflection probes, the sky |
 
@@ -192,3 +243,5 @@ probe.RequestRefresh();
 | Contact shadows | yes | yes (they turn on the prepass Compat otherwise skips) | yes |
 | PCSS, local light atlas | yes | yes | yes |
 | Indirect light (SSGI) | yes (Low / Medium / High) | at most Medium | at most Medium |
+| Surface cache GI | yes | no: SSGI | no: SSGI |
+| Live light | with ray tracing | no: SSGI | no: SSGI |

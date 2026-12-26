@@ -1,6 +1,7 @@
 // Runtime object of package me.rendering: the rendering components exist in every process
 // (servers keep and replicate them; clients and the editor draw them).
 #include "me/packages/Package.h"
+#include "me/rendering/BlendShapes.h"
 #include "me/rendering/PlacedDecals.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingAssets.h"
@@ -17,7 +18,10 @@ public:
     RenderingPackage() { registerRenderingAssetLoaders(); }
     ~RenderingPackage() override { unregisterRenderingAssetLoaders(); }
     void configure(const ProjectSettings& settings) override { PlacedDecals::instance().setLimit(settings.get<RenderingSettings>().maxPlacedDecals); }
-    void onClientWorldDestroyed(WorldHost& client) override { PlacedDecals::instance().forget(&client.hostWorld()); }
+    void onClientWorldDestroyed(WorldHost& client) override {
+        PlacedDecals::instance().forget(&client.hostWorld());
+        BlendShapeWeights::instance().forget(&client.hostWorld());
+    }
     void registerComponents(ComponentRegistry& registry) override { registerRenderComponents(registry); }
 };
 

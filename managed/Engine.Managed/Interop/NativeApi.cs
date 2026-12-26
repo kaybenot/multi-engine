@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 34;  // v33: places in the world are WorldPositions (six floats); v34: ComponentSetNetPriority
+    public const uint CurrentVersion = 35;  // v33: places in the world are WorldPositions (six floats); v34: ComponentSetNetPriority; v35: loading screens, preloads
 
     public uint StructSize;
     public uint Version;
@@ -201,6 +201,31 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, uint, float*, float> SplineClosest;
     // v34
     public delegate* unmanaged<void*, byte*, float, int> ComponentSetNetPriority;
+    // v35
+    public delegate* unmanaged<void*, byte*, ulong> LoadingHold;
+    public delegate* unmanaged<void*, ulong, int, float, byte*, void> LoadingChange;
+    public delegate* unmanaged<void*, NativeLoadingState*, byte*, uint, uint> LoadingState;
+    public delegate* unmanaged<void*, byte*, int, byte*, double, void> LoadingSetVar;
+    public delegate* unmanaged<void*, uint, byte*, ulong> ServerLoadingBegin;
+    public delegate* unmanaged<void*, ulong, int, float, byte*, void> ServerLoadingChange;
+    public delegate* unmanaged<void*, ulong, int> ServerLoadingCovered;
+    public delegate* unmanaged<void*, uint, int> ServerIsLoading;
+    public delegate* unmanaged<void*, void*, float> WorkBudget;
+    public delegate* unmanaged<void*, void*, ulong*, int, ulong> PreloadBegin;
+    public delegate* unmanaged<void*, byte*, ulong> PreloadMap;
+    public delegate* unmanaged<ulong, float> PreloadProgress;
+    public delegate* unmanaged<ulong, void> PreloadEnd;
+}
+
+/// <summary>Mirrors me::abi::LoadingChange.</summary>
+internal enum LoadingChange { Progress = 0, Text = 1, Release = 2, ReleaseAll = 3 }
+
+/// <summary>Mirrors me::abi::LoadingStateInfo.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeLoadingState
+{
+    public int Shown, Covers, Covered, Held, Busy, AnyKey;
+    public float Progress, Alpha;
 }
 
 /// <summary>Mirrors me::abi::LocalPlayerInfo.</summary>

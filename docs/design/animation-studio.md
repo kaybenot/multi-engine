@@ -270,7 +270,7 @@ for game animation; **P3** is later.
 * Pose matching for transition start (2.6.3).
 * Secondary motion helpers: spring/jiggle bake for tails, hair, antennae.
 * Physics assists: centre of mass display, balance hint, ballistic arc for jumps (Cascadeur-style fulcrum points).
-* Blend shapes / morph-target tracks for faces (needs morph targets in `me.rendering`, which do not exist yet).
+* Blend shapes / morph-target tracks for faces: done, see [blend shapes](blend-shapes.md).
 * Export of clips to glTF (for people who still want to finish in a DCC tool).
 * Clip compression (ACL-like) for shipping; already an open issue.
 
@@ -493,4 +493,5 @@ Each stage is a commit series on its own branch and a pull request (merged only 
   viewport, and root motion is the straight-line part only (a curved path, such as a turn, stays in the keys: the run
   time has one velocity per clip). The sequence is made from the follows links rather than stored as its own asset, so
   a combo is still a set of independent clips. The P3 items (pose matching at transitions, secondary motion, physics
-  assists, morph targets, glTF export, clip compression) stay open as separate tasks.
+  assists, morph targets, glTF export, clip compression) stay open as separate tasks. (Morph targets came later:
+  [blend shapes](blend-shapes.md).)

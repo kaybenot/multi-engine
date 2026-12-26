@@ -21,10 +21,12 @@ namespace me::render {
 
 namespace {
 
+// Light from the surroundings that needs the prepass (screen-space GI, the surface cache, live light).
+bool surroundingsAllowed(const QualityLevel& q) { return q.ssgiQuality > 0 || q.surfaceCacheQuality > 0 || q.liveLightQuality > 0; }
 // The prepass is drawn when one of the effects that read it may be on (volumes turn AO / SSR / GI on
 // per map, so the quality level is what allows them).
 bool prepassAllowed(const QualityLevel& q, const ShadowSettings& shadows) {
-    return q.ambientOcclusion || q.screenSpaceReflections || q.ssgiQuality > 0 || (shadows.enabled && shadows.contact.enabled && q.contactShadowSteps > 0);
+    return q.ambientOcclusion || q.screenSpaceReflections || surroundingsAllowed(q) || (shadows.enabled && shadows.contact.enabled && q.contactShadowSteps > 0);
 }
 
 }  // namespace
@@ -36,7 +38,7 @@ uint64_t SceneRenderer::pipelineSettingsHash() const {
     h = hashCombine(h, (uint64_t{quality_.postProcessing} << 0) | (uint64_t{quality_.volumetricFog} << 1) | (uint64_t{quality_.ambientOcclusion} << 2) |
                            (uint64_t{quality_.screenSpaceReflections} << 3) | (uint64_t{quality_.depthOfField} << 4) |
                            (uint64_t{quality_.motionBlur} << 5) | (uint64_t{quality_.highQualityBloom} << 6));
-    h = hashCombine(h, (uint64_t{quality_.cloudsQuality} << 8) | (uint64_t{quality_.waterQuality} << 16) | (uint64_t{quality_.ssgiQuality} << 24) |
+    h = hashCombine(h, (uint64_t{quality_.cloudsQuality} << 8) | (uint64_t{quality_.waterQuality} << 16) | (uint64_t{surroundingsAllowed(quality_)} << 24) |
                            (uint64_t{quality_.contactShadowSteps > 0} << 32));
     h = hashCombine(h, (uint64_t{shadowSettings_.enabled} << 0) | (uint64_t{shadowSettings_.contact.enabled} << 1) |
                            (uint64_t{shadowSettings_.precision == ShadowPrecision::Depth16} << 2));
@@ -103,7 +105,7 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
     if (samples > 1) variantFor(shader, kHdrFormat, kDepthFormat, -1, -1, -1, samples);
     if (prepassAllowed(quality_, shadowSettings_) && !prepassSpirv_.empty()) {
         const bool clip = prepassAlphaClip_;
-        prepassAlphaClip_ = quality_.ssgiQuality > 0;  // alpha-clipped shaders are in the prepass with GI
+        prepassAlphaClip_ = surroundingsAllowed(quality_);  // alpha-clipped shaders are in the prepass with GI
         prepassPipelineFor(shader, samples);
         prepassAlphaClip_ = clip;
     }
@@ -111,7 +113,7 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
     if (lightingPath_ && gbufferEligible(*shaders_[shader].meta)) gbufferPipelineFor(shader, lightingPath_->gbufferFormats(), samples);
     // objects with baked light: the pass Surface Lights, for what sees only the screen
     const auto& types = RendererExtensionRegistry::instance().types();
-    if ((lightingPath_ || quality_.ssgiQuality > 0) && std::any_of(types.begin(), types.end(), [](const ExtensionType& t) { return bool(t.light); }))
+    if ((lightingPath_ || surroundingsAllowed(quality_)) && std::any_of(types.begin(), types.end(), [](const ExtensionType& t) { return bool(t.light); }))
         surfaceLightPipelineFor(shader, samples);
     // the DrawRenderers variants of renderer features (prewarmFeatures)
     for (const FeatureVariant& v : featureVariants_) prewarmFeatureVariant(shader, v);

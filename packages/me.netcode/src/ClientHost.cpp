@@ -12,6 +12,9 @@
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/maps/CellStreamer.h"
+#include "me/maps/MapFiles.h"
+#include "me/maps/Maps.h"
+#include "me/maps/Preload.h"
 #include "me/replication/CrowdSheets.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerHost.h"  // combinedSchemaHash
@@ -36,6 +39,12 @@ ClientHost::ClientHost(std::unique_ptr<ITransport> transport, const ComponentReg
         FieldDesc{"Map", offsetof(MapChanged, map), sizeof(MapChanged::map), FieldKind::String},
         FieldDesc{"Instance", offsetof(MapChanged, instance), sizeof(uint32_t), FieldKind::UInt},
     });
+    screenShownEvent_ = world_.events().registerType<LoadingScreenChanged>(kLoadingScreenShownName, {
+        FieldDesc{"Map", offsetof(LoadingScreenChanged, map), sizeof(LoadingScreenChanged::map), FieldKind::String}});
+    screenHiddenEvent_ = world_.events().registerType<LoadingScreenChanged>(kLoadingScreenHiddenName, {
+        FieldDesc{"Map", offsetof(LoadingScreenChanged, map), sizeof(LoadingScreenChanged::map), FieldKind::String}});
+    ownScreen_ = std::make_unique<LoadingScreen>();
+    screen_ = ownScreen_.get();
     transformId_ = components.idOf(kTransformName);
     attachmentId_ = components.idOf(kAttachmentName);
     characterId_ = components.idOf(kCharacterControllerName);
@@ -55,6 +64,10 @@ std::atomic<ClientHost*> g_perfClient{nullptr};
 ClientHost::~ClientHost() {
     listener_.reset();  // gameplay goes first: it may still look at the world / physics
     systems_.clear();   // then the packages' systems, while everything they unhook from (handlers, hooks) is still there
+    // Nobody is left to release what this world and its server held.
+    endPreloadsOf(this);
+    screen_->releaseAll(LoadingScreen::Owner::Game);
+    screen_->releaseAll(LoadingScreen::Owner::Server);
     ClientHost* self = this;
     g_perfClient.compare_exchange_strong(self, nullptr);
 }
@@ -112,6 +125,9 @@ void ClientHost::disconnect() {
     if (closed_) return;
     if (transport_) transport_->disconnect(1);
     closed_ = true;
+    screen_->cancelMap();  // nothing more comes
+    screen_->releaseAll(LoadingScreen::Owner::Server);
+    serverHolds_.clear();
     connected_ = false;
     phase_ = Phase::Closed;
 }
@@ -120,6 +136,9 @@ void ClientHost::close(std::string code, std::string reason) {
     const bool wasConnected = connected_;
     connected_ = false;
     closed_ = true;
+    screen_->cancelMap();  // nothing more comes
+    screen_->releaseAll(LoadingScreen::Owner::Server);
+    serverHolds_.clear();
     phase_ = Phase::Closed;
     rejectCode_ = std::move(code);
     closeReason_ = std::move(reason);
@@ -167,6 +186,7 @@ void ClientHost::sendHello() {
 
 void ClientHost::runOffline(float dt) {
     // The game's code without a server: a login screen in the start map's ClientOnly entities.
+    updateLoading();
     world_.events().dispatch();
     systems_.each([&](HostSystem& system) { system.preUpdate(world_, dt); });
     if (listener_) {
@@ -206,6 +226,7 @@ void ClientHost::beginInputFrame() {
 
 void ClientHost::writeSimulatedActions(InputState& state) {
     state.simulatedCount = 0;
+    if (screen_->covers()) return;  // the player sees no game: the actions wait (each is seen for a frame at least)
     for (SimulatedHold& hold : simulated_) {
         if (state.simulatedCount >= static_cast<uint32_t>(InputState::kSimulatedCount)) break;
         InputState::SimulatedAction& slot = state.simulated[state.simulatedCount++];
@@ -345,6 +366,24 @@ void ClientHost::update(float dt) {
     // timed holds end once game code has seen them (a short press is never lost on a slow frame)
     std::erase_if(simulated_, [&](const SimulatedHold& h) { return h.until > 0.0 && h.seen && time_ >= h.until; });
     beginInputFrame();  // the simulated devices, before the UI (a system's preUpdate) masks what it takes
+    if (ownScreen_) ownScreen_->update(dt);  // (the session updates the ones it keeps)
+    // Behind a loading screen the player's input does nothing: a view without focus reads every device as released. Game
+    // code may still ask for a key ("press any key"). The device is as it was when this frame's game code is done.
+    struct CoveredInput {
+        InputState& state;
+        const bool covered;
+        const decltype(InputState::focused) focused;
+        const decltype(InputState::simulatedDevices) simulated;
+        ~CoveredInput() {
+            if (covered) state.focused = focused, state.simulatedDevices = simulated;
+        }
+    } coveredInput{input_ ? *input_ : noInput_, screen_->covers(), (input_ ? *input_ : noInput_).focused,
+                   (input_ ? *input_ : noInput_).simulatedDevices};
+    if (coveredInput.covered) {
+        screen_->setAnyKey((coveredInput.focused || coveredInput.simulated) && coveredInput.state.anyPressed());
+        coveredInput.state.focused = 0;
+        coveredInput.state.simulatedDevices = 0;
+    }
     // Local events: whatever is still queued is delivered and the frame ends, on every path out.
     struct EventFrame {
         EventBus& events;
@@ -372,7 +411,8 @@ void ClientHost::update(float dt) {
     }
 
     receiveMessages();
-    if (!awaited_.map.empty() && !closed_ && mapGate_ && mapGate_(awaited_.map)) enterMap();
+    if (!awaited_.map.empty() && !closed_) tryEnterMap();
+    updateLoading();
 
     // Early data for entities whose spawn never arrived (e.g. despawned in between).
     for (auto it = pending_.begin(); it != pending_.end();) {
@@ -388,7 +428,7 @@ void ClientHost::update(float dt) {
     // every tick we hear about), a fixed delay behind it, so there are (almost) always two
     // samples to interpolate between.
     // A paused server: the clock (and with it the interpolation) stands still.
-    if (!serverPaused_) serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
+    if (!serverStill()) serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
     updateRates(dt);
@@ -520,18 +560,20 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
             }
             case Msg::ChangeMap: changeMap(r); break;
             case Msg::SimulationState: {
-                const bool paused = r.readU8() != 0;
+                const uint8_t state = r.readU8();
                 const float scale = r.readFloat();
                 const Tick tick = r.readU32();
                 if (!r.ok()) break;
-                if (paused != serverPaused_) clock_.clearSamples();  // the offset changes on purpose
-                serverPaused_ = paused;
+                if ((state != 0) != serverStill()) clock_.clearSamples();  // the offset changes on purpose
+                serverPaused_ = (state & proto::kSimulationPaused) != 0;
+                serverHeld_ = (state & proto::kSimulationHeld) != 0;
                 serverTimeScale_ = scale;
                 // the clock goes on from where the server stopped (it did not tick meanwhile)
                 if (tick > latestTick_) latestTick_ = tick;
                 serverTickEstimate_ = std::max(serverTickEstimate_, static_cast<double>(tick));
                 break;
             }
+            case Msg::Loading: readLoading(r); break;
             case Msg::ServerStats: {  // the server chose to send its statistics (IInstanceHost::sendServerStats)
                 const float tickMs = r.readFloat(), rate = r.readFloat(), target = r.readFloat();
                 const uint32_t entities = r.readU32(), players = r.readU32();
@@ -708,7 +750,6 @@ bool ClientHost::readSpawn(BitReader& r) {
     }
     latestTick_ = std::max(latestTick_, tick);
     recordTransform(e, tick);
-    mapReady_ = true;
     if (listener_) listener_->onEntitySpawned(e);
     return true;
 }
@@ -795,9 +836,25 @@ void ClientHost::changeMap(BitReader& r) {
     latestTick_ = tick;
     serverTickEstimate_ = tick;
     renderTick_ = tick - settings_.interpolationDelay * tickRate_;
-    const bool there = map == loadedMap_ || !mapGate_ || mapGate_(map);
+    // the old instance's screens end with it, and the new map's covers the picture before the map is loaded
+    for (const auto& [number, hold] : serverHolds_) screen_->release(hold.hold);
+    serverHolds_.clear();
+    reportedLoading_ = -1;
+    readySent_ = false;
+    if (!map.empty()) {
+        screen_->beginMap(map);
+        if (const MapDefinition* def = maps_ ? maps_->find(map) : nullptr) screen_->setMapDocument(def->loadingScreen);
+    }
     awaited_ = {std::move(map), epoch, instance};
-    if (there || awaited_.map.empty()) enterMap();  // else update() asks again
+    if (awaited_.map.empty()) enterMap();
+    else tryEnterMap();  // else update() asks again
+}
+
+// Once the files of the awaited map are there and the player sees the loading screen (reading a map stops the picture).
+void ClientHost::tryEnterMap() {
+    const bool there = awaited_.map == loadedMap_ || !mapGate_ || mapGate_(awaited_.map);
+    screen_->stage(LoadingStage::Files, there || !mapFiles() ? 1.0f : std::min(mapFiles()->prepare(awaited_.map), 0.99f));
+    if (there && (screen_->covered() || !screen_->presented())) enterMap();
 }
 
 void ClientHost::enterMap() {
@@ -808,6 +865,8 @@ void ClientHost::enterMap() {
     map_ = to.map;
     instance_ = to.instance;
     preloadMap(map_);
+    screen_->stage(LoadingStage::Files, 1.0f);
+    screen_->stage(LoadingStage::Scenes, 1.0f);
     mapReady_ = false;
     mapChangedAt_ = time_;
     if (listener_) listener_->onMapChanged(map_, instance_);
@@ -820,6 +879,95 @@ void ClientHost::enterMap() {
     // After whatever was queued for the old map (the server drops that), sent with the next flush.
     proto::writeMsg(outReliable_, Msg::Ready);
     outReliable_.writeVarUInt(epoch_);
+}
+
+// ---------------------------------------------------------------- the loading screen
+
+void ClientHost::setLoadingScreen(LoadingScreen* screen) {
+    if (!screen || screen == screen_) return;
+    screen_ = screen;
+    ownScreen_.reset();
+}
+
+bool waitsBehindLoadingScreen(const ClientHost& client) {
+    const LoadingScreen& screen = *client.screen_;
+    return client.connected_ && !client.map_.empty() && client.awaited_.map.empty() && client.mapReady_ && screen.presented() &&
+           screen.changingMap() && screen.covers() && !screen.heldBy(LoadingScreen::Owner::Game) && !screen.heldBy(LoadingScreen::Owner::Server);
+}
+
+void ClientHost::readLoading(BitReader& r) {
+    const auto op = static_cast<proto::LoadingOp>(r.readU8());
+    if (op == proto::LoadingOp::FirstView) {
+        if (r.ok()) mapReady_ = true;
+        return;
+    }
+    const uint64_t number = r.readVarUInt();
+    const std::string text = op == proto::LoadingOp::Show || op == proto::LoadingOp::Text ? r.readString(proto::kMaxLoadingText) : std::string();
+    const float progress = op == proto::LoadingOp::Progress ? r.readFloat() : 0.0f;
+    const Tick tick = op == proto::LoadingOp::Release ? r.readU32() : 0;
+    if (!r.ok()) return;
+    if (op == proto::LoadingOp::Show) {
+        ServerHold& hold = serverHolds_[number];
+        if (hold.hold) screen_->release(hold.hold);
+        hold = ServerHold{};
+        hold.hold = screen_->hold(LoadingScreen::Owner::Server, text);
+        return;
+    }
+    const auto it = serverHolds_.find(number);
+    if (it == serverHolds_.end()) return;
+    switch (op) {
+        case proto::LoadingOp::Progress: screen_->setProgress(it->second.hold, progress); break;
+        case proto::LoadingOp::Text: screen_->setText(it->second.hold, text); break;
+        case proto::LoadingOp::Release:
+            it->second.released = true;
+            it->second.until = tick;
+            it->second.releasedAt = time_;
+            break;
+        default: r.fail(); break;
+    }
+}
+
+// Every frame after the messages: what the server is told, which of its holds end, the events of the game's code.
+void ClientHost::updateLoading() {
+    constexpr double kReleaseLimit = 5.0;  // s: the state the server spoke of never came
+    for (auto it = serverHolds_.begin(); it != serverHolds_.end();) {
+        ServerHold& hold = it->second;
+        if (!hold.answered && screen_->covered()) {
+            hold.answered = true;
+            proto::writeMsg(outReliable_, Msg::LoadingState);
+            outReliable_.writeU8(static_cast<uint8_t>(proto::LoadingAnswer::Covered));
+            outReliable_.writeVarUInt(it->first);
+        }
+        // The state of that tick is here, and it is what the interpolation shows: nobody sees the jump to the new place.
+        const bool there = hold.until == 0 || (ackNewest_ >= hold.until && (serverStill() || renderTick_ >= static_cast<double>(hold.until)));
+        if (hold.released && (there || time_ - hold.releasedAt > kReleaseLimit)) {
+            screen_->release(hold.hold);
+            it = serverHolds_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (awaited_.map.empty() && !map_.empty() && mapReady()) screen_->stage(LoadingStage::View, 1.0f);
+    if (!screen_->presented()) {  // nobody loads models for this client
+        screen_->stage(LoadingStage::Models, 1.0f);
+        screen_->stage(LoadingStage::Shaders, 1.0f);
+    }
+    if (connected_ && epoch_ > 0 && awaited_.map.empty()) {
+        const int8_t loading = screen_->covers() ? 1 : 0;
+        if (!readySent_) readySent_ = true;  // (this frame's message ends with Ready for the server)
+        else if (loading != reportedLoading_) {
+            reportedLoading_ = loading;
+            proto::writeMsg(outReliable_, Msg::LoadingState);
+            outReliable_.writeU8(static_cast<uint8_t>(loading ? proto::LoadingAnswer::Loading : proto::LoadingAnswer::Playing));
+        }
+    }
+    if (const bool up = screen_->covers(); up != screenWasUp_) {
+        screenWasUp_ = up;
+        LoadingScreenChanged event;
+        std::strncpy(event.map, screen_->map().c_str(), sizeof(event.map) - 1);
+        if (const int32_t type = up ? screenShownEvent_ : screenHiddenEvent_; type >= 0)
+            world_.events().emit(static_cast<uint32_t>(type), &event, "Loading screen");
+    }
 }
 
 void ClientHost::applyPending(EntityId e, ComponentId c, Tick baseline) {
@@ -928,7 +1076,6 @@ bool ClientHost::applySnapshot(BitReader& r, bool withCrowd) {
         ackDirty_ = true;
     }
     latestTick_ = std::max(latestTick_, tick);
-    mapReady_ = true;
     ++stats_.snapshotsApplied;
     lastSnapshotAt_ = time_;
     // what the server can no longer name (kDeltaWindow): the values of entities that have not changed for a while
@@ -1178,7 +1325,7 @@ void ClientHost::enableRealtime() {
 void ClientHost::updateClock() {
     if (clock_.synced() || clock_.samples() > 0) {
         // never backwards, also when the first sample replaces the estimate below
-        netNow_ = std::max(netNow_, clock_.update(localMicros(), serverPaused_));
+        netNow_ = std::max(netNow_, clock_.update(localMicros(), serverStill()));
         return;
     }
     // not synchronized yet: the newest tick heard about (late by the one-way latency)

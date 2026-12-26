@@ -148,6 +148,7 @@ std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
         return transport;
     };
     auto client = std::make_unique<ClientHost>(ClientHost::TransportFactory(connect), components_, rpcs_, settings_.client);
+    client->setLoadingScreen(&loadingScreenOf(index));
     notifyClientCreated(modules_, *client);
     auto credentials = module_.createCredentialSource(*client, index);
     // without package me.auth the others on a screen have accounts of their own, as in a local game
@@ -271,6 +272,29 @@ int32_t PlaySession::addLocalPlayer(ClientHost& client, int32_t gamepad, bool ke
 bool PlaySession::removeLocalPlayer(ClientHost& client, int32_t number) {
     LocalPlayers* players = localPlayers(client);
     return players && players->remove(number);
+}
+
+LoadingScreen& PlaySession::loadingScreen(int index) { return loadingScreenOf(states_.at(static_cast<size_t>(index)).index); }
+
+LoadingScreen& PlaySession::loadingScreenOf(int number) {
+    std::unique_ptr<LoadingScreen>& screen = loading_[number];
+    if (!screen) {
+        screen = std::make_unique<LoadingScreen>();
+        screen->setSettings(settings_.loadingScreen);
+    }
+    return *screen;
+}
+
+void PlaySession::holdPlayServer() {
+    bool hold = settings_.loadingScreen.pauseLocalGame && settings_.gameType != GameType::Multiplayer && local_->server().isLocal();
+    int screen = -1;  // everybody who plays sits at one screen, and all of them wait
+    for (int i = 0; hold && i < clientCount(); ++i) {
+        if (mode(*clients_[static_cast<size_t>(i)]) == SessionMode::None) continue;
+        const int here = states_[static_cast<size_t>(i)].screen;
+        hold = (screen < 0 || screen == here) && waitsBehindLoadingScreen(*clients_[static_cast<size_t>(i)]);
+        screen = here;
+    }
+    local_->server().setHeld(hold && screen >= 0);
 }
 
 void PlaySession::updateScreens() {
@@ -404,6 +428,7 @@ void PlaySession::restartLeaving() {
             }
             states_[at].save.clear();
             notifyClientDestroyed(modules_, *clients_[at]);
+            loadingScreenOf(index).cancelMap();
             clients_[at].reset();  // disconnects; the server hears the player left
             states_[at].mode = SessionMode::None;
             if (hostIndex_ == index) hostIndex_ = -1;
@@ -423,6 +448,7 @@ void PlaySession::stop() {
     clients_.clear();
     states_.clear();
     screens_.clear();
+    loading_.clear();
     leaving_.clear();
     hostIndex_ = -1;
     local_.reset();
@@ -431,6 +457,7 @@ void PlaySession::stop() {
 
 void PlaySession::update(float dt) {
     if (!running_) return;
+    for (auto& [index, screen] : loading_) screen->update(dt);
     restartLeaving();
     updateScreens();
     if (!pendingLoad_.empty()) {  // StartLocal with a saved game: into the play server, between frames
@@ -454,6 +481,7 @@ void PlaySession::update(float dt) {
     if (afterCommands && local_->update(dt) > 0)
         for (auto& client : clients_) client->receive();
     for (auto& [owner, screen] : screens_) screen->players.endFrame();
+    holdPlayServer();
 }
 
 ConnectionId PlaySession::linkOfIndex(int clientIndex) const {

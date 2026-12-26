@@ -1,8 +1,7 @@
 # Loading screens and work that takes a moment
 
 A game shows its own loading screen while a map loads, and whenever its code wants one: before it moves the player far away, builds a
-city, or loads a saved game. The screen knows how far the work is and keeps moving. Status: **planned 2026-12-26**, nothing of it is written yet.
-The names in the C# examples are proposals.
+city, or loads a saved game. The screen knows how far the work is and keeps moving. Status: **stages 1 to 4 are written** (2026-12-26); what differs from the plan is in [What changed](#what-changed). How to use it: [manual](../manual/en/18-loading-screens.md).
 
 ## What there is today
 
@@ -162,7 +161,7 @@ The game's input actions read as released while a player's picture is covered, s
   game code does not stop the server, because the work may need its ticks (physics that settles). With friends in the game nothing stops.
   A setting turns it off.
 - Starting the local server becomes a step with progress. `OnStart` of its systems runs in one frame each. A world that is generated there can use `Work.Yield()` and
-  `LoadingScreen.HoldInstance(...)`, which covers whoever enters the instance until it is released.
+  `Net.HoldLoadingScreen(text)`, which covers whoever enters the instance until it is released.
 
 ### Split screen
 
@@ -221,7 +220,25 @@ Stages 3 and 4 need new functions for C# and a message in the protocol, so the p
 - The web smoke test plays a map change with a screen of the game, with and without threads.
 - By hand: a large map on a real graphics card, split screen, the Game view.
 
+## What changed
+
+- **`HoldInstance` is `Net.HoldLoadingScreen(text)`** without a player; with one it covers only them.
+- **A screen that nobody draws holds nobody up.** Whoever shows a client's picture says so every frame (`LoadingScreen::present()`). Test clients of the
+  editor without a view, and clients in tests, answer the server at once.
+- **Settling.** After the last hold is released the world is drawn *behind* the screen until the renderer has nothing on its way and the streaming cells
+  are there, twice in a row: only drawing shows what the camera needs. The cut for temporal effects happens at the start of this, not at its end.
+- **The scene is still drawn behind a screen without a change of map**, because its work may need to see it (a render texture, a picture of the city). It
+  costs graphics time that the work in pieces could have.
+- **The drawing of the document** is a small world per place on the window (`UiLoadingScreen`), reached through `render::LoadingScreenHooks`; the client
+  does not depend on `me.ui`. The plain picture is `drawLoadingPicture`.
+- **The first launch's shader screen is the same screen** with a stage of its own, so *Preparing shaders* looks like the game's screen too.
+- **Preloading** goes through `AssetPreparer`: the renderer (pictures, meshes, shaders) and physics (collision shapes) each say how far they are.
+- **Changing `Work.Budget`** counts from the start of the running frame.
+- **Browser builds** needed no list of the documents: a map asset's own references already belong to the first download (`findMapContent`, now with a test).
+- **Stage 5 is open.** Scenes of a map are still read and created on the frame's thread, and `OnStart` of the local server's systems runs in one frame. The
+  screen covers the picture before that starts, so the player sees a still screen instead of a frozen game; a server that generates a level cuts it with `Work.Yield()`.
+
 ## Open questions
 
-- How much longer do loading screens of existing games get when they wait for models? To be measured in stage 1; a very short longest wait gives the old behaviour back.
+- How much longer do loading screens of existing games get when they wait for models? To be measured on a real card; a very short longest wait gives the old behaviour back.
 - Buttons in the screen (*Cancel*) need events from a document outside of the client's world. Not in the first version.

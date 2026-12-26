@@ -1,7 +1,9 @@
 #include "me/runtime/ProjectSettings.h"
 
 #include <algorithm>
+#include <cmath>
 
+#include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
 #include "me/core/Json.h"
 
@@ -36,6 +38,37 @@ bool startModeFromName(std::string_view name, StartMode& out) {
 
 namespace {
 
+json loadingScreenJson(const LoadingScreenSettings& s) {
+    return {{"document", s.document ? AssetDatabase::idToString(s.document) : std::string()},
+            {"builtIn", s.builtIn}, {"fadeIn", s.fadeIn}, {"fadeOut", s.fadeOut}, {"longestWait", s.longestWait},
+            {"pauseLocalGame", s.pauseLocalGame}, {"shareScreen", s.shareScreen},
+            {"frameMs", s.frameMs}, {"coveredFrameMs", s.coveredFrameMs}, {"tickShare", s.tickShare},
+            {"answerTimeout", s.answerTimeout}, {"loadingTimeout", s.loadingTimeout}};
+}
+void loadingScreenFrom(const json& j, LoadingScreenSettings& s) {
+    if (!j.is_object()) return;
+    std::string document;
+    jsonRead(j, "document", document);
+    s.document = document.empty() ? 0 : AssetDatabase::idFromString(document);
+    jsonRead(j, "builtIn", s.builtIn);
+    jsonRead(j, "pauseLocalGame", s.pauseLocalGame);
+    jsonRead(j, "shareScreen", s.shareScreen);
+    // times: not negative; what a frame's or tick's work gets: more than nothing, or it would never be done
+    auto number = [&](const char* key, float& value, float least) {
+        float read = value;
+        jsonRead(j, key, read);
+        if (std::isfinite(read)) value = std::max(read, least);
+    };
+    number("fadeIn", s.fadeIn, 0.0f);
+    number("fadeOut", s.fadeOut, 0.0f);
+    number("longestWait", s.longestWait, 0.0f);
+    number("frameMs", s.frameMs, 0.1f);
+    number("coveredFrameMs", s.coveredFrameMs, 0.1f);
+    number("tickShare", s.tickShare, 0.001f);
+    number("answerTimeout", s.answerTimeout, 0.0f);
+    number("loadingTimeout", s.loadingTimeout, 0.0f);
+}
+
 json playerJson(const PlayerSettings& s) {
     json j = {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
               {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
@@ -46,11 +79,12 @@ json playerJson(const PlayerSettings& s) {
               {"packContent", s.packContent}, {"contentCompression", s.contentCompression},
               {"webThreads", s.webThreads},
               {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)},
-              {"hostCoop", s.hostCoop}};
+              {"hostCoop", s.hostCoop}, {"loadingScreen", loadingScreenJson(s.loadingScreen)}};
     if (s.playStartModeSet) j["playStartMode"] = startModeName(s.playStartMode);  // absent: as startMode
     return j;
 }
 void playerFrom(const json& j, PlayerSettings& s) {
+    if (auto it = j.find("loadingScreen"); it != j.end()) loadingScreenFrom(*it, s.loadingScreen);
     jsonRead(j, "productName", s.productName);
     jsonRead(j, "company", s.company);
     jsonRead(j, "version", s.version);

@@ -97,22 +97,73 @@ float uvDensity(const MeshData& mesh, uint32_t firstIndex, uint32_t indexCount) 
 }
 }  // namespace
 
+namespace {
+// The shapes of a mesh as the skinning pass reads them (shaders/skinning.slang), for a buffer where they start at byte `at`.
+std::vector<uint32_t> packShapes(const MeshData& mesh, uint32_t at) {
+    constexpr uint32_t kBlock = 32;
+    std::vector<uint32_t> out(mesh.shapes.size() * 4);
+    for (size_t s = 0; s < mesh.shapes.size(); ++s) {
+        const std::vector<BlendShapeDelta>& deltas = mesh.shapes[s].deltas;
+        const uint32_t first = deltas.empty() ? 0u : deltas.front().vertex / kBlock, blocks = deltas.empty() ? 0u : deltas.back().vertex / kBlock - first + 1;
+        const size_t blocksAt = out.size(), deltasAt = blocksAt + size_t{blocks} * 2;
+        out.resize(deltasAt + deltas.size() * 3);
+        out[s * 4] = first;
+        out[s * 4 + 1] = blocks;
+        out[s * 4 + 2] = at + static_cast<uint32_t>(blocksAt * 4);
+        out[s * 4 + 3] = at + static_cast<uint32_t>(deltasAt * 4);
+        for (size_t d = 0; d < deltas.size(); ++d) {
+            const BlendShapeDelta& delta = deltas[d];
+            uint32_t* block = &out[blocksAt + size_t{delta.vertex / kBlock - first} * 2];
+            if (block[0] == 0) block[1] = static_cast<uint32_t>(d);
+            block[0] |= 1u << (delta.vertex % kBlock);
+            uint32_t* to = &out[deltasAt + d * 3];
+            const auto half = [](float v) { return uint32_t{floatToHalf(std::clamp(v, -65504.0f, 65504.0f))}; };
+            const auto bits = [](int16_t v) { return uint32_t{static_cast<uint16_t>(v)}; };
+            to[0] = half(delta.position[0]) | half(delta.position[1]) << 16;
+            to[1] = half(delta.position[2]) | bits(delta.normal[0]) << 16;
+            to[2] = bits(delta.normal[1]) | bits(delta.normal[2]) << 16;
+        }
+    }
+    return out;
+}
+
+std::shared_ptr<const GpuResources::MeshShapes> describeShapes(const MeshData& mesh) {
+    auto shapes = std::make_shared<GpuResources::MeshShapes>();
+    shapes->set = std::make_shared<BlendShapeSet>(mesh);
+    for (const BlendShape& shape : mesh.shapes) {
+        GpuResources::MeshShapes::Reach& reach = shapes->reach.emplace_back();
+        for (const BlendShapeDelta& d : shape.deltas) {  // (from 0: most vertices stay)
+            const Vec3 p{d.position[0], d.position[1], d.position[2]};
+            reach.min = {std::min(reach.min.x, p.x), std::min(reach.min.y, p.y), std::min(reach.min.z, p.z)};
+            reach.max = {std::max(reach.max.x, p.x), std::max(reach.max.y, p.y), std::max(reach.max.z, p.z)};
+            reach.length = std::max(reach.length, std::sqrt(lengthSq(p)));
+        }
+    }
+    return shapes;
+}
+}  // namespace
+
 MeshHandle GpuResources::upload(const MeshData& mesh) {
     GpuMesh gpu;
-    const bool skinned = mesh.skinned() && skinPipeline_;
+    const bool weighted = mesh.skinned() && skinPipeline_, shaped = !mesh.shapes.empty() && skinShapesPipeline_;
+    const bool skinned = weighted || shaped;  // the skinning pass reads it
     const size_t vbytes = mesh.vertices.size() * sizeof(MeshVertex);
     size_t allIndices = mesh.indices.size();  // the full mesh's, then those of its simplified copies
     for (const MeshLod& lod : mesh.lods) allIndices += lod.indices.size();
     const size_t ibytes = allIndices * sizeof(uint32_t);
-    const size_t sbytes = skinned ? mesh.skin.size() * sizeof(SkinVertex) : 0;
+    const size_t weightBytes = weighted ? mesh.skin.size() * sizeof(SkinVertex) : 0;
+    const std::vector<uint32_t> shapes = shaped ? packShapes(mesh, static_cast<uint32_t>(weightBytes)) : std::vector<uint32_t>{};
+    const size_t sbytes = weightBytes + shapes.size() * sizeof(uint32_t);
     // skinned meshes: the compute pass reads the vertices as a storage buffer
     // device addresses: visual effects read vertices / indices directly (Position: Mesh); the Compat
     // tier has none, effects bind the buffers as storage buffers instead
     const bool compat = ctx_->caps().tier == rhi::Tier::Compat;
     const rhi::BufferUsage rays = ctx_->caps().rayQuery ? rhi::buffer_usage::AccelerationStructureInput : 0u;  // (extensions that trace: me.livelight)
-    const rhi::BufferUsage vertexUsage = rays | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+    // (without ray tracing units those extensions read a mesh back and build a tree of their own)
+    const rhi::BufferUsage read = compat ? 0u : rhi::buffer_usage::TransferSrc;
+    const rhi::BufferUsage vertexUsage = rays | read | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                            (skinned || compat ? rhi::buffer_usage::Storage : 0u);
-    const rhi::BufferUsage indexUsage = rays | rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+    const rhi::BufferUsage indexUsage = rays | read | rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                           (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
     // meshes share buffers (one multi-draw covers many of them); of skinned ones only the indices: they are drawn from the
@@ -155,7 +206,8 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         for (const SubMesh& part : lod.parts) out.parts.push_back({lodFirst + part.firstIndex, part.indexCount});
         lodFirst += out.indices.count;
     }
-    if (skinned) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes, mesh.skin.data(), sbytes);
+    if (weightBytes) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes, mesh.skin.data(), weightBytes);
+    if (shaped) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes + weightBytes, shapes.data(), shapes.size() * sizeof(uint32_t));
     ctx_->flush(staging.buffer, 0, vbytes + ibytes + sbytes);
     rhi::Buffer src = staging.buffer, vb = meshVertices(gpu), ib = meshIndices(gpu), sb = gpu.skin.buffer;
     ctx_->immediate([&](rhi::CommandList& cmd) {
@@ -181,10 +233,14 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
                 writes[i].buffer = i == 0 ? gpu.vertices.buffer : gpu.skin.buffer;
             }
             ctx_->updateSet(gpu.skinSet, writes);
-            gpu.boneCount = mesh.boneCount;
+            if (weighted) gpu.boneCount = mesh.boneCount;
+            if (shaped) {
+                gpu.shapes = describeShapes(mesh);
+                gpu.shapeTable = static_cast<uint32_t>(weightBytes);
+            }
         } else {
             gpu.skinSet = {};
-            logWarn("skinned mesh: out of skinning descriptor sets, drawn in its bind pose");
+            logWarn("skinned mesh: out of skinning descriptor sets, drawn as it is stored");
         }
     }
     gpu.uvDensity = uvDensity(mesh, 0, gpu.indexCount);
@@ -442,6 +498,7 @@ void GpuResources::placeMesh(uint64_t assetId, const MeshData* mesh) {
             handle = old;
         }
         meshes_[handle].asset = assetId;
+        publishBlendShapes(assetId, meshes_[handle].shapes ? meshes_[handle].shapes->set : nullptr);
     } else if (mesh && mesh->indices.empty()) {
         handle = kMeshNone;  // read but empty: an animation-only model, nothing to draw
     } else if (isRuntimeMesh(assetId) && runtimeRevision(assetId) == 0) {
@@ -530,7 +587,10 @@ MeshHandle GpuResources::meshFor(uint64_t assetId) {
         byAsset_[assetId] = kMeshNone;
         return kMeshNone;
     }
-    if (handle) meshes_[handle].asset = assetId;
+    if (handle) {
+        meshes_[handle].asset = assetId;
+        publishBlendShapes(assetId, meshes_[handle].shapes ? meshes_[handle].shapes->set : nullptr);
+    }
     else handle = meshFailed(assetId);
     byAsset_[assetId] = handle;  // the error mesh is cached too: no retry every frame until invalidated
     return handle;

@@ -377,8 +377,8 @@ void ServerHost::tick() {
         expireHandshakes();
     }
     runJobs();  // saved games read meanwhile are loaded here, between ticks
-    if (paused_) {
-        // Paused: the world stands still. What handlers did meanwhile (events, messages) still goes out,
+    if (paused_ || held_) {
+        // Paused (or held): the world stands still. What handlers did meanwhile (events, messages) still goes out,
         // and code waiting after an await may go on.
         if (process_) process_->onIdle();
         for (const auto& i : instances_) i->idle();
@@ -730,7 +730,7 @@ void ServerHost::welcome(Connection& c, AuthDecision decision) {
     w.writeBlob(decision.sessionTicket);
     proto::writeMsg(w, Msg::End);
     transport_.send(c.connection, Channel::Reliable, w.bytes());
-    if (paused_ || timeScale_ != 1.0f) sendSimulationState(c.connection);  // joined a paused (or slowed) game
+    if (paused_ || held_ || timeScale_ != 1.0f) sendSimulationState(c.connection);  // joined a paused (or slowed) game
     const ClientId joined = c.id;
     if (process_) process_->onClientConnected(joined);  // global game code first
     if (connectionOf(joined)) transferTo(joined, target->id());  // the client loads the map, then the player joins (Ready)
@@ -754,7 +754,7 @@ const char* ServerHost::handleMessage(Connection& c, Channel ch, std::span<const
         if (c.rejected) return nullptr;  // on its way out
         switch (type) {
             case Msg::Hello: case Msg::Ack: case Msg::RpcToServer: case Msg::Input: case Msg::Ready: case Msg::PauseRequest:
-            case Msg::TimeRequest: case Msg::InputStream: case Msg::ExtensionToServer: break;
+            case Msg::TimeRequest: case Msg::InputStream: case Msg::ExtensionToServer: case Msg::LoadingState: break;
             default: return "an unexpected message type";
         }
         if (!c.welcomed && type != Msg::Hello) return nullptr;  // nothing is accepted before the handshake
@@ -796,6 +796,11 @@ const char* ServerHost::handleMessage(Connection& c, Channel ch, std::span<const
             }
             case Msg::InputStream: {
                 in->handleInputStream(c.id, r);
+                if (!r.ok()) return kMalformed;
+                break;
+            }
+            case Msg::LoadingState: {
+                in->handleLoadingState(c.id, r);
                 if (!r.ok()) return kMalformed;
                 break;
             }
@@ -857,6 +862,12 @@ void ServerHost::setPaused(bool paused) {
     broadcastSimulationState();
 }
 
+void ServerHost::setHeld(bool held) {
+    if (held_ == held) return;
+    held_ = held;
+    broadcastSimulationState();
+}
+
 void ServerHost::setTimeScale(float scale) {
     if (!std::isfinite(scale)) return;
     scale = std::clamp(scale, 0.0f, 100.0f);
@@ -876,7 +887,7 @@ void ServerHost::sendSimulationState(ConnectionId connection) {
     const MapInstance* at = c != connections_.end() && !c->second.inTransit ? instance(c->second.instance) : nullptr;
     BitWriter w;
     proto::writeMsg(w, Msg::SimulationState);
-    w.writeU8(paused_ ? 1 : 0);
+    w.writeU8(static_cast<uint8_t>((paused_ ? proto::kSimulationPaused : 0) | (held_ ? proto::kSimulationHeld : 0)));
     w.writeFloat(timeScale_);
     w.writeU32(at ? at->currentTick() : 0);
     proto::writeMsg(w, Msg::End);

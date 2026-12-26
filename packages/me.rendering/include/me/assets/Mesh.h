@@ -48,6 +48,21 @@ struct MeshLod {
     std::vector<SubMesh> parts;     // one for each part of the mesh (one when it has no parts), ranges of `indices`
 };
 
+// A blend shape (morph target): how far each vertex it moves goes when its weight is 1, relative to the stored mesh. Only
+// those vertices are listed. Weights are the entity's (me/rendering/BlendShapes.h); docs/design/blend-shapes.md.
+struct BlendShapeDelta {
+    uint32_t vertex = 0;
+    float position[3] = {};              // m, model space (the bind pose of skinned meshes)
+    int16_t normal[3] = {};              // packShapeDirection(): the change of the unit vector (tangents follow the normal)
+    uint16_t unused = 0;
+};
+static_assert(sizeof(BlendShapeDelta) == 24);
+struct BlendShape {
+    std::string name;      // as in the model file; the same in every mesh of the file is one shape
+    float weight = 0.0f;   // what it has when nothing sets it
+    std::vector<BlendShapeDelta> deltas;  // by vertex, each at most once
+};
+
 struct MeshData {
     std::vector<MeshVertex> vertices;
     std::vector<uint32_t> indices;
@@ -62,6 +77,7 @@ struct MeshData {
     // Simplified copies, from the most detailed to the simplest (empty: always drawn whole). `indices` is the full mesh:
     // physics, navigation and sound use that one.
     std::vector<MeshLod> lods;
+    std::vector<BlendShape> shapes;  // empty for most meshes
 
     /// It can have a lightmap: its vertices have places in one (MeshVertex::lightUv).
     bool hasLightUvs() const;
@@ -77,7 +93,21 @@ void computeBounds(MeshData& mesh);
 void computeNormals(MeshData& mesh);  // smooth: each vertex between the triangles that share it
 // Format version of a .mesh file (0 if it is not one): importers redo older files.
 uint32_t meshFileVersion(const std::filesystem::path& path);
-inline constexpr uint32_t kMeshFileVersion = 6;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents, 6: places in a lightmap
+inline constexpr uint32_t kMeshFileVersion = 7;  // 2: skin, 3: submeshes, 4: simplified copies, 5: tangents, 6: places in a lightmap, 7: blend shapes
+
+// ---- blend shapes
+// The vertices [from] copied to the end of the mesh move with every shape as the originals do. Whoever adds copies of vertices
+// calls it once for all of them: sources[i] is what vertex mesh.vertices.size() - sources.size() + i was copied from.
+void copyShapeDeltas(MeshData& mesh, const std::vector<uint32_t>& sources);
+// The mesh's vertices were made again from old ones: sources[v] is what vertex v was.
+void remapShapeDeltas(MeshData& mesh, const std::vector<uint32_t>& sources);
+// Vertices that are the same in everything, their shapes included, become one, and the triangles are put in an order that is quick
+// to draw. For importers: lips that touch in the file stay two vertices, they move apart.
+void weldVertices(MeshData& mesh);
+// Shapes without a change of the normals (files often leave it out) get one from how the surface bends.
+void buildShapeNormals(MeshData& mesh);
+// The mesh with its shapes at these weights (one each; missing ones: 0), bounds included; what the GPU does every frame.
+void applyShapes(MeshData& mesh, const std::vector<float>& weights);
 
 // Placeholder: unit cube standing on the ground (y from 0 to 1), white.
 MeshData makeCubeMesh();
@@ -143,6 +173,13 @@ inline bool unpackTangent(uint32_t packed, Vec3& t, bool& mirrored) {
     mirrored = c(24) < 0;
     return true;
 }
+
+// BlendShapeDelta::normal: a unit vector changes by -2..2 along an axis.
+inline int16_t packShapeDirection(float v) {
+    const float s = (v <= -2 ? -1.0f : v >= 2 ? 1.0f : v * 0.5f) * 32767.0f;
+    return static_cast<int16_t>(s < 0 ? s - 0.5f : s + 0.5f);
+}
+inline float unpackShapeDirection(int16_t v) { return static_cast<float>(v) / 32767.0f * 2.0f; }
 
 // MeshVertex::lightUv of a place in the lightmap (0..1).
 inline uint16_t packLightUv(float v) { return static_cast<uint16_t>(v <= 0 ? 0 : v >= 1 ? 65535 : v * 65535.0f + 0.5f); }

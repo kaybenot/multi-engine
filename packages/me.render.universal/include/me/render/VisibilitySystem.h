@@ -65,7 +65,7 @@ protected:
         std::vector<ItemBounds> bounds;
         std::vector<SortKey> keys;
         std::vector<uint32_t> order;       // the items as they are drawn: sorted_[k] is item order[k]
-        bool posed = false;                // some come with bones or vertices of their own ...
+        bool posed = false;                // some come with bones, blend shapes or vertices of their own ...
         bool values = false;               // ... or material values
     };
     // Brings cache_->bounds up to date. Posed items get none: theirs change every frame.
@@ -77,7 +77,7 @@ protected:
             Unbounded = 2,     // its material moves vertices: may be anywhere
             Changing = 4,      // another picture every frame (wind, moved vertices)
             LikePrevious = 8,  // the item before it has the same mesh, part, copy and batch of materials
-            Posed = 16,        // comes with bones or vertices (bounds: finishDrawnItems)
+            Posed = 16,        // comes with bones, shapes or vertices (bounds: finishDrawnItems)
         };
         Vec3 center, half;     // render space: the bounding sphere, half the box around the item
         float radius = 0.0f;
@@ -91,7 +91,8 @@ protected:
         h = (h ^ word) * 0xBF58476D1CE4E5B9ull;
         return h ^ h >> 31;
     }
-    static bool comesPosed(const DrawItem& item) { return item.bones || item.vertices; }
+    static bool comesPosed(const DrawItem& item) { return item.bones || item.vertices || item.shapes; }
+    static uint64_t shapesHash(const DrawItem& item);
     static uint64_t instanceHash(const SceneInstance& instance);
     // Items per job of the loops that only look at what is known already: fewer are done before another thread is awake.
     static constexpr size_t kLightGrain = 8192;
