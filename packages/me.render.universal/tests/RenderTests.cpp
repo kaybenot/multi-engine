@@ -390,6 +390,30 @@ void testAtlas() {
         }
         break;
     }
+    // The same at the faces' edges and corners for a receiver moved along its normal, as me_shadows.slang looks it up
+    // (meCubeFace of the unmoved position): outside the tile it would count as lit, a bright line in the shadow.
+    int outside = 0;
+    for (const ShadowedLight& l : planner.lights()) {
+        if (l.viewCount != 6) continue;
+        const Vec3 c = lights[l.gpuLight].position;
+        for (const float side : {0.0f, 0.5f, 0.999f}) {
+            for (const float other : {-0.999f, 0.999f}) {
+                const Vec3 at{side, -1.0f, other};  // on the face down, at its edge towards -z or +z
+                const Vec3 from = at * 5.0f;
+                for (int n = 0; n < 200; ++n) {  // normals that see the light, in every direction
+                    const float up = 1.0f - 2.0f * (static_cast<float>(n) + 0.5f) / 200.0f, turn = static_cast<float>(n) * 2.399963f;
+                    const float flat = std::sqrt(1.0f - up * up);
+                    const Vec3 normal{flat * std::cos(turn), up, flat * std::sin(turn)};
+                    if (dot(normal, from) >= 0.0f) continue;
+                    const ShadowView& v = views[l.firstView + 3];
+                    float clip[4];
+                    project(v.viewProj, c + from + normal * (s.normalBias * std::sqrt(dot(from, from)) * v.texelPerMeter), clip);
+                    if (std::abs(clip[0]) > clip[3] || std::abs(clip[1]) > clip[3]) ++outside;
+                }
+            }
+        }
+    }
+    CHECK(outside == 0);
     // too small an atlas: lights are dropped or shrunk, never overlapped
     s.atlasSize = 512;
     planner.planLocal(view, s, candidates);
