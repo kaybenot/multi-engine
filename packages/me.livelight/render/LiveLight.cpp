@@ -50,8 +50,9 @@ struct PatchQuality {
     float lookups;   // patches a pixel puts together per frame
     float steps;     // along the way over the screen for what is smaller than a patch
     uint32_t divisor;
+    float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 4, 16, 3, 6, 4}, {24, 8, 24, 4, 8, 2}, {16, 16, 32, 4, 12, 2}};
+constexpr PatchQuality kPatchQuality[3] = {{32, 4, 16, 3, 6, 4, 4}, {24, 8, 24, 4, 8, 2, 3}, {16, 16, 32, 4, 12, 2, 2}};
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -390,7 +391,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     const PatchQuality& pq = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
     const float covers = patches_ ? pixel * pq.lines * static_cast<float>(f.height) / 1080.0f : pixel * 24.0f;  // at 1 m
     const float size = std::max(patches_ ? cache.patchSize : s.placeSize, 0.01f);
-    set4(p.cache, size, std::max(size / covers, 1.0f), std::max(patches_ ? cache.settleFrames : s.settleFrames, 1.0f), kLampsLookedAt);
+    set4(p.cache, size, std::max(size / covers, 1.0f), std::max(patches_ ? cache.settleFrames * pq.patience : s.settleFrames, 1.0f), kLampsLookedAt);
     set4(p.shift, shift.x, shift.y, shift.z, pixel);
     set4(p.reflect, std::clamp(s.minSmoothness, 0.0f, 1.0f), 0, 0, 0);
     set4(p.sun, renderer_->shadowSettings().sunAngle * 0.5f * 3.14159265f / 180.0f, 0, 0, 0);

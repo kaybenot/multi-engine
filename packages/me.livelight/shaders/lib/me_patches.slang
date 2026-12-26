@@ -32,7 +32,9 @@ PatchLight patchRead(LivePatch p)
     return l;
 }
 static const float LIVE_LAMP_FRAMES = 4.0;
-static const float LIVE_SHORT = 6.0;  // frames of the average that notices changes
+// Frames of the average that notices changes. A patch with few rays has to look longer: it would take rare bright rays for a lamp and
+// their absence for a door that shuts, forget what it knows and flicker.
+float patchShort() { return clamp(64.0 / lp.patches.x, 6.0, 16.0); }
 // The light of the lamps alone, nits: three mantissas of 9 bits and an exponent. u: rounded by chance, as above.
 uint patchPackLamps(float3 light, float3 u)
 {
@@ -349,23 +351,24 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
 
     // Averaged over frames. The window grows slowly: the first frames did not know the later bounces yet
     const float up = random.next();
-    float frames = known > 0.0 ? min(known + (known < 4.0 ? 1.0 : 0.25), lp.cache.z) : 1.0;
-    float count = m.count > 0.0 ? min(m.count + (m.count < 4.0 ? 1.0 : 0.25), lp.cache.z) : 1.0;
+    float frames = known > 0.0 ? min(known + (known < 4.0 ? 1.0 : known < 16.0 ? 0.25 : 0.5), lp.cache.z) : 1.0;
+    float count = m.count > 0.0 ? min(m.count + (m.count < 4.0 ? 1.0 : m.count < 16.0 ? 0.25 : 0.5), lp.cache.z) : 1.0;
     // A door opens, a lamp goes out: a short average of the light leaves the long one further behind than its noise explains.
     // The long one is then cut to about the length of the short one, and grows again.
     const float is = now.y.x * (0.282095 * LIVE_SMALL);
+    const float shortly = patchShort();
     const float2 lately = patchFloats(patch.spare.y);  // the short average, how far a frame is off it
     if (known < 4.0 || lately.x == 0.0)
         patch.spare.y = patchHalfs(float2(is, is * 0.5));
     else
     {
-        const float mean = lerp(lately.x, is, 1.0 / LIVE_SHORT), noise = lerp(lately.y, min(abs(is - lately.x), 1.5 * lately.y + 0.02 * lately.x), 0.5 / LIVE_SHORT);
+        const float mean = lerp(lately.x, is, 1.0 / shortly), noise = lerp(lately.y, min(abs(is - lately.x), 1.5 * lately.y + 0.02 * lately.x), 0.5 / shortly);
         const float was = patchFloats(patch.light.x).x * 0.282095;
         // (rare bright rays look like more light: that takes a clearer difference than less light)
         if (mean - was > 0.25 * mean + 1.5 * noise || was - mean > 0.1 * was + noise)
         {
-            frames = min(frames, LIVE_SHORT);
-            count = min(count, LIVE_SHORT);
+            frames = min(frames, shortly);
+            count = min(count, shortly);
         }
         patch.spare.y = patchHalfs(float2(mean, noise));
     }

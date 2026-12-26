@@ -65,7 +65,7 @@ What did not work: distances on a linear scale (a patch made 2 cm from a wall ha
 
 ## 5. Following changes
 
-A patch averages *Settle Frames* (24). A second, short average runs beside it. When the two are further apart than the noise explains, the long one is cut to six frames and grows again.
+A patch averages *Settle Frames* (24), and two to four times as many while its light does not change. A second, short average runs beside it (6 to 16 frames, the more the fewer rays a patch has). When the two are further apart than the noise explains, the long one is cut to the length of the short one and grows again.
 
 Live light's notes say this did not work there, and the reason holds: rare bright rays look like more light. Therefore more light needs a clearer difference (25 % and 1.5 times the noise) than less light (10 % and the noise). Without the detection a closed door leaves light in the room for seconds.
 
@@ -145,6 +145,8 @@ Live light uses 1 m for its hits: it asks for no exact sun there, and 2 m made t
 **Black areas with square edges grew from the edge of the picture.** The normal made from depth took the neighbor outside of the picture, which is the pixel itself, and came out as not a number. Accumulation and filter then carried it on. `meScreenNormalFromPositions` now leaves such a neighbor out.
 
 **The light of noon stayed through half of the night.** Averages of 24 frames, passed on from patch to patch, take hundreds of frames to forget light that is 4000 times brighter. `csPatchArguments` now compares how bright the sun and the sky are with the frame before, and `csPatchSweep` dims every patch in the table by as much and shortens its average. The lamps' share stays. When the day grows brighter only the averages get shorter: lamplight must not flash. `livelight_tests --only night`: the room is at its night level within 120 frames, before it was seven times too bright after 240.
+
+**At *Low* the light rose and fell with a still camera.** The short average that notices changes (section 5) covered six frames. With four rays per patch that is too few: noise passed for a change, the long average was cut, and the patch began anew. The short one now covers 16 frames at *Low*, 8 at *Medium* and 6 at *High*, and a patch whose light does not change averages four, three and two times *Settle Frames*. Slow unevenness in `ssgi_quality --scene contact` at *Low*: 5.4 % before, 1.7 % now (*Medium* 1.7 %).
 
 **Without ray tracing units the table began with whatever was in its memory.** The order to clear it was lost while the scene's trees were still being built.
 
