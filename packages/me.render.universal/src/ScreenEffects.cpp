@@ -1115,13 +1115,13 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
 
 void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
                                       RGTexture depth, RGTexture normals, float preExposure,
-                                      const std::function<bool(RGTexture screen, RGTexture out)>& traced, bool screen) {
+                                      const std::function<bool(RGTexture screen, RGTexture out)>& traced, bool screen, float minSmoothness) {
     frameSSR_ = {};
     TargetState& t = targets_[target];
     t.ssrActive = t.reflectionsTraced = t.reflectionHistory = false;
     t.ssrExposureRatio = 0.0f;
     if (!ready_ || !depth || !normals) return;
-    if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, preExposure);
+    if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, preExposure, minSmoothness);
     if (!traced) return;
     const RGTextureDesc full = g.desc(depth);
     if (!ensure(t.reflections, "Reflections", std::max(1u, full.width / 2), std::max(1u, full.height / 2),
@@ -1134,7 +1134,7 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
 }
 
 void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env,
-                                            const Camera& cam, RGTexture depth, RGTexture normals, float preExposure) {
+                                            const Camera& cam, RGTexture depth, RGTexture normals, float preExposure, float minSmoothness) {
     // no image of last frame yet: nothing to reflect (next frame will have one). Materials blur the reflection with its
     // mips (their roughness), so a history without them (made before SSR was on) does not count either.
     if (!t.history.valid || !t.historyMips || t.historyExposure <= 0.0f) return;
@@ -1147,7 +1147,7 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const ScreenSpaceReflectionsSettings& s = env.ssr;
-    set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), 0.0f);
+    set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), minSmoothness);
     // the color is read by the materials (binding 24), after this frame's history replaced last frame's exposure
     t.ssrExposureRatio = preExposure / t.historyExposure;
     rhi::Buffer ub;

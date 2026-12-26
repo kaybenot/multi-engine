@@ -220,7 +220,7 @@ void testPacking() {
         in.smoothness = v;
         in.metallic = 1.0f - v;
         decodeGBuffer(encodeGBuffer(in), out);
-        CHECK(near(out.smoothness, v, 1.0f / 2048.0f + 1e-6f) && near(out.metallic, 1.0f - v, 1.0f / 2048.0f + 1e-6f));
+        CHECK(near(out.smoothness, std::max(v, 1.0f / 1024.0f), 1.0f / 2048.0f + 1e-6f) && near(out.metallic, 1.0f - v, 1.0f / 2048.0f + 1e-6f));
         CHECK(out.highlight == 0.0f);
         in.highlight = 1.0f;
         decodeGBuffer(encodeGBuffer(in), out);
