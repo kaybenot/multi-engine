@@ -130,6 +130,35 @@ The cascade boundaries were clearly visible for two reasons (`me_shadows.slang: 
 
 **Shadows detached from objects** (peter-panning) come from biases in texels (`depthBias` moves casters away from the light, `normalBias` moves receivers along the normal): with a low sun the gap on the floor grows like the cotangent of the sun angle, in farther cascades in proportion to the texel. I am not changing the default biases blindly (too small ones give "acne" on surfaces at a grazing angle to the sun); the gap at the contact with the ground is closed by **contact shadows** (§3.3), off by default; enabling them is recommended in games with characters. A better solution for the future: a bias depending on the caster's slope in the shadow pass (constant today), in the open issues.
 
+### 3.8. The sun through a thin door (fix)
+
+Bright lines, a pixel or a few wide, stood on the frames of closed doors with the sun behind the wall. The sides of a frame take the sun at a grazing angle, and only a thin door 0.1–0.7 m along the ray keeps it out. The filter's allowance for the surface's own tilt let it in: every tap compared with a depth nearer to the light by `length(o) · tan` (`o` the tap's offset, tan up to 20), whichever way the tap lay. At n·l = 0.12 that skips every caster within 8 filter radii in front of the surface.
+
+**Now each tap allows for the surface itself** (`MEShadowPlane`, `me_shadows.slang`). The surface's plane gives its depth at a tap: `depth + dot(o, slope)`, with `slope` from the normal and the cascade's matrix. A tap where the surface is nearer to the light than the point compares with the surface; any other compares with the point's own depth, so half of the taps see what is right in front of it. Two corrections:
+
+- The normal bias has raised the point off the surface already, by `raised / n·l` along the light. That much needs no allowance; one texel is kept back for what a tap blends.
+- A quarter of the old allowance stays whichever way the tap lies, because round things, hills and normal maps are not their plane. Without it, hills under a sun at 8° had 2.7 times the wrong shadow with a wide filter.
+
+**The arithmetic.** Written out per tap (two lengths and a dot product) it cost 0.3 ms of a 13.4 ms frame on an RTX 3070. The length of the slope is known (`sin · width / n·l`), PCSS turns the plane against the pattern once in place of every tap and keeps each tap's distance in the pattern's table, so a tap costs one dot product and a minimum, less than the length it took before; the PCF kernels take the spare quarter at half their width. With PCSS the opaque pass is now 0.2–0.4 ms shorter than before the fix (demo, 2560×1440, noon: 7.71 → 7.32 ms and 5.72 → 5.50 ms at two places).
+
+What was considered: turning the allowance down for every tap (the surface then shades itself in bands on floors at sunset), and the geometry's normal in place of the shading normal (not in the G-buffer of the deferred path; the quarter covers it).
+
+**Measured** by `render_tests --gpu <dir> --sun-shadows-only` (`sun_shadow_test.inl`): nine scenes, each pixel's sunlight against rays through the same triangles. The numbers are shares in 1/10000: of the light the shadows should keep out, how much comes through (leak); of the light that is there, how much is missing (acne). Edges up to 2 pixels off do not count.
+
+| Scene | Filter | Leak before | after | Acne before | after |
+|---|---|---|---|---|---|
+| thin doors, near | PCSS, sun of 2° | 89 | 0 | 0 | 0 |
+| thin doors, a map of 512 | PCF 3×3 | 71 | 5 | 0 | 0 |
+| | PCSS | 119 | 9 | 0 | 0 |
+| | PCSS, sun of 2° | 145 | 9 | 0 | 0 |
+| flat ground, sun at 4° | PCSS, sun of 2° | 9 | 0 | 60 | 60 |
+| hills, sun at 8° | PCSS, sun of 2° | 155 | 153 | 6 | 7 |
+| leaves | PCF 3×3 | 10 | 9 | 2 | 2 |
+
+In all other cases (ground at 15°, bumps in normals, hills at 25°, balls with few sides) both numbers changed by at most 1. The Compat tier behaves the same (doors at 512 with PCSS: 163 → 18). What is left at a door is within about a texel of it: a finer map makes it narrower.
+
+**On an RTX 3070** (the photorealistic demo, 2560×1440, High): the frame of the far door by day reads 66 of 255 in place of 94, with 64 on the wall beside it; a spot of a few pixels is left. In six places, at noon and in the golden hour, no new stripes or dots on floors, pillars, curtains, ivy or the tree: at most 63 of 57,600 blocks of 8×8 pixels changed beyond noise, nearly all of them to darker, where the sun had leaked.
+
 ## 4. Stage 2: probe GI (done and withdrawn)
 
 Stage 2 added global illumination on probes with software ray tracing in a distance field (voxels in clipmaps from mesh triangles and terrain heightmaps, cascades of 16 × 12 × 16 probe grids around the camera, octahedral irradiance with a Chebyshev visibility test). **It was removed entirely** (code, shaders, settings, tests): in the first user test it gave a poor image at high complexity. What remains as knowledge: §9 ("Probe GI: withdrawn"). Indirect lighting is now done by screen-space SSGI: [ssgi.md](ssgi.md); a future world-space GI plugs in as the SSGI fallback.
@@ -163,6 +192,7 @@ Stage 2 added global illumination on probes with software ray tracing in a dista
 ## 8. Tests
 
 - `render_bench`: all static and moving-sun scenes, A/B against `build\sgi-baseline`, reference images (`--compare`).
+- `render_tests --gpu <dir> --sun-shadows-only`: the sun's shadows against rays (§3.8). Run it after every change to a bias or a filter.
 - `render_tests --gpu`: new image tests per feature and tier: cascades fitted to depth (shadow edge sharpness in an interior compared with no fitting), scheduling (the image of a static scene the same as with `EveryFrame`), contact shadows (a shadow under a small object, no shadow behind a thin card farther than the thickness), Compat (`--tier=compat`), WebGPU (`webgpu_tests`).
 
 ## 9. Open issues
