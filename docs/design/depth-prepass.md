@@ -1,6 +1,6 @@
 # Depth first: lighting only what one sees
 
-**Status:** built and measured on a graphics card in one scene; what it costs plain scenes is not measured yet.
+**Status:** built and measured on a graphics card.
 
 ## The problem
 
@@ -60,3 +60,18 @@ the card's clock was not fixed):
 | noon, with | 8.90 | 6.19 | 0.69 |
 
 What is left at night is mostly lamps that overlap: with a range of 6 m in place of 9 (and a few small shadow casters less) the same frame takes 12.91 ms.
+
+With the depth drawn first, occlusion culling neither saves nor costs in this scene (range 6 m, 2560 x 1440, off / on / off): night 12.49 / 12.65 / 12.67 ms, noon 9.39 / 9.47 / 9.42 ms.
+The shadow maps are drawn 0.2 to 0.3 ms faster and its own passes take 0.28 ms. It stays on in Auto from 1 million triangles, for scenes that hide more.
+
+`render_bench --no-prepass --no-images --size 2560x1440`, the same card, GPU frame in ms, one run each:
+
+| scene | off | on | off again |
+|---|---|---|---|
+| forest | 2.14 | 2.07 | 2.07 |
+| many (8.7 million triangles, 400 lamps) | 6.63 | 7.00 | 6.65 |
+| city (40 lamps) | 2.66 | 2.44 | 2.60 |
+
+`many` is a case Auto gets wrong by 0.35 ms (5 %): it has 400 lamps, so Auto turns the pass on, but small objects seen from above hide little, and the second pass over
+the geometry (1.34 ms) costs more than the light it saves (1.0 ms). How much is hidden is not known before drawing, and the number of triangles does not tell either: the
+demo has 5.7 million and gains 5 ms. Auto therefore stays as it is, and such a game sets Off.
