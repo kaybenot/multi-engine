@@ -170,6 +170,8 @@ std::string aiGuideSection(const AiGuideFacts& facts) {
     }
     s += "\n";
     s += "- API map: `Library/AI/api-overview.md`, one line per type of these packages (the editor refreshes it; tool: `api_overview`).\n";
+    s += "- What the engine can do (graphics, performance, packages), what of it is on here, what is missing and what it costs: `engine_features`. "
+         "Worth a look\n  when you set up the look, the speed or the graphics menu of the game. Take what fits, leave the rest.\n";
     s += "- Without the editor (the engine folder is `MultiEngineDir` in `Library/Engine.props`), in the project folder:\n"
          "  `dotnet <engine>/bin/tools/Engine.Tools.dll api <name or words>` (a type with its members and examples, or matching "
          "members), `... api-overview [package]`, `... docs list`, `... docs read <id>`.\n";

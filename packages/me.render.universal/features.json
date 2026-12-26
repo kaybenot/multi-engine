@@ -1,0 +1,15 @@
+{
+  "features": [
+    {
+      "id": "rendererFeatures",
+      "name": "Renderer features",
+      "area": "Graphics",
+      "what": "Extra passes of the game's own: a full-screen shader (outlines, scanning, toon looks), objects drawn again (seen through walls).",
+      "when": "A style or effect the engine does not have.",
+      "cost": "GPU: a full-screen pass is about 0.1 ms.",
+      "on": {"Rendering.features": {"not": []}},
+      "settings": ["Rendering.features"],
+      "docs": ["packages/me.render.universal/renderer-features"]
+    }
+  ]
+}

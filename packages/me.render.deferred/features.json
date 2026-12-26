@@ -1,0 +1,16 @@
+{
+  "features": [
+    {
+      "id": "deferred",
+      "name": "Deferred rendering",
+      "area": "Performance",
+      "what": "Writes surfaces first and lights every pixel once. The picture is the same as with clustered forward, the default.",
+      "when": "Much overdraw of opaque things under many lamps. Measure it: ordinary scenes are as fast or faster in forward. Not with msaa.",
+      "cost": "GPU at 1080p: 24 walls behind each other with 256 lamps 2.5 instead of 10 ms, ordinary scenes 0-16 % slower. 41 MB.",
+      "on": {"Rendering.renderPath": "deferred"},
+      "choice": "Rendering.renderPath",
+      "settings": ["Rendering.renderPath"],
+      "docs": ["packages/me.render.deferred/index"]
+    }
+  ]
+}

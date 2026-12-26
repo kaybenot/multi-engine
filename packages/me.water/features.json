@@ -1,0 +1,15 @@
+{
+  "features": [
+    {
+      "id": "water",
+      "name": "Water",
+      "area": "Graphics",
+      "what": "Oceans, lakes and rivers with waves, foam, refraction, underwater view; things float on it.",
+      "when": "Any water in view. A blue plane does not look like water.",
+      "cost": "GPU: medium, by quality level.",
+      "components": ["WaterSurface", "Buoyancy"],
+      "settings": ["quality.waterQuality"],
+      "docs": ["packages/me.water/index"]
+    }
+  ]
+}

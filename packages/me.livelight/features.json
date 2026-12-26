@@ -1,0 +1,32 @@
+{
+  "features": [
+    {
+      "id": "surfaceCache",
+      "name": "Surface cache GI",
+      "area": "Graphics",
+      "what": "Bounced light kept on patches of the surfaces in view: calm, also from what is off screen, no bake.",
+      "when": "Rooms, doors, a day cycle, generated worlds.",
+      "cost": "GPU at 1440p: Low 1, Medium 2.5, High 3 ms with ray tracing hardware, more without.",
+      "effects": ["surfaceCache"],
+      "on": {"quality.surfaceCacheQuality": {"not": 0}},
+      "gpu": "surfaceCache",
+      "playerOption": ["GraphicsSettings.SurfaceCache"],
+      "settings": ["quality.surfaceCacheQuality", "quality.liveLightPlaces"],
+      "docs": ["manual/12-shadows-and-gi", "packages/me.livelight/index"]
+    },
+    {
+      "id": "liveLight",
+      "name": "Ray traced light and reflections",
+      "area": "Graphics",
+      "what": "The finest live light, mirrors that show what is off screen, ray traced sun shadows.",
+      "when": "Strong cards, polished surfaces, many moving things. Turn surfaceCache on too, for everyone else.",
+      "cost": "GPU at 1440p: Low 1, Medium 2.5, High 3.5 ms.",
+      "effects": ["liveLight"],
+      "on": {"quality.liveLightQuality": {"not": 0}},
+      "gpu": "rayTracing",
+      "playerOption": ["GraphicsSettings.LiveLight"],
+      "settings": ["quality.liveLightQuality", "quality.liveLightPlaces", "quality.liveLightUpdates", "quality.liveLightCharacters"],
+      "docs": ["manual/12-shadows-and-gi", "packages/me.livelight/index"]
+    }
+  ]
+}

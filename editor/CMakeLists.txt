@@ -25,6 +25,7 @@ add_library(me_editor SHARED
     src/ToolRegistryImpl.cpp
     src/BuiltinTools.cpp
     src/BuiltinToolsProject.cpp
+    src/EngineFeatures.cpp
     src/Screenshot.cpp
     src/AgentMode.cpp
     src/AgentTools.cpp

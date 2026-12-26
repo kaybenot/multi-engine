@@ -69,6 +69,9 @@ const char* kInstructions =
     "paths), then act with editor_ui_action (click, setValue, select, key ... by path); wait with editor_wait instead of polling. "
     "Screenshots (editor_screenshot, view_screenshot) only to judge how something looks. In play mode: play_run with inputs, "
     "play_pointer for the mouse, ui_interact for the game's UI; a built game: game_build(run, background) and build_client_*.\n"
+    "- engine_features lists what the engine can do, with its state in the project, what is missing and what it costs. Look at it when you "
+    "set up how a game looks or performs or make its graphics menu, so that nothing useful is left out because you did not know of it. "
+    "Choose freely: more features cost frame time, and leaving some out needs no explanation.\n"
     "- Units: metres, Y is up, angles in radians. Asset references accept project paths like 'Assets/Models/Tree.fbx'.\n"
     "- Packages (physics, rendering, database, version control, profiler, ...) add tools with their own prefixes.";
 
