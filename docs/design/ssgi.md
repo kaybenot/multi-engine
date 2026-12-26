@@ -536,4 +536,4 @@ Transparent materials take the cell as if light probes stood there (`meAddGiVolu
 
 **Test**: `render_tests --gi-transparent-only`. In a room with a window a matte card reads 0.063 as an opaque surface and 0.056 as a transparent one (0.548 with the sky's light), a smooth pane 0.017 and 0.011 (0.237). In the open 0.184 and 0.187. The camera moving past changes the transparent card by no more a frame than the opaque one.
 
-**Cost.** The pass does not depend on the resolution: 31 thousand lookups of places (4 texels each) and a million weights a frame, 960 groups of 32 threads, and 0.5 MB of memory. A transparent pixel makes two more lookups in a small texture.
+**Cost.** The pass does not depend on the resolution: 31 thousand lookups of places (4 texels each) and a million weights a frame, 960 groups of 32 threads, and 0.5 MB of memory. A transparent pixel makes two more lookups in a small texture. On an RTX 3070 (the demo at 2560×1440, High, day and night, two places) the pass takes 0.017–0.018 ms with every method, and drawing the transparent surfaces costs the same as without it (0.40–0.43 ms, nearly all of it the picture behind the glass).
