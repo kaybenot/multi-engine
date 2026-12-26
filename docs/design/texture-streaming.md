@@ -93,6 +93,7 @@ screen waits for this and for `loadingAssets() == 0`.
 | UI, editor previews (`textureView`) | the texture is loaded whole and stays |
 | Decals and light patterns (`textureAtLeast`) | the levels their atlas has room for |
 | Pictures of far plants (`me.vegetation`) and of reflection probes baked in the editor | wait for `materialTexturesAtLeast` |
+| Assets loaded ahead (`Assets.PreloadAsync`, `Maps.PreloadAsync`) | small levels on the card; the sharp ones come when they are seen |
 | Reflection probes on demand | wait for the probe's surroundings, two seconds at most |
 | Editor screenshots | wait until the view is sharp, 300 frames at most |
 | A texture with **Always sharp** in its import settings | is never streamed |
@@ -108,7 +109,8 @@ screen waits for this and for `loadingAssets() == 0`.
 | `GraphicsSettings.TextureMemoryMB` | C#, for the game's menu | the quality level's |
 | Always sharp | a texture's import settings | off |
 
-"Textures on the GPU" and "Textures getting sharper" in the performance statistics say how it goes.
+"Textures on the GPU" and "Textures getting sharper" in the performance statistics say how it goes. "Textures needed" is what the
+picture would take without the limit: while it is below the limit, another limit changes nothing.
 
 ## Tested, and not
 
