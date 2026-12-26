@@ -137,6 +137,10 @@ void csPatchArguments(uint3 id : SV_DispatchThreadID)
     const float day = patchDay(), before = asfloat(liveArguments[4]);
     liveArguments[4] = asuint(day);
     liveArguments[5] = asuint(before > 0.0 ? max(day / before, 1e-6) : 0.0);
+    // how many patches of the last update saw their light change: from one in 25 on nobody rests, for as long as it lasts and a little longer
+    const float changing = min(float(liveArguments[6]) * 25.0 / max(float(liveArguments[3]), 64.0), 1.0);
+    liveArguments[6] = 0;
+    liveArguments[7] = asuint(max(changing > 0.2 ? changing : 0.0, asfloat(liveArguments[7]) * 0.97));
     const uint list = lp.counts.y;
     const uint wanted = min(liveRequests[list ^ 1], lp.counts.w);
     liveArguments[0] = (wanted + 31) / 32;
@@ -151,12 +155,14 @@ void csPatchArguments(uint3 id : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void csPatchAsk(uint3 id : SV_DispatchThreadID)
 {
-    if (any(id.xy >= uint2(lp.low.xy)))
+    // One low-resolution pixel out of 4 x 4, another one in every frame: a patch covers many times that.
+    LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z ^ 0x3C3C3C3Cu);
+    const uint2 low = id.xy * 4 + uint2(random.next2() * 4.0);
+    if (any(low >= uint2(lp.low.xy)))
         return;
     LivePixel px;
-    if (!livePixel(min(int2(id.xy) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
+    if (!livePixel(min(int2(low) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
         return;
-    LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z ^ 0x3C3C3C3Cu);
     const bool now = lp.patches2.w > 0.5;
     const uint level = patchLevel(px.depth, random.next());
     const float size = liveSize(level);
@@ -216,7 +222,6 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
             if (near == LIVE_NONE || livePlaces[near].count < 2.0)
                 continue;
             m.light = livePlaces[near].light;
-            m.sun = livePlaces[near].sun;
             m.count = min(livePlaces[near].count, 8.0);
             p = livePatches[near];
             patchWrite(p, patchRead(p), min(patchFrames(p), 8.0), 0.0);
@@ -290,7 +295,6 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     now.cocg = 0.0;
     now.open = 0.0;
     float3 light = 0.0, lamps = 0.0;
-    float sun = 0.0;
     const uint looks = max(rays / 4, 1u);
     float3 p = anchor;
     for (uint r = 0; r < rays; ++r)
@@ -308,7 +312,6 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
                 p += n * (lift - under.t + 0.004);
             if (under.t < 0.0 || !liveClear(anchor, p))
                 p = anchor;
-            sun += liveSunReaches(p, n, random.next2()) / float(looks);
             lamps += liveLampLight(p, n, uint(lp.cache.w), random) / float(looks);
         }
         // directions as csLiveTrace chooses them
@@ -363,6 +366,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     // The long one is then cut to about the length of the short one, and grows again.
     const float is = now.y.x * (0.282095 * LIVE_SMALL);
     const float shortly = patchShort();
+    uint changes = 0;
     const float2 lately = patchFloats(patch.spare.y);  // the short average, how far a frame is off it
     if (known < 4.0 || lately.x == 0.0)
         patch.spare.y = patchHalfs(float2(is, is * 0.5));
@@ -374,8 +378,12 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         if (mean - was > 0.25 * mean + 1.5 * noise || was - mean > 0.1 * was + noise)
         {
             frames = min(frames, shortly);
+            ++changes;
             count = min(count, shortly);
         }
+        // half way to that: it looks again in the next frame, rested or not, so that a change is not noticed late for want of looks
+        else if (mean - was > 0.12 * mean + 0.75 * noise || was - mean > 0.05 * was + 0.5 * noise || abs(is - lately.x) > 3.0 * noise)
+            liveAsk(place, true);
         patch.spare.y = patchHalfs(float2(mean, noise));
     }
     // A lamp that was just switched needs no guess: what it can change here at most, next to the light there is, says how much
@@ -389,11 +397,14 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     float lampFrames = min(count, LIVE_LAMP_FRAMES);
     if (news > 0.0)
     {
+        ++changes;
         const float window = max(1.2 * (news + meLuminance(m.light)) / news, 2.0);
         frames = min(frames, window);
         count = min(count, window);
         lampFrames = min(lampFrames, max(window - 2.0, 1.0));
     }
+    if (changes > 0)
+        InterlockedAdd(liveArguments[6], 1);
     const PatchLight before = patchRead(patch);
     const float part = 1.0 / frames;
     now.y = lerp(before.y, now.y, part);
@@ -410,7 +421,6 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         livePatchGuide[first + b] = patchHalfs(lerp(float2(guide[b * 2], guide[b * 2 + 1]), float2(found[b * 2], found[b * 2 + 1]), learn));
 
     livePlaces[place].light = lampsNow + lerp(max(m.light - lampsBefore, 0.0), light, 1.0 / count);
-    livePlaces[place].sun = lerp(m.sun, sun, 1.0 / count);
     livePlaces[place].count = count;
 }
 

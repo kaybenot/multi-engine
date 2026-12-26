@@ -259,12 +259,14 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
     posed_.clear();
     waiting_.clear();
     inside_.clear();
+    moved_.clear();
     for (size_t i = 0; i < items.size(); ++i) {
         if (!all.near[i]) continue;
         Kept& k = all.now[i];
         asked += k.entity != 0;
         seen += k.entity != 0 && k.seen;
         if (k.mesh.indexCount < 3 || lookOf(k.material).transparent) continue;
+        if (k.moves || (!k.seen && !first && k.entity)) moved_.push_back({{k.position[0], k.position[1], k.position[2]}, k.radius});
         if (k.posed) {
             posed_.push_back(static_cast<uint32_t>(i));
             continue;

@@ -36,6 +36,7 @@ struct LiveParams
     float4 treeShift;  // xyz: the tree's space - render space
     // the surface cache: lamps that were just switched, xyz in the cache's space, w = how much of their light is news (0: the list ends)
     float4 switched[8];
+    float4 wakes[8];   // around what moved or was switched lately, xyz in the cache's space, w = radius (0: the list ends): no patch rests there
 };
 struct LiveInstance
 {
@@ -635,6 +636,23 @@ void liveAsk(uint place, bool urgent, bool now = false)
     if (before == update)
         return;
     const uint list = now ? lp.counts.y ^ 1 : lp.counts.y;
+    // A patch that has come to rest needs no new light in every frame, and one that only rays see even less. When many notice that the
+    // light changes (csPatchArguments), all of them are asked again.
+    if (!urgent)
+    {
+        const float knows = livePlaces[place].count, rest = 0.5 * lp.cache.z;
+        const float often = now ? (knows < 16.0 ? 1.0 : knows < rest ? 0.5 : 0.25) : (knows < 4.0 ? 1.0 : knows < 16.0 ? 0.5 : 0.17);
+        LiveRandom turn = liveRandom(place ^ 0x5A5A5A5Au, lp.table.z);
+        if (turn.next() > max(often, asfloat(liveArguments[7])))
+        {
+            bool awake = false;
+            const float3 at = livePlaces[place].anchor;
+            for (uint w = 0; w < 8 && !awake && lp.wakes[w].w > 0.0; ++w)
+                awake = distance(at, lp.wakes[w].xyz) < lp.wakes[w].w;
+            if (!awake)
+                return;
+        }
+    }
 #else
     if (before == lp.table.z && !urgent)
         return;
