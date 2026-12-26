@@ -42,12 +42,13 @@ float2 meScreenPrevUv(float3 positionWS, float4x4 prevViewProj, out float prevDe
 float2 meScreenReproject(float2 uv, float2 motion) { return uv - motion; }
 
 // How much a history texel at the reprojected position can be trusted (0..1): depths relative to each
-// other (5% plus a bit for far, grazing surfaces), normals within ~25 degrees.
+// other (5% plus a bit for far, grazing surfaces), and normals: fully within ~25 degrees, not at all from 60 on. (With less
+// tolerance the folds of a curtain, which a low resolution samples elsewhere every frame, lost their history in motion.)
 float meScreenHistoryWeight(float depthNow, float depthPrev, float3 normalNow, float3 normalPrev)
 {
     float dz = abs(depthNow - depthPrev) / max(depthNow, 1e-3);
     float wz = saturate(1.0 - dz * 20.0);
-    float wn = saturate((dot(normalNow, normalPrev) - 0.9) * 10.0);
+    float wn = saturate((dot(normalNow, normalPrev) - 0.5) * 2.5);
     return wz * wn;
 }
 
@@ -100,15 +101,64 @@ float3 meOctDecode(float2 e)
     return normalize(n);
 }
 
+// The difference to the neighbor nearer in depth. At the edge of the picture a neighbor is the pixel itself (callers clamp it to the
+// picture): its difference of zero would always win and leave no normal at all.
+float3 meScreenNearerStep(float3 p, float3 before, float3 after)
+{
+    float3 a = after - p, b = p - before;
+    if (dot(a, a) == 0.0)
+        return b;
+    return dot(b, b) == 0.0 || abs(a.z) < abs(b.z) ? a : b;
+}
+
 // A normal rebuilt from view-space positions of a pixel and its neighbors (pixels the prepass left
 // without a normal: alpha-clipped surfaces). Of each pair of neighbors the nearer one in depth, so the
 // normal does not bend over an edge. Returns a view-space normal facing the camera.
 float3 meScreenNormalFromPositions(float3 p, float3 left, float3 right, float3 up, float3 down)
 {
-    float3 dx = abs(right.z - p.z) < abs(p.z - left.z) ? right - p : p - left;
-    float3 dy = abs(down.z - p.z) < abs(p.z - up.z) ? down - p : p - up;
-    float3 n = normalize(cross(dy, dx));
+    float3 n = cross(meScreenNearerStep(p, up, down), meScreenNearerStep(p, left, right));
+    float size = length(n);
+    if (!(size > 0.0))
+        return normalize(-p);
+    n /= size;
     return dot(n, -p) < 0.0 ? -n : n;
+}
+
+// The same from the depth pyramid (mip 0) at a full-resolution pixel whose view-space position is p. full: xy = the picture's size, zw = 1 / it.
+float3 meScreenDepthNormal(Texture2D<float4> pyramid, int2 pixel, float3 p, float4 uvToView, float4 full)
+{
+    float3 around[4];
+    const int2 offsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    for (int i = 0; i < 4; ++i)
+    {
+        int2 q = clamp(pixel + offsets[i], int2(0, 0), int2(full.xy) - 1);
+        around[i] = meScreenViewPosition((float2(q) + 0.5) * full.zw, pyramid.Load(int3(q, 0)).r, uvToView);
+    }
+    return meScreenNormalFromPositions(p, around[0], around[1], around[2], around[3]);
+}
+
+// The world normal of the surface a low-resolution texel stands for: the mean of 4 x 4 pixels of the normal texture (a: 0 = none),
+// `spacing` pixels apart, on the plane the depth describes at `pixel`. After a deferred base pass that texture holds the normals *after* the
+// normal map: one pixel is one thread of a woven cloth, neighboring texels looked like different surfaces, and neither filters nor
+// histories nor upsampling mixed them (squares that flickered).
+float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normals, int2 pixel, float depth, float spacing, float4 uvToView, float4 full,
+                             float4x4 invView)
+{
+    float3 p0 = meScreenViewPosition((float2(pixel) + 0.5) * full.zw, depth, uvToView);
+    float3 plane = meScreenDepthNormal(pyramid, pixel, p0, uvToView, full);
+    float3 sum = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        int2 q = pixel + int2(round((float2(i & 3, i >> 2) - 1.5) * spacing));
+        if (any(q < 0) || any(q >= int2(full.xy)))
+            continue;
+        float4 n = normals.Load(int3(q, 0));
+        if (n.a < 0.5)
+            continue;
+        float3 pq = meScreenViewPosition((float2(q) + 0.5) * full.zw, pyramid.Load(int3(q, 0)).r, uvToView);
+        sum += normalize(n.xyz * 2.0 - 1.0) * exp(-abs(dot(plane, pq - p0)) / max(depth, 1e-3) * 200.0);
+    }
+    return dot(sum, sum) > 1e-4 ? normalize(sum) : normalize(mul(invView, float4(plane, 0.0)).xyz);
 }
 
 // ------------------------------------------------------------------------------ YCoCg

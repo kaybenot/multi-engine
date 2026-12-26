@@ -87,7 +87,7 @@ private:
     };
     struct TargetState {
         Image historyA[2], historyB[2], historyC[2];  // accumulation, written in turn
-        Image finalA, finalB;                          // after the filter: what materials read
+        Image finalA[2], finalB[2];                    // what materials read, and last frame's
         Image surfaces;                                // what the trace asks about its samples (csSsgiSurfaces), made every frame
         uint32_t current = 0;                          // the history set written last
         uint32_t frame = 0;
@@ -103,7 +103,7 @@ private:
     rhi::Device* ctx_ = nullptr;
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
-    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {};
+    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {};
     LeanForms leanTrace_;
     Image black_, white_;
     std::unordered_map<uint32_t, TargetState> targets_;
