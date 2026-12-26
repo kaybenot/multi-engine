@@ -108,7 +108,7 @@ struct FrameData {
     float origin[4];        // xyz = the render origin: world = render space + origin (camera-relative rendering)
     float screenShadows[4]; // x = 1 contact shadows of the main light (binding 20)
     float reserved0[4];     // always 0 (where shaders compiled with the removed probe GI read their "GI on" flag)
-    float ssgi[4];          // x = 1 screen-space global illumination (bindings 21-23), y = intensity, zw = its resolution
+    float ssgi[4];          // x = 1 screen-space global illumination (bindings 21-23), 2 also its grid for transparent surfaces (38), y = intensity, zw = its resolution
     float wind[4];          // xy = where the wind blows to (x, z), z = m/s, w = gusts 0..1 (me_wind.slang)
     float wind2[4];         // x = 2 pi / size of the gusts, y = their phase
     float probes[16];       // light probes (bindings 26-28; ProbeLights::frameData)
@@ -127,7 +127,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 34;
+constexpr uint32_t kFrameBindings = 35;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

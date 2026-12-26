@@ -616,8 +616,8 @@ bool ScreenEffects::colorHistoryHasMips(uint32_t target) const {
     return it != targets_.end() && it->second.historyMips;
 }
 
-void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure) {
-    if (!ready_ || !color || !framePyramid_) return;
+RGTexture ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, float preExposure) {
+    if (!ready_ || !color || !framePyramid_) return {};
     ME_PROFILE_SCOPE("Render: color history");
     TargetState& t = targets_[target];
     const RGTextureDesc d = g.desc(color);
@@ -629,13 +629,14 @@ void ScreenEffects::recordColorHistory(RenderGraph& g, uint32_t target, uint32_t
         t.ssrActive = false;
     }
     if (!ensure(t.history, "Color History", d.width, d.height, kHdr, rhi::texture_usage::Storage | rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst))
-        return;
+        return {};
     const RGTexture history = frameHistory_ ? frameHistory_ : import(g, "Color History", t.history, false);
     frameHistory_ = {};
-    if (!recordColorMips(g, frameIndex, "Color History", color, framePyramid_, nullptr, t.history, history)) return;
+    if (!recordColorMips(g, frameIndex, "Color History", color, framePyramid_, nullptr, t.history, history)) return {};
     t.history.valid = true;
     t.historyMips = true;  // (also the depth in alpha)
     t.historyExposure = preExposure;
+    return history;
 }
 
 RGTexture ScreenEffects::recordSceneBehind(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color, RGTexture depth, const Mat4& invProj, RGTexture behind) {

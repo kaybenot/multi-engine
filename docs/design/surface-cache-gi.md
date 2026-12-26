@@ -117,7 +117,7 @@ To be measured on a graphics card: the cost of each quality next to SSGI and liv
 
 - **Reflections of its own**: rough surfaces take theirs from the harmonics, as with SSGI; smooth ones from the screen, probes, or live light's rays.
 - **Shapes smaller than a patch** come from the screen only: what hides them there takes their shading away.
-- **Transparent surfaces, particles, fog and water** keep the bake or the sky, as with the other live methods.
+- **Transparent surfaces and lit particles** take the light of the surfaces around them, from a coarse grid ([ssgi](ssgi.md), section 24). **Fog and water** keep the bake or the sky, as with the other live methods.
 - **Terrain vegetation** and plants with their own renderer are not in the scene for rays.
 
 ## 10. Flicker in detailed scenes (found with Intel's Sponza)
