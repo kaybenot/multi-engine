@@ -6189,6 +6189,15 @@ static void testPerformance() {
         std::printf("  perf::frame() with %u metrics: %.2f us\n", perf::count(), us);
         CHECK(us < 50.0);
     }
+    // FPS: the frames over their time. The mean of every frame's own rate would be several times too high here.
+    for (int i = 0; i < 20; ++i) {
+        busyWait(i % 2 ? 12.0 : 0.5);
+        perf::frame();
+    }
+    perf::Stats fps, frameTime;
+    CHECK(perf::stats(perf::Stat::Fps, 20, fps) && perf::stats(perf::Stat::FrameTime, 20, frameTime));
+    CHECK(std::abs(fps.average * frameTime.average - 1000.0f) < 1.0f && fps.average < 200.0f && fps.max > fps.average * 2.0f);
+    CHECK(std::abs(fps.low1 * frameTime.high1 - 1000.0f) < 1.0f);
     // per-frame sums and times
     const perf::MetricId spawned = perf::metric("Test: spawned", perf::Unit::Count, perf::Kind::PerFrame, "Tests");
     const perf::MetricId timed = perf::metric("Test: timed", perf::Unit::Milliseconds, perf::Kind::Time, "Tests");
