@@ -248,7 +248,7 @@ bool LiveLight::prepareCache(uint32_t places, uint32_t updates, bool patches) {
     clear_ = true;
     const uint64_t known = patches ? places : 1;
     if (make(keys_, uint64_t{places} * 4, 0, "Live light keys") && make(places_, uint64_t{places} * kPlaceBytes, 0, "Live light places") &&
-        make(requests_, (kListStart + uint64_t{list} * 2) * 4, 0, "Live light requests") && make(arguments_, kArgumentsBytes, rhi::buffer_usage::Indirect | rhi::buffer_usage::TransferSrc, "Live light arguments") &&
+        make(requests_, (kListStart + uint64_t{list} * 2) * 4, 0, "Live light requests") && make(arguments_, kArgumentsBytes, rhi::buffer_usage::Indirect, "Live light arguments") &&
         make(patchData_, known * kPatchBytes, 0, "Surface cache patches") && make(patchGuides_, known * kPatchGuideBytes, 0, "Surface cache directions"))
         return true;
     for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_}) destroy(*b);
@@ -543,26 +543,12 @@ bool LiveLight::recordPatches(const ExtensionTraceInputs& in, const std::shared_
                 dispatch(c.cmd, *v, PatchSweep, {}, placeCount_ / 64, 1);  // (all but a part of it only looks whether the day changed)
                 computeBarrier(c.cmd);
             }
-            dispatch(c.cmd, *v, PatchAsk, own, (groupsX + 3) / 4, (groupsY + 3) / 4);  // (a pixel out of 4 x 4)
+            dispatch(c.cmd, *v, PatchAsk, own, groupsX, groupsY);
             computeBarrier(c.cmd);
             if (!v->updates) return;
             dispatch(c.cmd, *v, PatchArguments, {}, 1, 1);
             computeBarrier(c.cmd);
             dispatch(c.cmd, *v, PatchUpdate, {}, 0, 0, true);
-            if (std::getenv("ME_SC_COUNT")) {  // TEMPORARY
-                static rhi::Buffer back[3];
-                static int at = 0;
-                if (!back[0]) for (auto& b : back) b = device_->createBuffer({32, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "count"});
-                if (at >= 3) {
-                    device_->invalidate(back[at % 3], 0, 32);
-                    const auto* w = static_cast<const uint32_t*>(device_->mapped(back[at % 3]));
-                    float f; std::memcpy(&f, w + 7, 4);
-                    if (at % 10 == 0) std::printf("COUNT %d updates %u changing %u awake %.2f\n", at, w[3], w[6], double(f));
-                }
-                c.cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderWrite, rhi::stage::Copy, rhi::access::TransferRead});
-                c.cmd.copyBuffer(arguments_.buffer, back[at % 3], rhi::BufferCopy{0, 0, 32});
-                ++at;
-            }
             computeBarrier(c.cmd);
         };
     });

@@ -155,14 +155,13 @@ void csPatchArguments(uint3 id : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void csPatchAsk(uint3 id : SV_DispatchThreadID)
 {
-    // One low-resolution pixel out of 4 x 4, another one in every frame: a patch covers many times that.
-    LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z ^ 0x3C3C3C3Cu);
-    const uint2 low = id.xy * 4 + uint2(random.next2() * 4.0);
-    if (any(low >= uint2(lp.low.xy)))
+    // (Every pixel: with one out of 16, what a moving camera uncovers had no patches in time and showed up to twice too bright.)
+    if (any(id.xy >= uint2(lp.low.xy)))
         return;
     LivePixel px;
-    if (!livePixel(min(int2(low) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
+    if (!livePixel(min(int2(id.xy) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
         return;
+    LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z ^ 0x3C3C3C3Cu);
     const bool now = lp.patches2.w > 0.5;
     const uint level = patchLevel(px.depth, random.next());
     const float size = liveSize(level);

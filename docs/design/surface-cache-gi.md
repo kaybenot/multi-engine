@@ -37,7 +37,7 @@ What is different here:
 |---|---|
 | Sweep | forgets patches nobody asked for in 180 frames, a 32nd of the table per frame; dims all of them when the day grew darker (section 10) |
 | Ask | every low-resolution pixel finds the patch it lies on, or makes it, and puts it on this frame's list |
-| Update | per patch: one direction of the walls, the sun and a lamp from points on the patch, and rays into the half sphere (table below), each lit by the patch it hits |
+| Update | per patch: one direction of the walls, a lamp from points on the patch, and rays into the half sphere (table below), each lit by the patch it hits |
 | Gather | per low-resolution pixel: 3 or 4 patches around it at random places within a patch's size, put together; one short way over the screen for what is smaller than a patch, unless ambient occlusion is on: it then does that, no farther than a patch reaches |
 | SSGI temporal, filter | 12 frames, three filter passes |
 
@@ -51,6 +51,7 @@ What is different here:
 - **A patch** is a place (48 bytes) and 32 bytes more: luminance as L1 harmonics, chroma on average, the share of the sky, its walls, a short average. The directions of its light take another 128 bytes (64 parts of the sphere). 212 bytes with its key: 53 MB for 256 k.
 - **New patches** begin with what a larger or smaller one at the spot knows, or one beside it, else with more rays. In a pixel's sum they weigh little for their first eight frames.
 - **What only rays see is coarse** (`liveCoarse`): a hit looks its light up in patches of 2 m and larger, a quarter of the ray's way. The sun is asked for at every hit with a ray of its own, because a sunlit spot is smaller than that. Section 10 says why.
+- **Settled patches rest.** On the screen a settled patch is updated in every fourth frame, one that only rays see in every sixth. Section 11 says what wakes them.
 - **When more patches are asked for than a frame can update**, chance decides, weighted by need: new patches on the screen first, settled ones and those only rays see last. A full bucket of the table gives the place that was unused longest to the new patch.
 - **A pixel's direction is that of the surface, not of its normal map**: the mean of 4 x 4 normals around it that lie in one plane. One woven cloth would otherwise be split over patches of every direction.
 - **Several views** in a frame (split screen, the editor) share the table; the first one updates it.
@@ -61,11 +62,11 @@ Two rooms can lie in one cell. Live light asks with a ray whether a place's anch
 
 So a patch measures the way to the next wall along its surface in eight directions, one per frame. Along a straight wall the inverse of the distance is a cosine of the angle, so two directions give the wall between them exactly. In a corner between two directions the walls of either side are continued until they meet. The distances are stored as logarithms in a byte (steps of 2.5 %).
 
-What did not work: distances on a linear scale (a patch made 2 cm from a wall had it at 0 or 5 cm: light got through), interpolating the distances themselves, and moving a patch's rays away from its anchor by the measured distance. Rays now start at a random point of the patch if a short ray from the anchor gets there, else at the anchor.
+What did not work: distances on a linear scale (a patch made 2 cm from a wall had it at 0 or 5 cm: light got through), interpolating the distances themselves, and moving a patch's rays away from its anchor by the measured distance. Rays now start at a random point of the patch if there is surface under it and a short ray from the anchor gets there, else at the anchor (section 11).
 
 ## 5. Following changes
 
-A patch averages *Settle Frames* (24), and two to four times as many while its light does not change. A second, short average runs beside it (6 to 16 frames, the more the fewer rays a patch has). When the two are further apart than the noise explains, the long one is cut to the length of the short one and grows again.
+A patch averages *Settle Frames* (24), and up to twice as many while its light does not change (*Low* 2, *Medium* 1.5, *High* 1 times). A second, short average runs beside it (6 to 16 frames, the more the fewer rays a patch has). When the two are further apart than the noise explains, the long one is cut to the length of the short one and grows again.
 
 Live light's notes say this did not work there, and the reason holds: rare bright rays look like more light. Therefore more light needs a clearer difference (25 % and 1.5 times the noise) than less light (10 % and the noise). Without the detection a closed door leaves light in the room for seconds.
 
@@ -146,10 +147,34 @@ Live light uses 1 m for its hits: it asks for no exact sun there, and 2 m made t
 
 **The light of noon stayed through half of the night.** Averages of 24 frames, passed on from patch to patch, take hundreds of frames to forget light that is 4000 times brighter. `csPatchArguments` now compares how bright the sun and the sky are with the frame before, and `csPatchSweep` dims every patch in the table by as much and shortens its average. The lamps' share stays. When the day grows brighter only the averages get shorter: lamplight must not flash. `livelight_tests --only night`: the room is at its night level within 120 frames, before it was seven times too bright after 240.
 
-**At *Low* the light rose and fell with a still camera.** The short average that notices changes (section 5) covered six frames. With four rays per patch that is too few: noise passed for a change, the long average was cut, and the patch began anew. The short one now covers 16 frames at *Low*, 8 at *Medium* and 6 at *High*, and a patch whose light does not change averages four, three and two times *Settle Frames*. Slow unevenness in `ssgi_quality --scene contact` at *Low*: 5.4 % before, 1.7 % now (*Medium* 1.7 %).
+**At *Low* the light rose and fell with a still camera.** The short average that notices changes (section 5) covered six frames. With four rays per patch that is too few: noise passed for a change, the long average was cut, and the patch began anew. The short one now covers 16 frames at *Low*, 8 at *Medium* and 6 at *High*, and a patch whose light does not change averages longer than *Settle Frames* (section 5). Slow unevenness in `ssgi_quality --scene contact` at *Low*: 5.4 % before, 1.7 % now (*Medium* 1.7 %).
 
 **Without ray tracing units the table began with whatever was in its memory.** The order to clear it was lost while the scene's trees were still being built.
 
 `livelight_tests --only crowded` moves a camera past 400 boxes with a table and a budget that are too small.
 
 What is left: dim corners take a second or two until every bounce is there, and *Low* in motion is off by twice as much as *High*.
+
+## 11. Patches that rest, and light that was not there
+
+**Cost.** On an RTX 3070 at 2560 x 1440 the patches' update was more than half of the method (*Low* 2.0 of 3.8 ms, *Medium* 3.2 of 6.0), with a still camera as much as in motion: every patch in view was updated in every frame. Now a settled one is updated in every second to sixth frame. Sponza at *Low*, 480 x 270: about 15 000 updates a frame while the camera moves, 4000 to 6000 once it stands. In motion the update costs what it did. The times on a card with this change are still to be measured.
+
+A patch that is looked at less often notices less. With nothing else, the closed door of the tests left half of its light in the room after a second. So patches are woken:
+
+- around what moved (five times its size), around a lamp that was switched or carried (its range), and everywhere when the sun jumps, for 120 frames (`LiveLight::wakePatches`);
+- everywhere, for a while, when one updated patch in 25 sees its light change (`csPatchArguments`);
+- a patch whose new light looks half like a change looks again in the next frame.
+
+What did not work:
+
+| Tried | Result |
+|---|---|
+| Asking from one pixel in 16 per frame | what a moving camera uncovers had no patches in time: a tenth of the blocks off by 26 % instead of 11 %, 7 % too bright on average |
+| New patches forget their first frames faster (a half or a whole frame's growth instead of a quarter) | in motion a tenth of the blocks off by 14 % and 17 % |
+| Twice the rays until a patch has 24 frames | no difference after a move |
+
+So after a move the light still takes about two seconds to come to rest.
+
+**Sky in the shade.** Rays started anywhere in a patch's cell, in the plane of its anchor. Next to a round pillar or a fold of cloth that is a point in the air, and from there a ray sees the sky the pillar never does. A short ray now looks for the surface under the point; without one the ray starts at the anchor. A pillar that sees next to no sky, only the sky's direct light: 4.1 thousandths before, 2.5 now, where about 1.3 are right (the path tracer's light and the renderer's own reflections and black level). The purple floor in the shade by day is in the path tracer's picture too.
+
+**White squares on dark cloth.** The short way over the screen adds a noisy difference, and on very dark cloth it could take away more light than there was. Screen-space GI's accumulation made squares of 8 pixels out of that, brighter and brighter, and they stayed. The light a pixel gathers is now never below nothing, and has no more direction or color than light can have. On the RTX 3070, three starts: none, where up to 913 white pixels were before.
