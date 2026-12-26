@@ -306,6 +306,24 @@ float quantile(float* v, uint32_t n, double q) {
     return a + static_cast<float>((pos - lo) * (b - a));
 }
 
+// FPS is a rate: its average is the frames over their time, not the average of every frame's own rate. That one says 325
+// for frames of 1.6 and 30 ms in turns, when a second has 63 of them. The frames without a rate (the first one) are left out.
+struct Mean {
+    explicit Mean(bool rate) : rate_(rate) {}
+    void add(double v) {
+        if (rate_ && v <= 0) return;
+        sum_ += rate_ ? 1.0 / v : v;
+        ++n_;
+    }
+    float value() const { return n_ == 0 ? 0.0f : static_cast<float>(rate_ ? n_ / sum_ : sum_ / n_); }
+
+private:
+    bool rate_;
+    double sum_ = 0;
+    uint32_t n_ = 0;
+};
+bool isFrameRate(MetricId metric) { return metric == perf::id(Stat::Fps); }
+
 void csvName(std::string& out, const MetricInfo& info) {
     out += '"';
     for (const char* c = info.name; *c; ++c) {
@@ -367,8 +385,9 @@ bool finishBenchmark() {
         std::vector<float>& c = columns[i];
         if (c.empty()) continue;
         const MetricInfo& mi = info(static_cast<MetricId>(i));
-        double total = 0;
-        for (float v : c) total += v;
+        const bool rate = isFrameRate(static_cast<MetricId>(i));
+        Mean total(rate), low(rate), high(rate);
+        for (float v : c) total.add(v);
         std::sort(c.begin(), c.end());
         auto q = [&](double p) {
             const double pos = p * static_cast<double>(c.size() - 1);
@@ -376,18 +395,17 @@ bool finishBenchmark() {
             return lo + 1 < c.size() ? c[lo] + static_cast<float>((pos - lo) * (c[lo + 1] - c[lo])) : c[lo];
         };
         const size_t k = std::max<size_t>(1, static_cast<size_t>(std::ceil(c.size() * 0.01)));
-        double low = 0, high = 0;
         for (size_t j = 0; j < k; ++j) {
-            low += c[j];
-            high += c[c.size() - 1 - j];
+            low.add(c[j]);
+            high.add(c[c.size() - 1 - j]);
         }
         csvName(sum, MetricInfo{mi.name, "", Unit::Count, mi.kind, false});
         sum += ',';
         sum += unitName(mi.unit);
         sum += ',';
         sum += mi.group;
-        for (float v : {static_cast<float>(total / c.size()), c.front(), c.back(), q(0.5), q(0.95), q(0.99),
-                        static_cast<float>(low / k), static_cast<float>(high / k)}) {
+        for (float v : {total.value(), c.front(), c.back(), q(0.5), q(0.95), q(0.99),
+                        low.value(), high.value()}) {
             sum += ',';
             appendValue(sum, v);
         }
@@ -570,15 +588,16 @@ bool stats(MetricId id, uint32_t frames, Stats& out) {
     if (n == 0) return false;
     thread_local float scratch[kHistory];
     copyNewest(*m, n, scratch);
-    double sum = 0;
+    const bool rate = isFrameRate(id);
+    Mean all(rate), low(rate), high(rate);
     float lo = scratch[0], hi = scratch[0];
     for (uint32_t i = 0; i < n; ++i) {
-        sum += scratch[i];
+        all.add(scratch[i]);
         lo = std::min(lo, scratch[i]);
         hi = std::max(hi, scratch[i]);
     }
     out.samples = n;
-    out.average = static_cast<float>(sum / n);
+    out.average = all.value();
     out.min = lo;
     out.max = hi;
     out.median = quantile(scratch, n, 0.5);
@@ -586,13 +605,11 @@ bool stats(MetricId id, uint32_t frames, Stats& out) {
     out.p99 = quantile(scratch, n, 0.99);
     const uint32_t k = std::max<uint32_t>(1, static_cast<uint32_t>(std::ceil(n * 0.01)));
     std::nth_element(scratch, scratch + (k - 1), scratch + n);
-    double low = 0;
-    for (uint32_t i = 0; i < k; ++i) low += scratch[i];
+    for (uint32_t i = 0; i < k; ++i) low.add(scratch[i]);
     std::nth_element(scratch, scratch + (n - k), scratch + n);
-    double high = 0;
-    for (uint32_t i = n - k; i < n; ++i) high += scratch[i];
-    out.low1 = static_cast<float>(low / k);
-    out.high1 = static_cast<float>(high / k);
+    for (uint32_t i = n - k; i < n; ++i) high.add(scratch[i]);
+    out.low1 = low.value();
+    out.high1 = high.value();
     return true;
 }
 
