@@ -139,7 +139,7 @@ Bright lines, a pixel or a few wide, stood on the frames of closed doors with th
 - The normal bias has raised the point off the surface already, by `raised / n·l` along the light. That much needs no allowance; one texel is kept back for what a tap blends.
 - A quarter of the old allowance stays whichever way the tap lies, because round things, hills and normal maps are not their plane. Without it, hills under a sun at 8° had 2.7 times the wrong shadow with a wide filter.
 
-**The arithmetic.** Written out per tap (two lengths and a dot product) it cost 0.3 ms of a 13.4 ms frame on an RTX 3070. The length of the slope is known (`sin · width / n·l`), PCSS turns the plane against the pattern once in place of every tap and keeps each tap's distance in the pattern's table, so a tap costs one dot product and a minimum, less than the length it took before; the PCF kernels take the spare quarter at half their width.
+**The arithmetic.** Written out per tap (two lengths and a dot product) it cost 0.3 ms of a 13.4 ms frame on an RTX 3070. The length of the slope is known (`sin · width / n·l`), PCSS turns the plane against the pattern once in place of every tap and keeps each tap's distance in the pattern's table, so a tap costs one dot product and a minimum, less than the length it took before; the PCF kernels take the spare quarter at half their width. With PCSS the opaque pass is now 0.2–0.4 ms shorter than before the fix (demo, 2560×1440, noon: 7.71 → 7.32 ms and 5.72 → 5.50 ms at two places).
 
 What was considered: turning the allowance down for every tap (the surface then shades itself in bands on floors at sunset), and the geometry's normal in place of the shading normal (not in the G-buffer of the deferred path; the quarter covers it).
 

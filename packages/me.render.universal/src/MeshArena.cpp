@@ -10,6 +10,7 @@ namespace me::render {
 namespace {
 constexpr uint32_t kVertexStride = sizeof(MeshVertex), kIndexStride = sizeof(uint32_t);
 constexpr uint64_t kFirstBytes = 1u << 20;  // what a page starts with: previews have a few small meshes
+constexpr uint64_t kGrowBytes = 16u << 20;  // the most a page grows at once: doubling up to the end left half of a big page empty
 }  // namespace
 
 bool MeshArena::fits(const Side& side, uint64_t count, uint32_t stride) const {
@@ -23,7 +24,7 @@ bool MeshArena::reserve(Side& side, uint64_t count, uint32_t stride, const char*
     if (count == 0) return true;
     const uint64_t needed = side.ranges.capacityFor(count), old = side.ranges.capacity();
     if (needed <= old) return true;
-    uint64_t capacity = std::max(old * 2, kFirstBytes / stride);
+    uint64_t capacity = std::max(old + std::min(old, kGrowBytes / stride), kFirstBytes / stride);
     capacity = std::max(std::min(capacity, pageBytes_ / stride), needed);
     const rhi::Buffer bigger = device_.createBuffer({capacity * stride, usage, rhi::Memory::GpuOnly, name});
     if (!bigger) return false;

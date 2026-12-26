@@ -749,6 +749,9 @@ ImportSettings readImportSettings(const fs::path& modelFile) {
             s.lods.reduction = l.value("reduction", s.lods.reduction);
             s.lods.minTriangles = l.value("minTriangles", s.lods.minTriangles);
             s.lods.maxError = l.value("maxError", s.lods.maxError);
+            s.lods.thinLeaves = l.value("thinLeaves", s.lods.thinLeaves);
+            s.lods.extraVertices = l.value("extraVertices", s.lods.extraVertices);
+            s.lods.checkPictures = l.value("checkPictures", s.lods.checkPictures);
         }
         s.lightmap = readUnwrapSettings(j);
         if (const auto it = j.find("excludeNodes"); it != j.end() && it->is_array())
@@ -777,6 +780,9 @@ void writeImportSettings(const fs::path& modelFile, const ImportSettings& settin
     if (settings.lods.reduction != usual.reduction) lods["reduction"] = settings.lods.reduction;
     if (settings.lods.minTriangles != usual.minTriangles) lods["minTriangles"] = settings.lods.minTriangles;
     if (settings.lods.maxError != usual.maxError) lods["maxError"] = settings.lods.maxError;
+    if (settings.lods.thinLeaves != usual.thinLeaves) lods["thinLeaves"] = settings.lods.thinLeaves;
+    if (settings.lods.extraVertices != usual.extraVertices) lods["extraVertices"] = settings.lods.extraVertices;
+    if (settings.lods.checkPictures != usual.checkPictures) lods["checkPictures"] = settings.lods.checkPictures;
     if (lods.empty()) j.erase("lods");
     else j["lods"] = std::move(lods);
     writeUnwrapSettings(j, settings.lightmap);

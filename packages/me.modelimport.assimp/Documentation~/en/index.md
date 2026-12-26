@@ -10,6 +10,10 @@ Brings 3D models into a project: FBX, glTF / GLB, OBJ, DAE, 3DS, PLY and STL fil
 
    **Simplified copies** (`lods` in the `.meta`): the import makes up to six copies of the model, each with about half the triangles of the one before it. Far away the model is drawn with the simplest copy that still looks the same: *Project Settings → Rendering → Model detail (pixels)*, for each quality level, says how much its shape may change. Physics, navigation and sound always use the full model. The Inspector sets how many copies there are, how many triangles each keeps and the largest error a copy may have; models under 64 triangles get none.
 
+   - **Keep plants dense** (`thinLeaves`, on): in models made of many loose pieces (leaves, stems, blades) some of the pieces go and the others grow, so that together they cover what all of them did. Off, plants only get fewer leaves and look thin from far away. Models with bones or blend shapes do not use it.
+   - **Extra vertices** (`extraVertices`, 1): leaves that grow need vertices of their own, which take graphics memory. This is the most all copies together may add, as a share of the model's vertices. Other models add none.
+   - **Compare pictures** (`checkPictures`, on): the import draws each copy next to the full model from several sides, and the copy is used only from the distance where the two look the same. A copy that never does is left out.
+
    **Exclude nodes** (`excludeNodes` in the `.meta`, MCP tool `model_import`): meshes of nodes with these names (with `*` and `?`) and of their children are left out of the model. Character packs often keep every weapon, shield or helmet variant in one file, parented to the hand: keep the body and attach the chosen item with an `Attachment` to a bone. `model_import` returns `meshNodes` (the nodes with meshes, the excluded ones marked `(excluded)`).
 
 From C#, a model is an [AssetRef](api:AssetRef): put one in your own component, pick the file in the Inspector, and use it for spawned entities:

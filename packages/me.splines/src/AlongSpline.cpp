@@ -126,9 +126,12 @@ std::vector<BentMesh> bendAlong(const SplineCurve& curve, const SplineMesh& s, c
         Vec3 tangent;  // the same
         bool hasTangent = false, mirrored = false;
     };
-    std::vector<Lying> lying(model.vertices.size());
+    // the full mesh's vertices, then those only its simplified copies use
+    const size_t own = model.vertices.size();
+    const auto vertexOf = [&](size_t i) -> const MeshVertex& { return i < own ? model.vertices[i] : model.lodVertices[i - own]; };
+    std::vector<Lying> lying(own + model.lodVertices.size());
     for (size_t i = 0; i < lying.size(); ++i) {
-        const MeshVertex& v = model.vertices[i];
+        const MeshVertex& v = vertexOf(i);
         const float *p = v.position, *n = v.normal;
         // (X: turned about Y so that its +X is the way the curve goes, -Z)
         lying[i] = x ? Lying{p[2], p[1], (p[0] - from) / whole, {n[2], n[1], -n[0]}, {}} : Lying{p[0], p[1], (-p[2] - from) / whole, {n[0], n[1], n[2]}, {}};
@@ -140,27 +143,28 @@ std::vector<BentMesh> bendAlong(const SplineCurve& curve, const SplineMesh& s, c
     const std::vector<SubMesh> single{{0, static_cast<uint32_t>(model.indices.size()), 0}};
     const std::vector<SubMesh>& parts = model.submeshes.empty() ? single : model.submeshes;
 
-    const size_t perPart = std::max<size_t>(std::min(static_cast<size_t>(std::ceil(kPartMeters / pieces.length)), kPartVertices / std::max<size_t>(lying.size(), 1)), 1);
+    const size_t perPart = std::max<size_t>(std::min(static_cast<size_t>(std::ceil(kPartMeters / pieces.length)), kPartVertices / std::max<size_t>(own, 1)), 1);
     for (uint32_t first = 0; first < pieces.count; first += static_cast<uint32_t>(perPart)) {
         const uint32_t count = std::min(static_cast<uint32_t>(perPart), pieces.count - first);
         BentMesh bent;
         bent.origin = curve.at(pieces.start + static_cast<float>(first) * pieces.length).position;
         MeshData& m = bent.mesh;
-        m.vertices.reserve(lying.size() * count);
+        m.vertices.reserve(own * count);
+        m.lodVertices.reserve((lying.size() - own) * count);
         for (uint32_t k = 0; k < count; ++k)
             for (size_t i = 0; i < lying.size(); ++i) {
                 const Lying& l = lying[i];
                 const Frame f = frameAt(curve, pieces.start + (static_cast<float>(first + k) + l.along) * pieces.length);
                 const Vec3 at = f.position + f.right * (l.right * scale + s.offset.x) + f.up * (l.up * scale + s.offset.y) - bent.origin;
                 const Vec3 n = normalize(f.right * (l.normal.x / scale) + f.up * (l.normal.y / scale) + f.back * (l.normal.z / stretch));
-                MeshVertex v = model.vertices[i];
+                MeshVertex v = vertexOf(i);
                 v.position[0] = at.x, v.position[1] = at.y, v.position[2] = at.z;
                 v.normal[0] = n.x, v.normal[1] = n.y, v.normal[2] = n.z;
                 if (l.hasTangent) {
                     const Vec3 t = f.right * (l.tangent.x * scale) + f.up * (l.tangent.y * scale) + f.back * (l.tangent.z * stretch);
                     v.tangent = packTangent(normalize(t), l.mirrored);
                 }
-                m.vertices.push_back(v);
+                (i < own ? m.vertices : m.lodVertices).push_back(v);
             }
         // all pieces of one material behind each other
         const auto repeat = [&](const std::vector<uint32_t>& indices, const std::vector<SubMesh>& ranges, std::vector<uint32_t>& to, std::vector<SubMesh>& toRanges) {
@@ -168,7 +172,10 @@ std::vector<BentMesh> bendAlong(const SplineCurve& curve, const SplineMesh& s, c
             for (const SubMesh& r : ranges) {
                 const auto start = static_cast<uint32_t>(to.size());
                 for (uint32_t k = 0; k < count; ++k)
-                    for (uint32_t i = 0; i < r.indexCount; ++i) to.push_back(indices[r.firstIndex + i] + k * static_cast<uint32_t>(lying.size()));
+                    for (uint32_t i = 0; i < r.indexCount; ++i) {
+                        const uint32_t v = indices[r.firstIndex + i];
+                        to.push_back(static_cast<uint32_t>(v < own ? v + k * own : own * count + (v - own) + k * (lying.size() - own)));
+                    }
                 toRanges.push_back({start, static_cast<uint32_t>(to.size()) - start, r.material});
             }
         };
