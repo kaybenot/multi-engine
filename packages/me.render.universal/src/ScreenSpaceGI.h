@@ -25,7 +25,7 @@ public:
     void shutdown();
     void dropTarget(uint32_t target);
 
-    // What a quality level (QualityLevel::ssgiQuality 1..3) does.
+    // What a quality level (QualityLevel::ssgiQuality 1..4) does.
     struct Quality {
         uint32_t divisor = 2;      // low resolution = render resolution / divisor (each axis)
         uint32_t slices = 1;       // directions per pixel

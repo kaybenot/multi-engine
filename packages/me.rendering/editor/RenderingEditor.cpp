@@ -510,7 +510,7 @@ public:
         static const char* kClouds[] = {"Layer only", "Low", "Medium", "High"};
         static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
         static const char* kGi[] = {"The map's choice", "Baked only", "Screen space", "Surface cache", "Ray traced"};
-        static const char* kSsgi[] = {"Off", "Low", "Medium", "High"};
+        static const char* kSsgi[] = {"Off", "Low", "Medium", "High", "Ultra"};
         int remove = -1;
         for (size_t i = 0; i < rs.qualityLevels.size(); ++i) {
             QualityLevel& q = rs.qualityLevels[i];
@@ -579,9 +579,9 @@ public:
                 combo("Global illumination", l.giMethod, kGi, 5,
                       "How maps with global illumination are lit on this level. The map's choice: its Global Illumination effect. Where the graphics "
                       "card cannot do the chosen one, the next simpler one runs.");
-                combo("Screen space GI", l.ssgiQuality, kSsgi, 4,
-                      "Light bounced off what is on screen (when the map turns it on; replaces ambient occlusion): Low quarter resolution, "
-                      "Medium half resolution, High half resolution with two directions per pixel.");
+                combo("Screen space GI", l.ssgiQuality, kSsgi, 5,
+                      "Light bounced off what is on screen (when the map turns it on; replaces ambient occlusion): Low, Medium and High a quarter "
+                      "of the resolution with more and more samples, Ultra half of it (about three times the time of High).");
                 combo("Surface cache", l.surfaceCacheQuality, kSsgi, 4,
                       "Light from the surroundings kept on patches of the surfaces in view (when the map turns it on): Low patches of about 32 pixels of a 1080p picture "
                       "and 4 rays each per frame, Medium 24 pixels and 8 rays, High 16 pixels and 16 rays.");

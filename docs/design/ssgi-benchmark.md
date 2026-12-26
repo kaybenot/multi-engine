@@ -255,3 +255,17 @@ RTX 3070, `render_bench --scene interior --ssgi 0|1|2|3 --size 2560x1440 --warmu
 | High | 6.88-7.06 | 0.12 | 3.35 | 0.59 | 0.66 | 0.14 |
 
 The steady picture costs 0.2 ms on Low and 0.6 ms on Medium and High: the accumulation twice what it was, and the new pass. The photorealistic demo at noon, same size, deferred with MSAA 2×: all passes 1.31 (Low), 4.08 (Medium) and 5.78 ms (High).
+
+### Medium and High at a quarter of each axis (design §25)
+
+The same machine, scene and command, `--ssgi 0` to `4`; best run, ms. Surfaces includes Stabilize.
+
+| level | frame | all SSGI passes | Trace | Temporal | Filter | Surfaces |
+|---|---|---|---|---|---|---|
+| Off | 2.16 | | | | | |
+| Low | 2.96 | 1.01 | 0.49 | 0.23 | 0.13 | 0.17 |
+| Medium | 3.13 | 1.13 | 0.56 | 0.23 | 0.17 | 0.17 |
+| High | 3.44 | 1.47 | 0.91 | 0.23 | 0.17 | 0.17 |
+| Ultra (High before) | 6.95 | 4.91 | 3.38 | 0.63 | 0.66 | 0.25 |
+
+High adds 1.3 ms to the frame instead of 4.8. In the photorealistic demo (noon, all passes): Low 1.38, Medium 1.49, High 1.87, Ultra 5.74 ms; at night the same within 0.01 ms.
