@@ -34,6 +34,7 @@ me_add_package(
         src/Decals.cpp
         src/Fog.cpp
         src/Clouds.cpp
+        src/LensLight.cpp
         src/ScreenEffects.cpp
         src/ScreenSpaceGI.cpp
         src/RendererExtension.cpp
@@ -77,6 +78,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     fog:csInject:compute fog:csIntegrate:compute fogapply:vsFog:vertex fogapply:psFog:fragment
     cloudnoise:csShapeNoise:compute cloudnoise:csDetailNoise:compute
     clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
+    lens:csShaftMask:compute lens:csShaftBlur:compute lens:psShafts:fragment
+    lens:csFlareVisibility:compute lens:vsFlare:vertex lens:psFlare:fragment lens:psFlareApply:fragment
     prepass:psPrepass:fragment surfacelight:psSurfaceLight:fragment surfacelight:csLightSources:compute screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
     screenfx:psDepthOfField:fragment screenfx:psMotionBlur:fragment
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute

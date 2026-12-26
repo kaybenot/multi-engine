@@ -320,6 +320,14 @@ struct Decal {
     uint64_t material = 0;           // AssetId of a .mat / .shadergraph; 0 = none (shown in magenta)
 };
 
+/// Next to a light: how the Lens Flare effect of volumes shows it (docs/design/lens-flares.md). Works also where the effect
+/// is set to lights with this component only.
+struct LensFlare {
+    float intensity = 1.0f;  // a multiplier; 0: this light shows none (a light that only fills a room)
+    float size = 0.1f;       // meters: how big the lamp is. The flare fades while something covers this much of it (directional lights: not used)
+    uint64_t look = 0;       // AssetId of a .lensflare; 0: the effect's
+};
+
 inline constexpr const char* kModelName = "MultiEngine.Model";
 inline constexpr const char* kMaterialValuesName = "MultiEngine.MaterialValues";
 inline constexpr const char* kDirectionalLightName = "MultiEngine.DirectionalLight";
@@ -333,6 +341,7 @@ inline constexpr const char* kVolumeName = "MultiEngine.Volume";
 inline constexpr const char* kLocalFogVolumeName = "MultiEngine.LocalFogVolume";
 inline constexpr const char* kReflectionProbeName = "MultiEngine.ReflectionProbe";
 inline constexpr const char* kDecalName = "MultiEngine.Decal";
+inline constexpr const char* kLensFlareName = "MultiEngine.LensFlare";
 
 void registerRenderComponents(ComponentRegistry& registry);
 

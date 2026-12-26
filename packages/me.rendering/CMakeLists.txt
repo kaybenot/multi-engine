@@ -20,11 +20,12 @@ me_add_package(
         src/PlacedDecals.cpp
         src/RenderingSettings.cpp
         src/Environment.cpp
+        src/LensFlare.cpp
         src/RenderingExports.cpp
         src/RenderingPackage.cpp
     RUNTIME_FACTORY createRenderingPackage
     EDITOR_TARGET me_rendering_editor
-    EDITOR_SOURCES editor/RenderingEditor.cpp
+    EDITOR_SOURCES editor/RenderingEditor.cpp editor/LensFlareEditor.cpp
     EDITOR_FACTORY createRenderingEditor)
 
 # Simplified copies of meshes (me/assets/MeshLods.h): the importers make them, and games for the meshes they make in code.

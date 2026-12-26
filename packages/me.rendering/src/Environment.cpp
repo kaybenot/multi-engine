@@ -34,7 +34,7 @@ enum EffectIndex : uint16_t {
     kExposure, kTonemapping, kBloom, kColorAdjustments, kWhiteBalance, kLiftGammaGain, kShadowsMidtonesHighlights,
     kSplitToning, kVignette, kChromaticAberration, kLensDistortion, kFilmGrain,
     kSky, kGradientSky, kCubemapSky, kPhysicalSky, kFog, kClouds, kCloudLayer,
-    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi, kLiveLight, kWind,
+    kDepthOfField, kMotionBlur, kAmbientOcclusion, kSsr, kSsgi, kLiveLight, kLightShafts, kLensFlare, kWind,
 };
 
 #define ME_ENV_OFFSET(path) static_cast<uint32_t>(offsetof(EnvironmentSettings, path))
@@ -73,6 +73,12 @@ const std::vector<EnvironmentEffect> kEffects = {
      "Light from the surroundings and reflections found with rays every frame, also of what is not on screen: follows doors, lamps and the sun "
      "everywhere, without a bake. Needs a graphics card with ray tracing; others show the map's bake, light probes, Screen Space GI and "
      "Screen Space Reflections. Quality per level (Quality > Live light)."},
+    {"lightShafts", "Light Shafts", "Fog",
+     "Rays of light around the sun behind trees, buildings and clouds, found in the picture alone: cheap, without volumetric fog. Only while the sun is "
+     "in view or near the edge of the picture. Where Fog is volumetric its own rays show instead, never both."},
+    {"lensFlare", "Lens Flare", "Lens",
+     "Reflections in the lens, glow and rays around the sun and lamps, gone as far as something covers the light. The look is a Lens Flare asset; "
+     "without one, the ghosts of a real 50 mm lens. A Lens Flare component on a light changes it for that light."},
     {"wind", "Wind", "Wind", "The wind near the ground: grass and trees move with it, gusts cross the land. Clouds and water have a wind of their own."},
 };
 
@@ -299,6 +305,23 @@ std::vector<EnvironmentParam> makeParams() {
         "Surfaces at least this smooth get traced reflections (faded in over 0.15).");
     add(kLiveLight, "sunShadows", "Sun Shadows", K::Bool, ME_ENV_OFFSET(liveLight.sunShadows), 0, 0,
         "The sun's shadows with a ray per pixel: exact, softer with the distance. Grainy without TAA or an upscaler.");
+    add(kLightShafts, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(lightShafts.intensity), 0, 4, "0 = off. 1: as strong as the haze below makes them.");
+    add(kLightShafts, "tint", "Tint", K::Color, ME_ENV_OFFSET(lightShafts.tint), 0, 0, "Multiplied with the sun's color.");
+    add(kLightShafts, "hazeDistance", "Haze Distance (m)", K::Float, ME_ENV_OFFSET(lightShafts.hazeDistance), 50, 20000,
+        "How far one sees in the haze that makes the rays visible. Smaller: stronger rays.", {}, true);
+    add(kLightShafts, "range", "Range (m)", K::Float, ME_ENV_OFFSET(lightShafts.range), 5, 2000,
+        "How much of the air in front of things counts. Smaller: near objects and far ones get the same rays.", {}, true);
+    add(kLightShafts, "anisotropy", "Anisotropy", K::Float, ME_ENV_OFFSET(lightShafts.anisotropy), 0, 0.95f, "Higher: stronger close to the sun, weaker away from it.");
+    add(kLightShafts, "length", "Length", K::Float, ME_ENV_OFFSET(lightShafts.length), 0.05f, 1, "How far shadows reach, as a part of the way to the sun.");
+    add(kLensFlare, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(lensFlare.intensity), 0, 10, "0 = off. 1: as bright as the lens makes them.");
+    add(kLensFlare, "look", "Look", K::LensFlare, ME_ENV_OFFSET(lensFlare.look), 0, 0, "A Lens Flare asset (Create > Lens Flare). None: a real 50 mm photo lens.");
+    add(kLensFlare, "sun", "Sun", K::Float, ME_ENV_OFFSET(lensFlare.sun), 0, 4, "Multiplies the flares of directional lights.");
+    add(kLensFlare, "lamps", "Lamps", K::Float, ME_ENV_OFFSET(lensFlare.lamps), 0, 100, "Multiplies the flares of point, spot and area lights.", {}, true);
+    add(kLensFlare, "lights", "Lights", K::Enum, ME_ENV_OFFSET(lensFlare.lights), 0, 0,
+        "Which lights show a flare. A Lens Flare component on a light always decides for that light.", {"All", "With Component"});
+    add(kLensFlare, "scale", "Scale", K::Float, ME_ENV_OFFSET(lensFlare.scale), 0.1f, 4, "Size of the elements.");
+    add(kLensFlare, "maxLights", "Max Lights", K::Int, ME_ENV_OFFSET(lensFlare.maxLights), 0, 0, "The brightest lights in view get one; the last ones fade.");
+    add(kLensFlare, "reach", "Reach", K::Float, ME_ENV_OFFSET(lensFlare.reach), 0, 1, "Lights outside the picture up to this far (in heights of the picture) still count, fading out.");
     add(kWind, "speed", "Speed (km/h)", K::Float, ME_ENV_OFFSET(wind.speed), 0, 100);
     add(kWind, "direction", "Direction", K::Float, ME_ENV_OFFSET(wind.direction), 0, 360, "Where it blows to: 0 = +X, 90 = +Z.");
     add(kWind, "gusts", "Gusts", K::Float, ME_ENV_OFFSET(wind.gusts), 0, 1, "How much stronger and weaker it gets.");
@@ -348,7 +371,8 @@ size_t environmentParamSize(EnvParamKind kind) {
         case K::Bool:
         case K::Enum: return 4;
         case K::Vec2: return 8;
-        case K::Texture: return 8;
+        case K::Texture:
+        case K::LensFlare: return 8;
         default: return 16;
     }
 }
@@ -364,7 +388,8 @@ EnvValue getEnvironmentValue(const EnvironmentSettings& s, const EnvironmentPara
         case K::Bool:
         case K::Enum: std::memcpy(&v.i, base, 4); break;
         case K::Vec2: std::memcpy(v.f.data(), base, 8); break;
-        case K::Texture: std::memcpy(&v.asset, base, 8); break;
+        case K::Texture:
+        case K::LensFlare: std::memcpy(&v.asset, base, 8); break;
         default: std::memcpy(v.f.data(), base, 16); break;
     }
     return v;
@@ -378,7 +403,8 @@ void setEnvironmentValue(EnvironmentSettings& s, const EnvironmentParam& p, cons
         case K::Bool:
         case K::Enum: std::memcpy(base, &v.i, 4); break;
         case K::Vec2: std::memcpy(base, v.f.data(), 8); break;
-        case K::Texture: std::memcpy(base, &v.asset, 8); break;
+        case K::Texture:
+        case K::LensFlare: std::memcpy(base, &v.asset, 8); break;
         default: std::memcpy(base, v.f.data(), 16); break;
     }
 }
@@ -394,7 +420,8 @@ json environmentValueToJson(const EnvironmentParam& p, const EnvValue& v) {
         case K::HdrColor:
         case K::Vec3: return json::array({v.f[0], v.f[1], v.f[2]});
         case K::Trackball: return json::array({v.f[0], v.f[1], v.f[2], v.f[3]});
-        case K::Texture: return AssetDatabase::idToString(v.asset);
+        case K::Texture:
+        case K::LensFlare: return AssetDatabase::idToString(v.asset);
     }
     return nullptr;
 }
@@ -445,6 +472,7 @@ bool environmentValueFromJson(const EnvironmentParam& p, const json& j, EnvValue
             return floats(3);
         case K::Trackball: return floats(4);
         case K::Texture:
+        case K::LensFlare:
             if (j.is_string()) {
                 out.asset = AssetDatabase::idFromString(j.get<std::string>());
                 return true;

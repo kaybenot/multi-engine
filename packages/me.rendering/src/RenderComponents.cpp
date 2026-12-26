@@ -215,6 +215,11 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                         ME_FIELD(Decal, layers, UInt, Reliable),
                                         ME_FIELD_ASSET(Decal, material, Reliable, ME_ASSET_TYPE(Material) | ME_ASSET_TYPE(ShaderGraph)),
                                     });
+    registry.add<LensFlare>(kLensFlareName, {
+                                                ME_FIELD(LensFlare, intensity, Float, Reliable),
+                                                ME_FIELD(LensFlare, size, Float, Reliable),
+                                                ME_FIELD_ASSET(LensFlare, look, Reliable, ME_ASSET_TYPE(LensFlare)),
+                                            });
     // The sun and the ambient light light the whole world: every client gets them.
     registry.setAlwaysRelevant(kDirectionalLightName);
     registry.setAlwaysRelevant(kAmbientLightName);
@@ -236,6 +241,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
     registry.setCategory(kLocalFogVolumeName, "Rendering/Environment");
     registry.setCategory(kReflectionProbeName, "Rendering/Lights");
     registry.setCategory(kDecalName, "Rendering");
+    registry.setCategory(kLensFlareName, "Rendering/Lights");
 }
 
 LightBakingRole lightBakingOf(bool isStatic, const LightBaking* settings) {

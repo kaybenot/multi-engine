@@ -38,6 +38,7 @@ enum class AssetType : uint8_t {
     VegetationMap, // .vegmap: what was painted onto the vegetation of one terrain (package me.vegetation)
     ReflectionProbe, // .reflectionprobe: what a reflection probe saw when it was baked (package me.rendering)
     LightProbes = 28,  // .lightprobes: the baked light of a volume of light probes (package me.lightprobes)
+    LensFlare = 29,    // .lensflare: what a lens makes of a bright light (package me.rendering)
 };
 
 struct AssetInfo {

@@ -1841,6 +1841,8 @@
     "Texture streaming": "Stopniowe wczytywanie tekstur",
     "Textures start with their small levels; the sharp ones are loaded in the background only for what is near or large on the screen. How much memory they may take is set per quality level (Texture memory). Off: every texture is loaded whole.": "Tekstury zaczynają od małych poziomów szczegółu; ostre wczytują się w tle tylko dla tego, co jest blisko lub duże na ekranie. Ile pamięci mogą zająć, ustala się dla każdego poziomu jakości (Pamięć na tekstury). Wyłączone: każda tekstura wczytuje się cała.",
     "Texture upload per frame": "Przesyłanie tekstur na klatkę",
-    "How much of the sharper levels is copied to the graphics card in one frame. Higher: textures are sharp sooner, frames take longer while they load.": "Ile ostrzejszych poziomów trafia na kartę graficzną w jednej klatce. Więcej: tekstury szybciej są ostre, ale klatki trwają dłużej, gdy się wczytują."
+    "How much of the sharper levels is copied to the graphics card in one frame. Higher: textures are sharp sooner, frames take longer while they load.": "Ile ostrzejszych poziomów trafia na kartę graficzną w jednej klatce. Więcej: tekstury szybciej są ostre, ale klatki trwają dłużej, gdy się wczytują.",
+    "Lens Flare": "Flara obiektywu",
+    "Lens flares": "Flary obiektywu"
   }
 }

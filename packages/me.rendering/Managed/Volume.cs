@@ -160,10 +160,10 @@ public static unsafe class VolumeProfiles
     /// <param name="value">The value.</param>
     public static bool Set(AssetRef profile, string parameter, Vector4 value) => Set(profile, parameter, value, 0, 0);
 
-    /// <summary>A texture ("bloom.dirtTexture", "cubemapSky.texture", "clouds.weatherMap").</summary>
+    /// <summary>A texture ("bloom.dirtTexture", "cubemapSky.texture", "clouds.weatherMap") or a lens flare ("lensFlare.look").</summary>
     /// <param name="profile">The profile asset.</param>
     /// <param name="parameter">"effect.parameter".</param>
-    /// <param name="texture">The texture asset.</param>
+    /// <param name="texture">The asset.</param>
     public static bool Set(AssetRef profile, string parameter, AssetRef texture) => Set(profile, parameter, Vector4.Zero, 0, texture.Id);
 
     /// <summary>Forgets every run-time change of a profile: back to the file's values.</summary>

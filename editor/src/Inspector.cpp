@@ -157,6 +157,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::VegetationMap: return tr("Vegetation Map");
         case AssetType::ReflectionProbe: return tr("Reflection Probe");
         case AssetType::LightProbes: return tr("Light Probes");
+        case AssetType::LensFlare: return tr("Lens Flare");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }

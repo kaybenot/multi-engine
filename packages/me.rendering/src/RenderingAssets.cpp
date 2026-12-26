@@ -12,6 +12,7 @@
 #include "me/assets/Mesh.h"
 #include "me/assets/TextureFile.h"
 #include "me/rendering/Environment.h"
+#include "me/rendering/LensFlare.h"
 #include "me/rendering/ReflectionProbe.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/core/VirtualFiles.h"
@@ -68,6 +69,15 @@ AssetLoaderSet& loaders() {
                     return sizeof(VolumeProfile) + p.overrides.capacity() * sizeof(VolumeProfile::Override) + p.inactiveEffects.capacity() * sizeof(uint16_t);
                 },
                 profile);
+            AssetLoaderOptions flare;
+            flare.kind = AssetType::LensFlare;
+            flare.label = "lens flare";
+            manager.registerLoader<LensFlareLook>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<LensFlareLook> {
+                    auto asset = std::make_shared<LensFlareLook>();
+                    return readLensFlare(file, *asset, error) ? asset : nullptr;
+                },
+                [](const LensFlareLook& look) { return sizeof(LensFlareLook) + look.elements.capacity() * sizeof(LensFlareElement); }, flare);
 
             // ---- what renderers draw from
             AssetLoaderOptions mesh;
@@ -158,6 +168,7 @@ AssetLoaderSet& loaders() {
             manager.unregisterLoader<RenderTextureAsset>();
             manager.unregisterLoader<ReflectionProbeAsset>();
             manager.unregisterLoader<VolumeProfile>();
+            manager.unregisterLoader<LensFlareLook>();
             manager.unregisterLoader<MeshData>();
             manager.unregisterLoader<TextureData>();
             manager.unregisterLoader<TextureFile>();

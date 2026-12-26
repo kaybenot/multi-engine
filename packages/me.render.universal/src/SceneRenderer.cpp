@@ -1640,6 +1640,32 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 return {};
             });
         }
+        // light shafts (before temporal anti-aliasing, which then smooths their edges at things in front) and lens flares (after
+        // everything that blurs the picture: they are made in the lens, not in the scene)
+        LensLight::Frame lens;
+        const bool lensLight = lensLight_ && post_ && quality_.postProcessing && !view.orthographic && !underwater &&
+                               (view.environment.lightShafts.intensity > 0.0f || view.environment.lensFlare.intensity > 0.0f);
+        if (lensLight) {
+            lens.graph = &graph_;
+            lens.frameIndex = frameIndex;
+            lens.env = &view.environment;
+            lens.lighting = &view.lighting;
+            lens.cameraPosition = view.cameraPosition;
+            lens.viewProj = fxCamera.viewProj;
+            lens.viewProjNoJitter = viewProjNoJitter;
+            lens.focal = std::abs(projection.m[1][1]) * 0.5f;
+            lens.preExposure = preExposure_;
+            if (view.environment.sky.type == static_cast<int32_t>(SkyType::Physical)) {
+                float air[3];
+                Sky::sunTransmittance(view.environment.physicalSky, view.cameraPosition.y, normalize(view.lighting.sunDirection), view.environment.physicalSky.sunDiskSize, air);
+                lens.sunTransmittance = {air[0], air[1], air[2]};
+            }
+            lens.depth = build_.depth;
+            if (cloudsRecorded) lens.clouds = clouds_->cloudsTexture();
+            lens.texture = [this](uint64_t asset, uint32_t* width, uint32_t* height) { return textureView(asset, width, height); };
+            // (volumetric fog draws real ones: never both)
+            if (!(fogRecorded && fog_->volumeTexture())) lensLight_->recordShafts(lens, build_.color);
+        }
         // motion blur without TAA: the camera's motion vectors
         const bool wantMotionBlur = effects_ && post_ && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
         if ((wantMotionBlur || generate) && !build_.motion) {
@@ -1709,6 +1735,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             build_.color = effects_->recordDepthOfField(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.depth);
             if (wantMotionBlur) build_.color = effects_->recordMotionBlur(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.motion);
         }
+        if (lensLight) build_.color = lensLight_->recordFlares(lens, build_.color);
         const RGTexture post = featuresAfter ? graph_.createTexture("Camera Color (graded)", {outWidth, outHeight, kHdrFormat}) : build_.output;
         PostProcess::Inputs in;
         in.graph = &graph_;
@@ -2283,6 +2310,10 @@ void SceneRenderer::shutdown() {
     if (clouds_) {
         clouds_->shutdown();
         clouds_.reset();
+    }
+    if (lensLight_) {
+        lensLight_->shutdown();
+        lensLight_.reset();
     }
     if (ssgi_) {
         ssgi_->shutdown();

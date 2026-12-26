@@ -80,6 +80,7 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
         case AssetType::VegetationMap: return {"PLANTMAP"};
         case AssetType::ReflectionProbe: return {"PROBE"};
         case AssetType::LightProbes: return {"PROBES"};
+        case AssetType::LensFlare: return {"FLARE"};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -361,6 +362,7 @@ void ContentBrowserPanel::draw() {
         {static_cast<int>(AssetType::Vegetation), TR_NOOP("Vegetation")}, {static_cast<int>(AssetType::VegetationMap), TR_NOOP("Vegetation maps")},
         {static_cast<int>(AssetType::ReflectionProbe), TR_NOOP("Reflection probes")},
         {static_cast<int>(AssetType::LightProbes), TR_NOOP("Light probes")},
+        {static_cast<int>(AssetType::LensFlare), TR_NOOP("Lens flares")},
         {static_cast<int>(AssetType::Script), TR_NOOP("C# scripts")}, {static_cast<int>(AssetType::Text), TR_NOOP("Text and data")},
     };
     const char* kindName = tr("All files");

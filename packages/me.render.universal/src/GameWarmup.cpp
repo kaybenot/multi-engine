@@ -282,7 +282,7 @@ void GameWarmup::preloadMap(const std::string& name) {
                                                     AssetType::UiDocument,  AssetType::UiStyleSheet, AssetType::Foliage,       AssetType::VolumeProfile,
                                                     AssetType::Terrain,     AssetType::TerrainMaterial, AssetType::VisualEffect,
                                                     AssetType::Vegetation,  AssetType::VegetationMap,   AssetType::SoftBody,
-                                                    AssetType::ReflectionProbe, AssetType::LightProbes};
+                                                    AssetType::ReflectionProbe, AssetType::LightProbes, AssetType::LensFlare};
     std::vector<AssetId> assets = mapAssetReferences(*map, setup_.content, *setup_.assets, types);
     if (setup_.renderer && !setup_.renderer->textureStreaming().enabled) {  // textures as a whole, not only their small levels
         registerRenderingAssetLoaders();

@@ -61,6 +61,8 @@ public:
 
     rhi::TextureView shadowView(uint32_t target) const;  // frame set binding 15 (placeholder: no shadow)
     RGTexture shadowTexture() const { return frameShadow_; }
+    // This frame's volumetric clouds, smaller than the picture (alpha: what they let through); invalid: none.
+    RGTexture cloudsTexture() const { return frameClouds_; }
 
 private:
     struct Image {

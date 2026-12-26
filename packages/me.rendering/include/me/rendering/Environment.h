@@ -291,6 +291,31 @@ struct LiveLightSettings {
     int32_t sunShadows = 0;       ///< the main light's shadows on opaque surfaces: a ray per pixel in place of the shadow maps
 };
 
+/// Rays of light around the sun, found in the picture alone (docs/design/lens-flares.md): cheap, for weak graphics cards and
+/// scenes without volumetric fog. They show only while the sun is in the picture or near its edge; where the volumetric fog
+/// is drawn, its own rays take their place, never both.
+struct LightShaftsSettings {
+    float intensity = 0.0f;          ///< 0 = off; 1: what haze of this distance scatters
+    float tint[4] = {1, 1, 1, 1};    ///< multiplied with the sun's color
+    float hazeDistance = 2500.0f;    ///< m: how far one sees in the haze that shows the rays; smaller = stronger
+    float range = 300.0f;            ///< m: how much air in front of things counts
+    float anisotropy = 0.75f;        ///< 0..1: how much stronger the rays are close to the sun
+    float length = 0.8f;             ///< how far a shadow reaches, as a part of the way to the sun
+};
+
+/// What a lens makes of bright lights (docs/design/lens-flares.md): ghosts, glow and rays, gone as far as something covers the
+/// light. How it looks is an asset (.lensflare, LensFlare.h); how bright it is follows from the light that reaches the camera.
+struct LensFlareSettings {
+    float intensity = 0.0f;          ///< 0 = off; 1: as the lens would show it
+    uint64_t look = 0;               ///< .lensflare asset; 0: the engine's photo lens
+    float sun = 1.0f;                ///< multiplies the flares of directional lights
+    float lamps = 1.0f;              ///< multiplies those of the other lights
+    int32_t lights = 0;              ///< 0: every light, 1: only lights with a LensFlare component
+    float scale = 1.0f;              ///< size of everything but the ghosts' places
+    int32_t maxLights = 16;          ///< the brightest ones in view
+    float reach = 0.25f;             ///< heights of the picture beyond its edge where lights still count
+};
+
 /// The wind near the ground: moves grass and trees (package me.vegetation, me_wind.slang). Clouds and water have their own.
 struct WindSettings {
     float speed = 12.0f;             ///< km/h, on average
@@ -325,6 +350,8 @@ struct EnvironmentSettings {
     ScreenSpaceReflectionsSettings ssr;
     ScreenSpaceGISettings ssgi;
     LiveLightSettings liveLight;
+    LightShaftsSettings lightShafts;
+    LensFlareSettings lensFlare;
     WindSettings wind;
 };
 
@@ -345,6 +372,7 @@ enum class EnvParamKind : uint8_t {
     Vec2,       // float2
     Vec3,       // float4 (xyz used)
     Texture,    // uint64 asset id (a texture)
+    LensFlare,  // uint64 asset id (a .lensflare)
 };
 
 struct EnvironmentEffect {

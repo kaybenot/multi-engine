@@ -36,9 +36,11 @@ The profiles are files of your project: change them as you like. A project made 
 | Sky | Visual Environment | Which sky (none, gradient, cubemap, physically based); ambient light and reflections from the sky. |
 | Sky | Gradient Sky, Cubemap Sky, Physically Based Sky | The skies. |
 | Fog | Fog | Height fog, optionally volumetric (lit by the sun with shadows and by local lights). |
+| Fog | Light Shafts | Rays around the sun without volumetric fog: cheap, see [below](#light-shafts). |
 | Clouds | Volumetric Clouds, Cloud Layer | Ray-marched 3D clouds and a cheap 2D layer. |
 | Wind | Wind | What moves grass and trees (package Vegetation): speed, direction, gusts. |
 | Lens | Depth Of Field, Motion Blur | |
+| Lens | Lens Flare | Ghosts, glow and rays around the sun and lamps, see [below](#lens-flares). |
 | Lighting | Ambient Occlusion, Screen Space Reflections | |
 
 Hover a parameter in the inspector for its meaning and unit. The editor tool `render_volume_profile` lists them all for AI assistants.
@@ -62,6 +64,52 @@ A layer of clouds between **Bottom Altitude** and **Bottom Altitude + Thickness*
 | Weather Map, Weather Map Size | a texture: red = coverage, green = type (0 flat .. 1 towering); without one the map is procedural | (none), 10–100 km (40) |
 
 Volumes with saved values keep them; profiles that do not override them use the defaults above.
+
+## Light shafts
+
+There are two ways to rays of light:
+
+- **Volumetric fog** (Fog → Volumetric) is the real thing: the fog is lit through the shadow map, so rays come from every side, also from lamps and into rooms with the sun out of view.
+- The **Light Shafts** effect finds them in the picture: what covers the sky darkens the way from the sun to the pixel. It costs a small part of that, needs no fog and no shadow map, and works on weak cards and in browsers. It shows rays of the sun only, and only while the sun is in the picture or near its edge.
+
+Where the volumetric fog is drawn, the effect steps back, so both can be on in one profile: players on a quality level without volumetric fog see the cheap ones.
+
+| Parameter | Meaning |
+|---|---|
+| Intensity | 0 = off (the default). 1: as strong as the haze makes them. |
+| Haze Distance | how far one sees in the haze that shows the rays: 2500 m is a slightly hazy morning, 500 m a misty one |
+| Range | how much of the air in front of a surface counts; near things get less light than far ones |
+| Anisotropy | higher: stronger close to the sun |
+| Length | how far shadows reach towards the sun and away from it |
+| Tint | multiplied with the sun's color (which already has its evening red) |
+
+The haze is only light added to the picture: it does not hide far things as Fog does.
+
+## Lens flares
+
+A bright light in the picture mirrors between the glasses of a lens (**ghosts**), bends at the blades of its aperture (**starburst**) and scatters (**glow**). The **Lens Flare** effect draws them for the sun and for lamps. A light that something covers shows as much of its flare as is seen of it; clouds and fog weaken it too. It is off until a volume sets its *Intensity*.
+
+How bright a flare is follows from the light that reaches the camera and from the exposure, as with a real lens: the sun flares by day, a street lamp at night, and the same lamp at noon does not. *Sun* and *Lamps* change that for all lights of a kind.
+
+| Parameter | Meaning |
+|---|---|
+| Look | a **Lens Flare** asset; none = a real 50 mm photo lens |
+| Lights | *All*, or *With Component*: only lights with a `LensFlare` component |
+| Max Lights | the brightest ones get a flare (16) |
+| Reach | how far outside the picture a light still counts, in heights of the picture |
+| Scale | the size of the elements |
+
+**A look of your own.** Create → Lens Flare makes a `.lensflare` file from one of the engine's looks: *Photo Lens* and *Old Lens* are worked out from the glass of real lenses, *Anamorphic Lens* has oval ghosts and a blue line across, *Glow and Halo* is quiet. In its inspector you add, hide, sort and change elements: a shape (ghost, ring, glow, starburst, streak or a **texture**), its place on the line from the light through the middle of the picture, size, color, colored edges. The views show every change at once. The file is JSON, so tools and AI assistants can write it.
+
+**One light.** The [LensFlare](api:LensFlare) component next to a light gives it a look, a strength and the size of its lamp; an *Intensity* of 0 takes the flare from a light that only fills a room.
+
+```csharp
+// client: blinded for a moment
+VolumeProfiles.Set(flash, "lensFlare.intensity", 4f);
+VolumeProfiles.Set(flash, "lensFlare.look", Assets.WetLens);
+```
+
+Lamps have to be uncovered: a light inside a closed mesh is behind that mesh. *Size* of the component says how far in front of the light's middle things do not count (10 cm without one), so the glass of a bulb needs a light of its size.
 
 ## Units
 

@@ -1056,6 +1056,7 @@ void EditorApp::openPath(const fs::path& path) {
         case AssetType::Material:
         case AssetType::Texture:
         case AssetType::Model:
+        case AssetType::LensFlare:
         case AssetType::VolumeProfile: selectAsset(path); return;  // edited in the inspector
         default: break;
     }

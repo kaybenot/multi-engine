@@ -416,6 +416,8 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
             if (post_) logWarn("clouds are unavailable ({})", cloudError);
         }
     }
+    lensLight_ = std::make_unique<LensLight>();
+    lensLight_->init(context, post_.get());
     fog_ = std::make_unique<Fog>();
     {
         std::string fogError;
