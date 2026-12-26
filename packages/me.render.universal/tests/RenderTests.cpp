@@ -2088,7 +2088,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
     if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly) {
-        if (g_lensOnly) testLensLight(app, scene, outPrefix);
+        if (g_lensOnly) testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
@@ -3274,7 +3274,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testMaterialTypes(app, scene, outPrefix);
     testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
     testLightPatterns(app, scene, outPrefix);
-    testLensLight(app, scene, outPrefix);
+    testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
     testLeanPipelines(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);

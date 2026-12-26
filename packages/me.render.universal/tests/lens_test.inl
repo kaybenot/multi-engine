@@ -204,7 +204,7 @@ void testLensLight(AppWindow& app, SceneRenderer& scene, const std::string& outP
         int most = 0;
         differingPixels(without, hidden, most);
         std::printf("  behind a board: at most %d different\n", most);
-        CHECK(most == 0);
+        CHECK(most <= 1);  // (one step of 255: WebGPU rounds the sum in the half floats differently)
         // its edge across the sun: weaker, not gone
         drawn.back().instance.position[0] -= 2.0f;
         flare.intensity = 0.0f;
@@ -291,7 +291,7 @@ void testLensLight(AppWindow& app, SceneRenderer& scene, const std::string& outP
         flare.intensity = 1.0f;
         int most = 0;
         differingPixels(wall, picture(), most);
-        CHECK(most == 0);
+        CHECK(most <= 1);
         drawn = items;
         // a hundred lamps, one flare: the brightest one's
         for (int i = 0; i < 100; ++i) {
@@ -311,4 +311,81 @@ void testLensLight(AppWindow& app, SceneRenderer& scene, const std::string& outP
     }
     scene.setShadowSettings(shadowsBefore);
     scene.setQuality(before);
+}
+
+// Through a world: a volume turns flares on, a LensFlare component on the lamp, two cameras that share the screen (one sees the
+// lamp, one looks away) and a camera that draws into a render texture.
+void testLensCameras(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("lens flares: split screen and render textures\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    constexpr uint64_t kMonitor = 0x1e45'0003ull, kProfile = 0x1e45'0004ull;
+    const uint32_t W = 640, H = 240, S = 200;
+    scene.defineRenderTexture(kMonitor, S, S);
+    VolumeProfile profile;
+    std::vector<std::string> warnings;
+    profile.read(nlohmann::json::parse(R"({"version": 1, "effects": {"exposure": {"mode": "Fixed", "fixedEV": 1.0},
+        "lensFlare": {"intensity": 1.0, "lights": "With Component"}}})"), &warnings);
+    CHECK(warnings.empty() && profile.overrides.size() == 4);
+    VolumeProfileCache::instance().put(kProfile, profile);
+    world.add<Volume>(world.create())->profile = kProfile;
+    const EntityId lamp = world.create();
+    world.add<Transform>(lamp)->position = {0, 2, -5};
+    world.add<PointLight>(lamp)->intensity = 5000.0f;
+    const auto camera = [&](float x, float yaw, uint64_t texture) {
+        const EntityId e = world.create();
+        Transform* t = world.add<Transform>(e);
+        t->position = {0, 1, 0};
+        t->rotation = quatFromYawPitchRoll(yaw, 0.0f, 0.0f);
+        Camera* c = world.add<Camera>(e);
+        c->viewportX = x;
+        c->viewportWidth = texture ? 1.0f : 0.5f;
+        c->targetTexture = texture;
+    };
+    camera(0.0f, 0.0f, 0);
+    camera(0.5f, 3.14159f, 0);
+    camera(0.0f, 0.0f, kMonitor);
+    const SceneRenderer::TargetHandle output = scene.createTarget();
+    scene.setTarget(output);
+    scene.ensureTarget(W, H);
+    ClientFrame frame;
+    frame.configure({&scene, nullptr, "render_tests", false});
+    const auto draw = [&](Image& monitor) {
+        for (int f = 0; f < 3; ++f) {
+            frame.begin();
+            ClientFrame::GameViewInput in;
+            in.world = &world;
+            in.aspect = static_cast<float>(W) / static_cast<float>(H);
+            CHECK(frame.prepareGameView(in));
+            app.device().immediate([&](rhi::CommandList& cmd) { frame.renderGameView(cmd, 0); });
+        }
+        monitor = readback(app.device(), scene.textureImage(kMonitor), S, S);
+        return readback(app.device(), scene.colorImage(), W, H);
+    };
+    const auto added = [](const Image& a, const Image& b, uint32_t x0, uint32_t x1) {
+        double sum = 0;
+        for (uint32_t y = 0; y < a.height; ++y)
+            for (uint32_t x = x0; x < x1; ++x) sum += int{b.rgba[(y * a.width + x) * 4 + 1]} - int{a.rgba[(y * a.width + x) * 4 + 1]};
+        return sum / (static_cast<double>(x1 - x0) * a.height);
+    };
+    Image monitorBefore, monitor;
+    const Image before = draw(monitorBefore);  // no component: no flare
+    world.add<LensFlare>(lamp);
+    const Image after = draw(monitor);
+    after.writePpm(outPrefix + "_lens_split.ppm");
+    monitor.writePpm(outPrefix + "_lens_texture.ppm");
+    const double left = added(before, after, 0, W / 2), right = added(before, after, W / 2, W), texture = added(monitorBefore, monitor, 0, S);
+    std::printf("  brighter: %.2f where the lamp is seen, %.2f where it is not, %.2f in the render texture\n", left, right, texture);
+    CHECK(left > 0.5 && std::abs(right) < 0.01 && texture > 0.5);
+    world.get<LensFlare>(lamp)->intensity = 0.0f;
+    CHECK(std::abs(added(before, draw(monitor), 0, W)) < 0.01);
+    app.device().waitIdle();
+    frame.dropGameView();
+    VolumeProfileCache::instance().invalidate(kProfile);
+    scene.setTarget(0);
+    scene.destroyTarget(output);
 }
