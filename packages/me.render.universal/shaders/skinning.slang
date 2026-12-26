@@ -25,7 +25,7 @@ struct SkinParams
     uint shapeBase;          // csSkinShapes: the first instance's shapes, in float4 rows
     uint shapesPerInstance;
     uint shapeTable;         // in bytes, from the start of skinWeights
-    uint3 pad;
+    uint pad0, pad1, pad2;   // (a uint3 would start at byte 48, past what is pushed)
 };
 
 [[vk::push_constant]] ConstantBuffer<SkinParams> skinParams;
@@ -35,6 +35,16 @@ struct SkinParams
 [[vk::binding(1, 1)]] ByteAddressBuffer skinWeights;
 
 static const uint kVertexBytes = 44;
+
+// Two halves. Slang's f16tof32 makes SPIR-V that needs 16-bit types, which not every card has.
+float2 halves(uint v)
+{
+    __target_switch
+    {
+    case spirv: return spirv_asm { result: $$float2 = OpExtInst glsl450 UnpackHalf2x16 $v };
+    default: return float2(f16tof32(v & 0xFFFF), f16tof32(v >> 16));
+    }
+}
 
 float snorm16(uint bits) { return max(float(asint(bits << 16) >> 16) / 32767.0, -1.0); }
 
@@ -55,7 +65,7 @@ void addShapes(uint v, uint instance, inout float3 position, inout float3 normal
         if ((moved.x & bit) == 0)
             continue;
         const uint3 d = skinWeights.Load3(at.w + (moved.y + countbits(moved.x & (bit - 1))) * 12);
-        position += shape.y * float3(f16tof32(d.x & 0xFFFF), f16tof32(d.x >> 16), f16tof32(d.y & 0xFFFF));
+        position += shape.y * float3(halves(d.x), halves(d.y).x);
         normal += shape.y * 2.0 * float3(snorm16(d.y >> 16), snorm16(d.z & 0xFFFF), snorm16(d.z >> 16));
     }
 }
