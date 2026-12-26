@@ -375,6 +375,34 @@ void testHdrFrames(AppWindow& app, SceneRenderer& scene, const std::string& outP
     CHECK(render({}, AntiAliasing::None) == before);
     CHECK(!scene.hdr().active);
 
+    // HDR turned on and off while a game runs smaller or larger than the window: the depth keeps the render resolution and can still
+    // be copied (XeSS Frame Generation does), and the picture is the one a target that was HDR from the start gets
+    for (const float scale : {0.5f, 1.0f, 1.5f}) {
+        QualityLevel q;
+        q.antiAliasing = AntiAliasing::None;
+        q.renderScale = scale;
+        q.ambientOcclusion = true;  // (reads the depth)
+        scene.setQuality(q);
+        const uint32_t width = static_cast<uint32_t>(std::lround(W * scale)), height = static_cast<uint32_t>(std::lround(H * scale));
+        auto picture = [&](const HdrState& state) {
+            scene.setHdr(state);
+            scene.ensureTarget(W, H);
+            for (int f = 0; f < 3; ++f) device.immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+            const SceneRenderer::DepthImage depth = scene.depthImage();
+            const rhi::TextureDesc desc = device.textureDesc(depth.image);
+            CHECK(depth.width == width && depth.height == height && desc.width == width && desc.height == height);
+            CHECK((desc.usage & rhi::texture_usage::TransferSrc) != 0);
+            return readColors(device, scene.colorImage(), state.active ? rhi::Format::RGBA16Float : rhi::Format::RGBA8Unorm, W, H);
+        };
+        const std::vector<Rgb> sdr = picture({}), switched = picture(hdr);
+        CHECK(picture({}) == sdr);
+        const SceneRenderer::TargetHandle fresh = scene.createTarget();
+        scene.setTarget(fresh);
+        CHECK(picture(hdr) == switched);
+        scene.setTarget(target);
+        scene.destroyTarget(fresh);
+    }
+
     // the window: asked for by name, and what it says about itself
     HdrRequest request;
     auto show = [&](const std::string& save) {

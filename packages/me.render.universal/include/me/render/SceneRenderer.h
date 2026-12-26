@@ -377,6 +377,7 @@ public:
     bool skinnedVertices(size_t item, uint32_t frameIndex, rhi::Buffer& buffer, uint64_t& offset) const;
 
     rhi::TextureView colorView() const { return targets_[current_].color.view; }
+    /// Empty until the first render() into the target after ensureTarget() made its picture again.
     rhi::TextureView depthView() const { return targets_[current_].depth.view; }
     rhi::Texture colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
 
