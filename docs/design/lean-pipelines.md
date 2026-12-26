@@ -91,7 +91,23 @@ A new feature that every lit pixel has to ask about gets a constant next to the 
 - `render_tests --validation` now also counts what the validation layers report as warnings: a texture whose format was not
   the shader's had been one, and had gone unnoticed.
 
+## Result
+
+RTX 3070, 1920x1080, `render_bench` with and without `--lean off`, taking turns, median of three runs of 300 frames (runs differ
+by at most 0.012 ms):
+
+| | full | lean | |
+|---|---|---|---|
+| interior, forward: total | 1.448 ms | 1.331 ms | -8.1 % |
+| interior, deferred: total | 1.660 ms | 1.523 ms | -8.3 % |
+| forest, forward: total | 1.853 ms | 1.746 ms | -5.8 % |
+| forest, deferred: total | 1.993 ms | 1.860 ms | -6.7 % |
+| interior, deferred: the lighting pass | 0.547 ms | 0.417 ms | -24 % |
+| forest, deferred: the lighting pass | 0.374 ms | 0.258 ms | -31 % |
+
+The lighting pass is back at what it took before the features (0.417 and 0.261 ms in the table at the top, measured on another
+day), and so are the totals.
+
 ## Open
 
-- To measure on a card: `render_bench --scene interior|forest`, with and without `--lean off`.
 - Light probes are the largest single part. Making their code smaller helps the games that use them.
