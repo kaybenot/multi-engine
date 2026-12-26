@@ -37,7 +37,7 @@ QualityLevel cameraQuality(const QualityLevel& game, const Camera& camera) {
     const auto draws = [&](uint32_t effect) { return (camera.effects & effect) != 0; };
     if (!draws(kCameraSunShadows)) q.contactShadowSteps = 0;
     if (!draws(kCameraAmbientOcclusion)) q.ambientOcclusion = false;
-    if (!draws(kCameraGlobalIllumination)) q.ssgiQuality = 0;
+    if (!draws(kCameraGlobalIllumination)) q.ssgiQuality = q.liveLightQuality = 0;
     if (!draws(kCameraReflections)) q.screenSpaceReflections = false;
     if (!draws(kCameraVolumetricFog)) q.volumetricFog = false;
     if (!draws(kCameraVolumetricClouds)) q.cloudsQuality = 0;

@@ -109,7 +109,7 @@ public sealed class PerformanceOverlaySystem : ClientSystem
         var cpu = Performance.Stats(Stat.CpuMain, frames).Average;
         var gpu = Performance.Stats(Stat.GpuFrame, frames).Average;
         var wait = Performance.Stats(Stat.WaitGpu, frames).Average + Performance.Stats(Stat.WaitSwapchain, frames).Average
-                 + Performance.Stats(Stat.WaitPresent, frames).Average;
+                 + Performance.Stats(Stat.WaitPresent, frames).Average + Performance.Stats(Stat.WaitFrameLimit, frames).Average;
         Ui.SetText(_doc, _frame, $"frame {frame.Average:0.0} ms (p99 {frame.P99:0.0})  CPU {cpu:0.0}  GPU {gpu:0.0}  wait {wait:0.0}");
         var ping = Performance.Stats(Stat.Ping, frames).Average;
         Ui.SetText(_doc, _network, ping > 0

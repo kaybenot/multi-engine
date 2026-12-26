@@ -77,6 +77,7 @@
 //   set 2, binding 1  Scene Depth (the camera depth, sampler point clamp)
 //   set 3, binding 0  the textures of all materials (MaterialSystem::textureTable(); only where the device has tables)
 #include "me/render/LightingPath.h"
+#include "me/render/RendererExtension.h"
 #include "me/render/VisibilitySystem.h"
 #include "me/render/SceneTypes.h"
 #include "me/render/UiTexture.h"
@@ -443,6 +444,8 @@ private:
         rhi::Buffer ringBuffer = {};
         uint64_t instanceOffset = 0;
         size_t opaqueCount = 0;
+        ExtensionTracing traced;                // light found with rays in this view, by
+        RendererExtension* tracer = nullptr;
         bool lightRecords = false;     // an opaque item brings its own light (DrawItem::light)
         bool surfaceLightsDrawn = false;  // the pass Surface Lights of this view
         size_t gbufferCount = 0;       // the first opaque items: drawn by the lighting path (LightingPath.h)
@@ -758,6 +761,8 @@ private:
     void destroyShadowMaps();
     // cut: the picture jumps (no fitted depth range, every cascade drawn)
     void planShadows(const SceneView& view, size_t opaqueCount, bool cut);
+    // The main light casts shadows in this view (a baked one does while light is found with rays).
+    bool sunShadowsHere(const SceneLighting& lighting) const { return lighting.sunShadows(build_.traced.light); }
     Vec3 shadowSun_;  // the sun direction the shadows use (ShadowSettings::sunDirectionStep)
     void recordShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, rhi::Buffer buffer, uint64_t instanceOffset);
     void beginRingFrame(uint32_t frameIndex);

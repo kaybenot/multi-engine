@@ -244,7 +244,16 @@ internal static partial class Program
         var fallback = new DisplayChoice(WindowMode.Borderless, new Resolution(1280, 720), true);
         Equal(new DisplayChoice(WindowMode.Borderless, new Resolution(1280, 720), false), DisplaySettings.Load(again, fallback),
               "wrong values take the fallback's, good ones stay");
+        Check(DisplaySettings.LoadFrameRateLimit(again) is null, "no frame rate limit chosen: null");
+        again.Set(DisplaySettings.FrameRateLimitKey, 144);
+        again.Save();
+        Equal<int?>(144, DisplaySettings.LoadFrameRateLimit(new Prefs(file)), "stored frame rate limit");
+        again.Set(DisplaySettings.FrameRateLimitKey, -1);
+        Check(DisplaySettings.LoadFrameRateLimit(again) is null, "a wrong limit counts as none chosen");
+        again.Set(DisplaySettings.FrameRateLimitKey, 0);
+        Equal<int?>(0, DisplaySettings.LoadFrameRateLimit(again), "0: the player wants no limit");
         DisplaySettings.Reset(again);
+        Check(DisplaySettings.LoadFrameRateLimit(new Prefs(file)) is null, "reset forgets the frame rate limit");
         Check(DisplaySettings.Load(new Prefs(file)) is null, "reset forgets the choice");
 
         Check(Resolution.TryParse(" 2560 x 1440 ", out var r) && r == new Resolution(2560, 1440), "parse with spaces");

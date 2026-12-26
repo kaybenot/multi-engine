@@ -20,8 +20,6 @@
 namespace me {
 namespace {
 
-constexpr uint32_t kColorSize = 256;  // texels a side: reflected light needs no more
-
 Vec3 linearColor(uint32_t rgba8) {
     const auto c = [&](int shift) { return srgbToLinear(static_cast<float>((rgba8 >> shift) & 255) / 255.0f); };
     return {c(0), c(8), c(16)};
@@ -260,7 +258,7 @@ void terrainBakeGeometry(const World& world, const BakeRegion& region, std::vect
         g.transform.m[3][1] = corner.y;
         g.transform.m[3][2] = corner.z;
 
-        colorOf(g, *full, store.material(c.material), transform->position, 0.0f, 0.0f, full->size(), kColorSize);
+        if (region.colorSize > 0) colorOf(g, *full, store.material(c.material), transform->position, 0.0f, 0.0f, full->size(), region.colorSize);
         out.push_back(std::move(g));
     }
 }

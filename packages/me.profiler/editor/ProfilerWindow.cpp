@@ -444,7 +444,7 @@ void ProfilerEditor::drawFrameGraph() {
         if (const double cpu = counterMs("CPU main thread"); cpu >= 0) tip += "\n" + trf("CPU main thread: {}", formatMs(cpu));
         if (const double gpu = counterMs("GPU frame"); gpu > 0) tip += "\n" + trf("GPU: {}", formatMs(gpu));
         double wait = 0;
-        for (const char* w : {"Wait: GPU", "Wait: swapchain", "Wait: present"})
+        for (const char* w : {"Wait: GPU", "Wait: swapchain", "Wait: present", "Wait: frame limit"})
             if (const double v = counterMs(w); v > 0) wait += v;
         if (wait > 0) tip += "\n" + trf("Waiting (GPU, swapchain, present): {}", formatMs(wait));
         if (gcName >= 0 && capture_.counter(f, static_cast<uint32_t>(gcName)) > 0) tip += "\n" + std::string(tr("C# garbage collection in this frame"));

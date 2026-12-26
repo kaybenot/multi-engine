@@ -20,6 +20,7 @@ DebugHud.Metric(Stat.WaitGpu);
 |---|---|
 | *CPU main thread* close to the frame time, *Wait: GPU* near 0 | the CPU is the limit: the Profiler's timeline tells which part |
 | *Wait: GPU* or *Wait: swapchain* large | the CPU waits: the GPU is the limit, or vsync holds the frame (frame time = the display's refresh) |
+| *Wait: frame limit* large | the game's frame rate limit holds the frame (`DisplaySettings.FrameRateLimit`, Project Settings → Player): there is time to spare |
 | *GPU frame* close to the frame time | the GPU is the limit: the GPU track and the Frame Debugger tell which pass |
 | spikes, the average fine | `Performance.Watch("...")` on suspicious zones and `Performance.SpikeDetected`: every spike names the zones and time metrics that took long in that frame |
 
@@ -44,7 +45,7 @@ Game builds: a client records with **F9** into `Profiles/client-*.meprof`, a ded
 
 **F3** in a game build opens the client's debug overlay: the game's name, where it plays, the FPS, and what draws it ([graphics hardware](graphics-hardware.md)). Otherwise the build shows none of it; Project Settings → Player → *Name and FPS in builds* keeps the line with the name and the FPS in the corner all the time.
 
-The GPU time there is an average over the last second. With V-Sync or another frame limit it can be higher than without one, at the same FPS: a graphics card with time to spare lowers its clocks, and the same work takes longer. Compare GPU times with V-Sync off.
+The GPU time there is an average over the last second. With V-Sync or another frame limit it can be higher than without one, at the same FPS: a graphics card with time to spare lowers its clocks, and the same work takes longer. Compare GPU times with V-Sync off and no frame rate limit.
 
 Your own zones: `using (Profiler.Zone("AI: paths")) { ... }` in C# (`.Arg(text)` / `.Arg(number)` adds a value), `ME_PROFILE_SCOPE("Name")` in C++. A metric of your own goes everywhere at once: `Performance.Metric("AI", Unit.Milliseconds)` is a zone in recordings, a counter in the Modules view, a value in the statistics and a series a `Chart` can bind to by name.
 

@@ -35,7 +35,7 @@ extern "C" ME_EXPORT int32_t meRenderingGetQuality() { return activeQualityLevel
 extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualityLevel(level < 0 ? -1 : level); }
 
 // The player's shadow overrides (ShadowOverrides): which 0 contact shadows, 1 cascade updates, 2 fit to depth,
-// 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3); value < 0 = the project's setting.
+// 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3), 5 live light quality (0 off .. 3); value < 0 = the project's setting.
 extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
     const ShadowOverrides& o = shadowOverrides();
     switch (which) {
@@ -44,6 +44,7 @@ extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
         case 2: return static_cast<float>(o.fitToDepth);
         case 3: return o.sunDirectionStep;
         case 4: return static_cast<float>(o.ssgiQuality);
+        case 5: return static_cast<float>(o.liveLightQuality);
         default: return -1.0f;
     }
 }
@@ -56,6 +57,7 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         case 2: o.fitToDepth = flag; break;
         case 3: o.sunDirectionStep = value < 0.0f ? -1.0f : value; break;
         case 4: o.ssgiQuality = flag; break;
+        case 5: o.liveLightQuality = flag; break;
         default: break;
     }
 }
@@ -118,6 +120,7 @@ extern "C" ME_EXPORT int32_t meRenderingGeneratedFrames() { return static_cast<i
 
 // The graphics device (GraphicsInfo): backend 0 none / 1 Vulkan / 2 WebGPU, tier 0 Full / 1 Compat.
 extern "C" ME_EXPORT int32_t meRenderingGraphicsBackend() { return static_cast<int32_t>(graphicsInfo().backend); }
+extern "C" ME_EXPORT int32_t meRenderingRayTracing() { return graphicsInfo().rayTracing ? 1 : 0; }
 extern "C" ME_EXPORT int32_t meRenderingGraphicsTier() { return static_cast<int32_t>(graphicsInfo().tier); }
 // which: 0 tier reason, 1 adapter, 2 API version, 3 backend reason. Copies at most size - 1 bytes (UTF-8) + 0;
 // returns the full length.
@@ -164,6 +167,10 @@ extern "C" ME_EXPORT int32_t meDisplayApply(int32_t mode, int32_t width, int32_t
     if (!b || !b->apply || mode < 0 || mode > 2) return 0;
     return b->apply(mode, width, height, vsync ? 1 : 0);
 }
+
+// The frame rate limit (0 = none): the game client's and the editor's play mode; a dedicated server ignores it.
+extern "C" ME_EXPORT int32_t meFrameRateLimit() { return frameRateLimit(); }
+extern "C" ME_EXPORT void meSetFrameRateLimit(int32_t fps) { setFrameRateLimit(fps); }
 
 // The shader warm-up (ShaderWarmupBridge, docs/design/pipeline-cache.md): no-ops without a renderer.
 extern "C" ME_EXPORT void meShaderWarmupStatus(ShaderWarmupStatus* out) {

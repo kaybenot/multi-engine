@@ -10,6 +10,7 @@
 //   SceneRendererShadows.cpp    planning and recording the shadow pass
 //   GpuDriven.cpp               lights -> clusters and culling on the GPU, indirect draws
 #include "me/render/FrameGeneration.h"
+#include "me/render/GpuLight.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/TextureUpload.h"
 #include "me/render/Upscaler.h"
@@ -163,6 +164,11 @@ inline rhi::ShaderModule createModule(rhi::Device& device, const std::vector<uin
     return device.createShader({code, {}}, name.c_str());
 }
 
+// SPIR-V with a yes/no specialization constant set (by its constant_id). Code without it, and code that is not SPIR-V, stays as
+// it is: a material compiled before the constant existed works without.
+std::vector<uint32_t> withConstant(std::vector<uint32_t> code, uint32_t id, bool value);
+constexpr uint32_t kDepthOnlyConstant = 64;  // meDepthOnly in me_graph_main.slang
+
 inline size_t alignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
 
 // A material's depth test on the camera's depth, which is reversed: "less" (nearer) is a greater value.
@@ -245,14 +251,6 @@ inline Mat4 jittered(Mat4 p, float x, float y) {
         p.m[c][1] += y * p.m[c][3];
     }
     return p;
-}
-inline float shaderIntensity(const SceneLight& l, float preExposure) {
-    switch (l.type) {
-        case LightType::Directional: return l.intensity / kPi * preExposure;
-        case LightType::Rect:
-        case LightType::Disc: return l.intensity / (kPi * kPi * (l.twoSided ? 2.0f : 1.0f)) * preExposure;
-        default: return l.intensity / (4.0f * kPi * kPi) * preExposure;
-    }
 }
 
 }  // namespace scene_detail

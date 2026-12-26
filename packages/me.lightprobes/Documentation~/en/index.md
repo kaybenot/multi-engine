@@ -26,7 +26,7 @@ The result lies next to the map, in `Assets/Maps/<map>.light/probes/`. The Inspe
 | **Follow the Day** | the light changes with the sky and the sun while the game runs, see below |
 | **Load Distance** | meters from the camera up to which the light is loaded and shown (200). 0: everywhere |
 
-**Samples** (512) and **Bounces** (8) under them belong to the bake. The Inspector says when the result is noisy.
+**Samples** (4096) and **Bounces** (8) under them belong to the bake. The Inspector says when the result is noisy, and how long a running bake still takes. On a slow graphics card, fewer samples (512) are enough while you place things; bake with more at the end.
 
 ## Large places
 

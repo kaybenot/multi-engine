@@ -55,6 +55,8 @@ public readonly record struct DisplayChoice(WindowMode Mode, Resolution Resoluti
 /// <see cref="GraphicsSettings.ApiPrefsKey"/>); without a choice the window follows Project Settings → Player
 /// (window size, Fullscreen = borderless, V-Sync). In the editor's play mode and on the dedicated server there is
 /// no game window: <see cref="IsAvailable"/> is false and <see cref="Apply"/> only stores the choice.
+/// The frame rate limit is separate (<see cref="FrameRateLimit"/>, <see cref="ApplyFrameRateLimit"/>) and works in
+/// the editor's play mode too.
 /// </summary>
 /// <example>
 /// <code>
@@ -72,6 +74,8 @@ public static class DisplaySettings
     public const string ResolutionKey = "display.resolution";
     /// <summary>The prefs key of V-Sync: true / false.</summary>
     public const string VSyncKey = "display.vsync";
+    /// <summary>The prefs key of the frame rate limit: frames per second, 0 = no limit.</summary>
+    public const string FrameRateLimitKey = "display.frameRateLimit";
 
     [DllImport("me.rendering", EntryPoint = "meDisplayState")]
     private static extern unsafe int NativeState(int* out4);
@@ -81,6 +85,43 @@ public static class DisplaySettings
 
     [DllImport("me.rendering", EntryPoint = "meDisplayApply")]
     private static extern int NativeApply(int mode, int width, int height, int vsync);
+
+    [DllImport("me.rendering", EntryPoint = "meFrameRateLimit")]
+    private static extern int NativeFrameRateLimit();
+
+    [DllImport("me.rendering", EntryPoint = "meSetFrameRateLimit")]
+    private static extern void NativeSetFrameRateLimit(int fps);
+
+    /// <summary>
+    /// The most frames per second the game draws; 0 (or less) = no limit. Set it any time, from the next frame on: a
+    /// lower one in a menu or while the window is in the background, say. It is not stored: a player's choice goes
+    /// through <see cref="ApplyFrameRateLimit"/>. At start it is the player's stored choice, else Project Settings →
+    /// Player → Frame rate limit. With V-Sync on, the lower of the limit and the display's refresh rate holds.
+    /// Works in the game client and in the editor's play mode; a dedicated server ignores it.
+    /// </summary>
+    public static int FrameRateLimit
+    {
+        get => NativeFrameRateLimit();
+        set => NativeSetFrameRateLimit(value);
+    }
+
+    /// <summary>Sets <see cref="FrameRateLimit"/> and stores it in the prefs (saved at once) for the next start: the
+    /// frame rate limit in a game's settings menu.</summary>
+    /// <param name="prefs">The client's prefs (<c>Prefs</c> in a client system).</param>
+    /// <param name="framesPerSecond">The limit; 0 = no limit, whatever the project's setting is.</param>
+    public static void ApplyFrameRateLimit(Prefs prefs, int framesPerSecond)
+    {
+        framesPerSecond = System.Math.Max(framesPerSecond, 0);
+        prefs.Set(FrameRateLimitKey, framesPerSecond);
+        prefs.Save();
+        FrameRateLimit = framesPerSecond;
+    }
+
+    /// <summary>The player's stored frame rate limit (0 = no limit), or null when there is none (the game follows
+    /// Project Settings → Player).</summary>
+    /// <param name="prefs">The client's prefs.</param>
+    public static int? LoadFrameRateLimit(Prefs prefs) =>
+        prefs.TryGet(FrameRateLimitKey, out int fps) && fps >= 0 ? fps : null;
 
     /// <summary>True in the game client, which has a window to change; false in the editor's play mode and on the server.</summary>
     public static unsafe bool IsAvailable
@@ -162,13 +203,14 @@ public static class DisplaySettings
         return any ? new DisplayChoice(mode, resolution, vsync) : null;
     }
 
-    /// <summary>Forgets the player's choice: the next start follows Project Settings → Player again.</summary>
+    /// <summary>Forgets the player's choice, the frame rate limit too: the next start follows Project Settings → Player again.</summary>
     /// <param name="prefs">The client's prefs.</param>
     public static void Reset(Prefs prefs)
     {
         prefs.Delete(WindowModeKey);
         prefs.Delete(ResolutionKey);
         prefs.Delete(VSyncKey);
+        prefs.Delete(FrameRateLimitKey);
         prefs.Save();
     }
 

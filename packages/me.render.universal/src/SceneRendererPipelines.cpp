@@ -2,6 +2,23 @@
 
 namespace me::render {
 
+std::vector<uint32_t> scene_detail::withConstant(std::vector<uint32_t> code, uint32_t id, bool value) {
+    constexpr uint32_t kMagic = 0x07230203, kDecorate = 71, kSpecId = 1, kTrue = 48, kFalse = 49, kHeader = 5;
+    if (code.size() < kHeader || code[0] != kMagic) return code;
+    uint32_t target = 0;  // the constant's own id (decorations come before constants)
+    for (size_t at = kHeader; at < code.size();) {
+        const uint32_t words = code[at] >> 16, op = code[at] & 0xFFFF;
+        if (words == 0 || at + words > code.size()) break;
+        if (op == kDecorate && words == 4 && code[at + 2] == kSpecId && code[at + 3] == id) target = code[at + 1];
+        if ((op == kTrue || op == kFalse) && words == 3 && target != 0 && code[at + 2] == target) {
+            code[at] = words << 16 | (value ? kTrue : kFalse);
+            break;
+        }
+        at += words;
+    }
+    return code;
+}
+
 // ================================================================================== pipelines
 
 rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
@@ -228,7 +245,7 @@ rhi::Pipeline PipelineCache::shadowPipelineFor(ShaderHandle handle, bool backgro
     const CompiledShader& meta = *s.meta;
     // alpha clip needs the graph's fragment stage (psShadow); everything else is depth only
     const bool clip = meta.state.alphaClip && !meta.shadowSpirv.empty();
-    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule vs = createModule(device, clip ? meta.vertexSpirv : withConstant(meta.vertexSpirv, kDepthOnlyConstant, true), meta.name + " (vertex)");
     rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : rhi::ShaderModule{};
     PipelineDesc d;
     d.name = meta.name + " (shadow)";

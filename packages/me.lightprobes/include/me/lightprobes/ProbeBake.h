@@ -45,7 +45,7 @@ struct ProbeBakeSettings {
         float range = 2.0f;
     };
     std::vector<Point> points;
-    uint32_t samples = 512;   // paths per probe
+    uint32_t samples = 4096;  // paths per probe (512: neighbours differ visibly)
     uint32_t bounces = 8;
     float portionMs = 8.0f;   // GPU time of one portion of work
     std::shared_ptr<raytracing::RayPace> pace;  // shared with other bakes beside a game (TraceSettings::pace)

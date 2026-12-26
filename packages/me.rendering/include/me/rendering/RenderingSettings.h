@@ -161,6 +161,12 @@ struct QualityLevel {
     /// Screen-space global illumination (when the map turns it on): 0 off (GTAO and the sky's ambient light),
     /// 1 low (quarter resolution), 2 medium (half resolution, one direction), 3 high (half resolution, two directions).
     uint32_t ssgiQuality = 3;
+    /// Live light from ray tracing (when the map turns it on and the graphics card can: docs/design/live-light.md): 0 off,
+    /// 1 low (a ray per pixel of a quarter resolution), 2 medium (half resolution), 3 high (half resolution, two rays).
+    uint32_t liveLightQuality = 2;
+    uint32_t liveLightPlaces = 1u << 18;      ///< places in the world whose light is kept (a power of two; 52 bytes each)
+    uint32_t liveLightUpdates = 16u << 10;    ///< how many of them get new light in a frame (three rays each)
+    uint32_t liveLightCharacters = 32;        ///< the nearest moving characters and soft bodies rays see in their pose
     /// Reflection probes (docs/design/reflection-probes.md): pixels along a side of their cubes (a power of two, 16 or more;
     /// 128 is about 1 MB of video memory per probe). 0: no reflection probes on this level.
     uint32_t reflectionProbeResolution = 128;
@@ -282,6 +288,7 @@ struct ShadowOverrides {
     int fitToDepth = -1;       ///< 0 / 1
     float sunDirectionStep = -1.0f;
     int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..3 low..high (C#: GraphicsSettings.ScreenSpaceGI)
+    int liveLightQuality = -1; ///< live light from ray tracing: 0 off, 1..3 low..high (C#: GraphicsSettings.LiveLight)
 };
 ShadowOverrides& shadowOverrides();
 
@@ -313,7 +320,7 @@ struct UpscalingInfo {
 void setUpscalingInfo(UpscalingInfo info);
 const UpscalingInfo& upscalingInfo();
 
-/// A quality level with the player's overrides applied (screen-space GI, upscaling).
+/// A quality level with the player's overrides applied (screen-space GI, live light, upscaling).
 QualityLevel withQualityOverrides(const QualityLevel& level);
 /// The project's shadow settings with the player's overrides applied.
 ShadowSettings withShadowOverrides(const ShadowSettings& project);
@@ -338,6 +345,7 @@ struct GraphicsInfo {
     Tier tier = Tier::Full;
     std::string tierReason;  ///< why this tier ("Compat requested (--tier=compat)", what the device lacks, ...)
     std::string backendReason;  ///< why this API and adapter (what was tried before it, what was asked for)
+    bool rayTracing = false;  ///< it has ray tracing units and everything live light needs
     bool webgpuAvailable = false;  ///< the WebGPU backend (package me.graphics.webgpu) is in this build
     std::string adapter;     ///< the graphics card
     std::string api;         ///< e.g. "Vulkan 1.3.0"
@@ -377,15 +385,17 @@ const ShaderWarmupBridge* shaderWarmupBridge();
 
 /// The player's display settings (C#: DisplaySettings): stored in the client's prefs.json under these keys and
 /// read by the game client at start, before the window opens (like "graphics.api"). Missing keys: Project
-/// Settings > Player (window size, Fullscreen = borderless, V-Sync).
+/// Settings > Player (window size, Fullscreen = borderless, V-Sync, frame rate limit).
 inline constexpr const char* kDisplayModePrefsKey = "display.windowMode";    ///< "windowed", "borderless", "fullscreen"
 inline constexpr const char* kDisplayResolutionPrefsKey = "display.resolution";  ///< "1920x1080" (pixels)
 inline constexpr const char* kDisplayVsyncPrefsKey = "display.vsync";          ///< true / false
+inline constexpr const char* kDisplayFrameRateLimitPrefsKey = "display.frameRateLimit";  ///< frames per second, 0 = no limit
 struct DisplayPrefs {
     int32_t mode = -1;    ///< 0 windowed, 1 borderless, 2 fullscreen; -1 not set
     int32_t width = 0;    ///< 0 not set
     int32_t height = 0;
     int32_t vsync = -1;   ///< 0 / 1; -1 not set
+    int32_t frameRateLimit = -1;  ///< 0 = no limit; -1 not set
 };
 /// Reads the display keys of a prefs.json object; wrong values count as not set. True when any key was set.
 bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out);
@@ -406,6 +416,12 @@ struct DisplayBridge {
 };
 void setDisplayBridge(const DisplayBridge* bridge);  ///< null: none (the bridge must outlive its use)
 const DisplayBridge* displayBridge();
+
+/// The most frames per second this process draws, 0 = no limit (C#: DisplaySettings.FrameRateLimit). Set at start by the
+/// game client, and by the editor for its play mode (Project Settings > Player, the player's prefs); game code changes
+/// it any time, on any thread. Their main loops read it before every frame (me/core/FrameLimiter.h).
+void setFrameRateLimit(int32_t fps);  ///< below 0: no limit
+int32_t frameRateLimit();
 
 /// Emitted into the game world when a warm-up has finished (C#: ShaderWarmupCompleted).
 struct ShaderWarmupCompleted {
