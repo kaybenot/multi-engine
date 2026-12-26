@@ -24,6 +24,15 @@ constexpr float kLuminanceTolerance = 4.0f;
 
 constexpr uint32_t kSurfaceMips = 4;  // of the image csSsgiSurfaces writes (= SSGI_SURFACE_MIPS in the shader)
 
+// The light in the air (shaders/ssgivolume.slang): columns over the screen, and slices (= ME_GI_VOLUME_SLICES in me_lighting.slang;
+// twice as many in the texture).
+constexpr uint32_t kVolumeWidth = 40, kVolumeHeight = 24, kVolumeSlices = 32;
+
+// Must match SsgiVolumeParams in shaders/ssgivolume.slang.
+struct SsgiVolumeParams {
+    float uvToView[4], size[4];
+};
+
 // Must match SsgiParams in shaders/ssgi.slang.
 struct SsgiParams {
     float uvToView[4], low[4], full[4], trace[4], trace2[4], light[4], temporal[4], filter[4];
@@ -53,14 +62,18 @@ bool ScreenSpaceGI::init(rhi::Device& context, ScreenEffects* effects, rhi::Reso
     ctx_ = &context;
     effects_ = effects;
     // placeholders of the frame set bindings while it is off (materials do not read them then)
-    for (Image* img : {&black_, &white_}) {
+    for (Image* img : {&black_, &white_, &noVolume_}) {
+        const bool volume = img == &noVolume_;
         rhi::TextureDesc td;
-        td.name = img == &black_ ? "SSGI: black" : "SSGI: white";
+        td.name = volume ? "SSGI: no volume" : img == &black_ ? "SSGI: black" : "SSGI: white";
+        td.type = volume ? rhi::TextureType::Tex3D : rhi::TextureType::Tex2D;
         td.format = kHdr;
         td.width = td.height = 1;
         td.mips = td.layers = 1;
         td.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
-        if (!(img->image = ctx_->createTexture(td)) || !(img->view = ctx_->createView(img->image, rhi::ViewDesc{}))) {
+        rhi::ViewDesc vd;
+        vd.type = volume ? rhi::ViewType::Tex3D : rhi::ViewType::Tex2D;
+        if (!(img->image = ctx_->createTexture(td)) || !(img->view = ctx_->createView(img->image, vd))) {
             if (error) *error = "placeholders";
             return false;
         }
@@ -89,12 +102,17 @@ bool ScreenSpaceGI::init(rhi::Device& context, ScreenEffects* effects, rhi::Reso
         if (error) *error = "shaders (ssgi.*)";
         return false;
     }
+    // (without it transparent surfaces take the light they take without GI)
+    if (ctx_->caps().tier == rhi::Tier::Full) {
+        volume_ = pipeline("csSsgiVolume", "ssgivolume");
+        if (!volume_) logWarn("the light of global illumination for transparent surfaces is unavailable (ssgivolume.*)");
+    }
     ready_ = true;
     return true;
 }
 
-rhi::Pipeline ScreenSpaceGI::pipeline(const char* entry) {
-    const rhi::ShaderModule m = effects_ ? effects_->shaderModule(std::string("ssgi.") + entry) : rhi::ShaderModule{};
+rhi::Pipeline ScreenSpaceGI::pipeline(const char* entry, const char* file) {
+    const rhi::ShaderModule m = effects_ ? effects_->shaderModule(std::string(file) + "." + entry) : rhi::ShaderModule{};
     if (!m || !layout_) return {};
     return ctx_->createComputePipeline(rhi::ComputePipelineDesc{m, entry, layout_});
 }
@@ -118,6 +136,7 @@ void ScreenSpaceGI::destroyTarget(TargetState& t) {
     destroy(t.finalA);
     destroy(t.finalB);
     destroy(t.surfaces);
+    destroy(t.volume);
 }
 
 void ScreenSpaceGI::dropTarget(uint32_t target) {
@@ -131,7 +150,7 @@ void ScreenSpaceGI::shutdown() {
     if (!ctx_) return;
     for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
-    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_})
+    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_, &volume_})
         if (*p) {
             ctx_->destroyPipeline(*p);
             *p = {};
@@ -141,18 +160,22 @@ void ScreenSpaceGI::shutdown() {
     layout_ = {};
     destroy(black_);
     destroy(white_);
+    destroy(noVolume_);
     ready_ = false;
     effects_ = nullptr;
     ctx_ = nullptr;
 }
 
-bool ScreenSpaceGI::ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips) {
+bool ScreenSpaceGI::ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips,
+                           uint32_t depth) {
     if (image.image && image.width == width && image.height == height && image.format == format) return true;
     destroy(image);
     rhi::TextureDesc td;
     td.format = format;
     td.width = width;
     td.height = height;
+    td.depth = depth;
+    td.type = depth > 1 ? rhi::TextureType::Tex3D : rhi::TextureType::Tex2D;
     td.mips = mips;
     td.layers = 1;
     td.usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
@@ -160,6 +183,7 @@ bool ScreenSpaceGI::ensure(Image& image, const char* name, uint32_t width, uint3
     td.visualize = visualize;
     if (!(image.image = ctx_->createTexture(td))) return false;
     rhi::ViewDesc vd;
+    vd.type = depth > 1 ? rhi::ViewType::Tex3D : rhi::ViewType::Tex2D;
     vd.format = format;
     vd.mipCount = mips;
     if (!(image.view = ctx_->createView(image.image, vd))) return false;
@@ -202,8 +226,13 @@ rhi::TextureView ScreenSpaceGI::normalView(uint32_t target) const {
     return it != targets_.end() && it->second.active ? it->second.historyC[it->second.current].view : black_.view;
 }
 
+rhi::TextureView ScreenSpaceGI::volumeView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return frameVolume_ && it != targets_.end() ? it->second.volume.view : noVolume_.view;
+}
+
 void ScreenSpaceGI::beginView() {
-    frameLight_ = frameChroma_ = frameNormal_ = {};
+    frameLight_ = frameChroma_ = frameNormal_ = frameVolume_ = {};
     std::memset(frameData_, 0, sizeof(frameData_));
 }
 
@@ -437,6 +466,49 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     frameChroma_ = outB;
     frameNormal_ = accC;
     set4(frameData_, 1.0f, std::max(in.traced ? in.traced->intensity : s.intensity, 0.0f), static_cast<float>(lw), static_cast<float>(lh));
+    return true;
+}
+
+bool ScreenSpaceGI::recordVolume(const VolumeInputs& in) {
+    if (!volume_ || !in.graph || !in.picture || !frameLight_ || !in.frameSet || !in.frameOffset) return false;
+    ME_PROFILE_SCOPE("Render: GI for transparent surfaces");
+    RenderGraph& g = *in.graph;
+    TargetState& t = targets_[in.target];
+    if (!ensure(t.volume, "GI Volume", kVolumeWidth, kVolumeHeight, kHdr, rhi::VisualizeHint::None, 1, 2 * kVolumeSlices)) return false;
+    SsgiVolumeParams p{};
+    ScreenEffects::uvToView(in.invProj, p.uvToView);
+    // a place of the picture is about as large as the gaps between places near the middle of a column
+    const float texels = static_cast<float>(g.desc(in.picture).height) / (2.0f * kVolumeHeight);
+    set4(p.size, kVolumeWidth, kVolumeHeight, std::clamp(std::log2(std::max(texels, 1.0f)), 0.0f, static_cast<float>(std::max(in.pictureMips, 1u) - 1)));
+    ScreenEffects::ScreenBindings sb;
+    sb.uniformSize = sizeof(p);
+    if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), sb.uniform, sb.uniformOffset)) return false;
+    frameVolume_ = import(g, "GI Volume", t.volume, false);
+    g.addPass("GI Volume", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        if (in.reads) in.reads(b);
+        b.read(frameLight_);
+        b.read(frameChroma_);
+        b.read(frameNormal_);
+        b.read(in.picture);
+        b.write(frameVolume_, RGUsage::StorageWrite);
+        return [sb, fx = effects_, layout = layout_, pipeline = volume_, light = frameLight_, chroma = frameChroma_, normal = frameNormal_, picture = in.picture,
+                volume = frameVolume_, frameSet = in.frameSet, frameOffset = in.frameOffset, frameIndex = in.frameIndex](RGContext& c) {
+            ScreenEffects::ScreenBindings bindings = sb;
+            bindings.textures[0] = c.view(light);
+            bindings.textures[1] = c.view(chroma);
+            bindings.textures[2] = c.view(normal);
+            bindings.textures[3] = c.view(picture);
+            bindings.storage[0] = c.view(volume);
+            const rhi::ResourceSet set = fx->screenSet(frameIndex, bindings);
+            if (!set || !*frameSet) return;
+            const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
+            const rhi::ResourceSet sets[2] = {*frameSet, set};
+            c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+            c.cmd.dispatch(kVolumeWidth, kVolumeHeight, 1);
+        };
+    });
+    frameData_[0] = 2.0f;
     return true;
 }
 

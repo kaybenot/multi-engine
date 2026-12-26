@@ -432,8 +432,8 @@ void registerInputNodes(NodeLibrary& lib) {
         NodeDef d = node("input.indirectlight", "Indirect Light", "Input/Scene",
                          "Diffuse light arriving from the surroundings for a normal (what albedo is multiplied by): screen-space global "
                          "illumination when the map has it (light bounced off what is on screen, with its ambient occlusion), else the "
-                         "sky's / AmbientLight's ambient light x ambient occlusion. Transparent materials and particles always get the "
-                         "sky / AmbientLight (they are not on the screen-space GI's screen). Visibility: 0..1 (1 without SSGI).");
+                         "sky's / AmbientLight's ambient light x ambient occlusion. Transparent materials and particles get the light of the "
+                         "surfaces around them, more coarsely. Visibility: 0..1 (1 without SSGI).");
         d.inputs = {inBound("Position", V3, Binding::PositionWS), inBound("Normal", V3, Binding::NormalWS)};
         d.outputs = {out("Color", V3), out("Visibility", F)};
         d.code = "$o0 = meIndirectDiffuseVisibility(meBaseLightOf(IN), $i0, normalize($i1), $o1);\n$o1 = $o1 < 0.0 ? 1.0 : $o1;";
