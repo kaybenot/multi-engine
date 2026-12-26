@@ -216,7 +216,7 @@ Shadows → Sky / Clouds / Fog (compute) → extensions record
 → Contact Shadows
 → GTAO (+ Blur)                                      (only without SSGI)
 → SSR                                                (history of the previous frame)
-→ SSGI Trace → SSGI Temporal → SSGI Filter ×3–4      (history of the previous frame)
+→ SSGI Surfaces → SSGI Trace → SSGI Temporal → SSGI Filter ×3–4      (history of the previous frame)
 → Opaque (materials: meIndirectDiffuse, SSR, contact shadows)
 → [MSAA: Far Depth + sky/clouds into the background + Resolve]   or   Sky + Clouds
 → Color History (+ mips)                             (SSR or SSGI; for the next frame)
@@ -441,8 +441,42 @@ In motion (High, forward, measured with a history of 24 frames): around the lamp
 
 - **A light that goes out.** Without the leaked sky a room is lit by its bounces, and each bounce waits for the last. The change is also hidden by the noise of a small bright patch. The anti-lag looks at 5 × 5 samples now (3 × 3 before) and reacts at 2 σ (3 σ before). After the window of `window` is shut, 37 % of the light is left after half a second and 22 % after a second. In the test's room, on a picture exposed for the dark, it takes 91 frames until nothing changes by more than 2 / 255 (27 before; most of the picture was then lit by the sky that leaked, which does not go out). Reacting at 1 σ would halve that and more than double the blotches.
 - **After two boxes slide past**, the picture differs from the settled one by 0.017 after 4 frames and 0.005 after 20 (0.008 and 0.004 before).
-- **Cost.** A normal per sample, eight looks at the depth per slice, two more filter steps, 16 more samples in the anti-lag. To be measured on the RTX 3070; the budgets of §14 may not hold.
+- **Cost.** A normal per sample, eight looks at the depth per slice, two more filter steps, 16 more samples in the anti-lag: 2.2 ms more a frame on High (RTX 3070, `interior`, 2560×1440). §21 makes the trace cheaper.
 
 ### 20.4. What SSGI cannot do
 
 It knows only what the screen shows. In `thin` a third of the light comes from sunlit ground behind the camera: missing, whatever the quality. The far side of a lamp is unknown. A camera that sees nothing but a floor cannot know if there is a roof. A light that comes into view needs a few frames. For these: light probes or lightmaps (§3 of [base-light.md](base-light.md): SSGI takes them for the directions it does not see), the surface cache or live light.
+
+## 21. The same picture for less
+
+An RTX 3070 showed what §20 costs ([ssgi-benchmark.md](ssgi-benchmark.md)): at 2560×1440 High went from 5.6 to 7.8 ms a frame in `interior`, 1.5 ms of it in the trace, 0.3 in the filter, 0.3 in the accumulation. Nothing in §20 is a mistake that could be dropped, so the trace, the largest part, had to do the same work for less. No graphics card was at hand; three things stood in for it: Mesa's compiler for a pretended Radeon (`RADV_FORCE_FAMILY=navi21`: code size, registers), a model of a card's texture cache that is fed with the trace's own sample positions, and `ssgi_quality` for the picture.
+
+**Where the time went.** The compiled trace had grown from 12.6 to 28 KB (its loops are unrolled, the longer end of a slice eight times per slice) and from 128 to 168 registers. That does not fit into a GPU's instruction cache next to anything else, and fewer pixels are in flight at once. And every sample that covers something new read four full-resolution images (its normal, its motion, the history's depth, the history) at a place no neighboring pixel reads: 18 reads per pixel that miss the first cache on High, 14 on Medium.
+
+**What changed.**
+
+- **`csSsgiSurfaces`, a new pass before the trace.** What a sample asks about its surface does not depend on the pixel that asks: the normal, where it was last frame, whether the history still knows it, whether it moves, whether its base light is complete. It is worked out once per 2×2 pixels and packed into 8 bytes (RGBA16Uint, four mips that hold the same pixels as the depth pyramid's mips 1-4). A sample reads one texel, near its neighbors' in memory. The model counts 4 misses per pixel in place of 18 on High, 3 in place of 14 on Medium. The near samples still take their depth from mip 0: with mip 1 the window room got 6 % darker.
+- **Loops that stay loops** (`[loop]` on the slices, the samples and the sectors at the end; the two sides are still written out, a loop over them needed more registers) and the base light worked out for pairs of sector groups, at most four times per slice: 12 KB, 136 registers.
+
+**Not changed:** the accumulation and the filter, which live light shares. Their share of the extra cost, about 0.6 ms on High, stays.
+
+**Tried and left out.**
+
+- 13 taps in the anti-lag in place of 25: a room whose window is shut keeps half of its light after half a second in place of 37 %.
+- 5 taps in the filter's wider passes in place of 9 (72 reads per pixel in place of 108). The blotches measured the same or weaker, but the picture showed a lattice on the wall around a lamp and lines beside the edges of boxes, in any order of the passes. `ssgi_quality` does not count those: look at its pictures too.
+
+**The picture** (`ssgi_quality`, 640×360, against the path tracer; before → after, in % of the true light) is the same:
+
+| scene | level | error | fixed pattern | blotches | grain |
+|---|---|---|---|---|---|
+| `window` | High | 35.4 → 35.4 | 6.5 → 6.5 | 0.35 → 0.36 | 1.35 → 1.35 |
+| `dark` | High | 197 → 197 | 391 → 391 | 0.52 → 0.53 | 1.24 → 1.24 |
+| `lamp` | High | 43.5 → 43.7 | 7.1 → 7.1 | 1.92 → 1.93 | 3.58 → 3.59 |
+| `thin` | High | 40.4 → 40.4 | 4.5 → 4.5 | 0.30 → 0.30 | 1.14 → 1.15 |
+| `street` | High | 25.3 → 25.3 | 3.8 → 3.8 | 0.22 → 0.22 | 1.45 → 1.45 |
+| `window` | Medium | 33.4 → 33.4 | 6.8 → 6.8 | 0.58 → 0.58 | 1.28 → 1.28 |
+| `dark` | Medium | 228 → 227 | 432 → 431 | 0.61 → 0.61 | 1.10 → 1.10 |
+| `lamp` | Medium | 43.6 → 43.9 | 7.6 → 7.6 | 2.75 → 2.76 | 3.65 → 3.67 |
+| `window` | Low | 34.7 → 34.6 | 7.2 → 7.1 | 1.30 → 1.30 | 1.27 → 1.27 |
+| `dark` | Low | 238 → 237 | 441 → 440 | 1.37 → 1.37 | 1.10 → 1.10 |
+| `lamp` | Low | 41.3 → 41.6 | 7.8 → 7.7 | 6.33 → 6.37 | 3.55 → 3.58 |

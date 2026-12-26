@@ -2,6 +2,8 @@
 // bounced off what is on screen, at a low resolution, as spherical harmonics (luminance L1 + chroma
 // L0, YCoCg) that materials evaluate for their own normal (me_lighting.slang: meIndirectDiffuse).
 //
+//   csSsgiSurfaces  what the trace asks about the surface of a sample, once per 2 x 2 pixels instead of once per sample: its
+//                   normal, where it was last frame and whether the color history still knows it, whether it moves
 //   csSsgiTrace     horizons with a visibility bitmask (Therrien, Levesque, Gilet 2023): per slice 32
 //                   sectors of the normal's hemisphere; a sample covers the sectors between its front
 //                   and back (a constant thickness), or, when it lies on one surface with the previous
@@ -42,6 +44,7 @@ struct SsgiParams
 [[vk::binding(4, 1)]] Texture2D<float4> tex3;
 [[vk::binding(4, 1)]] [[vk::image_format("unknown")]] Texture2D<uint4> surfaceLights;  // trace: the objects' light records (full resolution; meDecodeBaseLight)
 [[vk::binding(5, 1)]] Texture2D<float4> tex4;
+[[vk::binding(5, 1)]] [[vk::image_format("unknown")]] Texture2D<uint4> surfaces;  // trace: SsgiSurface, half resolution, SSGI_SURFACE_MIPS mips
 [[vk::binding(6, 1)]] Texture2D<float4> tex5;
 [[vk::binding(7, 1)]] Texture2D<float4> tex6;
 [[vk::binding(8, 1)]] Texture2D<float4> tex7;  // motion vectors (full resolution, uv units, this frame - last)
@@ -49,6 +52,10 @@ struct SsgiParams
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outA;  // luminance SH
 [[vk::binding(12, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outB;  // Co, Cg, visibility, depth (trace: negative = saw a moving object)
 [[vk::binding(13, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outC;   // oct normal, history (meSsgiHistoryFrames), luminance second moment
+[[vk::binding(11, 1)]] [[vk::image_format("rgba16ui")]] ME_WRITE_TEXTURE(Texture2D)<uint4> outSurface0;  // csSsgiSurfaces: its mips
+[[vk::binding(12, 1)]] [[vk::image_format("rgba16ui")]] ME_WRITE_TEXTURE(Texture2D)<uint4> outSurface1;
+[[vk::binding(13, 1)]] [[vk::image_format("rgba16ui")]] ME_WRITE_TEXTURE(Texture2D)<uint4> outSurface2;
+[[vk::binding(14, 1)]] [[vk::image_format("rgba16ui")]] ME_WRITE_TEXTURE(Texture2D)<uint4> outSurface3;
 
 static const float SSGI_PI = 3.14159265358979;
 static const float SSGI_Y0 = 0.282095;
@@ -149,10 +156,124 @@ float ssgiAcos(float x)
     return x < 0.0 ? SSGI_PI - r : r;
 }
 
+// ------------------------------------------------------------------------------ the samples' surfaces
+// tex0 = depth pyramid, tex1 = prepass normals, tex2 = last frame's color history, tex7 = motion vectors.
+//
+// Each sample of the trace needs its surface's normal, its place in last frame's image, the depth there and its motion: four
+// reads of full-resolution images, far apart for the far samples (nothing of them is in the caches). They depend on the surface
+// alone, not on the pixel that asks, so they are worked out here once for each texel of the depth pyramid's mip 1 and packed
+// into 8 bytes. Mip k holds the same pixels as the pyramid's mip k + 1: far samples read few, neighboring texels.
+static const int SSGI_SURFACE_MIPS = 4;  // = kSurfaceMips in ScreenSpaceGI.cpp
+
+struct SsgiSurface
+{
+    float3 normal;  // view space; 0: unknown (alpha-clipped surfaces)
+    float2 moved;   // where it was last frame, against where it is now (uv)
+    float valid;    // 0..1: how sure its light in last frame's color is
+    bool moving;    // it lies on a moving object
+    bool complete;  // its base light is complete (a lightmap)
+};
+
+// Two half floats in one number. Slang's f32tof16 and f16tof32 make SPIR-V that needs 16-bit types, which not every card has.
+uint ssgiPackHalves(float2 v)
+{
+    __target_switch
+    {
+    case spirv: return spirv_asm { result: $$uint = OpExtInst glsl450 PackHalf2x16 $v };
+    default: return (f32tof16(v.x) & 0xFFFFu) | (f32tof16(v.y) << 16);
+    }
+}
+float2 ssgiUnpackHalves(uint v)
+{
+    __target_switch
+    {
+    case spirv: return spirv_asm { result: $$float2 = OpExtInst glsl450 UnpackHalf2x16 $v };
+    default: return float2(f16tof32(v & 0xFFFFu), f16tof32(v >> 16));
+    }
+}
+
+uint4 ssgiPackSurface(SsgiSurface s)
+{
+    const bool hasNormal = dot(s.normal, s.normal) > 0.5;
+    const uint2 oct = uint2(round((hasNormal ? meOctEncode(s.normal) : float2(0.5, 0.5)) * 4094.0));  // (even: the axes are exact)
+    const uint flags = (s.moving ? 1u : 0u) | (hasNormal ? 2u : 0u) | (s.complete ? 4u : 0u);
+    const uint moved = ssgiPackHalves(clamp(s.moved, -4.0, 4.0));
+    return uint4(moved & 0xFFFFu, moved >> 16, (oct.x << 4) | uint(round(s.valid * 15.0)),
+                 (oct.y << 4) | flags);
+}
+
+SsgiSurface ssgiUnpackSurface(uint4 p)
+{
+    SsgiSurface s;
+    s.moved = ssgiUnpackHalves(p.x | (p.y << 16));
+    s.valid = float(p.z & 15u) / 15.0;
+    s.moving = (p.w & 1u) != 0u;
+    s.complete = (p.w & 4u) != 0u;
+    s.normal = (p.w & 2u) != 0u ? meOctDecode(float2(uint2(p.z, p.w) >> 4) / 4094.0) : float3(0, 0, 0);
+    return s;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csSsgiSurfaces(uint3 id : SV_DispatchThreadID)
+{
+    const int2 size = max(int2(sp.full.xy) >> 1, int2(1, 1));
+    if (any(int2(id.xy) >= size))
+        return;
+    const int2 pixel = int2(id.xy) << 1;
+    const float2 uv = (float2(pixel) + 0.5) * sp.full.zw;
+    const float depth = tex0.Load(int3(pixel, 0)).r;
+    SsgiSurface s;
+    s.normal = 0;
+    s.moved = 0;
+    s.valid = 0.0;
+    s.moving = false;
+    s.complete = false;
+    if (!meScreenIsSky(depth))
+    {
+        const float4 n = tex1.Load(int3(pixel, 0));
+        if (n.a > 0.5)
+            s.normal = normalize(mul(meViewMatrix(), float4(n.xyz * 2.0 - 1.0, 0.0)).xyz);
+        if (meSurfaceLightsDrawn())
+            s.complete = meBaseComplete(meDecodeBaseLight(surfaceLights.Load(int3(pixel, 0))));
+        const float4x4 prevViewProj = meColumns(meFrame.prevViewProj[0], meFrame.prevViewProj[1], meFrame.prevViewProj[2], meFrame.prevViewProj[3]);
+        const float3 positionWS = mul(meInvViewMatrix(), float4(meScreenViewPosition(uv, depth, sp.uvToView), 1.0)).xyz;
+        float prevDepthW;
+        float2 puv = meScreenPrevUv(positionWS, prevViewProj, prevDepthW);
+        // a moving object (its motion vector says it was elsewhere than the camera's motion alone would put
+        // it): last frame's color where the object was, and the history of the pixels it is seen from must stay short
+        const float2 moved = meScreenReproject(uv, tex7.Load(int3(pixel, 0)).xy);
+        s.moving = any(abs(moved - puv) * sp.full.xy > 1.0);
+        if (s.moving)
+            puv = moved;
+        s.moved = puv - uv;
+        const float2 edge = min(puv, 1.0 - puv);
+        const float onScreen = saturate(min(edge.x, edge.y) * 50.0);
+        if (sp.trace2.z > 0.0 && onScreen > 0.0)
+        {
+            // a hole in the history (freshly uncovered): the depth of the pixel it lands on (mip 0: the
+            // exact pixel, valid however the camera moved; a coarse mip's depth is one pixel of a block that
+            // no longer lines up after the camera moved, and every far sample was a "hole" in motion)
+            const int2 hp = clamp(int2(puv * sp.full.xy), int2(0, 0), int2(sp.full.xy) - 1);
+            const float histDepth = tex2.Load(int3(hp, 0)).a;
+            const float rel = abs(histDepth - prevDepthW) / max(prevDepthW, 1e-3);
+            s.valid = (s.moving ? 1.0 : saturate(2.0 - rel * 10.0)) * onScreen;  // (a moving object's last depth is unknown)
+        }
+    }
+    const uint4 packed = ssgiPackSurface(s);
+    outSurface0.Store(id.xy, packed);
+    if (all((id.xy & 1u) == 0u) && all(int2(id.xy >> 1) < max(size >> 1, int2(1, 1))))
+        outSurface1.Store(id.xy >> 1, packed);
+    if (all((id.xy & 3u) == 0u) && all(int2(id.xy >> 2) < max(size >> 2, int2(1, 1))))
+        outSurface2.Store(id.xy >> 2, packed);
+    if (all((id.xy & 7u) == 0u) && all(int2(id.xy >> 3) < max(size >> 3, int2(1, 1))))
+        outSurface3.Store(id.xy >> 3, packed);
+}
+
 // ------------------------------------------------------------------------------ trace
 // tex0 = depth pyramid (linear view depth; a texel of mip k is the full-resolution pixel texel 2^k), tex1 = prepass
-// normals (world, full resolution), tex2 = last frame's color history (rgb pre-exposed, a = its view depth; mips), tex5 = last
-// frame's accumulated B (visibility).
+// normals (world, full resolution), tex2 = last frame's color history (rgb pre-exposed, a = its view depth; mips), surfaces =
+// what csSsgiSurfaces wrote, tex5 = last frame's accumulated B (visibility).
 // outA = luminance SH, outB = (Co, Cg, visibility, view depth).
 //
 // Per slice and side: `steps` samples within the radius (denser near the pixel), then SSGI_FAR ones up to the screen's
@@ -178,42 +299,18 @@ struct SsgiSeen  // a surface a sample found
     float3 normal;    // view space; 0: unknown (alpha-clipped surfaces)
     float3 radiance;  // toward the pixel, last frame
     float valid;      // 0..1: how much of it is known
-    bool lit;         // radiance and valid were looked up
+    float2 historyUv; // where it was in last frame's color, and the mip to read there
+    float historyMip;
+    bool lit;         // radiance was looked up
 };
 
-// The light a sample's surface gives off toward P, from last frame's color. moving: it lies on a moving object.
-void ssgiLight(inout SsgiSeen seen, float3 dirWS, float2 tuv, int2 spx, float px, float4x4 invView, float4x4 prevViewProj, out bool moving)
+// The light a sample's surface gives off along -front (view space, from the pixel to the sample), from last frame's color. From a
+// mip that grows with the distance, filtered (a point load of a coarse mip jumped from block to block as the image moved:
+// blotches crawling with the camera). The surface must face the pixel: its back gives no light, it only occludes.
+float3 ssgiLight(SsgiSeen seen, float3 front)
 {
-    seen.lit = true;
-    seen.valid = 0.0;
-    seen.radiance = 0;
-    float prevDepthW;
-    float2 puv = meScreenPrevUv(mul(invView, float4(seen.position, 1.0)).xyz, prevViewProj, prevDepthW);
-    // a moving object (its motion vector says it was elsewhere than the camera's motion alone would put
-    // it): last frame's color where the object was, and the pixel's history must stay short
-    float2 moved = meScreenReproject(tuv, tex7.Load(int3(spx, 0)).xy);
-    moving = any(abs(moved - puv) * sp.full.xy > 1.0);
-    if (moving)
-        puv = moved;
-    if (sp.trace2.z <= 0.0)
-        return;
-    float2 edge = min(puv, 1.0 - puv);
-    float onScreen = saturate(min(edge.x, edge.y) * 50.0);
-    if (onScreen <= 0.0)
-        return;
-    // a hole in the history (freshly uncovered): the depth of the pixel it lands on (mip 0: the
-    // exact pixel, valid however the camera moved; a coarse mip's depth is one pixel of a block that
-    // no longer lines up after the camera moved, and every far sample was a "hole" in motion)
-    int2 hp = clamp(int2(puv * sp.full.xy), int2(0, 0), int2(sp.full.xy) - 1);
-    float histDepth = tex2.Load(int3(hp, 0)).a;
-    float rel = abs(histDepth - prevDepthW) / max(prevDepthW, 1e-3);
-    seen.valid = (moving ? 1.0 : saturate(2.0 - rel * 10.0)) * onScreen;  // (a moving object's last depth is unknown)
-    // the light: filtered, from a mip that grows with the distance (a point load of a coarse
-    // mip jumped from block to block as the image moved: blotches crawling with the camera)
-    float hmip = clamp(log2(px) - 3.0, 0.0, sp.trace2.w - 1.0);
-    // the sample's surface must face this pixel (its back gives no light, it only occludes)
-    float facing = dot(seen.normal, seen.normal) > 0.5 ? saturate(-dot(mul(invView, float4(seen.normal, 0.0)).xyz, dirWS) * 4.0 + 0.25) : 1.0;
-    seen.radiance = tex2.SampleLevel(linearSampler, puv, hmip).rgb * (sp.trace2.z * sp.light.x * facing);
+    float facing = dot(seen.normal, seen.normal) > 0.5 ? saturate(-dot(seen.normal, front) * 4.0 + 0.25) : 1.0;
+    return tex2.SampleLevel(linearSampler, seen.historyUv, seen.historyMip).rgb * (sp.trace2.z * sp.light.x * facing);
 }
 
 // Is the sky at this place of the screen (a coarse look)?
@@ -253,7 +350,6 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
         base = meDecodeBaseLight(surfaceLights.Load(int3(fp, 0)));
     bool complete = meBaseComplete(base);
     const MEBasePlace place = meBasePlace(base, positionWS, nWS);
-    float4x4 prevViewProj = meColumns(meFrame.prevViewProj[0], meFrame.prevViewProj[1], meFrame.prevViewProj[2], meFrame.prevViewProj[3]);
 
     float radius = sp.trace.x;
     float thickness = sp.trace.y;
@@ -281,7 +377,8 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float sliceMeasure = SSGI_PI / float(slices);  // dphi of one slice (both sides of it)
     const float sectorAngle = SSGI_PI / 32.0;
 
-    for (int s = 0; s < slices; ++s)
+    // ([loop]: unrolled, the code does not fit into a GPU's instruction cache and needs more registers)
+    [loop] for (int s = 0; s < slices; ++s)
     {
         float phi = (float(s) + noise.x) / float(slices) * SSGI_PI;
         float2 dir = float2(cos(phi), sin(phi));  // in uv units (y down)
@@ -318,12 +415,12 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
             SsgiSeen prev;
             prev.position = prev.normal = prev.radiance = 0;
             prev.valid = 0.0;
+            prev.historyUv = 0;
+            prev.historyMip = 0.0;
             prev.lit = true;
             bool havePrev = false;
             float prevU = 0.0, prevPx = 0.0;
-            float2 prevUv = 0;
-            int2 prevPixel = 0;
-            for (int i = 0; i < steps + SSGI_FAR; ++i)
+            [loop] for (int i = 0; i < steps + SSGI_FAR; ++i)
             {
                 float jitter = frac(noise.y + float(i) * 0.618034);
                 float px;
@@ -340,14 +437,22 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 if (any(suv < 0.0) || any(suv >= 1.0))
                     break;
                 prevPx = px;
-                float mip = clamp(floor(log2(px)) - 3.0, 0.0, pyramidMip);
-                int2 mipSize = max(int2(sp.full.xy) >> int(mip), int2(1, 1));
-                int2 texel = min(int2(suv * sp.full.xy) >> int(mip), mipSize - 1);
-                int2 spx = texel << int(mip);  // the full-resolution pixel the texel holds
-                float2 tuv = (float2(spx) + 0.5) * sp.full.zw;
-                float sd = tex0.Load(int3(texel, int(mip))).r;
-                // the sky; and what this pixel's lightmap already holds, light and occlusion of it: seen through
-                if (meScreenIsSky(sd) || (complete && meBaseComplete(meDecodeBaseLight(surfaceLights.Load(int3(spx, 0))))))
+                float level = log2(px) - 3.0;
+                int mip = int(clamp(floor(level), 0.0, pyramidMip));
+                int2 mipSize = max(int2(sp.full.xy) >> mip, int2(1, 1));
+                int2 texel = min(int2(suv * sp.full.xy) >> mip, mipSize - 1);
+                float2 tuv = (float2(texel << mip) + 0.5) * sp.full.zw;  // the full-resolution pixel the texel holds
+                float sd = tex0.Load(int3(texel, mip)).r;
+                if (meScreenIsSky(sd))
+                {
+                    havePrev = false;
+                    continue;
+                }
+                // (near samples: of the 2 x 2 pixels they are in)
+                int kept = clamp(mip - 1, 0, SSGI_SURFACE_MIPS - 1);
+                SsgiSurface surface = ssgiUnpackSurface(surfaces.Load(int3((texel << mip) >> (kept + 1), kept)));
+                // what this pixel's lightmap already holds, light and occlusion of it: seen through
+                if (complete && surface.complete)
                 {
                     havePrev = false;
                     continue;
@@ -358,10 +463,11 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 float len = length(delta);
                 if (len < 1e-4)
                     continue;
-                float4 sn = tex1.Load(int3(spx, 0));
-                seen.normal = sn.a > 0.5 ? normalize(mul(view, float4(sn.xyz * 2.0 - 1.0, 0.0)).xyz) : float3(0, 0, 0);
+                seen.normal = surface.normal;
                 seen.radiance = 0;
-                seen.valid = 0.0;
+                seen.valid = surface.valid;
+                seen.historyUv = tuv + surface.moved;
+                seen.historyMip = clamp(level, 0.0, sp.trace2.w - 1.0);
                 seen.lit = false;
                 float3 front = delta / len;
                 float uFront = ssgiSector(sign * ssgiAcos(dot(front, V)) - n);
@@ -403,9 +509,10 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                         weight += float(countbits((fresh >> uint(g * 4)) & 0xFu)) * groupSin[g];
                     weight *= sectorAngle * sliceMeasure;
                     float3 dirWS = normalize(mul(invView, float4(front, 0.0)).xyz);
-                    bool moving;
-                    ssgiLight(seen, dirWS, tuv, spx, px, invView, prevViewProj, moving);
-                    if (moving)
+                    seen.lit = true;
+                    if (seen.valid > 0.0)
+                        seen.radiance = ssgiLight(seen, front);
+                    if (surface.moving)
                         dynamicWeight += weight;
                     // between two samples of one surface: the light of both
                     float valid = seen.valid;
@@ -423,22 +530,20 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 havePrev = true;
                 prev = seen;
                 prevU = uFront;
-                prevUv = tuv;
-                prevPixel = spx;
             }
             lastIsSurface[side] = havePrev;
             endsInSky[side] = ssgiSkyAt(uv + d * (min(toEdge.x, toEdge.y) * 0.99) * sp.full.zw);
-            if (havePrev && !prev.lit && !complete)
-            {
-                bool moving;
-                float3 dirWS = normalize(mul(invView, float4(prev.position - P, 0.0)).xyz);
-                ssgiLight(prev, dirWS, prevUv, prevPixel, prevPx, invView, prevViewProj, moving);
-            }
+            if (havePrev && !prev.lit && prev.valid > 0.0 && !complete)
+                prev.radiance = ssgiLight(prev, normalize(prev.position - P));
             last[side] = prev;
         }
-        // the sectors nothing covered (8 groups of 4), and the visibility
-        for (int g = 0; g < 8; ++g)
+        // the sectors nothing covered (8 groups of 4), and the visibility. The base light changes slowly with the direction: one
+        // for two groups
+        float3 light = 0;
+        bool haveLight = false;
+        [loop] for (int g = 0; g < 8; ++g)
         {
+            haveLight = haveLight && (g & 1) != 0;
             float free = 4.0 - float(countbits((occluded >> uint(g * 4)) & 0xFu));
             float psi = (float(g) + 0.5) / 8.0 * SSGI_PI - SSGI_PI * 0.5;
             float measure = groupSin[g] * cos(psi) * projLen;
@@ -450,7 +555,12 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
             float3 dirView = V * cos(theta) + ortho * sin(theta);
             float3 dirWS = normalize(mul(invView, float4(dirView, 0.0)).xyz);
             float4 basis = float4(SSGI_Y0, SSGI_Y1 * dirWS) * (sectorAngle * groupSin[g] * sliceMeasure * free);
-            float3 light = complete ? float3(0, 0, 0) : meBaseRadiance(place, dirWS) * fallbackScale;
+            if (!haveLight && !complete)
+            {
+                const float middle = theta + ((g & 1) == 0 ? 0.5 : -0.5) * (SSGI_PI / 8.0);
+                light = meBaseRadiance(place, normalize(mul(invView, float4(V * cos(middle) + ortho * sin(middle), 0.0)).xyz)) * fallbackScale;
+                haveLight = true;
+            }
             float3 ycc = meRgbToYCoCg(light);
             bool onScreen = false, sky = false;
             if (dirView.z < -1e-3)

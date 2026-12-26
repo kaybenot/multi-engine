@@ -109,7 +109,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 **What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. **Not** (they keep the sky / `AmbientLight`): transparent materials, the water surface, particles, fog, clouds. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting (in transparent ones: the sky).
 
-**Cost** (RTX 3070, 1920×1080; measurements in `docs/design/ssgi-benchmark.md`): Low +0.1-0.3 ms, Medium +0.45-0.7 ms, High +0.6-1.1 ms of GPU time per frame (net — GTAO does not run then); CPU +0.02-0.05 ms. About 75 MB of memory per view on High (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
+**Cost** (RTX 3070, 1920×1080; measurements in `docs/design/ssgi-benchmark.md`): Low about +0.4 ms, Medium +1.5-1.9 ms, High +2.4-2.5 ms of GPU time per frame at most (measured in 0.10.0 before the search for light was made cheaper; net — GTAO does not run then); CPU +0.02-0.05 ms. About 80 MB of memory per view on High (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
 
 **Limitations (screen space by definition) and how to live with them:**
 

@@ -188,6 +188,38 @@ Passes (`interior`, High, median ms): Trace 0.74 (before 0.68: two depth reads f
 
 The stage 6 image tests after the fixes (Full / Compat and WebGPU): corner of the room with a window 0.17 / 0.26 (was 0.32 / 0.28: the old values were measured after 40 frames, while the result was still coming down from the bright first frame), red wall r/g 2.86 / 3.54, closed room 0.008 / 0.05, open space 0.93 / 0.95 (without SSGI 0.89), wall behind a thin post 0.70 (0.77 without the post). `render_tests --gpu --validation` (Full): 822 checks, 1 failed (GTAO from before the task); Compat and WebGPU (`--ssgi-only`): all SSGI checks pass; 0 validation errors.
 
-## After the comparison with a path tracer (design §20): not measured yet
+## After the comparison with a path tracer (design §20)
 
-The trace reads a normal per sample and looks at the depth pyramid eight more times per slice, the anti-lag averages 25 samples (9 before), the filter takes 4 steps (Low: 3) in place of 2. How much light is right and how even it is: the table in §20.2 of the design (`ssgi_quality`). The cost on the RTX 3070 is still to be measured, each level in `interior`, `forest` and `crowd` at 1920×1080: `render_bench --shaders <the old shaders>` does not do here, the program changed too; compare two builds.
+RTX 3070, `render_bench --size <size> --warmup 150 --frames 200 --runs 3 --no-images --ssgi 0 / 1 / 2 / 3`, median GPU time in ms. Before = 98169a93 (without §20), after = 3304b775 (with it). Between the two lie other changes, but only §20 touched these passes.
+
+| scene | size | build | off | Low | Medium | High |
+|---|---|---|---|---|---|---|
+| interior | 2560×1440 | before | 2.18 | 3.00 | 4.32 | 5.58 |
+| interior | 2560×1440 | after | 2.23 | 3.04 | 5.60 | 7.82 |
+| forest | 2560×1440 | before | 2.66 | | 4.24 | 5.49 |
+| forest | 2560×1440 | after | 2.66 | 3.42 | 5.82 | 7.60 |
+| interior | 1920×1080 | after | 1.31 | 1.74 | 3.22 | 3.86 |
+| forest | 1920×1080 | after | 1.75 | 2.14 | 3.25 | 4.15 |
+
+Passes in `interior` at 2560×1440, before → after:
+
+| level | Trace | Temporal | Filter |
+|---|---|---|---|
+| Low | 0.42 → 0.50 | 0.08 → 0.11 | 0.08 → 0.32 |
+| Medium | 1.49 → 2.37 | 0.19 → 0.29 | 0.52 → 0.83 |
+| High | 2.73 → 4.28 | 0.19 → 0.52 | 0.32 → 0.65 |
+
+The budgets of 0.7 (Medium) and 1.1 ms (High) at 1920×1080 did not hold: 1.9 and 2.5 ms more than without SSGI in `interior`.
+
+## The same picture for less (design §21): to be measured
+
+Worked out without a graphics card (design §21 says how); High and Medium, per pixel of the low resolution:
+
+| | before §20 | §20 | §21 |
+|---|---|---|---|
+| Trace: compiled code (Radeon, without probes and light records) | 12.6 KB | 28.0 KB | 12.2 KB |
+| Trace: registers | 128 | 168 | 136 |
+| Trace: reads that miss the first cache, Medium / High, 2560×1440 (model) | 14 / 17 | 14 / 18 | 3 / 4 |
+| Filter: reads, Medium and High (not changed in §21) | 54 | 108 | 108 |
+
+To be measured on the RTX 3070 with the commands above: `interior` and `forest`, both sizes, all levels, against the builds 3304b775 and 98169a93. The new pass is called "SSGI Surfaces".
