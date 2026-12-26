@@ -199,6 +199,9 @@ void testDecals(AppWindow& app, SceneRenderer& scene, const std::string& outPref
 
     // (with --lean the pictures with and without a decal come from two compiled shaders, which round differently)
     const double unseen = g_lean ? 0.01 : 0.0;
+    // (and without it none may come into use meanwhile, from the background: the pictures are compared bit by bit)
+    const LeanPipelines::Mode leanBefore = scene.leanPipelines().mode();
+    if (!g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Off);
     // --- the picture, where it ends, what a step gets
     items = {box({0, -0.2f, 0}, {12, 0.2f, 12}, 0.5f, 0.5f, 0.5f), box({2.6f, 0, 0}, {0.8f, 0.4f, 0.8f}, 0.5f, 0.5f, 0.5f)};
     const Image none = picture();
@@ -479,6 +482,7 @@ void testDecals(AppWindow& app, SceneRenderer& scene, const std::string& outPref
 
     app.device().waitIdle();
     scene.setQuality(before);
+    scene.leanPipelines().setMode(leanBefore);
     scene.setShadowSettings(shadowsBefore);
     scene.setAssetLoader({});
 }
