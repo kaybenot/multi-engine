@@ -6,7 +6,7 @@
 namespace me {
 
 // Version of the engine (core + the packages shipped with it).
-inline constexpr const char* kEngineVersion = "0.9.1";
+inline constexpr const char* kEngineVersion = "0.10.0";
 
 // Version of the binary interface between the core and package libraries. A package library
 // built for another value is refused at load time (it must be rebuilt against this engine's
