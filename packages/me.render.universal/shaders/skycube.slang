@@ -242,8 +242,7 @@ void csAerialPerspective(uint3 id : SV_DispatchThreadID)
             float dt = sliceLength * 0.5;
             float3 q = p + d * (t + dt * 0.5);
             t += dt;
-            if (length(q) < a.radii.x)
-                break;
+            q *= max(a.radii.x / length(q), 1.0);  // below the ground: the air right above it, so a view has no edge at the horizon
             float3 rs, ext;
             float ms;
             atmScattering(a, q, rs, ms, ext);

@@ -77,7 +77,7 @@ The **Visual Environment** volume effect picks the sky: *None* (the camera's bac
 | Sky View | The sky's light around the camera (192x108), from the sun's direction and the camera's altitude (world y = 0 is sea level). |
 | Sky Cubemap | The sky as a 128² cubemap, a few faces per frame (Quality → sky update frames), prefiltered for rough reflections (GGX, one roughness per mip). |
 | Sky Harmonics | The ambient light: the cubemap as L2 spherical harmonics. |
-| Aerial Perspective | The air in front of things: in-scattering and transmittance in 32 slices of the view up to 32 km. |
+| Aerial Perspective | The air in front of things: in-scattering and transmittance in 32 slices of the view up to 32 km. It does not know what is in the shade, so it leaves out the first 100 m, gradually: rooms get no veil. For air that lamps and shadows shape, use volumetric fog. |
 
 After the opaque pass, **Sky** draws it where nothing was drawn and **Aerial Perspective (apply)** hazes what was; transparent materials apply the air themselves. With *Ambient From Sky* on, materials get their ambient light (`meAmbient`) and reflections (`meReflection`) from the sky instead of the AmbientLight component, and the physically based sky colors the sun's light by how much atmosphere it crosses (redder and dimmer at sunset; `Sky::sunTransmittance` on the CPU). Materials see the sky through set 0, bindings 10–13 (`me_lighting.slang`).
 
@@ -180,7 +180,7 @@ The `ScreenSpaceGI` module (`src/ScreenSpaceGI.*`, `shaders/ssgi.slang`; shared 
 
 | Pass | What it does |
 |---|---|
-| Depth Prepass | + alpha-clipped shaders (their graph's `psShadow`, depth only) |
+| Depth Prepass | depth and normals of every opaque object, alpha-clipped ones with their graph's `psShadow` |
 | Camera Motion, Object Motion | motion vectors right after the prepass (TAA uses the same ones) |
 | Depth Pyramid | linear view depth, mips 0-7 (a texel of mip k = the depth of pixel texel · 2^k), two dispatches |
 | SSGI Surfaces | ½ resolution, mips 0-3: what the trace asks about the surface a sample found (its normal, its place in last frame's color and whether that is still valid, whether it moves), worked out once and packed into 8 bytes |

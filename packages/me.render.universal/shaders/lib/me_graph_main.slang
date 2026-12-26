@@ -22,7 +22,8 @@
 //
 // Shadow maps are drawn with the same vsMain (meFrame then describes the light's view, see
 // meIsShadowPass), so vertex animation casts the right shadow. Alpha-clipped graphs are also
-// compiled with psShadow, which only clips: opaque ones need no fragment stage there.
+// compiled with psShadow, which clips (and writes the normal for the depth prepass): opaque ones need no
+// fragment stage in shadow maps.
 //
 // Lit opaque graphs also have psGBuffer: the same surface as psMain, written into the G-buffer of a
 // deferred lighting path (me_gbuffer.slang) instead of being lit here.
@@ -249,15 +250,22 @@ MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out flo
     return g;
 }
 
-// Shadow maps of alpha-clipped graphs: the same clip as psMain, no shading.
+// Shadow maps and the depth prepass of alpha-clipped graphs: the same clip as psMain, no shading. The color is the
+// prepass's normal, as psPrepass writes it (prepass.slang); shadow maps have no color target, it goes nowhere there.
 [shader("fragment")]
-void psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace)
+float4 psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 {
     float3 t, b;
     MEGraphInput g = meFragmentInput(v, frontFace, t, b);
     SGSurface s = sgSurface(g);
     if (s.alpha < s.alphaClip)
         discard;
+    float3 n = g.normalWS;
+#if !ME_TWO_SIDED
+    if (!frontFace)  // (meFragmentInput turns it for two-sided graphs only)
+        n = -n;
+#endif
+    return float4(n * 0.5 + 0.5, 1.0);
 }
 
 #if ME_SURFACE_TYPE
