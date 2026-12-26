@@ -12,7 +12,9 @@
 //                        followed by the paths (UTF-8, '/' separators, relative to the mount folder)
 //
 // A file is stored as it is when compression does not pay (already compressed formats such as .ogg or .ktx2, or
-// less than ~3% saved); everything else is one zstd frame. The mount folder ("Content", "shaders") is relative to
+// less than ~3% saved); everything else is one zstd frame. Textures (.tex) bigger than kPartBytes are several frames of
+// that many bytes, so that a level of detail can be read without unpacking the others (docs/design/texture-streaming.md);
+// a skippable frame before them says how long each one is. Any zstd reader still unpacks them as one file. The mount folder ("Content", "shaders") is relative to
 // the folder the package is in: a game's Content.mepak next to its executable appears as <game>/Content/....
 #include <cstdint>
 #include <filesystem>
@@ -30,7 +32,7 @@ inline constexpr const char* kContentPackageExtension = ".mepak";
 
 enum class PackedMethod : uint8_t {
     Stored = 0,  // the bytes as they are
-    Zstd = 1,    // one zstd frame
+    Zstd = 1,    // zstd: one frame, or several in parts (ContentPackage::inParts)
 };
 
 struct PackedFile {
@@ -67,6 +69,17 @@ public:
     // The whole file (unpacks a compressed one). False: the package is damaged (error says why).
     bool read(const PackedFile& f, std::string& out, std::string* error = nullptr) const;
     bool read(const PackedFile& f, std::vector<uint8_t>& out, std::string* error = nullptr) const;
+    // The file is packed in parts: readPart() unpacks only those it needs.
+    bool inParts(const PackedFile& f) const;
+    static constexpr uint32_t kPartBytes = 256 * 1024;
+    // `count` bytes of a file from `offset` (both inside the file). `kept`: the part unpacked last by the same reader
+    // (reads in small steps unpack each part once). Files that are not in parts are unpacked as a whole every time.
+    struct KeptPart {
+        const PackedFile* file = nullptr;
+        size_t index = 0;
+        std::vector<uint8_t> bytes;
+    };
+    bool readPart(const PackedFile& f, uint64_t offset, void* dst, size_t count, KeptPart& kept, std::string* error = nullptr) const;
     // Reads every file and compares it with its hash. False at the first damaged one.
     bool verify(std::string* error = nullptr) const;
 

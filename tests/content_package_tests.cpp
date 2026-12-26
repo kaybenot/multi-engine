@@ -103,6 +103,50 @@ void testRoundTrip(const fs::path& root) {
     }
 }
 
+// Big textures are packed in parts: some of the file is read without unpacking the rest, and all of it as before.
+void testParts(const fs::path& root) {
+    const fs::path src = root / "parts";
+    std::string texture = repetitive(3 * ContentPackage::kPartBytes + 777);
+    for (size_t i = 0; i < texture.size(); i += 1000) texture[i] = static_cast<char>(i / 1000);  // (no two parts alike)
+    writeFile(src / "Imported/big.tex", texture);
+    writeFile(src / "Imported/small.tex", texture.substr(0, 5000));
+    writeFile(src / "Imported/noise.tex", randomBytes(2 * ContentPackage::kPartBytes, 3));
+    writeFile(src / "Imported/other.mesh", texture);
+    std::string error;
+    CHECK(writeContentPackage(inputOf(src, "Library"), root / "Parts.mepak", nullptr, &error));
+    auto pkg = ContentPackage::open(root / "Parts.mepak", &error);
+    CHECK(pkg != nullptr);
+    if (!pkg) return;
+    CHECK(pkg->verify(&error));
+    const PackedFile* big = pkg->find("Imported/big.tex");
+    CHECK(big && big->method == PackedMethod::Zstd && big->packedSize < big->size / 4 && pkg->inParts(*big));
+    CHECK(!pkg->inParts(*pkg->find("Imported/small.tex")) && !pkg->inParts(*pkg->find("Imported/other.mesh")));
+    CHECK(pkg->find("Imported/noise.tex")->method == PackedMethod::Stored);
+    ContentPackage::KeptPart kept;
+    std::string part(100, '\0');
+    CHECK(!pkg->readPart(*big, big->size - 10, part.data(), 11, kept, &error));
+    CHECK(pkg->readPart(*big, big->size, part.data(), 0, kept, &error));
+
+    CHECK(vfs::mount(std::move(pkg), root / "PartsGame/Library"));
+    for (const char* name : {"big.tex", "small.tex", "noise.tex", "other.mesh"}) {
+        const std::string whole = readDisk(src / "Imported" / name);
+        auto file = vfs::open(root / "PartsGame/Library/Imported" / name);
+        CHECK(file && file->size() == whole.size());
+        if (!file) continue;
+        std::string out;
+        CHECK(vfs::read(root / "PartsGame/Library/Imported" / name, out) && out == whole);
+        const size_t p = ContentPackage::kPartBytes;
+        const std::pair<size_t, size_t> reads[] = {{0, 4}, {4, 4}, {p - 2, 4}, {p, p}, {10, 2 * p + 5}, {0, whole.size()}, {2 * p, p + 777}, {3 * p + 700, 77}, {3 * p + 700, 500}};
+        for (const auto& [at, count] : reads) {
+            const size_t there = at >= whole.size() ? 0 : std::min(count, whole.size() - at);
+            out.assign(count, '#');
+            CHECK(file->read(at, out.data(), count) == there);
+            CHECK(there == 0 || out.compare(0, there, whole, at, there) == 0);
+        }
+    }
+    vfs::unmountAll();
+}
+
 void testDamage(const fs::path& root) {
     std::string error;
     // a flipped byte in a compressed file: reading or verifying says so
@@ -345,6 +389,7 @@ int main() {
     fs::create_directories(root, start);
     try {
         testRoundTrip(root);
+        testParts(root);
         testDamage(root);
         testMounting(root);
         testAssetDatabase(root);

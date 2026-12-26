@@ -12,6 +12,7 @@ me_add_package(
         src/VfxEffect.cpp
         src/Material.cpp
         src/Texture.cpp
+        src/TextureStreaming.cpp
         src/ShaderTrace.cpp
         src/RenderComponents.cpp
         src/SkinnedPose.cpp

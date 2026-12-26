@@ -22,6 +22,7 @@
 #include <SDL3/SDL_dialog.h>
 #include <SDL3/SDL_video.h>
 #include "me/render/AppWindow.h"
+#include "me/render/GameFrame.h"
 #include <imgui_internal.h>
 // clang-format off
 #include <ImGuizmo.h>
@@ -1391,6 +1392,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     scene_->setOcclusionCulling(rs.occlusionCulling);
     scene_->setMeshArena(rs.meshArenaMB);
     scene_->setMeshMemory(rs.meshMemoryMB);
+    render::applyTextureStreaming(*scene_, rs);
     scene_->setMaterialBatching(rs.materialBatching);
     scene_->setShadowSettings(rs.shadows);
     scene_->setFeatures(rs.features);  // Renderer Features

@@ -27,10 +27,10 @@ BlockSupport deviceBlockSupport(const rhi::Caps& caps) {
     return caps.compressedSizesInBlocks ? BlockSupport::Multiples : BlockSupport::Any;
 }
 
-rhi::Texture createTexture(rhi::Device& device, const TextureData& data, const char* name) {
+rhi::Texture createTexture(rhi::Device& device, const TextureData& data, const char* name, rhi::TextureUsage usage) {
     if (!blocksUsable(data, deviceBlockSupport(device.caps()))) {
         TextureData plain = data;
-        return decompressTexture(plain) ? createTexture(device, plain, name) : rhi::Texture{};
+        return decompressTexture(plain) ? createTexture(device, plain, name, usage) : rhi::Texture{};
     }
     auto fail = [&](const char* why) {
         logError("{}: {} ({}x{}, {} layers, {})", name, why, data.width, data.height, data.layers, textureFormatName(data.format));
@@ -43,7 +43,7 @@ rhi::Texture createTexture(rhi::Device& device, const TextureData& data, const c
     td.height = data.height;
     td.layers = data.layers;
     td.mips = static_cast<uint32_t>(data.mips.size());
-    td.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst;
+    td.usage = rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst | usage;
     td.name = name;
     if (!td.mips || !td.width || !td.height || !td.layers || td.format == rhi::Format::Undefined) return fail("no texture data");
 

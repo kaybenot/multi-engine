@@ -14,6 +14,7 @@ BlockSupport deviceBlockSupport(const rhi::Caps& caps);
 /// Makes a GPU texture with every mip and layer of `data`, ready to be sampled in any shader stage (layers: 2D array,
 /// cube: a cube map). Blocks the device cannot sample are unpacked here, on the calling thread: read files with
 /// readTextureForDevice to have it done earlier. An empty handle when the data is broken or the memory ran out.
-rhi::Texture createTexture(rhi::Device& device, const TextureData& data, const char* name = "Texture");
+/// `usage`: what it is used for besides being sampled.
+rhi::Texture createTexture(rhi::Device& device, const TextureData& data, const char* name = "Texture", rhi::TextureUsage usage = 0);
 
 }  // namespace me::render

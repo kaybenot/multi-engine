@@ -546,6 +546,7 @@ private:
     struct ScreenshotJob {
         ToolReply reply;
         int frames = 2;
+        int sharpFrames = 300;  // more of them at most while textures around the camera get sharper (texture streaming)
         uint32_t maxWidth = 1024;
         bool game = false;  // the Game view instead of the Scene view
         bool restoreCamera = false;

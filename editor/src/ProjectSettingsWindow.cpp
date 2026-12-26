@@ -807,6 +807,18 @@ void ProjectSettingsPanel::draw() {
             }
             help(tr("When the meshes on the GPU take more than this, those that nothing has shown for some seconds are dropped and loaded "
                     "again when they are needed. Meshes in use always stay. 0: no limit."));
+            changed |= ImGui::Checkbox(tr("Texture streaming"), &r.textureStreaming);
+            help(tr("Textures start with their small levels; the sharp ones are loaded in the background only for what is near or large on the "
+                    "screen. How much memory they may take is set per quality level (Texture memory). Off: every texture is loaded whole."));
+            if (r.textureStreaming) {
+                int upload = static_cast<int>(std::min<uint32_t>(r.textureUploadMB, INT_MAX));
+                if (ui::sliderInt(tr("Texture upload per frame"), &upload, 1, 64, "%d MB", 1)) {
+                    r.textureUploadMB = static_cast<uint32_t>(upload);
+                    changed = true;
+                }
+                help(tr("How much of the sharper levels is copied to the graphics card in one frame. Higher: textures are sharp sooner, frames take longer "
+                        "while they load."));
+            }
             int placedDecals = static_cast<int>(std::min<uint32_t>(r.maxPlacedDecals, INT_MAX));
             if (ui::sliderInt(tr("Placed decals"), &placedDecals, 0, 8192, "%d", 0)) {
                 r.maxPlacedDecals = static_cast<uint32_t>(placedDecals);

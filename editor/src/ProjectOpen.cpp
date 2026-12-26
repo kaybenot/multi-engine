@@ -21,6 +21,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Version.h"
+#include "me/render/GameFrame.h"
 #include "me/render/SceneRenderer.h"
 
 #ifdef ME_WITH_DOTNET
@@ -350,6 +351,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                 device.setPipelinePhase(rhi::PipelinePhase::Editing);
                 const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
                 scene_->setQuality(rs.quality(rs.defaultQuality));
+                render::applyTextureStreaming(*scene_, rs);
                 scene_->setShadowSettings(rs.shadows);
                 scene_->prewarmEngine();
                 total = std::max(device.pendingPipelines(), 1u);

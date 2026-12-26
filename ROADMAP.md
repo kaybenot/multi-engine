@@ -32,6 +32,7 @@ What is planned next, roughly in order. Larger items get a design note in [docs/
 
 Changes after the engine review:
 
+- **Texture streaming.** Sharp levels of textures are loaded only for what is near or large on the screen, in the background and within a memory limit per quality level (see [design/texture-streaming.md](docs/design/texture-streaming.md)).
 - **Baked and live light.** Lightmaps for still objects (`me.lightmaps`), light probes for everything that moves, for fog and particles (`me.lightprobes`; adaptive, loaded around the camera, relit as the day passes, and worked out while playing in generated worlds), reflection probes, and live light from ray tracing (`me.livelight`). One place in the shaders decides which of them a surface takes, so that light is not counted twice (see [design/base-light.md](docs/design/base-light.md)).
 - **Meshes and collision shapes from C#.** `RuntimeMeshes.Set` makes a mesh from memory under a name that means the same asset on the server and on every client; it is drawn, collided with, replaced and freed like an imported one, without a file (see [design/runtime-meshes.md](docs/design/runtime-meshes.md)).
 - **Layers of textures on meshes.** Ground made of meshes blends a base and four layers by weights per vertex (`MeshData.Layers`) and the textures' heights, with the `Layered Lit` graph or the *Layers* nodes (see [design/layered-surfaces.md](docs/design/layered-surfaces.md)).

@@ -97,6 +97,26 @@ private:
     uint64_t size_;
 };
 
+// A compressed file in parts: reading some of it unpacks the parts it touches.
+class PartsFileHandle final : public File {
+public:
+    PartsFileHandle(const ContentPackage& package, const PackedFile& file) : package_(package), file_(file) {}
+    uint64_t size() const override { return file_.size; }
+    size_t read(uint64_t offset, void* dst, size_t count) override {
+        if (offset >= file_.size) return 0;
+        const size_t n = static_cast<size_t>(std::min<uint64_t>(count, file_.size - offset));
+        std::string error;
+        if (package_.readPart(file_, offset, dst, n, kept_, &error)) return n;
+        logError("{}", error);
+        return 0;
+    }
+
+private:
+    const ContentPackage& package_;
+    const PackedFile& file_;
+    ContentPackage::KeptPart kept_;
+};
+
 class DiskFile final : public File {
 public:
     DiskFile(std::ifstream in, uint64_t size) : in_(std::move(in)), size_(size) {}
@@ -365,6 +385,7 @@ std::unique_ptr<File> open(const fs::path& path, std::string* error) {
         const Found f = findPacked(path);
         if (f.file) {
             if (const uint8_t* bytes = f.mount->package->storedBytes(*f.file)) return std::make_unique<PackedFileHandle>(bytes, f.file->size);
+            if (f.mount->package->inParts(*f.file)) return std::make_unique<PartsFileHandle>(*f.mount->package, *f.file);
             std::vector<uint8_t> owned;
             if (!f.mount->package->read(*f.file, owned, error)) return nullptr;
             return std::make_unique<PackedFileHandle>(std::move(owned));

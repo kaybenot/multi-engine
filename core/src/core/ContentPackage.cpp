@@ -232,6 +232,114 @@ bool ContentPackage::read(const PackedFile& f, std::vector<uint8_t>& out, std::s
     return readInto(f, out.data(), error);
 }
 
+// Files in parts start with a skippable frame: magic, size of what follows, then kPartsTag, bytes of a part when unpacked,
+// how many parts, and how many bytes each one's frame has.
+namespace {
+constexpr uint32_t kSkippableMagic = 0x184D2A5D;
+constexpr uint32_t kPartsTag = 0x5452504D;  // "MPRT"
+
+struct Parts {
+    uint32_t bytes = 0, count = 0;
+    const uint8_t* sizes = nullptr;   // u32 each
+    const uint8_t* frames = nullptr;  // one after another
+};
+
+uint32_t readU32(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+bool findParts(const uint8_t* data, uint64_t packedSize, uint64_t size, Parts& out) {
+    if (packedSize < 20 || readU32(data) != kSkippableMagic || readU32(data + 8) != kPartsTag) return false;
+    out.bytes = readU32(data + 12);
+    out.count = readU32(data + 16);
+    if (out.bytes == 0 || out.count != (size + out.bytes - 1) / out.bytes || readU32(data + 4) != 12 + uint64_t{out.count} * 4 ||
+        packedSize < 20 + uint64_t{out.count} * 4)
+        return false;
+    out.sizes = data + 20;
+    out.frames = data + 20 + uint64_t{out.count} * 4;
+    return true;
+}
+
+// The file's bytes in parts ("" when a part cannot be packed).
+std::string packParts(ZSTD_CCtx* cctx, const std::string& data) {
+    const size_t part = ContentPackage::kPartBytes, count = (data.size() + part - 1) / part;
+    std::string out(20 + count * 4, '\0');
+    auto put = [&](size_t at, uint32_t v) { std::memcpy(out.data() + at, &v, 4); };
+    put(0, kSkippableMagic);
+    put(4, static_cast<uint32_t>(12 + count * 4));
+    put(8, kPartsTag);
+    put(12, static_cast<uint32_t>(part));
+    put(16, static_cast<uint32_t>(count));
+    std::string frame(ZSTD_compressBound(part), '\0');
+    for (size_t i = 0; i < count; ++i) {
+        const size_t from = i * part;
+        const size_t got = ZSTD_compress2(cctx, frame.data(), frame.size(), data.data() + from, std::min(part, data.size() - from));
+        if (ZSTD_isError(got)) return {};
+        put(20 + i * 4, static_cast<uint32_t>(got));
+        out.append(frame.data(), got);
+    }
+    return out;
+}
+
+bool wantsParts(const std::string& path, size_t size) {
+    return size > ContentPackage::kPartBytes && path.size() > 4 && ContentPackage::key(path).ends_with(".tex");
+}
+}  // namespace
+
+bool ContentPackage::inParts(const PackedFile& f) const {
+    Parts parts;
+    return f.method == PackedMethod::Zstd && findParts(data_ + f.offset, f.packedSize, f.size, parts);
+}
+
+bool ContentPackage::readPart(const PackedFile& f, uint64_t offset, void* dst, size_t count, KeptPart& kept, std::string* error) const {
+    if (offset > f.size || count > f.size - offset) return fail(error, file_.filename().string() + ": " + f.path + " ends before what is read");
+    if (count == 0) return true;
+    auto* out = static_cast<uint8_t*>(dst);
+    if (const uint8_t* stored = storedBytes(f)) {
+        std::memcpy(out, stored + offset, count);
+        return true;
+    }
+    Parts parts;
+    if (!findParts(data_ + f.offset, f.packedSize, f.size, parts)) {
+        std::vector<uint8_t> whole;
+        if (!read(f, whole, error)) return false;
+        std::memcpy(out, whole.data() + offset, count);
+        return true;
+    }
+    const uint8_t* end = data_ + f.offset + f.packedSize;
+    const uint8_t* frame = parts.frames;
+    const size_t first = static_cast<size_t>(offset / parts.bytes), last = static_cast<size_t>((offset + count - 1) / parts.bytes);
+    for (size_t i = 0; i <= last; ++i) {
+        const uint32_t packed = readU32(parts.sizes + i * 4);
+        if (packed > static_cast<size_t>(end - frame)) return fail(error, file_.filename().string() + ": " + f.path + " is damaged");
+        if (i >= first) {
+            const uint64_t start = uint64_t{i} * parts.bytes;
+            const size_t size = static_cast<size_t>(std::min<uint64_t>(parts.bytes, f.size - start));
+            const uint64_t from = std::max(offset, start), to = std::min(offset + count, start + size);
+            const bool held = kept.file == &f && kept.index == i && kept.bytes.size() == size;
+            uint8_t* into = out + (from - offset);
+            const bool whole = from == start && to == start + size;
+            if (!held) {
+                if (!whole) {
+                    kept.file = nullptr;
+                    kept.bytes.resize(size);
+                }
+                const size_t got = ZSTD_decompress(whole ? into : kept.bytes.data(), size, frame, packed);
+                if (ZSTD_isError(got) || got != size) return fail(error, file_.filename().string() + ": " + f.path + " is damaged");
+                if (!whole) {
+                    kept.file = &f;
+                    kept.index = i;
+                }
+            }
+            if (held || !whole) std::memcpy(into, kept.bytes.data() + (from - start), static_cast<size_t>(to - from));
+        }
+        frame += packed;
+    }
+    return true;
+}
+
 bool ContentPackage::verify(std::string* error) const {
     std::vector<uint8_t> bytes;
     for (const PackedFile& f : files_) {
@@ -308,9 +416,10 @@ bool writeContentPackage(const ContentPackageInput& in, const fs::path& out, Con
                 r.file.hash = ZSTD_XXH64(data.data(), data.size(), 0);
                 r.file.method = PackedMethod::Stored;
                 if (src.compress && data.size() >= 64 && !isCompressedFormat(src.source)) {
-                    std::string packed(ZSTD_compressBound(data.size()), '\0');
-                    const size_t got = ZSTD_compress2(cctx, packed.data(), packed.size(), data.data(), data.size());
-                    if (!ZSTD_isError(got) && got < data.size() - data.size() / 32) {  // saves at least ~3%
+                    const bool parts = wantsParts(src.path, data.size());
+                    std::string packed = parts ? packParts(cctx, data) : std::string(ZSTD_compressBound(data.size()), '\0');
+                    const size_t got = parts ? packed.size() : ZSTD_compress2(cctx, packed.data(), packed.size(), data.data(), data.size());
+                    if (got > 0 && !ZSTD_isError(got) && got < data.size() - data.size() / 32) {  // saves at least ~3%
                         packed.resize(got);
                         r.bytes = std::move(packed);
                         r.file.method = PackedMethod::Zstd;

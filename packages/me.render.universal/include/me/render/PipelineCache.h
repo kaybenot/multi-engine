@@ -108,6 +108,7 @@ protected:
         // its fragment stage for the CPU, made when first asked for (MaterialSystem::surfaceUv); nullptr then: it has none
         std::shared_ptr<const ShaderTrace> trace;
         bool traced = false;
+        uint32_t namedLevels = 0;  // with `traced`: a bit per texture slot it reads at a level of its own choice (SampleLevel, Load)
     };
     // Pipeline creation: what the pipeline draws into and how.
     struct PipelineDesc {

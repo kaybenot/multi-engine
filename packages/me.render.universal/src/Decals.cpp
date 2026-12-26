@@ -454,9 +454,9 @@ void SceneRenderer::updateDecals(rhi::CommandList& cmd, uint32_t frameIndex, con
     };
     source.picture = [this](uint64_t asset) {
         Decals::Picture p;
-        p.view = textureView(asset, &p.width, &p.height);
+        p.view = textureAtLeast(asset, quality_.decalResolution, &p.width, &p.height);
         p.serial = p.view ? textureSerial(asset) : 0;
-        p.loading = !p.view && !texturesByAsset_.contains(asset);
+        p.loading = !p.view && textureLoading(asset);
         return p;
     };
     decals_->beginView(cmd, frameIndex, view, viewProj, height, quality_, source);

@@ -713,6 +713,10 @@ private:
         if (ImGui::Combo(tr("Compression"), &compression, compressions, 4)) s.compression = static_cast<TextureCompression>(compression), c = true;
         ImGui::SetItemTooltip("%s", tr("How the graphics card stores the texture. Low suits distant and noisy pictures without transparency; None pixel art and look-up tables. Normal maps and HDR pictures have a format of their own, which Low does not change."));
         c |= ImGui::Checkbox(tr("Mipmaps"), &s.mipmaps);
+        if (s.mipmaps) {
+            c |= ImGui::Checkbox(tr("Always sharp"), &s.alwaysSharp);
+            ImGui::SetItemTooltip("%s", tr("Texture streaming leaves this texture alone: it is loaded whole and stays in memory. For textures whose size on the screen the engine cannot know."));
+        }
         static const int sizes[] = {32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384};
         int index = 7;
         for (int i = 0; i < 10; ++i)

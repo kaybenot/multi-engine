@@ -10,6 +10,7 @@
 #include "me/core/Profiler.h"
 #include "me/packages/Package.h"
 #include "me/render/GameWarmup.h"
+#include "me/rendering/TextureStreaming.h"
 #include "me/replication/ClientHost.h"
 #include "me/runtime/FrameHooks.h"
 
@@ -458,6 +459,11 @@ void ClientFrame::endRender() {
     if (!config_.renderer) return;
     const RenderStats& stats = config_.renderer->stats();
     config_.renderer->reportPerformance();  // draw calls, triangles, GPU time: statistics and profiler counters
+    const SceneRenderer& renderer = *config_.renderer;
+    const SceneRenderer::TextureStreamingStats textures = renderer.textureStreamingStats();
+    const SceneRenderer::TextureStreaming& streaming = renderer.textureStreaming();
+    setTextureStreamingInfo({streaming.enabled, renderer.texturesSharp(), textures.waiting, textures.textures, textures.bytes,
+                             streaming.enabled ? uint64_t{streaming.memoryMB} << 20 : 0, textures.wanted});
     setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame
 }
 

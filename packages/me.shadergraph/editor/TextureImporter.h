@@ -26,6 +26,7 @@ struct TextureSettings {
     TextureCompression compression = TextureCompression::Standard;
     bool mipmaps = true;
     int maxSize = 4096;
+    bool alwaysSharp = false;  // not streamed (TextureData::whole)
 };
 
 TextureSettings readTextureSettings(const std::filesystem::path& file);

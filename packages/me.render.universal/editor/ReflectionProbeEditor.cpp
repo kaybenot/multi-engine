@@ -202,7 +202,9 @@ public:
         // models and textures still being read: a little later
         const auto now = std::chrono::steady_clock::now();
         if (waitingSince_ == std::chrono::steady_clock::time_point{}) waitingSince_ = now;
-        if (renderer.loadingAssets() > 0 && now - waitingSince_ < std::chrono::seconds(60)) return;
+        bool loading = renderer.loadingAssets() > 0;
+        for (const render::DrawItem& i : items) loading |= !renderer.materialTexturesAtLeast(i.material, 1024);  // (texture streaming)
+        if (loading && now - waitingSince_ < std::chrono::seconds(60)) return;
         waitingSince_ = {};
         jobs_.pop_front();
 

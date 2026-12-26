@@ -255,6 +255,13 @@ public:
     // Makes sure a material's property block is uploaded this frame (materials drawn by a feature
     // that no object uses). Call while the graph is being built (RendererFeature::record).
     void useMaterial(MaterialHandle material);
+    /// With texture streaming: the material's textures are there with a side of at least `side` texels. Ask in every frame until
+    /// they are (they are loaded meanwhile), and as long as they are needed.
+    bool materialTexturesAtLeast(MaterialHandle material, uint32_t side);
+    /// Cheap to call every frame; switching it on or off loads the textures again.
+    void setTextureStreaming(const TextureStreaming& settings);
+    /// Every view was looked at from where its camera is now, and no texture gets sharper any more (TextureStreamingInfo::sharp).
+    bool texturesSharp() const;
     // Records the draws of DrawRenderers / a full-screen material into the current raster pass
     // (inside RGExecute of a pass declared like RenderContext does it).
     void recordDrawRenderers(RGContext& ctx, const DrawRenderersSettings& settings);
@@ -396,7 +403,24 @@ public:
 private:
     std::vector<DrawItem> drawable_;  // render(): the items without kMeshLoading / kMeshNone
     Mat4 frameViewProj_;              // this render()'s view-projection as the meshes use it (TAA jitter)
-    void applyAsyncLoads();           // main thread: what the worker finished, within a time budget
+    void applyAsyncLoads(rhi::CommandList& cmd);  // main thread: what the worker finished, within a time budget
+    // ---- texture streaming (TextureWants.cpp)
+    struct TextureLook {
+        float time = 0.0f;            // s, of the last view
+        float screenHeight = 1080.0f;
+        uint32_t epoch = 2;           // GpuMaterial::Seen: this one and the one before count
+        float epochStart = 0.0f;
+        uint32_t generation = 1;      // another number when all views have to look again (a cut, new assets)
+        uint32_t planned = 0;         // the generation the textures were planned for
+        float plannedAt = 0.0f;
+        bool fresh = false;           // a new place, nothing planned for it yet
+        uint32_t unknown = 0;         // materials in sight that do not say yet what they do to uvs
+        std::vector<MaterialHandle> scaling;
+    } textureLook_;
+    void lookAtTextures(const SceneView& view, std::span<const DrawItem> items, const Mat4& viewProj, float pixelsPerMeter, bool cut);
+    void planTextures();
+    void markMaterialUsed(MaterialHandle material);  // useMaterial() of what the items are drawn with: it follows their size
+    bool shadowsBlurred_ = false;     // kept shadows of clipped materials were drawn with less sharp textures
     // Per frame in flight: everything the frame's render() calls upload (frame data, material
     // blocks, lights, clusters, instances), and the pools their descriptor sets come from.
     struct FrameRing {
@@ -816,6 +840,10 @@ private:
         uint32_t view = nextView();   // TemporalFrame::view: a number of its own in the whole process
         std::string upscaler;         // that keeps a history for it (Upscaler::id)
         std::string failedUpscaler;   // that could not draw it (reported once)
+        // texture streaming: this view goes through its items a part at a time
+        uint32_t lookNext = 0, lookBegan = 0, looked = 0;  // the next item; TextureLook::generation when this round began, and the last whole one
+        uint32_t looks = 0, looksAtEpoch = 0;              // whole rounds
+        float lookedAt = 0.0f;                             // s
         static uint32_t nextView();
     };
     void dropUpscaler(Target& target);
