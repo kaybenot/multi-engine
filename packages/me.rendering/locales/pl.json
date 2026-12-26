@@ -507,7 +507,7 @@
     "The front lens cuts the ghost with a circle: its radius in heights of the picture. 0: not cut.": "Przednia soczewka przycina odbicie okręgiem: jego promień w wysokościach obrazu. 0: bez przycięcia.",
     "Cut Position": "Pozycja przycięcia",
     "Where the middle of that circle lies on the line.": "Gdzie na linii leży środek tego okręgu.",
-    "What a lens makes of a bright light. Use it as the Look of the Lens Flare effect in a volume profile, or of a Lens Flare component on one light. The views show changes at once.": "Co obiektyw robi z jasnym światłem. Użyj jako Wyglądu efektu Flara obiektywu w profilu wolumenu albo komponentu Lens Flare na jednym świetle. Widoki od razu pokazują zmiany.",
+    "What a lens makes of a bright light. Use it as the Look of the Lens Flare effect in a volume profile, or of a Lens Flare component on one light. The views show changes at once.": "Co obiektyw robi z jasnym światłem. Użyj jako Wyglądu efektu Flara obiektywu w profilu volume'u albo komponentu Lens Flare na jednym świetle. Widoki od razu pokazują zmiany.",
     "Start From...": "Zacznij od...",
     "Replaces everything here with one of the engine's looks. Ghosts are worked out from the glass of real lenses.": "Zastępuje wszystko tutaj jednym z wyglądów silnika. Odbicia są wyliczone ze szkieł prawdziwych obiektywów.",
     "Aperture Blades": "Listki przysłony",
@@ -522,6 +522,6 @@
     "Add Element": "Dodaj element",
     "Multiplies the brightness of the flare. 0: this light shows none.": "Mnoży jasność flary. 0: to światło jej nie pokazuje.",
     "Meters: how big the lamp is. The flare fades while something covers this much of it. Not used by directional lights.": "Metry: jak duża jest lampa. Flara słabnie, gdy coś zasłania tyle z niej. Nie dotyczy świateł kierunkowych.",
-    "What it looks like (.lensflare). None: the look of the Lens Flare effect in the volumes, which must be on for any flare to show.": "Jak wygląda (.lensflare). Brak: wygląd z efektu Flara obiektywu w wolumenach, który musi być włączony, żeby było widać jakąkolwiek flarę."
+    "What it looks like (.lensflare). None: the look of the Lens Flare effect in the volumes, which must be on for any flare to show.": "Jak wygląda (.lensflare). Brak: wygląd z efektu Flara obiektywu w volume'ach, który musi być włączony, żeby było widać jakąkolwiek flarę."
   }
 }

@@ -650,7 +650,8 @@ public:
                 "Volume profiles (.volume, package me.rendering) hold the post-processing, sky, fog and clouds of Volume entities: which "
                 "parameters of which effects they override. Without 'set' / 'remove' this returns the profile's overrides as {effect: {param: "
                 "value}} plus every effect and parameter that exists (kind, range, options, description). 'set' is {effect: {param: value}} "
-                "(numbers, booleans, enum names like \"Automatic\", colors as linear [r, g, b], textures as asset ids in hex); 'remove' lists "
+                "(numbers, booleans, enum names like \"Automatic\", colors as linear [r, g, b], textures and lens flares as a path in the "
+                "project or an asset id in hex, \"\" for none); 'remove' lists "
                 "\"effect.param\" or \"effect\" to stop overriding. Volume entities reference profiles with the Volume component's 'profile' "
                 "field; Entity > Volume creates them. Units: exposure in EV100, sky brightness in nits, distances in meters.",
             .input = ToolSchema()
@@ -1137,7 +1138,7 @@ private:
     }
 
     // ---- tools
-    const AssetInfo* findProfile(const std::string& ref) {
+    const AssetInfo* findAsset(const std::string& ref) {
         AssetDatabase& assets = context_->assets();
         if (AssetId id = AssetDatabase::idFromString(ref)) {
             if (const AssetInfo* info = assets.find(id)) return info;
@@ -1164,7 +1165,7 @@ private:
 
     ToolResult profileTool(const ToolArgs& args) {
         const std::string ref = args.string("profile");
-        const AssetInfo* info = findProfile(ref);
+        const AssetInfo* info = findAsset(ref);
         if (!info && args.boolean("create", false)) {
             fs::path file = context_->project().root / ref;
             if (file.extension() != ".volume") file += ".volume";
@@ -1198,7 +1199,16 @@ private:
                     }
                     const EnvironmentParam& param = environmentParams()[static_cast<size_t>(i)];
                     EnvValue v = getEnvironmentValue(EnvironmentSettings{}, param);
-                    if (!environmentValueFromJson(param, value, v)) {
+                    const bool asset = param.kind == EnvParamKind::Texture || param.kind == EnvParamKind::LensFlare;
+                    // a path or an id; "" and an id of zeros are none
+                    if (asset && value.is_string() && value.get_ref<const std::string&>().find_first_not_of('0') != std::string::npos) {
+                        const AssetInfo* used = findAsset(value.get<std::string>());
+                        if (!used) {
+                            problems.push_back("no asset '" + value.get<std::string>() + "' for " + effectId + "." + paramId);
+                            continue;
+                        }
+                        v.asset = used->id;
+                    } else if (!environmentValueFromJson(param, value, v)) {
                         problems.push_back("bad value for " + effectId + "." + paramId);
                         continue;
                     }
