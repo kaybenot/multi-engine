@@ -292,6 +292,7 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
     posed_.clear();
     waiting_.clear();
     inside_.clear();
+    moved_.clear();
     for (size_t i = 0; i < items.size(); ++i) {
         const bool near = all.near[i] != 0;
         Kept& k = all.now[i];
@@ -304,6 +305,7 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
         if (k.looked != groupsMade_) findGroup(k);
         if (!near && !k.joined.group) continue;  // (what is in a group of near objects stays in it)
         if (k.mesh.indexCount < 3 || lookOf(k.material).transparent) continue;
+        if (k.moves || (!k.seen && !first && k.entity)) moved_.push_back({{k.position[0], k.position[1], k.position[2]}, k.radius});
         if (k.posed) {
             posed_.push_back(static_cast<uint32_t>(i));
             continue;

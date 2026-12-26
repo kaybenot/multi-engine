@@ -61,6 +61,13 @@ public:
     /// Most of what was there in the last frame is gone (another map).
     bool replaced() const { return replaced_; }
 
+    /// What changed its place or its shape since the last frame, what came included: render space.
+    struct Moved {
+        Vec3 position;
+        float radius;
+    };
+    const std::vector<Moved>& moved() const { return moved_; }
+
     struct Stats {
         uint32_t instances = 0, meshes = 0, waiting = 0, characters = 0;
         uint32_t groups = 0, grouped = 0;  // groups of still objects in the scene, objects in them
@@ -69,6 +76,7 @@ public:
     const Stats& stats() const { return stats_; }
 
 private:
+    std::vector<Moved> moved_;
     struct Buffer {
         rhi::Buffer buffer = {};
         uint8_t* mapped = nullptr;
