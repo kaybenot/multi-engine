@@ -668,9 +668,17 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         for (size_t i = 0; i < sc.formatCount; ++i)
             if (sc.formats[i] == WGPUTextureFormat_BGRA8Unorm) surfaceFormat_ = sc.formats[i];
         wgpuSurfaceCapabilitiesFreeMembers(sc);
+        sdrFormat_ = surfaceFormat_;
     }
     surfaceDirty_ = true;
     return true;
+}
+
+void WebGpuDevice::setHdr(bool on) {
+    if (on == hdr_) return;
+    hdr_ = on;
+    surfaceFormat_ = on ? WGPUTextureFormat_RGBA16Float : sdrFormat_;
+    surfaceDirty_ = true;
 }
 
 void WebGpuDevice::shutdown() {
@@ -2098,6 +2106,13 @@ bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex)
         sc.height = static_cast<uint32_t>(h);
         sc.presentMode = presentMode_;
         sc.alphaMode = WGPUCompositeAlphaMode_Auto;
+#ifdef __EMSCRIPTEN__
+        WGPUSurfaceColorManagement color = WGPU_SURFACE_COLOR_MANAGEMENT_INIT;
+        color.colorSpace = WGPUPredefinedColorSpace_SRGB;
+        color.toneMappingMode = hdr_ ? WGPUToneMappingMode_Extended : WGPUToneMappingMode_Standard;
+        if (hdr_ || colorManaged_) sc.nextInChain = &color.chain;  // (a page without HDR is configured as ever)
+        colorManaged_ = hdr_;
+#endif
         wgpuSurfaceConfigure(surface_, &sc);
         surfaceWidth_ = sc.width;
         surfaceHeight_ = sc.height;

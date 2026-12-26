@@ -47,6 +47,7 @@ struct PostParams
     float4 lens;        // x = chromatic aberration, y = distortion intensity, z = distortion scale, w = encode sRGB (1)
     float4 grain;       // x = intensity, y = response, z = size (pixels), w = random seed
     float4 output;      // output width, height, 1 / width, 1 / height
+    float4 hdr;         // HDR displays: x = the brightest the picture may get (1 = paper white; 0: an SDR picture), y = its scale (paper white / UI white)
 };
 [[vk::binding(0, 0)]] ConstantBuffer<PostParams> post;
 [[vk::binding(1, 0)]] Sampler2D tex0;
@@ -300,7 +301,29 @@ float3 softLight(float3 base, float3 blend)
     return select(blend <= 0.5, r1, r2);
 }
 
-// ---- tonemappers (input: exposed linear Rec.709; output: display-linear 0..1)
+// ---- tonemappers (input: exposed linear Rec.709; output: display-linear 0..1, on an HDR display 0..post.hdr.x)
+
+// How bright the picture may get: 1, or what an HDR display has above paper white.
+float displayPeak() { return max(post.hdr.x, 1.0); }
+
+// The brightest value that comes out of the LUT's axis (LogC, see linearToLogC): the curves for HDR reach the peak there.
+static const float kBrightestInput = 58.8;
+
+// A tone curve for a display with a peak above 1. Up to `pivot` (middle gray) it is the SDR curve, so shadows and midtones
+// look the same on both; above, it goes straight on from there and bends towards the peak late.
+// sdr: the SDR curve at x; atPivot, slope: its value and derivative at the pivot; top: the largest x there is.
+float3 extendCurve(float3 sdr, float3 x, float pivot, float atPivot, float slope, float top, float peak)
+{
+    float room = peak - atPivot;
+    float reach = slope * (top - pivot);
+    float3 t = min(slope * max(x - pivot, 0.0), reach);
+    float3 y = t;
+    if (reach > room)  // (extended Reinhard: the brightest input lands on the peak)
+        y = t * (1.0 + t * room / (reach * reach)) / (1.0 + t / room);
+    // a display with next to nothing above white: the SDR curve again
+    return select(x <= pivot, sdr, lerp(sdr, atPivot + y, saturate(2.0 * (displayPeak() - 1.0))));
+}
+
 float3 tonemapNeutral(float3 color)  // Khronos PBR Neutral
 {
     const float startCompression = 0.8 - 0.04;
@@ -311,8 +334,8 @@ float3 tonemapNeutral(float3 color)  // Khronos PBR Neutral
     float peak = max(color.r, max(color.g, color.b));
     if (peak < startCompression)
         return color;
-    const float d = 1.0 - startCompression;
-    float newPeak = 1.0 - d * d / (peak + d - startCompression);
+    const float d = displayPeak() - startCompression;
+    float newPeak = displayPeak() - d * d / (peak + d - startCompression);
     color *= newPeak / peak;
     float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
     return lerp(color, float3(newPeak, newPeak, newPeak), g);
@@ -324,9 +347,12 @@ float3 tonemapACES(float3 c)  // ACES RRT + ODT fit (S. Hill)
                       dot(float3(0.02840, 0.13383, 0.83777), c));
     float3 a = v * (v + 0.0245786) - 0.000090537;
     float3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    float3 x = v;
     v = a / b;
-    return saturate(float3(dot(float3(1.60475, -0.53108, -0.07367), v), dot(float3(-0.10208, 1.10813, -0.00605), v),
-                           dot(float3(-0.00327, -0.07276, 1.07602), v)));
+    if (post.hdr.x > 1.0)
+        v = extendCurve(v, x, 0.18, 0.1055912, 0.8665749, kBrightestInput, post.hdr.x);
+    return clamp(float3(dot(float3(1.60475, -0.53108, -0.07367), v), dot(float3(-0.10208, 1.10813, -0.00605), v),
+                        dot(float3(-0.00327, -0.07276, 1.07602), v)), 0.0, displayPeak());
 }
 
 float3 agxContrast(float3 x)
@@ -342,9 +368,22 @@ float3 tonemapAgX(float3 c, float look)  // AgX (Troy Sobotka; minimal fit by B.
                float3(0.0784335999999992, 0.878468636469772, 0.0784336) * c.y +
                float3(0.0792237451477643, 0.0791661274605434, 0.879142973793104) * c.z;
     const float minEv = -12.47393, maxEv = 4.026069;
-    v = clamp(log2(max(v, 1e-10)), minEv, maxEv);
-    v = (v - minEv) / (maxEv - minEv);
-    v = agxContrast(v);
+    float3 stops = (log2(max(v, 1e-10)) - minEv) / (maxEv - minEv);
+    v = agxContrast(saturate(stops));
+    if (post.hdr.x > 1.0)
+    {
+        // AgX's curve is one over stops: straight on in a picture of stops of both, which is a power of the light
+        const float pivot = (log2(0.18) - minEv) / (maxEv - minEv);
+        const float encoding = look > 0.5 ? 2.2 * 1.35 : 2.2;  // (what the steps below raise it to)
+        float p2 = pivot * pivot, p4 = p2 * p2;
+        float slope = 93.0 * p4 * pivot - 200.7 * p4 + 127.84 * p2 * pivot - 20.604 * p2 + 0.8596 * pivot + 0.1191;
+        float atPivot = agxContrast(float3(pivot, pivot, pivot)).x;
+        float light = pow(atPivot, encoding);
+        float contrast = encoding * slope / (atPivot * (maxEv - minEv) * 0.6931472);
+        float3 straight = light * exp2((stops - pivot) * (maxEv - minEv) * contrast);
+        float top = light * exp2((log2(kBrightestInput / 0.18)) * contrast);
+        v = pow(extendCurve(pow(max(v, 0.0), encoding), straight, light, light, 1.0, top, post.hdr.x), 1.0 / encoding);
+    }
     if (look > 0.5)  // punchy
     {
         v = pow(max(v, 0), 1.35);
@@ -354,7 +393,7 @@ float3 tonemapAgX(float3 c, float look)  // AgX (Troy Sobotka; minimal fit by B.
     float3 o = float3(1.19687900512017, -0.0528968517574562, -0.0529716355144438) * v.x +
                float3(-0.0980208811401368, 1.15190312990417, -0.0980434501171241) * v.y +
                float3(-0.0990297440797205, -0.0989611768448433, 1.15107367264116) * v.z;
-    return saturate(pow(max(o, 0), 2.2));
+    return clamp(pow(max(o, 0), 2.2), 0.0, displayPeak());
 }
 
 float3 tonemap(float3 c)
@@ -367,8 +406,19 @@ float3 tonemap(float3 c)
     if (mode == 3)
         return tonemapAgX(c, post.tonemap.y);
     if (mode == 4)
-        return saturate(c / (1.0 + luminance(max(c, 0))));
-    return saturate(c);
+    {
+        float l = luminance(max(c, 0));
+        float3 o = c / (1.0 + l);
+        if (post.hdr.x > 1.0)
+        {
+            const float p = 0.18;
+            float mapped = l / (1.0 + l);
+            float extended = extendCurve(float3(mapped, mapped, mapped), float3(l, l, l), p, p / (1.0 + p), 1.0 / ((1.0 + p) * (1.0 + p)), kBrightestInput, post.hdr.x).x;
+            o *= extended / max(mapped, 1e-10);
+        }
+        return clamp(o, 0.0, displayPeak());
+    }
+    return clamp(c, 0.0, displayPeak());
 }
 
 static const float3x3 kLinToLms = float3x3(3.90405e-1, 5.49941e-1, 8.92632e-3, 7.08416e-2, 9.63172e-1, 1.35775e-3,
@@ -427,10 +477,25 @@ void csLut(uint3 id : SV_DispatchThreadID)
     outImage.Store(id.xy, float4(c, 1));
 }
 
+float3 lutTexel(float3 i)
+{
+    return tex2.SampleLevel((float2(i.x + i.z * (post.lutParams.z + 1.0), i.y) + 0.5) * post.lutParams.xy, 0).rgb;
+}
+
 float3 applyLut(float3 c)
 {
     float3 uvw = saturate(linearToLogC(max(c, 0)));
     float3 so = float3(post.lutParams.xy, post.lutParams.z);  // 1 / width, 1 / height, size - 1
+    if (post.hdr.x > 0)
+    {
+        // Between the four corners of a tetrahedron: grays only from grays. Between all eight of a cell a gray also gets
+        // some of the colors around it, waves in a bright sky that are far taller where white is not the end.
+        float3 p = uvw * so.z;
+        float3 i = min(floor(p), so.z - 1.0), f = p - i;
+        float most = max(f.x, max(f.y, f.z)), least = min(f.x, min(f.y, f.z)), middle = f.x + f.y + f.z - most - least;
+        float3 largest = step(f.yzx, f) * step(f.zxy, f), others = 1.0 - step(f, f.yzx) * step(f, f.zxy);
+        return lutTexel(i) * (1.0 - most) + lutTexel(i + largest) * (most - middle) + lutTexel(i + others) * (middle - least) + lutTexel(i + 1.0) * least;
+    }
     uvw.z *= so.z;
     float shift = floor(uvw.z);
     float2 uv = uvw.xy * so.z * so.xy + so.xy * 0.5;
@@ -516,6 +581,8 @@ float4 psUber(PostVaryings v) : SV_Target
     }
     if (post.lens.w > 0.5)
     {
+        if (post.hdr.x > 0)  // half floats, dithered when they become the display's signal (display.slang)
+            return float4(meLinearToSRGB(c * post.hdr.y), 1);
         c = meLinearToSRGB(c);
         // triangular dither of +-1 LSB of 8-bit output: no banding in skies and fog
         float r = hash12(v.position.xy + post.grain.w * 13.1) + hash12(v.position.xy * 1.37 + 7.0 + post.grain.w) - 1.0;
@@ -529,6 +596,8 @@ float4 psUber(PostVaryings v) : SV_Target
 float4 psEncode(PostVaryings v) : SV_Target
 {
     float4 c = tex0.SampleLevel(v.uv, 0);
+    if (post.hdr.x > 0)
+        return float4(meLinearToSRGB(min(c.rgb, displayPeak()) * post.hdr.y), c.a);
     float r = hash12(v.position.xy) + hash12(v.position.xy * 1.37 + 7.0) - 1.0;
     return float4(meLinearToSRGB(c.rgb) + r / 255.0, c.a);
 }

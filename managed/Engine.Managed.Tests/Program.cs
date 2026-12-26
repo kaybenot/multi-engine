@@ -252,7 +252,13 @@ internal static partial class Program
         Check(DisplaySettings.LoadFrameRateLimit(again) is null, "a wrong limit counts as none chosen");
         again.Set(DisplaySettings.FrameRateLimitKey, 0);
         Equal<int?>(0, DisplaySettings.LoadFrameRateLimit(again), "0: the player wants no limit");
+        Check(DisplaySettings.LoadHdr(again) is null, "no HDR choice: null");
+        DisplaySettings.StoreHdr(again, new HdrChoice(true, PaperWhite: 180f, Peak: 750.5f, UiBrightness: float.NaN));
+        Equal<HdrChoice?>(new HdrChoice(true, 180f, 750.5f, 0f), DisplaySettings.LoadHdr(new Prefs(file)), "stored HDR choice, a wrong number follows the display");
+        again.Set(DisplaySettings.HdrPeakKey, -100f);
+        Equal(0f, DisplaySettings.LoadHdr(again)!.Value.Peak, "a negative peak follows the display");
         DisplaySettings.Reset(again);
+        Check(DisplaySettings.LoadHdr(new Prefs(file)) is null, "reset forgets the HDR choice");
         Check(DisplaySettings.LoadFrameRateLimit(new Prefs(file)) is null, "reset forgets the frame rate limit");
         Check(DisplaySettings.Load(new Prefs(file)) is null, "reset forgets the choice");
 

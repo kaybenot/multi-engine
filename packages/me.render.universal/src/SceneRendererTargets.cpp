@@ -169,18 +169,25 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
 
 void SceneRenderer::setTarget(TargetHandle target) { current_ = target < targets_.size() && targets_[target].used ? target : 0; }
 
+void SceneRenderer::setHdr(const HdrState& state) {
+    HdrState& mine = targets_[current_].hdr;
+    if (state.active) mine = state;
+    else if (mine.active) mine = {};
+}
+
 bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     width = width ? width : 1;
     height = height ? height : 1;
     Target& t = targets_[current_];
-    if (width == t.width && height == t.height && t.color.image) return false;
+    if (width == t.width && height == t.height && t.color.image && t.hdrPicture == t.hdr.active) return false;
     destroyImageLater(t.color);
     destroyImageLater(t.depth);
     t.width = width;
     t.height = height;
+    t.hdrPicture = t.hdr.active;
     // TRANSFER_SRC: the image may be copied (thumbnails atlas, tests reading pixels back, render textures, a camera's
     // part of the screen); TRANSFER_DST: other cameras' pictures are copied into it (split screen), or it is cleared
-    if (!createImage(t.color, "View Color", kColorFormat,
+    if (!createImage(t.color, "View Color", t.hdrPicture ? kHdrOutputFormat : kColorFormat,
                      rhi::texture_usage::ColorAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc | rhi::texture_usage::TransferDst,
                      rhi::aspect::Color, t.width, t.height) ||
         // SAMPLED: renderer features read the depth (Scene Depth in full-screen passes)
@@ -251,7 +258,7 @@ bool SceneRenderer::copyIntoRenderTexture(rhi::CommandList& cmd, uint64_t assetI
 bool SceneRenderer::copyToRenderTexture(rhi::CommandList& cmd, uint64_t assetId) {
     if (!ctx_) return false;
     const Target& from = targets_[current_];
-    if (!from.color.image) return false;
+    if (!from.color.image || from.hdrPicture) return false;  // (render textures are ordinary pictures)
     toTransfer(cmd, from.color.image, rhi::Layout::TransferSrc);
     const bool copied = copyIntoRenderTexture(cmd, assetId, from.color.image, from.width, from.height);
     toReadable(cmd, from.color.image, rhi::Layout::TransferSrc);
@@ -324,7 +331,7 @@ void SceneRenderer::copyToTarget(rhi::CommandList& cmd, TargetHandle target, uin
     if (!ctx_ || target >= targets_.size() || !targets_[target].used || target == current_) return;
     const Target& from = targets_[current_];
     const Target& to = targets_[target];
-    if (!from.color.image || !to.color.image || x >= to.width || y >= to.height) return;
+    if (!from.color.image || !to.color.image || from.hdrPicture != to.hdrPicture || x >= to.width || y >= to.height) return;
     rhi::TextureCopy region;
     region.dst.x = static_cast<int32_t>(x);
     region.dst.y = static_cast<int32_t>(y);

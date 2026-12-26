@@ -76,6 +76,7 @@
 //   set 2, binding 0  Blit Source (full-screen passes: what they read, sampler linear clamp)
 //   set 2, binding 1  Scene Depth (the camera depth, sampler point clamp)
 //   set 3, binding 0  the textures of all materials (MaterialSystem::textureTable(); only where the device has tables)
+#include "me/render/Hdr.h"
 #include "me/render/LightingPath.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/VisibilitySystem.h"
@@ -209,6 +210,11 @@ public:
     // previous image view stays valid until the GPU is done with it (deferred destruction). Cheap when the size
     // is the same; may be called while a frame is recorded (a new image is made ready with Device::immediate).
     bool ensureTarget(uint32_t width, uint32_t height);
+    /// The current target's picture is shown on an HDR display (AppWindow::hdr(), me/render/Hdr.h): half floats with values
+    /// above 1, tonemapped to the display's peak. Before ensureTarget(), which makes the picture in the other format when
+    /// this turns on or off. A state that is not active: an ordinary picture, as every target starts.
+    void setHdr(const HdrState& state);
+    const HdrState& hdr() const { return targets_[current_].hdr; }
 
     // Records drawing into `cmd`. Afterwards the color image is in SHADER_READ_ONLY_OPTIMAL. Positions
     // are world positions; the GPU gets them relative to a render origin near the camera (see SceneView::renderOrigin).
@@ -809,6 +815,8 @@ private:
         SceneInstance instance;
     };
     struct Target {
+        HdrState hdr;            // the display's when it is active
+        bool hdrPicture = false; // `color` is in the HDR format
         Image color;
         Image depth;
         uint32_t width = 0;
@@ -848,6 +856,7 @@ private:
     };
     void dropUpscaler(Target& target);
     bool generateFrames_ = false;
+    DisplayPass displayPass_;  // frame generation in HDR: the picture without the UI in the display's encoding
     std::string lastUpscaler_;
     void destroyHiddenCounts(Target& target);
     // Fills sorted_ in drawing order: opaque items, those the lighting path draws first (when `deferred`), then transparent ones.

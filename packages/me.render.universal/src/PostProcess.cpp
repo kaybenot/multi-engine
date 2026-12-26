@@ -29,8 +29,9 @@ struct PostParams {
     float lens[4];
     float grain[4];
     float output[4];
+    float hdr[4];
 };
-static_assert(sizeof(PostParams) == 27 * 16);
+static_assert(sizeof(PostParams) == 28 * 16);
 
 struct PostPush {
     float a[4];
@@ -554,9 +555,11 @@ bool PostProcess::record(const Inputs& in) {
     set4(p.grain, fullPost ? std::clamp(env.filmGrain.intensity, 0.0f, 1.0f) : 0.0f, std::clamp(env.filmGrain.response, 0.0f, 1.0f),
          std::max(env.filmGrain.size, 0.5f), std::fmod(in.time * 7.31f, 97.0f));
 
-    // the LUT depends on the grading parameters only: re-baked when they change
+    if (in.hdrHeadroom > 0.0f) set4(p.hdr, std::max(in.hdrHeadroom, 1.0f), in.hdrScale);
+
+    // the LUT depends on the grading parameters (and the display's peak) only: re-baked when they change
     const size_t gradeBegin = offsetof(PostParams, grade0), gradeEnd = offsetof(PostParams, lutParams);
-    const uint64_t lutHash = hashBytes(reinterpret_cast<const uint8_t*>(&p) + gradeBegin, gradeEnd - gradeBegin);
+    const uint64_t lutHash = hashBytes(p.hdr, sizeof(float), hashBytes(reinterpret_cast<const uint8_t*>(&p) + gradeBegin, gradeEnd - gradeBegin));
     const bool bakeLut = !t.lutValid || t.lutHash != lutHash;
 
     rhi::Buffer uniform = {};
@@ -760,7 +763,8 @@ bool PostProcess::record(const Inputs& in) {
     return true;
 }
 
-void PostProcess::recordEncode(RenderGraph& g, uint32_t frameIndex, RGTexture source, RGTexture finalDestination, AntiAliasing aa) {
+void PostProcess::recordEncode(RenderGraph& g, uint32_t frameIndex, RGTexture source, RGTexture finalDestination, AntiAliasing aa,
+                               float hdrHeadroom, float hdrScale) {
     if (!ready_ || !source || !finalDestination) return;
     beginFrame(frameIndex);
     const bool aaAfter = aa == AntiAliasing::FXAA || aa == AntiAliasing::SMAA;
@@ -768,6 +772,7 @@ void PostProcess::recordEncode(RenderGraph& g, uint32_t frameIndex, RGTexture so
     const rhi::Pipeline pipeline = graphicsPipeline("post.psEncode", g.desc(destination).format);
     if (!pipeline) return;
     PostParams p{};
+    if (hdrHeadroom > 0.0f) set4(p.hdr, std::max(hdrHeadroom, 1.0f), hdrScale);
     rhi::Buffer uniform = {};
     uint64_t uniformOffset = 0;
     if (!uploadParams(frameIndex, &p, sizeof(p), uniform, uniformOffset)) return;

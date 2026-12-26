@@ -398,12 +398,18 @@ inline constexpr const char* kDisplayModePrefsKey = "display.windowMode";    ///
 inline constexpr const char* kDisplayResolutionPrefsKey = "display.resolution";  ///< "1920x1080" (pixels)
 inline constexpr const char* kDisplayVsyncPrefsKey = "display.vsync";          ///< true / false
 inline constexpr const char* kDisplayFrameRateLimitPrefsKey = "display.frameRateLimit";  ///< frames per second, 0 = no limit
+inline constexpr const char* kDisplayHdrPrefsKey = "display.hdr";                        ///< true / false
+inline constexpr const char* kDisplayHdrPaperWhitePrefsKey = "display.hdrPaperWhite";  ///< nits, 0 = follow the display
+inline constexpr const char* kDisplayHdrPeakPrefsKey = "display.hdrPeak";              ///< nits, 0 = follow the display
+inline constexpr const char* kDisplayHdrUiPrefsKey = "display.hdrUi";                  ///< nits, 0 = as paper white
 struct DisplayPrefs {
     int32_t mode = -1;    ///< 0 windowed, 1 borderless, 2 fullscreen; -1 not set
     int32_t width = 0;    ///< 0 not set
     int32_t height = 0;
     int32_t vsync = -1;   ///< 0 / 1; -1 not set
     int32_t frameRateLimit = -1;  ///< 0 = no limit; -1 not set
+    int32_t hdr = -1;     ///< 0 / 1; -1 not set
+    float hdrPaperWhite = -1.0f, hdrPeak = -1.0f, hdrUi = -1.0f;  ///< nits, 0 = follow the display; -1 not set
 };
 /// Reads the display keys of a prefs.json object; wrong values count as not set. True when any key was set.
 bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out);
@@ -413,6 +419,17 @@ bool parseResolution(std::string_view text, int32_t& width, int32_t& height);
 /// What the C# DisplaySettings changes: the game client's window (it registers this bridge; the editor and the
 /// dedicated server do not, so there the C# API only stores the choice). Calls come from game code on the main
 /// thread; a change may take effect at the start of the next frame.
+/// HDR output (C#: DisplaySettings.Hdr). Brightness in nits.
+struct HdrStatus {
+    int32_t available = 0;  ///< display, driver and graphics API have HDR
+    int32_t active = 0;     ///< the frames are HDR now
+    float paperWhite = 0, peak = 0, ui = 0;    ///< what the picture is drawn for
+    float displayWhite = 0, displayPeak = 0;  ///< what the system says about the display (0: unknown)
+};
+struct HdrChoice {
+    int32_t enabled = 0;
+    float paperWhite = 0, peak = 0, ui = 0;  ///< 0 = follow the display (ui: as paper white)
+};
 struct DisplayBridge {
     /// out4: window mode (0..2), width, height (pixels), vsync (0 / 1).
     void (*state)(int32_t* out4) = nullptr;
@@ -421,6 +438,13 @@ struct DisplayBridge {
     int32_t (*resolutions)(int32_t* out, int32_t max) = nullptr;
     /// 1 = accepted (applied before the next frame).
     int32_t (*apply)(int32_t mode, int32_t width, int32_t height, int32_t vsync) = nullptr;
+    /// Why HDR is not available, empty when it is.
+    void (*hdrStatus)(HdrStatus& out, std::string& reason) = nullptr;
+    /// What was asked for last, and asking for something else (before the next frame).
+    void (*hdrChoice)(HdrChoice& out) = nullptr;
+    void (*setHdr)(const HdrChoice& choice) = nullptr;
+    /// The test picture for the peak brightness, in parts of the window (width 0: none).
+    void (*hdrPattern)(float x, float y, float width, float height) = nullptr;
 };
 void setDisplayBridge(const DisplayBridge* bridge);  ///< null: none (the bridge must outlive its use)
 const DisplayBridge* displayBridge();

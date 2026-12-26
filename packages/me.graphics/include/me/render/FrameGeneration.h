@@ -69,6 +69,8 @@ public:
     void setActive(FrameGenerator* generator) { active_ = generator; }
     /// The generator could not make a swapchain: not asked again until the choice changes.
     void failed(FrameGenerator* generator, const std::string& why);
+    /// The window's images change their kind (HDR): what failed may be asked again.
+    void retry() { failed_ = nullptr; }
     const std::string& failure() const { return failure_; }
 
     /// Frames to generate for the frame being drawn: 0 when the active generator is not the requested one.

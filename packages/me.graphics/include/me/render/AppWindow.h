@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "me/render/Hdr.h"
 #include "me/render/WindowBackend.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
@@ -120,6 +121,16 @@ public:
     bool vsync() const { return vsync_; }
     // False: this graphics API cannot change it while running.
     bool setVsync(bool on);
+    // ---- HDR (docs/design/hdr-output.md)
+    // Asks for HDR output (or none) and its brightness. Takes effect with the next beginUi(); costs nothing when nothing
+    // changed. What came of it is in hdr(): the display may not have HDR, or lose it (the window is moved to another
+    // monitor, HDR is turned off in the system) and get it back, which the window follows by itself.
+    void setHdr(const HdrRequest& request) { hdrRequest_ = request; }
+    const HdrRequest& hdrRequest() const { return hdrRequest_; }
+    // The state of the frame being drawn: the same from one beginUi() to the next. Renderers whose picture this window
+    // shows take it (SceneRenderer::setHdr). Offscreen frames are ordinary pictures (HdrOutput::Simulate: with the HDR path).
+    const HdrState& hdr() const { return hdr_; }
+
     // ImGui's copy / paste use a buffer of their own instead of the system clipboard (an agent
     // working the UI must not overwrite what the user copied). Off: the system clipboard again.
     void setPrivateClipboard(bool on);
@@ -145,6 +156,12 @@ public:
     WindowBackend* backend() { return backend_.get(); }
 
 private:
+    void updateHdr();
+    HdrRequest hdrRequest_;
+    HdrState hdr_;
+    HdrDisplay hdrDisplay_;          // last frame's
+    HdrOutput hdrAsked_ = HdrOutput::Off;
+    bool hdrDisplayChanged_ = true;  // an event said so: the driver is asked again
     int memorySampleIn_ = 0;
     std::function<bool(const SDL_Event&)> uiFilter_;
     std::function<void()> beforeNewFrame_;

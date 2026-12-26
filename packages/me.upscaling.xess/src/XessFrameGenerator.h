@@ -26,6 +26,7 @@ public:
     VkResult swapchainImages(VulkanContext& context, VkSwapchainKHR swapchain, uint32_t* count, VkImage* images) override;
     VkResult acquire(VulkanContext& context, VkSwapchainKHR swapchain, VkSemaphore semaphore, uint32_t* image) override;
     VkResult present(VulkanContext& context, VkQueue queue, const VkPresentInfoKHR& info) override;
+    void setHdrMetadata(VulkanContext&, VkSwapchainKHR, const VkHdrMetadataEXT&) override {}  // (not a swapchain of Vulkan's)
     void waitIdle(VulkanContext& context) override;
     void forgetDevice();
 

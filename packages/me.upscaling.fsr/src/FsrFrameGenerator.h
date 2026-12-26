@@ -1,6 +1,7 @@
 #pragma once
 // AMD FSR Frame Generation: AMD's library stands in for the window's swapchain and shows a new frame before every drawn
 // one (me/render/FrameGeneration.h, VulkanAddon.h).
+#include <atomic>
 #include <string>
 
 #include "FsrLibrary.h"
@@ -20,6 +21,7 @@ public:
     VkResult swapchainImages(VulkanContext& context, VkSwapchainKHR swapchain, uint32_t* count, VkImage* images) override;
     VkResult acquire(VulkanContext& context, VkSwapchainKHR swapchain, VkSemaphore semaphore, uint32_t* image) override;
     VkResult present(VulkanContext& context, VkQueue queue, const VkPresentInfoKHR& info) override;
+    void setHdrMetadata(VulkanContext& context, VkSwapchainKHR swapchain, const VkHdrMetadataEXT& metadata) override;
     void waitIdle(VulkanContext& context) override;
     void forgetDevice();
 
@@ -45,6 +47,9 @@ private:
     bool failed_ = false;      // the generator could not be made for this swapchain
     const rhi::Device* asked_ = nullptr;
     std::string reason_;
+    // HDR (the swapchain's color space): how AMD's shaders read the picture; its peak is asked for on a thread of AMD's
+    uint32_t transfer_ = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+    std::atomic<float> peak_ = 0.0f;
     static VulkanContext* shared_;  // whose queue submitShared uses (AMD's callback has no user data)
 };
 

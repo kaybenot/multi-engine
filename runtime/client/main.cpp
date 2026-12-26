@@ -190,6 +190,7 @@ struct DisplayControl {
     int32_t backgroundMode = 0;  // what the game asked for in the background (it stays offscreen)
     bool pending = false;
     int32_t mode = 0, width = 0, height = 0, vsync = 1;
+    render::HdrOutput hdr = render::HdrOutput::Auto;  // what "on" means (--hdr=hdr10 and so on)
 };
 DisplayControl g_display;
 
@@ -227,7 +228,33 @@ int32_t displayApply(int32_t mode, int32_t width, int32_t height, int32_t vsync)
     return 1;
 }
 
-const DisplayBridge kDisplayBridge{displayState, displayResolutions, displayApply};
+void hdrStatus(HdrStatus& out, std::string& reason) {
+    const render::HdrState& s = g_display.app->hdr();
+    out = {s.available ? 1 : 0, s.active ? 1 : 0, s.paperWhite, s.peak, s.uiWhite, s.display.white, s.display.peak};
+    reason = s.reason;
+}
+
+void hdrChoice(HdrChoice& out) {
+    const render::HdrRequest& r = g_display.app->hdrRequest();
+    out = {r.output != render::HdrOutput::Off ? 1 : 0, r.paperWhite, r.peak, r.uiWhite};
+}
+
+void setHdr(const HdrChoice& choice) {
+    render::HdrRequest r = g_display.app->hdrRequest();
+    r.output = choice.enabled ? g_display.hdr : render::HdrOutput::Off;
+    r.paperWhite = choice.paperWhite;
+    r.peak = choice.peak;
+    r.uiWhite = choice.ui;
+    g_display.app->setHdr(r);
+}
+
+void hdrPattern(float x, float y, float width, float height) {
+    render::HdrRequest r = g_display.app->hdrRequest();
+    r.pattern = {width > 0.0f && height > 0.0f, x, y, width, height};
+    g_display.app->setHdr(r);
+}
+
+const DisplayBridge kDisplayBridge{displayState, displayResolutions, displayApply, hdrStatus, hdrChoice, setHdr, hdrPattern};
 
 // At the start of a frame: what game code asked for last frame.
 void applyDisplay(render::AppWindow& app) {
@@ -345,6 +372,11 @@ ClientRun runClient(int argc, char** argv) {
     settings.windowMode = project.player.fullscreen ? render::WindowMode::Borderless : render::WindowMode::Windowed;
     settings.context.vsync = project.player.vsync;
     setFrameRateLimit(project.player.frameRateLimit);
+    render::HdrRequest hdr;
+    hdr.output = project.player.hdr ? render::HdrOutput::Auto : render::HdrOutput::Off;
+    hdr.paperWhite = project.player.hdrPaperWhite;
+    hdr.peak = project.player.hdrPeak;
+    hdr.uiWhite = project.player.hdrUi;
     // the player's display settings (C# DisplaySettings) over Project Settings > Player; --no-vsync still wins
     if (DisplayPrefs display; playerDisplay(playerPrefsFile(game, userData), display)) {
         if (display.mode >= 0) settings.windowMode = static_cast<render::WindowMode>(display.mode);
@@ -354,6 +386,10 @@ ClientRun runClient(int argc, char** argv) {
         }
         if (display.vsync >= 0) settings.context.vsync = display.vsync != 0;
         if (display.frameRateLimit >= 0) setFrameRateLimit(display.frameRateLimit);
+        if (display.hdr >= 0) hdr.output = display.hdr != 0 ? render::HdrOutput::Auto : render::HdrOutput::Off;
+        if (display.hdrPaperWhite >= 0.0f) hdr.paperWhite = display.hdrPaperWhite;
+        if (display.hdrPeak >= 0.0f) hdr.peak = display.hdrPeak;
+        if (display.hdrUi >= 0.0f) hdr.uiWhite = display.hdrUi;
         logInfo("display: the player's settings: {}, {}x{}, V-Sync {}, frame rate limit {}", render::windowModeName(settings.windowMode), settings.width,
                 settings.height, settings.context.vsync ? "on" : "off", frameRateLimit() > 0 ? std::to_string(frameRateLimit()) : "none");
     }
@@ -402,6 +438,10 @@ ClientRun runClient(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
+        else if (std::strncmp(argv[i], "--hdr=", 6) == 0) {
+            if (!render::hdrOutputFromName(argv[i] + 6, hdr.output)) logWarn("{}: expected off, on, hdr10, scrgb or simulate", argv[i]);
+            else if (hdr.output != render::HdrOutput::Off) g_display.hdr = hdr.output;
+        }
         else if (std::strcmp(argv[i], "--fps-limit") == 0 && i + 1 < argc) setFrameRateLimit(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
         else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
@@ -432,6 +472,7 @@ ClientRun runClient(int argc, char** argv) {
 #endif
     if (!app.init(settings, &error)) co_return 1;  // logged and shown to the player
     g_display.app = &app;
+    app.setHdr(hdr);
     g_display.background = background;
     setDisplayBridge(&kDisplayBridge);
     render::SceneRenderer renderer;
@@ -744,6 +785,7 @@ ClientRun runClient(int argc, char** argv) {
         uint32_t height = static_cast<uint32_t>(vp->Size.y * vp->FramebufferScale.y);
         viewPixelsW = static_cast<float>(width);  // the simulated pointer's units (InputState::mouseX)
         viewPixelsH = static_cast<float>(height);
+        renderer.setHdr(app.hdr());
         renderer.ensureTarget(std::max(width, 1u), std::max(height, 1u));
         const uint64_t texture = app.sceneTexture(renderer.colorView());
         ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(static_cast<ImTextureID>(texture)), vp->Pos,
@@ -771,6 +813,9 @@ ClientRun runClient(int argc, char** argv) {
                 ImGui::PushTextWrapPos(ImGui::GetFontSize() * 40.0f);
                 ImGui::TextDisabled("tier: %s", g.tierReason.c_str());
                 ImGui::TextDisabled("API: %s", g.backendReason.c_str());
+                if (const render::HdrState& h = app.hdr(); h.active)
+                    ImGui::Text("HDR %s: paper white %.0f, peak %.0f, UI %.0f nits", render::hdrOutputName(h.output), h.paperWhite, h.peak, h.uiWhite);
+                else if (app.hdrRequest().output != render::HdrOutput::Off) ImGui::TextDisabled("HDR: off, %s", h.reason.c_str());
                 ImGui::PopTextWrapPos();
                 const FrameStats& stats = lastFrameStats();
                 perf::Stats gpu;  // over a second, like the FPS: single frames differ too much to be read

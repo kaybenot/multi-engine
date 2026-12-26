@@ -1,7 +1,9 @@
 // The C functions the package's C# assembly (MultiEngine.Rendering) calls with
 // [DllImport("me.rendering")]: run-time changes of volume profiles, the quality level.
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <vector>
@@ -184,6 +186,43 @@ extern "C" ME_EXPORT int32_t meDisplayApply(int32_t mode, int32_t width, int32_t
     const DisplayBridge* b = displayBridge();
     if (!b || !b->apply || mode < 0 || mode > 2) return 0;
     return b->apply(mode, width, height, vsync ? 1 : 0);
+}
+
+// HDR output: out7 = available, active, paper white, peak, UI, the display's white, its peak (nits); the reason why it is
+// not available as UTF-8 into `reason` (cut at `max`). Returns its length, -1 without a game window.
+extern "C" ME_EXPORT int32_t meDisplayHdrStatus(float* out7, char* reason, int32_t max) {
+    const DisplayBridge* b = displayBridge();
+    if (!b || !b->hdrStatus || !out7) return -1;
+    HdrStatus s;
+    std::string why;
+    b->hdrStatus(s, why);
+    const float values[7] = {static_cast<float>(s.available), static_cast<float>(s.active), s.paperWhite, s.peak, s.ui, s.displayWhite, s.displayPeak};
+    std::copy(std::begin(values), std::end(values), out7);
+    const size_t n = reason && max > 0 ? std::min(why.size(), static_cast<size_t>(max)) : 0;
+    std::copy_n(why.data(), n, reason);
+    return static_cast<int32_t>(n);
+}
+// out4 = on (0 / 1), paper white, peak, UI (nits, 0 = follow the display)
+extern "C" ME_EXPORT int32_t meDisplayHdrChoice(float* out4) {
+    const DisplayBridge* b = displayBridge();
+    if (!b || !b->hdrChoice || !out4) return 0;
+    HdrChoice c;
+    b->hdrChoice(c);
+    out4[0] = static_cast<float>(c.enabled);
+    out4[1] = c.paperWhite;
+    out4[2] = c.peak;
+    out4[3] = c.ui;
+    return 1;
+}
+extern "C" ME_EXPORT int32_t meDisplaySetHdr(int32_t enabled, float paperWhite, float peak, float ui) {
+    const DisplayBridge* b = displayBridge();
+    if (!b || !b->setHdr) return 0;
+    const auto nits = [](float v) { return std::isfinite(v) ? std::max(v, 0.0f) : 0.0f; };
+    b->setHdr({enabled ? 1 : 0, nits(paperWhite), nits(peak), nits(ui)});
+    return 1;
+}
+extern "C" ME_EXPORT void meDisplayHdrPattern(float x, float y, float width, float height) {
+    if (const DisplayBridge* b = displayBridge(); b && b->hdrPattern) b->hdrPattern(x, y, std::max(width, 0.0f), std::max(height, 0.0f));
 }
 
 // The frame rate limit (0 = none): the game client's and the editor's play mode; a dedicated server ignores it.

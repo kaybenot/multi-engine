@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
+#include <utility>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
@@ -486,6 +488,18 @@ bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out) {
             any = true;
         }
     }
+    if (auto it = prefs.find(kDisplayHdrPrefsKey); it != prefs.end() && it->is_boolean()) {
+        out.hdr = it->get<bool>() ? 1 : 0;
+        any = true;
+    }
+    const std::pair<const char*, float*> nits[] = {
+        {kDisplayHdrPaperWhitePrefsKey, &out.hdrPaperWhite}, {kDisplayHdrPeakPrefsKey, &out.hdrPeak}, {kDisplayHdrUiPrefsKey, &out.hdrUi}};
+    for (const auto& [key, value] : nits)
+        if (auto it = prefs.find(key); it != prefs.end() && it->is_number())
+            if (const float n = it->get<float>(); std::isfinite(n) && n >= 0.0f) {
+                *value = n;
+                any = true;
+            }
     return any;
 }
 

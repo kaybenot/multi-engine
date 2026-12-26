@@ -60,6 +60,11 @@ struct PlayerSettings {
     int windowHeight = 900;
     bool fullscreen = false;
     bool vsync = true;
+    // HDR output on displays that have it (docs/design/hdr-output.md); brightness in nits, 0 = follow the display
+    bool hdr = false;             // the player's choice comes before it (C#: DisplaySettings.ApplyHdr)
+    float hdrPaperWhite = 0.0f;   // of a white surface in the scene
+    float hdrPeak = 0.0f;         // of the brightest highlights
+    float hdrUi = 0.0f;           // of the UI's white; 0 = as paper white
     int frameRateLimit = 0;       // at most this many frames per second; 0 = no limit (C#: DisplaySettings.FrameRateLimit)
     // Where game clients keep Prefs (C#): false = the player's user folder (%APPDATA%\Company\Game),
     // true = Saved/ next to the executable (portable games, USB sticks).

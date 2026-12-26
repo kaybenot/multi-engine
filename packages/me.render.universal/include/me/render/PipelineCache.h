@@ -24,6 +24,7 @@ namespace me::render {
 class PipelineCache : public GpuResources {
 public:
     static constexpr rhi::Format kColorFormat = rhi::Format::RGBA8Unorm;     // the output (sRGB-encoded values)
+    static constexpr rhi::Format kHdrOutputFormat = rhi::Format::RGBA16Float;  // the output for an HDR display (the same, on above 1)
     static constexpr rhi::Format kHdrFormat = rhi::Format::RGBA16Float;  // the camera color while drawing (linear)
     static constexpr rhi::Format kDepthFormat = rhi::Format::D32Float;
 
