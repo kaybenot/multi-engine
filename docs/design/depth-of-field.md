@@ -44,7 +44,14 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 
 Rivets in the Gaussian mode are left out of the comparison with the lens: they are dimmer on purpose.
 
-The cost on a graphics card is not measured yet. `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) has the four passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
+The cost on an RTX 3070 (the photorealistic demo, one view, 2560 x 1440, quality High, *Max Blur* 8), all four passes together:
+
+| | before | now |
+|---|---|---|
+| Gaussian | 2.53 ms | 0.23 ms |
+| Bokeh (focus 6 m, f/2.8, 50 mm) | 2.58 ms | 0.41 ms |
+
+Gaussian blurred little of that view: its default ranges start at 20 m. `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
 
 ## Limits
 
