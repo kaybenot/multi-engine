@@ -102,7 +102,7 @@
       "when": "auto suits nearly every game: it starts with the number of objects.",
       "cost": "Saves CPU and GPU time in scenes of many objects (a city: 6 to 3 ms GPU).",
       "on": {"Rendering.gpuCulling": {"not": "off"}},
-      "settings": ["Rendering.gpuCulling", "Rendering.occlusionCulling", "Rendering.meshArenaMB", "Rendering.materialBatching"],
+      "settings": ["Rendering.gpuCulling", "Rendering.occlusionCulling", "Rendering.depthPrepass", "Rendering.meshArenaMB", "Rendering.materialBatching"],
       "docs": ["packages/me.render.universal/index"]
     },
     {
@@ -217,10 +217,11 @@
       "name": "Ambient occlusion",
       "area": "Graphics",
       "what": "Darker corners and creases.",
-      "when": "Nearly every 3D scene without ssgi, surfaceCache or liveLight (they bring their own).",
+      "when": "Nearly every 3D scene, also with surfaceCache or liveLight (it adds what is too small for them). Not needed with ssgi, which brings its own.",
       "cost": "GPU: small.",
       "effects": ["ambientOcclusion"],
       "on": {"quality.ambientOcclusion": true},
+      "playerOption": ["GraphicsSettings.AmbientOcclusion"],
       "settings": ["quality.ambientOcclusion"],
       "docs": ["packages/me.rendering/volumes"]
     },
@@ -378,7 +379,7 @@
       "area": "Graphics",
       "what": "Blur in front of and behind the focus.",
       "when": "Cutscenes, dialogues, photo modes. Seldom while the player has to see everything.",
-      "cost": "GPU: medium.",
+      "cost": "GPU: low to medium, more with a large blur; Gaussian costs less than Bokeh.",
       "effects": ["depthOfField"],
       "on": {"quality.depthOfField": true},
       "settings": ["quality.depthOfField"],

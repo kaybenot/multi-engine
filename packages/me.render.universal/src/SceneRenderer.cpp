@@ -467,7 +467,9 @@ void SceneRenderer::reportPerformance() const {
     static const perf::MetricId textureMemory = perf::metric("Textures on the GPU", Unit::Bytes, Kind::Value, "Memory");
     static const perf::MetricId texturesWaiting = perf::metric("Textures getting sharper", Unit::Count, Kind::Value, "Assets");
     const TextureStreamingStats textures = textureStreamingStats();
+    static const perf::MetricId textureNeed = perf::metric("Textures needed", Unit::Bytes, Kind::Value, "Memory");
     perf::set(textureMemory, static_cast<double>(textures.bytes));
+    perf::set(textureNeed, static_cast<double>(streamer_ ? textures.wanted : textures.bytes));  // (without the limit)
     perf::set(texturesWaiting, textures.waiting);
     static const perf::MetricId skinned = perf::metric("Animation: skinned meshes", Unit::Count, Kind::Value, "Animation");
     static const perf::MetricId skinnedVertices = perf::metric("Animation: skinned vertices", Unit::Count, Kind::Value, "Animation");
@@ -886,6 +888,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     extensionFrame.time = view.time;
     extensionFrame.farPlane = view.farPlane;
     extensionFrame.quality = &quality_;
+    extensionFrame.ambientOcclusion = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
     extensionFrame.frameSet = &build_.frameSet;
     extensionFrame.frameOffset = &build_.frameOffset;
@@ -1419,6 +1422,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         effects_->recordContactShadows(graph_, current_, frameIndex, contact, wantContact && depth ? quality_.contactShadowSteps : 0, fxCamera,
                                        inverse(projection), view.lighting.sunDirection, depth, normals, temporal);
     };
+    lastDepthPrepass_ = false;
     if ((wantAO || wantSSR || wantContact || wantSSGI || wantTraced) && !prepassSpirv_.empty() && anyOpaque) {
         // one sample per pixel for the effects: the target drawn into, with MSAA sample 0 of it
         const RGTexture depthTarget = msaa ? msDepth : build_.depth;
@@ -1511,10 +1515,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         // without AO / SSR the prepass is there for contact shadows alone: the calls below then only
         // reset what those effects left from earlier frames (their passes need the flags)
-        // (SSGI on: its visibility bitmask gives the ambient occlusion, GTAO does not run)
-        const bool gtao = wantAO && !wantSSGI;
+        // (SSGI on: its visibility bitmask gives the ambient occlusion, GTAO does not run. A surface cache and live light know
+        // the light of the room, not what a crease smaller than their patches and filters takes of it: GTAO beside them)
+        const bool gtao = wantAO && (!wantSSGI || traced.light);
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, gtao ? build_.depth : RGTexture{},
-                                  gtao ? normals : RGTexture{}, temporal);
+                                  gtao ? normals : RGTexture{}, temporal, traced.light ? traced.detail : 0.0f, traced.light ? traced.detailByDepth : 0.0f);
         const bool traceReflections = rays.frame && traced.reflections, reflecting = wantSSR || traceReflections;
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
@@ -1523,10 +1528,31 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
-    } else if (effects_) {
-        effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
-        effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
-        recordContact({}, {});
+    } else {
+        // no effect reads the depth: first the depth alone all the same, where lighting what ends up hidden would cost more
+        lastDepthPrepass_ = forwardBegin < opaqueCount && depthPrepassWanted(view);
+        if (lastDepthPrepass_) {
+            const RGTexture depthTarget = msaa ? msDepth : build_.depth;
+            const RGLoad depthLoad = msaa ? RGLoad::Clear : cameraDepthLoad();
+            graph_.addPass("Depth Prepass", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                b.setDepth(depthTarget, depthLoad, kFarDepth, true);
+                return [this, forwardBegin, opaqueCount](RGContext& c) { drawPrepass(c, forwardBegin, opaqueCount, 0, false); };
+            });
+            if (msaa) msDepthStarted = true;
+            // (a terrain is only in the opaque pass: that pass then has to come before the test of what is hidden)
+            if (!deferred && !terrainVisible) recordOcclusion(depthTarget);
+            if (lateDraws) {
+                graph_.addPass("Depth Prepass (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                    b.setDepth(depthTarget, RGLoad::Load, kFarDepth, true);
+                    return [this, forwardBegin, opaqueCount](RGContext& c) { drawPrepass(c, forwardBegin, opaqueCount, 1, false); };
+                });
+            }
+        }
+        if (effects_) {
+            effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, {}, {});
+            effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, {}, {}, preExposure_);
+            recordContact({}, {});
+        }
     }
     auto readScreenEffects = [this](RGBuilder& b) {
         if (!effects_) return;
@@ -2034,8 +2060,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = effects_->shadowsTraced() ? 2.0f : 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
             std::memcpy(fd.ssgi, ssgi_->frameData(), sizeof(fd.ssgi));
-            // its visibility instead of GTAO's (light found with rays: that is the share of the sky, not what is close)
-            fd.ao[1] = build_.traced.light ? 0.0f : std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
+            // its visibility instead of GTAO's (light found with rays: that is the share of the sky, not what is close: GTAO's or none)
+            if (!build_.traced.light) fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
@@ -2481,6 +2507,8 @@ void SceneRenderer::shutdown() {
         if (s.pipeline) device.destroyPipeline(s.pipeline);
         if (s.shadowPipeline) device.destroyPipeline(s.shadowPipeline);
         for (rhi::Pipeline p : s.prepassPipeline)
+            if (p) device.destroyPipeline(p);
+        for (rhi::Pipeline p : s.depthPipeline)
             if (p) device.destroyPipeline(p);
         for (rhi::Pipeline p : s.lightPipeline)
             if (p) device.destroyPipeline(p);

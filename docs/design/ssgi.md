@@ -149,7 +149,7 @@ Glowing materials are in the colour history like everything else, so they light 
 
 ### 4.6. AO
 
-The visibility from the mask (the cosine-weighted part of unoccluded sectors) goes to **B.z**, filtered together with the SH. With SSGI on: GTAO does not run, binding 16 gets a white dummy (`meFrame.ao.x = 0`), and the material takes the visibility from SSGI (specular occlusion, optional darkening of direct light like today's `ao.y`). With SSGI off, GTAO works as today.
+The visibility from the mask (the cosine-weighted part of unoccluded sectors) goes to **B.z**, filtered together with the SH. With SSGI on: GTAO does not run, binding 16 gets a white dummy (`meFrame.ao.x = 0`), and the material takes the visibility from SSGI (specular occlusion, optional darkening of direct light like today's `ao.y`). With SSGI off, GTAO works as today. (Since then it also runs beside the surface cache and live light: [ambient occlusion](ambient-occlusion.md).)
 
 ### 4.7. What came out of stage 2 (changes against the design, after image tests)
 
@@ -280,7 +280,7 @@ All of this is compute with RGBA16F / R32F / RGBA8 storage images (WebGPU core),
 - **Directions the screen does not show** get the fallback × the openness of known directions (§16; previously the average light of what the screen shows, §4.7). This is an approximation: a camera looking from a dark interior at a bright cave mouth gets too much light in the depth. The proper solution: world-space GI plugged into the base light ([base-light.md](base-light.md); e.g. radiance cascades) and used for these directions too.
 - **Blurred SSR reflections from history mips**: not done (SSR has one ray without roughness, §3.7).
 - ~~**The anti-lag threshold (§5.1, §15).**~~ Done in §16 (temporal variance from the second moment). The description before the change: with `k = 1` (the fast history's noise + 5%) the difference of two noisy histories exceeds the threshold from noise alone in some pixels: the long history is then shorter than it could be, and the history fix works more often (the cost of `SSGI Temporal` ~0.14–0.24 ms instead of ~0.07 before the atrium). A threshold from the noise of both histories × 2–3 removed false alarms, but a room took 3× longer to reach equilibrium after an object passed (the bounce loop). Proposal: a per-pixel temporal variance (a second moment in the history, a separate channel) instead of a spatial one, then the threshold can be tight and rarely false.
-- **The GTAO test in `render_tests`** (`lum(ao, contact) < lum(plain, contact) − 0.01`) has been failing since at least 16.11 (before this task, `build\val.log`): GTAO by a tall box does not darken the contact point in the test scene. Not investigated in this task (SSGI replaces GTAO when it is on); proposal: check the test point (whether it lies in the sun's shadow, where ambient is the only light) and the GTAO radius.
+- ~~**The GTAO test in `render_tests`**~~ that had been failing: replaced, and GTAO repaired ([ambient occlusion](ambient-occlusion.md)).
 
 ## 14. What came out of stages 5–6
 

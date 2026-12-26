@@ -1,11 +1,10 @@
 // Screen-space effects (src/ScreenEffects.cpp), on PostProcess's descriptor layout:
 //   csGTAO, csAOBlur   ground-truth ambient occlusion (Jimenez 2016) at half resolution from the
-//                      prepass depth and normals, then a depth-aware blur; materials read it
-//                      (frame set binding 16): ambient light, optionally direct light
+//                      prepass depth and normals, then a depth-aware blur; materials read it with the
+//                      depth it was found for (frame set binding 16, me_lighting.slang meAmbientOcclusion)
 //   csSSR              screen-space reflections: rays marched against the depth; where they hit (last
 //                      frame's uv) and how wide a cone gets there; materials read last frame's image
 //                      blurred for their roughness (bindings 17, 24: me_lighting.slang meReflectionsResolve)
-//   psDepthOfField     gather depth of field (Gaussian ranges or a physical lens)
 //   psMotionBlur       blur along the motion vectors
 #include "me_tier.slang"
 #include "me_depth.slang"
@@ -19,9 +18,8 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, exposure ratio
-                             // DoF: mode, focus distance, aperture (f/), focal length (mm) | motion blur: intensity, max (px)
-    float4 params1;          // DoF: near start, near end, far start, far end
-    float4 params2;          // DoF: max radius (px), near, far planes
+                             // motion blur: intensity, max (px)
+    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -57,6 +55,38 @@ float3 fxNormal(float2 uv)
     return n.a > 0.5 ? n.xyz * 2.0 - 1.0 : float3(0, 0, 0);
 }
 
+// The normal of the surface itself around a pixel, in world space: the G-buffer's normals have the normal map in them, and one
+// thread of a woven cloth or one groove of a stone would decide for a whole pixel of the occlusion. So the mean of the normals
+// around, of the points that lie in the plane the depth shows there (a corner does not mix its two walls).
+float3 fxSurfaceNormal(float2 uv, float3 pw)
+{
+    float2 step = fx.source.zw;
+    float3 left = fxWorld(uv - float2(step.x, 0.0), fxDepth(uv - float2(step.x, 0.0))), right = fxWorld(uv + float2(step.x, 0.0), fxDepth(uv + float2(step.x, 0.0)));
+    float3 up = fxWorld(uv - float2(0.0, step.y), fxDepth(uv - float2(0.0, step.y))), down = fxWorld(uv + float2(0.0, step.y), fxDepth(uv + float2(0.0, step.y)));
+    // (of each pair the neighbor nearer to the point: the plane does not bend over an edge)
+    float3 a = pw - left, b = right - pw, c = pw - up, d = down - pw;
+    float3 dx = dot(a, a) < dot(b, b) ? a : b, dy = dot(c, c) < dot(d, d) ? c : d;
+    float3 plane = cross(dy, dx);
+    float size = length(plane);
+    float3 toEye = fx.camera.xyz - pw;
+    plane = size > 1e-12 ? plane / size : normalize(toEye);
+    if (dot(plane, toEye) < 0.0)
+        plane = -plane;
+    float tolerance = 0.002 * length(toEye) + 0.002;
+    float3 sum = float3(0, 0, 0);
+    static const float2 kTaps[8] = { float2(0, 0), float2(-1, -2), float2(2, -1), float2(1, 2), float2(-2, 1), float2(-3, -4), float2(4, -3), float2(3, 4) };
+    for (int i = 0; i < 8; ++i)
+    {
+        float2 at = uv + kTaps[i] * step;
+        float3 n = fxNormal(at);
+        if (dot(n, n) < 0.25)
+            continue;
+        float off = dot(fxWorld(at, fxDepth(at)) - pw, plane) / tolerance;
+        sum += normalize(n) * exp(-off * off);
+    }
+    return dot(sum, sum) > 1e-4 ? normalize(sum) : plane;
+}
+
 // ------------------------------------------------------------------------------ GTAO
 float fxNoise(float2 p)  // interleaved gradient noise
 {
@@ -79,10 +109,9 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     float4x4 view = fxColumns(fx.view);
     float3 pw = fxWorld(uv, depth);
     float3 P = mul(view, float4(pw, 1.0)).xyz;  // view space (looking along -z)
-    float3 nw = fxNormal(uv);
-    float3 N = length(nw) > 0.5 ? normalize(mul(view, float4(nw, 0.0)).xyz) : float3(0, 0, 1);
+    float3 N = normalize(mul(view, float4(fxSurfaceNormal(uv, pw), 0.0)).xyz);
     float3 V = normalize(-P);
-    float radius = fx.params0.x;
+    float radius = min(fx.params0.x, max(fx.params1.x, fx.params1.y * -P.z));
     float radiusPx = radius * fx.camera.w / max(-P.z, 0.1);
     if (radiusPx < 1.0)
     {
@@ -111,7 +140,10 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
         for (int side = 0; side < 2; ++side)
         {
             float2 d = side == 0 ? dir : -dir;
-            float cosH = -1.0;
+            // the edge of the hemisphere: where the horizon is when nothing stands there. What fades out with the distance goes
+            // back to it (it used to go to the direction behind the point, which left little of what is halfway to the radius)
+            float open = cos(n + (side == 0 ? 0.5 : -0.5) * FX_PI);
+            float cosH = open;
             for (int i = 0; i < kSteps; ++i)
             {
                 float t = (float(i) + frac(noise * 3.7 + i * 0.618)) / float(kSteps);
@@ -129,7 +161,7 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
                 float c = dot(delta / max(len, 1e-4), V);
                 // farther than the radius: fades out (thin objects occlude less with thickness)
                 float falloff = saturate((radius - len) / (radius * max(1.0 - fx.params0.z, 0.05)));
-                c = lerp(-1.0, c, falloff);
+                c = lerp(open, c, falloff);
                 cosH = max(cosH, c);
             }
             h[side] = acos(clamp(cosH, -1.0, 1.0));
@@ -146,7 +178,9 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     outImage.Store(id.xy, float4(ao, ao, ao, 1));
 }
 
-// depth-aware 5 x 5 blur of the AO (tex2 = raw AO, tex0 = depth)
+// Depth-aware 5 x 5 blur of the AO (tex2 = raw AO, tex0 = depth): x = the occlusion, y = the view depth it belongs to.
+// The outermost taps count half, so that every one of the 16 directions of the noise tile has the same weight and the tile is
+// gone completely where the surface is flat.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csAOBlur(uint3 id : SV_DispatchThreadID)
@@ -155,7 +189,13 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
         return;
     float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
     float d0 = fxDepth(uv);
+    if (meDepthIsFar(d0))
+    {
+        outImage.Store(id.xy, float4(1, 65000.0, 0, 1));
+        return;
+    }
     float3 p0 = fxWorld(uv, d0);
+    float viewDepth = -mul(fxColumns(fx.view), float4(p0, 1.0)).z;
     float range = max(length(p0 - fx.camera.xyz) * 0.05, 0.05);
     float sum = 0.0, weights = 0.0;
     for (int y = -2; y <= 2; ++y)
@@ -164,12 +204,12 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
             float2 suv = uv + float2(x, y) * fx.target.zw;
             float ao = tex2.SampleLevel(suv, 0).r;
             float3 p = fxWorld(suv, fxDepth(suv));
-            float w = exp(-length(p - p0) / range) * (1.0 - 0.1 * (abs(x) + abs(y)));
+            float w = exp(-length(p - p0) / range) * (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
             sum += ao * w;
             weights += w;
         }
     float ao = sum / max(weights, 1e-4);
-    outImage.Store(id.xy, float4(ao, ao, ao, 1));
+    outImage.Store(id.xy, float4(ao, viewDepth, 0, 1));
 }
 
 // ------------------------------------------------------------------------------ SSR
@@ -326,62 +366,6 @@ struct FxVaryings
     float4 position : SV_Position;
     float2 uv;
 };
-
-// The blur radius (pixels at full resolution) of a point at a view distance: negative in front of
-// the focus, positive behind it.
-float fxCoc(float distance)
-{
-    float maxRadius = fx.params2.x;
-    if (fx.params0.x < 1.5)  // Gaussian: two ranges
-    {
-        float nearBlur = saturate((fx.params1.y - distance) / max(fx.params1.y - fx.params1.x, 1e-3));
-        float farBlur = saturate((distance - fx.params1.z) / max(fx.params1.w - fx.params1.z, 1e-3));
-        return (farBlur - nearBlur) * maxRadius;
-    }
-    // a thin lens: circle of confusion on a 24 mm tall sensor, in pixels
-    float f = fx.params0.w * 0.001, s = max(fx.params0.y, f * 1.01), N = max(fx.params0.z, 0.5);
-    float coc = (f * f / N) * (distance - s) / (distance * (s - f));
-    return clamp(coc / 0.024 * fx.source.y * 0.5, -maxRadius, maxRadius);
-}
-
-float fxViewDistance(float2 uv)
-{
-    float d = fxDepth(uv);
-    if (meDepthIsFar(d))
-        return 1.0e6;
-    return length(fxWorld(uv, d) - fx.camera.xyz);
-}
-
-// tex0 = depth, tex2 = color
-[shader("fragment")]
-float4 psDepthOfField(FxVaryings v) : SV_Target
-{
-    float4 center = tex2.SampleLevel(v.uv, 0);
-    float coc0 = fxCoc(fxViewDistance(v.uv));
-    float maxRadius = fx.params2.x;
-    const int kSamples = 40;
-    float3 sum = center.rgb;
-    float weights = 1.0;
-    float noise = fxNoise(v.position.xy) * 6.2831853;
-    for (int i = 0; i < kSamples; ++i)
-    {
-        // golden-angle spiral over the disc
-        float rr = sqrt((float(i) + 0.5) / float(kSamples)) * maxRadius;
-        float a = float(i) * 2.39996323 + noise;
-        float2 offset = float2(cos(a), sin(a)) * rr;
-        float2 suv = v.uv + offset * fx.source.zw;
-        float coc = fxCoc(fxViewDistance(suv));
-        // the sample reaches this pixel if its blur is at least as big as the distance; what is
-        // behind the focus does not bleed over sharper things in front of it
-        float reach = min(abs(coc), coc0 > 0.0 ? max(abs(coc0), abs(coc)) : abs(coc));
-        float w = saturate(reach - rr + 1.0);
-        if (coc > 0.0 && coc0 <= 0.0 && abs(coc0) < rr)
-            w *= saturate(abs(coc0));  // far blur stays behind a sharp foreground
-        sum += tex2.SampleLevel(suv, 0).rgb * w;
-        weights += w;
-    }
-    return float4(sum / weights, center.a);
-}
 
 // tex2 = color, tex3 = motion vectors (uv units, this frame - last frame)
 [shader("fragment")]

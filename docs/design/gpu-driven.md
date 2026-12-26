@@ -162,7 +162,8 @@ first of the two halves, so hills hide things too, and effects in the last one.
   `CommandList::drawIndexedIndirectCount` draws only those (`Caps::drawIndirectCount`: Vulkan 1.2). Without it (Compat) the whole
   runs are drawn as before.
 - `RenderingSettings::occlusionCulling` (Auto / Off / On; Project Settings > Rendering > Occlusion culling). Auto: from
-  `kOcclusionFrom = 1024` opaque items, as the pyramid and the second test cost the same however little they hide.
+  `kOcclusionFrom = 1024` opaque items, as the pyramid and the second test cost the same however little they hide, or
+  `kOcclusionFromTriangles = 1,000,000` triangles in fewer items: a scanned building comes in a few hundred detailed pieces.
 - `RenderStats::occluded` ("Occluded instances" among the performance statistics) says how many objects stayed hidden, read
   back a few frames later.
 

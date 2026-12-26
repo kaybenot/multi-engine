@@ -272,6 +272,43 @@ void testTextureStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
     CHECK(scene.textureStreamingStats().bytes <= 2 * kMB && scene.textureLevel(ids[3]) == 1);
     CHECK(scene.textureStreamingStats().wanted > 2 * kMB);
 
+    // the player changes the limit in the game's menu (C#: GraphicsSettings.TextureMemoryMB) and the camera stands still: up,
+    // down, and to a value that everything fits in
+    RenderingSettings project;
+    project.textureUploadMB = 1;
+    struct Step {
+        int32_t limit;
+        uint32_t level;
+    };
+    for (const Step step : {Step{7, 0u}, Step{2, 1u}, Step{1, 2u}, Step{0, 0u}, Step{256, 0u}, Step{2, 1u}, Step{1024, 0u}}) {
+        textureStreamingOverride().memoryMB = step.limit;
+        applyTextureStreaming(scene, project);
+        settle(0.5);
+        levels(("the player's " + std::to_string(step.limit) + " MB").c_str());
+        CHECK(scene.textureLevel(ids[3]) == step.level);
+        CHECK(step.limit == 0 || scene.textureStreamingStats().bytes <= static_cast<uint64_t>(step.limit) * kMB);
+    }
+    textureStreamingOverride().memoryMB = -1;
+    on.memoryMB = 2;
+    scene.setTextureStreaming(on);
+    settle(0.5);
+
+    // loaded ahead (C#: Assets.PreloadAsync): on the card, but still streamed and within the limit
+    {
+        GameWarmup warmup;
+        GameWarmup::Setup setup;
+        setup.renderer = &scene;
+        setup.assets = &assets;
+        setup.editor = true;
+        warmup.init(setup);
+        for (const uint64_t id : ids) CHECK(warmup.prepare(*assets.find(id), true));
+        settle(0.5);
+        levels("loaded ahead");
+        CHECK(scene.textureLevel(ids[1]) > 0 && scene.textureStreamingStats().bytes <= 2 * kMB);
+        device.waitIdle();
+        warmup.shutdown();
+    }
+
     // who asks for the texture itself (UI, tools) gets all of it, and it stays
     CHECK(static_cast<bool>(scene.textureView(ids[1])));
     CHECK(scene.textureLevel(ids[1]) == 0);

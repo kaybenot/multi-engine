@@ -493,6 +493,7 @@ ClientRun runClient(int argc, char** argv) {
     renderer.setLightAssignment(rendering.lightAssignment);
     renderer.setGpuCulling(rendering.gpuCulling);
     renderer.setOcclusionCulling(rendering.occlusionCulling);
+    renderer.setDepthPrepass(rendering.depthPrepass);
     renderer.setMeshArena(rendering.meshArenaMB);
     renderer.setMeshMemory(rendering.meshMemoryMB);
     render::applyTextureStreaming(renderer, rendering);

@@ -16,9 +16,9 @@ constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 // Must match FxParams in shaders/screenfx.slang.
 struct FxParams {
     float invViewProj[16], viewProj[16], prevViewProj[16], view[16];
-    float camera[4], target[4], source[4], params0[4], params1[4], params2[4];
+    float camera[4], target[4], source[4], params0[4], params1[4];
 };
-static_assert(sizeof(FxParams) == 16 * 16 + 6 * 16);
+static_assert(sizeof(FxParams) == 16 * 16 + 5 * 16);
 
 void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
     out[0] = x;
@@ -85,7 +85,7 @@ void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t sampl
     if (samples > 1) screenPipeline("occlusion.csOcclusionPyramidMS");  // (the first mips only)
     for (const char* e : {"screenfx.csGTAO", "screenfx.csAOBlur", "screenfx.csSSR", "shadowfx.csDepthRange", "shadowfx.csContactShadows"})
         post_->computePipeline(e);
-    post_->graphicsPipeline("screenfx.psDepthOfField", color);
+    prewarmDepthOfField(color);
     post_->graphicsPipeline("screenfx.psMotionBlur", color);
     if (samples > 1) {
         post_->graphicsPipeline("msaa.psResolvePrepass", kNormalFormat, depth);
@@ -1048,7 +1048,7 @@ rhi::TextureView ScreenEffects::contactShadowView(uint32_t target) const {
 // ================================================================================== AO, SSR
 
 void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
-                                    RGTexture depth, RGTexture normals, bool temporal) {
+                                    RGTexture depth, RGTexture normals, bool temporal, float detail, float detailByDepth) {
     frameAO_ = {};
     TargetState& t = targets_[target];
     t.aoActive = false;
@@ -1064,6 +1064,8 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
     // w: the frame (noise turns, TAA averages it), or -1 without TAA (a fixed 4 x 4 noise tile for the blur)
     set4(p.params0, std::max(ao.radius, 0.05f), std::max(ao.intensity, 0.0f), std::clamp(ao.thickness, 0.0f, 1.0f),
          temporal ? static_cast<float>(t.frame++ % 64) : -1.0f);
+    if (detail > 0.0f || detailByDepth > 0.0f) set4(p.params1, std::max(detail, 0.0f), std::max(detailByDepth, 0.0f), 0.0f, 0.0f);
+    else set4(p.params1, 1.0e6f, 0.0f, 0.0f, 0.0f);
     rhi::Buffer ub;
     uint64_t uo;
     if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
@@ -1180,45 +1182,6 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
 }
 
 // ================================================================================== lens effects
-
-RGTexture ScreenEffects::recordDepthOfField(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
-                                            RGTexture color, RGTexture depth) {
-    const DepthOfFieldSettings& dof = env.depthOfField;
-    if (!ready_ || !q.depthOfField || dof.mode == static_cast<int32_t>(DepthOfFieldMode::Off) || !color || !depth) return color;
-    const RGTextureDesc d = g.desc(color), dd = g.desc(depth);
-    const rhi::Pipeline pipeline = post_->graphicsPipeline("screenfx.psDepthOfField", d.format);
-    if (!pipeline) return color;
-    post_->beginFrame(frameIndex);
-    FxParams p = paramsFor(cam, d.width, d.height, dd.width, dd.height);
-    set4(p.params0, static_cast<float>(dof.mode), std::max(dof.focusDistance, 0.1f), std::max(dof.aperture, 0.5f), std::max(dof.focalLength, 1.0f));
-    set4(p.params1, dof.nearStart, std::max(dof.nearEnd, dof.nearStart + 0.01f), dof.farStart, std::max(dof.farEnd, dof.farStart + 0.01f));
-    set4(p.params2, std::clamp(dof.maxRadius, 1.0f, 64.0f) * static_cast<float>(dd.height) / 1080.0f, cam.nearPlane, cam.farPlane);
-    rhi::Buffer ub;
-    uint64_t uo;
-    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return color;
-    const RGTexture out = g.createTexture("Depth Of Field", d);
-    PostProcess* kit = post_;
-    g.addPass("Depth Of Field", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-        b.read(color);
-        b.read(depth);
-        b.setColor(0, out, RGLoad::DontCare);
-        return [=](RGContext& c) {
-            rhi::ResourceSet set = kit->allocateSet(frameIndex);
-            if (!set) return;
-            PostProcess::SetBindings sb;
-            sb.uniform = ub;
-            sb.uniformOffset = uo;
-            sb.uniformSize = sizeof(FxParams);
-            sb.textures[0] = c.view(depth);
-            sb.textures[2] = c.view(color);
-            kit->writeSet(set, sb);
-            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
-            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
-            c.cmd.draw(3, 1, 0, 0);
-        };
-    });
-    return out;
-}
 
 RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
                                           RGTexture color, RGTexture motion) {

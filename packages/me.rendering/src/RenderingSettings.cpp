@@ -233,6 +233,7 @@ GlobalIlluminationChoice globalIlluminationOf(const EnvironmentSettings& env, co
 
 QualityLevel withQualityOverrides(const QualityLevel& level) {
     QualityLevel q = level;
+    if (shadowOverrides().ambientOcclusion >= 0) q.ambientOcclusion = shadowOverrides().ambientOcclusion != 0;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 3);
     if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
     if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), 3);
@@ -606,6 +607,7 @@ json RenderingSettings::write() const {
             {"lightAssignment", gpuWorkName(s.lightAssignment)},
             {"gpuCulling", gpuWorkName(s.gpuCulling)},
             {"occlusionCulling", gpuWorkName(s.occlusionCulling)},
+            {"depthPrepass", gpuWorkName(s.depthPrepass)},
             {"meshArenaMB", s.meshArenaMB},
             {"meshMemoryMB", s.meshMemoryMB},
             {"textureStreaming", s.textureStreaming},
@@ -637,6 +639,9 @@ void RenderingSettings::read(const json& j) {
     gpuWork.clear();
     jsonRead(j, "occlusionCulling", gpuWork);
     if (!gpuWorkFromName(gpuWork, s.occlusionCulling)) s.occlusionCulling = GpuWork::Auto;
+    gpuWork.clear();
+    jsonRead(j, "depthPrepass", gpuWork);
+    if (!gpuWorkFromName(gpuWork, s.depthPrepass)) s.depthPrepass = GpuWork::Auto;
     jsonRead(j, "meshArenaMB", s.meshArenaMB);
     jsonRead(j, "meshMemoryMB", s.meshMemoryMB);
     jsonRead(j, "textureStreaming", s.textureStreaming);

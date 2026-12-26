@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --ao-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -58,6 +58,9 @@
 #include "me/render/SurfaceUv.h"
 #include "me/render/WorldView.h"
 #include "me/render/ClientFrame.h"
+#include "me/render/GameFrame.h"
+#include "me/render/GameWarmup.h"
+#include "me/rendering/TextureStreaming.h"
 #include "me/assets/AssetManager.h"
 #include "me/rendering/LensFlare.h"
 #include "me/rendering/PlacedDecals.h"
@@ -482,6 +485,7 @@ int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_wovenOnly = false;     // --woven-only: of the GPU tests only screen-space GI on woven cloth (woven_light_test.inl)
 bool g_hiddenOnly = false;    // --hidden-only: of the GPU tests only what is behind a surface (hidden_behind_test.inl)
+bool g_aoOnly = false;        // --ao-only: of the GPU tests only ambient occlusion (ambient_occlusion_test.inl)
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
@@ -504,6 +508,7 @@ bool g_leanOnly = false;      // --lean-only: of the GPU tests only lean pipelin
 bool g_lean = false;          // --lean: every GPU test draws with lean pipelines
 bool g_upscalingOnly = false; // --upscaling-only: of the GPU tests only upscalers and frame generation
 bool g_hdrOnly = false;       // --hdr-only: of the GPU tests only HDR on the display
+bool g_dofOnly = false;       // --dof-only: of the GPU tests only depth of field
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
 void countingSink(LogLevel level, std::string_view message) {
@@ -574,6 +579,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 
 #include "ssgi_test.inl"
 #include "hidden_behind_test.inl"
+#include "ambient_occlusion_test.inl"
 #include "compile_graph.inl"
 #include "woven_light_test.inl"
 #include "surface_uv_test.inl"
@@ -586,6 +592,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "upscaling_test.inl"
 #include "vendor_test.inl"
 #include "hdr_test.inl"
+#include "dof_test.inl"
 #include "texture_test.inl"
 #include "texture_streaming_test.inl"
 
@@ -1047,6 +1054,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 #include "lean_test.inl"
 
 #include "occlusion_test.inl"
+#include "depth_prepass_test.inl"
 #include "still_test.inl"
 #include "depth_test.inl"
 #include "lod_test.inl"
@@ -2123,7 +2131,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Always);
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly || g_dofOnly) {
+        if (g_dofOnly) testDepthOfField(app, outPrefix);
         if (g_lensOnly) testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
@@ -2163,6 +2172,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         }
         if (g_occlusionOnly) {
             testOcclusionCulling(app, scene, outPrefix);
+            testOcclusionAuto(app, scene);
+            testDepthPrepass(app, scene, outPrefix);
             testShadowCasterOcclusion(app, scene, outPrefix);
             testTileOcclusion(app, scene, outPrefix);
             testTerrainOcclusion(app, scene, outPrefix);
@@ -2189,6 +2200,16 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_hiddenOnly || g_wovenOnly) {
         if (g_hiddenOnly) testHiddenBehind(app, scene, outPrefix);
         if (g_wovenOnly) testWovenLight(app, scene, outPrefix);
+        app.device().waitIdle();
+        scene.shutdown();
+        app.shutdown();
+        std::printf("  vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");
+        CHECK(g_vulkanErrors == 0);
+        setLogSink(nullptr);
+        return 0;
+    }
+    if (g_aoOnly) {
+        testAmbientOcclusion(app, scene, outPrefix);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -3355,6 +3376,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testReflectionProbes(app, fresh, outPrefix, compat);
             testDecals(app, fresh, outPrefix, compat);
             testOcclusionCulling(app, fresh, outPrefix);
+            testDepthPrepass(app, fresh, outPrefix);
             testShadowCasterOcclusion(app, fresh, outPrefix);
             testTerrainOcclusion(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);
@@ -3370,6 +3392,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testScreenSpaceGI(app, scene, outPrefix, compat);
     testScreenSpaceGIStability(app, scene, outPrefix);
     testHiddenBehind(app, scene, outPrefix);
+    if (!compat) testAmbientOcclusion(app, scene, outPrefix);
 
     app.device().waitIdle();
     scene.shutdown();
@@ -4199,6 +4222,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--woven-only") == 0) g_wovenOnly = true;
         else if (std::strcmp(argv[i], "--hidden-only") == 0) g_hiddenOnly = true;
+        else if (std::strcmp(argv[i], "--ao-only") == 0) g_aoOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
         else if (std::strcmp(argv[i], "--base-light-only") == 0) g_baseLightOnly = true;
@@ -4211,6 +4235,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--upscaling-only") == 0) g_upscalingOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
         else if (std::strcmp(argv[i], "--hdr-only") == 0) g_hdrOnly = true;
+        else if (std::strcmp(argv[i], "--dof-only") == 0) g_dofOnly = true;
         else if (std::strcmp(argv[i], "--terrain-only") == 0) g_terrainOnly = true;
         else if (std::strcmp(argv[i], "--vegetation-only") == 0) g_vegetationOnly = true;
         else if (std::strcmp(argv[i], "--deformed-only") == 0) g_deformedOnly = true;

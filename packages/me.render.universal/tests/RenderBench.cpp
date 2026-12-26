@@ -3,7 +3,7 @@
 //   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|road|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
-//                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--caster-occlusion off|sun] [--light-assignment auto|off|on] [--no-prepass]
+//                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--depth-prepass auto|off|on] [--caster-occlusion off|sun] [--light-assignment auto|off|on] [--no-prepass]
 //                [--lean off] (the full shaders also in scenes without light probes, decals, ...: docs/design/lean-pipelines.md)
 //                [--size <width>x<height>] [--zones] (the CPU time of every zone of the renderer)
 //                [--idle] (the GPU is done before each frame starts: steady CPU times where the "GPU" is this processor too)
@@ -608,6 +608,7 @@ int main(int argc, char** argv) {
     // (far cascades in turn), --contact (contact shadows), --sun-step <degrees>
     bool casterOcclusion = true, tileOcclusion = true;  // (sun: not in the tiles of lamps)
     bool noFit = false, staggered = false, contact = false;
+    int depthOfField = 0;  // --dof 1|2: depth of field in every scene, Gaussian or Bokeh (docs/design/depth-of-field.md), with the focus at 6 m
     // --crowd-static: the characters of "crowd" cast no shadows (atlas tiles stay cached); --no-shadow-cache:
     // every atlas tile every frame (with both: what the static casters of the tiles cost)
     bool crowdStatic = false, noShadowCache = false;
@@ -617,7 +618,7 @@ int main(int argc, char** argv) {
     // --render-path deferred: package me.render.deferred; --no-prepass: the effects that need the depth prepass off
     // (AO, SSR, contact shadows): what overdraw costs without it
     RenderPath renderPath = RenderPath::ClusteredForward;
-    GpuWork gpuCulling = GpuWork::Auto, occlusionCulling = GpuWork::Auto, lightAssignment = GpuWork::Auto;
+    GpuWork gpuCulling = GpuWork::Auto, occlusionCulling = GpuWork::Auto, depthPrepass = GpuWork::Auto, lightAssignment = GpuWork::Auto;
     bool noPrepass = false;
     bool lean = true;
     int msaa = 0;
@@ -667,6 +668,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--render-path") == 0 && i + 1 < argc) renderPath = std::strcmp(argv[++i], "deferred") == 0 ? RenderPath::Deferred : RenderPath::ClusteredForward;
         else if (std::strcmp(argv[i], "--gpu-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], gpuCulling)) ++i;
         else if (std::strcmp(argv[i], "--occlusion-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], occlusionCulling)) ++i;
+        else if (std::strcmp(argv[i], "--depth-prepass") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], depthPrepass)) ++i;
         else if (std::strcmp(argv[i], "--caster-occlusion") == 0 && i + 1 < argc) casterOcclusion = std::strcmp(argv[++i], "off") != 0, tileOcclusion = casterOcclusion && std::strcmp(argv[i], "sun") != 0;
         else if (std::strcmp(argv[i], "--light-assignment") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], lightAssignment)) ++i;
         else if (std::strcmp(argv[i], "--crowd-static") == 0) crowdStatic = true;
@@ -689,6 +691,7 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--own-tree") == 0) ownTree = true;
         else if (std::strcmp(argv[i], "--contact") == 0) contact = true;
+        else if (std::strcmp(argv[i], "--dof") == 0 && i + 1 < argc) depthOfField = std::clamp(std::atoi(argv[++i]), 0, 2);
         else if (std::strcmp(argv[i], "--probes") == 0 && i + 1 < argc)
             probes = static_cast<int>(std::strcmp(argv[++i], "live") == 0 ? ReflectionProbeMode::Live : ReflectionProbeMode::OnDemand);
         else if (std::strcmp(argv[i], "--sun-step") == 0 && i + 1 < argc) sunStep = static_cast<float>(std::atof(argv[++i]));
@@ -769,6 +772,7 @@ int main(int argc, char** argv) {
     renderer.setRenderPath(renderPath);
     renderer.setGpuCulling(gpuCulling);
     renderer.setOcclusionCulling(occlusionCulling);
+    renderer.setDepthPrepass(depthPrepass);
     renderer.setCasterOcclusionCulling(casterOcclusion);
     renderer.setTileOcclusionCulling(tileOcclusion);
     renderer.setLightAssignment(lightAssignment);
@@ -819,6 +823,11 @@ int main(int argc, char** argv) {
         if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
         if (everyFrame) s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
         if (contact) s.shadows.contact.enabled = true;
+        if (depthOfField > 0) {
+            s.view.environment.depthOfField.mode = depthOfField;
+            s.view.environment.depthOfField.focusDistance = 6.0f;
+            s.view.environment.depthOfField.aperture = 2.8f;
+        }
         for (int i = 0; probes >= 0 && i < 8; ++i) {
             SceneReflectionProbe p;
             p.id = 9000 + static_cast<uint64_t>(i);
