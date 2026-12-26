@@ -112,7 +112,7 @@ float3 meScreenNearerStep(float3 p, float3 before, float3 after)
 }
 
 // A normal rebuilt from view-space positions of a pixel and its neighbors (pixels the prepass left
-// without a normal: alpha-clipped surfaces). Of each pair of neighbors the nearer one in depth, so the
+// without a normal). Of each pair of neighbors the nearer one in depth, so the
 // normal does not bend over an edge. Returns a view-space normal facing the camera.
 float3 meScreenNormalFromPositions(float3 p, float3 left, float3 right, float3 up, float3 down)
 {

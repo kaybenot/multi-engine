@@ -86,7 +86,7 @@ GTAO, SSR, contact shadows and SSGI run before the opaque objects are lit and re
 
 So every deferred item is drawn once instead of twice. For this target 1 has the prepass's format and layout. Considered: keeping the octahedral normals and converting them in a pass of its own (a full-screen pass more, and the prepass of the forward items would need another target), or a switch in every effect shader (two encodings to keep in step, in three files). Moving smoothness and metallic into the alpha channels, where they share a half float with the coverage flags, costs nothing: both keep 1/2048.
 
-What changes in the picture: the effects see normal-mapped normals and alpha-clipped surfaces, which the prepass does not have. This is the better input, and what other engines feed their effects, but it makes those surfaces differ slightly from forward.
+What changes in the picture: the effects see normal-mapped normals, which the prepass does not have (nor had it alpha-clipped surfaces, until [ssgi.md](ssgi.md), section 22). This is the better input, and what other engines feed their effects, but it makes those surfaces differ slightly from forward.
 
 The effects now tell a pixel without a normal by alpha 0. Before, they looked at the length of the decoded normal, which is never short for the clear value (0 decodes to -1, -1, -1), so alpha-clipped surfaces, in the prepass only with SSGI, got that direction as their normal instead of one rebuilt from the depth. This also corrects forward.
 

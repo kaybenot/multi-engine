@@ -1284,7 +1284,6 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     fxCamera.nearPlane = view.nearPlane;
     fxCamera.farPlane = view.farPlane;
     if (effects_) effects_->beginView();
-    prepassAlphaClip_ = prepassAlphaClipForced_;
     // features drawing before the opaque objects run first (the prepass then keeps what they drew)
     runFeatures(InjectionPoint::BeforeOpaque);
     graph_.beginGroup("Depth and Screen Effects");
@@ -1377,12 +1376,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     };
     const bool wantAO = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
     const bool wantSSR = effects_ && effects_->wantsSSR(view.environment, quality_) && !view.orthographic;
-    // screen-space global illumination (docs/design/ssgi.md): replaces GTAO, needs the prepass (with alpha clip)
+    // screen-space global illumination (docs/design/ssgi.md): replaces GTAO, needs the prepass
     const ExtensionTracing& traced = build_.traced;
     const bool wantTraced = build_.tracer && anyOpaque;
     const bool wantSSGI = ssgi_ && effects_ && (globalIlluminationOf(view.environment, quality_).screenSpace || traced.light) && !view.orthographic &&
                           !prepassSpirv_.empty() && anyOpaque;
-    if (wantSSGI || wantTraced) prepassAlphaClip_ = true;
     ScreenSpaceGI::Inputs ssgiOff;  // off for this view: placeholders in the frame set, the history forgotten
     ssgiOff.graph = &graph_;
     ssgiOff.target = current_;

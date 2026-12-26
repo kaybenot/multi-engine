@@ -234,7 +234,7 @@ float4 aerialSample(float distanceKm, float2 uv)
     if (f < 0.0)
     {
         float4 first = aerial.SampleLevel(float3(uv, 0), 0);
-        float w = saturate(f + 1.0);
+        float w = atmFirstSlice(distanceKm, sky.ap.y / slices);
         return float4(first.rgb * w, lerp(1.0, first.a, w));
     }
     f = min(f, slices - 1.0);

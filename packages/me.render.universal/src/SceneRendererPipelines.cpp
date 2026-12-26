@@ -72,7 +72,6 @@ rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
     p.depthWrite = hasDepth && (shadow || depthWrite);
     p.depthCompare = shadow ? rhi::CompareOp::LessOrEqual : compareOp(desc.depthTest >= 0 ? static_cast<DepthTest>(desc.depthTest) : state.depthTest);
     rhi::BlendState blendState;
-    blendState.writeMask = desc.writeColor ? rhi::kColorAll : 0;
     if (state.transparent) {
         blendState.enable = true;
         blendState.colorOp = rhi::BlendOp::Add;
@@ -106,7 +105,6 @@ rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
     const rhi::Format colorFormat = desc.color;
     std::array<rhi::BlendState, 8> targetBlends{};  // several targets (a G-buffer): written, not blended
     if (!desc.colors.empty() && desc.colors.size() <= targetBlends.size()) {
-        for (rhi::BlendState& b : targetBlends) b.writeMask = desc.writeColor ? rhi::kColorAll : 0;
         p.colorFormats = desc.colors;
         p.blend = std::span<const rhi::BlendState>(targetBlends.data(), desc.colors.size());
     } else if (hasColor) {
@@ -287,7 +285,7 @@ rhi::Pipeline PipelineCache::shadowPipelineFor(ShaderHandle handle, bool backgro
 }
 
 // The depth + normals prepass of a shader: its own vertex stage, the prepass fragment stage. None
-// for transparent, full-screen and alpha-clipped shaders (they are not in the prepass).
+// for transparent and full-screen shaders (they are not in the prepass).
 uint32_t PipelineCache::msaaSamples() const {
     const uint32_t wanted = me::msaaSamples(antiAliasing());
     if (wanted <= 1) return 1;
@@ -305,11 +303,9 @@ static uint32_t sampleSlot(uint32_t samples) { return samples >= 8 ? 3 : samples
 rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return {};
     GpuShader& s = shaders_[handle];
-    // alpha-clipped shaders only when screen-space global illumination asks for them (docs/design/ssgi.md
-    // §2.2): depth only, through the graph's psShadow (the same clip as the shadow maps); no normal is
-    // written there (the effects rebuild it from the depth)
+    // alpha-clipped shaders: the graph's psShadow (the same clip as the shadow maps), which writes the normal too
+    // (docs/design/ssgi.md §2.2). Without them here the effects would see what is behind these surfaces.
     const bool clip = s.meta->state.alphaClip;
-    if (clip && !prepassAlphaClip_) return {};
     const uint32_t slot = sampleSlot(samples);
     if (s.prepassPipeline[slot] || s.prepassFailed[slot]) return s.prepassPipeline[slot];
     const CompiledShader& meta = *s.meta;
@@ -330,7 +326,6 @@ rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t sa
         d.psEntry = clip ? "psShadow" : "psPrepass";
         d.state = meta.state;
         d.color = ScreenEffects::kNormalFormat;
-        d.writeColor = !clip;
         d.depth = kDepthFormat;
         d.depthWrite = 1;
         d.samples = 1u << slot;

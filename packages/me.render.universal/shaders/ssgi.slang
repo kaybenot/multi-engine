@@ -102,7 +102,7 @@ float2 ssgiSequence(uint2 pixel, uint frame)
 // The full-resolution pixel a low-resolution one stands for (the top-left of its block).
 int2 ssgiFullPixel(uint2 id) { return int2(id) * int(sp.light.z); }
 
-// The normal of the surface a low-resolution texel stands for (tex0 = depth pyramid, tex1 = normals).
+// The normal of the surface a low-resolution texel stands for (tex0 = depth pyramid, tex1 = the prepass normals).
 float3 ssgiSurfaceNormal(int2 p, float depth)
 {
     return meScreenSurfaceNormal(tex0, tex1, p, depth, sp.light.z * 0.5, sp.uvToView, sp.full, meInvViewMatrix());
@@ -158,7 +158,7 @@ static const int SSGI_SURFACE_MIPS = 4;  // = kSurfaceMips in ScreenSpaceGI.cpp
 
 struct SsgiSurface
 {
-    float3 normal;  // view space; 0: unknown (alpha-clipped surfaces)
+    float3 normal;  // view space; 0: unknown
     float2 moved;   // where it was last frame, against where it is now (uv)
     float valid;    // 0..1: how sure its light in last frame's color is
     bool moving;    // it lies on a moving object
@@ -287,7 +287,7 @@ static const int SSGI_FAR = 2;
 struct SsgiSeen  // a surface a sample found
 {
     float3 position;  // view space
-    float3 normal;    // view space; 0: unknown (alpha-clipped surfaces)
+    float3 normal;    // view space; 0: unknown
     float3 radiance;  // toward the pixel, last frame
     float valid;      // 0..1: how much of it is known
     float2 historyUv; // where it was in last frame's color, and the mip to read there
