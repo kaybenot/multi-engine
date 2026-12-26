@@ -360,6 +360,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     SsgiSH offSh;  // fallback of the directions the screen cannot show (times the openness at the end)
     offSh.y = 0;
     offSh.cocg = 0;
+    float4 offBasis = 0;   // the harmonics basis of those directions, weighted
     float dynamicWeight = 0.0;  // measure of the sectors covered by moving objects
     float3 knownLight = 0;  // light of the covered sectors whose history is valid, and their measure
     float knownWeight = 0.0;
@@ -586,6 +587,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 visOffOpen += measure * (1.0 - sure);
                 offSh.y += ycc.x * basis * (1.0 - sure);
                 offSh.cocg += ycc.yz * basis.x * (1.0 - sure);
+                offBasis += basis * (1.0 - sure);
                 measure *= sure;
                 basis *= sure;
                 visClosed += measure;
@@ -605,12 +607,14 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
             visOffOpen += measure * (surface ? 1.0 - smoothstep(0.05, 0.3, dot(normalize(end.position - P), N)) : 1.0);
             offSh.y += ycc.x * basis;
             offSh.cocg += ycc.yz * basis.x;
+            offBasis += basis;
         }
     }
     // the openness of the pixel: that of the known directions, and as far as they are few, how open the view is elsewhere
     float total = visOpen + visClosed + visOff;
     float known = visOpen + visClosed;
     float openness = 1.0;
+    float3 elsewhere = 0;  // the light of what the picture shows, all of it
     if (total > 1e-4 && !complete)
     {
         openness = visOff > 1e-4 ? visOffOpen / visOff : 1.0;
@@ -624,13 +628,18 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 float2 at = saturate(0.5 + (uv - 0.5) * 0.6 + jitter * 0.3);
                 float v = tex5.Load(int3(min(int2(at * sp.low.xy), int2(sp.low.xy) - 1), 0)).z;
                 around += 0.25 * saturate(meSsgiIsComplete(v) ? v - ME_SSGI_COMPLETE : v);
+                if (sp.trace2.z > 0.0 && !ssgiSkyAt(at))
+                    elsewhere += 0.25 * tex2.SampleLevel(linearSampler, at, sp.trace2.w - 1.0).rgb * (sp.trace2.z * sp.light.x);
             }
             openness = lerp(openness, around, 0.9);
         }
         openness = lerp(openness, visOpen / max(known, 1e-4), known / total);
     }
-    sh.y += offSh.y * openness;
-    sh.cocg += offSh.cocg * openness;
+    // where the view is closed, directions the screen cannot show end on something: it is taken to be as bright as what the screen
+    // shows. (With nothing there, a pillar next to the camera that faces away from everything in the picture was black.)
+    float3 closedLight = meRgbToYCoCg(elsewhere * (1.0 - openness));
+    sh.y += offSh.y * openness + closedLight.x * offBasis;
+    sh.cocg += offSh.cocg * openness + closedLight.yz * offBasis.x;
     // directions that end on a surface without a valid history: the average light of the covered ones with it, or (little known)
     // the fallback toward the normal times the openness
     float3 around = meBaseRadiance(place, nWS) * (complete ? 1.0 : fallbackScale * openness);
