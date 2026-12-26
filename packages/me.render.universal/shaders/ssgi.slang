@@ -620,28 +620,29 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
         openness = visOff > 1e-4 ? visOffOpen / visOff : 1.0;
         if (sp.temporal.y < 0.5)
         {
-            // how open the view was last frame, toward its middle, where more is known
-            float around = 0.0, inverse = 0.0;
+            // how open the view was last frame, toward its middle, where more is known, and how bright the picture is, all of it
+            float around = 0.0, count = 0.0;
             for (int i = 0; i < 4; ++i)
             {
                 float2 jitter = frac(noise + float(i) * float2(0.5, 0.25)) - 0.5;
                 float2 at = saturate(0.5 + (uv - 0.5) * 0.6 + jitter * 0.3);
                 float v = tex5.Load(int3(min(int2(at * sp.low.xy), int2(sp.low.xy) - 1), 0)).z;
                 around += 0.25 * saturate(meSsgiIsComplete(v) ? v - ME_SSGI_COMPLETE : v);
-                if (sp.trace2.z > 0.0 && !ssgiSkyAt(at))
+                float2 any = frac(noise + float2(0.5 * float(i), 0.25 * float(i) + 0.5 * float(i / 2)));
+                if (sp.trace2.z > 0.0 && !ssgiSkyAt(any))
                 {
-                    float3 light = tex2.SampleLevel(linearSampler, at, sp.trace2.w - 1.0).rgb * (sp.trace2.z * sp.light.x);
-                    float y = dot(light, float3(0.25, 0.5, 0.25)) + 1e-6;
-                    elsewhere += light / y;
-                    inverse += 1.0 / y;
+                    elsewhere += tex2.SampleLevel(linearSampler, any, sp.trace2.w - 1.0).rgb;
+                    count += 1.0;
                 }
             }
-            // (the harmonic mean: most of a room is as bright as its usual walls, not as the patch the sun shines on; and half of
-            // it, a guess: all of it made closed rooms half too bright, nothing left them half too dark)
-            elsewhere *= 0.5 / max(inverse, 1e-6);
+            // (less than the mean: the picture's bright places are few, and what is off it is as often in the shade)
+            elsewhere *= 0.7 * sp.trace2.z * sp.light.x / max(count, 1.0);
             openness = lerp(openness, around, 0.9);
         }
         openness = lerp(openness, visOpen / max(known, 1e-4), known / total);
+        // a view that is nearly closed is closed: the openness is a guess, and the sky is so much brighter than a room or an arcade
+        // that a tenth of it, where none can be seen, is more than all their other light (and tints them blue)
+        openness *= saturate(3.0 * openness);
     }
     // where the view is closed, directions the screen cannot show end on something: it is taken to be as bright as what the screen
     // shows. (With nothing there, a pillar next to the camera that faces away from everything in the picture was black.)
@@ -710,6 +711,38 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, float cap, out float4 me
     meanA /= sumW;
     meanB /= sumW;
     return sum / sumW;
+}
+
+// Do the places around a texel (8, a ring 12 low-resolution pixels wide) agree that the light changed? 0..1, from what last frame
+// watched there: the mean of short average / long average - 1, against how much the places differ in it.
+float ssgiRingAgrees(uint2 id)
+{
+    int2 size = int2(sp.low.xy);
+    float each[8];
+    float mean = 0.0, count = 0.0;
+    for (int i = 0; i < 8; ++i)
+    {
+        float2 direction;
+        sincos((float(i) + 0.5) * 0.785398, direction.y, direction.x);
+        int2 q = int2(id) + int2(direction * (i % 2 == 0 ? 12.0 : 7.0));
+        each[i] = 1e3;
+        if (any(q < 0) || any(q >= size))
+            continue;
+        float4 w = tex6.Load(int3(q + int2(size.x, 0), 0));
+        if (w.y <= 1e-6)
+            continue;
+        each[i] = clamp(w.x / w.y - 1.0, -1.0, 1.0);
+        mean += each[i];
+        count += 1.0;
+    }
+    if (count < 4.0)
+        return 0.0;
+    mean /= count;
+    float apart = 0.0;
+    for (int i = 0; i < 8; ++i)
+        if (each[i] < 1e2)
+            apart += abs(each[i] - mean) / count;
+    return saturate((abs(mean) - apart) / (0.5 * apart + 0.005));
 }
 
 [shader("compute")]
@@ -794,7 +827,8 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             // (The surface around the pixel counts too, 25 samples of it: a pixel that was not hit for a while knows of no noise, and
             // took away the light of a lamp that is rarely found.)
             float sigma = max(sqrt(max(histMoment - histA.x * histA.x, 0.0)), 5.0 * sqrt(histWatch.z));
-            float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 8.0 * sigma + 1e-4 : 1e6;
+            // (never below 0: what a caller adds up may dip under it, and a pixel scaled to a negative limit would run away)
+            float cap = histLength >= 4.0 ? max(max(histA.x, histWatch.y), 0.0) * (1.0 + sp.filter.y) + 8.0 * sigma + 1e-4 : 1e6;
             float4 meanA;
             float3 meanB;
             float mean = ssgiRawMean(id.xy, depth, normal, cap, meanA, meanB);
@@ -814,15 +848,18 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             bool changed = false;
             if (histLength >= 4.0)
             {
-                float tolerance = sp.temporal.z * sqrt(histWatch.z / (2.0 * watchFrames - 1.0)) + 0.02 * abs(histWatch.y) + 1e-5;
+                // The same difference in a wide ring around the pixel: noise is another one everywhere, a lamp switched off or a window
+                // shut makes all of it darker. Then the light is followed closely.
+                float agree = ssgiRingAgrees(id.xy);
+                float tolerance = (sp.temporal.z * sqrt(histWatch.z / (2.0 * watchFrames - 1.0)) + 0.02 * abs(histWatch.y)) * lerp(1.0, 0.3, agree) + 1e-5;
                 float apart = abs(shortMean - histWatch.y);
                 changed = apart > tolerance;
                 if (changed)
                 {
                     // the history is brought to within the noise of what the light is now, its pattern kept, and counts for less
                     float keep = tolerance / apart;
-                    float now = histWatch.y + (shortMean - histWatch.y);
-                    float scale = clamp(now / max(histWatch.y, 1e-6), 0.0, 4.0);
+                    shortMean = lerp(shortMean, mean, 0.6 * agree);
+                    float scale = clamp(shortMean / max(histWatch.y, 1e-6), 0.0, 4.0);
                     histA *= scale;
                     histB.xy *= scale;
                     histMoment *= scale * scale;
@@ -1001,7 +1038,7 @@ void csSsgiStabilize(uint3 id : SV_DispatchThreadID)
             lastB += hb.xyz * w;
             weights += w;
         }
-        if (weights > 0.05)
+        if (weights > 0.05 && all(isfinite(lastA)) && all(isfinite(lastB)))
         {
             lastA *= sp.filter.w / weights;
             lastB *= float3(sp.filter.ww, 1.0) / weights;
