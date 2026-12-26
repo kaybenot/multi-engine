@@ -9,6 +9,7 @@
       "cost": "GPU at 1080p: 24 walls behind each other with 256 lamps 2.5 instead of 10 ms, ordinary scenes 0-16 % slower. 41 MB.",
       "on": {"Rendering.renderPath": "deferred"},
       "choice": "Rendering.renderPath",
+      "playerOption": ["GraphicsSettings.RenderPath"],
       "settings": ["Rendering.renderPath"],
       "docs": ["packages/me.render.deferred/index"]
     }

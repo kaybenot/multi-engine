@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "me/render/FrameGeneration.h"
+#include "me/render/LightingPath.h"
 #include "me/render/Upscaler.h"
 #include "me/rendering/TextureStreaming.h"
 
@@ -66,6 +67,10 @@ void applyGameQuality(SceneRenderer& renderer, const RenderingSettings& settings
     const QualityLevel level = withQualityOverrides(settings.quality(chosen >= 0 ? static_cast<uint32_t>(chosen) : settings.defaultQuality));
     const QualityLevel quality = upscaledQuality(level, renderer.device());
     renderer.setQuality(quality);
+    renderer.setRenderPath(withRenderPathOverride(settings.renderPath));
+    uint32_t paths = 1u << static_cast<uint32_t>(RenderPath::ClusteredForward);
+    if (LightingPathRegistry::instance().forPath(RenderPath::Deferred, renderer.device().caps().tier)) paths |= 1u << static_cast<uint32_t>(RenderPath::Deferred);
+    setRenderPathsAvailable(paths);
     applyTextureStreaming(renderer, settings);
     // textures as sharp as at the full size (a render scale of the project's own keeps the look it had)
     const float scale = std::clamp(quality.renderScale, 0.1f, 1.0f);
@@ -89,6 +94,7 @@ void applyProjectQuality(SceneRenderer& renderer, const RenderingSettings& setti
     QualityLevel quality = settings.quality(settings.defaultQuality);
     quality.upscaler.clear();  // the edited scene is drawn as it is
     renderer.setQuality(quality);
+    renderer.setRenderPath(settings.renderPath);
     renderer.setShadowSettings(settings.shadows);
 }
 

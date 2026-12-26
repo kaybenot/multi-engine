@@ -512,6 +512,18 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
 void SceneRenderer::syncLightingPath() {
     const LightingPathRegistry& registry = LightingPathRegistry::instance();
     if (lightingPathVersion_ == registry.version() && lightingPathFor_ == renderPath_) return;
+    if (lightingPathVersion_ == registry.version() && (lightingPathFor_ == RenderPath::ClusteredForward || renderPath_ == RenderPath::ClusteredForward)) {
+        // To forward or back: the path is kept, for a player who compares them and an editor whose views use different ones.
+        lightingPathFor_ = renderPath_;
+        if (renderPath_ == RenderPath::ClusteredForward) {
+            restingPath_ = std::move(lightingPath_);
+            return;
+        }
+        if (restingPath_ && restingPathFor_ == renderPath_) {
+            lightingPath_ = std::move(restingPath_);
+            return;
+        }
+    }
     lightingPathVersion_ = registry.version();
     lightingPathFor_ = renderPath_;
     shutdownLightingPath();  // the path or a package changed: made again
@@ -535,13 +547,17 @@ void SceneRenderer::syncLightingPath() {
         return;
     }
     lightingPath_ = std::move(path);
+    restingPathFor_ = renderPath_;
 }
 
 void SceneRenderer::shutdownLightingPath() {
-    if (!lightingPath_) return;
+    if (!lightingPath_ && !restingPath_) return;
     if (ctx_) ctx_->waitIdle();
-    lightingPath_->shutdown();
-    lightingPath_.reset();
+    for (std::unique_ptr<LightingPath>* path : {&lightingPath_, &restingPath_}) {
+        if (!*path) continue;
+        (*path)->shutdown();
+        path->reset();
+    }
 }
 
 void SceneRenderer::drawGBuffer(RGContext& c, uint32_t cullView) {
