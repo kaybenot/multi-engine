@@ -3,11 +3,26 @@
 #include <algorithm>
 #include <mutex>
 
+#include "FsrPresenter.h"
 #include "me/core/Log.h"
 
 namespace me::render::fsr {
 
+#ifndef _WIN32
+class FsrPresenter {};
+#endif
+
 VulkanContext* FsrFrameGenerator::shared_ = nullptr;
+
+FsrFrameGenerator::FsrFrameGenerator() = default;
+FsrFrameGenerator::~FsrFrameGenerator() = default;
+
+void FsrFrameGenerator::requestDevice([[maybe_unused]] VulkanDeviceRequest& request) {
+#ifdef _WIN32
+    if (request.apiVersion < VK_API_VERSION_1_2 || !direct3DInstalled()) return;
+    for (const char* extension : FsrPresenter::kDeviceExtensions) request.enable(extension);
+#endif
+}
 
 // AMD's swapchain presents from threads of its own: beside the renderer's queue it needs one to compute on, one to present
 // from and one to wait for the display's images on, all different.
@@ -30,9 +45,13 @@ FsrFrameGenerator::Queues FsrFrameGenerator::queues(const VulkanContext& context
 bool FsrFrameGenerator::available(rhi::Device& device, std::string* reason) {
     if (asked_ != &device) {
         reason_.clear();
+        useDirect3D_ = false;
         VulkanContext* context = vulkanContext(device);
         if (!context || context->apiVersion() < VK_API_VERSION_1_2) reason_ = "FSR Frame Generation needs Vulkan 1.2";
         else if (!library(&reason_)) {}
+#ifdef _WIN32
+        else if (std::string why; FsrPresenter::usable(*context, why)) useDirect3D_ = true;
+#endif
         else if (versions(*context, FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION) == 0) reason_ = "FSR Frame Generation does not run on this graphics card";
         else if (!queues(*context))
             reason_ = context->extraQueues().empty() ? "FSR Frame Generation works after the next start" : "this graphics driver has too few queues for FSR Frame Generation";
@@ -55,6 +74,22 @@ VkResult FsrFrameGenerator::submitShared(uint32_t count, const VkSubmitInfo* sub
 }
 
 VkResult FsrFrameGenerator::createSwapchain(VulkanContext& context, const VkSwapchainCreateInfoKHR& info, VkSwapchainKHR* swapchain, std::string* error) {
+#ifdef _WIN32
+    if (useDirect3D_) {
+        auto made = std::make_unique<FsrPresenter>(*this);
+        std::string why;
+        if (made->create(context, info, why)) {
+            direct3D_ = std::move(made);
+            // (never given to Vulkan: the renderer only asks whether there is one)
+            *swapchain = reinterpret_cast<VkSwapchainKHR>(direct3D_.get());
+            logInfo("FSR Frame Generation: on, {}x{}, presents with Direct3D 12", info.imageExtent.width, info.imageExtent.height);
+            return VK_SUCCESS;
+        }
+        made->destroy(context);
+        useDirect3D_ = false;
+        logWarn("FSR Frame Generation presents with Vulkan, not Direct3D 12: {}", why);
+    }
+#endif
     const Queues q = queues(context);
     if (!library(error)) return VK_ERROR_INITIALIZATION_FAILED;
     if (!q) {
@@ -102,7 +137,7 @@ VkResult FsrFrameGenerator::createSwapchain(VulkanContext& context, const VkSwap
                                                                                  : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
     failed_ = prepared_ = on_ = false;
     presents_ = 0;
-    logInfo("FSR Frame Generation: on, {}x{}", info.imageExtent.width, info.imageExtent.height);
+    logInfo("FSR Frame Generation: on, {}x{}, presents with Vulkan", info.imageExtent.width, info.imageExtent.height);
     return VK_SUCCESS;
 }
 
@@ -178,6 +213,9 @@ void FsrFrameGenerator::configure(bool on, const FfxApiResource& picture) {
 
 void FsrFrameGenerator::prepare(rhi::Device& device, rhi::CommandList& cmd, const TemporalFrame& frame, uint32_t frames) {
     VulkanContext* context = vulkanContext(device);
+#ifdef _WIN32
+    if (context && direct3D_ && frames > 0) return direct3D_->prepare(*context, cmd, frame, frames);
+#endif
     if (!context || !swapchain_ || frames == 0) return;
     // the UI is told from the game by comparing the two pictures: they have one size
     if (frame.outputWidth != info_.imageExtent.width || frame.outputHeight != info_.imageExtent.height) return;
@@ -212,7 +250,10 @@ void FsrFrameGenerator::prepare(rhi::Device& device, rhi::CommandList& cmd, cons
     });
 }
 
-VkResult FsrFrameGenerator::present(VulkanContext&, VkQueue queue, const VkPresentInfoKHR& info) {
+VkResult FsrFrameGenerator::present([[maybe_unused]] VulkanContext& context, VkQueue queue, const VkPresentInfoKHR& info) {
+#ifdef _WIN32
+    if (direct3D_) return direct3D_->present(context, queue, info);
+#endif
     if (!prepared_ && on_) configure(false, {});  // a menu, a loading screen: only the drawn frames
     prepared_ = false;
     const VkResult r = functions_.pOutQueuePresentKHR(queue, &info);
@@ -225,18 +266,30 @@ VkResult FsrFrameGenerator::present(VulkanContext&, VkQueue queue, const VkPrese
 }
 
 VkResult FsrFrameGenerator::acquire(VulkanContext& context, VkSwapchainKHR swapchain, VkSemaphore semaphore, uint32_t* image) {
+#ifdef _WIN32
+    if (direct3D_) return direct3D_->acquire(context, semaphore, image);
+#endif
     return functions_.pOutAcquireNextImageKHR(context.device(), swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, image);
 }
 
 VkResult FsrFrameGenerator::swapchainImages(VulkanContext& context, VkSwapchainKHR swapchain, uint32_t* count, VkImage* images) {
+#ifdef _WIN32
+    if (direct3D_) return direct3D_->images(count, images);
+#endif
     return functions_.pOutGetSwapchainImagesKHR(context.device(), swapchain, count, images);
 }
 
 void FsrFrameGenerator::setHdrMetadata(VulkanContext& context, VkSwapchainKHR swapchain, const VkHdrMetadataEXT& metadata) {
+#ifdef _WIN32
+    if (direct3D_) return direct3D_->setHdrMetadata(metadata);
+#endif
     if (functions_.pOutSetHdrMetadataEXT) functions_.pOutSetHdrMetadataEXT(context.device(), 1, &swapchain, &metadata);
 }
 
 void FsrFrameGenerator::waitIdle(VulkanContext&) {
+#ifdef _WIN32
+    if (direct3D_) return direct3D_->waitIdle();
+#endif
     if (!swapchainContext_) return;
     ffxDispatchDescFrameGenerationSwapChainWaitForPresentsVK wait{};
     wait.header.type = FFX_API_DISPATCH_DESC_TYPE_FGSWAPCHAIN_WAIT_FOR_PRESENTS_VK;
@@ -244,6 +297,14 @@ void FsrFrameGenerator::waitIdle(VulkanContext&) {
 }
 
 void FsrFrameGenerator::destroySwapchain(VulkanContext& context, VkSwapchainKHR swapchain) {
+#ifdef _WIN32
+    if (direct3D_) {
+        context.idle();
+        direct3D_->destroy(context);
+        direct3D_.reset();
+        return;
+    }
+#endif
     // AMD's order: no more generated frames, the last presents, the generator, the swapchain's context, the swapchain
     configure(false, {});
     context.idle();

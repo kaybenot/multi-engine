@@ -27,6 +27,7 @@ public:
     void requestDevice(VulkanDeviceRequest& request) override {
         if (!installed()) return;
         request.extraQueues = true;  // the frame generation's own presenting
+        FsrFrameGenerator::requestDevice(request);
         // its shaders use derivatives in compute
         if (request.enable(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
             derivatives_ = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
