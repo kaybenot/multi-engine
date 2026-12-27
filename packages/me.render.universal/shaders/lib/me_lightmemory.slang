@@ -110,9 +110,12 @@ MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> pr
         const int3 base = int3(floor(p));
         const float3 f = p - float3(base);
         MEMemorySample m = meMemoryNone();
-        float weights = 0.0, roots = 0.0;
+        float weights = 0.0, roots = 0.0, clear = 0.0;
+        float weight[8], seen[8];
+        float4 lights[8], abouts[8];
         for (int i = 0; i < 8; ++i)
         {
+            weight[i] = 0.0;
             const int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
             const int3 cell = base + o;
             const float4 chroma = probes.Load(int4(meMemoryProbeTexel(cell, level, 1), 0));
@@ -124,23 +127,35 @@ MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> pr
             // (from a little way off the surface, which the probe hardly tells from the surface itself)
             const float open = meMemorySeen(distances, level, cell, normal * (0.5 * off) - toProbe);
             const float w = (t.x * t.y * t.z + 1e-4) * chroma.w * (front * front + 1e-3) * (open + 1e-4);
-            const float4 light = probes.Load(int4(meMemoryProbeTexel(cell, level, 0), 0));
-            m.light += w * light;
-            m.chroma += w * chroma.xy;
-            m.sky += w * chroma.z;
-            roots += w * sqrt(max(light.x, 0.0));
+            weight[i] = w;
+            seen[i] = open;
+            lights[i] = probes.Load(int4(meMemoryProbeTexel(cell, level, 0), 0));
+            abouts[i] = chroma;
             weights += w;
+            const float certain = w * (open * open + 1e-3);
+            roots += certain * sqrt(sqrt(max(lights[i].x, 0.0)));
+            clear += certain;
         }
         if (weights <= 0.0)
             continue;
+        // The day outside is ten thousand times brighter than a dark hall: a hundredth of it that comes past a corner, or from a probe under
+        // the floor, is a white stain. A probe far brighter than the others around the place must be seen well.
+        // (Measured by the mean of their fourth roots, which neither one bright nor one dark probe decides alone.)
+        const float root = roots / max(clear, 1e-12), usual = root * root * root * root;
+        for (int j = 0; j < 8; ++j)
+        {
+            if (weight[j] <= 0.0)
+                continue;
+            const float w = weight[j], dim = min(1.0, lerp(2.0, 12.0, smoothstep(0.6, 1.0, seen[j])) * usual / max(lights[j].x, 1e-9));
+            m.light += (w * dim) * lights[j];
+            m.chroma += (w * dim) * abouts[j].xy;
+            m.sky += w * abouts[j].z;
+        }
         // (little: all of them are behind something, or nearly. One that sees the place from the far corner of its cell is enough: what the
         // coarser levels say is worse, their probes are more often under the floor or behind the wall)
         const float sure = saturate(weights * 200.0);
         const float k = left * here * max(sure, 1e-6) / weights;
-        // The day outside is ten thousand times brighter than a dark hall: a hundredth of it that comes past a corner is a white stain. A
-        // probe far brighter than the others around the place must be seen well.
-        // (Measured by the mean of their roots, which neither one bright nor one dark probe decides alone.)
-        const float usual = roots / weights, dim = min(1.0, min(lerp(4.0, 64.0, saturate(weights * 20.0)) * usual * usual * weights, most * weights) / max(m.light.x, 1e-9));
+        const float dim = min(1.0, most * weights / max(m.light.x, 1e-9));
         // (nor may a coarser level be far brighter than the finer one: a probe under a floor saw the sunlit yard, and the corner over it was white)
         most = min(most, 4.0 * dim * m.light.x / weights);
         sum.light += k * dim * m.light;
