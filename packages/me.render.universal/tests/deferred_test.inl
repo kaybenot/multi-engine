@@ -299,3 +299,114 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
         if (sh) scene.destroyShader(sh);
     }
 }
+
+// Screen-space reflections on what the G-buffer says of a surface (screenfx.slang csSSR): a rough floor with a fine normal map
+// reflects a bright wall evenly instead of in grains, and surfaces too rough for reflections get no rays without those beside
+// them losing any.
+void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    if (app.device().caps().tier != rhi::Tier::Full) return;  // (no SSR)
+    std::printf("reflections on the G-buffer's surfaces\n");
+    using namespace me::shadergraph;
+    std::vector<std::pair<ShaderHandle, MaterialHandle>> made;
+    auto material = [&](const char* name, float smoothness, bool bumpy) -> MaterialHandle {
+        Graph graph = makeDefaultGraph(MaterialModel::Lit);
+        graph.find(graph.master(false))->values[3] = {smoothness, 0, 0, 0};
+        if (bumpy) {
+            const NodeId noise = graph.add("proc.simplenoise", 0, 0), normal = graph.add("art.normalfromheight", 0, 0);
+            graph.find(noise)->values[1] = {2500.0f, 0, 0, 0};
+            graph.find(normal)->values[1] = {0.05f, 0, 0, 0};
+            CHECK(graph.connect(noise, 0, normal, 0));
+            CHECK(graph.connect(normal, 0, graph.master(false), 1));
+        }
+        const ShaderHandle shader = scene.createShader(compileGraph(app.device().caps(), graph, std::string("reflecting_") + name));
+        const MaterialHandle m = shader ? scene.createMaterial(shader, MaterialFile{}) : 0;
+        CHECK(m != 0);
+        made.push_back({shader, m});
+        return m;
+    };
+    const MaterialHandle stone = material("stone", 0.38f, true), matte = material("matte", 0.1f, false), polished = material("polished", 0.9f, false);
+
+    const uint32_t W = 640, H = 360;
+    SceneView view;
+    view.cameraPosition = {0, 1.7f, 7};
+    view.view = lookAt(view.cameraPosition, {0, 0.6f, -4}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 300.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunDirection = normalize(Vec3{0.1f, 0.25f, 1.0f});  // onto the wall
+    view.lighting.sunIntensity = 100000.0f;
+    view.lighting.ambientIntensity = 1000.0f;
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 12.0f;
+    view.environment.bloom.intensity = 0.0f;
+    const RenderPath pathBefore = scene.renderPath();
+    const QualityLevel qualityBefore = scene.quality();
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    scene.setQuality(quality);
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    scene.setShadowSettings(shadows);
+    // the picture in linear light
+    auto picture = [&](RenderPath path, bool reflections, const std::vector<DrawItem>& items, const char* name) {
+        const SceneRenderer::TargetHandle target = scene.createTarget();
+        scene.setTarget(target);
+        scene.ensureTarget(W, H);
+        scene.setRenderPath(path);
+        view.environment.ssr.enabled = reflections ? 1 : 0;
+        for (int f = 0; f < 4; ++f) {
+            view.cut = f == 0;
+            view.deltaTime = 1.0f / 60.0f;
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        }
+        const Image img = readback(app.device(), scene.colorImage(), W, H);
+        img.writePpm(outPrefix + "_reflections_" + name + ".ppm");
+        app.device().waitIdle();
+        scene.setTarget(0);
+        scene.destroyTarget(target);
+        std::vector<float> light(size_t{W} * H);
+        for (size_t i = 0; i < light.size(); ++i) light[i] = std::pow(static_cast<float>(img.rgba[i * 4 + 1]) / 255.0f, 2.2f);
+        return light;
+    };
+    auto thing = [](Vec3 p, Vec3 size, float color, MaterialHandle m) {
+        DrawItem item = box(p, size, color, color, color);
+        item.material = m;
+        return item;
+    };
+    const DrawItem wall = thing({0, 0, -5}, {8, 3, 0.3f}, 0.9f, matte);
+
+    // the reflection alone in the middle of the floor: how far a pixel is from the mean of those around it
+    const std::vector<DrawItem> rough = {thing({0, -0.1f, 0}, {40, 0.1f, 40}, 0.02f, stone), wall};
+    const std::vector<float> with = picture(RenderPath::Deferred, true, rough, "stone"), without = picture(RenderPath::Deferred, false, rough, "stone_off");
+    double grain = 0, reflected = 0;
+    for (uint32_t y = 200; y < 290; ++y)
+        for (uint32_t x = 220; x < 420; ++x) {
+            const auto at = [&](uint32_t u, uint32_t v) { return static_cast<double>(with[size_t{v} * W + u] - without[size_t{v} * W + u]); };
+            double around = 0;
+            for (uint32_t v = y - 4; v <= y + 4; ++v)
+                for (uint32_t u = x - 4; u <= x + 4; ++u) around += at(u, v) / 81.0;
+            grain += std::abs(at(x, y) - around);
+            reflected += std::abs(around);
+        }
+    std::printf("  a rough floor's reflection: %.4f, its grain %.0f %% of it\n", reflected / (90.0 * 200.0), 100.0 * grain / std::max(reflected, 1e-9));
+    CHECK(reflected / (90.0 * 200.0) > 0.05);
+    CHECK(grain < 0.2 * reflected);  // (0.33 with rays along the normal map's normals)
+
+    // stripes of matte and polished floor: forward marches a ray everywhere, deferred only for the polished ones
+    std::vector<DrawItem> stripes = {wall};
+    for (int i = 0; i < 24; ++i) stripes.push_back(thing({(static_cast<float>(i) - 11.5f) * 0.4f, -0.1f, 1}, {0.4f, 0.1f, 11}, 0.1f, i % 2 ? matte : polished));
+    const std::vector<float> all = picture(RenderPath::ClusteredForward, true, stripes, "stripes_forward"), some = picture(RenderPath::Deferred, true, stripes, "stripes");
+    size_t different = 0;
+    for (size_t i = 0; i < all.size(); ++i) different += std::abs(all[i] - some[i]) > 0.02f ? 1 : 0;
+    std::printf("  matte and polished stripes: %zu pixels differ from forward\n", different);
+    CHECK(different < all.size() / 1000);
+
+    scene.setRenderPath(pathBefore);
+    scene.setQuality(qualityBefore);
+    for (const auto& [shader, m] : made) {
+        if (m) scene.destroyMaterial(m);
+        if (shader) scene.destroyShader(shader);
+    }
+}

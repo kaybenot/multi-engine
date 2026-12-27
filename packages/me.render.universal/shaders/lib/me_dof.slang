@@ -9,7 +9,7 @@ struct DofParams  // must match DofParams in src/DepthOfField.cpp
     float4 size;        // xy = the half-resolution images, zw = 1 / size
     float4 output;      // xy = the picture, zw = 1 / size
     float4 depthSize;   // xy = the depth buffer, z = the brightness small spots are held to (meDofHold)
-    float4 lens;        // mode, focus distance (m), blur radius of infinity (half pixels, a thin lens), largest radius (half pixels)
+    float4 lens;        // 1 = by the ranges, 2 = a thin lens, focus distance (m), blur radius of infinity (half pixels, a thin lens), largest radius (half pixels)
     float4 ranges;      // Gaussian: near start, near end, far start, far end (m)
     float4 depthToEye;  // raw depth -> view depth (meScreenEyeDepth)
     float4 uvToView;    // uv -> view ray (meScreenViewRay)
@@ -19,12 +19,17 @@ static const float ME_DOF_TILE = 8.0;      // texels of half resolution per tile
 static const float ME_DOF_SHARP = 0.25;    // a radius (half pixels) up to which a point counts as in focus
 static const float ME_DOF_BLURRED = 1.25;   // from which on only the blurred images are seen
 
+// The distance from the camera, not along its axis: what a game measures to the thing it focuses.
+float meDofDistance(DofParams p, float rawDepth, float2 uv)
+{
+    return meDepthIsFar(rawDepth) ? 1.0e6 : meScreenEyeDepth(rawDepth, p.depthToEye) * length(meScreenViewRay(uv, p.uvToView));
+}
+
 // The blur radius of a pixel in pixels of half resolution: negative in front of the focus, positive behind it.
 float meDofRadius(DofParams p, float rawDepth, float2 uv)
 {
-    // (the distance from the camera, not along its axis: what a game measures to the thing it focuses)
-    float distance = meDepthIsFar(rawDepth) ? 1.0e6 : meScreenEyeDepth(rawDepth, p.depthToEye) * length(meScreenViewRay(uv, p.uvToView));
-    if (p.lens.x < 1.5)  // Gaussian: two ranges
+    float distance = meDofDistance(p, rawDepth, uv);
+    if (p.lens.x < 1.5)  // two ranges
         return (saturate((distance - p.ranges.z) / (p.ranges.w - p.ranges.z)) - saturate((p.ranges.y - distance) / (p.ranges.y - p.ranges.x))) * p.lens.w;
     return clamp(p.lens.z * (1.0 - p.lens.y / distance), -p.lens.w, p.lens.w);  // a thin lens
 }

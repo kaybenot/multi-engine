@@ -6,7 +6,8 @@
 // metallic, smoothness, emission, occlusion), written into three color targets instead:
 //
 //   target 0  RGBA8 unorm   rgb = base color, sRGB-encoded (0..1)   a = occlusion
-//   target 1  RGBA16 float  rgb = normal (0..1)                     a = 1 + smoothness; 0 (the clear value) = no normal
+//   target 1  RGBA16 float  rgb = normal (0..1)                     a = 1 + smoothness (at least 1/1024: the prepass writes
+//                                                                       1); 0 (the clear value) = no normal
 //   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + metallic + 2 x editor selection highlight
 //                                                                       (0..15); 0 (the clear value) = no surface here
 //
@@ -77,7 +78,7 @@ MEGBufferOutput meEncodeGBuffer(MESurface s, float highlight)
 {
     MEGBufferOutput o;
     o.target0 = float4(meLinearToSRGB(saturate(s.baseColor)), saturate(s.occlusion));
-    o.target1 = float4(normalize(s.normalWS) * 0.5 + 0.5, 1.0 + saturate(s.smoothness));
+    o.target1 = float4(normalize(s.normalWS) * 0.5 + 0.5, 1.0 + clamp(s.smoothness, 1.0 / 1024.0, 1.0));
     o.target2 = float4(clamp(s.emission, -ME_GBUFFER_MAX_EMISSION, ME_GBUFFER_MAX_EMISSION),
                        1.0 + saturate(s.metallic) + 2.0 * round(saturate(highlight) * ME_GBUFFER_HIGHLIGHTS));
 #if ME_SURFACE_TYPE == ME_SURFACE_LEAVES

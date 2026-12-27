@@ -197,6 +197,8 @@ public:
     static ShadowSettings tierLimits(const ShadowSettings& shadows, rhi::Tier tier);
     // The pre-exposure of the last render() (lights were multiplied by it).
     float lastPreExposure() const { return preExposure_; }
+    // How far away the automatic focus of the depth of field is in the current target, m.
+    float focusDistance() const;
 
     // Something changed on disk (re-import, edited material): drops what was loaded from this
     // asset (mesh, texture, shader, material) and every material that may depend on it.
@@ -821,7 +823,8 @@ private:
     // Motion vectors of the items that moved since the last frame (over the camera's motion).
     void drawObjectMotion(RGContext& c);
     bool createMotionPipeline(const std::string& shaderDirectory);
-    rhi::Pipeline motionPipeline_ = {}, shapeMotionPipeline_ = {};
+    // [1]: with samples per pixel (the depth they were resolved to is that of the nearest sample, not of the pixel's middle)
+    rhi::Pipeline motionPipeline_[2] = {}, shapeMotionPipeline_[2] = {};
     uint64_t prevInstanceOffset_ = 0; // their last transforms in the frame ring (one per moving item)
     // The warm-up of one shader: MSAA variant, prepass, shadow casters for the current settings.
     void prewarmShader(ShaderHandle shader);
@@ -859,6 +862,12 @@ private:
         bool hasPrev = false;
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
+        // motion blur: the cameras of the frames while the shutter was open, oldest first
+        struct PastView {
+            Mat4 viewProj;
+            float age = 0.0f;  // seconds before this frame
+        };
+        std::vector<PastView> pastViews;
         std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order render() got them
         // where the items with blend shapes had their vertices in the last frame
         struct LastShaped {
@@ -906,6 +915,8 @@ private:
     // Fills itemLods_ (DrawItem::lod of every item).
     void chooseLods(std::span<const DrawItem> items, const SceneView& view, float pixelsPerMeter);
     std::vector<uint32_t> itemLods_;
+    // How the camera moved while the shutter of the motion blur was open (docs/design/motion-blur.md).
+    CameraShutter openShutter(Target& target, const SceneView& view, const Mat4& viewProj, const Mat4& prevViewProj, const Mat4& invViewProj, bool cameraCut);
     void planShapeMotion(Target& target, uint32_t frameIndex, bool temporal);
     // Fills movingItems_, and `previous` with where those were in the target's last frame.
     uint32_t viewFeatures(const SceneView& view) const;  // ShaderFeature: what this view has (after its lights, probes and decals)

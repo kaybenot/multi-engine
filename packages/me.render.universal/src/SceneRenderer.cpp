@@ -7,6 +7,15 @@
 
 namespace me::render {
 
+namespace {
+
+// The least smooth surfaces that show reflections found on the screen or with rays (they fade in from there on).
+float reflectionsMinSmoothness(const EnvironmentSettings& env, const ExtensionTracing& traced) {
+    return std::clamp(traced.reflections ? traced.minSmoothness : env.ssr.minSmoothness, 0.0f, 0.99f);
+}
+
+}  // namespace
+
 // ================================================================================== asset loader
 
 AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
@@ -296,6 +305,33 @@ void SceneRenderer::findMovingItems(Target& target, std::span<const DrawItem> it
 }
 
 // Where the vertices of the moving items with blend shapes were in the last frame, and this frame's for the next one.
+CameraShutter SceneRenderer::openShutter(Target& target, const SceneView& view, const Mat4& viewProj, const Mat4& prevViewProj, const Mat4& invViewProj,
+                                         bool cameraCut) {
+    const MotionBlurSettings& mb = view.environment.motionBlur;
+    const float dt = view.deltaTime, intensity = std::clamp(mb.intensity, 0.0f, 1.0f);
+    std::vector<Target::PastView>& past = target.pastViews;
+    if (cameraCut || !(dt > 0.0f)) past.clear();
+    CameraShutter s;
+    s.invViewProj = invViewProj;
+    s.viewProj = viewProj;
+    s.prevViewProj = s.pastViewProj = prevViewProj;
+    s.ofFrame = s.ofPast = intensity;
+    if (!(dt > 0.0f)) return s;  // (a view without a clock)
+    const float open = mb.frameRate > 0.0f ? intensity / mb.frameRate : intensity * dt;
+    s.ofFrame = s.ofPast = open / dt;
+    // The camera's way over the time the shutter is open, not one frame's made longer: the frames that began while it
+    // was, and the one before those.
+    for (Target::PastView& v : past) v.age += dt;
+    if (past.empty()) past.push_back({prevViewProj, dt});
+    size_t opened = past.size() - 1;
+    while (opened > 0 && past[opened].age < open * 0.999f) --opened;
+    past.erase(past.begin(), past.begin() + static_cast<std::ptrdiff_t>(opened));
+    s.pastViewProj = past.front().viewProj;
+    s.ofPast = open / past.front().age;
+    past.push_back({viewProj, 0.0f});
+    return s;
+}
+
 void SceneRenderer::planShapeMotion(Target& target, uint32_t frameIndex, bool temporal) {
     movingShapes_.clear();
     if (!temporal || (!cache_->posed && target.lastShaped.empty())) return;
@@ -479,6 +515,8 @@ void SceneRenderer::reportPerformance() const {
     perf::set(skinned, stats_.skinnedMeshes);
     perf::set(skinnedVertices, static_cast<double>(stats_.skinnedVertices));
 }
+
+float SceneRenderer::focusDistance() const { return effects_ ? effects_->focusDistance(current_) : 0.0f; }
 
 void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& world, std::span<const DrawItem> worldItems) {
     freeUnusedMeshes(worldItems);
@@ -761,7 +799,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     lastUpscaler_ = upscalerId;
     // frame generation needs the motion of everything, with any anti-aliasing
     const bool generate = generateFrames_ && !capture_.active && post_ && !view.orthographic && FrameGeneration::instance().frames() > 0;
-    const bool objectMotion = temporal || (generate && me::msaaSamples(quality_.antiAliasing) <= 1);
+    const bool wantMotionBlur = effects_ && post_ && !capture_.active && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
+    const bool objectMotion = temporal || generate || wantMotionBlur;
+    if (!wantMotionBlur) target.pastViews.clear();
     float jitterX = 0.0f, jitterY = 0.0f;
     if (temporal) {
         const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : 8u;
@@ -1384,7 +1424,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         t.prevViewProj = prevViewProj;
         build_.motion = post_ ? post_->recordCameraMotion(t) : RGTexture{};
         graph_.setTexture("MotionVectors", build_.motion);
-        if (build_.motion && !movingItems_.empty() && motionPipeline_) {
+        if (build_.motion && !movingItems_.empty() && motionPipeline_[0]) {
             graph_.addPass("Object Motion", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
                 b.setColor(0, build_.motion, RGLoad::Load);
                 b.setDepth(build_.depth, RGLoad::Load, kFarDepth, false);
@@ -1502,7 +1542,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
-                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR);
+                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced));
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
@@ -1596,7 +1636,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             });
         }
     }
-    if (objectMotion && !build_.motion) recordMotionVectors();
+    if (objectMotion && !build_.motion && !msaa) recordMotionVectors();  // (with samples per pixel: once they are resolved)
     // the sky where nothing was drawn, then the air in front of what was
     if (msaa) {
         // the sky + clouds behind every pixel any sample sees them through, then the samples averaged over it
@@ -1815,19 +1855,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             // (volumetric fog draws real ones: never both)
             if (!(fogRecorded && fog_->volumeTexture())) lensLight_->recordShafts(lens, build_.color);
         }
-        // motion blur without TAA: the camera's motion vectors
-        const bool wantMotionBlur = effects_ && post_ && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
-        if ((wantMotionBlur || generate) && !build_.motion) {
-            PostProcess::TemporalInputs t;
-            t.graph = &graph_;
-            t.target = current_;
-            t.frameIndex = frameIndex;
-            t.depth = build_.depth;
-            t.invViewProj = inverse(projection * view.view);
-            t.viewProj = viewProjNoJitter;
-            t.prevViewProj = prevViewProj;
-            build_.motion = post_->recordCameraMotion(t);
-        }
+        if ((wantMotionBlur || generate) && !build_.motion) recordMotionVectors();
         // temporal anti-aliasing: this frame + the history -> the output's size (upscaling below a render scale of 1)
         const RGTexture frameDepth = build_.depth, frameMotion = build_.motion;
         temporalFrame.preExposure = preExposure_;
@@ -1881,8 +1909,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         // lens effects on the HDR image
         if (effects_) {
-            build_.color = effects_->recordDepthOfField(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.depth);
-            if (wantMotionBlur) build_.color = effects_->recordMotionBlur(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.motion);
+            build_.color = effects_->recordDepthOfField(graph_, frameIndex, view.environment, quality_, fxCamera, build_.color, build_.depth, current_, view.deltaTime, cameraCut);
+            if (wantMotionBlur && !view.orthographic) {
+                const CameraShutter shutter = openShutter(target, view, viewProjNoJitter, prevViewProj, inverse(projection * view.view), cameraCut);
+                build_.color = effects_->recordMotionBlur(graph_, frameIndex, view.environment, quality_, shutter, inverse(projection), build_.color, build_.depth, build_.motion);
+            }
         }
         if (lensLight) build_.color = lensLight_->recordFlares(lens, build_.color);
         const RGTexture post = featuresAfter ? graph_.createTexture("Camera Color (graded)", {outWidth, outHeight, kHdrFormat}) : build_.output;
@@ -2099,7 +2130,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
-            fd.ssr[1] = std::clamp(build_.traced.reflections ? build_.traced.minSmoothness : env.ssr.minSmoothness, 0.0f, 0.99f);
+            fd.ssr[1] = reflectionsMinSmoothness(env, build_.traced);
             fd.ssr[2] = effects_->reflectionsExposureRatio(current_);
             fd.ssr[3] = static_cast<float>(effects_->colorHistoryMips(current_) - 1);
         }
@@ -2445,14 +2476,9 @@ void SceneRenderer::shutdown() {
     shutdownLightingPath();
     shutdownExtensions();  // first: they destroy shaders and materials of their own (effects)
     extensionsVersion_ = 0;  // a renderer that is set up again makes them again
-    if (motionPipeline_) {
-        device.destroyPipeline(motionPipeline_);
-        motionPipeline_ = {};
-    }
-    if (shapeMotionPipeline_) {
-        device.destroyPipeline(shapeMotionPipeline_);
-        shapeMotionPipeline_ = {};
-    }
+    for (rhi::Pipeline* pipelines : {motionPipeline_, shapeMotionPipeline_})
+        for (int resolved = 0; resolved < 2; ++resolved)
+            if (pipelines[resolved]) device.destroyPipeline(std::exchange(pipelines[resolved], {}));
     if (fog_) {
         fog_->shutdown();
         fog_.reset();
