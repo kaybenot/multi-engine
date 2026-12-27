@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --gi-transparent-only | --fog-only | --sun-shadows-only | --ao-only | --driven-only | --still-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only | --dof-only | --motion-blur-only | --focus-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --gi-transparent-only | --fog-only | --sun-shadows-only | --ao-only | --driven-only | --still-only | --taa-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only | --dof-only | --motion-blur-only | --focus-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -494,6 +494,7 @@ bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
 bool g_occlusionOnly = false; // --occlusion-only: of the GPU tests only occlusion culling and local light shadows
 bool g_stillOnly = false;     // --still-only: of the GPU tests only what a view keeps of its last frame
+bool g_taaOnly = false;       // --taa-only: of the GPU tests only temporal anti-aliasing with a still camera (taa_test.inl)
 bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
 bool g_texturesOnly = false;  // --textures-only: of the GPU tests only the formats and the streaming of textures
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
@@ -1066,6 +1067,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 #include "occlusion_test.inl"
 #include "depth_prepass_test.inl"
 #include "still_test.inl"
+#include "taa_test.inl"
 #include "depth_test.inl"
 #include "lod_test.inl"
 
@@ -2143,7 +2145,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Always);
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly || g_dofOnly || g_motionBlurOnly || g_focusOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_taaOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly || g_dofOnly || g_motionBlurOnly || g_focusOnly) {
         if (g_dofOnly) testDepthOfField(app, outPrefix);
         if (g_motionBlurOnly) testMotionBlur(app, scene, outPrefix);
         if (g_focusOnly) testMotionBlur(app, scene, outPrefix, true);
@@ -2196,6 +2198,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCullingOrder(app, scene, outPrefix);
         }
         if (g_stillOnly || g_occlusionOnly) testStillObjects(app, scene, outPrefix);
+        if (g_taaOnly) testTemporalAntiAliasing(app, scene, outPrefix);
         if (g_deferredOnly) testSkyAfterJump(app, scene, outPrefix), testReflectionsOfGBuffer(app, scene, outPrefix), testReflectionsOfBumps(app, scene, outPrefix);
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
@@ -3422,6 +3425,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testLocalLightShadows(app, fresh, outPrefix);
             testCullingOrder(app, fresh, outPrefix);
             testStillObjects(app, fresh, outPrefix);
+            testTemporalAntiAliasing(app, fresh, outPrefix);
             app.device().waitIdle();
             fresh.shutdown();
         } else {
@@ -4273,6 +4277,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
         else if (std::strcmp(argv[i], "--base-light-only") == 0) g_baseLightOnly = true;
         else if (std::strcmp(argv[i], "--still-only") == 0) g_stillOnly = true;
+        else if (std::strcmp(argv[i], "--taa-only") == 0) g_taaOnly = true;
         else if (std::strcmp(argv[i], "--textures-only") == 0) g_texturesOnly = true;
         else if (std::strcmp(argv[i], "--reflection-probes-only") == 0) g_probesOnly = true;
         else if (std::strcmp(argv[i], "--decals-only") == 0) g_decalsOnly = true;

@@ -230,6 +230,7 @@ void PostProcess::shutdown() {
         for (Buffer& r : t.readback) destroyBuffer(r);
         destroyImage(t.lut);
         for (Image& h : t.history) destroyImage(h);
+        destroyBuffer(t.cycle);
     }
     targets_.clear();
     for (FrameResources& f : frames_) {
@@ -267,6 +268,7 @@ void PostProcess::dropTarget(uint32_t target) {
     for (Buffer& r : it->second.readback) destroyBuffer(r);
     destroyImage(it->second.lut);
     for (Image& h : it->second.history) destroyImage(h);
+    destroyBuffer(it->second.cycle);
     targets_.erase(it);
 }
 
@@ -850,8 +852,9 @@ struct TaaParams {
     float input[4], output[4];
     float jitter[4];
     float settings[4];
+    float cycle[4];
 };
-static_assert(sizeof(TaaParams) == 16 * 16);
+static_assert(sizeof(TaaParams) == 17 * 16);
 void copyMatrix(const Mat4& m, float out[16]) { std::memcpy(out, &m.m[0][0], sizeof(float) * 16); }
 }  // namespace
 
@@ -903,7 +906,7 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     const rhi::Pipeline pipeline = computePipeline("taa.csTaa");
     if (!pipeline) return {};
     TargetState& t = targets_[in.target];
-    if (t.historyWidth != in.outputWidth || t.historyHeight != in.outputHeight || !t.history[0].image) {
+    if (t.historyWidth != in.outputWidth || t.historyHeight != in.outputHeight || !t.history[0].image || !t.cycle.buffer) {
         for (Image& h : t.history) destroyImage(h);
         for (Image& h : t.history)
             if (!createImage(h, "TAA History", kHdrFormat,
@@ -911,6 +914,8 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
                              in.outputWidth,
                              in.outputHeight))
                 return {};
+        destroyBuffer(t.cycle);
+        if (!createBuffer(t.cycle, "TAA Cycle", size_t{in.outputWidth} * in.outputHeight * 8, rhi::buffer_usage::Storage, false)) return {};
         t.historyWidth = in.outputWidth;
         t.historyHeight = in.outputHeight;
         t.historyValid = false;
@@ -926,7 +931,10 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     set4(p.jitter, in.jitterX, in.jitterY, valid ? 1.0f : 0.0f, historyScale);
     // feedback: lower = smoother (more history); upscaling needs a bit more of the new frame
     const float upscale = static_cast<float>(in.outputWidth) / static_cast<float>(std::max(cd.width, 1u));
-    set4(p.settings, upscale > 1.01f ? 0.12f : 0.08f, in.sharpness, 1.0f);
+    set4(p.settings, upscale > 1.01f ? 0.12f : 0.08f, in.sharpness, 1.0f, 1.0f / 32.0f);
+    const uint32_t slot = in.phase % kTemporalPhases;
+    set4(p.cycle, static_cast<float>(slot), t.cycleExposure[slot] > 0.0f ? in.preExposure / t.cycleExposure[slot] : 1.0f);
+    t.cycleExposure[slot] = in.preExposure;
     rhi::Buffer uniform = {};
     uint64_t uniformOffset = 0;
     if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
@@ -955,6 +963,12 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
             };
         });
     }
+    RGImportedBuffer cycleState;
+    cycleState.buffer = t.cycle.buffer;
+    cycleState.size = t.cycle.size;
+    cycleState.stages = rhi::stage::ComputeShader;
+    cycleState.access = rhi::access::ShaderStorageWrite;
+    const RGBuffer cycle = g.importBuffer("TAA Cycle", cycleState);
     const RGTexture color = in.color, depth = in.depth, motion = in.motion;
     const uint32_t frameIndex = in.frameIndex, w = in.outputWidth, h = in.outputHeight;
     g.addPass("TAA Resolve", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
@@ -963,6 +977,7 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
         b.read(motion);
         b.read(depth);
         b.write(resolved, RGUsage::StorageWrite);
+        b.write(cycle, RGUsage::StorageReadWrite);
         b.sideEffects();  // next frame reads it even when nothing else does
         return [=, this](RGContext& c) {
             rhi::ResourceSet set = allocateSet(frameIndex);
@@ -976,6 +991,7 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
             sb.textures[2] = c.view(motion);
             sb.textures[3] = c.view(depth);
             sb.storage = c.view(resolved);
+            sb.histogram = c.buffer(cycle);
             writeSet(set, sb);
             c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
             c.cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
