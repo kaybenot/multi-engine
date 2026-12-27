@@ -124,6 +124,7 @@ constexpr BuiltIn kBuiltIns[] = {
     {Stat::GpuInterval, "GPU frame to frame", Unit::Milliseconds, Kind::Value, "Frame"},
     {Stat::TimeStep, "Time step", Unit::Milliseconds, Kind::Value, "Frame"},
     {Stat::MotionError, "Motion error", Unit::Milliseconds, Kind::Value, "Frame"},
+    {Stat::PresentInterval, "Present to present", Unit::Milliseconds, Kind::Value, "Frame"},
 };
 static_assert(std::size(kBuiltIns) == static_cast<size_t>(Stat::Count), "every Stat needs a description");
 

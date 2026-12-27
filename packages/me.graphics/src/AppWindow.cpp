@@ -694,6 +694,12 @@ void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>&
     perf::add(perf::Stat::WaitSwapchain, ft.acquireMs);
     perf::add(perf::Stat::WaitPresent, ft.presentMs);
     perf::add(perf::Stat::CpuRender, recordMs + ft.translateMs + ft.submitMs);
+    // when the picture was handed to the display: the frames can be even and the pictures still come in pairs
+    const auto presented = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                                  std::chrono::duration<double, std::milli>(ft.presentMs));
+    if (presented_ != std::chrono::steady_clock::time_point{})
+        perf::set(perf::Stat::PresentInterval, std::chrono::duration<double, std::milli>(presented - presented_).count());
+    presented_ = presented;
     // what the display got: the generated frames too. A frame's pictures belong to the time since the one before.
     const auto now = std::chrono::steady_clock::now();
     shown_.emplace_back(now, FrameGeneration::instance().takeShown());

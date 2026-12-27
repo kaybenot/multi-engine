@@ -62,6 +62,8 @@ Why a card that takes 16.6 ms does not always make 60 FPS: *GPU frame* counts th
 
 More metrics for recordings and `--benchmark`: `Stat.TimeStep`, `Stat.MotionError`, *GPU queue* (from sending a frame to the card's first work on it), *Camera turn (degrees)* and *Camera move (m)*, the camera's movement in each frame.
 
+The first line of the graphs says how much a frame's length differs from the one before, and the same for the time between two *presents*, when a picture is handed to the display (`Stat.PresentInterval`). Even frames with uneven presents mean that the pictures come in pairs: the FPS are high and the game still does not look smooth. When the display really shows a picture is not measured; [PresentMon](https://github.com/GameTechDev/PresentMon) can tell on Windows.
+
 The GPU time there is an average over the last second. With V-Sync or another frame limit it can be higher than without one, at the same FPS: a graphics card with time to spare lowers its clocks, and the same work takes longer. Compare GPU times with V-Sync off and no frame rate limit.
 
 Your own zones: `using (Profiler.Zone("AI: paths")) { ... }` in C# (`.Arg(text)` / `.Arg(number)` adds a value), `ME_PROFILE_SCOPE("Name")` in C++. A metric of your own goes everywhere at once: `Performance.Metric("AI", Unit.Milliseconds)` is a zone in recordings, a counter in the Modules view, a value in the statistics and a series a `Chart` can bind to by name.

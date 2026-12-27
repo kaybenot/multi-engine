@@ -127,6 +127,9 @@ public enum Stat
     /// passed until the GPU finished it. Near 0 when a movement looks even; it can be negative.
     /// </summary>
     MotionError,
+    /// <summary>Milliseconds from handing the picture before to the display to handing over this one. Even frames whose pictures
+    /// are handed over in pairs do not look smooth.</summary>
+    PresentInterval,
 }
 
 /// <summary>Average, extremes and percentiles of a metric over a window of frames (<see cref="Metric.Stats"/>).</summary>

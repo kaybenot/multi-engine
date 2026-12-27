@@ -113,6 +113,7 @@ enum class Stat : MetricId {
     GpuInterval,      ///< ms from the GPU's end of the frame before to its end of this one: GpuTotal + GpuIdle
     TimeStep,         ///< ms the game moved on by in the frame (its delta time)
     MotionError,      ///< GpuInterval - TimeStep: how far the movement in a picture is from the time it really took (either sign)
+    PresentInterval,  ///< ms from handing the picture before to the display (the start of the present call) to handing over this one
     Count
 };
 constexpr MetricId id(Stat stat) { return static_cast<MetricId>(stat); }

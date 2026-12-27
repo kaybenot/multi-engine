@@ -29,6 +29,7 @@ uint32_t frameParts(std::span<FrameParts> out) {
         p.gpuScene = std::max(valueAt(Stat::GpuTotal, f) - p.gpuUi, 0.0f);
         p.gpuIdle = valueAt(Stat::GpuIdle, f);
         p.motionError = valueAt(Stat::MotionError, f);
+        p.present = valueAt(Stat::PresentInterval, f);
     }
     return n;
 }
@@ -48,14 +49,21 @@ FrameReport frameReport(std::span<const FrameParts> frames) {
         a.gpuScene += p.gpuScene;
         a.gpuUi += p.gpuUi;
         a.gpuIdle += p.gpuIdle;
+        a.present += p.present;
         r.longestMs = std::max(r.longestMs, p.frame());
-        if (i > 0) r.unevenMs += std::abs(p.frame() - frames[i - 1].frame());
+        if (i > 0) {
+            r.unevenMs += std::abs(p.frame() - frames[i - 1].frame());
+            r.presentUnevenMs += std::abs(p.present - frames[i - 1].present);
+        }
         r.motionMs += std::abs(p.motionError);
         r.motionMostMs = std::max(r.motionMostMs, std::abs(p.motionError));
     }
     const float n = static_cast<float>(frames.size());
-    for (float* v : {&a.game, &a.draw, &a.waitGpu, &a.waitDisplay, &a.waitLimit, &a.gpuScene, &a.gpuUi, &a.gpuIdle, &r.motionMs}) *v /= n;
-    if (frames.size() > 1) r.unevenMs /= n - 1.0f;
+    for (float* v : {&a.game, &a.draw, &a.waitGpu, &a.waitDisplay, &a.waitLimit, &a.gpuScene, &a.gpuUi, &a.gpuIdle, &a.present, &r.motionMs}) *v /= n;
+    if (frames.size() > 1) {
+        r.unevenMs /= n - 1.0f;
+        r.presentUnevenMs /= n - 1.0f;
+    }
     r.frameMs = a.frame();
     r.gpuTimed = a.gpu() > 0.0f;
     if (r.frameMs <= 0.0f) return r;
@@ -63,7 +71,7 @@ FrameReport frameReport(std::span<const FrameParts> frames) {
     const float some = r.frameMs * 0.05f;
     if (a.waitLimit > some) r.limit = FrameLimit::FrameRate;
     else if (a.cpu() > r.frameMs * 0.9f) r.limit = FrameLimit::Cpu;
-    else if (r.gpuTimed && a.gpuIdle <= some) r.limit = FrameLimit::Gpu;
+    else if (r.gpuTimed && a.gpu() > r.frameMs * 0.9f) r.limit = FrameLimit::Gpu;
     else if (a.waitDisplay > some && a.waitDisplay >= a.waitGpu) r.limit = FrameLimit::Display;
     else if (r.gpuTimed) r.limit = FrameLimit::Neither;
     else if (a.waitGpu > some) r.limit = FrameLimit::Gpu;
@@ -76,10 +84,10 @@ std::string frameLimitText(const FrameReport& r) {
         case FrameLimit::Gpu:
             return r.gpuTimed ? std::format("Limit: the graphics card, busy {:.1f} of {:.1f} ms", a.gpu(), r.frameMs) : "Limit: the graphics card";
         case FrameLimit::Cpu: return std::format("Limit: the processor, busy {:.1f} of {:.1f} ms", a.cpu(), r.frameMs);
-        case FrameLimit::Display: return "Limit: the display (V-Sync)";
+        case FrameLimit::Display: return std::format("Limit: the display, waited for {:.1f} ms (V-Sync, presenting)", a.waitDisplay);
         case FrameLimit::FrameRate: return "Limit: the frame rate limit";
         case FrameLimit::Neither:
-            return std::format("Lost time: the graphics card stands idle for {:.1f} ms of a frame while the game waits {:.1f} ms", a.gpuIdle, a.waits());
+            return std::format("Lost time: the card is idle for {:.1f} ms while the game waits {:.1f} ms", a.gpuIdle, a.waits());
         case FrameLimit::Unknown: break;
     }
     return {};
