@@ -316,18 +316,18 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     // The same without a jump of the exposure (it follows the light slowly): the sun many times brighter or darker than a frame ago. The
     // last picture would hand the old light on from bounce to bounce, and the exposure would brighten what is left of it.
     bool otherLight = false;
-    if (!in.traced && in.lighting) {
+    if (in.lighting) {
         const SceneLighting& l = *in.lighting;
         const float sun = l.sunIntensity * (l.sunColor[0] + l.sunColor[1] + l.sunColor[2]), before = t.sun;
         otherLight = before >= 0.0f && std::max(sun, before) > kExposureJump * std::max(std::min(sun, before), 1e-3f);
         t.sun = sun;
-        reset = reset || otherLight;
+        reset = reset || (otherLight && !in.traced);  // (rays that go through the scene find the new light themselves)
     }
 
     // last frame's color history: only one made with the depth in alpha and the mips (made with SSGI on)
     const RGTexture history = effects_->colorHistoryHasMips(in.target) ? effects_->colorHistory(g, in.target) : RGTexture{};
     const float historyExposure = effects_->colorHistoryExposure(in.target);
-    const float historyRatio = history && historyExposure > 0.0f && !in.reset && !otherLight ? in.preExposure / historyExposure : 0.0f;
+    const float historyRatio = history && historyExposure > 0.0f && !in.reset && (!otherLight || in.traced) ? in.preExposure / historyExposure : 0.0f;
 
     // parameters: trace + temporal, then one block per filter step (its a-trous step)
     SsgiParams p{};
@@ -346,7 +346,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     // units of the frame it was made in)
     set4(p.filter, growth, in.traced ? std::max(in.traced->brightSample, 0.0f) : 4.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
-    const bool remembers = !in.traced && placeMemory(in, t, in.reset || !wasActive || otherLight, &p.memory);
+    const bool remembers = (!in.traced || in.traced->memory) && placeMemory(in, t, in.reset || !wasActive || otherLight, &p.memory);
     rhi::Buffer ub[1 + kMaxFilterPasses];
     uint64_t uo[1 + kMaxFilterPasses];
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;
@@ -405,6 +405,10 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     const bool traced = in.traced && in.trace && in.trace(rawA, rawB);
     t.changed = traced != t.traced;
     t.traced = traced;
+    if (traced && remembers) {  // for what shines through leaves and curtains: the light on their front is that of the rays
+        recordMemory(in, t, &p.memory);
+        memoryData_[7] = 1.0f;
+    }
     if (!traced) {
         // --- what the trace asks about the surfaces it finds (half resolution; at least 8 pixels: all of its mips exist)
         const uint32_t sw = std::max(full.width >> 1, 8u), sh = std::max(full.height >> 1, 8u);

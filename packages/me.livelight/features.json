@@ -6,7 +6,7 @@
       "area": "Graphics",
       "what": "Bounced light kept on patches of the surfaces in view: calm, also from what is off screen, no bake.",
       "when": "Rooms, doors, a day cycle, generated worlds.",
-      "cost": "RTX 3070 at 1440p, a detailed hall: Low 3 to 3.5, Medium 5, High 5 to 6 ms. Very Low and the settings below cost less.",
+      "cost": "RTX 3070 at 1440p, a detailed hall: Low 3 to 3.5, Medium 5, High 5 to 6 ms. Very Low, the default on every level, and the settings below cost less.",
       "effects": ["surfaceCache"],
       "on": {"quality.surfaceCacheQuality": {"not": 0}},
       "gpu": "surfaceCache",
