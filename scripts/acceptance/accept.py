@@ -1,5 +1,5 @@
 """Acceptance check of the photoreal demo: the faults Kamil described, looked for in the finished game on the real card.
-  accept.py <game exe> <out folder> [sets: rest,motion,night,switches,upscalers,truth or all] [--only text] [--size 2560x1440] [--slow 1]
+  accept.py <game exe> <out folder> [sets: rest,motion,night,switches,upscalers,truth or all; pace] [--only text] [--size 2560x1440] [--slow 1]
 Every case saves its pictures and maps; results.json and index.html (a table with pictures) are written after each case. A case passes
 only when its worst place does. GI off ("Sky only") from the same place is the control: what moves there too is not GI's fault.
 The game's folder is only read; everything is written to the out folder. Stop: create <out>/stop, or end this process (it ends the game)."""
@@ -245,9 +245,34 @@ def upscalers():
                 f = path(name, '.jpg'); cx, cy = ref.width // 2, ref.height // 2; crop = lambda i: i.crop((cx - 640, cy - 360, cx + 640, cy + 360)); m.sheet([crop(ref), crop(im[-1]), crop(mov)], f, 3, 1280, 1.0, ['without', name, 'moving']); im[-1].save(path(name, '.png'))
                 note('Upscaler', name, 'on plain walls: dots < 300 per million, fine detail < 2x, diagonal < 0.25, flicker < 3 steps more; color > 0.85, lifted < 5 L*', v['dots'] < 300 + own and max(rough, rough2) < 2 and max(lean, lean2) < 0.25 and grain < 3 + calm and (v['chroma'] or 1) > 0.85 and v['lift'] < 5, v, [f])
 
-SETS = dict(rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
+def pace():
+    """How even the GPU's work is from frame to frame (a zigzag in the frame graph), at rest and moving. Not in `all`: needs --fps 240 and
+    a card nobody else uses."""
+    token = os.path.join(os.path.dirname(EXE), 'Saved', 'remote-profiler.token')
+    def ask(**k):
+        r = urllib.request.Request(f'http://127.0.0.1:{A.port}/profiler', json.dumps(k).encode(), {'Authorization': 'Bearer ' + open(token).read().strip(), 'Content-Type': 'application/json'})
+        return json.loads(web.open(r, timeout=600).read())
+    if A.fps < 200: sys.exit('pace needs --fps 240')
+    for view in ('arcade', 'door'):
+        for gi, q in [(0, 0), (2, 2), (3, 0), (3, 1), (3, 2), (4, 2)]:
+            for moves in (False, True):
+                name = f"{called(gi, q)}, {view}, {'moving' if moves else 'at rest'}"
+                if not wanted(name): continue
+                do(settings(**HIGH, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(10)
+                if moves: do('turn=12'); wait(1)
+                ask(command='start', maxFrames=2000); wait(6); c = ask(command='stop').get('capture') or {}; do('turn=0'); g, names = c.get('gpu') or [], c.get('names')
+                top = [(names[g[i]], g[i + 3], g[i + 4]) for i in range(0, len(g), 5) if g[i + 2] == 0]  # name, begin and end in ns
+                if len(top) < 60: note('Pace', name, 'a recording of the GPU', False, dict(rows=len(top))); continue
+                mark = max({n for n, _, _ in top}, key=[n for n, _, _ in top].count); begins = sorted(a for n, a, _ in top if n == mark)[3:]
+                t = np.histogram([a for _, a, _ in top], begins, weights=[(b - a) / 1e6 for _, a, b in top])[0]; middle = float(np.median(t)); u = t - t.mean()
+                same = {k: float((u[k:] * u[:-k]).mean() / max(u.var(), 1e-9)) for k in range(2, 13)}; k = max(same, key=same.get)
+                v = dict(gpu_ms=round(middle, 2), slowest_twentieth=round(float(np.percentile(t, 95)), 2), quickest_twentieth=round(float(np.percentile(t, 5)), 2), step=round(float(np.abs(np.diff(t)).mean()), 2),
+                         repeats_every=k if same[k] > 0.4 else None, frames=len(t), row=[round(float(x), 1) for x in t[100:124]])
+                note('Pace', name, 'the slowest twentieth of the frames within 15 % of the middle', v['slowest_twentieth'] < 1.15 * middle, v, control=not gi)
+
+SETS = dict(pace=pace, rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
 start()
 if A.places and A.sets in ('all', 'motion'): sys.exit('motion needs a demo with --pose-log')
-for s in SETS if A.sets == 'all' else A.sets.split(','):
+for s in [k for k in SETS if k != 'pace'] if A.sets == 'all' else A.sets.split(','):
     SETS[s]()
 bad = [r for r in results if r['ok'] is False]; print('invalid:', [r['name'] for r in results if r.get('invalid')]); print(f"{len(bad)} of {sum(r['ok'] is not None for r in results)} checks FAIL", flush=True)
