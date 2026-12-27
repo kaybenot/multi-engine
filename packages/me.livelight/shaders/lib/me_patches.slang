@@ -33,10 +33,11 @@ PatchLight patchRead(LivePatch p)
 }
 static const float LIVE_LAMP_FRAMES = 4.0;
 static const int LIVE_AROUND = 2;             // patches to either side csPatchFilter looks at
+static const float LIVE_LONG = 4.0;  // a patch whose light stays averages so many times what it needs to rest
 static const float LIVE_SHOWN_FRAMES = 6.0;   // what pixels see follows over so many updates
 // Frames of the average that notices changes. A patch with few rays has to look longer: it would take rare bright rays for a lamp and
 // their absence for a door that shuts, forget what it knows and flicker.
-float patchShort() { return clamp(64.0 / lp.patches.x, 6.0, 16.0); }
+float patchShort() { return clamp(96.0 / lp.patches.x, 8.0, 16.0); }
 // The light of the lamps alone, nits: three mantissas of 9 bits and an exponent. u: rounded by chance, as above.
 uint patchPackLamps(float3 light, float3 u)
 {
@@ -363,10 +364,11 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         }
         else  // (as far from the eye as the patch itself, and further with the way: what lights it from afar may be coarse)
             is = liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, liveCoarse(h.t), true, random);
-        const float bright = meLuminance(is), most = lp.history.z * meFrame.exposure.y;
+        // (a surface in the sun is never too bright: with a limit that follows the eye alone, a dark hall lost its light as the eye opened)
+        const float bright = meLuminance(is), most = max(lp.history.z * meFrame.exposure.y, asfloat(liveArguments[4]));
         if (bright > most)
             is *= most / bright;
-        found[liveBin(direction)] += min(bright * meFrame.exposure.x, lp.history.z) * (1.0 + 2.0 * cosine);
+        found[liveBin(direction)] += min(bright, most) * meFrame.exposure.x * (1.0 + 2.0 * cosine);
         tried[liveBin(direction)] += 1.0;
         const float3 ycc = meRgbToYCoCg(is) / (chance * float(rays));
         now.y += ycc.x * float4(0.282095, 0.488603 * direction);
@@ -376,29 +378,35 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
 
     // Averaged over frames. The window grows slowly: the first frames did not know the later bounces yet
     const float up = random.next();
-    float frames = known > 0.0 ? min(known + (known < 4.0 ? 1.0 : known < 16.0 ? 0.25 : 0.5), lp.cache.z) : 1.0;
-    float count = m.count > 0.0 ? min(m.count + (m.count < 4.0 ? 1.0 : m.count < 16.0 ? 0.25 : 0.5), lp.cache.z) : 1.0;
-    // A door opens, a lamp goes out: a short average of the light leaves the long one further behind than its noise explains.
-    // The long one is then cut to about the length of the short one, and grows again.
+    float frames = known > 0.0 ? min(known + (known < 4.0 ? 1.0 : known < 16.0 ? 0.25 : 0.5), lp.cache.z * LIVE_LONG) : 1.0;
+    float count = m.count > 0.0 ? min(m.count + (m.count < 4.0 ? 1.0 : m.count < 16.0 ? 0.25 : 0.5), lp.cache.z * LIVE_LONG) : 1.0;
+    // A door opens, a lamp goes out: a short average of the light runs beside the long one. How far they are apart, in what single
+    // frames are off, says how fast the long one follows: gently, so that chance alone hardly moves it. A threshold that cut the
+    // long one short gave a settled wall a new stain every time chance went over it.
     const float is = now.y.x * (0.282095 * LIVE_SMALL);
     const float shortly = patchShort();
+    float follow = 0.0;
     uint changes = 0;
     const float2 lately = patchFloats(patch.spare.y);  // the short average, how far a frame is off it
     if (known < 4.0 || lately.x == 0.0)
         patch.spare.y = patchHalfs(float2(is, is * 0.5));
     else
     {
-        const float mean = lerp(lately.x, is, 1.0 / shortly), noise = lerp(lately.y, min(abs(is - lately.x), 1.5 * lately.y + 0.02 * lately.x), 0.5 / shortly);
+        const float mean = lerp(lately.x, is, 1.0 / shortly), noise = lerp(lately.y, min(abs(is - lately.x), 3.0 * lately.y + 0.02 * lately.x), 0.5 / shortly);
         const float was = patchFloats(patch.light.x).x * 0.282095;
-        // (rare bright rays look like more light: that takes a clearer difference than less light)
-        if (mean - was > 0.25 * mean + 1.5 * noise || was - mean > 0.1 * was + noise)
+        // (rare bright rays look like more light: that takes a clearer difference than less light. Where something moved lately a
+        // small difference is news and not chance.)
+        const float clear = (mean > was ? 5.0 : 3.0) * (liveAwake(m.anchor) ? 0.4 : 1.0);
+        follow = smoothstep(0.0, 1.0, abs(mean - was) / max(clear * noise + 0.05 * was, 1e-9));
+        if (follow > 0.5)
         {
-            frames = min(frames, shortly);
+            // surely another light: what was gathered before no longer counts
+            frames = min(frames, shortly / follow);
+            count = min(count, shortly / follow);
             ++changes;
-            count = min(count, shortly);
         }
         // half way to that: it looks again in the next frame, rested or not, so that a change is not noticed late for want of looks
-        else if (mean - was > 0.12 * mean + 0.75 * noise || was - mean > 0.05 * was + 0.5 * noise || abs(is - lately.x) > 3.0 * noise)
+        else if (follow > 0.2)
             liveAsk(place, true);
         patch.spare.y = patchHalfs(float2(mean, noise));
     }
@@ -426,7 +434,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
             InterlockedAdd(liveArguments[6], 1);
     }
     const PatchLight before = patchRead(patch);
-    const float part = 1.0 / frames;
+    const float part = max(1.0 / frames, follow / shortly);
     now.y = lerp(before.y, now.y, part);
     now.cocg = lerp(before.cocg, now.cocg, part);
     now.open = lerp(before.open, now.open, part);
@@ -454,7 +462,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     for (uint b = 0; b < pairs; ++b)
         livePatchGuide[first + b] = patchHalfs(float2(guide[b * 2], guide[b * 2 + 1]));
 
-    livePlaces[place].light = lampsNow + lerp(max(m.light - lampsBefore, 0.0), light, 1.0 / count);
+    livePlaces[place].light = lampsNow + lerp(max(m.light - lampsBefore, 0.0), light, max(1.0 / count, follow / shortly));
     livePlaces[place].count = count;
 }
 

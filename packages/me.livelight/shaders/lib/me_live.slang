@@ -637,6 +637,15 @@ uint livePackNormal(float3 n)
 }
 float3 liveUnpackNormal(uint p) { return meOctDecode(float2(p & 0xFFFFu, p >> 16) / 65535.0); }
 
+// Something moved or was switched around here lately. anchor: in the cache's space
+bool liveAwake(float3 anchor)
+{
+    for (uint w = 0; w < 8 && lp.wakes[w].w > 0.0; ++w)
+        if (distance(anchor, lp.wakes[w].xyz) < lp.wakes[w].w)
+            return true;
+    return false;
+}
+
 // Asks for an update of the place (once a frame; when there are more than fit, by chance, so that every one has its turn).
 void liveAsk(uint place, bool urgent, bool now = false)
 {
@@ -658,11 +667,7 @@ void liveAsk(uint place, bool urgent, bool now = false)
         LiveRandom turn = liveRandom(place ^ 0x5A5A5A5Au, lp.table.z);
         if (turn.next() > max(often, asfloat(liveArguments[7])))
         {
-            bool awake = false;
-            const float3 at = livePlaces[place].anchor;
-            for (uint w = 0; w < 8 && !awake && lp.wakes[w].w > 0.0; ++w)
-                awake = distance(at, lp.wakes[w].xyz) < lp.wakes[w].w;
-            if (!awake)
+            if (!liveAwake(livePlaces[place].anchor))
                 return;
         }
     }

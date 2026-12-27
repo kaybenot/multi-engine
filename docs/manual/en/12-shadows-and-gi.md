@@ -140,7 +140,7 @@ Ambient occlusion darkens the light of the surroundings where things are close t
 | Light from the surroundings | What ambient occlusion does |
 |---|---|
 | sky, lightmaps, light probes | everything within *Radius* |
-| surface cache, ray traced light | only what is smaller than they can tell apart, near the camera a few tens of centimetres. This is where their fine shading comes from |
+| surface cache, ray traced light | only what is smaller than they can tell apart: near the camera up to about 75 cm with the surface cache, a few tens of centimetres with ray traced light. This is where their fine shading comes from |
 | screen space (SSGI) | nothing: SSGI works out its own occlusion, so the switch changes nothing |
 
 ## Surface cache GI
