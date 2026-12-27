@@ -258,7 +258,13 @@ rhi::TextureView ScreenSpaceGI::volumeView(uint32_t target) const {
     return frameVolume_ && it != targets_.end() ? it->second.volume.view : noVolume_.view;
 }
 
+rhi::TextureView ScreenSpaceGI::memoryView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return frameMemory_ && it != targets_.end() ? it->second.probes.view : noVolume_.view;
+}
+
 void ScreenSpaceGI::beginView() {
+    std::memset(memoryData_, 0, sizeof(memoryData_));
     frameLight_ = frameChroma_ = frameNormal_ = frameVolume_ = frameMemory_ = frameVoxels_ = {};
     std::memset(frameData_, 0, sizeof(frameData_));
 }
@@ -586,6 +592,9 @@ bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, vo
         }
     }
     std::memcpy(out, &p, sizeof(p));
+    set4(memoryData_, shift.x, shift.y, shift.z, kMemoryVoxel);
+    for (int32_t i = 0; i < kMemoryLevels; ++i)
+        set4(memoryData_ + 4 + 4 * i, static_cast<float>(p.corner[i][0]), static_cast<float>(p.corner[i][1]), static_cast<float>(p.corner[i][2]));
     return true;
 }
 
@@ -640,7 +649,7 @@ void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, RGTexture sur
     constexpr uint32_t v = kMemoryVoxels / 4, n = kMemoryProbes, levels = kMemoryLevels;
     pass("Light Memory See", see_, voxels, v, v, v * levels, true);
     pass("Light Memory Forget", forget_, probes, n / 4, n / 4, n / 4 * levels, false);
-    pass("Light Memory Gather", gather_, probes, n * n * n * levels / 8, 1, 1, false);
+    if (!in.traceMemory || !in.traceMemory(probes)) pass("Light Memory Gather", gather_, probes, n * n * n * levels / 8, 1, 1, false);
     t.voxels.valid = t.probes.valid = true;
     frameMemory_ = probes;
     frameVoxels_ = voxels;

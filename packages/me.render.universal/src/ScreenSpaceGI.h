@@ -70,6 +70,7 @@ public:
         // screen-space GI. The function records the trace into the two images; false: the screen is traced.
         const ExtensionTracing* traced = nullptr;
         std::function<bool(RGTexture lightA, RGTexture lightB)> trace;
+        std::function<bool(RGTexture probes)> traceMemory;  // rays for the memory of light (RendererExtension::recordTracedMemory)
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);
@@ -96,6 +97,10 @@ public:
     rhi::TextureView normalView(uint32_t target) const;
     rhi::TextureView volumeView(uint32_t target) const;  // binding 38
     RGTexture volumeTexture() const { return frameVolume_; }
+    // The probes of the memory of light, which leaves are lit from (binding 39), and where they are (MEFrame::lightMemory, lightMemoryCorner).
+    rhi::TextureView memoryView(uint32_t target) const;
+    RGTexture memoryTexture() const { return frameMemory_; }
+    const float* memoryData() const { return memoryData_; }
     RGTexture lightTexture() const { return frameLight_; }
     RGTexture chromaTexture() const { return frameChroma_; }
     RGTexture normalTexture() const { return frameNormal_; }
@@ -150,7 +155,7 @@ private:
     Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;
     RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameVoxels_;
-    float frameData_[4] = {};
+    float frameData_[4] = {}, memoryData_[16] = {};
     bool ready_ = false;
 };
 

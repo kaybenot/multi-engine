@@ -22,12 +22,13 @@ public:
     bool recordTracedLight(const ExtensionTraceInputs& in, RGTexture lightA, RGTexture lightB) override;
     bool recordTracedReflections(const ExtensionTraceInputs& in, RGTexture screen, RGTexture out) override;
     bool recordTracedShadows(const ExtensionTraceInputs& in, RGTexture out) override;
+    bool recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes) override;
 
     /// Why nothing is traced on this device ("": it is). Without ray tracing units only the surface cache runs.
     static std::string unavailable(const rhi::Caps& caps);
 
 private:
-    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchUpdate, PatchFilter, PatchGather, PatchReflect, PassCount };
+    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchUpdate, PatchFilter, PatchGather, PatchReflect, Memory, PassCount };
     struct Buffer {
         rhi::Buffer buffer = {};
         uint8_t* mapped = nullptr;
@@ -70,6 +71,8 @@ private:
     std::string shaderDirectory_;
     bool ownTree_ = false;       // no ray tracing units: rays walk a tree of our own
     bool patchPipelines_ = false;  // asked for (when a view first wants the surface cache)
+    bool memoryPipeline_ = false;  // asked for (when a view first has screen-space GI)
+    bool cached_ = false;          // this view asks the cache
     bool traces_ = false, patches_ = false;  // this view: live light's rays from the pixels, the surface cache
     uint64_t alignment_ = 256;
     LiveScene scene_;

@@ -115,8 +115,9 @@ struct FrameData {
     float reflectionProbes[4]; // x = 1 there are some (binding 29), y = cube values -> pre-exposed luminance, z = their last mip; w = 1 there are decals (binding 30)
     float sunPattern[3][4]; // the main light's pattern: right (w = its layer + 1, 0: none), up (w = 1 / its size), position
     float lightPatterns[4]; // x = pixels along a side of the maps they are in (binding 30), y = their last mip
+    float lightMemory[16];  // screen-space GI's memory of light (binding 39; ScreenSpaceGI::memoryData)
 };
-static_assert(sizeof(FrameData) == 1520);
+static_assert(sizeof(FrameData) == 1584);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -127,7 +128,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 35;
+constexpr uint32_t kFrameBindings = 36;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

@@ -81,6 +81,51 @@ float meMemoryOpen(Texture3D<float4> voxels, int level, float3 surface, float3 n
     return open;
 }
 
+// Around a place in the air, or a leaf (grid space): the eight probes next to it. `corners`: each level's first voxel, `size`: the side
+// of the first level's.
+MEMemorySample meMemoryInAir(float4 corners[3], float size, Texture3D<float4> probes, float3 position)
+{
+    MEMemorySample sum = meMemoryNone();
+    float left = 1.0;
+    for (int level = 0; level < ME_MEMORY_LEVELS && left > 0.01; ++level)
+    {
+        const float3 p = position / (size * float(ME_MEMORY_RATIO << level)) - 0.5;
+        const float3 first = floor(corners[level].xyz / float(ME_MEMORY_RATIO) + 0.5);
+        const float3 inside = min(p - first, first + float(ME_MEMORY_PROBES - 1) - p);
+        const float share = left * saturate(min(inside.x, min(inside.y, inside.z)));
+        if (share <= 0.0)
+            continue;
+        const int3 base = int3(floor(p));
+        const float3 f = p - float3(base);
+        MEMemorySample m = meMemoryNone();
+        float weights = 0.0;
+        for (int i = 0; i < 8; ++i)
+        {
+            const int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
+            const float4 chroma = probes.Load(int4(meMemoryProbeTexel(base + o, level, 1), 0));
+            const float3 t = select(o == 1, f, 1.0 - f);
+            const float w = t.x * t.y * t.z * chroma.w;
+            if (w <= 0.0)
+                continue;
+            m.light += w * probes.Load(int4(meMemoryProbeTexel(base + o, level, 0), 0));
+            m.known += w * probes.Load(int4(meMemoryProbeTexel(base + o, level, 2), 0));
+            m.chroma += w * chroma.xy;
+            m.sky += w * chroma.z;
+            weights += w;
+        }
+        const float sure = saturate(weights * 8.0);
+        if (sure < 1e-3)
+            continue;
+        const float k = share * sure / weights;
+        sum.light += k * m.light;
+        sum.known += k * m.known;
+        sum.chroma += k * m.chroma;
+        sum.sky += k * m.sky;
+        left -= share * sure;
+    }
+    return sum;
+}
+
 // Around a surface (render space): the eight probes next to it, those behind it, behind a wall and in walls hardly counted.
 MEMemorySample meMemoryAt(MELightMemory lm, Texture3D<float4> probes, Texture3D<float4> voxels, float3 position, float3 normal)
 {

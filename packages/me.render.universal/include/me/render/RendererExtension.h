@@ -208,6 +208,7 @@ struct ExtensionTracing {
     bool light = false;        // the light from the surroundings (replaces screen-space GI and every bake on opaque surfaces)
     bool reflections = false;
     bool sunShadows = false;   // of opaque surfaces
+    bool memory = false;       // the light around the camera, for screen-space GI where the picture has none (recordTracedMemory)
     // light: its image has 1 / divisor of the render resolution in each axis; how it is accumulated and filtered
     uint32_t divisor = 2;
     uint32_t filterPasses = 3;
@@ -217,7 +218,7 @@ struct ExtensionTracing {
     // 0: as small as its pixels). Ambient occlusion beside it reaches this far and no farther, so that nothing darkens twice
     float detail = 0.0f, detailByDepth = 0.0f;
     float minSmoothness = 0.5f;  // reflections: of the surfaces that show them (faded in over 0.15)
-    bool any() const { return light || reflections || sunShadows; }
+    bool any() const { return light || reflections || sunShadows || memory; }
 };
 
 /// The view's images for passes that trace rays from its pixels. All at render resolution.
@@ -287,6 +288,9 @@ public:
     /// lightA, lightB (RGBA16F, at the resolution of `divisor`; a texel stands for the first pixel of its block): what
     /// ssgi.slang's csSsgiTrace writes. False: nothing recorded, the screen is asked instead.
     virtual bool recordTracedLight(const ExtensionTraceInputs& /*in*/, RGTexture /*lightA*/, RGTexture /*lightB*/) { return false; }
+    /// probes: the probes of screen-space GI's memory of light (shaders/lib/me_lightmemory.slang; placed by MEFrame::lightMemory). False:
+    /// nothing recorded, they are filled from what the camera has seen.
+    virtual bool recordTracedMemory(const ExtensionTraceInputs& /*in*/, RGTexture /*probes*/) { return false; }
     /// screen: this frame's screen-space reflections (may be none); out: the same with colors where rays were needed
     /// (rgb pre-exposed, w = -confidence).
     virtual bool recordTracedReflections(const ExtensionTraceInputs& /*in*/, RGTexture /*screen*/, RGTexture /*out*/) { return false; }

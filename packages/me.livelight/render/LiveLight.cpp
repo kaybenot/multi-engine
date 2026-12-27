@@ -42,6 +42,7 @@ constexpr uint32_t kFramesKept = 180;     // a place nobody asks for
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
+constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang), an eighth a frame
 constexpr float kBrightestRay = 12.0f;    // pre-exposed: a white wall in the sun is about 1
 
 // What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..3).
@@ -129,6 +130,7 @@ bool LiveLight::init(SceneRenderer& renderer, const ExtensionInit& in, std::stri
     bind(13, ResourceType::Sampler);
     for (uint32_t i = 14; i <= 16; ++i) bind(i, ResourceType::StorageTexture);
     for (uint32_t i = 17; i <= 20; ++i) bind(i, ResourceType::StorageBuffer);
+    bind(21, ResourceType::StorageTexture);
     setLayout_ = device_->createSetLayout(b, "Live light");
     const rhi::ResourceSetLayout sets[3] = {in.frameSetLayout, setLayout_, in.textureTableLayout};
     if (setLayout_) layout_ = device_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 3), {}, "Live light"});
@@ -144,9 +146,9 @@ bool LiveLight::init(SceneRenderer& renderer, const ExtensionInit& in, std::stri
 
 bool LiveLight::createPipelines(Pass first, Pass end) {
     static constexpr const char* kEntries[PassCount] = {"csLiveSweep", "csLiveArguments", "csLiveUpdate",     "csLiveTrace", "csLiveReflect", "csLiveSun",
-                                                        "csPatchSweep", "csPatchArguments", "csPatchAsk", "csPatchUpdate", "csPatchFilter", "csPatchGather", "csPatchReflect"};
+                                                        "csPatchSweep", "csPatchArguments", "csPatchAsk", "csPatchUpdate", "csPatchFilter", "csPatchGather", "csPatchReflect", "csLiveMemory"};
     for (int i = first; i < end; ++i) {
-        const std::string name = std::string(i < PatchSweep ? "livelight." : ownTree_ ? "surfacecachetree." : "surfacecache.") + kEntries[i];
+        const std::string name = std::string(i == Memory ? (ownTree_ ? "livememorytree." : "livememory.") : i < PatchSweep ? "livelight." : ownTree_ ? "surfacecachetree." : "surfacecache.") + kEntries[i];
         const std::vector<uint32_t> code = readShader(shaderDirectory_ + name + rhi::shaderFileSuffix(device_->caps()));
         const rhi::ShaderModule module = code.empty() ? rhi::ShaderModule{} : device_->createShader({code, {}}, name.c_str());
         if (!module) return false;
@@ -219,7 +221,7 @@ rhi::ResourceSet LiveLight::allocateSet() {
     Frame& f = frames_[frameIndex_];
     for (;; ++f.pool) {
         if (f.pool == f.pools.size()) {
-            const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kPassesPerPool},      {rhi::ResourceType::StorageTexture, kPassesPerPool * 3},
+            const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kPassesPerPool},      {rhi::ResourceType::StorageTexture, kPassesPerPool * 4},
                                            {rhi::ResourceType::StorageBuffer, kPassesPerPool * 10},  {rhi::ResourceType::SampledTexture, kPassesPerPool * 5},
                                            {rhi::ResourceType::Sampler, kPassesPerPool},            {rhi::ResourceType::AccelerationStructure, kPassesPerPool}};
             const std::span<const rhi::PoolSize> all(sizes);
@@ -274,13 +276,19 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
     t.reflections = extras && s.reflections != 0;
     t.sunShadows = extras && s.sunShadows != 0;
     if (!traces_ && gi.surfaceCache) {
-        const Pass end = ownTree_ ? PatchReflect : PassCount;
+        const Pass end = ownTree_ ? PatchReflect : Memory;
         if (!std::exchange(patchPipelines_, true) && !createPipelines(PatchSweep, end)) logError("surface cache: its shaders are missing or do not compile (shaders/surfacecache*.spv)");
         patches_ = pipelinesReady(PatchSweep, end);
     }
     t.light = traces_ || patches_;
+    if (!t.light && gi.screenSpace) {
+        if (!std::exchange(memoryPipeline_, true) && !createPipelines(Memory, PassCount)) logError("screen-space GI: the shader of its rays is missing or does not compile (shaders/livememory*.spv)");
+        t.memory = pipelinesReady(Memory, PassCount);
+    }
     if (!t.any()) return t;
-    if (!prepareCache(q.liveLightPlaces, q.liveLightUpdates, patches_)) return {};
+    // (the probes of screen-space GI ask the cache for nothing: it is only there to be bound)
+    cached_ = t.light || t.reflections || t.sunShadows;
+    if (!prepareCache(cached_ ? q.liveLightPlaces : 1024, cached_ ? q.liveLightUpdates : 64, patches_)) return {};
 
     const float range = patches_ ? env.surfaceCache.range : s.range;
     if (const auto* data = static_cast<const LightData*>(frame.data); data && data->ground) {
@@ -426,7 +434,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         return run;
     });
     view_ = v;
-    if (patches_) return v;  // (recordPatches)
+    if (patches_ || !cached_) return v;  // (recordPatches; recordTracedMemory needs no cache)
     g.addPass("Live Light Places", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.sideEffects();
         if (f.reads) f.reads(b);
@@ -659,6 +667,23 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
                                               rhi::bufferWrite(18, ResourceType::StorageBuffer, now)};
             dispatch(c.cmd, *v, Trace, own, groupsX, groupsY);
             computeBarrier(c.cmd);
+        };
+    });
+    return true;
+}
+
+// The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang).
+bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes) {
+    const std::shared_ptr<View> v = prepareView(in);
+    if (!v || !scene_.complete()) return false;
+    RenderGraph& g = *in.frame->graph;
+    g.addPass("Light Memory Rays", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        if (in.frame->reads) in.frame->reads(b);
+        b.write(probes, RGUsage::StorageReadWrite);
+        return [this, v, probes](RGContext& c) {
+            if (!v->built) return;
+            const rhi::ResourceWrite own[] = {rhi::textureWrite(21, rhi::ResourceType::StorageTexture, c.view(probes), rhi::Layout::General)};
+            dispatch(c.cmd, *v, Memory, own, kMemoryProbes / 8, 1);
         };
     });
     return true;
