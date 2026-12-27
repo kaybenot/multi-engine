@@ -110,7 +110,11 @@ void testDepthPrepass(AppWindow& app, SceneRenderer& scene, const std::string& o
             worstDiff = std::max(worstDiff, maxDiff);
         }
         std::printf("  %-16s %u pixels differ at most (max %d)\n", c.name, worst, worstDiff);
-        CHECK(worst < W * H / 5000);  // (surfaces that meet at the same depth may come out in another order)
+        // Surfaces that meet at the same depth may come out in another order. Deferred: a pixel beside a leaf takes the plane of its
+        // surface from the depth around it (meFacetNormal), and the leaf is in that depth only when it is drawn first.
+        const bool deferred = c.path == RenderPath::Deferred;
+        CHECK(worst < W * H / (deferred ? 400 : 5000));
+        if (deferred) CHECK(worstDiff <= 16);
         app.device().waitIdle();
         scene.setTarget(0);
         for (const SceneRenderer::TargetHandle t : targets) scene.destroyTarget(t);
