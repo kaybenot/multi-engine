@@ -753,14 +753,21 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
                 wides += alike;
             }
         }
-    sum.y /= weights;
-    sum.cocg /= weights;
-    sum.open /= weights;
-    // (narrow and round things have no patches beside them in their plane: the larger ones at the spot, which rays use, know more)
-    for (uint up = 1; up < 3 && weights < 4.0; ++up)
+    // Narrow and round things and folds of cloth have no patches beside them in their plane: the larger ones at the spot, which rays use,
+    // know more. A patch that found nothing by itself would stay a black hole.
+    const bool alone = weights < 4.0;
+    for (uint up = 1; up < 3 && alone; ++up)
     {
         const uint larger = patchAt(from, from, n, min(level + up, 15u));
-        if (larger == LIVE_NONE || larger == place || livePatches[larger].wideKnown == 0)
+        if (larger == LIVE_NONE || larger == place)
+            continue;
+        const PatchLight l = patchRead(livePatches[larger]);
+        const float w = min(patchFrames(livePatches[larger]) / 16.0, 1.0);
+        sum.y += l.y * w;
+        sum.cocg += l.cocg * w;
+        sum.open += l.open * w;
+        weights += w;
+        if (livePatches[larger].wideKnown == 0)
             continue;
         const PatchLight e = patchUnpack(livePatches[larger].wide, livePatches[larger].wideChroma);
         const float its = max(patchShown(livePatches[larger]).y.x, 1e-9), alike = 2.0 * min(shown, its) / max(shown, its);
@@ -768,6 +775,9 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
         wide.cocg += e.cocg * alike;
         wides += alike;
     }
+    sum.y /= weights;
+    sum.cocg /= weights;
+    sum.open /= weights;
     const PatchLight rare = patchUnpack(own.rare, own.rareChroma);
     // (a new patch by what it finds itself, or a curtain that got its light from few rays stayed black for a second)
     const float take = wides > 0.0 ? max(1.0 / (liveAwake(m.anchor) ? 3.0 : LIVE_WIDE), 1.0 / max(patchFrames(own), 1.0)) : 1.0;
