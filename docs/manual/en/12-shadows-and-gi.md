@@ -159,6 +159,17 @@ The surfaces in view are covered with patches, about 24 pixels wide on Medium. E
 | Settle Frames | how many frames a patch averages at least; while its light stays the same it averages longer. Fewer: follows changes faster; more: calmer |
 | Small Detail | how much things smaller than a patch shade what is next to them (looked up on the screen) |
 
+**To make it cheaper (or finer),** every number of a quality can be set on its own, per quality level (*Project Settings → Quality*) or by the game for the player. 0 leaves it to the quality:
+
+| Setting | In the game: `GraphicsSettings.` | Very low | Low | Medium | High |
+|---|---|---|---|---|---|
+| Surface cache patch size (pixels of a 1080p picture) | `SurfaceCachePatchPixels` | 48 | 32 | 24 | 16 |
+| Surface cache rays, of a patch per frame | `SurfaceCacheRays` | 8 | 12 | 16 | 24 |
+| Surface cache rays per frame, at most | `SurfaceCacheFrameRays` | 32,000 | 64,000 | 96,000 | 160,000 |
+| Surface cache resolution | `SurfaceCacheResolution` | a quarter | a quarter | half | half |
+
+Larger patches save the most: twice the size is about a quarter of the patches. The rays per frame bound the cost while the camera turns. The resolution is what separates Low from Medium.
+
 Good to know:
 
 - For the first moments on a map SSGI runs, until what the rays need is built. On cards without ray tracing the engine builds it itself, and animated characters do not give light back there.

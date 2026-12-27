@@ -25,7 +25,7 @@ struct LiveParams
     float4 cache;      // x = size of the smallest places (m), y = distance up to which they are used (m), z = frames a place averages, w = lamps looked at
     float4 shift;      // xyz = render space -> the cache's space; w = pixel size at 1 m
     float4 reflect_;   // x = min smoothness, y = 1 screen-space reflections are there, zw = 1 / size of the reflections
-    float4 sun;        // x = the sun's half angle (radians), y = share of the rays that go where light came from in the last frame, z = groups of pixels in a row
+    float4 sun;        // x = the sun's half angle (radians), y = share of the rays that go where light came from in the last frame, z = groups of pixels in a row, w = the surface cache: one of so many pixels along each axis asks for its patch in a frame
     uint4 table;       // x = places - 1 (a power of two), y = places a frame may update, z = frame, w = frames a place is kept
     uint4 counts;      // x = lamps, y = which request list this frame writes (0, 1), z = first place csLiveSweep looks at, w = room in a list
     // the surface cache (LIVE_PATCHES)
@@ -409,6 +409,19 @@ struct LiveSurface
     bool back;           // the ray met the back of a one-sided surface: no light comes from there
     bool moves;
 };
+
+// The triangle's normal at a hit, on the ray's side.
+float3 liveHitFace(LiveHit h, float3 direction)
+{
+    const LiveInstance i = liveInstances[h.instance];
+    let index = (uint*)(uint64_t(i.indices.x) | (uint64_t(i.indices.y) << 32));
+    let v = (float*)(uint64_t(i.vertices.x) | (uint64_t(i.vertices.y) << 32));
+    const uint a = index[h.triangle * 3] * LIVE_VERTEX, b = index[h.triangle * 3 + 1] * LIVE_VERTEX, c = index[h.triangle * 3 + 2] * LIVE_VERTEX;
+    const float3 pa = float3(v[a], v[a + 1], v[a + 2]), pb = float3(v[b], v[b + 1], v[b + 2]), pc = float3(v[c], v[c + 1], v[c + 2]);
+    const float3 area = cross(mul((float3x3)h.toWorld, pb - pa), mul((float3x3)h.toWorld, pc - pa));
+    const float3 face = dot(area, area) > 1e-20 ? normalize(area) : -direction;
+    return dot(face, direction) > 0.0 ? -face : face;
+}
 
 // cone: how wide the ray is at its hit, m (which mip of the textures).
 LiveSurface liveSurface(LiveHit h, float3 origin, float3 direction, float cone)
