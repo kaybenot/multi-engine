@@ -191,7 +191,7 @@ def switches():
         for gi, q in ((0, 0), (2, 2), (3, 0), (3, 2), (4, 2)):
             for view in ('arcade', 'tree'):
                 on, off = (at(view, settings(gi=gi, giQuality=q, ao=a), 9) for a in (1, 0)); d = m.lightness(m.blocks(off, 8)) - m.lightness(m.blocks(on, 8)); part = float((d > 3).mean() * 100); f = path(f'ao {called(gi, q)} {view}', '.jpg')
-                m.sheet([on, off], f, 2, 1280, 1.0, ['on', 'off']); note('AO', f'{called(gi, q)}, {view}', 'at least 5 % of the picture 3 L* darker, no more than 60 %', 5 <= part <= 60, dict(percent=round(part, 1), strongest=round(float(np.percentile(d, 99.5)), 1), brighter=round(float(np.percentile(d, 0.5)), 1)), [f])
+                m.sheet([on, off], f, 2, 1280, 1.0, ['on', 'off']); note('AO', f'{called(gi, q)}, {view}', 'at least 5 % of the picture 3 L* darker (not over 60 %), corners 8 L*', 5 <= part <= 60 and np.percentile(d, 99.5) >= 8, dict(percent=round(part, 1), strongest=round(float(np.percentile(d, 99.5)), 1), brighter=round(float(np.percentile(d, 0.5)), 1)), [f])
     if wanted('fog'):
         for t in (0, 1):
             for view in ('arcade', 'gallery'):
