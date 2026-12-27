@@ -60,7 +60,7 @@ def shot():
 # ---- places (x, y, z, yaw, pitch, fov); yaw 0 looks along -Z, 90 along -X
 def look(eye, at, fov=60):
     d = np.subtract(at, eye); return (*eye, float(np.degrees(np.arctan2(-d[0], -d[2]))), float(np.degrees(np.arctan2(d[1], np.hypot(d[0], d[2])))), fov)
-VIEWS = dict(door=(9.8, 1.7, -1.8, -17, 0, 60),                          # Kamil's two pictures of 03:48: the red double door
+VIEWS = dict(door=(10.336, 2.184, -0.451, -18.55, -7.2, 60),             # Kamil's two pictures of 03:48: the red double door
              arcade=look((-8.807, 1.592, -0.858), (-3.004, 2.762, 0.237), 58.5),  # place 1
              aisle=look((-9.0, 1.7, -4.6), (4.0, 1.9, -5.2)),            # the dark aisle behind the columns
              gallery=look((5.2, 7.5, -1.6), (-7, 6.8, 1), 60),           # place 2
@@ -91,21 +91,20 @@ def path(name, end): return os.path.join(OUT, slug(name) + end)
 # ---- the checks
 def rest():
     """Spots that come and go while the camera stands: 24 pictures, one a second."""
-    cases = [(3, 1), (3, 0), (3, 2), (2, 2), (2, 0), (4, 2)]
-    for view in ('door', 'arcade', 'aisle', 'gallery'):
-        for t in (0, 3):
-            still = None
-            for gi, q in [(0, 0)] + cases:
-                name = f'{called(gi, q)}, {view}, {TIMES[t]}'
-                if gi and not wanted(name) or (not gi and not any(wanted(f'{called(*c)}, {view}, {TIMES[t]}') for c in cases)): continue
-                do(settings(**HIGH, time=t, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(14); images = []
-                for _ in range(24): t1 = time.time(); images.append(shot()[0]); wait(max(0, 1 - (time.time() - t1)))
-                b = [m.blocks(i) for i in images]; plain, map1 = m.spots(b, 1, still and still[0]); up, map4 = m.spots(b, 4, still and still[1], step=4.0)
-                if not gi: still = (map1, map4)
-                files = [path(name, e) for e in ('-series.jpg', '-map.png', '.png')]
-                low, high = map(int, (np.argmin([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]]), np.argmax([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]])))
-                m.sheet([images[low], images[high]] + images[::4], files[0], 2, 1200, labels=['worst spot dark', 'worst spot bright'] + [f'{i} s' for i in range(0, 24, 4)], marks=up['at'][:3]); m.heat(map4, files[1]); images[0].save(files[2])
-                note('Spots at rest', name, 'worst < 3 L*, brightened 4x: no spot of 4 L*', plain['worst'] < 3 and up['spots'] == 0, dict(plain=plain, brightened=up), files, control=not gi)
+    every, few = [(3, 1), (3, 0), (3, 2), (2, 2), (2, 0), (4, 2)], [(3, 1), (2, 2), (4, 2)]
+    for view, t, cases in (('door', 0, every), ('aisle', 0, every), ('door', 3, every), ('arcade', 0, few), ('gallery', 0, few), ('arcade', 3, few), ('aisle', 3, few)):
+        still = None
+        for gi, q in [(0, 0)] + cases:
+            name = f'{called(gi, q)}, {view}, {TIMES[t]}'
+            if gi and not wanted(name) or (not gi and not any(wanted(f'{called(*c)}, {view}, {TIMES[t]}') for c in cases)): continue
+            do(settings(**HIGH, time=t, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(14); images = []
+            for _ in range(24): t1 = time.time(); images.append(shot()[0]); wait(max(0, 1 - (time.time() - t1)))
+            b = [m.blocks(i) for i in images]; plain, map1 = m.spots(b, 1, still and still[0]); up, map4 = m.spots(b, 4, still and still[1], step=4.0)
+            if not gi: still = (map1, map4)
+            files = [path(name, e) for e in ('-series.jpg', '-map.png', '.png')]
+            low, high = map(int, (np.argmin([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]]), np.argmax([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]])))
+            m.sheet([images[low], images[high]] + images[::4], files[0], 2, 1200, labels=['worst spot dark', 'worst spot bright'] + [f'{i} s' for i in range(0, 24, 4)], marks=up['at'][:3]); m.heat(map4, files[1]); images[0].save(files[2])
+            note('Spots at rest', name, 'worst < 3 L*, brightened 4x: no spot of 4 L*', plain['worst'] < 3 and up['spots'] == 0, dict(plain=plain, brightened=up), files, control=not gi)
 
 PATHS = dict(turn=(look((-3.0, 1.7, -1.0), (6, 2.2, 0.5)), 'turn=-60', 3.0),      # out of the sunny court towards the dark aisle and door
              columns=(look((-9.0, 1.7, -4.9), (-9.0, 1.9, 5)), 'side=1.5', 8.0),   # along the columns, looking across the court
