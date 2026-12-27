@@ -311,11 +311,14 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
 // How many looks a patch gets. More rays for a patch that is new, or its first frames stay as a stain for a while, and for a large one,
 // which many rays ask. When all together want more than there is time for, each gets less: a new hall, where every patch is new, fills
 // evenly.
-uint patchLooks(float known, float size)
+float patchWants(float known, float size)
 {
     const float more = known < 16.0 ? 6.0 : size > 3.9 * lp.cache.x ? 2.0 : 1.0;
-    const float looks = (known < 1.0 ? lp.patches.y : lp.patches.x * more) / float(LIVE_LOOK);
-    return uint(clamp(looks * min(lp.patches.z / max(float(livePatchWork[2]), 1.0), 1.0), 1.0, 63.0));
+    return clamp((known < 1.0 ? lp.patches.y : lp.patches.x * more) / float(LIVE_LOOK), 1.0, 63.0);
+}
+uint patchLooks(float known, float size)
+{
+    return uint(max(patchWants(known, size) * min(lp.patches.z / max(float(livePatchWork[2]), 1.0), 1.0), 1.0));
 }
 
 // What patches need of rays this frame, four at a time ("looks"): each look is a thread of csPatchShoot. A patch that shot all of its
@@ -334,7 +337,7 @@ void csPatchPlan(uint3 id : SV_DispatchThreadID)
     const float size = livePlaces[place].size;
     const uint looks = patchLooks(known, size);
     uint at;
-    InterlockedAdd(livePatchWork[1], uint(float(looks) * max(float(livePatchWork[2]) / lp.patches.z, 1.0) + 0.5));
+    InterlockedAdd(livePatchWork[1], uint(patchWants(known, size)));
     InterlockedAdd(livePatchWork[0], looks, at);
     const uint most = uint(lp.patches.w);
     const bool fits = at + looks <= most;
@@ -761,19 +764,29 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
         const uint larger = patchAt(from, from, n, min(level + up, 15u));
         if (larger == LIVE_NONE || larger == place)
             continue;
-        const PatchLight l = patchRead(livePatches[larger]);
-        const float w = min(patchFrames(livePatches[larger]) / 16.0, 1.0);
+        // (never through a wall thinner than the larger one is large)
+        const LivePlace its = livePlaces[larger];
+        const float3 there = its.anchor - lp.shift.xyz, facing = liveUnpackNormal(its.normal);
+        if (!liveClear(from + n * (0.1 * m.size), there + facing * (0.1 * m.size)))
+            continue;
+        const LivePatch q = livePatches[larger];
+        // (its light as it is shown: smoothed with its own neighbours already, and calmer than what it found itself)
+        PatchLight l = patchShown(q);
+        const float w = min(patchFrames(q) / 16.0, 1.0);
+        if (q.wideKnown != 0)
+        {
+            const PatchLight e = patchUnpack(q.wide, q.wideChroma);
+            const float theirs = max(l.y.x, 1e-9), alike = 2.0 * min(shown, theirs) / max(shown, theirs);
+            wide.y += e.y * alike;
+            wide.cocg += e.cocg * alike;
+            wides += alike;
+            l.y -= e.y * saturate(l.y.x / max(e.y.x, 1e-9));
+            l.cocg -= e.cocg;
+        }
         sum.y += l.y * w;
         sum.cocg += l.cocg * w;
         sum.open += l.open * w;
         weights += w;
-        if (livePatches[larger].wideKnown == 0)
-            continue;
-        const PatchLight e = patchUnpack(livePatches[larger].wide, livePatches[larger].wideChroma);
-        const float its = max(patchShown(livePatches[larger]).y.x, 1e-9), alike = 2.0 * min(shown, its) / max(shown, its);
-        wide.y += e.y * alike;
-        wide.cocg += e.cocg * alike;
-        wides += alike;
     }
     sum.y /= weights;
     sum.cocg /= weights;
