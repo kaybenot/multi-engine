@@ -44,7 +44,7 @@ struct PatchFound  // by a look
     float3 light;  // irradiance / pi
     uint bins;     // of each ray + 1, a byte each
     float3 lamps;
-    float spare;   // 1: there is a surface at the patch's spot
+    uint face;     // the normal of the surface that rays meet at the patch's spot, all ones: there is none
     float4 sent;
 };
 [[vk::binding(21, 1)]] RWStructuredBuffer<uint> livePatchWork;
@@ -54,7 +54,8 @@ static const int LIVE_AROUND = 2;             // patches to either side csPatchF
 static const float LIVE_GUIDE = 0.98;  // how much of what a direction sent is still known after a ray that way
 static const float LIVE_WIDE = 32.0;  // the light of rare bright rays goes from patch to patch about as many times
 static const float LIVE_RARE_FRAMES = 512.0;  // what rare bright rays bring is averaged over so many updates
-static const float LIVE_RAREST = 64.0;  // and one update of a patch that knows its light brings at most so many times that
+static const float LIVE_RAREST = 256.0;  // and one update of a patch that knows its light brings at most so many times that,
+static const float LIVE_RARE_COLOR = 64.0;  // so many times that in its own color, and the rest in the color of the light known there
 static const float LIVE_FAINT = 0.002;  // light on a surface that the eye, as open as it is now, just sees
 static const float LIVE_LONG = 4.0;  // a patch whose light stays averages so many times what it needs to rest
 static const float LIVE_SHOWN_FRAMES = 6.0;   // what pixels see follows over so many updates
@@ -439,7 +440,10 @@ void csPatchShoot(uint3 id : SV_DispatchThreadID)
     const LiveHit back = liveTrace(anchor + n * reach, -n, 0.0, 2.0 * reach);
     if (back.t >= 0.0)
         sure += n * (reach - back.t + 0.004);
-    f.spare = back.t >= 0.0 ? 1.0 : 0.0;
+    // A pixel's normal has the threads of a woven cloth in it. Rays that leave along it into the cloth's own surface find nothing but
+    // darkness, and whole folds showed black blots.
+    const float3 flat = back.t >= 0.0 ? liveHitFace(back, -n) : n;
+    f.face = back.t >= 0.0 ? livePackNormal(flat) : LIVE_NONE;
     float3 p = sure;
     // somewhere on the patch, unless a wall is on the way: shadows inside of a patch come out soft
     // (of its whole cell, wherever the anchor is: see csLiveUpdate)
@@ -450,7 +454,9 @@ void csPatchShoot(uint3 id : SV_DispatchThreadID)
     const LiveHit under = liveTrace(p + n * lift, -n, 0.0, 2.0 * lift);
     if (under.t >= 0.0)
         p += n * (lift - under.t + 0.004);
-    if (under.t < 0.0 || !liveClear(sure, p))
+    // (the same thing, lying the same way: beside a narrow curtain another one hangs in the sun, and its light came through as black holes)
+    const bool same = under.t >= 0.0 && (back.t < 0.0 || (under.instance == back.instance && dot(liveHitFace(under, -n), flat) > 0.5));
+    if (!same || !liveClear(sure, p))
         p = sure;
     lamps = liveLampLight(p, n, uint(lp.cache.w), random) / float(looks);
     for (uint ray = 0; ray < LIVE_LOOK; ++ray)
@@ -481,6 +487,7 @@ void csPatchShoot(uint3 id : SV_DispatchThreadID)
         float chance = matters * (1.0 - share);
         if (share > 0.0)
             chance += share * (guide[liveBin(direction)] + least) / (total * 1.1) * (float(LIVE_BINS) / (4.0 * LIVE_PI));
+        direction -= flat * (2.0 * min(dot(direction, flat), 0.0));
         const LiveHit h = liveTrace(p, direction, 0.0, lp.trace.y);
         float3 is;
         if (h.t < 0.0)
@@ -526,7 +533,8 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     LivePatch patch = livePatches[place];
     float known = patchFrames(patch);
     LiveRandom random = liveRandom(place, lp.table.z * 2 + 1);
-    const bool there = livePatchFound[work & 0x3FFFFFFu].spare > 0.0;
+    const uint face = livePatchFound[work & 0x3FFFFFFu].face;
+    const bool there = face != LIVE_NONE;
     float state = m.spare;
     if (there)
     {
@@ -536,7 +544,20 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     }
     else
         state = state == 0.0 ? LIVE_LOST : state == LIVE_MOVED ? LIVE_NOWHERE : state;
-    const float3 n = liveUnpackNormal(m.normal);
+    // It lies as the surface does, as far as it still belongs to its side of the cell
+    float3 n = liveUnpackNormal(m.normal);
+    if (there)
+    {
+        const float3 flat = liveUnpackNormal(face);
+        for (float part = 1.0; part > 0.2; part -= 0.25)
+        {
+            const float3 between = normalize(lerp(n, flat, part));
+            if (liveFace(between) != liveFace(n))
+                continue;
+            n = between;
+            break;
+        }
+    }
     const float3 anchor = m.anchor - lp.shift.xyz;
     const float3x3 basis = liveBasis(n);
 
@@ -608,13 +629,17 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     {
         const float part = most / now.y.x;
         // (A sunlit leaf seen by a single ray can bring thousands of times the light there is, and colored a whole wall for half a minute.
+        // How bright it is must not be cut as low as its color: a wall that lives on such rays stayed too dark for good.
         // Once the guide knows the way there, rays go often and none weighs as much. While something changes nothing is held back.)
         // (A patch that shows nothing counts as one the eye can just see: a multiple of nothing would keep it black for good. A hall fills
         // with light bounce by bounce, and folds of cloth were past their first updates before any had come.)
         const float least = LIVE_FAINT / max(meFrame.exposure.x, 1e-9);
-        const float limit = known < 16.0 || liveAwake(m.anchor) ? 1.0 : min(LIVE_RAREST * max(0.5 * most, least) / (now.y.x - most), 1.0);
+        const float over = now.y.x - most, shown = max(0.5 * most, least);
+        const bool free = known < 16.0 || liveAwake(m.anchor);
+        const float limit = free ? 1.0 : min(LIVE_RAREST * shown / over, 1.0), own = free ? 1.0 : min(LIVE_RARE_COLOR * shown / over, limit);
         rare.y = now.y * ((1.0 - part) * limit);
-        rare.cocg = now.cocg * ((1.0 - part) * limit);
+        const PatchLight here = patchShown(patch);
+        rare.cocg = now.cocg * ((1.0 - part) * own) + here.cocg * ((limit - own) * over / max(here.y.x, 1e-9));
         now.y *= part;
         now.cocg *= part;
         light *= part;  // (the rest comes with liveWide)
@@ -735,6 +760,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     livePlaces[place].light = lampsNow + lerp(max(m.light - lampsBefore, 0.0), light, max(1.0 / count, follow / shortly));
     livePlaces[place].count = count;
     livePlaces[place].spare = state;
+    livePlaces[place].normal = livePackNormal(n);
 }
 
 // The patches beside a patch know nearly the same light, each from other rays. Together they are as calm as many more rays, and
