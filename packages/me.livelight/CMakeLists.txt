@@ -21,6 +21,8 @@ me_add_package_rendering(
         livelight:csLiveTrace:compute:full
         livelight:csLiveReflect:compute:full
         livelight:csLiveSun:compute:full
+        livememory:csLiveMemory:compute:full
+        livememorytree:csLiveMemory:compute:full
         surfacecache:csPatchSweep:compute:full
         surfacecache:csPatchArguments:compute:full
         surfacecache:csPatchAsk:compute:full
