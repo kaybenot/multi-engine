@@ -195,6 +195,8 @@ public:
     void shutdown();
 
     // ---- frames (WebGpuWindow)
+    // The wait of the next beginFrame() for the GPU, done earlier (WindowBackend::waitForFrame). Milliseconds.
+    double waitForFrame();
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex);
     // Translates the frame's list, then calls `ui` with a render pass on the swapchain image, submits, presents.
     void endFrame(const std::function<void(WGPURenderPassEncoder)>& ui);

@@ -11,11 +11,13 @@
 //       app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, ...); });
 //   }
 //   app.shutdown();
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "me/render/Hdr.h"
@@ -71,6 +73,9 @@ public:
     bool init(const AppWindowSettings& settings, std::string* error);
     void shutdown();
 
+    // Before pollEvents(): waits for the GPU as endFrame() would have to, so that the frame is made from input read after
+    // the wait instead of before it. Returns how long it took in milliseconds (0: the GPU was not the limit).
+    double waitForFrame();
     // Processes pending SDL events (ImGui sees them first). Returns false once the app should
     // quit (requestQuit() was called). handler may be empty.
     bool pollEvents(const std::function<void(const SDL_Event&)>& handler);
@@ -183,6 +188,7 @@ private:
     bool uiBackend_ = false;
     bool sdl_ = false;
     bool quit_ = false;
+    std::vector<std::pair<std::chrono::steady_clock::time_point, uint32_t>> shown_;  // when a frame was presented, its pictures: the last half second
 };
 
 // UI textures (Dear ImGui) for code that draws images in windows (previews, thumbnails, UI

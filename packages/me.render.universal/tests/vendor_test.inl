@@ -151,6 +151,10 @@ int testVendors(const std::string& packagesFolder, const std::string& outPrefix,
     view.deltaTime = 1.0f / 60.0f;
     std::vector<DrawItem> items;
     float height = 0;  // of the camera
+    // work for the graphics card besides the picture: a wall drawn this many times at 4K
+    const SceneRenderer::TargetHandle loadTarget = scene.createTarget();
+    std::vector<DrawItem> loadItems{box({0, 0, 0}, {30.0f, 30.0f, 0.2f}, 1, 1, 1)};
+    int load = 0;
     const auto show = [&](const QualityLevel& q, float x, const char* generator, uint32_t frames) {
         scene.setQuality(q);
         generation.request(device, generator, "", frames);
@@ -165,6 +169,12 @@ int testVendors(const std::string& packagesFolder, const std::string& outPrefix,
         ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(static_cast<ImTextureID>(app.sceneTexture(scene.colorView()))), vp->Pos,
                                                  ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y));
         app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) {
+            if (load > 0) {
+                scene.setTarget(loadTarget);
+                scene.ensureTarget(3840, 2160);
+                for (int i = 0; i < load; ++i) scene.render(cmd, frameIndex, view, loadItems);
+                scene.setTarget(0);
+            }
             scene.setGenerateFrames(true);
             scene.render(cmd, frameIndex, view, items);
             scene.setGenerateFrames(false);
@@ -279,8 +289,51 @@ int testVendors(const std::string& packagesFolder, const std::string& outPrefix,
         CHECK(generation.active() == nullptr);
         if (ScreenWatcher::kWorks) CHECK(off < 0.05);
     }
+
+    // --- the same in a game that keeps the graphics card busy all the time, about 70 frames a second and no pause between
+    // them: the new frames have to be made and shown while the next one is drawn. Shown together with the drawn one they
+    // are hardly ever seen, although they are made: half of the looks should show them.
+    const auto busy = [&](const char* generator, uint32_t frames, double& frameMs, double& shown) {
+        const auto at = [&](int i) { return static_cast<float>(std::abs(i % 24 - 12) - 6) * 16.0f * pixel; };
+        const auto draw = [&](int from, int to) {
+            auto last = std::chrono::steady_clock::now();
+            const auto start = last;
+            for (int i = from; i < to; ++i) {
+                show(level, at(i), generator, frames);
+                const auto now = std::chrono::steady_clock::now();
+                view.deltaTime = static_cast<float>(std::chrono::duration<double>(now - last).count());
+                last = now;
+            }
+            return std::chrono::duration<double, std::milli>(last - start).count() / (to - from);
+        };
+        draw(0, 48);
+        watcher.start();
+        frameMs = draw(48, 288);
+        shown = perf::current(perf::id(perf::Stat::ShownFps));
+        used = generation.frames() == frames;
+        return watcher.stop();
+    };
+    if (ScreenWatcher::kWorks) {
+        double frameMs = 0, shown = 0;
+        for (load = 1; load < 64; load = load * 3 / 2 + 1) {
+            busy("", 0, frameMs, shown);
+            if (frameMs > 13.0) break;
+        }
+        std::printf("  a busy graphics card: %.1f ms a frame\n", frameMs);
+        for (FrameGenerator* g : generation.generators()) {
+            if (!g->available(device, nullptr)) continue;
+            const double share = between(busy(g->id(), 1, frameMs, shown));
+            std::printf("  %-6s busy: %.1f ms a frame, %.0f drawn and %.0f shown a second, %.0f %% of the looks show a new frame%s\n", g->id(), frameMs, 1000.0 / frameMs,
+                        shown, share * 100.0, used ? "" : "  NOT USED");
+            CHECK(used && share > 0.35 && share < 0.65);
+            CHECK(shown > 1.8 * 1000.0 / frameMs);
+        }
+        load = 0;
+    }
     generation.stop();
     device.waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(loadTarget);
     scene.shutdown();
     app.shutdown();
     CHECK(g_vulkanErrors == 0);

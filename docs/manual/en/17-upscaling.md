@@ -50,7 +50,9 @@ What is set lasts until the game ends: save the choice with [Prefs](data.md) and
 - It is for games that already draw about 60 frames per second. Input is read once per drawn frame, so the game does not answer faster, and below 40 the new frames show mistakes.
 - It works in the game's own window, not in the editor's Game view.
 - A split screen, a loading screen and a menu that hides the world show only drawn frames.
-- `Upscaling.ActiveGeneratedFrames` counts new frames per drawn one: a counter of drawn frames shows the lower number.
+- A counter of drawn frames (`Stat.Fps`, the frame time) shows the lower number. `Stat.ShownFps` counts what the display gets, the generated frames too; **F3** in a game build shows both.
+- No new frames? `Upscaling.FrameGenerationProblem` says why, in words for the player, and F3 shows it too.
+- Without V-Sync a picture may tear where the display has no G-Sync or FreeSync, or where the shown frame rate is above its refresh rate. Turn V-Sync on, or limit the drawn frames to less than half the refresh rate. DLSS Frame Generation paces its frames itself and turns V-Sync off.
 
 ## Good to know
 

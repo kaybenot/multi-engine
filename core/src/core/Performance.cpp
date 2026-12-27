@@ -117,6 +117,7 @@ constexpr BuiltIn kBuiltIns[] = {
     {Stat::ServerEntities, "Server entities", Unit::Count, Kind::Value, "Server"},
     {Stat::ServerPlayers, "Server players", Unit::Count, Kind::Value, "Server"},
     {Stat::ServerBytesPerClient, "Server bytes per client", Unit::BytesPerSecond, Kind::Value, "Server"},
+    {Stat::ShownFps, "FPS shown", Unit::PerSecond, Kind::Value, "Frame"},
 };
 static_assert(std::size(kBuiltIns) == static_cast<size_t>(Stat::Count), "every Stat needs a description");
 

@@ -41,6 +41,7 @@ private:
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkSwapchainCreateInfoKHR info_{};
     uint32_t maxRenderWidth_ = 0, maxRenderHeight_ = 0;
+    uint64_t presents_ = 0;    // of AMD's swapchain, when last asked
     uint64_t frame_ = 0;       // AMD's frame number: one more for every prepared frame
     bool prepared_ = false;    // the frame about to be presented has what new frames are made of
     bool on_ = false;          // configured to generate
