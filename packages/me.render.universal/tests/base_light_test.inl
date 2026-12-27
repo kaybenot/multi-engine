@@ -52,6 +52,7 @@ void testBaseLight(AppWindow& app, SceneRenderer& scene, const std::string& outP
     uint32_t draws = 0;
     QualityLevel quality;
     quality.antiAliasing = AntiAliasing::None;
+    quality.ssgiQuality = 4;  // (what High was when the limits below were chosen: a small moving thing is found with fewer samples at the levels under it)
     auto picture = [&](int frames = 2, RenderPath path = RenderPath::ClusteredForward, GpuWork culling = GpuWork::Off) {
         const SceneRenderer::TargetHandle target = scene.createTarget();  // a new one: no history
         scene.setTarget(target);
