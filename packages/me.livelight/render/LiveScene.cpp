@@ -291,7 +291,10 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
             m.indices = device_->bufferAddress(b.indices) + b.indexOffset() + uint64_t{k.mesh.firstIndex} * 4;
             m.triangles = k.mesh.indexCount / 3;
         }
-        if (!there(m)) waiting_.push_back(static_cast<uint32_t>(i));
+        // (a door whose tree comes some frames after it shut: only then does the light change)
+        if (there(m) && k.waited && complete_) moved_.push_back({{k.position[0], k.position[1], k.position[2]}, k.radius});
+        k.waited = !there(m);
+        if (k.waited) waiting_.push_back(static_cast<uint32_t>(i));
         inside_.push_back(static_cast<uint32_t>(i));
     }
     replaced_ = !first && asked > 0 && seen * 2 < asked;
@@ -364,14 +367,25 @@ bool LiveScene::stillThere(const ShownList& shown) const {
 
 // What comes later, a few objects at a time, is something that moved: the patches around it wake.
 void LiveScene::seeWhetherComplete(size_t objects) {
+    constexpr uint32_t kLoading = 1200, kStopped = 20;  // frames
     constexpr uint32_t kPatience = 240;  // frames in which nothing came: a mesh there is no memory for never does
     if (complete_ && stats_.waiting * 2 > objects) complete_ = false;  // (another map)
-    if (complete_) return;
+    if (complete_) {
+        // Still loading: what was there first was whole, but it was not all. When no more comes, light begins anew (LiveLight asks
+        // whether the scene has just become complete).
+        ++sinceComplete_;
+        unchanged_ = objects == objectsBefore_ ? unchanged_ + 1 : 0;
+        objectsBefore_ = objects;
+        if (sinceComplete_ < kLoading && unchanged_ == kStopped && objects * 4 > objectsThen_ * 5) complete_ = false;
+        return;
+    }
     incomplete_ = stats_.waiting < waitingBefore_ ? 0 : incomplete_ + 1;
     waitingBefore_ = stats_.waiting;
     if ((objects > 0 && stats_.waiting == 0) || (incomplete_ > kPatience && stats_.waiting * 10 <= objects)) {
         complete_ = true;
         incomplete_ = 0;
+        sinceComplete_ = unchanged_ = 0;
+        objectsThen_ = objectsBefore_ = objects;
     }
 }
 
