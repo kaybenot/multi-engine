@@ -18,6 +18,7 @@ Game builds for Windows get AMD's files and their license in `Vendor/me.upscalin
 - The interface is drawn over the finished picture; FSR compares the two and keeps the interface sharp.
 - A menu over the whole screen, a loading screen or a split screen shows only drawn frames.
 - The new frames go to the display through Direct3D 12, so that they come at even times while the card draws the next frame. Where the graphics driver cannot do that, FSR presents with Vulkan; the log says which one is used.
+- Known limit: when the graphics card has no time to spare, the frames can still come a little unevenly. If that shows, a limit on the frame rate gives the card some; or try XeSS Frame Generation, which was smoother on the one card compared (RTX 3070).
 - FSR puts one new frame between two drawn ones, whatever number is set.
 
 What a player can change in the game, and the other upscalers: [Upscaling and frame generation](upscaling.md).
