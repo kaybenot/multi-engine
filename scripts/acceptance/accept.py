@@ -114,10 +114,10 @@ def rest():
             m.sheet([images[low], images[high]] + images[::4], files[0], 2, 1200, labels=['worst spot dark', 'worst spot bright'] + [f'{i} s' for i in range(0, 24, 4)], marks=up['at']); m.heat(map4, files[1]); images[0].save(files[2])
             note('Spots at rest', name, 'worst < 3 L*, brightened 4x: no spot of 4 L*', plain['worst'] < 3 and up['places'] == 0, dict(plain=plain, brightened=up), files, control=not gi)
 
-PATHS = dict(turn=(look((-3.0, 1.7, -1.0), (6, 2.2, 0.5)), 'turn=-60', 3.0),      # out of the sunny court towards the dark aisle and door
-             columns=(look((-9.0, 1.7, -4.9), (-9.0, 1.9, 5)), 'side=1.5', 8.0),   # along the columns, looking across the court
-             gallery=(look((-8.0, 7.3, -4.9), (-8.0, 7.0, 5)), 'side=1.5', 8.0),
-             tree=(VIEWS['tree'], 'side=0.25', 6.0))
+PATHS = dict(turn=(look((-3.0, 1.7, -1.0), (6, 2.2, 0.5)), 'turn', -60, 3.0, 8),      # out of the sunny court towards the dark aisle and door
+             columns=(look((-9.0, 1.7, -4.9), (-9.0, 1.9, 5)), 'side', -1.5, 8.0, 8),  # along the columns, looking across the court
+             gallery=(look((-8.0, 7.3, -4.9), (-8.0, 7.0, 5)), 'side', -1.5, 8.0, 9),
+             tree=(VIEWS['tree'], 'side', 0.25, 6.0, 8))                               # begin, what moves, how fast, seconds, exposure (EV)
 def poses():
     rows = []
     for l in open(POSE).read().split('\n')[:-1]:
@@ -125,28 +125,30 @@ def poses():
         if len(v) == 6 and v[0].isdigit(): rows.append([float(x) for x in v])
     return np.array(rows)
 def motion():
-    """Pictures taken while the camera moves against the settled ones from exactly the same places."""
-    for way, (begin, move, seconds) in PATHS.items():
-        base = None
-        for gi, q in [(0, 0), (2, 0), (2, 2), (2, 3), (3, 0), (3, 2), (4, 2)]:
+    """Pictures taken while the camera moves against the settled ones from exactly the same places. A screenshot stops the game for half a
+    second, and the camera jumps after it: so every picture has a run of its own, 1.5 s of undisturbed motion with the picture at the end.
+    The exposure is fixed: what changes is the light, not the camera's eye."""
+    for way, (begin, what, speed, seconds, ev) in PATHS.items():
+        base, cases = None, [(2, 0), (2, 2), (2, 3), (3, 0), (3, 2), (4, 2)]
+        for gi, q in [(0, 0)] + cases:
             name = f'{called(gi, q)}, {way}'
-            if gi and not wanted(name): continue
-            do(settings(gi=gi, giQuality=q) + ',' + pose(begin)); wait(9 if gi else 6); do(move); t = time.time(); taken = []
-            while time.time() - t < seconds * A.slow + 0.25: taken.append(shot())
-            do('side=0,walk=0,turn=0,tilt=0'); wait(0.5); log = poses(); taken = [x for x in taken if x[1] < (t + seconds * A.slow) * 1000]; taken = taken[2::max(1, len(taken) // 9)]
-            values, maps, pairs, settled_all = [], [], [], []
-            for im, at in taken:
-                here = [float(np.interp(at + 1000 / A.fps, log[:, 0], log[:, k])) for k in range(1, 6)]
-                do(pose((*here, begin[5]))); wait(3.5); ref = shot()[0]; v, d = m.moving(m.blocks(im), m.blocks(ref)); v['grain'] = m.fine(im, ref)[0]
-                values.append(v); maps.append(d); pairs += [im, ref]; settled_all.append(ref)
-            if not values: continue
-            w = {k: (min if k in ('whole', 'dark', 'darkest') else max)((v[k] for v in values)) for k in values[0]}
-            level = [v['dark'] for v in values]; w['pumping'] = round(max(level) - min(level), 1); w['edge'] = max((v['edge'] for v in values), key=abs)
+            if gi and not wanted(name) or not gi and not any(wanted(f'{called(*c)}, {way}') for c in cases): continue
+            do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(8); values, maps, pairs = [], [], []
+            for until in np.linspace(min(1.5, seconds), seconds, 6):
+                f = speed * (until - 1.5); x, y, z, yaw, pitch, fov = begin; r = np.radians(yaw)
+                do(pose((x, y, z, yaw + f, pitch, fov) if what == 'turn' else (x + f * np.cos(r), y, z - f * np.sin(r), yaw, pitch, fov))); wait(4)
+                do(f'{what}={speed}'); wait(1.5 + 0.15); im, at = shot(); do('side=0,walk=0,turn=0,tilt=0'); wait(0.5); log = poses()
+                here = [float(np.interp(at + 1000 / A.fps, log[:, 0], log[:, k])) for k in range(1, 6)]; do(pose((*here, fov))); wait(4); ref = shot()[0]
+                im, ref, off = m.align(im, ref); v, d = m.moving(im, ref); values.append(dict(v, shift=off)); maps.append(d); pairs += [im, ref]
+            sides = ('left', 'right', 'top', 'bottom'); far = lambda k: max((v[k] for v in values), key=abs)
+            w = dict(whole=far('whole'), dark=far('dark'), darkest=min(v['darkest'] for v in values), brightest=max(v['brightest'] for v in values), flicker=max(v['flicker'] for v in values), noise=max(v['noise'] for v in values),
+                     pumping=round(max(v['dark'] for v in values) - min(v['dark'] for v in values), 1), **{k: far(k) for k in sides})
             file = path(name, '-motion.jpg'); m.sheet(pairs, file, 2, 1100, labels=sum([[f'moving {json.dumps(v)}', 'settled'] for v in values], [])); worst = int(np.argmax([np.abs(d).max() for d in maps])); hm = path(name, '-motion-map.png'); m.heat(np.abs(maps[worst]), hm)
             if not gi: base = w; note('Motion', name, '', True, w, [file, hm], control=True); continue
-            b = base or {k: 0 for k in w}
-            ok = dict(dark=w['dark'] > b['dark'] - 3, darkest=w['darkest'] > b['darkest'] - 8, brightest=w['brightest'] < b['brightest'] + 8, edge=abs(w['edge']) < abs(b['edge']) + 2, pumping=w['pumping'] < b['pumping'] + 3, grain=w['grain'] < b['grain'] + 3)
-            note('Motion', name, 'beyond Sky only: dark places -3, worst place 8, edge 2, pumping 3 L*, grain 3 steps', all(ok.values()), dict(w, broken=[k for k, v in ok.items() if not v]), [file, hm])
+            b = base; ok = dict(dark=abs(w['dark'] - b['dark']) < 3, darkest=w['darkest'] > b['darkest'] - 8, brightest=w['brightest'] < b['brightest'] + 8, edge=all(abs(w[k] - b[k]) < 3 for k in sides), pumping=w['pumping'] < b['pumping'] + 3,
+                                flicker=w['flicker'] < b['flicker'] + 3, noise=w['noise'] < b['noise'] + 3)
+            note('Motion', name, 'against Sky only: dark places 3 L* either way, worst place 8, each side of the picture 3, pumping 3, flicker of single spots 3, noise 3 steps', all(ok.values()), dict(w, broken=[k for k, v in ok.items() if not v]), [file, hm])
+    do('exposure.minEV=5,exposure.maxEV=14.5')
 
 def night():
     """Light of the day that stays after a change to night, against a night whose light was thrown away and made anew."""
@@ -157,7 +159,7 @@ def night():
             do(settings(time=0, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(10); do(settings(time=3, gi=gi, giQuality=q)); series = []
             for s in (2, 5, 10): wait(s - (series[-1][0] if series else 0)); series.append((s, shot()[0]))
             do(settings(time=3, gi=0, giQuality=q)); wait(4); do(settings(time=3, gi=gi, giQuality=q)); wait(16); ref = shot()[0]
-            d = {s: m.moving(m.blocks(im), m.blocks(ref))[0] for s, im in series}; file = path(name, '-night.jpg'); m.sheet([i for _, i in series] + [ref], file, 2, 1000, labels=['2 s', '5 s', '10 s', 'night from the start'])
+            d = {s: m.moving(im, ref)[0] for s, im in series}; file = path(name, '-night.jpg'); m.sheet([i for _, i in series] + [ref], file, 2, 1000, labels=['2 s', '5 s', '10 s', 'night from the start'])
             note('Noon to night', name, 'after 5 s: whole picture 3 L*, worst place 8', abs(d[5]['whole']) < 3 and d[5]['brightest'] < 8 and d[5]['darkest'] > -8, d, [file])
 
 def scene_light(im, ev):

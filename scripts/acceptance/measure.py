@@ -92,20 +92,23 @@ def heat(travel, path, top=12.0):
     v = np.clip(travel / top, 0, 1); rgb = np.stack([np.clip(v * 2, 0, 1), np.clip(v * 2 - 1, 0, 1), 0 * v], -1)
     Image.fromarray((rgb * 255).astype(np.uint8)).resize((travel.shape[1] * 6, travel.shape[0] * 6), Image.NEAREST).save(path)
 
-def moving(shot, settled):
-    """A picture taken in motion against the settled one from the same place, in L*: positive = brighter in motion. Whole picture, dark
-    third of the settled picture, outer tenth against the middle, and the worst place of about 5 x 5 blocks."""
-    a, b = lightness(smooth(shot, 2)), lightness(smooth(settled, 2)); d = a - b; h, w = d.shape
-    edge = np.ones_like(d, bool); edge[h // 10:-(h // 10), w // 10:-(w // 10)] = False; dark = b <= np.percentile(b, 33)
-    return dict(whole=round(float(d.mean()), 1), dark=round(float(d[dark].mean()), 1), edge=round(float(d[edge].mean() - d[~edge].mean()), 1),
-                darkest=round(float(np.percentile(d, 1)), 1), brightest=round(float(np.percentile(d, 99)), 1)), d
+def align(im, settled, most=64):
+    """Both pictures cut to what they share: one frame of motion can lie between them (phase correlation, whole pixels)."""
+    a, b = (np.asarray(i, np.float32) @ W for i in (im, settled)); f = np.fft.rfft2(a - a.mean()) * np.conj(np.fft.rfft2(b - b.mean()))
+    c = np.fft.irfft2(f / (np.abs(f) + 1e-3), a.shape); near = np.zeros_like(c, bool); near[:most, :most] = near[-most:, :most] = near[:most, -most:] = near[-most:, -most:] = True
+    y, x = np.unravel_index(np.argmax(np.where(near, c, -1)), c.shape); h, w = a.shape; y, x = int(y - h if y > h // 2 else y), int(x - w if x > w // 2 else x)
+    box = lambda y, x: (max(x, 0), max(y, 0), w + min(x, 0), h + min(y, 0))
+    return im.crop(box(y, x)), settled.crop(box(-y, -x)), (x, y)
 
-def fine(im, settled, n=N):
-    """Small dots and grain (below a block): the spread of what is left inside each block after taking off the settled picture, in 8 bit
-    steps; the worst hundredth of the blocks."""
-    d = np.asarray(im, np.int16) @ W - np.asarray(settled, np.int16) @ W; h, w = d.shape[0] // n * n, d.shape[1] // n * n
-    b = d[:h, :w].reshape(h // n, n, w // n, n).transpose(0, 2, 1, 3).reshape(h // n, w // n, -1); s = b.std(2)
-    return round(float(np.percentile(s, 99)), 1), s
+def moving(im, settled):
+    """A picture taken in motion against the settled one from the same place, in L*: positive = brighter in motion. Whole picture, dark
+    third of the settled picture, each side's outer tenth against the middle (the one furthest off), the worst places of about 5 x 5
+    blocks, single blocks that stand out of their neighbourhood (leaves and cloth that flicker), and fine noise the settled picture has not."""
+    a, b = blocks(im), blocks(settled); one = lightness(a) - lightness(b); a, b = lightness(smooth(a, 2)), lightness(smooth(b, 2)); d = a - b; h, w = d.shape; y, x = h // 10, w // 10
+    dark = b <= np.percentile(b, 33); middle = float(d[y:-y, x:-x].mean()); sides = dict(left=d[:, :x], right=d[:, -x:], top=d[:y], bottom=d[-y:]); sides = {k: round(float(v.mean()) - middle, 1) for k, v in sides.items()}
+    t, u = texture(im)[0], texture(settled)[0]
+    return dict(whole=round(float(d.mean()), 1), dark=round(float(d[dark].mean()), 1), **sides, darkest=round(float(np.percentile(d, 1)), 1), brightest=round(float(np.percentile(d, 99)), 1),
+                flicker=round(float(np.percentile(np.abs(one - smooth(one, 2)), 99)), 1), noise=round(float(np.percentile(t - dilate_max(u), 99)), 1)), d
 
 def texture(im, n=64):
     """Fine detail of every 64 x 64 block: (its strength in 8 bit steps, how much it leans to one diagonal, -1..1). Kamil's picture with FSR
