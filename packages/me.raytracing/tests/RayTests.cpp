@@ -351,6 +351,13 @@ void testKnownLight(const Tracing& t) {
         desc.instances[0].objectToWorld = place({0, 1, 0});
         r = t.run(desc, receivers, {.samples = 16});
         CHECK(r[0].light.x == 0.0f);
+        // one that casts no shadow lets the lamp through, but is still there
+        desc.instances[0].castsShadows = false;
+        r = t.run(desc, {receivers[0], receivers[1], {{0, 0.5f, 0}, Receiver::Kind::Ray, {0, 1, 0}, 3}}, {.samples = 16});
+        show("the same behind a box without shadow", r[0], expected);
+        CHECK(near(r[0].light.x, expected, 1e-3f) && near(r[1].light.x, expected / 4, 1e-3f));
+        CHECK(r[0].sky < 1.0f && r[2].sky == 0.0f);
+        desc.instances[0].castsShadows = true;
         desc.instances[0].objectToWorld = place({5, 1, 0});
         desc.lights[0].direct = false;
         r = t.run(desc, receivers, {.samples = 16});

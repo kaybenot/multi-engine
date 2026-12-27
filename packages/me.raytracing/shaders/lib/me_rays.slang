@@ -26,7 +26,7 @@ struct RtInstance
     uint firstTriangle;
     uint rootNode;
     uint firstMaterial;
-    uint flags;  // 1: some triangles let rays through
+    uint flags;  // 1: some triangles let rays through, 2: it casts no shadow
 };
 struct RtMaterial
 {
@@ -43,6 +43,9 @@ static const uint ME_RT_TWO_SIDED = 1;
 static const uint ME_RT_CLIP = 2;
 static const uint ME_RT_COVERAGE = 4;
 static const uint ME_RT_NONE = 0xFFFFFFFFu;
+// what a ray meets: everything, or only what casts shadows
+static const uint ME_RT_ALL = 0xFF;
+static const uint ME_RT_CASTERS = 2;
 
 [[vk::binding(1, 0)]] StructuredBuffer<uint4> rtNodes;  // five per node; not read with ray queries
 [[vk::binding(2, 0)]] StructuredBuffer<RtVertex> rtVertices;
@@ -135,7 +138,7 @@ bool rtStops(uint instance, uint triangle, float2 w, uint seed)
 #if ME_RAY_QUERY
 // ------------------------------------------------------------------------------ ray tracing hardware
 
-RtHit rtTrace(RtRay ray, bool any, uint seed)
+RtHit rtTrace(RtRay ray, bool any, uint mask, uint seed)
 {
     RayDesc desc;
     desc.Origin = ray.origin;
@@ -143,7 +146,7 @@ RtHit rtTrace(RtRay ray, bool any, uint seed)
     desc.Direction = ray.direction;
     desc.TMax = ray.tMax;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(rtScene, any ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE, 0xFF, desc);
+    q.TraceRayInline(rtScene, any ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE, mask, desc);
     while (q.Proceed())
     {
         if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -180,7 +183,7 @@ bool rtHitTriangle(uint triangle, RtSpace s, float tMin, float tMax, out float t
     return rtHitCorners(rtPosition(v.x) - s.origin, rtPosition(v.y) - s.origin, rtPosition(v.z) - s.origin, s, tMin, tMax, t, uv);
 }
 
-RtHit rtTrace(RtRay ray, bool any, uint seed)
+RtHit rtTrace(RtRay ray, bool any, uint mask, uint seed)
 {
     RtHit hit;
     hit.t = -1.0;
@@ -218,6 +221,8 @@ RtHit rtTrace(RtRay ray, bool any, uint seed)
             const uint item = leaves.x + bit;
             if (inside == ME_RT_NONE)
             {
+                if (mask == ME_RT_CASTERS && (rtInstances[item].flags & 2u) != 0)
+                    continue;
                 // an instance: go on in its mesh, the rest later
                 if ((nodes.y & 0xFF000000u) != 0)
                     stack[top++] = nodes;
@@ -269,9 +274,11 @@ RtHit rtTrace(RtRay ray, bool any, uint seed)
 #endif
 
 // The nearest surface along a ray. `seed`: any number of the path's, for surfaces that let a share of the light through.
-RtHit rtNearest(RtRay ray, uint seed) { return rtTrace(ray, false, seed); }
+RtHit rtNearest(RtRay ray, uint seed) { return rtTrace(ray, false, ME_RT_ALL, seed); }
 // Whether something stops the ray before tMax.
-bool rtBlocked(RtRay ray, uint seed) { return rtTrace(ray, true, seed).t >= 0.0; }
+bool rtBlocked(RtRay ray, uint seed) { return rtTrace(ray, true, ME_RT_ALL, seed).t >= 0.0; }
+// The same for the light of a lamp, the sun or a glowing surface: what casts no shadow lets it through.
+bool rtShadowed(RtRay ray, uint seed) { return rtTrace(ray, true, ME_RT_CASTERS, seed).t >= 0.0; }
 
 RtSurface rtSurface(RtHit hit, float3 direction)
 {

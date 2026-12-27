@@ -402,6 +402,7 @@ bool buildRayScene(const RaySceneDesc& desc, const RayBuildSettings& settings, R
         }
         for (size_t s = 0; s < list.size(); ++s)
             if (out.materials[g.firstMaterial + s].flags & 6u) g.flags |= 1u;
+        if (!in.castsShadows) g.flags |= 2u;
         out.instances.push_back(g);
         out.instanceMesh.push_back(in.mesh);
         out.instanceSource.push_back(used[at]);
