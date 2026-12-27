@@ -1015,7 +1015,9 @@ float3 meIndirectDiffuse(float3 positionWS, float3 normalWS) { return meIndirect
 // each read from last frame's color at the mip of its cone (half-angle tan ~ alpha) and weighted by its
 // confidence. rgb = reflected light (this frame's pre-exposure), a = confidence (bilinear).
 // A texel with a negative confidence holds the color itself, what a ray found off the screen (RendererExtension::
-// recordTracedReflections): a mirror's picture, so it fades out where a surface is too rough for one.
+// recordTracedReflections): a mirror's picture, so it fades out where a surface is too rough for one. One of -2 to -3 holds the light
+// of the surface's own roughness (reflections.slang; the confidence is what is below -2): the G-buffer knew it. Where nobody knew it
+// there was one ray for the whole cone, which says little about a rough surface: it fades out there too.
 float4 meReflectionsResolve(float2 uv, float roughness)
 {
     uint w, h;
@@ -1027,12 +1029,20 @@ float4 meReflectionsResolve(float2 uv, float roughness)
     float coneTan = max(roughness, 0.0);
     float3 sum = 0;
     float confidence = 0.0;
+    const float narrow = 1.0 - saturate((roughness - 0.25) / 0.25);
 #if !ME_TIER_COMPAT
     const float sharp = 1.0 - saturate((roughness - 0.1) / 0.15);
 #endif
     for (int i = 0; i < 4; ++i)
     {
         float4 hit = meReflectionsMap.Load(int3(clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), size - 1), 0));
+        if (hit.w < -1.5)
+        {
+            float w = bilinear[i] * saturate(-hit.w - 2.0);
+            sum += hit.rgb * w;
+            confidence += w;
+            continue;
+        }
 #if !ME_TIER_COMPAT  // (rays need the Full tier)
         if (hit.w < 0.0)
         {
@@ -1042,7 +1052,7 @@ float4 meReflectionsResolve(float2 uv, float roughness)
             continue;
         }
 #endif
-        float wgt = bilinear[i] * saturate(hit.w);
+        float wgt = bilinear[i] * saturate(hit.w) * narrow;
         if (wgt <= 0.0)
             continue;
         float mip = clamp(log2(max(hit.z * coneTan, 1.0)), 0.0, meFrame.ssr.w);
