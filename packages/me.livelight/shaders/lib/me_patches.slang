@@ -245,7 +245,7 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID)
     mine.cell = 0;
     mine.what = LIVE_NONE;
     mine.at = 0.0;
-    LivePixel px;
+    LivePixel px = {};
     LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z ^ 0x3C3C3C3Cu);
     uint level = 0, face = 0;
     float size = 0.0;
