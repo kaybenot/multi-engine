@@ -360,6 +360,18 @@ bool LiveScene::stillThere(const ShownList& shown) const {
     return std::all_of(shown.ground.begin(), shown.ground.end(), [&](uint64_t id) { return ground_.contains(id); });
 }
 
+// What comes later, a few objects at a time, is something that moved: the patches around it wake.
+void LiveScene::seeWhetherComplete(size_t objects) {
+    constexpr uint32_t kPatience = 240;  // frames: a mesh there is no memory for never comes
+    if (complete_ && replaced_ && stats_.waiting * 2 > objects) complete_ = false;
+    if (complete_) return;
+    ++incomplete_;
+    if ((objects > 0 && stats_.waiting == 0) || (incomplete_ > kPatience && stats_.waiting * 10 <= objects)) {
+        complete_ = true;
+        incomplete_ = 0;
+    }
+}
+
 // The scene without ray tracing units: trees of our own (LiveTree.h).
 bool LiveScene::buildTree(rhi::CommandList& cmd) {
     using namespace rhi;
@@ -434,8 +446,7 @@ bool LiveScene::buildTree(rhi::CommandList& cmd) {
         known->ground.push_back(id);
         known->objects.push_back(s);
     }
-    if (replaced_ && stats_.waiting * 2 > total) complete_ = false;
-    if (stats_.waiting * 10 <= total && (total > 0 || trees_.waiting() == 0)) complete_ = true;
+    seeWhetherComplete(total);
 
     const LiveTree::Scene* before = trees_.last(index);
     const bool now = before && before->valid && !stillThere(*static_cast<const ShownList*>(before->known.get()));
@@ -562,6 +573,7 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         if (m.structure) builds.push_back({m.structure, geometry});
     }
 
+    seeWhetherComplete(inside_.size() + groundHere_.size());
     if (!waiting_.empty()) std::erase_if(inside_, [&](uint32_t i) { return !kept[i].entry->structure; });
 
     // --- the view's objects

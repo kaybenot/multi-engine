@@ -25,12 +25,14 @@ me_add_package_rendering(
         surfacecache:csPatchArguments:compute:full
         surfacecache:csPatchAsk:compute:full
         surfacecache:csPatchUpdate:compute:full
+        surfacecache:csPatchFilter:compute:full
         surfacecache:csPatchGather:compute:full
         surfacecache:csPatchReflect:compute:full
         surfacecachetree:csPatchSweep:compute:full
         surfacecachetree:csPatchArguments:compute:full
         surfacecachetree:csPatchAsk:compute:full
         surfacecachetree:csPatchUpdate:compute:full
+        surfacecachetree:csPatchFilter:compute:full
         surfacecachetree:csPatchGather:compute:full)
 
 # Rooms, doors, thin walls and mirrors, measured in the picture. Without a graphics card that traces rays: skipped.
@@ -47,4 +49,12 @@ if(ME_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME livelight_tests COMMAND livelight_tests)
     add_test(NAME surface_cache_tests COMMAND livelight_tests --surface-cache)
     add_test(NAME surface_cache_tree_tests COMMAND livelight_tests --tree)
+
+    # Every kind of global illumination while the camera moves (docs/design/gi-in-motion.md): run by hand, minutes on a CPU driver.
+    add_executable(gi_motion tests/GiMotion.cpp)
+    target_include_directories(gi_motion PRIVATE render ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src)
+    target_link_libraries(gi_motion PRIVATE me_livelight me_render me_render_deferred me_raytracing)
+    target_compile_definitions(gi_motion PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    add_dependencies(gi_motion me_shaders)
+    me_warnings(gi_motion)
 endif()

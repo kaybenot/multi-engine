@@ -27,7 +27,7 @@ public:
     static std::string unavailable(const rhi::Caps& caps);
 
 private:
-    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchUpdate, PatchGather, PatchReflect, PassCount };
+    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchUpdate, PatchFilter, PatchGather, PatchReflect, PassCount };
     struct Buffer {
         rhi::Buffer buffer = {};
         uint8_t* mapped = nullptr;
