@@ -567,7 +567,7 @@ In the photorealistic demo (Intel Sponza) an arcade went dark when the sunlit co
 
 **What was built.** Where rays can be traced (package `me.livelight` in the project, [live light](live-light.md): ray tracing units, or its own tree in compute), a grid of probes follows the camera: 16³ probes in each of three levels, 1, 2 and 4 m apart (`shaders/lib/me_lightmemory.slang`, `ScreenSpaceGI::placeMemory`). A cell keeps its texel while the grid moves.
 
-- *Light Memory Rays* (`me.livelight/shaders/lib/me_livememory.slang`): an eighth of the probes a frame, 64 rays each, the mean of the last 32 turns. The directions change from turn to turn and repeat after 32: a probe keeps what each turn found, so in a scene at rest its light does not change at all. (With new directions every time the light of a dark hall wandered for as long as one looked, with the few rays that hit a small sunlit place; with 64 fixed ones it came out 2 stops too dark, as most probes missed it.) When the last four turns differ from what the same rays found a cycle ago (a lamp, a door), the old ones count no more. A hit is lit by the sun and one lamp, each with a shadow ray, by what it emits, and by one of the probes around it that it can see: the bounces. Kept in nits, as harmonics of the first order.
+- *Light Memory Rays* (`me.livelight/shaders/lib/me_livememory.slang`): an eighth of the probes a frame and every new one (§29), 64 rays each, the mean of the last 32 turns. The directions change from turn to turn and repeat after 32: a probe keeps what each turn found, so in a scene at rest its light does not change at all. (With new directions every time the light of a dark hall wandered for as long as one looked, with the few rays that hit a small sunlit place; with 64 fixed ones it came out 2 stops too dark, as most probes missed it.) When two turns in a row find more light than the same rays did a cycle ago, or less (a lamp, a door), the probe has a turn in every frame for a cycle (§29). A hit is lit by the sun and one lamp, each with a shadow ray, by what it emits, and by one of the probes around it that it can see: the bounces. Kept in nits, as harmonics of the first order.
 - Each probe also keeps how far it sees, in a map of 8 × 8 directions (mean and mean of the square, as DDGI does). A place it cannot see does not take its light. Without that the light above a roof came through into the hall under it. A probe far brighter than the usual one of the eight is held back, the more the less it sees of the place: to twice the usual light behind something, to twelve times in the open (usual is the mean of their fourth roots, weighted by what they see). Otherwise a hundredth of the sunlit yard is a white stain in the corner of a dark hall. Where hardly any of the eight can be seen, the guess at the sky is not asked either. The limit is set for each probe: while it was set for their sum, the feet of walls more than 16 m away glowed on the graphics card, because one probe of the 4 m level stood in the sun (end wall of the aisle 10.9 cd/m², now 1.5; the path tracer 1.1).
 - A coarser level fills in only where the finer one has no probe that sees the place: one good probe at the far end of its cell is enough. And it may never be more than four times brighter than what the finer level says. (On the graphics card the corner beside a door still had a white stain: a probe of the second level under the floor, 150 times brighter than all the others, filled in what the one good probe of the first level left open.)
 - The trace asks the picture first. A direction the picture cannot answer takes its light from the eight probes around the pixel, and so do directions that end on a surface without a valid history.
@@ -632,3 +632,45 @@ With Ray traced, a strip of the blue curtain in `gi_motion --path columns` was b
 | turn: flicker of walls / cloth / leaves | 0.27 / 2.5 / 11.3 % | 0.39 / 2.9 / 11.9 % |
 
 Screen space while turning: flicker of cloth 7.5 -> 6.5 %, leaves 10.4 -> 10.3 %, walls the same.
+
+## 29. A probe that starts again is seen
+
+**The fault.** After a quick turn the picture stood still for most of a second, and then a wall lit up at once; in the demo's aisle the vault grew dim and flared up nearly white, the camera standing. The checks until then compared single pictures or slow movements and did not see it; one that saves consecutive frames did (1.2 to 2.4 % of the picture jumped after the stop, right only after 1.8 s).
+
+**The cause.** A probe of the light grid (§26) compared the last four turns with what the same rays had found a cycle ago, and threw its mean of 32 turns away when they differed by a fifth. In a dark hall one ray in hundreds brings most of the light. It can find another value when a leaf moves in its way, or when the probe that lights the place it hits has changed, and that alone can move the average of four turns by more than a fifth. The probe then showed the mean of the few turns after it, a poor guess, and every wall around it jumped. It happened with a camera that never moved as well, and at the same moment. Without any starting again the jumps were gone, and a lamp took a whole cycle to arrive.
+
+**What it does now.**
+
+- The mean is never thrown away, and nothing a turn has found is ever altered. A probe whose turns find more light than a cycle ago twice in a row, or less, has a turn in every frame until its whole cycle has seen the light as it is: half a second. A false alarm costs a few rays and changes nothing in the picture.
+- (Tried first: what the older turns had found was scaled by the change. The next turns were then compared with the scaled values, which was a change again, and with a still camera the light of the arcade pulsed for ever, once in the 256 frames of a cycle. The cloud did not show it, a picture every second on the card did.)
+- How far a probe sees is averaged as before, it only follows faster for a while.
+- A new probe has a turn in every frame, not in every eighth, until its 32 turns are whole. It then knows after half a second, not after four, all the light it will ever find. Before, a ray that met a sunlit place for the first time in a late turn lit a wall up long after the camera had stopped, and with a young grid that was the larger fault of the two. Probes that are not due leave at once.
+- From the mean of the first turns to that of a whole cycle a probe goes a fifth of the way each turn, not at once.
+
+**Measured** in the cloud, the turn to the demo's red door with woven materials, frames after the stop, the share of blocks that step by more than 1.5 L* between pictures three frames apart: a wall that jumped from 39 to 54 L* in one step now stands still, and from the 12th frame on no step is above 0.4 % of the picture (6.4 % at the jump before). The same turn begun 29 frames after the scene came up, when the grid is still young: 0.2 % at most (3.4 % before new probes were quicker).
+
+## 30. Far light is the grid's, near light the picture's
+
+**The fault.** While the camera turned, walls grew brighter and darker, and after the stop they went to another light once more. Not a lag alone: with the camera at rest, two directions 4.5 degrees apart gave the same wall 1 to 1.5 L* of difference, because the picture showed another part of its surroundings. As long as the picture is asked first for everything it holds, every turn is a change of the light.
+
+**What it does now.** Where the light grid (§26) knows a place, a surface found nearer than one step of the grid gives the light the picture has of it, one farther than two and a half steps only covers its directions, and their light is the grid's; between the two it goes over smoothly. The step grows with the distance from the camera (1, 2, 4 m), as the grid does. A surface whose light is not known yet, because it came into view with this frame, takes the grid's as well. Without a grid (no me.livelight, Compat, WebGPU), and over baked light, all is as before.
+
+**Measured** in the cloud with woven materials, each picture of a turn (1.5 degrees a frame) against the same view at rest:
+
+| | before | now |
+|---|---|---|
+| light of walls, two views at rest 4.5 degrees apart, aisle / tree, L* | -1.5 / +1.1 | -0.4 / +0.05 |
+| moving against at rest, the middle of the picture, aisle / tree, L* | +3.0 / -2.0 | +1.4 / +0.4 |
+| at rest against the path tracer, mean error, aisle / tree, stops | 0.59 / 0.85 | 0.59 / 0.66 |
+
+Handing over nearer (0.3 to 1 step) made neither better. What is left comes from the near light and the 30 frames of history. The aisle is 0.2 stops brighter than before in the middle.
+
+**Thin and folded things, of any material.** Leaves, folds of cloth or a grille fill one texel of the light's low resolution with many surfaces, and in motion each frame it shows another of them. Where six of the eight texels around one lie off its plane (three do beyond a straight edge or the corner of a wall, and do not count), light goes over to the grid between a tenth and four tenths of a step already: every fold then has the light of the place, and what is right beside it still darkens it. In the test's hall with leaves of an ordinary material their flicker falls from 7.8 to 5.8 % (a tenth of the places over it); against the path tracer nothing changes (0.60 and 0.67 stops in the aisle and by the tree). Asking the grid from the start brings 4.8 %, but makes them 0.1 stops brighter for want of contact shadows. Letting every pixel of the full picture choose instead brought less (6.5 %), at a cost in every material. Materials of the type Leaves are lit from the grid alone, as before (§26).
+
+## 31. Probes under the floor
+
+**The fault.** A hard white strip along the foot of the far wall in the arcade, on the card up to thirty times brighter than the door above it.
+
+**The cause**, found by coloring the light by where its probe is: probes of the coarse levels under the floor. Below a building that is only its visible surfaces there is nothing, so they see the open sky beneath them and count as probes in the open. The depth they see towards the foot of a wall is blurred over the edge of the floor, and of the few probes that reach such a corner they were the brightest.
+
+**What it does now.** A probe whose rays leave the world downwards (more than a fifth to a half of those that point below the horizon) counts for a five hundredth. Where no other probe is near, as on an island in the sky, all are weighed alike and nothing changes. In the cloud the strip falls from 0.5 to 0.01 cd/m2 with 0.005 by the path tracer; the mean error of the arcade, the aisle and the tree stays (0.43, 0.60, 0.65 stops).
