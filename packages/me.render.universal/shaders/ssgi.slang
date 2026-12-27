@@ -856,15 +856,15 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             // be scaled to: the history grew fourfold every frame, into white squares)
             histWatch.xy = max(histWatch.xy, 0.0);
             known = histLength;
-            // Fireflies: a raw sample far above what the history knows (more than 8 sigma of its own noise plus four
-            // times its mean) is cut down to that; where the light changed, the limit rises with it. (Half its mean, as it once was, kept dark places dark:
+            // Fireflies: a raw sample far above what the history knows (four times its mean plus 8 sigma of its own noise; twice
+            // that for a ray per pixel, sp.filter.y) is cut down to that; where the light changed, the limit rises with it. (Half its mean, as it once was, kept dark places dark:
             // where a small lamp is rarely hit, every hit was cut to next to nothing.) (When the sun is partly hidden, auto exposure
             // brightens the image and the few sunlit patches left become very bright samples that rarely hit: single
             // bright pixels.)
             // (The surface around the pixel counts too, 25 samples of it: a pixel that was not hit for a while knows of no noise, and
             // took away the light of a lamp that is rarely found.)
             float sigma = max(sqrt(max(histMoment - histA.x * histA.x, 0.0)), 5.0 * sqrt(histWatch.z));
-            float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 8.0 * sigma + 1e-4 : 1e6;
+            float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 2.0 * sp.filter.y * sigma + 1e-4 : 1e6;
             float4 meanA;
             float3 meanB;
             float mean = max(ssgiRawMean(id.xy, depth, normal, ragged, cap, meanA, meanB), 0.0);

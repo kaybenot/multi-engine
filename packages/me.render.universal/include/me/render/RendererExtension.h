@@ -214,6 +214,9 @@ struct ExtensionTracing {
     uint32_t divisor = 2;
     uint32_t filterPasses = 3;
     uint32_t maxHistory = 32;  // frames
+    // how far above what a pixel knows a single bright sample may be, times its mean (and twice that, times its noise): the rest is
+    // cut off. Lower is calmer, but light that few samples find is missing
+    float brightSample = 4.0f;
     float intensity = 1.0f;    // multiplies the light from the surroundings
     // light: how small the things are that it knows about: meters, and meters per meter of view depth (the larger one counts;
     // 0: as small as its pixels). Ambient occlusion beside it reaches this far and no farther, so that nothing darkens twice
