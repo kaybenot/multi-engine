@@ -4,6 +4,8 @@ A second render path for the [Universal Render Pipeline](package:me.render.unive
 
 ## Turning it on
 
+A project created with the starting settings **Realistic and detailed** has it on already. Otherwise:
+
 1. Enable the package in the **Package Manager** (it is off by default; it only exists in game clients and the editor).
 2. Project Settings → Rendering → **Render path** → *Deferred* (`"renderPath": "deferred"` in `ProjectSettings/Rendering.json`).
 

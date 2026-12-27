@@ -136,6 +136,7 @@ struct ExtensionFrame {
     float farPlane = 1000.0f;
     const QualityLevel* quality = nullptr;
     bool reflections = false;    // screen-space reflections are on in this view
+    bool leaves = false;         // there are materials that light shines through (SurfaceType::Leaves: leaves, curtains)
     bool ambientOcclusion = false;  // GTAO runs and darkens creases, also of light an extension finds (RendererExtension::tracesLight)
     const std::vector<ShadowCascade>* cascades = nullptr;  // main light cascades drawn this frame (or nullptr)
     ExtensionCulling* culling = nullptr;  // prepare(): takes parts for occlusion culling; stays valid for the draws of this view
@@ -208,7 +209,8 @@ struct ExtensionTracing {
     bool light = false;        // the light from the surroundings (replaces screen-space GI and every bake on opaque surfaces)
     bool reflections = false;
     bool sunShadows = false;   // of opaque surfaces
-    bool memory = false;       // the light around the camera, for screen-space GI where the picture has none (recordTracedMemory)
+    bool memory = false;       // the light around the camera (recordTracedMemory): for screen-space GI where the picture has none, and with
+                               // `light` for what shines through leaves and curtains
     bool memoryReady = false;  // memory: everything that stands there is known to the rays
     // light: its image has 1 / divisor of the render resolution in each axis; how it is accumulated and filtered
     uint32_t divisor = 2;

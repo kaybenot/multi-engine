@@ -299,6 +299,8 @@ Now it is 6 and 3, and what is left changes smoothly.
 
 Kamil asked for a way to have the effect very cheaply. *Very Low* (patches of 48 pixels, 8 rays, at most 32,000 rays a frame, one of four pixels asks for its patch in a frame) comes before *Low*, so the other qualities are 2 to 4 now. In the cloud, after the turn of section 16, its worst color error is 8, less than *Medium* had before that section. Times on the RTX 3070 are still to be measured.
 
+Kamil then compared them in the demo: Very Low looks very good for its price, and what the finer ones add is not worth the frames they take. So every quality level starts with it (until then Very Low, Low, Medium and High on the levels Low to Ultra). A project that has saved its levels keeps its numbers. In the test rooms Very Low is as exact as Medium (typically 0.98 and 0.93 of the path traced light, Medium 0.96 and 0.93). It follows changes more slowly: a second after a door opened 59 % of the light is there (Medium 78 %), two seconds after it shut 24 % is left (Medium 9 %).
+
 A quality level, and a game for its player, can also set the numbers one by one: patch size, rays of a patch, rays of a frame, resolution. The way a quality is made of them stays the engine's.
 
 ## 18. Light through a thin wall, now and then
@@ -311,3 +313,23 @@ The test of a house with thin walls failed about once in 20 runs: a dark room ke
 The spot a patch shoots from is also looked for from a hair above the surface. A ray from the surface itself can miss it and find the other side of a thin wall.
 
 One start in 128 is left, with a thousandth of the bright room's light.
+
+## 19. Light through curtains and leaves
+
+On the graphics card the big red curtain of the demo changed its brightness 13 times with the method: 6.3 cd/m² with light probes, 0.9 with screen space, 0.5 with the surface cache, 0.2 with rays. What the material lets through (35 %) times the light on its sunlit side gives 3 to 14. The light on its front was right with all of them. What came through it was missing: the material took the sky for the light behind it, and as much of it as the *front* is open. Under a vault that is next to nothing.
+
+Harmonics over the whole sphere in the patches or in the shared picture were no way out: a pixel that gathers light does not know its material, and every other surface would pay for them. But the memory of light that screen space keeps ([its §26](ssgi.md#26-light-that-is-not-in-the-picture)) is a grid of probes in the world that know the light from all sides, and what each of them can see.
+
+- Leaves and cloth now take the light behind them from the probes of that grid that stand on the far side (`meLightBehind`). Light probes a map has go first, and where the grid knows nothing all is as before.
+- The surface cache and the ray traced method fill the same grid, but only in a scene with a material that light shines through (`ExtensionFrame::leaves`). The light on the front stays that of their rays (`lightMemoryCorner[0].w`), so nothing is counted twice.
+- Beside them a quarter of the grid's rays is enough: 384 of the 12,288 probes have their turn in a frame, 25,000 rays. New and changed ones have it in every frame, as with screen space ([why](ssgi.md#29-a-probe-that-starts-again-is-seen)). A change is noticed later: a lamp that is switched shows through a curtain after one to two seconds.
+
+**Test**: `livelight_tests --only curtain`, a curtain in the doorway of a dark room, the room behind it in the sun. Against the light the path tracer finds on both sides of the cloth:
+
+| method | before | now |
+|---|---|---|
+| ray traced | -5.7 stops | -0.1 |
+| surface cache, with ray tracing units or its own tree | -5.7 | -0.1 |
+| screen space | -0.8 | +0.5 |
+
+**Limits.** Light that shines through is in the picture, but not in the rays: they take a curtain for a wall, so it does not light the room behind it. The probes stand 1 m apart near the camera, so a fold does not have its own light behind it. What the grid costs beside the surface cache on a graphics card is not measured yet.

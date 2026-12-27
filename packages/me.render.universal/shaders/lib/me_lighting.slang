@@ -726,7 +726,7 @@ MELeafLight meLeafLight(MEBasePlace place, float3 positionWS, float3 normalWS)
     leaf.sh = 0.0;
     leaf.cocg = 0.0;
     leaf.visibility = 1.0;
-    if (meFrame.lightMemory.w <= 0.0 || meBaseComplete(place.light))
+    if (meFrame.lightMemory.w <= 0.0 || meFrame.lightMemoryCorner[0].w > 0.5 || meBaseComplete(place.light))
         return leaf;
     const float rest = 1.0 - place.probes.weight;
     if (rest > 0.001)
@@ -755,6 +755,24 @@ MELeafLight meLeafLight(MEBasePlace place, float3 positionWS, float3 normalWS)
     return leaf;
 }
 #endif
+// The light on the other side of something thin (/ pi, pre-exposed), and how far it is known (w: 0..1), from the memory of light: of the
+// probes around the place, those behind it. normal: of its shape, on the side that is seen. n: with the bumps.
+float4 meLightBehind(float3 positionWS, float3 normal, float3 n)
+{
+#if ME_LEAF_LIGHT
+    if (meFrame.lightMemory.w <= 0.0)
+        return 0.0;
+    const MEMemorySample m = meMemoryAt(meFrame.lightMemoryCorner, meFrame.lightMemory.w, meMemoryLight, meMemoryDistances, positionWS + meFrame.lightMemory.xyz, -normal);
+    const float known = saturate(m.known);
+    if (known <= 0.001)
+        return 0.0;
+    const float light = max(0.282095 * m.light.x - 0.488603 * 2.0 / 3.0 * dot(m.light.yzw, n), 0.0);
+    const float3 color = max(meYCoCgToRgb(float3(light, m.chroma * (light / max(m.light.x, 1e-6)))), 0.0);
+    return float4(color * (meFrame.ssgi.y * meFrame.exposure.x / known), known);
+#else
+    return 0.0;
+#endif
+}
 
 // The screen-space GI of a point, upsampled from its low resolution: the 4 texels around the point
 // weighted bilinearly x by depth (the point's own view depth against each texel's) x by normal; when
@@ -1205,7 +1223,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 #if ME_SURFACE_TYPE != ME_SURFACE_COAT
     float3 coatEnvironment = 0;
 #endif
-    float3 ambient = meTypeAmbient(b, s.light, positionWS, placeNormal, indirect, environment, coatEnvironment, visibility < 0.0 ? 1.0 : visibility) * occlusion;
+    float3 ambient = meTypeAmbient(b, s.light, positionWS, placeNormal, indirect, meLightBehind(positionWS, placeNormal, b.n), environment, coatEnvironment, visibility < 0.0 ? 1.0 : visibility) * occlusion;
 #else
     float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
     float3 ambient = (b.diffuseColor * indirect + ambientSpecular) * occlusion;

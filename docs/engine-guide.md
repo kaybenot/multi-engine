@@ -120,7 +120,7 @@ MyGame/
 
 A project does not contain the path to the engine. The editor writes it to `Library/Engine.props` when it opens the project. Without the editor (e.g. on a CI server), the environment variable `MULTI_ENGINE_DIR` is enough.
 
-Every file in `Assets/` gets a `.meta` file with a stable id. Components refer to models and prefabs by that id (`AssetRef` in C#), so renaming or moving a file breaks nothing. You create a new project in the editor (File → New Project...) from a template in `templates/`. It starts with a sun, a sky, automatic exposure, tonemapping and ambient occlusion, and with ready-made profiles for day, sunset, night and interiors ([Volumes](../packages/me.rendering/Documentation~/en/volumes.md)).
+Every file in `Assets/` gets a `.meta` file with a stable id. Components refer to models and prefabs by that id (`AssetRef` in C#), so renaming or moving a file breaks nothing. You create a new project in the editor (File → New Project...) from a template in `templates/`, with starting settings for the kind of game: standard, realistic, stylized, or browser and weak computers (`templates/project-presets.json`: settings, packages and changes to the template's files; the dialog, `--preset`, the tool `project_create` and the hub all read it). It starts with a sun, a sky, automatic exposure, tonemapping and ambient occlusion, and with ready-made profiles for day, sunset, night and interiors ([Volumes](../packages/me.rendering/Documentation~/en/volumes.md)).
 
 ### Content packages
 

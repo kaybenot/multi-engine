@@ -62,6 +62,8 @@ public:
     // Returns false when there is nothing to draw into (minimized, swapchain being recreated).
     // Before the input is read: the wait beginFrame() has to do anyway (AppWindow::waitForFrame). Milliseconds.
     double waitForFrame();
+    void holdSubmits(bool on) { holdSubmits_ = on; }  // AppWindow::holdSubmits
+    WindowBackend::Held held() const { return held_; }
     bool beginFrame(Frame& out);
     // Translates the frame's commands, then drawTarget records what goes on the swapchain image (a color attachment
     // meanwhile); submits both and presents. Only the second part waits for the image: the display may still show it,
@@ -319,6 +321,8 @@ private:
     bool ensureOffscreenTarget();
     void destroyOffscreenTarget();
     bool offscreen_ = false;
+    bool holdSubmits_ = false;
+    WindowBackend::Held held_;
     bool offscreenDrawn_ = false;  // a frame was drawn into the image at its current size
     VkExtent2D offscreenExtent_{};
     rhi::Texture offscreenTexture_;

@@ -803,9 +803,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool objectMotion = temporal || generate || wantMotionBlur;
     if (!wantMotionBlur) target.pastViews.clear();
     float jitterX = 0.0f, jitterY = 0.0f;
+    uint32_t phase = 0;
     if (temporal) {
-        const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : 8u;
-        const uint32_t i = target.frame++ % phases + 1;
+        const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : PostProcess::kTemporalPhases;
+        phase = target.frame++ % phases;
+        const uint32_t i = phase + 1;
         temporalFrame.jitterX = halton(i, 2) - 0.5f;
         temporalFrame.jitterY = halton(i, 3) - 0.5f;
         jitterX = (halton(i, 2) - 0.5f) * 2.0f / static_cast<float>(width_);
@@ -933,6 +935,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     extensionFrame.farPlane = view.farPlane;
     extensionFrame.quality = &quality_;
     extensionFrame.ambientOcclusion = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
+    // (all there are, not only those in view: what is behind a curtain has to be known when it comes into view)
+    extensionFrame.leaves = std::ranges::any_of(materials_, [&](const GpuMaterial& m) {
+        return m.alive && m.shader < shaders_.size() && shaders_[m.shader].meta && shaders_[m.shader].meta->state.surface == SurfaceType::Leaves;
+    });
     extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
     extensionFrame.frameSet = &build_.frameSet;
     extensionFrame.frameOffset = &build_.frameOffset;
@@ -1912,6 +1918,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             t.prevViewProj = prevViewProj;
             t.jitterX = jitterX * 0.5f;
             t.jitterY = jitterY * 0.5f;
+            t.phase = phase;
             t.preExposure = preExposure_;
             t.sharpness = quality_.taaSharpness;
             t.reset = cameraCut;

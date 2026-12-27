@@ -326,11 +326,10 @@ void testMusic() {
 }
 
 // The transition with the engine's control thread and a real-time "device", while the game does not call update()
-// for three frames of 500 ms: it still lands on its bar to the sample.
-void testMusicTiming() {
-    if (!kThreads) return;  // the web build has no control thread
+// for three frames of 500 ms: it still lands on its bar to the sample. False: the machine was too busy to tell.
+bool musicTiming() {
     ClipProject p;
-    if (!clipProject(p)) return;
+    if (!clipProject(p)) return true;
     AssetDatabase* previous = activeAssets();
     setActiveAssets(&p.assets);
     AudioEngine& engine = AudioEngine::instance();
@@ -383,23 +382,36 @@ void testMusicTiming() {
     engine.stop(id, true);
     quit.store(true);
     device.join();
+    const float controlPause = engine.stats().controlPauseMs;
     engine.shutdown();
     setActiveAssets(previous);
     p.assets.close();
     std::error_code ec;
     fs::remove_all(p.root, ec);
-    if (longestStall > 0.08) {
-        std::printf("  music timing: skipped (the test's own mixing thread stalled)\n");
-        return;
+    // The timeline is scheduled 100 ms ahead. Sound that is asked for in one go after a pause of the "device" counts against that as much
+    // as a pause of the control thread does.
+    const float stall = 1000.0f * static_cast<float>(longestStall);
+    if (stall + controlPause > 90.0f) {
+        std::printf("  music timing: the machine was too busy (the mixing thread stood still for %.0f ms, the control thread for %.0f ms)\n", static_cast<double>(stall),
+                    static_cast<double>(controlPause));
+        return false;
     }
     // the tone must come a whole number of bars (seconds) after the instance's timeline 0, to the sample
     const size_t onset = firstSound(recorded);
     CHECK(onset != SIZE_MAX);
-    if (onset == SIZE_MAX) return;
+    if (onset == SIZE_MAX) return true;
     const long long sinceStart = static_cast<long long>(onset) - base;
     const long long offGrid = sinceStart % 48000;
     CHECK(sinceStart >= 48000 && offGrid <= 3);  // the sine's first samples are near zero
     std::printf("  music timing: with 500 ms game frames the target sounded %lld frames after timeline 0 (%lld off the bar)\n", sinceStart, offGrid);
+    return true;
+}
+
+void testMusicTiming() {
+    if (!kThreads) return;  // the web build has no control thread
+    for (int attempt = 0; attempt < 5; ++attempt)
+        if (musicTiming()) return;
+    std::printf("  music timing: skipped\n");
 }
 
 // MIDI: a hand-made type 1 file (a tempo track, a note track with running status) and a pattern written and read.

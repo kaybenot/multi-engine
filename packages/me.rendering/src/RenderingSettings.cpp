@@ -425,7 +425,6 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.contactShadowSteps = 6;
     low.ssgiQuality = 1;
     low.liveLightQuality = 0;
-    low.surfaceCacheQuality = 1;
     low.liveLightPlaces = 1u << 17;
     low.liveLightUpdates = 8u << 10;
     low.liveLightCharacters = 8;
@@ -451,7 +450,6 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.contactShadowSteps = 8;
     medium.ssgiQuality = 2;
     medium.liveLightQuality = 1;
-    medium.surfaceCacheQuality = 2;
     medium.liveLightUpdates = 8u << 10;
     medium.liveLightCharacters = 16;
     medium.maxDecals = 256;
@@ -473,7 +471,6 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.contactShadowSteps = 16;
     ultra.lodPixelError = 0.5f;
     ultra.liveLightQuality = 3;
-    ultra.surfaceCacheQuality = 4;
     ultra.liveLightPlaces = 1u << 19;
     ultra.liveLightUpdates = 32u << 10;
     ultra.liveLightCharacters = 64;

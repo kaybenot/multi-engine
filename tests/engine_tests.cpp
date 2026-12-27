@@ -9250,6 +9250,31 @@ static void testFramePacer() {
     }
     const Result slowCpu = run(true, 5 * kMs, 12 * kMs, kMs);  // the CPU is the limit: nothing sleeps
     CHECK(slowCpu.frame < 12.05);
+
+    // Frames handed over one at a time (AppWindow::holdSubmits): the wait stands before the submit and says how early it came.
+    auto held = [](int64_t gpu, int64_t cpu, int64_t swing) {
+        FramePacer pacer;
+        constexpr int kFrames = 4000, kWarm = 400;
+        constexpr int64_t kWake = 100'000;  // from the GPU's end to the next frame's start
+        int64_t now = 0, end = 0, wait = 0, from = 0;
+        double sum = 0;
+        for (int i = 0; i < kFrames; ++i) {
+            now += pacer.delay(wait);
+            if (i == kWarm) from = now;
+            const int64_t input = now;
+            now += cpu;
+            wait = std::max<int64_t>(end - now, 0);
+            now += wait + kWake;
+            end = now + gpu + (i * 7919 % 201 - 100) * swing / 100;
+            if (i >= kWarm) sum += static_cast<double>(end - input) * 1e-6;
+        }
+        return Result{static_cast<double>(now - from) * 1e-6 / (kFrames - kWarm), sum / (kFrames - kWarm)};
+    };
+    for (const int64_t gpu : {4 * kMs, 14 * kMs, 33 * kMs}) {
+        const Result one = held(gpu, kMs, kMs);
+        CHECK(one.frame < static_cast<double>(gpu) * 1e-6 * 1.02 + 0.15);  // only the moment between two frames is lost
+        CHECK(one.delay < static_cast<double>(gpu) * 1e-6 + 4.5);
+    }
 }
 
 // The frame rate limit's arithmetic, on a made-up clock.
