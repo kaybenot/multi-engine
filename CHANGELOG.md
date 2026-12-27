@@ -6,77 +6,56 @@ section from the titles of the pull requests merged since the previous release; 
 
 ## [0.10.0] - 2026-12-27
 
-- Draw scenes without probes, decals and lightmaps with smaller shaders (#169)
-- Light probes in generated worlds fill faster and without long frames (#170)
-- Shadows of lamps skip objects hidden behind walls (#175)
-- Texture streaming: sharp textures only where they are seen, within a memory limit (#176)
-- HDR on the display: HDR10 and scRGB with player calibration (#177)
+Realistic rendering: global illumination without a bake, HDR, sharper textures within a memory limit, calmer pictures and smoother frames.
+
+**Light**
+
+- Global illumination in four ways, chosen by the map, the quality level or the player: baked, screen space, surface cache (new) or ray traced. The surface cache also runs on cards without ray tracing units; its new quality Very Low is the default (#182, #185, #200, #214, #222, #229, #231, #232, #234)
+- Screen-space global illumination: right brightness, steady while the camera moves and after it stops, cheaper Medium and High. The High of 0.9.1 is now called Ultra (#186, #191, #204, #212, #227, #228, #235, #241)
+- Ray traced light is cheaper and closer to the truth in the shade. It is marked as experimental: dark halls can come out too dark, and leaves flicker while the camera turns (#208, #224, #233, #237, #244)
+- Ambient occlusion also works beside the surface cache and ray traced light (#203)
+- Light shines through curtains and leaves with every live method; glass and smoke take the light of the place they stand in (#209, #243)
+- Light probes: right light on curtains and leaves, no colored blotches in dark rooms, faster in generated worlds (#170, #236, #242)
+- Fog is lit by its surroundings: clear shade, visible sunbeams with volumetric fog (#220)
+- The sun no longer shines past thin doors, no bright lines in the shadows of lamps, the sky's light follows a switch from day to night at once (#199, #211, #225)
+- Reflection probes show a new bake at once; live ones cost less CPU time (#190)
+- Screen-space reflections of rough surfaces have the right strength and do not flicker; cheaper with Deferred (#217, #223, #251)
+
+**Picture**
+
+- HDR on the display: HDR10 and scRGB with calibration by the player (#177, #189)
+- Texture streaming: sharp textures only where they are seen, within a memory limit (#176, #202)
 - Lens flares and cheap light shafts as volume effects (#178)
-- Loading screens: a game's own picture, from code without a change of map, and heavy work in pieces (#181)
-- Surface cache global illumination, and a choice between the methods (#182)
+- Depth of field rewritten: no grain, clean edges, several times fewer samples, automatic focus (#201, #207, #210, #213, #218, #226, #230)
+- Motion blur that looks the same at every frame rate (#218, #230, #238)
+- Plants keep their density from far away (#197)
+- Curtains and leaves no longer show what is behind them (#196)
+- No diagonal stripes with DLSS and FSR, no flashes of thin details with TAA (#219, #246)
+
+**Smoothness and speed**
+
+- Even frames without V-Sync and a shorter delay between input and picture (#192, #240, #245)
+- XeSS and FSR Frame Generation keep an even pace on a busy graphics card. FSR can still be a little uneven (#239, #248, #249)
+- Hidden surfaces are not lit, lamp shadows are cheaper, Deferred lights leaves and curtains once per pixel, simple scenes use smaller shaders (#169, #175, #198, #216)
+- Frame time graphs: where a frame's time goes on the CPU and the GPU (#247)
+
+**Games and tools**
+
+- Loading screens: a game's own picture, also from code without a change of map, moving while a map loads (#181, #184)
 - Blend shapes for faces: import, Inspector, C#, clips and Animation Studio (#180)
-- Loading screens keep moving while the engine loads a map (#184)
-- Surface cache: right light in dim rooms, and bounced light that follows switched lamps (#185)
-- Screen-space GI: no more blotches from leaking sky, rooms and lamps lit as strongly as they should be (#186)
-- The AI tool material_create works without a shader again (#188)
-- Fix Vulkan errors and a wrong depth buffer when HDR is switched in a running game (#189)
-- Reflection probes show a new bake at once, live ones cost less CPU time (#190)
-- Screen-space GI finds its light with far fewer memory reads (#191)
-- Even frames without V-Sync, and a correct average FPS (#192)
-- AI assistants see what the engine can do (engine_features) (#194)
 - Anti-aliasing and render path can be changed while playing (#193)
-- Stop curtains and leaves from showing what is behind them (#196)
-- Fix thin bright lines in the shadows of point lights (#199)
-- Depth of field: several times fewer samples, no grain, sharp things stay sharp (#201)
-- Keep preloaded textures within the texture memory limit (#202)
-- Run ambient occlusion beside surface cache and live light (#203)
-- Depth of field: no glow around sharp bright things in front of a blur (#207)
-- Light only what is visible, and cheaper lamp shadows (#198)
-- Calmer surface cache GI in detailed scenes (#200)
-- Glass and smoke take the light of the place they stand in (#209)
-- Depth of field: no glowing rim on bright things a little out of focus (#210)
-- Steady screen-space GI: no flicker on cloth, no squares (#204)
-- Cheaper live ray traced light in detailed scenes (#208)
-- Plants keep their density when drawn from far away (#197)
-- The sun no longer shines past thin doors (#211)
-- Depth of field: smooth edges of leaves and twigs in front of a blur (#213)
-- Cheaper surface cache GI with a still camera, no sky light in closed corners (#214)
-- Cheaper Medium and High for screen-space GI, the old High becomes Ultra (#212)
-- Deferred: leaves and curtains are lit once per pixel, up to twice as fast in detailed scenes (#216)
-- Screen-space reflections: cheaper with Deferred, no bright grains on rough surfaces (#217)
-- Motion blur that looks the same at every frame rate, automatic focus for depth of field (#218)
-- No diagonal stripes with DLSS and FSR: noise changes every frame (#219)
-- Fog lit by its surroundings: clear shade, visible sunbeams with volumetric fog (#220)
-- Surface cache GI: calm light in dark halls, ambient occlusion that shows (#222)
-- No bright dots on cloth and other bumpy surfaces in the shade (#223)
-- Depth of field: no dots on sharp edges before a blurred wall (#226)
-- The sky's light changes at once when day is switched to night (#225)
-- Live light: right light in the shade at noon (#224)
-- Global illumination no longer flickers from rare bright rays in dark places (#227)
-- Surface cache: no more spots that come and go in dark halls (#229)
-- Motion blur without outlines of twigs, depth of field with soft leaves (#230)
-- Surface cache: no black folds in curtains, rays traced side by side (#231)
-- Ray traced light no longer leaves dark halls too dark (#233)
-- Surface cache: a fixed limit for the rays of a frame (#232)
-- Screen space GI knows the light around the camera: no darkening while turning, calm leaves (#228)
-- Screen space GI: the feet of far walls no longer glow (#235)
-- Curtains that come into view no longer stay dark with ray traced light (#237)
-- Light probes: no sunlight on the shaded side of curtains and leaves, no colored blotches in dark rooms (#236)
-- Motion blur: no sharp crumbs of twigs and leaves in a tree one walks past (#238)
-- Frame generation: show how many frames the display gets, and why none are generated (#239)
-- Shorter delay between input and picture when the graphics card is the limit (#240)
-- Surface cache: Very Low quality, settings for games, no colored spots after a move, even curtains (#234)
-- Light probes: curtains and leaves that light shines through no longer look like torn foil (#242)
-- Ray traced light is marked as experimental (#244)
-- Screen space GI: steady light while the camera moves and after it stops (#241)
-- Frame time graphs: where each frame's time goes on the CPU and the GPU, and single long frames (#247)
-- XeSS Frame Generation: smooth and without tearing when the graphics card is busy (#248)
-- Even pictures on Windows: a frame goes to the graphics card when the one before is done (#245)
-- Light shines through curtains and leaves with every live light method; the surface cache starts at Very Low (#243)
-- TAA: thin details no longer flash while the camera stands still (#246)
 - Starting settings for new projects, chosen by the kind of game (#250)
-- Screen-space reflections of rough surfaces: right strength, no flicker (#251)
-- FSR Frame Generation: steadier frames on a busy graphics card (presents with Direct3D 12) (#249)
+- AI assistants see what the engine can do (`engine_features`), and `material_create` works without a shader again (#188, #194)
+
+**When you update a project**
+
+- Packages with C++ code must be built again (package ABI 123).
+- Models are imported once more, which takes a while in a large project.
+- Baked light probes still load; bake them again for the better light.
+- A quality level with screen-space global illumination on High gets the new, cheaper High. Ultra is the old one.
+- With Clustered Forward, screen-space reflections fade out on rough surfaces (smoothness below 0.5). Deferred keeps them.
+- Motion blur is longer at high frame rates. *Made For (FPS)* 0 gives the old length.
+- Projects with FSR are asked to download its libraries again; until then FSR works as before.
 
 ## [0.9.1] - 2026-12-26
 
