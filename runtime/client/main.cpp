@@ -703,6 +703,8 @@ ClientRun runClient(int argc, char** argv) {
     frame.configure({&renderer, &game.packages(), "Client", false});
     FrameLimiter limiter;
     FramePacer pacer;
+    const char* const tried = std::getenv("ME_FG_TRY");  // FOR MEASURING ONLY
+    const bool paceGenerator = tried && std::string_view(tried).find("fsr-pace") != std::string_view::npos;
     // from reading the input to the GPU's end of the frame made from it; only known when the GPU is the limit
     const perf::MetricId inputDelay = perf::metric("Input to picture", perf::Unit::Milliseconds, perf::Kind::Value, "Frame");
     int64_t inputAt[rhi::Device::kFramesInFlight] = {};
@@ -711,7 +713,7 @@ ClientRun runClient(int argc, char** argv) {
 #ifndef __EMSCRIPTEN__
         // The GPU first, then the input: the other way round every frame shows input that is a wait older.
         // (Frame generators bring a wait of their own, in pollEvents.)
-        if (lowLatency > 0 && !render::FrameGeneration::instance().active()) {
+        if (lowLatency > 0 && (!render::FrameGeneration::instance().active() || paceGenerator)) {
             const bool holds = app.holdSubmits(lowLatency > 2);
             double blocked = app.waitForFrame();
             if (holds && lowLatency > 2) blocked += app.held().ms;  // the wait stands before the submit then

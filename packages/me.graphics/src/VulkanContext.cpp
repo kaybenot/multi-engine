@@ -1150,7 +1150,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
     frameTimes_.translateMs = lastTranslateMs_;
     held_ = {};
-    if (holdSubmits_ && !generator_ && !offscreen_) {
+    if (holdSubmits_ && (!generator_ || tryingFrameGeneration("fsr-pace")) && !offscreen_) {
         // The frame before, and its present, get the GPU to themselves (AppWindow::holdSubmits). With the driver presenting
         // through DXGI (NVIDIA, Windows), a present stood behind the frame that was queued after it.
         ME_PROFILE_WAIT("Wait for GPU (before the submit)");
