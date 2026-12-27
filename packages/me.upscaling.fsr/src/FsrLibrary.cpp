@@ -14,50 +14,75 @@ const std::vector<std::string>& files() {
     return list;
 }
 
-bool installed() {
+const std::vector<std::string>& direct3DFiles() {
+    static const std::vector<std::string> list = {"amd_fidelityfx_framegeneration_dx12.dll", "amd_fidelityfx_loader_dx12.dll"};
+    return list;
+}
+
+namespace {
+
+bool found([[maybe_unused]] const std::vector<std::string>& names) {
 #ifdef _WIN32
-    return !findVendorFiles(kPackage, kSdkVersion, files()).empty();
+    return !findVendorFiles(kPackage, kSdkVersion, names).empty();
 #else
     return false;
 #endif
 }
 
-const Library& library(std::string* why) {
-    static Library lib;
-    static std::string problem;
-    static bool tried = false;
-    if (!tried) {
+struct Loaded {
+    Library lib;
+    std::string problem;
+    bool tried = false;
+
+    const Library& get([[maybe_unused]] const std::vector<std::string>& names, std::string* why) {
+        if (!tried) {
 #ifdef _WIN32
-        const std::filesystem::path folder = findVendorFiles(kPackage, kSdkVersion, files());
-        if (folder.empty()) {
-            problem = "AMD's FSR files are not installed";  // (asked again: they may be downloaded meanwhile)
-        } else {
-            tried = true;
-            void* loader = nullptr;
-            for (const std::string& file : files()) {
-                loader = native::open(folder / file, &problem);
-                if (!loader) break;
+            const std::filesystem::path folder = findVendorFiles(kPackage, kSdkVersion, names);
+            if (folder.empty()) {
+                problem = "AMD's FSR files are not installed";  // (asked again: they may be downloaded meanwhile)
+            } else {
+                tried = true;
+                void* loader = nullptr;
+                for (const std::string& file : names) {
+                    loader = native::open(folder / file, &problem);
+                    if (!loader) break;
+                }
+                if (loader) {
+                    lib.create = reinterpret_cast<PfnFfxCreateContext>(native::symbol(loader, "ffxCreateContext"));
+                    lib.destroy = reinterpret_cast<PfnFfxDestroyContext>(native::symbol(loader, "ffxDestroyContext"));
+                    lib.configure = reinterpret_cast<PfnFfxConfigure>(native::symbol(loader, "ffxConfigure"));
+                    lib.query = reinterpret_cast<PfnFfxQuery>(native::symbol(loader, "ffxQuery"));
+                    lib.dispatch = reinterpret_cast<PfnFfxDispatch>(native::symbol(loader, "ffxDispatch"));
+                }
+                if (!lib) {
+                    problem = "AMD's FSR library could not be loaded: " + (problem.empty() ? std::string("it is another version") : problem);
+                    logWarn("{}", problem);
+                    lib = {};
+                }
             }
-            if (loader) {
-                lib.create = reinterpret_cast<PfnFfxCreateContext>(native::symbol(loader, "ffxCreateContext"));
-                lib.destroy = reinterpret_cast<PfnFfxDestroyContext>(native::symbol(loader, "ffxDestroyContext"));
-                lib.configure = reinterpret_cast<PfnFfxConfigure>(native::symbol(loader, "ffxConfigure"));
-                lib.query = reinterpret_cast<PfnFfxQuery>(native::symbol(loader, "ffxQuery"));
-                lib.dispatch = reinterpret_cast<PfnFfxDispatch>(native::symbol(loader, "ffxDispatch"));
-            }
-            if (!lib) {
-                problem = "AMD's FSR library could not be loaded: " + (problem.empty() ? std::string("it is another version") : problem);
-                logWarn("{}", problem);
-                lib = {};
-            }
-        }
 #else
-        tried = true;
-        problem = "FSR runs on Windows only";
+            tried = true;
+            problem = "FSR runs on Windows only";
 #endif
+        }
+        if (why && !lib) *why = problem;
+        return lib;
     }
-    if (why && !lib) *why = problem;
-    return lib;
+};
+
+}  // namespace
+
+bool installed() { return found(files()); }
+bool direct3DInstalled() { return found(direct3DFiles()); }
+
+const Library& library(std::string* why) {
+    static Loaded loaded;
+    return loaded.get(files(), why);
+}
+
+const Library& direct3DLibrary(std::string* why) {
+    static Loaded loaded;
+    return loaded.get(direct3DFiles(), why);
 }
 
 VkDeviceContext deviceContext(VulkanContext& context) { return {context.device(), context.physicalDevice(), vulkanDeviceProcAddr()}; }

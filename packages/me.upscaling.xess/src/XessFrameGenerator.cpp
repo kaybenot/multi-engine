@@ -41,9 +41,9 @@ void XessFrameGenerator::marker(FrameMarker marker, uint64_t frame) {
 }
 
 VkResult XessFrameGenerator::createSwapchain(VulkanContext& context, const VkSwapchainCreateInfoKHR& info, VkSwapchainKHR* swapchain, std::string* error) {
-    auto made = std::make_unique<Presenter>(*this);
+    auto made = std::make_unique<Presenter>(*this, maxFrames_);
     std::string why;
-    if (!made->create(context, info, maxFrames_, why)) {
+    if (!made->create(context, info, why)) {
         made->destroy(context);
         if (error) *error = why;
         return VK_ERROR_INITIALIZATION_FAILED;

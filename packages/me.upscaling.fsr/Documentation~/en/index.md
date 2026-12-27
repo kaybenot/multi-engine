@@ -5,7 +5,7 @@ AMD FidelityFX Super Resolution for the [Universal Render Pipeline](package:me.r
 ## Turning it on
 
 1. Enable the package in the **Package Manager**.
-2. In its details, under **Vendor files**, read AMD's license, accept it and press **Download** (about 73 MB). The files are kept in your user folder and serve every project on this computer. Restart the editor.
+2. In its details, under **Vendor files**, read AMD's license, accept it and press **Download** (about 103 MB). The files are kept in your user folder and serve every project on this computer. Restart the editor. After an engine update that added files, press **Download** again.
 3. *Project Settings → Quality*, in every level that should use it: **Upscaler** → *AMD FSR*, or *Automatic* for the best one on each player's card. **Upscaling quality** sets how small the scene is drawn, **Upscaling sharpness** sharpens the result.
 4. For frame generation set **Generated frames** to 1.
 
@@ -17,6 +17,7 @@ Game builds for Windows get AMD's files and their license in `Vendor/me.upscalin
 - New frames make motion smoother, but input is read once per drawn frame. Start from about 60 drawn frames per second.
 - The interface is drawn over the finished picture; FSR compares the two and keeps the interface sharp.
 - A menu over the whole screen, a loading screen or a split screen shows only drawn frames.
+- The new frames go to the display through Direct3D 12, so that they come at even times while the card draws the next frame. Where the graphics driver cannot do that, FSR presents with Vulkan; the log says which one is used.
 - FSR puts one new frame between two drawn ones, whatever number is set.
 
 What a player can change in the game, and the other upscalers: [Upscaling and frame generation](upscaling.md).

@@ -7,7 +7,7 @@ endif()
 
 me_add_package(
     TARGET me_upscaling_fsr
-    SOURCES src/FsrLibrary.cpp src/FsrUpscaler.cpp src/FsrFrameGenerator.cpp src/FsrPackage.cpp
+    SOURCES src/FsrLibrary.cpp src/FsrUpscaler.cpp src/FsrFrameGenerator.cpp src/FsrPresenter.cpp src/FsrPackage.cpp
     RUNTIME_FACTORY createFsrPackage)
 if(TARGET me_upscaling_fsr)
     target_include_directories(me_upscaling_fsr SYSTEM PRIVATE third_party/fidelityfx)

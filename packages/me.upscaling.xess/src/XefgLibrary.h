@@ -111,10 +111,6 @@ struct FgLibrary {
     decltype(&::xellSleep) xellSleep = nullptr;
     decltype(&::xellAddMarkerData) xellAddMarkerData = nullptr;
 
-    // Windows' own, loaded here so that the engine does not need Direct3D 12 to start
-    PFN_D3D12_CREATE_DEVICE createDevice = nullptr;
-    HRESULT(WINAPI* createFactory)(UINT, REFIID, void**) = nullptr;
-
     bool loaded = false;
     explicit operator bool() const { return loaded; }
 };
