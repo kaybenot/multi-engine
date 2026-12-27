@@ -49,9 +49,11 @@ public:
     void recordOcclusion(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                          RGTexture normals, bool temporal = true, float detail = 0.0f, float detailByDepth = 0.0f);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
-                           RGTexture normals, float preExposure, const std::function<bool(RGTexture screen, RGTexture out)>& traced = {}, bool screen = true);
+                           RGTexture normals, float preExposure, const std::function<bool(RGTexture screen, RGTexture out)>& traced = {}, bool screen = true,
+                           float minSmoothness = 0.0f);
     // traced: fills `out` with `screen` (this frame's SSR, may be none) and what rays found in addition
-    // (RendererExtension::recordTracedReflections). screen: false: no screen-space reflections, only traced ones.
+    // (RendererExtension::recordTracedReflections). screen: false: no screen-space reflections, only traced ones. minSmoothness: of the surfaces
+    // that show reflections (the G-buffer's normals know it: the others get no ray).
     // ---- shared screen-space resources (docs/design/ssgi.md §3), per target
     // Starts a view: forgets the graph handles of the last one (call before recording its passes).
     void beginView();
@@ -275,7 +277,7 @@ private:
     };
     // The reflections found on the screen (SSR): recordReflections' first step.
     void recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
-                                 RGTexture depth, RGTexture normals, float preExposure);
+                                 RGTexture depth, RGTexture normals, float preExposure, float minSmoothness);
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format = rhi::Format::RGBA16Float,
                 rhi::VisualizeHint visualize = rhi::VisualizeHint::None);
     void destroyTarget(TargetState& t);

@@ -34,7 +34,7 @@ Forward and deferred surfaces share one depth buffer, so they hide each other co
 
 Ambient occlusion, screen-space reflections, contact shadows and screen-space GI need the depth and the normals of the opaque objects before these are lit. Clustered Forward draws every opaque object an extra time for that, in the depth prepass. Deferred does not: the effects read the **G-buffer**, and the prepass only draws what stays forward (unlit graphs, custom depth states, terrains). It disappears when a scene has none of those.
 
-The effects also see more than the prepass knows: the normals of **normal maps** (reflections follow the bumps, creases in a normal map get their occlusion). So with these effects on, normal-mapped materials can look slightly different in the two paths; everything else looks the same.
+The effects also see more than the prepass knows: the normals of **normal maps** (reflections on smooth surfaces follow the bumps, creases in a normal map get their occlusion). So with these effects on, normal-mapped materials can look slightly different in the two paths; everything else looks the same.
 
 ## MSAA
 
