@@ -24,6 +24,7 @@
 #include "Graph.h"
 #include "LiveLightRendering.h"
 #include "StandardLitGraph.h"
+#include "SurfaceGraphs.h"
 #include "me/core/Log.h"
 #include "me/raytracing/RaySceneData.h"
 #include "me/raytracing/RayTracer.h"
@@ -644,6 +645,74 @@ void testMirror(Stage& s) {
     s.renderer.destroyShader(shader);
 }
 
+// A curtain in the doorway of a dark room, the sunlit room behind it: light shines through the cloth, whichever way the light is found.
+void testCurtain(Stage& s) {
+    std::printf("light through a curtain\n");
+    me::shadergraph::Graph graph;
+    std::string error;
+    CHECK(me::shadergraph::fromJson(me::editor::surfaceGraph(SurfaceType::Leaves), graph, &error));
+    const ShaderHandle shader = s.renderer.createShader(compileGraph(s.app.device().caps(), graph, "live_curtain"), &error);
+    constexpr float kLets = 0.35f;
+    MaterialFile file;
+    file.values = {{"_BaseColor", {1, 1, 1, 1}}, {"_Smoothness", {0, 0, 0, 0}}, {"_Translucency", {kLets, 0, 0, 0}}, {"_TranslucencyColor", {1, 1, 1, 1}}, {"_Cutoff", {0, 0, 0, 0}}};
+    const MaterialHandle cloth = shader ? s.renderer.createMaterial(shader, file) : 0;
+    CHECK(cloth != 0);
+    Scene scene;
+    scene.lamp = false;
+    scene.boxes.erase(scene.boxes.begin() + 7);  // the wall between the rooms, in pieces around a doorway of 1.3 x 2.2 m
+    for (const Box& b : {Box{{4, 0, 0}, {4 + kInner, 5.3f, 0.75f}}, Box{{4, 0, 2.05f}, {4 + kInner, 5.3f, 6}}, Box{{4, 2.2f, 0.7f}, {4 + kInner, 5.3f, 2.1f}}}) scene.boxes.push_back(b);
+    const Box curtain{{4.02f, 0, 0.7f}, {4.03f, 2.25f, 2.1f}, {0.6f, 0.6f, 0.6f}};
+    scene.boxes.push_back(curtain);
+    auto items = scene.drawn();
+    items.back().material = cloth;
+
+    // the light on both of its sides (nothing shines through it there: what that adds to the dark room is little)
+    std::vector<Receiver> at;
+    for (const float x : {curtain.hi.x + 0.001f, curtain.lo.x - 0.001f})
+        for (int i = 0; i < 5; ++i)
+            for (int k = 0; k < 9; ++k) at.push_back({{x, 0.2f + 0.22f * static_cast<float>(k), 0.95f + 0.2f * static_cast<float>(i)}, Receiver::Kind::Surface, {x > curtain.hi.x ? 1.0f : -1.0f, 0, 0}, static_cast<uint32_t>(at.size() + 1)});
+    RaySceneData data;
+    CHECK(buildRayScene(scene.traced(), {.trees = s.tracer.needsTrees()}, data, &error));
+    const auto traced = s.tracer.createScene(std::move(data), &error);
+    auto job = traced ? s.tracer.createJob(traced, at, {.samples = 2048, .bounces = 40, .portionMs = 100}, &error) : nullptr;
+    CHECK(job != nullptr);
+    if (!job) return;
+    job->finish();
+    float sides[2] = {};
+    for (size_t i = 0; i < at.size(); ++i) sides[i < at.size() / 2 ? 0 : 1] += luminance(job->results()[i].light) / static_cast<float>(at.size() / 2);
+    const float want = curtain.color.x / kWhite * (sides[0] + kLets * sides[1]);
+    std::printf("  the light in front %.4f, behind %.4f: the curtain should show %.4f\n", static_cast<double>(sides[0]), static_cast<double>(sides[1]), static_cast<double>(want));
+
+    struct Method {
+        const char* name;
+        bool rays, cache;
+    };
+    std::vector<Method> methods;
+    if (g_way == Way::LiveLight) methods = {{"ray traced", true, false}, {"screen space", false, false}};
+    else methods = {{"surface cache", false, true}};
+    for (const Method& m : methods) {
+        SceneView view = Stage::look({5.8f, 1.2f, 1.4f}, {4.03f, 1.1f, 1.4f});
+        scene.light(view.lighting);
+        view.environment.liveLight.enabled = m.rays;
+        view.environment.surfaceCache.enabled = m.cache;
+        view.environment.ssgi.enabled = 1;
+        view.environment.exposure.fixedEV -= 2.0f;
+        s.gain = 4.0f;
+        for (int f = 0; f < g_frames * 2; ++f) s.render(view, items, f == 0);
+        const Picture p = s.read();
+        float is = 0.0f;
+        for (uint32_t y = H / 2 - 20; y < H / 2 + 20; ++y)
+            for (uint32_t x = W / 2 - 20; x < W / 2 + 20; ++x) is += luminance(p[size_t{y} * W + x]) / 1600.0f;
+        std::printf("  %-14s %.4f (%+.2f stops)\n", m.name, static_cast<double>(is), static_cast<double>(std::log2(is / want)));
+        s.save(std::string("curtain_") + (m.rays ? "rays" : m.cache ? "cache" : "screen"), p);
+        CHECK(std::abs(std::log2(is / want)) < 0.6f);
+        s.gain = 1.0f;
+    }
+    s.app.device().waitIdle();
+    s.renderer.destroyMaterial(cloth);
+    s.renderer.destroyShader(shader);
+}
+
 // The sun's shadows by rays: the same picture as with shadow maps, and as the path tracer's.
 void testSun(Stage& s) {
     std::printf("the sun's shadows\n");
@@ -956,6 +1025,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("night")) testNight(s);
             if (wanted("shade")) testShade(s);
             if (wanted("mirror") && g_way != Way::OwnTree) testMirror(s);  // (reflections need the card's own rays)
+            if (wanted("curtain")) testCurtain(s);
             if (wanted("sun")) testSun(s);
             if (wanted("moving")) testMoving(s);
             if (wanted("carried lamp")) testLamp(s);

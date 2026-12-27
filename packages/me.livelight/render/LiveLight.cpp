@@ -300,8 +300,8 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         patches_ = pipelinesReady(PatchSweep, end);
     }
     t.light = traces_ || patches_;
-    if (!t.light && gi.screenSpace) {
-        if (!std::exchange(memoryPipeline_, true) && !createPipelines(Memory, PassCount)) logError("screen-space GI: the shader of its rays is missing or does not compile (shaders/livememory*.spv)");
+    if (t.light ? frame.leaves : gi.screenSpace) {
+        if (!std::exchange(memoryPipeline_, true) && !createPipelines(Memory, PassCount)) logError("the light around the camera: the shader of its rays is missing or does not compile (shaders/livememory*.spv)");
         t.memory = pipelinesReady(Memory, PassCount);
         t.memoryReady = scene_.complete();
     }

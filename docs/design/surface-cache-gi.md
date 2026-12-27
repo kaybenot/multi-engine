@@ -311,3 +311,22 @@ The test of a house with thin walls failed about once in 20 runs: a dark room ke
 The spot a patch shoots from is also looked for from a hair above the surface. A ray from the surface itself can miss it and find the other side of a thin wall.
 
 One start in 128 is left, with a thousandth of the bright room's light.
+
+## 19. Light through curtains and leaves
+
+On the graphics card the big red curtain of the demo changed its brightness 13 times with the method: 6.3 cd/m² with light probes, 0.9 with screen space, 0.5 with the surface cache, 0.2 with rays. What the material lets through (35 %) times the light on its sunlit side gives 3 to 14. The light on its front was right with all of them. What came through it was missing: the material took the sky for the light behind it, and as much of it as the *front* is open. Under a vault that is next to nothing.
+
+Harmonics over the whole sphere in the patches or in the shared picture were no way out: a pixel that gathers light does not know its material, and every other surface would pay for them. But the memory of light that screen space keeps ([its §26](ssgi.md#26-light-that-is-not-in-the-picture)) is a grid of probes in the world that know the light from all sides, and what each of them can see.
+
+- Leaves and cloth now take the light behind them from the probes of that grid that stand on the far side (`meLightBehind`). Light probes a map has go first, and where the grid knows nothing all is as before.
+- The surface cache and the ray traced method fill the same grid, but only in a scene with a material that light shines through (`ExtensionFrame::leaves`). The light on the front stays that of their rays (`lightMemoryCorner[0].w`), so nothing is counted twice.
+
+**Test**: `livelight_tests --only curtain`, a curtain in the doorway of a dark room, the room behind it in the sun. Against the light the path tracer finds on both sides of the cloth:
+
+| method | before | now |
+|---|---|---|
+| ray traced | -5.7 stops | -0.2 |
+| surface cache, with ray tracing units or its own tree | -5.7 | -0.2 |
+| screen space | -0.8 | +0.3 |
+
+**Limits.** Light that shines through is in the picture, but not in the rays: they take a curtain for a wall, so it does not light the room behind it. The probes stand 1 m apart near the camera, so a fold does not have its own light behind it. What the grid costs beside the surface cache on a graphics card is not measured yet.
