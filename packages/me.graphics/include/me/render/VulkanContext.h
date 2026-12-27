@@ -192,6 +192,12 @@ public:
     VkExtent2D swapchainExtent() const { return swapchainExtent_; }
     /// Who makes the window's swapchain and presents (VulkanAddon.h; null: Vulkan itself), from the next frame on.
     void setFrameGenerator(VulkanFrameGenerator* generator);
+    /// A frame's commands go to the GPU in about this many submissions instead of one (0 or 1), from the next frame on.
+    /// For a library that shows pictures through a queue of its own while a frame is drawn: other work gets in only
+    /// between two submissions, however high its priority.
+    void setFrameParts(uint32_t parts) { frameParts_ = parts; }
+    /// Submissions the last frame went to the GPU in.
+    uint32_t lastFrameParts() const { return lastFrameParts_; }
     /// Waits until the GPU and a frame generator's threads are done with everything.
     void idle();
     VmaAllocator allocator() const { return allocator_; }
@@ -396,6 +402,21 @@ private:
     std::vector<VkBufferCopy> bufferCopies_;
     std::vector<VkImageMemoryBarrier> imageBarriersV1_;
     std::vector<VkBufferMemoryBarrier> bufferBarriersV1_;
+
+    // --- a frame in several submissions (setFrameParts)
+    struct RecordedCommand {
+        rhi::cmd::Op op;
+        const uint8_t* data;  // in the command list
+    };
+    // Translates the list; with `split` a new command buffer of that frame begins where a part is full. Returns the last
+    // one, still open: the parts before it are ended.
+    VkCommandBuffer translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t* split);
+    void keepState(rhi::cmd::Op op, const uint8_t* data);
+    VkCommandBuffer beginPart(uint32_t part);
+    uint32_t frameParts_ = 0, lastFrameParts_ = 1;
+    uint32_t frameWork_ = 0;                                 // passes, dispatches and copies of the last frame
+    std::vector<VkCommandBuffer> parts_[kFramesInFlight];    // the frame's command buffers after FrameData::cmd
+    std::vector<RecordedCommand> boundState_, again_;        // what a new command buffer has to bind again
 };
 
 // On a Vulkan 1.2 device the 1.3 functions the engine uses come from extensions under their KHR

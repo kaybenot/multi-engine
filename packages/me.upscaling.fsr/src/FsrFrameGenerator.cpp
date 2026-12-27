@@ -14,6 +14,11 @@ class FsrPresenter {};
 
 VulkanContext* FsrFrameGenerator::shared_ = nullptr;
 
+#ifdef _WIN32
+// Submissions a drawn frame is split into: at 16 ms of drawing the queue is free for AMD's about every millisecond.
+constexpr uint32_t kFrameParts = 24;
+#endif
+
 FsrFrameGenerator::FsrFrameGenerator() = default;
 FsrFrameGenerator::~FsrFrameGenerator() = default;
 
@@ -80,6 +85,9 @@ VkResult FsrFrameGenerator::createSwapchain(VulkanContext& context, const VkSwap
         std::string why;
         if (made->create(context, info, why)) {
             direct3D_ = std::move(made);
+            // AMD puts the drawn picture together on its own queue half a frame late, while the card is at the next frame:
+            // in one piece that frame would hold it back until its end.
+            context.setFrameParts(kFrameParts);
             // (never given to Vulkan: the renderer only asks whether there is one)
             *swapchain = reinterpret_cast<VkSwapchainKHR>(direct3D_.get());
             logInfo("FSR Frame Generation: on, {}x{}, presents with Direct3D 12", info.imageExtent.width, info.imageExtent.height);
@@ -300,6 +308,7 @@ void FsrFrameGenerator::destroySwapchain(VulkanContext& context, VkSwapchainKHR 
 #ifdef _WIN32
     if (direct3D_) {
         context.idle();
+        context.setFrameParts(0);
         direct3D_->destroy(context);
         direct3D_.reset();
         return;

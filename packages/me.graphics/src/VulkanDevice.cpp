@@ -1152,13 +1152,90 @@ void VulkanContext::legacyBarrier(VkCommandBuffer cmd, const uint8_t* d) {
 
 // ================================================================================ command lists
 
-void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
+void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) { translate(cmd, list, nullptr); }
+
+// What stays bound from one pass to the next. A command that replaces an earlier one entirely takes it out; the others keep
+// their order, so that binding them again gives the same state.
+void VulkanContext::keepState(rhi::cmd::Op op, const uint8_t* d) {
+    using namespace rhi::cmd;
+    const auto replaces = [&](const RecordedCommand& old) {
+        if (old.op != op) return false;
+        switch (op) {
+            case Op::BindPipeline: return rhi::readCmd<BindPipeline>(d).point == rhi::readCmd<BindPipeline>(old.data).point;
+            case Op::BindSets: {
+                const auto a = rhi::readCmd<BindSets>(d), b = rhi::readCmd<BindSets>(old.data);
+                return a.point == b.point && a.firstSet <= b.firstSet && a.firstSet + a.setCount >= b.firstSet + b.setCount;
+            }
+            case Op::PushConstants: {
+                const auto a = rhi::readCmd<PushConstants>(d), b = rhi::readCmd<PushConstants>(old.data);
+                return a.stages == b.stages && a.offset <= b.offset && a.offset + a.size >= b.offset + b.size;
+            }
+            case Op::BindVertexBuffers: {
+                const auto a = rhi::readCmd<BindVertexBuffers>(d), b = rhi::readCmd<BindVertexBuffers>(old.data);
+                return a.first <= b.first && a.first + a.count >= b.first + b.count;
+            }
+            default: return true;  // the index buffer, the viewport, the scissor: one each
+        }
+    };
+    std::erase_if(boundState_, replaces);
+    boundState_.push_back({op, d});
+}
+
+VkCommandBuffer VulkanContext::translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t* split) {
     using namespace rhi::cmd;
     rhi::CommandList::Reader reader(list);
     Op op;
     const uint8_t* d;
     skipGraphics_ = skipCompute_ = false;
-    while (reader.next(op, d)) {
+    const uint32_t perPart = split ? std::max(1u, (frameWork_ + frameParts_ - 1) / frameParts_) : 0;
+    uint32_t work = 0, inPart = 0;
+    bool rendering = false;
+    size_t next = 0;  // in again_
+    boundState_.clear();
+    again_.clear();
+    for (;;) {
+        if (next < again_.size()) {  // a new part: first what was bound, then the command it begins with
+            op = again_[next].op;
+            d = again_[next++].data;
+        } else {
+            if (!reader.next(op, d)) break;
+            if (split) {
+                switch (op) {
+                    case Op::BindPipeline:
+                    case Op::BindSets:
+                    case Op::PushConstants:
+                    case Op::BindVertexBuffers:
+                    case Op::BindIndexBuffer:
+                    case Op::SetViewport:
+                    case Op::SetScissor: keepState(op, d); break;
+                    case Op::Barrier:
+                    case Op::BeginRendering:
+                    case Op::BeginLabel:
+                        if (!rendering && inPart >= perPart) {
+                            vkEndCommandBuffer(cmd);
+                            cmd = beginPart((*split)++);
+                            inPart = 0;
+                            again_ = boundState_;
+                            again_.push_back({op, d});
+                            next = 0;
+                        }
+                        if (op == Op::BeginRendering) rendering = true, ++inPart, ++work;
+                        if (next < again_.size()) continue;
+                        break;
+                    case Op::EndRendering: rendering = false; break;
+                    case Op::Dispatch:
+                    case Op::DispatchIndirect:
+                    case Op::CopyBuffer:
+                    case Op::CopyBufferToTexture:
+                    case Op::CopyTextureToBuffer:
+                    case Op::CopyTexture:
+                    case Op::BuildBottomLevel:
+                    case Op::BuildTopLevel:
+                    case Op::Native: ++inPart, ++work; break;
+                    default: break;
+                }
+            }
+        }
         switch (op) {
             case Op::BindPipeline: {
                 const auto c = rhi::readCmd<BindPipeline>(d);
@@ -1492,6 +1569,8 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
             case Op::ObjectTag: break;  // for the Frame Debugger only
         }
     }
+    if (split) frameWork_ = work;
+    return cmd;
 }
 
 }  // namespace me::render
