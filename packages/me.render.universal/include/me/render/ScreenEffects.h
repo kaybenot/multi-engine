@@ -50,11 +50,12 @@ public:
                          RGTexture normals, bool temporal = true, float detail = 0.0f, float detailByDepth = 0.0f);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                            RGTexture normals, float preExposure, const std::function<bool(RGTexture screen, RGTexture out)>& traced = {}, bool screen = true,
-                           float minSmoothness = 0.0f, bool temporal = false);
+                           float minSmoothness = 0.0f, bool temporal = false, bool gbuffer = false, RGTexture motion = {}, bool cut = false);
     // traced: fills `out` with `screen` (this frame's SSR, may be none) and what rays found in addition
     // (RendererExtension::recordTracedReflections). screen: false: no screen-space reflections, only traced ones. minSmoothness: of the surfaces
     // that show reflections (the G-buffer's normals know it: the others get no ray). temporal: the frames are averaged later (TAA, an upscaler), so
-    // the noise of the rays is another one in every frame.
+    // the noise of the rays is another one in every frame. gbuffer: the normals have the smoothness beside them, so the rays of rough surfaces
+    // are averaged here (shaders/reflections.slang), over frames too: motion (this frame's motion vectors, may be none), cut (the camera jumped).
     // ---- shared screen-space resources (docs/design/ssgi.md §3), per target
     // Starts a view: forgets the graph handles of the last one (call before recording its passes).
     void beginView();
@@ -263,6 +264,12 @@ private:
     };
     struct TargetState {
         Image ao, ssr, reflections, contact;  // reflections: ssr with traced ones
+        Image resolved[2], resolvedState[2];  // reflections of known roughness: this frame's (resolvedNow) and the last one's
+        uint32_t resolvedNow = 0;
+        bool resolvedKept = false;            // the last frame wrote them
+        float resolvedExposure = 0.0f;        // with this pre-exposure
+        uint32_t resolvedFrame = 0;           // the rays of the cones: another part of them every frame
+        bool reflectionsResolved = false;     // resolved is bound in place of ssr and reflections
         MipImage pyramid, history, occlusion, behind;
         Mat4 occlusionViewProj;                             // what the occlusion pyramid's depth was drawn with
         uint32_t occlusionWidth = 0, occlusionHeight = 0;   // the depth buffer it was made for
@@ -280,6 +287,9 @@ private:
     // The reflections found on the screen (SSR): recordReflections' first step.
     void recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
                                  RGTexture depth, RGTexture normals, float preExposure, float minSmoothness, bool temporal);
+    // What their rays found becomes light (shaders/reflections.slang). reflections: this frame's rays.
+    void recordReflectionLight(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals,
+                               RGTexture reflections, RGTexture motion, float preExposure, bool cut);
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format = rhi::Format::RGBA16Float,
                 rhi::VisualizeHint visualize = rhi::VisualizeHint::None);
     void destroyTarget(TargetState& t);

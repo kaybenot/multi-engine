@@ -3,8 +3,9 @@
 //                      prepass depth and normals, then a depth-aware blur; materials read it with the
 //                      depth it was found for (frame set binding 16, me_lighting.slang meAmbientOcclusion)
 //   csSSR              screen-space reflections: rays marched against the depth; where they hit (last
-//                      frame's uv) and how wide a cone gets there; materials read last frame's image
-//                      blurred for their roughness (bindings 17, 24: me_lighting.slang meReflectionsResolve)
+//                      frame's uv) and how wide a cone gets there. reflections.slang makes light of them where the
+//                      roughness is known; elsewhere materials read last frame's image blurred for theirs
+//                      (bindings 17, 24: me_lighting.slang meReflectionsResolve)
 #include "me_tier.slang"
 #include "me_depth.slang"
 struct FxParams
@@ -17,7 +18,7 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, the least smoothness that reflects
-    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing)
+    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -291,6 +292,48 @@ float fxViewDepth(float2 uv, out bool sky)
     return mul(fxColumns(fx.viewProj), float4(fxWorld(uv, d), 1.0)).w;
 }
 
+// Two numbers in [0, 1): other ones at every texel, spread evenly over the frames.
+float2 fxRandom(uint2 texel, float frame)
+{
+    uint2 h = texel * 1664525u + 1013904223u;
+    h.x += h.y * 1664525u;
+    h.y += h.x * 1664525u;
+    h ^= h >> 16u;
+    h.x += h.y * 1664525u;
+    h.y += h.x * 1664525u;
+    h ^= h >> 16u;
+    return frac(float2(h & 0xFFFFu) / 65536.0 + frame * float2(0.7548776662, 0.5698402910));
+}
+
+// A direction in the cone a surface of this roughness (GGX alpha) reflects toward the camera: the normals of its microscopic
+// facets the camera sees (Heitz 2018), without the last tenth, which few rays find and which would only be noise.
+float3 fxConeRay(float3 v, float3 n, float3 mirror, float alpha, float2 random)
+{
+    const float3 side = normalize(cross(abs(n.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0), n)), up = cross(n, side);
+    const float3 eye = float3(-dot(v, side), -dot(v, up), max(-dot(v, n), 0.01));
+    const float3 h = normalize(float3(alpha * eye.xy, eye.z));
+    const float flat = dot(h.xy, h.xy);
+    const float3 t1 = flat > 1e-8 ? float3(-h.y, h.x, 0.0) / sqrt(flat) : float3(1, 0, 0), t2 = cross(h, t1);
+    const float s = 0.5 * (1.0 + h.z), a2 = alpha * alpha;
+    const float shadowEye = 0.5 * (sqrt(1.0 + a2 * (1.0 - eye.z * eye.z) / (eye.z * eye.z)) - 1.0);
+    for (int i = 0; i < 3; ++i)
+    {
+        const float radius = sqrt(random.x * 0.9), angle = 2.0 * FX_PI * random.y;
+        const float x = radius * cos(angle), y = lerp(sqrt(max(1.0 - x * x, 0.0)), radius * sin(angle), s);
+        const float3 facet = t1 * x + t2 * y + h * sqrt(max(1.0 - x * x - y * y, 0.0));
+        const float3 m = normalize(float3(alpha * facet.xy, max(facet.z, 1e-4)));
+        const float3 l = reflect(-eye, m);
+        random = frac(random + float2(0.618034, 0.381966) + random.yx * 7.0);
+        if (l.z <= 0.0)
+            continue;  // (into the surface)
+        // light that leaves at a shallow angle is partly caught by other facets: such a direction is taken that much more rarely
+        const float shadow = 0.5 * (sqrt(1.0 + a2 * (1.0 - l.z * l.z) / (l.z * l.z)) - 1.0);
+        if (i == 2 || frac(random.x * 13.0 + random.y * 5.0) * (1.0 + shadowEye + shadow) < 1.0 + shadowEye)
+            return normalize(side * l.x + up * l.y + n * l.z);
+    }
+    return mirror;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csSSR(uint3 id : SV_DispatchThreadID)
@@ -307,16 +350,18 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     }
     float3 p = fxWorld(uv, depth);
     float3 n = normalize(nw);
-    // A rough surface reflects a wide cone, wider than its normal map turns the normal from pixel to pixel: one ray along the
-    // normal of a single grain or thread finds a bright wall here and nothing beside it, and the surface looks strewn with
-    // bright grains. So the rougher it is, the more the ray follows the surface itself.
-    // (The prepass's normals have no normal map.)
+    // A rough surface reflects a wide cone, wider than its normal map turns the normal from pixel to pixel: the rougher it is, the
+    // more the cone stands on the surface itself, not on a single grain or thread. (The prepass's normals have no normal map.)
     const float smoothness = ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).a - 1.0;
     const float rough = 1.0 - saturate((smoothness - 0.55) / 0.25);
     if (smoothness > 0.0 && rough > 0.0)
         n = normalize(lerp(n, fxSurfaceNormalNear(uv, p, n), rough));
     float3 v = normalize(p - fx.camera.xyz);
     float3 r = reflect(v, n);
+    // where the roughness is known every ray goes somewhere else into the cone, and reflections.slang averages them
+    const float alpha = smoothness > 0.0 ? (1.0 - smoothness) * (1.0 - smoothness) : 0.0;
+    if (alpha > 0.002)
+        r = fxConeRay(v, n, r, alpha, fxRandom(id.xy, fx.params1.y));
     // rays back toward the camera show what is behind it (not on screen): faded out
     float facing = saturate((dot(v, r) + 0.5) * 3.0);
     if (facing <= 0.0)
@@ -357,6 +402,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float thickness = fx.params0.y;
     float prevT = tStart, prevDiff = -1.0;
     float hitT = -1.0;
+    float hidden = 0.0;  // steps behind something
     for (int i = 0; i < steps; ++i)
     {
         float t = tStart + (1.0 - tStart) * (float(i) + jitter) / float(steps);
@@ -394,6 +440,29 @@ void csSSR(uint3 id : SV_DispatchThreadID)
                 break;
             }
         }
+        else if (diff <= 0.0 && prevDiff > 0.0 && i > 0)
+        {
+            // The ray was behind something and comes out in front of it. Past its edge that is the way around it; where the surface
+            // goes on the ray went through it, from the side the camera does not see: it is blocked there, and what the picture shows
+            // farther on is not what this point sees (a wall behind curtains mirrored the sunny yard in front of them).
+            float a = prevT, b = t;
+            for (int k = 0; k < 5; ++k)
+            {
+                float m = (a + b) * 0.5;
+                float3 sm = lerp(s0, s1, m);
+                bool skyM;
+                float wm = fxViewDepth(sm.xy, skyM);
+                if (!skyM && 1.0 / sm.z - wm > 0.0)
+                    a = m;
+                else
+                    b = m;
+            }
+            bool skyA, skyB;
+            float wa = fxViewDepth(lerp(s0, s1, a).xy, skyA), wb = fxViewDepth(lerp(s0, s1, b).xy, skyB);
+            if (!skyB && wb - wa < max(thickness, 0.03 * wa))
+                break;
+        }
+        hidden += diff > 0.0 ? 1.0 : 0.0;
         prevDiff = diff;
         prevT = t;
     }
@@ -418,6 +487,27 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float distance = length(hit - start);
     float travelled = distance / fx.params0.x;
     float confidence = saturate(min(edge.x, edge.y) * 12.0) * saturate(1.0 - travelled * travelled) * facing * backFace * fx.params0.z;
+    // A ray that was behind something on its way may have met what the camera does not see: the far side of a column, a curtain. A mirror
+    // shows the picture all the same (a hole in it would be worse); a rough surface asks its surroundings, which know better.
+    const float wide = saturate(alpha * 8.0 - 0.2);
+    confidence *= lerp(1.0, exp2(-hidden), wide);
+    if (wide > 0.0 && confidence > 0.0)
+    {
+        // What the picture shows must lie where the ray went, in front of the surface; and not at the edge of something far brighter behind it
+        // (the picture is filtered: a dark arch around a sunny yard would take the yard's light from the pixels beside it).
+        const float3 to = (hit - start) / max(distance, 1e-4);
+        float sure = saturate(dot(to, r) * 8.0 - 6.0) * saturate(dot(to, n) * 20.0);
+        bool skyThere;
+        const float depthThere = 1.0 / hs.z, far = max(depthThere, fxViewDepth(hs.xy, skyThere)) + max(0.1, 0.05 * depthThere);
+        for (int i = 0; i < 4; ++i)
+        {
+            bool sky;
+            const float2 at = hs.xy + float2(i < 2 ? (i == 0 ? -2.5 : 2.5) : 0.0, i < 2 ? 0.0 : (i == 2 ? -2.5 : 2.5)) * fx.source.zw;
+            const float w = fxViewDepth(at, sky);
+            sure *= sky || w > far ? 0.25 : 1.0;
+        }
+        confidence *= lerp(1.0, sure, wide);
+    }
     // the reflection is seen as a mirror image at (receiver depth + distance): a cone of half-angle tan t from the
     // surface is (distance t) wide there, (focal distance t / (depth + distance)) pixels on screen
     float footprint = distance * fx.camera.w / max(pointDepth + distance, 1e-3);
