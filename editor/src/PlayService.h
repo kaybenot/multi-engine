@@ -34,6 +34,8 @@ public:
     // Game view: the cells of a streaming map around the camera.
     bool streamingOverlay() const { return streamingOverlay_; }
     void showStreamingOverlay(bool show) { streamingOverlay_ = show; }
+    bool frameGraphs() const { return frameGraphs_; }
+    void showFrameGraphs(bool show) { frameGraphs_ = show; }
 
     // Clients are shown at their smoothed positions (what their players see) instead of the last received ones.
     bool interpolate() const { return interpolate_; }
@@ -96,6 +98,7 @@ private:
     int viewed_ = 0;
     bool interpolate_ = true;
     bool streamingOverlay_ = true;
+    bool frameGraphs_ = false;
     ClientHost* inputClient_ = nullptr;
     MapInstanceId viewedInstance_ = 0;  // 0: the first
 };

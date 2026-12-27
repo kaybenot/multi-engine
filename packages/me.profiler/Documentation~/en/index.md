@@ -4,7 +4,7 @@ Records what the engine does every frame - in the editor, in Play mode's server 
 
 | View | What it shows |
 |---|---|
-| **Frame graph** | the frames as bars (time or any counter); click picks a frame, dragging selects a range for the tables; the tooltip splits CPU / GPU / waiting; marks for C# garbage collections and spikes |
+| **Frame graph** | the frames as bars (time, time split into work and waits, or any counter); click picks a frame, dragging selects a range for the tables; the tooltip splits CPU / GPU / waiting and has the GPU's idle time and the motion error; marks for C# garbage collections and spikes |
 | **Timeline** | every frame as nested zones per thread (server tick, network, gameplay, each C# system, rendering passes, waiting for the GPU / vsync), with their file and line, text or number and C# allocations; a click selects a zone and shows its details, a double click zooms to it; **GPU** tracks per render graph with the renderer's groups of passes, the passes and labelled groups on the CPU's clock (the details of a pass open it in the Frame Debugger) |
 | **Functions** | the call tree of a range of frames (total, self, calls, GC Alloc, max, % of the frame), a flat list with callers and callees, or inverted; from zones or from *C++ sampling* (Windows: every C++ function of the engine's threads, symbols from the PDB files); search, threshold, the slowest frames |
 | **Compare** | two ranges of frames, or two recordings, zone by zone |
