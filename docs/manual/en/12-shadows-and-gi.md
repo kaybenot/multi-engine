@@ -69,7 +69,7 @@ Light that bounces from surface to surface can be found in several ways, and non
 | Method | Strong at | Weak at | Runs on |
 |---|---|---|---|
 | **Baked** ([lightmaps](package:me.lightmaps), [light probes](package:me.lightprobes)) | costs almost nothing in the game, no noise, any number of bounces | nothing may move; baking takes time | every card, browsers |
-| **Screen Space** ([SSGI](#indirect-light-ssgi)) | small shapes, contact; no preparation | knows only what is on screen | every card, browsers |
+| **Screen Space** ([SSGI](#indirect-light-ssgi)) | small shapes, contact; no preparation | knows only what is on screen, unless [Live Light](package:me.livelight) is in the project | every card, browsers |
 | **Surface Cache** ([below](#surface-cache-gi)) | light from everywhere, calm picture, few rays | things smaller than a patch only from the screen; follows changes in about a second | desktop cards, faster with ray tracing |
 | **Ray Traced** ([Live Light](#live-light-ray-tracing)) | the finest live light, characters give light back, reflections | needs ray tracing, some grain | cards with ray tracing |
 
@@ -113,6 +113,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 **Limitations (screen space by definition) and how to live with them:**
 
+- **With the package [Live Light](package:me.livelight) in the project** SSGI asks rays for the light that is not on screen: a few of them every frame keep a grid of probes around the camera (up to 32 m away). Nothing has to be turned on for it (the *Live Light* effect stays off), and the light stays the same when you turn away from a bright court. It works on desktop cards, faster with ray tracing units. Leaves and cloth take their light from the same grid. The next point is about projects and devices without it.
 - SSGI knows only what is on screen (and was in the previous frame). Light from something outside the view (a sunlit wall behind the camera) does not arrive; turning the camera towards it adds it within a few frames. Directions outside the view get the sky in the proportion in which the view is open — dark in a closed room, the sky in the open. If a map needs light from behind the camera, bake it (light probes, lightmaps) or choose the surface cache or ray traced light.
 - A cave: dark deep inside as long as its walls are on screen. When the camera looks only at the bright mouth from the dark inside, some sky light comes back (the screen shows mostly the bright mouth).
 - The first frame after a camera cut / map change looks as without SSGI; the result settles within ~30 frames. When the light changes (a lamp, a window, something passing by) the bounced light follows within about half a second: it goes through the previous frame's image.

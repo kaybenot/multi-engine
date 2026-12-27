@@ -34,11 +34,29 @@ struct SsgiVolumeParams {
     float uvToView[4], size[4];
 };
 
+// The memory of light (shaders/lib/me_lightmemory.slang: ME_MEMORY_*): levels, probes of one on a side, texels of a probe's
+// distances on a side; from probe to probe in the first level, m.
+constexpr int32_t kMemoryLevels = 3, kMemoryProbes = 16, kMemoryOcta = 8;
+constexpr float kMemorySpacing = 1.0f;
+constexpr uint32_t kMemoryStart = 8;     // frames after it began in which every probe has a turn: a place just reached is lit at once
+constexpr float kMemoryReach = 4096.0f;  // m from its zero: farther away it begins anew (its cells stay exact)
+
+// Must match MELightMemory.
+struct LightMemory {
+    float shift[4], size[4];
+    int32_t corner[kMemoryLevels][4], before[kMemoryLevels][4];
+};
+// Must match SsgiMemoryParams in shaders/ssgimemory.slang.
+struct SsgiMemoryParams {
+    LightMemory memory;
+};
+
 // Must match SsgiParams in shaders/ssgi.slang.
 struct SsgiParams {
     float uvToView[4], low[4], full[4], trace[4], trace2[4], light[4], temporal[4], filter[4];
+    LightMemory memory;
 };
-static_assert(sizeof(SsgiParams) == 8 * 16);
+static_assert(sizeof(SsgiParams) == 16 * 16);
 
 void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
     out[0] = x;
@@ -109,6 +127,8 @@ bool ScreenSpaceGI::init(rhi::Device& context, ScreenEffects* effects, rhi::Reso
     if (ctx_->caps().tier == rhi::Tier::Full) {
         volume_ = pipeline("csSsgiVolume", "ssgivolume");
         if (!volume_) logWarn("the light of global illumination for transparent surfaces is unavailable (ssgivolume.*)");
+        forget_ = pipeline("csSsgiMemoryForget", "ssgimemory");
+        if (!forget_) logWarn("screen-space global illumination without the light around the camera that rays find (ssgimemory.*)");
     }
     ready_ = true;
     return true;
@@ -140,6 +160,8 @@ void ScreenSpaceGI::destroyTarget(TargetState& t) {
     }
     destroy(t.surfaces);
     destroy(t.volume);
+    destroy(t.probes);
+    destroy(t.distances);
 }
 
 void ScreenSpaceGI::dropTarget(uint32_t target) {
@@ -153,7 +175,7 @@ void ScreenSpaceGI::shutdown() {
     if (!ctx_) return;
     for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
-    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_, &stabilize_, &volume_})
+    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_, &stabilize_, &volume_, &forget_})
         if (*p) {
             ctx_->destroyPipeline(*p);
             *p = {};
@@ -234,8 +256,19 @@ rhi::TextureView ScreenSpaceGI::volumeView(uint32_t target) const {
     return frameVolume_ && it != targets_.end() ? it->second.volume.view : noVolume_.view;
 }
 
+rhi::TextureView ScreenSpaceGI::memoryDistancesView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return frameDistances_ && it != targets_.end() ? it->second.distances.view : noVolume_.view;
+}
+
+rhi::TextureView ScreenSpaceGI::memoryView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return frameMemory_ && it != targets_.end() ? it->second.probes.view : noVolume_.view;
+}
+
 void ScreenSpaceGI::beginView() {
-    frameLight_ = frameChroma_ = frameNormal_ = frameVolume_ = {};
+    std::memset(memoryData_, 0, sizeof(memoryData_));
+    frameLight_ = frameChroma_ = frameNormal_ = frameVolume_ = frameMemory_ = frameDistances_ = {};
     std::memset(frameData_, 0, sizeof(frameData_));
 }
 
@@ -280,10 +313,21 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     // this frame's units would be thousands of times too bright, and fade for seconds.
     if (t.exposure > 0.0f && (in.preExposure > t.exposure * kExposureJump || in.preExposure * kExposureJump < t.exposure)) reset = true;
 
+    // The same without a jump of the exposure (it follows the light slowly): the sun many times brighter or darker than a frame ago. The
+    // last picture would hand the old light on from bounce to bounce, and the exposure would brighten what is left of it.
+    bool otherLight = false;
+    if (!in.traced && in.lighting) {
+        const SceneLighting& l = *in.lighting;
+        const float sun = l.sunIntensity * (l.sunColor[0] + l.sunColor[1] + l.sunColor[2]), before = t.sun;
+        otherLight = before >= 0.0f && std::max(sun, before) > kExposureJump * std::max(std::min(sun, before), 1e-3f);
+        t.sun = sun;
+        reset = reset || otherLight;
+    }
+
     // last frame's color history: only one made with the depth in alpha and the mips (made with SSGI on)
     const RGTexture history = effects_->colorHistoryHasMips(in.target) ? effects_->colorHistory(g, in.target) : RGTexture{};
     const float historyExposure = effects_->colorHistoryExposure(in.target);
-    const float historyRatio = history && historyExposure > 0.0f && !in.reset ? in.preExposure / historyExposure : 0.0f;
+    const float historyRatio = history && historyExposure > 0.0f && !in.reset && !otherLight ? in.preExposure / historyExposure : 0.0f;
 
     // parameters: trace + temporal, then one block per filter step (its a-trous step)
     SsgiParams p{};
@@ -300,8 +344,9 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, in.traced ? kAntiLagTraced : kAntiLag, static_cast<float>(in.debug));
     // the history's pre-exposure against this frame's (the accumulated light is in the
     // units of the frame it was made in)
-    set4(p.filter, growth, 4.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
+    set4(p.filter, growth, in.traced ? std::max(in.traced->brightSample, 0.0f) : 4.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
+    const bool remembers = !in.traced && placeMemory(in, t, in.reset || !wasActive || otherLight, &p.memory);
     rhi::Buffer ub[1 + kMaxFilterPasses];
     uint64_t uo[1 + kMaxFilterPasses];
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;
@@ -387,6 +432,11 @@ bool ScreenSpaceGI::record(const Inputs& in) {
                 dispatch(c, surfacesPipe, sb, sw, sh);
             };
         });
+        if (remembers) recordMemory(in, t, &p.memory);
+        else if (in.traceMemory) in.traceMemory({}, {}, false);  // (the rays get to know the scene)
+        const RGTexture memory = frameMemory_, memoryDistances = frameDistances_;
+        const rhi::TextureView noMemory = noVolume_.view;
+        const bool full3D = ctx_->caps().tier == rhi::Tier::Full;
         // --- trace
         g.addPass("SSGI Trace", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             if (reads) reads(b);
@@ -395,6 +445,10 @@ bool ScreenSpaceGI::record(const Inputs& in) {
             b.read(surfaces);
             if (history) b.read(history);
             if (lights) b.read(lights);
+            if (memory) {
+                b.read(memory);
+                b.read(memoryDistances);
+            }
             if (histB) b.read(histB);  // (how open the view was, for directions the screen does not show)
             b.write(rawA, RGUsage::StorageWrite);
             b.write(rawB, RGUsage::StorageWrite);
@@ -406,6 +460,10 @@ bool ScreenSpaceGI::record(const Inputs& in) {
                 sb.textures[3] = lights ? c.view(lights) : noLights;
                 sb.textures[4] = c.view(surfaces);
                 sb.textures[5] = histB ? c.view(histB) : rhi::TextureView{};
+                if (full3D) {
+                    sb.textures[6] = memory ? c.view(memory) : noMemory;
+                    sb.textures[7] = memory ? c.view(memoryDistances) : noMemory;
+                }
                 sb.storage[0] = c.view(rawA);
                 sb.storage[1] = c.view(rawB);
                 dispatch(c, tracePipe, sb, lw, lh);
@@ -507,6 +565,89 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     frameNormal_ = accC;
     set4(frameData_, 1.0f, std::max(in.traced ? in.traced->intensity : s.intensity, 0.0f), static_cast<float>(lw), static_cast<float>(lh));
     return true;
+}
+
+bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, void* out) {
+    // From the moment the rays know the whole scene. (Not complete again for a while, because something new was loaded: it stays.)
+    MemoryState& m = t.memory;
+    m.ready = forget_ && in.lighting && in.traceMemory && (in.memoryReady || m.ready);
+    if (!m.ready) {
+        m.placed = false;
+        return false;
+    }
+    constexpr uint32_t probes = kMemoryProbes, levels = kMemoryLevels;
+    if (!ensure(t.probes, "Light Memory Probes", probes, probes, kHdr, rhi::VisualizeHint::None, 1, probes * levels * 3)) return false;
+    if (!ensure(t.distances, "Light Memory Distances", probes * kMemoryOcta, probes * kMemoryOcta, kHdr, rhi::VisualizeHint::None, 1,
+                probes * levels * 2)) return false;  // (the second half: what the turns of a probe found, csLiveMemory's own)
+    LightMemory p{};
+    bool clear = reset || !m.placed || !t.probes.valid || !t.distances.valid;
+    Vec3 shift = in.origin - m.origin;
+    if (clear || lengthSq(shift + in.camera) > kMemoryReach * kMemoryReach) {
+        m.origin = in.origin;
+        shift = {};
+        clear = true;
+    }
+    m.placed = true;
+    m.frames = clear ? 1 : std::min(m.frames + 1, 1000u);
+    // the light that was found is that of its time: as far as the sun and the sky are others now, it is forgotten
+    const SceneLighting& l = *in.lighting;
+    const float now[7] = {l.sunDirection.x, l.sunDirection.y, l.sunDirection.z, l.sunIntensity * (l.sunColor[0] + l.sunColor[1] + l.sunColor[2]),
+                          l.ambientIntensity, 0.0f, 0.0f};
+    float forget = 0.0f;
+    if (!clear) {
+        const Vec3 turned = Vec3{now[0], now[1], now[2]} - Vec3{m.light[0], m.light[1], m.light[2]};
+        const auto other = [](float a, float b) { return std::abs(a - b) / std::max({std::abs(a), std::abs(b), 1e-3f}); };
+        if (now[3] > 0.0f || m.light[3] > 0.0f) forget += std::sqrt(lengthSq(turned)) * 10.0f + other(now[3], m.light[3]);
+        forget = std::clamp(forget + other(now[4], m.light[4]), 0.0f, 1.0f);
+    }
+    std::copy_n(now, 7, m.light);
+    set4(p.shift, shift.x, shift.y, shift.z, 1.0f);
+    set4(p.size, kMemorySpacing, 0.0f, clear ? 1.0f : 0.0f, forget);
+    const Vec3 eye = shift + in.camera;
+    for (int32_t i = 0; i < kMemoryLevels; ++i) {
+        const float probe = kMemorySpacing * static_cast<float>(1 << i);
+        const float at[3] = {eye.x, eye.y, eye.z};
+        for (int k = 0; k < 3; ++k) {
+            p.corner[i][k] = static_cast<int32_t>(std::floor(at[k] / probe + 0.5f)) - kMemoryProbes / 2;
+            p.before[i][k] = clear ? p.corner[i][k] : m.corner[i][k];
+            m.corner[i][k] = p.corner[i][k];
+        }
+    }
+    std::memcpy(out, &p, sizeof(p));
+    set4(memoryData_, shift.x, shift.y, shift.z, kMemorySpacing);
+    for (int32_t i = 0; i < kMemoryLevels; ++i)
+        set4(memoryData_ + 4 + 4 * i, static_cast<float>(p.corner[i][0]), static_cast<float>(p.corner[i][1]), static_cast<float>(p.corner[i][2]));
+    return true;
+}
+
+void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, const void* placed) {
+    RenderGraph& g = *in.graph;
+    SsgiMemoryParams p{};
+    std::memcpy(&p.memory, placed, sizeof(p.memory));
+    ScreenEffects::ScreenBindings sb;
+    sb.uniformSize = sizeof(p);
+    if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), sb.uniform, sb.uniformOffset)) return;
+    RGGroup group(g, "Light Memory");
+    const RGTexture probes = import(g, "Light Memory Probes", t.probes, true), distances = import(g, "Light Memory Distances", t.distances, true);
+    g.addPass("Light Memory Forget", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        if (in.reads) in.reads(b);
+        b.write(probes, RGUsage::StorageReadWrite);
+        return [=, fx = effects_, layout = layout_, pipeline = forget_, frameSet = in.frameSet, frameOffset = in.frameOffset, frameIndex = in.frameIndex](RGContext& c) {
+            ScreenEffects::ScreenBindings bindings = sb;
+            bindings.storage[0] = c.view(probes);
+            const rhi::ResourceSet set = fx->screenSet(frameIndex, bindings);
+            if (!set || !*frameSet) return;
+            const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
+            const rhi::ResourceSet sets[2] = {*frameSet, set};
+            c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+            c.cmd.dispatch(kMemoryProbes / 4, kMemoryProbes / 4, kMemoryProbes / 4 * kMemoryLevels);
+        };
+    });
+    in.traceMemory(probes, distances, t.memory.frames <= kMemoryStart);
+    t.probes.valid = t.distances.valid = true;
+    frameMemory_ = probes;
+    frameDistances_ = distances;
 }
 
 bool ScreenSpaceGI::recordVolume(const VolumeInputs& in) {
