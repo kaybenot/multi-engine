@@ -751,8 +751,17 @@ void testSpot(Stage& s) {
     const float typical = swing[swing.size() / 2], tenth = swing[swing.size() * 9 / 10];
     std::printf("  light %.5f; over a second it goes up and down by %.1f %% in a typical block, by more than %.1f %% in a tenth of them\n", static_cast<double>(Stage::mean(s.read())), 100.0 * static_cast<double>(typical),
                 100.0 * static_cast<double>(tenth));
+    // and it has to be there: what cuts bright rays off takes most of this light
+    const auto truth = truthOf(s, scene, view, 5, 4096);
+    const Picture seen = s.read();
+    double is = 0.0, should = 0.0;
+    for (const auto& [at, light] : truth) {
+        if (luminance(light) * s.one * s.gain > 0.6f) continue;  // (white in the picture)
+        is += static_cast<double>(luminance(seen[at])), should += static_cast<double>(luminance(light));
+    }
+    std::printf("  all of it: %.2f of the truth\n", is / should);
     s.gain = 1.0f;
-    if (g_way == Way::LiveLight) CHECK(typical < 0.05f && tenth < 0.14f);
+    if (g_way == Way::LiveLight) CHECK(typical < 0.05f && tenth < 0.14f && is > 0.63 * should);
 }
 
 // A lamp that is carried through a room, then switched off and on: the light goes along, without flicker and without a trail.

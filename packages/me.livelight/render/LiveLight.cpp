@@ -306,6 +306,8 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         t.divisor = q.liveLightQuality == 1 ? 4 : 2;
         t.filterPasses = 4;
         t.maxHistory = 32;
+        // (light after many bounces comes by few rays, each of them bright: with less, a hall that the sun reaches only so had half of it)
+        t.brightSample = 8.0f;
         t.intensity = std::max(s.intensity, 0.0f);
     }
     t.minSmoothness = std::clamp(s.minSmoothness, 0.0f, 1.0f);
