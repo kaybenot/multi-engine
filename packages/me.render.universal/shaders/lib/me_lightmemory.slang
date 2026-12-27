@@ -95,6 +95,7 @@ MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> pr
     const bool surface = dot(normal, normal) > 0.25;
     MEMemorySample sum = meMemoryNone();
     float left = 1.0, outside = 1.0;  // what a coarser level still has to give; how far the place is out of all of them
+    float most = 1e30;                // light a coarser level may tell of
     for (int level = 0; level < ME_MEMORY_LEVELS && left > 0.01; ++level)
     {
         const float size = spacing * float(1 << level), off = 0.25 * size;
@@ -132,12 +133,16 @@ MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> pr
         }
         if (weights <= 0.0)
             continue;
-        const float sure = saturate(weights * 20.0);  // (little: all of them are behind something, or nearly)
+        // (little: all of them are behind something, or nearly. One that sees the place from the far corner of its cell is enough: what the
+        // coarser levels say is worse, their probes are more often under the floor or behind the wall)
+        const float sure = saturate(weights * 200.0);
         const float k = left * here * max(sure, 1e-6) / weights;
         // The day outside is ten thousand times brighter than a dark hall: a hundredth of it that comes past a corner is a white stain. A
         // probe far brighter than the others around the place must be seen well.
         // (Measured by the mean of their roots, which neither one bright nor one dark probe decides alone.)
-        const float usual = roots / weights, dim = min(1.0, lerp(4.0, 64.0, sure) * usual * usual * weights / max(m.light.x, 1e-9));
+        const float usual = roots / weights, dim = min(1.0, min(lerp(4.0, 64.0, saturate(weights * 20.0)) * usual * usual * weights, most * weights) / max(m.light.x, 1e-9));
+        // (nor may a coarser level be far brighter than the finer one: a probe under a floor saw the sunlit yard, and the corner over it was white)
+        most = min(most, 4.0 * dim * m.light.x / weights);
         sum.light += k * dim * m.light;
         sum.chroma += k * dim * m.chroma;
         sum.sky += k * m.sky;
