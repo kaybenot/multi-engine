@@ -19,9 +19,11 @@ endif()
 # Files, packing and what the probes know, without a GPU; with one, a house with thin walls whose light must stay in its rooms.
 if(ME_BUILD_TESTS AND ME_BUILD_GRAPHICS)
     add_executable(lightprobes_tests tests/LightProbeTests.cpp)
-    target_include_directories(lightprobes_tests PRIVATE ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src)
-    target_link_libraries(lightprobes_tests PRIVATE me_lightprobes me_raytracing me_render me_render_deferred)
-    target_compile_definitions(lightprobes_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    # compile_graph.inl and SurfaceGraphs.h: a material that light shines through, compiled by the test
+    target_include_directories(lightprobes_tests PRIVATE ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src ${PROJECT_SOURCE_DIR}/packages/me.render.universal/tests
+                                                         ${PROJECT_SOURCE_DIR}/editor/src)
+    target_link_libraries(lightprobes_tests PRIVATE me_lightprobes me_raytracing me_render me_render_deferred me_shadergraph_core)
+    target_compile_definitions(lightprobes_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}" ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")
     # --rhi=webgpu: the WebGPU backend when it is built (its package may come after this one)
     target_link_libraries(lightprobes_tests PRIVATE $<TARGET_NAME_IF_EXISTS:me_graphics_webgpu>)
     target_compile_definitions(lightprobes_tests PRIVATE $<$<TARGET_EXISTS:me_graphics_webgpu>:ME_WEBGPU_BACKEND>)
