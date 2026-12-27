@@ -299,6 +299,8 @@ Now it is 6 and 3, and what is left changes smoothly.
 
 Kamil asked for a way to have the effect very cheaply. *Very Low* (patches of 48 pixels, 8 rays, at most 32,000 rays a frame, one of four pixels asks for its patch in a frame) comes before *Low*, so the other qualities are 2 to 4 now. In the cloud, after the turn of section 16, its worst color error is 8, less than *Medium* had before that section. Times on the RTX 3070 are still to be measured.
 
+Kamil then compared them in the demo: Very Low looks very good for its price, and what the finer ones add is not worth the frames they take. So every quality level starts with it (until then Very Low, Low, Medium and High on the levels Low to Ultra). A project that has saved its levels keeps its numbers.
+
 A quality level, and a game for its player, can also set the numbers one by one: patch size, rays of a patch, rays of a frame, resolution. The way a quality is made of them stays the engine's.
 
 ## 18. Light through a thin wall, now and then

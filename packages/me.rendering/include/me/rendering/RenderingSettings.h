@@ -169,8 +169,8 @@ struct QualityLevel {
     uint32_t liveLightQuality = 2;
     /// The surface cache (when the map turns it on: docs/design/surface-cache-gi.md): 0 off, 1 very low (patches of about 48 pixels of a 1080p picture,
     /// 8 rays each per frame, pixels at a quarter of the resolution), 2 low (32 pixels, 12 rays, a quarter), 3 medium (24 pixels, 16 rays, half), 4 high
-    /// (16 pixels, 24 rays, half).
-    uint32_t surfaceCacheQuality = 3;
+    /// (16 pixels, 24 rays, half). Very low on every level: the others add little for several times the time.
+    uint32_t surfaceCacheQuality = 1;
     // Numbers of the surface cache in place of its quality's, 0 = the quality's:
     uint32_t surfaceCachePatchPixels = 0;     ///< how many pixels of a 1080p picture a patch covers along a side: larger ones are fewer and softer
     uint32_t surfaceCacheRays = 0;            ///< of a patch and frame: fewer settle more slowly

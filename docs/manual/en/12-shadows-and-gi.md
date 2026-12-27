@@ -148,7 +148,7 @@ Ambient occlusion darkens the light of the surroundings where things are close t
 
 The surfaces in view are covered with patches, about 24 pixels wide on Medium. Each keeps the light that reaches it from all sides, and a few rays per patch and frame keep it up to date. Pixels only look at the patches around them. So light also comes from the wall behind the camera and through a door that just opened, and the picture stays calm, because a patch remembers many frames. It is part of the package [Live Light](package:me.livelight).
 
-**How to turn it on:** the map's environment → **Surface Cache GI → Enabled**, or **Global Illumination → Method**. Quality per quality level: *Project Settings → Quality → Surface cache*. In the game: `GraphicsSettings.SurfaceCache`, and `GraphicsSettings.SurfaceCacheSupported` says whether the card can.
+**How to turn it on:** the map's environment → **Surface Cache GI → Enabled**, or **Global Illumination → Method**. Quality per quality level: *Project Settings → Quality → Surface cache*. It is *Very low* on every level, as the finer ones add little and take several times as long. In the game: `GraphicsSettings.SurfaceCache`, and `GraphicsSettings.SurfaceCacheSupported` says whether the card can.
 
 | Setting | What it does |
 |---|---|
