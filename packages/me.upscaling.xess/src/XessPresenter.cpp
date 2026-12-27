@@ -226,6 +226,7 @@ bool Presenter::create(VulkanContext& context, const VkSwapchainCreateInfoKHR& i
     // the queue, the fence and its Vulkan side
     D3D12_COMMAND_QUEUE_DESC queue{};
     queue.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if (tryingFrameGeneration("xess-priority")) queue.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;  // its frames have a moment to be shown at
     HRESULT r = device_->CreateCommandQueue(&queue, IID_PPV_ARGS(queue_.GetAddressOf()));
     if (SUCCEEDED(r)) r = device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(fence_.GetAddressOf()));
     for (Slot& s : slots_)
@@ -263,7 +264,8 @@ bool Presenter::create(VulkanContext& context, const VkSwapchainCreateInfoKHR& i
         allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocate.commandBufferCount = 1;
         for (Slot& s : slots_)
-            if (v == VK_SUCCESS) v = vk_.vkAllocateCommandBuffers(context.device(), &allocate, &s.release);
+            for (VkCommandBuffer* list : {&s.hold, &s.release})
+                if (v == VK_SUCCESS) v = vk_.vkAllocateCommandBuffers(context.device(), &allocate, list);
     }
     if (v != VK_SUCCESS) {
         why = "Vulkan does not share with Direct3D 12 (" + std::to_string(v) + ")";
@@ -343,7 +345,7 @@ void Presenter::destroy(VulkanContext& context) {
     for (Slot& s : slots_) {
         for (Shared* shared : {&s.picture, &s.depth, &s.motion, &s.hudless}) drop(context, *shared);
         s.allocator.Reset();
-        s.release = VK_NULL_HANDLE;
+        s.hold = s.release = VK_NULL_HANDLE;
         s.done = 0;
     }
     if (depthBuffer_) vk_.vkDestroyBuffer(context.device(), depthBuffer_, nullptr);
@@ -398,6 +400,29 @@ VkResult Presenter::acquire(VulkanContext& context, VkSemaphore semaphore, uint3
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &semaphore;
+    // everything Vulkan draws from here on: after the new frames of the last one
+    const uint64_t signalled = 0;  // (a binary semaphore: no value)
+    const VkPipelineStageFlags all = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkTimelineSemaphoreSubmitInfo values{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    if (generated_ > 0) {
+        const VkCommandBuffer list = slots_[next].hold;
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vk_.vkBeginCommandBuffer(list, &begin);
+        const VkMemoryBarrier order{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        vk_.vkCmdPipelineBarrier(list, all, all, 0, 1, &order, 0, nullptr, 0, nullptr);
+        vk_.vkEndCommandBuffer(list);
+        values.waitSemaphoreValueCount = 1;
+        values.pWaitSemaphoreValues = &generated_;
+        values.signalSemaphoreValueCount = 1;
+        values.pSignalSemaphoreValues = &signalled;
+        submit.pNext = &values;
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = &timeline_;
+        submit.pWaitDstStageMask = &all;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &slots_[next].hold;
+    }
     std::lock_guard lock(context.queueMutex());
     return vk_.vkQueueSubmit(context.queue(), 1, &submit, VK_NULL_HANDLE);
 }
@@ -594,6 +619,7 @@ VkResult Presenter::present(VulkanContext& context, VkQueue queue, const VkPrese
     prepared_ = false;
     s.done = ++value_;
     queue_->Signal(fence_.Get(), s.done);
+    generated_ = frames_ > 0 && tryingFrameGeneration("xess-wait") ? s.done : 0;
     if (FAILED(r)) return lost("Direct3D 12 does not present", r);
     if (FgPresentStatus status; frames_ > 0 && !failed(lib.xefgSwapChainGetLastPresentStatus(context_, &status)) && status.framesPresented > 0) {
         FrameGeneration::instance().shown(status.framesPresented);

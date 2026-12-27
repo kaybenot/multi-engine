@@ -786,6 +786,10 @@ bool VulkanContext::createSwapchain(std::string* error) {
     sci.clipped = VK_TRUE;
     generator_ = nextGenerator_;
     if (generator_) {
+        if (tryingFrameGeneration("mailbox") && std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end())
+            sci.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+        if (tryingFrameGeneration("fifo")) sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        logInfo("frame generation: present mode {}, variants '{}'", static_cast<int>(sci.presentMode), std::getenv("ME_FG_TRY") ? std::getenv("ME_FG_TRY") : "");
         std::string why;
         if (const VkResult r = generator_->createSwapchain(*this, sci, &swapchain_, &why); r != VK_SUCCESS || !swapchain_) {
             // presented the plain way: the game goes on without the generated frames

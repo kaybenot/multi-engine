@@ -43,7 +43,10 @@ The headers of all three are MIT and are in the packages' `third_party/`, except
 
 A game cannot tell from its frames whether new ones are shown: `Stat.Fps` and the frame time are of the drawn ones. So every generator says how many pictures its library presented (`FrameGeneration::shown`: AMD's present count, Intel's status of the last present, NVIDIA's state), and `Stat.ShownFps` is their number per second over the last half second. F3 shows both numbers. `Upscaling.FrameGenerationProblem` says why frames that were asked for are not generated.
 
-The number says that pictures were presented, not that they were presented at the right moment: two pictures right after each other count as two and look like one, with a tear where the display does not wait. A graphics card without time to spare may do that: when a frame is finished, the next one is already waiting to be drawn, and the work for the new frame competes with it (reported from the photoreal demo with FSR and XeSS, not measured yet).
+The number says that pictures were presented, not that they were presented at the right moment: two pictures right after each other count as two and look like one, with a tear where the display does not wait. This is what a graphics card without time to spare threatens. When a frame is finished, the next one is already waiting to be drawn, and the work for the new frame competes with it.
+
+- **FSR** records the new frame and the drawn one with the UI into the renderer's queue right behind the frame, so they are ready before the next frame is begun. Its presenter thread then copies them to the display from a queue for computing.
+- **XeSS** works in a Direct3D 12 queue. The renderer's next submission therefore waits on the card for that queue to be done with the frame before (`Presenter::acquire`), and the queue has a high priority for what Intel's library does later, in the middle of the next frame.
 
 ## 5. Vendor files
 

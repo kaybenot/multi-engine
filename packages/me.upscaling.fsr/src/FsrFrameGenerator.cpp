@@ -19,6 +19,9 @@ FsrFrameGenerator::Queues FsrFrameGenerator::queues(const VulkanContext& context
     for (const bool graphics : {false, true})
         for (const VulkanContext::ExtraQueue& e : all)
             if (!q.compute && (e.flags & VK_QUEUE_COMPUTE_BIT) && ((e.flags & VK_QUEUE_GRAPHICS_BIT) != 0) == graphics) q.compute = &e;
+    if (tryingFrameGeneration("fsr-graphics"))
+        for (const VulkanContext::ExtraQueue& e : all)
+            if (!q.present && !taken(e) && e.present && (e.flags & VK_QUEUE_GRAPHICS_BIT)) q.present = &e;
     for (const VkQueueFlags wanted : {VkQueueFlags(VK_QUEUE_COMPUTE_BIT), VkQueueFlags(VK_QUEUE_TRANSFER_BIT)})
         for (const VulkanContext::ExtraQueue& e : all)
             if (!q.present && !taken(e) && e.present && (e.flags & wanted)) q.present = &e;
