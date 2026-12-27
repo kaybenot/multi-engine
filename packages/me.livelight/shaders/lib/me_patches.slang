@@ -54,7 +54,8 @@ static const int LIVE_AROUND = 2;             // patches to either side csPatchF
 static const float LIVE_GUIDE = 0.98;  // how much of what a direction sent is still known after a ray that way
 static const float LIVE_WIDE = 32.0;  // the light of rare bright rays goes from patch to patch about as many times
 static const float LIVE_RARE_FRAMES = 512.0;  // what rare bright rays bring is averaged over so many updates
-static const float LIVE_RAREST = 1000.0;  // and one update of a patch that knows its light brings at most so many times that
+static const float LIVE_RAREST = 64.0;  // and one update of a patch that knows its light brings at most so many times that
+static const float LIVE_FAINT = 0.002;  // light on a surface that the eye, as open as it is now, just sees
 static const float LIVE_LONG = 4.0;  // a patch whose light stays averages so many times what it needs to rest
 static const float LIVE_SHOWN_FRAMES = 6.0;   // what pixels see follows over so many updates
 // Frames of the average that notices changes. A patch with few rays has to look longer: it would take rare bright rays for a lamp and
@@ -573,7 +574,10 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         const float part = most / now.y.x;
         // (A sunlit leaf seen by a single ray can bring thousands of times the light there is, and colored a whole wall for half a minute.
         // Once the guide knows the way there, rays go often and none weighs as much. While something changes nothing is held back.)
-        const float limit = known < 16.0 || liveAwake(m.anchor) ? 1.0 : min(LIVE_RAREST * 0.5 * most / (now.y.x - most), 1.0);
+        // (A patch that shows nothing counts as one the eye can just see: a multiple of nothing would keep it black for good. A hall fills
+        // with light bounce by bounce, and folds of cloth were past their first updates before any had come.)
+        const float least = LIVE_FAINT / max(meFrame.exposure.x, 1e-9);
+        const float limit = known < 16.0 || liveAwake(m.anchor) ? 1.0 : min(LIVE_RAREST * max(0.5 * most, least) / (now.y.x - most), 1.0);
         rare.y = now.y * ((1.0 - part) * limit);
         rare.cocg = now.cocg * ((1.0 - part) * limit);
         now.y *= part;

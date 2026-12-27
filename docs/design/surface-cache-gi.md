@@ -269,3 +269,7 @@ RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a
 - A fold has no patches beside it in its plane, so nothing helped a patch that found no light by itself. Now the larger patches at the spot count too, with the light they show and not only the wide one, and only when nothing stands between the two: larger than a wall is thick, they know the room behind it as well.
 - While a map loads, the first objects make a whole scene, but not all of it. When it has stopped growing and is a quarter larger, light begins anew.
 - Without ray tracing units, a mesh's tree comes some frames after the mesh. Only then does the light change, so only then the patches around it wake.
+
+What the card showed next: with the limit of one update at 1000 times the light a patch shows, a wall beside sunlit cloth turned orange within
+half a minute, so it is 64 again. And a limit that is a multiple of what is shown keeps a patch that shows nothing black for good: folds of cloth
+were past their first updates before any light had bounced to them. Such a patch now counts as one the eye can just see (`LIVE_FAINT`).
