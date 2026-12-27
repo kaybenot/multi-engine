@@ -284,3 +284,13 @@ were past their first updates before any light had bounced to them. Such a patch
 - **Folds that still lack light borrow it.** A patch with few neighbors that has less than a third of the light, in any of the three colors, of a larger patch at the same spot shows what that one does. Not on whole walls (dark corners came out 8 % too bright) and not while light changes there (a door that shut stayed lit).
 
 The test scene in the cloud had smooth normals and showed none of this. Tilting the normals of its red cloth at random did.
+
+## 16. Colored spots after a move
+
+Kamil's last complaint: where a move uncovers places the cache knows nothing about, colored spots show for a moment. A turn of 75 degrees in 25 frames shows them in the cloud: on a dark wall, each new patch met one bright ray or none, and showed it. Compared with the settled picture, brightened six times, the worst color error right after the turn was 21, half a second later 11.
+
+- What new patches found of rare light is averaged with what the patches around them found, until they are 64 updates old.
+- A new patch takes the light of a larger one up to four sizes above it (rays keep those where nobody looks), and for 12 updates instead of 8.
+- The color of rare light counts for a third at first and fully after 12 updates.
+
+Now it is 6 and 3, and what is left changes smoothly.

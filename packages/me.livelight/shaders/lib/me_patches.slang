@@ -63,6 +63,7 @@ static const float LIVE_WIDE = 32.0;  // the light of rare bright rays goes from
 static const float LIVE_RARE_FRAMES = 512.0;  // what rare bright rays bring is averaged over so many updates
 static const float LIVE_RAREST = 256.0;  // and one update of a patch that knows its light brings at most so many times that,
 static const float LIVE_RARE_COLOR = 64.0;  // so many times that in its own color, and the rest in the color of the light known there
+static const float LIVE_TOLD = 12.0;  // a new patch that begins with another's light takes it for so many updates of its own
 static const float LIVE_FAINT = 0.002;  // light on a surface that the eye, as open as it is now, just sees
 static const float LIVE_LONG = 4.0;  // a patch whose light stays averages so many times what it needs to rest
 static const float LIVE_SHOWN_FRAMES = 6.0;   // what pixels see follows over so many updates
@@ -327,19 +328,19 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID)
         // begins with what a larger or smaller one here knows, or one beside it: with a few rays of its own it would show as a
         // stain that comes and goes while the camera moves
         const float3x3 basis = liveBasis(px.normal);
-        for (uint k = 0; k < 6 && !(m.count > 0.0); ++k)
+        for (uint k = 0; k < 8 && !(m.count > 0.0); ++k)
         {
-            const uint other = k == 0 ? level + 1 : k == 1 ? level - 1 : level;
+            const uint other = k == 0 ? level + 1 : k == 1 ? level - 1 : k < 6 ? level : level + k - 4;
             if (other > 15)
                 continue;
-            const float3 beside = k < 2 ? 0.0 : basis[k & 1] * (k < 4 ? size : -size);
+            const float3 beside = k < 2 || k > 5 ? 0.0 : basis[k & 1] * (k < 4 ? size : -size);
             const uint near = patchAt(px.origin + beside, px.origin, px.normal, other);
             if (near == LIVE_NONE || livePlaces[near].count < 2.0)
                 continue;
             m.light = livePlaces[near].light;
-            m.count = min(livePlaces[near].count, 8.0);
+            m.count = min(livePlaces[near].count, LIVE_TOLD);
             p = livePatches[near];
-            patchWrite(p, patchRead(p), min(patchFrames(p), 8.0), 0.0);
+            patchWrite(p, patchRead(p), min(patchFrames(p), LIVE_TOLD), 0.0);
             p.walls = 0;
             p.spare.y = LIVE_NONE;  // (its walls are still to be found: csPatchUpdate)
             for (uint b = 0; b < LIVE_BINS / 2; ++b)
@@ -651,13 +652,14 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         // with light bounce by bounce, and folds of cloth were past their first updates before any had come.)
         const float least = LIVE_FAINT / max(meFrame.exposure.x, 1e-9);
         const float over = now.y.x - most, shown = max(0.5 * most, least);
-        const bool free = known < 16.0 || liveAwake(m.anchor);
+        const bool free = known < LIVE_TOLD || liveAwake(m.anchor);
         const float limit = free ? 1.0 : min(LIVE_RAREST * shown / over, 1.0), own = free ? 1.0 : min(LIVE_RARE_COLOR * shown / over, limit);
         rare.y = now.y * ((1.0 - part) * limit);
         const PatchLight here = patchShown(patch);
         // (light too faint to see has no color to speak of: over nearly nothing it would grow without end)
         const float2 color = here.y.x > least ? clamp(here.cocg / here.y.x, -2.0, 2.0) : 0.0;
-        rare.cocg = now.cocg * ((1.0 - part) * own) + color * ((limit - own) * over);
+        // (what a few rays say about the color of the light is worth little: until there are more, a part of it)
+        rare.cocg = now.cocg * ((1.0 - part) * own * lerp(0.3, 1.0, saturate(known / LIVE_TOLD))) + color * ((limit - own) * over);
         now.y *= part;
         now.cocg *= part;
         light *= part;  // (the rest comes with liveWide)
@@ -805,6 +807,8 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
     const float shown = max(patchShown(own).y.x, 1e-9);
     float wides = own.wideKnown;
     float weights = 1.0;
+    PatchLight rare = patchUnpack(own.rare, own.rareChroma), found = rare;
+    float founds = 1.0;
     for (int i = -LIVE_AROUND; i <= LIVE_AROUND; ++i)
         for (int j = -LIVE_AROUND; j <= LIVE_AROUND; ++j)
         {
@@ -829,6 +833,13 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
             sum.cocg += l.cocg * w;
             sum.open += l.open * w;
             weights += w;
+            {
+                const PatchLight e = patchUnpack(q.rare, q.rareChroma);
+                const float its = max(patchShown(q).y.x, 1e-9), alike = w * max(min(shown, its) / max(shown, its), 0.3);
+                found.y += e.y * alike;
+                found.cocg += e.cocg * alike;
+                founds += alike;
+            }
             if (q.wideKnown != 0)
             {
                 // (not from a wall in the sun into the hall behind it. What is shown is calm, so this is safe to look at)
@@ -874,7 +885,10 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
     sum.y /= weights;
     sum.cocg /= weights;
     sum.open /= weights;
-    const PatchLight rare = patchUnpack(own.rare, own.rareChroma);
+    // A new patch has met one bright ray or none, and so has each beside it: by itself it would show as a colored spot. Together they know.
+    const float alreadyKnows = saturate(patchFrames(own) / 64.0);
+    rare.y = lerp(found.y / founds, rare.y, alreadyKnows);
+    rare.cocg = lerp(found.cocg / founds, rare.cocg, alreadyKnows);
     // (a new patch by what it finds itself, or a curtain that got its light from few rays stayed black for a second)
     const float take = wides > 0.0 ? max(1.0 / (liveAwake(m.anchor) ? 3.0 : LIVE_WIDE), 1.0 / max(patchFrames(own), 1.0)) : 1.0;
     wides = max(wides, 1e-9);
