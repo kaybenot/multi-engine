@@ -1,5 +1,5 @@
 """Acceptance check of the photoreal demo: the faults Kamil described, looked for in the finished game on the real card.
-  accept.py <game exe> <out folder> [sets: rest,motion,night,switches,upscalers,truth or all; pace] [--only text] [--size 2560x1440] [--slow 1]
+  accept.py <game exe> <out folder> [sets: fresh,rest,motion,night,switches,upscalers,truth or all; pace] [--only text] [--size 2560x1440] [--slow 1]
 Every case saves its pictures and maps; results.json and index.html (a table with pictures) are written after each case. A case passes
 only when its worst place does. GI off ("Sky only") from the same place is the control: what moves there too is not GI's fault.
 The game's folder is only read; everything is written to the out folder. Stop: create <out>/stop, or end this process (it ends the game)."""
@@ -270,7 +270,21 @@ def pace():
                          repeats_every=k if same[k] > 0.4 else None, frames=len(t), row=[round(float(x), 1) for x in t[100:124]])
                 note('Pace', name, 'the slowest twentieth of the frames within 15 % of the middle', v['slowest_twentieth'] < 1.15 * middle, v, control=not gi)
 
-SETS = dict(pace=pace, rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
+def fresh():
+    """The first minutes after the game starts: the light of a dark place must not start far too bright (or dark) and creep to where it
+    belongs. A start of the game for every case, for what an earlier case left behind hides this."""
+    global game, _log
+    for gi, q in [(3, 1), (3, 0), (3, 2), (2, 2), (4, 2)]:
+        name = f'{called(gi, q)}, door'
+        if not wanted(name): continue
+        stop(); game.wait(30); time.sleep(2 * A.slow); _log = 0; start(); do(settings(**HIGH, gi=gi, giQuality=q) + ',exposure.minEV=5,exposure.maxEV=5,' + pose(VIEWS['door'])); t = time.time(); series = []
+        for at in (10, 20, 40, 80, 160, 240): wait(at - (time.time() - t) / A.slow); series.append((at, shot()[0]))
+        light = [m.smooth(m.blocks(i) @ m.W, 2) for _, i in series]; good = (light[-1] > 0.002) & (light[-1] < 0.7); off = [np.log2(np.maximum(x, 5e-4) / np.maximum(light[-1], 5e-4))[good] for x in light]
+        v = {f'{at} s': [round(float(np.median(o)), 2), round(float(np.percentile(o, 5)), 2), round(float(np.percentile(o, 95)), 2)] for (at, _), o in zip(series[:-1], off)}
+        f = path(name, '-start.jpg'); m.sheet([i for _, i in series], f, 2, 1200, labels=[f'{at} s' for at, _ in series])
+        note('After the start', name, 'light against 4 minutes later, stops (middle, darkest and brightest twentieth): from 20 s on the middle within 0.3, the twentieths within 1', all(abs(x[0]) < 0.3 and x[1] > -1 and x[2] < 1 for k, x in v.items() if k != '10 s'), v, [f])
+
+SETS = dict(pace=pace, fresh=fresh, rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
 start()
 if A.places and A.sets in ('all', 'motion'): sys.exit('motion needs a demo with --pose-log')
 for s in [k for k in SETS if k != 'pace'] if A.sets == 'all' else A.sets.split(','):
