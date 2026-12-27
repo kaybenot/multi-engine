@@ -12,6 +12,7 @@ import measure as m
 p = argparse.ArgumentParser(); p.add_argument('exe'); p.add_argument('out'); p.add_argument('sets', nargs='?', default='all')
 p.add_argument('--only', default=''); p.add_argument('--size', default='2560x1440'); p.add_argument('--slow', type=float, default=1); p.add_argument('--port', type=int, default=47391)
 p.add_argument('--fps', type=int, default=60); p.add_argument('--places', action='store_true', help='an older demo without x=, yaw= and --pose-log: only its six places')
+p.add_argument('--with', dest='extra', default='', help='settings that win over a case\'s own, for looking for a cause: ao=0,gi=0 (upscalers)')
 p.add_argument('--fake', action='store_true'); A = p.parse_args()
 OUT, EXE = os.path.abspath(A.out), os.path.abspath(A.exe); os.makedirs(OUT, exist_ok=True)
 AUTO, FOLLOW, POSE, STOP = (os.path.join(OUT, f) for f in ('automation.json', 'follow.txt', 'pose.txt', 'stop'))
@@ -97,6 +98,8 @@ def wanted(name): return A.only.lower() in name.lower()
 def path(name, end): return os.path.join(OUT, slug(name) + end)
 
 # ---- the checks
+PLAIN = ',tone=0,colorAdjustments.contrast=0,colorAdjustments.saturation=0,bloom=0,vignette.intensity=0,exposure.compensation=0'  # a picture the light can be read from
+UNPLAIN = 'exposure.minEV=5,exposure.maxEV=14.5,exposure.compensation=0.7,colorAdjustments.contrast=4,colorAdjustments.saturation=5,vignette.intensity=0.18'
 def rest():
     """Spots that come and go while the camera stands: 24 pictures, one a second."""
     every, few = [(3, 1), (3, 0), (3, 2), (2, 2), (2, 0), (4, 2)], [(3, 1), (2, 2), (4, 2)]
@@ -161,6 +164,18 @@ def night():
             do(settings(time=3, gi=0, giQuality=q)); wait(4); do(settings(time=3, gi=gi, giQuality=q)); wait(16); ref = shot()[0]
             d = {s: m.moving(im, ref)[0] for s, im in series}; file = path(name, '-night.jpg'); m.sheet([i for _, i in series] + [ref], file, 2, 1000, labels=['2 s', '5 s', '10 s', 'night from the start'])
             note('Noon to night', name, 'after 5 s: whole picture 3 L*, worst place 8', abs(d[5]['whole']) < 3 and d[5]['brightest'] < 8 and d[5]['darkest'] > -8, d, [file])
+    seen = {}  # a night that is wrong from the start passes above: so the methods' settled nights are compared with each other
+    for gi, q in [(4, 2), (3, 0), (3, 1), (3, 2), (2, 2)]:
+        name = f'{called(gi, q)}, arcade'
+        if gi != 4 and not wanted(name): continue
+        got = []
+        for ev in (8, 5, 2, -1):
+            do(settings(time=3, gi=gi, giQuality=q, fog=0) + PLAIN + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(VIEWS['arcade'])); wait(3.5 if got else 14); im = shot()[0]; got.append(scene_light(im, ev))
+        with np.errstate(all='ignore'): g = np.stack(got); L = np.where(got[-1] == 0, 0.01, np.nanmean(np.where(g > 0, g, np.nan), 0))
+        seen[name] = L; first = next(iter(seen.values())); use = np.isfinite(L) & np.isfinite(first) & (first < np.nanpercentile(first, 70)); d = np.log2(np.maximum(L, 0.01) / np.maximum(first, 0.01))[use]
+        f = path(name, '-night-light.png'); im.save(f); v = dict(middle=round(float(np.median(d)), 2), darkest_tenth=round(float(np.percentile(d, 10)), 2), brightest_tenth=round(float(np.percentile(d, 90)), 2), light=round(float(np.median(L[use])), 3))
+        note('Night, methods alike', name, 'in the shade against Ray traced: middle within 1 stop, tenths within 2', abs(v['middle']) < 1 and v['darkest_tenth'] > -2 and v['brightest_tenth'] < 2, v, [f], control=gi == 4)
+    do(UNPLAIN); wait(2)
 
 def scene_light(im, ev):
     """Luminance in cd/m2 of every 32 x 32 block, from a picture at a fixed exposure with the Neutral curve (which is a straight line up to
@@ -172,7 +187,7 @@ def truth():
     """The light against a path tracer's picture of the same place (truth.npz, made in the cloud: the demo's geometry with every
     material's average color, sun and sky as at noon). Sunlit places, which no GI method changes much, give the scale."""
     known = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'truth.npz'))
-    plain = ',tone=0,colorAdjustments.contrast=0,colorAdjustments.saturation=0,bloom=0,vignette.intensity=0,exposure.compensation=0'
+    plain = PLAIN
     fit = []  # sunlit stone in three places, bright enough that no pixel is cut off
     for view in ('arcade', 'tree', 'gallery'):
         do(settings(**HIGH, gi=3, giQuality=1, fog=0) + plain + ',exposure.minEV=17,exposure.maxEV=17,' + pose(VIEWS[view])); wait(9); L = scene_light(shot()[0], 17); t = known[view]; h, w = L.shape
@@ -196,7 +211,7 @@ def truth():
             f, g = path(f'truth {called(gi, q)} {view}', '.jpg'), path(f'truth {called(gi, q)} {view}', '-map.png'); show = lambda x: Image.fromarray((np.clip(np.nan_to_num(x) / (np.percentile(b, 70) * 2.5 + 1e-6), 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)).convert('RGB').resize((w * 12, h * 12), Image.NEAREST)
             m.sheet([show(a), show(b)], f, 2, w * 12, 1.0, ['demo', 'path tracer']); e = np.where(use, np.clip(d / 3, -1, 1), 0); Image.fromarray((np.stack([0.5 + e / 2, 0.5 - np.abs(e) / 2, 0.5 - e / 2], -1) * 255).astype(np.uint8)).resize((w * 8, h * 8), Image.NEAREST).save(g)
             note('Against the path tracer', f'{called(gi, q)}, {view}', 'in the shade, stops: middle within 0.7, the darkest and brightest tenth within 1.5; at least 60 % of it readable', read >= 0.6 and abs(v['middle']) < 0.7 and v['darkest_tenth'] > -1.5 and v['brightest_tenth'] < 1.5, v, [f, g], control=not gi)
-    do('exposure.minEV=5,exposure.maxEV=14.5,exposure.compensation=0.7,colorAdjustments.contrast=4,colorAdjustments.saturation=5,vignette.intensity=0.18'); wait(2)
+    do(UNPLAIN); wait(2)
 
 def sharp(im):  # the fine detail of every 32 x 32 block
     g = np.asarray(im, np.float32) @ m.W; e = np.abs(np.diff(g, axis=1))[:-1] + np.abs(np.diff(g, axis=0))[:, :-1]; h, w = e.shape[0] // 32 * 32, e.shape[1] // 32 * 32
@@ -234,10 +249,10 @@ def switches():
 def upscalers():
     """DLSS, FSR, XeSS against the same picture without them: dots, stripes, gray walls; at rest and while the camera slides."""
     for view in ('tree', 'arcade'):
-        base = settings(gi=3, giQuality=1, aa=3); do(base + ',' + pose(VIEWS[view])); wait(9); ref = shot()[0]; r2 = shot()[0]; own, calm = m.dots(r2, ref), m.unrest([ref, r2, shot()[0], shot()[0]], ref); ref.save(path(f'without upscaler {view}', '.png')); do('side=0.3'); wait(2.5); slide = shot()[0]; do('side=0'); wait(0.4)
+        base = settings(gi=3, giQuality=1, aa=3) + (',' + A.extra if A.extra else ''); do(base + ',' + pose(VIEWS[view])); wait(9); ref = shot()[0]; r2 = shot()[0]; own, calm = m.dots(r2, ref), m.unrest([ref, r2, shot()[0], shot()[0]], ref); ref.save(path(f'without upscaler {view}', '.png')); do('side=0.3'); wait(2.5); slide = shot()[0]; do('side=0'); wait(0.4)
         for up, un in ((1, 'DLSS'), (2, 'FSR'), (3, 'XeSS')):
             for q, qn in enumerate(('Native', 'Quality', 'Balanced', 'Performance')):
-                name = f'{un} {qn}, {view}'
+                name = f'{un} {qn}, {view}' + (f' with {A.extra}' if A.extra else '')
                 if not wanted(name): continue
                 do(base + f',upscaler={up},upscaleQuality={q},' + pose(VIEWS[view])); wait(5); im = [shot()[0] for _ in range(4)]; do('side=0.3'); wait(2.5); mov = shot()[0]; do('side=0'); wait(0.4); mov.save(path(name, '-moving.png'))
                 b = [m.blocks(i) for i in im]; g = m.gray(b[-1], m.blocks(ref)); (rough, lean), (rough2, lean2) = m.stripes(im[-1], ref), m.stripes(mov, slide); grain = m.unrest(im, ref)
