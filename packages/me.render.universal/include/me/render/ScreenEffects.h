@@ -166,10 +166,14 @@ public:
     float reflectionsExposureRatio(uint32_t target) const;  // what the reflected history's color is multiplied by
 
     // On the HDR image (any resolution; depth at render resolution). Return the new image, or `color`.
+    // The last three are for the automatic focus, which every target has of its own. cut: the picture jumped, the focus too.
     RGTexture recordDepthOfField(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
-                                 RGTexture color, RGTexture depth);
-    RGTexture recordMotionBlur(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
-                               RGTexture color, RGTexture motion);
+                                 RGTexture color, RGTexture depth, uint32_t target = 0, float deltaTime = 0.0f, bool cut = false);
+    // Where the automatic focus of a target is now (m), 0 when it has none.
+    float focusDistance(uint32_t target) const;
+    // Motion blur (docs/design/motion-blur.md): what moves is seen all along its way while the shutter is open.
+    RGTexture recordMotionBlur(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const CameraShutter& shutter,
+                               const Mat4& invProj, RGTexture color, RGTexture depth, RGTexture motion);
 
     // ---- main light shadows (shaders/shadowfx.slang, docs/design/shadows-gi.md §3)
     // The depth range the camera sees, for cascades fitted to it: reduced on the GPU after the
@@ -208,6 +212,7 @@ public:
 
 private:
     void prewarmDepthOfField(rhi::Format color);
+    void prewarmMotionBlur(rhi::Format color);
     struct Image {
         rhi::Texture image = {};
         rhi::TextureView view = {};
@@ -223,6 +228,19 @@ private:
         float binNear = 0.0f, binFar = 0.0f;
         bool written = false;
     };
+    // The automatic focus: distances around the middle of the picture, copied for the CPU like the depth range.
+    struct FocusSlot {
+        rhi::Buffer readback = {};
+        const void* mapped = nullptr;
+        bool written = false;
+    };
+    struct FocusState {
+        FocusSlot slots[rhi::Device::kFramesInFlight];
+        float distance = 10.0f;  // m
+        uint32_t settled = 0;    // measurements since the last cut
+    };
+    float followFocus(FocusState& f, uint32_t frameIndex, float speed, float deltaTime, bool cut);
+    void recordFocus(RenderGraph& g, FocusState& f, uint32_t frameIndex, RGTexture depth, rhi::Buffer params, uint64_t offset, uint64_t size);
     // A texture with mips and a view of each (written mip by mip, read whole).
     static constexpr uint32_t kMaxMips = 8;         // unless ensure() is told otherwise
     static constexpr uint32_t kMaxMipViews = 15;    // a full chain of 16384
@@ -257,6 +275,7 @@ private:
         uint32_t contactFrame = 0;  // contact shadows: the noise turns every frame (its own sequence: AO keeps its own)
         uint32_t reflectionsFrame = 0;  // SSR's
         RangeSlot range[rhi::Device::kFramesInFlight];
+        FocusState focus;
     };
     // The reflections found on the screen (SSR): recordReflections' first step.
     void recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,

@@ -82,8 +82,18 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
     p.blend = std::span<const rhi::BlendState>(&blend, 1);
     p.depthFormat = kDepthFormat;
     p.name = "object motion";
-    motionPipeline_ = device.createGraphicsPipeline(p);
-    const bool ok = static_cast<bool>(motionPipeline_);
+    // The depth of a pixel with several samples is that of the nearest one (or of one of them): the surface at the middle of the
+    // pixel may lie behind it, by as much as its depth changes within a pixel.
+    const auto create = [&](rhi::Pipeline (&pipelines)[2]) {
+        for (int resolved = 0; resolved < 2; ++resolved) {
+            p.depthBias = resolved == 1;
+            p.depthBiasConstant = resolved ? 4.0f : 0.0f;  // (towards the camera: the depth is reversed)
+            p.depthBiasSlope = resolved ? 1.0f : 0.0f;
+            pipelines[resolved] = device.createGraphicsPipeline(p);
+        }
+        return pipelines[0] && pipelines[1];
+    };
+    const bool ok = create(motionPipeline_);
     const std::vector<uint32_t> shapeCode = readSpirv(shaderDirectory + "/motion.vsShapeMotion" + rhi::shaderFileSuffix(device.caps()), &error);
     if (const rhi::ShaderModule shapes = ok && !shapeCode.empty() ? createModule(device, shapeCode, "motion.vsShapeMotion") : rhi::ShaderModule{}) {
         p.vertex = shapes;
@@ -91,19 +101,20 @@ bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
         p.vertexBuffers = bindings;
         p.vertexAttributes = attributes;
         p.name = "object motion (blend shapes)";
-        shapeMotionPipeline_ = device.createGraphicsPipeline(p);
+        create(shapeMotionPipeline_);
         device.destroyShader(shapes);
     }
     device.destroyShader(vs);
     device.destroyShader(ps);
-    if (!ok) motionPipeline_ = {};
     return ok;
 }
 
 void SceneRenderer::drawObjectMotion(RGContext& c) {
-    if (!motionPipeline_ || movingItems_.empty()) return;
+    const size_t resolved = me::msaaSamples(quality_.antiAliasing) > 1 ? 1 : 0;
+    const rhi::Pipeline plain = motionPipeline_[resolved], shaped = shapeMotionPipeline_[resolved];
+    if (!plain || movingItems_.empty()) return;
     rhi::CommandList& cmd = c.cmd;
-    cmd.bindPipeline(rhi::BindPoint::Graphics, motionPipeline_);
+    cmd.bindPipeline(rhi::BindPoint::Graphics, plain);
     const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), 0};
     cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(&build_.frameSet, 1), std::span<const uint32_t>(dynamicOffsets, 2));
     BoundMesh boundMesh;
@@ -118,12 +129,12 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
         boundCurrent = current;
         if (draw.shape >= 0) {  // two streams of vertices, each bound where it starts
             const MovingShape& shape = movingShapes_[static_cast<size_t>(draw.shape)];
-            cmd.bindPipeline(rhi::BindPoint::Graphics, shapeMotionPipeline_);
+            cmd.bindPipeline(rhi::BindPoint::Graphics, shaped);
             cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&shape.current, 1), std::span<const uint64_t>(&shape.currentOffset, 1));
             cmd.bindVertexBuffers(4, std::span<const rhi::Buffer>(&shape.previous, 1), std::span<const uint64_t>(&shape.previousOffset, 1));
             cmd.bindIndexBuffer(meshIndices(meshes_[draw.mesh]), 0, rhi::IndexType::Uint32);
             cmd.drawIndexed(draw.args[0], draw.args[1], draw.args[2], 0, draw.args[4]);
-            cmd.bindPipeline(rhi::BindPoint::Graphics, motionPipeline_);
+            cmd.bindPipeline(rhi::BindPoint::Graphics, plain);
             boundMesh = {};
             ++r;
             continue;
@@ -150,7 +161,7 @@ void SceneRenderer::planMotionDraws() {
         const uint32_t i = movingItems_[k];
         uint32_t last = k + 1;
         while (shape < movingShapes_.size() && movingShapes_[shape].moving < k) ++shape;
-        const bool shaped = shapeMotionPipeline_ && shape < movingShapes_.size() && movingShapes_[shape].moving == k;
+        const bool shaped = shapeMotionPipeline_[0] && shapeMotionPipeline_[1] && shape < movingShapes_.size() && movingShapes_[shape].moving == k;
         const uint32_t nextShaped = shaped ? k : shape < movingShapes_.size() ? movingShapes_[shape].moving : UINT32_MAX;
         while (!skinnedItem(i) && last < nextShaped && last < movingItems_.size() && movingItems_[last] == i + (last - k) && sameDraw(i, movingItems_[last])) ++last;
         const DrawItem& item = sorted_[i];

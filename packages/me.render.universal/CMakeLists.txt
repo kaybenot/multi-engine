@@ -39,6 +39,7 @@ me_add_package(
         src/LensLight.cpp
         src/ScreenEffects.cpp
         src/DepthOfField.cpp
+        src/MotionBlur.cpp
         src/ScreenSpaceGI.cpp
         src/RendererExtension.cpp
         src/LightingPath.cpp
@@ -84,8 +85,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     lens:csShaftMask:compute lens:csShaftBlur:compute lens:psShafts:fragment
     lens:csFlareVisibility:compute lens:vsFlare:vertex lens:psFlare:fragment lens:psFlareApply:fragment
     prepass:psPrepass:fragment surfacelight:psSurfaceLight:fragment surfacelight:csLightSources:compute screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute
-    screenfx:psMotionBlur:fragment
-    dof:csDofPrepare:compute dof:csDofSpread:compute dof:csDofBokeh:compute dof:csDofGaussian:compute dofapply:psDepthOfField:fragment
+    motionblur:csBlurVelocity:compute motionblur:csBlurSpread:compute motionblurapply:psMotionBlur:fragment
+    dof:csDofPrepare:compute dof:csDofSpread:compute dof:csDofBokeh:compute dof:csDofGaussian:compute dofapply:psDepthOfField:fragment doffocus:csDofFocus:compute
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
     screenpyramid:csDepthPyramid0:compute screenpyramid:csDepthPyramid1:compute
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
