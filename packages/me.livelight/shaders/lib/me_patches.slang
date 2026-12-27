@@ -635,7 +635,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         // with light bounce by bounce, and folds of cloth were past their first updates before any had come.)
         const float least = LIVE_FAINT / max(meFrame.exposure.x, 1e-9);
         const float over = now.y.x - most, shown = max(0.5 * most, least);
-        const bool free = known < 16.0 || liveAwake(m.anchor);
+        const bool free = liveAwake(m.anchor);
         const float limit = free ? 1.0 : min(LIVE_RAREST * shown / over, 1.0), own = free ? 1.0 : min(LIVE_RARE_COLOR * shown / over, limit);
         rare.y = now.y * ((1.0 - part) * limit);
         const PatchLight here = patchShown(patch);
