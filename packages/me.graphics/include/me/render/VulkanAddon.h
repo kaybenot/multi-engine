@@ -4,6 +4,7 @@
 //
 // A VulkanAddon is registered before the window opens (a game client loads its packages first; the editor loads the
 // packages whose vendor files are installed at start). Without one the device is made exactly as before.
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
@@ -15,6 +16,12 @@
 namespace me::render {
 
 class VulkanContext;
+
+/// FOR MEASURING ONLY: whether the environment variable ME_FG_TRY names this variant.
+inline bool tryingFrameGeneration(const char* what) {
+    const char* const all = std::getenv("ME_FG_TRY");
+    return all && std::string(all).find(what) != std::string::npos;
+}
 
 /// The Vulkan backend of a device, null for another one.
 VulkanContext* vulkanContext(rhi::Device& device);

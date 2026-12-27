@@ -35,6 +35,7 @@ bool FsrPresenter::createSwapchain(HWND window, const DXGI_SWAP_CHAIN_DESC1& des
     }
     format_ = desc.Format;
     DXGI_SWAP_CHAIN_DESC1 wanted = desc;
+    if (!tryingFrameGeneration("fsr-buffers"))
     wanted.BufferCount = 2;  // (AMD: enough, it has three more for the display; a third is only a frame more of delay)
     ffxCreateContextDescFrameGenerationSwapChainVersionDX12 version{};
     version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_DX12;
@@ -55,6 +56,15 @@ bool FsrPresenter::createSwapchain(HWND window, const DXGI_SWAP_CHAIN_DESC1& des
                 : info.imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB
                                                                                  : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
     presents_ = 0;
+    if (tryingFrameGeneration("fsr-tuning")) {
+        FfxApiSwapchainFramePacingTuning tuning{0.01f, 0.3f, false, 2, false};
+        ffxConfigureDescFrameGenerationSwapChainKeyValueDX12 set{};
+        set.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_KEYVALUE_DX12;
+        set.key = FFX_API_CONFIGURE_FG_SWAPCHAIN_KEY_FRAMEPACINGTUNING;
+        set.ptr = &tuning;
+        lib.configure(&swapchainContext_, &set.header);
+    }
+    if (const char* const what = std::getenv("ME_FG_TRY")) logInfo("FSR Frame Generation: trying {}", what);
     return true;
 }
 
@@ -151,6 +161,7 @@ bool FsrPresenter::set(bool on, ID3D12Resource* hudless) {
             return direct3DLibrary().dispatch(&self.generator_, &params->header);
         };
         c.frameGenerationCallbackUserContext = this;
+        if (!tryingFrameGeneration("fsr-nohudless"))
         c.HUDLessColor = ffxApiGetResourceDX12(hudless, FFX_API_RESOURCE_STATE_COMMON);
     }
     c.allowAsyncWorkloads = false;  // on our queue: the renderer's next frame waits for it (Direct3DPresenter::acquire)

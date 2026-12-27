@@ -238,6 +238,7 @@ bool Direct3DPresenter::create(VulkanContext& context, const VkSwapchainCreateIn
     // the queue, the fence and its Vulkan side
     D3D12_COMMAND_QUEUE_DESC queue{};
     queue.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if (!tryingFrameGeneration("fsr-normal"))
     queue.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;  // before the game's next frame
     HRESULT r = device_->CreateCommandQueue(&queue, IID_PPV_ARGS(queue_.GetAddressOf()));
     if (SUCCEEDED(r)) r = device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(fence_.GetAddressOf()));
@@ -577,7 +578,7 @@ VkResult Direct3DPresenter::present(VulkanContext& context, VkQueue queue, const
     prepared_ = false;
     s.done = ++value_;
     queue_->Signal(fence_.Get(), s.done);
-    generated_ = frames_ > 0 ? s.done : 0;
+    generated_ = frames_ > 0 && !tryingFrameGeneration("fsr-nowait") ? s.done : 0;
     if (FAILED(r)) return lost("Direct3D 12 does not present", r);
     presented();
     return VK_SUCCESS;
