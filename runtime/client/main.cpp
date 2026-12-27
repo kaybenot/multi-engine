@@ -89,11 +89,13 @@
 
 #include "me/assets/AssetManager.h"
 #include "me/render/ClientFrame.h"
+#include "me/render/FrameGeneration.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/FrameLimiter.h"
 #include "me/core/Input.h"
 #include "me/core/Log.h"
+#include "me/core/FramePacer.h"
 #include "me/core/Performance.h"
 #include "me/runtime/RemoteProfiler.h"
 #include "me/core/Profiler.h"
@@ -428,6 +430,7 @@ ClientRun runClient(int argc, char** argv) {
     }
     bool pipelineWarnings = project.player.debugHudInBuilds;
     std::filesystem::path recordPipelines;
+    int lowLatency = 2;  // 2: sleeps until a frame would not wait in the GPU's queue, 1: only waits before the input, 0: waits after it
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--pipeline-warnings") == 0) pipelineWarnings = true;
         else if (std::strcmp(argv[i], "--record-pipelines") == 0 && i + 1 < argc) recordPipelines = rhi::pipeline_cache::utf8Path(argv[++i]);
@@ -445,6 +448,7 @@ ClientRun runClient(int argc, char** argv) {
             else if (hdr.output != render::HdrOutput::Off) g_display.hdr = hdr.output;
         }
         else if (std::strcmp(argv[i], "--fps-limit") == 0 && i + 1 < argc) setFrameRateLimit(std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], "--low-latency") == 0 && i + 1 < argc) lowLatency = std::atoi(argv[++i]);  // to compare
         else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
         else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
         else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
@@ -687,8 +691,29 @@ ClientRun runClient(int argc, char** argv) {
     render::ClientFrame frame;
     frame.configure({&renderer, &game.packages(), "Client", false});
     FrameLimiter limiter;
+    FramePacer pacer;
+    // from reading the input to the GPU's end of the frame made from it; only known when the GPU is the limit
+    const perf::MetricId inputDelay = perf::metric("Input to picture", perf::Unit::Milliseconds, perf::Kind::Value, "Frame");
+    int64_t inputAt[rhi::Device::kFramesInFlight] = {};
     for (;;) {
         co_await NextFrame{};  // (the browser: the next animation frame; the desktop: at once)
+#ifndef __EMSCRIPTEN__
+        // The GPU first, then the input: the other way round every frame shows input that is a wait older.
+        // (Frame generators bring a wait of their own, in pollEvents.)
+        if (lowLatency > 0 && !render::FrameGeneration::instance().active()) {
+            const double blocked = app.waitForFrame();
+            if (const int64_t read = inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight]; read != 0 && blocked > 0.05)
+                perf::set(inputDelay, static_cast<double>(steadyNs() - read) * 1e-6);
+            if (lowLatency > 1) {
+                if (const int64_t sleep = pacer.delay(static_cast<int64_t>(blocked * 1e6)); sleep > 0) {
+                    ME_PROFILE_WAIT("Wait for GPU (before the input)");
+                    const int64_t from = steadyNs();
+                    SDL_DelayPrecise(static_cast<Uint64>(sleep));
+                    perf::add(perf::Stat::WaitGpu, static_cast<double>(steadyNs() - from) * 1e-6);
+                }
+            }
+        }
+#endif
         // the frame rate limit, before the input is read (waiting after it would add to the input's delay)
         int32_t fpsLimit = frameRateLimit();
         if (background) fpsLimit = fpsLimit > 0 ? std::min(fpsLimit, backgroundFps) : backgroundFps;  // the user's own programs keep the machine
@@ -703,6 +728,7 @@ ClientRun runClient(int argc, char** argv) {
 #endif
         }
         limiter.started(steadyNs(), fpsLimit);
+        inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight] = steadyNs();
         if (!app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         inputCollector.handleEvent(e, input);
