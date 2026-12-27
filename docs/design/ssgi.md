@@ -666,3 +666,11 @@ Screen space while turning: flicker of cloth 7.5 -> 6.5 %, leaves 10.4 -> 10.3 %
 Handing over nearer (0.3 to 1 step) made neither better. What is left comes from the near light and the 30 frames of history. The aisle is 0.2 stops brighter than before in the middle.
 
 **Thin and folded things, of any material.** Leaves, folds of cloth or a grille fill one texel of the light's low resolution with many surfaces, and in motion each frame it shows another of them. Where six of the eight texels around one lie off its plane (three do beyond a straight edge or the corner of a wall, and do not count), light goes over to the grid between a tenth and four tenths of a step already: every fold then has the light of the place, and what is right beside it still darkens it. In the test's hall with leaves of an ordinary material their flicker falls from 7.8 to 5.8 % (a tenth of the places over it); against the path tracer nothing changes (0.60 and 0.67 stops in the aisle and by the tree). Asking the grid from the start brings 4.8 %, but makes them 0.1 stops brighter for want of contact shadows. Letting every pixel of the full picture choose instead brought less (6.5 %), at a cost in every material. Materials of the type Leaves are lit from the grid alone, as before (§26).
+
+## 31. Probes under the floor
+
+**The fault.** A hard white strip along the foot of the far wall in the arcade, on the card up to thirty times brighter than the door above it.
+
+**The cause**, found by coloring the light by where its probe is: probes of the coarse levels under the floor. Below a building that is only its visible surfaces there is nothing, so they see the open sky beneath them and count as probes in the open. The depth they see towards the foot of a wall is blurred over the edge of the floor, and of the few probes that reach such a corner they were the brightest.
+
+**What it does now.** A probe whose rays leave the world downwards (more than a fifth to a half of those that point below the horizon) counts for a five hundredth. Where no other probe is near, as on an island in the sky, all are weighed alike and nothing changes. In the cloud the strip falls from 0.5 to 0.01 cd/m2 with 0.005 by the path tracer; the mean error of the arcade, the aisle and the tree stays (0.43, 0.60, 0.65 stops).

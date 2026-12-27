@@ -164,7 +164,7 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         return;
     float4 light = 0.0;
     float2 chroma = 0.0;
-    float sky = 0.0, inside = 0.0;
+    float sky = 0.0, inside = 0.0, under = 0.0;
     for (uint i = 0; i < MEMORY_RAYS; ++i)
     {
         const float4 basis = float4(0.282095, 0.488603 * memoryDirection(i, seed)) * (4.0 * LIVE_PI / float(MEMORY_RAYS));
@@ -172,8 +172,12 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         chroma += gMemory[i].light.yz * basis.x;
         sky += gMemory[i].sky / float(MEMORY_RAYS);
         inside += gMemory[i].inside / float(MEMORY_RAYS);
+        under += memoryDirection(i, seed).y < -0.2 ? gMemory[i].sky / (0.4 * float(MEMORY_RAYS)) : 0.0;
     }
-    float4 about = float4(chroma, sky, clamp(1.0 - 4.0 * inside, 0.001, 1.0));
+    // One that sees the sky beneath it is under the ground or beyond the edge of the world: as bright as day, and beside the thin floor of a
+    // hall it lit up the foot of every wall. It counts only where there is no other.
+    const float valid = clamp(1.0 - 4.0 * inside, 0.001, 1.0) * lerp(1.0, 0.002, smoothstep(0.2, 0.5, under));
+    float4 about = float4(chroma, sky, valid);
     // How many turns in a row the same rays found more light (or less: below 0) than a cycle ago.
     const float watched = probeGrid[at + 2 * part].y;
     const uint turn = memoryTurn;
