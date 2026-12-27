@@ -4,6 +4,7 @@
 //                                       probes without visibility light it: <picture>_*.ppm
 //   lightprobes_tests --measure [WxH[xframes]]   no test: what probes cost on this card (64 houses: bake, frames with and without probes,
 //                                       tiles loaded on the way, the sun moving), docs/design/adaptive-probes.md
+//   --only=house|levels|day|curtain|points|drawn|woven   one GPU test alone
 //   --tier=compat, --rhi=webgpu ...     as every program of the engine; --validation: with the API's validation
 // The GPU part bakes a house with thin walls and compares what the probes say on its walls, floors and ceilings with what the
 // path tracer finds there: rooms without a light must stay dark, however bright it is behind the wall.
@@ -31,6 +32,11 @@
 #include "me/render/SceneRenderer.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
+#endif
+#ifdef ME_TEST_GRAPHS
+#include "CodeGen.h"
+#include "Graph.h"
+#include "SurfaceGraphs.h"
 #endif
 #include "me/testing/Check.h"
 #include "me/world/Builtins.h"
@@ -743,22 +749,23 @@ void testDay(const Tracing& t) {
     }
 }
 
-// The house without its front wall, lit by nothing but probes, as the renderer draws it: every pixel must be what reading the
-// grid on the CPU says, near the origin, far from it and turned, forward and deferred.
-// A corridor beside a sunlit court, with a pleated curtain in its arch and a dark end around the corner. No spot of the curtain's
-// shaded side may show the court's light, and the dark end must be even: neither blotches nor black holes, however few paths found
-// their way into it.
-void testCurtain(const Tracing& t) {
-    std::printf("a curtain between sun and shade\n");
-    std::string error;
+// A corridor with a pleated curtain to a sunny yard and a dark end, and its probes.
+Vec3 fold(float x) { return {x, 0, 0.16f + 0.1f * std::sin(x * 12.566f)}; }
+struct Corridor {
     RaySceneDesc desc;
+    ProbeBakeSettings settings;
+    ProbeVolume probes;  // no grid: the bake failed
+};
+Corridor corridor(const Tracing& t) {
+    std::string error;
+    Corridor c;
+    RaySceneDesc& desc = c.desc;
     desc.sky = {{0.14f, 0.23f, 0.34f}, {0.15f, 0.23f, 0.31f}, {0.06f, 0.06f, 0.06f}};
     desc.materials = {{.baseColor = {0.6f, 0.57f, 0.52f}}, {.baseColor = {0.5f, 0.1f, 0.05f}, .twoSided = true}, {.baseColor = {0.1f, 0.4f, 0.08f}}};
     const struct { Vec3 lo, hi; uint32_t material; } boxes[] = {
         {{-1, -0.3f, -9}, {13, 0, 3}, 0}, {{-1, 3, -0.3f}, {13, 3.3f, 3}, 0}, {{-1, 0, 2.5f}, {13, 3, 2.8f}, 0}, {{-0.3f, 0, -0.3f}, {0, 3, 2.5f}, 0}, {{12, 0, -0.3f}, {12.3f, 3, 2.5f}, 0},
         {{0, 0, -0.3f}, {1, 3, 0}, 0}, {{4, 0, -0.3f}, {12, 3, 0}, 0}, {{7, 0, 0}, {7.2f, 3, 1.4f}, 0}, {{-1, 0, -5}, {5, 3, -4.7f}, 2}};
     for (const auto& b : boxes) addBox(desc, b.lo, b.hi, b.material);
-    const auto fold = [](float x) { return Vec3{x, 0, 0.16f + 0.1f * std::sin(x * 12.566f)}; };
     RayMesh cloth;
     constexpr uint32_t kFolds = 340;
     for (uint32_t i = 0; i <= kFolds; ++i)
@@ -768,7 +775,7 @@ void testCurtain(const Tracing& t) {
     desc.instances.push_back({static_cast<uint32_t>(desc.meshes.size()), Mat4::identity(), {1}});
     desc.meshes.push_back(std::move(cloth));
 
-    ProbeBakeSettings s;
+    ProbeBakeSettings& s = c.settings;
     s.center = {6, 1.6f, 0.65f};
     s.size = {15, 6, 9};
     s.samples = 1;
@@ -780,18 +787,33 @@ void testCurtain(const Tracing& t) {
     s.suns = render::spreadSuns(4, s.day.toSun);
     auto bake = ProbeBake::create(t.tracer, t.distances, t.scene(desc), s, &error);
     CHECK(bake != nullptr);
-    if (!bake) return;
+    if (!bake) return c;
     bake->finish();
     CHECK(bake->grid() && sound(*bake->grid()));
-    if (!bake->grid()) return;
-    ProbeVolume v;
+    if (!bake->grid()) return c;
+    ProbeVolume& v = c.probes;
     v.corner = WorldPosition(s.center + probeLayout(s.size, s.spacing).corner);
     v.grid = changed(*bake->grid(), [&](ProbeTile& tile) {
         render::RelitTile lit = render::relight(*bake->grid(), tile, s.day);
         tile.light = std::move(lit.light);
         tile.scale = lit.scale;
     });
+    return c;
+}
 
+// The house without its front wall, lit by nothing but probes, as the renderer draws it: every pixel must be what reading the
+// grid on the CPU says, near the origin, far from it and turned, forward and deferred.
+// A corridor beside a sunlit court, with a pleated curtain in its arch and a dark end around the corner. No spot of the curtain's
+// shaded side may show the court's light, and the dark end must be even: neither blotches nor black holes, however few paths found
+// their way into it.
+void testCurtain(const Tracing& t) {
+    std::printf("a curtain between sun and shade\n");
+    std::string error;
+    Corridor made = corridor(t);
+    RaySceneDesc& desc = made.desc;
+    const ProbeBakeSettings& s = made.settings;
+    const ProbeVolume& v = made.probes;
+    if (!v.grid) return;
     desc.lights.push_back({.type = RayLight::Type::Directional, .direction = s.day.toSun * -1.0f, .color = s.day.sun, .size = 0.005f, .direct = false});
     RaySceneData cast;
     CHECK(buildRayScene(desc, {}, cast, &error));
@@ -823,12 +845,22 @@ void testCurtain(const Tracing& t) {
                 return Receiver{fold(x) + Vec3{0, y + static_cast<float>(k) * 0.03f, 0}, Receiver::Kind::Surface, normalize(Vec3{-along.z, 0, along.x}), 0};
             });
     const size_t folds = spots.size();
+    const size_t curtain = places.size();
     for (int i = 0; i < 14; ++i)
         for (int j = 0; j < 9; ++j) {
             const float a = 7.5f + static_cast<float>(i) * 0.31f, b = 0.2f + static_cast<float>(j) * 0.29f;
             spot(inside, [&](int k) { return Receiver{{a + static_cast<float>(k % 4) * 0.05f, b + static_cast<float>(k / 4) * 0.1f, 0}, Receiver::Kind::Surface, {0, 0, 1}, 0}; });
         }
     spots.push_back(static_cast<uint32_t>(places.size()));
+    // what shines through the curtain: the light on its other side, asked for from there
+    const size_t front = places.size();
+    for (size_t i = 0; i < curtain; ++i) {
+        Receiver r = places[i];
+        r.position = r.position - r.direction * 0.004f;
+        r.direction = r.direction * -1.0f;
+        r.seed = static_cast<uint32_t>(places.size());
+        places.push_back(r);
+    }
     auto job = t.tracer.createJob(t.scene(desc), places, {.samples = 16384, .bounces = 8, .portionMs = 100}, &error);
     CHECK(job != nullptr);
     if (!job) return;
@@ -844,6 +876,21 @@ void testCurtain(const Tracing& t) {
         }
         off[i < folds ? 0 : 1].push_back(std::log2((luminance(got) + 1e-7f) / (luminance(want) + 1e-7f)));
         if (i >= folds) tinted = std::max(tinted, std::abs(std::log2(got.x / std::max(got.y, 1e-9f)) - std::log2(want.x / want.y)));
+    }
+    std::vector<float> through;
+    for (size_t i = 0; i < folds; ++i) {
+        Vec3 want, got;
+        for (uint32_t k = spots[i]; k < spots[i + 1]; ++k) {
+            const Receiver& r = places[front + k];
+            want = want + truth[front + k].light;
+            got = got + sampleProbes({v}, WorldPosition(r.position), r.direction, (eyes[k] - r.position) * -0.5f).on(r.direction);
+        }
+        through.push_back(std::log2((luminance(got) + 1e-7f) / (luminance(want) + 1e-7f)));
+    }
+    std::sort(through.begin(), through.end());
+    if (!through.empty()) {
+        std::printf("  the curtain's other side: %.2f, darkest %.2f, brightest %.2f\n", static_cast<double>(through[through.size() / 2]), static_cast<double>(through.front()), static_cast<double>(through.back()));
+        CHECK(std::abs(through[through.size() / 2]) < 0.7f && through.front() > -1.5f && through.back() < 1.8f);
     }
     for (auto& o : off) std::sort(o.begin(), o.end());
     CHECK(off[0].size() > 100 && off[1].size() > 60);
@@ -1406,7 +1453,139 @@ void measure(render::AppWindow& app, const Tracing& t, std::array<uint32_t, 3> s
     std::filesystem::remove(day, ec);
 }
 
-int testGpu(render::ContextSettings context, const std::string& picture, bool must, std::array<uint32_t, 3> measured) {
+#ifdef ME_TEST_GRAPHS  // not in Web builds
+#include "compile_graph.inl"
+
+// The curtain with the threads of a normal map (here in its vertices): they must not decide whose light it takes, the yard's or the
+// corridor's. Dot by dot of both looks like torn foil.
+void testWoven(render::AppWindow& app, const Tracing& t, const std::string& picture) {
+    std::printf("a woven curtain, drawn\n");
+    const Corridor made = corridor(t);
+    if (!made.probes.grid) return;
+    std::string error;
+    render::SceneRenderer renderer;
+    if (!renderer.init(app.device(), ME_SHADER_DIR, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    constexpr uint32_t W = 480, H = 480;
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    const auto cloth = [](float bend) {  // threads of 1 cm, each looking another way
+        MeshData m;
+        uint32_t random = 1;
+        const auto next = [&] { return static_cast<float>((random = random * 1664525u + 1013904223u) >> 16) / 65535.0f * 2.0f - 1.0f; };
+        for (uint32_t i = 0; i < 340; ++i)
+            for (uint32_t k = 0; k < 280; ++k) {
+                const float x = 0.8f + static_cast<float>(i) * 0.01f, y = static_cast<float>(k) * 0.01f;
+                const Vec3 a = fold(x), b = fold(x + 0.01f), along = b - a;
+                Vec3 n = normalize(Vec3{-along.z, 0, along.x});
+                const float u = next(), v = next();
+                n = normalize(n + (normalize(along) * u + Vec3{0, v, 0}) * bend);
+                const uint32_t first = static_cast<uint32_t>(m.vertices.size());
+                for (const Vec3 at : {a + Vec3{0, y, 0}, b + Vec3{0, y, 0}, a + Vec3{0, y + 0.01f, 0}, b + Vec3{0, y + 0.01f, 0}}) {
+                    MeshVertex vertex{};
+                    vertex.color = 0xFFFFFFFFu;
+                    vertex.position[0] = at.x, vertex.position[1] = at.y, vertex.position[2] = at.z;
+                    vertex.normal[0] = n.x, vertex.normal[1] = n.y, vertex.normal[2] = n.z;
+                    m.vertices.push_back(vertex);
+                }
+                for (const uint32_t q : {0u, 1u, 2u, 2u, 1u, 3u}) m.indices.push_back(first + q);
+            }
+        m.boundsMin = {0.8f, 0, 0};
+        m.boundsMax = {4.2f, 2.8f, 0.3f};
+        return m;
+    };
+    // light shines through the cloth, as in the photorealistic demo: most of what the shaded side shows comes from the yard behind it
+    me::shadergraph::Graph graph;
+    CHECK(me::shadergraph::fromJson(me::editor::surfaceGraph(SurfaceType::Leaves), graph, &error));
+    const render::ShaderHandle shader = renderer.createShader(compileGraph(app.device().caps(), graph, "woven_curtain"), &error);
+    CHECK(shader != 0);
+    MaterialFile values;
+    values.values = {{"_BaseColor", {0.6f, 0.6f, 0.6f, 1}}, {"_Smoothness", {0, 0, 0, 0}}, {"_Translucency", {0.35f, 0, 0, 0}}, {"_Cutoff", {0, 0, 0, 0}}};
+    const render::MaterialHandle fabric = renderer.createMaterial(shader, values);
+    CHECK(fabric != 0);
+    const render::MeshHandle smooth = renderer.addMesh(cloth(0.0f)), woven = renderer.addMesh(cloth(0.5f));
+    for (const RenderPath path : {RenderPath::ClusteredForward, RenderPath::Deferred}) {
+        const char* name = path == RenderPath::Deferred ? "deferred" : "forward";
+        render::SceneView view;
+        const Vec3 eye{2.5f, 1.5f, 2.3f};
+        view.cameraPosition = WorldPosition(eye);
+        view.view = lookAt(eye, eye + Vec3{0, 0, -1}, {0, 1, 0});
+        view.fovY = 0.9f;
+        view.projection = perspective(view.fovY, 1.0f, view.nearPlane, view.farPlane);
+        view.drawGrid = false;
+        view.lighting.sunIntensity = 0.0f;
+        view.lighting.ambientIntensity = 0.0f;
+        view.lighting.probes = {made.probes};
+        view.lighting.probes[0].grid = changed(*made.probes.grid, [](ProbeTile& tile) {  // (its light as it is: the renderer has no day here)
+            tile.lamps.clear();
+            tile.response.clear();
+            tile.responseScale.clear();
+        });
+        view.lighting.probes[0].strength = 10000.0f / 3.14159265f;
+        view.environment.exposure.mode = 0;
+        view.environment.exposure.fixedEV = 8.5f;
+        view.environment.bloom.intensity = 0.0f;
+        const auto draw = [&](render::MeshHandle mesh) {
+            render::DrawItem item;
+            item.mesh = mesh;
+            item.instance.scale[0] = item.instance.scale[1] = item.instance.scale[2] = 1.0f;
+            item.material = fabric;
+            item.instance.tint = 0xFFFFFFFFu;
+            const std::vector<render::DrawItem> items = {item};
+            const auto target = renderer.createTarget();
+            renderer.setTarget(target);
+            renderer.ensureTarget(W, H);
+            renderer.setQuality(quality);
+            renderer.setRenderPath(path);
+            for (int f = 0; f < 2; ++f) {
+                view.cut = f == 0;
+                app.device().immediate([&](rhi::CommandList& cmd) { renderer.render(cmd, 0, view, items); });
+            }
+            auto pixels = rhi::readTexture(app.device(), renderer.colorImage(), W, H);
+            app.device().waitIdle();
+            renderer.setTarget(0);
+            renderer.destroyTarget(target);
+            return pixels;
+        };
+        const auto flat = draw(smooth), threads = draw(woven);
+        if (!picture.empty())
+            for (const auto* rgba : {&flat, &threads}) {
+                std::ofstream out(picture + "_" + name + (rgba == &flat ? "_smooth" : "_woven") + ".ppm", std::ios::binary);
+                out << "P6\n" << W << " " << H << "\n255\n";
+                for (size_t i = 0; i + 3 < rgba->size(); i += 4) out.write(reinterpret_cast<const char*>(&(*rgba)[i]), 3);
+            }
+        std::vector<float> change, light;
+        for (uint32_t y = H / 8; y < H * 7 / 8; ++y)
+            for (uint32_t x = W / 8; x < W * 7 / 8; ++x) {
+                const auto of = [&](const std::vector<uint8_t>& rgba) { return srgbToLinear(static_cast<float>(rgba[(size_t{y} * W + x) * 4 + 1]) / 255.0f); };
+                light.push_back(of(flat));
+                change.push_back(std::log2((of(threads) + 1e-3f) / (of(flat) + 1e-3f)));
+            }
+        std::sort(change.begin(), change.end());
+        std::sort(light.begin(), light.end());
+        const auto share = [&](const std::vector<float>& v, double at) { return static_cast<double>(v[static_cast<size_t>(at * static_cast<double>(v.size() - 1))]); };
+        std::printf("  %-10s light %.3f %.3f %.3f; threads change it by %.2f %.2f %.2f %.2f %.2f stops (0.5, 5, 50, 95, 99.5 %%)\n", name, share(light, 0.05), share(light, 0.5), share(light, 0.95), share(change, 0.005),
+                    share(change, 0.05), share(change, 0.5), share(change, 0.95), share(change, 0.995));
+        // the folds themselves: neighbours along the curtain, without threads
+        float step = 0.0f;
+        for (uint32_t y = H / 8; y < H * 7 / 8; y += 8)
+            for (uint32_t x = W / 8; x < W * 7 / 8; ++x) {
+                const auto of = [&](uint32_t at) { return srgbToLinear(static_cast<float>(flat[(size_t{y} * W + at) * 4 + 1]) / 255.0f) + 1e-3f; };
+                step = std::max(step, std::abs(std::log2(of(x + 2) / of(x))));
+            }
+        std::printf("  %-10s largest step from fold to fold %.2f stops in 2 pixels\n", name, static_cast<double>(step));
+        CHECK(share(light, 0.5) > 0.1 && share(light, 0.95) < 0.9);
+        CHECK(share(change, 0.005) > -1.0 && share(change, 0.995) < 1.0 && step < 0.3f);
+
+    }
+    renderer.shutdown();
+}
+#endif
+
+int testGpu(render::ContextSettings context, const std::string& picture, const std::string& only, bool must, std::array<uint32_t, 3> measured) {
     std::printf("gpu\n");
     setLogSink(sink);
     render::AppWindowSettings ws;
@@ -1432,12 +1611,16 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
         CHECK(distances != nullptr);
         if (distances && measured[0]) measure(app, {app.device(), *tracer, *distances}, measured);
         else if (distances) {
-            testHouse({app.device(), *tracer, *distances});
-            testLevels({app.device(), *tracer, *distances});
-            testDay({app.device(), *tracer, *distances});
-            testCurtain({app.device(), *tracer, *distances});
-            testPoints({app.device(), *tracer, *distances});
-            testDrawn(app, {app.device(), *tracer, *distances}, picture);
+            const auto wanted = [&](std::string_view name) { return only.empty() || only == name; };
+            if (wanted("house")) testHouse({app.device(), *tracer, *distances});
+            if (wanted("levels")) testLevels({app.device(), *tracer, *distances});
+            if (wanted("day")) testDay({app.device(), *tracer, *distances});
+            if (wanted("curtain")) testCurtain({app.device(), *tracer, *distances});
+            if (wanted("points")) testPoints({app.device(), *tracer, *distances});
+            if (wanted("drawn")) testDrawn(app, {app.device(), *tracer, *distances}, picture);
+#ifdef ME_TEST_GRAPHS
+            if (wanted("woven")) testWoven(app, {app.device(), *tracer, *distances}, picture);
+#endif
         }
         app.device().waitIdle();
     }
@@ -1454,7 +1637,7 @@ int main(int argc, char** argv) {
     render::registerWebGpuBackend();
 #endif
     render::ContextSettings context;
-    std::string picture;
+    std::string picture, only;
     bool gpu = false;
     std::array<uint32_t, 3> measured = {};
     for (int i = 1; i < argc; ++i) {
@@ -1471,6 +1654,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
+        else if (arg.starts_with("--only=")) only = arg.substr(7);  // one of the GPU tests: house, levels, day, curtain, points, drawn, woven
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; render::parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
@@ -1489,6 +1673,6 @@ int main(int argc, char** argv) {
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
 #endif
     if (gpu || !skip || !*skip || *skip == '0')
-        if (testGpu(context, picture, gpu, measured) != 0) return 1;
+        if (testGpu(context, picture, only, gpu, measured) != 0) return 1;
     return me::testing::report("lightprobes_tests");
 }

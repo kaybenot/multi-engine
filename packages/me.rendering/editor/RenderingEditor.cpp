@@ -509,7 +509,7 @@ public:
         static const char* kAA[] = {"None", "FXAA", "SMAA", "TAA", "MSAA 2x", "MSAA 4x", "MSAA 8x"};
         static const char* kClouds[] = {"Layer only", "Low", "Medium", "High"};
         static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
-        static const char* kGi[] = {"The map's choice", "Baked only", "Screen space", "Surface cache", "Ray traced"};
+        static const char* kGi[] = {"The map's choice", "Baked only", "Screen space", "Surface cache", "Ray traced (experimental)"};
         static const char* kSsgi[] = {"Off", "Low", "Medium", "High", "Ultra"};
         static const char* kSurfaceCache[] = {"Off", "Very low", "Low", "Medium", "High"};
         int remove = -1;
@@ -605,7 +605,7 @@ public:
                     combo("Surface cache resolution", resolution, kResolution, 5, "The resolution at which pixels look the light up: lower costs less and blurs small things.");
                     if (resolution != had) l.surfaceCacheResolution = resolution ? 1u << (resolution - 1) : 0;
                 }
-                combo("Live light", l.liveLightQuality, kSsgi, 4,
+                combo("Live light (experimental)", l.liveLightQuality, kSsgi, 4,
                       "Light from the surroundings found with rays (when the map turns it on and the graphics card has ray tracing): Low a ray per "
                       "pixel of a quarter of the resolution, Medium of half of it, High more of them where something comes into view.");
                 if (l.liveLightQuality > 0 || l.surfaceCacheQuality > 0) {
