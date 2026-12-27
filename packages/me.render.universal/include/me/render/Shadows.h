@@ -16,7 +16,6 @@
 //                renderer finds the casters that came, went or changed since the last frame
 //                (VisibilitySystem) and the tiles they are in. Static lamps in a static street
 //                cost nothing.
-#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <unordered_map>
@@ -109,7 +108,6 @@ struct ShadowedLight {
     uint32_t firstView = 0;
     uint32_t viewCount = 0;
     float strength = 1.0f;
-    bool eye = false;  // (Candidate::eye)
 };
 
 class ShadowPlanner {
@@ -119,17 +117,13 @@ public:
     struct Candidate {
         const SceneLight* light = nullptr;
         uint32_t gpuLight = 0;    // its index in the GPU light list (clustered lights)
-        bool eye = false;         // no light: the six sides of what stands around a place (screen-space GI), before every light's tiles
     };
-    static constexpr uint32_t kEyeTile = 256;  // texels a side (at most; a small atlas has less)
 
     // Main light: cascades covering the view up to the shadow distance (none when disabled). With
     // settings.fitToDepth and a fit state, they cover only the measured depth range (smoothed into
     // `fit`; `measured` may be invalid: then the last smoothed range, or the full range).
-    // `around`: the last cascade also holds everything this far (m) from the camera, behind it as well (0: only the view):
-    // screen-space GI looks there for walls in the sun.
     void planCascades(const SceneView& view, const ShadowSettings& settings, Vec3 towardsLight, CascadeFitState* fit = nullptr,
-                      const DepthFit& measured = {}, float deltaTime = 0.0f, float around = 0.0f);
+                      const DepthFit& measured = {}, float deltaTime = 0.0f);
     // Which cascades are drawn this frame (CascadeUpdate): marks the others render = false and gives
     // them the matrices they were drawn with. Every cascade is drawn when the maps belong to another
     // target, the render origin moved, the view was cut, or invalidateCascades() was called.
@@ -145,7 +139,6 @@ public:
     void dropTarget(uint32_t target) { fits_.erase(target); }
     // Local lights that want shadows: picks the most visible ones and gives them atlas tiles.
     // kernel: PCF kernel in texels (tiles get a margin so filtering stays inside).
-    static float nearPlaneOf(float range) { return std::clamp(range * 0.01f, 0.02f, 0.5f); }
     void planLocal(const SceneView& view, const ShadowSettings& settings, std::span<const Candidate> candidates);
     // After every view's hash and `changed` are set: marks views whose tile can be kept and remembers the rest.
     void resolveCache(bool enabled);

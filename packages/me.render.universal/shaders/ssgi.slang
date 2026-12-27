@@ -52,8 +52,8 @@ struct SsgiParams
 [[vk::binding(6, 1)]] Texture2D<float4> tex5;
 [[vk::binding(7, 1)]] Texture2D<float4> tex6;
 #if !ME_TIER_COMPAT
-[[vk::binding(7, 1)]] Texture3D<float4> memoryProbes;  // trace: what was seen before (me_lightmemory.slang)
-[[vk::binding(8, 1)]] Texture3D<float4> memoryVoxels;
+[[vk::binding(7, 1)]] Texture3D<float4> memoryProbes;  // trace: the light around the camera (me_lightmemory.slang)
+[[vk::binding(8, 1)]] Texture3D<float4> memoryDistances;
 #endif
 [[vk::binding(8, 1)]] Texture2D<float4> tex7;  // motion vectors (full resolution, uv units, this frame - last)
 [[vk::binding(9, 1)]] SamplerState linearSampler;
@@ -313,7 +313,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     MEMemorySample memory = meMemoryNone();
 #if !ME_TIER_COMPAT
     if (sp.memory.shift.w > 0.5 && !complete && baked < 0.99)
-        memory = meMemoryAt(sp.memory, memoryProbes, memoryVoxels, positionWS, nWS);
+        memory = meMemoryAt(sp.memory, memoryProbes, memoryDistances, positionWS, nWS);
 #endif
     // directions it never saw either are taken to be like those it did, once these are not few (darker, the fewer they are: what
     // is known of a place first is the sun and the sky)
@@ -530,7 +530,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 sky = onScreen && ssgiSkyAt(end);
             }
             const int side = theta > 0.0 ? 0 : 1;
-            // the picture cannot answer: what the camera saw there before
+            // the picture cannot answer: the light around the camera, found with rays
             if (!sky && !complete)
             {
                 float4 m = meMemoryFrom(memory, dirWS);

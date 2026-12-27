@@ -481,8 +481,6 @@ private:
         uint32_t renderWidth = 0, renderHeight = 0;  // of color and depth until post-processing
         bool colorStarted = false, depthStarted = false;
         RGTexture cascades, atlas;     // shadow maps (invalid when none)
-        int eyeView = -1;              // the depth around the camera: its first shadow tile (planShadows; -1: none), where it was taken
-        Vec3 eyePosition;
         rhi::ResourceSet frameSet = {};
         rhi::ResourceSet casterSet = {};
         rhi::ResourceSet behindSet = {};  // what glass shows (set 2): the last copy of the scene behind it, one pixel without
@@ -892,8 +890,6 @@ private:
         HiddenCount hidden[rhi::Device::kFramesInFlight];
         uint32_t extensionParts = 0;  // what extensions offered for occlusion culling in the last frame
         Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
-        Vec3 eye, eyeOrigin;  // where the depth around the camera was taken (planShadows), and the render origin then
-        bool hasEye = false;
         uint32_t view = nextView();   // TemporalFrame::view: a number of its own in the whole process
         std::string upscaler;         // that keeps a history for it (Upscaler::id)
         std::string failedUpscaler;   // that could not draw it (reported once)

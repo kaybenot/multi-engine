@@ -290,8 +290,9 @@ public:
     /// ssgi.slang's csSsgiTrace writes. False: nothing recorded, the screen is asked instead.
     virtual bool recordTracedLight(const ExtensionTraceInputs& /*in*/, RGTexture /*lightA*/, RGTexture /*lightB*/) { return false; }
     /// probes: the probes of screen-space GI's memory of light (shaders/lib/me_lightmemory.slang; placed by MEFrame::lightMemory);
-    /// distances: how far they see (the same file). False: nothing recorded, the probes keep what they have.
-    virtual bool recordTracedMemory(const ExtensionTraceInputs& /*in*/, RGTexture /*probes*/, RGTexture /*distances*/) { return false; }
+    /// distances: how far they see (the same file; both invalid: not wanted yet, only the scene
+    /// is made ready); all: every probe has its turn in this frame, not a part of them. False: nothing recorded, the probes keep what they have.
+    virtual bool recordTracedMemory(const ExtensionTraceInputs& /*in*/, RGTexture /*probes*/, RGTexture /*distances*/, bool /*all*/) { return false; }
     /// screen: this frame's screen-space reflections (may be none); out: the same with colors where rays were needed
     /// (rgb pre-exposed, w = -confidence).
     virtual bool recordTracedReflections(const ExtensionTraceInputs& /*in*/, RGTexture /*screen*/, RGTexture /*out*/) { return false; }

@@ -22,10 +22,6 @@ namespace me::render {
 
 class ScreenSpaceGI {
 public:
-    static constexpr float kEyeRange = 24.0f;  // m the depth around the camera reaches
-    static constexpr float kEyeStep = 0.5f;    // m the camera goes before it is taken again
-    bool hasMemory() const { return see_ && forget_ && gather_; }  // there is a memory of light (the Full tier)
-    static constexpr float kSunAround = 16.0f;  // m around the camera in which the shadow map must know what the sun lights (csSsgiMemorySee)
     bool init(rhi::Device& context, ScreenEffects* effects, rhi::ResourceSetLayout frameSetLayout, std::string* error);
     void shutdown();
     void dropTarget(uint32_t target);
@@ -58,10 +54,6 @@ public:
         bool reset = false;        // camera cut: no history
         Vec3 origin, camera;       // the render origin (world space), the camera (render space): the memory of light stays in the world
         const SceneLighting* lighting = nullptr;
-        int eyeView = -1;          // the first of the six shadow tiles with the depth around eyePosition (-1: none), and their planes
-        Vec3 eyePosition;
-        float eyeNear = 0.0f, eyeFar = 0.0f;
-        RGTexture cascades, atlas;  // the shadow maps (invalid when there are none)
         uint32_t debug = 0;        // debug views: 1 no filter, 2 neither accumulation nor filter
         const rhi::ResourceSet* frameSet = nullptr;  // filled before the passes run (Fog does the same)
         const size_t* frameOffset = nullptr;
@@ -71,7 +63,7 @@ public:
         const ExtensionTracing* traced = nullptr;
         std::function<bool(RGTexture lightA, RGTexture lightB)> trace;
         bool memoryReady = false;  // these rays know all that stands there
-        std::function<bool(RGTexture probes, RGTexture distances)> traceMemory;  // rays for the memory of light (RendererExtension::recordTracedMemory)
+        std::function<bool(RGTexture probes, RGTexture distances, bool all)> traceMemory;  // rays for the memory of light (RendererExtension::recordTracedMemory)
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);
@@ -121,10 +113,10 @@ private:
     struct MemoryState {
         bool placed = false;
         Vec3 origin;                  // world space of its grid's zero
-        int32_t corner[3][4] = {};    // each level's first voxel
-        float light[7] = {};          // sun and sky of the last frame: what was seen in other light is forgotten
-        uint32_t frame = 0;
-        bool traced = false;          // filled by rays, from the first frame on in which they knew the scene
+        int32_t corner[3][4] = {};    // each level's first probe
+        float light[7] = {};          // sun and sky of the last frame: what was found in other light is forgotten
+        uint32_t frames = 0;          // since it began
+        bool ready = false;           // the rays have known the whole scene
     };
     struct TargetState {
         Image historyA[2], historyB[2], historyC[2];  // accumulation, written in turn
@@ -132,18 +124,19 @@ private:
         Image surfaces;                                // what the trace asks about its samples (csSsgiSurfaces), made every frame
         uint32_t current = 0;                          // the history set written last
         uint32_t frame = 0;
+        float sun = -1.0f;                             // last frame's sunlight (-1: none yet)
         float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
         bool traced = false, changed = false;          // rays found last frame's light (not the screen); that was new in it
         Image volume;                                  // the light in the air (recordVolume)
-        Image voxels, probes, distances;               // the memory of light (recordMemory): voxels, or distances where rays fill it
+        Image probes, distances;                       // the memory of light (recordMemory)
         MemoryState memory;
     };
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1,
                 uint32_t depth = 1);
-    // What the camera saw, for light that is not in the picture (shaders/ssgimemory.slang). False: there is none.
+    // The light around the camera, found with rays, for light that is not in the picture (shaders/lib/me_lightmemory.slang). False: there is none.
     bool placeMemory(const Inputs& in, TargetState& t, bool reset, void* out);
-    void recordMemory(const Inputs& in, TargetState& t, RGTexture surfaces, RGTexture history, float historyNits, const void* placed);
+    void recordMemory(const Inputs& in, TargetState& t, const void* placed);
     void destroy(Image& image);
     void destroyTarget(TargetState& t);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
@@ -152,11 +145,11 @@ private:
     rhi::Device* ctx_ = nullptr;
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
-    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volume_ = {}, see_ = {}, forget_ = {}, gather_ = {};
+    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volume_ = {}, forget_ = {};
     LeanForms leanTrace_;
     Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameVoxels_;  // (frameVoxels_: or the distances)
+    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameDistances_;
     float frameData_[4] = {}, memoryData_[16] = {};
     bool ready_ = false;
 };

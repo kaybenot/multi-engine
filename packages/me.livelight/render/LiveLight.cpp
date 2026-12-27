@@ -675,7 +675,7 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
 }
 
 // The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang).
-bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances) {
+bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances, bool all) {
     const std::shared_ptr<View> v = prepareView(in);
     if (!v || !scene_.complete() || !distances) return false;
     RenderGraph& g = *in.frame->graph;
@@ -683,11 +683,17 @@ bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture pro
         if (in.frame->reads) in.frame->reads(b);
         b.write(probes, RGUsage::StorageReadWrite);
         b.write(distances, RGUsage::StorageReadWrite);
-        return [this, v, probes, distances](RGContext& c) {
+        return [this, v, probes, distances, all](RGContext& c) {
             if (!v->built) return;
             const rhi::ResourceWrite own[] = {rhi::textureWrite(21, rhi::ResourceType::StorageTexture, c.view(probes), rhi::Layout::General),
                                               rhi::textureWrite(22, rhi::ResourceType::StorageTexture, c.view(distances), rhi::Layout::General)};
-            dispatch(c.cmd, *v, Memory, own, kMemoryProbes / 8, 1);
+            const uint32_t frame = v->params.table[2];  // (says whose turn it is)
+            for (uint32_t i = 0; i < (all ? 8u : 1u); ++i) {
+                if (i) computeBarrier(c.cmd);
+                v->params.table[2] = frame + i;
+                dispatch(c.cmd, *v, Memory, own, kMemoryProbes / 8, 1);
+            }
+            v->params.table[2] = frame;
         };
     });
     return true;

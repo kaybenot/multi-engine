@@ -97,8 +97,8 @@ struct MEFrame
     float4 sunPattern[3];    // the main light's: right (w = its layer + 1, 0: none), up (w = 1 / its size in m), the light's position
     float4 lightPatterns;    // x = pixels along a side of the decals' maps, y = their last mip
     // the memory of light of screen-space global illumination (me_lightmemory.slang; binding 39), for leaves
-    float4 lightMemory;      // xyz = its grid space - render space, w = side of a voxel of the first level (m; 0: there is none)
-    float4 lightMemoryCorner[3]; // xyz = each level's first voxel
+    float4 lightMemory;      // xyz = its grid space - render space, w = from probe to probe in the first level (m; 0: there is none)
+    float4 lightMemoryCorner[3]; // xyz = each level's first probe
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

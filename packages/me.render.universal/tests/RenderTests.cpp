@@ -4192,7 +4192,7 @@ void testShaderVariants() {
         CHECK(!formats);
         const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
         if (!isCompat) {
-            // only made for the Full tier: rays, the surface cache (me.livelight, LiveLight.cpp) and the memory of light (ScreenSpaceGI.cpp), which run nowhere else
+            // only made for the Full tier: rays, the surface cache (me.livelight, LiveLight.cpp) and what rays fill for screen-space GI (ScreenSpaceGI.cpp), which run nowhere else
             if (usesRayQueries(entry.path()) || name.rfind("surfacecache", 0) == 0 || name.rfind("ssgimemory", 0) == 0 || name.rfind("livememory", 0) == 0) continue;
             ++full;
             const fs::path variant = entry.path().parent_path() / (name.substr(0, name.size() - 4) + ".compat.spv");

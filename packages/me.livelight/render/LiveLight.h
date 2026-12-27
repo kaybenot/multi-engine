@@ -22,7 +22,7 @@ public:
     bool recordTracedLight(const ExtensionTraceInputs& in, RGTexture lightA, RGTexture lightB) override;
     bool recordTracedReflections(const ExtensionTraceInputs& in, RGTexture screen, RGTexture out) override;
     bool recordTracedShadows(const ExtensionTraceInputs& in, RGTexture out) override;
-    bool recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances) override;
+    bool recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances, bool all) override;
 
     /// Why nothing is traced on this device ("": it is). Without ray tracing units only the surface cache runs.
     static std::string unavailable(const rhi::Caps& caps);

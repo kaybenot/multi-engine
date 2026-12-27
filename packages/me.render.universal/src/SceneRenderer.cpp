@@ -1524,12 +1524,6 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.origin = view.renderOrigin;
             si.camera = view.cameraPosition;
             si.lighting = &view.lighting;
-            si.eyeView = build_.eyeView;
-            si.eyePosition = build_.eyePosition;
-            si.eyeNear = ShadowPlanner::nearPlaneOf(ScreenSpaceGI::kEyeRange);
-            si.eyeFar = ScreenSpaceGI::kEyeRange;
-            si.cascades = build_.cascades;
-            si.atlas = build_.atlas;
             si.debug = shadowDebug_ == ShadowDebugView::SsgiAccumulated ? 1u : shadowDebug_ == ShadowDebugView::SsgiRaw ? 2u : 0u;
             si.frameSet = &build_.frameSet;
             si.frameOffset = &build_.frameOffset;
@@ -1539,7 +1533,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 si.trace = [&](RGTexture a, RGTexture b) { return build_.tracer->recordTracedLight(rays, a, b); };
             }
             if (rays.frame && traced.memory)
-                si.traceMemory = [&](RGTexture probes, RGTexture distances) { return build_.tracer->recordTracedMemory(rays, probes, distances); };
+                si.traceMemory = [&](RGTexture probes, RGTexture distances, bool all) { return build_.tracer->recordTracedMemory(rays, probes, distances, all); };
             si.memoryReady = traced.memoryReady;
             ssgi_->record(si);
         }

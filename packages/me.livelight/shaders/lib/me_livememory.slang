@@ -1,6 +1,5 @@
 // Rays for screen-space global illumination (docs/design/ssgi.md, section 26): the light that arrives at the probes of its memory of light
-// (me.render.universal: me_lightmemory.slang, ssgimemory.slang), from the scene itself instead of from what the camera, the sun's shadow
-// map and the depth around the camera have shown of it. A direction the picture cannot answer then gets the light that is there, not a guess.
+// (me.render.universal: me_lightmemory.slang, ssgimemory.slang), from the scene itself itself. A direction the picture cannot answer then gets the light that is there, not a guess.
 //
 //   csLiveMemory   an eighth of the probes a frame, 64 other rays each time, averaged over MEMORY_TURNS of them (always the same ones would
 //                  hit a small sunlit place from one probe and miss it from the next). What a ray meets is lit by the sun and a lamp, with a ray each, and by one of the probes around it: every bounce
@@ -34,12 +33,11 @@ float3 memoryDirection(uint i, uint seed)
 // The light other surfaces send to a surface: one of the eight probes around it, picked by how near they are, that sees the place.
 float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
 {
-    const float voxel = meFrame.lightMemory.w;
     for (int level = 0; level < ME_MEMORY_LEVELS; ++level)
     {
-        const float size = voxel * float(ME_MEMORY_RATIO << level);
+        const float size = meFrame.lightMemory.w * float(1 << level);
         const float3 at = (p + n * (0.25 * size) + meFrame.lightMemory.xyz) / size - 0.5;
-        const float3 first = floor(meFrame.lightMemoryCorner[level].xyz / float(ME_MEMORY_RATIO) + 0.5);
+        const float3 first = meFrame.lightMemoryCorner[level].xyz;
         if (any(at < first) || any(at > first + float(ME_MEMORY_PROBES - 1)))
             continue;
         const int3 base = int3(floor(at));
@@ -90,9 +88,9 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     const int side = ME_MEMORY_PROBES;
     const int3 place = int3(int(index) % side, (int(index) / side) % side, (int(index) / (side * side)) % side);
     const int level = int(index) / (side * side * side);
-    const int3 corner = int3(round(meFrame.lightMemoryCorner[level].xyz)) >> 2;
+    const int3 corner = int3(round(meFrame.lightMemoryCorner[level].xyz));
     const int3 cell = corner + ((place - corner) & (side - 1));
-    const float size = meFrame.lightMemory.w * float(ME_MEMORY_RATIO << level);
+    const float size = meFrame.lightMemory.w * float(1 << level);
     const uint seed = liveHash(uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ uint(cell.z) * 83492791u ^ uint(level) * 977u);
     const float3 from = (float3(cell) + 0.5) * size - meFrame.lightMemory.xyz, direction = memoryDirection(thread, seed);
 
