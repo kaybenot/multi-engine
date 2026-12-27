@@ -326,15 +326,16 @@ def fresh():
                 stop(); game.wait(30); time.sleep(2 * A.slow); _log = 0; start(); do(settings(**HIGH, gi=gi, giQuality=q) + here)
             # what never heals looks the same at the end, and even with the method switched off and on: so it is compared with a start of
             # the game that had only the sky's light until everything was loaded
-            anew_from(0); wait(20); do(settings(**HIGH, gi=gi, giQuality=q) + here); wait(60); anew = shot()[0]
+            anew_from(0); wait(20); do(settings(**HIGH, gi=gi, giQuality=q) + here); wait(160); anew = shot()[0]
             anew_from(gi); t = time.time(); series = []
             for at in (5, 10, 20, 40, 80, 160): wait(at - (time.time() - t) / A.slow); series.append((at, shot()[0]))
             light = [m.smooth(m.blocks(i) @ m.W, 2) for _, i in series] + [m.smooth(m.blocks(anew) @ m.W, 2)]; good = (light[-1] > 0.002) & (light[-1] < 0.7); off = [np.log2(np.maximum(x, 5e-4) / np.maximum(light[-1], 5e-4))[good] for x in light[:-1]]
             v = {f'{at} s': [round(float(np.median(o)), 2), round(float(np.percentile(o, 5)), 2), round(float(np.percentile(o, 95)), 2)] for (at, _), o in zip(series, off)}
+            v['creeps'] = round(v['160 s'][0] - v['40 s'][0], 2)
             d = m.lightness(m.smooth(m.blocks(series[-1][1]))) - m.lightness(m.smooth(m.blocks(anew))); v['stays_wrong'] = round(float((np.abs(d) > 8).mean() * 100), 2)
             f, g = path(name, '-start.jpg'), path(name, '-start-map.png'); m.sheet([i for _, i in series] + [anew], f, 2, 1200, labels=[f'{at} s' for at, _ in series] + ['a start with Sky only first']); m.heat(np.abs(d), g)
             note('After the start', name, 'light against a start with Sky only first, stops (middle, darkest and brightest twentieth): from 20 s on the middle within 0.3, the twentieths within 1; at the end less than 0.3 % of the picture off by 8 L*',
-                 all(abs(x[0]) < 0.3 and x[1] > -1 and x[2] < 1 for k, x in v.items() if k not in ('5 s', '10 s', 'stays_wrong')) and v['stays_wrong'] < 0.3, v, [f, g])
+                 all(abs(x[0]) < 0.3 and x[1] > -1 and x[2] < 1 for k, x in v.items() if k not in ('5 s', '10 s', 'stays_wrong', 'creeps')) and v['stays_wrong'] < 0.3, v, [f, g])
 
 SETS = dict(pace=pace, fresh=fresh, rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
 start()
