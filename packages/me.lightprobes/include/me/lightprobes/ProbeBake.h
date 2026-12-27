@@ -55,7 +55,7 @@ struct ProbeBakeSettings {
     /// of the scene's lights then. `sky` and `sun` are what it is lit with at first.
     bool followDay = false;
     std::vector<Vec3> suns;       // none: only the sky changes
-    uint32_t daySamples = 128;    // paths per probe for each of the sky's three colors and each sun
+    uint32_t daySamples = 512;    // paths per probe for each of the sky's three colors and each sun
     render::DistantLight day;     // (toSun: in the ray scene)
 
     /// The place of the first probe in a larger grid, in probes: grids that lie side by side in it get the same light at the
