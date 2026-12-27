@@ -259,11 +259,13 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
             return d;
         };
         const Diff noise = compare(forward, again), diff = compare(forward, deferred);
+        // (reflections: Deferred knows the roughness before materials read them and averages the rays of a surface's cone)
+        const uint32_t allowed = view.environment.ssr.enabled ? W * H / 300 : W * H / 1000;
         std::printf("  %-12s mean %.4f, max %d, %u pixels off by more than 4 (forward twice: %.4f, %d, %u)\n", c.name, diff.mean, diff.max, diff.off,
                     noise.mean, noise.max, noise.off);
         CHECK(forward.rgba.size() == size_t{W} * H * 4 && deferred.rgba.size() == forward.rgba.size());
         if (!c.msaa) {
-            CHECK(diff.off <= noise.off + W * H / 1000);
+            CHECK(diff.off <= noise.off + allowed);
             CHECK(diff.mean <= noise.mean + 0.1);
             continue;
         }
@@ -287,7 +289,7 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
         std::printf("  %-12s against 16 x supersampling: forward %.4f, %u pixels off, deferred %.4f, %u pixels off\n", c.name, forwardError.mean,
                     forwardError.off, deferredError.mean, deferredError.off);
         CHECK(deferredError.mean <= forwardError.mean * 1.02 + 0.01);
-        CHECK(deferredError.off <= forwardError.off + W * H / 1000);
+        CHECK(deferredError.off <= forwardError.off + allowed);
     }
     app.device().waitIdle();
     scene.setRenderPath(RenderPath::ClusteredForward);
@@ -300,9 +302,9 @@ void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPr
     }
 }
 
-// Screen-space reflections on what the G-buffer says of a surface (screenfx.slang csSSR): a rough floor with a fine normal map
-// reflects a bright wall evenly instead of in grains, and surfaces too rough for reflections get no rays without those beside
-// them losing any.
+// Screen-space reflections on what the G-buffer says of a surface (screenfx.slang csSSR, reflections.slang): a rough floor with a
+// fine normal map reflects a bright wall evenly instead of in grains, as strongly as the wall fills its cone, and the same in every
+// frame; surfaces too rough for reflections get no rays without those beside them losing any.
 void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     if (app.device().caps().tier != rhi::Tier::Full) return;  // (no SSR)
     std::printf("reflections on the G-buffer's surfaces\n");
@@ -350,13 +352,13 @@ void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::s
     shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
     scene.setShadowSettings(shadows);
     // the picture in linear light
-    auto picture = [&](RenderPath path, bool reflections, const std::vector<DrawItem>& items, const char* name) {
+    auto picture = [&](RenderPath path, bool reflections, const std::vector<DrawItem>& items, const char* name, int frames = 4) {
         const SceneRenderer::TargetHandle target = scene.createTarget();
         scene.setTarget(target);
         scene.ensureTarget(W, H);
         scene.setRenderPath(path);
         view.environment.ssr.enabled = reflections ? 1 : 0;
-        for (int f = 0; f < 4; ++f) {
+        for (int f = 0; f < frames; ++f) {
             view.cut = f == 0;
             view.deltaTime = 1.0f / 60.0f;
             app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
@@ -379,8 +381,9 @@ void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::s
 
     // the reflection alone in the middle of the floor: how far a pixel is from the mean of those around it
     const std::vector<DrawItem> rough = {thing({0, -0.1f, 0}, {40, 0.1f, 40}, 0.02f, stone), wall};
-    const std::vector<float> with = picture(RenderPath::Deferred, true, rough, "stone"), without = picture(RenderPath::Deferred, false, rough, "stone_off");
-    double grain = 0, reflected = 0;
+    const std::vector<float> with = picture(RenderPath::Deferred, true, rough, "stone", 24), next = picture(RenderPath::Deferred, true, rough, "stone_next", 25),
+                             without = picture(RenderPath::Deferred, false, rough, "stone_off");
+    double grain = 0, reflected = 0, change = 0, rows[2] = {};
     for (uint32_t y = 200; y < 290; ++y)
         for (uint32_t x = 220; x < 420; ++x) {
             const auto at = [&](uint32_t u, uint32_t v) { return static_cast<double>(with[size_t{v} * W + u] - without[size_t{v} * W + u]); };
@@ -389,19 +392,37 @@ void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::s
                 for (uint32_t u = x - 4; u <= x + 4; ++u) around += at(u, v) / 81.0;
             grain += std::abs(at(x, y) - around);
             reflected += std::abs(around);
+            change += std::abs(next[size_t{y} * W + x] - with[size_t{y} * W + x]);
+            if (y < 210) rows[0] += around / (10.0 * 200.0);
+            if (y >= 280) rows[1] += around / (10.0 * 200.0);
         }
-    std::printf("  a rough floor's reflection: %.4f, its grain %.0f %% of it\n", reflected / (90.0 * 200.0), 100.0 * grain / std::max(reflected, 1e-9));
+    std::printf("  a rough floor's reflection: %.4f, its grain %.0f %% of it, its change to the next frame %.1f %%, near the wall %.1f times that far from it\n",
+                reflected / (90.0 * 200.0), 100.0 * grain / std::max(reflected, 1e-9), 100.0 * change / std::max(reflected, 1e-9), rows[0] / std::max(rows[1], 1e-9));
     CHECK(reflected / (90.0 * 200.0) > 0.05);
-    CHECK(grain < 0.2 * reflected);  // (0.33 with rays along the normal map's normals)
+    CHECK(grain < 0.12 * reflected);
+    CHECK(change < 0.05 * reflected);
+    CHECK(rows[0] > 5.0 * rows[1]);  // (the wall fills 32 % of the cone there and 3.4 % here: GGX, counted)
 
-    // stripes of matte and polished floor: forward marches a ray everywhere, deferred only for the polished ones
-    std::vector<DrawItem> stripes = {wall};
-    for (int i = 0; i < 24; ++i) stripes.push_back(thing({(static_cast<float>(i) - 11.5f) * 0.4f, -0.1f, 1}, {0.4f, 0.1f, 11}, 0.1f, i % 2 ? matte : polished));
-    const std::vector<float> all = picture(RenderPath::ClusteredForward, true, stripes, "stripes_forward"), some = picture(RenderPath::Deferred, true, stripes, "stripes");
-    size_t different = 0;
-    for (size_t i = 0; i < all.size(); ++i) different += std::abs(all[i] - some[i]) > 0.02f ? 1 : 0;
-    std::printf("  matte and polished stripes: %zu pixels differ from forward\n", different);
-    CHECK(different < all.size() / 1000);
+    // stripes of matte and polished floor: rays only for the polished ones, which show what a floor polished everywhere shows
+    std::vector<DrawItem> stripes = {wall}, plain = {wall};
+    for (int i = 0; i < 24; ++i) {
+        const Vec3 at{(static_cast<float>(i) - 11.5f) * 0.4f, -0.1f, 1}, size{0.4f, 0.1f, 11};
+        stripes.push_back(thing(at, size, 0.1f, i % 2 ? matte : polished));
+        plain.push_back(thing(at, size, 0.1f, polished));
+    }
+    const std::vector<float> all = picture(RenderPath::Deferred, true, plain, "polished"), some = picture(RenderPath::Deferred, true, stripes, "stripes"),
+                             none = picture(RenderPath::Deferred, false, plain, "polished_off");
+    size_t reflecting = 0, same = 0;
+    for (uint32_t y = 200; y < H; ++y)
+        for (uint32_t x = 0; x < W; ++x) {
+            const size_t i = size_t{y} * W + x;
+            if (std::abs(all[i] - none[i]) < 0.05f) continue;
+            ++reflecting;
+            same += std::abs(all[i] - some[i]) < 0.02f ? 1 : 0;
+        }
+    std::printf("  matte and polished stripes: %zu of %zu pixels as on a floor polished everywhere\n", same, reflecting);
+    CHECK(reflecting > 1000);
+    CHECK(same > reflecting * 40 / 100 && same < reflecting * 60 / 100);  // (every second stripe; the pixels at its edges share half a texel with the matte one)
 
     scene.setRenderPath(pathBefore);
     scene.setQuality(qualityBefore);
