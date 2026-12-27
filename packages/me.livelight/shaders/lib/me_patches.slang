@@ -340,11 +340,16 @@ void csPatchAsk(uint3 thread : SV_DispatchThreadID, uint3 local : SV_GroupThread
             const uint near = patchAt(px.origin + beside, px.origin, px.normal, other);
             if (near == LIVE_NONE || livePlaces[near].count < 2.0)
                 continue;
+            // (not the light of the room next door: larger ones reach further than a wall is thick, and one that was made just now does not
+            // know its walls yet)
+            if (!liveClear(px.origin + px.normal * (0.1 * size), livePlaces[near].anchor - lp.shift.xyz + liveUnpackNormal(livePlaces[near].normal) * (0.1 * size)))
+                continue;
             m.light = livePlaces[near].light;
             m.count = min(livePlaces[near].count, LIVE_TOLD);
             p = livePatches[near];
             patchWrite(p, patchRead(p), min(patchFrames(p), LIVE_TOLD), 0.0);
             p.walls = 0;
+            p.rareFrames = asuint(min(asfloat(p.rareFrames), LIVE_TOLD));  // (or a mistake here would stay for 500 updates)
             p.spare.y = LIVE_NONE;  // (its walls are still to be found: csPatchUpdate)
             for (uint b = 0; b < LIVE_BINS / 2; ++b)
                 livePatchGuide[place * (LIVE_BINS / 2) + b] = livePatchGuide[near * (LIVE_BINS / 2) + b];
@@ -450,16 +455,22 @@ void csPatchShoot(uint3 id : SV_DispatchThreadID)
     const float reach = 0.15 * m.size;
     // (The nearest surface along the normal, looked for from the spot itself. From above, another fold could be in the way: then the patch
     // stood on that one's other side, in the sun, and showed its light.)
-    LiveHit back = liveTrace(anchor, -n, 0.0, reach);
-    const LiveHit over = liveTrace(anchor, n, 0.0, back.t >= 0.0 ? min(back.t, 0.25 * reach) : 0.25 * reach);
-    float3 side = -n;
-    if (over.t >= 0.0)
+    // The way down begins a hair above it: a ray from the surface itself misses that surface now and then, and found the other side of a
+    // thin wall. A dark room was lit by the lamp of the one next door.
+    const float hair = 0.005 * m.size;
+    LiveHit back = liveTrace(anchor + n * hair, -n, 0.0, reach + hair);
+    float down = back.t - hair;
+    if (back.t < 0.0 || down > hair)
     {
-        back = over;
-        side = n;
+        const LiveHit over = liveTrace(anchor, n, 0.0, back.t >= 0.0 ? min(down, 0.25 * reach) : 0.25 * reach);
+        if (over.t >= 0.0)
+        {
+            back = over;
+            down = -over.t;
+        }
     }
     if (back.t >= 0.0)
-        sure += side * back.t + n * 0.004;
+        sure += n * (0.004 - down);
     // A pixel's normal has the threads of a woven cloth in it. Rays that leave along it into the cloth's own surface find nothing but
     // darkness, and whole folds showed black blots.
     const float3 flat = back.t >= 0.0 ? liveHitFace(back, -n) : n;  // (on the normal's side, wherever the ray came from)

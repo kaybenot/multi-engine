@@ -300,3 +300,14 @@ Now it is 6 and 3, and what is left changes smoothly.
 Kamil asked for a way to have the effect very cheaply. *Very Low* (patches of 48 pixels, 8 rays, at most 32,000 rays a frame, one of four pixels asks for its patch in a frame) comes before *Low*, so the other qualities are 2 to 4 now. In the cloud, after the turn of section 16, its worst color error is 8, less than *Medium* had before that section. Times on the RTX 3070 are still to be measured.
 
 A quality level, and a game for its player, can also set the numbers one by one: patch size, rays of a patch, rays of a frame, resolution. The way a quality is made of them stays the engine's.
+
+## 18. Light through a thin wall, now and then
+
+The test of a house with thin walls failed about once in 20 runs: a dark room kept some light of the bright one next door. With an empty cache before every room it showed in 28 % of the starts within 4 frames, so changes could be judged in minutes. A patch knows the walls around it in eight directions, and two things went wrong with that:
+
+- A patch that a ray has just made has not looked for its walls yet, and counted as one without any. Now a ray asks.
+- Beside a corner, or where a wall ends, eight directions allow more than one reading, and the wrong one looked past a wall of 10 cm. A new patch then began with the light of the other side, and what lives on many bounces kept it for minutes. Light that is carried on (what a ray finds at its hit, what a new patch begins with) now asks a ray where the readings differ. Pixels do not: they ask far more often, and show a mistake only where they are.
+
+The spot a patch shoots from is also looked for from a hair above the surface. A ray from the surface itself can miss it and find the other side of a thin wall.
+
+One start in 128 is left, with a thousandth of the bright room's light.
