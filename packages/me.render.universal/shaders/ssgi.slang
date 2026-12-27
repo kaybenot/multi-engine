@@ -678,8 +678,8 @@ float ssgiRaggedWeight(float depth, float other, float cosine)
 // fewer, the noise of a bright patch that is rarely hit hides that the patch is gone),
 // weighted by the distance from this pixel's plane, each at most `cap` (a rare very bright sample, e.g. off a
 // small sunlit patch, must not look like a change of the light to all its neighbors).
-// meanA, meanB: the light itself averaged the same way, without the cap.
-float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap, out float4 meanA, out float3 meanB)
+// meanA, meanB: the light itself averaged the same way, without the cap. taps: how many of them were on this surface.
+float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap, out float4 meanA, out float3 meanB, out float taps)
 {
     int2 size = int2(sp.low.xy);
     float2 uv0 = (float2(ssgiFullPixel(id)) + 0.5) * sp.full.zw;
@@ -708,6 +708,7 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap,
             meanB += b.xyz * w;
             sumW += w;
         }
+    taps = sumW;
     if (sumW < 1e-4)
     {
         meanA = tex2.Load(int3(id, 0));
@@ -867,7 +868,13 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 2.0 * sp.filter.y * sigma + 1e-4 : 1e6;
             float4 meanA;
             float3 meanB;
-            float mean = max(ssgiRawMean(id.xy, depth, normal, ragged, cap, meanA, meanB), 0.0);
+            float taps;
+            float mean = max(ssgiRawMean(id.xy, depth, normal, ragged, cap, meanA, meanB, taps), 0.0);
+            // A place that just came into view beside its own surface finds only that surface's taps next to it: another fold of a
+            // curtain, as dark as it likes. Taken for a history of its own, that was dragged along with the edge in motion and kept the
+            // place black for a second after. The light around it stands in for it, where there is enough of it: a leaf keeps what it has.
+            histLength = min(histLength, lerp(lerp(8.0, 1.0, smoothstep(2.0, 5.0, taps)), 64.0, smoothstep(0.3, 0.8, weights)));
+            known = histLength;
             // anti-lag: did the light change (a lamp, the sun, something passing by)? This frame's samples averaged over the surface
             // around the pixel are followed twice, over SSGI_WATCH_FRAMES frames and over as many as the history; when the two are
             // further apart than the noise of the short one allows, the history counts as shorter. (One frame's average alone is so
@@ -936,7 +943,8 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     {
         float4 meanA;
         float3 meanB;
-        float mean = ssgiRawMean(id.xy, depth, normal, ragged, 1e6, meanA, meanB);
+        float taps;
+        float mean = ssgiRawMean(id.xy, depth, normal, ragged, 1e6, meanA, meanB, taps);
         watch = float4(mean, mean, 0.0, mean);
         outAv = meanA;
         outBv = float4(meanB, depth);
