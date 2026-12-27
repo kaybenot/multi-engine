@@ -52,9 +52,10 @@ float ScreenEffects::followFocus(FocusState& f, uint32_t frameIndex, float speed
     std::array<float, kFocusPoints> seen;
     std::memcpy(seen.data(), slot.mapped, sizeof(seen));
     for (float& d : seen) d = d > 0.0f && d < kFarthestFocus ? d : kFarthestFocus;  // (a NaN too)
-    // the middle one: a thing, never a place between two of them, and not the twig that crosses the picture
-    std::nth_element(seen.begin(), seen.begin() + kFocusPoints / 2, seen.end());
-    const float wanted = seen[kFocusPoints / 2];
+    // the nearest thing that covers a third of them: the front of a tree, not the wall one sees through its leaves, and not
+    // the twig that crosses the picture
+    std::nth_element(seen.begin(), seen.begin() + kFocusPoints / 3, seen.end());
+    const float wanted = seen[kFocusPoints / 3];
     // what was measured before a cut comes for some frames after it: at once until then
     const bool jump = f.settled <= rhi::Device::kFramesInFlight || deltaTime <= 0.0f;
     if (jump) ++f.settled;
