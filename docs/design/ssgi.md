@@ -615,3 +615,20 @@ Red door of the demo, Ray traced Medium, camera at rest, fixed exposure: 0.15 / 
 **Not from here.** The surface cache has the same mistake once more in its own patches, whose light the shared part takes for true ([surface cache](surface-cache-gi.md)).
 
 **Test**: `livelight_tests --only spot`, a dark room with a 25 cm hole in its roof. A typical block goes up and down by 3.0 % in a second (7.8 % before), a tenth of them by more than 6.5 % (22.7 %).
+
+## 28. What comes into view does not take the light of the fold beside it
+
+With Ray traced, a strip of the blue curtain in `gi_motion --path columns` was black when it came out from behind a column, and stayed so for a second after the camera stopped. The rays were right from the first frame. The strip was drawn along by the history: a texel that was behind the column a frame ago still touches the curtain with one or two of its four taps, those of the fold beside it, whose light comes from the side and is dark. Their weights were scaled up to a whole, and their 60 frames counted as its own. In the next frame the texel next to it did the same.
+
+**Now** a history found with less than about half of its weight counts for few frames, and the mean of the light around the pixel, which is on the same surface, takes its place. Only where there is enough around it (`taps`, the sum of the weights of the 25 places looked at): a leaf always touches its own history with a part of the taps and has nothing around it that could stand in, so it keeps the history. Without that condition leaves flickered by 17.1 % instead of 13.2 while the camera turned (before §26).
+
+`gi_motion --gi rays`, quality 3, on top of §26, before / after:
+
+| | before | after |
+|---|---|---|
+| columns: cloth, lowest | -1.8 stops | -0.95 |
+| columns: cloth up and down with the camera at rest, a tenth over | 0.49 stops | 0.12 |
+| columns: walls the same | 0.28 stops | 0.15 |
+| turn: flicker of walls / cloth / leaves | 0.27 / 2.5 / 11.3 % | 0.39 / 2.9 / 11.9 % |
+
+Screen space while turning: flicker of cloth 7.5 -> 6.5 %, leaves 10.4 -> 10.3 %, walls the same.
